@@ -2833,3 +2833,154 @@ describe('webhookTriggersRouter signed organization scope', () => {
     ]);
   });
 });
+
+describe('webhook trigger combined capabilities read', () => {
+  const organizationId = '00000000-0000-4000-8000-000000000003';
+  const dbTriggerRow = {
+    id: '00000000-0000-4000-8000-000000000002',
+    activation_mode: 'webhook',
+    target_type: 'cloud_agent',
+    github_repo: 'owner/repo',
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockSelectWhere.mockResolvedValue([dbTriggerRow]);
+    mockEnsureOrganizationAccess.mockResolvedValue('owner');
+    mockGetWorkerTrigger.mockResolvedValue({ found: true, config: triggerConfig });
+    mockGetSandboxSelectionOptions.mockResolvedValue({ enabled: true, options: [] });
+  });
+
+  async function flushUntil(predicate: () => boolean) {
+    for (let attempt = 0; attempt < 50 && !predicate(); attempt++) {
+      await Promise.resolve();
+    }
+  }
+
+  it('overlaps capability resolution with the worker trigger read', async () => {
+    let resolveWorker: (value: Awaited<ReturnType<typeof mockGetWorkerTrigger>>) => void = () =>
+      undefined;
+    mockGetWorkerTrigger.mockReturnValue(
+      new Promise(resolve => {
+        resolveWorker = resolve;
+      })
+    );
+    let resolveCapabilities: (
+      value: Awaited<ReturnType<typeof mockGetSandboxSelectionOptions>>
+    ) => void = () => undefined;
+    mockGetSandboxSelectionOptions.mockReturnValue(
+      new Promise(resolve => {
+        resolveCapabilities = resolve;
+      })
+    );
+
+    const pending = createCaller({ user }).get({
+      triggerId: 'trigger-id',
+      organizationId,
+      includeCapabilities: true,
+    });
+    await flushUntil(() => mockGetSandboxSelectionOptions.mock.calls.length > 0);
+    expect(mockGetSandboxSelectionOptions).toHaveBeenCalledWith({
+      kilocodeOrganizationId: organizationId,
+      repositoryType: 'github',
+      repositoryFullName: 'owner/repo',
+    });
+
+    resolveWorker({ found: true, config: triggerConfig });
+    resolveCapabilities({ enabled: true, options: [] });
+    await expect(pending).resolves.toMatchObject({
+      triggerId: 'trigger-id',
+      canSetSandboxAllocation: true,
+      sandboxSelection: { enabled: true, options: [] },
+      capabilitiesError: false,
+    });
+  });
+
+  it('degrades capability failures without failing the trigger read', async () => {
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      mockGetSandboxSelectionOptions.mockRejectedValueOnce(new Error('worker down'));
+      await expect(
+        createCaller({ user }).get({
+          triggerId: 'trigger-id',
+          organizationId,
+          includeCapabilities: true,
+        })
+      ).resolves.toMatchObject({
+        triggerId: 'trigger-id',
+        canSetSandboxAllocation: false,
+        sandboxSelection: undefined,
+        capabilitiesError: true,
+      });
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
+  it('skips capabilities when the viewer lacks a write role', async () => {
+    mockEnsureOrganizationAccess
+      .mockRejectedValueOnce(new TRPCError({ code: 'UNAUTHORIZED' }))
+      .mockResolvedValueOnce('billing_manager');
+
+    await expect(
+      createCaller({ user }).get({
+        triggerId: 'trigger-id',
+        organizationId,
+        includeCapabilities: true,
+      })
+    ).resolves.toMatchObject({
+      canEdit: false,
+      canSetSandboxAllocation: false,
+      capabilitiesError: false,
+    });
+    expect(mockGetSandboxSelectionOptions).not.toHaveBeenCalled();
+  });
+
+  it('suppresses capabilities when a write-role viewer cannot edit the trigger', async () => {
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      mockGetWorkerTrigger.mockResolvedValue({
+        found: true,
+        config: { ...triggerConfig, executionUserId: 'another-user' },
+      });
+      mockGetSandboxSelectionOptions.mockRejectedValueOnce(new Error('worker down'));
+      const result = await createCaller({ user }).get({
+        triggerId: 'trigger-id',
+        organizationId,
+        includeCapabilities: true,
+      });
+      expect(result).toMatchObject({
+        canEdit: false,
+        canEditReason: 'creator_run',
+        canSetSandboxAllocation: false,
+        capabilitiesError: false,
+      });
+      expect(result.sandboxSelection).toBeUndefined();
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
+  it('skips capabilities for personal and non-cloud_agent triggers', async () => {
+    await createCaller({ user }).get({ triggerId: 'trigger-id', includeCapabilities: true });
+    mockSelectWhere.mockResolvedValueOnce([{ ...dbTriggerRow, target_type: 'cloud_agent_chat' }]);
+    await createCaller({ user }).get({
+      triggerId: 'trigger-id',
+      organizationId,
+      includeCapabilities: true,
+    });
+    expect(mockGetSandboxSelectionOptions).not.toHaveBeenCalled();
+  });
+
+  it('keeps the response unchanged when includeCapabilities is omitted', async () => {
+    const result = await createCaller({ user }).get({
+      triggerId: 'trigger-id',
+      organizationId,
+      includeCapabilities: false,
+    });
+    expect(result).not.toHaveProperty('capabilitiesError');
+    expect(result).not.toHaveProperty('canSetSandboxAllocation');
+    expect(result).not.toHaveProperty('sandboxSelection');
+    expect(mockGetSandboxSelectionOptions).not.toHaveBeenCalled();
+  });
+});

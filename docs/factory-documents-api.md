@@ -207,10 +207,12 @@ Results are ordered by `(name, id)` ascending. Pagination example for `?limit=1`
 }
 ```
 
-A cursor is valid only when its anchor document still matches the request's owner, task, `unitId`,
-`role` and `status` filters; a cursor from another task, unit, role/status filter set or owner,
-or a malformed cursor, returns `400 invalid_cursor`. Invalid filters or limits return
-`400 invalid_request`.
+A cursor is valid when its anchor document still satisfies the request's owner, task, `unitId`,
+`role` and `status` filters. Reusing a cursor where the anchor no longer matches the current
+filters (for example another task or owner, a narrower unit or role filter, or a status filter
+that excludes the anchor), or a malformed cursor, returns `400 invalid_cursor`. Because binding is
+anchor-based rather than tied to the original filter set, a broader or omitted filter may accept a
+cursor whose anchor still matches. Invalid filters or limits return `400 invalid_request`.
 
 ### `GET /api/factory/tasks/{taskId}/documents/{documentId}`
 
@@ -268,7 +270,10 @@ no-store`, `Content-Type: <mediaType>; charset=utf-8`, `Content-Disposition: att
 filename="<logical basename>"` and `X-Content-Type-Options: nosniff`. `HEAD` returns the same
 status and headers without a body. Old revisions and retained retired revisions download normally;
 foreign owners, wrong tasks/documents/revisions and invalid IDs return `404`. Download bytes are
-the exact UTF-8 text saved for that revision.
+the exact UTF-8 text saved for that revision. Its own resource `404 not_found` and storage `503
+unavailable` responses use empty bodies with `Cache-Control: private, no-store` and
+`X-Content-Type-Options: nosniff`; shared authentication and disabled/denied admission refusals
+preserve their own response bodies and headers.
 
 ## Names, scopes, roles and media types
 
@@ -299,9 +304,11 @@ the exact UTF-8 text saved for that revision.
 
 ## Pagination, idempotency and concurrency
 
-- List pagination is cursor-based with deterministic `(name, id)` ordering. Cursors are scoped to
-  the owner, task, unit, role and status filters; reusing a cursor under another scope or filter
-  returns `400 invalid_cursor`. `nextCursor` is null on the final page.
+- List pagination is cursor-based with deterministic `(name, id)` ordering. Cursor binding checks
+  that the anchor document still matches the request's owner, task, unit, role and status filters:
+  a cursor whose anchor no longer matches (another scope or a narrower or incompatible filter) or
+  a malformed cursor returns `400 invalid_cursor`, while a broader or omitted filter may accept a
+  cursor whose anchor still matches. `nextCursor` is null on the final page.
 - Writes require an `Idempotency-Key` header: 1 to 200 printable ASCII characters without spaces
   (`\x21-\x7E`), scoped to the authenticated owner and operation (`documents.create`,
   `documents.revise`, `documents.retire`). Fingerprints cover the normalized create payload
@@ -366,9 +373,12 @@ entries and never delete pinned history rows or ready Blob objects.
 
 ## Errors
 
-Factory route errors use `{ "error": "<code>" }` with `private, no-store` and nosniff headers.
-Authentication failures are passed through from the shared auth layer and preserve their own status
-and JSON body shape, still under `private, no-store`.
+Factory JSON route errors use `{ "error": "<code>" }` with `private, no-store` and nosniff
+headers. The revision download route is a stream-download exception: its own `404 not_found` and
+`503 unavailable` responses use empty bodies with `Cache-Control: private, no-store` and
+`X-Content-Type-Options: nosniff`. Authentication failures are passed through from the shared auth
+layer and preserve their own status and JSON body shape, still under `private, no-store`; empty
+disabled/denied admission refusals preserve their own headers.
 
 | Status | Codes |
 |---|---|
@@ -381,6 +391,9 @@ and JSON body shape, still under `private, no-store`.
 | 415 | `unsupported_media_type` (browser-session write requires JSON) |
 | 503 | `unavailable` (storage dependency unavailable; details are never disclosed) or empty access unavailable |
 
-`HEAD` is rejected with `405` on JSON document routes and is supported on the revision download
-route. Invalid payloads, names, media types, content, roles, scopes and limits return errors
-without staging content or revealing whether a referenced record exists elsewhere.
+`404 not_found` and `503 unavailable` on the revision download route use the empty-body stream
+responses described above; disabled or denied admission refusals are empty `404` or `503`
+responses on all routes. `HEAD` is rejected with `405` on JSON document routes and is supported on
+the revision download route. Invalid payloads, names, media types, content, roles, scopes and
+limits return errors without staging content or revealing whether a referenced record exists
+elsewhere.

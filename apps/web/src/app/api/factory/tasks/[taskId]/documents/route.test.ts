@@ -665,16 +665,20 @@ describe('Factory document routes', () => {
     const missing = await download(jsonRequest(downloadUrl), params());
     expect(missing.status).toBe(404);
     expect(missing.headers.get('cache-control')).toBe('private, no-store');
+    expect(missing.headers.get('x-content-type-options')).toBe('nosniff');
     mockDownloadFactoryDocumentRevisionForOwner.mockResolvedValueOnce(null);
     const missingHead = await HEAD(jsonRequest(downloadUrl, { method: 'HEAD' }), params());
     expect(missingHead.status).toBe(404);
+    expect(missingHead.headers.get('x-content-type-options')).toBe('nosniff');
     mockDownloadFactoryDocumentRevisionForOwner.mockRejectedValueOnce(new Error('down'));
     const failed = await download(jsonRequest(downloadUrl), params());
     expect(failed.status).toBe(503);
     expect(failed.headers.get('cache-control')).toBe('private, no-store');
+    expect(failed.headers.get('x-content-type-options')).toBe('nosniff');
     mockDownloadFactoryDocumentRevisionForOwner.mockRejectedValueOnce(new Error('down'));
     const failedHead = await HEAD(jsonRequest(downloadUrl, { method: 'HEAD' }), params());
     expect(failedHead.status).toBe(503);
+    expect(failedHead.headers.get('x-content-type-options')).toBe('nosniff');
 
     mockDownloadFactoryDocumentRevisionForOwner.mockClear();
     const invalid = await download(
@@ -687,6 +691,7 @@ describe('Factory document routes', () => {
     );
     expect(invalid.status).toBe(404);
     expect(invalid.headers.get('cache-control')).toBe('private, no-store');
+    expect(invalid.headers.get('x-content-type-options')).toBe('nosniff');
     const invalidHead = await HEAD(
       jsonRequest(
         `https://example.com/api/factory/tasks/${taskId}/documents/not-a-uuid/revisions/${otherRevisionId}/download`,
@@ -696,6 +701,7 @@ describe('Factory document routes', () => {
     );
     expect(invalidHead.status).toBe(404);
     expect(invalidHead.headers.get('cache-control')).toBe('private, no-store');
+    expect(invalidHead.headers.get('x-content-type-options')).toBe('nosniff');
     expect(mockDownloadFactoryDocumentRevisionForOwner).not.toHaveBeenCalled();
   });
 });

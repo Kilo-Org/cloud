@@ -1284,7 +1284,7 @@ async function loadTaskCurrentState(
 }
 
 export async function resolveConfigurationPinWorkflow(
-  db: FactoryDatabase,
+  db: Pick<FactoryDatabase, 'select'>,
   ownerId: string,
   configurationId: string,
   configurationRevisionId: string

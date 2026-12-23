@@ -9,7 +9,7 @@ CREATE TABLE "factory"."document_revisions" (
 	"created_by" text NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "factory_document_revisions_document_version_unique" UNIQUE("document_id","version"),
-	CONSTRAINT "factory_document_revisions_identity_unique" UNIQUE("task_id","id"),
+	CONSTRAINT "factory_document_revisions_document_identity_unique" UNIQUE("document_id","id"),
 	CONSTRAINT "factory_document_revision_version" CHECK ("factory"."document_revisions"."version" > 0),
 	CONSTRAINT "factory_document_revision_role" CHECK ("factory"."document_revisions"."role" is null or length("factory"."document_revisions"."role") between 1 and 64),
 	CONSTRAINT "factory_document_revision_media_type" CHECK (length("factory"."document_revisions"."media_type") between 1 and 100),
@@ -43,4 +43,4 @@ CREATE INDEX "factory_document_revisions_content_idx" ON "factory"."document_rev
 CREATE UNIQUE INDEX "factory_documents_task_name_unique" ON "factory"."documents" USING btree ("task_id","name") WHERE "factory"."documents"."unit_id" is null;--> statement-breakpoint
 CREATE UNIQUE INDEX "factory_documents_unit_name_unique" ON "factory"."documents" USING btree ("task_id","unit_id","name") WHERE "factory"."documents"."unit_id" is not null;--> statement-breakpoint
 CREATE INDEX "factory_documents_owner_task_list_idx" ON "factory"."documents" USING btree ("owner_id","task_id","name","id");--> statement-breakpoint
-ALTER TABLE "factory"."documents" ADD CONSTRAINT "factory_documents_current_revision_fk" FOREIGN KEY ("task_id","current_revision_id") REFERENCES "factory"."document_revisions"("task_id","id") DEFERRABLE INITIALLY DEFERRED;--> statement-breakpoint
+ALTER TABLE "factory"."documents" ADD CONSTRAINT "factory_documents_current_revision_fk" FOREIGN KEY ("id","current_revision_id") REFERENCES "factory"."document_revisions"("document_id","id") DEFERRABLE INITIALLY DEFERRED;--> statement-breakpoint

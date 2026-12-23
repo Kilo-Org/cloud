@@ -49,7 +49,7 @@ function isValidDocumentName(value: string) {
 }
 
 const utf8Encoder = new TextEncoder();
-const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
+const utf8Decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 function isSupportedDocumentContent(value: string) {
   if (value.includes('\u0000')) return false;
@@ -58,6 +58,11 @@ function isSupportedDocumentContent(value: string) {
   } catch {
     return false;
   }
+}
+
+async function readDocumentTextStream(stream: ReadableStream<Uint8Array>) {
+  const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+  return utf8Decoder.decode(bytes);
 }
 
 const documentNameSchema = z
@@ -261,6 +266,12 @@ class FactoryDocumentTaskMissingError extends Error {
   }
 }
 
+class FactoryDocumentInvalidContextError extends Error {
+  constructor() {
+    super('Factory document context is invalid');
+  }
+}
+
 type DocumentSummaryRow = {
   id: string;
   taskId: string;
@@ -333,7 +344,7 @@ type DocumentTaskContext = {
 };
 
 async function loadDocumentTaskContext(
-  db: FactoryDatabase,
+  db: DocumentQueryExecutor,
   ownerId: string,
   taskId: string
 ): Promise<DocumentTaskContext | null> {
@@ -369,6 +380,21 @@ async function loadDocumentTaskContext(
     unitIds: new Set(unitRows.map(unitRow => unitRow.unitId)),
     workflow,
   };
+}
+
+async function lockDocumentTaskContext(
+  tx: FactoryTransaction,
+  ownerId: string,
+  taskId: string
+): Promise<DocumentTaskContext | null> {
+  const [task] = await tx
+    .select({ id: tasks.id })
+    .from(tasks)
+    .where(and(eq(tasks.id, taskId), eq(tasks.ownerId, ownerId)))
+    .limit(1)
+    .for('update');
+  if (!task) return null;
+  return loadDocumentTaskContext(tx, ownerId, taskId);
 }
 
 async function findDocumentNameMatch(
@@ -577,7 +603,7 @@ export async function getFactoryDocument(
     .orderBy(asc(documentRevisions.version));
   const stream = await readFactoryContent(db, store, ownerId, current.contentId);
   if (!stream) throw new Error('Factory document content is unavailable');
-  const content = await new Response(stream).text();
+  const content = await readDocumentTextStream(stream);
   return {
     ...current.summary,
     revisions: revisionRows.map(mapRevisionSummary),
@@ -627,7 +653,7 @@ export async function readFactoryDocumentRevision(
   if (!row) return null;
   const stream = await readFactoryContent(db, store, ownerId, row.contentId);
   if (!stream) throw new Error('Factory document content is unavailable');
-  const content = await new Response(stream).text();
+  const content = await readDocumentTextStream(stream);
   return {
     id: row.id,
     documentId: row.documentId,
@@ -691,16 +717,9 @@ export async function createFactoryDocument(
     input: CreateFactoryDocumentInput;
   }
 ): Promise<CreateFactoryDocumentResult> {
-  const context = await loadDocumentTaskContext(db, input.ownerId, input.taskId);
-  if (!context) return { status: 'not_found' };
   const unitId = input.input.unitId ?? null;
   const role = input.input.role ?? null;
   const mediaType = input.input.mediaType ?? DEFAULT_FACTORY_DOCUMENT_MEDIA_TYPE;
-  if (unitId !== null && !context.unitIds.has(unitId)) return { status: 'invalid_request' };
-  if (role !== null && !context.workflow.documentRoles.includes(role)) {
-    return { status: 'invalid_request' };
-  }
-
   const request = {
     taskId: input.taskId,
     name: input.input.name,
@@ -721,6 +740,13 @@ export async function createFactoryDocument(
   if (preflight.status === 'replayed') return preflight;
   if (preflight.status === 'conflict') return preflight;
 
+  const context = await loadDocumentTaskContext(db, input.ownerId, input.taskId);
+  if (!context) return { status: 'not_found' };
+  if (unitId !== null && !context.unitIds.has(unitId)) return { status: 'invalid_request' };
+  if (role !== null && !context.workflow.documentRoles.includes(role)) {
+    return { status: 'invalid_request' };
+  }
+
   if (
     await findDocumentNameMatch(db, {
       ownerId: input.ownerId,
@@ -729,9 +755,13 @@ export async function createFactoryDocument(
       name: input.input.name,
     })
   ) {
+    const recheck = await checkFactoryIdempotentWrite(idempotency);
+    if (recheck.status === 'replayed' || recheck.status === 'conflict') return recheck;
     return { status: 'name_conflict' };
   }
   if (await documentLimitReached(db, { ownerId: input.ownerId, taskId: input.taskId, unitId })) {
+    const recheck = await checkFactoryIdempotentWrite(idempotency);
+    if (recheck.status === 'replayed' || recheck.status === 'conflict') return recheck;
     return { status: 'limit_reached' };
   }
 
@@ -745,13 +775,14 @@ export async function createFactoryDocument(
       ...idempotency,
       responseSchema: factoryDocumentSummarySchema,
       write: async tx => {
-        const [task] = await tx
-          .select({ id: tasks.id })
-          .from(tasks)
-          .where(and(eq(tasks.id, input.taskId), eq(tasks.ownerId, input.ownerId)))
-          .limit(1)
-          .for('update');
-        if (!task) throw new FactoryDocumentTaskMissingError();
+        const lockedContext = await lockDocumentTaskContext(tx, input.ownerId, input.taskId);
+        if (!lockedContext) throw new FactoryDocumentTaskMissingError();
+        if (unitId !== null && !lockedContext.unitIds.has(unitId)) {
+          throw new FactoryDocumentInvalidContextError();
+        }
+        if (role !== null && !lockedContext.workflow.documentRoles.includes(role)) {
+          throw new FactoryDocumentInvalidContextError();
+        }
         if (
           await findDocumentNameMatch(tx, {
             ownerId: input.ownerId,
@@ -829,6 +860,7 @@ export async function createFactoryDocument(
     await discardPendingFactoryContent(db, store, input.ownerId, [contentId]);
     if (error instanceof FactoryDocumentNameConflictError) return { status: 'name_conflict' };
     if (error instanceof FactoryDocumentLimitError) return { status: 'limit_reached' };
+    if (error instanceof FactoryDocumentInvalidContextError) return { status: 'invalid_request' };
     if (error instanceof FactoryDocumentTaskMissingError) return { status: 'not_found' };
     if (isDocumentNameConstraint(error)) return { status: 'name_conflict' };
     throw error;
@@ -900,6 +932,11 @@ export async function reviseFactoryDocument(
       ...idempotency,
       responseSchema: factoryDocumentSummarySchema,
       write: async tx => {
+        const lockedContext = await lockDocumentTaskContext(tx, input.ownerId, input.taskId);
+        if (!lockedContext) throw new FactoryDocumentTaskMissingError();
+        if (role !== null && !lockedContext.workflow.documentRoles.includes(role)) {
+          throw new FactoryDocumentInvalidContextError();
+        }
         const now = new Date();
         const nextVersion = input.input.expectedVersion + 1;
         const revisionId = randomUUID();
@@ -969,6 +1006,8 @@ export async function reviseFactoryDocument(
   } catch (error) {
     await discardPendingFactoryContent(db, store, input.ownerId, [contentId]);
     if (error instanceof FactoryDocumentStaleError) return { status: 'stale_version' };
+    if (error instanceof FactoryDocumentInvalidContextError) return { status: 'invalid_request' };
+    if (error instanceof FactoryDocumentTaskMissingError) return { status: 'not_found' };
     throw error;
   }
 }

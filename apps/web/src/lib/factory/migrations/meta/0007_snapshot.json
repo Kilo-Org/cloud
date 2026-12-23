@@ -887,11 +887,11 @@
             "version"
           ]
         },
-        "factory_document_revisions_identity_unique": {
-          "name": "factory_document_revisions_identity_unique",
+        "factory_document_revisions_document_identity_unique": {
+          "name": "factory_document_revisions_document_identity_unique",
           "nullsNotDistinct": false,
           "columns": [
-            "task_id",
+            "document_id",
             "id"
           ]
         }

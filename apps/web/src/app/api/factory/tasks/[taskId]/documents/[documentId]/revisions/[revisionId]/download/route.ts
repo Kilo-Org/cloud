@@ -5,14 +5,16 @@ import { downloadFactoryDocumentRevisionForOwner } from '@/lib/factory/runtime';
 const TaskId = z.uuid();
 const DocumentId = z.uuid();
 const RevisionId = z.uuid();
-const noStore = { 'Cache-Control': 'private, no-store' };
+const noStore = {
+  'Cache-Control': 'private, no-store',
+  'X-Content-Type-Options': 'nosniff',
+};
 
 function downloadHeaders(mediaType: string, fileName: string) {
   return {
     ...noStore,
     'Content-Type': `${mediaType}; charset=utf-8`,
     'Content-Disposition': `attachment; filename="${fileName}"`,
-    'X-Content-Type-Options': 'nosniff',
   };
 }
 

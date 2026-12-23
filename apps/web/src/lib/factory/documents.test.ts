@@ -168,8 +168,9 @@ async function readDownloadText(
     revisionId
   );
   if (!download) throw new Error('Expected document download');
+  const bytes = new Uint8Array(await new Response(download.stream).arrayBuffer());
   return {
-    text: await new Response(download.stream).text(),
+    text: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes),
     fileName: download.fileName,
     mediaType: download.mediaType,
   };
@@ -180,6 +181,14 @@ async function contentStates(db: FactoryDatabase, ownerId: string) {
     .select({ id: contentVersions.id, state: contentVersions.state })
     .from(contentVersions)
     .where(eq(contentVersions.ownerId, ownerId));
+}
+
+function errorMessage(error: unknown) {
+  if (error && typeof error === 'object' && 'cause' in error) {
+    const cause = (error as { cause?: { message?: unknown } }).cause;
+    if (typeof cause?.message === 'string') return cause.message;
+  }
+  return error instanceof Error ? error.message : String(error);
 }
 
 describe('Factory task documents with real PostgreSQL', () => {
@@ -291,6 +300,21 @@ describe('Factory task documents with real PostgreSQL', () => {
       role: 'validation-note',
       mediaType: 'text/plain',
     });
+
+    const mismatchError = await db
+      .update(documents)
+      .set({ currentRevisionId: contract.currentRevision.id })
+      .where(eq(documents.id, prd.id))
+      .then(
+        () => null,
+        error => error
+      );
+    expect(errorMessage(mismatchError)).toMatch(
+      /factory_documents_current_revision_fk|foreign key/i
+    );
+    expect(
+      (await getFactoryDocument(db, store, ownerId, task.id, prd.id))?.currentRevision.id
+    ).toBe(prd.currentRevision.id);
 
     const all = await listFactoryDocuments(db, ownerId, task.id);
     expect(all).toEqual({
@@ -680,6 +704,103 @@ describe('Factory task documents with real PostgreSQL', () => {
     expect(serializedJournal).not.toContain('content/');
   });
 
+  it('preserves UTF-8 BOM content across validation, reads, revisions and downloads', async () => {
+    const { store } = memoryStore();
+    const ownerId = `doc-owner-${randomUUID()}`;
+    const { task } = await createTask(db, store, ownerId, prdDrivenWorkflow, ['A']);
+    const original = '\uFEFF# BOM Heading\n\nBody with 日本語 and 😀.\n';
+    const updated = '\uFEFF# BOM Revised\n';
+    expect(Buffer.from(original, 'utf8').subarray(0, 3)).toEqual(Buffer.from([0xef, 0xbb, 0xbf]));
+    expect(
+      createFactoryDocumentInputSchema.safeParse({
+        name: 'bom.md',
+        mediaType: 'text/markdown',
+        content: original,
+      }).success
+    ).toBe(true);
+
+    const document = await appliedCreate(db, store, ownerId, task.id, {
+      name: 'bom.md',
+      role: 'prd',
+      mediaType: 'text/markdown',
+      content: original,
+    });
+    expect((await getFactoryDocument(db, store, ownerId, task.id, document.id))?.content).toBe(
+      original
+    );
+    expect(
+      (
+        await readFactoryDocumentRevision(
+          db,
+          store,
+          ownerId,
+          task.id,
+          document.id,
+          document.currentRevision.id
+        )
+      )?.content
+    ).toBe(original);
+    expect(
+      await readDownloadText(db, store, ownerId, task.id, document.id, document.currentRevision.id)
+    ).toEqual({ text: original, fileName: 'bom.md', mediaType: 'text/markdown' });
+    const rawDownload = await downloadFactoryDocumentRevision(
+      db,
+      store,
+      ownerId,
+      task.id,
+      document.id,
+      document.currentRevision.id
+    );
+    if (!rawDownload) throw new Error('Expected document download');
+    expect(Buffer.from(await new Response(rawDownload.stream).arrayBuffer())).toEqual(
+      Buffer.from(original, 'utf8')
+    );
+
+    const revised = await appliedRevise(db, store, ownerId, task.id, document.id, {
+      expectedVersion: 1,
+      content: updated,
+    });
+    expect((await getFactoryDocument(db, store, ownerId, task.id, document.id))?.content).toBe(
+      updated
+    );
+    expect(
+      (
+        await readFactoryDocumentRevision(
+          db,
+          store,
+          ownerId,
+          task.id,
+          document.id,
+          document.currentRevision.id
+        )
+      )?.content
+    ).toBe(original);
+    expect(
+      (
+        await readFactoryDocumentRevision(
+          db,
+          store,
+          ownerId,
+          task.id,
+          document.id,
+          revised.currentRevision.id
+        )
+      )?.content
+    ).toBe(updated);
+    const updatedDownload = await downloadFactoryDocumentRevision(
+      db,
+      store,
+      ownerId,
+      task.id,
+      document.id,
+      revised.currentRevision.id
+    );
+    if (!updatedDownload) throw new Error('Expected revised document download');
+    expect(Buffer.from(await new Response(updatedDownload.stream).arrayBuffer())).toEqual(
+      Buffer.from(updated, 'utf8')
+    );
+  });
+
   it('enforces name, media, content, role, unit and collision validation', async () => {
     const { store } = memoryStore();
     const ownerId = `doc-owner-${randomUUID()}`;
@@ -1011,6 +1132,14 @@ describe('Factory task documents with real PostgreSQL', () => {
         cursor: unitPage.nextCursor,
       })
     ).rejects.toBeInstanceOf(FactoryDocumentCursorError);
+    const broadened = await listFactoryDocuments(db, ownerId, task.id, {
+      cursor: unitPage.nextCursor,
+    });
+    expect(broadened).toEqual({
+      status: 'ok',
+      documents: [created[3], created[4], created[2]],
+      nextCursor: null,
+    });
   });
 
   it('replays idempotent writes, resolves concurrent stale edits and cleans failed uploads', async () => {
@@ -1216,6 +1345,178 @@ describe('Factory task documents with real PostgreSQL', () => {
       content: 'Retried after stale.',
     });
     expect(retry).toMatchObject({ version: 3 });
+
+    const { task: replayTask } = await createTask(db, store, ownerId, prdDrivenWorkflow, ['A']);
+    const contentBeforeConcurrentReplay = (await contentStates(db, ownerId)).length;
+    const concurrentKey = `concurrent-create-${randomUUID()}`;
+    const concurrentInput = {
+      name: 'concurrent-replay.md',
+      role: 'prd',
+      content: 'Concurrent create content.',
+    };
+    const [concurrentA, concurrentB] = await Promise.all([
+      createFactoryDocument(db, store, {
+        ownerId,
+        taskId: replayTask.id,
+        idempotencyKey: concurrentKey,
+        input: concurrentInput,
+      }),
+      createFactoryDocument(db, store, {
+        ownerId,
+        taskId: replayTask.id,
+        idempotencyKey: concurrentKey,
+        input: concurrentInput,
+      }),
+    ]);
+    expect([concurrentA.status, concurrentB.status].sort()).toEqual(['applied', 'replayed']);
+    if (concurrentA.status !== 'applied' && concurrentA.status !== 'replayed') {
+      throw new Error(`Expected concurrent replay, got ${concurrentA.status}`);
+    }
+    if (concurrentB.status !== 'applied' && concurrentB.status !== 'replayed') {
+      throw new Error(`Expected concurrent replay, got ${concurrentB.status}`);
+    }
+    expect(concurrentA.response).toEqual(concurrentB.response);
+    expect(await listFactoryDocuments(db, ownerId, replayTask.id)).toEqual({
+      status: 'ok',
+      documents: [concurrentA.response],
+      nextCursor: null,
+    });
+    expect(await contentStates(db, ownerId)).toHaveLength(contentBeforeConcurrentReplay + 1);
+  });
+
+  it('prefers create replay over later task edits and revalidates task scope inside writes', async () => {
+    const { store, objects } = memoryStore();
+    const ownerId = `doc-owner-${randomUUID()}`;
+    const { task } = await createTask(db, store, ownerId, prdDrivenWorkflow, ['A', 'B']);
+    const quickPin = await createConfigurationPin(db, store, ownerId, quickFixWorkflow);
+    const createKey = `replay-after-edit-${randomUUID()}`;
+    const createInput = {
+      name: 'contract.yaml',
+      unitId: 'A',
+      role: 'contract',
+      mediaType: 'application/yaml',
+      content: 'openapi: 3.1.0\ninfo:\n  title: Replayed contract\n',
+    };
+    const original = await appliedCreate(db, store, ownerId, task.id, createInput, createKey);
+
+    const repinned = await reviseFactoryTask(db, store, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `scope-edit-${randomUUID()}`,
+      input: {
+        expectedVersion: 1,
+        configurationId: quickPin.configurationId,
+        configurationRevisionId: quickPin.configurationRevisionId,
+        units: [{ id: 'B', description: 'Work unit B.' }],
+      },
+    });
+    expect(repinned.status).toBe('applied');
+
+    expect(
+      await createFactoryDocument(db, store, {
+        ownerId,
+        taskId: task.id,
+        idempotencyKey: createKey,
+        input: createInput,
+      })
+    ).toEqual({ status: 'replayed', response: original });
+    expect(
+      (
+        await createFactoryDocument(db, store, {
+          ownerId,
+          taskId: task.id,
+          idempotencyKey: createKey,
+          input: { ...createInput, content: 'Changed contract.' },
+        })
+      ).status
+    ).toBe('conflict');
+    expect(
+      (
+        await createFactoryDocument(db, store, {
+          ownerId,
+          taskId: task.id,
+          idempotencyKey: `fresh-after-edit-${randomUUID()}`,
+          input: createInput,
+        })
+      ).status
+    ).toBe('invalid_request');
+
+    let beforePutAction: (() => Promise<void>) | undefined;
+    const hookedStore: FactoryBlobStore = {
+      ...store,
+      put: async (key, text) => {
+        const action = beforePutAction;
+        beforePutAction = undefined;
+        if (action) await action();
+        await store.put(key, text);
+      },
+    };
+    const { task: raceTask } = await createTask(db, store, ownerId, prdDrivenWorkflow, ['A', 'B']);
+    beforePutAction = async () => {
+      const result = await reviseFactoryTask(db, store, {
+        ownerId,
+        taskId: raceTask.id,
+        idempotencyKey: `race-scope-edit-${randomUUID()}`,
+        input: {
+          expectedVersion: 1,
+          configurationId: quickPin.configurationId,
+          configurationRevisionId: quickPin.configurationRevisionId,
+          units: [{ id: 'B', description: 'Work unit B.' }],
+        },
+      });
+      expect(result.status).toBe('applied');
+    };
+    const racedCreate = await createFactoryDocument(db, hookedStore, {
+      ownerId,
+      taskId: raceTask.id,
+      idempotencyKey: `race-create-${randomUUID()}`,
+      input: { name: 'raced.txt', unitId: 'A', content: 'Stale unit scope.' },
+    });
+    expect(racedCreate.status).toBe('invalid_request');
+    expect(await listFactoryDocuments(db, ownerId, raceTask.id)).toEqual({
+      status: 'ok',
+      documents: [],
+      nextCursor: null,
+    });
+    expect([...objects.values()]).not.toContain('Stale unit scope.');
+
+    const { task: reviseTask } = await createTask(db, store, ownerId, prdDrivenWorkflow, ['A']);
+    const reviseDoc = await appliedCreate(db, store, ownerId, reviseTask.id, {
+      name: 'revise.md',
+      role: 'prd',
+      mediaType: 'text/markdown',
+      content: 'Original role content.',
+    });
+    beforePutAction = async () => {
+      const result = await reviseFactoryTask(db, store, {
+        ownerId,
+        taskId: reviseTask.id,
+        idempotencyKey: `race-role-edit-${randomUUID()}`,
+        input: {
+          expectedVersion: 1,
+          configurationId: quickPin.configurationId,
+          configurationRevisionId: quickPin.configurationRevisionId,
+        },
+      });
+      expect(result.status).toBe('applied');
+    };
+    const racedRevise = await reviseFactoryDocument(db, hookedStore, {
+      ownerId,
+      taskId: reviseTask.id,
+      documentId: reviseDoc.id,
+      idempotencyKey: `race-revise-${randomUUID()}`,
+      input: { expectedVersion: 1, content: 'Stale role content.' },
+    });
+    expect(racedRevise.status).toBe('invalid_request');
+    const unchanged = await getFactoryDocument(db, store, ownerId, reviseTask.id, reviseDoc.id);
+    expect(unchanged).toMatchObject({
+      version: 1,
+      content: 'Original role content.',
+    });
+    expect(unchanged?.revisions).toHaveLength(1);
+    expect([...objects.values()]).not.toContain('Stale role content.');
+    const contentRows = await contentStates(db, ownerId);
+    expect(contentRows.filter(row => row.state !== 'ready')).toEqual([]);
   });
 
   it('enforces per-unit and per-task document count limits including retired documents', async () => {

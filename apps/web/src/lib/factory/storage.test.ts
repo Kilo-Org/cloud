@@ -342,7 +342,7 @@ describe('Factory storage with real PostgreSQL', () => {
       condeferred: true,
     });
     expect(documentRevisionConstraint.rows[0]?.definition).toMatch(
-      /foreign key \(task_id, current_revision_id\) references factory\.document_revisions\(task_id, id\) deferrable initially deferred/i
+      /foreign key \(id, current_revision_id\) references factory\.document_revisions\(document_id, id\) deferrable initially deferred/i
     );
     await expect(
       migrateFactoryDatabase('postgres://user:secret@127.0.0.1/postgres')

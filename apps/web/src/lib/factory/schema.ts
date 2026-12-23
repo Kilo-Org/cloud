@@ -524,7 +524,7 @@ export const documentRevisions = factory.table(
       table.documentId,
       table.version
     ),
-    unique('factory_document_revisions_identity_unique').on(table.taskId, table.id),
+    unique('factory_document_revisions_document_identity_unique').on(table.documentId, table.id),
     index('factory_document_revisions_content_idx').on(table.contentId),
     foreignKey({
       columns: [table.taskId, table.documentId],

@@ -38,6 +38,7 @@ vi.mock('../../src/exchange/bot-runtime-authority', async importOriginal => {
 
 vi.mock('../../src/subjects/selected-sso', () => ({
   lockSelectedOrgAuthority: mocks.lockSelectedOrgAuthority,
+  assertMembershipAuthorityFence: async () => {},
   membershipAuthorityFenced: async () => false,
   authorityForBoundRow: (_orgId: string | null, answer: unknown) => answer,
   orgAuthorityIsMember: () => true,

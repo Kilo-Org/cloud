@@ -1,13 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { getTableName, type SQL, sql } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { UtsDb } from '../../src/db/client';
 import {
   authorizeBotRuntimeAuthority,
   botRuntimeSource,
   liveBotRuntimeLease,
 } from '../../src/exchange/bot-runtime-authority';
+import { failureResponse } from '../../src/oauth/errors';
 import type { OrgAuthority, OrgAuthorityAnswer } from '../../src/sso-authority/ports';
 
 const ORG = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -334,6 +335,154 @@ describe('liveBotRuntimeLease query shape', () => {
     await expect(liveBotRuntimeLease(tx, 'production', id, member('owner', 7))).resolves.toBeNull();
 
     expect(selectLogs).toHaveLength(1);
+  });
+});
+
+const LEASE = {
+  grantId: '00000000-0000-0000-0000-000000000000',
+  scope: LAUNCH_SCOPE,
+  issuedAt: ISSUED_AT,
+  deadline: '2026-01-02T04:04:05.000Z',
+};
+
+function expectRetryable503(error: unknown) {
+  expect(error).toMatchObject({
+    name: 'IdentityStoreError',
+    failure: 'retryable',
+    sqlState: '40001',
+  });
+  const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    const response = failureResponse(error, 'bot_runtime_issue');
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('2');
+    return response.json();
+  } finally {
+    spy.mockRestore();
+  }
+}
+
+describe('bot runtime authority fence failures are retryable', () => {
+  it('rejects with retryable 503 on shared subject advisory lock contention', async () => {
+    const grantId = randomUUID();
+    const id = randomUUID();
+    const sourceTx = makeTx({ source: orgSource(), locked: false });
+    const leaseTx = makeTx({
+      source: orgSource(),
+      lease: LEASE,
+      generation: 3,
+      locked: false,
+    });
+
+    const sourceError = await botRuntimeSource(
+      sourceTx.tx,
+      'production',
+      grantId,
+      LAUNCH_SCOPE,
+      member('owner', 7)
+    ).catch(error => error);
+    const leaseError = await liveBotRuntimeLease(
+      leaseTx.tx,
+      'production',
+      id,
+      member('owner', 7),
+      null,
+      'slack-bot'
+    ).catch(error => error);
+
+    await Promise.all([
+      expectRetryable503(sourceError).then(body =>
+        expect(body).toEqual({ error: 'temporarily_unavailable' })
+      ),
+      expectRetryable503(leaseError).then(body =>
+        expect(body).toEqual({ error: 'temporarily_unavailable' })
+      ),
+    ]);
+    expect(sourceTx.executeLogs.some(record => record.sql.includes('authority_holds'))).toBe(false);
+    expect(leaseTx.executeLogs.some(record => record.sql.includes('authority_holds'))).toBe(false);
+  });
+
+  it('rejects with retryable 503 on authority version skew from a newer subject operation', async () => {
+    const grantId = randomUUID();
+    const id = randomUUID();
+    const skewed = (sqlText: string, params: unknown[]) =>
+      sqlText.includes('subject_operations') && params.includes('7');
+    const sourceTx = makeTx({ source: orgSource(), fenced: skewed });
+    const leaseTx = makeTx({ source: orgSource(), lease: LEASE, generation: 3, fenced: skewed });
+
+    const sourceError = await botRuntimeSource(
+      sourceTx.tx,
+      'production',
+      grantId,
+      LAUNCH_SCOPE,
+      member('owner', 7)
+    ).catch(error => error);
+    const leaseError = await liveBotRuntimeLease(
+      leaseTx.tx,
+      'production',
+      id,
+      member('owner', 7),
+      null,
+      'slack-bot'
+    ).catch(error => error);
+
+    await Promise.all([
+      expectRetryable503(sourceError).then(body =>
+        expect(body).toEqual({ error: 'temporarily_unavailable' })
+      ),
+      expectRetryable503(leaseError).then(body =>
+        expect(body).toEqual({ error: 'temporarily_unavailable' })
+      ),
+    ]);
+  });
+
+  it('rejects with retryable 503 while a prepared authority hold fences the subject', async () => {
+    const grantId = randomUUID();
+    const id = randomUUID();
+    const held = (sqlText: string) => sqlText.includes('authority_holds');
+    const sourceTx = makeTx({ source: orgSource(), fenced: held });
+    const leaseTx = makeTx({ source: orgSource(), lease: LEASE, generation: 3, fenced: held });
+
+    const sourceError = await botRuntimeSource(
+      sourceTx.tx,
+      'production',
+      grantId,
+      LAUNCH_SCOPE,
+      member('owner', 7)
+    ).catch(error => error);
+    const leaseError = await liveBotRuntimeLease(
+      leaseTx.tx,
+      'production',
+      id,
+      member('owner', 7),
+      null,
+      'slack-bot'
+    ).catch(error => error);
+
+    await Promise.all([
+      expectRetryable503(sourceError).then(body =>
+        expect(body).toEqual({ error: 'temporarily_unavailable' })
+      ),
+      expectRetryable503(leaseError).then(body =>
+        expect(body).toEqual({ error: 'temporarily_unavailable' })
+      ),
+    ]);
+  });
+
+  it('keeps terminal authorization failures as null invalid_grant without probing authority state', async () => {
+    const grantId = randomUUID();
+    const sourceTx = makeTx({ source: orgSource(), fenced: () => true });
+
+    await expect(
+      botRuntimeSource(
+        sourceTx.tx,
+        'production',
+        grantId,
+        'cloud-agent-next:github.session.launch',
+        member('owner', 7)
+      )
+    ).resolves.toBeNull();
+    expect(sourceTx.executeLogs).toHaveLength(0);
   });
 });
 

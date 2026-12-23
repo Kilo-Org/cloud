@@ -390,6 +390,8 @@ exports[`privileged inventory covers discovered tRPC procedures the guarded proc
   "admin.userDataExports.list query [admin] -> trpc.admin.userDataExports",
   "admin.userDataExports.redispatch mutation [admin] -> trpc.admin.userDataExports",
   "admin.userDataExports.summary query [admin] -> trpc.admin.userDataExports",
+  "admin.userDeletionQueue.attentionGroups query [admin] -> trpc.admin.userDeletionQueue",
+  "admin.userDeletionQueue.bulkRetryTasks mutation [admin] -> trpc.admin.userDeletionQueue",
   "admin.userDeletionQueue.cancel mutation [admin] -> trpc.admin.userDeletionQueue",
   "admin.userDeletionQueue.deleteSubstackCredential mutation [admin] -> trpc.admin.userDeletionQueue",
   "admin.userDeletionQueue.detail query [admin] -> trpc.admin.userDeletionQueue",

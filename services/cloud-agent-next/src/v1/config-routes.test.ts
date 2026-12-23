@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Context } from 'hono';
+import { TRPCError } from '@trpc/server';
 import type * as ProfileModule from '@kilocode/cloud-agent-profile';
 import type * as OperationLedgerModule from '@kilocode/db/operation-ledger';
 import type * as ConfigSupportModule from './config-support.js';
@@ -145,6 +146,78 @@ function ledgerRow(canonicalResult: Record<string, unknown>) {
     id: '00000000-0000-4000-8000-0000000000d1',
     expires_at: '2026-12-19T00:00:00.000Z',
     canonical_result: canonicalResult,
+  };
+}
+
+type RaceLedgerRow = {
+  id: string;
+  expires_at: string;
+  status: 'admitted' | 'completed' | 'failed';
+  canonical_result: Record<string, unknown>;
+  claimToken: string;
+};
+
+function installRaceLedger() {
+  let row: RaceLedgerRow | null = null;
+  admitOperation.mockReset();
+  settleOperation.mockReset();
+  admitOperation.mockImplementation(
+    async (
+      _database: unknown,
+      input: { claimToken?: string; initialCanonicalResult?: Record<string, unknown> }
+    ) => {
+      const claimToken = input.claimToken ?? '';
+      if (row === null) {
+        row = {
+          id: ledgerRow({}).id,
+          expires_at: '2030-01-01T00:00:00.000Z',
+          status: 'admitted',
+          canonical_result: { ...(input.initialCanonicalResult ?? {}), _claimToken: claimToken },
+          claimToken,
+        };
+        return { admission: 'admitted' as const, row };
+      }
+      if (row.status === 'completed') {
+        return { admission: 'duplicate_settled' as const, row };
+      }
+      row.status = 'admitted';
+      row.claimToken = claimToken;
+      row.canonical_result = { ...row.canonical_result, _claimToken: claimToken };
+      return { admission: 'takeover' as const, row };
+    }
+  );
+  settleOperation.mockImplementation(
+    async (
+      _database: unknown,
+      input: {
+        expectedClaimToken?: string;
+        status: 'completed' | 'failed';
+        canonicalResult?: Record<string, unknown>;
+      }
+    ) => {
+      if (
+        row === null ||
+        row.status !== 'admitted' ||
+        input.expectedClaimToken !== row.claimToken
+      ) {
+        return { settled: false, row };
+      }
+      row.status = input.status;
+      if (input.canonicalResult !== undefined) {
+        row.canonical_result = { ...row.canonical_result, ...input.canonicalResult };
+      }
+      return { settled: true, row };
+    }
+  );
+  return {
+    status: () => row?.status,
+    takeoverToken: () =>
+      (admitOperation.mock.calls[1]?.[1] as { claimToken?: string } | undefined)?.claimToken,
+    settlesForToken: (token: string | undefined) =>
+      settleOperation.mock.calls
+        .map(call => call[1] as { expectedClaimToken?: string; status: string })
+        .filter(input => input.expectedClaimToken === token)
+        .map(input => input.status),
   };
 }
 
@@ -1286,6 +1359,350 @@ describe('idempotent configuration creates', () => {
       body: profileResponse,
       resourceId: profileResponse.id,
     });
+  });
+});
+
+describe('idempotent create takeover races', () => {
+  const environmentReference = {
+    environmentId: environmentResponse.id,
+    owner: { type: 'user' as const, id: 'user-1' },
+    configurationRevision: 2,
+    repository: { platform: 'github' as const, repoFullName: 'o/r' },
+  };
+
+  function raceContext(path: 'environments' | 'profiles', key = 'race-key') {
+    return context(
+      `https://x.test/v1/${path}`,
+      {},
+      personal,
+      path === 'environments' ? createBody : { name: 'default' },
+      {},
+      { 'idempotency-key': key }
+    );
+  }
+
+  function useActualIdempotency() {
+    claimIdempotency.mockImplementation((env: unknown, request: unknown) =>
+      claimIdempotencyActual(env as never, request as never)
+    );
+  }
+
+  function uniqueKeyError() {
+    return Object.assign(new Error('duplicate key'), { code: '23505' });
+  }
+
+  function setupEnvironmentRace() {
+    const ledger = installRaceLedger();
+    useActualIdempotency();
+    const committed = new Map<string, typeof environmentReference>();
+    profile.readEnvironmentReference.mockImplementation(
+      async (_database: unknown, id: string) => committed.get(id) ?? null
+    );
+    profile.createEnvironment.mockReset();
+    const originalGate = deferred<void>();
+    const takeoverGate = deferred<void>();
+    const originalStarted = deferred<string>();
+    const takeoverStarted = deferred<string>();
+    const commitRow = (id: string) => {
+      if (committed.has(id)) throw uniqueKeyError();
+      committed.set(id, { ...environmentReference, environmentId: id });
+      return { id };
+    };
+    profile.createEnvironment
+      .mockImplementationOnce(async (_tx: unknown, _enc: unknown, input: { id?: string }) => {
+        const id = input.id ?? '';
+        originalStarted.resolve(id);
+        await originalGate.promise;
+        return commitRow(id);
+      })
+      .mockImplementationOnce(async (_tx: unknown, _enc: unknown, input: { id?: string }) => {
+        const id = input.id ?? '';
+        takeoverStarted.resolve(id);
+        await takeoverGate.promise;
+        return commitRow(id);
+      });
+    return { ledger, originalGate, takeoverGate, originalStarted, takeoverStarted };
+  }
+
+  function setupProfileRace(options: { remainingSlots?: number } = {}) {
+    const ledger = installRaceLedger();
+    useActualIdempotency();
+    const committed = new Set<string>();
+    let remainingSlots = options.remainingSlots ?? Number.POSITIVE_INFINITY;
+    profile.profileExistsForOwner.mockImplementation(
+      async (_database: unknown, id: string, owner: { type: string; id: string }) =>
+        committed.has(id) && owner.type === 'user' && owner.id === 'user-1'
+    );
+    profile.createProfileWithContent.mockReset();
+    const originalGate = deferred<void>();
+    const takeoverGate = deferred<void>();
+    const originalStarted = deferred<string>();
+    const takeoverStarted = deferred<string>();
+    const commitRow = (id: string) => {
+      if (remainingSlots <= 0) {
+        throw new TRPCError({ code: 'PRECONDITION_FAILED', message: 'Profile limit reached' });
+      }
+      if (committed.has(id)) throw uniqueKeyError();
+      remainingSlots -= 1;
+      committed.add(id);
+      return { id };
+    };
+    profile.createProfileWithContent
+      .mockImplementationOnce(
+        async (
+          _db: unknown,
+          _enc: unknown,
+          _owner: unknown,
+          _userId: unknown,
+          input: { id?: string }
+        ) => {
+          const id = input.id ?? '';
+          originalStarted.resolve(id);
+          await originalGate.promise;
+          return commitRow(id);
+        }
+      )
+      .mockImplementationOnce(
+        async (
+          _db: unknown,
+          _enc: unknown,
+          _owner: unknown,
+          _userId: unknown,
+          input: { id?: string }
+        ) => {
+          const id = input.id ?? '';
+          takeoverStarted.resolve(id);
+          await takeoverGate.promise;
+          return commitRow(id);
+        }
+      );
+    return { ledger, originalGate, takeoverGate, originalStarted, takeoverStarted };
+  }
+
+  it('recovers a takeover environment create when the original commits after the pre-insert check', async () => {
+    const { ledger, originalGate, takeoverGate, originalStarted, takeoverStarted } =
+      setupEnvironmentRace();
+
+    const original = environmentHandlers['POST /v1/environments'](raceContext('environments'));
+    const originalId = await originalStarted.promise;
+    const takeover = environmentHandlers['POST /v1/environments'](raceContext('environments'));
+    const takeoverId = await takeoverStarted.promise;
+    expect(takeoverId).toBe(originalId);
+
+    originalGate.resolve(undefined);
+    const originalError = await failure(original);
+    expect(originalError.status).toBe(409);
+    expect(originalError.code).toBe('idempotency_in_progress');
+    expect(originalError.options.retryable).toBe(true);
+
+    takeoverGate.resolve(undefined);
+    const response = await takeover;
+    expect(response.status).toBe(201);
+    expect(response.headers.get('location')).toBe(`/v1/environments/${originalId}`);
+    expect(await response.json()).toEqual({ id: originalId });
+    expect(ledger.status()).toBe('completed');
+    expect(ledger.settlesForToken(ledger.takeoverToken())).toEqual(['completed']);
+
+    const retry = await environmentHandlers['POST /v1/environments'](raceContext('environments'));
+    expect(retry.status).toBe(201);
+    expect(retry.headers.get('idempotent-replayed')).toBe('true');
+    expect(retry.headers.get('location')).toBe(`/v1/environments/${originalId}`);
+    expect(await retry.json()).toEqual({ id: originalId });
+  });
+
+  it('returns retryable in-progress for a stale environment attempt after takeover commits', async () => {
+    const { ledger, originalGate, takeoverGate, originalStarted, takeoverStarted } =
+      setupEnvironmentRace();
+
+    const original = environmentHandlers['POST /v1/environments'](raceContext('environments'));
+    const originalId = await originalStarted.promise;
+    const takeover = environmentHandlers['POST /v1/environments'](raceContext('environments'));
+    const takeoverId = await takeoverStarted.promise;
+    expect(takeoverId).toBe(originalId);
+
+    takeoverGate.resolve(undefined);
+    const response = await takeover;
+    expect(response.status).toBe(201);
+    expect(response.headers.get('location')).toBe(`/v1/environments/${originalId}`);
+    expect(await response.json()).toEqual({ id: originalId });
+    expect(ledger.status()).toBe('completed');
+    expect(ledger.settlesForToken(ledger.takeoverToken())).toEqual(['completed']);
+
+    originalGate.resolve(undefined);
+    const originalError = await failure(original);
+    expect(originalError.status).toBe(409);
+    expect(originalError.code).toBe('idempotency_in_progress');
+    expect(originalError.options.retryable).toBe(true);
+    expect(ledger.status()).toBe('completed');
+
+    const retry = await environmentHandlers['POST /v1/environments'](raceContext('environments'));
+    expect(retry.status).toBe(201);
+    expect(retry.headers.get('idempotent-replayed')).toBe('true');
+    expect(retry.headers.get('location')).toBe(`/v1/environments/${originalId}`);
+    expect(await retry.json()).toEqual({ id: originalId });
+  });
+
+  it('keeps a genuine environment duplicate conflict and fails the claim', async () => {
+    const complete = vi.fn().mockResolvedValue(undefined);
+    const fail = vi.fn().mockResolvedValue(undefined);
+    claimIdempotency.mockResolvedValue({
+      kind: 'fresh',
+      resourceId: environmentResponse.id,
+      isNew: false,
+      complete,
+      fail,
+    });
+    profile.readEnvironmentReference.mockResolvedValue(null);
+    profile.createEnvironment.mockReset();
+    profile.createEnvironment.mockRejectedValue(uniqueKeyError());
+
+    const error = await failure(
+      environmentHandlers['POST /v1/environments'](raceContext('environments'))
+    );
+    expect(error.status).toBe(409);
+    expect(error.code).toBe('environment_exists');
+    expect(complete).not.toHaveBeenCalled();
+    expect(fail).toHaveBeenCalledTimes(1);
+  });
+
+  it('recovers a takeover profile create when the original commits after the pre-insert check', async () => {
+    const { ledger, originalGate, takeoverGate, originalStarted, takeoverStarted } =
+      setupProfileRace();
+
+    const original = profileHandlers['POST /v1/profiles'](raceContext('profiles'));
+    const originalId = await originalStarted.promise;
+    const takeover = profileHandlers['POST /v1/profiles'](raceContext('profiles'));
+    const takeoverId = await takeoverStarted.promise;
+    expect(takeoverId).toBe(originalId);
+
+    originalGate.resolve(undefined);
+    const originalError = await failure(original);
+    expect(originalError.status).toBe(409);
+    expect(originalError.code).toBe('idempotency_in_progress');
+    expect(originalError.options.retryable).toBe(true);
+
+    takeoverGate.resolve(undefined);
+    const response = await takeover;
+    expect(response.status).toBe(201);
+    expect(response.headers.get('location')).toBe(`/v1/profiles/${originalId}`);
+    expect(await response.json()).toEqual({ id: originalId });
+    expect(ledger.status()).toBe('completed');
+    expect(ledger.settlesForToken(ledger.takeoverToken())).toEqual(['completed']);
+
+    const retry = await profileHandlers['POST /v1/profiles'](raceContext('profiles'));
+    expect(retry.status).toBe(201);
+    expect(retry.headers.get('idempotent-replayed')).toBe('true');
+    expect(retry.headers.get('location')).toBe(`/v1/profiles/${originalId}`);
+    expect(await retry.json()).toEqual({ id: originalId });
+  });
+
+  it('returns retryable in-progress for a stale profile attempt after takeover commits', async () => {
+    const { ledger, originalGate, takeoverGate, originalStarted, takeoverStarted } =
+      setupProfileRace();
+
+    const original = profileHandlers['POST /v1/profiles'](raceContext('profiles'));
+    const originalId = await originalStarted.promise;
+    const takeover = profileHandlers['POST /v1/profiles'](raceContext('profiles'));
+    const takeoverId = await takeoverStarted.promise;
+    expect(takeoverId).toBe(originalId);
+
+    takeoverGate.resolve(undefined);
+    const response = await takeover;
+    expect(response.status).toBe(201);
+    expect(response.headers.get('location')).toBe(`/v1/profiles/${originalId}`);
+    expect(await response.json()).toEqual({ id: originalId });
+    expect(ledger.status()).toBe('completed');
+    expect(ledger.settlesForToken(ledger.takeoverToken())).toEqual(['completed']);
+
+    originalGate.resolve(undefined);
+    const originalError = await failure(original);
+    expect(originalError.status).toBe(409);
+    expect(originalError.code).toBe('idempotency_in_progress');
+    expect(originalError.options.retryable).toBe(true);
+    expect(ledger.status()).toBe('completed');
+
+    const retry = await profileHandlers['POST /v1/profiles'](raceContext('profiles'));
+    expect(retry.status).toBe(201);
+    expect(retry.headers.get('idempotent-replayed')).toBe('true');
+    expect(retry.headers.get('location')).toBe(`/v1/profiles/${originalId}`);
+    expect(await retry.json()).toEqual({ id: originalId });
+  });
+
+  it('recovers a takeover profile create refused at the owner profile cap', async () => {
+    const { ledger, originalGate, takeoverGate, originalStarted, takeoverStarted } =
+      setupProfileRace({ remainingSlots: 1 });
+
+    const original = profileHandlers['POST /v1/profiles'](raceContext('profiles'));
+    const originalId = await originalStarted.promise;
+    const takeover = profileHandlers['POST /v1/profiles'](raceContext('profiles'));
+    const takeoverId = await takeoverStarted.promise;
+    expect(takeoverId).toBe(originalId);
+
+    originalGate.resolve(undefined);
+    const originalError = await failure(original);
+    expect(originalError.status).toBe(409);
+    expect(originalError.code).toBe('idempotency_in_progress');
+    expect(originalError.options.retryable).toBe(true);
+
+    takeoverGate.resolve(undefined);
+    const response = await takeover;
+    expect(response.status).toBe(201);
+    expect(response.headers.get('location')).toBe(`/v1/profiles/${originalId}`);
+    expect(await response.json()).toEqual({ id: originalId });
+    expect(ledger.status()).toBe('completed');
+    expect(ledger.settlesForToken(ledger.takeoverToken())).toEqual(['completed']);
+
+    const retry = await profileHandlers['POST /v1/profiles'](raceContext('profiles'));
+    expect(retry.status).toBe(201);
+    expect(retry.headers.get('idempotent-replayed')).toBe('true');
+    expect(retry.headers.get('location')).toBe(`/v1/profiles/${originalId}`);
+    expect(await retry.json()).toEqual({ id: originalId });
+  });
+
+  it('keeps a genuine profile duplicate conflict and fails the claim', async () => {
+    const complete = vi.fn().mockResolvedValue(undefined);
+    const fail = vi.fn().mockResolvedValue(undefined);
+    claimIdempotency.mockResolvedValue({
+      kind: 'fresh',
+      resourceId: profileResponse.id,
+      isNew: false,
+      complete,
+      fail,
+    });
+    profile.profileExistsForOwner.mockResolvedValue(false);
+    profile.createProfileWithContent.mockReset();
+    profile.createProfileWithContent.mockRejectedValue(
+      Object.assign(new Error('duplicate key'), { code: '23505' })
+    );
+
+    const error = await failure(profileHandlers['POST /v1/profiles'](raceContext('profiles')));
+    expect(error.status).toBe(409);
+    expect(error.code).toBe('profile_exists');
+    expect(complete).not.toHaveBeenCalled();
+    expect(fail).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a genuine profile cap refusal and fails the claim', async () => {
+    const complete = vi.fn().mockResolvedValue(undefined);
+    const fail = vi.fn().mockResolvedValue(undefined);
+    claimIdempotency.mockResolvedValue({
+      kind: 'fresh',
+      resourceId: profileResponse.id,
+      isNew: false,
+      complete,
+      fail,
+    });
+    profile.profileExistsForOwner.mockResolvedValue(false);
+    profile.createProfileWithContent.mockReset();
+    profile.createProfileWithContent.mockRejectedValue(
+      new TRPCError({ code: 'PRECONDITION_FAILED', message: 'Profile limit reached' })
+    );
+
+    const error = await failure(profileHandlers['POST /v1/profiles'](raceContext('profiles')));
+    expect(error.status).toBe(409);
+    expect(error.code).toBe('precondition_failed');
+    expect(complete).not.toHaveBeenCalled();
+    expect(fail).toHaveBeenCalledTimes(1);
   });
 });
 

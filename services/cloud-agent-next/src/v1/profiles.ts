@@ -74,6 +74,15 @@ function isNotFound(error: unknown): boolean {
   return isTrpcNotFound(error);
 }
 
+/** The shared profile service reports an owner profile cap refusal as PRECONDITION_FAILED. */
+function isPreconditionFailed(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    error.name === 'TRPCError' &&
+    (error as { code?: unknown }).code === 'PRECONDITION_FAILED'
+  );
+}
+
 /** `getProfile` checks ownership and reports another owner's profile as missing. */
 function mapProfileReadFailure(error: unknown): never {
   if (isTrpcNotFound(error)) throw notFound('No such profile');
@@ -165,18 +174,37 @@ export const profileHandlers = {
           variable => variable.isSecret || variable.networkSecret !== undefined
         )
       );
-      const created = await createProfileWithContent(
+      const settled = await createProfileWithContent(
         database,
         encryption,
         owner,
         auth.principal.userId,
         { ...body, id: claim.resourceId }
-      ).catch(error => {
-        if (uniqueViolation(error)) {
-          throw conflict('profile_exists', 'A profile with this name already exists');
+      ).then(
+        created => ({ kind: 'created' as const, created }),
+        async (error: unknown) => {
+          const duplicate = uniqueViolation(error);
+          if (!duplicate && !isPreconditionFailed(error)) mapConfigServiceFailure(error);
+          // The original attempt may have committed the claimed profile after this takeover's
+          // pre-insert check, filling the owner's last profile slot.
+          const exists = await profileExistsForOwner(database, claim.resourceId, owner);
+          if (!exists) {
+            if (duplicate) {
+              throw conflict('profile_exists', 'A profile with this name already exists');
+            }
+            mapConfigServiceFailure(error);
+          }
+          return { kind: 'recovered' as const };
         }
-        mapConfigServiceFailure(error);
-      });
+      );
+      if (settled.kind === 'recovered') {
+        const createdBody = { id: claim.resourceId };
+        await claim.complete({ status: 201, body: createdBody, resourceId: claim.resourceId });
+        return json(createdBody, 201, {
+          location: `/v1/profiles/${claim.resourceId}`,
+        });
+      }
+      const created = settled.created;
       await claim.complete({ status: 201, body: created, resourceId: created.id });
       return json(createProfileResponseSchema.parse(created), 201, {
         location: `/v1/profiles/${created.id}`,

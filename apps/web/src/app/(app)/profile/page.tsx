@@ -43,8 +43,50 @@ import {
   getSandboxCredentialAccess,
 } from '@kilocode/web-shared/lib/uts-bff/credential-management';
 import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
+import * as Sentry from '@sentry/nextjs';
+import { dehydrate, HydrationBoundary, QueryClient } from '@tanstack/react-query';
+import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
+import { TRPCError } from '@trpc/server';
+import { rootRouter } from '@/routers/root-router';
+import { isStripeSubscriptionEnded } from '@kilocode/web-shared/lib/kilo-pass/stripe-subscription-status';
 
 export const metadata = { itunes: smartAppBannerItunes('/profile') };
+
+const KILO_PASS_PREFETCH_TIMEOUT_MS = 1500;
+
+function reportKiloPassPrefetchError(error: unknown) {
+  if (
+    error instanceof TRPCError &&
+    (error.code === 'UNAUTHORIZED' ||
+      error.code === 'FORBIDDEN' ||
+      error.code === 'SERVICE_UNAVAILABLE')
+  ) {
+    return;
+  }
+  Sentry.captureException(error);
+}
+
+async function prefetchKiloPass(
+  queryClient: QueryClient,
+  user: Awaited<ReturnType<typeof userOrRedirect>>,
+  isPastDeadline: () => boolean
+): Promise<void> {
+  try {
+    const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx: { user }, queryClient });
+    const state = await queryClient.fetchQuery(trpc.kiloPass.getState.queryOptions());
+    if (isPastDeadline()) return;
+    const subscription = state.subscription;
+    const hasActiveSubscription =
+      subscription != null && !isStripeSubscriptionEnded(subscription.status);
+    if (!hasActiveSubscription) {
+      await queryClient
+        .fetchQuery(trpc.kiloPass.getAverageMonthlyUsageLast3Months.queryOptions())
+        .catch(reportKiloPassPrefetchError);
+    }
+  } catch (error) {
+    reportKiloPassPrefetchError(error);
+  }
+}
 
 export default async function ProfilePage({ searchParams }: AppPageProps) {
   // Read request-scoped cookies, headers and search params before any async I/O so the render
@@ -64,6 +106,20 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
   });
   const user = await userOrRedirect(auth, '/users/sign_in', { requestHeaders });
 
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const prefetchDeadlineAt = Date.now() + KILO_PASS_PREFETCH_TIMEOUT_MS;
+  let prefetchTimedOut = false;
+  let prefetchTimer: ReturnType<typeof setTimeout> | undefined;
+  const kiloPassPrefetch = Promise.race([
+    prefetchKiloPass(queryClient, user, () => prefetchTimedOut || Date.now() >= prefetchDeadlineAt),
+    new Promise<void>(resolve => {
+      prefetchTimer = setTimeout(() => {
+        prefetchTimedOut = true;
+        resolve();
+      }, KILO_PASS_PREFETCH_TIMEOUT_MS);
+    }),
+  ]).finally(() => clearTimeout(prefetchTimer));
+
   const [
     sessionRef,
     sandboxAccess,
@@ -82,6 +138,7 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
     getOAuthDisplayNames(user.id),
     getUserOrganizationsWithSeats(user.id),
     getContributorChampionProfileBadgeForUser({ userId: user.id }),
+    kiloPassPrefetch,
   ]);
   const githubOAuthDisplayName = oauthDisplayNames.get('github') ?? null;
   const hasPaid = paymentsSummary.payments_count > 0;
@@ -120,7 +177,9 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
         </Card>
       </div>
 
-      <ProfileKiloPassSection />
+      <HydrationBoundary state={dehydrate(queryClient)}>
+        <ProfileKiloPassSection />
+      </HydrationBoundary>
 
       <ProfileOrganizationsSection orgs={orgs} />
 

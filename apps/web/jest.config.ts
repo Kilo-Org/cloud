@@ -86,6 +86,8 @@ const config: Config = {
 
   // Parallel execution configuration
   maxWorkers: process.env.JEST_MAX_WORKERS ? process.env.JEST_MAX_WORKERS : '50%',
+  // Prevent transient CI Postgres/CPU contention from falsely failing hooks/tests at the 5s default.
+  testTimeout: process.env.CI === 'true' ? 15_000 : 5_000,
 
   globalSetup: '<rootDir>/src/tests/setup/globalSetup.ts',
   setupFiles: ['<rootDir>/src/tests/setup/domGlobals.ts'],

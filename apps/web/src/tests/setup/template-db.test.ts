@@ -1,5 +1,10 @@
 import type { TemplateAdminClient } from './template-db';
-import { cloneWorkerDatabase, templateDbNameFor } from './template-db';
+import {
+  cloneWorkerDatabase,
+  isLoopbackPostgresUrl,
+  templateDbNameFor,
+  tuneEphemeralCiPostgres,
+} from './template-db';
 
 function createAdminClient(createImpl: (sql: string) => Promise<unknown>) {
   const query = jest.fn((sql: string) => {
@@ -121,5 +126,53 @@ describe('cloneWorkerDatabase', () => {
       })
     ).rejects.toThrow(/after 3 attempts.*SQLSTATE 55006/);
     expect(createImpl).toHaveBeenCalledTimes(3);
+  });
+});
+
+function postgresUrl(host: string): string {
+  const scheme = 'postgresql:';
+  return `${scheme}//${host}:5432/postgres`;
+}
+
+describe('tuneEphemeralCiPostgres', () => {
+  it('recognizes loopback postgres URLs and rejects remote hosts', () => {
+    expect(isLoopbackPostgresUrl(postgresUrl('127.0.0.1'))).toBe(true);
+    expect(isLoopbackPostgresUrl(postgresUrl('[::1]'))).toBe(true);
+    expect(isLoopbackPostgresUrl(postgresUrl('db.example.test'))).toBe(false);
+    expect(isLoopbackPostgresUrl('not-a-url')).toBe(false);
+  });
+
+  it('applies non-durable settings only inside GitHub Actions on loopback', async () => {
+    const { adminClient, query } = createAdminClient(() => Promise.resolve());
+    const applied = await tuneEphemeralCiPostgres(adminClient, postgresUrl('127.0.0.1'), {
+      CI: 'true',
+      GITHUB_ACTIONS: 'true',
+    });
+    expect(applied).toBe(true);
+    expect(query.mock.calls.map(([sql]) => sql)).toEqual([
+      'ALTER SYSTEM SET fsync = off',
+      'ALTER SYSTEM SET synchronous_commit = off',
+      'ALTER SYSTEM SET full_page_writes = off',
+      'ALTER SYSTEM SET autovacuum = off',
+      "ALTER SYSTEM SET checkpoint_timeout = '30min'",
+      'SELECT pg_reload_conf()',
+    ]);
+  });
+
+  it('is a no-op outside GitHub Actions (including local CI=true) or for non-loopback hosts', async () => {
+    const { adminClient, query } = createAdminClient(() => Promise.resolve());
+    expect(await tuneEphemeralCiPostgres(adminClient, postgresUrl('127.0.0.1'), {})).toBe(false);
+    expect(
+      await tuneEphemeralCiPostgres(adminClient, postgresUrl('127.0.0.1'), {
+        CI: 'true',
+      })
+    ).toBe(false);
+    expect(
+      await tuneEphemeralCiPostgres(adminClient, postgresUrl('db.example.test'), {
+        CI: 'true',
+        GITHUB_ACTIONS: 'true',
+      })
+    ).toBe(false);
+    expect(query).not.toHaveBeenCalled();
   });
 });

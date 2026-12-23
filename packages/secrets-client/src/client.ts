@@ -234,15 +234,14 @@ export function createSecrets(transport: BundleTransport, options: SecretsOption
   }
 
   function succeed(attempt: Attempt, bundle: CachedBundle, generation: number): void {
-    if (
-      generation < identityGeneration ||
-      generation < suspendedGeneration ||
-      (generation === suspendedGeneration && attempt.id < suspendedAttemptId)
-    ) {
+    if (generation < identityGeneration) {
       releaseRunningSlot(attempt);
       return;
     }
-    if (isOlderThanAuthoritative(attempt, generation)) {
+    const olderThanSuspended =
+      generation < suspendedGeneration ||
+      (generation === suspendedGeneration && attempt.id < suspendedAttemptId);
+    if (olderThanSuspended || isOlderThanAuthoritative(attempt, generation)) {
       releaseRunningSlot(attempt);
       // An older overlapping attempt landed after a newer one confirmed a different ETag
       // (for example `not_modified` for the pre-rotation bundle). The newer answer is stale:

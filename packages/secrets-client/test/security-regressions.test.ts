@@ -787,4 +787,72 @@ describe('HTTP 401/403 handling', () => {
       await Promise.allSettled(attempt3Settled);
     }
   });
+
+  it('disputes a not_modified bundle when an older attempt below the suspended watermark lands a rotated ETag', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-13T00:00:00Z'));
+    const attempt2Answer = Promise.withResolvers<BundleResult>();
+    const attempt3Suspend = Promise.withResolvers<void>();
+    const attempt3Answer = Promise.withResolvers<BundleResult>();
+    let calls = 0;
+
+    const transport: BundleTransport = async (_request, hooks) => {
+      calls += 1;
+      if (calls === 1) return okBundle('"0123456789abcdef"', 'one');
+      if (calls === 2) return await attempt2Answer.promise;
+      if (calls === 3) {
+        hooks?.onSuspendBundle?.();
+        attempt3Suspend.resolve();
+        return await attempt3Answer.promise;
+      }
+      return okBundle('"fedcba9876543210"', 'rotated');
+    };
+
+    const secrets = createSecrets(transport);
+    const attempt2Settled: Promise<unknown>[] = [];
+    const attempt3Settled: Promise<unknown>[] = [];
+
+    try {
+      await expect(secrets.get('FOO')).resolves.toBe('one');
+      // Start attempt 2 (id=2), time out + back off so attempt 3 (id=3) starts.
+      vi.setSystemTime(Date.now() + 241_000);
+      await expect(
+        secrets.get('FOO', { waitUntil: p => void attempt2Settled.push(p) })
+      ).resolves.toBe('one');
+      vi.setSystemTime(Date.now() + 5_000);
+      await expect(secrets.get('FOO')).resolves.toBe('one');
+      vi.setSystemTime(Date.now() + 6_000);
+      await expect(
+        secrets.get('FOO', { waitUntil: p => void attempt3Settled.push(p) })
+      ).resolves.toBe('one');
+      await attempt3Suspend.promise;
+
+      // Attempt 3 confirms the pre-rotation ETag via not_modified (sets suspendedAttemptId=3).
+      attempt3Answer.resolve({
+        status: 'not_modified',
+        etag: '"0123456789abcdef"',
+        stale: false,
+        fetchedAt: '2026-12-13T00:00:00.000Z',
+      });
+      await attempt3Settled[0];
+      await expect(secrets.get('FOO')).resolves.toBe('one');
+      expect(calls).toBe(3);
+
+      // Older attempt 2 (id=2 < suspendedAttemptId=3) lands a rotated ETag: must dispute the held
+      // not_modified copy so the very next read revalidates instead of serving it fresh.
+      attempt2Answer.resolve(okBundle('"fedcba9876543210"', 'rotated'));
+      await attempt2Settled[0];
+      await expect(secrets.get('FOO')).resolves.toBe('rotated');
+      expect(calls).toBe(4);
+    } finally {
+      attempt2Answer.resolve(okBundle('"fedcba9876543210"', 'rotated'));
+      attempt3Answer.resolve({
+        status: 'not_modified',
+        etag: '"0123456789abcdef"',
+        stale: false,
+        fetchedAt: '2026-12-13T00:00:00.000Z',
+      });
+      await Promise.allSettled([...attempt2Settled, ...attempt3Settled]);
+    }
+  });
 });

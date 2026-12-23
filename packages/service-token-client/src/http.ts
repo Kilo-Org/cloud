@@ -130,8 +130,8 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Held
   const rejectedTokens = new Map<string, { generation: number; confirmedDrop: boolean }>();
   /**
    * Active `invalidate(token)` promises per token so concurrent calls wait for all active
-   * evictions instead of reusing a rejected token. Bounded by `MAX_REJECTED_TOKENS` and expired at
-   * each call's deadline so a hanging `invalidate()` cannot leak or stall later attempts forever.
+   * evictions instead of reusing a rejected token. Each entry expires at its call's deadline so a
+   * hanging `invalidate()` cannot leak or stall later attempts forever.
    */
   const inFlightInvalidations = new Map<string, Set<Promise<void>>>();
   const sourceInvalidate = identity.invalidate;
@@ -147,13 +147,10 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Held
     if (sourceInvalidate === undefined) return identity;
     return Object.assign(() => identity(), {
       invalidate: async (token: string) => {
+        const myRecord = rejectedTokens.get(token);
         const pending = Promise.withResolvers<void>();
         let active = inFlightInvalidations.get(token);
         if (active === undefined) {
-          if (inFlightInvalidations.size >= MAX_REJECTED_TOKENS) {
-            const oldest = inFlightInvalidations.keys().next().value;
-            if (oldest !== undefined) inFlightInvalidations.delete(oldest);
-          }
           active = new Set();
           inFlightInvalidations.set(token, active);
         }
@@ -167,17 +164,17 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Held
         expiry.signal.addEventListener('abort', release, { once: true });
         try {
           const dropped = await sourceInvalidate.call(identity, token);
-          const record = rejectedTokens.get(token);
+          const current = rejectedTokens.get(token);
           if (dropped) {
-            if (record !== undefined) record.confirmedDrop = true;
-          } else if (record?.confirmedDrop !== true) {
+            if (current !== undefined) current.confirmedDrop = true;
+          } else if (myRecord !== undefined && current === myRecord && !myRecord.confirmedDrop) {
             removeInFlight(token, pending.promise);
             if (!inFlightInvalidations.has(token)) rejectedTokens.delete(token);
           }
           return dropped;
         } catch (cause) {
-          const record = rejectedTokens.get(token);
-          if (record?.confirmedDrop !== true) {
+          const current = rejectedTokens.get(token);
+          if (myRecord !== undefined && current === myRecord && !myRecord.confirmedDrop) {
             removeInFlight(token, pending.promise);
             if (!inFlightInvalidations.has(token)) rejectedTokens.delete(token);
           }

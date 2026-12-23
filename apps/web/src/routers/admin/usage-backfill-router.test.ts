@@ -147,12 +147,12 @@ describe('admin.usageBackfill', () => {
     await db.insert(checkpoint).values({ end_at: sql`now() - interval '25 hours'` });
     const partition = 'microdollar_usage_v2_2099_06';
     const index = buildMicrodollarUsageOrganizationIndexDefinition(partition, false);
-    await db.execute(sql`
-      CREATE TABLE ${sql.identifier(partition)} PARTITION OF microdollar_usage_v2
-      FOR VALUES FROM ('2099-06-01 00:00:00+00') TO ('2099-07-01 00:00:00+00')
-    `);
-    await db.execute(sql.raw(index.statement));
     try {
+      await db.execute(sql`
+        CREATE TABLE ${sql.identifier(partition)} PARTITION OF microdollar_usage_v2
+        FOR VALUES FROM ('2099-06-01 00:00:00+00') TO ('2099-07-01 00:00:00+00')
+      `);
+      await db.execute(sql.raw(index.statement));
       await db.execute(sql`
         UPDATE pg_catalog.pg_index
         SET indisvalid = false
@@ -164,7 +164,7 @@ describe('admin.usageBackfill', () => {
         indexConflict: false,
       });
     } finally {
-      await db.execute(sql`DROP TABLE ${sql.identifier(partition)}`);
+      await db.execute(sql`DROP TABLE IF EXISTS ${sql.identifier(partition)}`);
     }
   }, 30_000);
 

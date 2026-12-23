@@ -929,7 +929,17 @@ export async function fetchSharedSessionWithMetadata(
 
   if (!response.ok) {
     if (response.status === 503) {
-      const body = await response.json().catch(() => undefined);
+      let body: unknown;
+      try {
+        body = await readJsonWithinBudget(
+          response,
+          remainingBudgetMs(),
+          CONTROL_PLANE_UPSTREAM_BUDGET_MS
+        );
+      } catch (error) {
+        if (error instanceof ServiceFetchTimeoutError) throw error;
+        body = undefined;
+      }
       const unavailable = SharedSessionTranscriptUnavailableResponseSchema.safeParse(body);
       if (unavailable.success) {
         return {
@@ -960,8 +970,16 @@ export async function fetchSharedSessionWithMetadata(
 
   let body: unknown;
   try {
-    body = await response.json();
-  } catch {
+    body = await readJsonWithinBudget(
+      response,
+      remainingBudgetMs(),
+      CONTROL_PLANE_UPSTREAM_BUDGET_MS
+    );
+  } catch (error) {
+    // A stalled body must not hold the shared-session read past the one
+    // upstream budget, so the timeout propagates as the retryable upstream
+    // failure instead of falling back to a second request.
+    if (error instanceof ServiceFetchTimeoutError) throw error;
     // On the pre-cutover DO path the worker sends 200 as soon as the transcript
     // stream exists, so a mid-stream read failure rejects the body after the
     // headers. Resolve the share's identity separately so a valid capability

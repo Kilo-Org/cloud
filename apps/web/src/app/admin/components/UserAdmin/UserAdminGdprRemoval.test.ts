@@ -81,7 +81,9 @@ type DeletionPayload = {
 type LinkedomModule = {
   parseHTML: (
     html: string,
-    globals: { location: { protocol: string; href: string } }
+    globals: Pick<typeof globalThis, 'setTimeout' | 'clearTimeout'> & {
+      location: { protocol: string; href: string };
+    }
   ) => { window: typeof globalThis; document: Document };
 };
 
@@ -89,7 +91,7 @@ function installDom() {
   const requireFromHere = createRequire(__filename);
   const { window, document } = (requireFromHere('linkedom') as LinkedomModule).parseHTML(
     '<!doctype html><html><body><div id="root"></div></body></html>',
-    { location: { protocol: 'https:', href: '/' } }
+    { setTimeout, clearTimeout, location: { protocol: 'https:', href: '/' } }
   );
   let visibility: 'visible' | 'hidden' = 'visible';
   Object.defineProperty(document, 'visibilityState', {
@@ -192,6 +194,7 @@ describe('UserAdminGdprRemoval polling', () => {
   let payload: DeletionPayload;
 
   beforeEach(async () => {
+    jest.useFakeTimers();
     jest.clearAllMocks();
     mockAdminFetch.mockReset();
     mockRouterPush.mockReset();
@@ -200,7 +203,6 @@ describe('UserAdminGdprRemoval polling', () => {
     payload = activePayload();
     root = null;
     dom = installDom();
-    jest.useFakeTimers();
     ({ createRoot } = await import('react-dom/client'));
     ({ UserAdminGdprRemoval, getNextGdprPollDelayMs, isHidden } =
       await import('./UserAdminGdprRemoval'));
@@ -213,8 +215,12 @@ describe('UserAdminGdprRemoval polling', () => {
         act(() => mountedRoot.unmount());
       }
     } finally {
-      jest.useRealTimers();
-      dom.cleanup();
+      try {
+        dom.cleanup();
+      } finally {
+        jest.clearAllTimers();
+        jest.useRealTimers();
+      }
     }
   });
 
@@ -367,6 +373,42 @@ describe('UserAdminGdprRemoval polling', () => {
     expect(mockAdminFetch).toHaveBeenCalledTimes(3);
     await advance(1);
     expect(mockAdminFetch).toHaveBeenCalledTimes(4);
+  });
+
+  it('backs off failed polls, resets on failed visibility refresh, and retries', async () => {
+    let callCount = 0;
+    mockAdminFetch.mockImplementation(async () => {
+      callCount += 1;
+      if (callCount === 1) return Response.json(payload);
+      if (callCount === 2) return Response.json({ error: 'temporary failure' }, { status: 503 });
+      throw new Error('network down');
+    });
+    await renderComponent();
+    expect(mockAdminFetch).toHaveBeenCalledTimes(1);
+
+    await advance(5_000);
+    expect(mockAdminFetch).toHaveBeenCalledTimes(2);
+    await advance(9_999);
+    expect(mockAdminFetch).toHaveBeenCalledTimes(2);
+    await advance(1);
+    expect(mockAdminFetch).toHaveBeenCalledTimes(3);
+    await advance(19_999);
+    expect(mockAdminFetch).toHaveBeenCalledTimes(3);
+    await advance(1);
+    expect(mockAdminFetch).toHaveBeenCalledTimes(4);
+
+    await setVisibility('hidden');
+    await setVisibility('visible');
+    expect(mockAdminFetch).toHaveBeenCalledTimes(5);
+
+    await advance(4_999);
+    expect(mockAdminFetch).toHaveBeenCalledTimes(5);
+    await advance(1);
+    expect(mockAdminFetch).toHaveBeenCalledTimes(6);
+    await advance(9_999);
+    expect(mockAdminFetch).toHaveBeenCalledTimes(6);
+    await advance(1);
+    expect(mockAdminFetch).toHaveBeenCalledTimes(7);
   });
 
   it('clears timers and ignores late responses after unmount', async () => {

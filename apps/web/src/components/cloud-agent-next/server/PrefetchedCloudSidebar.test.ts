@@ -191,6 +191,29 @@ it('cancels still-running siblings when a real prefetch failure exits early', as
   client.clear();
 });
 
+it('cancels still-running siblings when a query aborts before the deadline', async () => {
+  const listGate = Promise.withResolvers<void>();
+  mockList.mockImplementation(async () => {
+    await listGate.promise;
+    return { cliSessions: [] };
+  });
+  const abortError = new Error('The operation was aborted');
+  abortError.name = 'AbortError';
+  mockFolders.mockRejectedValue(abortError);
+
+  const page = await PrefetchedCloudSidebar(scope);
+
+  expect(mockCaptureException).not.toHaveBeenCalled();
+  expect(mockListSignals[0]?.aborted).toBe(true);
+  listGate.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  const client = new QueryClient();
+  hydrate(client, page.props.state);
+  expect(client.getQueryData(['list', { userId: scope.userId }])).toBeUndefined();
+  client.clear();
+});
+
 it('does not start queries when the context resolves after the deadline', async () => {
   const context = Promise.withResolvers<object>();
   mockCreateTRPCContext.mockReturnValueOnce(context.promise);

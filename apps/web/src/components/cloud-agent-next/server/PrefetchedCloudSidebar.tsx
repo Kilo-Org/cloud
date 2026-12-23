@@ -42,8 +42,9 @@ export async function PrefetchedCloudSidebar({
   let failed = false;
   const prefetch = prefetchSidebar(queryClient, scope, deadlineAt, controller.signal).catch(
     (error: unknown) => {
-      if (controller.signal.aborted || isAbortError(error)) return;
+      // Any early exit must cancel siblings still running past dehydrate.
       failed = true;
+      if (controller.signal.aborted || isAbortError(error)) return;
       // The client fetches whatever is missing; still report real server failures.
       Sentry.captureException(error);
     }

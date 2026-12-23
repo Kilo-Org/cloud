@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { Plus, X } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -71,7 +71,7 @@ type RepositoryOverrideSectionProps = {
  * this session. Adding or removing a card never changes the review scope, and a
  * scope change never adds or removes a card.
  */
-export function RepositoryOverrideSection({
+export const RepositoryOverrideSection = memo(function RepositoryOverrideSection({
   cards,
   repositories,
   inheritedModelSlug,
@@ -129,12 +129,10 @@ export function RepositoryOverrideSection({
               councilAvailable={councilAvailable}
               branchEntryCount={branchEntryCount}
               disabled={disabled}
-              onRemove={() => onRemoveRepository(card.repositoryId)}
-              onOverrideChange={value => onOverrideChange(card.repositoryId, value)}
-              onBranchesChange={branches =>
-                onBranchesChange(card.repositoryId, card.repoFullName, branches)
-              }
-              onCouncilChange={enabled => onCouncilChange(card.repositoryId, enabled)}
+              onRemoveRepository={onRemoveRepository}
+              onOverrideChange={onOverrideChange}
+              onBranchesChange={onBranchesChange}
+              onCouncilChange={onCouncilChange}
             />
           ))}
         </div>
@@ -147,22 +145,45 @@ export function RepositoryOverrideSection({
       />
     </section>
   );
+});
+
+function sameOverrideValue(
+  left: RepositoryModelOverrideValue | null,
+  right: RepositoryModelOverrideValue | null
+): boolean {
+  if (left === right) return true;
+  if (left === null || right === null) return false;
+  return (
+    left.repoFullName === right.repoFullName &&
+    left.modelSlug === right.modelSlug &&
+    left.thinkingEffort === right.thinkingEffort
+  );
 }
 
-function RepositoryOverrideCardItem({
-  card,
-  inheritedModelSlug,
-  inheritedThinkingEffort,
-  models,
-  isLoadingModels,
-  councilAvailable,
-  branchEntryCount,
-  disabled,
-  onRemove,
-  onOverrideChange,
-  onBranchesChange,
-  onCouncilChange,
-}: {
+/**
+ * Parents rebuild the whole card list on every per-repository edit, so compare
+ * card values instead of object identities to let unchanged cards skip.
+ */
+function sameOverrideCard(
+  left: RepositoryOverrideCardState,
+  right: RepositoryOverrideCardState
+): boolean {
+  if (left === right) return true;
+  if (
+    left.repositoryId !== right.repositoryId ||
+    left.repoFullName !== right.repoFullName ||
+    left.availability !== right.availability ||
+    left.inScope !== right.inScope ||
+    left.councilEnabled !== right.councilEnabled ||
+    left.branches.length !== right.branches.length ||
+    !sameOverrideValue(left.override, right.override)
+  ) {
+    return false;
+  }
+  return left.branches.every((branch, index) => branch === right.branches[index]);
+}
+
+type RepositoryOverrideCardItemProps = {
   card: RepositoryOverrideCardState;
   inheritedModelSlug: string;
   inheritedThinkingEffort: string | null;
@@ -171,11 +192,29 @@ function RepositoryOverrideCardItem({
   councilAvailable: boolean;
   branchEntryCount: number;
   disabled: boolean;
-  onRemove: () => void;
-  onOverrideChange: (value: RepositoryModelOverrideValue | null) => void;
-  onBranchesChange: (branches: string[]) => void;
-  onCouncilChange: (enabled: boolean) => void;
-}) {
+  onRemoveRepository: (repositoryId: RepositoryId) => void;
+  onOverrideChange: (
+    repositoryId: RepositoryId,
+    value: RepositoryModelOverrideValue | null
+  ) => void;
+  onBranchesChange: (repositoryId: RepositoryId, repoFullName: string, branches: string[]) => void;
+  onCouncilChange: (repositoryId: RepositoryId, enabled: boolean) => void;
+};
+
+function RepositoryOverrideCardItemImpl({
+  card,
+  inheritedModelSlug,
+  inheritedThinkingEffort,
+  models,
+  isLoadingModels,
+  councilAvailable,
+  branchEntryCount,
+  disabled,
+  onRemoveRepository,
+  onOverrideChange,
+  onBranchesChange,
+  onCouncilChange,
+}: RepositoryOverrideCardItemProps) {
   const override = card.override;
   const overrideVariants = useMemo(
     () => models.find(model => model.id === override?.modelSlug)?.variants ?? [],
@@ -202,7 +241,7 @@ function RepositoryOverrideCardItem({
           variant="ghost"
           size="sm"
           className="text-muted-foreground min-h-11 min-w-11 px-2 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9 sm:min-w-9"
-          onClick={onRemove}
+          onClick={() => onRemoveRepository(card.repositoryId)}
           disabled={disabled}
           aria-label={`Remove per-repository settings for ${card.repoFullName}`}
         >
@@ -235,7 +274,7 @@ function RepositoryOverrideCardItem({
               disabled={disabled}
               className="min-h-11 sm:min-h-9"
               onValueChange={modelSlug =>
-                onOverrideChange({
+                onOverrideChange(card.repositoryId, {
                   ...override,
                   modelSlug,
                   // The prior effort may not exist on the newly chosen model.
@@ -247,7 +286,7 @@ function RepositoryOverrideCardItem({
               <Select
                 value={override.thinkingEffort ?? '__default__'}
                 onValueChange={variant =>
-                  onOverrideChange({
+                  onOverrideChange(card.repositoryId, {
                     ...override,
                     thinkingEffort: variant === '__default__' ? null : variant,
                   })
@@ -275,7 +314,7 @@ function RepositoryOverrideCardItem({
               variant="ghost"
               size="sm"
               className="min-h-11 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
-              onClick={() => onOverrideChange(null)}
+              onClick={() => onOverrideChange(card.repositoryId, null)}
               disabled={disabled}
             >
               Use global model
@@ -296,7 +335,7 @@ function RepositoryOverrideCardItem({
               size="sm"
               className="min-h-11 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
               onClick={() =>
-                onOverrideChange({
+                onOverrideChange(card.repositoryId, {
                   repoFullName: card.repoFullName,
                   modelSlug: inheritedModelSlug,
                   thinkingEffort: inheritedThinkingEffort,
@@ -320,7 +359,9 @@ function RepositoryOverrideCardItem({
 
       <RepositorySkipBranchesEditor
         branches={card.branches}
-        onBranchesChange={onBranchesChange}
+        onBranchesChange={branches =>
+          onBranchesChange(card.repositoryId, card.repoFullName, branches)
+        }
         repositoryEntryCount={branchEntryCount}
         disabled={disabled}
       />
@@ -337,7 +378,7 @@ function RepositoryOverrideCardItem({
             <Switch
               id={councilControlId}
               checked={card.councilEnabled}
-              onCheckedChange={onCouncilChange}
+              onCheckedChange={enabled => onCouncilChange(card.repositoryId, enabled)}
               disabled={disabled}
               aria-describedby={`${councilControlId}-description`}
               className="shrink-0"
@@ -353,6 +394,31 @@ function RepositoryOverrideCardItem({
         </div>
       )}
     </div>
+  );
+}
+
+const RepositoryOverrideCardItem = memo(
+  RepositoryOverrideCardItemImpl,
+  areRepositoryOverrideCardItemPropsEqual
+);
+
+function areRepositoryOverrideCardItemPropsEqual(
+  previous: RepositoryOverrideCardItemProps,
+  next: RepositoryOverrideCardItemProps
+): boolean {
+  return (
+    sameOverrideCard(previous.card, next.card) &&
+    previous.inheritedModelSlug === next.inheritedModelSlug &&
+    previous.inheritedThinkingEffort === next.inheritedThinkingEffort &&
+    previous.models === next.models &&
+    previous.isLoadingModels === next.isLoadingModels &&
+    previous.councilAvailable === next.councilAvailable &&
+    previous.branchEntryCount === next.branchEntryCount &&
+    previous.disabled === next.disabled &&
+    previous.onRemoveRepository === next.onRemoveRepository &&
+    previous.onOverrideChange === next.onOverrideChange &&
+    previous.onBranchesChange === next.onBranchesChange &&
+    previous.onCouncilChange === next.onCouncilChange
   );
 }
 

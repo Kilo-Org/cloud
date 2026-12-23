@@ -126,12 +126,13 @@ async function readConversationStateWithinBudget(
   executionCtx: ExecutionContext,
   remainingMs: number
 ): Promise<ConversationState> {
-  if (remainingMs <= 0) {
+  const waitMs = Math.floor(remainingMs);
+  if (waitMs <= 0) {
     executionCtx.waitUntil(cacheReadSettled);
     return { classification: null, sticky: null };
   }
   const timedOut = Promise.withResolvers<'timeout'>();
-  const timer = setTimeout(() => timedOut.resolve('timeout'), remainingMs);
+  const timer = setTimeout(() => timedOut.resolve('timeout'), waitMs);
   try {
     const result = await Promise.race([cacheReadSettled, timedOut.promise]);
     if (result === 'timeout') {
@@ -546,7 +547,7 @@ export async function runDecision(
       payload,
       identity,
       usageCreatedAt,
-      Math.max(500, DECIDE_CLASSIFIER_BUDGET_MS - (performance.now() - startedAt))
+      Math.floor(Math.max(500, DECIDE_CLASSIFIER_BUDGET_MS - (performance.now() - startedAt)))
     );
   };
 

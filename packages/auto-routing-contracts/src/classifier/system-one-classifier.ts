@@ -313,21 +313,23 @@ export async function requestSystemOne(
   const body = JSON.stringify(request);
   const timeoutMs = options.timeoutMs ?? ATTEMPT_TIMEOUT_MS;
   const startedAt = performance.now();
-  const firstAttemptTimeoutMs =
-    options.maxTotalMs === undefined ? timeoutMs : Math.min(timeoutMs, options.maxTotalMs);
+  const firstAttemptTimeoutMs = Math.floor(
+    options.maxTotalMs === undefined ? timeoutMs : Math.min(timeoutMs, options.maxTotalMs)
+  );
   let response = await postSystemOne(client, body, model, firstAttemptTimeoutMs);
   // One quick retry absorbs a rate-limit or provider blip; the gateway waits on
   // this decision, so the retry stays single and short. Failed HTTP calls are
   // not billed, so no cost is carried over.
   if (isTransientFailure(response)) {
     if (response instanceof Response) await response.body?.cancel();
-    const retryTimeoutMs =
+    const retryTimeoutMs = Math.floor(
       options.maxTotalMs === undefined
         ? timeoutMs
         : Math.min(
             timeoutMs,
             options.maxTotalMs - (performance.now() - startedAt) - TRANSIENT_RETRY_DELAY_MS
-          );
+          )
+    );
     if (options.maxTotalMs === undefined || retryTimeoutMs >= MIN_RETRY_ATTEMPT_MS) {
       const { promise, resolve } = Promise.withResolvers<void>();
       setTimeout(resolve, TRANSIENT_RETRY_DELAY_MS);

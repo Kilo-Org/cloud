@@ -7,6 +7,7 @@ import type { ReviewAgentPageClient as ReviewAgentPageClientComponent } from './
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
 const mockPush = jest.fn<(href: string) => void>();
+const mockQueryData: Record<string, unknown> = {};
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: mockPush }),
@@ -20,19 +21,23 @@ jest.mock('sonner', () => ({ toast: { error: jest.fn(), success: jest.fn() } }))
 jest.mock('posthog-js/react', () => ({ useFeatureFlagEnabled: () => false }));
 jest.mock('lucide-react', () => new Proxy({}, { get: () => () => null }));
 jest.mock('@tanstack/react-query', () => ({
-  useQuery: () => ({ data: undefined, isLoading: false, error: null }),
+  useQuery: (options?: { queryKey?: unknown[] }) => ({
+    data: mockQueryData[String(options?.queryKey?.[0])],
+    isLoading: false,
+    error: null,
+  }),
 }));
 jest.mock('@/lib/trpc/utils', () => {
-  const queryOptions = { queryOptions: () => ({ queryKey: ['mock'] }) };
+  const queryOptions = (key: string) => ({ queryOptions: () => ({ queryKey: [key] }) });
   return {
     useTRPC: () => ({
       organizations: {
         reviewAgent: {
-          getCouncilEntitlement: queryOptions,
-          getGitHubStatus: queryOptions,
-          getGitLabStatus: queryOptions,
-          getBitbucketReadiness: queryOptions,
-          getReviewConfig: queryOptions,
+          getCouncilEntitlement: queryOptions('getCouncilEntitlement'),
+          getGitHubStatus: queryOptions('getGitHubStatus'),
+          getGitLabStatus: queryOptions('getGitLabStatus'),
+          getBitbucketReadiness: queryOptions('getBitbucketReadiness'),
+          getReviewConfig: queryOptions('getReviewConfig'),
         },
       },
     }),
@@ -58,11 +63,20 @@ jest.mock('@/components/auth/GitHubLogo', () => ({ GitHubLogo: () => null }));
 jest.mock('@/components/auth/GitLabLogo', () => ({ GitLabLogo: () => null }));
 jest.mock('@/components/auth/BitbucketLogo', () => ({ BitbucketLogo: () => null }));
 jest.mock('@/components/code-reviews/ReviewConfigForm', () => ({
-  ReviewConfigForm: ({ platform, canManage }: { platform: string; canManage?: boolean }) =>
+  ReviewConfigForm: ({
+    platform,
+    canManage,
+    integrationConnected,
+  }: {
+    platform: string;
+    canManage?: boolean;
+    integrationConnected?: boolean;
+  }) =>
     createElement('div', {
       'data-testid': 'review-config',
       'data-platform': platform,
       'data-can-manage': String(canManage),
+      'data-integration-connected': String(integrationConnected),
     }),
 }));
 jest.mock('@/components/code-reviews/BitbucketReviewConfigForm', () => ({
@@ -166,6 +180,9 @@ describe('ReviewAgentPageClient URL tab state', () => {
     cleanup?.();
     cleanup = undefined;
     mockPush.mockReset();
+    for (const key of Object.keys(mockQueryData)) {
+      delete mockQueryData[key];
+    }
   });
 
   function renderClient(
@@ -288,6 +305,28 @@ describe('ReviewAgentPageClient URL tab state', () => {
       const memberForm = container.querySelector('[data-testid="review-config"]');
       expect(memberForm?.getAttribute('data-platform')).toBe(platform);
       expect(memberForm?.getAttribute('data-can-manage')).toBe('false');
+    }
+  );
+
+  it.each([
+    { platform: 'github', connected: true },
+    { platform: 'github', connected: false },
+    { platform: 'gitlab', connected: true },
+    { platform: 'gitlab', connected: false },
+  ] as const)(
+    'forwards the $platform connection status to ReviewConfigForm',
+    async ({ platform, connected }) => {
+      if (platform === 'github') {
+        mockQueryData.getGitHubStatus = { connected };
+      } else {
+        mockQueryData.getGitLabStatus = { connected };
+      }
+
+      renderClient({ initialPlatform: platform, initialTab: 'config' });
+
+      const form = container.querySelector('[data-testid="review-config"]');
+      expect(form?.getAttribute('data-platform')).toBe(platform);
+      expect(form?.getAttribute('data-integration-connected')).toBe(String(connected));
     }
   );
 

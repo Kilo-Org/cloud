@@ -1,6 +1,7 @@
 'use client';
 
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { Input } from '@/components/ui/input';
@@ -199,6 +200,54 @@ function nonRetryableQueryErrorMessage(error: unknown, accessMessage: string): s
     );
   }
   return accessMessage;
+}
+
+export type ReviewCoverageState =
+  | 'disconnected'
+  | 'loading'
+  | 'error'
+  | 'off'
+  | 'empty-selection'
+  | 'active';
+
+export type ReviewCoverageStateInput = {
+  isEnabled: boolean;
+  integrationConnected: boolean | undefined;
+  repositoriesIntegrationInstalled: boolean | undefined;
+  repositoriesLoading: boolean;
+  repositoriesError: boolean;
+  localCodeReviewDevelopmentEnabled: boolean;
+  selectionMode: 'all' | 'selected';
+  selectedRepositoryIds: readonly number[];
+  accessibleRepositoryIds: readonly number[];
+};
+
+/**
+ * Resolves the one coverage state the settings UI may present. Precedence is strict so cached
+ * repository data can never make settings claim automatic reviews are running while the
+ * integration is disconnected, repositories are loading or errored, or the saved scope covers
+ * zero accessible repositories.
+ */
+export function resolveReviewCoverageState(input: ReviewCoverageStateInput): ReviewCoverageState {
+  const explicitlyDisconnected =
+    input.integrationConnected === false || input.repositoriesIntegrationInstalled === false;
+  if (!input.localCodeReviewDevelopmentEnabled && explicitlyDisconnected) {
+    return 'disconnected';
+  }
+  if (input.repositoriesLoading) return 'loading';
+  if (input.repositoriesError) return 'error';
+  const connected =
+    input.localCodeReviewDevelopmentEnabled ||
+    input.integrationConnected === true ||
+    input.repositoriesIntegrationInstalled === true;
+  if (!connected) return 'disconnected';
+  if (!input.isEnabled) return 'off';
+  if (input.selectionMode === 'selected') {
+    const accessibleIds = new Set(input.accessibleRepositoryIds);
+    const hasAccessibleSelection = input.selectedRepositoryIds.some(id => accessibleIds.has(id));
+    if (!hasAccessibleSelection) return 'empty-selection';
+  }
+  return 'active';
 }
 
 type WebhookSyncSummary = {
@@ -411,6 +460,17 @@ export function ReviewConfigForm({
         configData?.manuallyAddedRepositories ?? []
       ),
     [configData?.manuallyAddedRepositories, repositoriesData?.repositories]
+  );
+  const accessibleRepositoryIds = useMemo(
+    () => selectableRepositories.map(repository => repository.id),
+    [selectableRepositories]
+  );
+  const savedSelectedRepositoryIds = useMemo(
+    () =>
+      (configData?.selectedRepositoryIds ?? []).filter(
+        (repositoryId): repositoryId is number => typeof repositoryId === 'number'
+      ),
+    [configData?.selectedRepositoryIds]
   );
 
   // Repos the conversion dialog may offer. Fetched integration repos ONLY (no manually-added
@@ -1428,6 +1488,117 @@ export function ReviewConfigForm({
     );
   }
 
+  const savedRepositorySelectionMode: 'all' | 'selected' = capabilities.selectionModePicker
+    ? (configData?.repositorySelectionMode ?? 'all')
+    : 'selected';
+  const coverageState = resolveReviewCoverageState({
+    isEnabled,
+    integrationConnected,
+    repositoriesIntegrationInstalled: repositoriesData?.integrationInstalled,
+    repositoriesLoading: isLoadingRepositories,
+    repositoriesError: Boolean(repositoriesError),
+    localCodeReviewDevelopmentEnabled,
+    selectionMode: savedRepositorySelectionMode,
+    selectedRepositoryIds: savedSelectedRepositoryIds,
+    accessibleRepositoryIds,
+  });
+  const accessibleRepositoryIdSet = new Set(accessibleRepositoryIds);
+  const savedSelectedAccessibleCount = savedSelectedRepositoryIds.filter(id =>
+    accessibleRepositoryIdSet.has(id)
+  ).length;
+  const draftSelectedAccessibleCount = selectedRepositoryIds.filter(id =>
+    accessibleRepositoryIdSet.has(id)
+  ).length;
+  const hasUnsavedScopeChanges =
+    Boolean(configData) &&
+    ((capabilities.selectionModePicker &&
+      repositorySelectionMode !== savedRepositorySelectionMode) ||
+      repositorySelectionChanged(selectedRepositoryIds, savedSelectedRepositoryIds));
+  const showEmptySelectionWarning =
+    coverageState !== 'disconnected' &&
+    coverageState !== 'loading' &&
+    coverageState !== 'error' &&
+    repositorySelectionMode === 'selected' &&
+    draftSelectedAccessibleCount === 0;
+  const coverageCopy: {
+    badgeVariant: 'secondary' | 'warning' | 'destructive' | 'new';
+    badgeLabel: string;
+    badgeDetail: string;
+    enableDescription: string;
+    scopeDescription: string;
+    repositoriesDescription: string;
+  } = (() => {
+    switch (coverageState) {
+      case 'disconnected':
+        return {
+          badgeVariant: 'warning',
+          badgeLabel: 'Connection required',
+          badgeDetail: `Connect ${platformLabel} before automatic reviews can run.`,
+          enableDescription: `Code Reviewer cannot review ${prLabel} automatically until ${platformLabel} is connected. You can still update and save these settings.`,
+          scopeDescription: `Connect ${platformLabel} to enable automatic reviews for the repositories you choose below.`,
+          repositoriesDescription: `${platformLabel} is not connected, so no ${prLabel} are reviewed automatically.`,
+        };
+      case 'loading':
+        return {
+          badgeVariant: 'secondary',
+          badgeLabel: 'Checking coverage',
+          badgeDetail: `Loading ${platformLabel} repositories to confirm which ${prLabel} are reviewed automatically.`,
+          enableDescription: `Checking ${platformLabel} repositories. Automatic review coverage will appear when loading finishes.`,
+          scopeDescription: `Repository scope is still loading. Automatic review coverage will be confirmed when the list finishes loading.`,
+          repositoriesDescription: `Checking which repositories ${platformLabel} can access before confirming automatic review coverage.`,
+        };
+      case 'error':
+        return {
+          badgeVariant: 'destructive',
+          badgeLabel: 'Coverage unavailable',
+          badgeDetail: `Could not load ${platformLabel} repositories. Retry to confirm review coverage.`,
+          enableDescription: `Could not check ${platformLabel} repositories, so automatic review coverage cannot be confirmed yet.`,
+          scopeDescription: `Retry loading repositories to confirm which repositories are reviewed automatically.`,
+          repositoriesDescription: `Automatic review coverage is unavailable until the repository list loads.`,
+        };
+      case 'off':
+        return {
+          badgeVariant: 'secondary',
+          badgeLabel: 'Reviews are off',
+          badgeDetail: `Code Reviewer is off. No ${prLabel} are reviewed automatically.`,
+          enableDescription: `Automatically review ${prLabel} when they are opened or updated. Code Reviewer is off; you can still update and save these settings before enabling it.`,
+          scopeDescription: `Code Reviewer is off. Your saved scope takes effect when you enable it.`,
+          repositoriesDescription:
+            savedRepositorySelectionMode === 'selected'
+              ? 'Code Reviewer is off, so no repositories are reviewed automatically. When enabled, only the selected repositories will be reviewed.'
+              : `Code Reviewer is off, so no repositories are reviewed automatically. When enabled, every repository the ${platformLabel} integration can access will be reviewed.`,
+        };
+      case 'empty-selection':
+        return {
+          badgeVariant: 'warning',
+          badgeLabel: 'No repositories selected',
+          badgeDetail: `No ${prLabel} will be reviewed automatically until at least one accessible repository is selected.`,
+          enableDescription: `Code Reviewer is on, but no accessible repositories are selected. No ${prLabel} will be reviewed automatically until you select at least one.`,
+          scopeDescription: `Only selected repositories is configured, but none are selected. No ${prLabel} will be reviewed automatically until at least one repository is selected and saved.`,
+          repositoriesDescription: `No repositories are selected for automatic reviews. Select at least one accessible repository below to start reviewing ${prLabel}.`,
+        };
+      case 'active':
+      default:
+        return {
+          badgeVariant: 'new',
+          badgeLabel: 'Reviews active',
+          badgeDetail:
+            savedRepositorySelectionMode === 'selected'
+              ? `Automatic reviews are active for ${savedSelectedAccessibleCount} selected ${savedSelectedAccessibleCount === 1 ? 'repository' : 'repositories'}.`
+              : `Every repository ${platformLabel} can access is reviewed automatically, including repositories added later.`,
+          enableDescription:
+            savedRepositorySelectionMode === 'selected'
+              ? `Automatically review ${prLabel} when they are opened or updated. Reviews are active for ${savedSelectedAccessibleCount} selected ${savedSelectedAccessibleCount === 1 ? 'repository' : 'repositories'}.`
+              : `Automatically review ${prLabel} when they are opened or updated. Reviews are active for every repository ${platformLabel} can access.`,
+          scopeDescription: `Choose which repositories get automatic reviews. A repository that leaves the scope keeps its per-repository settings below, and those settings apply again when it returns.`,
+          repositoriesDescription:
+            savedRepositorySelectionMode === 'selected'
+              ? 'Turn off a repository to stop automatic reviews for it. Its per-repository settings stay below.'
+              : `Every repository the ${platformLabel} integration can access is reviewed automatically, including repositories added later.`,
+        };
+    }
+  })();
+
   return (
     <Card>
       <CardHeader className="p-4 pb-2 sm:p-6 sm:pb-2">
@@ -1494,11 +1665,30 @@ export function ReviewConfigForm({
               />
             </div>
             <p id="enable-agent-description" className="text-muted-foreground text-sm font-normal">
-              Automatically review {prLabel} when they are opened or updated
-              {!isEnabled
-                ? '. Code Reviewer is off; you can still update and save these settings before enabling it.'
-                : ''}
+              {coverageCopy.enableDescription}
             </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge
+                role="status"
+                aria-live="polite"
+                variant={coverageCopy.badgeVariant}
+                data-testid="review-coverage-status"
+              >
+                {coverageCopy.badgeLabel}
+              </Badge>
+              <span className="text-muted-foreground text-sm font-normal">
+                {coverageCopy.badgeDetail}
+              </span>
+            </div>
+            {hasUnsavedScopeChanges && (
+              <p
+                className="text-muted-foreground text-sm font-normal"
+                data-testid="unsaved-scope-note"
+              >
+                <span className="text-foreground font-medium">Unsaved scope changes:</span>{' '}
+                automatic review coverage updates after you save.
+              </p>
+            )}
           </div>
 
           {skippedRepositoriesOnEnable.length > 0 && (
@@ -1556,11 +1746,7 @@ export function ReviewConfigForm({
                 <h3 id="review-scope-heading" className="text-base font-semibold">
                   Review scope
                 </h3>
-                <p className="text-muted-foreground text-sm">
-                  Choose which repositories get automatic reviews. A repository that leaves the
-                  scope keeps its per-repository settings below, and those settings apply again when
-                  it returns.
-                </p>
+                <p className="text-muted-foreground text-sm">{coverageCopy.scopeDescription}</p>
               </div>
 
               {capabilities.selectionModePicker && (
@@ -1618,17 +1804,27 @@ export function ReviewConfigForm({
                 </RadioGroup>
               )}
 
+              {showEmptySelectionWarning && (
+                <Alert variant="warning">
+                  <AlertCircle className="h-4 w-4" aria-hidden="true" />
+                  <AlertTitle className="line-clamp-none">No repositories selected</AlertTitle>
+                  <AlertDescription>
+                    {hasUnsavedScopeChanges
+                      ? `You chose Only selected repositories with no accessible repositories selected. After you save, no ${prLabel} will be reviewed automatically until at least one repository is selected.`
+                      : `No repositories are chosen under Only selected repositories, so no ${prLabel} will be reviewed automatically until at least one accessible repository is selected.`}
+                  </AlertDescription>
+                </Alert>
+              )}
+
               <div className="space-y-3">
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                   <div className="min-w-0">
                     <Label>Repositories</Label>
                     <p className="text-muted-foreground text-sm">
-                      {repositorySelectionMode === 'selected'
-                        ? 'Turn off a repository to stop automatic reviews for it. Its per-repository settings stay below.'
-                        : 'Every repository the integration can access is reviewed automatically.'}
+                      {coverageCopy.repositoriesDescription}
                     </p>
                   </div>
-                  {repositoriesData?.integrationInstalled && (
+                  {repositoriesData?.integrationInstalled && coverageState !== 'disconnected' && (
                     <div className="flex items-center gap-2">
                       <span className="text-muted-foreground text-xs">
                         Last synced:{' '}
@@ -1658,7 +1854,18 @@ export function ReviewConfigForm({
                   )}
                 </div>
 
-                {isLoadingRepositories ? (
+                {coverageState === 'disconnected' ? (
+                  <Alert variant="warning">
+                    <AlertCircle className="h-4 w-4" aria-hidden="true" />
+                    <AlertTitle className="line-clamp-none">
+                      {platformLabel} integration is not connected
+                    </AlertTitle>
+                    <AlertDescription>
+                      {repositoriesData?.errorMessage ||
+                        `${platformLabel} integration is not connected. Please connect ${platformLabel} in the Integrations page to configure repository selection.`}
+                    </AlertDescription>
+                  </Alert>
+                ) : coverageState === 'loading' ? (
                   <Alert role="status" aria-live="polite">
                     <Loader2
                       className="h-4 w-4 animate-spin motion-reduce:animate-none"
@@ -1669,7 +1876,7 @@ export function ReviewConfigForm({
                       Fetching the repositories {platformLabel} can access...
                     </AlertDescription>
                   </Alert>
-                ) : repositoriesError ? (
+                ) : coverageState === 'error' ? (
                   <Alert variant="destructive">
                     <AlertCircle className="h-4 w-4" aria-hidden="true" />
                     <AlertTitle className="line-clamp-none">Could not load repositories</AlertTitle>
@@ -1710,17 +1917,6 @@ export function ReviewConfigForm({
                             : 'Try again'}
                         </Button>
                       ) : null}
-                    </AlertDescription>
-                  </Alert>
-                ) : !repositoriesData?.integrationInstalled ? (
-                  <Alert variant="warning">
-                    <AlertCircle className="h-4 w-4" aria-hidden="true" />
-                    <AlertTitle className="line-clamp-none">
-                      {platformLabel} integration is not connected
-                    </AlertTitle>
-                    <AlertDescription>
-                      {repositoriesData?.errorMessage ||
-                        `${platformLabel} integration is not connected. Please connect ${platformLabel} in the Integrations page to configure repository selection.`}
                     </AlertDescription>
                   </Alert>
                 ) : selectableRepositories.length === 0 ? (

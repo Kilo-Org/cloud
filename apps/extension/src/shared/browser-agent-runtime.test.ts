@@ -292,6 +292,10 @@ const createFakeCdp = (): FakeCdp => {
           return { result: { value: JSON.stringify({ hidden: [], values: [] }) } };
         }
 
+        if (expression.includes('activeElement')) {
+          return { result: { value: JSON.stringify(probe) } };
+        }
+
         // The script tools' page probe: this page holds no protected field.
         if (expression.includes('present')) {
           return { result: { value: JSON.stringify({ present: false }) } };

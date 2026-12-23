@@ -125,9 +125,10 @@ const verifyTargetStillPlain = async (input: {
 
 const verifyFocusedStillPlain = async (
   session: BrowserToolInteractSession,
-  guard: BrowserInteractAgentGuard | undefined
+  guard: BrowserInteractAgentGuard | undefined,
+  targetText?: string
 ): Promise<string | undefined> => {
-  if (guard === undefined || isSensitiveExempt(guard)) {
+  if (guard === undefined || isSensitiveExempt(guard, targetText)) {
     return undefined;
   }
 
@@ -135,6 +136,15 @@ const verifyFocusedStillPlain = async (
 
   return verdict.kind === 'plain' ? undefined : FOCUSED_CHANGED_SENSITIVE_ERROR;
 };
+
+const verifyTypingTargetAndFocus = async (input: {
+  readonly guard: BrowserInteractAgentGuard | undefined;
+  readonly session: BrowserToolInteractSession;
+  readonly target: BrowserToolUniqueTarget;
+  readonly targetText: string;
+}): Promise<string | undefined> =>
+  (await verifyTargetStillPlain(input)) ??
+  (await verifyFocusedStillPlain(input.session, input.guard, input.targetText));
 
 const resolveTargetOrError = async (
   session: BrowserToolInteractSession,
@@ -959,7 +969,7 @@ const handleType = async (
   }
 
   if (prepared.status === 'ready') {
-    const postFocusBlocked = await verifyTargetStillPlain({
+    const postFocusBlocked = await verifyTypingTargetAndFocus({
       guard: options.agentInteractGuard,
       session,
       target: resolved.target,
@@ -973,6 +983,18 @@ const handleType = async (
 
   if (slowly === true) {
     for (const character of text) {
+      // eslint-disable-next-line no-await-in-loop -- Re-verify before each character in case a key handler shifted focus or mutated the element
+      const stepBlocked = await verifyTypingTargetAndFocus({
+        guard: options.agentInteractGuard,
+        session,
+        target: resolved.target,
+        targetText: parsed.data.target,
+      });
+
+      if (stepBlocked !== undefined) {
+        return fail(stepBlocked);
+      }
+
       const stroke = keyStrokeFor(character);
 
       // Playwright inserts a character the US layout cannot type (e.g. 'é').
@@ -988,6 +1010,17 @@ const handleType = async (
   }
 
   if (submit === true) {
+    const submitBlocked = await verifyTypingTargetAndFocus({
+      guard: options.agentInteractGuard,
+      session,
+      target: resolved.target,
+      targetText: parsed.data.target,
+    });
+
+    if (submitBlocked !== undefined) {
+      return fail(submitBlocked);
+    }
+
     await pressKeyChord(session, 'Enter');
   }
 
@@ -1357,6 +1390,17 @@ const fillField = async (
 
       if (!centre.ok) {
         return { detail: centre.error, name: field.name, ok: false };
+      }
+
+      const clickBlocked = await verifyTargetStillPlain({
+        guard: options.agentInteractGuard,
+        session,
+        target: resolved.target,
+        targetText: field.target,
+      });
+
+      if (clickBlocked !== undefined) {
+        return { detail: clickBlocked, name: field.name, ok: false };
       }
 
       await dispatchClick(session, {

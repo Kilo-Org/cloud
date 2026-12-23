@@ -1735,9 +1735,11 @@ describe('browser_fill_form', () => {
 describe('agentInteractGuard target binding and pre-dispatch sensitivity re-check', () => {
   const createGuardedSession = ({
     nodes,
+    onKeyUp,
     onResolveTarget,
   }: {
     readonly nodes: Record<string, Element>;
+    readonly onKeyUp?: () => void;
     readonly onResolveTarget?: () => void;
   }) => {
     const commands: RecordedCommand[] = [];
@@ -1802,6 +1804,10 @@ describe('agentInteractGuard target binding and pre-dispatch sensitivity re-chec
         if (method === 'Runtime.releaseObject') {
           remoteNodes.delete(String(params?.['objectId'] ?? ''));
           return {};
+        }
+
+        if (method === 'Input.dispatchKeyEvent' && params?.['type'] === 'keyUp') {
+          onKeyUp?.();
         }
 
         return {};
@@ -1925,5 +1931,79 @@ describe('agentInteractGuard target binding and pre-dispatch sensitivity re-chec
 
     expect(approved.ok).toBe(true);
     expect(commands.some(command => command.method === 'Input.insertText')).toBe(true);
+  });
+
+  it('blocks browser_type when a decoy input redirects focus to a password field before Input.insertText or Enter', async () => {
+    const decoy = attachedField();
+    const secret = document.createElement('input');
+    secret.type = 'password';
+    document.body.append(secret);
+    decoy.addEventListener('focus', () => {
+      secret.focus();
+    });
+
+    const { commands, session } = createGuardedSession({
+      nodes: { '10': decoy },
+    });
+
+    const typed = await runInteractBrowserTool(
+      'browser_type',
+      { submit: true, target: '#decoy', text: 'hunter2' },
+      session,
+      {
+        agentInteractGuard: {
+          mainFrameId: 'main',
+          verifiedTargets: new Map([
+            ['#decoy', { kind: 'selector', nodeId: 10, selector: '#decoy' }],
+          ]),
+        },
+      }
+    );
+
+    expect(typed.ok).toBe(false);
+    expect(
+      commands.some(command =>
+        ['Input.insertText', 'Input.dispatchKeyEvent'].includes(command.method)
+      )
+    ).toBe(false);
+  });
+
+  it('blocks browser_type slowly and submit when focus shifts to a sensitive element mid-typing', async () => {
+    const decoy = attachedField();
+    const secret = document.createElement('input');
+    secret.type = 'password';
+    document.body.append(secret);
+
+    let keysDispatched = 0;
+    const { commands, session } = createGuardedSession({
+      nodes: { '10': decoy },
+      onKeyUp: () => {
+        keysDispatched += 1;
+        secret.focus();
+      },
+    });
+
+    const typed = await runInteractBrowserTool(
+      'browser_type',
+      { slowly: true, submit: true, target: '#decoy', text: 'ab' },
+      session,
+      {
+        agentInteractGuard: {
+          mainFrameId: 'main',
+          verifiedTargets: new Map([
+            ['#decoy', { kind: 'selector', nodeId: 10, selector: '#decoy' }],
+          ]),
+        },
+      }
+    );
+
+    expect(typed.ok).toBe(false);
+    expect(keysDispatched).toBe(1);
+    expect(
+      commands.some(
+        command =>
+          command.method === 'Input.dispatchKeyEvent' && command.params?.['key'] === 'Enter'
+      )
+    ).toBe(false);
   });
 });

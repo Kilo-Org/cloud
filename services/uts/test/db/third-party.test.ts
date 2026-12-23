@@ -3715,17 +3715,38 @@ describe('dynamic client registration storage and 24h unconsented cleanup', () =
       )
     ).toEqual({ status: 'stale_claim' });
 
-    // Reclaim after 60s backoff and settle sent.
+    // Reclaim after 60s backoff and settle sent with a signed token jti, writing the issuance audit.
     const t1 = new Date(t0.getTime() + 61_000);
     const reclaimed = (await outbox.claim(10, t1)).find(r => r.id === mine[0].id);
     expect(reclaimed).toBeDefined();
+    const issuedJti = randomUUID();
     expect(
       await outbox.settle(
         reclaimed!,
-        { clientId: reclaimed!.clientId, status: 'sent', httpStatus: 200 },
-        t1
+        { clientId: reclaimed!.clientId, status: 'sent', httpStatus: 200, tokenJti: issuedJti },
+        t1,
+        environment
       )
     ).toEqual({ status: 'sent' });
+    const { rows: issuedAudits } = await owner.query<{
+      event_type: string;
+      account_id: string;
+      attributes: Record<string, unknown>;
+    }>(
+      `SELECT event_type, account_id, event #> '{data,attributes}' AS attributes
+       FROM uts.audit_events
+       WHERE account_id = $1 AND event_type = 'ai.kilo.uts.backchannel_logout.issued'`,
+      [reclaimed!.subject]
+    );
+    expect(issuedAudits).toContainEqual({
+      event_type: 'ai.kilo.uts.backchannel_logout.issued',
+      account_id: reclaimed!.subject,
+      attributes: expect.objectContaining({
+        sid: reclaimed!.sid,
+        jti: issuedJti,
+        httpStatus: 200,
+      }),
+    });
 
     // Per-host fairness: a receiver cannot crowd out another host by publishing a second client_id
     // (or by its host's letter case), and an older retry never goes ahead of a first attempt.

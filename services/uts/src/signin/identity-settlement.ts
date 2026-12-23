@@ -16,6 +16,7 @@ import { browserSignInHistoryCtes, pruneSignIns } from '../notices/sign-in';
 import type { OrgAuthority, SsoAuthority } from '../sso-authority/ports';
 import { proofMatches, requiresSsoAuthority, ssoAuthorityForDomain } from '../sso-authority/ports';
 import { mailboxDomain } from '../subjects/credential-authority';
+import { assertMembershipAuthorityFence } from '../subjects/selected-sso';
 import { replaceIssuerBrowserSession } from '../bff/session-end';
 import { browserSessionAbsoluteInterval, browserSessionIdleInterval } from '../bff/session-queries';
 import type { ReplacedSession } from './session';
@@ -134,9 +135,9 @@ export type SsoDecision = {
  * signing in through an identity provider that still accepts them.
  */
 export type MembershipCheck =
-  | { kind: 'member' }
-  | { kind: 'invited' }
-  | { kind: 'denied' }
+  | { kind: 'member'; authorityVersion?: number }
+  | { kind: 'invited'; authorityVersion?: number }
+  | { kind: 'denied'; authorityVersion?: number }
   | { kind: 'unavailable' };
 
 /** The sign-in an SSO gate applies to: the account it would open a session for, however found. */
@@ -488,8 +489,11 @@ export async function signInWithMethod(
       return { outcome: 'sso_required' };
     // A WorkOS identity provider keeps accepting a person the organization removed. The live
     // organization list is the authority, read before this transaction: no active membership
-    // means no session, and a list that could not be read is a retry.
+    // means no session, and a list that could not be read is a retry. Fence the prefetched
+    // membership snapshot under the subject lock so a concurrent membership removal or hold
+    // forces a retry instead of opening a session on a stale read.
     if (membership === null || membership.kind === 'unavailable') throw authorityUnavailable();
+    await assertMembershipAuthorityFence(tx, accountId, membership.authorityVersion);
     if (membership.kind === 'denied') {
       await accountSignInDenied(tx, environment, accountId, 'sso_required', attributes);
       return { outcome: 'sso_required' };

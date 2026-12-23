@@ -491,5 +491,46 @@ describe('POST /api/auth/native/exchange', () => {
         expect.objectContaining({ userId: null, failureReason: 'rate_limited', stored: false }),
       ]);
     });
+
+    it.each([
+      ['email_domain_blocked', 'Access denied (R0)'],
+      ['account_blocked', 'Access denied (R1)'],
+    ] as const)(
+      'stores the refusal audit subject when %s refuses a known account before issuance',
+      async (refusalReason, message) => {
+        const email = `refused-${crypto.randomUUID()}@blocked.example`;
+        const userId = `exchange-refused-${crypto.randomUUID()}`;
+        mockGetUserFromBearer.mockResolvedValue({
+          user: null,
+          authFailedResponse: NextResponse.json(failureResult(message), { status: 403 }),
+          authorizationRefused: true,
+          refusalReason,
+          refusedAccount: { id: userId, email },
+        });
+
+        expect((await POST(createRequest(bearerHeaders))).status).toBe(403);
+
+        expect(
+          await db.select().from(auth_audit_logs).where(eq(auth_audit_logs.user_id, userId))
+        ).toEqual([
+          expect.objectContaining({
+            action: 'auth.sign_in',
+            outcome: 'failure',
+            method: 'human_bearer',
+            failure_reason: refusalReason,
+            user_id: userId,
+            subject_email_hash: await authAuditEmailHash(email),
+          }),
+        ]);
+        expect(events).toEqual([
+          expect.objectContaining({
+            userId,
+            failureReason: refusalReason,
+            stored: true,
+            persisted: true,
+          }),
+        ]);
+      }
+    );
   });
 });

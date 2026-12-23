@@ -2099,7 +2099,7 @@ describe('WorkOS SSO', () => {
     const restoreStore = identityStoreProviderSignIn(new IdentityStore(app), authorityFixture.sso, {
       freshSso: authorityFixture.sso,
       orgs: authorityFixture.orgs,
-      signInOrgAdmission: async () => admission,
+      signInOrgAdmission: async () => ({ kind: admission }),
     });
     const runAttempt = async () => {
       const state = token();
@@ -2145,6 +2145,82 @@ describe('WorkOS SSO', () => {
     const rows = await auditRows(accountId);
     const created = rows.find(row => row.type === 'ai.kilo.uts.session.created');
     expect(created?.event.data.attributes).toMatchObject({ restorationInvite: true });
+  });
+
+  it('fences an imported WorkOS sign-in when a newer subject operation supersedes the prefetched authorityVersion', async () => {
+    const organization = randomUUID();
+    const workosOrganization = `org_${randomUUID()}`;
+    const importedConnection = `conn_${randomBytes(6).toString('hex')}`;
+    const importedDomain = `${randomBytes(4).toString('hex')}.example.org`;
+    const email = `fenced-${randomUUID()}@${importedDomain}`;
+    authorityFixture.connection(organization, {
+      workosConnectionId: importedConnection,
+      workosOrganizationId: workosOrganization,
+    });
+    authorityFixture.domain(organization, importedDomain);
+    authorityFixture.policy(organization, 'required');
+    const accountId = `oauth/imported-fenced-${randomUUID()}`;
+    await owner.query(
+      `INSERT INTO uts.accounts (id, primary_email, imported_at) VALUES ($1, $2, now())`,
+      [accountId, email]
+    );
+    const subject = randomUUID();
+    await seedMethod(accountId, 'workos', subject, undefined, importedConnection);
+
+    // Record a newer membership_sync operation at source_version 10 after a prefetched read at version 9.
+    await owner.query(
+      `INSERT INTO uts.subject_operations (operation_id, operation, target, source_version, expires_at)
+       VALUES ($1, 'membership_sync', $2, 10, now() + interval '7 days')`,
+      [randomUUID(), accountId]
+    );
+
+    const fencedStore = identityStoreProviderSignIn(new IdentityStore(app), authorityFixture.sso, {
+      freshSso: authorityFixture.sso,
+      orgs: async () => ({
+        outcome: 'ok',
+        authority_version: 9,
+        organizations: [
+          { id: organization, name: 'Acme', role: 'member', ssoEnforcement: 'required' },
+        ],
+      }),
+    });
+    const state = token();
+    const binder = token();
+    const started = await fencedStore.startFlow({
+      environment,
+      provider: 'workos',
+      stateHash: sha256(state),
+      binderHash: sha256(binder),
+      returnTo: '/authorize?client_id=kilo-web',
+      intent: { kind: 'sign_in' },
+      ssoDomain: importedDomain,
+      ssoConnectionId: null,
+      ssoConfirmed: null,
+    });
+    expect(started.outcome).toBe('started');
+    const sessionToken = token();
+    await expect(
+      fencedStore.completeFlow({
+        environment,
+        provider: 'workos',
+        stateHash: sha256(state),
+        binderHash: sha256(binder),
+        identity: {
+          subject,
+          email,
+          emailProven: true,
+          workosConnectionId: importedConnection,
+          workosOrganizationId: workosOrganization,
+        },
+        sessionTokenHash: sha256(sessionToken),
+        network,
+      })
+    ).rejects.toMatchObject({
+      name: 'IdentityStoreError',
+      failure: 'retryable',
+      sqlState: '40001',
+    });
+    expect(await sessionSso(sessionToken)).toBeUndefined();
   });
 
   it('reads the live authority between a card and its POST, never the memoized answer', async () => {

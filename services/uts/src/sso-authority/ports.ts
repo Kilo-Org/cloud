@@ -44,10 +44,14 @@ export type ServiceAccountCreator = (
  * `/users/accept-invite/[token]`, `denied` refuses it outright, and `unavailable` refuses and
  * retries.
  */
+export type SignInOrgAdmissionResult =
+  | { kind: Exclude<UtsSignInAdmission, 'unavailable'>; authorityVersion?: number }
+  | { kind: 'unavailable' };
+
 export type SignInOrgAdmission = (input: {
   appUserId: string;
   appOrganizationId: string;
-}) => Promise<UtsSignInAdmission>;
+}) => Promise<SignInOrgAdmissionResult>;
 
 /**
  * One normalized answer. `ok` carries the whole authority so a caller binds a session without a

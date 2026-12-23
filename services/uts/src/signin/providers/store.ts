@@ -631,16 +631,19 @@ async function importedMembership(
   if (method === null) return { kind: 'unavailable' };
   if (method.importedAt === null) return { kind: 'member' };
   if (signInOrgAdmission !== null) {
-    const admitted = await signInOrgAdmission({
+    return await signInOrgAdmission({
       appUserId: method.id,
       appOrganizationId: authority.appOrganizationId,
     });
-    return { kind: admitted };
   }
   if (orgs === null) return { kind: 'unavailable' };
   const membership = await orgMembershipOf(orgs, method.id, authority.appOrganizationId);
   if (membership.kind === 'unavailable') return { kind: 'unavailable' };
-  return membership.kind === 'ok' ? { kind: 'member' } : { kind: 'denied' };
+  const version =
+    membership.authorityVersion === undefined
+      ? {}
+      : { authorityVersion: membership.authorityVersion };
+  return membership.kind === 'ok' ? { kind: 'member', ...version } : { kind: 'denied', ...version };
 }
 
 /**

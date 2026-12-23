@@ -3574,6 +3574,8 @@ test('a Pages pin move deploys the output shell beside Pages', t => {
     {
       'services/pages/source.json': '{"tag":"pages-000000000000"}',
       'services/pages/README.md': 'Pages',
+      'services/pages-prod/source.json': '{"tag":"pages-000000000000"}',
+      'services/pages-prod/README.md': 'Pages prod',
       'services/pages-output/wrangler.jsonc': '{}',
     },
     'base'
@@ -3595,9 +3597,9 @@ test('a Pages pin move deploys the output shell beside Pages', t => {
         [
           'TARGET_ENVIRONMENT=production',
           `BASE_SHA=${base}`,
-          'DEPLOYABLE=(services/pages services/pages-output)',
+          'DEPLOYABLE=(services/pages services/pages-prod services/pages-output)',
           `NARROW=${narrow === undefined ? 'false' : 'true'}`,
-          'WORKSPACE_DIRS=$(printf "%s\\n" services/pages services/pages-output)',
+          'WORKSPACE_DIRS=$(printf "%s\\n" services/pages services/pages-prod services/pages-output)',
           `AFFECTED_DIRS=$(printf "%s\\n" ${(narrow ?? []).join(' ')})`,
           'has_named_environment() { return 1; }',
           loop,
@@ -3611,19 +3613,28 @@ test('a Pages pin move deploys the output shell beside Pages', t => {
       .filter(Boolean);
   };
 
-  git('checkout', '-q', '-b', 'pin', base);
-  commit({ 'services/pages/source.json': '{"tag":"pages-111111111111"}' }, 'pin');
-  const both = ['services/pages', 'services/pages-output'];
+  git('checkout', '-q', '-b', 'prod-pin', base);
+  commit({ 'services/pages-prod/source.json': '{"tag":"pages-111111111111"}' }, 'prod-pin');
+  const prodAndShell = ['services/pages-prod', 'services/pages-output'];
   // The source.json rule selects the shell whatever the workspace rule says.
   assert.deepEqual(
-    detected('pin'),
-    both,
-    'a pin move deploys the shell when workspace detection is unavailable'
+    detected('prod-pin'),
+    prodAndShell,
+    'a prod pin move deploys the shell when workspace detection is unavailable'
   );
   assert.deepEqual(
-    detected('pin', ['services/pages']),
-    both,
-    'a pin move deploys the shell when the workspace rule selected only Pages'
+    detected('prod-pin', ['services/pages-prod']),
+    prodAndShell,
+    'a prod pin move deploys the shell when the workspace rule selected only pages-prod'
+  );
+
+  // A staging-only pin move in services/pages must not deploy the production output shell.
+  git('checkout', '-q', '-b', 'staging-pin', base);
+  commit({ 'services/pages/source.json': '{"tag":"pages-222222222222"}' }, 'staging-pin');
+  assert.deepEqual(
+    detected('staging-pin'),
+    ['services/pages'],
+    'a staging pin move leaves the production output shell untouched'
   );
 
   // A change to the shared archive code reaches the shell through the
@@ -3631,12 +3642,21 @@ test('a Pages pin move deploys the output shell beside Pages', t => {
   // affected-workspaces.mjs selects it as a reader of services/pages.
   git('checkout', '-q', '-b', 'loader', base);
   commit({ 'services/pages/scripts/pinned.mjs': 'export {};' }, 'loader');
-  assert.deepEqual(detected('loader', both), both, 'the workspace rule selects the reader');
+  const pagesAndShell = ['services/pages', 'services/pages-output'];
+  assert.deepEqual(
+    detected('loader', pagesAndShell),
+    pagesAndShell,
+    'the workspace rule selects the reader'
+  );
   assert.deepEqual(detected('loader', ['services/pages']), ['services/pages']);
 
   git('checkout', '-q', '-b', 'docs', base);
-  commit({ 'services/pages/README.md': 'Pages, again' }, 'docs');
-  assert.deepEqual(detected('docs'), ['services/pages'], 'another Pages change leaves the shell');
+  commit({ 'services/pages-prod/README.md': 'Pages prod, again' }, 'docs');
+  assert.deepEqual(
+    detected('docs'),
+    ['services/pages-prod'],
+    'another pages-prod change leaves the shell'
+  );
 });
 
 test('Vercel deployment steps pass the deployment URL as one argument', () => {

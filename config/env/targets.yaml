@@ -163,6 +163,9 @@ targets:
   worker:pages:
     kind: worker
     wranglerPath: services/pages/wrangler.jsonc
+  worker:pages-prod:
+    kind: worker
+    wranglerPath: services/pages-prod/wrangler.jsonc
   worker:scim-sync:
     kind: worker
     wranglerPath: services/scim-sync/wrangler.jsonc

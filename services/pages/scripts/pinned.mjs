@@ -1,11 +1,11 @@
-// The Pages release that `source.json` pins, downloaded and checked once for
-// every Worker built from it.
+// Shared release download and verification helpers for Pages Workers
+// (`services/pages`, `services/pages-prod`, and `services/pages-output`).
 //
-// Two folders deploy from this one pin: this one deploys the package's Worker
-// and browser assets, and `services/pages-output` deploys its output shell
-// from `output/`. Both builds call `withPinnedPackage`, so a release reaches
-// either Worker only after the same digest, archive and layout checks, and a
-// pull request that moves the pin moves both.
+// Each Pages Worker pins its own `source.json` (`services/pages/source.json`
+// for `pages-dev`, `services/pages-prod/source.json` for production `pages`
+// and `services/pages-output`). All builds call `withPinnedPackage`, so a
+// release reaches any Worker only after the same digest, archive, and layout
+// checks.
 import { createHash } from 'node:crypto';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -22,7 +22,7 @@ import {
   readArchive,
 } from './package.mjs';
 
-/** The default pin (`services/pages/source.json`) that `pages-dev` and `pages-output` build from. */
+/** The default pin (`services/pages/source.json`) that `pages-dev` builds from. */
 export const SOURCE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../source.json');
 const REPOSITORY = /^[\w.-]+\/[\w.-]+$/;
 

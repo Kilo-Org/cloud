@@ -51,7 +51,7 @@ const extensionCi = workflow('extension-ci');
 const blacksmithCheckout = 'useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b';
 const mirrorCheckout = 'useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8';
 const blacksmithRunner =
-  /^(?:blacksmith-[a-z0-9-]+(?:;scheduling=[a-z]+)?|\$\{\{ (?:matrix\.workspace\.runner \|\| )?vars\.RUNNER_(?:DEFAULT|MEDIUM|LARGE)_LABEL \|\| 'blacksmith-[a-z0-9-]+' \}\}|\$\{\{ github\.event_name == 'schedule' && 'blacksmith-[a-z0-9-]+;scheduling=flex' \|\| \(vars\.RUNNER_DEFAULT_LABEL \|\| 'blacksmith-[a-z0-9-]+'\) \}\})$/;
+  /^(?:blacksmith-[a-z0-9-]+(?:;scheduling=[a-z]+)?|\$\{\{ (?:matrix\.workspace\.runner \|\| )?vars\.RUNNER_(?:DEFAULT|MEDIUM|LARGE)_LABEL \|\| 'blacksmith-[a-z0-9-]+' \}\}|\$\{\{ (?:github\.event_name == 'schedule' && 'blacksmith-[a-z0-9-]+;scheduling=flex'|(?:inputs|matrix)\.worker == 'services\/auto-routing-benchmark' && 'blacksmith-[a-z0-9-]+') \|\| \(vars\.RUNNER_DEFAULT_LABEL \|\| 'blacksmith-[a-z0-9-]+'\) \}\})$/;
 
 // The tests run synchronously (spawnSync, git, files), so concurrent node:test callbacks
 // cannot overlap them in one thread. Collect each registration and run the tests on a
@@ -816,15 +816,15 @@ test('production EU preparation, rollback and historical source use the selected
   }
 });
 
-test('the deploy admits only canonical main push CI completions and keeps the 15-minute reconciler', () => {
+test('the deploy uses the coalesced 10-minute schedule and manual dispatch on canonical main', () => {
   for (const [name, deployment] of [['production', production]]) {
     assert.equal(deployment.on.push, undefined, `${name} must not deploy on every merge`);
-    assert.deepEqual(deployment.on.workflow_run, {
-      workflows: [ci.name],
-      types: ['completed'],
-      branches: ['main'],
-    });
-    assert.deepEqual(deployment.on.schedule, [{ cron: '7,22,37,52 * * * *' }]);
+    assert.equal(
+      deployment.on.workflow_run,
+      undefined,
+      `${name} must not trigger per-push workflow_run fan-in`
+    );
+    assert.deepEqual(deployment.on.schedule, [{ cron: '3-59/10 * * * *' }]);
     assert.ok(Object.hasOwn(deployment.on, 'workflow_dispatch'));
     assert.equal(deployment.concurrency['cancel-in-progress'], false);
     assert.equal(deployment.jobs['check-changes'].with.workflow_file, `deploy-${name}.yml`);
@@ -836,48 +836,27 @@ test('the deploy admits only canonical main push CI completions and keeps the 15
       false,
       `${name} must not reserve a runner to evaluate the guard`
     );
-    const mainPush = {
-      event: 'push',
-      conclusion: 'success',
-      head_branch: 'main',
-      head_repository: { full_name: 'Kilo-Org/cloud' },
-    };
-    const admitted = (eventName, workflowRun, repository = 'Kilo-Org/cloud', vars = {}) =>
+    const admitted = (eventName, repository = 'Kilo-Org/cloud', vars = {}) =>
       runInNewContext(deployment.jobs['check-changes'].if, {
         github: {
           repository,
           event_name: eventName,
-          event: { workflow_run: workflowRun },
         },
         vars,
       });
-    assert.equal(admitted('workflow_run', mainPush), true);
-    for (const conclusion of ['failure', 'cancelled', 'skipped', 'neutral', 'timed_out', null]) {
-      assert.equal(
-        admitted('workflow_run', { ...mainPush, conclusion }),
-        false,
-        `${name} must skip ${conclusion}`
-      );
-    }
-    assert.equal(admitted('workflow_run', { ...mainPush, event: 'pull_request' }), false);
-    assert.equal(admitted('workflow_run', { ...mainPush, head_branch: 'feature' }), false);
+    assert.equal(admitted('schedule'), true);
     assert.equal(
-      admitted('workflow_run', { ...mainPush, head_repository: { full_name: 'fork/cloud' } }),
+      admitted('schedule', 'Kilo-Org/cloud', { DEPLOY_RECONCILER_PAUSED: 'true' }),
       false
     );
-    assert.equal(admitted('schedule', null), true);
+    assert.equal(admitted('workflow_dispatch'), true);
     assert.equal(
-      admitted('schedule', null, 'Kilo-Org/cloud', { DEPLOY_RECONCILER_PAUSED: 'true' }),
-      false
-    );
-    assert.equal(admitted('workflow_dispatch', null), true);
-    assert.equal(
-      admitted('workflow_dispatch', null, 'Kilo-Org/cloud', { DEPLOY_RECONCILER_PAUSED: 'true' }),
+      admitted('workflow_dispatch', 'Kilo-Org/cloud', { DEPLOY_RECONCILER_PAUSED: 'true' }),
       true
     );
-    for (const eventName of ['workflow_run', 'schedule', 'workflow_dispatch']) {
+    for (const eventName of ['schedule', 'workflow_dispatch']) {
       assert.equal(
-        admitted(eventName, mainPush, 'fork/cloud'),
+        admitted(eventName, 'fork/cloud'),
         false,
         `${name} must skip a fork's ${eventName}`
       );

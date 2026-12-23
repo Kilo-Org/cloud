@@ -541,7 +541,7 @@ jobs:
       inputs.worker != 'services/internal-read-proxy' &&
       inputs.worker != 'services/cloud-agent-next' &&
       github.repository == 'Kilo-Org/cloud'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ inputs.worker == 'services/auto-routing-benchmark' && 'blacksmith-4vcpu-ubuntu-2404' || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: ${{ inputs.worker == 'services/auto-routing-benchmark' && 60 || 25 }}
     name: Deploy ${{ inputs.worker }}
     environment: ${{ inputs.target_environment }}
@@ -747,7 +747,7 @@ jobs:
       inputs.worker_matrix != '[]' &&
       inputs.worker_matrix != '' &&
       github.repository == 'Kilo-Org/cloud'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ matrix.worker == 'services/auto-routing-benchmark' && 'blacksmith-4vcpu-ubuntu-2404' || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: ${{ matrix.worker == 'services/auto-routing-benchmark' && 60 || 25 }}
     environment: ${{ inputs.target_environment }}
     permissions:

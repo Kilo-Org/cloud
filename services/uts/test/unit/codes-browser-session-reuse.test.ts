@@ -15,10 +15,11 @@ import type { UtsDb } from '../../src/db/client';
 import { exchangeCode, issueCode } from '../../src/grants/codes';
 import type { ExchangeCodeInput, IssueCodeInput } from '../../src/grants/store';
 import type { OrgAuthority, OrgAuthorityAnswer } from '../../src/sso-authority/ports';
+import type * as UtsContracts from '@kilocode/uts-contracts';
 
 // Shift the canonical contract values so issuance must read them instead of inline literals.
 vi.mock('@kilocode/uts-contracts', async importOriginal => {
-  const actual = await importOriginal<typeof import('@kilocode/uts-contracts')>();
+  const actual = await importOriginal<typeof UtsContracts>();
   return {
     ...actual,
     KILO_API_AUDIENCE: 'drift-api',

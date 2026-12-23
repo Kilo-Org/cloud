@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { UTS_SIGN_IN_PROVIDERS } from '@kilocode/uts-contracts';
+import type * as UtsContracts from '@kilocode/uts-contracts';
 import { type SignInMethods, lazyImportRefusal, signInChoices } from '../../src/signin/flows';
 import { LAST_METHOD_COOKIE, lastMethodCookie, lastMethodOf } from '../../src/signin/last-method';
 import { EMAIL_CODE_DIGITS, newCode } from '../../src/signin/email/codes';
@@ -965,7 +966,7 @@ describe('last used badge', () => {
   it('derives the accepted methods from the shared sign-in provider contract', async () => {
     vi.resetModules();
     vi.doMock('@kilocode/uts-contracts', async importOriginal => {
-      const actual = await importOriginal<typeof import('@kilocode/uts-contracts')>();
+      const actual = await importOriginal<typeof UtsContracts>();
       return {
         ...actual,
         UTS_SIGN_IN_PROVIDERS: [...actual.UTS_SIGN_IN_PROVIDERS, 'synthetic-provider'],

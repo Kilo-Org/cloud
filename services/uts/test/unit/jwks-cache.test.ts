@@ -194,7 +194,7 @@ describe('canonical isolate JWKS cache', () => {
     const spare = await signingKey('spare');
     const deferred = Promise.withResolvers<Response>();
     const jwksStarted = Promise.withResolvers<void>();
-    let now = Date.now();
+    const now = Date.now();
     vi.spyOn(Date, 'now').mockImplementation(() => now);
     let deferJwks = false;
 
@@ -335,7 +335,7 @@ describe('canonical isolate JWKS cache', () => {
   it('suppresses an issuer forced refresh when another consumer just refreshed the same JWKS', async () => {
     const first = await signingKey('k1');
     const second = await signingKey('k2');
-    let now = Date.now();
+    const now = Date.now();
     vi.spyOn(Date, 'now').mockImplementation(() => now);
     const discoveryCalls: string[] = [];
     const fetcher = (async (input: string | URL | Request) => {

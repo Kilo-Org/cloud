@@ -7,5 +7,3 @@ export const test: TestFunction = (name, fn) => {
   }
   return globalTest(name, fn);
 };
-
-export default test;

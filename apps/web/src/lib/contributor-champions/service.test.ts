@@ -979,6 +979,65 @@ describe('contributor champions service', () => {
     expect(newOwner?.github_user_id).toBe(3_003);
   });
 
+  it('manual re-enrollment after sync displaces a manual row updates the original row', async () => {
+    const user = await insertTestUser({
+      google_user_email: 'manual-reenroll@example.com',
+    });
+    mockedGrantCredit.mockResolvedValue({
+      success: true,
+      message: 'ok',
+      amount_usd: 50,
+      credit_transaction_id: 'test-tx',
+    });
+    await manualEnrollContributor({
+      email: 'manual-reenroll@example.com',
+      githubLogin: 'manual-reenroll',
+      tier: 'ambassador',
+      kiloUserId: user.id,
+    });
+    const manual = await db.query.contributor_champion_contributors.findFirst({
+      where: eq(contributor_champion_contributors.github_login, 'manual-reenroll'),
+    });
+    if (!manual) throw new Error('Manual contributor missing');
+
+    mockSyncResponses([
+      { number: 8_061, login: 'manual-reenroll', userId: 3_005, mergedAt: daysAgo(1) },
+    ]);
+    await syncContributorChampionData();
+
+    const synced = await db.query.contributor_champion_contributors.findFirst({
+      where: eq(contributor_champion_contributors.github_login, 'manual-reenroll'),
+    });
+    if (!synced) throw new Error('Synced contributor missing');
+    expect(synced.id).not.toBe(manual.id);
+    expect(synced.manual_email).toBeNull();
+
+    const result = await manualEnrollContributor({
+      email: 'manual-reenroll@example.com',
+      githubLogin: 'manual-reenroll',
+      tier: 'ambassador',
+      kiloUserId: user.id,
+    });
+
+    expect(result.enrolledTier).toBe('ambassador');
+    expect(result.creditGranted).toBe(false);
+    expect(mockedGrantCredit).toHaveBeenCalledTimes(1);
+    expect(await db.select().from(contributor_champion_contributors)).toHaveLength(2);
+
+    const displaced = await db.query.contributor_champion_contributors.findFirst({
+      where: eq(contributor_champion_contributors.id, manual.id),
+    });
+    expect(displaced?.github_login).toBe(`manual-reenroll#${manual.id}`);
+    expect(displaced?.manual_email).toBe('manual-reenroll@example.com');
+    expect((await readMembership(manual.id))?.enrolled_tier).toBe('ambassador');
+
+    const syncedAfter = await db.query.contributor_champion_contributors.findFirst({
+      where: eq(contributor_champion_contributors.id, synced.id),
+    });
+    expect(syncedAfter?.manual_email).toBeNull();
+    expect(await readMembership(synced.id)).toBeUndefined();
+  });
+
   it('sync updates a renamed contributor in place and heals a displaced handle row', async () => {
     const renamingId = await insertContributor({
       login: 'old-handle',

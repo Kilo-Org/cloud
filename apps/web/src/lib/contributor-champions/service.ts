@@ -754,6 +754,7 @@ export async function syncContributorChampionData(): Promise<SyncSummary> {
 
       // Vacate logins claimed by a different or unowned (manually enrolled) row before
       // updating or inserting, so handle takeovers and swaps cannot overwrite identity.
+      // manualEnrollContributor recognizes the "#<id>" suffix as a displaced login.
       await tx.execute(sql`
         WITH incoming(github_user_id, github_login, github_profile_url) AS (
           VALUES ${incomingValues}
@@ -1477,26 +1478,56 @@ export async function manualEnrollContributor(input: {
     input.githubLogin ?? `manual-${input.email.replace('@', '-at-').replace(/\./g, '-')}`;
   const githubProfileUrl = input.githubLogin ? `https://github.com/${input.githubLogin}` : '#';
 
-  const contributorRows = await db
-    .insert(contributor_champion_contributors)
-    .values({
-      github_login: githubLogin,
-      github_profile_url: githubProfileUrl,
-      manual_email: input.email,
-    })
-    .onConflictDoUpdate({
-      target: contributor_champion_contributors.github_login,
-      set: {
-        manual_email: input.email,
-        updated_at: sql`now()`,
-      },
-    })
-    .returning({ id: contributor_champion_contributors.id });
+  const contributorId = await db.transaction(async tx => {
+    // Serialize with sync and other manual enrollments so contributor rows cannot be
+    // resolved, displaced, or inserted concurrently.
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${REPO_FULL_NAME}, 0))`);
 
-  const contributorId = contributorRows[0]?.id;
-  if (!contributorId) {
-    throw new Error('Failed to create contributor record');
-  }
+    // A sync pass can displace an unowned manual row by suffixing its login with
+    // "#<id>". Match both active manual rows and displaced ones whose stored login
+    // still identifies the requested handle.
+    const existingRows = await tx.execute<{ id: string }>(sql`
+      SELECT id
+      FROM contributor_champion_contributors
+      WHERE lower(github_login) = lower(${githubLogin})
+        OR (
+          github_user_id IS NULL
+          AND lower(github_login) = lower(${githubLogin}::text || '#' || id::text)
+        )
+      ORDER BY
+        CASE
+          WHEN github_user_id IS NULL AND lower(github_login) = lower(${githubLogin}) THEN 0
+          WHEN github_user_id IS NULL THEN 1
+          ELSE 2
+        END,
+        created_at ASC,
+        id ASC
+      LIMIT 1
+    `);
+    const existing = existingRows.rows[0];
+    if (existing) {
+      await tx
+        .update(contributor_champion_contributors)
+        .set({ manual_email: input.email, updated_at: sql`now()` })
+        .where(eq(contributor_champion_contributors.id, existing.id));
+      return existing.id;
+    }
+
+    const contributorRows = await tx
+      .insert(contributor_champion_contributors)
+      .values({
+        github_login: githubLogin,
+        github_profile_url: githubProfileUrl,
+        manual_email: input.email,
+      })
+      .returning({ id: contributor_champion_contributors.id });
+
+    const insertedId = contributorRows[0]?.id;
+    if (!insertedId) {
+      throw new Error('Failed to create contributor record');
+    }
+    return insertedId;
+  });
 
   const creditGranted = await enrollContributorMembershipWithCredit({
     contributorId,

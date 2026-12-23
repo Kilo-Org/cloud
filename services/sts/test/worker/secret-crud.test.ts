@@ -508,10 +508,15 @@ environmentGrants:
     expect(checkProductionWriteTarget(aliasPolicies, '/shared', 'SHARED_ONLY_KEY')).toEqual({
       ok: true,
     });
-    // The alias NAME stays an own-folder key.
+    // The alias NAME stays an own-folder key and never authorizes a `/shared` write or delete block.
     expect(
       checkProductionWriteTarget(aliasPolicies, '/workloads/alias-app', 'ALIASED_KEY')
     ).toEqual({ ok: true });
+    expect(checkProductionWriteTarget(aliasPolicies, '/shared', 'ALIASED_KEY')).toEqual({
+      ok: false,
+      reason: 'undeclared_in_production_policy',
+    });
+    expect(checkZeroPolicyRefs(aliasPolicies, '/shared', 'ALIASED_KEY')).toEqual({ ok: true });
   });
 
   it('production values are literals only', () => {

@@ -10,7 +10,7 @@ import {
 import { mintDoCapability } from '../dos/capability-auth';
 import { getGithubAppTokenStub } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
-import { policyIdentityDigest, type PolicyIndex } from '../policy/load';
+import { mintPolicyIdentityDigest, type PolicyIndex } from '../policy/load';
 import { githubAppTokenGrants } from '../policy/schema';
 import { selectGithubAppTokenGrant } from './grants';
 
@@ -82,7 +82,7 @@ export async function serveGithubAppToken(
 
   const requestedAt = Date.now();
   // Rollout step 2: bind the digest of the exact policy that admitted this caller.
-  const identityDigest = await policyIdentityDigest(policy);
+  const identityDigest = await mintPolicyIdentityDigest(policy);
   const result = await callCiObject({
     label: 'github app token',
     workload: caller.workload,

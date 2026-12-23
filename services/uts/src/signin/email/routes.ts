@@ -949,7 +949,7 @@ async function completeRedeemedEmail(
             ...(vercelJa4 === undefined ? {} : { vercelJa4 }),
           })
         );
-        return signUpRedirect(pending);
+        return signUpRedirect(pending, plainReturnPath(proof.returnTo));
       }
       return lazyImportRefusal(
         resolved.outcome,

@@ -6,14 +6,22 @@ import { exchangeCode, issueCode } from '../../src/grants/codes';
 import { maintainOAuthRows } from '../../src/grants/maintenance';
 import { exchangeDeviceCode } from '../../src/signin/device/exchange-store';
 import { applyBackchannelLogout } from '../../src/signin/providers/backchannel-logout-store';
+import { completeFlow } from '../../src/signin/providers/flow-store';
 import { identityStoreProviderSignIn } from '../../src/signin/providers/store';
+import { completeSignUp } from '../../src/signin/signup/store';
 import type { NetworkContext } from '../../src/signin/store';
-import { TestDatabase, insertAccount, insertGatePass, sqlStateOf } from './harness';
+import {
+  TestDatabase,
+  insertAccount,
+  insertGatePass,
+  sqlStateOf,
+  waitForLockWaiters,
+} from './harness';
 import { AuthorityFixture } from './sso-stub';
 
 const ISSUER = 'https://auth.openai.com';
 const CLIENT_ID = 'oaiapp_test_client';
-const environment = 'development';
+const environment = 'development' as const;
 const sha256 = (value: string) => createHash('sha256').update(value).digest();
 const network: NetworkContext = {
   userAgent: 'Mozilla/5.0',
@@ -48,7 +56,8 @@ async function seedOpenAiAccount(sub: string, email: string) {
   return accountId;
 }
 
-async function signInWithOpenAi(sub: string, email: string, sid?: string) {
+/** An OpenAI sign-in whose flow started; `complete` is its callback's settlement. */
+async function startOpenAiSignIn(sub: string, email: string, sid?: string) {
   const providerStore = identityStoreProviderSignIn(store, authorityFixture.sso, {
     orgs: authorityFixture.orgs,
   });
@@ -66,12 +75,11 @@ async function signInWithOpenAi(sub: string, email: string, sid?: string) {
     returnTo: '/app',
   });
   expect(started.outcome).toBe('started');
-  const sessionTokenHash = sha256(randomUUID());
-  const completed = await providerStore.completeFlow({
+  const input = {
     environment,
     stateHash,
     binderHash,
-    provider: 'openai',
+    provider: 'openai' as const,
     identity: {
       subject: sub,
       issuer: ISSUER,
@@ -82,9 +90,14 @@ async function signInWithOpenAi(sub: string, email: string, sid?: string) {
       workosOrganizationId: null,
       profile: { clientId: CLIENT_ID },
     },
-    sessionTokenHash,
+    sessionTokenHash: sha256(randomUUID()),
     network,
-  });
+  };
+  return { input, complete: () => providerStore.completeFlow(input) };
+}
+
+async function signInWithOpenAi(sub: string, email: string, sid?: string) {
+  const completed = await (await startOpenAiSignIn(sub, email, sid)).complete();
   if (completed.outcome !== 'signed_in') {
     throw new Error(`Expected signed_in, got ${completed.outcome}`);
   }
@@ -157,6 +170,107 @@ async function mintNativeDeviceFromBrowser(accountId: string, browserSessionId: 
   );
   expect(exchanged.outcome).toBe('issued');
   return grantId;
+}
+
+type ParkOptions = {
+  provider?: 'openai' | 'google';
+  clientId?: string;
+  /** The start of the flow whose callback parks the sign-up; a flow started now by default. */
+  flowStartedAt?: string;
+};
+
+/** Starts a provider flow and reads its start time back, as its callback does. */
+async function startedFlow(provider: 'openai' | 'google' = 'openai'): Promise<string> {
+  const signIn = identityStoreProviderSignIn(store, authorityFixture.sso);
+  const stateHash = sha256(randomUUID());
+  const binderHash = sha256(randomUUID());
+  await signIn.startFlow({
+    environment,
+    stateHash,
+    binderHash,
+    provider,
+    intent: { kind: 'sign_in' },
+    ssoDomain: null,
+    ssoConnectionId: null,
+    ssoConfirmed: null,
+    returnTo: '/signin/done',
+  });
+  const createdAt = (await signIn.readFlow(stateHash, binderHash, provider))?.createdAt;
+  if (createdAt === undefined) throw new Error('expected a live flow');
+  return createdAt;
+}
+
+/** The provider callback's attempt to park a sign-up; null when the provider logged it out. */
+async function beginParkedSignUp(
+  sub: string,
+  sid: string | null,
+  { provider = 'openai', clientId = CLIENT_ID, flowStartedAt }: ParkOptions = {}
+) {
+  const signIn = identityStoreProviderSignIn(store, authorityFixture.sso, {
+    orgs: authorityFixture.orgs,
+  });
+  const email = `parked-${randomUUID()}@example.com`;
+  const pending = await signIn.beginSignUp({
+    environment,
+    provider,
+    flowStartedAt: flowStartedAt ?? (await startedFlow(provider)),
+    subject: sub,
+    email,
+    emailProven: true,
+    method: 'oauth',
+    turnstilePassed: false,
+    returnTo: '/signin/done',
+    clientId,
+    hostedDomain: null,
+    name: null,
+    imageUrl: null,
+    providerIssuer: ISSUER,
+    ...(sid === null ? {} : { providerSid: sid }),
+  });
+  if (pending === null) return null;
+  const cookieHash = sha256(pending.secret);
+  const completion = (expectedAccount: string) => ({
+    environment,
+    id: pending.id,
+    cookieHash,
+    expectedAccount,
+    sessionTokenHash: sha256(randomUUID()),
+    network,
+  });
+  return {
+    id: pending.id,
+    email,
+    completion,
+    complete: (accountId: string) => signIn.completeSignUp(completion(accountId)),
+    isLive: async () => (await signIn.readSignUp(pending.id, cookieHash)) !== null,
+  };
+}
+
+/** A sign-up whose create card is still open, as the provider callback parks it. */
+async function parkSignUp(sub: string, sid: string | null, options?: ParkOptions) {
+  const parked = await beginParkedSignUp(sub, sid, options);
+  if (parked === null) throw new Error('expected a parked sign-up');
+  return parked;
+}
+
+function logOut(claims: { sub?: string; sid?: string }, jti = `jti-parked-${randomUUID()}`) {
+  return store.transaction(tx =>
+    applyBackchannelLogout(tx, environment, {
+      issuer: ISSUER,
+      clientId: CLIENT_ID,
+      jti,
+      exp: Math.floor(Date.now() / 1000) + 120,
+      ...claims,
+    })
+  );
+}
+
+async function sessionStatuses(accountId: string): Promise<string[]> {
+  const { rows } = await owner.query<{ status: string }>(
+    `SELECT status::text FROM uts.browser_sessions WHERE account_id = $1`,
+    [accountId]
+  );
+  return rows.map(row => row.status);
 }
 
 describe('OpenAI OIDC Back-Channel Logout Postgres store', () => {
@@ -695,6 +809,7 @@ describe('OpenAI OIDC Back-Channel Logout Postgres store', () => {
       providerIssuer: ISSUER,
       providerSid: 'sid-from-signup',
     });
+    if (pending === null) throw new Error('expected a pending sign-up');
 
     const accountId = await seedOpenAiAccount(sub, email);
     const completed = await providerStore.completeSignUp({
@@ -721,6 +836,267 @@ describe('OpenAI OIDC Back-Channel Logout Postgres store', () => {
       provider_client_id: CLIENT_ID,
       provider_sid: 'sid-from-signup',
     });
+  });
+
+  it('session logout ends only the parked sign-ups of its sid', async () => {
+    const sub = `sub-parked-${randomUUID()}`;
+    const sid = `sid-${randomUUID()}`;
+    const target = await parkSignUp(sub, sid);
+    const otherSid = await parkSignUp(sub, `sid-${randomUUID()}`);
+    const noSid = await parkSignUp(sub, null);
+    const otherClient = await parkSignUp(sub, sid, { clientId: 'oaiapp_other_client' });
+
+    // A sid that names another subject belongs to nobody in this token.
+    await logOut({ sid, sub: `sub-stranger-${randomUUID()}` });
+    expect(await target.isLive()).toBe(true);
+
+    // No account exists yet, so the parked row is the only state this logout can end.
+    expect(await logOut({ sid, sub })).toMatchObject({ outcome: 'applied', accounts: 0 });
+    expect(await target.isLive()).toBe(false);
+    expect(await otherSid.isLive()).toBe(true);
+    expect(await noSid.isLive()).toBe(true);
+    expect(await otherClient.isLive()).toBe(true);
+
+    // The card posts after the logout: the account can exist by then, but no session starts.
+    const accountId = await seedOpenAiAccount(sub, target.email);
+    expect(await target.complete(accountId)).toEqual({ outcome: 'expired' });
+    expect(await sessionStatuses(accountId)).toEqual([]);
+    expect(await otherSid.complete(accountId)).toMatchObject({ outcome: 'signed_in' });
+  });
+
+  it('sid-only logout ends the parked sign-up without a sub', async () => {
+    const sid = `sid-${randomUUID()}`;
+    const target = await parkSignUp(`sub-parked-${randomUUID()}`, sid);
+    await logOut({ sid });
+    expect(await target.isLive()).toBe(false);
+  });
+
+  it('user logout ends every parked OpenAI sign-up of the sub, and a replay ends no newer one', async () => {
+    const sub = `sub-parked-${randomUUID()}`;
+    const withSid = await parkSignUp(sub, `sid-${randomUUID()}`);
+    const withoutSid = await parkSignUp(sub, null);
+    const otherSub = await parkSignUp(`sub-parked-${randomUUID()}`, null);
+    const otherProvider = await parkSignUp(sub, null, { provider: 'google' });
+    const jti = `jti-parked-${randomUUID()}`;
+
+    expect(await logOut({ sub }, jti)).toMatchObject({ outcome: 'applied', scope: 'user' });
+    expect(await withSid.isLive()).toBe(false);
+    expect(await withoutSid.isLive()).toBe(false);
+    expect(await otherSub.isLive()).toBe(true);
+    expect(await otherProvider.isLive()).toBe(true);
+
+    const accountId = await seedOpenAiAccount(sub, withSid.email);
+    expect(await withSid.complete(accountId)).toEqual({ outcome: 'expired' });
+    expect(await sessionStatuses(accountId)).toEqual([]);
+
+    const newer = await parkSignUp(sub, null);
+    expect(await logOut({ sub }, jti)).toMatchObject({ outcome: 'replayed' });
+    expect(await newer.isLive()).toBe(true);
+  });
+
+  it.each([
+    ['a live', false],
+    ['an expired', true],
+  ])(
+    'waits for a completion that holds %s parked row, then revokes its session',
+    async (_name, expires) => {
+      const sub = `sub-parked-${randomUUID()}`;
+      const sid = `sid-${randomUUID()}`;
+      const parked = await parkSignUp(sub, sid);
+      const accountId = await seedOpenAiAccount(sub, parked.email);
+      const racer = await db.connect('uts_app_b');
+      const { rows } = await racer.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+
+      const { completed, logout } = await new IdentityStore(racer).transaction(async tx => {
+        // The completion judges expiry by its transaction's start, so the row is live for it and
+        // already expired for the logout, which starts later.
+        if (expires)
+          await owner.query(
+            `UPDATE uts.sign_in_pending_signups SET expires_at = clock_timestamp() WHERE id = $1`,
+            [parked.id]
+          );
+        const completed = await completeSignUp(tx, parked.completion(accountId), {
+          checkedAccountId: accountId,
+          checkedDomain: 'example.com',
+          required: false,
+        });
+        const logout = logOut({ sid });
+        await waitForLockWaiters(owner, rows[0].pid, 1);
+        return { completed, logout };
+      });
+
+      expect(completed.outcome).toBe('signed_in');
+      expect(await logout).toMatchObject({ outcome: 'applied', browserSessions: 1 });
+      expect(await sessionStatuses(accountId)).toEqual(['revoked']);
+    }
+  );
+
+  it('refuses to park a sign-up of a session that is already logged out', async () => {
+    const sub = `sub-parked-${randomUUID()}`;
+    const sid = `sid-${randomUUID()}`;
+    await logOut({ sid });
+    expect(await beginParkedSignUp(sub, sid)).toBeNull();
+    // Another session of the user, and the same `sid` of another client, are not logged out.
+    expect(await beginParkedSignUp(sub, `sid-${randomUUID()}`)).not.toBeNull();
+    expect(await beginParkedSignUp(sub, sid, { clientId: 'oaiapp_other_client' })).not.toBeNull();
+
+    // A marker ends after 15 minutes, and a later logout of the same session still counts.
+    await owner.query(
+      `UPDATE uts.backchannel_logout_tokens SET expires_at = now() - interval '1 second'
+       WHERE jti LIKE 'uts:bcl-sid:' || encode(sha256(convert_to($1, 'UTF8')), 'hex') || ':%'`,
+      [sid]
+    );
+    expect(await beginParkedSignUp(sub, sid)).not.toBeNull();
+    await logOut({ sid });
+    expect(await beginParkedSignUp(sub, sid)).toBeNull();
+  });
+
+  it('refuses to park a sign-up whose flow started before a user logout, not a newer one', async () => {
+    const sub = `sub-parked-${randomUUID()}`;
+    const flowStartedAt = await startedFlow();
+    await logOut({ sub });
+    expect(await beginParkedSignUp(sub, null, { flowStartedAt })).toBeNull();
+    expect(await beginParkedSignUp(sub, `sid-${randomUUID()}`, { flowStartedAt })).toBeNull();
+    expect(
+      await beginParkedSignUp(`sub-parked-${randomUUID()}`, null, { flowStartedAt })
+    ).not.toBeNull();
+    expect(
+      await beginParkedSignUp(sub, null, { flowStartedAt, provider: 'google' })
+    ).not.toBeNull();
+
+    const newer = await startedFlow();
+    expect(await beginParkedSignUp(sub, null, { flowStartedAt: newer })).not.toBeNull();
+    // A second user logout covers the newer flow too.
+    await logOut({ sub });
+    expect(await beginParkedSignUp(sub, null, { flowStartedAt: newer })).toBeNull();
+  });
+
+  it.each(['sid', 'sub'] as const)(
+    'makes a sign-up wait for a %s logout in progress, then refuses it',
+    async kind => {
+      const sub = `sub-parked-${randomUUID()}`;
+      const sid = `sid-${randomUUID()}`;
+      const flowStartedAt = await startedFlow();
+      const racer = await db.connect('uts_app_b');
+      const { rows } = await racer.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      const { parked } = await new IdentityStore(racer).transaction(async tx => {
+        await applyBackchannelLogout(tx, environment, {
+          issuer: ISSUER,
+          clientId: CLIENT_ID,
+          jti: `jti-parked-${randomUUID()}`,
+          exp: Math.floor(Date.now() / 1000) + 120,
+          ...(kind === 'sid' ? { sid } : { sub }),
+        });
+        const parked = beginParkedSignUp(sub, sid, { flowStartedAt });
+        await waitForLockWaiters(owner, rows[0].pid, 1);
+        return { parked };
+      });
+      expect(await parked).toBeNull();
+    }
+  );
+
+  it.each(['sid', 'sub'] as const)(
+    'refuses the sign-in of an existing account after a %s logout during its callback',
+    async kind => {
+      const sub = `sub-flight-${randomUUID()}`;
+      const sid = `sid-${randomUUID()}`;
+      const email = `flight-${randomUUID()}@example.com`;
+      const accountId = await seedOpenAiAccount(sub, email);
+      const inFlight = await startOpenAiSignIn(sub, email, sid);
+
+      await logOut(kind === 'sid' ? { sid, sub } : { sub });
+      expect(await inFlight.complete()).toEqual({ outcome: 'invalid_state' });
+      expect(await sessionStatuses(accountId)).toEqual([]);
+      // The refusal spends the flow, so the callback cannot be replayed.
+      expect(await inFlight.complete()).toEqual({ outcome: 'invalid_state' });
+
+      // A new sign-in, with its new upstream session, is not affected.
+      await signInWithOpenAi(sub, email, `sid-${randomUUID()}`);
+      expect(await sessionStatuses(accountId)).toEqual(['active']);
+    }
+  );
+
+  it.each(['sid', 'sub'] as const)(
+    'makes the sign-in of an existing account wait for a %s logout in progress, then refuses it',
+    async kind => {
+      const sub = `sub-flight-${randomUUID()}`;
+      const sid = `sid-${randomUUID()}`;
+      const email = `flight-${randomUUID()}@example.com`;
+      const accountId = await seedOpenAiAccount(sub, email);
+      const inFlight = await startOpenAiSignIn(sub, email, sid);
+      const racer = await db.connect('uts_app_b');
+      const { rows } = await racer.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+
+      const { completion } = await new IdentityStore(racer).transaction(async tx => {
+        await applyBackchannelLogout(tx, environment, {
+          issuer: ISSUER,
+          clientId: CLIENT_ID,
+          jti: `jti-flight-${randomUUID()}`,
+          exp: Math.floor(Date.now() / 1000) + 120,
+          ...(kind === 'sid' ? { sid } : { sub }),
+        });
+        const completion = inFlight.complete();
+        await waitForLockWaiters(owner, rows[0].pid, 1);
+        return { completion };
+      });
+
+      expect(await completion).toEqual({ outcome: 'invalid_state' });
+      expect(await sessionStatuses(accountId)).toEqual([]);
+    }
+  );
+
+  it.each(['sid', 'sub'] as const)(
+    'makes a %s logout wait for a sign-in in progress, then revokes its session',
+    async kind => {
+      const sub = `sub-flight-${randomUUID()}`;
+      const sid = `sid-${randomUUID()}`;
+      const email = `flight-${randomUUID()}@example.com`;
+      const accountId = await seedOpenAiAccount(sub, email);
+      const inFlight = await startOpenAiSignIn(sub, email, sid);
+      const racer = await db.connect('uts_app_b');
+      const { rows } = await racer.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+
+      const { completed, logout } = await new IdentityStore(racer).transaction(async tx => {
+        const sso = { checkedAccountId: accountId, checkedDomain: 'example.com', required: false };
+        const completed = await completeFlow(tx, { ...inFlight.input, sso }, null);
+        const logout = logOut(kind === 'sid' ? { sid } : { sub });
+        await waitForLockWaiters(owner, rows[0].pid, 1);
+        return { completed, logout };
+      });
+
+      expect(completed.outcome).toBe('signed_in');
+      expect(await logout).toMatchObject({ outcome: 'applied', browserSessions: 1 });
+      expect(await sessionStatuses(accountId)).toEqual(['revoked']);
+    }
+  );
+
+  it('still links an OpenAI method whose upstream session was logged out', async () => {
+    const accountId = await insertAccount(owner);
+    const sub = `sub-link-${randomUUID()}`;
+    const sid = `sid-${randomUUID()}`;
+    const gatePassId = await insertGatePass(owner, accountId, 'method_add');
+    const { rows } = await owner.query<{ token_hash: Buffer }>(
+      `SELECT session.token_hash FROM uts.browser_sessions AS session
+       JOIN uts.gate_passes AS pass ON pass.browser_session_id = session.id WHERE pass.id = $1`,
+      [gatePassId]
+    );
+    const signIn = identityStoreProviderSignIn(store, authorityFixture.sso);
+    const { input } = await startOpenAiSignIn(sub, `link-${randomUUID()}@example.com`, sid);
+    const link = { ...input, stateHash: sha256(randomUUID()) };
+    const started = await signIn.startFlow({
+      environment,
+      stateHash: link.stateHash,
+      binderHash: link.binderHash,
+      provider: 'openai',
+      intent: { kind: 'link', sessionTokenHash: rows[0].token_hash, gatePassId },
+      ssoDomain: null,
+      ssoConnectionId: null,
+      ssoConfirmed: null,
+      returnTo: '/signin/done',
+    });
+    expect(started.outcome).toBe('started');
+    await logOut({ sid });
+    expect((await signIn.completeFlow(link)).outcome).toBe('linked');
   });
 
   it('protects backchannel_logout_tokens from early delete and UPDATE, and cleans expired rows in maintenance', async () => {

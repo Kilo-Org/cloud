@@ -10,7 +10,7 @@ import {
 import type { OpenRouterModelsResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import { getPreferredModels } from '@kilocode/web-shared/lib/ai-gateway/preferred-models';
 import { getPersonalModelList } from '@kilocode/web-shared/lib/ai-gateway/handlers/models';
-import { addAutoRoutingModels } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-models';
+import { loadOrganizationModelCatalog } from '@kilocode/web-shared/lib/ai-gateway/handlers/organization-model-catalog';
 import { getEnhancedOpenRouterModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
 import { providerDisplayNames } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/provider-display-names';
 import { getModelsByProviderSnapshot } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-snapshot.server';
@@ -34,17 +34,19 @@ async function loadSelectorList(
     });
   }
 
+  const organizationId = input.organizationId;
   // Same gate as `organizationMemberProcedure`, which admits members, Kilo
   // admins and parent-organization owners; the loader below trusts it.
-  await resolveOrganizationAccess(ctx, input.organizationId);
-  const result = await loadAvailableModelsForOrganization({
-    userId: ctx.user.id,
-    organizationId: input.organizationId,
-    audience: input.audience,
-    headersList: ctx.headersList,
-    fromDb: ctx.fromDb,
-  });
-  return { ...result, data: await addAutoRoutingModels(result.data) };
+  await resolveOrganizationAccess(ctx, organizationId);
+  return loadOrganizationModelCatalog(() =>
+    loadAvailableModelsForOrganization({
+      userId: ctx.user.id,
+      organizationId,
+      audience: input.audience,
+      headersList: ctx.headersList,
+      fromDb: ctx.fromDb,
+    })
+  );
 }
 
 export const modelsRouter = createTRPCRouter({

@@ -13,7 +13,7 @@ import {
 } from '@kilocode/uts-contracts';
 import type { OpenRouterModelsResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import { handleOrganizationCatalogRequest } from '@kilocode/web-shared/lib/organizations/organization-settings-route-handler';
-import { addAutoRoutingModels } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-models';
+import { loadOrganizationModelCatalog } from './organization-model-catalog';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { loadAvailableModelsForOrganization } from '@kilocode/web-shared/routers/organizations/organization-available-models-procedure';
 import { getUserFromRuntimeUtsBearer } from '@kilocode/web-shared/lib/user/server';
@@ -140,19 +140,19 @@ async function handleCiBotCatalog(
   } catch {
     return NextResponse.json({ error: 'CI bot catalog unavailable' }, { status: 503, headers });
   }
+  const catalogOrganizationId = bearer.organizationId;
   try {
-    const result = await loadAvailableModelsForOrganization({
-      userId: auth.user.id,
-      organizationId: bearer.organizationId,
-      audience: 'member',
-      allowNonMember: false,
-      headersList: request.headers,
-      fromDb: readDb,
-    });
-    return NextResponse.json(
-      { ...result, data: await addAutoRoutingModels(result.data) },
-      { headers }
+    const result = await loadOrganizationModelCatalog(() =>
+      loadAvailableModelsForOrganization({
+        userId: auth.user.id,
+        organizationId: catalogOrganizationId,
+        audience: 'member',
+        allowNonMember: false,
+        headersList: request.headers,
+        fromDb: readDb,
+      })
     );
+    return NextResponse.json(result, { headers });
   } catch {
     return NextResponse.json({ error: 'CI bot catalog unavailable' }, { status: 503, headers });
   }
@@ -187,19 +187,19 @@ async function handleBotRuntimeCatalog(
     auth.authFailedResponse.headers.set('Cache-Control', headers['Cache-Control']);
     return auth.authFailedResponse;
   }
+  const catalogOrganizationId = bearer.organizationId;
   try {
-    const result = await loadAvailableModelsForOrganization({
-      userId: auth.user.id,
-      organizationId: bearer.organizationId,
-      audience: 'member',
-      allowNonMember: false,
-      headersList: request.headers,
-      fromDb: readDb,
-    });
-    return NextResponse.json(
-      { ...result, data: await addAutoRoutingModels(result.data) },
-      { headers }
+    const result = await loadOrganizationModelCatalog(() =>
+      loadAvailableModelsForOrganization({
+        userId: auth.user.id,
+        organizationId: catalogOrganizationId,
+        audience: 'member',
+        allowNonMember: false,
+        headersList: request.headers,
+        fromDb: readDb,
+      })
     );
+    return NextResponse.json(result, { headers });
   } catch {
     return NextResponse.json(
       { error: 'Bot runtime catalog unavailable' },
@@ -230,18 +230,17 @@ async function handleRuntimeCatalog(
       { status: 403, headers }
     );
   }
-  const result = await loadAvailableModelsForOrganization({
-    userId: auth.user.id,
-    organizationId,
-    audience: 'member',
-    allowNonMember: false,
-    headersList: request.headers,
-    fromDb: readDb,
-  });
-  return NextResponse.json(
-    { ...result, data: await addAutoRoutingModels(result.data) },
-    { headers }
+  const result = await loadOrganizationModelCatalog(() =>
+    loadAvailableModelsForOrganization({
+      userId: auth.user.id,
+      organizationId,
+      audience: 'member',
+      allowNonMember: false,
+      headersList: request.headers,
+      fromDb: readDb,
+    })
   );
+  return NextResponse.json(result, { headers });
 }
 
 export async function handleOrganizationModelsRequest(
@@ -280,18 +279,17 @@ export async function handleOrganizationModelsRequest(
       );
     }
     try {
-      const result = await loadAvailableModelsForOrganization({
-        userId: bot.userId,
-        organizationId: bot.organizationId,
-        audience: 'member',
-        allowNonMember: false,
-        headersList: request.headers,
-        fromDb: readDb,
-      });
-      return NextResponse.json(
-        { ...result, data: await addAutoRoutingModels(result.data) },
-        { headers: CATALOG_CACHE_HEADERS.perCaller }
+      const result = await loadOrganizationModelCatalog(() =>
+        loadAvailableModelsForOrganization({
+          userId: bot.userId,
+          organizationId: bot.organizationId,
+          audience: 'member',
+          allowNonMember: false,
+          headersList: request.headers,
+          fromDb: readDb,
+        })
       );
+      return NextResponse.json(result, { headers: CATALOG_CACHE_HEADERS.perCaller });
     } catch {
       return NextResponse.json(
         { error: 'Bot catalog unavailable' },
@@ -305,14 +303,12 @@ export async function handleOrganizationModelsRequest(
   return handleOrganizationCatalogRequest<OpenRouterModelsResponse>(
     request,
     async caller => {
-      const result = await caller.organizations.settings.listAvailableModels({
-        organizationId,
-        audience: audience.data,
-      });
-      return {
-        ...result,
-        data: await addAutoRoutingModels(result.data),
-      };
+      return loadOrganizationModelCatalog(() =>
+        caller.organizations.settings.listAvailableModels({
+          organizationId,
+          audience: audience.data,
+        })
+      );
     },
     // A signed organization binds the token to the path organization, as on the
     // other organization routes. A personal token (the mobile app's grant)

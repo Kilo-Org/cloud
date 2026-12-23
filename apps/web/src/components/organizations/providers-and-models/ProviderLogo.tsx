@@ -1,7 +1,9 @@
 import { cn } from '@/lib/utils';
+import { VIRTUAL_PROVIDER } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/virtual-models';
+import { Waypoints } from 'lucide-react';
 import { useState } from 'react';
 import { normalizeProviderIconUrl } from './providerIconUrl';
-import { isVercelLogoUrl, providerInitialsUrl } from '@/lib/providers/vercel-logo-url';
+import { providerInitialsUrl } from '@/lib/providers/vercel-logo-url';
 import type { ProviderRow } from './providersAndModels.types';
 
 export function ProviderLogo({
@@ -11,19 +13,26 @@ export function ProviderLogo({
   provider: Pick<ProviderRow, 'providerIcon' | 'providerSlug'>;
   className: string;
 }) {
-  const [failedUrl, setFailedUrl] = useState<string>();
+  const [failedUrls, setFailedUrls] = useState<readonly string[]>([]);
   const { providerIcon: icon, providerSlug } = provider;
-  const standard = normalizeProviderIconUrl(icon?.url);
-  if (!standard) return null;
-  const preferred = normalizeProviderIconUrl(icon?.darkUrl) ?? standard;
-  const initials = isVercelLogoUrl(standard) ? providerInitialsUrl(providerSlug) : null;
-  const fallback = initials ?? standard;
-  const url = preferred === failedUrl ? fallback : preferred;
+  if (providerSlug === VIRTUAL_PROVIDER.slug) {
+    return (
+      <Waypoints
+        aria-hidden
+        className={cn('bg-muted text-foreground shrink-0 rounded-xs p-0.5', className)}
+      />
+    );
+  }
+  const initials = providerInitialsUrl(providerSlug);
+  const url =
+    [normalizeProviderIconUrl(icon?.darkUrl), normalizeProviderIconUrl(icon?.url)].find(
+      candidate => candidate && !failedUrls.includes(candidate)
+    ) ?? initials;
   const mono = icon?.treatment === 'mono' && url !== initials;
   return (
     <img
       src={url}
-      onError={url !== fallback ? () => setFailedUrl(url) : undefined}
+      onError={url !== initials ? () => setFailedUrls(failed => [...failed, url]) : undefined}
       alt=""
       referrerPolicy="no-referrer"
       className={cn(

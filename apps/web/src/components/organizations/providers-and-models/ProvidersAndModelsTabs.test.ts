@@ -619,6 +619,24 @@ describe('providers and models tabs', () => {
     expect(container.querySelector('[aria-label="OpenRouter required"]')).toBeNull();
   });
 
+  it('describes only providers that are not a company running inference', () => {
+    const rows = ['stealth', 'virtual', 'openai'].map(providerSlug => ({
+      ...providerRows[0],
+      providerSlug,
+    }));
+    const container = mount(
+      createElement(ProvidersTab, providerProps({ filteredProviderRows: rows }))
+    );
+    const descriptions = Array.from(container.querySelectorAll('tbody tr')).map(
+      row => row.querySelector('td:nth-child(2) > p')?.textContent
+    );
+    expect(descriptions).toEqual([
+      expect.stringContaining('Early-access models'),
+      expect.stringContaining('Routers that pick a model and provider'),
+      undefined,
+    ]);
+  });
+
   it('omits organization-only model columns in group scope', () => {
     const container = mount(createElement(ModelsTab, modelProps({ scope: 'group' })));
     expect(headers(container)).toEqual(['Allowed', 'Model', 'Providers']);

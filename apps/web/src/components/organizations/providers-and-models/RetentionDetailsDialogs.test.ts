@@ -106,9 +106,23 @@ it('uses the catalog’s monochrome hint only for trusted provider logos', async
     'https://openrouter.ai/images/mono.svg',
     'https://openrouter.ai/images/color.svg',
     'https://openrouter.ai/images/dark.svg',
+    'https://placehold.co/100?text=EX&font=roboto',
   ]);
   expect(logos[0].classList.contains('invert')).toBe(true);
   expect(logos[1].classList.contains('invert')).toBe(false);
+  expect(logos[3].classList.contains('invert')).toBe(false);
+});
+
+it('shows initials without a catalog icon and a built-in logo for Virtual', async () => {
+  const { ProviderLogo } = await import('./ProviderLogo');
+  const logo = (providerSlug: string) =>
+    renderDialog(createElement(ProviderLogo, { provider: { providerSlug }, className: 'size-4' }));
+  expect(logo('custom-host').querySelector('img')?.getAttribute('src')).toBe(
+    'https://placehold.co/100?text=CU&font=roboto'
+  );
+  const virtual = logo('virtual');
+  expect(virtual.querySelector('img')).toBeNull();
+  expect(virtual.querySelector('svg')).not.toBeNull();
 });
 
 it('renders synced Vercel URLs without guessing asset names from the slug', async () => {

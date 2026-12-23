@@ -11242,6 +11242,179 @@ describe('User', () => {
       expect(byokKeys).toHaveLength(0);
     });
 
+    it('should leave a recycled credential claimed by another user untouched during erasure', async () => {
+      const { sealedInventoryColumns } =
+        await import('@/tests/helpers/coding-plan-inventory.helper');
+      const deletedUser = await insertTestUser();
+      const claimant = await insertTestUser();
+      const [recycledKey] = await db
+        .insert(coding_plan_key_inventory)
+        .values({
+          plan_id: 'minimax-token-plan-plus',
+          provider_id: 'minimax',
+          upstream_plan_id: `minimax-gdpr-race-${randomUUID()}`,
+          ...sealedInventoryColumns('gdpr-race-value'),
+          credential_fingerprint: `gdpr-race-${randomUUID()}`,
+          status: 'available',
+          assigned_to_user_id: deletedUser.id,
+          assigned_at: new Date().toISOString(),
+        })
+        .returning();
+      await db.insert(coding_plan_subscriptions).values({
+        user_id: deletedUser.id,
+        plan_id: 'minimax-token-plan-plus',
+        provider_id: 'minimax',
+        key_inventory_id: recycledKey.id,
+        status: 'canceled',
+        cancellation_reason: 'user_canceled',
+        canceled_at: new Date(Date.now() - 86_400_000).toISOString(),
+        cost_microdollars: 20_000_000,
+        billing_period_days: 30,
+        current_period_start: new Date(Date.now() - 60 * 86_400_000).toISOString(),
+        current_period_end: new Date(Date.now() - 30 * 86_400_000).toISOString(),
+        credit_renewal_at: new Date(Date.now() - 30 * 86_400_000).toISOString(),
+      });
+
+      const claimedAt = new Date().toISOString();
+      const claimInserted = Promise.withResolvers<void>();
+      const releaseClaim = Promise.withResolvers<void>();
+      const claim = db.transaction(async tx => {
+        await tx
+          .update(coding_plan_key_inventory)
+          .set({ status: 'assigned', assigned_to_user_id: claimant.id, assigned_at: claimedAt })
+          .where(eq(coding_plan_key_inventory.id, recycledKey.id));
+        await tx.insert(coding_plan_subscriptions).values({
+          user_id: claimant.id,
+          plan_id: 'minimax-token-plan-plus',
+          provider_id: 'minimax',
+          key_inventory_id: recycledKey.id,
+          status: 'active',
+          cost_microdollars: 20_000_000,
+          billing_period_days: 30,
+          current_period_start: claimedAt,
+          current_period_end: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+          credit_renewal_at: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+        });
+        claimInserted.resolve();
+        await releaseClaim.promise;
+      });
+      await claimInserted.promise;
+
+      const erasure = db.transaction(tx => anonymizeCloudUserData(tx, deletedUser.id));
+      const deadline = Date.now() + 10_000;
+      let observedWait = false;
+      try {
+        for (;;) {
+          const { rows } = await db.execute<{ n: number }>(sql`
+            SELECT count(DISTINCT locked.pid)::int AS n
+            FROM pg_locks locked
+            JOIN pg_stat_activity activity ON activity.pid = locked.pid
+            WHERE NOT locked.granted
+              AND locked.pid <> pg_backend_pid()
+              AND activity.datname = current_database()
+              AND activity.query ILIKE '%coding_plan_key_inventory%'
+          `);
+          if (Number(rows[0]?.n ?? 0) >= 1) {
+            observedWait = true;
+            break;
+          }
+          if (Date.now() > deadline) break;
+          await new Promise(resolve => setTimeout(resolve, 20));
+        }
+      } finally {
+        releaseClaim.resolve();
+      }
+      await claim;
+      await erasure;
+      expect(observedWait).toBe(true);
+
+      const [after] = await db
+        .select()
+        .from(coding_plan_key_inventory)
+        .where(eq(coding_plan_key_inventory.id, recycledKey.id));
+      expect(after.status).toBe('assigned');
+      expect(after.encrypted_api_key_envelope).not.toBeNull();
+      expect(after.assigned_to_user_id).toBe(claimant.id);
+      expect(after.assigned_at).not.toBeNull();
+      expect(after.revocation_requested_at).toBeNull();
+    });
+
+    it('should lock shared inventory rows even when another live subscription owns them', async () => {
+      const { sealedInventoryColumns } =
+        await import('@/tests/helpers/coding-plan-inventory.helper');
+      const deletedUser = await insertTestUser();
+      const liveOwner = await insertTestUser();
+      const [sharedKey] = await db
+        .insert(coding_plan_key_inventory)
+        .values({
+          plan_id: 'minimax-token-plan-plus',
+          provider_id: 'minimax',
+          upstream_plan_id: `minimax-gdpr-shared-${randomUUID()}`,
+          ...sealedInventoryColumns('gdpr-shared-value'),
+          credential_fingerprint: `gdpr-shared-${randomUUID()}`,
+          status: 'assigned',
+          assigned_to_user_id: liveOwner.id,
+          assigned_at: new Date().toISOString(),
+        })
+        .returning();
+      await db.insert(coding_plan_subscriptions).values([
+        {
+          user_id: deletedUser.id,
+          plan_id: 'minimax-token-plan-plus',
+          provider_id: 'minimax',
+          key_inventory_id: sharedKey.id,
+          status: 'canceled',
+          cancellation_reason: 'user_canceled',
+          canceled_at: new Date(Date.now() - 86_400_000).toISOString(),
+          cost_microdollars: 20_000_000,
+          billing_period_days: 30,
+          current_period_start: new Date(Date.now() - 60 * 86_400_000).toISOString(),
+          current_period_end: new Date(Date.now() - 30 * 86_400_000).toISOString(),
+          credit_renewal_at: new Date(Date.now() - 30 * 86_400_000).toISOString(),
+        },
+        {
+          user_id: liveOwner.id,
+          plan_id: 'minimax-token-plan-plus',
+          provider_id: 'minimax',
+          key_inventory_id: sharedKey.id,
+          status: 'active',
+          cost_microdollars: 20_000_000,
+          billing_period_days: 30,
+          current_period_start: new Date().toISOString(),
+          current_period_end: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+          credit_renewal_at: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+        },
+      ]);
+
+      await db.transaction(async tx => {
+        await anonymizeCloudUserData(tx, deletedUser.id);
+        const contender = db.transaction(async contenderTx => {
+          await contenderTx.execute(sql`SET LOCAL lock_timeout = '200ms'`);
+          await contenderTx
+            .update(coding_plan_key_inventory)
+            .set({ assigned_at: new Date().toISOString() })
+            .where(eq(coding_plan_key_inventory.id, sharedKey.id));
+        });
+        let contenderError: unknown;
+        try {
+          await contender;
+        } catch (error) {
+          contenderError = error;
+        }
+        expect((contenderError as { cause?: { code?: string } } | undefined)?.cause?.code).toBe(
+          '55P03'
+        );
+      });
+
+      const [after] = await db
+        .select()
+        .from(coding_plan_key_inventory)
+        .where(eq(coding_plan_key_inventory.id, sharedKey.id));
+      expect(after.status).toBe('assigned');
+      expect(after.assigned_to_user_id).toBe(liveOwner.id);
+      expect(after.encrypted_api_key_envelope).not.toBeNull();
+    });
+
     it('should delete device sessions and refresh tokens', async () => {
       const user = await insertTestUser();
       const otherUser = await insertTestUser();

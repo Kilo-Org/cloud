@@ -9,9 +9,9 @@ import {
 /**
  * Defaults. The per-organization 600 requests/minute is the user's decision of 2026-12-04; the
  * per-caller 6000 keeps the design's 10:1 caller-to-organization ratio (design section 7.6
- * originally proposed 600 per caller and 60 per organization). The in-flight 32, the 8 MiB request
- * body, the 64 MiB response, the 10 s connect and the 25 s upstream deadline are design section
- * 7.6. Every value is configuration, not a constant.
+ * originally proposed 600 per caller and 60 per organization). The in-flight 32, the 64 MiB
+ * response, the 10 s connect and the 25 s upstream deadline are design section 7.6. Every value is
+ * configuration, not a constant.
  */
 export const DEFAULT_ORG_REQUESTS_PER_MINUTE = 600;
 export const DEFAULT_CALLER_REQUESTS_PER_MINUTE = 6000;

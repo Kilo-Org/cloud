@@ -49,8 +49,9 @@ limit key; it grants and denies nothing. A missing or malformed value is `400`.
   answer is refused before any connection.
 - The connection is pinned to the checked address, TLS verifies the original host name, and a
   redirect is returned as it came: never followed, never with `Location`.
-- Only `authorization`, `accept`, `content-type`, `x-github-api-version`, `if-none-match` and
-  `if-modified-since` are forwarded. The service sets its own `User-Agent` and replaces the caller's.
+- Only `authorization`, `accept`, `content-encoding`, `content-type`, `content-length`,
+  `x-github-api-version`, `if-none-match` and `if-modified-since` are forwarded. The service sets
+  its own `User-Agent` and replaces the caller's.
   Only `content-type`, `etag`, `last-modified`, `link`, `retry-after`, `x-github-request-id` and
   `x-ratelimit-*` come back.
 - Request and response bodies stream; neither is read to the end first.
@@ -127,9 +128,6 @@ pnpm --filter @kilocode/github-egress build   # dist/server.mjs, the one file th
   deployment if that flow is enabled.
 - The service terminates no TLS and has no public address; it is reachable only from the load
   balancer's security group. The CloudFormation stack is in [deploy/aws](deploy/aws/README.md).
-- The `github-egress-*` scopes are registered in `STS_SCOPE_REGISTRY`, but no STS policy grants them
-  yet. A caller cannot mint a token until its own policy change lands; a token for a scope outside
-  the registry is refused with `scope_unknown`.
 - The caller supplies `X-Kilo-Org`, so an authenticated caller can choose a different organization
   per request and avoid the per-organization limit. The decision that removed the token's
   organization binding accepts this: the per-caller limit still bounds the caller, and the org

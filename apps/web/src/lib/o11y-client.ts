@@ -94,6 +94,9 @@ async function credentialHeaders(
           failure: { errorName: error instanceof Error ? error.name : typeof error },
         };
       }
+      if (read.kind === 'deadline') {
+        throw new O11yRequestError('o11y alerting deadline exceeded', 504);
+      }
       if (read.kind === 'failed') {
         console.error('o11y alerting: no STS token; request refused', read.failure);
         throw new O11yRequestError('No STS service token for o11y alerting; try again', 503);

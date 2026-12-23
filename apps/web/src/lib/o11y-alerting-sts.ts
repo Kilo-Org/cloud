@@ -26,6 +26,7 @@ const SCOPE_OF_METHOD = {
 
 export type O11yAlertingToken =
   | { kind: 'token'; token: string }
+  | { kind: 'deadline' }
   | { kind: 'failed'; failure: StsTokenFailure };
 
 /**
@@ -43,6 +44,7 @@ export async function o11yAlertingToken(
       token: await stsServiceTokenWithin(issuer, SCOPE_OF_METHOD[method], { signal }),
     };
   } catch (error) {
+    if (signal?.aborted) return { kind: 'deadline' };
     return { kind: 'failed', failure: stsTokenFailure(error) };
   }
 }

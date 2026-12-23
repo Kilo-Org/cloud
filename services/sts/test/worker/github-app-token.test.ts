@@ -1487,6 +1487,164 @@ dynamic:
     expect(remaining).toEqual({ cursor: undefined, sealed: 0, backoff: undefined });
   });
 
+  it('escalates revocation backoff exponentially past a short Retry-After across consecutive 429 sweeps and recovers', async () => {
+    const installed = fake();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const start = 1_800_200_000_000;
+    vi.useFakeTimers();
+    vi.setSystemTime(start);
+    issued((await mint()).result);
+    const total = MAX_REVOKES_PER_ALARM + 1;
+    await replicateSealedRevocation(total);
+    installed.faults.deleteStatus = 429;
+    installed.faults.deleteHeaders = { 'retry-after': '30' };
+    GithubAppTokenDO.policyIndexOverride = withdrawnGrantIndex();
+    const firstUntil = start + 60_000;
+    const secondStart = firstUntil + 1;
+    const secondUntil = secondStart + 120_000;
+    const thirdStart = secondUntil;
+    const thirdUntil = thirdStart + 240_000;
+    try {
+      await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
+      expect(installed.calls.filter(call => call.method === 'DELETE')).toHaveLength(
+        MAX_REVOKES_PER_ALARM
+      );
+      const first = await runInDurableObject(
+        getGithubAppTokenStub(env, config),
+        async (_instance, state) => ({
+          backoff: state.storage.kv.get('github-token-revoke-backoff'),
+          cursor: state.storage.kv.get('github-token-revoke-cursor'),
+          nextAlarm: await state.storage.getAlarm(),
+        })
+      );
+      // The 30s Retry-After is shorter than the 60s exponential base delay: the larger wins.
+      expect(first.backoff).toEqual({ until: firstUntil, consecutiveFailures: 1 });
+      expect(first.cursor).toBeUndefined();
+      expect(first.nextAlarm).not.toBeNull();
+      expect(first.nextAlarm).toBeGreaterThanOrEqual(firstUntil);
+
+      // The short Retry-After has elapsed, but the exponential delay still blocks revocations.
+      vi.setSystemTime(start + 30_001);
+      await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
+      expect(installed.calls.filter(call => call.method === 'DELETE')).toHaveLength(
+        MAX_REVOKES_PER_ALARM
+      );
+      const firstEarly = await runInDurableObject(
+        getGithubAppTokenStub(env, config),
+        async (_instance, state) => ({
+          backoff: state.storage.kv.get('github-token-revoke-backoff'),
+          nextAlarm: await state.storage.getAlarm(),
+        })
+      );
+      expect(firstEarly.backoff).toEqual({ until: firstUntil, consecutiveFailures: 1 });
+      expect(firstEarly.nextAlarm).toBeGreaterThanOrEqual(firstUntil);
+
+      // A second consecutive 429 doubles the backoff to 120s rather than falling back to 30s.
+      vi.setSystemTime(secondStart);
+      await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
+      expect(installed.calls.filter(call => call.method === 'DELETE')).toHaveLength(
+        MAX_REVOKES_PER_ALARM * 2
+      );
+      const second = await runInDurableObject(
+        getGithubAppTokenStub(env, config),
+        async (_instance, state) => ({
+          backoff: state.storage.kv.get('github-token-revoke-backoff'),
+          cursor: state.storage.kv.get('github-token-revoke-cursor'),
+          nextAlarm: await state.storage.getAlarm(),
+        })
+      );
+      expect(second.backoff).toEqual({ until: secondUntil, consecutiveFailures: 2 });
+      expect(second.cursor).toBeUndefined();
+      expect(second.nextAlarm).not.toBeNull();
+      expect(second.nextAlarm).toBeGreaterThanOrEqual(secondUntil);
+
+      // The short Retry-After window is over, but the escalated backoff still holds.
+      vi.setSystemTime(secondStart + 30_001);
+      await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
+      expect(installed.calls.filter(call => call.method === 'DELETE')).toHaveLength(
+        MAX_REVOKES_PER_ALARM * 2
+      );
+      const secondEarly = await runInDurableObject(
+        getGithubAppTokenStub(env, config),
+        async (_instance, state) => ({
+          backoff: state.storage.kv.get('github-token-revoke-backoff'),
+          nextAlarm: await state.storage.getAlarm(),
+        })
+      );
+      expect(secondEarly.backoff).toEqual({ until: secondUntil, consecutiveFailures: 2 });
+      expect(secondEarly.nextAlarm).toBeGreaterThanOrEqual(secondUntil);
+
+      // A third consecutive 429 doubles the backoff again to 240s.
+      vi.setSystemTime(thirdStart);
+      await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
+      expect(installed.calls.filter(call => call.method === 'DELETE')).toHaveLength(
+        MAX_REVOKES_PER_ALARM * 3
+      );
+      const third = await runInDurableObject(
+        getGithubAppTokenStub(env, config),
+        async (_instance, state) => ({
+          backoff: state.storage.kv.get('github-token-revoke-backoff'),
+          cursor: state.storage.kv.get('github-token-revoke-cursor'),
+          nextAlarm: await state.storage.getAlarm(),
+        })
+      );
+      expect(third.backoff).toEqual({ until: thirdUntil, consecutiveFailures: 3 });
+      expect(third.cursor).toBeUndefined();
+      expect(third.nextAlarm).not.toBeNull();
+      expect(third.nextAlarm).toBeGreaterThanOrEqual(thirdUntil);
+
+      // The short Retry-After window is over, but the 240s backoff still holds.
+      vi.setSystemTime(thirdStart + 30_001);
+      await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
+      expect(installed.calls.filter(call => call.method === 'DELETE')).toHaveLength(
+        MAX_REVOKES_PER_ALARM * 3
+      );
+      const thirdEarly = await runInDurableObject(
+        getGithubAppTokenStub(env, config),
+        async (_instance, state) => ({
+          backoff: state.storage.kv.get('github-token-revoke-backoff'),
+          nextAlarm: await state.storage.getAlarm(),
+        })
+      );
+      expect(thirdEarly.backoff).toEqual({ until: thirdUntil, consecutiveFailures: 3 });
+      expect(thirdEarly.nextAlarm).toBeGreaterThanOrEqual(thirdUntil);
+
+      // Once the escalated backoff expires and upstream recovers, the retried batch clears it.
+      vi.setSystemTime(thirdUntil + 1);
+      installed.faults.deleteStatus = 204;
+      installed.faults.deleteHeaders = {};
+      await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
+      expect(installed.calls.filter(call => call.method === 'DELETE')).toHaveLength(
+        MAX_REVOKES_PER_ALARM * 4
+      );
+      const recovering = await runInDurableObject(
+        getGithubAppTokenStub(env, config),
+        async (_instance, state) => ({
+          backoff: state.storage.kv.get('github-token-revoke-backoff'),
+          sealed: [...state.storage.kv.list({ prefix: 'github-token-revoke:' })].length,
+          nextAlarm: await state.storage.getAlarm(),
+        })
+      );
+      expect(recovering.backoff).toBeUndefined();
+      expect(recovering.sealed).toBe(total - MAX_REVOKES_PER_ALARM);
+      expect(recovering.nextAlarm).not.toBeNull();
+      expect(recovering.nextAlarm).toBeLessThanOrEqual(Date.now() + 2_000);
+      await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
+    } finally {
+      GithubAppTokenDO.policyIndexOverride = authority.policies;
+    }
+    expect(installed.calls.filter(call => call.method === 'DELETE')).toHaveLength(total + 15);
+    const remaining = await runInDurableObject(
+      getGithubAppTokenStub(env, config),
+      (_instance, state) => ({
+        cursor: state.storage.kv.get('github-token-revoke-cursor'),
+        sealed: [...state.storage.kv.list({ prefix: 'github-token-revoke:' })].length,
+        backoff: state.storage.kv.get('github-token-revoke-backoff'),
+      })
+    );
+    expect(remaining).toEqual({ cursor: undefined, sealed: 0, backoff: undefined });
+  });
+
   it('deletes sealed material idempotently on a non-relay 401 already_revoked outcome', async () => {
     const installed = fake();
     vi.spyOn(console, 'warn').mockImplementation(() => {});

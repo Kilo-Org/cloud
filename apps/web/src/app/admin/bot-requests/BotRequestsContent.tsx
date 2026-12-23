@@ -42,6 +42,7 @@ import {
   useBotRequestsList,
 } from './hooks';
 import { BotRequestStatusBadge } from './BotRequestStatusBadge';
+import { useAdminPermissions } from '@/app/admin/useAdminPermissions';
 
 const MESSAGE_PREVIEW_LENGTH = 80;
 const DEFAULT_DAYS = 30;
@@ -548,6 +549,7 @@ function RequestsTable({
 export function BotRequestsContent() {
   const [page, setPage] = useState(DEFAULT_PAGE);
   const [limit, setLimit] = useState<PageSize>(DEFAULT_PAGE_SIZE);
+  const { canViewSessions, isPermissionResolved } = useAdminPermissions();
 
   const handleLimitChange = useCallback((newLimit: PageSize) => {
     setLimit(newLimit);
@@ -565,12 +567,30 @@ export function BotRequestsContent() {
 
       <DailyUsageChart />
 
-      <RequestsTable
-        page={page}
-        limit={limit}
-        onPageChange={setPage}
-        onLimitChange={handleLimitChange}
-      />
+      {!isPermissionResolved ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>Requests</CardTitle>
+            <CardDescription>Loading...</CardDescription>
+          </CardHeader>
+        </Card>
+      ) : canViewSessions ? (
+        <RequestsTable
+          page={page}
+          limit={limit}
+          onPageChange={setPage}
+          onLimitChange={handleLimitChange}
+        />
+      ) : (
+        <Card>
+          <CardHeader>
+            <CardTitle>Requests</CardTitle>
+            <CardDescription>
+              Session viewing access is required to view individual bot requests.
+            </CardDescription>
+          </CardHeader>
+        </Card>
+      )}
     </div>
   );
 }

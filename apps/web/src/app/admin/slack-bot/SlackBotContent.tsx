@@ -24,6 +24,7 @@ import {
 } from 'recharts';
 import { format, parseISO } from 'date-fns';
 import { Badge } from '@/components/ui/badge';
+import { useAdminPermissions } from '@/app/admin/useAdminPermissions';
 
 type OverviewStats = {
   totalRequests: number;
@@ -532,6 +533,7 @@ function ErrorSummaryTable({ data }: { data: ErrorSummary[] }) {
 }
 
 export function SlackBotContent() {
+  const { canViewSessions, isPermissionResolved } = useAdminPermissions();
   const { data, isLoading, error } = useQuery({
     queryKey: ['admin-slack-bot-stats'],
     queryFn: async () => {
@@ -543,8 +545,39 @@ export function SlackBotContent() {
 
       return (await response.json()) as SlackBotStatsResponse;
     },
+    enabled: canViewSessions,
     refetchInterval: 60000,
   });
+
+  if (!isPermissionResolved) {
+    return (
+      <div className="flex w-full flex-col gap-y-4">
+        <h2 className="text-2xl font-bold">Slack Bot</h2>
+        <Card>
+          <CardHeader>
+            <CardTitle>Loading...</CardTitle>
+            <CardDescription>Checking admin permissions</CardDescription>
+          </CardHeader>
+        </Card>
+      </div>
+    );
+  }
+
+  if (!canViewSessions) {
+    return (
+      <div className="flex w-full flex-col gap-y-4">
+        <h2 className="text-2xl font-bold">Slack Bot</h2>
+        <Card>
+          <CardHeader>
+            <CardTitle>Session viewing access required</CardTitle>
+            <CardDescription>
+              You need session viewing access to view Slack bot statistics.
+            </CardDescription>
+          </CardHeader>
+        </Card>
+      </div>
+    );
+  }
 
   if (error) {
     return (

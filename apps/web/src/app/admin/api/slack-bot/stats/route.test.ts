@@ -1,9 +1,10 @@
 import { NextRequest } from 'next/server';
-import { slack_bot_requests } from '@kilocode/db/schema';
+import { and, eq } from 'drizzle-orm';
+import { admin_action_audit_logs, slack_bot_requests, type User } from '@kilocode/db/schema';
 import { cleanupDbForTest, db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
-import { defineTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { GET } from './route';
 
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
@@ -33,11 +34,16 @@ function request(query: string): NextRequest {
 }
 
 describe('GET /admin/api/slack-bot/stats', () => {
+  let viewer: User;
+  let plainAdmin: User;
+
   beforeEach(async () => {
     await cleanupDbForTest();
     jest.clearAllMocks();
+    viewer = await insertTestUser({ is_admin: true, can_view_sessions: true });
+    plainAdmin = await insertTestUser({ is_admin: true });
     mockedGetUserFromAuth.mockResolvedValue({
-      user: defineTestUser({ is_admin: true }),
+      user: viewer,
       authFailedResponse: null,
     });
   });
@@ -115,5 +121,41 @@ describe('GET /admin/api/slack-bot/stats', () => {
     expect(response.status).toBe(200);
     const body = await response.json();
     expect(body.overview.totalRequests).toBe(1);
+  });
+
+  it('records an audit log entry for an authorized stats view', async () => {
+    const response = await GET(request(''));
+
+    expect(response.status).toBe(200);
+    const rows = await db
+      .select()
+      .from(admin_action_audit_logs)
+      .where(
+        and(
+          eq(admin_action_audit_logs.actor_id, viewer.id),
+          eq(admin_action_audit_logs.action, 'slack_bot.stats.view')
+        )
+      );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ outcome: 'success', target_type: null, target_id: null });
+  });
+
+  it('rejects admins without primary can_view_sessions before querying or auditing', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { ...plainAdmin, can_view_sessions: true },
+      authFailedResponse: null,
+    });
+    const selectSpy = jest.spyOn(readDb, 'select');
+
+    const response = await GET(request(''));
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'Session viewing access required' });
+    expect(selectSpy).not.toHaveBeenCalled();
+    const rows = await db
+      .select()
+      .from(admin_action_audit_logs)
+      .where(eq(admin_action_audit_logs.actor_id, plainAdmin.id));
+    expect(rows).toHaveLength(0);
   });
 });

@@ -1020,6 +1020,140 @@ describe('createGitHubReviewPublisher', () => {
     expect(siblingAborted).toBe(true);
   });
 
+  test('fails closed on a truncated HTTP 200 comment-list body without posting or patching', async () => {
+    const { publish, calls } = makePublisher(call => {
+      if (call.method === 'GET' && call.url.includes('/issues/42/comments?')) {
+        return new Response('[{"id":1,"body":"owned","user":{"id":9001}}', {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return jsonResponse({}, 500);
+    });
+    const error = await caught(publish('Hello', new AbortController().signal));
+    expect(error).toMatchObject({ code: 'unverified' });
+    expect(calls.filter(call => call.method === 'POST' || call.method === 'PATCH')).toHaveLength(0);
+  });
+
+  test('fails closed on empty and non-array HTTP 200 comment-list responses', async () => {
+    for (const body of ['', '{}', '"not-an-array"', 'null']) {
+      const { publish, calls } = makePublisher(call => {
+        if (call.method === 'GET' && call.url.includes('/issues/42/comments?')) {
+          return new Response(body, {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return jsonResponse({}, 500);
+      });
+      const error = await caught(publish('Hello', new AbortController().signal));
+      expect(error).toMatchObject({ code: 'unverified' });
+      expect(calls.filter(call => call.method === 'POST' || call.method === 'PATCH')).toHaveLength(
+        0
+      );
+    }
+  });
+
+  test('aborts concurrent sibling pages when a linked page returns truncated JSON', async () => {
+    let siblingAborted = false;
+    const { publish, calls } = makePublisher(call => {
+      if (call.method === 'GET' && call.url.includes('/issues/42/comments?')) {
+        const page = Number(/[?&]page=(\d+)/.exec(call.url)?.[1] ?? '1');
+        if (page === 1) {
+          return jsonResponse([], 200, commentLinks([2, 'next'], [3, 'last']));
+        }
+        if (page === 2) {
+          return new Response('[{"id":2', { status: 200 });
+        }
+        return new Promise<Response>((_, reject) => {
+          const signal = call.signal;
+          if (!signal) {
+            reject(new Error('missing signal'));
+            return;
+          }
+          const onAbort = () => {
+            siblingAborted = true;
+            reject(new Error('aborted'));
+          };
+          if (signal.aborted) onAbort();
+          else signal.addEventListener('abort', onAbort, { once: true });
+        });
+      }
+      return jsonResponse({}, 500);
+    });
+    const error = await caught(publish('Hello', new AbortController().signal));
+    expect(error).toMatchObject({ code: 'unverified' });
+    expect(siblingAborted).toBe(true);
+    expect(calls.filter(call => call.method === 'POST' || call.method === 'PATCH')).toHaveLength(0);
+  });
+
+  test('recovery after a handshake truncated comment-list response patches the owned summary without POST', async () => {
+    let seededListAttempts = 0;
+    const server = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch(request) {
+        const url = new URL(request.url);
+        if (request.method === 'GET' && url.pathname.endsWith('/issues/42/comments')) {
+          if (seededListAttempts === 0) {
+            seededListAttempts += 1;
+            return new Response(
+              '[{"id":77,"body":"<!-- kilo-review -->\\nOld","user":{"id":9001},"updated_at":"2026-01-01"',
+              { status: 200, headers: { 'content-type': 'application/json' } }
+            );
+          }
+          return jsonResponse([
+            {
+              id: 77,
+              body: '<!-- kilo-review -->\nOld',
+              user: { id: 9001 },
+              updated_at: '2026-01-01',
+            },
+          ]);
+        }
+        if (request.method === 'PATCH' && url.pathname.endsWith('/issues/comments/77')) {
+          return jsonResponse({
+            id: 77,
+            body: '<!-- kilo-review -->\n\nNew',
+            user: { id: 9001 },
+          });
+        }
+        if (request.method === 'GET' && url.pathname.endsWith('/issues/comments/77')) {
+          return jsonResponse({
+            id: 77,
+            body: '<!-- kilo-review -->\n\nNew',
+            user: { id: 9001 },
+          });
+        }
+        return jsonResponse({}, 500);
+      },
+    });
+    const requests: Call[] = [];
+    try {
+      const publish = createGitHubReviewPublisher({
+        target: TARGET,
+        token: 'ghs_test',
+        apiBaseUrl: `http://127.0.0.1:${server.port}`,
+        sleep: async () => {},
+        fetchImpl: async (input, init) => {
+          requests.push({ method: init?.method ?? 'GET', url: input });
+          return fetch(input, init);
+        },
+      });
+      const failure = await caught(publish('New', new AbortController().signal));
+      expect(failure).toMatchObject({ code: 'unverified' });
+      expect(requests.some(call => call.method === 'POST' || call.method === 'PATCH')).toBe(false);
+
+      requests.length = 0;
+      const result = await publish('New', new AbortController().signal);
+      expect(result).toMatchObject({ commentId: 77 });
+      expect(requests.some(call => call.method === 'POST')).toBe(false);
+      expect(requests.some(call => call.method === 'PATCH')).toBe(true);
+    } finally {
+      await server.stop(true);
+    }
+  });
+
   test('refuses a non-loopback API base override', async () => {
     expect(resolveApiBaseUrl({})).toBe('https://api.github.com');
     expect(resolveApiBaseUrl({ KILO_GITHUB_REVIEW_API_BASE: 'http://127.0.0.1:8080' })).toBe(

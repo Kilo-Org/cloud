@@ -3045,6 +3045,76 @@ describe('findings list DTO narrowing', () => {
     consoleError.mockRestore();
   });
 
+  it('starts all independent list reads before any of them resolves', async () => {
+    const decoratedFinding = makeFullDecoratedFinding();
+    const started: string[] = [];
+    const pendingResolvers: Array<() => void> = [];
+    let released = false;
+
+    function deferred<T>(name: string, value: T): Promise<T> {
+      started.push(name);
+      return new Promise<T>(resolve => {
+        const go = () => resolve(value);
+        if (released) {
+          go();
+        } else {
+          pendingResolvers.push(go);
+        }
+      });
+    }
+
+    mockListSecurityFindings.mockImplementation(() =>
+      deferred('listSecurityFindings', { findings: [decoratedFinding], totalCount: 1 })
+    );
+    mockCanStartAnalysis.mockImplementation(() =>
+      deferred('canStartAnalysis', { allowed: true, currentCount: 0, limit: 3 })
+    );
+    mockGetSecurityAgentConfigWithStatus.mockImplementation(() =>
+      deferred('getSecurityAgentConfigWithStatus', null)
+    );
+    mockDecorateFindingsWithRemediation.mockResolvedValue([decoratedFinding]);
+
+    const handlers = createSecurityAgentHandlers({
+      resolveOwner: () => ({
+        type: 'org',
+        id: '00000000-0000-0000-0000-000000000000',
+        userId: 'user-123',
+      }),
+      resolveSecurityOwner: () => ({ organizationId: '00000000-0000-0000-0000-000000000000' }),
+      resolveResourceId: () => '00000000-0000-0000-0000-000000000000',
+      verifyFindingOwnership: () => true,
+      getIntegration: () =>
+        deferred('getIntegration', {
+          id: 'integration-123',
+          integration_status: 'active',
+          platform_installation_id: 'installation-123',
+          repositories: [],
+        } as never),
+      trackingExtras: () => ({}),
+    });
+
+    const pending = handlers.listFindings.handler({
+      ctx: context,
+      input: { sortBy: 'severity_desc', limit: 10, offset: 0 },
+    });
+
+    try {
+      expect([...started].sort()).toEqual([
+        'canStartAnalysis',
+        'getIntegration',
+        'getSecurityAgentConfigWithStatus',
+        'listSecurityFindings',
+      ]);
+    } finally {
+      released = true;
+      pendingResolvers.forEach(resolve => resolve());
+    }
+
+    const result = await pending;
+    expect(result.findings).toHaveLength(1);
+    expect(mockDecorateFindingsWithRemediation).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps the heavy fields on the detail getFinding response', async () => {
     const decoratedFinding = makeFullDecoratedFinding();
     mockGetSecurityFindingById.mockResolvedValue(decoratedFinding);

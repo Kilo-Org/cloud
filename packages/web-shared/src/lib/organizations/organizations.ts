@@ -42,6 +42,7 @@ import {
   organization_membership_removals,
   organization_memberships,
   organization_named_policies,
+  organization_service_accounts,
   organization_sso_domains,
   organization_user_limits,
   organization_user_usage,
@@ -77,6 +78,7 @@ import { logExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/util
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import { captureOrganizationMemberJoined } from '@kilocode/web-shared/lib/organizations/organization-member-analytics';
+import { teardownOrganizationServiceAccount } from '@kilocode/web-shared/lib/service-accounts/organization-service-account-state';
 import { failureResult, successResult } from '@kilocode/web-shared/lib/maybe-result';
 import {
   bumpOrganizationGroupPolicyRevision,
@@ -2112,6 +2114,25 @@ export async function markOrganizationAsDeleted(
       .select({ id: organization_memberships.kilo_user_id })
       .from(organization_memberships)
       .where(eq(organization_memberships.organization_id, organizationId));
+
+    const serviceAccounts = await tx
+      .select({
+        id: organization_service_accounts.id,
+        organization_id: organization_service_accounts.organization_id,
+        kilo_user_id: organization_service_accounts.kilo_user_id,
+      })
+      .from(organization_service_accounts)
+      .where(
+        and(
+          eq(organization_service_accounts.organization_id, organizationId),
+          isNull(organization_service_accounts.deleted_at)
+        )
+      )
+      .orderBy(asc(organization_service_accounts.id))
+      .for('update');
+    for (const serviceAccount of serviceAccounts) {
+      await teardownOrganizationServiceAccount(tx, serviceAccount);
+    }
 
     await tx
       .update(cli_sessions_v2)

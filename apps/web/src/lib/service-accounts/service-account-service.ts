@@ -26,12 +26,11 @@ import {
   serviceAccountUserId,
 } from '@kilocode/uts-contracts';
 import { updateOrganizationUserLimit } from '@kilocode/web-shared/lib/organizations/organization-usage';
+import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
-  enqueueUserAuthority,
-  membershipRemovedEvent,
-  webAuthorityEnabled,
-  withWebAuthorityWriter,
-} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+  syncOrganizationServiceAccountDisplayName,
+  teardownOrganizationServiceAccount,
+} from '@kilocode/web-shared/lib/service-accounts/organization-service-account-state';
 import { and, count, desc, eq, isNull, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 
@@ -42,9 +41,11 @@ export {
   serviceAccountEmail,
   serviceAccountUserId,
 };
+export {
+  SERVICE_ACCOUNT_DELETED_REASON,
+  SERVICE_ACCOUNT_SUSPENDED_REASON,
+} from '@kilocode/web-shared/lib/service-accounts/organization-service-account-state';
 export const DEFAULT_MAX_SERVICE_ACCOUNTS_PER_ORG = 100;
-export const SERVICE_ACCOUNT_SUSPENDED_REASON = 'service-account-suspended';
-export const SERVICE_ACCOUNT_DELETED_REASON = 'service-account-deleted';
 
 export type ServiceAccountSummary = {
   id: string;
@@ -212,7 +213,7 @@ export async function createOrganizationServiceAccount(input: {
       google_user_email: email,
       normalized_email: email,
       email_domain: SERVICE_ACCOUNT_EMAIL_DOMAIN,
-      google_user_name: trimmedName,
+      google_user_name: '',
       google_user_image_url: '',
       is_bot: true,
       api_token_pepper: randomBytes(32).toString('hex'),
@@ -245,6 +246,11 @@ export async function createOrganizationServiceAccount(input: {
     if (!created) {
       throw new Error('Failed to insert organization service account');
     }
+
+    await syncOrganizationServiceAccountDisplayName(tx, {
+      kiloUserId,
+      name: created.name,
+    });
 
     if (input.dailyLimitUsd !== undefined && input.dailyLimitUsd !== null) {
       await updateOrganizationUserLimit(
@@ -313,10 +319,10 @@ export async function updateOrganizationServiceAccount(input: {
     }
 
     if (patch.name !== undefined) {
-      await tx
-        .update(kilocode_users)
-        .set({ google_user_name: patch.name })
-        .where(eq(kilocode_users.id, existing.kilo_user_id));
+      await syncOrganizationServiceAccountDisplayName(tx, {
+        kiloUserId: existing.kilo_user_id,
+        name: patch.name,
+      });
     }
 
     if (input.dailyLimitUsd !== undefined) {
@@ -400,49 +406,6 @@ export async function deleteOrganizationServiceAccount(input: {
 
     if (!existing) throw new ServiceAccountNotFoundError();
 
-    const nowIso = new Date().toISOString();
-    await tx
-      .update(organization_service_accounts)
-      .set({ deleted_at: nowIso, status: 'suspended' })
-      .where(eq(organization_service_accounts.id, existing.id));
-
-    await tx
-      .update(kilocode_users)
-      .set({ api_token_pepper: randomBytes(32).toString('hex') })
-      .where(eq(kilocode_users.id, existing.kilo_user_id));
-
-    await tx
-      .update(kilocode_users)
-      .set({
-        blocked_at: sql`COALESCE(${kilocode_users.blocked_at}, ${nowIso})`,
-        blocked_reason: SERVICE_ACCOUNT_DELETED_REASON,
-      })
-      .where(eq(kilocode_users.id, existing.kilo_user_id));
-
-    await tx
-      .delete(organization_memberships)
-      .where(
-        and(
-          eq(organization_memberships.organization_id, input.organizationId),
-          eq(organization_memberships.kilo_user_id, existing.kilo_user_id)
-        )
-      );
-
-    const actor = 'system:service-account-deletion';
-    await enqueueUserAuthority(
-      tx,
-      existing.kilo_user_id,
-      { kind: 'revoke', body: { actor, reason: 'access_block' } },
-      webAuthorityEnabled()
-        ? await membershipRemovedEvent(tx, {
-            subject: existing.kilo_user_id,
-            organizationId: input.organizationId,
-            change: 'removed',
-            actor,
-          })
-        : undefined
-    );
-
-    return { kiloUserId: existing.kilo_user_id };
+    return teardownOrganizationServiceAccount(tx, existing);
   });
 }

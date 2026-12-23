@@ -323,6 +323,14 @@ describe('GitHubIntegrationDetails query gating', () => {
 
     mockInstallationData = activeInstallation;
     renderGated({ organizationId: 'organization-id', appReturnPath: '/cloud/sessions' });
+    expect(latestModelSelectorEnabled()).toBe(true);
+
+    mockInstallationData = notInstalled;
+    renderGated({ organizationId: 'organization-id', appReturnPath: '/cloud/sessions' });
+    expect(latestModelSelectorEnabled()).toBe(false);
+
+    mockInstallationData = pendingApprovalInstallation;
+    renderGated({ organizationId: 'organization-id', appReturnPath: '/cloud/sessions' });
     expect(latestModelSelectorEnabled()).toBe(false);
   });
 

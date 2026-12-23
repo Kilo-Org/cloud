@@ -274,7 +274,6 @@ function GitHubIntegrationDetailsContent({
   const { data: openRouterModels, isLoading: isLoadingModels } = useModelSelectorList(
     organizationId,
     Boolean(
-      !appReturnPath &&
       !isMismatchLanding &&
       !isFromAppOutcomeLanding &&
       isInstalled &&

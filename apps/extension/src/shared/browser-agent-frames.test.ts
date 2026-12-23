@@ -1905,9 +1905,21 @@ describe('out-of-process iframes', () => {
         },
       ],
     ]);
+    const oopifTreeWithChild = {
+      nodes: [
+        { childIds: ['2', '3'], nodeId: '1', role: { value: 'RootWebArea' } },
+        {
+          backendDOMNodeId: 51,
+          name: { value: 'oopif marker-9' },
+          nodeId: '2',
+          role: { value: 'StaticText' },
+        },
+        { backendDOMNodeId: 60, childIds: [], nodeId: '3', role: { value: 'Iframe' } },
+      ],
+    };
     const axTrees = new Map<string, Record<string, unknown>>([
       [':main', OOPIF_MAIN_TREE],
-      [`${OOPIF_SESSION}:undefined`, OOPIF_CHILD_TREE],
+      [`${OOPIF_SESSION}:undefined`, oopifTreeWithChild],
       [
         `${OOPIF_SESSION}:oopif-inner`,
         {
@@ -1923,12 +1935,19 @@ describe('out-of-process iframes', () => {
         },
       ],
     ]);
+    const owners = new Map<string, number>([
+      [`:${OOPIF_ID}`, 5],
+      [`${OOPIF_SESSION}:oopif-inner`, 60],
+    ]);
     const session = oopifSession({
       'Accessibility.getFullAXTree': (params, sessionId) => {
         axCalls.push({ params, sessionId });
 
         return axTrees.get(sessionScopedKey(sessionId, String(params?.['frameId'])));
       },
+      'DOM.getFrameOwner': (params, sessionId) => ({
+        backendNodeId: owners.get(sessionScopedKey(sessionId, String(params?.['frameId']))),
+      }),
       'Page.createIsolatedWorld': (params, sessionId) => {
         probeWorldCalls.push({ frameId: params?.['frameId'], sessionId });
 
@@ -1943,6 +1962,7 @@ describe('out-of-process iframes', () => {
     });
 
     expect(view.readableFrameIds).toStrictEqual(['main', OOPIF_ID, 'oopif-inner']);
+    expect(view.text).toContain('- text: nested subframe text');
     expect(axCalls).toContainEqual({ params: {}, sessionId: OOPIF_SESSION });
     expect(axCalls).toContainEqual({
       params: { frameId: 'oopif-inner' },
@@ -1952,6 +1972,95 @@ describe('out-of-process iframes', () => {
       frameId: 'oopif-inner',
       sessionId: OOPIF_SESSION,
     });
+  });
+
+  it('withholds a nested subframe at its OOPIF owner node and fails closed if that owner cannot be read', async () => {
+    const secretOrigin = 'https://secret.example.com';
+    const frameTrees = new Map<string, Record<string, unknown>>([
+      [
+        ':tree',
+        {
+          frameTree: {
+            frame: {
+              id: 'main',
+              securityOrigin: MAIN_ORIGIN,
+              url: `${MAIN_ORIGIN}/`,
+            },
+          },
+        },
+      ],
+      [
+        `${OOPIF_SESSION}:tree`,
+        {
+          frameTree: {
+            childFrames: [
+              {
+                frame: {
+                  id: 'oopif-secret',
+                  parentId: OOPIF_ID,
+                  url: `${secretOrigin}/embed`,
+                },
+              },
+            ],
+            frame: { id: OOPIF_ID, parentId: 'main', url: `${OOPIF_ORIGIN}/frame` },
+          },
+        },
+      ],
+    ]);
+    const oopifTreeWithInlinedSecret = {
+      nodes: [
+        { childIds: ['2', '3'], nodeId: '1', role: { value: 'RootWebArea' } },
+        {
+          backendDOMNodeId: 51,
+          name: { value: 'oopif marker-9' },
+          nodeId: '2',
+          role: { value: 'StaticText' },
+        },
+        { backendDOMNodeId: 60, childIds: ['4'], nodeId: '3', role: { value: 'Iframe' } },
+        {
+          backendDOMNodeId: 61,
+          name: { value: 'inlined secret token' },
+          nodeId: '4',
+          role: { value: 'StaticText' },
+        },
+      ],
+    };
+    const axTrees = new Map<string, Record<string, unknown>>([
+      [':main', OOPIF_MAIN_TREE],
+      [`${OOPIF_SESSION}:undefined`, oopifTreeWithInlinedSecret],
+    ]);
+    const createNestedWithheldSession = (owners: ReadonlyMap<string, number>) =>
+      oopifSession({
+        'Accessibility.getFullAXTree': (params, sessionId) =>
+          axTrees.get(sessionScopedKey(sessionId, String(params?.['frameId']))),
+        'DOM.getFrameOwner': (params, sessionId) => ({
+          backendNodeId: owners.get(sessionScopedKey(sessionId, String(params?.['frameId']))),
+        }),
+        'Page.getFrameTree': (_params, sessionId) =>
+          frameTrees.get(sessionScopedKey(sessionId, 'tree')),
+      });
+
+    const anchored = await captureAgentAriaSnapshot(
+      createNestedWithheldSession(
+        new Map<string, number>([
+          [`:${OOPIF_ID}`, 5],
+          [`${OOPIF_SESSION}:oopif-secret`, 60],
+        ])
+      ),
+      { readableOrigins: [MAIN_ORIGIN, OOPIF_ORIGIN] }
+    );
+
+    expect(anchored.text).toContain('- text: oopif marker-9');
+    expect(anchored.text).toContain(`- iframe [ref=e60] [origin withheld: ${secretOrigin}]`);
+    expect(anchored.text).not.toContain('inlined secret token');
+
+    const unanchored = await captureAgentAriaSnapshot(
+      createNestedWithheldSession(new Map<string, number>([[`:${OOPIF_ID}`, 5]])),
+      { readableOrigins: [MAIN_ORIGIN, OOPIF_ORIGIN] }
+    );
+
+    expect(unanchored.text).not.toContain('inlined secret token');
+    expect(unanchored.text).toContain(`[origin withheld: ${OOPIF_ORIGIN}]`);
   });
 });
 

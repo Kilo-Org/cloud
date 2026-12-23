@@ -423,6 +423,12 @@ export interface ScopedSnapshotInput {
   readonly topNodes: readonly AxNode[];
   /** Owner iframe backend node id → frame id, for every child frame. */
   readonly ownerFrameByBackendNodeId: ReadonlyMap<number, string>;
+  /**
+   * Per-frame owner maps (`backendNodeId → childFrameId`) for spliced frames
+   * living in another CDP session, so each child session splices and withholds
+   * its own nested subframes without colliding with tab-session node ids.
+   */
+  readonly ownerFramesByFrameId?: ReadonlyMap<string, ReadonlyMap<number, string>>;
   /** Accessibility trees of the frames the agent may read, keyed by frame id. */
   readonly readableTrees: ReadonlyMap<string, readonly AxNode[]>;
   /** Withheld frame id → origin. */
@@ -551,12 +557,15 @@ export const buildScopedSnapshot = (input: ScopedSnapshotInput): ScopedSnapshot 
         const readableTree = input.readableTrees.get(ownerFrameId);
 
         if (readableTree !== undefined) {
-          // A frame read through its own session has its own node-id space, so only the tab's owner map describes this document.
+          // A frame read through its own session has its own node-id space; use that session's owner map when present.
+          const childOwners =
+            input.ownerFramesByFrameId?.get(ownerFrameId) ??
+            (input.childSessionFrameIds?.has(ownerFrameId) === true ? EMPTY_OWNERS : owners);
+
           walk(
             {
               nodes: readableTree,
-              owners:
-                input.childSessionFrameIds?.has(ownerFrameId) === true ? EMPTY_OWNERS : owners,
+              owners: childOwners,
             },
             depthBudget,
             childDepth
@@ -761,6 +770,50 @@ export const readFrameOwners = async (
   return owners;
 };
 
+interface FrameOwnerAnchor {
+  readonly backendNodeId: number;
+  readonly sessionId: string | undefined;
+  readonly sessionRoot: string | undefined;
+}
+
+const readFrameOwnerAnchors = async (input: {
+  readonly childSessions?: ReadonlyMap<string, string> | undefined;
+  readonly frameIds: ReadonlySet<string>;
+  readonly parents: ReadonlyMap<string, string | undefined>;
+  readonly preloadedOwners?: ReadonlyMap<string, number> | undefined;
+  readonly session: Pick<BrowserToolPageSession, 'send'>;
+}): Promise<ReadonlyMap<string, FrameOwnerAnchor>> => {
+  if (input.frameIds.size === 0) {
+    return new Map();
+  }
+
+  const entries = await Promise.all(
+    Array.from(input.frameIds, async frameId => {
+      const sessionRoot = ownerSessionRootOf(input.parents, input.childSessions, frameId);
+      const sessionId =
+        sessionRoot === undefined ? undefined : input.childSessions?.get(sessionRoot);
+      const backendNodeId =
+        sessionId === undefined && input.preloadedOwners !== undefined
+          ? input.preloadedOwners.get(frameId)
+          : await readFrameOwner(input.session, frameId, sessionId);
+
+      return [
+        frameId,
+        backendNodeId === undefined ? undefined : { backendNodeId, sessionId, sessionRoot },
+      ] as const;
+    })
+  );
+  const anchors = new Map<string, FrameOwnerAnchor>();
+
+  for (const [frameId, anchor] of entries) {
+    if (anchor !== undefined) {
+      anchors.set(frameId, anchor);
+    }
+  }
+
+  return anchors;
+};
+
 /**
  * The child frame whose owner element is this node. `DOM.describeNode` reports
  * an iframe element as living in its parent's document, so a target that is the
@@ -851,6 +904,55 @@ const renderLine = (line: AgentSnapshotLine): string => {
 
 /** The line renderer shared with the plain snapshot path; exported so the agent format stays one format. */
 export const renderAgentSnapshotLine = renderLine;
+
+/**
+ * Fails closed when a withheld frame hosted inside a child CDP session has no
+ * readable owner element: without that anchor, walking the enclosing OOPIF tree
+ * could expose inlined accessibility nodes. Returns true when `rootId` itself
+ * must be withheld.
+ */
+const withholdUnanchoredChildSessionSubtrees = (input: {
+  readonly childSessions: ReadonlyMap<string, string>;
+  readonly frames: readonly BrowserAgentFrame[];
+  readonly ownerAnchors: ReadonlyMap<string, FrameOwnerAnchor>;
+  readonly parents: ReadonlyMap<string, string | undefined>;
+  readonly readableTrees: Map<string, readonly AxNode[]>;
+  readonly rootId: string;
+  readonly unreadableFrameIds: Set<string>;
+  readonly withheldByFrameId: Map<string, string>;
+}): boolean => {
+  const unanchoredRoots = new Set<string>();
+
+  for (const frameId of input.withheldByFrameId.keys()) {
+    const sessionRoot = ownerSessionRootOf(input.parents, input.childSessions, frameId);
+
+    if (sessionRoot !== undefined && !input.ownerAnchors.has(frameId)) {
+      if (sessionRoot === input.rootId) {
+        return true;
+      }
+
+      unanchoredRoots.add(sessionRoot);
+    }
+  }
+
+  for (const sessionRoot of unanchoredRoots) {
+    const rootFrame = input.frames.find(frame => frame.id === sessionRoot);
+
+    if (rootFrame !== undefined) {
+      for (const id of [
+        sessionRoot,
+        ...descendantFramesOf(input.frames, sessionRoot).map(frame => frame.id),
+      ]) {
+        input.readableTrees.delete(id);
+        input.unreadableFrameIds.add(id);
+      }
+
+      input.withheldByFrameId.set(sessionRoot, rootFrame.origin);
+    }
+  }
+
+  return false;
+};
 
 /**
  * Captures the agent's scoped snapshot: the tab's frames are read from CDP,
@@ -966,7 +1068,7 @@ export const captureAgentAriaSnapshot = async (
 
   const readableTrees = new Map<string, readonly AxNode[]>();
   const unreadableFrameIds = new Set<string>();
-  const [treeReads, owners] = await Promise.all([
+  const [treeReads, ownerAnchors] = await Promise.all([
     Promise.all(
       readableTreeFrames.map(async frame => ({
         frame,
@@ -981,10 +1083,12 @@ export const captureAgentAriaSnapshot = async (
         ),
       }))
     ),
-    readFrameOwners(
+    readFrameOwnerAnchors({
+      childSessions: inventory.childSessions,
+      frameIds: new Set(descendants.map(frame => frame.id)),
+      parents,
       session,
-      descendants.map(frame => frame.id)
-    ),
+    }),
   ]);
 
   for (const { frame, tree } of treeReads) {
@@ -997,16 +1101,55 @@ export const captureAgentAriaSnapshot = async (
     }
   }
 
+  const rootWithheld = withholdUnanchoredChildSessionSubtrees({
+    childSessions: inventory.childSessions,
+    frames,
+    ownerAnchors,
+    parents,
+    readableTrees,
+    rootId: root.id,
+    unreadableFrameIds,
+    withheldByFrameId,
+  });
+
+  if (rootWithheld) {
+    return {
+      childSessions: inventory.childSessions,
+      lines: [],
+      readableFrameIds: [],
+      refs: [],
+      text: '(no accessibility nodes)',
+      truncated: false,
+      withheldFrames: frames
+        .filter(frame => withheldByFrameId.has(frame.id))
+        .map(frame => withheldByFrameId.get(frame.id) ?? frame.origin),
+    };
+  }
+
   const scopedWithheld = frames
     .filter(frame => withheldByFrameId.has(frame.id))
     .map(frame => ({
       frameId: frame.id,
       origin: withheldByFrameId.get(frame.id) ?? frame.origin,
     }));
-  const ownerFrameByBackendNodeId = new Map<number, string>();
+  const ownerFramesBySession = new Map<string, Map<number, string>>();
 
-  for (const [frameId, backendNodeId] of owners) {
-    ownerFrameByBackendNodeId.set(backendNodeId, frameId);
+  for (const [frameId, anchor] of ownerAnchors) {
+    const sessionKey = anchor.sessionId ?? '';
+    const sessionOwners = ownerFramesBySession.get(sessionKey) ?? new Map<number, string>();
+
+    sessionOwners.set(anchor.backendNodeId, frameId);
+    ownerFramesBySession.set(sessionKey, sessionOwners);
+  }
+
+  const rootSessionKey = frameSessionIdOf(parents, inventory.childSessions, root.id) ?? '';
+  const ownerFrameByBackendNodeId = ownerFramesBySession.get(rootSessionKey) ?? EMPTY_OWNERS;
+  const ownerFramesByFrameId = new Map<string, ReadonlyMap<number, string>>();
+
+  for (const frame of descendants) {
+    const sessionKey = frameSessionIdOf(parents, inventory.childSessions, frame.id) ?? '';
+
+    ownerFramesByFrameId.set(frame.id, ownerFramesBySession.get(sessionKey) ?? EMPTY_OWNERS);
   }
 
   const childSessionFrameIds = new Set(
@@ -1019,6 +1162,7 @@ export const captureAgentAriaSnapshot = async (
     depth: options.depth,
     maxLines: options.maxLines,
     ownerFrameByBackendNodeId,
+    ownerFramesByFrameId,
     readableTrees,
     topNodes,
     withheld: withheldByFrameId,
@@ -1031,14 +1175,20 @@ export const captureAgentAriaSnapshot = async (
   );
 
   for (const frame of unrendered) {
-    const owner = owners.get(frame.frameId);
+    const anchor = ownerAnchors.get(frame.frameId);
+    // Only tab-session owner node ids resolve in the main document's ref registry.
+    const mainOwner = anchor?.sessionId === undefined ? anchor?.backendNodeId : undefined;
 
-    if (owner !== undefined) {
-      refs.push({ backendNodeId: owner, ref: `e${String(owner)}` });
+    if (mainOwner !== undefined) {
+      refs.push({ backendNodeId: mainOwner, ref: `e${String(mainOwner)}` });
     }
 
     lines.push(
-      withheldFrameLine(frame.origin, 0, owner === undefined ? undefined : `e${String(owner)}`)
+      withheldFrameLine(
+        frame.origin,
+        0,
+        mainOwner === undefined ? undefined : `e${String(mainOwner)}`
+      )
     );
   }
 
@@ -1216,12 +1366,6 @@ const intersectBox = (outer: ScreenshotBox, inner: ScreenshotBox): ScreenshotBox
   return { height: Math.max(0, bottom - top), left, top, width: Math.max(0, right - left) };
 };
 
-interface FrameOwnerAnchor {
-  readonly backendNodeId: number;
-  readonly sessionId: string | undefined;
-  readonly sessionRoot: string | undefined;
-}
-
 interface ResolvedFrameGeometry {
   readonly clippedBox: ScreenshotBox | undefined;
   readonly origin: { readonly x: number; readonly y: number };
@@ -1230,44 +1374,6 @@ interface ResolvedFrameGeometry {
 
 const ownerBoxKey = (sessionId: string | undefined, backendNodeId: number): string =>
   `${sessionId ?? ''}:${String(backendNodeId)}`;
-
-const readFrameOwnerAnchors = async (input: {
-  readonly childSessions?: ReadonlyMap<string, string> | undefined;
-  readonly frameIds: ReadonlySet<string>;
-  readonly parents: ReadonlyMap<string, string | undefined>;
-  readonly preloadedOwners?: ReadonlyMap<string, number> | undefined;
-  readonly session: Pick<BrowserToolPageSession, 'send'>;
-}): Promise<ReadonlyMap<string, FrameOwnerAnchor>> => {
-  if (input.frameIds.size === 0) {
-    return new Map();
-  }
-
-  const entries = await Promise.all(
-    Array.from(input.frameIds, async frameId => {
-      const sessionRoot = ownerSessionRootOf(input.parents, input.childSessions, frameId);
-      const sessionId =
-        sessionRoot === undefined ? undefined : input.childSessions?.get(sessionRoot);
-      const backendNodeId =
-        sessionId === undefined && input.preloadedOwners !== undefined
-          ? input.preloadedOwners.get(frameId)
-          : await readFrameOwner(input.session, frameId, sessionId);
-
-      return [
-        frameId,
-        backendNodeId === undefined ? undefined : { backendNodeId, sessionId, sessionRoot },
-      ] as const;
-    })
-  );
-  const anchors = new Map<string, FrameOwnerAnchor>();
-
-  for (const [frameId, anchor] of entries) {
-    if (anchor !== undefined) {
-      anchors.set(frameId, anchor);
-    }
-  }
-
-  return anchors;
-};
 
 const readFrameContentBoxes = async (
   session: Pick<BrowserToolPageSession, 'send'>,

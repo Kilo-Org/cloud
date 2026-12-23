@@ -29,6 +29,7 @@ jobs:
     outputs:
       main_reused: ${{ steps.main_reuse.outputs.reused }}
       kwf_reused: ${{ steps.kwf_receipt.outputs.reused }}
+      kwf_verified_scopes: ${{ steps.kwf_verified.outputs.scopes || '[]' }}
       kilocode_backend: ${{ steps.filters.outputs.kilocode_backend }}
       cloud_agent_next: ${{ steps.filters.outputs.cloud_agent_next }}
       harness_sdk: ${{ steps.filters.outputs.harness_sdk }}
@@ -111,6 +112,31 @@ jobs:
           res=$(node scripts/ci/verify-kwf-receipt.mjs)
           echo "$res"
           echo "reused=$(jq -r '.reused' <<< "$res")" >> "$GITHUB_OUTPUT"
+
+      # On PRs opened by the pinned KWF publisher app, verify the signed
+      # Kwf-Verified commit trailer through the GitHub API and expose the
+      # verified scopes. Any changed verifier or workflow fails closed to no
+      # scopes; merge_group and push runs never take this path.
+      - name: Verify KWF verified commit scopes on PR
+        id: kwf_verified
+        if: github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.user.login == 'kilo-kwf-publisher[bot]'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_AUTHOR_LOGIN: ${{ github.event.pull_request.user.login }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if ! git rev-parse --verify HEAD^2 > /dev/null 2>&1 ||
+            ! changed=$(git diff --name-only HEAD^1 HEAD -- scripts/ci/ .github/workflows/ci.yml) ||
+            [ -n "$changed" ]; then
+            echo '{"verified":false,"scopes":[],"reason":"verifier-or-workflow-changed"}'
+            echo "scopes=[]" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          res=$(node scripts/ci/verify-kwf-verified-pr.mjs)
+          echo "$res"
+          echo "scopes=$(jq -c '.scopes // []' <<< "$res")" >> "$GITHUB_OUTPUT"
 
       # Resolve the exact diff base SHA once for both path filters and the
       # affected-workspace detector: HEAD^1 on PR merge commits (preventing
@@ -389,6 +415,7 @@ jobs:
           scripts/ci/resolve-base-sha.test.mjs
           scripts/ci/verify-main-tree-reuse.test.mjs
           scripts/ci/verify-kwf-receipt.test.mjs
+          scripts/ci/verify-kwf-verified-pr.test.mjs
           scripts/ci/match-path-filters.test.mjs
           scripts/pnpm-store-node-cache.test.mjs
           scripts/ci/check-cache-key.test.mjs
@@ -507,7 +534,16 @@ jobs:
   # built tree stays in the job; nothing is uploaded or downloaded.
   trpc-checks:
     needs: changes
-    if: contains(fromJSON(needs.changes.outputs.typecheck_groups), 'trpc') || contains(fromJSON(needs.changes.outputs.lint_groups), 'trpc')
+    if: >-
+      (
+        contains(fromJSON(needs.changes.outputs.typecheck_groups), 'trpc') ||
+        contains(fromJSON(needs.changes.outputs.lint_groups), 'trpc')
+      ) &&
+      !(
+        github.event_name == 'pull_request' &&
+        contains(fromJSON(needs.changes.outputs.kwf_verified_scopes), 'package.json#typecheck') &&
+        contains(fromJSON(needs.changes.outputs.kwf_verified_scopes), 'package.json#lint')
+      )
     runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
@@ -730,7 +766,9 @@ jobs:
   # `changes` alone, so they start as soon as the group lists exist.
   typecheck-groups:
     needs: changes
-    if: needs.changes.outputs.typecheck_groups_non_trpc != '[]'
+    if: >-
+      needs.changes.outputs.typecheck_groups_non_trpc != '[]' &&
+      !(github.event_name == 'pull_request' && contains(fromJSON(needs.changes.outputs.kwf_verified_scopes), 'package.json#typecheck'))
     strategy:
       fail-fast: false
       matrix:
@@ -841,7 +879,9 @@ jobs:
   # alone, so they start as soon as the group lists exist.
   lint-groups:
     needs: changes
-    if: needs.changes.outputs.lint_groups_non_trpc != '[]'
+    if: >-
+      needs.changes.outputs.lint_groups_non_trpc != '[]' &&
+      !(github.event_name == 'pull_request' && contains(fromJSON(needs.changes.outputs.kwf_verified_scopes), 'package.json#lint'))
     strategy:
       fail-fast: false
       matrix:
@@ -948,7 +988,9 @@ jobs:
   # starts with the run on every PR and merge-queue entry.
   format-check:
     needs: changes
-    if: needs.changes.outputs.main_reused != 'true'
+    if: >-
+      needs.changes.outputs.main_reused != 'true' &&
+      !(github.event_name == 'pull_request' && contains(fromJSON(needs.changes.outputs.kwf_verified_scopes), 'package.json#format:check'))
     runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
@@ -1013,9 +1055,12 @@ jobs:
   web-test:
     needs: changes
     if: >-
-      needs.changes.outputs.kilocode_backend == 'true' ||
-      contains(fromJSON(needs.changes.outputs.affected).packages, 'web') ||
-      contains(fromJSON(needs.changes.outputs.affected).test_only_packages, 'web')
+      (
+        needs.changes.outputs.kilocode_backend == 'true' ||
+        contains(fromJSON(needs.changes.outputs.affected).packages, 'web') ||
+        contains(fromJSON(needs.changes.outputs.affected).test_only_packages, 'web')
+      ) &&
+      !(github.event_name == 'pull_request' && contains(fromJSON(needs.changes.outputs.kwf_verified_scopes), 'apps/web/package.json#test'))
     name: ${{ needs.changes.outputs.web_test_mode == 'related' && 'web-test (related)' || format('web-test ({0}/6)', matrix.shard) }}
     strategy:
       fail-fast: false
@@ -1236,8 +1281,11 @@ jobs:
   dependency-cycle-check:
     needs: changes
     if: >-
-      needs.changes.outputs.kilocode_backend == 'true' ||
-      contains(fromJSON(needs.changes.outputs.affected).packages, 'web')
+      (
+        needs.changes.outputs.kilocode_backend == 'true' ||
+        contains(fromJSON(needs.changes.outputs.affected).packages, 'web')
+      ) &&
+      !(github.event_name == 'pull_request' && contains(fromJSON(needs.changes.outputs.kwf_verified_scopes), 'package.json#web:dependency-cycle-check'))
     runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
@@ -1314,8 +1362,11 @@ jobs:
   build:
     needs: changes
     if: >-
-      needs.changes.outputs.kilocode_backend == 'true' ||
-      contains(fromJSON(needs.changes.outputs.affected).packages, 'web')
+      (
+        needs.changes.outputs.kilocode_backend == 'true' ||
+        contains(fromJSON(needs.changes.outputs.affected).packages, 'web')
+      ) &&
+      !(github.event_name == 'pull_request' && contains(fromJSON(needs.changes.outputs.kwf_verified_scopes), 'apps/web/package.json#build'))
     runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 30
     steps:

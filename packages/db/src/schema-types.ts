@@ -2594,6 +2594,18 @@ export type { AuthProviderId } from '@kilocode/app-shared/auth';
 
 export type IntegrationPermissions = Record<string, string>;
 
+/** The provider-neutral persisted repository fields shared by every platform cache. */
+export const PlatformRepositoryFieldsSchema = z.object({
+  name: z.string(),
+  full_name: z.string(),
+  private: z.boolean(),
+  default_branch: z.string().optional(),
+});
+
+export const PlatformRepositorySchema = PlatformRepositoryFieldsSchema.extend({
+  id: z.number().int(),
+});
+
 export type PlatformRepository<TId extends number | string = number> = {
   id: TId;
   name: string;

@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "ნებადართულია",
           "denied": "აკრძალულია",
-          "followSetting": "მიჰყვება გაფართოების პარამეტრს"
+          "followSetting": "Kilo-ს ნაგულისხმევი"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

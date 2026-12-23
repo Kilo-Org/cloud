@@ -193,7 +193,7 @@ jobs:
             echo "mobile=false" >> "$GITHUB_OUTPUT"
           fi
 
-  # One harness SDK build per run. The eight shards below import
+  # One harness SDK build per run. The mobile-test shards below import
   # packages/harness-sdk/dist at run time, and the type-aware checks resolve its
   # declarations. Building it inside each job made a cache miss pay the typia
   # compile once per job, because the shards start together and actions/cache
@@ -213,8 +213,8 @@ jobs:
   # The two producers are separate jobs, not two steps of one job, because
   # neither build reads the other's output: one job made every consumer wait for
   # both in sequence, so a declaration miss delayed the shards that never open
-  # packages/trpc/dist. `mobile-typecheck` and `mobile-lint` read both trees and
-  # wait for both producers; `check-unused` and the eight `mobile-test` shards
+  # packages/trpc/dist. `mobile-typecheck` and `mobile-lint` read both trees
+  # and wait for both producers; `check-unused` and the `mobile-test` shards
   # import only the harness SDK build, so they wait for `prepare-harness-sdk`
   # alone.
   prepare-harness-sdk:
@@ -536,7 +536,7 @@ jobs:
       - name: Check unused exports
         run: pnpm --filter kilo-app run check:unused
 
-  # Eight shards run the mobile Vitest suite in parallel; the `mobile-test-result`
+  # Three shards run the mobile Vitest suite in parallel; the `mobile-test-result`
   # job below reports the combined result under that check name. The name is
   # prefixed because ci.yml publishes the required `test` context and two
   # publishers of one required name would mask each other's failure.
@@ -545,16 +545,16 @@ jobs:
   # change what the suite imports. `mobile-test-result` still runs and reports
   # the required context.
   #
-  # The 8 vCPU runner has 32 GB; a shard peaks at 0.6 GB.
+  # A shard peaks at 0.6 GB, so the 4 vCPU medium runner fits the suite.
   mobile-test:
     needs: [mobile-changes, prepare-harness-sdk]
     if: needs.mobile-changes.outputs.mobile == 'true' && needs.mobile-changes.outputs.lint_only != 'true'
-    name: mobile-test (${{ matrix.shard }}/8)
+    name: mobile-test (${{ matrix.shard }}/3)
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
-    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
+        shard: [1, 2, 3]
+    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 20
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -591,7 +591,7 @@ jobs:
       - name: Test
         env:
           SHARD: ${{ matrix.shard }}
-        run: pnpm --filter kilo-app run test --shard="$SHARD/8"
+        run: pnpm --filter kilo-app run test --shard="$SHARD/3"
 
   # Skipped shards (no mobile change) pass; a failed or cancelled shard fails
   # this job. It needs both producers for the same reason: a producer that

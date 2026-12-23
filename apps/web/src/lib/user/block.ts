@@ -7,6 +7,7 @@ import {
   scheduleDeviceSessionRealtimeClose,
 } from '@/lib/auth/device-session-realtime';
 import { revokeUserSessions } from '@/lib/user/session-revocation';
+import { revokeOpenSupportGrantsForActors } from '@/lib/admin/support-access-revocation';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
 import {
   enqueueUserAuthorities,
@@ -144,6 +145,11 @@ async function applyBlock(tx: DrizzleTransaction, params: BlockUsersParams) {
     revokedDeviceSessionIds = await revokeUserSessions(tx, ids, {
       stepUp: 'blocked',
       deviceSession: 'user_blocked',
+    });
+    await revokeOpenSupportGrantsForActors(tx, {
+      actorKiloUserIds: ids,
+      reason: 'actor account blocked',
+      performedByKiloUserId: params.blockedByKiloUserId ?? null,
     });
     // When webAuthorityEnabled() is true, enqueueUserAuthorities/runHeldWebAuthorityMutation invokes
     // revokeInternalReadProxyOnAuthorityEvents once; when disabled, revoke directly here.

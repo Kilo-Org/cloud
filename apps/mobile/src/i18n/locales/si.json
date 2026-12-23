@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "අවසර දී ඇත",
           "denied": "ප්‍රතික්ෂේප කර ඇත",
-          "followSetting": "දිගු සැකසුම අනුගමනය කරයි"
+          "followSetting": "Kilo හි පෙරනිමිය"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

@@ -3465,7 +3465,7 @@
         "dataCollection": {
           "allowed": "dibenarkan",
           "denied": "ditolak",
-          "followSetting": "mengikut tetapan sambungan"
+          "followSetting": "Lalai Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

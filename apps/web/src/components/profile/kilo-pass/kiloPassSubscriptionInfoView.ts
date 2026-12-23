@@ -354,7 +354,11 @@ export function deriveKiloPassSubscriptionInfoView(
   const manageVariant: ButtonVariant = needsPaymentFix ? 'default' : 'outline';
 
   const canManageSubscription = !status.isEnded;
-  const canCancelSubscription = subscription.status === 'active' && !subscription.cancelAtPeriodEnd;
+  const canCancelSubscription =
+    (subscription.status === 'active' ||
+      subscription.status === 'paused' ||
+      subscription.status === 'past_due') &&
+    !subscription.cancelAtPeriodEnd;
   const canResumeSubscription = !status.isEnded && subscription.cancelAtPeriodEnd;
   const canResumePausedSubscription = subscription.status === 'paused';
 

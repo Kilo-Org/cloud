@@ -3,6 +3,7 @@ import {
   KILO_GATEWAY_INFERENCE_SCOPE,
   SANDBOX_V1_SCOPES,
   ServiceAccountUserIdSchema,
+  StoredServiceAccountUserIdSchema,
   UTS_CREDENTIAL_MAX_LIFETIME_DAYS,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
@@ -52,7 +53,7 @@ export const CredentialRowSchema = CreatedPatSchema.pick({
 }).extend({
   stops_at: z.iso.datetime({ offset: true }).optional(),
   last_used_at: z.iso.datetime({ offset: true }).nullable(),
-  bot_user_id: z.string().nullable().optional(),
+  bot_user_id: StoredServiceAccountUserIdSchema.nullable().optional(),
 });
 
 export const CredentialListSchema = z.object({ keys: z.array(CredentialRowSchema) });

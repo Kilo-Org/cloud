@@ -3586,7 +3586,7 @@
         "dataCollection": {
           "allowed": "מותר",
           "denied": "אסור",
-          "followSetting": "לפי הגדרת התוסף"
+          "followSetting": "ברירת המחדל של Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

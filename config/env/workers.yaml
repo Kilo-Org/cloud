@@ -1376,6 +1376,11 @@ vars:
     targets:
       - worker:uts
       - worker:uts-feed
+  UTS_EMIT_SSO_ORG_CLAIM:
+    description: Cloudflare Worker Wrangler non-secret variable `UTS_EMIT_SSO_ORG_CLAIM`.
+    production: 'on'
+    targets:
+      - worker:uts
   UTS_ENVIRONMENT_UTS_FEED_LOCAL:
     description: Cloudflare Worker Wrangler non-secret variable `UTS_ENVIRONMENT`.
     production: development

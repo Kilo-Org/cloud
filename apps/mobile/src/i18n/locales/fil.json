@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "Pinapayagan",
           "denied": "Hindi pinapayagan",
-          "followSetting": "Sumusunod sa setting ng extension"
+          "followSetting": "Default ng Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

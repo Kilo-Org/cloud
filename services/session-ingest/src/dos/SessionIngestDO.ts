@@ -84,6 +84,7 @@ import {
   COST_DIVERGENCE_TOLERANCE_USD,
   COST_PERSIST_THROTTLE_MS,
   decideLivePersist,
+  missingActivityReason,
   INACTIVITY_TIMEOUT_MS,
   POST_CLOSE_DRAIN_MS,
   RUNNING_ASSISTANT_COST_META_KEY,
@@ -792,6 +793,8 @@ export class SessionIngestDO extends DurableObject<Env> {
   private cleanupOperation: Promise<void> | undefined;
   /** The excerpt a scheduled live persist carries, so an identical batch adds no column. */
   private briefingExcerptInFlight: BriefingExcerptIdentity | null = null;
+  /** Count of live activity persists currently awaiting Postgres, so concurrent batches see them. */
+  private activityPersistInFlightCount = 0;
 
   constructor(state: DurableObjectState, env: Env) {
     super(state, env);
@@ -1469,420 +1472,513 @@ export class SessionIngestDO extends DurableObject<Env> {
       }
       return true;
     };
-    const applyLiveRows = () => this.ctx.storage.transactionSync(writeLiveRows);
-    const applied = withLiveWriteLock ? await withLiveWriteLock(applyLiveRows) : applyLiveRows();
-    if (!applied) {
-      return {
-        accepted: false,
-        reason: this.isDeleted() ? 'deleted' : 'scope_changed',
-        changes: [],
-      };
-    }
-
-    // Lifecycle side effects (metrics alarm, open/close meta) run before any incoming
-    // metadata is committed, so a failed alarm write leaves that metadata unreported.
-    if (this.isDeleted()) return { accepted: false, reason: 'deleted', changes: [] };
-    if (ingestVersion >= 1) {
-      // v1 clients send explicit open/close pairs. Only those events drive alarms.
-      if (
-        lifecycleEvents.length === 0 &&
-        expectedOrganizationId !== undefined &&
-        hasIngestMeta(this.db, 'metricsAlarmAt')
-      ) {
-        this.attributeMetricsTurn(expectedOrganizationId);
+    let activityInFlightClaimed = false;
+    const releaseActivityInFlightClaim = () => {
+      if (!activityInFlightClaimed) return;
+      activityInFlightClaimed = false;
+      this.activityPersistInFlightCount = Math.max(0, this.activityPersistInFlightCount - 1);
+    };
+    const applyLiveRows = () => {
+      const ok = this.ctx.storage.transactionSync(writeLiveRows);
+      // Mark activity as in flight synchronously when rows commit to SQLite,
+      // before any post-commit await (scoped Postgres COMMIT or scheduleAlarm)
+      // can let a concurrent ingest observe stored rows with null activity meta.
+      if (ok && wroteActivityItem && !activityInFlightClaimed) {
+        this.activityPersistInFlightCount += 1;
+        activityInFlightClaimed = true;
       }
-      for (const event of lifecycleEvents) {
-        if (this.isDeleted()) return { accepted: false, reason: 'deleted', changes: [] };
-        if (event.type === 'session_open') {
-          // New turn starting — clear prior emission so metrics are re-computed.
-          this.db
-            .delete(ingestMeta)
-            .where(inArray(ingestMeta.key, ['metricsEmitted', 'closeReason']))
-            .run();
-          await this.scheduleAlarm(
-            Date.now() + INACTIVITY_TIMEOUT_MS,
-            expectedOrganizationId,
-            true
-          );
-        } else {
-          writeIngestMetaIfChanged(this.db, {
-            key: 'closeReason',
-            incomingValue: event.reason,
-          });
-          await this.scheduleAlarm(Date.now() + POST_CLOSE_DRAIN_MS, expectedOrganizationId);
-        }
-      }
-      // Events without open/close (stragglers) don't touch the alarm.
-    } else {
-      // v0 (legacy): no open/close signals, rely on inactivity timeout.
-      await this.scheduleAlarm(Date.now() + INACTIVITY_TIMEOUT_MS, expectedOrganizationId);
-    }
-
-    // Read before the write loop below persists incoming values: whether this session had ever
-    // reported a status. The first-ever status write also registers as a change, and a
-    // full-history backfill of an already-idle session must not push about an old turn.
-    const hadPriorStatus = hasIngestMeta(this.db, 'status');
-    const previousStatusOccurredAt = incomingByKey.statusOccurredAt
-      ? readIngestMetaValue(this.db, 'statusOccurredAt')
-      : null;
-    const previousStatusTransitionId = incomingByKey.statusOccurredAt
-      ? readIngestMetaValue(this.db, 'statusTransitionId')
-      : null;
-    const historicalStatus =
-      incomingByKey.statusOccurredAt != null &&
-      precedesStatusTransition(
-        {
-          occurredAt: incomingByKey.statusOccurredAt,
-          transitionId: incomingByKey.statusTransitionId ?? null,
-        },
-        { occurredAt: previousStatusOccurredAt, transitionId: previousStatusTransitionId }
-      );
-
-    const changes: Changes = [];
-    for (const key of Object.keys(incomingByKey) as ExtractableMetaKey[]) {
-      if (
-        historicalStatus &&
-        (key === 'status' || key === 'statusOccurredAt' || key === 'statusTransitionId')
-      )
-        continue;
-      const incoming = incomingByKey[key];
-      if (incoming === undefined) continue;
-      const meta = writeIngestMetaIfChanged(this.db, {
-        key,
-        incomingValue: incoming,
-      });
-      if (meta.changed) {
-        changes.push({ name: key, value: meta.value });
-      }
-    }
-    const localStatusChange = changes.find(change => change.name === 'status');
-    if (
-      incomingByKey.status !== undefined &&
-      (historicalStatus ||
-        changes.some(
-          change =>
-            change.name === 'status' ||
-            change.name === 'statusOccurredAt' ||
-            change.name === 'statusTransitionId'
-        ))
-    ) {
-      if (!changes.some(change => change.name === 'status')) {
-        changes.push({ name: 'status', value: incomingByKey.status });
-      }
-      if (!changes.some(change => change.name === 'statusOccurredAt')) {
-        changes.push({ name: 'statusOccurredAt', value: incomingByKey.statusOccurredAt ?? null });
-      }
-      if (!changes.some(change => change.name === 'statusTransitionId')) {
-        changes.push({
-          name: 'statusTransitionId',
-          value: incomingByKey.statusTransitionId ?? null,
-        });
-      }
-    }
-
-    // Clean up orphaned R2 blobs after metadata is persisted. R2 is external I/O,
-    // so awaiting it before metadata writes can let another DO request interleave
-    // and then be overwritten by stale pre-await metadata from this request.
-    if (orphanedR2Keys.length > 0) {
-      this.ctx.waitUntil(
-        this.env.SESSION_INGEST_R2.delete(orphanedR2Keys).catch(error => {
-          console.error('Failed to delete orphaned session-ingest R2 blobs', {
-            kiloUserId,
-            sessionId,
-            count: orphanedR2Keys.length,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        })
-      );
-    }
-    if (retireReplacedDiff) {
-      await this.scheduleAlarm();
-      this.ctx.waitUntil(this.reclaimRetiredDiffs().catch(() => undefined));
-    }
-
-    // Live activity + cost Postgres persist (items 7 + 17). Not via applyMetadataChanges
-    // (avoids per-tick WS fanout). Throttle meta advances only after a successful write.
-    const statusChangeForLive = localStatusChange;
-    const idleTransition =
-      statusChangeForLive !== undefined && isCompletedStatus(statusChangeForLive.value);
-    const statusValue = statusChangeForLive?.value ?? readIngestMetaValue(this.db, 'status');
-    const nowMsLive = Date.now();
-
-    // Session card summary: fold this batch into the running value and apply
-    // the status transition. Only the derived summary leaves the DO.
-    const priorLiveSummary = readLiveSummaryState(this.db);
-    const foldedLiveSummary = foldSessionLiveSummary(priorLiveSummary, storedItems, statusValue);
-    const currentLiveSummaryState =
-      statusChangeForLive === undefined
-        ? foldedLiveSummary
-        : applySessionLiveSummaryStatus(foldedLiveSummary, statusChangeForLive.value);
-    const currentLiveSummaryChanged = sessionLiveSummaryChanged(
-      priorLiveSummary,
-      currentLiveSummaryState
-    );
-    if (currentLiveSummaryChanged) {
-      writeIngestMetaValue(this.db, 'liveSummaryState', JSON.stringify(currentLiveSummaryState));
-    }
-    const lastPersistedLiveSummary = readLiveSummaryPersisted(this.db);
-    const currentLiveSummary = currentLiveSummaryState;
-    const liveSummaryVisibleChanged = sessionLiveSummaryChanged(
-      lastPersistedLiveSummary ?? EMPTY_SESSION_LIVE_SUMMARY_STATE,
-      currentLiveSummary
-    );
-    const liveSummaryFailureChanged =
-      (lastPersistedLiveSummary?.failure?.kind ?? null) !==
-      (currentLiveSummary.failure?.kind ?? null);
-    const liveSummaryDecision = decideLiveSummaryPersist({
-      nowMs: nowMsLive,
-      statusTransition: statusChangeForLive !== undefined,
-      failureChanged: liveSummaryFailureChanged,
-      lastPersistedAtMs: readIngestMetaNumber(this.db, 'lastLiveSummaryPersistedAtMs'),
-    });
-
-    // Only read the stored cost total when the cost-persist window is open (KB-3).
-    // Window needs no cost value: idle forces (D17), else assistant upsert + 30s throttle.
-    const nowMs = Date.now();
-    const lastCostPersistedAtMs = readIngestMetaNumber(this.db, 'lastCostPersistedAtMs');
-    const costWindowOpen =
-      idleTransition ||
-      (wroteAssistantMessageItem &&
-        (lastCostPersistedAtMs === null ||
-          nowMs - lastCostPersistedAtMs >= COST_PERSIST_THROTTLE_MS));
-
-    // The running cost is committed with the rows, so a persist reads a stored total instead
-    // of the session's message history. A session without one — created before the total
-    // existed, or a clone destination — seeds it from its stored rows once: bounded batches
-    // that sum the stored contribution of every message row, reading a body only for a row
-    // that predates the column. The write lands after the last batch, so the key marks a
-    // complete seed and a later batch never repeats it.
-    let runningCostUsd = readIngestMetaNumber(this.db, RUNNING_ASSISTANT_COST_META_KEY);
-    if (runningCostUsd === null && costWindowOpen) {
-      runningCostUsd = readStoredRunningAssistantCostUsd(this.db);
-      writeIngestMetaNumber(this.db, RUNNING_ASSISTANT_COST_META_KEY, runningCostUsd);
-    }
-
-    const currentCostMicrodollars =
-      costWindowOpen && runningCostUsd !== null
-        ? runningAssistantCostMicrodollars(runningCostUsd)
-        : null;
-
-    const lastActivityValueMs = ingestedAt ?? nowMs;
-    const decision = decideLivePersist({
-      nowMs,
-      wroteActivityItem,
-      wroteAssistantMessageItem,
-      idleTransition,
-      lastActivityValueMs,
-      lastActivityPersistedAtMs: readIngestMetaNumber(this.db, 'lastActivityPersistedAtMs'),
-      lastActivityPersistedValueMs: readIngestMetaNumber(this.db, 'lastActivityPersistedValueMs'),
-      currentCostMicrodollars,
-      lastCostPersistedAtMs,
-      lastCostPersistedMicrodollars: readIngestMetaNumber(this.db, 'lastCostPersistedMicrodollars'),
-    });
-
-    const briefingResponseChanged = storedItems.some(
-      item =>
-        (item.type === 'message' && completedBriefingResponse(item.data) !== undefined) ||
-        (item.type === 'part' && isFinalizedBriefingText(item.data))
-    );
-    if (decision.persistActivity || decision.persistCost || briefingResponseChanged) {
-      const columns: {
-        costMicrodollars?: number;
-        lastActivityAtIso?: string;
-        liveSummary?: { summary: SessionLiveSummary; atIso: string };
-        briefingExcerpt?: { excerpt: BriefingExcerpt; receivedAtIso: string };
-      } = {};
-      if (decision.persistCost && currentCostMicrodollars !== null) {
-        columns.costMicrodollars = currentCostMicrodollars;
-      }
-      if (decision.persistActivity) {
-        columns.lastActivityAtIso = new Date(lastActivityValueMs).toISOString();
-      }
-      // The live summary rides the activity write: a summary change with no
-      // activity (a metadata-only or lifecycle-only batch) must not open a
-      // persist of its own, and the next activity carries the newer summary.
-      if (decision.persistActivity && liveSummaryDecision) {
-        columns.liveSummary = {
-          summary: currentLiveSummary,
-          atIso: new Date(lastActivityValueMs).toISOString(),
+      return ok;
+    };
+    try {
+      const applied = withLiveWriteLock ? await withLiveWriteLock(applyLiveRows) : applyLiveRows();
+      if (!applied) {
+        return {
+          accepted: false,
+          reason: this.isDeleted() ? 'deleted' : 'scope_changed',
+          changes: [],
         };
       }
-      const costToPersist = columns.costMicrodollars;
-      const activityValueMs = decision.persistActivity ? lastActivityValueMs : undefined;
-      const summaryToPersist = columns.liveSummary;
-      // The excerpt gate runs before the write is scheduled: a batch that repeats a response the
-      // object already persisted, or one a scheduled write still carries, adds no excerpt column.
-      // The in-flight identity is memory, so it lapses with the instance and a write that never
-      // runs leaves no trace.
-      let excerptInFlight: BriefingExcerptIdentity | undefined;
-      if (briefingResponseChanged) {
-        try {
-          const excerpt = this.latestBriefingExcerpt(storedItems);
-          const inFlight = this.briefingExcerptInFlight;
-          const alreadyInFlight =
-            inFlight !== null &&
-            inFlight.messageId === excerpt?.messageId &&
-            inFlight.completedAt === excerpt?.completedAt;
-          if (
-            excerpt &&
-            !alreadyInFlight &&
-            briefingExcerptIsNewer(excerpt, readBriefingExcerptPersisted(this.db))
-          ) {
-            excerptInFlight = excerpt;
-            this.briefingExcerptInFlight = excerpt;
-            columns.briefingExcerpt = {
-              excerpt,
-              receivedAtIso: new Date(ingestedAt ?? nowMsLive).toISOString(),
-            };
+
+      // Lifecycle side effects (metrics alarm, open/close meta) run before any incoming
+      // metadata is committed, so a failed alarm write leaves that metadata unreported.
+      if (this.isDeleted()) return { accepted: false, reason: 'deleted', changes: [] };
+      if (ingestVersion >= 1) {
+        // v1 clients send explicit open/close pairs. Only those events drive alarms.
+        if (
+          lifecycleEvents.length === 0 &&
+          expectedOrganizationId !== undefined &&
+          hasIngestMeta(this.db, 'metricsAlarmAt')
+        ) {
+          this.attributeMetricsTurn(expectedOrganizationId);
+        }
+        for (const event of lifecycleEvents) {
+          if (this.isDeleted()) return { accepted: false, reason: 'deleted', changes: [] };
+          if (event.type === 'session_open') {
+            // New turn starting — clear prior emission so metrics are re-computed.
+            this.db
+              .delete(ingestMeta)
+              .where(inArray(ingestMeta.key, ['metricsEmitted', 'closeReason']))
+              .run();
+            await this.scheduleAlarm(
+              Date.now() + INACTIVITY_TIMEOUT_MS,
+              expectedOrganizationId,
+              true
+            );
+          } else {
+            writeIngestMetaIfChanged(this.db, {
+              key: 'closeReason',
+              incomingValue: event.reason,
+            });
+            await this.scheduleAlarm(Date.now() + POST_CLOSE_DRAIN_MS, expectedOrganizationId);
           }
-        } catch (error) {
-          console.error('SessionIngestDO failed to read completed briefing response', {
-            kiloUserId,
-            sessionId,
-            error: error instanceof Error ? error.message : String(error),
+        }
+        // Events without open/close (stragglers) don't touch the alarm.
+      } else {
+        // v0 (legacy): no open/close signals, rely on inactivity timeout.
+        await this.scheduleAlarm(Date.now() + INACTIVITY_TIMEOUT_MS, expectedOrganizationId);
+      }
+
+      // Read before the write loop below persists incoming values: whether this session had ever
+      // reported a status. The first-ever status write also registers as a change, and a
+      // full-history backfill of an already-idle session must not push about an old turn.
+      const hadPriorStatus = hasIngestMeta(this.db, 'status');
+      const previousStatusOccurredAt = incomingByKey.statusOccurredAt
+        ? readIngestMetaValue(this.db, 'statusOccurredAt')
+        : null;
+      const previousStatusTransitionId = incomingByKey.statusOccurredAt
+        ? readIngestMetaValue(this.db, 'statusTransitionId')
+        : null;
+      const historicalStatus =
+        incomingByKey.statusOccurredAt != null &&
+        precedesStatusTransition(
+          {
+            occurredAt: incomingByKey.statusOccurredAt,
+            transitionId: incomingByKey.statusTransitionId ?? null,
+          },
+          { occurredAt: previousStatusOccurredAt, transitionId: previousStatusTransitionId }
+        );
+
+      const changes: Changes = [];
+      for (const key of Object.keys(incomingByKey) as ExtractableMetaKey[]) {
+        if (
+          historicalStatus &&
+          (key === 'status' || key === 'statusOccurredAt' || key === 'statusTransitionId')
+        )
+          continue;
+        const incoming = incomingByKey[key];
+        if (incoming === undefined) continue;
+        const meta = writeIngestMetaIfChanged(this.db, {
+          key,
+          incomingValue: incoming,
+        });
+        if (meta.changed) {
+          changes.push({ name: key, value: meta.value });
+        }
+      }
+      const localStatusChange = changes.find(change => change.name === 'status');
+      if (
+        incomingByKey.status !== undefined &&
+        (historicalStatus ||
+          changes.some(
+            change =>
+              change.name === 'status' ||
+              change.name === 'statusOccurredAt' ||
+              change.name === 'statusTransitionId'
+          ))
+      ) {
+        if (!changes.some(change => change.name === 'status')) {
+          changes.push({ name: 'status', value: incomingByKey.status });
+        }
+        if (!changes.some(change => change.name === 'statusOccurredAt')) {
+          changes.push({ name: 'statusOccurredAt', value: incomingByKey.statusOccurredAt ?? null });
+        }
+        if (!changes.some(change => change.name === 'statusTransitionId')) {
+          changes.push({
+            name: 'statusTransitionId',
+            value: incomingByKey.statusTransitionId ?? null,
           });
         }
       }
-      const connectionString = this.env.HYPERDRIVE.connectionString;
-      this.ctx.waitUntil(
-        (async () => {
-          try {
-            if (this.isDeleted()) return;
-            const persisted = await persistLiveSessionColumns(
-              connectionString,
+
+      // Clean up orphaned R2 blobs after metadata is persisted. R2 is external I/O,
+      // so awaiting it before metadata writes can let another DO request interleave
+      // and then be overwritten by stale pre-await metadata from this request.
+      if (orphanedR2Keys.length > 0) {
+        this.ctx.waitUntil(
+          this.env.SESSION_INGEST_R2.delete(orphanedR2Keys).catch(error => {
+            console.error('Failed to delete orphaned session-ingest R2 blobs', {
               kiloUserId,
               sessionId,
-              columns,
-              expectedOrganizationId
-            );
-            if (!persisted) {
-              if (excerptInFlight !== undefined)
-                this.releaseBriefingExcerptInFlight(excerptInFlight);
-              return;
-            }
-            if (this.isDeleted()) return;
-            if (excerptInFlight !== undefined) {
-              // Max-merge, so a slower batch that carried an older excerpt cannot replace the
-              // identity of the newer one already recorded.
-              if (briefingExcerptIsNewer(excerptInFlight, readBriefingExcerptPersisted(this.db))) {
-                writeBriefingExcerptPersisted(this.db, excerptInFlight);
-              }
-              this.releaseBriefingExcerptInFlight(excerptInFlight);
-            }
-            if (summaryToPersist !== undefined) {
-              const prevSummaryAt = readIngestMetaNumber(this.db, 'lastLiveSummaryPersistedAtMs');
-              if (prevSummaryAt === null || nowMsLive > prevSummaryAt) {
-                writeIngestMetaNumber(this.db, 'lastLiveSummaryPersistedAtMs', nowMsLive);
-                if (liveSummaryVisibleChanged) {
-                  writeIngestMetaValue(
-                    this.db,
-                    'lastLiveSummaryPersisted',
-                    JSON.stringify(summaryToPersist.summary)
-                  );
-                }
-              }
-            }
-            // Max-merge post-await so out-of-order concurrent ingests cannot regress throttle meta.
-            if (activityValueMs !== undefined) {
-              const prevAt = readIngestMetaNumber(this.db, 'lastActivityPersistedAtMs');
-              if (prevAt === null || nowMs > prevAt) {
-                writeIngestMetaNumber(this.db, 'lastActivityPersistedAtMs', nowMs);
-              }
-              const prevPersistedValue = readIngestMetaNumber(
-                this.db,
-                'lastActivityPersistedValueMs'
-              );
-              if (prevPersistedValue === null || activityValueMs > prevPersistedValue) {
-                writeIngestMetaNumber(this.db, 'lastActivityPersistedValueMs', activityValueMs);
-              }
-              const prevActivityValue = readIngestMetaNumber(this.db, 'lastActivityValueMs');
-              if (prevActivityValue === null || activityValueMs > prevActivityValue) {
-                writeIngestMetaNumber(this.db, 'lastActivityValueMs', activityValueMs);
-              }
-            }
-            if (costToPersist !== undefined) {
-              const prevCostAt = readIngestMetaNumber(this.db, 'lastCostPersistedAtMs');
-              if (prevCostAt === null || nowMs > prevCostAt) {
-                writeIngestMetaNumber(this.db, 'lastCostPersistedAtMs', nowMs);
-              }
-              const prevCost = readIngestMetaNumber(this.db, 'lastCostPersistedMicrodollars');
-              if (prevCost === null || costToPersist > prevCost) {
-                writeIngestMetaNumber(this.db, 'lastCostPersistedMicrodollars', costToPersist);
-              }
-            }
-            // The card reads the persisted row, so refresh only after the write
-            // landed and only when a card follows this session: the follow gate
-            // saves the whole snapshot build for a session nobody watches.
-            if (summaryToPersist !== undefined && liveSummaryVisibleChanged) {
-              try {
-                await refreshGlanceableSessions(this.env, {
-                  userId: kiloUserId,
-                  cliSessionIds: [sessionId],
-                  cardFollowSessionIds: [sessionId],
-                });
-              } catch (refreshError) {
-                console.error('SessionIngestDO failed to refresh the session card', {
-                  kiloUserId,
-                  sessionId,
-                  error:
-                    refreshError instanceof Error ? refreshError.message : String(refreshError),
-                });
-              }
+              count: orphanedR2Keys.length,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          })
+        );
+      }
+      if (retireReplacedDiff) {
+        await this.scheduleAlarm();
+        this.ctx.waitUntil(this.reclaimRetiredDiffs().catch(() => undefined));
+      }
+
+      // Live activity + cost Postgres persist (items 7 + 17). Not via applyMetadataChanges
+      // (avoids per-tick WS fanout). Throttle meta advances only after a successful write.
+      const statusChangeForLive = localStatusChange;
+      const idleTransition =
+        statusChangeForLive !== undefined && isCompletedStatus(statusChangeForLive.value);
+      const statusValue = statusChangeForLive?.value ?? readIngestMetaValue(this.db, 'status');
+      const nowMsLive = Date.now();
+
+      // Session card summary: fold this batch into the running value and apply
+      // the status transition. Only the derived summary leaves the DO.
+      const priorLiveSummary = readLiveSummaryState(this.db);
+      const foldedLiveSummary = foldSessionLiveSummary(priorLiveSummary, storedItems, statusValue);
+      const currentLiveSummaryState =
+        statusChangeForLive === undefined
+          ? foldedLiveSummary
+          : applySessionLiveSummaryStatus(foldedLiveSummary, statusChangeForLive.value);
+      const currentLiveSummaryChanged = sessionLiveSummaryChanged(
+        priorLiveSummary,
+        currentLiveSummaryState
+      );
+      if (currentLiveSummaryChanged) {
+        writeIngestMetaValue(this.db, 'liveSummaryState', JSON.stringify(currentLiveSummaryState));
+      }
+      const lastPersistedLiveSummary = readLiveSummaryPersisted(this.db);
+      const currentLiveSummary = currentLiveSummaryState;
+      const liveSummaryVisibleChanged = sessionLiveSummaryChanged(
+        lastPersistedLiveSummary ?? EMPTY_SESSION_LIVE_SUMMARY_STATE,
+        currentLiveSummary
+      );
+      const liveSummaryFailureChanged =
+        (lastPersistedLiveSummary?.failure?.kind ?? null) !==
+        (currentLiveSummary.failure?.kind ?? null);
+      const liveSummaryDecision = decideLiveSummaryPersist({
+        nowMs: nowMsLive,
+        statusTransition: statusChangeForLive !== undefined,
+        failureChanged: liveSummaryFailureChanged,
+        lastPersistedAtMs: readIngestMetaNumber(this.db, 'lastLiveSummaryPersistedAtMs'),
+      });
+
+      // Only read the stored cost total when the cost-persist window is open (KB-3).
+      // Window needs no cost value: idle forces (D17), else assistant upsert + 30s throttle.
+      const nowMs = Date.now();
+      const lastCostPersistedAtMs = readIngestMetaNumber(this.db, 'lastCostPersistedAtMs');
+      const costWindowOpen =
+        idleTransition ||
+        (wroteAssistantMessageItem &&
+          (lastCostPersistedAtMs === null ||
+            nowMs - lastCostPersistedAtMs >= COST_PERSIST_THROTTLE_MS));
+
+      // The running cost is committed with the rows, so a persist reads a stored total instead
+      // of the session's message history. A session without one — created before the total
+      // existed, or a clone destination — seeds it from its stored rows once: bounded batches
+      // that sum the stored contribution of every message row, reading a body only for a row
+      // that predates the column. The write lands after the last batch, so the key marks a
+      // complete seed and a later batch never repeats it.
+      let runningCostUsd = readIngestMetaNumber(this.db, RUNNING_ASSISTANT_COST_META_KEY);
+      if (runningCostUsd === null && costWindowOpen) {
+        runningCostUsd = readStoredRunningAssistantCostUsd(this.db);
+        writeIngestMetaNumber(this.db, RUNNING_ASSISTANT_COST_META_KEY, runningCostUsd);
+      }
+
+      const currentCostMicrodollars =
+        costWindowOpen && runningCostUsd !== null
+          ? runningAssistantCostMicrodollars(runningCostUsd)
+          : null;
+
+      const lastActivityValueMs = ingestedAt ?? nowMs;
+      const lastActivityPersistedValueMs = readIngestMetaNumber(
+        this.db,
+        'lastActivityPersistedValueMs'
+      );
+      const decision = decideLivePersist({
+        nowMs,
+        wroteActivityItem,
+        wroteAssistantMessageItem,
+        idleTransition,
+        lastActivityValueMs,
+        lastActivityPersistedAtMs: readIngestMetaNumber(this.db, 'lastActivityPersistedAtMs'),
+        lastActivityPersistedValueMs,
+        currentCostMicrodollars,
+        lastCostPersistedAtMs,
+        lastCostPersistedMicrodollars: readIngestMetaNumber(
+          this.db,
+          'lastCostPersistedMicrodollars'
+        ),
+      });
+      // A session that did work but never wrote an activity time drops out of
+      // the live list with no error anywhere: name it where persistence is
+      // decided, once per offending batch, until activity lands. Guard against
+      // in-flight activity writes, cloned sessions, and empty busy->idle turns.
+      const activityPersistInFlight =
+        this.activityPersistInFlightCount > (activityInFlightClaimed ? 1 : 0);
+      const mayNeedMissingCheck =
+        !decision.persistActivity &&
+        lastActivityPersistedValueMs === null &&
+        !activityPersistInFlight;
+      const isClonedSession =
+        mayNeedMissingCheck &&
+        (readCloneMeta(this.db, 'cloneSourceSessionId') !== null ||
+          readCloneMeta(this.db, 'cloneCompleteSourceId') !== null);
+      const hasStoredActivityItem =
+        mayNeedMissingCheck &&
+        !isClonedSession &&
+        idleTransition &&
+        hadPriorStatus &&
+        (wroteActivityItem ||
+          this.db
+            .select({ id: ingestItems.id })
+            .from(ingestItems)
+            .where(inArray(ingestItems.item_type, ['message', 'part']))
+            .limit(1)
+            .get() !== undefined);
+      const missingActivity = missingActivityReason({
+        decision,
+        currentCostMicrodollars,
+        lastActivityPersistedValueMs,
+        activityPersistInFlight,
+        isClonedSession,
+        hasStoredActivityItem,
+        idleTransition,
+        hadPriorStatus,
+      });
+      if (missingActivity !== null) {
+        console.warn(
+          JSON.stringify({
+            event: 'session_ingest_activity_missing',
+            reason: missingActivity,
+            sessionId,
+          })
+        );
+      }
+
+      const briefingResponseChanged = storedItems.some(
+        item =>
+          (item.type === 'message' && completedBriefingResponse(item.data) !== undefined) ||
+          (item.type === 'part' && isFinalizedBriefingText(item.data))
+      );
+      if (decision.persistActivity || decision.persistCost || briefingResponseChanged) {
+        const columns: {
+          costMicrodollars?: number;
+          lastActivityAtIso?: string;
+          liveSummary?: { summary: SessionLiveSummary; atIso: string };
+          briefingExcerpt?: { excerpt: BriefingExcerpt; receivedAtIso: string };
+        } = {};
+        if (decision.persistCost && currentCostMicrodollars !== null) {
+          columns.costMicrodollars = currentCostMicrodollars;
+        }
+        if (decision.persistActivity) {
+          columns.lastActivityAtIso = new Date(lastActivityValueMs).toISOString();
+        }
+        // The live summary rides the activity write: a summary change with no
+        // activity (a metadata-only or lifecycle-only batch) must not open a
+        // persist of its own, and the next activity carries the newer summary.
+        if (decision.persistActivity && liveSummaryDecision) {
+          columns.liveSummary = {
+            summary: currentLiveSummary,
+            atIso: new Date(lastActivityValueMs).toISOString(),
+          };
+        }
+        const costToPersist = columns.costMicrodollars;
+        const activityValueMs = decision.persistActivity ? lastActivityValueMs : undefined;
+        const summaryToPersist = columns.liveSummary;
+        // The excerpt gate runs before the write is scheduled: a batch that repeats a response the
+        // object already persisted, or one a scheduled write still carries, adds no excerpt column.
+        // The in-flight identity is memory, so it lapses with the instance and a write that never
+        // runs leaves no trace.
+        let excerptInFlight: BriefingExcerptIdentity | undefined;
+        if (briefingResponseChanged) {
+          try {
+            const excerpt = this.latestBriefingExcerpt(storedItems);
+            const inFlight = this.briefingExcerptInFlight;
+            const alreadyInFlight =
+              inFlight !== null &&
+              inFlight.messageId === excerpt?.messageId &&
+              inFlight.completedAt === excerpt?.completedAt;
+            if (
+              excerpt &&
+              !alreadyInFlight &&
+              briefingExcerptIsNewer(excerpt, readBriefingExcerptPersisted(this.db))
+            ) {
+              excerptInFlight = excerpt;
+              this.briefingExcerptInFlight = excerpt;
+              columns.briefingExcerpt = {
+                excerpt,
+                receivedAtIso: new Date(ingestedAt ?? nowMsLive).toISOString(),
+              };
             }
           } catch (error) {
-            // Nothing was recorded, because the record is written after the statement. The
-            // in-flight identity still has to go, or the next batch would skip the same excerpt.
-            if (excerptInFlight !== undefined) this.releaseBriefingExcerptInFlight(excerptInFlight);
-            console.error('SessionIngestDO failed to persist live session columns', {
+            console.error('SessionIngestDO failed to read completed briefing response', {
               kiloUserId,
               sessionId,
               error: error instanceof Error ? error.message : String(error),
-              stack: error instanceof Error ? error.stack : undefined,
             });
           }
-        })()
-      );
-    }
+        }
+        const connectionString = this.env.HYPERDRIVE.connectionString;
+        let ownsActivityInFlight = false;
+        if (activityValueMs !== undefined) {
+          if (activityInFlightClaimed) {
+            // Hand this batch's claim off to the detached waitUntil task so
+            // ingestBatch's finally does not release it early.
+            activityInFlightClaimed = false;
+          } else {
+            this.activityPersistInFlightCount += 1;
+          }
+          ownsActivityInFlight = true;
+        }
+        this.ctx.waitUntil(
+          (async () => {
+            try {
+              if (this.isDeleted()) return;
+              const persisted = await persistLiveSessionColumns(
+                connectionString,
+                kiloUserId,
+                sessionId,
+                columns,
+                expectedOrganizationId
+              );
+              if (!persisted) {
+                if (excerptInFlight !== undefined)
+                  this.releaseBriefingExcerptInFlight(excerptInFlight);
+                return;
+              }
+              if (this.isDeleted()) return;
+              if (excerptInFlight !== undefined) {
+                // Max-merge, so a slower batch that carried an older excerpt cannot replace the
+                // identity of the newer one already recorded.
+                if (
+                  briefingExcerptIsNewer(excerptInFlight, readBriefingExcerptPersisted(this.db))
+                ) {
+                  writeBriefingExcerptPersisted(this.db, excerptInFlight);
+                }
+                this.releaseBriefingExcerptInFlight(excerptInFlight);
+              }
+              if (summaryToPersist !== undefined) {
+                const prevSummaryAt = readIngestMetaNumber(this.db, 'lastLiveSummaryPersistedAtMs');
+                if (prevSummaryAt === null || nowMsLive > prevSummaryAt) {
+                  writeIngestMetaNumber(this.db, 'lastLiveSummaryPersistedAtMs', nowMsLive);
+                  if (liveSummaryVisibleChanged) {
+                    writeIngestMetaValue(
+                      this.db,
+                      'lastLiveSummaryPersisted',
+                      JSON.stringify(summaryToPersist.summary)
+                    );
+                  }
+                }
+              }
+              // Max-merge post-await so out-of-order concurrent ingests cannot regress throttle meta.
+              if (activityValueMs !== undefined) {
+                const prevAt = readIngestMetaNumber(this.db, 'lastActivityPersistedAtMs');
+                if (prevAt === null || nowMs > prevAt) {
+                  writeIngestMetaNumber(this.db, 'lastActivityPersistedAtMs', nowMs);
+                }
+                const prevPersistedValue = readIngestMetaNumber(
+                  this.db,
+                  'lastActivityPersistedValueMs'
+                );
+                if (prevPersistedValue === null || activityValueMs > prevPersistedValue) {
+                  writeIngestMetaNumber(this.db, 'lastActivityPersistedValueMs', activityValueMs);
+                }
+                const prevActivityValue = readIngestMetaNumber(this.db, 'lastActivityValueMs');
+                if (prevActivityValue === null || activityValueMs > prevActivityValue) {
+                  writeIngestMetaNumber(this.db, 'lastActivityValueMs', activityValueMs);
+                }
+              }
+              if (costToPersist !== undefined) {
+                const prevCostAt = readIngestMetaNumber(this.db, 'lastCostPersistedAtMs');
+                if (prevCostAt === null || nowMs > prevCostAt) {
+                  writeIngestMetaNumber(this.db, 'lastCostPersistedAtMs', nowMs);
+                }
+                const prevCost = readIngestMetaNumber(this.db, 'lastCostPersistedMicrodollars');
+                if (prevCost === null || costToPersist > prevCost) {
+                  writeIngestMetaNumber(this.db, 'lastCostPersistedMicrodollars', costToPersist);
+                }
+              }
+              // The card reads the persisted row, so refresh only after the write
+              // landed and only when a card follows this session: the follow gate
+              // saves the whole snapshot build for a session nobody watches.
+              if (summaryToPersist !== undefined && liveSummaryVisibleChanged) {
+                try {
+                  await refreshGlanceableSessions(this.env, {
+                    userId: kiloUserId,
+                    cliSessionIds: [sessionId],
+                    cardFollowSessionIds: [sessionId],
+                  });
+                } catch (refreshError) {
+                  console.error('SessionIngestDO failed to refresh the session card', {
+                    kiloUserId,
+                    sessionId,
+                    error:
+                      refreshError instanceof Error ? refreshError.message : String(refreshError),
+                  });
+                }
+              }
+            } catch (error) {
+              // Nothing was recorded, because the record is written after the statement. The
+              // in-flight identity still has to go, or the next batch would skip the same excerpt.
+              if (excerptInFlight !== undefined)
+                this.releaseBriefingExcerptInFlight(excerptInFlight);
+              console.error('SessionIngestDO failed to persist live session columns', {
+                kiloUserId,
+                sessionId,
+                error: error instanceof Error ? error.message : String(error),
+                stack: error instanceof Error ? error.stack : undefined,
+              });
+            } finally {
+              if (ownsActivityInFlight) {
+                this.activityPersistInFlightCount = Math.max(
+                  0,
+                  this.activityPersistInFlightCount - 1
+                );
+              }
+            }
+          })()
+        );
+      }
 
-    const attentionSignals: AttentionSignal[] = [];
+      const attentionSignals: AttentionSignal[] = [];
 
-    const statusChange = statusChangeForLive;
-    if (statusChange && isCompletedStatus(statusChange.value) && hadPriorStatus) {
-      // An idle transition means the assistant finished its turn. Pair it with the most recent
-      // completed assistant message so the signal carries that turn's excerpt; if none exists yet
-      // (e.g. a fresh session reporting idle before any turn), emit nothing rather than a spurious
-      // "Task completed" push.
-      const completedMessageId = this.findLastCompletedAssistantMessageId();
-      if (completedMessageId) {
+      const statusChange = statusChangeForLive;
+      if (statusChange && isCompletedStatus(statusChange.value) && hadPriorStatus) {
+        // An idle transition means the assistant finished its turn. Pair it with the most recent
+        // completed assistant message so the signal carries that turn's excerpt; if none exists yet
+        // (e.g. a fresh session reporting idle before any turn), emit nothing rather than a spurious
+        // "Task completed" push.
+        const completedMessageId = this.findLastCompletedAssistantMessageId();
+        if (completedMessageId) {
+          attentionSignals.push({
+            signalId: completedMessageId,
+            kind: 'completed',
+            messageExcerpt: this.buildAssistantExcerptForMessage(completedMessageId),
+          });
+        }
+      } else if (statusChange && isNeedsInputStatus(statusChange.value)) {
         attentionSignals.push({
-          signalId: completedMessageId,
-          kind: 'completed',
-          messageExcerpt: this.buildAssistantExcerptForMessage(completedMessageId),
+          signalId: `status:${statusChange.value}:${ingestedAt ?? Date.now()}`,
+          kind: 'needs_input',
+          attentionKind: attentionKindForNeedsInputStatus(statusChange.value),
+          messageExcerpt: '',
         });
       }
-    } else if (statusChange && isNeedsInputStatus(statusChange.value)) {
-      attentionSignals.push({
-        signalId: `status:${statusChange.value}:${ingestedAt ?? Date.now()}`,
-        kind: 'needs_input',
-        attentionKind: attentionKindForNeedsInputStatus(statusChange.value),
-        messageExcerpt: '',
-      });
-    }
 
-    // §4.10: include the agent_notification signal in the ingest response WHENEVER the
-    // identity's state is `pending` — fresh insert or replay alike. The caller flips the
-    // state to `dispatched` after a terminal local decision; only a thrown RPC/transport
-    // error leaves the marker `pending` so a subsequent replay can re-emit.
-    for (const [notificationId, message] of pendingAgentNotifications) {
-      attentionSignals.push({ kind: 'agent_notification', notificationId, message });
-    }
+      // §4.10: include the agent_notification signal in the ingest response WHENEVER the
+      // identity's state is `pending` — fresh insert or replay alike. The caller flips the
+      // state to `dispatched` after a terminal local decision; only a thrown RPC/transport
+      // error leaves the marker `pending` so a subsequent replay can re-emit.
+      for (const [notificationId, message] of pendingAgentNotifications) {
+        attentionSignals.push({ kind: 'agent_notification', notificationId, message });
+      }
 
-    return {
-      accepted: true,
-      changes,
-      attentionSignals,
-      ...(personalDiff && { personalDiff }),
-    };
+      return {
+        accepted: true,
+        changes,
+        attentionSignals,
+        ...(personalDiff && { personalDiff }),
+      };
+    } finally {
+      releaseActivityInFlightClaim();
+    }
   }
 
   /**

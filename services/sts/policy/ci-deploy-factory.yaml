@@ -1,4 +1,7 @@
 # Roll out this grant only after Factory's GitHub branch and environment protections are in place.
+# The deploy job creates Factory's D1 database, R2 bucket and queue if they are missing, applies its
+# D1 migrations and connects the queue consumer. Those groups cover the whole account, because
+# Cloudflare cannot limit creation to one resource.
 workload: ci-deploy-factory
 environments: [production]
 identity:
@@ -18,10 +21,16 @@ dynamic:
     permissionSet: factory-workers-deploy
     permissionGroups:
       - { id: e086da7e2179491d91ee5f35b3ca210a, name: Workers Scripts Write, scope: account }
+      - { id: 366f57075ffc42689627bcf8242a1b6d, name: Queues Write, scope: account }
+      - { id: 09b2857d1c31407795e75e3fed8617a1, name: D1 Write, scope: account }
+      - { id: bf7481a1826f439697cb59a20b22293e, name: Workers R2 Storage Write, scope: account }
     intendedScripts: [factory, factory-vault]
     scriptTags:
       factory: '3355b2a445fd485bb956fdc1308dceba'
       factory-vault: '85174f28b36d45779399cbd1d11c32ad'
+    # Only `factory` needs the resource groups. A token for factory-vault can edit that Worker alone.
+    permissionGroupsByScript:
+      factory-vault: [e086da7e2179491d91ee5f35b3ca210a]
     ttlSeconds: 900
     maxActive: 2
     maxPerHour: 12

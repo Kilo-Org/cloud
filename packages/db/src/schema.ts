@@ -1,5 +1,10 @@
 import { UGC_AGE_POSTURE } from '@kilocode/app-shared/moderation';
 import {
+  USER_DATA_EXPORT_ACTIVE_STATUS_SQL,
+  USER_DATA_EXPORT_STATUS_SQL,
+  type UserDataExportStatus,
+} from '@kilocode/app-shared/control-plane';
+import {
   ENVIRONMENT_SETUP_RUN_STATUSES,
   OPEN_SETUP_RUN_STATUSES,
   TERMINAL_SETUP_RUN_STATUSES,
@@ -1006,10 +1011,7 @@ export const user_data_exports = pgTable(
     // rows owned by organization_id, and never a member's personal rows.
     subject_type: text().$type<'user' | 'organization'>().notNull().default('user'),
     organization_id: uuid().references(() => organizations.id, { onDelete: 'restrict' }),
-    status: text()
-      .$type<'queued' | 'processing' | 'finalizing' | 'ready' | 'failed' | 'expired'>()
-      .notNull()
-      .default('queued'),
+    status: text().$type<UserDataExportStatus>().notNull().default('queued'),
     schema_version: integer().notNull().default(1),
     snapshot_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
     current_source: text(),
@@ -1050,14 +1052,14 @@ export const user_data_exports = pgTable(
     uniqueIndex('UQ_user_data_exports_single_active')
       .on(table.kilo_user_id)
       .where(
-        sql`${table.status} IN ('queued', 'processing', 'finalizing') AND ${table.subject_type} = 'user'`
+        sql`${table.status} IN (${sql.raw(USER_DATA_EXPORT_ACTIVE_STATUS_SQL)}) AND ${table.subject_type} = 'user'`
       ),
     // One active export per organization, keyed on the org rather than the requester:
     // two admins of the same org must not each generate a copy of the same data.
     uniqueIndex('UQ_user_data_exports_single_active_org')
       .on(table.organization_id)
       .where(
-        sql`${table.status} IN ('queued', 'processing', 'finalizing') AND ${table.subject_type} = 'organization'`
+        sql`${table.status} IN (${sql.raw(USER_DATA_EXPORT_ACTIVE_STATUS_SQL)}) AND ${table.subject_type} = 'organization'`
       ),
     index('IDX_user_data_exports_user_created').on(table.kilo_user_id, table.created_at, table.id),
     // The organization branch of the history list, mirroring the personal index above.
@@ -1080,7 +1082,7 @@ export const user_data_exports = pgTable(
       .where(sql`${table.email_status} = 'sending'`),
     check(
       'user_data_exports_status_check',
-      sql`${table.status} IN ('queued', 'processing', 'finalizing', 'ready', 'failed', 'expired')`
+      sql`${table.status} IN (${sql.raw(USER_DATA_EXPORT_STATUS_SQL)})`
     ),
     check(
       'user_data_exports_subject_type_check',
@@ -3206,8 +3208,6 @@ export const microdollar_usage_v2 = pgTable(
     parent_session_numeric_id: bigint({ mode: 'number' }),
     machine_numeric_id: bigint({ mode: 'number' }),
     id: uuid().notNull(),
-    // Retired in v2. Keep the nullable UUID for existing rows and older deployments only.
-    organization_id: uuid(),
     // Both numeric ids are null for anonymous usage. Organization bots have only an org.
     organization_numeric_id: integer(),
     user_numeric_id: integer(),
@@ -3264,18 +3264,43 @@ export const microdollar_usage_v2 = pgTable(
   },
   table => [
     primaryKey({ columns: [table.id, table.created_at] }),
-    // Build on empty partitions ahead of backfill: time-window rollups, user and org
-    // request logs, and session-scoped code-review costs will need these at cutover.
+    // Organization request logs use a leaf-local (organization_numeric_id, created_at)
+    // index so existing partitions can be indexed concurrently. See usage-partitions.ts.
     index('IDX_microdollar_usage_v2_created_at').using('brin', table.created_at),
     index('IDX_microdollar_usage_v2_user_created_at')
       .on(table.user_numeric_id, table.created_at)
       .where(isNotNull(table.user_numeric_id)),
-    index('IDX_microdollar_usage_v2_org_created_at')
-      .on(table.organization_id, table.created_at)
-      .where(isNotNull(table.organization_id)),
     index('IDX_microdollar_usage_v2_session')
       .on(table.session_numeric_id)
       .where(isNotNull(table.session_numeric_id)),
+  ]
+);
+
+// Empty until an operator inserts the checkpoint. The exclusive upper bound covers the
+// reset day in full, including demo rows seeded ahead of the wall clock. The cursor is
+// inclusive at the start of an interval, exclusive of the last copied tuple thereafter.
+export const microdollar_usage_v2_backfill = pgTable(
+  'microdollar_usage_v2_backfill',
+  {
+    singleton: boolean().primaryKey().default(true),
+    cursor_at: timestamp({ withTimezone: true, mode: 'string' })
+      .notNull()
+      .default(sql`'2025-03-01 00:00:00+00'::timestamptz`),
+    cursor_id: uuid(),
+    end_at: timestamp({ withTimezone: true, mode: 'string' })
+      .notNull()
+      .default(sql`'2026-12-23 00:00:00+00'::timestamptz`),
+    paused: boolean().notNull().default(false),
+    scanned: bigint({ mode: 'number' }).notNull().default(0),
+    inserted: bigint({ mode: 'number' }).notNull().default(0),
+    last_started_at: timestamp({ withTimezone: true, mode: 'string' }),
+  },
+  table => [
+    check('usage_backfill_singleton', sql`${table.singleton}`),
+    check(
+      'usage_backfill_range',
+      sql`${table.cursor_at} >= '2025-03-01 00:00:00+00' AND ${table.cursor_at} <= ${table.end_at}`
+    ),
   ]
 );
 

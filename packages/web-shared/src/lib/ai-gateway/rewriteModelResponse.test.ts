@@ -2866,6 +2866,35 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
 
       expect(payload.model).toBe(expectedModel);
     });
+
+    test.each([
+      ['requested/alias', 'global.openai.gpt-6.2-sol', 'requested/alias'],
+      [
+        '~deepseek/deepseek-flash-latest',
+        'deepseek-v4-1-flash-1017',
+        'deepseek/deepseek-v4.1-flash-1017',
+      ],
+      ['openrouter/free', 'recursive/flint-v1.1-20261202:free', 'recursive/flint-v1.1:free'],
+      ['~openai/gpt-sol-latest', 'global.openai.gpt-6.2-sol', 'openai/gpt-6.2-sol'],
+      ['~openai/gpt-sol-latest:free', 'global.openai.gpt-6.2-sol', 'openai/gpt-6.2-sol:free'],
+    ])('handles requested model %s served as %s', async (requestedModel, served, expectedModel) => {
+      const { payload, objects } = await rewriteUsageFixture(
+        shape,
+        stream,
+        { ...freeUsageContext, requested_model: requestedModel, api_kind: shape.kind },
+        { ...shape.tokens },
+        { model: served }
+      );
+
+      expect(payload.model).toBe(expectedModel);
+      if (shape.kind === 'chat_completions') {
+        expect(payload).toMatchObject({
+          choices: [{ [stream ? 'delta' : 'message']: { model: expectedModel } }],
+        });
+      } else if (stream) {
+        expect(objects[0]).toMatchObject({ model: expectedModel });
+      }
+    });
   });
 });
 

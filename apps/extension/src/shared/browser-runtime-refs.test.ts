@@ -78,7 +78,7 @@ const createScriptingHarness = () => {
 
       const payload = code.includes('__buildAria')
         ? {
-            lines: ['- button "Go" [ref=e1]'],
+            lines: [{ depth: 0, name: 'Go', ref: 'e1', role: 'button' }],
             nextRef: 1,
             refs: [{ ref: 'e1', selector: 'button.go' }],
           }

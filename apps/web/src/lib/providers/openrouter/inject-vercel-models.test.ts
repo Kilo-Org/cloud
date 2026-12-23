@@ -1465,6 +1465,25 @@ describe('injectVercelModels pricing of models OpenRouter already lists', () => 
     expect(endpoint?.pricing).not.toHaveProperty('discount');
   });
 
+  test('keeps undiscounted image prices when merging the Vercel price', async () => {
+    const rate = { kind: 'unit', sku_label: 'Image Output', unitLabel: '/image' };
+    const endpoint = await injectBedrockPricing(
+      pricedListing({
+        pricing: {
+          prompt: '0',
+          completion: '0',
+          discount: 0.5,
+          display_pricing: [{ ...rate, displayMultiplier: 1, price: '0.02' }],
+        },
+      }),
+      { prompt: '0', completion: '0' }
+    );
+
+    expect(endpoint?.pricing.display_pricing).toEqual([
+      { ...rate, displayMultiplier: 1, price: '0.040000000000' },
+    ]);
+  });
+
   test('leaves the listing when Vercel charges less', async () => {
     const endpoint = await injectBedrockPricing(pricedListing({}), {
       prompt: '0.0000005',

@@ -3939,6 +3939,103 @@ describe('kiloPassRouter', () => {
       );
     });
 
+    it('allows cancelling a past_due subscription', async () => {
+      const stripeMock = getStripeMock();
+      stripeMock.subscriptions.update.mockResolvedValue({});
+      const user = await insertTestUser({
+        google_user_email: 'kilo-pass-cancel-past-due@example.com',
+      });
+      await insertSubscription({
+        kiloUserId: user.id,
+        stripeSubscriptionId: 'sub_test_cancel_past_due',
+        tier: KiloPassTier.Tier19,
+        cadence: KiloPassCadence.Monthly,
+        status: 'past_due',
+        cancelAtPeriodEnd: false,
+      });
+
+      const caller = await createCallerForUser(user.id);
+      await expect(caller.kiloPass.cancelSubscription()).resolves.toEqual({ success: true });
+
+      expect(stripeMock.subscriptions.update).toHaveBeenCalledWith('sub_test_cancel_past_due', {
+        cancel_at_period_end: true,
+      });
+      const updated = await db.query.kilo_pass_subscriptions.findFirst({
+        columns: { cancel_at_period_end: true },
+        where: eq(kilo_pass_subscriptions.stripe_subscription_id, 'sub_test_cancel_past_due'),
+      });
+      expect(updated?.cancel_at_period_end).toBe(true);
+    });
+
+    it('cancels a paused subscription, clears pause_collection, and closes the open pause event', async () => {
+      const stripeMock = getStripeMock();
+      stripeMock.subscriptions.update.mockResolvedValue({});
+      const user = await insertTestUser({
+        google_user_email: 'kilo-pass-cancel-paused@example.com',
+      });
+      const { id: subscriptionId } = await insertSubscription({
+        kiloUserId: user.id,
+        stripeSubscriptionId: 'sub_test_cancel_paused',
+        tier: KiloPassTier.Tier19,
+        cadence: KiloPassCadence.Monthly,
+        status: 'paused',
+        cancelAtPeriodEnd: false,
+      });
+      await db.insert(kilo_pass_pause_events).values({
+        kilo_pass_subscription_id: subscriptionId,
+        paused_at: '2026-02-01T00:00:00.000Z',
+        resumes_at: null,
+      });
+
+      const caller = await createCallerForUser(user.id);
+      await expect(caller.kiloPass.cancelSubscription()).resolves.toEqual({ success: true });
+
+      expect(stripeMock.subscriptions.update).toHaveBeenCalledWith('sub_test_cancel_paused', {
+        cancel_at_period_end: true,
+        pause_collection: '',
+      });
+      const updated = await db.query.kilo_pass_subscriptions.findFirst({
+        columns: { cancel_at_period_end: true, status: true },
+        where: eq(kilo_pass_subscriptions.stripe_subscription_id, 'sub_test_cancel_paused'),
+      });
+      expect(updated?.cancel_at_period_end).toBe(true);
+      expect(updated?.status).toBe('active');
+      const openPauseEvents = await db
+        .select()
+        .from(kilo_pass_pause_events)
+        .where(
+          and(
+            eq(kilo_pass_pause_events.kilo_pass_subscription_id, subscriptionId),
+            isNull(kilo_pass_pause_events.resumed_at)
+          )
+        );
+      expect(openPauseEvents).toHaveLength(0);
+    });
+
+    it.each(['canceled', 'unpaid', 'incomplete_expired'] as const)(
+      'rejects cancelling an ended %s subscription',
+      async status => {
+        const stripeMock = getStripeMock();
+        const user = await insertTestUser({
+          google_user_email: `kilo-pass-cancel-ended-${status}@example.com`,
+        });
+        await insertSubscription({
+          kiloUserId: user.id,
+          stripeSubscriptionId: `sub_test_cancel_ended_${status}`,
+          tier: KiloPassTier.Tier19,
+          cadence: KiloPassCadence.Monthly,
+          status,
+          cancelAtPeriodEnd: false,
+        });
+
+        const caller = await createCallerForUser(user.id);
+        await expect(caller.kiloPass.cancelSubscription()).rejects.toThrow(
+          'Kilo Pass subscription is not currently active.'
+        );
+        expect(stripeMock.subscriptions.update).not.toHaveBeenCalled();
+      }
+    );
+
     it('sets cancel_at_period_end on Stripe and updates DB cancel_at_period_end to true', async () => {
       const stripeMock = getStripeMock();
       stripeMock.subscriptions.update.mockResolvedValue({});

@@ -718,4 +718,10 @@ describe('rewriteResponseMetadata', () => {
 
     expect(value).toEqual({ model: 'upstream/model' });
   });
+
+  test('leaves a missing model absent on a routed response', () => {
+    const missing = {};
+    rewriteResponseMetadata(missing, { ...context, requested_model: 'openrouter/auto' });
+    expect(missing).not.toHaveProperty('model');
+  });
 });

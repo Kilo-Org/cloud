@@ -3662,7 +3662,7 @@
         "dataCollection": {
           "allowed": "Povoleno",
           "denied": "Zakázáno",
-          "followSetting": "Řídí se nastavením rozšíření"
+          "followSetting": "Výchozí nastavení Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

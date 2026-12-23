@@ -3518,7 +3518,7 @@
         "dataCollection": {
           "allowed": "Toegestaan",
           "denied": "Geweigerd",
-          "followSetting": "Volgt de instelling van de extensie"
+          "followSetting": "Standaard van Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

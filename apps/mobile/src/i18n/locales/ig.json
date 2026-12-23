@@ -3467,7 +3467,7 @@
         "dataCollection": {
           "allowed": "Ekwenyere",
           "denied": "Ajụrụ",
-          "followSetting": "Na-agbaso ntọala ndọtị"
+          "followSetting": "Ndabara Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

@@ -32,6 +32,31 @@ export async function revokeOpenSupportGrants(
     grantKind?: SupportAccessGrantKind;
   }
 ): Promise<RevokedSupportGrant[]> {
+  const revoked = await revokeOpenSupportGrantsForActors(tx, {
+    actorKiloUserIds: [params.actorKiloUserId],
+    reason: params.reason,
+    performedByKiloUserId: params.performedByKiloUserId,
+    grantKind: params.grantKind,
+  });
+  return revoked;
+}
+
+/**
+ * Batch form of `revokeOpenSupportGrants`: revokes every open grant held by
+ * any actor in `actorKiloUserIds` in the caller's transaction. Used by account
+ * blocking so every blocked account's open grants close atomically with the
+ * block update.
+ */
+export async function revokeOpenSupportGrantsForActors(
+  tx: DrizzleTransaction,
+  params: {
+    actorKiloUserIds: string[];
+    reason: string;
+    performedByKiloUserId?: string | null;
+    grantKind?: SupportAccessGrantKind;
+  }
+): Promise<RevokedSupportGrant[]> {
+  if (params.actorKiloUserIds.length === 0) return [];
   const revoked = await tx
     .update(support_access_grants)
     .set({
@@ -39,10 +64,11 @@ export async function revokeOpenSupportGrants(
       revoked_at: sql`now()`,
       revoked_by_kilo_user_id: params.performedByKiloUserId ?? null,
       revoke_reason: params.reason,
+      request_expires_at: null,
     })
     .where(
       and(
-        eq(support_access_grants.actor_kilo_user_id, params.actorKiloUserId),
+        inArray(support_access_grants.actor_kilo_user_id, params.actorKiloUserIds),
         inArray(support_access_grants.status, OPEN_STATUSES),
         params.grantKind === undefined
           ? undefined

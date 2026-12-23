@@ -35,13 +35,15 @@ jobs:
       # start the shards for an input the bundle cannot observe.
       extension_e2e: ${{ steps.filter.outputs.extension_e2e == 'true' }}
     steps:
-      # Full history so the detection resolves the PR's base sha or
-      # `github.event.before`, and no blobs up front: the diff is tree-only,
-      # while the objects `scripts/affected-workspaces.mjs` reads come from the
-      # public repository on demand.
+      # Shallow blobless checkout (fetch-depth: 2) already carries HEAD, HEAD^1,
+      # and HEAD^2 for pull_request merge commits. Non-PR bases are fetched
+      # lazily below instead of cloning full history on every run. No blobs up
+      # front: the diff is tree-only, while the objects
+      # `scripts/affected-workspaces.mjs` reads come from the public repository
+      # on demand.
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
-          fetch-depth: 0
+          fetch-depth: 2
           filter: blob:none
           # Nothing here pushes, and the repository is public: the lazy blob
           # fetches below need no token.
@@ -57,6 +59,31 @@ jobs:
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
+
+      # Resolve the exact diff base once: HEAD^1 on a pull_request merge commit,
+      # github.event.before on a main push. Fetch a missing non-PR base commit
+      # lazily, matching ci.yml and kilo-app-ci.yml.
+      - name: Fetch diff base
+        id: base
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          base=""
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ] && git rev-parse --verify HEAD^2 > /dev/null 2>&1; then
+            base=$(git rev-parse HEAD^1)
+          elif [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            base="${PR_BASE_SHA:-}"
+          else
+            base="${PUSH_BEFORE_SHA:-}"
+          fi
+          if [ -n "$base" ] \
+              && [ "$base" != "0000000000000000000000000000000000000000" ] \
+              && ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+            git fetch --no-tags --filter=blob:none --depth=1 origin "$base" 2>/dev/null || true
+          fi
+          echo "base_sha=$base" >> "$GITHUB_OUTPUT"
 
       # dorny/paths-filter has no built-in retry: one dropped connection to
       # api.github.com ("other side closed" while listing the PR's changed
@@ -94,7 +121,7 @@ jobs:
       - name: Detect dependency-input changes against the detector base
         id: resources_base
         env:
-          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'push' && github.event.before || '' }}
+          BASE_SHA: ${{ steps.base.outputs.base_sha }}
         run: |
           # A base that is not a commit in the checkout selects every
           # workspace, and that selection parses no dependency.
@@ -230,7 +257,7 @@ jobs:
         run: pnpm --filter kilo-extension verify
 
   # Chrome end-to-end tests. The Playwright suite runs one worker at a time, so it
-  # is split into fourteen shard jobs; the `e2e-chrome` job below reports their
+  # is split into four shard jobs; the `e2e-chrome` job below reports their
   # combined result under the check name this workflow has always published.
   #
   # `--shard` divides the suite by whole test file, so the shards do not hold the
@@ -253,14 +280,15 @@ jobs:
   e2e-chrome-shard:
     needs: changes
     if: needs.changes.outputs.extension_e2e == 'true'
-    name: e2e-chrome (${{ matrix.shard }}/14)
+    name: e2e-chrome (${{ matrix.shard }}/4)
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
-    # Fourteen shards on 8 vCPU keep the heavier shard's wall time short. The
-    # pinned Playwright has a Chromium build for Ubuntu 24.04.
-    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
+        shard: [1, 2, 3, 4]
+    # The suite runs one Playwright worker at a time, so four shards on the
+    # medium 4-vCPU runner keep headed Chrome fast with 16 GB RAM headroom while
+    # cutting idle cores. The pinned Playwright has a Chromium build for Ubuntu 24.04.
+    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 20
     permissions:
       contents: read
@@ -309,8 +337,12 @@ jobs:
           key: ${{ runner.os }}-${{ runner.arch }}-playwright-${{ steps.playwright.outputs.version }}
 
       - name: Install Playwright Chromium
-        # No --with-deps: the runner image already ships the Chromium system libraries, and the apt-get behind --with-deps hangs until the job timeout whenever the runner fleet's apt egress degrades (measured: four 20-minute hangs on 2026-08-12). A missing library would fail the browser launch with an explicit list instead.
-        run: pnpm --filter kilo-extension exec playwright install chromium
+        # Skip apt-get when the runner image already ships Chromium system libs and xvfb (x86 images); install bounded deps when missing (ARM64 images lack libatk-1.0.so.0).
+        run: |
+          if ! PATH="$PATH:/sbin:/usr/sbin" ldconfig -p | grep -F 'libatk-1.0.so.0' >/dev/null || ! command -v xvfb-run >/dev/null; then
+            timeout 180 pnpm --filter kilo-extension exec playwright install-deps chromium
+          fi
+          pnpm --filter kilo-extension exec playwright install chromium
 
       # The download specs start Chrome itself, as a child process with a real
       # download folder, because Playwright's own launch sends
@@ -322,7 +354,7 @@ jobs:
       - name: Run Chrome e2e shard
         env:
           SHARD: ${{ matrix.shard }}
-        run: xvfb-run -a pnpm --filter kilo-extension run e2e:chrome:shard "--shard=$SHARD/14"
+        run: xvfb-run -a pnpm --filter kilo-extension run e2e:chrome:shard "--shard=$SHARD/4"
 
       # One artifact name per shard: two uploads under one name collide.
       - name: Upload Playwright report on failure

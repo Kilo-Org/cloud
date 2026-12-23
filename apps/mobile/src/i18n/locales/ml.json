@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "അനുവദിച്ചിരിക്കുന്നു",
           "denied": "നിഷേധിച്ചിരിക്കുന്നു",
-          "followSetting": "എക്സ്റ്റെൻഷൻ ക്രമീകരണം പിന്തുടരുന്നു"
+          "followSetting": "Kilo-യുടെ ഡിഫോൾട്ട്"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

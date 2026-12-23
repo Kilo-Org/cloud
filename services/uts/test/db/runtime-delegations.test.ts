@@ -2078,6 +2078,7 @@ describe('Cloud Agent runtime delegation', () => {
       create: vi.fn(store.create),
       renew: vi.fn(store.renew),
       revoke: vi.fn(store.revoke),
+      discard: vi.fn(store.discard),
     };
     for (const operation of ['renew', 'revoke'] as const) {
       const response = await act(id, { operation, store: spied, disabled: true });

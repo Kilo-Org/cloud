@@ -33,7 +33,12 @@ import { BEARER, type AccessTokenKeys, verifyUtsAccessToken } from '../account/b
 import type { UtsConfig } from '../env';
 import type { DelegatedExchangeInput, GrantsAccess } from '../grants/store';
 import { identifyClient } from '../oauth/clients';
-import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
+import {
+  classifyFailure,
+  failureResponse,
+  oauthError,
+  temporarilyUnavailable,
+} from '../oauth/errors';
 import type { Params } from '../oauth/params';
 import { jsonResponse } from '../responses';
 import type { FeedPublish } from '../revocation/publish';
@@ -420,6 +425,7 @@ export async function handleTokenExchange(
     | { outcome: 'issued'; tokenId: string }
     | { outcome: 'invalid_scope' | 'invalid_grant' | 'pepper_unavailable' };
   let delegationId: string | undefined;
+  let createdLeaseId: string | undefined;
   if (
     isWorkloadOidcMcpSubject &&
     deps.workloadOidcExchange !== undefined &&
@@ -477,16 +483,18 @@ export async function handleTokenExchange(
       } else {
         const runtime = exchange.runtime;
         if (runtime === undefined) return oauthError('unsupported_grant_type', 400);
-        delegationId = crypto.randomUUID();
-        const pepper = await runtime.pepper(delegationId);
+        const leaseId = crypto.randomUUID();
+        const pepper = await runtime.pepper(leaseId);
         if (pepper === null) return temporarilyUnavailable();
         stored = await runtime.store.create({
           ...input,
-          id: delegationId,
+          id: leaseId,
           deadline: new Date(deadline * 1000),
           pepper,
           tokenExpiresAt: new Date(expiresAt * 1000),
         });
+        // Only a lease the store actually committed can be orphaned by a later failure.
+        if (stored.outcome === 'issued') createdLeaseId = leaseId;
       }
     } catch (error) {
       return failureResponse(error, 'token_exchange');
@@ -500,30 +508,61 @@ export async function handleTokenExchange(
   }
 
   // 7. The signer call.
-  const issued = UtsAccessTokenClaimsSchema.parse({
-    iss: config.endpoints.issuer,
-    exp: expiresAt,
-    aud: audienceOfScope(scope),
-    sub: claims.sub,
-    client_id: claims.client_id,
-    iat: nowSeconds,
-    jti: stored.tokenId,
-    scope,
-    ...(claims.org === undefined ? {} : { org: claims.org }),
-    act: { sub: actor },
-    ...(policy.renewable ? {} : { req: actor }),
-    ...(target === null ? {} : { target }),
-    sid: claims.sid,
-    ...(delegationId === undefined ? {} : { dlg: delegationId }),
-    ...(claims.auth_time === undefined ? {} : { auth_time: claims.auth_time }),
-    ...(claims.amr === undefined ? {} : { amr: claims.amr, acr: acrOfAmr(claims.amr) }),
-    env: config.environment,
-  });
-  const signed = await deps.sign(claims.sid, [issued]);
-  if (signed.status === 'unavailable') return temporarilyUnavailable();
-  if (signed.status === 'misconfigured') return oauthError('server_error', 500);
+  // A renewable lease created in step 6 is only exposed through the response below. If nothing is
+  // returned, delete that row best-effort so retries do not accumulate unrevocable leases.
+  const discardLease = async () => {
+    const runtime = exchange.runtime;
+    if (createdLeaseId === undefined || runtime === undefined) return;
+    try {
+      await runtime.store.discard({
+        environment: config.environment,
+        actor,
+        id: createdLeaseId,
+      });
+    } catch (error) {
+      classifyFailure(error, 'token_exchange');
+    }
+  };
+  let signed: Awaited<ReturnType<SignerAccess>>;
+  try {
+    const issued = UtsAccessTokenClaimsSchema.parse({
+      iss: config.endpoints.issuer,
+      exp: expiresAt,
+      aud: audienceOfScope(scope),
+      sub: claims.sub,
+      client_id: claims.client_id,
+      iat: nowSeconds,
+      jti: stored.tokenId,
+      scope,
+      ...(claims.org === undefined ? {} : { org: claims.org }),
+      act: { sub: actor },
+      ...(policy.renewable ? {} : { req: actor }),
+      ...(target === null ? {} : { target }),
+      sid: claims.sid,
+      ...(createdLeaseId === undefined ? {} : { dlg: createdLeaseId }),
+      ...(claims.auth_time === undefined ? {} : { auth_time: claims.auth_time }),
+      ...(claims.amr === undefined ? {} : { amr: claims.amr, acr: acrOfAmr(claims.amr) }),
+      env: config.environment,
+    });
+    signed = await deps.sign(claims.sid, [issued]);
+  } catch (error) {
+    await discardLease();
+    return failureResponse(error, 'token_exchange');
+  }
+  if (signed.status === 'signed') delegationId = createdLeaseId;
+  if (signed.status === 'unavailable') {
+    await discardLease();
+    return temporarilyUnavailable();
+  }
+  if (signed.status === 'misconfigured') {
+    await discardLease();
+    return oauthError('server_error', 500);
+  }
   const expiresIn = Math.floor((expiresAt * 1000 - exchange.now()) / 1000);
-  if (expiresIn <= 0) return temporarilyUnavailable();
+  if (expiresIn <= 0) {
+    await discardLease();
+    return temporarilyUnavailable();
+  }
   const body: TokenExchangeResponse = {
     access_token: signed.tokens[0],
     issued_token_type: UTS_ACCESS_TOKEN_TYPE_URN,

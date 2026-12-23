@@ -77,6 +77,7 @@ export {
   FEED_WAIT_AFTER_MS,
   FeedHeadPayloadSchema,
   RevocationListWireSchema,
+  orgMembershipRevocationKey,
   type FeedHead,
   type RevocationFeedSource,
   type RevocationList,

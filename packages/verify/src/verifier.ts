@@ -9,6 +9,7 @@ import {
   ServiceTokenClaimsSchema,
   TOKEN_CLOCK_SKEW_SECONDS,
   isRegisteredStsScope,
+  orgMembershipRevocationKey,
   scopeAudience,
   type Actor,
   type StsScopeRegistry,
@@ -1096,6 +1097,14 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     const revokedBefore = list.revokedBefore.get(claims.sub);
     if (revokedBefore !== undefined && claims.iat <= revokedBefore) {
       return failures.invalidToken('revoked_subject');
+    }
+    if (claims.org !== undefined && list.revokedBefore.size > 0) {
+      const orgRevokedBefore = list.revokedBefore.get(
+        await orgMembershipRevocationKey(claims.sub, claims.org)
+      );
+      if (orgRevokedBefore !== undefined && claims.iat <= orgRevokedBefore) {
+        return failures.invalidToken('revoked_subject');
+      }
     }
     if (
       (claims.sid !== undefined && list.revokedSids.has(claims.sid)) ||

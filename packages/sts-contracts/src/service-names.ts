@@ -117,6 +117,44 @@ export const FEED_INLINE_LIST_MAX_BYTES = 512 * 1024;
 /** The clock skew allowance for a revocation-feed head issued slightly in the future. */
 export const FEED_MAX_FUTURE_MS = 5_000;
 
+const ORG_MEMBERSHIP_REVOCATION_PREFIX = 'uts_org_member\u001f';
+const ORG_MEMBERSHIP_REVOCATION_HASH_PREFIX = 'uts_org_member_sha256\u001f';
+const ORG_MEMBERSHIP_REVOCATION_MAX_LENGTH = 255;
+const BASE64URL_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+
+function encodeBase64UrlBytes(bytes: Uint8Array): string {
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 3) {
+    const b0 = bytes[i] ?? 0;
+    const b1 = bytes[i + 1];
+    const b2 = bytes[i + 2];
+    out += BASE64URL_CHARS.charAt(b0 >> 2);
+    out += BASE64URL_CHARS.charAt(((b0 & 3) << 4) | ((b1 ?? 0) >> 4));
+    if (b1 !== undefined) {
+      out += BASE64URL_CHARS.charAt(((b1 & 15) << 2) | ((b2 ?? 0) >> 6));
+    }
+    if (b2 !== undefined) {
+      out += BASE64URL_CHARS.charAt(b2 & 63);
+    }
+  }
+  return out;
+}
+
+/**
+ * Canonical `revoked_before` key for one `(subject, orgId)` membership removal cutoff.
+ * Uses a reserved `uts_org_member` prefix and ASCII Unit Separator so it cannot collide with any
+ * subject identifier, and hashes overflow pairs with SHA-256 so the key always fits inside the
+ * 255-character `uts.revocations.subject_id` bound.
+ */
+export async function orgMembershipRevocationKey(subject: string, orgId: string): Promise<string> {
+  const normalizedOrg = orgId.toLowerCase();
+  const raw = `${ORG_MEMBERSHIP_REVOCATION_PREFIX}${normalizedOrg}\u001f${subject}`;
+  if (raw.length <= ORG_MEMBERSHIP_REVOCATION_MAX_LENGTH) return raw;
+  const payload = new TextEncoder().encode(`${normalizedOrg}\u001f${subject}`);
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', payload));
+  return `${ORG_MEMBERSHIP_REVOCATION_HASH_PREFIX}${encodeBase64UrlBytes(digest)}`;
+}
+
 /**
  * The org bot key lookup (design 5.3, 7): a `kilo_bot_` credential belongs to an organization
  * instead of a person, so its record carries the organization and no subject. The verifier parses

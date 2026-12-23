@@ -3186,6 +3186,45 @@ describe('kilo-cli silent org refresh (/token org parameter)', () => {
     expect(claims.scope).toBe(scope);
   });
 
+  it('stamps access token iat from the store mintTime on silent org refresh', async () => {
+    const scope = cloudAgentSessionsRead;
+    const key = await dpopKey();
+    const grantId = crypto.randomUUID();
+    const refreshToken = firstPartyRefreshToken(grantId, randomCredential());
+    const mintTimeSeconds = Math.floor(Date.now() / 1000) - 3;
+    const store = fakeGrants({
+      refreshFirstParty: async input => ({
+        outcome: 'issued',
+        ...minted({
+          orgId: input.requestedOrgId ?? null,
+          orgRole: 'member',
+          scopes: [scope],
+          mintTime: new Date(mintTimeSeconds * 1000 + 750),
+        }),
+      }),
+    });
+    const deps = oauthDeps(store.access);
+    const response = await call(
+      formRequest(
+        '/token',
+        {
+          grant_type: 'refresh_token',
+          client_id: 'kilo-cli',
+          refresh_token: refreshToken,
+          org: orgId,
+          scope,
+          resource: 'urn:kilo:service:kilo-api',
+        },
+        { DPoP: await dpopProof(key) }
+      ),
+      deps
+    );
+    expect(response.status).toBe(200);
+    const body = TokenResponseSchema.parse(await response.json());
+    const { claims } = await verifiedClaims(body.issued_tokens[0].access_token, KILO_API_AUDIENCE);
+    expect(claims.iat).toBe(mintTimeSeconds);
+  });
+
   it.each([
     ['old grant', cloudAgentSessionsRead, 'invalid_scope', 'invalid_scope'],
     ['non-member', cloudAgentSessionsRead, 'org_denied', 'access_denied'],

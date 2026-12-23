@@ -1041,39 +1041,52 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
   ] as const)('returns a bounded 503 when the gate %s read %s', async (operation, failure) => {
     const { creator, sharedHandle, wrapper, origin } = await prepareProxy();
     await revokeProxyAuthorization(creator);
+    // The bound is deliberately far above scheduling jitter so the injected read is reached before
+    // it fires, while still being far below the test budget that a leaked timeout would exhaust.
+    const resolutionTimeoutMs = 2_000;
     await runInDurableObject(creator, instance => {
       const timers = instance['sessionTimers']();
-      instance['sessionTimers'] = () => ({ ...timers, scopeResolutionMs: 50 });
+      instance['sessionTimers'] = () => ({ ...timers, scopeResolutionMs: resolutionTimeoutMs });
     });
-    const stallMs = 400;
+    let releaseStall: (() => void) | undefined;
+    const stalled = new Promise<void>(resolve => {
+      releaseStall = resolve;
+    });
     let settled = false;
     const delayOrFail = async () => {
-      if (failure === 'stalls') await new Promise<void>(resolve => setTimeout(resolve, stallMs));
+      if (failure === 'stalls') await stalled;
       settled = true;
       if (failure === 'faults') throw new Error('gate read unavailable');
     };
     const readStatus = SandboxControlV2.prototype.status;
     const readAllocation = SandboxControlV2.prototype.getAllocationState;
+    let readFinished: Promise<void> = Promise.resolve();
+    const trackRead = <T>(next: () => Promise<T>): Promise<T> => {
+      const result = delayOrFail().then(next);
+      readFinished = result.then(
+        () => undefined,
+        () => undefined
+      );
+      return result;
+    };
     const read =
       operation === 'status'
         ? vi.spyOn(SandboxControlV2.prototype, 'status').mockImplementationOnce(async function (
             this: SandboxControlV2,
             input
           ) {
-            await delayOrFail();
-            return readStatus.call(this, input);
+            return trackRead(() => readStatus.call(this, input));
           })
         : vi
             .spyOn(SandboxControlV2.prototype, 'getAllocationState')
             .mockImplementationOnce(async function (this: SandboxControlV2) {
-              await delayOrFail();
-              return readAllocation.call(this);
+              return trackRead(() => readAllocation.call(this));
             });
     const upstream = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response());
     try {
       const response = await withTimeout(
         requestProxyProfile(sharedHandle, origin),
-        2_000,
+        10_000,
         'proxy request stayed pending'
       );
       expect(response.status).toBe(503);
@@ -1081,9 +1094,8 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       expect(read).toHaveBeenCalledOnce();
       expect(upstream).not.toHaveBeenCalled();
     } finally {
-      if (failure === 'stalls' && read.mock.calls.length > 0) {
-        await new Promise<void>(resolve => setTimeout(resolve, stallMs));
-      }
+      releaseStall?.();
+      await readFinished;
       wrapper.close();
     }
   });

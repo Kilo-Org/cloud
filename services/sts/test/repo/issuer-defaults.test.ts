@@ -6,12 +6,14 @@ import {
   MANAGER_PRODUCTION_BASE_URL,
   MANAGER_PRODUCTION_PROJECT_ID,
   STS_ISSUERS,
+  USAGE_INGEST_PRODUCTION_ORIGIN,
 } from '@kilocode/sts-contracts';
 import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
 import { experimental_readRawConfig } from 'wrangler';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
+import { usageIngestPublishUrl } from '../../../../packages/usage-contracts/src/index';
 import { feedOrigin, managerOrigin, stsOrigin, utsOrigin } from '../../../../dev/local/auth/paths';
 import { repoRoot } from './repo';
 
@@ -89,6 +91,18 @@ const STS_RECEIVER_MANIFESTS = [
 const receiverManifest = (path: string) =>
   ReceiverManifestSchema.parse(
     experimental_readRawConfig({ config: join(repoRoot, path) }).rawConfig
+  );
+
+const UsageIngestManifestSchema = z.looseObject({
+  name: z.string(),
+  workers_dev: z.boolean().optional(),
+  routes: z.array(z.looseObject({ pattern: z.string() })).optional(),
+});
+
+const usageIngestManifest = () =>
+  UsageIngestManifestSchema.parse(
+    experimental_readRawConfig({ config: join(repoRoot, 'services/usage-ingest/wrangler.jsonc') })
+      .rawConfig
   );
 
 const ActionSchema = z.looseObject({
@@ -178,6 +192,26 @@ describe('checked-in issuer and development-port defaults', () => {
     expect(workers.vars.STS_RESOURCE_ORIGIN_EVENT_SERVICE?.production).toBe(
       EVENT_SERVICE_PRODUCTION_ORIGIN
     );
+  });
+
+  it('pins the production usage-ingest URL in the Vercel env manifest', () => {
+    const vercel = parseYaml(readFileSync(join(repoRoot, 'config/env/vercel.yaml'), 'utf8')) as {
+      vars: Record<string, { production: string }>;
+    };
+    const url = vercel.vars.USAGE_INGEST_URL?.production;
+    expect(url).toBe(usageIngestPublishUrl(USAGE_INGEST_PRODUCTION_ORIGIN));
+    expect(new URL(url).origin).toBe(USAGE_INGEST_PRODUCTION_ORIGIN);
+  });
+
+  it('serves the canonical usage-ingest origin from the Worker ingress', () => {
+    const manifest = usageIngestManifest();
+    const hostname = new URL(USAGE_INGEST_PRODUCTION_ORIGIN).hostname;
+    const viaWorkersDev =
+      manifest.workers_dev === true &&
+      hostname.endsWith('.workers.dev') &&
+      hostname.split('.')[0] === manifest.name;
+    const viaCustomDomain = (manifest.routes ?? []).some(route => route.pattern === hostname);
+    expect(viaWorkersDev || viaCustomDomain).toBe(true);
   });
 
   it('points the local stack paths at the development catalog entries', () => {

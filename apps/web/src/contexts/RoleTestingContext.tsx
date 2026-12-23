@@ -5,7 +5,7 @@ import { useBrowserViewer } from '@/components/auth/UtsSessionProvider';
 import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
 import { useUrlOrganizationId } from '@/hooks/useUrlOrganizationId';
 import type { ReactNode } from 'react';
-import { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 
 export type AssumedRole = OrganizationRole | 'KILO ADMIN';
 
@@ -88,20 +88,26 @@ export function RoleTestingProvider({ children }: RoleTestingProviderProps) {
 
   const isRoleTestingActive = assumedRole !== null;
 
-  return (
-    <RoleTestingContext.Provider
-      value={{
-        assumedRole,
-        originalRole,
-        setAssumedRole,
-        isRoleTestingActive,
-        showRoleDropdown,
-        setShowRoleDropdown,
-      }}
-    >
-      {children}
-    </RoleTestingContext.Provider>
+  const value = useMemo(
+    () => ({
+      assumedRole,
+      originalRole,
+      setAssumedRole,
+      isRoleTestingActive,
+      showRoleDropdown,
+      setShowRoleDropdown,
+    }),
+    [
+      assumedRole,
+      originalRole,
+      setAssumedRole,
+      isRoleTestingActive,
+      showRoleDropdown,
+      setShowRoleDropdown,
+    ]
   );
+
+  return <RoleTestingContext.Provider value={value}>{children}</RoleTestingContext.Provider>;
 }
 
 export function useRoleTesting() {

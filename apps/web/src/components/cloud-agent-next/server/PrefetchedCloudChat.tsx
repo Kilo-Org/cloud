@@ -18,6 +18,7 @@ import {
   loadAuthorizedCliSession,
   readCliSessionMessagesPageForSession,
   readCliSessionRuntimeState,
+  type AuthorizedCliSessionLoader,
   type AuthorizedCliSessionRow,
 } from '@/routers/cli-sessions-v2-router';
 import { readCloudAgentSessionMessagesPageForSession } from '@/routers/cloud-agent-next-router';
@@ -50,10 +51,16 @@ const CHAT_PREFETCH_TIMEOUT_MS = 1500;
 export async function PrefetchedCloudChat({
   sessionId,
   organizationId,
+  prefetchedSession,
   children,
 }: {
   sessionId: string;
   organizationId: string | null;
+  /**
+   * Lazy loader for the page's scope-checked session row; null when the page
+   * knows the session is missing; undefined when the page did not prefetch it.
+   */
+  prefetchedSession?: AuthorizedCliSessionLoader | null;
   children: ReactNode;
 }) {
   const queryClient = new QueryClient();
@@ -62,7 +69,8 @@ export async function PrefetchedCloudChat({
     queryClient,
     sessionId as KiloSessionId,
     organizationId,
-    controller.signal
+    controller.signal,
+    prefetchedSession
   ).catch((error: unknown) => {
     if (controller.signal.aborted || isAbortError(error)) return;
     if (!isExpectedSessionReadError(error)) Sentry.captureException(error);
@@ -181,12 +189,15 @@ async function seedCachedTranscript(
   queryClient: QueryClient,
   sessionId: KiloSessionId,
   organizationId: string | null,
-  signal: AbortSignal
+  signal: AbortSignal,
+  prefetchedSession?: AuthorizedCliSessionLoader | null
 ): Promise<void> {
-  if (signal.aborted) return;
+  if (signal.aborted || prefetchedSession === null) return;
   const context = await createTRPCContext();
   if (signal.aborted) return;
-  const loaded = await loadAuthorizedCliSession(context, sessionId, organizationId);
+  const preloaded = prefetchedSession ? await prefetchedSession() : undefined;
+  if (signal.aborted || preloaded === null) return;
+  const loaded = await loadAuthorizedCliSession(context, sessionId, organizationId, preloaded);
   if (signal.aborted || !loaded) return;
 
   let runtimeState: Awaited<ReturnType<typeof readCliSessionRuntimeState>> = null;

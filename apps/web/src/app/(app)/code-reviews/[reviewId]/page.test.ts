@@ -16,6 +16,7 @@ const mockGetUserFromAuthOrRedirect =
   jest.fn<(path?: string) => Promise<{ id: string; google_user_name: string }>>();
 const mockCreateTRPCContext = jest.fn<() => Promise<Record<string, unknown>>>();
 const mockCaptureException = jest.fn();
+const mockHeaders = jest.fn<() => Promise<Headers>>();
 const mockCodeReviewDetailClient = jest.fn((_props: { reviewId: string }) => null);
 type MockQueryOptions = {
   queryKey: readonly unknown[];
@@ -35,6 +36,7 @@ const mockCreateTRPCOptionsProxy = jest.fn((_args: unknown) => ({
 }));
 
 jest.mock('@sentry/nextjs', () => ({ captureException: mockCaptureException }));
+jest.mock('next/headers', () => ({ headers: mockHeaders }));
 jest.mock('@/routers/root-router', () => ({ rootRouter: {} }));
 jest.mock('@trpc/tanstack-react-query', () => ({
   createTRPCOptionsProxy: mockCreateTRPCOptionsProxy,
@@ -85,6 +87,7 @@ describe('CodeReviewDetailPage prefetch', () => {
       id: 'user-1',
       google_user_name: 'Test User',
     });
+    mockHeaders.mockResolvedValue(new Headers());
     mockCreateTRPCContext.mockResolvedValue({
       user: { id: 'user-1' },
       signedOrganizationId: '00000000-0000-0000-0000-000000000000',
@@ -115,6 +118,19 @@ describe('CodeReviewDetailPage prefetch', () => {
       element => element.type === mockCodeReviewDetailClient
     );
     expect(client?.props).toMatchObject({ reviewId: REVIEW_ID });
+  });
+
+  it('skips the prefetch on RSC navigations that re-render the page', async () => {
+    mockHeaders.mockResolvedValue(new Headers({ rsc: '1' }));
+
+    const page = await renderPage();
+
+    expect(mockCreateTRPCContext).not.toHaveBeenCalled();
+    expect(mockGetQueryOptions).not.toHaveBeenCalled();
+    expect(hydratedQueryData(page, QUERY_KEY)).toBeUndefined();
+    expect(collectElements(page).some(element => element.type === mockCodeReviewDetailClient)).toBe(
+      true
+    );
   });
 
   it('redirects on unauthenticated requests before creating a tRPC context', async () => {

@@ -321,6 +321,11 @@
       "schedule": "43 * * * *",
       "path": "/api/cron/cleanup-github-signing-keys",
       "requestMethod": "GET"
+    },
+    "cleanup-code-indexing-search": {
+      "schedule": "45 3 * * *",
+      "path": "/api/cron/cleanup-code-indexing-search",
+      "requestMethod": "GET"
     }
   },
   "build": {

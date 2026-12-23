@@ -49,6 +49,42 @@ function organizationErrorResponse(error: unknown): NextResponse | null {
   return NextResponse.json({ error: error.message }, { status });
 }
 
+type AuthenticatedRequest = Extract<
+  Awaited<ReturnType<typeof getUserFromAuth>>,
+  { authFailedResponse: null }
+>;
+
+function isNonInteractiveCredential(authenticated: AuthenticatedRequest): boolean {
+  return (
+    authenticated.user.is_bot ||
+    authenticated.botId !== undefined ||
+    authenticated.cloudAgentAuthority !== undefined ||
+    authenticated.internalApiUse === true ||
+    authenticated.credential === 'delegated_workload' ||
+    authenticated.credential === 'service_assertion'
+  );
+}
+
+function organizationUploadAccessContext(
+  authenticated: AuthenticatedRequest,
+  request: NextRequest
+) {
+  const context = personalUtsBearerSsoContext(
+    organizationRestAccessContext(authenticated, {
+      headers: request.headers,
+      method: request.method,
+    })
+  );
+  if (
+    context.userBearerFamily === 'uts' ||
+    context.browserSso !== undefined ||
+    isNonInteractiveCredential(authenticated)
+  ) {
+    return context;
+  }
+  return { ...context, browserSso: {} };
+}
+
 export async function POST(request: NextRequest) {
   const signedOrganizationId = await utsSignedOrganizationId(request.headers.get('authorization'));
   const auth = await getUserFromAuth({
@@ -100,12 +136,7 @@ export async function POST(request: NextRequest) {
     assertSignedOrganizationScope(authenticated, organizationId ?? undefined);
     if (organizationId !== null) {
       await ensureOrganizationAccess(
-        personalUtsBearerSsoContext(
-          organizationRestAccessContext(authenticated, {
-            headers: request.headers,
-            method: request.method,
-          })
-        ),
+        organizationUploadAccessContext(authenticated, request),
         organizationId
       );
     }

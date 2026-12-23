@@ -10,7 +10,10 @@ import {
   type CreditEvent,
   type CreditFlow,
 } from '@kilocode/web-shared/lib/bouncer/client';
-import { findOrganizationPayerFamily } from '@kilocode/worker-utils/account-access';
+import {
+  findOrganizationPayerFamily,
+  type OrganizationPayerFamily,
+} from '@kilocode/worker-utils/account-access';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import {
@@ -58,7 +61,8 @@ export function ja4FromHeaders(headers?: Headers | null): string | null {
  */
 export async function enqueueCreditEvent(
   database: BouncerCreditEventOutboxTransaction,
-  event: CreditEvent
+  event: CreditEvent,
+  options?: { payerFamily?: OrganizationPayerFamily | null | undefined }
 ): Promise<EnqueueBouncerCreditEventResult> {
   const [owner] = await database
     .select({ blockedReason: kilocode_users.blocked_reason })
@@ -73,7 +77,7 @@ export async function enqueueCreditEvent(
     });
     return { enqueued: false };
   }
-  const payerEvent = await withOrganizationPayer(database, event);
+  const payerEvent = await withOrganizationPayer(database, event, options?.payerFamily);
   return enqueueBouncerCreditEvent(database, {
     // The dedupe key is the wire identity (exact when <=128 chars, else SHA-256), the same value
     // bouncer receives, so two source ids never collapse to one identity.
@@ -91,10 +95,14 @@ export async function enqueueCreditEvent(
  */
 async function withOrganizationPayer(
   database: BouncerCreditEventOutboxTransaction,
-  event: CreditEvent
+  event: CreditEvent,
+  payerFamily?: OrganizationPayerFamily | null
 ): Promise<CreditEvent> {
   if (!event.orgId) return event;
-  const family = await findOrganizationPayerFamily(database, event.orgId);
+  const family =
+    payerFamily !== undefined
+      ? payerFamily
+      : await findOrganizationPayerFamily(database, event.orgId);
   if (!family) return event;
   if (event.type === 'charge.attempted') {
     return {
@@ -128,6 +136,8 @@ export type ChargeAttemptContext = {
    * person or device; omit it for an off-session charge, which has no client request.
    */
   ja4?: string | null;
+  /** The payer family when the caller already resolved it; `null` means none was found. */
+  payerFamily?: OrganizationPayerFamily | null | undefined;
 };
 
 /** The payload both `enqueueChargeAttempted` and `reportChargeAttempted` accept. */
@@ -151,22 +161,26 @@ export async function enqueueChargeAttempted(
   database: BouncerCreditEventOutboxTransaction,
   params: ChargeAttemptedParams
 ): Promise<void> {
-  await enqueueCreditEvent(database, {
-    type: 'charge.attempted',
-    eventId: params.eventId,
-    occurredAt: new Date(),
-    flow: params.flow,
-    userId: params.userId,
-    orgId: params.orgId,
-    amountCents: params.amountCents,
-    accountCreatedAt: params.accountCreatedAt,
-    accountUsedMicrodollars: params.accountUsedMicrodollars,
-    ip: params.ip,
-    ipCountry: params.ipCountry,
-    cardFingerprint: params.cardFingerprint,
-    cardCountry: params.cardCountry,
-    ja4: params.ja4,
-  });
+  await enqueueCreditEvent(
+    database,
+    {
+      type: 'charge.attempted',
+      eventId: params.eventId,
+      occurredAt: new Date(),
+      flow: params.flow,
+      userId: params.userId,
+      orgId: params.orgId,
+      amountCents: params.amountCents,
+      accountCreatedAt: params.accountCreatedAt,
+      accountUsedMicrodollars: params.accountUsedMicrodollars,
+      ip: params.ip,
+      ipCountry: params.ipCountry,
+      cardFingerprint: params.cardFingerprint,
+      cardCountry: params.cardCountry,
+      ja4: params.ja4,
+    },
+    { payerFamily: params.payerFamily }
+  );
 }
 
 /**

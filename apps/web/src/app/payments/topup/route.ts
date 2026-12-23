@@ -1,6 +1,9 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { findOrganizationPayerFamily } from '@kilocode/worker-utils/account-access';
+import type { Organization } from '@kilocode/db/schema';
 import { getStripeTopUpCheckoutUrl } from '@/lib/stripe';
 import { MAXIMUM_TOP_UP_AMOUNT, MINIMUM_TOP_UP_AMOUNT } from '@kilocode/web-shared/lib/constants';
 import { getSafeReturnUrlPath } from '@/lib/payment-return-url';
@@ -47,7 +50,8 @@ function validateAmount(amountParam: string | null): AmountValidationResult {
 }
 
 export async function POST(request: NextRequest): Promise<NextResponse<unknown>> {
-  const { user: currentUser, signedOrganizationId } = await getUserFromAuth({ adminOnly: false });
+  const auth = await getUserFromAuth({ adminOnly: false });
+  const { user: currentUser, signedOrganizationId } = auth;
   const kiloUserId = currentUser?.id;
   if (!kiloUserId) return NextResponse.redirect(new URL('/users/sign_in', request.url));
 
@@ -74,9 +78,11 @@ export async function POST(request: NextRequest): Promise<NextResponse<unknown>>
     return NextResponse.json({ error: 'Invalid org id' }, { status: 400 });
   }
 
-  let stripeCustomerId: string | null | undefined;
   let accountCreatedAt: Date | string = currentUser.created_at;
   let accountUsedMicrodollars = currentUser.microdollars_used;
+  let authorizedOrganization: Organization | undefined;
+  let organizationStripeCustomerId: string | null = null;
+  let payerFamily: Awaited<ReturnType<typeof findOrganizationPayerFamily>> | undefined;
   if (organizationId) {
     // Payments are on the support never-list: only a real (direct or inherited)
     // billing role may start a checkout for an organization, so no Kilo admin
@@ -84,13 +90,16 @@ export async function POST(request: NextRequest): Promise<NextResponse<unknown>>
     const orgContext = await getAuthorizedOrgContext(organizationId, ORGANIZATION_BILLING_ROLES, {
       requestMethod: request.method,
       membershipOnly: true,
+      resolvedAuth: auth,
     });
     if (!orgContext.success) {
       return orgContext.nextResponse;
     }
-    accountCreatedAt = orgContext.data.organization.created_at;
-    accountUsedMicrodollars = orgContext.data.organization.microdollars_used;
-    stripeCustomerId = await getOrCreateStripeCustomerIdForOrganization(organizationId);
+    authorizedOrganization = orgContext.data.organization;
+    accountCreatedAt = authorizedOrganization.created_at;
+    accountUsedMicrodollars = authorizedOrganization.microdollars_used;
+    payerFamily = await findOrganizationPayerFamily(db, organizationId);
+    organizationStripeCustomerId = authorizedOrganization.stripe_customer_id;
   } else {
     if (signedOrganizationId !== undefined) {
       return NextResponse.json(
@@ -98,23 +107,31 @@ export async function POST(request: NextRequest): Promise<NextResponse<unknown>>
         { status: 403, headers: { 'cache-control': 'no-store' } }
       );
     }
-    stripeCustomerId = currentUser.stripe_customer_id;
   }
 
   const cancelPathRaw = searchParams.get('cancel-path');
   const cancelPath = cancelPathRaw ? getSafeReturnUrlPath(cancelPathRaw) : null;
 
-  // Refuse before Stripe creates a session when bouncer blocks this payer's charges.
+  // Refuse before Stripe creates a customer or a session when bouncer blocks this payer's charges.
   const chargeVerdict = await decideCheckoutCharge({
     userId: currentUser.id,
     organizationId,
     flow: 'topup',
     ip: clientIpFromHeaders(request.headers),
     ja4: ja4FromHeaders(request.headers),
+    ...(organizationId ? { payerFamily } : {}),
   });
   if (chargeVerdict?.enforced) {
     return NextResponse.json({ error: CHARGE_GATE_BLOCKED_MESSAGE }, { status: 403 });
   }
+
+  const stripeCustomerId = organizationId
+    ? (organizationStripeCustomerId ??
+      (await getOrCreateStripeCustomerIdForOrganization(organizationId, undefined, {
+        organization: authorizedOrganization,
+        payerFamily,
+      })))
+    : currentUser.stripe_customer_id;
 
   const url = await getStripeTopUpCheckoutUrl(
     currentUser.id,
@@ -129,7 +146,8 @@ export async function POST(request: NextRequest): Promise<NextResponse<unknown>>
       ip: clientIpFromHeaders(request.headers),
       ipCountry: ipCountryFromHeaders(request.headers),
       ja4: ja4FromHeaders(request.headers),
-    }
+    },
+    payerFamily
   );
 
   if (!url) {

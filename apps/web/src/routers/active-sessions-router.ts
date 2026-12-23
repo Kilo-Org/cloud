@@ -407,12 +407,25 @@ type OrganizationSsoContext = {
 async function assertMemberOrganizationAccessAndSso(
   ctx: { user: { id: string } } & OrganizationSsoContext,
   organizationId: string,
-  ssoContext: Parameters<typeof assertOrganizationSso>[0] = ctx
+  ssoContext: Parameters<typeof assertOrganizationSso>[0] = failClosedOrganizationSsoContext(ctx)
 ): Promise<void> {
   const ssoSettled = settle(assertOrganizationSso(ssoContext, organizationId));
   await ensureMemberOrganizationAccess(ctx.user, organizationId);
   const sso = await ssoSettled;
   if (!sso.ok) throw sso.error;
+}
+
+/**
+ * Non-UTS credentials without verified browser-session SSO provenance (legacy
+ * bearer tokens and cookies without `webSessionId`) still answer to an
+ * organization's live SSO policy; an empty `browserSso` makes them fail closed
+ * instead of letting `assertOrganizationSso` skip the policy read. UTS
+ * credentials keep their existing bearer-specific provenance rules.
+ */
+function failClosedOrganizationSsoContext<T extends OrganizationSsoContext>(ctx: T): T {
+  if (ctx.userBearerFamily === 'uts') return personalUtsBearerSsoContext(ctx);
+  if (ctx.browserSso !== undefined) return ctx;
+  return { ...ctx, browserSso: {} };
 }
 
 function organizationSsoProof(ctx: OrganizationSsoContext): SsoProof {
@@ -971,7 +984,7 @@ export const activeSessionsRouter = createTRPCRouter({
       }
       if (typeof organizationId === 'string') {
         assertSignedOrganizationTarget(ctx, organizationId);
-        await ensureOrganizationAccess(ctx, organizationId);
+        await ensureOrganizationAccess(failClosedOrganizationSsoContext(ctx), organizationId);
       }
       const result = await listActiveSessions({
         userId: ctx.user.id,

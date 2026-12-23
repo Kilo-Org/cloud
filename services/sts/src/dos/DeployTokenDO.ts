@@ -77,7 +77,7 @@ import { InfisicalClient } from '../infisical/client';
 import { MintingSecretCache } from '../infisical/minting-secret-cache';
 import { signManagerAssertion } from '../infisical/sign-manager-assertion';
 import { policyIndex } from '../policy';
-import { policyIdentityDigest, type PolicyIndex } from '../policy/load';
+import { mintPolicyIdentityDigest, policyIdentityDigest, type PolicyIndex } from '../policy/load';
 import {
   CloudflareDeployGrantSchema,
   cloudflareDeployGrant,
@@ -676,7 +676,7 @@ export class DeployTokenDO extends DurableObject<Env> {
     const computedPolicyIdentityDigest = await policyIdentityDigest(bundledPolicy);
     if (
       input.policyIdentityDigest !== undefined &&
-      input.policyIdentityDigest !== computedPolicyIdentityDigest
+      input.policyIdentityDigest !== (await mintPolicyIdentityDigest(bundledPolicy))
     ) {
       return UNAVAILABLE;
     }
@@ -2509,6 +2509,11 @@ export class DeployTokenDO extends DurableObject<Env> {
       unexpected.push({ hostname, service: null, previousService });
     }
     if (unexpected.length === 0) return;
+    unexpected.sort(
+      (left, right) =>
+        left.hostname.localeCompare(right.hostname) ||
+        (left.service ?? '').localeCompare(right.service ?? '')
+    );
     console.error('sts: deploy token window check: unexpected Custom Domains', {
       count: unexpected.length,
     });

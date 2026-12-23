@@ -22,7 +22,7 @@ import type { DbMigrationLeaseRevokeOutcome } from '../dos/DbMigrationLeaseDO';
 import { mintDoCapability } from '../dos/capability-auth';
 import { getDbMigrationLeaseStub } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
-import { policyIdentityDigest, type PolicyIndex } from '../policy/load';
+import { mintPolicyIdentityDigest, type PolicyIndex } from '../policy/load';
 import { dbMigrationLeaseGrant } from '../policy/schema';
 
 const UNAVAILABLE = {
@@ -109,7 +109,7 @@ export async function serveDbMigrationLease(
   const ttlSeconds = Math.min(parsed.data.ttlSeconds ?? grant.ttlSeconds, grant.ttlSeconds);
   const requestedAt = Date.now();
   // Rollout step 2: bind the digest of the exact policy that admitted this caller.
-  const identityDigest = await policyIdentityDigest(policy);
+  const identityDigest = await mintPolicyIdentityDigest(policy);
   const result = await callCiObject({
     label: 'db migration lease',
     workload: caller.workload,

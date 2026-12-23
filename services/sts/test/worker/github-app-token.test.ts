@@ -38,7 +38,7 @@ import type { MintAuthority } from '../../src/tokens/mint';
 import { stubOfflineNetwork } from './manager';
 import { resetDenialObject, resetGithubAppTokenObject } from './reset';
 import { createProvider, providerFetch, signToken, type TestProvider } from './support';
-import { config, env, fixtureIdentityDigest } from './test-env';
+import { config, env, fixtureIdentityDigest, fixtureSweepIdentityDigest } from './test-env';
 
 const GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
 const WORKFLOWS = 'acme/maintainer/.github/workflows';
@@ -879,7 +879,7 @@ dynamic:
         [...state.storage.kv.list<Record<string, unknown>>({ prefix: 'github-token-revoke:' })][0]
     );
     expect(sealedEntry?.[1].policyIdentityDigest).toBe(
-      await fixtureIdentityDigest(authority.policies, config.environment, 'ci-app-token')
+      await fixtureSweepIdentityDigest(authority.policies, config.environment, 'ci-app-token')
     );
     // Still covered: unchanged identity and grant revoke nothing.
     await runDurableObjectAlarm(getGithubAppTokenStub(env, config));

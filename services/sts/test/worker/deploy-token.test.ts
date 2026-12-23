@@ -4527,8 +4527,8 @@ describe('window check', () => {
     expect(
       (await deployTokenEvents('unexpected_domain')).map(event => event.data.attributes)
     ).toEqual([
-      expect.objectContaining({ hostname: 'www.example.invalid', firstListOfDomains: true }),
       expect.objectContaining({ hostname: 'old.example.invalid', firstListOfDomains: true }),
+      expect.objectContaining({ hostname: 'www.example.invalid', firstListOfDomains: true }),
     ]);
 
     // The next deploy repoints a domain, removes one, and adds one to an intended Worker.

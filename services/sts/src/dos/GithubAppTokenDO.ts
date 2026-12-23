@@ -45,7 +45,7 @@ import { InfisicalClient } from '../infisical/client';
 import { MintingSecretCache } from '../infisical/minting-secret-cache';
 import { signManagerAssertion } from '../infisical/sign-manager-assertion';
 import { policyIndex } from '../policy';
-import { policyIdentityDigest, type PolicyIndex } from '../policy/load';
+import { mintPolicyIdentityDigest, policyIdentityDigest, type PolicyIndex } from '../policy/load';
 import {
   GITHUB_APP_TOKEN_MAX_PER_HOUR_CEILING,
   GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING,
@@ -383,7 +383,7 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     const currentPolicyIdentityDigest = await policyIdentityDigest(bundledPolicy);
     if (
       input.policyIdentityDigest !== undefined &&
-      input.policyIdentityDigest !== currentPolicyIdentityDigest
+      input.policyIdentityDigest !== (await mintPolicyIdentityDigest(bundledPolicy))
     ) {
       return UNAVAILABLE;
     }

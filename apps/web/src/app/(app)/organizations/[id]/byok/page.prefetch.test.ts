@@ -238,6 +238,30 @@ describe('OrganizationBYOKPage prefetch', () => {
     expect(hydratedQueryData(content, ['byok', 'supported-models'])).toBeUndefined();
   });
 
+  it('prefetches both catalog modes for a mixed provider-mode and catalog-mode key list', async () => {
+    mockByokListQueryOptions.mockImplementationOnce((input: unknown) => ({
+      queryKey: ['byok', 'list', input],
+      queryFn: () =>
+        Promise.resolve([
+          { ...LIST_DATA[0], id: 'provider-key', serve_catalog_models: false },
+          {
+            ...LIST_DATA[0],
+            id: 'catalog-key',
+            provider_id: 'openai',
+            serve_catalog_models: true,
+          },
+        ]),
+    }));
+    const content = await resolvePage();
+
+    expect(mockByokSupportedModelsQueryOptions).toHaveBeenCalledWith({ catalogMode: false });
+    expect(mockByokCatalogModelsQueryOptions).toHaveBeenCalledWith({ catalogMode: true });
+    expect(hydratedQueryData(content, ['byok', 'supported-models'])).toEqual(SUPPORTED_MODELS_DATA);
+    expect(hydratedQueryData(content, ['byok', 'catalog-mode-supported-models'])).toEqual(
+      CATALOG_MODELS_DATA
+    );
+  });
+
   it('seeds only member-visible connection and fallback queries for members', async () => {
     mockLayoutAuth = { organization: { id: ORG_ID }, role: 'member' };
     const content = await resolvePage();
@@ -350,6 +374,38 @@ describe('OrganizationBYOKPage prefetch', () => {
       ).toEqual(CLAUDE_STATUS_DATA);
     } finally {
       mockOpenAiStatusQueryOptions.mockImplementation(defaultOpenAiStatusQueryOptions);
+      jest.useRealTimers();
+    }
+  });
+
+  it('does not start catalog prefetches when the key list resolves after the timeout', async () => {
+    jest.useFakeTimers();
+    try {
+      let resolveList: (keys: typeof LIST_DATA) => void = () => {};
+      mockByokListQueryOptions.mockImplementationOnce((input: unknown) => ({
+        queryKey: ['byok', 'list', input],
+        queryFn: () =>
+          new Promise<typeof LIST_DATA>(resolve => {
+            resolveList = resolve;
+          }),
+      }));
+      const pageElement = await loadPageElement();
+      const contentPromise = resolveContent(pageElement);
+
+      await jest.advanceTimersByTimeAsync(0);
+      expect(mockByokListQueryOptions).toHaveBeenCalled();
+      await jest.advanceTimersByTimeAsync(1500);
+      const content = await contentPromise;
+      resolveList(LIST_DATA);
+      await jest.advanceTimersByTimeAsync(0);
+
+      expect(mockByokSupportedModelsQueryOptions).not.toHaveBeenCalled();
+      expect(mockByokCatalogModelsQueryOptions).not.toHaveBeenCalled();
+      expect(mockCaptureException).not.toHaveBeenCalled();
+      expect(
+        hydratedQueryData(content, ['byok', 'list', { organizationId: ORG_ID }])
+      ).toBeUndefined();
+    } finally {
       jest.useRealTimers();
     }
   });

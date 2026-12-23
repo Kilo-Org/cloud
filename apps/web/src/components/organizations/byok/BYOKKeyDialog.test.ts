@@ -10,6 +10,7 @@ type Children = { children?: ReactNode };
 
 let mockSelectProvider: (providerId: string) => void;
 let mockInput: { value: string; type: string; onChange: (event: unknown) => void };
+let mockSupportedModels: () => Promise<Record<string, unknown[]>>;
 let mockCatalogModels: () => Promise<Record<string, unknown[]>>;
 let mockListKeys: Record<string, unknown>[] = [];
 let mockModelDetailsCalls: { catalogMode?: boolean }[] = [];
@@ -37,9 +38,7 @@ jest.mock('@/lib/trpc/utils', () => {
           queryKey: ['models', input],
           queryFn: async () => {
             mockModelDetailsCalls.push(input);
-            return input.catalogMode
-              ? mockCatalogModels()
-              : { 'opencode-go': [{ id: 'opencode-go/glm', name: 'GLM', costTracking: false }] };
+            return input.catalogMode ? mockCatalogModels() : mockSupportedModels();
           },
         }),
       },
@@ -127,6 +126,9 @@ describe('BYOK key dialog', () => {
   const enterKey = (value: string) => act(async () => mockInput.onChange({ target: { value } }));
 
   beforeEach(async () => {
+    mockSupportedModels = async () => ({
+      'opencode-go': [{ id: 'opencode-go/glm', name: 'GLM', costTracking: false }],
+    });
     mockCatalogModels = async () => CATALOG_MODELS;
     mockListKeys = [];
     mockModelDetailsCalls = [];
@@ -209,6 +211,71 @@ describe('BYOK key dialog', () => {
     await act(async () => update.click());
     await flush();
     expect(mockModelDetailsCalls.filter(call => call.catalogMode === false)).toEqual([]);
+  });
+
+  it('keeps Update and Test enabled when editing a catalog-mode key without provider models', async () => {
+    mockListKeys = [
+      {
+        id: 'catalog-key',
+        provider_id: 'opencode-go',
+        provider_name: 'OpenCode Go',
+        management_source: 'user',
+        is_enabled: true,
+        serve_catalog_models: true,
+        supports_catalog_mode: true,
+        can_change_catalog_mode: true,
+        created_at: '2026-01-01T00:00:00.000Z',
+        updated_at: '2026-01-01T00:00:00.000Z',
+        created_by: 'user-1',
+        private_provider: null,
+      },
+    ];
+    mockSupportedModels = () => new Promise(() => {});
+    await act(async () =>
+      root.render(createElement(QueryClientProvider, { client }, createElement(BYOKKeysManager)))
+    );
+    await flush();
+    const update = container.querySelector<HTMLButtonElement>('button[aria-label^="Update "]');
+    if (!update) throw new Error('Update button missing');
+    await act(async () => update.click());
+    await flush();
+    await enterKey('secret');
+
+    expect(mockModelDetailsCalls.filter(call => call.catalogMode === false)).toEqual([]);
+    expect(container.textContent).not.toContain('Loading models…');
+    expect(container.textContent).toContain('z-ai/glm');
+    expect(button('Update')?.disabled).toBe(false);
+    expect(button('Test key')?.disabled).toBe(false);
+  });
+
+  it('editing a provider-mode key whose provider does not support catalog mode skips catalog-mode model details', async () => {
+    mockListKeys = [
+      {
+        id: 'provider-key',
+        provider_id: 'opencode-go',
+        provider_name: 'OpenCode Go',
+        management_source: 'user',
+        is_enabled: true,
+        serve_catalog_models: false,
+        supports_catalog_mode: false,
+        can_change_catalog_mode: false,
+        created_at: '2026-01-01T00:00:00.000Z',
+        updated_at: '2026-01-01T00:00:00.000Z',
+        created_by: 'user-1',
+        private_provider: null,
+      },
+    ];
+    await act(async () =>
+      root.render(createElement(QueryClientProvider, { client }, createElement(BYOKKeysManager)))
+    );
+    await flush();
+    expect(mockModelDetailsCalls).toEqual([{ catalogMode: false }]);
+    mockModelDetailsCalls = [];
+    const update = container.querySelector<HTMLButtonElement>('button[aria-label^="Update "]');
+    if (!update) throw new Error('Update button missing');
+    await act(async () => update.click());
+    await flush();
+    expect(mockModelDetailsCalls).toEqual([]);
   });
 
   it('editing a provider-mode key still loads catalog-mode model details', async () => {
@@ -316,6 +383,55 @@ describe('BYOK key dialog', () => {
     await openDialog();
     await selectProvider('openai');
     await enterKey('secret');
+    expect(button('Save')?.disabled).toBe(false);
+  });
+
+  it('shows a loading state and keeps Save and Test disabled while provider models load', async () => {
+    let resolveModels: (models: Record<string, unknown[]>) => void = () => {};
+    mockSupportedModels = () =>
+      new Promise(resolve => {
+        resolveModels = resolve;
+      });
+    await openDialog();
+    await selectProvider('openai');
+    await enterKey('secret');
+
+    expect(container.textContent).toContain('Loading models…');
+    expect(button('Save')?.disabled).toBe(true);
+    expect(button('Test key')?.disabled).toBe(true);
+
+    await act(async () =>
+      resolveModels({
+        openai: [{ id: 'openai/gpt-4o', name: 'GPT-4o', costTracking: false }],
+      })
+    );
+    await flush();
+
+    expect(container.textContent).not.toContain('Loading models…');
+    expect(container.textContent).toContain('openai/gpt-4o');
+    expect(button('Save')?.disabled).toBe(false);
+    expect(button('Test key')?.disabled).toBe(false);
+  });
+
+  it('shows a retry state when provider models fail to load', async () => {
+    mockSupportedModels = async () => {
+      throw new Error('unavailable');
+    };
+    await openDialog();
+    await selectProvider('openai');
+    await enterKey('secret');
+
+    expect(container.textContent).toContain('We could not load the provider models');
+    expect(button('Save')?.disabled).toBe(true);
+    expect(button('Test key')?.disabled).toBe(true);
+
+    mockSupportedModels = async () => ({
+      openai: [{ id: 'openai/gpt-4o', name: 'GPT-4o', costTracking: false }],
+    });
+    await click('Try again');
+
+    expect(container.textContent).not.toContain('We could not load the provider models');
+    expect(container.textContent).toContain('openai/gpt-4o');
     expect(button('Save')?.disabled).toBe(false);
   });
 });

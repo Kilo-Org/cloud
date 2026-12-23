@@ -53,10 +53,16 @@ const mockByokFallbackQueryOptions = jest.fn((_input: unknown) => ({
   queryKey: ['byok', 'getKiloCreditsFallback', { organizationId: undefined }],
   queryFn: () => Promise.resolve(FALLBACK_DATA),
 }));
-const mockOpenAiStatusQueryOptions = jest.fn((_input: unknown) => ({
-  queryKey: ['openAiChatGpt', 'status', {}],
+const defaultOpenAiStatusQueryOptions = (
+  input: unknown
+): {
+  queryKey: unknown[];
+  queryFn: (context: { signal: AbortSignal }) => Promise<unknown>;
+} => ({
+  queryKey: ['openAiChatGpt', 'status', input],
   queryFn: () => Promise.resolve(OPENAI_STATUS_DATA),
-}));
+});
+const mockOpenAiStatusQueryOptions = jest.fn(defaultOpenAiStatusQueryOptions);
 const mockClaudeStatusQueryOptions = jest.fn((_input: unknown) => ({
   queryKey: ['claudeBilling', 'status', { organizationId: undefined }],
   queryFn: () => Promise.resolve(CLAUDE_STATUS_DATA),
@@ -171,6 +177,31 @@ describe('PersonalBYOKPage prefetch', () => {
     expect(hydratedQueryData(page, ['byok', 'supported-models'])).toBeUndefined();
   });
 
+  it('prefetches both catalog modes for a mixed provider-mode and catalog-mode key list', async () => {
+    mockByokListQueryOptions.mockImplementationOnce(() => ({
+      queryKey: ['byok', 'list', {}],
+      queryFn: () =>
+        Promise.resolve([
+          { ...LIST_DATA[0], id: 'provider-key', serve_catalog_models: false },
+          {
+            ...LIST_DATA[0],
+            id: 'catalog-key',
+            provider_id: 'openai',
+            serve_catalog_models: true,
+          },
+        ]),
+    }));
+    const PersonalBYOKPage = await loadPage();
+    const page = await PersonalBYOKPage();
+
+    expect(mockByokSupportedModelsQueryOptions).toHaveBeenCalledWith({ catalogMode: false });
+    expect(mockByokCatalogModelsQueryOptions).toHaveBeenCalledWith({ catalogMode: true });
+    expect(hydratedQueryData(page, ['byok', 'supported-models'])).toEqual(SUPPORTED_MODELS_DATA);
+    expect(hydratedQueryData(page, ['byok', 'catalog-mode-supported-models'])).toEqual(
+      CATALOG_MODELS_DATA
+    );
+  });
+
   it('propagates the unauthenticated redirect before prefetching', async () => {
     const redirectSentinel = new Error('NEXT_REDIRECT');
     mockGetUserFromAuthOrRedirect.mockRejectedValue(redirectSentinel);
@@ -231,6 +262,101 @@ describe('PersonalBYOKPage prefetch', () => {
       expect(mockCreateTRPCOptionsProxy).not.toHaveBeenCalled();
       expect(mockCaptureException).not.toHaveBeenCalled();
       expect(hydratedQueryData(page, ['byok', 'list', {}])).toBeUndefined();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('cancels timed-out prefetches before dehydration while keeping resolved queries', async () => {
+    jest.useFakeTimers();
+    try {
+      let aborted = false;
+      mockOpenAiStatusQueryOptions.mockImplementation((input: unknown) => ({
+        queryKey: ['openAiChatGpt', 'status', input],
+        queryFn: ({ signal }: { signal: AbortSignal }) =>
+          new Promise((_resolve, reject) => {
+            signal.addEventListener('abort', () => {
+              aborted = true;
+              reject(new Error('aborted'));
+            });
+          }),
+      }));
+      const PersonalBYOKPage = await loadPage();
+      const pagePromise = PersonalBYOKPage();
+
+      await jest.advanceTimersByTimeAsync(0);
+      expect(mockOpenAiStatusQueryOptions).toHaveBeenCalledWith({});
+
+      await jest.advanceTimersByTimeAsync(1500);
+      const page = await pagePromise;
+      await jest.advanceTimersByTimeAsync(0);
+
+      expect(aborted).toBe(true);
+      expect(mockCaptureException).not.toHaveBeenCalled();
+      expect(hydratedQueryData(page, ['openAiChatGpt', 'status', {}])).toBeUndefined();
+      expect(
+        hydratedQueryData(page, ['claudeBilling', 'status', { organizationId: undefined }])
+      ).toEqual(CLAUDE_STATUS_DATA);
+    } finally {
+      mockOpenAiStatusQueryOptions.mockImplementation(defaultOpenAiStatusQueryOptions);
+      jest.useRealTimers();
+    }
+  });
+
+  it('does not start catalog prefetches when the key list resolves after the timeout', async () => {
+    jest.useFakeTimers();
+    try {
+      let resolveList: (keys: typeof LIST_DATA) => void = () => {};
+      mockByokListQueryOptions.mockImplementationOnce(() => ({
+        queryKey: ['byok', 'list', {}],
+        queryFn: () =>
+          new Promise<typeof LIST_DATA>(resolve => {
+            resolveList = resolve;
+          }),
+      }));
+      const PersonalBYOKPage = await loadPage();
+      const pagePromise = PersonalBYOKPage();
+
+      await jest.advanceTimersByTimeAsync(0);
+      expect(mockByokListQueryOptions).toHaveBeenCalled();
+      await jest.advanceTimersByTimeAsync(1500);
+      const page = await pagePromise;
+      resolveList(LIST_DATA);
+      await jest.advanceTimersByTimeAsync(0);
+
+      expect(mockByokSupportedModelsQueryOptions).not.toHaveBeenCalled();
+      expect(mockByokCatalogModelsQueryOptions).not.toHaveBeenCalled();
+      expect(mockCaptureException).not.toHaveBeenCalled();
+      expect(hydratedQueryData(page, ['byok', 'list', {}])).toBeUndefined();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('ignores a context rejection that arrives after the timeout', async () => {
+    jest.useFakeTimers();
+    try {
+      let rejectContext: (error: Error) => void = () => {};
+      mockCreateTRPCContext.mockImplementation(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectContext = reject;
+          })
+      );
+      const PersonalBYOKPage = await loadPage();
+      const pagePromise = PersonalBYOKPage();
+
+      await jest.advanceTimersByTimeAsync(0);
+      await jest.advanceTimersByTimeAsync(1500);
+      const page = await pagePromise;
+      rejectContext(new Error('late context failure'));
+      await jest.advanceTimersByTimeAsync(0);
+
+      expect(mockCreateTRPCOptionsProxy).not.toHaveBeenCalled();
+      expect(mockCaptureException).toHaveBeenCalledTimes(1);
+      expect(
+        collectElements(page).some(element => element.type === mockPersonalBYOKPageClient)
+      ).toBe(true);
     } finally {
       jest.useRealTimers();
     }

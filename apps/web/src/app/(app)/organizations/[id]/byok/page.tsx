@@ -68,6 +68,7 @@ async function OrganizationBYOKPageContent({
       const settledQueries = Promise.allSettled(queries);
       if (listQuery) {
         const keys = await listQuery.catch(() => undefined);
+        if (timedOut) return;
         const required = getRequiredByokModelCatalogs(keys);
         const catalogQueries: Promise<unknown>[] = [];
         if (!timedOut && required.providerMode) {
@@ -82,12 +83,12 @@ async function OrganizationBYOKPageContent({
         }
         const catalogResults = await Promise.allSettled(catalogQueries);
         for (const result of catalogResults) {
-          if (result.status === 'rejected') reportPrefetchError(result.reason);
+          if (!timedOut && result.status === 'rejected') reportPrefetchError(result.reason);
         }
       }
       const results = await settledQueries;
       for (const result of results) {
-        if (result.status === 'rejected') reportPrefetchError(result.reason);
+        if (!timedOut && result.status === 'rejected') reportPrefetchError(result.reason);
       }
     })();
     // Once the race settles on timeout, a late rejection from this promise must

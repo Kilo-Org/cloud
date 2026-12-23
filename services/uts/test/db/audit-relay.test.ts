@@ -6,7 +6,9 @@ import {
 } from '@kilocode/sts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { PARTITION_RUNWAY_DAYS } from '../../src/audit/maintenance';
 import {
+  PARTITION_LEAD_DAYS,
   identityStoreOutbox,
   maintainAuditPartitions,
   maintainRows,
@@ -234,7 +236,9 @@ describe('audit outbox relay against the identity store', () => {
     await withStore(async store => {
       const steps = await maintainAuditPartitions(store);
       expect(steps.filter(step => step.action !== 'kept_unrelayed')).toEqual([]);
-      expect(await partitionRunwayDays(store)).toBe(8);
+      expect(PARTITION_LEAD_DAYS).toBe(7);
+      expect(PARTITION_RUNWAY_DAYS).toBe(8);
+      expect(await partitionRunwayDays(store)).toBe(PARTITION_RUNWAY_DAYS);
       const kinds = await maintainRows(store, 'oauth_rows');
       expect(kinds.map(row => row.kind).sort()).toEqual([
         'authorization_codes',

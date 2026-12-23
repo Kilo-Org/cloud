@@ -28,6 +28,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { toast } from 'sonner';
+import { useDebouncedValue } from '@/components/organizations/guardrails/mcp-and-skills/use-debounced-value';
 import {
   Upload,
   FileSpreadsheet,
@@ -348,9 +349,13 @@ function AddExistingOrgSection() {
   const [addInitialGrant, setAddInitialGrant] = useState(true);
   const [dialogOpen, setDialogOpen] = useState(false);
 
+  const trimmedSearchQuery = searchQuery.trim();
+  const debouncedSearchQuery = useDebouncedValue(trimmedSearchQuery, 300);
+  const isSearchQueryDebouncing = debouncedSearchQuery !== trimmedSearchQuery;
+
   const searchQueryOptions = trpc.admin.ossSponsorship.searchOrganizations.queryOptions(
-    { query: searchQuery },
-    { enabled: searchQuery.length >= 2 }
+    { query: debouncedSearchQuery },
+    { enabled: debouncedSearchQuery.length >= 2 && trimmedSearchQuery.length >= 2 }
   );
   const { data: searchResults = [], isLoading: isSearching } = useQuery(searchQueryOptions);
 
@@ -412,69 +417,76 @@ function AddExistingOrgSection() {
               onChange={e => setSearchQuery(e.target.value)}
               className="max-w-md"
             />
-            {searchQuery.length > 0 && searchQuery.length < 2 && (
+            {trimmedSearchQuery.length > 0 && trimmedSearchQuery.length < 2 && (
               <p className="text-muted-foreground text-sm">Type at least 2 characters to search</p>
             )}
           </div>
 
-          {isSearching && <div className="text-muted-foreground py-4 text-sm">Searching...</div>}
-
-          {!isSearching && searchQuery.length >= 2 && searchResults.length === 0 && (
-            <div className="text-muted-foreground py-4 text-sm">
-              No organizations found matching &quot;{searchQuery}&quot;
-            </div>
+          {(isSearching || (trimmedSearchQuery.length >= 2 && isSearchQueryDebouncing)) && (
+            <div className="text-muted-foreground py-4 text-sm">Searching...</div>
           )}
 
-          {searchResults.length > 0 && (
-            <div className="overflow-auto rounded-lg border">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Organization Name</TableHead>
-                    <TableHead>Plan</TableHead>
-                    <TableHead>Require Seats</TableHead>
-                    <TableHead>Suppress Trial</TableHead>
-                    <TableHead>Action</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {searchResults.map(org => (
-                    <TableRow key={org.id}>
-                      <TableCell>
-                        <div className="space-y-1">
-                          <p className="font-medium">{org.name}</p>
-                          <p className="text-muted-foreground font-mono text-xs">
-                            {org.id.slice(0, 8)}...
-                          </p>
-                        </div>
-                      </TableCell>
-                      <TableCell>
-                        <Badge variant={org.plan === 'enterprise' ? 'default' : 'secondary'}>
-                          {org.plan}
-                        </Badge>
-                      </TableCell>
-                      <TableCell>
-                        <Badge variant={org.requireSeats ? 'secondary' : 'outline'}>
-                          {org.requireSeats ? 'Yes' : 'No'}
-                        </Badge>
-                      </TableCell>
-                      <TableCell>
-                        <Badge variant={org.suppressTrialMessaging ? 'outline' : 'secondary'}>
-                          {org.suppressTrialMessaging ? 'Yes' : 'No'}
-                        </Badge>
-                      </TableCell>
-                      <TableCell>
-                        <Button size="sm" variant="outline" onClick={() => handleSelectOrg(org)}>
-                          <Plus className="mr-1 h-4 w-4" />
-                          Add to OSS
-                        </Button>
-                      </TableCell>
+          {!isSearching &&
+            !isSearchQueryDebouncing &&
+            trimmedSearchQuery.length >= 2 &&
+            searchResults.length === 0 && (
+              <div className="text-muted-foreground py-4 text-sm">
+                No organizations found matching &quot;{trimmedSearchQuery}&quot;
+              </div>
+            )}
+
+          {!isSearchQueryDebouncing &&
+            trimmedSearchQuery.length >= 2 &&
+            searchResults.length > 0 && (
+              <div className="overflow-auto rounded-lg border">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Organization Name</TableHead>
+                      <TableHead>Plan</TableHead>
+                      <TableHead>Require Seats</TableHead>
+                      <TableHead>Suppress Trial</TableHead>
+                      <TableHead>Action</TableHead>
                     </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </div>
-          )}
+                  </TableHeader>
+                  <TableBody>
+                    {searchResults.map(org => (
+                      <TableRow key={org.id}>
+                        <TableCell>
+                          <div className="space-y-1">
+                            <p className="font-medium">{org.name}</p>
+                            <p className="text-muted-foreground font-mono text-xs">
+                              {org.id.slice(0, 8)}...
+                            </p>
+                          </div>
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant={org.plan === 'enterprise' ? 'default' : 'secondary'}>
+                            {org.plan}
+                          </Badge>
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant={org.requireSeats ? 'secondary' : 'outline'}>
+                            {org.requireSeats ? 'Yes' : 'No'}
+                          </Badge>
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant={org.suppressTrialMessaging ? 'outline' : 'secondary'}>
+                            {org.suppressTrialMessaging ? 'Yes' : 'No'}
+                          </Badge>
+                        </TableCell>
+                        <TableCell>
+                          <Button size="sm" variant="outline" onClick={() => handleSelectOrg(org)}>
+                            <Plus className="mr-1 h-4 w-4" />
+                            Add to OSS
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            )}
         </CardContent>
       </Card>
 

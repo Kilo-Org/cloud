@@ -173,6 +173,35 @@ async function setup() {
   return { principal, sessionID, stub, ticket, connect, command };
 }
 
+async function reconstructRelay(state: DurableObjectState): Promise<SessionRelayDO> {
+  const initialize = vi.spyOn(state, 'blockConcurrencyWhile');
+  try {
+    const restored = new SessionRelayDO(state, testEnv);
+    const initialization = initialize.mock.results.at(-1);
+    if (initialization?.type !== 'return') throw new Error('Relay initialization was not captured');
+    await initialization.value;
+    return restored;
+  } finally {
+    initialize.mockRestore();
+  }
+}
+
+function presenceWatchStub(
+  namespace: Env['SESSION_PRESENCE_DO'],
+  calls: boolean[],
+  observe?: (watching: boolean) => void | Promise<void>
+): Env['SESSION_PRESENCE_DO'] {
+  return {
+    idFromName: namespace.idFromName.bind(namespace),
+    get: () => ({
+      watch: async ({ watching }: { watching: boolean }) => {
+        calls.push(watching);
+        await observe?.(watching);
+      },
+    }),
+  } as unknown as Env['SESSION_PRESENCE_DO'];
+}
+
 type RelayStub = DurableObjectStub<SessionRelayDO>;
 
 /**
@@ -2292,6 +2321,160 @@ it('keeps watch stop debt until watch(false) succeeds after a stale watch(true)'
       stopRelease.resolve();
       await relay.watchSerial;
       relay.env = originalEnv;
+    }
+  });
+});
+
+it('refreshes an active viewer watch after a due alarm wakes a reconstructed relay', async () => {
+  const fixture = await setup();
+  const viewer = await fixture.connect('viewer');
+  await runInDurableObject(fixture.stub, async (instance, state) => {
+    const relay = instance as unknown as { watchSerial: Promise<void> };
+    await relay.watchSerial;
+    // Force the persisted watch deadline due before reconstructing the object.
+    await state.storage.put('watchRefreshAt', Date.now() - 1);
+  });
+  const calls: boolean[] = [];
+  let persistedBeforeDispatch: number | undefined;
+  await runInDurableObject(fixture.stub, async (_instance, state) => {
+    const restored = await reconstructRelay(state);
+    const exposed = restored as unknown as { env: Env; watchSerial: Promise<void> };
+    const originalEnv = exposed.env;
+    exposed.env = {
+      ...originalEnv,
+      SESSION_PRESENCE_DO: presenceWatchStub(
+        originalEnv.SESSION_PRESENCE_DO,
+        calls,
+        async watching => {
+          if (watching) {
+            persistedBeforeDispatch = await state.storage.get<number>('watchRefreshAt');
+          }
+        }
+      ),
+    };
+    try {
+      await restored.alarm();
+      await exposed.watchSerial;
+    } finally {
+      exposed.env = originalEnv;
+    }
+  });
+  expect(calls).toEqual([true]);
+  expect(persistedBeforeDispatch).toBeGreaterThan(Date.now());
+  expect(viewer.ws.readyState).toBe(WebSocket.OPEN);
+});
+
+it('retries failed watch(false) cleanup on wake and clears the persisted deadline and alarm', async () => {
+  const fixture = await setup();
+  await fixture.connect('viewer');
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  const failedCalls: boolean[] = [];
+  await runInDurableObject(fixture.stub, async (instance, state) => {
+    const relay = instance as unknown as { env: Env; watchSerial: Promise<void> };
+    await relay.watchSerial;
+    const originalEnv = relay.env;
+    relay.env = {
+      ...originalEnv,
+      SESSION_PRESENCE_DO: presenceWatchStub(
+        originalEnv.SESSION_PRESENCE_DO,
+        failedCalls,
+        watching => {
+          if (!watching) throw new Error('Synthetic presence outage');
+        }
+      ),
+    };
+    try {
+      const server = relaySocket(state, attachment => attachment.ticket.role === 'viewer');
+      await instance.webSocketClose(server, 1000, 'Viewer left', true);
+      await relay.watchSerial;
+      expect(failedCalls).toEqual([false]);
+      expect(drizzle(state.storage).select().from(relayWatches).all()).toHaveLength(1);
+      // Remove unrelated deadlines and simulate hibernating until the watch deadline is due.
+      drizzle(state.storage).delete(relayRates).where(gte(relayRates.count, 0)).run();
+      await state.storage.put('watchRefreshAt', Date.now() - 1);
+    } finally {
+      relay.env = originalEnv;
+    }
+  });
+  const calls: boolean[] = [];
+  await runInDurableObject(fixture.stub, async (_instance, state) => {
+    const restored = await reconstructRelay(state);
+    const exposed = restored as unknown as { env: Env; watchSerial: Promise<void> };
+    const originalEnv = exposed.env;
+    exposed.env = {
+      ...originalEnv,
+      SESSION_PRESENCE_DO: presenceWatchStub(originalEnv.SESSION_PRESENCE_DO, calls),
+    };
+    try {
+      await restored.alarm();
+      await exposed.watchSerial;
+      expect(calls).toEqual([false]);
+      expect(drizzle(state.storage).select().from(relayWatches).all()).toEqual([]);
+      expect(await state.storage.get('watchRefreshAt')).toBeUndefined();
+      expect(await state.storage.getAlarm()).toBeNull();
+    } finally {
+      exposed.env = originalEnv;
+    }
+  });
+});
+
+it('treats pre-existing watch rows without a persisted deadline as due on the next alarm', async () => {
+  const fixture = await setup();
+  await runInDurableObject(fixture.stub, async (_instance, state) => {
+    await state.storage.delete('watchRefreshAt');
+    drizzle(state.storage)
+      .insert(relayWatches)
+      .values({
+        user_id: fixture.principal.userID,
+        tenant: fixture.principal.tenant,
+        session_id: fixture.sessionID,
+      })
+      .run();
+  });
+  const calls: boolean[] = [];
+  await runInDurableObject(fixture.stub, async (_instance, state) => {
+    const restored = await reconstructRelay(state);
+    const exposed = restored as unknown as { env: Env; watchSerial: Promise<void> };
+    const originalEnv = exposed.env;
+    exposed.env = {
+      ...originalEnv,
+      SESSION_PRESENCE_DO: presenceWatchStub(originalEnv.SESSION_PRESENCE_DO, calls),
+    };
+    try {
+      await restored.alarm();
+      await exposed.watchSerial;
+      expect(calls).toEqual([false]);
+      expect(drizzle(state.storage).select().from(relayWatches).all()).toEqual([]);
+      expect(await state.storage.get('watchRefreshAt')).toBeUndefined();
+      expect(await state.storage.getAlarm()).toBeNull();
+    } finally {
+      exposed.env = originalEnv;
+    }
+  });
+});
+
+it('does not refresh watches when an early alarm fires before the persisted deadline', async () => {
+  const fixture = await setup();
+  await fixture.connect('viewer');
+  const calls: boolean[] = [];
+  await runInDurableObject(fixture.stub, async (instance, state) => {
+    const relay = instance as unknown as { watchSerial: Promise<void> };
+    await relay.watchSerial;
+    const before = await state.storage.get<number>('watchRefreshAt');
+    const restored = await reconstructRelay(state);
+    const exposed = restored as unknown as { env: Env; watchSerial: Promise<void> };
+    const originalEnv = exposed.env;
+    exposed.env = {
+      ...originalEnv,
+      SESSION_PRESENCE_DO: presenceWatchStub(originalEnv.SESSION_PRESENCE_DO, calls),
+    };
+    try {
+      await restored.alarm();
+      await exposed.watchSerial;
+      expect(calls).toEqual([]);
+      expect(await state.storage.get<number>('watchRefreshAt')).toBe(before);
+    } finally {
+      exposed.env = originalEnv;
     }
   });
 });

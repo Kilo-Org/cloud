@@ -86,8 +86,12 @@ export function evaluateFilters({
   }
   outputs.manifests = changedFiles.some(isDependencyInput) ? 'true' : 'false';
 
+  // PRs and merge-queue entries with a valid base may narrow to related tests when every
+  // non-neutral change is a web/web-shared/ai-gateway source file and no shared input changed.
+  // Every other event and condition fails closed to the six full shards.
+  const canRunRelated = eventName === 'pull_request' || eventName === 'merge_group';
   const forceFullWeb =
-    eventName !== 'pull_request' ||
+    !canRunRelated ||
     changedFiles.length === 0 ||
     changedFiles.length > MAX_RELATED_FILES ||
     changedFiles.some(file =>

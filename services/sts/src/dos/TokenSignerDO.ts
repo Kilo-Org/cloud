@@ -67,17 +67,27 @@ const KEY_TOMBSTONES_NAME = 'token-key-tombstones';
 /** Persisted relay retry backoff deadline so DO eviction/restart does not shorten failure backoff. */
 const RELAY_NEXT_AT_KEY = 'audit-relay-next-at';
 
-/** What STS asks the signer for, after its policy check allowed every listed token. */
-export type TokenSignRequest = {
+type TokenSignRequestBase = {
   environment: string;
-  workload: string;
-  policyIdentityDigest?: string;
-  /** How the caller proved its identity: `worker-binding` or the OIDC provider. */
-  identity: string;
   /** The source attestation's `exp` in seconds, or null for a worker binding (no attestation). */
   attestationExp: number | null;
   request: MintRequest;
 };
+
+/** What STS asks the signer for, after its policy check allowed every listed token. */
+export type TokenSignRequest =
+  | (TokenSignRequestBase & {
+      workload: typeof STS_INTERNAL_WORKLOAD;
+      identity: typeof STS_INTERNAL_IDENTITY;
+      policyIdentityDigest?: undefined;
+    })
+  | (TokenSignRequestBase & {
+      workload: string;
+      /** Digest of the policy that admitted this caller; required for every policy-backed workload. */
+      policyIdentityDigest: string;
+      /** How the caller proved its identity: `worker-binding` or the OIDC provider. */
+      identity: string;
+    });
 
 const TokenSignRequestSchema = z.strictObject({
   environment: StsEnvironmentSchema,
@@ -239,11 +249,13 @@ export class TokenSignerDO extends DurableObject<Env> {
     // STS's own relay token has no policy file: only STS objects call the signer with the
     // `sts-internal` identity, and that identity may mint the relay scope alone.
     if (input.workload === STS_INTERNAL_WORKLOAD && input.identity === STS_INTERNAL_IDENTITY) {
-      const relayOnly = input.request.tokens.every(
-        entry =>
-          entry.audience === STS_GITHUB_APP_RELAY_STS_MINT.audience &&
-          entry.scope === STS_GITHUB_APP_RELAY_STS_MINT.scope
-      );
+      const relayOnly =
+        input.policyIdentityDigest === undefined &&
+        input.request.tokens.every(
+          entry =>
+            entry.audience === STS_GITHUB_APP_RELAY_STS_MINT.audience &&
+            entry.scope === STS_GITHUB_APP_RELAY_STS_MINT.scope
+        );
       if (!relayOnly) return { status: 'unavailable' };
     } else {
       const activePolicies = TokenSignerDO.policyIndexOverride ?? this.#policies;
@@ -252,8 +264,8 @@ export class TokenSignerDO extends DurableObject<Env> {
       const policy = activePolicies.get(this.#config.environment, input.workload);
       if (
         policy === null ||
-        (input.policyIdentityDigest !== undefined &&
-          input.policyIdentityDigest !== (await policyIdentityDigest(policy)))
+        input.policyIdentityDigest === undefined ||
+        input.policyIdentityDigest !== (await policyIdentityDigest(policy))
       ) {
         return { status: 'unavailable' };
       }

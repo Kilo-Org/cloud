@@ -88,6 +88,8 @@ const config: Config = {
   maxWorkers: process.env.JEST_MAX_WORKERS ? process.env.JEST_MAX_WORKERS : '50%',
   // Prevent transient 4-worker CI Postgres/CPU spikes from falsely failing hooks/tests at 5s.
   testTimeout: process.env.CI === 'true' ? 15_000 : 10_000,
+  // Recycle workers whose heap exceeds the cap so one heavy suite cannot exhaust the shard.
+  workerIdleMemoryLimit: '768MB',
 
   globalSetup: '<rootDir>/src/tests/setup/globalSetup.ts',
   setupFiles: ['<rootDir>/src/tests/setup/domGlobals.ts'],
@@ -96,25 +98,33 @@ const config: Config = {
   silent: process.env.JEST_SILENT === 'true',
 };
 
+// withBlacksmith owns the testSequencer and rejects a config that names one. Install the timing
+// sequencer after wrapping; in GITHUB_ACTIONS it extends Blacksmith's sequencer so selection
+// recording stays intact while --shard uses deterministic duration-weighted partitions.
+const testSequencer = '<rootDir>/src/tests/setup/timing-sequencer.cjs';
+
 export default useBlacksmithTestSelection
-  ? withBlacksmith(config, {
-      dependencies: {
-        // Globs resolve from repository root: map network-backed DB migrations,
-        // per-worker DB partition provisioners (run once per worker, so later
-        // tests do not enter their functions), CI service/env definitions, test
-        // bootstrap files, and pnpm patches that runtime tracking cannot see.
-        '**': [
-          'packages/db/src/migrations/**',
-          'packages/db/src/schema.ts',
-          'packages/db/src/usage-rollup.ts',
-          'apps/web/src/lib/usage-partitions.ts',
-          'apps/web/src/lib/integrations/db/webhook-event-partitions.ts',
-          'apps/web/src/tests/setup/**',
-          'apps/web/.env',
-          'apps/web/.env.test',
-          '.github/workflows/ci.yml',
-          'patches/**',
-        ],
-      },
-    })
-  : config;
+  ? {
+      ...withBlacksmith(config, {
+        dependencies: {
+          // Globs resolve from repository root: map network-backed DB migrations,
+          // per-worker DB partition provisioners (run once per worker, so later
+          // tests do not enter their functions), CI service/env definitions, test
+          // bootstrap files, and pnpm patches that runtime tracking cannot see.
+          '**': [
+            'packages/db/src/migrations/**',
+            'packages/db/src/schema.ts',
+            'packages/db/src/usage-rollup.ts',
+            'apps/web/src/lib/usage-partitions.ts',
+            'apps/web/src/lib/integrations/db/webhook-event-partitions.ts',
+            'apps/web/src/tests/setup/**',
+            'apps/web/.env',
+            'apps/web/.env.test',
+            '.github/workflows/ci.yml',
+            'patches/**',
+          ],
+        },
+      }),
+      testSequencer,
+    }
+  : { ...config, testSequencer };

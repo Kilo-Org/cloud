@@ -312,6 +312,7 @@ describe('token signer capability gate', () => {
     return {
       environment: config.environment,
       workload: 'probe',
+      policyIdentityDigest: workerBindingDigest,
       identity: 'worker-binding',
       attestationExp: null,
       request: { tokens: [{ audience: 'aud-1', scope: 'aud-1:read' }] },

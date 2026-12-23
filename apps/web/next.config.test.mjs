@@ -56,3 +56,12 @@ for (const [name, env, expected] of cases) {
     assert.equal(await loadIgnoreBuildErrors(env), expected);
   });
 }
+
+test('serves /.well-known/atproto-did as text/plain', async () => {
+  const { default: nextConfig } = await import(`${configURL}?case=${caseIndex++}`);
+  const rules = await nextConfig.headers();
+  const rule = rules.find(entry => entry.source === '/.well-known/atproto-did');
+  assert.ok(rule, 'missing header rule for /.well-known/atproto-did');
+  const contentType = rule.headers.find(header => header.key.toLowerCase() === 'content-type');
+  assert.equal(contentType?.value, 'text/plain; charset=utf-8');
+});

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { getWorkerDb } from '@kilocode/db/client';
 import {
+  buildActiveAssociationByIdQuery,
   buildInstallationLookupQuery,
   buildInstallationRefreshCandidatesQuery,
   buildManagedInstallationLookupQuery,
@@ -55,6 +56,7 @@ describe('buildInstallationLookupQuery', () => {
     const query = buildQuery();
 
     expect(query.sql).toContain('exists (select');
+    expect(query.sql).toContain('inner join "organizations"');
     expect(query.params.filter(param => param === params.orgId)).toHaveLength(2);
     expect(query.params.filter(param => param === params.userId)).toHaveLength(4);
   });
@@ -166,5 +168,34 @@ describe('buildInstallationLookupQuery', () => {
     expect(query.params).toContain(expectedIntegrationId);
     expect(query.params).toContain(params.userId);
     expect(query.params).toContain(1);
+  });
+
+  it('enforces live requester account and non-deleted org in findActiveAssociationById for both personal and org owners', () => {
+    const db = getWorkerDb('postgres://unused:unused@localhost:0/unused');
+    const integrationId = '00000000-0000-4000-8000-000000000002';
+
+    const orgQuery = buildActiveAssociationByIdQuery(db, integrationId, {
+      userId: params.userId,
+      orgId: params.orgId,
+    }).toSQL();
+    expect(orgQuery.sql).toContain('inner join "kilocode_users"');
+    expect(orgQuery.sql).toContain('"kilocode_users"."blocked_at" is null');
+    expect(orgQuery.sql).toContain('"kilocode_users"."blocked_reason" is null');
+    expect(orgQuery.sql).toContain('inner join "organizations"');
+    expect(orgQuery.sql).toContain('"organizations"."deleted_at" is null');
+    expect(orgQuery.sql).toContain('"platform_integrations"."owned_by_user_id" is null');
+    expect(orgQuery.params).toContain(params.userId);
+    expect(orgQuery.params).toContain(params.orgId);
+
+    const personalQuery = buildActiveAssociationByIdQuery(db, integrationId, {
+      userId: params.userId,
+    }).toSQL();
+    expect(personalQuery.sql).toContain('inner join "kilocode_users"');
+    expect(personalQuery.sql).toContain('"kilocode_users"."blocked_at" is null');
+    expect(personalQuery.sql).toContain('"kilocode_users"."blocked_reason" is null');
+    expect(personalQuery.sql).toContain(
+      '"platform_integrations"."owned_by_organization_id" is null'
+    );
+    expect(personalQuery.params).toContain(params.userId);
   });
 });

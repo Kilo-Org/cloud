@@ -16,6 +16,7 @@ import {
   type AutoRoutingSender,
   type AutoRoutingSenderRoute,
 } from './auto-routing-sender';
+import { AUTO_ROUTING_SENDER_ROUTES, type AutoRoutingReceiver } from './auto-routing-sender-routes';
 
 /**
  * The AI Gateway's auto-routing sender (`auto-routing-sender.ts`), installed by
@@ -35,12 +36,9 @@ import {
  * The STS token client and Vercel OIDC exchange load only for an STS send, via
  * `auto-routing-sender-sts.ts`. The STS environment and the URL rule are `service-sender-auth.ts`'s.
  */
-type GatewayEdgeName = 'auto-routing' | 'auto-routing-benchmark';
+type GatewayEdgeName = AutoRoutingReceiver;
 
-const GATEWAY_EDGES: Partial<Record<AutoRoutingSenderRoute, GatewayEdgeName>> = {
-  decide: 'auto-routing',
-  benchmarkRoutingTablesRead: 'auto-routing-benchmark',
-};
+const GATEWAY_ROUTES = new Set<AutoRoutingSenderRoute>(['decide', 'benchmarkRoutingTablesRead']);
 
 export type GatewaySenderFailure =
   /** The switch value, the deployment or the configured Worker URL refuses `sts`. */
@@ -126,8 +124,8 @@ export function createGatewayAutoRoutingSender(
     'auto-routing-benchmark': resolveEdge(AUTO_ROUTING_BENCHMARK_WORKER_URL, runtime),
   };
   return async (route, { url, signal }) => {
-    const edgeName = GATEWAY_EDGES[route];
-    if (edgeName === undefined) return { kind: 'unavailable', reason: 'misconfigured' };
+    if (!GATEWAY_ROUTES.has(route)) return { kind: 'unavailable', reason: 'misconfigured' };
+    const edgeName = AUTO_ROUTING_SENDER_ROUTES[route].receiver;
     const edge = edges[edgeName];
     if (edge.kind === 'unavailable') return unavailable(edgeName, edge.reason);
     if (!isAutoRoutingReceiverOrigin(route, url, edge.environment)) {

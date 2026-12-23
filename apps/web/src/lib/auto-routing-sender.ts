@@ -7,6 +7,10 @@ import {
   type AutoRoutingSender,
   type AutoRoutingSenderRoute,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-sender';
+import {
+  AUTO_ROUTING_SENDER_ROUTES,
+  type AutoRoutingReceiver,
+} from '@kilocode/web-shared/lib/ai-gateway/auto-routing-sender-routes';
 import { AUTO_ROUTING_SENDER_SCOPES } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-sender-scopes';
 import {
   resolveServiceSenderAuth,
@@ -24,15 +28,15 @@ import { untilAborted } from './bounded-service-fetch';
  * a local development run from the loopback STS to the local Worker on loopback. Any other
  * destination sends nothing. The web app sends no `POST /decide`, so that route is not sent.
  */
-type WebReceiver = 'auto-routing' | 'auto-routing-benchmark';
+type WebReceiver = AutoRoutingReceiver;
 
-const WEB_ROUTES: Partial<Record<AutoRoutingSenderRoute, WebReceiver>> = {
-  adminRead: 'auto-routing',
-  adminWrite: 'auto-routing',
-  benchmarkAdminRead: 'auto-routing-benchmark',
-  benchmarkAdminWrite: 'auto-routing-benchmark',
-  benchmarkRoutingTablesRead: 'auto-routing-benchmark',
-};
+const WEB_ROUTES = new Set<AutoRoutingSenderRoute>([
+  'adminRead',
+  'adminWrite',
+  'benchmarkAdminRead',
+  'benchmarkAdminWrite',
+  'benchmarkRoutingTablesRead',
+]);
 
 const RECEIVER_URLS: Record<WebReceiver, string> = {
   'auto-routing': AUTO_ROUTING_WORKER_URL,
@@ -74,8 +78,8 @@ export function createWebAutoRoutingSender(
     }),
   };
   return async (route, { url, signal }) => {
-    const receiver = WEB_ROUTES[route];
-    if (receiver === undefined) return { kind: 'unavailable', reason: 'misconfigured' };
+    if (!WEB_ROUTES.has(route)) return { kind: 'unavailable', reason: 'misconfigured' };
+    const receiver = AUTO_ROUTING_SENDER_ROUTES[route].receiver;
     const sender = senders[receiver];
     if (sender.kind !== 'sts') {
       return refusedOnce(

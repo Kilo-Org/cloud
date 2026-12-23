@@ -44,6 +44,11 @@ import type {
   AutoRoutingSender,
   AutoRoutingSenderRoute,
 } from './auto-routing-sender';
+import {
+  AUTO_ROUTING_RECEIVER_PRODUCTION_ORIGINS,
+  AUTO_ROUTING_SENDER_ROUTES,
+} from './auto-routing-sender-routes';
+import { AUTO_ROUTING_SENDER_SCOPES } from './auto-routing-sender-scopes';
 import type { EfficientDecisionParams } from './auto-routing-decision';
 
 /**
@@ -432,6 +437,26 @@ describe('the clients without a token', () => {
       spent.reason
     );
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('pins every route to one receiver, production origin, and STS scope', () => {
+    const routes: AutoRoutingSenderRoute[] = [
+      'decide',
+      'adminRead',
+      'adminWrite',
+      'benchmarkRoutingTablesRead',
+      'benchmarkAdminRead',
+      'benchmarkAdminWrite',
+    ];
+    expect(Object.keys(AUTO_ROUTING_SENDER_ROUTES).sort()).toEqual([...routes].sort());
+    for (const route of routes) {
+      const entry = AUTO_ROUTING_SENDER_ROUTES[route];
+      expect(entry.receiver).toBe(
+        route.startsWith('benchmark') ? 'auto-routing-benchmark' : 'auto-routing'
+      );
+      expect(entry.productionOrigin).toBe(AUTO_ROUTING_RECEIVER_PRODUCTION_ORIGINS[entry.receiver]);
+      expect(entry.scope).toBe(AUTO_ROUTING_SENDER_SCOPES[route]);
+    }
   });
 
   it('validates production destinations against the shared origin constants', () => {

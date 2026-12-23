@@ -3,14 +3,23 @@
 import { useTRPC } from '@/lib/trpc/utils';
 import { useQuery } from '@tanstack/react-query';
 
+// Match the server-side cache TTL so range toggles and remounts reuse fresh results.
+const FEATURE_INTEREST_STALE_TIME_MS = 5 * 60 * 1000;
+
 export function useFeatureInterest() {
   const trpc = useTRPC();
-  return useQuery(trpc.admin.featureInterest.list.queryOptions());
+  return useQuery({
+    ...trpc.admin.featureInterest.list.queryOptions(),
+    staleTime: FEATURE_INTEREST_STALE_TIME_MS,
+  });
 }
 
 export function useFeatureInterestTimeline(weeks = 12) {
   const trpc = useTRPC();
-  return useQuery(trpc.admin.featureInterest.timeline.queryOptions({ weeks }));
+  return useQuery({
+    ...trpc.admin.featureInterest.timeline.queryOptions({ weeks }),
+    staleTime: FEATURE_INTEREST_STALE_TIME_MS,
+  });
 }
 
 export function useFeatureInterestDetail(
@@ -27,6 +36,7 @@ export function useFeatureInterestDetail(
       limit,
       offset,
     }),
+    staleTime: FEATURE_INTEREST_STALE_TIME_MS,
     enabled: !!slug,
   });
 }

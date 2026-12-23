@@ -45,7 +45,7 @@ export function FeatureInterestLeaderboard({
             <div>
               <CardTitle className="text-lg">Feature Interest Leaderboard</CardTitle>
               <p className="text-muted-foreground text-sm">
-                Aggregated interest counts per feature (last 90 days)
+                Aggregated interest counts per feature (last 365 days)
               </p>
             </div>
             {leaderboardQuery && (
@@ -124,7 +124,7 @@ export function FeatureInterestLeaderboard({
             <div>
               <CardTitle className="text-lg">Signups by Feature Page</CardTitle>
               <p className="text-muted-foreground text-sm">
-                Single-feature signups by landing page (last 90 days)
+                Single-feature signups by landing page (last 365 days)
               </p>
             </div>
             {bySlugQuery && (

@@ -59,6 +59,7 @@ import {
   createOrUpdateUser,
   findUserByAuthProvider,
   findUserByEmail,
+  RecoveryBindingMismatchError,
   SsoRequiredDomainError,
 } from '@/lib/user';
 import { processSSOUserLogin } from '@/lib/user/sso';
@@ -199,19 +200,32 @@ export async function POST(request: NextRequest): Promise<Response> {
     );
     const lookup = await takeSettled(existingLookup);
     const existingId = lookup?.userId ?? null;
-    failedSignIn = { method: provider, userId: existingId };
-    if (proof.user_id !== null && proof.user_id !== existingId)
-      return refused(409, 'fresh_sign_in_required');
     const existing = lookup?.user ?? null;
     // The binding settlement must still match after it settles. A park that
-    // named no account stores no sibling receipt, so capture this read's
-    // pepper binding here. A park that named the account instead retains the
-    // consumed sibling receipt's `pepperBinding` in this same variable below,
-    // so both settlement branches recheck it after settlement — a rotation
-    // during settlement (sign-out everywhere, recovery) refuses publication.
+    // named an account (`proof.user_id !== null`) matches either the linked
+    // provider owner (`existingId`) or a verified non-WorkOS email auto-link
+    // target (`autoLinkCandidate.id`) bound at park time. A pre-cutover park
+    // that named no account stores no sibling receipt, so capture this read's
+    // pepper binding here when an existing account matches at preflight.
+    // WorkOS first-time linking rotates `web_session_pepper` itself in
+    // `settleWorkosMethod`, so only non-WorkOS email auto-links bind to the
+    // pre-settlement pepper. Gate the email lookup on the same mailbox-proof
+    // condition (`verifiedEmail || githubMailboxProof === true`) as the holder
+    // check below: in production `createOrUpdateUser` auto-links by email only
+    // with mailbox proof (`onlyHasFakeLogin` is dev-only placeholder auth).
+    const canAutoLinkByEmail = verifiedEmail || githubMailboxProof === true;
+    const autoLinkCandidate =
+      !existing && provider !== 'workos' && canAutoLinkByEmail
+        ? ((await findUserByEmail(account.google_user_email)) ?? null)
+        : null;
+    const resolvedUserId = existingId ?? autoLinkCandidate?.id ?? null;
+    failedSignIn = { method: provider, userId: resolvedUserId };
+    if (proof.user_id !== null && proof.user_id !== resolvedUserId)
+      return refused(409, 'fresh_sign_in_required');
+    const recoveryCandidate = existing ?? autoLinkCandidate;
     let expectedRecoveryBinding =
-      proof.user_id === null && existing
-        ? browserSessionPepperBinding(existing.web_session_pepper ?? null)
+      proof.user_id === null && recoveryCandidate
+        ? browserSessionPepperBinding(recoveryCandidate.web_session_pepper ?? null)
         : null;
     const domain = getLowerDomainFromEmail(
       existing?.google_user_email ?? account.google_user_email
@@ -241,8 +255,9 @@ export async function POST(request: NextRequest): Promise<Response> {
         return unavailable(current.sessionCheckUnavailable.retryAfterSeconds);
       const holder =
         existing ??
-        (verifiedEmail || githubMailboxProof === true
-          ? await findUserByEmail(account.google_user_email)
+        (canAutoLinkByEmail
+          ? (autoLinkCandidate ??
+            (provider === 'workos' ? await findUserByEmail(account.google_user_email) : null))
           : null);
       if (
         !current.user ||
@@ -391,6 +406,18 @@ export async function POST(request: NextRequest): Promise<Response> {
       ) {
         return refused(409, 'fresh_sign_in_required');
       }
+    } else if (expectedRecoveryBinding !== null && recoveryCandidate !== null) {
+      // An unnamed park resolved an existing account before claiming (either
+      // by provider or as an email auto-link target). Recheck its live pepper
+      // before settlement so a rotation during pre-claim retirement refuses
+      // before linking a new provider onto the account.
+      const fresh = await findUserById(recoveryCandidate.id, db);
+      if (
+        !fresh ||
+        !isBrowserSessionBindingCurrent(expectedRecoveryBinding, fresh.web_session_pepper ?? null)
+      ) {
+        return refused(409, 'fresh_sign_in_required');
+      }
     }
 
     const { affiliateTrackingId, trackingContext } = await getImpactTrackingContextFromAuthFlow(
@@ -461,12 +488,16 @@ export async function POST(request: NextRequest): Promise<Response> {
         // SSO-required after the pre-check refuses there instead of settling.
         {
           forbidSsoRequiredDomain: true,
+          expectedRecoveryBinding,
           ...(githubMailboxProof === null
             ? {}
             : { resolveEmailProof: async () => githubMailboxProof }),
         }
       );
     } catch (error) {
+      if (error instanceof RecoveryBindingMismatchError) {
+        return refused(409, 'fresh_sign_in_required');
+      }
       if (!(error instanceof SsoRequiredDomainError)) throw error;
       const domain = getLowerDomainFromEmail(account.google_user_email);
       return domain
@@ -498,7 +529,14 @@ export async function POST(request: NextRequest): Promise<Response> {
     }
     failedSignIn.userId = result.user.id;
     if (isBlockedAccount(result.user)) return refused(403, 'BLOCKED');
-    if (expectedRecoveryBinding !== null) {
+    if (expectedRecoveryBinding === null) {
+      // A proof parked with no account binding proved only a fresh signup,
+      // never a recovery generation for a pre-existing account. Refuse if
+      // settlement unexpectedly landed on an existing account.
+      if (!result.isNew) {
+        return refused(409, 'fresh_sign_in_required');
+      }
+    } else {
       // Compare the retained binding (captured at proof-read time for an
       // unnamed park, or consumed from the sibling receipt for a named park)
       // after settlement, before publishing: against the settled row itself

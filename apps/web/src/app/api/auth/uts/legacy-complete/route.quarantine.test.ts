@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { NextRequest } from 'next/server';
-import { eq, inArray } from 'drizzle-orm';
+import { eq, inArray, sql } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   kilocode_users,
@@ -15,7 +15,12 @@ import {
   insertTestUser,
 } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { clearUtsCopyFixtures } from '@/tests/helpers/uts-copy-fixtures';
-import { accountHasVerifiedPrimaryAddress, createOrUpdateUser } from '@/lib/user';
+import {
+  accountHasVerifiedPrimaryAddress,
+  createOrUpdateUser,
+  RecoveryBindingMismatchError,
+} from '@/lib/user';
+import { browserSessionPepperBinding } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { POST } from './route';
 import type {
   BrowserAuthority,
@@ -474,4 +479,171 @@ describe('POST /api/auth/uts/legacy-complete quarantine boundary', () => {
       expect(rows[0]).toMatchObject({ provider: 'apple', email_code_allowed: false });
     }
   );
+
+  it('fails closed with 409 when an unnamed email auto-link target rotates its pepper before settlement', async () => {
+    const { user, email } = await makeAccountWithGoogle();
+    await db
+      .update(kilocode_users)
+      .set({ web_session_pepper: 'pre-recovery-auto-link-pepper' })
+      .where(eq(kilocode_users.id, user.id));
+    const proof = proofFor(email);
+    jest.mocked(readBrowserContinuation).mockResolvedValue(proof);
+    // Simulate sign-out-everywhere or account recovery rotating the target
+    // account's pepper after preflight read the auto-link target and before
+    // settlement links the new provider.
+    jest.mocked(consumeBrowserContinuation).mockImplementationOnce(async () => {
+      await db
+        .update(kilocode_users)
+        .set({ web_session_pepper: 'rotated-after-preflight-pepper' })
+        .where(eq(kilocode_users.id, user.id));
+      return proof;
+    });
+
+    const response = await POST(
+      new NextRequest(`${origin}/api/auth/uts/legacy-complete?attempt=${attempt}`, {
+        method: 'POST',
+        headers: { origin, cookie },
+      })
+    );
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      status: 'refused',
+      error: 'fresh_sign_in_required',
+    });
+    expect(publishBrowserAuthority).not.toHaveBeenCalled();
+    // The rotation refused before createOrUpdateUser, so Apple was not attached.
+    expect(await providersOf(user.id)).toEqual(['google']);
+  });
+
+  it('refuses provider insertion inside linkAuthProviderToUser FOR UPDATE when pepper rotates concurrently', async () => {
+    const { user, email } = await makeAccountWithGoogle();
+    await db
+      .update(kilocode_users)
+      .set({ web_session_pepper: 'pre-link-race-pepper' })
+      .where(eq(kilocode_users.id, user.id));
+    const preRaceBinding = browserSessionPepperBinding('pre-link-race-pepper');
+
+    // Hold the kilocode_users row lock while rotating web_session_pepper (as
+    // resetAccountToMagicLink / revokeWebSessions does), then start
+    // createOrUpdateUser with the pre-race binding. Once recovery commits,
+    // linkAuthProviderToUser acquires FOR UPDATE, sees the rotated pepper,
+    // throws RecoveryBindingMismatchError, and inserts no provider row.
+    const lockAcquired = Promise.withResolvers<number>();
+    const releaseRecovery = Promise.withResolvers<void>();
+    const recoveryTx = db.transaction(async tx => {
+      const pidResult = await tx.execute<{ pid: number | string }>(
+        sql`SELECT pg_backend_pid() AS pid`
+      );
+      const pid = Number(pidResult.rows[0]?.pid);
+      await tx
+        .update(kilocode_users)
+        .set({ web_session_pepper: 'post-link-race-pepper' })
+        .where(eq(kilocode_users.id, user.id));
+      lockAcquired.resolve(pid);
+      await releaseRecovery.promise;
+    });
+
+    let linkAttempt: Promise<unknown> | undefined;
+    try {
+      const recoveryPid = await Promise.race([
+        lockAcquired.promise,
+        recoveryTx.then(() => {
+          throw new Error('recoveryTx completed before acquiring kilocode_users row lock');
+        }),
+      ]);
+      let linkSettled = false;
+      linkAttempt = createOrUpdateUser(
+        {
+          google_user_email: email,
+          google_user_name: 'Legacy Completer',
+          google_user_image_url: '',
+          hosted_domain: null,
+          provider: 'apple',
+          provider_account_id: `apple-${randomUUID()}`,
+          email_verified: true,
+        },
+        undefined,
+        true,
+        undefined,
+        undefined,
+        undefined,
+        true,
+        undefined,
+        { expectedRecoveryBinding: preRaceBinding }
+      ).finally(() => {
+        linkSettled = true;
+      });
+      // Attach a rejection handler early so a fast failure before `await expect(linkAttempt)`
+      // never triggers an unhandledRejection while awaiting `recoveryTx`.
+      void linkAttempt.catch(() => undefined);
+      // Wait deterministically on Postgres lock telemetry until linkAuthProviderToUser
+      // blocks on recoveryTx's FOR UPDATE lock on kilocode_users.
+      const deadline = Date.now() + 5_000;
+      let blockedByRecovery = false;
+      while (!linkSettled && !blockedByRecovery && Date.now() < deadline) {
+        const waiters = await db.execute(
+          sql`SELECT 1 FROM pg_stat_activity WHERE ${recoveryPid} = ANY(pg_blocking_pids(pid))`
+        );
+        blockedByRecovery = waiters.rows.length > 0;
+        if (!blockedByRecovery && !linkSettled) {
+          // Brief backoff between real Postgres lock-table polls so CI does not busy-spin.
+          const { promise: backoff, resolve: resume } = Promise.withResolvers<void>();
+          setTimeout(resume, 10);
+          await backoff;
+        }
+      }
+      expect(blockedByRecovery).toBe(true);
+      expect(linkSettled).toBe(false);
+      releaseRecovery.resolve();
+      await recoveryTx;
+
+      await expect(linkAttempt).rejects.toBeInstanceOf(RecoveryBindingMismatchError);
+      expect(await providersOf(user.id)).toEqual(['google']);
+    } finally {
+      releaseRecovery.resolve();
+      await recoveryTx.catch(() => undefined);
+      await linkAttempt?.catch(() => undefined);
+    }
+  });
+
+  it('fails closed with 409 and commits zero provider rows when an unbound proof races with a newly created account', async () => {
+    const racedId = randomUUID();
+    const email = `${racedId}@gmail.com`;
+    const proof = proofFor(email);
+    jest.mocked(readBrowserContinuation).mockResolvedValue(proof);
+    // At preflight no account exists for `email`, so `expectedRecoveryBinding`
+    // is `null`. Right before settlement, another flow creates a Google account
+    // for `email`. The in-transaction `expectedRecoveryBinding: null` guard
+    // must reject before inserting `user_auth_provider`.
+    jest.mocked(consumeBrowserContinuation).mockImplementationOnce(async () => {
+      const created = await insertTestUser({ id: racedId, google_user_email: email });
+      createdUserIds.push(created.id);
+      await db.insert(user_auth_provider).values({
+        kilo_user_id: created.id,
+        provider: 'google',
+        provider_account_id: `google-${racedId}`,
+        email,
+        avatar_url: '',
+        hosted_domain: null,
+      });
+      return proof;
+    });
+
+    const response = await POST(
+      new NextRequest(`${origin}/api/auth/uts/legacy-complete?attempt=${attempt}`, {
+        method: 'POST',
+        headers: { origin, cookie },
+      })
+    );
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      status: 'refused',
+      error: 'fresh_sign_in_required',
+    });
+    expect(publishBrowserAuthority).not.toHaveBeenCalled();
+    // The link transaction aborted before INSERT, so Apple was never committed.
+    expect(await providersOf(racedId)).toEqual(['google']);
+  });
 });

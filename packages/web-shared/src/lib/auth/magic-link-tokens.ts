@@ -188,6 +188,13 @@ export async function createMagicLinkToken(
  */
 export type ConsumedMagicLinkToken = MagicLinkToken & {
   webSessionPepperAtConsume: string | null;
+  /**
+   * Whether an existing account row was locked during token consumption.
+   * Distinguishes a locked account whose `web_session_pepper` is `null` from a
+   * first sign-up (or alias spelling) with no locked row, so callers bind the
+   * pre-recovery `null` epoch instead of reading a post-recovery pepper later.
+   */
+  accountLockedAtConsume: boolean;
 };
 
 /**
@@ -258,7 +265,11 @@ export async function verifyAndConsumeMagicLinkToken(
     }
     const token = MagicLinkToken.parse(result[0]);
 
-    return { ...token, webSessionPepperAtConsume: account?.web_session_pepper ?? null };
+    return {
+      ...token,
+      webSessionPepperAtConsume: account?.web_session_pepper ?? null,
+      accountLockedAtConsume: account !== undefined,
+    };
   });
 }
 

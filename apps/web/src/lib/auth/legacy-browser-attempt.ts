@@ -329,7 +329,8 @@ export function pendingLegacyBrowserProof(
 export async function parkLegacyBrowserVerification(
   facts: LegacyBrowserFacts,
   captchaGuid: string | null,
-  userId: string | null
+  userId: string | null,
+  options?: { pepperAtPark?: string | null }
 ): Promise<string | null> {
   const attempt = legacyBrowserAttempt();
   if (!attempt || attempt.openAiLink || facts.account.provider !== attempt.provider) return null;
@@ -413,7 +414,10 @@ export async function parkLegacyBrowserVerification(
     // refuse a proof whose generation was rotated while it was parked. A
     // failure here parks nothing the caller can reach, like the receipt above.
     try {
-      const pepper = await readWebSessionPepper(userId);
+      const pepper =
+        options?.pepperAtPark !== undefined
+          ? options.pepperAtPark
+          : await readWebSessionPepper(userId);
       if (
         !(await storeBrowserContinuation(
           recoveryBindingProofHash(createHash('sha256').update(proof).digest('hex')),

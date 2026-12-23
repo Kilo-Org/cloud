@@ -87,14 +87,16 @@ export async function claimLiveRoster(
 
   // One statement locks the candidates in a deterministic order before reading
   // their state, so a concurrent heartbeat cannot steal a live claim or record a
-  // stale fence, and reissue, claim and release share a single round trip.
+  // stale fence, and reissue, claim and release share a single UPDATE. The
+  // Worker transaction bounds keep the row-lock wait finite.
   // Session ID lists are bound once as arrays and expanded once in the
   // `requested` CTE, so the statement stays small regardless of roster size.
-  const result = await db.execute<{
-    sessionId: string;
-    fence: string;
-    incarnation: string | null;
-  }>(sql`
+  const result = await db.transaction(tx =>
+    tx.execute<{
+      sessionId: string;
+      fence: string;
+      incarnation: string | null;
+    }>(sql`
     WITH requested AS (
       SELECT unnest(${sql.param(claimIds)}::text[]) AS session_id, TRUE AS is_claim, FALSE AS is_release
       UNION ALL
@@ -181,7 +183,8 @@ export async function claimLiveRoster(
       s.session_id AS "sessionId",
       s.live_roster_fence AS "fence",
       s.live_roster_claim_incarnation AS "incarnation"
-  `);
+    `)
+  );
 
   const claimed = result.rows
     .filter(row => row.incarnation === params.incarnation)

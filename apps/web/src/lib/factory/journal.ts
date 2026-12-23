@@ -28,6 +28,8 @@ function serializeJournalEntry(row: FactoryJournalRow) {
     ...(row.revisionId !== null ? { revisionId: row.revisionId } : {}),
     ...(row.taskId !== null ? { taskId: row.taskId } : {}),
     ...(row.taskRevisionId !== null ? { taskRevisionId: row.taskRevisionId } : {}),
+    ...(row.documentId !== null ? { documentId: row.documentId } : {}),
+    ...(row.documentRevisionId !== null ? { documentRevisionId: row.documentRevisionId } : {}),
     ...(row.version !== null ? { version: row.version } : {}),
   };
   if (row.actorKind === 'user') {
@@ -58,6 +60,8 @@ export async function appendFactoryJournalEntry(
     revisionId?: string | null;
     taskId?: string | null;
     taskRevisionId?: string | null;
+    documentId?: string | null;
+    documentRevisionId?: string | null;
     version?: number | null;
   }
 ) {
@@ -85,6 +89,8 @@ export async function appendFactoryJournalEntry(
       revisionId: input.revisionId ?? null,
       taskId: input.taskId ?? null,
       taskRevisionId: input.taskRevisionId ?? null,
+      documentId: input.documentId ?? null,
+      documentRevisionId: input.documentRevisionId ?? null,
       version: input.version ?? null,
     })
     .returning();

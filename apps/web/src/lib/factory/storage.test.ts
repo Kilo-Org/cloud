@@ -64,6 +64,7 @@ import {
   idempotencyRecords,
   instructionVersions,
 } from './schema';
+import { createFactoryTask } from './tasks';
 import { DEFAULT_FACTORY_WORKFLOW_DEFINITION, type FactoryWorkflowDefinition } from './workflows';
 import {
   maximumSafeParallelWorkflow,
@@ -184,7 +185,7 @@ describe('Factory storage with real PostgreSQL', () => {
     const result = await db.execute(
       'select count(*)::int as count from factory_migrations.__drizzle_migrations'
     );
-    expect(result.rows).toEqual([{ count: 7 }]);
+    expect(result.rows).toEqual([{ count: 8 }]);
     const columns = await client!.query<{ table_name: string; column_name: string }>(
       "select table_name, column_name from information_schema.columns where table_schema = 'factory' and column_name in ('owner_id', 'actor_kind') order by table_name, column_name"
     );
@@ -193,6 +194,7 @@ describe('Factory storage with real PostgreSQL', () => {
       { table_name: 'configuration_profile_publications', column_name: 'owner_id' },
       { table_name: 'configurations', column_name: 'owner_id' },
       { table_name: 'content_versions', column_name: 'owner_id' },
+      { table_name: 'documents', column_name: 'owner_id' },
       { table_name: 'idempotency_records', column_name: 'owner_id' },
       { table_name: 'instruction_versions', column_name: 'owner_id' },
       { table_name: 'journal', column_name: 'actor_kind' },
@@ -200,7 +202,7 @@ describe('Factory storage with real PostgreSQL', () => {
       { table_name: 'tasks', column_name: 'owner_id' },
     ]);
     const tables = await client!.query<{ table_name: string }>(
-      "select table_name from information_schema.tables where table_schema = 'factory' and table_name in ('configuration_profile_bindings', 'configuration_profile_managed_items', 'configuration_profile_publications', 'configuration_revision_skills', 'configuration_revisions', 'configurations', 'content_versions', 'idempotency_records', 'task_revision_milestones', 'task_revision_unit_checklist', 'task_revision_unit_conditions', 'task_revision_units', 'task_revisions', 'tasks') order by table_name"
+      "select table_name from information_schema.tables where table_schema = 'factory' and table_name in ('configuration_profile_bindings', 'configuration_profile_managed_items', 'configuration_profile_publications', 'configuration_revision_skills', 'configuration_revisions', 'configurations', 'content_versions', 'document_revisions', 'documents', 'idempotency_records', 'task_revision_milestones', 'task_revision_unit_checklist', 'task_revision_unit_conditions', 'task_revision_units', 'task_revisions', 'tasks') order by table_name"
     );
     expect(tables.rows).toEqual([
       { table_name: 'configuration_profile_bindings' },
@@ -210,6 +212,8 @@ describe('Factory storage with real PostgreSQL', () => {
       { table_name: 'configuration_revisions' },
       { table_name: 'configurations' },
       { table_name: 'content_versions' },
+      { table_name: 'document_revisions' },
+      { table_name: 'documents' },
       { table_name: 'idempotency_records' },
       { table_name: 'task_revision_milestones' },
       { table_name: 'task_revision_unit_checklist' },
@@ -219,22 +223,28 @@ describe('Factory storage with real PostgreSQL', () => {
       { table_name: 'tasks' },
     ]);
     const journalColumns = await client!.query<{ column_name: string }>(
-      "select column_name from information_schema.columns where table_schema = 'factory' and table_name = 'journal' and column_name in ('configuration_id', 'revision_id', 'task_id', 'task_revision_id', 'version') order by column_name"
+      "select column_name from information_schema.columns where table_schema = 'factory' and table_name = 'journal' and column_name in ('configuration_id', 'document_id', 'document_revision_id', 'revision_id', 'task_id', 'task_revision_id', 'version') order by column_name"
     );
     expect(journalColumns.rows).toEqual([
       { column_name: 'configuration_id' },
+      { column_name: 'document_id' },
+      { column_name: 'document_revision_id' },
       { column_name: 'revision_id' },
       { column_name: 'task_id' },
       { column_name: 'task_revision_id' },
       { column_name: 'version' },
     ]);
     const indexes = await client!.query<{ indexname: string; indexdef: string }>(
-      "select indexname, indexdef from pg_indexes where schemaname = 'factory' and indexname in ('factory_configuration_profile_publications_revision_idx', 'factory_configuration_revisions_prompt_content_idx', 'factory_configuration_skills_content_idx', 'factory_journal_configuration_cursor_idx', 'factory_journal_task_cursor_idx', 'factory_task_revisions_prompt_content_idx') order by indexname"
+      "select indexname, indexdef from pg_indexes where schemaname = 'factory' and indexname in ('factory_configuration_profile_publications_revision_idx', 'factory_configuration_revisions_prompt_content_idx', 'factory_configuration_skills_content_idx', 'factory_document_revisions_content_idx', 'factory_documents_owner_task_list_idx', 'factory_documents_task_name_unique', 'factory_documents_unit_name_unique', 'factory_journal_configuration_cursor_idx', 'factory_journal_task_cursor_idx', 'factory_task_revisions_prompt_content_idx') order by indexname"
     );
     expect(indexes.rows.map(row => row.indexname)).toEqual([
       'factory_configuration_profile_publications_revision_idx',
       'factory_configuration_revisions_prompt_content_idx',
       'factory_configuration_skills_content_idx',
+      'factory_document_revisions_content_idx',
+      'factory_documents_owner_task_list_idx',
+      'factory_documents_task_name_unique',
+      'factory_documents_unit_name_unique',
       'factory_journal_configuration_cursor_idx',
       'factory_journal_task_cursor_idx',
       'factory_task_revisions_prompt_content_idx',
@@ -247,6 +257,18 @@ describe('Factory storage with real PostgreSQL', () => {
       row => row.indexname === 'factory_journal_task_cursor_idx'
     );
     expect(taskJournalIndex?.indexdef).toMatch(/where .*task_id is not null/i);
+    const documentTaskNameIndex = indexes.rows.find(
+      row => row.indexname === 'factory_documents_task_name_unique'
+    );
+    expect(documentTaskNameIndex?.indexdef).toMatch(
+      /unique index .*\(task_id, name\) where .*unit_id is null/i
+    );
+    const documentUnitNameIndex = indexes.rows.find(
+      row => row.indexname === 'factory_documents_unit_name_unique'
+    );
+    expect(documentUnitNameIndex?.indexdef).toMatch(
+      /unique index .*\(task_id, unit_id, name\) where .*unit_id is not null/i
+    );
     const currentRevisionConstraint = await client!.query<{
       condeferrable: boolean;
       condeferred: boolean;
@@ -306,6 +328,21 @@ describe('Factory storage with real PostgreSQL', () => {
     });
     expect(taskRevisionConstraint.rows[0]?.definition).toMatch(
       /foreign key \(id, current_revision_id\) references factory\.task_revisions\(task_id, id\) deferrable initially deferred/i
+    );
+    const documentRevisionConstraint = await client!.query<{
+      condeferrable: boolean;
+      condeferred: boolean;
+      definition: string;
+    }>(
+      "select condeferrable, condeferred, pg_get_constraintdef(oid) as definition from pg_constraint where conname = 'factory_documents_current_revision_fk'"
+    );
+    expect(documentRevisionConstraint.rows).toHaveLength(1);
+    expect(documentRevisionConstraint.rows[0]).toMatchObject({
+      condeferrable: true,
+      condeferred: true,
+    });
+    expect(documentRevisionConstraint.rows[0]?.definition).toMatch(
+      /foreign key \(task_id, current_revision_id\) references factory\.document_revisions\(task_id, id\) deferrable initially deferred/i
     );
     await expect(
       migrateFactoryDatabase('postgres://user:secret@127.0.0.1/postgres')
@@ -4121,6 +4158,834 @@ describe('Factory storage with real PostgreSQL', () => {
     }
   });
 
+  it('drives versioned task and unit documents through authenticated routes with real PostgreSQL and private Blob staging', async () => {
+    const failureText = 'Document content whose upload fails.';
+    const baseMemory = memoryStore();
+    const store: FactoryBlobStore = {
+      ...baseMemory.store,
+      put: async (key, text) => {
+        if (text === failureText) throw new Error('Blob write confirmation failed');
+        await baseMemory.store.put(key, text);
+      },
+    };
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      FACTORY_ENABLED: 'true',
+      FACTORY_DATABASE_URL: databaseName,
+    });
+    jest.mocked(openFactoryDatabase).mockReturnValue({ db, pool: db.$client });
+    jest.mocked(factoryBlobStore).mockResolvedValue(store);
+    try {
+      const owner = await insertTestUser({ is_admin: true, can_access_factory: true });
+      const otherOwner = await insertTestUser({ is_admin: true, can_access_factory: true });
+      const ownerToken = await createDeviceToken(owner);
+      const freshOwnerToken = await createDeviceToken(owner);
+      const otherToken = await createDeviceToken(otherOwner);
+
+      const configurationResult = await createFactoryConfiguration(db, store, {
+        ownerId: owner.id,
+        idempotencyKey: 'doc-e2e-config',
+        workflow: prdDrivenWorkflow,
+      });
+      if (configurationResult.status !== 'applied') throw new Error('Expected configuration');
+      const pin = {
+        configurationId: configurationResult.response.id,
+        configurationRevisionId: configurationResult.response.currentRevisionId,
+      };
+      const createTaskForOwner = async (key: string, unitIds: string[]) => {
+        const result = await createFactoryTask(db, store, {
+          ownerId: owner.id,
+          idempotencyKey: key,
+          input: {
+            ...pin,
+            prompt: `Task for ${key}.`,
+            units: unitIds.map(id => ({ id, description: `Unit ${id}.` })),
+          },
+        });
+        if (result.status !== 'applied') throw new Error('Expected task');
+        return result.response;
+      };
+      const task = await createTaskForOwner('doc-e2e-task', ['A', 'B']);
+      const emptyTask = await createTaskForOwner('doc-e2e-empty-task', ['A']);
+      const otherTask = await createTaskForOwner('doc-e2e-other-task', ['A']);
+      const baselineContentCount = (
+        await db
+          .select({ id: contentVersions.id })
+          .from(contentVersions)
+          .where(eq(contentVersions.ownerId, owner.id))
+      ).length;
+
+      const collection = await import('@/app/api/factory/tasks/[taskId]/documents/route');
+      const item = await import('@/app/api/factory/tasks/[taskId]/documents/[documentId]/route');
+      const retireRoute =
+        await import('@/app/api/factory/tasks/[taskId]/documents/[documentId]/retire/route');
+      const revisionRoute =
+        await import('@/app/api/factory/tasks/[taskId]/documents/[documentId]/revisions/[revisionId]/route');
+      const downloadRoute =
+        await import('@/app/api/factory/tasks/[taskId]/documents/[documentId]/revisions/[revisionId]/download/route');
+      const taskItem = await import('@/app/api/factory/tasks/[taskId]/route');
+      const journalRoute = await import('@/app/api/factory/tasks/[taskId]/journal/route');
+
+      type DocumentSummary = {
+        id: string;
+        taskId: string;
+        scope: 'task' | 'unit';
+        unitId: string | null;
+        name: string;
+        version: number;
+        currentRevision: {
+          id: string;
+          version: number;
+          role: string | null;
+          mediaType: string;
+          createdBy: string;
+          createdAt: string;
+        };
+        retiredAt: string | null;
+        createdAt: string;
+        updatedAt: string;
+      };
+      type DocumentRead = DocumentSummary & {
+        revisions: Array<{
+          id: string;
+          version: number;
+          role: string | null;
+          mediaType: string;
+          createdBy: string;
+          createdAt: string;
+        }>;
+        content: string;
+      };
+      type DocumentRevision = {
+        id: string;
+        documentId: string;
+        taskId: string;
+        version: number;
+        role: string | null;
+        mediaType: string;
+        content: string;
+        createdBy: string;
+        createdAt: string;
+      };
+
+      const documentUrl = (taskId: string, suffix = '') =>
+        `https://app.kilo.ai/api/factory/tasks/${taskId}/documents${suffix}`;
+      const headers = (token: string, key?: string) => ({
+        authorization: `Bearer ${token}`,
+        ...(key !== undefined ? { 'idempotency-key': key } : {}),
+      });
+      const createDocument = (token: string, taskId: string, key: string, body: unknown) =>
+        collection.POST(
+          new Request(documentUrl(taskId), {
+            method: 'POST',
+            headers: { ...headers(token, key), 'content-type': 'application/json' },
+            body: JSON.stringify(body),
+          }),
+          { params: Promise.resolve({ taskId }) }
+        );
+      const listDocuments = (token: string, taskId: string, query = '') =>
+        collection.GET(new Request(`${documentUrl(taskId)}${query}`, { headers: headers(token) }), {
+          params: Promise.resolve({ taskId }),
+        });
+      const getDocument = (token: string, taskId: string, documentId: string) =>
+        item.GET(new Request(documentUrl(taskId, `/${documentId}`), { headers: headers(token) }), {
+          params: Promise.resolve({ taskId, documentId }),
+        });
+      const reviseDocument = (
+        token: string,
+        taskId: string,
+        documentId: string,
+        key: string,
+        body: unknown
+      ) =>
+        item.PATCH(
+          new Request(documentUrl(taskId, `/${documentId}`), {
+            method: 'PATCH',
+            headers: { ...headers(token, key), 'content-type': 'application/json' },
+            body: JSON.stringify(body),
+          }),
+          { params: Promise.resolve({ taskId, documentId }) }
+        );
+      const retireDocument = (
+        token: string,
+        taskId: string,
+        documentId: string,
+        key: string,
+        body: unknown
+      ) =>
+        retireRoute.POST(
+          new Request(documentUrl(taskId, `/${documentId}/retire`), {
+            method: 'POST',
+            headers: { ...headers(token, key), 'content-type': 'application/json' },
+            body: JSON.stringify(body),
+          }),
+          { params: Promise.resolve({ taskId, documentId }) }
+        );
+      const getRevision = (token: string, taskId: string, documentId: string, revisionId: string) =>
+        revisionRoute.GET(
+          new Request(documentUrl(taskId, `/${documentId}/revisions/${revisionId}`), {
+            headers: headers(token),
+          }),
+          { params: Promise.resolve({ taskId, documentId, revisionId }) }
+        );
+      const downloadRevision = (
+        token: string,
+        taskId: string,
+        documentId: string,
+        revisionId: string,
+        method: 'GET' | 'HEAD' = 'GET'
+      ) =>
+        downloadRoute[method](
+          new Request(documentUrl(taskId, `/${documentId}/revisions/${revisionId}/download`), {
+            method,
+            headers: headers(token),
+          }),
+          { params: Promise.resolve({ taskId, documentId, revisionId }) }
+        );
+      const getTask = (token: string, taskId: string) =>
+        taskItem.GET(
+          new Request(`https://app.kilo.ai/api/factory/tasks/${taskId}`, {
+            headers: headers(token),
+          }),
+          { params: Promise.resolve({ taskId }) }
+        );
+      const getJournal = (token: string, taskId: string, query = '') =>
+        journalRoute.GET(
+          new Request(`https://app.kilo.ai/api/factory/tasks/${taskId}/journal${query}`, {
+            headers: headers(token),
+          }),
+          { params: Promise.resolve({ taskId }) }
+        );
+
+      const documentA = await createDocument(ownerToken, task.id, 'doc-create-prd', {
+        name: 'docs/prd.md',
+        role: 'prd',
+        mediaType: 'text/markdown',
+        content: '# PRD\n\nПривет, мир.\n',
+      });
+      expect(documentA.status).toBe(201);
+      const prdSummary = (await documentA.json()) as DocumentSummary;
+      expect(prdSummary).toMatchObject({
+        taskId: task.id,
+        scope: 'task',
+        unitId: null,
+        name: 'docs/prd.md',
+        version: 1,
+        currentRevision: { version: 1, role: 'prd', mediaType: 'text/markdown' },
+        retiredAt: null,
+      });
+      expect(prdSummary).not.toHaveProperty('content');
+      expect(JSON.stringify(prdSummary)).not.toContain('Привет');
+
+      const yamlResponse = await createDocument(ownerToken, task.id, 'doc-create-yaml', {
+        name: 'contract.yaml',
+        unitId: 'A',
+        role: 'contract',
+        mediaType: 'application/yaml',
+        content: 'openapi: 3.1.0\ninfo:\n  title: Contract\n',
+      });
+      expect(yamlResponse.status).toBe(201);
+      const yamlSummary = (await yamlResponse.json()) as DocumentSummary;
+      expect(yamlSummary).toMatchObject({
+        scope: 'unit',
+        unitId: 'A',
+        currentRevision: { role: 'contract', mediaType: 'application/yaml' },
+      });
+      const jsonResponse = await createDocument(ownerToken, task.id, 'doc-create-json', {
+        name: 'data/config.json',
+        mediaType: 'application/json',
+        content: '{"version":1,"enabled":true}',
+      });
+      expect(jsonResponse.status).toBe(201);
+      const jsonSummary = (await jsonResponse.json()) as DocumentSummary;
+      const freeTextOriginal = 'Validation note:\nall checks passed.\n';
+      const textResponse = await createDocument(ownerToken, task.id, 'doc-create-text', {
+        name: 'validation.txt',
+        unitId: 'B',
+        role: 'validation-note',
+        content: freeTextOriginal,
+      });
+      expect(textResponse.status).toBe(201);
+      const textSummary = (await textResponse.json()) as DocumentSummary;
+      expect(textSummary.currentRevision.mediaType).toBe('text/plain');
+
+      const emptyTaskResponse = await getTask(freshOwnerToken, emptyTask.id);
+      expect(emptyTaskResponse.status).toBe(200);
+      const emptyTaskRead = (await emptyTaskResponse.json()) as { prompt: string };
+      expect(emptyTaskRead.prompt).toBe('Task for doc-e2e-empty-task.');
+      await expect((await listDocuments(freshOwnerToken, emptyTask.id)).json()).resolves.toEqual({
+        documents: [],
+        nextCursor: null,
+      });
+      await expect(
+        (await listDocuments(freshOwnerToken, emptyTask.id, '?unitId=A')).json()
+      ).resolves.toEqual({ documents: [], nextCursor: null });
+      expect((await getTask(freshOwnerToken, task.id)).status).toBe(200);
+
+      const listPageOne = (await (await listDocuments(ownerToken, task.id, '?limit=2')).json()) as {
+        documents: DocumentSummary[];
+        nextCursor: string | null;
+      };
+      expect(listPageOne.documents.map(entry => entry.name)).toEqual([
+        'contract.yaml',
+        'data/config.json',
+      ]);
+      expect(listPageOne.nextCursor).toBe(listPageOne.documents[1]?.id);
+      const listPageTwo = (await (
+        await listDocuments(ownerToken, task.id, `?limit=2&cursor=${listPageOne.nextCursor}`)
+      ).json()) as typeof listPageOne;
+      expect(listPageTwo.documents.map(entry => entry.name)).toEqual([
+        'docs/prd.md',
+        'validation.txt',
+      ]);
+      expect(listPageTwo.nextCursor).toBeNull();
+      await expect(
+        (await listDocuments(freshOwnerToken, task.id, '?unitId=A')).json()
+      ).resolves.toEqual({
+        documents: [yamlSummary],
+        nextCursor: null,
+      });
+      await expect(
+        (await listDocuments(freshOwnerToken, task.id, '?role=prd')).json()
+      ).resolves.toEqual({
+        documents: [prdSummary],
+        nextCursor: null,
+      });
+
+      const cursorCases: Array<{
+        token: string;
+        taskId: string;
+        query: string;
+        status: number;
+        error: string;
+      }> = [
+        {
+          token: freshOwnerToken,
+          taskId: otherTask.id,
+          query: `?cursor=${listPageOne.nextCursor}`,
+          status: 400,
+          error: 'invalid_cursor',
+        },
+        {
+          token: freshOwnerToken,
+          taskId: emptyTask.id,
+          query: `?cursor=${listPageOne.nextCursor}`,
+          status: 400,
+          error: 'invalid_cursor',
+        },
+        {
+          token: freshOwnerToken,
+          taskId: task.id,
+          query: `?unitId=B&cursor=${prdSummary.id}`,
+          status: 400,
+          error: 'invalid_cursor',
+        },
+        {
+          token: freshOwnerToken,
+          taskId: task.id,
+          query: `?role=contract&cursor=${prdSummary.id}`,
+          status: 400,
+          error: 'invalid_cursor',
+        },
+        {
+          token: freshOwnerToken,
+          taskId: task.id,
+          query: `?status=retired&cursor=${prdSummary.id}`,
+          status: 400,
+          error: 'invalid_cursor',
+        },
+        {
+          token: freshOwnerToken,
+          taskId: task.id,
+          query: '?cursor=not-a-uuid',
+          status: 400,
+          error: 'invalid_cursor',
+        },
+        {
+          token: freshOwnerToken,
+          taskId: task.id,
+          query: '?limit=0',
+          status: 400,
+          error: 'invalid_request',
+        },
+        {
+          token: freshOwnerToken,
+          taskId: task.id,
+          query: '?status=deleted',
+          status: 400,
+          error: 'invalid_request',
+        },
+        {
+          token: freshOwnerToken,
+          taskId: emptyTask.id,
+          query: '?unitId=missing',
+          status: 404,
+          error: 'not_found',
+        },
+      ];
+      for (const cursorCase of cursorCases) {
+        const response = await listDocuments(cursorCase.token, cursorCase.taskId, cursorCase.query);
+        expect(response.status).toBe(cursorCase.status);
+        await expect(response.json()).resolves.toEqual({ error: cursorCase.error });
+      }
+
+      const prdOriginal = '# PRD\n\nПривет, мир.\n';
+      const prdUpdated = '# PRD\n\nRevised private body.\n';
+      const prdReviseResponse = await reviseDocument(
+        ownerToken,
+        task.id,
+        prdSummary.id,
+        'doc-revise-prd',
+        { expectedVersion: 1, content: prdUpdated }
+      );
+      expect(prdReviseResponse.status).toBe(200);
+      const prdV2 = (await prdReviseResponse.json()) as DocumentSummary;
+      expect(prdV2).toMatchObject({
+        version: 2,
+        currentRevision: { version: 2, role: 'prd', mediaType: 'text/markdown' },
+      });
+      const freshPrdReadResponse = await getDocument(freshOwnerToken, task.id, prdSummary.id);
+      expect(freshPrdReadResponse.status).toBe(200);
+      const freshPrdRead = (await freshPrdReadResponse.json()) as DocumentRead;
+      expect(freshPrdRead).toMatchObject({
+        version: 2,
+        content: prdUpdated,
+        retiredAt: null,
+      });
+      expect(freshPrdRead.revisions.map(entry => entry.version)).toEqual([1, 2]);
+      const oldPrdRevision = (await (
+        await getRevision(freshOwnerToken, task.id, prdSummary.id, prdSummary.currentRevision.id)
+      ).json()) as DocumentRevision;
+      expect(oldPrdRevision.content).toBe(prdOriginal);
+      const newPrdRevision = (await (
+        await getRevision(freshOwnerToken, task.id, prdSummary.id, prdV2.currentRevision.id)
+      ).json()) as DocumentRevision;
+      expect(newPrdRevision.content).toBe(prdUpdated);
+      const oldDownload = await downloadRevision(
+        freshOwnerToken,
+        task.id,
+        prdSummary.id,
+        prdSummary.currentRevision.id
+      );
+      expect(oldDownload.status).toBe(200);
+      expect(oldDownload.headers.get('content-type')).toBe('text/markdown; charset=utf-8');
+      expect(oldDownload.headers.get('content-disposition')).toBe('attachment; filename="prd.md"');
+      expect(oldDownload.headers.get('cache-control')).toBe('private, no-store');
+      expect(oldDownload.headers.get('x-content-type-options')).toBe('nosniff');
+      expect(Buffer.from(await oldDownload.arrayBuffer())).toEqual(
+        Buffer.from(prdOriginal, 'utf8')
+      );
+      const newDownload = await downloadRevision(
+        freshOwnerToken,
+        task.id,
+        prdSummary.id,
+        prdV2.currentRevision.id
+      );
+      expect(Buffer.from(await newDownload.arrayBuffer())).toEqual(Buffer.from(prdUpdated, 'utf8'));
+      const headDownload = await downloadRevision(
+        freshOwnerToken,
+        task.id,
+        prdSummary.id,
+        prdV2.currentRevision.id,
+        'HEAD'
+      );
+      expect(headDownload.status).toBe(200);
+      expect(headDownload.headers.get('content-disposition')).toBe('attachment; filename="prd.md"');
+      await expect(headDownload.text()).resolves.toBe('');
+
+      const yamlUpdated = 'openapi: 3.1.0\ninfo:\n  title: Revised contract\n';
+      const yamlV2 = (await (
+        await reviseDocument(ownerToken, task.id, yamlSummary.id, 'doc-revise-yaml', {
+          expectedVersion: 1,
+          content: yamlUpdated,
+        })
+      ).json()) as DocumentSummary;
+      expect(yamlV2).toMatchObject({
+        version: 2,
+        currentRevision: { role: 'contract', mediaType: 'application/yaml' },
+      });
+      const jsonUpdated = '{"version":2,"enabled":false}';
+      const jsonV2 = (await (
+        await reviseDocument(ownerToken, task.id, jsonSummary.id, 'doc-revise-json', {
+          expectedVersion: 1,
+          content: jsonUpdated,
+        })
+      ).json()) as DocumentSummary;
+      expect(jsonV2).toMatchObject({ version: 2 });
+      const freeTextUpdated = 'Validation note:\nrerun completed.\n';
+      const textV2 = (await (
+        await reviseDocument(ownerToken, task.id, textSummary.id, 'doc-revise-text', {
+          expectedVersion: 1,
+          content: freeTextUpdated,
+        })
+      ).json()) as DocumentSummary;
+      expect(textV2.currentRevision).toMatchObject({
+        version: 2,
+        role: 'validation-note',
+        mediaType: 'text/plain',
+      });
+
+      const replayCreateBody = { name: 'replay.txt', content: 'Replay body.' };
+      const replayCreateFirst = await createDocument(
+        ownerToken,
+        task.id,
+        'doc-replay-create',
+        replayCreateBody
+      );
+      expect(replayCreateFirst.status).toBe(201);
+      const replayCreateSummary = (await replayCreateFirst.json()) as DocumentSummary;
+      const replayCreateSecond = await createDocument(
+        ownerToken,
+        task.id,
+        'doc-replay-create',
+        replayCreateBody
+      );
+      expect(replayCreateSecond.status).toBe(200);
+      await expect(replayCreateSecond.json()).resolves.toEqual(replayCreateSummary);
+      const replayCreateConflict = await createDocument(ownerToken, task.id, 'doc-replay-create', {
+        ...replayCreateBody,
+        content: 'Changed replay body.',
+      });
+      expect(replayCreateConflict.status).toBe(409);
+      await expect(replayCreateConflict.json()).resolves.toEqual({
+        error: 'idempotency_conflict',
+      });
+
+      const prdV3Content = '# PRD\n\nIdempotent third revision.\n';
+      const prdV3Response = await reviseDocument(
+        ownerToken,
+        task.id,
+        prdSummary.id,
+        'doc-revise-idempotent',
+        {
+          expectedVersion: 2,
+          content: prdV3Content,
+        }
+      );
+      expect(prdV3Response.status).toBe(200);
+      const prdV3 = (await prdV3Response.json()) as DocumentSummary;
+      const prdV3Replay = await reviseDocument(
+        ownerToken,
+        task.id,
+        prdSummary.id,
+        'doc-revise-idempotent',
+        { expectedVersion: 2, content: prdV3Content }
+      );
+      expect(prdV3Replay.status).toBe(200);
+      await expect(prdV3Replay.json()).resolves.toEqual(prdV3);
+      const prdAfterReplay = (await (
+        await getDocument(freshOwnerToken, task.id, prdSummary.id)
+      ).json()) as DocumentRead;
+      expect(prdAfterReplay.version).toBe(3);
+      expect(prdAfterReplay.revisions.map(entry => entry.version)).toEqual([1, 2, 3]);
+      const prdReplayConflict = await reviseDocument(
+        ownerToken,
+        task.id,
+        prdSummary.id,
+        'doc-revise-idempotent',
+        { expectedVersion: 2, content: 'Different idempotent content.' }
+      );
+      expect(prdReplayConflict.status).toBe(409);
+      await expect(prdReplayConflict.json()).resolves.toEqual({
+        error: 'idempotency_conflict',
+      });
+
+      const retireResponse = await retireDocument(
+        ownerToken,
+        task.id,
+        textSummary.id,
+        'doc-retire-text',
+        { expectedVersion: 2 }
+      );
+      expect(retireResponse.status).toBe(200);
+      const retiredText = (await retireResponse.json()) as DocumentSummary;
+      expect(retiredText).toMatchObject({
+        id: textSummary.id,
+        version: 3,
+        retiredAt: expect.any(String),
+        currentRevision: { id: textV2.currentRevision.id, version: 2 },
+      });
+      const retireReplay = await retireDocument(
+        ownerToken,
+        task.id,
+        textSummary.id,
+        'doc-retire-text',
+        { expectedVersion: 2 }
+      );
+      expect(retireReplay.status).toBe(200);
+      await expect(retireReplay.json()).resolves.toEqual(retiredText);
+      const retireConflict = await retireDocument(
+        ownerToken,
+        task.id,
+        textSummary.id,
+        'doc-retire-text',
+        { expectedVersion: 1 }
+      );
+      expect(retireConflict.status).toBe(409);
+      await expect(retireConflict.json()).resolves.toEqual({ error: 'idempotency_conflict' });
+
+      const listedActive = (await (
+        await listDocuments(freshOwnerToken, task.id, '?limit=100')
+      ).json()) as { documents: DocumentSummary[] };
+      expect(listedActive.documents.some(entry => entry.id === textSummary.id)).toBe(false);
+      const listedRetired = (await (
+        await listDocuments(freshOwnerToken, task.id, '?status=retired')
+      ).json()) as { documents: DocumentSummary[] };
+      expect(listedRetired.documents).toEqual([retiredText]);
+      const listedAll = (await (
+        await listDocuments(freshOwnerToken, task.id, '?status=all&limit=100')
+      ).json()) as { documents: DocumentSummary[] };
+      expect(listedAll.documents.some(entry => entry.id === textSummary.id)).toBe(true);
+      const retiredRead = (await (
+        await getDocument(freshOwnerToken, task.id, textSummary.id)
+      ).json()) as DocumentRead;
+      expect(retiredRead).toMatchObject({
+        version: 3,
+        retiredAt: retiredText.retiredAt,
+        content: freeTextUpdated,
+      });
+      const retiredOldDownload = await downloadRevision(
+        freshOwnerToken,
+        task.id,
+        textSummary.id,
+        textSummary.currentRevision.id
+      );
+      expect(Buffer.from(await retiredOldDownload.arrayBuffer())).toEqual(
+        Buffer.from(freeTextOriginal, 'utf8')
+      );
+      const retiredNewDownload = await downloadRevision(
+        freshOwnerToken,
+        task.id,
+        textSummary.id,
+        textV2.currentRevision.id
+      );
+      expect(Buffer.from(await retiredNewDownload.arrayBuffer())).toEqual(
+        Buffer.from(freeTextUpdated, 'utf8')
+      );
+      const retiredRevise = await reviseDocument(
+        ownerToken,
+        task.id,
+        textSummary.id,
+        'doc-retire-revise',
+        { expectedVersion: 3, content: 'Should not apply.' }
+      );
+      expect(retiredRevise.status).toBe(409);
+      await expect(retiredRevise.json()).resolves.toEqual({ error: 'document_retired' });
+      const retiredAgain = await retireDocument(
+        ownerToken,
+        task.id,
+        textSummary.id,
+        'doc-retire-again',
+        { expectedVersion: 3 }
+      );
+      expect(retiredAgain.status).toBe(409);
+      await expect(retiredAgain.json()).resolves.toEqual({ error: 'document_retired' });
+
+      const failedRevise = await reviseDocument(
+        ownerToken,
+        task.id,
+        prdSummary.id,
+        'doc-fail-revise',
+        { expectedVersion: 3, content: failureText }
+      );
+      expect(failedRevise.status).toBe(503);
+      await expect(failedRevise.json()).resolves.toEqual({ error: 'unavailable' });
+      const prdAfterFailure = (await (
+        await getDocument(freshOwnerToken, task.id, prdSummary.id)
+      ).json()) as DocumentRead;
+      expect(prdAfterFailure).toMatchObject({ version: 3, content: prdV3Content });
+      expect(prdAfterFailure.revisions).toHaveLength(3);
+      expect([...baseMemory.objects.values()]).not.toContain(failureText);
+      const recoveredRevise = await reviseDocument(
+        ownerToken,
+        task.id,
+        prdSummary.id,
+        'doc-recover-revise',
+        { expectedVersion: 3, content: '# PRD\n\nRecovered revision.\n' }
+      );
+      expect(recoveredRevise.status).toBe(200);
+      const prdRecovered = (await recoveredRevise.json()) as DocumentSummary;
+      expect(prdRecovered.version).toBe(4);
+
+      const [raceResponseA, raceResponseB] = await Promise.all([
+        reviseDocument(ownerToken, task.id, jsonSummary.id, 'doc-race-a', {
+          expectedVersion: 2,
+          content: '{"version":2,"race":"a"}',
+        }),
+        reviseDocument(ownerToken, task.id, jsonSummary.id, 'doc-race-b', {
+          expectedVersion: 2,
+          content: '{"version":2,"race":"b"}',
+        }),
+      ]);
+      const raceStatuses = [raceResponseA.status, raceResponseB.status].sort();
+      expect(raceStatuses).toEqual([200, 409]);
+      const staleResponse = raceResponseA.status === 409 ? raceResponseA : raceResponseB;
+      await expect(staleResponse.json()).resolves.toEqual({ error: 'stale_version' });
+      const winnerResponse = raceResponseA.status === 200 ? raceResponseA : raceResponseB;
+      const jsonWinner = (await winnerResponse.json()) as DocumentSummary;
+      const jsonRaceRead = (await (
+        await getDocument(freshOwnerToken, task.id, jsonSummary.id)
+      ).json()) as DocumentRead;
+      expect(jsonRaceRead).toMatchObject({
+        version: 3,
+        currentRevision: { id: jsonWinner.currentRevision.id, version: 3 },
+      });
+      expect(jsonRaceRead.revisions.map(entry => entry.version)).toEqual([1, 2, 3]);
+      expect(
+        await (
+          await getRevision(
+            freshOwnerToken,
+            task.id,
+            jsonSummary.id,
+            jsonSummary.currentRevision.id
+          )
+        ).json()
+      ).toMatchObject({ content: '{"version":1,"enabled":true}' });
+
+      const forbiddenRequests = [
+        listDocuments(otherToken, task.id),
+        createDocument(otherToken, task.id, 'doc-foreign-create', {
+          name: 'foreign.txt',
+          content: 'Denied.',
+        }),
+        getDocument(otherToken, task.id, prdSummary.id),
+        reviseDocument(otherToken, task.id, prdSummary.id, 'doc-foreign-revise', {
+          expectedVersion: prdRecovered.version,
+          content: 'Denied.',
+        }),
+        retireDocument(otherToken, task.id, prdSummary.id, 'doc-foreign-retire', {
+          expectedVersion: prdRecovered.version,
+        }),
+        getRevision(otherToken, task.id, prdSummary.id, prdRecovered.currentRevision.id),
+        downloadRevision(otherToken, task.id, prdSummary.id, prdRecovered.currentRevision.id),
+        downloadRevision(
+          otherToken,
+          task.id,
+          prdSummary.id,
+          prdRecovered.currentRevision.id,
+          'HEAD'
+        ),
+      ];
+      for (const response of await Promise.all(forbiddenRequests)) {
+        expect(response.status).toBe(404);
+      }
+      for (const response of [
+        await getDocument(freshOwnerToken, otherTask.id, prdSummary.id),
+        await reviseDocument(freshOwnerToken, otherTask.id, prdSummary.id, 'wrong-task-revise', {
+          expectedVersion: prdRecovered.version,
+          content: 'Wrong task.',
+        }),
+        await retireDocument(freshOwnerToken, otherTask.id, prdSummary.id, 'wrong-task-retire', {
+          expectedVersion: prdRecovered.version,
+        }),
+        await getRevision(
+          freshOwnerToken,
+          otherTask.id,
+          prdSummary.id,
+          prdSummary.currentRevision.id
+        ),
+        await downloadRevision(
+          freshOwnerToken,
+          otherTask.id,
+          prdSummary.id,
+          prdSummary.currentRevision.id
+        ),
+        await downloadRevision(
+          freshOwnerToken,
+          otherTask.id,
+          textSummary.id,
+          textSummary.currentRevision.id,
+          'HEAD'
+        ),
+        await getRevision(freshOwnerToken, task.id, prdSummary.id, yamlSummary.currentRevision.id),
+        await downloadRevision(
+          freshOwnerToken,
+          task.id,
+          prdSummary.id,
+          yamlSummary.currentRevision.id
+        ),
+      ]) {
+        expect(response.status).toBe(404);
+      }
+
+      const journalResponse = await getJournal(freshOwnerToken, task.id, '?limit=100');
+      expect(journalResponse.status).toBe(200);
+      const journal = (await journalResponse.json()) as {
+        entries: Array<{
+          action: string;
+          documentId?: string;
+          documentRevisionId?: string;
+          version?: number;
+        }>;
+        nextCursor: string | null;
+      };
+      const documentEntries = journal.entries.filter(entry => entry.documentId !== undefined);
+      expect(documentEntries.length).toBeGreaterThanOrEqual(12);
+      const knownDocumentIds = new Set([
+        prdSummary.id,
+        yamlSummary.id,
+        jsonSummary.id,
+        textSummary.id,
+        replayCreateSummary.id,
+      ]);
+      expect(
+        documentEntries.every(
+          entry =>
+            ['create_document', 'revise_document', 'retire_document'].includes(entry.action) &&
+            entry.documentId !== undefined &&
+            knownDocumentIds.has(entry.documentId)
+        )
+      ).toBe(true);
+      expect(
+        documentEntries.some(
+          entry => entry.action === 'retire_document' && entry.documentRevisionId === undefined
+        )
+      ).toBe(true);
+      const serializedJournal = JSON.stringify(journal.entries);
+      const contentRows = await db
+        .select({ id: contentVersions.id, state: contentVersions.state })
+        .from(contentVersions)
+        .where(eq(contentVersions.ownerId, owner.id));
+      expect(contentRows).toHaveLength(baselineContentCount + 12);
+      expect(contentRows.every(row => row.state === 'ready')).toBe(true);
+      for (const secret of [
+        prdOriginal,
+        prdUpdated,
+        prdV3Content,
+        yamlUpdated,
+        '{"version":2,"enabled":false}',
+        freeTextOriginal,
+        freeTextUpdated,
+        failureText,
+        'content/',
+        'https://',
+      ]) {
+        expect(serializedJournal).not.toContain(secret);
+      }
+      for (const row of contentRows) {
+        expect(serializedJournal).not.toContain(row.id);
+      }
+
+      const finalPrdDownload = await downloadRevision(
+        freshOwnerToken,
+        task.id,
+        prdSummary.id,
+        prdRecovered.currentRevision.id
+      );
+      expect(Buffer.from(await finalPrdDownload.arrayBuffer())).toEqual(
+        Buffer.from('# PRD\n\nRecovered revision.\n', 'utf8')
+      );
+      const finalEmptyTask = await getTask(freshOwnerToken, emptyTask.id);
+      expect(finalEmptyTask.status).toBe(200);
+      await expect((await listDocuments(freshOwnerToken, emptyTask.id)).json()).resolves.toEqual({
+        documents: [],
+        nextCursor: null,
+      });
+    } finally {
+      env.restore();
+    }
+  });
+
   it('applies the documented factory_app grants with least privilege', async () => {
     const docs = readFileSync(
       path.resolve(__dirname, '../../../../..', 'docs/factory-operations.md'),
@@ -4189,10 +5054,13 @@ describe('Factory storage with real PostgreSQL', () => {
         expect(content.rows).toEqual([{ object_key: `content/${contentId}` }]);
         await client!.query('delete from factory.content_versions where id = $1', [contentId]);
 
+        const journalDocumentId = randomUUID();
+        const journalDocumentRevisionId = randomUUID();
         const journal = await client!.query(
-          `insert into factory.journal (owner_id, actor, actor_kind, action, target, outcome)
-           values ($1, $2, 'user', 'action', 'target', 'ok') returning id`,
-          ['grant-owner', 'grant-owner']
+          `insert into factory.journal
+             (owner_id, actor, actor_kind, action, target, outcome, document_id, document_revision_id)
+           values ($1, $2, 'user', 'action', 'target', 'ok', $3, $4) returning id`,
+          ['grant-owner', 'grant-owner', journalDocumentId, journalDocumentRevisionId]
         );
         expect(journal.rows).toHaveLength(1);
         await client!.query('select id from factory.journal where owner_id = $1', ['grant-owner']);
@@ -4277,6 +5145,16 @@ describe('Factory storage with real PostgreSQL', () => {
           );
           await client!.query("update factory.content_versions set state = 'ready' where id = $1", [
             taskContentId,
+          ]);
+        }
+        const documentContentIds = Array.from({ length: 2 }, () => randomUUID());
+        for (const documentContentId of documentContentIds) {
+          await client!.query(
+            'insert into factory.content_versions (id, owner_id, object_key) values ($1, $2, $3)',
+            [documentContentId, 'grant-owner', `content/${documentContentId}`]
+          );
+          await client!.query("update factory.content_versions set state = 'ready' where id = $1", [
+            documentContentId,
           ]);
         }
         const taskId = randomUUID();
@@ -4374,6 +5252,66 @@ describe('Factory storage with real PostgreSQL', () => {
         );
         expect(taskChecklist.rows).toEqual([
           { checklist_item_id: 'c1', label_content_id: labelContentId },
+        ]);
+
+        const documentId = randomUUID();
+        const documentRevisionId = randomUUID();
+        const secondDocumentRevisionId = randomUUID();
+        await client!.query('begin');
+        await client!.query(
+          `insert into factory.documents
+             (id, owner_id, task_id, unit_id, name, version, current_revision_id)
+           values ($1, 'grant-owner', $2, 'A', 'docs/contract.yaml', 1, $3)`,
+          [documentId, taskId, documentRevisionId]
+        );
+        await client!.query(
+          `insert into factory.document_revisions
+             (id, document_id, task_id, version, content_id, role, media_type, created_by)
+           values ($1, $2, $3, 1, $4, 'contract', 'application/yaml', 'grant-owner')`,
+          [documentRevisionId, documentId, taskId, documentContentIds[0]]
+        );
+        await client!.query(
+          `insert into factory.document_revisions
+             (id, document_id, task_id, version, content_id, role, media_type, created_by)
+           values ($1, $2, $3, 2, $4, null, 'text/yaml', 'grant-owner')`,
+          [secondDocumentRevisionId, documentId, taskId, documentContentIds[1]]
+        );
+        await client!.query(
+          `update factory.documents
+             set version = 2, current_revision_id = $1, retired_at = now(), updated_at = now()
+           where id = $2`,
+          [secondDocumentRevisionId, documentId]
+        );
+        await client!.query('commit');
+        const storedDocuments = await client!.query(
+          'select id, version, current_revision_id, retired_at from factory.documents where owner_id = $1',
+          ['grant-owner']
+        );
+        expect(storedDocuments.rows).toEqual([
+          {
+            id: documentId,
+            version: 2,
+            current_revision_id: secondDocumentRevisionId,
+            retired_at: expect.any(Date),
+          },
+        ]);
+        const storedDocumentRevisions = await client!.query(
+          'select id, version, content_id, role from factory.document_revisions where document_id = $1 order by version',
+          [documentId]
+        );
+        expect(storedDocumentRevisions.rows).toEqual([
+          {
+            id: documentRevisionId,
+            version: 1,
+            content_id: documentContentIds[0],
+            role: 'contract',
+          },
+          {
+            id: secondDocumentRevisionId,
+            version: 2,
+            content_id: documentContentIds[1],
+            role: null,
+          },
         ]);
 
         const profileId = randomUUID();
@@ -4580,6 +5518,41 @@ describe('Factory storage with real PostgreSQL', () => {
         await expect(
           client!.query('delete from factory.task_revision_unit_checklist')
         ).rejects.toThrow(/permission denied/);
+        await expect(
+          client!.query("update factory.documents set owner_id = 'changed'")
+        ).rejects.toThrow(/permission denied/);
+        await expect(
+          client!.query('update factory.documents set task_id = $1', [randomUUID()])
+        ).rejects.toThrow(/permission denied/);
+        await expect(
+          client!.query("update factory.documents set unit_id = 'changed'")
+        ).rejects.toThrow(/permission denied/);
+        await expect(
+          client!.query("update factory.documents set name = 'changed.md'")
+        ).rejects.toThrow(/permission denied/);
+        await expect(client!.query('delete from factory.documents')).rejects.toThrow(
+          /permission denied/
+        );
+        await expect(
+          client!.query(
+            "update factory.document_revisions set media_type = 'text/plain' where id = $1",
+            [documentRevisionId]
+          )
+        ).rejects.toThrow(/permission denied/);
+        await expect(
+          client!.query("update factory.document_revisions set role = 'prd' where id = $1", [
+            documentRevisionId,
+          ])
+        ).rejects.toThrow(/permission denied/);
+        await expect(
+          client!.query('update factory.document_revisions set content_id = $1 where id = $2', [
+            documentContentIds[0],
+            secondDocumentRevisionId,
+          ])
+        ).rejects.toThrow(/permission denied/);
+        await expect(client!.query('delete from factory.document_revisions')).rejects.toThrow(
+          /permission denied/
+        );
         await expect(
           client!.query('select * from factory_migrations.__drizzle_migrations')
         ).rejects.toThrow(/permission denied/);

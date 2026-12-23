@@ -11,6 +11,7 @@ import {
   text,
   timestamp,
   unique,
+  uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
 import type { FactoryWorkflowDefinition } from './workflows';
@@ -59,6 +60,8 @@ export const factoryJournal = factory.table(
     revisionId: uuid('revision_id'),
     taskId: uuid('task_id'),
     taskRevisionId: uuid('task_revision_id'),
+    documentId: uuid('document_id'),
+    documentRevisionId: uuid('document_revision_id'),
     version: integer(),
   },
   table => [
@@ -458,5 +461,85 @@ export const taskRevisionUnitChecklist = factory.table(
       'factory_task_unit_checklist_completion',
       sql`(${table.done} and ${table.completedBy} is not null and ${table.completedAt} is not null) or (not ${table.done} and ${table.completedBy} is null and ${table.completedAt} is null)`
     ),
+  ]
+);
+
+export const documents = factory.table(
+  'documents',
+  {
+    id: uuid().primaryKey(),
+    ownerId: text('owner_id').notNull(),
+    taskId: uuid('task_id')
+      .notNull()
+      .references(() => tasks.id),
+    unitId: text('unit_id'),
+    name: text('name').notNull(),
+    version: integer().notNull().default(1),
+    currentRevisionId: uuid('current_revision_id').notNull(),
+    retiredAt: timestamp('retired_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  table => [
+    unique('factory_documents_identity_unique').on(table.taskId, table.id),
+    uniqueIndex('factory_documents_task_name_unique')
+      .on(table.taskId, table.name)
+      .where(sql`${table.unitId} is null`),
+    uniqueIndex('factory_documents_unit_name_unique')
+      .on(table.taskId, table.unitId, table.name)
+      .where(sql`${table.unitId} is not null`),
+    index('factory_documents_owner_task_list_idx').on(
+      table.ownerId,
+      table.taskId,
+      table.name,
+      table.id
+    ),
+    check('factory_document_owner', sql`length(${table.ownerId}) > 0`),
+    check('factory_document_version', sql`${table.version} > 0`),
+    check('factory_document_name', sql`length(${table.name}) between 1 and 200`),
+    check(
+      'factory_document_unit',
+      sql`${table.unitId} is null or length(${table.unitId}) between 1 and 100`
+    ),
+  ]
+);
+
+export const documentRevisions = factory.table(
+  'document_revisions',
+  {
+    id: uuid().primaryKey(),
+    documentId: uuid('document_id').notNull(),
+    taskId: uuid('task_id').notNull(),
+    version: integer().notNull(),
+    contentId: uuid('content_id')
+      .notNull()
+      .references(() => contentVersions.id),
+    role: text('role'),
+    mediaType: text('media_type').notNull(),
+    createdBy: text('created_by').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  table => [
+    unique('factory_document_revisions_document_version_unique').on(
+      table.documentId,
+      table.version
+    ),
+    unique('factory_document_revisions_identity_unique').on(table.taskId, table.id),
+    index('factory_document_revisions_content_idx').on(table.contentId),
+    foreignKey({
+      columns: [table.taskId, table.documentId],
+      foreignColumns: [documents.taskId, documents.id],
+      name: 'factory_document_revisions_document_fk',
+    }),
+    check('factory_document_revision_version', sql`${table.version} > 0`),
+    check(
+      'factory_document_revision_role',
+      sql`${table.role} is null or length(${table.role}) between 1 and 64`
+    ),
+    check(
+      'factory_document_revision_media_type',
+      sql`length(${table.mediaType}) between 1 and 100`
+    ),
+    check('factory_document_revision_creator', sql`length(${table.createdBy}) > 0`),
   ]
 );

@@ -4992,6 +4992,27 @@
       "dimensions": {
         "feature": "විශේෂාංගය"
       }
+    },
+    "breakdown": {
+      "title": "විස්තරාත්මක බෙදීම",
+      "entrySubtitle": "CSV අපනයනය සහිත පෙළගැස්විය හැකි භාවිත වගුව",
+      "groupBy": "කාණ්ඩගත කරන්න",
+      "groupByNone": "කාණ්ඩගත කිරීමක් නැත",
+      "tableTitle": "භාවිත පේළි",
+      "exportSuccess": "CSV අපනයනය විය",
+      "exportFailed": "CSV අපනයනය කළ නොහැකි විය. නැවත උත්සාහ කරන්න.",
+      "exportUnavailable": "මෙම උපාංගයේ බෙදාගැනීම ලබා ගත නොහැක.",
+      "exportA11y": "භාවිත වගුව CSV ලෙස අපනයනය කරන්න",
+      "sortBy": "{{column}} අනුව වර්ග කරන්න",
+      "sortAscending": "{{column}} අනුව, ආරෝහණව වර්ග කරන්න",
+      "sortDescending": "{{column}} අනුව, අවරෝහණව වර්ග කරන්න",
+      "columnDate": "දිනය",
+      "columnHour": "පැය",
+      "columnWeek": "සතිය",
+      "columnMonth": "මාසය",
+      "csvCost": "පිරිවැය (USD)",
+      "rowSummary": "{{requests}} ඉල්ලීම් · {{tokens}}",
+      "emptyTitle": "භාවිත දත්ත නැත"
     }
   },
   "integrations": {

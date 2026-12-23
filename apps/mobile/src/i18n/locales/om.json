@@ -4992,6 +4992,27 @@
       "dimensions": {
         "feature": "Amala"
       }
+    },
+    "breakdown": {
+      "title": "Qoodama bal'aa",
+      "entrySubtitle": "Gabatee itti fayyadamaa tartaruu danda'amu fi CSV baasuu",
+      "groupBy": "Gareessuu",
+      "groupByNone": "Gareessuu hin jiru",
+      "tableTitle": "Sararoota itti fayyadamaa",
+      "exportSuccess": "CSV baafame",
+      "exportFailed": "CSV baasuu hin dandeenye. Ammas yaali.",
+      "exportUnavailable": "Qooduun meeshaa kana irratti hin argamu.",
+      "exportA11y": "Gabatee itti fayyadamaa CSV'n baasi",
+      "sortBy": "{{column}} irratti tartari",
+      "sortAscending": "{{column}} irratti tartari, olka'iinsaan",
+      "sortDescending": "{{column}} irratti tartari, gadbu'iinsaan",
+      "columnDate": "Guyyaa",
+      "columnHour": "Sa'aatii",
+      "columnWeek": "Torban",
+      "columnMonth": "Ji'a",
+      "csvCost": "Baasii (USD)",
+      "rowSummary": "gaaffiiwwan {{requests}} · {{tokens}}",
+      "emptyTitle": "Daataa itti fayyadamaa hin jiru"
     }
   },
   "integrations": {

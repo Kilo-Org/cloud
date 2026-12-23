@@ -4992,6 +4992,27 @@
       "dimensions": {
         "feature": "Fasali"
       }
+    },
+    "breakdown": {
+      "title": "Cikakken rarrabuwa",
+      "entrySubtitle": "Teburin amfani mai iya jeri tare da fitar da CSV",
+      "groupBy": "Rarraba bisa",
+      "groupByNone": "Babu rarrabuwa",
+      "tableTitle": "Layukan amfani",
+      "exportSuccess": "An fitar da CSV",
+      "exportFailed": "Ba a iya fitar da CSV ba. Sake gwadawa.",
+      "exportUnavailable": "Raba ba ya samuwa a wannan na'urar.",
+      "exportA11y": "Fitar da teburin amfani a matsayin CSV",
+      "sortBy": "Jera bisa {{column}}",
+      "sortAscending": "Jera bisa {{column}}, hawa",
+      "sortDescending": "Jera bisa {{column}}, sauka",
+      "columnDate": "Kwanan wata",
+      "columnHour": "Sa'a",
+      "columnWeek": "Mako",
+      "columnMonth": "Wata",
+      "csvCost": "Kuɗi (USD)",
+      "rowSummary": "{{requests}} buƙatu · {{tokens}}",
+      "emptyTitle": "Babu bayanan amfani"
     }
   },
   "integrations": {

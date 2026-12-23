@@ -4906,6 +4906,27 @@
       "dimensions": {
         "feature": "ฟีเจอร์"
       }
+    },
+    "breakdown": {
+      "title": "รายละเอียดการใช้งาน",
+      "entrySubtitle": "ตารางการใช้งานที่เรียงลำดับได้พร้อมส่งออก CSV",
+      "groupBy": "จัดกลุ่มตาม",
+      "groupByNone": "ไม่จัดกลุ่ม",
+      "tableTitle": "แถวการใช้งาน",
+      "exportSuccess": "ส่งออก CSV แล้ว",
+      "exportFailed": "ไม่สามารถส่งออก CSV ได้ โปรดลองอีกครั้ง",
+      "exportUnavailable": "การแชร์ไม่พร้อมใช้งานบนอุปกรณ์นี้",
+      "exportA11y": "ส่งออกตารางการใช้งานเป็น CSV",
+      "sortBy": "เรียงลำดับตาม {{column}}",
+      "sortAscending": "เรียงลำดับตาม {{column}} จากน้อยไปมาก",
+      "sortDescending": "เรียงลำดับตาม {{column}} จากมากไปน้อย",
+      "columnDate": "วันที่",
+      "columnHour": "ชั่วโมง",
+      "columnWeek": "สัปดาห์",
+      "columnMonth": "เดือน",
+      "csvCost": "ค่าใช้จ่าย (USD)",
+      "rowSummary": "{{requests}} คำขอ · {{tokens}}",
+      "emptyTitle": "ไม่มีข้อมูลการใช้งาน"
     }
   },
   "integrations": {

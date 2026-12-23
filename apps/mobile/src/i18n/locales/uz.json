@@ -4992,6 +4992,27 @@
       "dimensions": {
         "feature": "Funksiya"
       }
+    },
+    "breakdown": {
+      "title": "Batafsil taqsimot",
+      "entrySubtitle": "CSV eksporti bilan saralanadigan foydalanish jadvali",
+      "groupBy": "Guruhlash",
+      "groupByNone": "Guruhlashsiz",
+      "tableTitle": "Foydalanish qatorlari",
+      "exportSuccess": "CSV eksport qilindi",
+      "exportFailed": "CSV eksport qilib bo'lmadi. Qayta urinib ko'ring.",
+      "exportUnavailable": "Bu qurilmada ulashish mavjud emas.",
+      "exportA11y": "Foydalanish jadvalini CSV sifatida eksport qilish",
+      "sortBy": "{{column}} bo'yicha saralash",
+      "sortAscending": "{{column}} bo'yicha saralash, o'sish tartibida",
+      "sortDescending": "{{column}} bo'yicha saralash, kamayish tartibida",
+      "columnDate": "Sana",
+      "columnHour": "Soat",
+      "columnWeek": "Hafta",
+      "columnMonth": "Oy",
+      "csvCost": "Xarajat (USD)",
+      "rowSummary": "{{requests}} ta so'rov · {{tokens}}",
+      "emptyTitle": "Foydalanish ma'lumotlari yo'q"
     }
   },
   "integrations": {

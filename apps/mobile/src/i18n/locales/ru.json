@@ -5180,6 +5180,27 @@
       "dimensions": {
         "feature": "Функция"
       }
+    },
+    "breakdown": {
+      "title": "Подробная разбивка",
+      "entrySubtitle": "Сортируемая таблица использования с экспортом в CSV",
+      "groupBy": "Группировать по",
+      "groupByNone": "Без группировки",
+      "tableTitle": "Строки использования",
+      "exportSuccess": "CSV экспортирован",
+      "exportFailed": "Не удалось экспортировать CSV. Повторите попытку.",
+      "exportUnavailable": "Отправка недоступна на этом устройстве.",
+      "exportA11y": "Экспортировать таблицу использования в CSV",
+      "sortBy": "Сортировать по {{column}}",
+      "sortAscending": "Сортировать по {{column}}, по возрастанию",
+      "sortDescending": "Сортировать по {{column}}, по убыванию",
+      "columnDate": "Дата",
+      "columnHour": "Час",
+      "columnWeek": "Неделя",
+      "columnMonth": "Месяц",
+      "csvCost": "Стоимость (USD)",
+      "rowSummary": "{{requests}} запросов · {{tokens}}",
+      "emptyTitle": "Нет данных об использовании"
     }
   },
   "integrations": {

@@ -6,10 +6,12 @@ import { View } from 'react-native';
 import { EmptyState, StateAction } from '@/components/empty-state';
 import { QueryError } from '@/components/query-error';
 import { Card } from '@/components/ui/card';
+import { ConfigureRow } from '@/components/ui/configure-row';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
-import { LineChart, X } from '@/components/ui/icons';
+import { LineChart, Rows3, X } from '@/components/ui/icons';
+import { RowGroup } from '@/components/ui/row-group';
 import { joinAccessibleName } from '@/lib/a11y/accessible-name';
 import { HIDDEN_LABEL_PROPS } from '@/lib/a11y/hidden-label';
 import { formatCalendarDate, formatNumber } from '@/lib/format';
@@ -130,7 +132,13 @@ function StatTile({
  * leaders per model and per feature — the three questions web's usage page
  * answers, without its tables or CSV export.
  */
-export function UsageContent({ scope }: Readonly<{ scope: UsageScope }>) {
+export function UsageContent({
+  scope,
+  onOpenBreakdown,
+}: Readonly<{
+  scope: UsageScope;
+  onOpenBreakdown?: (selection: { range: UsageRange; filters: UsageFilters }) => void;
+}>) {
   const { t, i18n } = useTranslation();
   const [range, setRange] = useState<UsageRange>('30d');
   const [metric, setMetric] = useState<UsageMetric>('cost');
@@ -240,6 +248,21 @@ export function UsageContent({ scope }: Readonly<{ scope: UsageScope }>) {
             onRemoveFilter={removeFilter}
             onClearAll={clearAllFilters}
           />
+
+          {onOpenBreakdown !== undefined && (
+            <RowGroup leadingTile>
+              <ConfigureRow
+                icon={Rows3}
+                title={t('usage.breakdown.title')}
+                subtitle={t('usage.breakdown.entrySubtitle')}
+                hue="sage"
+                testID="usage-open-breakdown"
+                onPress={() => {
+                  onOpenBreakdown({ range, filters: activeFilters });
+                }}
+              />
+            </RowGroup>
+          )}
 
           {summaryErrorView !== null && (
             <QueryError

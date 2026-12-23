@@ -4992,6 +4992,27 @@
       "dimensions": {
         "feature": "ವೈಶಿಷ್ಟ್ಯ"
       }
+    },
+    "breakdown": {
+      "title": "ವಿವರವಾದ ವಿಭಜನೆ",
+      "entrySubtitle": "CSV ರಫ್ತಿನೊಂದಿಗೆ ವಿಂಗಡಿಸಬಹುದಾದ ಬಳಕೆಯ ಕೋಷ್ಟಕ",
+      "groupBy": "ಇದರ ಪ್ರಕಾರ ಗುಂಪು ಮಾಡಿ",
+      "groupByNone": "ಗುಂಪಿಕೆ ಇಲ್ಲ",
+      "tableTitle": "ಬಳಕೆಯ ಸಾಲುಗಳು",
+      "exportSuccess": "CSV ರಫ್ತು ಮಾಡಲಾಗಿದೆ",
+      "exportFailed": "CSV ರಫ್ತು ಮಾಡಲಾಗಿಲ್ಲ. ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
+      "exportUnavailable": "ಈ ಸಾಧನದಲ್ಲಿ ಹಂಚಿಕೆ ಲಭ್ಯವಿಲ್ಲ.",
+      "exportA11y": "ಬಳಕೆಯ ಕೋಷ್ಟಕವನ್ನು CSV ಆಗಿ ರಫ್ತು ಮಾಡಿ",
+      "sortBy": "{{column}} ಪ್ರಕಾರ ವಿಂಗಡಿಸಿ",
+      "sortAscending": "{{column}} ಪ್ರಕಾರ ವಿಂಗಡಿಸಿ, ಆರೋಹಣ",
+      "sortDescending": "{{column}} ಪ್ರಕಾರ ವಿಂಗಡಿಸಿ, ಅವರೋಹಣ",
+      "columnDate": "ದಿನಾಂಕ",
+      "columnHour": "ಗಂಟೆ",
+      "columnWeek": "ವಾರ",
+      "columnMonth": "ತಿಂಗಳು",
+      "csvCost": "ವೆಚ್ಚ (USD)",
+      "rowSummary": "{{requests}} ವಿನಂತಿಗಳು · {{tokens}}",
+      "emptyTitle": "ಯಾವುದೇ ಬಳಕೆಯ ಡೇಟಾ ಇಲ್ಲ"
     }
   },
   "integrations": {

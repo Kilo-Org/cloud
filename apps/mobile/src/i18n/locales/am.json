@@ -4992,6 +4992,27 @@
       "dimensions": {
         "feature": "ባህሪ"
       }
+    },
+    "breakdown": {
+      "title": "ዝርዝር ክፍፍል",
+      "entrySubtitle": "ሊደረደር የሚችል የአጠቃቀም ሰንጠረዥ ከCSV መላክ ጋር",
+      "groupBy": "በቡድን አሳይ",
+      "groupByNone": "ምንም መቧደን የለም",
+      "tableTitle": "የአጠቃቀም ረድፎች",
+      "exportSuccess": "CSV ተልኳል",
+      "exportFailed": "CSVን መላክ አልተቻለም። እንደገና ይሞክሩ።",
+      "exportUnavailable": "በዚህ መሣሪያ ላይ ማጋራት አይገኝም።",
+      "exportA11y": "የአጠቃቀም ሰንጠረዥን እንደ CSV ላክ",
+      "sortBy": "በ{{column}} ደርድር",
+      "sortAscending": "በ{{column}} ደርድር፣ ከትንሽ ወደ ትልቅ",
+      "sortDescending": "በ{{column}} ደርድር፣ ከትልቅ ወደ ትንሽ",
+      "columnDate": "ቀን",
+      "columnHour": "ሰዓት",
+      "columnWeek": "ሳምንት",
+      "columnMonth": "ወር",
+      "csvCost": "ወጪ (USD)",
+      "rowSummary": "{{requests}} ጥያቄዎች · {{tokens}}",
+      "emptyTitle": "ምንም የአጠቃቀም ውሂብ የለም"
     }
   },
   "integrations": {

@@ -4992,6 +4992,27 @@
       "dimensions": {
         "feature": "સુવિધા"
       }
+    },
+    "breakdown": {
+      "title": "વિગતવાર વિભાજન",
+      "entrySubtitle": "CSV નિકાસ સાથે ક્રમબદ્ધ કરી શકાય તેવું વપરાશ કોષ્ટક",
+      "groupBy": "જૂથીકરણ",
+      "groupByNone": "જૂથીકરણ નથી",
+      "tableTitle": "વપરાશ પંક્તિઓ",
+      "exportSuccess": "CSV નિકાસ થયું",
+      "exportFailed": "CSV નિકાસ કરી શકાયું નથી. ફરી પ્રયાસ કરો.",
+      "exportUnavailable": "આ ઉપકરણ પર શેરિંગ ઉપલબ્ધ નથી.",
+      "exportA11y": "વપરાશ કોષ્ટકને CSV તરીકે નિકાસ કરો",
+      "sortBy": "{{column}} પ્રમાણે ક્રમબદ્ધ કરો",
+      "sortAscending": "{{column}} પ્રમાણે ક્રમબદ્ધ કરો, ચઢતા ક્રમમાં",
+      "sortDescending": "{{column}} પ્રમાણે ક્રમબદ્ધ કરો, ઉતરતા ક્રમમાં",
+      "columnDate": "તારીખ",
+      "columnHour": "કલાક",
+      "columnWeek": "અઠવાડિયું",
+      "columnMonth": "મહિનો",
+      "csvCost": "ખર્ચ (USD)",
+      "rowSummary": "{{requests}} વિનંતીઓ · {{tokens}}",
+      "emptyTitle": "કોઈ વપરાશ ડેટા નથી"
     }
   },
   "integrations": {

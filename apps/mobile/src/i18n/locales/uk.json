@@ -5180,6 +5180,27 @@
       "dimensions": {
         "feature": "Функція"
       }
+    },
+    "breakdown": {
+      "title": "Докладний розподіл",
+      "entrySubtitle": "Сортована таблиця використання з експортом CSV",
+      "groupBy": "Групувати за",
+      "groupByNone": "Без групування",
+      "tableTitle": "Рядки використання",
+      "exportSuccess": "CSV експортовано",
+      "exportFailed": "Не вдалося експортувати CSV. Спробуйте ще раз.",
+      "exportUnavailable": "Обмін недоступний на цьому пристрої.",
+      "exportA11y": "Експортувати таблицю використання як CSV",
+      "sortBy": "Сортувати за {{column}}",
+      "sortAscending": "Сортувати за {{column}}, за зростанням",
+      "sortDescending": "Сортувати за {{column}}, за спаданням",
+      "columnDate": "Дата",
+      "columnHour": "Година",
+      "columnWeek": "Тиждень",
+      "columnMonth": "Місяць",
+      "csvCost": "Вартість (USD)",
+      "rowSummary": "{{requests}} запитів · {{tokens}}",
+      "emptyTitle": "Немає даних про використання"
     }
   },
   "integrations": {

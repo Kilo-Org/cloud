@@ -4992,6 +4992,27 @@
       "dimensions": {
         "feature": "Isici"
       }
+    },
+    "breakdown": {
+      "title": "Ukuhlukaniswa okuningiliziwe",
+      "entrySubtitle": "Ithebula lokusetshenziswa elingahlelwa elinokukhipha kwe-CSV",
+      "groupBy": "Hlanganisa nge",
+      "groupByNone": "Akukho ukuhlanganisa",
+      "tableTitle": "Imigqa yokusetshenziswa",
+      "exportSuccess": "I-CSV ikhishiwe",
+      "exportFailed": "Akukwazekanga ukukhipha i-CSV. Zama futhi.",
+      "exportUnavailable": "Ukwabelana akutholakali kule divayisi.",
+      "exportA11y": "Khipha ithebula lokusetshenziswa njenge-CSV",
+      "sortBy": "Hlela nge-{{column}}",
+      "sortAscending": "Hlela nge-{{column}}, ngokwenyuka",
+      "sortDescending": "Hlela nge-{{column}}, ngokwehla",
+      "columnDate": "Usuku",
+      "columnHour": "Ihora",
+      "columnWeek": "Iviki",
+      "columnMonth": "Inyanga",
+      "csvCost": "Izindleko (USD)",
+      "rowSummary": "{{requests}} izicelo · {{tokens}}",
+      "emptyTitle": "Ayikho idatha yokusetshenziswa"
     }
   },
   "integrations": {

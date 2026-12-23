@@ -4992,6 +4992,27 @@
       "dimensions": {
         "feature": "Боломж"
       }
+    },
+    "breakdown": {
+      "title": "Дэлгэрэнгүй задаргаа",
+      "entrySubtitle": "CSV экспорттой, эрэмбэлэх боломжтой ашиглалтын хүснэгт",
+      "groupBy": "Бүлэглэх",
+      "groupByNone": "Бүлэглэхгүй",
+      "tableTitle": "Ашиглалтын мөрүүд",
+      "exportSuccess": "CSV экспортлогдлоо",
+      "exportFailed": "CSV экспортлох боломжгүй. Дахин оролдоно уу.",
+      "exportUnavailable": "Энэ төхөөрөмж дээр хуваалцах боломжгүй.",
+      "exportA11y": "Ашиглалтын хүснэгтийг CSV болгон экспортлох",
+      "sortBy": "{{column}}-аар эрэмбэлэх",
+      "sortAscending": "{{column}}-аар өсөх дарааллаар эрэмбэлэх",
+      "sortDescending": "{{column}}-аар буурах дарааллаар эрэмбэлэх",
+      "columnDate": "Огноо",
+      "columnHour": "Цаг",
+      "columnWeek": "Долоо хоног",
+      "columnMonth": "Сар",
+      "csvCost": "Зардал (USD)",
+      "rowSummary": "{{requests}} хүсэлт · {{tokens}}",
+      "emptyTitle": "Ашиглалтын өгөгдөл байхгүй"
     }
   },
   "integrations": {

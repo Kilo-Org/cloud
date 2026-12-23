@@ -4992,6 +4992,27 @@
       "dimensions": {
         "feature": "Feature"
       }
+    },
+    "breakdown": {
+      "title": "Detalyadong breakdown",
+      "entrySubtitle": "Talahanayan ng paggamit na maaaring i-sort at may CSV export",
+      "groupBy": "Pangkatin ayon sa",
+      "groupByNone": "Walang pagpapangkat",
+      "tableTitle": "Mga row ng paggamit",
+      "exportSuccess": "Na-export ang CSV",
+      "exportFailed": "Hindi ma-export ang CSV. Subukan muli.",
+      "exportUnavailable": "Hindi available ang pagbabahagi sa device na ito.",
+      "exportA11y": "I-export ang talahanayan ng paggamit bilang CSV",
+      "sortBy": "I-sort ayon sa {{column}}",
+      "sortAscending": "I-sort ayon sa {{column}}, pataas",
+      "sortDescending": "I-sort ayon sa {{column}}, pababa",
+      "columnDate": "Petsa",
+      "columnHour": "Oras",
+      "columnWeek": "Linggo",
+      "columnMonth": "Buwan",
+      "csvCost": "Gastos (USD)",
+      "rowSummary": "{{requests}} kahilingan · {{tokens}}",
+      "emptyTitle": "Walang data ng paggamit"
     }
   },
   "integrations": {

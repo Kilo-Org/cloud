@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "node --import tsx ../../dev/local/auth/worker.ts",
     "compile:policies": "node scripts/compile-policies.mjs",
-    "predeploy": "vitest run --config vitest.node.config.ts test/repo/policy-files.test.ts",
+    "predeploy": "BLACKSMITH_TEST_SELECTION=0 vitest run --config vitest.node.config.ts test/repo/policy-files.test.ts",
     "test": "pnpm run test:workers && pnpm run test:node",
     "test:workers": "vitest run",
     "test:node": "vitest run --config vitest.node.config.ts",

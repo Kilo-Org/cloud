@@ -124,6 +124,7 @@ export default useBlacksmithTestSelection
           'services/kiloclaw/controller/src/agent-id-corpus.json',
           'tools/admin-audit/**',
           'services/kilo-mcp/catalog.json',
+          'services/kiloclaw-billing/.dev.vars.example',
           '.github/workflows/ci.yml',
           'patches/**',
         ],

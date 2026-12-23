@@ -1119,6 +1119,15 @@ test('parks verified email auto-link and consumed email magic-link proofs with t
     google_user_email: 'autolink-target@gmail.com',
     web_session_pepper: 'pre-recovery-park-pepper',
   });
+  const initialAuthority = {
+    ...authority,
+    reservation_action: null,
+    reservation_expires_at: null,
+    reservation_rotated: false,
+  } as BrowserAuthority;
+  jest
+    .mocked(readBrowserAuthority)
+    .mockResolvedValue({ kind: 'initial', authority: initialAuthority });
   const store = new Map<string, BrowserContinuation>();
   jest
     .mocked(storeBrowserContinuation)

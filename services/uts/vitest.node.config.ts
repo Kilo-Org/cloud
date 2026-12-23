@@ -18,7 +18,6 @@ export default defineConfig({
               '../../patches/**',
               'migrations/**',
               'drizzle/**',
-              'src/**',
               'scripts/provision-kid-revoker-roles.sql',
               'scripts/clients-e2e.ts',
               'scripts/signin-e2e.ts',
@@ -32,6 +31,10 @@ export default defineConfig({
               '../../config/**',
               '../../dev/local/auth/workloads.json',
             ],
+            'test/db/**/*.test.ts': ['src/**'],
+            'test/repo/**/*.test.ts': ['src/**'],
+            'test/runtime/**/*.test.ts': ['src/**'],
+            'test/script/**/*.test.ts': ['src/**'],
           },
         }),
       ]

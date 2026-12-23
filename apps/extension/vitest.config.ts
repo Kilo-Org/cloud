@@ -10,14 +10,13 @@ export default defineConfig({
     ? [
         blacksmith({
           dependencies: {
-            // Globs resolve from this config root; map repo-root pnpm patches, fs-read sources, icon assets, and manifest.
-            '**': [
-              '../../patches/**',
-              'src/**',
-              'entrypoints/**',
-              'public/icon/icon.svg',
-              'package.json',
-            ],
+            // Globs resolve from this config root; map repo-root pnpm patches, icon assets, and manifest.
+            // Scope full src/** and entrypoints/** globs only to fs-reading contract/script tests.
+            '**': ['../../patches/**', 'public/icon/icon.svg', 'package.json'],
+            'entrypoints/sidepanel/design-token-drift.test.ts': ['src/**', 'entrypoints/**'],
+            'scripts/**/*.test.ts': ['src/**', 'entrypoints/**', 'scripts/**'],
+            'src/shared/local-agents/envelope.test.ts': ['src/**', 'entrypoints/**'],
+            'src/shared/uts-only.test.ts': ['src/**', 'entrypoints/**'],
           },
         }),
       ]

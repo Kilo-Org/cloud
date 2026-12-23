@@ -1,7 +1,7 @@
 import type { ClientRequest, IncomingMessage } from 'node:http';
 import { Agent, request as httpsRequest, type RequestOptions } from 'node:https';
 import type { Socket } from 'node:net';
-import { Readable, Transform } from 'node:stream';
+import { Transform, type Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { TLSSocket } from 'node:tls';
 import { DestinationError, isPublicAddress } from './destination';
@@ -41,7 +41,16 @@ export type UpstreamHooks = {
   responseTooLarge: () => void;
 };
 
-export type Upstream = (request: UpstreamRequest, hooks: UpstreamHooks) => Promise<Response>;
+export type UpstreamResponse = {
+  status: number;
+  headers: Headers;
+  body: Readable | null;
+};
+
+export type Upstream = (
+  request: UpstreamRequest,
+  hooks: UpstreamHooks
+) => Promise<UpstreamResponse>;
 
 export type UpstreamDeps = {
   /** Resolves a host to one checked address; the process wires `resolveDestination`. */
@@ -173,7 +182,7 @@ export function createUpstream(deps: UpstreamDeps): Upstream {
     const remaining = deadlineAt - Date.now();
     if (remaining <= 0) throw new UpstreamError('timeout');
 
-    return await new Promise<Response>((resolve, reject) => {
+    return await new Promise<UpstreamResponse>((resolve, reject) => {
       let settled = false;
       let upstream: ClientRequest | null = null;
       let deadline: NodeJS.Timeout | null = null;
@@ -234,7 +243,7 @@ export function createUpstream(deps: UpstreamDeps): Upstream {
         upstream?.destroy();
         reject(new UpstreamError(code));
       }
-      function succeed(response: Response): void {
+      function succeed(response: UpstreamResponse): void {
         if (settled) return;
         settled = true;
         clean();
@@ -317,17 +326,14 @@ export function createUpstream(deps: UpstreamDeps): Upstream {
             responseHeaders.append(incoming.rawHeaders[index], incoming.rawHeaders[index + 1]);
           if (input.method === 'HEAD' || [204, 205, 304].includes(status)) {
             incoming.resume();
-            succeed(new Response(null, { status, headers: responseHeaders }));
+            succeed({ status, headers: responseHeaders, body: null });
             return;
           }
-          succeed(
-            new Response(
-              Readable.toWeb(
-                limitedBody(incoming, maxResponseBytes, hooks.responseTooLarge)
-              ) as ReadableStream<Uint8Array>,
-              { status, headers: responseHeaders }
-            )
-          );
+          succeed({
+            status,
+            headers: responseHeaders,
+            body: limitedBody(incoming, maxResponseBytes, hooks.responseTooLarge),
+          });
         } catch {
           incoming.destroy();
           fail('connection_failed');

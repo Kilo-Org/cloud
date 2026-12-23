@@ -19,7 +19,7 @@ import {
 import { createServer as createNetServer, type AddressInfo, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { PassThrough, type Duplex } from 'node:stream';
+import { PassThrough, Readable, type Duplex } from 'node:stream';
 import type { TLSSocket, TlsOptions } from 'node:tls';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -150,6 +150,13 @@ function upstreamRequest(overrides: Partial<UpstreamRequest> = {}): UpstreamRequ
 
 const NO_HOOKS = { responseTooLarge: () => undefined };
 
+async function readBody(body: Readable | null): Promise<string> {
+  if (body === null) return '';
+  const chunks: Buffer[] = [];
+  for await (const chunk of body) chunks.push(Buffer.from(chunk));
+  return Buffer.concat(chunks).toString();
+}
+
 describe('createUpstream', () => {
   it('forwards the method, path and allowlisted headers', async () => {
     const seen = Promise.withResolvers<{
@@ -174,7 +181,7 @@ describe('createUpstream', () => {
       const response = await forward(upstreamRequest(), NO_HOOKS);
 
       expect(response.status).toBe(200);
-      await expect(response.text()).resolves.toBe('hello');
+      await expect(readBody(response.body)).resolves.toBe('hello');
       const recorded = await seen.promise;
       expect(recorded.method).toBe('GET');
       expect(recorded.url).toBe('/repos/o/r?per_page=1');
@@ -202,7 +209,7 @@ describe('createUpstream', () => {
 
       expect(response.status).toBe(302);
       expect(requests).toBe(1);
-      await response.body?.cancel();
+      response.body?.destroy();
     } finally {
       await close(server);
     }
@@ -231,7 +238,7 @@ describe('createUpstream', () => {
 
       const response = await forwarding;
       expect(response.status).toBe(200);
-      await expect(response.text()).resolves.toBe('accepted');
+      await expect(readBody(response.body)).resolves.toBe('accepted');
       await expect(seen.promise).resolves.toContain('viewer');
     } finally {
       body.end();
@@ -267,7 +274,7 @@ describe('createUpstream', () => {
 
       const response = await forwarding;
       expect(response.status).toBe(200);
-      await expect(response.text()).resolves.toBe('accepted');
+      await expect(readBody(response.body)).resolves.toBe('accepted');
     } finally {
       body.destroy();
       await close(server);
@@ -363,7 +370,7 @@ describe('createUpstream', () => {
       });
       const response = await forward(upstreamRequest(), NO_HOOKS);
       expect(response.status).toBe(200);
-      await expect(response.text()).resolves.toBe('secure');
+      await expect(readBody(response.body)).resolves.toBe('secure');
       expect(await negotiated.promise).toEqual({
         protocol: 'TLSv1.3',
         cipher: 'TLS_AES_256_GCM_SHA384',
@@ -392,7 +399,7 @@ describe('createUpstream', () => {
       });
       const response = await forward(upstreamRequest(), NO_HOOKS);
       expect(response.status).toBe(200);
-      await expect(response.text()).resolves.toBe('secure');
+      await expect(readBody(response.body)).resolves.toBe('secure');
       expect(await seen.promise).toMatchObject(UPSTREAM_TLS_POLICY);
     } finally {
       await closeTls(server, sockets);
@@ -475,7 +482,7 @@ describe('createUpstream', () => {
       });
       const response = await forward(upstreamRequest(), NO_HOOKS);
       expect(response.status).toBe(200);
-      await expect(response.text()).resolves.toBe('fallback');
+      await expect(readBody(response.body)).resolves.toBe('fallback');
       expect(await negotiated.promise).toEqual({
         protocol: 'TLSv1.3',
         cipher: 'TLS_AES_256_GCM_SHA384',
@@ -523,9 +530,9 @@ describe('createUpstream', () => {
         connectTimeoutMs: 50,
         upstreamTimeoutMs: 5_000,
       });
-      await expect((await forward(upstreamRequest(), NO_HOOKS)).text()).resolves.toBe('ok');
+      await expect(readBody((await forward(upstreamRequest(), NO_HOOKS)).body)).resolves.toBe('ok');
       await new Promise(resolve => setTimeout(resolve, 100));
-      await expect((await forward(upstreamRequest(), NO_HOOKS)).text()).resolves.toBe('ok');
+      await expect(readBody((await forward(upstreamRequest(), NO_HOOKS)).body)).resolves.toBe('ok');
       expect(ports[0]).toBe(ports[1]);
     } finally {
       await close(server);
@@ -553,7 +560,8 @@ describe('createUpstream', () => {
         connectTimeoutMs: 50,
         upstreamTimeoutMs: 50,
       });
-      await expect((await forward(upstreamRequest(), NO_HOOKS)).text()).resolves.toBe('accepted');
+      const firstResponse = await forward(upstreamRequest(), NO_HOOKS);
+      await expect(readBody(firstResponse.body)).resolves.toBe('accepted');
       const forwarding = forward(
         upstreamRequest({ method: 'POST', path: '/graphql', body }),
         NO_HOOKS
@@ -566,7 +574,7 @@ describe('createUpstream', () => {
       body.end();
       const response = await forwarding;
       expect(response.status).toBe(200);
-      await expect(response.text()).resolves.toBe('accepted');
+      await expect(readBody(response.body)).resolves.toBe('accepted');
       expect(ports[0]).toBe(ports[1]);
       expect(bodies[1]).toBe('.'.repeat(10));
     } finally {
@@ -591,16 +599,17 @@ describe('createUpstream', () => {
       const response = await forward(upstreamRequest(), NO_HOOKS);
       const body = response.body;
       if (body === null) throw new Error('expected a response body');
-      const reader = body.getReader();
-      const first = await reader.read();
+      expect(body).toBeInstanceOf(Readable);
+      const iterator = body[Symbol.asyncIterator]();
+      const first = await iterator.next();
       if (first.done) throw new Error('expected the first chunk');
-      expect(new TextDecoder().decode(first.value)).toBe('first');
+      expect(Buffer.from(first.value).toString()).toBe('first');
 
       gate.resolve();
-      const second = await reader.read();
+      const second = await iterator.next();
       if (second.done) throw new Error('expected the second chunk');
-      expect(new TextDecoder().decode(second.value)).toBe('second');
-      await reader.read();
+      expect(Buffer.from(second.value).toString()).toBe('second');
+      await expect(iterator.next()).resolves.toMatchObject({ done: true });
     } finally {
       gate.resolve();
       await close(server);
@@ -622,7 +631,7 @@ describe('createUpstream', () => {
       const response = await forward(upstreamRequest(), {
         responseTooLarge: () => tooLarge.resolve(),
       });
-      await expect(response.text()).rejects.toThrow();
+      await expect(readBody(response.body)).rejects.toThrow();
       await tooLarge.promise;
     } finally {
       await close(server);

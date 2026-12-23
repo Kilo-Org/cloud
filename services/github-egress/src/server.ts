@@ -1,7 +1,7 @@
 import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import type { EgressRequest } from './egress';
+import type { EgressRequest, EgressResponse } from './egress';
 
 /** The ALB closes an idle connection after 60 s; Node must close it later than that. */
 const KEEP_ALIVE_TIMEOUT_MS = 65_000;
@@ -23,7 +23,7 @@ function webHeaders(incoming: IncomingHttpHeaders): Headers {
  * private instance address only.
  */
 export function createEgressServer(
-  handle: (request: EgressRequest) => Promise<Response>,
+  handle: (request: EgressRequest) => Promise<EgressResponse>,
   onInternalError?: () => void
 ): Server {
   const server = createServer((req, res) => {
@@ -37,7 +37,7 @@ export function createEgressServer(
       req.headers['transfer-encoding'] !== undefined || (length !== undefined && length !== '0');
 
     void (async () => {
-      let response: Response;
+      let response: EgressResponse;
       try {
         response = await handle({
           method: req.method ?? 'GET',
@@ -49,7 +49,11 @@ export function createEgressServer(
       } catch {
         // A handler that throws is a bug, not a client error; record it without its detail.
         onInternalError?.();
-        response = Response.json({ error: 'internal_error' }, { status: 500 });
+        response = {
+          status: 500,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          body: Readable.from([Buffer.from(JSON.stringify({ error: 'internal_error' }))]),
+        };
       }
       // A body that has not finished arriving was not (fully) consumed by the handler: refusing
       // it (or failing early) must not drain unbounded unread bytes over a keep-alive socket.
@@ -72,7 +76,7 @@ export function createEgressServer(
         res.end();
         return;
       }
-      await pipeline(Readable.fromWeb(response.body), res);
+      await pipeline(response.body, res);
     })().catch(() => res.destroy());
   });
   // The ALB keeps an idle connection for 60 s. Node's 5 s default closes the socket first, and a

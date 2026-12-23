@@ -94,17 +94,12 @@ export function rehydrateSshSessions(options: RehydrateOptions): Promise<Rehydra
   }
   if (
     sessionsRehydrated() &&
-    rehydratedOwner !== null &&
-    rehydratedOwner.userId === ownerUserId &&
+    rehydratedOwner?.userId === ownerUserId &&
     rehydratedOwner.authEpoch === authEpoch
   ) {
     return Promise.resolve(NOTHING);
   }
-  if (
-    inFlight !== null &&
-    inFlight.userId === ownerUserId &&
-    inFlight.authEpoch === authEpoch
-  ) {
+  if (inFlight?.userId === ownerUserId && inFlight.authEpoch === authEpoch) {
     return inFlight.promise;
   }
 
@@ -170,7 +165,7 @@ async function adoptRegistrySessions(
         // Build without native SSH module: nothing native exists to disconnect.
       }
       await clearOwner;
-      for (const entry of [...live.values()]) {
+      for (const entry of live.values()) {
         if (
           entry.authEpoch !== authEpoch ||
           (entry.nativeSessionId !== null && foreignIds.has(entry.nativeSessionId))

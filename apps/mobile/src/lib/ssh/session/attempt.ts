@@ -133,7 +133,7 @@ export async function attempt(entry: LiveSession): Promise<void> {
 
     const ssh = await sshPackage();
     await waitForSshClear();
-    if (!stillOpen(entry) || cancellation.signal.aborted) {
+    if (!stillOpen(entry)) {
       return;
     }
     if (!(await openChain({ entry, db, ssh, opened }, chain, null))) {

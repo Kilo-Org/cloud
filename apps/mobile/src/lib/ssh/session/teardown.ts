@@ -1,7 +1,7 @@
 import type * as SshPackage from '../../../../modules/kilo-ssh/src';
 
 import { clearCreatedKeyId } from '../created-key';
-import { clearAllTransfers } from '../files/transfers';
+import { clearAllTransfers } from '../files/transfers-state';
 import { clearAllSessionForwards } from '../forwards-runtime';
 import { sshPackage } from '../native';
 import { resetKeyAccess } from './biometric-state';
@@ -83,14 +83,20 @@ export function clearSshSessionsBestEffort(): void {
   void clearSshSessions();
 }
 
+async function loadSshPackage(): Promise<typeof SshPackage | null> {
+  try {
+    return await sshPackage();
+  } catch {
+    // Build without the native SSH module: nothing native exists to disconnect.
+    return null;
+  }
+}
+
 async function disconnectTrackedAndRegistry(
   tracked: readonly TrackedSessionHandles[]
 ): Promise<void> {
-  let ssh: typeof SshPackage;
-  try {
-    ssh = await sshPackage();
-  } catch {
-    // Build without the native SSH module: nothing native exists to disconnect.
+  const ssh = await loadSshPackage();
+  if (ssh === null) {
     return;
   }
 

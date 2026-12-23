@@ -5,72 +5,24 @@ import { getSafeCacheFilename } from '@/lib/share-remote-file';
 
 import { trackSshSftpTransfer } from '../analytics';
 import { nativeErrorCode, sshPackage } from '../native';
+import {
+  calls,
+  clearAllTransfers,
+  jobs,
+  publishTransfers,
+  type SshTransfer,
+  subscribeTransfers,
+  type TransferCall,
+  transfers,
+  transfersSnapshot,
+} from './transfers-state';
 
-type TransferKind = 'upload' | 'download';
-
-/**
- * A transfer ends in `done`, `failed` or `cancelled`; `active` is the only
- * state that still moves bytes. A failed transfer keeps the call that failed,
- * so Retry repeats exactly that call.
- */
-type TransferStatus = 'active' | 'done' | 'failed' | 'cancelled';
-
-export type SshTransfer = {
-  readonly id: string;
-  /** The session whose SFTP channel carries it. */
-  readonly sessionId: string;
-  readonly kind: TransferKind;
-  /** The file name the row shows, without its directory. */
-  readonly name: string;
-  readonly remotePath: string;
-  readonly bytes: number;
-  /** The source's size, or null when it reported none. */
-  readonly total: number | null;
-  readonly status: TransferStatus;
-  /** The core's failure category, or null for a local failure. */
-  readonly code: SshErrorCode | null;
-};
-
-type TransferCall = Readonly<{
-  sessionId: string;
-  kind: TransferKind;
-  name: string;
-  remotePath: string;
-  sftpId: string;
-  /** The app-sandbox file an upload reads or a download writes. */
-  localUri: string;
-}>;
-
-type Job = { controller: AbortController };
+export { clearAllTransfers, type SshTransfer, subscribeTransfers, transfersSnapshot };
 
 const CACHE_DIRECTORY = 'ssh-files';
 const MAX_FINISHED = 20;
 
-const transfers = new Map<string, SshTransfer>();
-const jobs = new Map<string, Job>();
-const calls = new Map<string, TransferCall>();
-const listeners = new Set<() => void>();
-let snapshot: readonly SshTransfer[] = [];
 let counter = 0;
-
-function publish(): void {
-  snapshot = [...transfers.values()].toReversed();
-  for (const listener of listeners) {
-    listener();
-  }
-}
-
-export function subscribeTransfers(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-}
-
-/** Newest first, so the tray shows what just happened at its top. */
-export function transfersSnapshot(): readonly SshTransfer[] {
-  return snapshot;
-}
 
 /** The cache file an upload of `name` reads from or a download of it writes to. */
 function transferLocalUri(id: string, name: string): string {
@@ -123,7 +75,7 @@ function run(id: string, call: TransferCall): void {
     status: 'active',
     code: null,
   });
-  publish();
+  publishTransfers();
   void perform(id, call, controller);
 }
 
@@ -180,7 +132,7 @@ function update(id: string, patch: Partial<Omit<SshTransfer, 'id'>>): void {
   }
   transfers.set(id, { ...current, ...patch });
   prune();
-  publish();
+  publishTransfers();
 }
 
 /** Finished rows are kept for review, up to a bound; active ones are never dropped. */
@@ -220,25 +172,8 @@ export function clearFinishedTransfers(): void {
     }
   }
   if (changed) {
-    publish();
+    publishTransfers();
   }
-}
-
-/**
- * Aborts every active SFTP transfer and clears the transfer tray and retry
- * metadata at an account boundary.
- */
-export function clearAllTransfers(): void {
-  for (const job of jobs.values()) {
-    job.controller.abort();
-  }
-  jobs.clear();
-  calls.clear();
-  if (transfers.size === 0) {
-    return;
-  }
-  transfers.clear();
-  publish();
 }
 
 /** The transfers one session's browser shows, newest first. */
@@ -294,7 +229,7 @@ export function insertFixtureTransfers(sessionId: string): void {
       code: row.code,
     });
   }
-  publish();
+  publishTransfers();
 }
 
 /** The cache file a finished download landed at, or null when none did. */

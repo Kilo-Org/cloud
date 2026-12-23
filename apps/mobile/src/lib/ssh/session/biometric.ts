@@ -1,6 +1,13 @@
 import { AppState } from 'react-native';
 
-import { biometricKeyState, resetKeyAccess } from './biometric-state';
+import {
+  currentKeyAccessPeriod,
+  getPendingKeyAccess,
+  isKeyAccessUnlocked,
+  resetKeyAccess,
+  setKeyAccessUnlocked,
+  setPendingKeyAccess,
+} from './biometric-state';
 
 export { resetKeyAccess };
 
@@ -40,20 +47,21 @@ export async function requireKeyAccess(
   if (signal?.aborted || (foregroundWait !== null && !(await foregroundWait))) {
     return false;
   }
-  if (biometricKeyState.unlocked) {
+  if (isKeyAccessUnlocked()) {
     return true;
   }
-  if (biometricKeyState.pending !== null) {
-    return biometricKeyState.pending;
+  const active = getPendingKeyAccess();
+  if (active !== null) {
+    return active;
   }
-  const period = biometricKeyState.foreground;
+  const period = currentKeyAccessPeriod();
   const request = unlock(promptMessage, period);
-  biometricKeyState.pending = request;
+  setPendingKeyAccess(request);
   try {
     return await request;
   } finally {
-    if (biometricKeyState.pending === request) {
-      biometricKeyState.pending = null;
+    if (getPendingKeyAccess() === request) {
+      setPendingKeyAccess(null);
     }
   }
 }
@@ -100,11 +108,11 @@ async function unlock(promptMessage: string, period: number): Promise<boolean> {
       promptMessage,
       disableDeviceFallback: false,
     });
-    if (biometricKeyState.foreground !== period || AppState.currentState === 'background') {
+    if (currentKeyAccessPeriod() !== period || AppState.currentState === 'background') {
       return false;
     }
-    biometricKeyState.unlocked = result.success;
-    return biometricKeyState.unlocked;
+    setKeyAccessUnlocked(result.success);
+    return result.success;
   } catch {
     return false;
   }

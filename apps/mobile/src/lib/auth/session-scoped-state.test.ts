@@ -121,13 +121,23 @@ import { createLauncherSurfacesPublisher } from '@/lib/launcher-surfaces-publish
 import { type ConversationComment } from '@/lib/pr-review/discussion/review-discussion-types';
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setCreatedKeyId, takeCreatedKeyId } from '@/lib/ssh/created-key';
-import { clearAllTransfers, startUpload, transfersSnapshot } from '@/lib/ssh/files/transfers';
+import {
+  clearAllTransfers,
+  jobs,
+  publishTransfers,
+  transfers,
+  transfersSnapshot,
+} from '@/lib/ssh/files/transfers-state';
 import {
   adoptForwards,
   clearAllSessionForwards,
   forwardsSnapshot,
 } from '@/lib/ssh/forwards-runtime';
-import { biometricKeyState, resetKeyAccess } from '@/lib/ssh/session/biometric-state';
+import {
+  isKeyAccessUnlocked,
+  resetKeyAccess,
+  setKeyAccessUnlocked,
+} from '@/lib/ssh/session/biometric-state';
 import { clearIdleNotify, setIdleNotify } from '@/lib/ssh/session/idle-notify';
 import { live, type LiveSession } from '@/lib/ssh/session/live';
 import {
@@ -794,8 +804,11 @@ describe('clearSessionScopedState', () => {
     vi.useFakeTimers();
     try {
       const abortController = new AbortController();
+      const transferAbort = new AbortController();
       const reconnectCallback = vi.fn();
-      const timer = setTimeout(reconnectCallback, 60_000);
+      const timer = setTimeout(() => {
+        reconnectCallback();
+      }, 60_000);
       const entry: LiveSession = {
         id: 'ssh-app-1',
         authEpoch: currentAuthEpoch(),
@@ -846,17 +859,22 @@ describe('clearSessionScopedState', () => {
         { forwardId: 'fwd-row-1', nativeForwardId: 'native-fwd-1', port: 8080 },
       ]);
       setIdleNotify(entry.id, true);
-      biometricKeyState.unlocked = true;
+      setKeyAccessUnlocked(true);
       setCreatedKeyId('key-1');
       await recordSshSessionOwner('user-a');
-      sshNativeMock.upload.mockReturnValueOnce(new Promise<number>(() => undefined));
-      startUpload({
+      transfers.set('transfer-1', {
+        id: 'transfer-1',
         sessionId: entry.id,
-        sftpId: 'sftp-1',
-        localUri: 'file://upload',
-        remotePath: '/tmp/file',
+        kind: 'upload',
         name: 'file',
+        remotePath: '/tmp/file',
+        bytes: 0,
+        total: null,
+        status: 'active',
+        code: null,
       });
+      jobs.set('transfer-1', { controller: transferAbort });
+      publishTransfers();
       sshNativeMock.listSessions.mockResolvedValueOnce([
         {
           sessionId: 'native-untracked',
@@ -889,12 +907,13 @@ describe('clearSessionScopedState', () => {
       expect(sessionById('ssh-app-1')).toBeNull();
       expect(forwardsSnapshot().size).toBe(0);
       expect(transfersSnapshot()).toEqual([]);
+      expect(transferAbort.signal.aborted).toBe(true);
       expect(abortController.signal.aborted).toBe(true);
       expect(entry.timer).toBeNull();
       expect(vi.getTimerCount()).toBe(0);
       expect(entry.passwords.size).toBe(0);
       expect(entry.passphrase).toBeNull();
-      expect(biometricKeyState.unlocked).toBe(false);
+      expect(isKeyAccessUnlocked()).toBe(false);
       expect(takeCreatedKeyId()).toBeNull();
 
       vi.advanceTimersByTime(60_000);

@@ -1386,9 +1386,7 @@ ${overrides.extraGrantLines ?? ''}`;
     );
 
     // Minting key cannot be granted as a bundle secret.
-    expect(
-      problems(runnerPolicy({ secrets: '[KILO_KWF_GH_RUNNER_APP_PRIVATE_KEY]' }))
-    ).toContain(
+    expect(problems(runnerPolicy({ secrets: '[KILO_KWF_GH_RUNNER_APP_PRIVATE_KEY]' }))).toContain(
       'secret KILO_KWF_GH_RUNNER_APP_PRIVATE_KEY is a minting credential (/ci/minting); no policy may be granted it'
     );
   });

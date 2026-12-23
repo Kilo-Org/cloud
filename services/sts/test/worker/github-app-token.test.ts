@@ -4564,20 +4564,14 @@ dynamic:
 
     // Exceeding the 120/hr cap or setting maxPerRun on a runless GCP caller is refused.
     expect(
-      await mintDenied(
-        pinnedPolicy,
-        { ...runnerGrant, maxPerHour: 121 },
-        ['Kilo-Org/cloud'],
-        { actions: 'write' }
-      )
+      await mintDenied(pinnedPolicy, { ...runnerGrant, maxPerHour: 121 }, ['Kilo-Org/cloud'], {
+        actions: 'write',
+      })
     ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
     expect(
-      await mintDenied(
-        pinnedPolicy,
-        { ...runnerGrant, maxPerRun: 2 },
-        ['Kilo-Org/cloud'],
-        { actions: 'write' }
-      )
+      await mintDenied(pinnedPolicy, { ...runnerGrant, maxPerRun: 2 }, ['Kilo-Org/cloud'], {
+        actions: 'write',
+      })
     ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
   });
 

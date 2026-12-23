@@ -3621,7 +3621,21 @@
       "KWF_O11Y_INTAKE_TOKEN",
       "KWF_SENTRY_INTAKE_SECRET"
     ],
-    "scopes": []
+    "scopes": [],
+    "dynamic": [
+      {
+        "grant": "github-app-token",
+        "installation": "kilo-kwf-gh-runner",
+        "repositories": [
+          "Kilo-Org/cloud"
+        ],
+        "permissions": {
+          "actions": "write",
+          "organization_self_hosted_runners": "write"
+        },
+        "maxPerHour": 120
+      }
+    ]
   },
   "latency-ingest.yaml": {
     "workload": "latency-ingest",

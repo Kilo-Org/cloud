@@ -8,6 +8,7 @@ import {
   type OrgsDirectory,
   type SsoAuthority,
 } from '../../src/sso-authority/ports';
+import { issueGrantTicket, issueScopedGrantTicket } from '../../src/tickets/issue';
 import {
   identityStoreTickets,
   ticketAccess,
@@ -696,6 +697,64 @@ describe('ticket store connection lifecycle', () => {
     expect(orgs).not.toHaveBeenCalled();
     expect(sso).not.toHaveBeenCalled();
   });
+
+  it.each<{
+    name: string;
+    run: (tickets: TicketStore) => Promise<{ outcome: string }>;
+  }>([
+    { name: 'issue', run: tickets => tickets.issue(ticketInput()) },
+    { name: 'issueForScope', run: tickets => tickets.issueForScope(scopedInput()) },
+  ])('forwards the refresh-grant lock timeout to BEGIN for $name', async ({ run }) => {
+    const orgs = vi.fn<OrgsDirectory>(async () => orgListOk());
+    const sso = vi.fn<SsoAuthority>();
+    const { context, promises } = collector();
+    const access = ticketAccess(CONNECTION_STRING, context, { orgs, sso });
+
+    await expect(access(run)).resolves.toMatchObject({ outcome: 'issued' });
+    await Promise.all(promises);
+
+    const begin = queries.find(query => query.text.toLowerCase().startsWith('begin'));
+    expect(begin?.text).toContain("SET LOCAL lock_timeout = '500ms'");
+    expect(begin?.text).not.toContain("SET LOCAL lock_timeout = '1s'");
+  });
+
+  it.each<{
+    name: string;
+    run: (tickets: TicketStore) => Promise<{ outcome: string }>;
+    issue: typeof issueGrantTicket | typeof issueScopedGrantTicket;
+  }>([
+    { name: 'issue', run: tickets => tickets.issue(ticketInput()), issue: issueGrantTicket },
+    {
+      name: 'issueForScope',
+      run: tickets => tickets.issueForScope(scopedInput()),
+      issue: issueScopedGrantTicket,
+    },
+  ])(
+    'forwards enforce personal-domain SSO mode while releasing before authority lookups for $name',
+    async ({ run, issue }) => {
+      const { samples, record } = activeRecorder();
+      presented = { ...presented, orgId: null, primaryEmail: TEST_EMAIL };
+      vi.mocked(issue).mockClear();
+      const orgs = vi.fn<OrgsDirectory>();
+      const sso = vi.fn<SsoAuthority>(async () => {
+        record();
+        return ssoOk();
+      });
+      const { context, promises } = collector();
+      const access = ticketAccess(CONNECTION_STRING, context, { orgs, sso }, 'enforce');
+
+      await expect(access(run)).resolves.toMatchObject({ outcome: 'issued' });
+      await Promise.all(promises);
+
+      expect(sso).toHaveBeenCalled();
+      expect(samples.length).toBeGreaterThan(0);
+      expect(Math.max(...samples)).toBe(0);
+      expect(vi.mocked(issue)).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(issue).mock.calls[0]?.[3]).toMatchObject({ mode: 'enforce' });
+      expect(connectedIds).toEqual([1, 2]);
+      expect(activeClients.size).toBe(0);
+    }
+  );
 
   it('never releases for no-HTTP paths and accepts the optional release callback', async () => {
     const release = vi.fn();

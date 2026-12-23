@@ -44,10 +44,11 @@ on:
   push:
     branches: [main]
 
-# New commits to the same PR supersede in-progress runs; a main push must not
-# be cancelled mid-Vectorize-upsert.
+# New commits to the same PR supersede in-progress runs; main pushes get unique
+# run groups so high merge throughput never drops queued pushes as cancelled,
+# while catalog-index-sts serializes Vectorize upserts at the job level.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -573,6 +574,9 @@ jobs:
     name: catalog Vectorize index (main)
     needs: catalog-merge
     if: needs.catalog-merge.outputs.catalog == 'true'
+    concurrency:
+      group: kilo-mcp-catalog-index-main
+      cancel-in-progress: false
     runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 10
     # The policy binds this GitHub environment, which admits main only.
@@ -639,12 +643,13 @@ jobs:
             execFileSync(
               'git',
               [
+                '-c',
+                'gc.auto=0',
                 'fetch',
                 'origin',
                 '--no-tags',
                 '--no-write-fetch-head',
                 '--recurse-submodules=no',
-                '--filter=blob:none',
                 '--stdin',
               ],
               { input: list.map(blob => `${blob}\n`).join('') }

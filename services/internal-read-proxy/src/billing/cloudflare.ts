@@ -14,6 +14,12 @@ import {
   readBoundedResponse,
   redactSensitive,
 } from '../upstream';
+import {
+  BILLING_RESULT_CACHE_MAX_BYTES,
+  BILLING_RESULT_CACHE_MAX_ENTRIES,
+  BILLING_RESULT_CACHE_TTL_MS,
+  BillingResultCache,
+} from './cache';
 
 export const CF_ACCOUNT_ID = 'e115e769bcdd4c3d66af59d3332cb394';
 const CF_GRAPHQL_URL = 'https://api.cloudflare.com/client/v4/graphql';
@@ -22,6 +28,16 @@ const MAX_UPSTREAM_BYTES = 4 * 1024 * 1024;
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const TIMEOUT_MS = 20_000;
 const DECODER = new TextDecoder();
+
+const cloudflareBillingCache = new BillingResultCache({
+  ttlMs: BILLING_RESULT_CACHE_TTL_MS,
+  maxEntries: BILLING_RESULT_CACHE_MAX_ENTRIES,
+  maxBytes: BILLING_RESULT_CACHE_MAX_BYTES,
+});
+
+export function invalidateCloudflareBillingCache(key?: string): void {
+  cloudflareBillingCache.invalidate(key);
+}
 
 function nextDayIso(dateStr: string): string {
   const ms = Date.parse(`${dateStr}T00:00:00.000Z`);
@@ -378,13 +394,19 @@ export async function executeCloudflareBilling(args: {
   hardDeadlineMs: number;
 }): Promise<RouteExecutionOutput> {
   const startedAtMs = Date.now();
+  const { kind } = args.body;
+  const billableWindow =
+    kind === 'billable' ? billableWindowFor(args.body.startDate, args.body.endDate) : undefined;
+  const cacheKey =
+    billableWindow !== undefined
+      ? `billable:${billableWindow.from}:${billableWindow.to}`
+      : `${kind}:${args.body.startDate}:${args.body.endDate}`;
+  const cached = cloudflareBillingCache.get(cacheKey, startedAtMs);
+  if (cached !== undefined) return cached;
   const timeoutMs = Math.min(TIMEOUT_MS, args.hardDeadlineMs - startedAtMs - 1);
   if (timeoutMs <= 0) return encodeRouteOutput({ status: 'timeout' }, MAX_RESPONSE_BYTES);
   const deadlineMs = startedAtMs + timeoutMs;
   return await withTimeoutSignal(timeoutMs, async signal => {
-    const { kind } = args.body;
-    const billableWindow =
-      kind === 'billable' ? billableWindowFor(args.body.startDate, args.body.endDate) : undefined;
     const url =
       billableWindow !== undefined
         ? `${CF_BILLABLE_USAGE_URL}?from=${encodeURIComponent(billableWindow.from)}&to=${encodeURIComponent(billableWindow.to)}`
@@ -477,7 +499,11 @@ export async function executeCloudflareBilling(args: {
         truncated,
         durationMs: Math.max(0, Date.now() - startedAtMs),
       };
-      return encodeRouteOutput(result, MAX_RESPONSE_BYTES);
+      const output = encodeRouteOutput(result, MAX_RESPONSE_BYTES);
+      if (output.status === 'ok') {
+        cloudflareBillingCache.set(cacheKey, output);
+      }
+      return output;
     }
 
     const envelope = GraphqlEnvelopeSchema.safeParse(parsedJson);
@@ -511,6 +537,10 @@ export async function executeCloudflareBilling(args: {
       truncated,
       durationMs: Math.max(0, Date.now() - startedAtMs),
     };
-    return encodeRouteOutput(result, MAX_RESPONSE_BYTES);
+    const output = encodeRouteOutput(result, MAX_RESPONSE_BYTES);
+    if (output.status === 'ok') {
+      cloudflareBillingCache.set(cacheKey, output);
+    }
+    return output;
   });
 }

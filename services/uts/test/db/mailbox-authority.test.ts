@@ -1375,16 +1375,14 @@ it.each(['primary', 'method'])(
   async ownership => {
     const active = snapshot();
     const target = ownership === 'primary' ? active.primary_email : `extra-${active.primary_email}`;
-    if (ownership === 'method') {
-      active.verified_identities.push({
-        provider: 'google',
-        provider_subject: `google-${randomUUID()}`,
-        verified_email: target,
-        workos_connection_id: null,
-        linked_at: '2025-01-02T03:04:05Z',
-      });
-    }
     expect(await receive(active)).toEqual({ outcome: 'imported' });
+    if (ownership === 'method') {
+      await owner.query(
+        `INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject, verified_email, added_at)
+         VALUES ($1, 'email', $2, $3, '2025-01-02T03:04:05Z')`,
+        [active.app_user_id, target, target]
+      );
+    }
     const subject = snapshot().app_user_id;
     const operationId = randomUUID();
     expect(
@@ -1589,8 +1587,8 @@ it('quarantines an unconfirmed changed mailbox move when only old and destinatio
   expect(await receive(fixture)).toEqual({ outcome: 'imported' });
   await owner.query(
     `INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject, verified_email, added_at)
-     VALUES ($1, 'email', $2, $2, '2025-01-02T03:04:05Z')`,
-    [fixture.app_user_id, newEmail]
+     VALUES ($1, 'email', $2, $3, '2025-01-02T03:04:05Z')`,
+    [fixture.app_user_id, newEmail, newEmail]
   );
 
   const result = await subjects.syncPrimaryEmail({

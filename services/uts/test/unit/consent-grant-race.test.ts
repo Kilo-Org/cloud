@@ -184,11 +184,16 @@ class FaultStub {
     this.releaseConcurrent = undefined;
     release?.();
 
+    const usableConsentId =
+      existingConsentId !== null &&
+      this.existingRequiresReview &&
+      text.includes('AND NOT requires_review')
+        ? null
+        : existingConsentId;
     return {
       session_active: sessionActive,
       client_active: clientActive,
-      existing_consent_id: existingConsentId,
-      existing_requires_review: existingConsentId === null ? null : this.existingRequiresReview,
+      existing_consent_id: usableConsentId,
       recent,
       passkey,
     };
@@ -381,7 +386,7 @@ describe('consent grant concurrent revocation races', () => {
     });
   }
 
-  it('enforces Tier B and updates existing active consent in place when requiresReview or existing requires_review is true', async () => {
+  it('excludes requires_review rows from existing_consent, enforces Tier B, and inserts append-only rows', async () => {
     // 1. Existing requires_review consent cannot bypass Tier B on a later request without recent sign-in.
     const gated = new FaultStub(900);
     gated.state.consents.set('existing-consent', { status: 'active' });
@@ -402,9 +407,10 @@ describe('consent grant concurrent revocation races', () => {
     );
     gatedTx.commit();
     expect(refused).toEqual({ outcome: 'gate_required' });
+    expect(gated.lastCombinedSql).toContain('AND NOT requires_review');
 
-    // 2. Approving a requiresReview request with an existing active consent updates it in place
-    // after passing Tier B, avoiding unique_violation on third_party_consents_active_resources_key.
+    // 2. Approving a requiresReview request with an existing reusable consent enforces Tier B and
+    // inserts a fresh append-only consent row without mutating the existing row.
     const stub = new FaultStub(910);
     stub.state.consents.set('existing-consent', { status: 'active' });
     const grant = stub.createGrantTx();
@@ -422,9 +428,12 @@ describe('consent grant concurrent revocation races', () => {
     );
     grant.commit();
 
-    expect(stub.lastCombinedSql).toContain('existing_requires_review');
-    expect(stub.lastWriteSql).toContain('UPDATE "uts"."third_party_consents"');
-    expect(result).toEqual({ outcome: 'granted', consentId: 'existing-consent' });
-    expect(stub.activeConsents()).toHaveLength(1);
+    expect(stub.lastCombinedSql).toContain('AND NOT requires_review');
+    expect(stub.lastWriteSql).toContain('INSERT INTO "uts"."third_party_consents"');
+    expect(result.outcome).toBe('granted');
+    if (result.outcome === 'granted') {
+      expect(result.consentId).not.toBe('existing-consent');
+    }
+    expect(stub.activeConsents()).toHaveLength(2);
   });
 });

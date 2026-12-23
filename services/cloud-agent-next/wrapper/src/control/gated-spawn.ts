@@ -8,7 +8,7 @@ import {
 import type { Writable } from 'node:stream';
 import { EXECUTION_RESERVED_ENV_VAR_PREFIXES } from '../../../src/shared/runtime-environment.js';
 
-const GATE_SCRIPT = 'IFS= read -r start && [ "$start" = start ] && exec -- "$@"';
+const GATE_SCRIPT = 'IFS= read -r start && [ "$start" = start ] && exec "$@"';
 const POST_GATE_ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 export type GatedSpawnOptions = SpawnOptions & {
@@ -108,9 +108,7 @@ export function spawnGated(
   const { postGateEnv, ...spawnOptions } = options;
   const assignments = formatPostGateEnvAssignments(postGateEnv);
   const execArgs =
-    assignments.length > 0
-      ? ['/usr/bin/env', '--', ...assignments, command, ...args]
-      : [command, ...args];
+    assignments.length > 0 ? ['/usr/bin/env', ...assignments, command, ...args] : [command, ...args];
   return spawn('/bin/sh', ['-c', GATE_SCRIPT, 'kilo-owned', ...execArgs], {
     ...spawnOptions,
     shell: false,

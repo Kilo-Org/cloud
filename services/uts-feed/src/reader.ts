@@ -9,6 +9,7 @@ import type {
 import {
   FEED_SHARD_COUNT,
   FeedListHashSchema,
+  LATENCY_INGEST_SERVICE_NAME,
   UTS_FEED_READ_SCOPE,
   UTS_FEED_WIDGET_SCOPE,
   WidgetGrantRevocationsSchema,
@@ -76,7 +77,7 @@ const PRODUCTION_READERS: Record<string, true> = {
   'event-service': true,
   'git-token-service': true,
   'kilo-chat': true,
-  'latency-ingest': true,
+  [LATENCY_INGEST_SERVICE_NAME]: true,
   'kilo-mcp': true,
   notifications: true,
   'session-ingest': true,

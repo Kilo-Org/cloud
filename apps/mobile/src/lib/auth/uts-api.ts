@@ -6,6 +6,7 @@ import {
   KILO_GATEWAY_AUDIENCE,
   KILO_MCP_AUDIENCE,
   KILO_MCP_CATALOG_INVOKE_SCOPE,
+  LATENCY_INGEST_AUDIENCE,
   resourceOriginOf,
 } from '@kilocode/uts-contracts';
 
@@ -56,7 +57,7 @@ export function kiloMcpAccessToken(epoch = currentAuthEpoch()): Promise<string> 
  * Worker verifies this scope, so a Kilo API identity token would be refused.
  */
 export function latencyIngestAccessToken(epoch = currentAuthEpoch()): Promise<string> {
-  return mobileAccessToken(LATENCY_INGEST_SCOPE, originOf('latency-ingest'), epoch);
+  return mobileAccessToken(LATENCY_INGEST_SCOPE, originOf(LATENCY_INGEST_AUDIENCE), epoch);
 }
 
 /**

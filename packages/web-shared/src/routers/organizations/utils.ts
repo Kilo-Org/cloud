@@ -894,13 +894,14 @@ export async function getOrganizationsAccessRoles(
 /**
  * Batched access check over {@link getOrganizationsAccessRoles}: throws
  * `UNAUTHORIZED` unless every requested organization carries one of the allowed
- * roles. It consults no support grant, as that helper documents.
+ * roles, and returns the canonical role map on success. It consults no support
+ * grant, as that helper documents.
  */
-export async function ensureOrganizationsAccess(
+export async function ensureOrganizationsAccessWithRoles(
   ctx: TRPCContext,
   organizationIds: Organization['id'][],
   roles?: readonly OrganizationRole[]
-): Promise<void> {
+): Promise<Map<string, OrganizationRole>> {
   // One canonical UUID spelling drives the tenant check, the role map and the SSO policy, so the
   // same organization arrives as one id however the caller spelled it.
   const uniqueIds = [...new Set(organizationIds.map(id => id.toLowerCase()))];
@@ -923,6 +924,15 @@ export async function ensureOrganizationsAccess(
     }
   }
   await assertOrganizationsSso(ctx, uniqueIds);
+  return accessByOrg;
+}
+
+export async function ensureOrganizationsAccess(
+  ctx: TRPCContext,
+  organizationIds: Organization['id'][],
+  roles?: readonly OrganizationRole[]
+): Promise<void> {
+  await ensureOrganizationsAccessWithRoles(ctx, organizationIds, roles);
 }
 
 /**

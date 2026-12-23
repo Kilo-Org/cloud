@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 
 import {
   auto_routing_usage_hourly_hours,
@@ -1035,6 +1035,30 @@ describe('scopes', () => {
     await expect(taskRows({}, other)).resolves.toEqual({
       rows: [['unknown', 'unknown', 64, 0]],
       reconciles: true,
+    });
+  });
+
+  test('an org admin resolves only their own user label', async () => {
+    await db
+      .update(organization_memberships)
+      .set({ role: 'admin' })
+      .where(
+        and(
+          eq(organization_memberships.organization_id, orgA.id),
+          eq(organization_memberships.kilo_user_id, other.id)
+        )
+      );
+    const { breakdown } = await callerFor(other).getBreakdown({
+      ...baseInput,
+      organizationId: orgA.id,
+      viewAs: 'org-wide',
+      dimension: 'user',
+      metric: 'requests',
+      limit: 100,
+    });
+    expect(Object.fromEntries(breakdown.map(item => [item.key, item.label]))).toEqual({
+      [other.id]: other.google_user_email,
+      [user.id]: user.id,
     });
   });
 

@@ -369,8 +369,9 @@ export async function resolveUserBreakdownLabels({
   const organizationIds = scopeOrganizationIds(filters);
   if (keys.length === 0 || !organizationIds) return labelsByKey;
 
-  const multiOrg = Boolean(filters.organizationIds && filters.organizationIds.length > 0);
-  const canSeeAllMembers = multiOrg || filters.viewAs !== 'self';
+  // Only owner/billing_manager callers may resolve other members; everyone
+  // else resolves only their own id, matching `resolveOrgUsers`.
+  const canSeeAllMembers = plan.canSeeAllMemberLabels;
   // Self view resolves only the caller, and never resolves legacy aliases.
   const allowedIds = canSeeAllMembers ? keys : keys.filter(id => id === userId);
   if (allowedIds.length === 0) return labelsByKey;

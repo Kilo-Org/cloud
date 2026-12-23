@@ -6,7 +6,7 @@ import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import {
   assertSignedOrganizationScope,
   ensureOrganizationAccess,
-  ensureOrganizationsAccess,
+  ensureOrganizationsAccessWithRoles,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { loadEffectiveMembershipRowsForUser } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import {
@@ -57,6 +57,18 @@ export async function ensureScopeAccess(
   ctx: TRPCContext,
   filters: UsageAnalyticsFilters
 ): Promise<void> {
+  await authorizeScopeAccess(ctx, filters);
+}
+
+/**
+ * Authorizes a scope and reports whether its caller may see the display
+ * labels of every member in it. Only owner/billing_manager callers may resolve
+ * other members' names/emails; everyone else is limited to their own labels.
+ */
+async function authorizeScopeAccess(
+  ctx: TRPCContext,
+  filters: UsageAnalyticsFilters
+): Promise<boolean> {
   // The account-wide scope names no organization, and a credential bound to one acts only in
   // it. A named scope is decided by the organization checks below.
   if (!filters.organizationId && (filters.organizationIds?.length ?? 0) === 0) {
@@ -78,13 +90,21 @@ export async function ensureScopeAccess(
   // Batched into a fixed number of queries so a large org list cannot fan out
   // into one authorization query per id.
   if (filters.organizationIds && filters.organizationIds.length > 0) {
-    await ensureOrganizationsAccess(ctx, filters.organizationIds, ORGANIZATION_BILLING_ROLES);
-    return;
+    const accessByOrg = await ensureOrganizationsAccessWithRoles(
+      ctx,
+      filters.organizationIds,
+      ORGANIZATION_BILLING_ROLES
+    );
+    const organizationIds = [...new Set(filters.organizationIds.map(id => id.toLowerCase()))];
+    return organizationIds.every(orgId => {
+      const role = accessByOrg.get(orgId);
+      return role === 'owner' || role === 'billing_manager';
+    });
   }
 
   if (filters.organizationId) {
     const requiredRoles = filters.viewAs === 'org-wide' ? ORGANIZATION_BILLING_ROLES : undefined;
-    await ensureOrganizationAccess(ctx, filters.organizationId, requiredRoles);
+    const role = await ensureOrganizationAccess(ctx, filters.organizationId, requiredRoles);
 
     if (filters.viewAs === 'self') {
       const allUserFilterValues = [...(filters.userIds ?? []), ...(filters.excludedUserIds ?? [])];
@@ -94,8 +114,9 @@ export async function ensureScopeAccess(
           message: 'Self-scope analytics can only filter to own user.',
         });
       }
+      return false;
     }
-    return;
+    return role === 'owner' || role === 'billing_manager';
   }
 
   const allUserFilterValues = [...(filters.userIds ?? []), ...(filters.excludedUserIds ?? [])];
@@ -105,6 +126,7 @@ export async function ensureScopeAccess(
       message: 'Personal analytics can only filter to own user.',
     });
   }
+  return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -162,7 +184,7 @@ export async function isSalesDemoScope(organizationIds: string[]): Promise<boole
  * denial even when the lookup fails first.
  */
 export async function alongsideAccess<T>(
-  access: Promise<void>,
+  access: Promise<unknown>,
   lookup: Promise<T> | T
 ): Promise<T> {
   const settled = Promise.resolve(lookup).then(
@@ -234,8 +256,18 @@ export type UsagePlan =
       builtEnd: string;
       /** The caller's admitted organizations for personal `include-orgs` reads. */
       accessibleOrganizationIds?: string[];
+      /**
+       * Whether the caller may resolve display labels for every member in scope.
+       * Only owner/billing_manager callers may; everyone else sees only their own.
+       */
+      canSeeAllMemberLabels: boolean;
     }
-  | { mode: 'live'; window: HourWindow; organizationIds: string[] };
+  | {
+      mode: 'live';
+      window: HourWindow;
+      organizationIds: string[];
+      canSeeAllMemberLabels: boolean;
+    };
 
 /** The caller's verified SSO provenance, as the SSO policy admits it. */
 function ssoProof(ctx: TRPCContext): SsoProof {
@@ -315,21 +347,24 @@ export async function authorizeAndPlan(
   const organizationIds = scopeOrganizationIds(filters);
   const includeAccessibleOrganizations =
     !organizationIds && filters.personalScope === 'include-orgs';
+  let canSeeAllMemberLabels = false;
   let salesDemo = false;
   let accessibleOrganizationIds: string[] | undefined;
   if (includeAccessibleOrganizations) {
     // Deny a mismatched credential before resolving memberships or SSO policies.
-    await ensureScopeAccess(ctx, filters);
+    canSeeAllMemberLabels = await authorizeScopeAccess(ctx, filters);
     accessibleOrganizationIds = await resolveAccessibleOrganizationIds(ctx);
   } else {
+    const access = authorizeScopeAccess(ctx, filters);
     salesDemo = await alongsideAccess(
-      ensureScopeAccess(ctx, filters),
+      access,
       organizationIds ? isSalesDemoScope(organizationIds) : false
     );
+    canSeeAllMemberLabels = await access;
   }
   if (organizationIds && salesDemo) {
     const window = resolveHourWindow(filters, liveUsageCoverage(Date.now()));
-    return window && { mode: 'live', window, organizationIds };
+    return window && { mode: 'live', window, organizationIds, canSeeAllMemberLabels };
   }
   let { coverage, builtEnd } = await readableCoverage();
   if (!filters.allowPartialHistory && startsBeforeCoverage(filters, coverage)) {
@@ -364,6 +399,7 @@ export async function authorizeAndPlan(
       mode: 'rollup',
       window,
       builtEnd,
+      canSeeAllMemberLabels,
       ...(accessibleOrganizationIds !== undefined && { accessibleOrganizationIds }),
     }
   );

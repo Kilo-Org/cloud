@@ -1631,6 +1631,57 @@ describe('breakdown user labels', () => {
     expect(multiOrgLabels).toEqual(labels);
   });
 
+  test('limits member labels to owner and billing_manager callers', async () => {
+    const orgA = await createTestOrganization('Labels A', user.id, 0);
+    const orgB = await createTestOrganization('Labels B', user.id, 0);
+    const admin = await insertTestUserAndGoogleAuth({
+      google_user_email: 'admin@example.test',
+      google_user_name: 'Admin Name',
+    });
+    const member = await insertTestUserAndGoogleAuth({
+      google_user_email: 'member@example.test',
+      google_user_name: 'Member Name',
+    });
+    await db.insert(organization_memberships).values([
+      { organization_id: orgA.id, kilo_user_id: admin.id, role: 'admin' },
+      { organization_id: orgB.id, kilo_user_id: admin.id, role: 'admin' },
+      { organization_id: orgA.id, kilo_user_id: member.id, role: 'member' },
+      { organization_id: orgB.id, kilo_user_id: member.id, role: 'member' },
+    ]);
+    await recordOrgUsage(admin, orgA);
+    await recordOrgUsage(member, orgA);
+    await recordOrgUsage(admin, orgB);
+    await recordOrgUsage(member, orgB);
+
+    const allLabels = {
+      [admin.id]: 'admin@example.test',
+      [member.id]: 'member@example.test',
+    };
+    await expect(labelsFor({ organizationId: orgA.id, viewAs: 'org-wide' })).resolves.toEqual(
+      allLabels
+    );
+    await expect(labelsFor({ organizationIds: [orgA.id, orgB.id] })).resolves.toEqual(allLabels);
+
+    // An org admin may read org-wide usage but resolves only their own label.
+    const ownLabel = { [admin.id]: 'admin@example.test', [member.id]: member.id };
+    await expect(
+      labelsFor({ organizationId: orgA.id, viewAs: 'org-wide' }, admin)
+    ).resolves.toEqual(ownLabel);
+    await expect(labelsFor({ organizationIds: [orgA.id, orgB.id] }, admin)).resolves.toEqual(
+      ownLabel
+    );
+
+    await db.insert(organization_memberships).values({
+      organization_id: orgA.id,
+      kilo_user_id: other.id,
+      role: 'billing_manager',
+    });
+    await recordOrgUsage(other, orgA);
+    await expect(
+      labelsFor({ organizationId: orgA.id, viewAs: 'org-wide' }, other)
+    ).resolves.toEqual({ ...allLabels, [other.id]: other.google_user_email });
+  });
+
   test('keeps raw keys for former members of a soft-deleted parent and self view', async () => {
     const parent = await createTestOrganization('Deleted parent', user.id, 0);
     const child = await createChildOrganization('Child', parent.id);

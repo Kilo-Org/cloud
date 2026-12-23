@@ -11,6 +11,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { Info, TriangleAlert } from 'lucide-react';
 import type {
   ModelRow,
@@ -23,6 +24,7 @@ import {
   RouteRequirements,
   ZDR_DESCRIPTION,
 } from '@/components/organizations/providers-and-models/PolicyPills';
+import { ModelFamilyIcon } from '@/components/organizations/providers-and-models/ModelFamilyIcon';
 import { PendingModelNotice } from '@/components/organizations/providers-and-models/PendingModelNotice';
 import {
   KILO_BYOK_ONLY_OFFERING_DESCRIPTION,
@@ -31,6 +33,32 @@ import {
 } from '@/components/organizations/providers-and-models/kilo-byok-only-offerings';
 
 const NO_PROVIDERS: ReadonlySet<string> = new Set();
+
+function ProviderGrants({ names }: { names: readonly string[] }) {
+  return (
+    <span className="inline-flex max-w-full items-center gap-1 align-bottom">
+      <span className="truncate" title={names[0]}>
+        {names[0]}
+      </span>
+      {names.length > 1 && (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <span
+              tabIndex={0}
+              role="img"
+              aria-label={`+${names.length - 1}: also granted by ${names.slice(1).join(', ')}`}
+              className="text-muted-foreground focus-visible:ring-ring shrink-0 cursor-help rounded-xs focus-visible:ring-2"
+            >
+              +{names.length - 1}
+            </span>
+          </TooltipTrigger>
+          {/* Above the group policy drawer. */}
+          <TooltipContent className="z-[90] max-w-xs">{names.join(', ')}</TooltipContent>
+        </Tooltip>
+      )}
+    </span>
+  );
+}
 
 export function ModelsTab({
   isLoading,
@@ -47,6 +75,7 @@ export function ModelsTab({
   isKiloByokOnlyOffering = NO_KILO_BYOK_ONLY_OFFERINGS,
   filteredModelRows,
   routePolicyByModelId,
+  providerGrantsByModelId,
   showOpenRouterRequired = false,
   onToggleModelAllowed,
   onSetModelsAllowed,
@@ -71,6 +100,8 @@ export function ModelsTab({
   filteredModelRows: ReadonlyArray<ModelRow>;
   /** Models with an enabled provider. Omit to hide the privacy columns. */
   routePolicyByModelId?: ReadonlyMap<string, ModelRoutePolicy>;
+  /** Names of the enabled providers that grant each model on their own. Omit to hide the column. */
+  providerGrantsByModelId?: ReadonlyMap<string, readonly string[]>;
   showOpenRouterRequired?: boolean;
   onToggleModelAllowed: (modelId: string, nextAllowed: boolean) => void;
   onSetModelsAllowed: (modelIds: string[], nextAllowed: boolean) => void;
@@ -81,12 +112,19 @@ export function ModelsTab({
 }) {
   const id = useId();
   const showEnabledProviders = scope === 'organization';
-  const modelsToEnable = filteredModelRows
-    .filter(row => !row.unavailableReason && !allowedModelIds.has(row.modelId))
-    .map(row => row.modelId);
+  // "Show enabled only" also lists models granted by a provider, which are enabled already.
+  const modelsToEnable = enabledOnly
+    ? []
+    : filteredModelRows
+        .filter(row => !row.unavailableReason && !allowedModelIds.has(row.modelId))
+        .map(row => row.modelId);
   const modelsToDisable = filteredModelRows
     .filter(row => allowedModelIds.has(row.modelId) || pendingAutoEnable?.has(row.modelId))
     .map(row => row.modelId);
+
+  const onlyProviderGrantedCount = providerGrantsByModelId
+    ? [...providerGrantsByModelId.keys()].filter(modelId => !allowedModelIds.has(modelId)).length
+    : 0;
 
   return (
     <div className="flex flex-col gap-y-4">
@@ -94,7 +132,7 @@ export function ModelsTab({
         <p>
           {scope === 'organization'
             ? `Disable specific models for organization members. ${newModelsDisabledByDefault ? 'New models are disabled by default, as set on the Advanced policies tab.' : 'New models from enabled providers are enabled by default.'} A group policy in "Specific models and providers" mode gives its own members the models and providers it selects.`
-            : 'Grant specific models in addition to the organization default access.'}
+            : 'An enabled model can use any provider, including providers the organization disabled.'}
         </p>
         {routePolicyByModelId && <ListPrivacyDescription list="models" />}
       </div>
@@ -109,7 +147,10 @@ export function ModelsTab({
             <div className="bg-muted/50 flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3">
               <div className="text-sm font-medium">Models</div>
               <div className="text-muted-foreground text-xs">
-                {allowedModelIds.size} enabled • {filteredModelRows.length} shown
+                {allowedModelIds.size} enabled •{' '}
+                {onlyProviderGrantedCount > 0 &&
+                  `${onlyProviderGrantedCount} more granted by providers • `}
+                {filteredModelRows.length} shown
               </div>
             </div>
 
@@ -176,6 +217,11 @@ export function ModelsTab({
                         Enabled
                       </TableHead>
                     )}
+                    {providerGrantsByModelId && (
+                      <TableHead scope="col" className="hidden w-48 pl-6 @2xl:table-cell">
+                        Granted by provider
+                      </TableHead>
+                    )}
                     {showDetails && (
                       <TableHead scope="col" className="w-14">
                         <span className="sr-only">Details</span>
@@ -202,6 +248,7 @@ export function ModelsTab({
                     const noEnabledProviders =
                       showEnabledProviders && checked && enabledProviderCount === 0;
                     const routePolicy = routePolicyByModelId?.get(row.modelId);
+                    const providerGrants = providerGrantsByModelId?.get(row.modelId);
                     const unavailable = Boolean(row.unavailableReason);
                     return (
                       <TableRow key={row.modelId}>
@@ -218,12 +265,18 @@ export function ModelsTab({
                         </TableCell>
                         <TableCell>
                           <div className="flex items-center gap-2">
-                            <label htmlFor={checkboxId} className="min-w-0 flex-1 cursor-pointer">
-                              <span className="block truncate text-sm font-medium">
-                                {row.modelName}
-                              </span>
-                              <span className="text-muted-foreground block truncate text-xs">
-                                {row.modelId}
+                            <label
+                              htmlFor={checkboxId}
+                              className="flex min-w-0 flex-1 cursor-pointer items-center gap-2"
+                            >
+                              <ModelFamilyIcon modelId={row.modelId} />
+                              <span className="min-w-0">
+                                <span className="block truncate text-sm font-medium">
+                                  {row.modelName}
+                                </span>
+                                <span className="text-muted-foreground block truncate text-xs">
+                                  {row.modelId}
+                                </span>
                               </span>
                             </label>
                             {showEnabledProviders && checked ? (
@@ -259,6 +312,12 @@ export function ModelsTab({
                                   </span>
                                 )}
                               </span>
+                            )}
+                            {providerGrants && (
+                              <>
+                                {' '}
+                                • Granted by <ProviderGrants names={providerGrants} />
+                              </>
                             )}
                           </div>
                           {routePolicy && (
@@ -303,6 +362,15 @@ export function ModelsTab({
                               </span>
                             ) : checked ? (
                               enabledProviderCount
+                            ) : (
+                              <span className="text-muted-foreground">—</span>
+                            )}
+                          </TableCell>
+                        )}
+                        {providerGrantsByModelId && (
+                          <TableCell className="hidden truncate pl-6 @2xl:table-cell">
+                            {providerGrants ? (
+                              <ProviderGrants names={providerGrants} />
                             ) : (
                               <span className="text-muted-foreground">—</span>
                             )}

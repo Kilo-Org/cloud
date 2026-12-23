@@ -7,6 +7,7 @@ import {
   cancelCodingPlanSubscription,
   getAvailableCodingPlanIds,
   getKeyInventoryCounts,
+  reassignSubscriptionCredential,
   requestCodingPlanAvailabilityNotification,
   subscribeToCodingPlan,
   terminateCodingPlanImmediately,
@@ -900,6 +901,8 @@ describe('coding plans', () => {
 
     expect(second.subscriptionId).not.toBe(first.subscriptionId);
     expect(terminatedCredential.status).toBe('revocation_pending');
+    expect(terminatedCredential.assigned_to_user_id).toBeNull();
+    expect(terminatedCredential.assigned_at).toBeNull();
     const subscriptions = await db
       .select()
       .from(coding_plan_subscriptions)
@@ -1052,6 +1055,8 @@ describe('coding plans', () => {
     expect(credential.status).toBe('revocation_pending');
     expect(credential.upstream_plan_id).toBe('byteplus-revoke-plan');
     expect(credential.encrypted_api_key_envelope).toBeNull();
+    expect(credential.assigned_to_user_id).toBeNull();
+    expect(credential.assigned_at).toBeNull();
 
     await markCredentialManuallyRevoked(subscription.key_inventory_id!);
     [credential] = await db
@@ -1062,6 +1067,8 @@ describe('coding plans', () => {
     expect(credential.status).toBe('revoked');
     expect(credential.upstream_plan_id).toBe('byteplus-revoke-plan');
     expect(credential.encrypted_api_key_envelope).toBeNull();
+    expect(credential.assigned_to_user_id).toBeNull();
+    expect(credential.assigned_at).toBeNull();
     expect(credential.revocation_attempt_count).toBe(1);
   });
 
@@ -1288,6 +1295,8 @@ describe('coding plans', () => {
     expect(credential.status).toBe('revocation_failed');
     expect(credential.upstream_plan_id).toEqual(expect.any(String));
     expect(credential.encrypted_api_key_envelope).toBeNull();
+    expect(credential.assigned_to_user_id).toBeNull();
+    expect(credential.assigned_at).toBeNull();
     expect(credential.revocation_attempt_count).toBe(1);
     expect(credential.last_revocation_error).toContain('api_key=[redacted]');
 
@@ -1298,5 +1307,32 @@ describe('coding plans', () => {
       .where(eq(coding_plan_key_inventory.id, subscription.key_inventory_id!));
     expect(credential.status).toBe('revocation_pending');
     expect(credential.last_revocation_error).toBeNull();
+    expect(credential.assigned_to_user_id).toBeNull();
+    expect(credential.assigned_at).toBeNull();
+  });
+
+  it('clears assignment fields when reassigning a subscription credential', async () => {
+    const user = await createUserWithBalance(COST_MICRODOLLARS);
+    await seedInventoryKey('reassign-old-key', BYTEPLUS_PLAN_ID, BYTEPLUS_PROVIDER_ID);
+    await seedInventoryKey('reassign-new-key', BYTEPLUS_PLAN_ID, BYTEPLUS_PROVIDER_ID);
+    const activation = await subscribeToCodingPlan(user.id, BYTEPLUS_PLAN_ID, 'reassign-owner');
+    const [subscription] = await db
+      .select()
+      .from(coding_plan_subscriptions)
+      .where(eq(coding_plan_subscriptions.id, activation.subscriptionId));
+
+    const reassigned = await reassignSubscriptionCredential(
+      activation.subscriptionId,
+      ADMIN_USER_ID
+    );
+    const [vacated] = await db
+      .select()
+      .from(coding_plan_key_inventory)
+      .where(eq(coding_plan_key_inventory.id, subscription.key_inventory_id!));
+
+    expect(reassigned.inventoryKeyId).not.toBe(subscription.key_inventory_id);
+    expect(vacated.status).toBe('revocation_pending');
+    expect(vacated.assigned_to_user_id).toBeNull();
+    expect(vacated.assigned_at).toBeNull();
   });
 });

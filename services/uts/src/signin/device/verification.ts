@@ -5,6 +5,10 @@ import {
 } from '@kilocode/uts-contracts';
 import { timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
+import {
+  type BackchannelLogoutKickDeps,
+  kickBackchannelLogouts,
+} from '../../oauth/backchannel-logout-outbox';
 import { identifyClient } from '../../oauth/clients';
 import { RETRY_AFTER_SECONDS, classifyFailure } from '../../oauth/errors';
 import { readForm, type Params } from '../../oauth/params';
@@ -840,7 +844,8 @@ function deviceSignOutRetryPage(bindingValue: string): Response {
 export async function handleDeviceSignOut(
   request: Request,
   deps: SignInDeps,
-  publish: FeedPublish
+  publish: FeedPublish,
+  backchannel?: BackchannelLogoutKickDeps
 ): Promise<Response> {
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
@@ -859,9 +864,10 @@ export async function handleDeviceSignOut(
       if (binding?.status === 'present' && binding.value === (await approvalSession(cookie))) {
         verifiedBinding = binding.value;
         const hash = await sha256(cookie);
-        const { feedEntries } = await deps.signIn(store =>
+        const { feedEntries, targets } = await deps.signIn(store =>
           store.endSession(deps.config.environment, hash)
         );
+        await kickBackchannelLogouts(deps.config, targets, backchannel);
         if ((await publish(feedEntries)) === 'unpublished')
           return deviceSignOutRetryPage(verifiedBinding);
         headers.set('Set-Cookie', endSessionCookie());

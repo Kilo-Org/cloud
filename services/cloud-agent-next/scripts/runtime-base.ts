@@ -48,7 +48,12 @@ export async function runtimeBaseInputId(packageRoot: string): Promise<string> {
   );
 }
 
-export function runRuntimeTool(command: string, args: string[], cwd: string): string {
+export function runRuntimeTool(
+  command: string,
+  args: string[],
+  cwd: string,
+  options?: { includeSafeDiagnostics?: boolean }
+): string {
   const result = spawnSync(command, args, {
     cwd,
     encoding: 'utf8',
@@ -56,9 +61,25 @@ export function runRuntimeTool(command: string, args: string[], cwd: string): st
     killSignal: 'SIGKILL',
     maxBuffer: 16 * 1024 * 1024,
   });
-  // Do not include command arguments or child output in errors.
-  if (result.error || result.status !== 0)
+  // Do not include command arguments or child output in errors unless explicitly opted in for
+  // credential-free verification commands (e.g. verifyRuntimeBase docker run).
+  if (result.error || result.status !== 0) {
+    if (options?.includeSafeDiagnostics) {
+      const errorCode =
+        result.error && 'code' in result.error && typeof result.error.code === 'string'
+          ? result.error.code
+          : undefined;
+      const stderrTail = (result.stderr ?? '').trim().slice(-500);
+      const parts = [
+        `status=${String(result.status)}`,
+        ...(result.signal ? [`signal=${result.signal}`] : []),
+        ...(errorCode ? [`code=${errorCode}`] : []),
+        ...(stderrTail ? [`stderr=${stderrTail}`] : []),
+      ];
+      throw new Error(`${command} runtime publication command failed (${parts.join(', ')})`);
+    }
     throw new Error(command + ' runtime publication command failed');
+  }
   return result.stdout.trim();
 }
 
@@ -202,7 +223,8 @@ export function verifyRuntimeBase(base: RuntimeBase, packageRoot: string): void 
       '-ec',
       runtimeBaseCheckScript(),
     ],
-    packageRoot
+    packageRoot,
+    { includeSafeDiagnostics: true }
   );
 }
 

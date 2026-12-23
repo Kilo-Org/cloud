@@ -18,7 +18,11 @@ import {
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { TRPCError } from '@trpc/server';
 import { captureException } from '@sentry/nextjs';
-import { successResult, failureResult } from '@kilocode/web-shared/lib/maybe-result';
+import {
+  successResult,
+  failureResult,
+  type SuccessResult,
+} from '@kilocode/web-shared/lib/maybe-result';
 import * as z from 'zod';
 import {
   listCodeReviews,
@@ -68,7 +72,12 @@ import { describeTranscriptFailure } from '@/lib/transcript-read-failure';
 import { getBlobContent } from '@/lib/r2/cli-sessions';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { and, eq, isNull } from 'drizzle-orm';
-import { v2SnapshotToLogEntries, v1BlobToLogEntries } from '@/lib/code-reviews/session-log';
+import {
+  v2SnapshotToLogEntries,
+  v1BlobToLogEntries,
+  type SessionLogEntry,
+} from '@/lib/code-reviews/session-log';
+import { applySessionLogCursor } from '@/lib/code-reviews/session-log-cursor';
 import { codeReviewAnalyticsRouter } from './code-review-analytics-router';
 import {
   getManualCodeReviewConfigForDetail,
@@ -87,6 +96,28 @@ import { withControlPlaneReadBudget } from '@/lib/control-plane-read-budget';
  * procedure budget.
  */
 const CODE_REVIEWS_UNAVAILABLE_MESSAGE = 'Your code reviews took too long to load. Try again.';
+
+type SessionMessagesPayload = {
+  entries: SessionLogEntry[];
+  nextCursor?: string;
+  incremental?: boolean;
+  fromIndex?: number;
+};
+
+function sessionMessagesResult(
+  entries: SessionLogEntry[],
+  cursor?: string
+): SuccessResult<SessionMessagesPayload> {
+  if (!cursor && entries.length === 0) {
+    return successResult({ entries: [] });
+  }
+  const page = applySessionLogCursor(entries, cursor);
+  return successResult({
+    entries: page.entries,
+    nextCursor: page.nextCursor,
+    ...(cursor === undefined ? {} : { incremental: page.incremental, fromIndex: page.fromIndex }),
+  });
+}
 
 /**
  * The answer a person gets when the reviewer configuration refuses a retry.
@@ -816,6 +847,7 @@ export const codeReviewRouter = createTRPCRouter({
       z.object({
         reviewId: z.string().uuid(),
         attemptId: z.string().uuid().optional(),
+        cursor: z.string().max(128).optional(),
       })
     )
     .query(async ({ input, ctx }) => {
@@ -939,17 +971,16 @@ export const codeReviewRouter = createTRPCRouter({
             );
           }
 
-          return successResult({
-            entries: v2SnapshotToLogEntries(
-              {
-                messages: read.messages,
-                incompleteMessageCount: read.incompleteMessageCount,
-              },
-              {
-                includeFullAssistantText: isLocalKiloCodeReview(review),
-              }
-            ),
-          });
+          const entries = v2SnapshotToLogEntries(
+            {
+              messages: read.messages,
+              incompleteMessageCount: read.incompleteMessageCount,
+            },
+            {
+              includeFullAssistantText: isLocalKiloCodeReview(review),
+            }
+          );
+          return sessionMessagesResult(entries, input.cursor);
         }
 
         if (!cliSessionId) {
@@ -968,11 +999,12 @@ export const codeReviewRouter = createTRPCRouter({
         }
 
         const blobContent = await getBlobContent(session.ui_messages_blob_url);
-        return successResult({
-          entries: v1BlobToLogEntries(blobContent, {
+        return sessionMessagesResult(
+          v1BlobToLogEntries(blobContent, {
             includeFullAssistantText: isLocalKiloCodeReview(review),
           }),
-        });
+          input.cursor
+        );
       } catch (error) {
         if (error instanceof TRPCError) {
           throw error;

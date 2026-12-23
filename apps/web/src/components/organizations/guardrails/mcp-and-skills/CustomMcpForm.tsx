@@ -1,7 +1,10 @@
 'use client';
 
 import { useId, useState } from 'react';
-import { MAX_ORGANIZATION_GUARDRAIL_NAME_LENGTH } from '@kilocode/db/schema-types';
+import {
+  MAX_ORGANIZATION_GUARDRAIL_NAME_LENGTH,
+  ORGANIZATION_MCP_PACKAGE_ECOSYSTEMS,
+} from '@kilocode/db/schema-types';
 import { useMutation } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
 import { DialogFooter } from '@/components/ui/dialog';
@@ -22,12 +25,13 @@ import { useTRPC } from '@/lib/trpc/utils';
 import { configIdentity } from './guardrail-display';
 import type { OrganizationGuardrailRow } from './guardrail-types';
 
-type CustomKind = 'remote' | 'npm' | 'pypi';
+type CustomKind = 'remote' | (typeof ORGANIZATION_MCP_PACKAGE_ECOSYSTEMS)[number];
+
+const KIND_LABELS = { npm: 'npm package', pypi: 'PyPI package' } as const;
 
 const KIND_OPTIONS = [
   { value: 'remote', label: 'Remote server (URL)' },
-  { value: 'npm', label: 'npm package' },
-  { value: 'pypi', label: 'PyPI package' },
+  ...ORGANIZATION_MCP_PACKAGE_ECOSYSTEMS.map(value => ({ value, label: KIND_LABELS[value] })),
 ] satisfies { value: CustomKind; label: string }[];
 
 const VALUE_COPY = {

@@ -397,6 +397,9 @@ describe('shouldRouteToVercel', () => {
         : {};
     jest.resetModules();
     jest.doMock('@kilocode/web-shared/lib/ai-gateway/providers/routing-config', () => ({
+      ...jest.requireActual<typeof RoutingConfigModule>(
+        '@kilocode/web-shared/lib/ai-gateway/providers/routing-config'
+      ),
       getRuntimeGatewayRoutingConfig: jest.fn(async () => ({
         vercelOptOutModels: new Set(optOut ? [model] : []),
       })),
@@ -405,6 +408,10 @@ describe('shouldRouteToVercel', () => {
       getVercelLanguageModelIdsFromDatabase: jest.fn(async () => new Set(vercelModelIds)),
       getCachedVercelInferenceProviderIdsForModel: jest.fn(async () => vercelInferenceProviders),
       getCachedVercelLanguageModelEndpointsForModel: jest.fn(async () => vercelEndpoints),
+      getCachedVercelModelEndpointsForModelWithSource: jest.fn(async () => ({
+        endpoints: vercelEndpoints,
+        coldDefault: false,
+      })),
       getOpenRouterModelsMetadataFromDatabase: jest.fn(async () => openRouterModels),
       // Like the real check, an unavailable OpenRouter model list counts every id as served.
       isValidOpenRouterModelId: jest.fn(
@@ -1960,18 +1967,47 @@ describe('applyVercelSettings session affinity', () => {
 });
 
 describe('getNonChatGatewayOptions', () => {
-  async function loadGetOptions(vercelInferenceProviders: string[] | null) {
+  type RegionalEndpointFixture = {
+    providerId: string;
+    regions: OrganizationDataRegion[];
+    hasNoTraining?: boolean;
+    hasZdr?: boolean;
+  };
+  async function loadGetOptions(
+    vercelInferenceProviders: string[] | null,
+    modelEndpoints: {
+      endpoints: readonly RegionalEndpointFixture[] | null;
+      coldDefault: boolean;
+    } = { endpoints: null, coldDefault: true }
+  ) {
     jest.resetModules();
+    const getCachedVercelModelEndpointsForModelWithSource = jest.fn(
+      async (_vercelModelId: string, _modelType?: string) => ({
+        endpoints: modelEndpoints.endpoints
+          ? modelEndpoints.endpoints.map(ep => ({
+              providerId: ep.providerId,
+              hasNoTraining: ep.hasNoTraining ?? true,
+              hasZdr: ep.hasZdr ?? true,
+              regions: new Set(ep.regions),
+            }))
+          : null,
+        coldDefault: modelEndpoints.coldDefault,
+      })
+    );
     jest.doMock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
       getCachedVercelInferenceProviderIdsForModel: jest.fn(async () => vercelInferenceProviders),
+      getCachedVercelModelEndpointsForModelWithSource,
       getVercelLanguageModelIdsFromDatabase: jest.fn(),
     }));
-    return (await import('@kilocode/web-shared/lib/ai-gateway/providers/vercel'))
-      .getNonChatGatewayOptions;
+    return {
+      getOptions: (await import('@kilocode/web-shared/lib/ai-gateway/providers/vercel'))
+        .getNonChatGatewayOptions,
+      getCachedVercelModelEndpointsForModelWithSource,
+    };
   }
 
   it("applies the request's ignore list to Kilo's route", async () => {
-    const getOptions = await loadGetOptions(['openai', 'azure']);
+    const { getOptions } = await loadGetOptions(['openai', 'azure']);
 
     await expect(
       getOptions({
@@ -1993,7 +2029,7 @@ describe('getNonChatGatewayOptions', () => {
   });
 
   it("translates TypeSafe's OpenRouter slug in the provider allow-list", async () => {
-    const getOptions = await loadGetOptions(['typesafe-ai', 'digitalocean']);
+    const { getOptions } = await loadGetOptions(['typesafe-ai', 'digitalocean']);
 
     await expect(
       getOptions({
@@ -2006,7 +2042,7 @@ describe('getNonChatGatewayOptions', () => {
   });
 
   it('drops an ignored provider key unless it is the last one', async () => {
-    const getOptions = await loadGetOptions(null);
+    const { getOptions } = await loadGetOptions(null);
     const userByok = [
       { decryptedAPIKey: 'sk-openai', providerId: 'openai' },
       { decryptedAPIKey: 'sk-mistral', providerId: 'mistral' },
@@ -2031,7 +2067,7 @@ describe('getNonChatGatewayOptions', () => {
   });
 
   it("rejects Kilo's route when the ignore list excludes every provider of the model", async () => {
-    const getOptions = await loadGetOptions(['azure', 'openai']);
+    const { getOptions } = await loadGetOptions(['azure', 'openai']);
 
     await expect(
       getOptions({
@@ -2044,7 +2080,7 @@ describe('getNonChatGatewayOptions', () => {
   });
 
   it('matches OpenRouter slugs in the ignore list against Vercel provider ids', async () => {
-    const getOptions = await loadGetOptions(['vertex', 'vertexAnthropic', 'bedrock']);
+    const { getOptions } = await loadGetOptions(['vertex', 'vertexAnthropic', 'bedrock']);
 
     await expect(
       getOptions({
@@ -2062,7 +2098,7 @@ describe('getNonChatGatewayOptions', () => {
   ])(
     "rejects Kilo's route when the allow-list names no provider of the model, %s",
     async (_, provider) => {
-      const getOptions = await loadGetOptions(['azure', 'openai']);
+      const { getOptions } = await loadGetOptions(['azure', 'openai']);
 
       await expect(
         getOptions({
@@ -2076,7 +2112,7 @@ describe('getNonChatGatewayOptions', () => {
   );
 
   it('rejects an empty allow-list even without provider data', async () => {
-    const getOptions = await loadGetOptions(null);
+    const { getOptions } = await loadGetOptions(null);
 
     await expect(
       getOptions({
@@ -2097,7 +2133,7 @@ describe('getNonChatGatewayOptions', () => {
   });
 
   it('keeps an allow-list that names a provider of the model', async () => {
-    const getOptions = await loadGetOptions(['azure', 'openai']);
+    const { getOptions } = await loadGetOptions(['azure', 'openai']);
 
     await expect(
       getOptions({
@@ -2110,7 +2146,7 @@ describe('getNonChatGatewayOptions', () => {
   });
 
   it("keeps the last provider key even when the request's provider settings exclude it", async () => {
-    const getOptions = await loadGetOptions(['azure', 'openai']);
+    const { getOptions } = await loadGetOptions(['azure', 'openai']);
 
     await expect(
       getOptions({
@@ -2120,6 +2156,91 @@ describe('getNonChatGatewayOptions', () => {
         dataRegion: null,
       })
     ).resolves.toMatchObject({ kind: 'routable', gateway: { only: ['openai'] } });
+  });
+
+  it('rejects a route with no endpoint in the requested region', async () => {
+    const { getOptions, getCachedVercelModelEndpointsForModelWithSource } = await loadGetOptions(
+      ['openai'],
+      {
+        endpoints: [{ providerId: 'openai', regions: ['us'] }],
+        coldDefault: false,
+      }
+    );
+
+    await expect(
+      getOptions({
+        vercelModelId: 'openai/text-embedding-3-small',
+        userByok: null,
+        provider: undefined,
+        dataRegion: 'eu',
+        modelType: 'embedding',
+      })
+    ).resolves.toEqual({ kind: 'inference-region-refused', region: 'eu' });
+    expect(getCachedVercelModelEndpointsForModelWithSource).toHaveBeenCalledWith(
+      'openai/text-embedding-3-small',
+      'embedding'
+    );
+  });
+
+  it('routes when an endpoint serves the model in the requested region', async () => {
+    const { getOptions } = await loadGetOptions(['openai'], {
+      endpoints: [{ providerId: 'openai', regions: ['eu'] }],
+      coldDefault: false,
+    });
+
+    await expect(
+      getOptions({
+        vercelModelId: 'openai/text-embedding-3-small',
+        userByok: null,
+        provider: undefined,
+        dataRegion: 'eu',
+        modelType: 'embedding',
+      })
+    ).resolves.toEqual({
+      kind: 'routable',
+      gateway: {
+        only: undefined,
+        order: undefined,
+        zeroDataRetention: undefined,
+        disallowPromptTraining: undefined,
+        inferenceRegion: { scope: 'zone', geoRegion: 'eu' },
+      },
+    });
+  });
+
+  it('fails open on a cold metadata read for a regional route', async () => {
+    const { getOptions } = await loadGetOptions(['openai'], {
+      endpoints: null,
+      coldDefault: true,
+    });
+
+    await expect(
+      getOptions({
+        vercelModelId: 'openai/text-embedding-3-small',
+        userByok: null,
+        provider: undefined,
+        dataRegion: 'eu',
+        modelType: 'embedding',
+      })
+    ).resolves.toMatchObject({ kind: 'routable' });
+  });
+
+  it('exempts a provider BYOK route from the regional endpoint check', async () => {
+    const { getOptions, getCachedVercelModelEndpointsForModelWithSource } = await loadGetOptions(
+      ['openai'],
+      { endpoints: [{ providerId: 'openai', regions: ['us'] }], coldDefault: false }
+    );
+
+    await expect(
+      getOptions({
+        vercelModelId: 'openai/text-embedding-3-small',
+        userByok: [{ decryptedAPIKey: 'sk-openai', providerId: 'openai' }],
+        provider: undefined,
+        dataRegion: 'eu',
+        modelType: 'embedding',
+      })
+    ).resolves.toMatchObject({ kind: 'routable', gateway: { only: ['openai'] } });
+    expect(getCachedVercelModelEndpointsForModelWithSource).not.toHaveBeenCalled();
   });
 });
 

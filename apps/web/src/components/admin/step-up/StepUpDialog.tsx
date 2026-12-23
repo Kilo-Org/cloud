@@ -37,6 +37,7 @@ import {
   ADMIN_NETWORK_NOT_CONFIGURED_CODE,
   ADMIN_NETWORK_NOT_CONFIGURED_MESSAGE,
 } from '@kilocode/web-shared/lib/admin/admin-network-messages';
+import { PASSKEY_STEP_UP_ERROR_CODES } from '@kilocode/web-shared/lib/auth/passkey-step-up-error-codes';
 
 function requestBody(
   action: 'options' | 'verify',
@@ -94,16 +95,16 @@ function StepDescription({ children }: { children: React.ReactNode }) {
 
 function errorMessage(code?: string): string {
   switch (code) {
-    case 'NOT_ENROLLED':
+    case PASSKEY_STEP_UP_ERROR_CODES.notEnrolled:
       return 'No passkey is enrolled for this account.';
-    case 'SESSION_UNBOUND':
+    case PASSKEY_STEP_UP_ERROR_CODES.sessionUnbound:
       return 'This session can no longer be verified. Sign in again.';
     case 'REAUTH_REQUIRED':
       return 'Sign in again before verifying.';
-    case 'CHALLENGE_ALREADY_USED':
-    case 'CHALLENGE_EXPIRED':
+    case PASSKEY_STEP_UP_ERROR_CODES.challengeAlreadyUsed:
+    case PASSKEY_STEP_UP_ERROR_CODES.challengeExpired:
       return 'That verification expired. Try again.';
-    case 'INVALID_BINDING':
+    case PASSKEY_STEP_UP_ERROR_CODES.invalidBinding:
       return 'That verification was for a different action. Retry the action to verify again.';
     case 'STEP_UP_UNAVAILABLE':
       return 'Verification is temporarily unavailable. Try again shortly.';
@@ -143,9 +144,9 @@ export function StepUpCeremonyContent({
   const [isRetrying, setIsRetrying] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // A verification the server refused because this session must sign in again first.
-  const [signInRefusal, setSignInRefusal] = useState<'SESSION_UNBOUND' | 'REAUTH_REQUIRED' | null>(
-    null
-  );
+  const [signInRefusal, setSignInRefusal] = useState<
+    typeof PASSKEY_STEP_UP_ERROR_CODES.sessionUnbound | 'REAUTH_REQUIRED' | null
+  >(null);
   const errorRef = useRef<HTMLParagraphElement | null>(null);
   const statusQueryOptions = trpc.stepUp.getStatus.queryOptions();
   const statusQuery = useQuery({
@@ -157,8 +158,8 @@ export function StepUpCeremonyContent({
   const statusFailed = statusQuery.isError;
   const unavailable = statusQuery.data?.unavailable === true;
   const sessionUnbound =
-    current.code === 'SESSION_UNBOUND' ||
-    signInRefusal === 'SESSION_UNBOUND' ||
+    current.code === PASSKEY_STEP_UP_ERROR_CODES.sessionUnbound ||
+    signInRefusal === PASSKEY_STEP_UP_ERROR_CODES.sessionUnbound ||
     (statusKnown && statusQuery.data?.sessionBound === false);
   const needsSignIn =
     sessionUnbound ||
@@ -166,7 +167,7 @@ export function StepUpCeremonyContent({
     current.code === 'REAUTH_REQUIRED' ||
     signInRefusal === 'REAUTH_REQUIRED';
   const description = sessionUnbound
-    ? stepUpDialogDescription({ code: 'SESSION_UNBOUND' })
+    ? stepUpDialogDescription({ code: PASSKEY_STEP_UP_ERROR_CODES.sessionUnbound })
     : stepUpDialogDescription(current);
 
   // An account without a passkey adds one first, with a code from its email,
@@ -247,7 +248,7 @@ export function StepUpCeremonyContent({
         onVerified();
         return;
       }
-      if (result.code === 'NOT_ENROLLED') {
+      if (result.code === PASSKEY_STEP_UP_ERROR_CODES.notEnrolled) {
         if (utsStepUp !== null) {
           await queryClient.cancelQueries({ queryKey: statusQueryOptions.queryKey });
           queryClient.setQueryData(statusQueryOptions.queryKey, prev =>
@@ -257,7 +258,10 @@ export function StepUpCeremonyContent({
         } else {
           enrollment.start();
         }
-      } else if (result.code === 'SESSION_UNBOUND' || result.code === 'REAUTH_REQUIRED') {
+      } else if (
+        result.code === PASSKEY_STEP_UP_ERROR_CODES.sessionUnbound ||
+        result.code === 'REAUTH_REQUIRED'
+      ) {
         setSignInRefusal(result.code);
         setError(errorMessage(result.code));
       } else if (result.code === 'CANCELLED') {

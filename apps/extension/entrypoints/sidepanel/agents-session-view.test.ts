@@ -809,6 +809,9 @@ vi.mock('jotai', async () => {
   };
 });
 
+// Start loading the view during collection so test timeouts measure its behavior, not its import.
+const agentsSessionView = import('./agents-session-view');
+
 describe('agents session view integration', () => {
   // eslint-disable-next-line jest/no-hooks -- beforeEach is standard for test setup
   beforeEach(() => {
@@ -848,7 +851,7 @@ describe('agents session view integration', () => {
   });
 
   async function renderView(onBack: () => void = () => {}) {
-    const { AgentsSessionView } = await import('./agents-session-view');
+    const { AgentsSessionView } = await agentsSessionView;
     return render(withQueryClient(h(AgentsSessionView, { kiloSessionId: 'ses-test-1', onBack })));
   }
 
@@ -1404,7 +1407,7 @@ describe('agents session view integration', () => {
 
     // A new failed prompt arrives — banner should reappear
     storedAtomValues['failedPrompt'] = 'another failure';
-    const { AgentsSessionView } = await import('./agents-session-view');
+    const { AgentsSessionView } = await agentsSessionView;
     rerender(
       withQueryClient(h(AgentsSessionView, { kiloSessionId: 'ses-test-1', onBack: () => {} }))
     );
@@ -1738,8 +1741,7 @@ describe('agents session view integration', () => {
 
   it('preserves transport through StrictMode re-mount by cancelling deferred destroy', async () => {
     vi.useFakeTimers();
-
-    const { AgentsSessionView } = await import('./agents-session-view');
+    const { AgentsSessionView } = await agentsSessionView;
 
     // Wrap in React StrictMode so React double-mounts the component.
     // This simulates the production/dev StrictMode cycle where:

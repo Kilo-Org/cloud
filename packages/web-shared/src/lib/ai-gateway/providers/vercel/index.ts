@@ -30,13 +30,17 @@ import {
 import {
   getCachedVercelInferenceProviderIdsForModel,
   getCachedVercelLanguageModelEndpointsForModel,
+  getCachedVercelModelEndpointsForModelWithSource,
   getOpenRouterChatModelIdsFromDatabase,
   getOpenRouterModelsMetadataFromDatabase,
   getVercelLanguageModelIdsFromDatabase,
   isValidOpenRouterModelId,
   type VercelEndpointRoutingInfo,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
-import { getOpenRouterAliasTarget } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
+import {
+  getOpenRouterAliasTarget,
+  type GatewayModelWithEndpoints,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import type { AnthropicProviderOptions } from '@ai-sdk/anthropic';
 import type { GatewayProviderOptions } from '@ai-sdk/gateway';
 import { readCachedWithSource } from '@kilocode/web-shared/lib/cached-fetch';
@@ -351,6 +355,26 @@ function endpointsSatisfyingPrivacy(
   );
 }
 
+function endpointsAdmitRegion(
+  endpoints: readonly VercelEndpointRoutingInfo[] | null,
+  provider:
+    | Pick<OpenRouterProviderConfig, 'only' | 'ignore' | 'data_collection' | 'zdr'>
+    | undefined,
+  region: OrganizationDataRegion
+): boolean {
+  if (!endpoints) return false;
+  const providersInRegion = endpointsSatisfyingPrivacy(endpoints, provider)
+    .filter(endpoint => endpoint.regions.has(region))
+    .map(endpoint => endpoint.providerId);
+  return (
+    getVercelInferenceProvidersExcludingIgnored(
+      provider?.ignore ?? [],
+      provider?.only,
+      providersInRegion
+    ).length > 0
+  );
+}
+
 /**
  * Whether Vercel can serve the model pinned to the inference region under the provider routing
  * and privacy settings: some endpoint that the settings admit must serve it in that region and
@@ -365,17 +389,24 @@ export async function canRouteToVercelInRegion(
   const endpoints = await getCachedVercelLanguageModelEndpointsForModel(
     await mapModelIdToVercel(requestedModel)
   );
-  if (!endpoints) return false;
-  const providersInRegion = endpointsSatisfyingPrivacy(endpoints, provider)
-    .filter(endpoint => endpoint.regions.has(region))
-    .map(endpoint => endpoint.providerId);
-  return (
-    getVercelInferenceProvidersExcludingIgnored(
-      provider?.ignore ?? [],
-      provider?.only,
-      providersInRegion
-    ).length > 0
+  return endpointsAdmitRegion(endpoints, provider, region);
+}
+
+/**
+ * Whether admission can admit the model pinned to the inference region. Unlike the routing
+ * checks, a cold metadata cache fails open so Vercel enforces the region on a catalog outage.
+ */
+export async function canRouteToVercelInRegionForAdmission(
+  requestedModel: string,
+  provider: OpenRouterProviderConfig | undefined,
+  region: OrganizationDataRegion,
+  modelType: NonNullable<GatewayModelWithEndpoints['type']> = 'language'
+): Promise<boolean> {
+  const { endpoints, coldDefault } = await getCachedVercelModelEndpointsForModelWithSource(
+    await mapModelIdToVercel(requestedModel),
+    modelType
   );
+  return coldDefault || endpointsAdmitRegion(endpoints, provider, region);
 }
 
 /**
@@ -631,12 +662,14 @@ export async function getNonChatGatewayOptions(params: {
     | Pick<OpenRouterProviderConfig, 'only' | 'ignore' | 'order' | 'zdr' | 'data_collection'>
     | undefined;
   dataRegion: OrganizationDataRegion | null;
+  modelType?: NonNullable<GatewayModelWithEndpoints['type']>;
 }): Promise<
   | { kind: 'routable'; gateway: NonNullable<VercelProviderConfig['gateway']> }
   /** `providers` holds the model's Vercel providers, when known. */
   | { kind: 'no-eligible-provider'; providers: string[] }
+  | { kind: 'inference-region-refused'; region: OrganizationDataRegion }
 > {
-  const { vercelModelId, userByok, provider, dataRegion } = params;
+  const { vercelModelId, userByok, provider, dataRegion, modelType = 'language' } = params;
   const dataHandling = getDataHandlingOptions(provider);
   const providerKeys = userByok?.filter(byok => !isGatewayUserByokProviderId(byok.providerId));
   if (providerKeys && providerKeys.length > 0) {
@@ -647,6 +680,15 @@ export async function getNonChatGatewayOptions(params: {
         ...dataHandling,
       },
     };
+  }
+  if (dataRegion) {
+    const { endpoints, coldDefault } = await getCachedVercelModelEndpointsForModelWithSource(
+      vercelModelId,
+      modelType
+    );
+    if (!coldDefault && !endpointsAdmitRegion(endpoints, provider, dataRegion)) {
+      return { kind: 'inference-region-refused', region: dataRegion };
+    }
   }
   const vercelInferenceProviders =
     provider?.only || provider?.ignore?.length

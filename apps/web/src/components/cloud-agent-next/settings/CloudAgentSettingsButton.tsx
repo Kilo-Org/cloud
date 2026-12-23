@@ -22,7 +22,13 @@ import { useCloudAgentSettingsDeepLink } from './useCloudAgentSettingsDeepLink';
  * Switching tabs updates `settings` so the URL always reflects the active
  * section, and closing the dialog removes it.
  */
-export function CloudAgentSettingsButton({ organizationId }: { organizationId?: string }) {
+export function CloudAgentSettingsButton({
+  organizationId,
+  currentUserId,
+}: {
+  organizationId?: string;
+  currentUserId?: string;
+}) {
   const {
     open: initialOpen,
     initialSection,
@@ -57,6 +63,7 @@ export function CloudAgentSettingsButton({ organizationId }: { organizationId?: 
       </Tooltip>
       <CloudAgentSettingsDialog
         organizationId={organizationId}
+        currentUserId={currentUserId}
         initialSection={initialSection}
         onSectionChange={setSection}
         open={open}

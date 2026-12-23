@@ -39,6 +39,10 @@ import {
 import { isWebSessionCurrent } from '@kilocode/web-shared/lib/web-session-revocation';
 import type { SsoDomainAuthority } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
+  PASSKEY_STEP_UP_ERROR_CODES,
+  type PasskeyErrorCode,
+} from '@kilocode/web-shared/lib/auth/passkey-step-up-error-codes';
+import {
   ssoAuthorityForUser,
   ssoClaimsJoinCondition,
   ssoClaimsLateral,
@@ -158,13 +162,7 @@ const SIGN_IN_TICKET_TTL_MS = 2 * 60 * 1000;
 /** A ceremony name; a challenge only ever authorizes its own ceremony. */
 type PasskeyCeremony = 'registration' | 'authentication';
 
-export type PasskeyErrorCode =
-  | 'CHALLENGE_EXPIRED'
-  | 'CHALLENGE_ALREADY_USED'
-  | 'WRONG_CHALLENGE'
-  | 'UNKNOWN_CREDENTIAL'
-  | 'VERIFICATION_FAILED'
-  | 'PASSKEY_MANAGEMENT_AUTHORIZATION_INVALID';
+export type { PasskeyErrorCode };
 
 /**
  * A refused passkey ceremony. `code` is the stable contract the routes return;
@@ -231,9 +229,9 @@ async function consumeChallenge(
   // row, another ceremony's challenge, or an expired challenge) has no live
   // challenge to verify against.
   if (existing && existing.kind === ceremony && existing.consumed_at !== null) {
-    throw new PasskeyVerificationError('CHALLENGE_ALREADY_USED');
+    throw new PasskeyVerificationError(PASSKEY_STEP_UP_ERROR_CODES.challengeAlreadyUsed);
   }
-  throw new PasskeyVerificationError('CHALLENGE_EXPIRED');
+  throw new PasskeyVerificationError(PASSKEY_STEP_UP_ERROR_CODES.challengeExpired);
 }
 
 /**
@@ -267,7 +265,7 @@ function assertPresentedChallenge(
 ): void {
   const presentedChallenge = readPresentedChallenge(response);
   if (presentedChallenge !== null && presentedChallenge !== storedChallenge) {
-    throw new PasskeyVerificationError('WRONG_CHALLENGE');
+    throw new PasskeyVerificationError(PASSKEY_STEP_UP_ERROR_CODES.wrongChallenge);
   }
 }
 
@@ -280,7 +278,7 @@ function normalizeVerificationFailure(error: unknown): never {
   if (error instanceof PasskeyVerificationError) {
     throw error;
   }
-  throw new PasskeyVerificationError('VERIFICATION_FAILED');
+  throw new PasskeyVerificationError(PASSKEY_STEP_UP_ERROR_CODES.verificationFailed);
 }
 
 /**
@@ -298,7 +296,7 @@ async function verifyOrRefuse<T extends { verified: boolean }>(
   try {
     const result = await call();
     if (!isVerified(result)) {
-      throw new PasskeyVerificationError('VERIFICATION_FAILED');
+      throw new PasskeyVerificationError(PASSKEY_STEP_UP_ERROR_CODES.verificationFailed);
     }
     return result;
   } catch (error) {
@@ -404,7 +402,7 @@ async function verifyRegistrationWithAuthorization(
   if (challenge.kilo_user_id !== kiloUserId) {
     // The options were minted for another user; the stored credential must
     // come from this user's ceremony only.
-    throw new PasskeyVerificationError('VERIFICATION_FAILED');
+    throw new PasskeyVerificationError(PASSKEY_STEP_UP_ERROR_CODES.verificationFailed);
   }
 
   assertPresentedChallenge(response, challenge.challenge);
@@ -440,7 +438,7 @@ async function verifyRegistrationWithAuthorization(
       .limit(1);
     if (bound) {
       // A credential id is unique per user and is never re-bound.
-      throw new PasskeyVerificationError('VERIFICATION_FAILED');
+      throw new PasskeyVerificationError(PASSKEY_STEP_UP_ERROR_CODES.verificationFailed);
     }
 
     const [inserted] = await tx
@@ -465,7 +463,7 @@ async function verifyRegistrationWithAuthorization(
       .returning();
 
     if (!inserted) {
-      throw new PasskeyVerificationError('VERIFICATION_FAILED');
+      throw new PasskeyVerificationError(PASSKEY_STEP_UP_ERROR_CODES.verificationFailed);
     }
     await advanceUserAuthorityVersion(tx, kiloUserId);
     return inserted;
@@ -501,7 +499,7 @@ export async function verifyRegistration(
     response,
     async (tx, owner) => {
       if (!owner || !isWebSessionCurrent(sessionPepper, owner)) {
-        throw new PasskeyVerificationError('VERIFICATION_FAILED');
+        throw new PasskeyVerificationError(PASSKEY_STEP_UP_ERROR_CODES.verificationFailed);
       }
       const consumed = await consumePasskeyEnrollmentCode(tx, emailCode);
       if (consumed.status !== 'ok') throw new PasskeyEnrollmentCodeRefusedError(consumed);
@@ -527,7 +525,9 @@ export async function verifyNativeRegistration(
 ): Promise<PasskeyCredential> {
   return verifyRegistrationWithAuthorization(kiloUserId, challengeId, response, async tx => {
     if (!(await consumeAuthorization(tx))) {
-      throw new PasskeyVerificationError('PASSKEY_MANAGEMENT_AUTHORIZATION_INVALID');
+      throw new PasskeyVerificationError(
+        PASSKEY_STEP_UP_ERROR_CODES.passkeyManagementAuthorizationInvalid
+      );
     }
   });
 }
@@ -622,7 +622,7 @@ async function verifyAuthenticationAssertion(
   // this relying party stored, and the challenge must not be burned for it.
   const credentialId: unknown = response.id;
   if (typeof credentialId !== 'string' || credentialId.length === 0) {
-    throw new PasskeyVerificationError('VERIFICATION_FAILED');
+    throw new PasskeyVerificationError(PASSKEY_STEP_UP_ERROR_CODES.verificationFailed);
   }
 
   const { rpId, expectedOrigins } =
@@ -640,14 +640,14 @@ async function verifyAuthenticationAssertion(
     .where(eq(passkey_credentials.credential_id, credentialId))
     .limit(1);
   if (!credential) {
-    throw new PasskeyVerificationError('UNKNOWN_CREDENTIAL');
+    throw new PasskeyVerificationError(PASSKEY_STEP_UP_ERROR_CODES.unknownCredential);
   }
   onCredentialOwner?.(credential.kilo_user_id);
 
   const presentedUserHandle = (response.response as { userHandle?: unknown } | undefined)
     ?.userHandle;
   if (!presentedUserHandleMatchesUser(presentedUserHandle, credential.kilo_user_id)) {
-    throw new PasskeyVerificationError('VERIFICATION_FAILED');
+    throw new PasskeyVerificationError(PASSKEY_STEP_UP_ERROR_CODES.verificationFailed);
   }
 
   const { authenticationInfo } = await verifyOrRefuse(() =>
@@ -670,7 +670,7 @@ async function verifyAuthenticationAssertion(
   if (credential.sign_count !== 0 && authenticationInfo.newCounter <= credential.sign_count) {
     // The counter only moves forward; a lower or equal value is a replayed
     // assertion from a cloned authenticator.
-    throw new PasskeyVerificationError('VERIFICATION_FAILED');
+    throw new PasskeyVerificationError(PASSKEY_STEP_UP_ERROR_CODES.verificationFailed);
   }
 
   return { credential, newCounter: authenticationInfo.newCounter };
@@ -682,7 +682,7 @@ async function commitAuthenticationCounter(
   fromDb: DrizzleConnection
 ): Promise<void> {
   if (!(await advancePasskeyCounter(credential, newCounter, fromDb))) {
-    throw new PasskeyVerificationError('VERIFICATION_FAILED');
+    throw new PasskeyVerificationError(PASSKEY_STEP_UP_ERROR_CODES.verificationFailed);
   }
 }
 

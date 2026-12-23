@@ -308,6 +308,7 @@ describe('the UTS scope registry', () => {
       issuance: 'grant',
       delegatesTo: [],
       consentText: null,
+      sandboxDestination: true,
     });
     expect(scopeRegistryProblems({ [KILO_API_PROFILE_READ_SCOPE]: entry ?? base })).toEqual([]);
     expect(credentialScopeCheck(KILO_API_PROFILE_READ_SCOPE, null)).toEqual({
@@ -631,6 +632,7 @@ describe('the UTS scope registry', () => {
         issuance: 'grant',
         delegatesTo: [],
         consentText: null,
+        ...(scope === 'ai-attribution:identity.read' ? { sandboxDestination: true } : {}),
         ...browserSessionMetadata(scope),
       });
     }

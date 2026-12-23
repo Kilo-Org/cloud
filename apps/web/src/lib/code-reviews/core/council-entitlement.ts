@@ -6,6 +6,7 @@ import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import { readCachedOrganizationEntitlementClassification } from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import { isLocalCodeReviewDevelopmentEnabled } from '@kilocode/web-shared/lib/config.server';
 import type { Owner } from './schemas';
+import { isCouncilEntitledByClassification } from './council-entitlement-rule';
 
 /**
  * Council reviews are an enterprise-only paid feature. An organization is entitled only
@@ -25,11 +26,7 @@ export async function isCouncilEntitledForOrganization(
     organizationId,
     fromDb === db ? undefined : fromDb
   );
-  if (!entitlement) return false;
-  const billing = entitlement.billingOrganization;
-  if (!billing) return false;
-
-  return billing.plan === 'enterprise' && entitlement.hasEntitlement;
+  return isCouncilEntitledByClassification(entitlement);
 }
 
 export async function isCouncilEntitledForOwner(owner: Owner): Promise<boolean> {

@@ -33,6 +33,7 @@ import {
   controlPlaneWrapperFrameSchema,
   type ControlPlaneWrapperFrame,
 } from '../../../src/shared/control-plane-protocol.js';
+import { INTEGRATION_WAIT_TIMEOUT_MS } from '../wait-for.js';
 
 export type FakeWrapperConnectInput = {
   sandboxId: string;
@@ -214,7 +215,7 @@ export class FakeWrapper {
   }
 
   /** The next frame, or null when the socket closes or the wait times out. */
-  next(timeoutMs = 2_000): Promise<ControlPlaneWrapperFrame | null> {
+  next(timeoutMs = INTEGRATION_WAIT_TIMEOUT_MS): Promise<ControlPlaneWrapperFrame | null> {
     const queued = this.messages.shift();
     if (queued) return Promise.resolve(queued);
     if (this.closeCode !== null) return Promise.resolve(null);
@@ -239,7 +240,7 @@ export class FakeWrapper {
    */
   async nextSkipping(
     skipped: readonly ControlPlaneWrapperFrame['type'][],
-    timeoutMs = 2_000
+    timeoutMs = INTEGRATION_WAIT_TIMEOUT_MS
   ): Promise<ControlPlaneWrapperFrame | null> {
     const deadline = Date.now() + timeoutMs;
     for (;;) {

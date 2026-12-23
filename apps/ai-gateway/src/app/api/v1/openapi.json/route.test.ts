@@ -1,4 +1,7 @@
 import {
+  AutoRoutingPreviewComparisonCandidateSchema,
+  AutoRoutingPreviewPublicRequestSchema,
+  AutoRoutingPreviewPublicResponseSchema,
   CLASSIFIER_SUBTASK_TYPES,
   CLASSIFIER_TASK_TYPES,
   CONTEXT_COMPLEXITY_VALUES,
@@ -364,15 +367,39 @@ describe('AI Gateway OpenAPI specification routes', () => {
     expect(modelValidationResponse).toContain('"const":true');
     expect(modelValidationResponse).toContain('"const":"unavailable"');
 
-    const autoRoutingRequest = schemas().AutoRoutingPreviewRequest.properties as JsonObject;
+    const autoRoutingRequestSchema = schemas().AutoRoutingPreviewRequest;
+    const autoRoutingRequest = autoRoutingRequestSchema.properties as JsonObject;
+    expect(autoRoutingRequestSchema.required).toEqual(
+      Object.keys(AutoRoutingPreviewPublicRequestSchema.shape).filter(key => key !== 'currentModel')
+    );
+    expect(Object.keys(autoRoutingRequest)).toEqual(
+      expect.arrayContaining(Object.keys(AutoRoutingPreviewPublicRequestSchema.shape))
+    );
+    expect(autoRoutingRequestSchema.additionalProperties).toBe(false);
     expect((autoRoutingRequest.profile as JsonObject).enum).toEqual(['efficient', 'frontier']);
     expect((autoRoutingRequest.currentModel as JsonObject).required).toEqual(
       expect.arrayContaining(['model', 'variant'])
     );
     expect((autoRoutingRequest.currentModel as JsonObject).additionalProperties).toBe(false);
 
+    const autoRoutingCandidate = schemas().AutoRoutingComparisonCandidate;
+    expect(autoRoutingCandidate.required).toEqual(
+      Object.keys(AutoRoutingPreviewComparisonCandidateSchema.shape)
+    );
+    expect(Object.keys(autoRoutingCandidate.properties as JsonObject)).toEqual(
+      Object.keys(AutoRoutingPreviewComparisonCandidateSchema.shape)
+    );
+    expect(autoRoutingCandidate.additionalProperties).toBe(false);
+    expect(Array.isArray(schemas().AutoRoutingComparisons.oneOf)).toBe(true);
     const autoRoutingResponse = schemas().AutoRoutingPreviewResponse;
     const autoRoutingProperties = autoRoutingResponse.properties as JsonObject;
+    expect(autoRoutingResponse.required).toEqual(
+      Object.keys(AutoRoutingPreviewPublicResponseSchema.shape)
+    );
+    expect(Object.keys(autoRoutingProperties)).toEqual(
+      Object.keys(AutoRoutingPreviewPublicResponseSchema.shape)
+    );
+    expect(autoRoutingResponse.additionalProperties).toBe(false);
     expect(autoRoutingProperties).toHaveProperty('model');
     expect(autoRoutingProperties).toHaveProperty('predictedVariant');
     expect(autoRoutingProperties).toHaveProperty('taskType');
@@ -381,13 +408,19 @@ describe('AI Gateway OpenAPI specification routes', () => {
     expect(autoRoutingProperties).toHaveProperty('comparisons');
     expect(autoRoutingProperties).not.toHaveProperty('selection');
     expect(autoRoutingProperties).not.toHaveProperty('benchmark');
-    expect(Array.isArray(schemas().AutoRoutingComparisons.oneOf)).toBe(true);
     expect((autoRoutingProperties.taskType as JsonObject).enum).toEqual(CLASSIFIER_TASK_TYPES);
     expect((autoRoutingProperties.subtaskType as JsonObject).enum).toEqual(
       CLASSIFIER_SUBTASK_TYPES
     );
-    const classifierAttributes = (autoRoutingProperties.classifierAttributes as JsonObject)
-      .properties as JsonObject;
+    const classifierAttributesSchema = autoRoutingProperties.classifierAttributes as JsonObject;
+    expect(classifierAttributesSchema.required).toEqual(
+      Object.keys(AutoRoutingPreviewPublicResponseSchema.shape.classifierAttributes.shape)
+    );
+    expect(classifierAttributesSchema.additionalProperties).toBe(false);
+    const classifierAttributes = classifierAttributesSchema.properties as JsonObject;
+    expect(Object.keys(classifierAttributes)).toEqual(
+      Object.keys(AutoRoutingPreviewPublicResponseSchema.shape.classifierAttributes.shape)
+    );
     expect((classifierAttributes.contextComplexity as JsonObject).enum).toEqual(
       CONTEXT_COMPLEXITY_VALUES
     );

@@ -27,6 +27,7 @@ import { ProfilesListDialog } from './ProfilesListDialog';
 
 type ProfileSelectorProps = {
   organizationId?: string;
+  currentUserId?: string;
   selectedProfileId: string | null;
   onProfileSelect: (profileId: string | null) => void;
   onProfileApplied?: (profile: ProfileSummaryWithOwner) => void;
@@ -40,6 +41,7 @@ type ProfileSelectorProps = {
 
 export function ProfileSelector({
   organizationId,
+  currentUserId,
   selectedProfileId,
   onProfileSelect,
   onProfileApplied,
@@ -198,6 +200,7 @@ export function ProfileSelector({
 
       <ProfilesListDialog
         organizationId={organizationId}
+        currentUserId={currentUserId}
         orgProfilesOnly={orgProfilesOnly}
         open={showManageDialog}
         onOpenChange={setShowManageDialog}

@@ -8,6 +8,9 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache', () => 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-model/resolution', () => ({
   getAutoFreeCandidates: jest.fn(),
 }));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
+  resolveOpenRouterModelAlias: jest.fn(async (id: string) => id),
+}));
 
 const { getCachedRoutingTable } = jest.requireMock(
   '@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache'
@@ -15,8 +18,12 @@ const { getCachedRoutingTable } = jest.requireMock(
 const { getAutoFreeCandidates } = jest.requireMock(
   '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution'
 );
+const { resolveOpenRouterModelAlias } = jest.requireMock(
+  '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache'
+);
 const mockedGetCachedRoutingTable = jest.mocked(getCachedRoutingTable);
 const mockedGetAutoFreeCandidates = jest.mocked(getAutoFreeCandidates);
+const mockedResolveOpenRouterModelAlias = jest.mocked(resolveOpenRouterModelAlias);
 
 function makeModel(id: string): OpenRouterCatalogModel {
   return {
@@ -48,6 +55,7 @@ describe('addAutoRoutingModels', () => {
     jest.resetAllMocks();
     mockedGetCachedRoutingTable.mockResolvedValue(null);
     mockedGetAutoFreeCandidates.mockResolvedValue([]);
+    mockedResolveOpenRouterModelAlias.mockImplementation(async (id: string) => id);
   });
 
   test('only lists candidates present in the provided catalog', async () => {
@@ -124,6 +132,26 @@ describe('addAutoRoutingModels', () => {
       },
       paidModel,
       freeModel,
+    ]);
+  });
+
+  test('includes resolved small fallback targets when visible', async () => {
+    mockedResolveOpenRouterModelAlias.mockImplementation(async (id: string) =>
+      id === '~openai/gpt-luna-latest' ? 'openai/gpt-6-luna' : id
+    );
+    const smallModel = makeModel('kilo-auto/small');
+    const paidModel = makeModel('google/gemma-4-26b-a4b-it');
+    const fallbackModel = makeModel('openai/gpt-6-luna');
+
+    const result = await addAutoRoutingModels([smallModel, paidModel, fallbackModel]);
+
+    expect(result).toEqual([
+      {
+        ...smallModel,
+        autoRouting: { models: ['google/gemma-4-26b-a4b-it', 'openai/gpt-6-luna'] },
+      },
+      paidModel,
+      fallbackModel,
     ]);
   });
 

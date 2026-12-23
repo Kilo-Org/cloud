@@ -72,6 +72,82 @@ describe('withCronRunLock', () => {
     expect(store.get(KEY)).toBe('other-run');
   });
 
+  describe('bounded handoff', () => {
+    beforeEach(() => {
+      jest.useFakeTimers();
+    });
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    test('waits for the holder to release, runs once under its own lease and releases it', async () => {
+      store.set(KEY, 'other-run');
+      const run = jest.fn(async () => {
+        expect(store.get(KEY)).toEqual(expect.any(String));
+        expect(store.get(KEY)).not.toBe('other-run');
+        return 'copied';
+      });
+      const result = withCronRunLock('test-cron', 100_000, run, { waitMs: 20_000 });
+      await jest.advanceTimersByTimeAsync(6_500);
+      expect(run).not.toHaveBeenCalled();
+      expect(store.get(KEY)).toBe('other-run');
+      store.delete(KEY);
+      await jest.advanceTimersByTimeAsync(500);
+      await expect(result).resolves.toEqual({ locked: false, value: 'copied' });
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(store.size).toBe(0);
+    });
+
+    test('stops at the deadline without disturbing a long-running holder', async () => {
+      store.set(KEY, 'other-run');
+      const run = jest.fn();
+      const result = withCronRunLock('test-cron', 100_000, run, { waitMs: 20_000 });
+      await jest.advanceTimersByTimeAsync(20_000);
+      await expect(result).resolves.toEqual({ locked: true });
+      expect(run).not.toHaveBeenCalled();
+      expect(store.get(KEY)).toBe('other-run');
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
+    test('releases a late acquisition without starting a new run past the deadline', async () => {
+      store.set(KEY, 'other-run');
+      evalMock.mockImplementationOnce(fakeEval);
+      evalMock.mockImplementationOnce(async (...args: Parameters<Evaluate>) => {
+        store.delete(KEY);
+        const acquired = await fakeEval(...args);
+        await new Promise(resolve => setTimeout(resolve, 150));
+        return acquired;
+      });
+      const run = jest.fn();
+      const result = withCronRunLock('test-cron', 100_000, run, { waitMs: 1_100 });
+      await jest.advanceTimersByTimeAsync(1_150);
+      await expect(result).resolves.toEqual({ locked: true });
+      expect(run).not.toHaveBeenCalled();
+      expect(store.size).toBe(0);
+    });
+
+    test.each([false, true])(
+      'does not run unlocked after contention if Redis fails (applied: %s)',
+      async applied => {
+        store.set(KEY, 'other-run');
+        evalMock.mockImplementationOnce(fakeEval);
+        evalMock.mockImplementationOnce(async (...args: Parameters<Evaluate>) => {
+          if (applied) {
+            store.delete(KEY);
+            await fakeEval(...args);
+          }
+          throw new Error('lost acquire response');
+        });
+        const run = jest.fn();
+        const result = withCronRunLock('test-cron', 100_000, run, { waitMs: 20_000 });
+        await jest.advanceTimersByTimeAsync(1_000);
+        await expect(result).resolves.toEqual({ locked: true });
+        expect(run).not.toHaveBeenCalled();
+        expect(store.get(KEY)).toBe(applied ? undefined : 'other-run');
+      }
+    );
+  });
+
   test('still runs when the client retried an acquire that Redis had already applied', async () => {
     evalMock.mockImplementationOnce(async (...args: Parameters<Evaluate>) => {
       await fakeEval(...args);

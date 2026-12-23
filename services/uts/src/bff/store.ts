@@ -21,7 +21,7 @@ import {
   type OrgAuthority,
   type OrgAuthorityAnswer,
 } from '../sso-authority/ports';
-import { mintBrowserToken } from '../token/browser-store';
+import { mintBrowserToken, prepareBrowserToken } from '../token/browser-store';
 import type { JtiUse } from './client-auth';
 import { listWebDevices } from './devices';
 import { openWebMethodAdd } from './method-add';
@@ -115,19 +115,36 @@ export type MintInput = HandleInput & {
   recoveryClear?: BrowserRecoveryClearTarget;
   /** A staff-only scope's account list: only these accounts may be minted it. */
   staff?: { accountIds: ReadonlySet<string> };
+  /**
+   * The token `jti` a read-only preflight prepared. A confirmation-backed mint passes the
+   * preflight's id so the atomic redemption and its audit event name the signed token's exact id.
+   */
+  tokenId?: string;
 };
+/** The outcomes a mint statement refuses. */
+export type MintRefusalOutcome =
+  | 'invalid_session'
+  | 'org_denied'
+  | 'step_up_required'
+  | 'assertion_replay'
+  | 'staff_required'
+  | 'temporarily_unavailable';
 /** `org_denied`: the subject cannot act in the named organization for this scope (design 5.8). */
 export type MintResult =
   | ({ outcome: 'issued'; sessionId: string; sessionDeadline: Date } & TimedMint)
-  | {
-      outcome:
-        | 'invalid_session'
-        | 'org_denied'
-        | 'step_up_required'
-        | 'assertion_replay'
-        | 'staff_required'
-        | 'temporarily_unavailable';
-    };
+  | { outcome: MintRefusalOutcome };
+/**
+ * The mint a read-only preflight validated, including the token id it reserved for signing. A
+ * confirmation-backed caller signs these claims, then commits the confirmation, assertion spend,
+ * session touch and audit with `mint(..., tokenId)` once the signer answered.
+ */
+export type PreparedMint = TimedMint & {
+  sessionId: string;
+  sessionDeadline: Date;
+};
+export type PrepareMintResult =
+  | ({ outcome: 'prepared' } & PreparedMint)
+  | { outcome: MintRefusalOutcome };
 
 /** A Tier A `method_add` pass for a `kilo-web` link start of `provider`. */
 export type MethodAddInput = HandleInput & { provider: UtsOAuthProvider };
@@ -164,6 +181,7 @@ export type WebSessionStore = {
   read(input: Omit<HandleInput, 'environment'>): Promise<ReadResult>;
   issueTicket(input: IssueTicketInput): Promise<IssueTicketResult>;
   openMethodAdd(input: MethodAddInput): Promise<MethodAddResult>;
+  prepareMint(input: MintInput): Promise<PrepareMintResult>;
   mint(input: MintInput): Promise<MintResult>;
   end(input: HandleInput): Promise<EndResult>;
   endAll(input: HandleInput): Promise<EndAllResult>;
@@ -287,6 +305,24 @@ export function identityStoreWebSessions(
       if (target !== null && target.connection !== null) release?.();
       const sessionSso = await sessionSsoOf(ports, target);
       return store.transaction(tx => openWebMethodAdd(tx, input, sessionSso));
+    },
+
+    async prepareMint(input) {
+      // Read-only preflight: no assertion spend, confirmation redemption, session touch or audit.
+      const target = await store.drizzle(db => liveHandleAuthorityTarget(db, input.handleHash));
+      if (target !== null && (input.orgId !== null || target.connection !== null)) release?.();
+      const authority =
+        input.orgId === null || target === null
+          ? null
+          : authorityOf(ports, target.accountId, input.orgId);
+      const [resolvedAuthority, sessionSso] = await Promise.all([
+        authority,
+        sessionSsoOf(ports, target),
+      ]);
+      return store.transaction(
+        tx => prepareBrowserToken(tx, input, resolvedAuthority, sessionSso),
+        { accessMode: 'read only' }
+      );
     },
 
     async mint(input) {

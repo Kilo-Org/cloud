@@ -1065,6 +1065,210 @@ describe('EC2 retained workspace lifecycle', () => {
     });
   });
 });
+
+type GrantFault = 'commit-then-timeout' | 'precommit-429' | 'precommit-502' | 'precommit-timeout';
+
+/** A local stateful stand-in for the stack proxy's per-IP egress grants. */
+function faultingStackProxy() {
+  const grants = new Set<string>();
+  const grantFaults: GrantFault[] = [];
+  const revokePending = { count: 0 };
+  const grant = vi.fn(async (target: AwsEc2Workspace & { privateIp: string }) => {
+    const fault = grantFaults.shift();
+    if (fault === 'precommit-429') throw new AwsRequestError(429, 'TooManyRequests');
+    if (fault === 'precommit-502') throw new AwsRequestError(502, 'BadGateway');
+    if (fault === 'precommit-timeout') throw new AwsRequestError(0, 'EgressGrantTimedOut');
+    grants.add(target.privateIp);
+    if (fault === 'commit-then-timeout') throw new AwsRequestError(0, 'EgressGrantTimedOut');
+  });
+  const revoke = vi.fn(async (target?: AwsEc2Workspace & { privateIp: string }) => {
+    if (!target) throw new Error('revoke requires a workspace target');
+    if (revokePending.count > 0) {
+      revokePending.count--;
+      return 'pending' as const;
+    }
+    grants.delete(target.privateIp);
+    return 'revoked' as const;
+  });
+  return { grants, grantFaults, revokePending, grant, revoke };
+}
+
+function attachProxy(f: ReturnType<typeof fixture>, proxy: ReturnType<typeof faultingStackProxy>) {
+  f.egress.grant.mockImplementation(proxy.grant);
+  f.egress.revoke.mockImplementation(proxy.revoke);
+  return proxy;
+}
+
+describe('EC2 stack-proxy egress grant fault injection', () => {
+  it('revokes a committed grant when initial launch loses the grant reply and is destroyed', async () => {
+    const f = fixture();
+    const proxy = attachProxy(f, faultingStackProxy());
+    const ref = await f.controller.reserve(firstAllocation);
+    proxy.grantFaults.push('commit-then-timeout');
+    await expect(f.controller.launch(ref, startup, 5000)).rejects.toMatchObject({
+      code: 'EgressGrantTimedOut',
+    });
+    expect(proxy.grants.has(privateIp)).toBe(true);
+    expect(f.workspace().allocation).toMatchObject({ grantPending: true });
+    expect(f.workspace().allocation.granted).toBeUndefined();
+    expect(await f.restartController().retireAllocation(firstAllocation)).toBe('pending');
+    expect(proxy.grants.size).toBe(0);
+    expect(f.ec2.terminate).toHaveBeenCalledExactlyOnceWith(instanceId);
+    expect(f.workspace().allocation).toMatchObject({ granted: undefined, grantPending: undefined });
+  });
+
+  it('revokes a committed resume grant when an admitted workspace stops after a timed-out grant', async () => {
+    const f = fixture();
+    const proxy = attachProxy(f, faultingStackProxy());
+    const firstRef = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(firstRef, startup, 5000);
+    await f.controller.confirmAdmission(firstRef);
+    f.state('stopped');
+    expect(await f.controller.stop(firstAllocation)).toBe('ready');
+    expect(proxy.grants.size).toBe(0);
+    const resumeRef = await f.controller.reserve(nextAllocation);
+    proxy.grantFaults.push('commit-then-timeout');
+    await expect(f.controller.launch(resumeRef, startup, 5000)).rejects.toMatchObject({
+      code: 'EgressGrantTimedOut',
+    });
+    expect(f.workspace()).toMatchObject({
+      phase: 'starting',
+      admitted: true,
+      allocation: { grantPending: true },
+    });
+    expect(f.workspace().allocation.granted).toBeUndefined();
+    expect(proxy.grants.has(privateIp)).toBe(true);
+    const restarted = f.restartController();
+    proxy.revokePending.count = 1;
+    expect(await restarted.stop(nextAllocation)).toBe('pending');
+    expect(proxy.grants.has(privateIp)).toBe(true);
+    expect(f.workspace().phase).toBe('stopping');
+    expect(f.workspace().allocation.grantPending).toBe(true);
+    expect(await restarted.stop(nextAllocation)).toBe('ready');
+    expect(proxy.grants.size).toBe(0);
+    expect(f.workspace().phase).toBe('retained');
+    expect(f.workspace().allocation).toMatchObject({ granted: undefined, grantPending: undefined });
+  });
+
+  it('revokes a committed grant after storage fails before recording granted: true', async () => {
+    let failGrantedWrite = true;
+    const f = fixture(undefined, {
+      beforePut: value => {
+        if (failGrantedWrite && value.allocation.granted === true) {
+          failGrantedWrite = false;
+          throw new Error('simulated Durable Object storage failure');
+        }
+      },
+    });
+    const proxy = attachProxy(f, faultingStackProxy());
+    const ref = await f.controller.reserve(firstAllocation);
+    await expect(f.controller.launch(ref, startup, 5000)).rejects.toThrow(
+      'simulated Durable Object storage failure'
+    );
+    expect(proxy.grants.has(privateIp)).toBe(true);
+    expect(f.workspace().allocation.grantPending).toBe(true);
+    expect(f.workspace().allocation.granted).toBeUndefined();
+    const controller = f.restartController();
+    proxy.revokePending.count = 1;
+    expect(await controller.retireAllocation(firstAllocation)).toBe('pending');
+    expect(proxy.grants.has(privateIp)).toBe(true);
+    expect(f.ec2.terminate).not.toHaveBeenCalled();
+    expect(await controller.retireAllocation(firstAllocation)).toBe('pending');
+    expect(proxy.grants.size).toBe(0);
+    expect(f.ec2.terminate).toHaveBeenCalledExactlyOnceWith(instanceId);
+    expect(f.workspace().allocation).toMatchObject({ granted: undefined, grantPending: undefined });
+  });
+
+  it('promotes a committed grant on reconcile without rewriting grantPending', async () => {
+    const puts: AwsEc2Workspace[] = [];
+    const f = fixture(undefined, { beforePut: value => puts.push(structuredClone(value)) });
+    const proxy = attachProxy(f, faultingStackProxy());
+    const ref = await f.controller.reserve(firstAllocation);
+    proxy.grantFaults.push('commit-then-timeout');
+    await expect(f.controller.launch(ref, startup, 5000)).rejects.toMatchObject({
+      code: 'EgressGrantTimedOut',
+    });
+    expect(puts.filter(value => value.allocation.grantPending === true)).toHaveLength(1);
+    const controller = f.restartController();
+    expect(await controller.reconcileLaunch(ref)).toEqual({ startSource: 'image' });
+    expect(proxy.grants.size).toBe(1);
+    expect(proxy.grants.has(privateIp)).toBe(true);
+    expect(f.egress.grant).toHaveBeenCalledTimes(2);
+    expect(puts.filter(value => value.allocation.grantPending === true)).toHaveLength(1);
+    expect(f.workspace().allocation).toMatchObject({ granted: true, grantPending: undefined });
+  });
+
+  it('recovers from pre-commit 429/502 on retry and clears pending intent on idempotent teardown', async () => {
+    const f = fixture();
+    const proxy = attachProxy(f, faultingStackProxy());
+    const ref = await f.controller.reserve(firstAllocation);
+    proxy.grantFaults.push('precommit-429', 'precommit-502');
+    await expect(f.controller.launch(ref, startup, 5000)).rejects.toMatchObject({ status: 429 });
+    expect(proxy.grants.size).toBe(0);
+    expect(f.workspace().allocation).toMatchObject({ grantPending: true });
+    expect(f.workspace().allocation.granted).toBeUndefined();
+    await expect(f.restartController().reconcileLaunch(ref)).rejects.toMatchObject({ status: 502 });
+    expect(proxy.grants.size).toBe(0);
+    expect(f.workspace().allocation).toMatchObject({ grantPending: true });
+    expect(await f.restartController().reconcileLaunch(ref)).toEqual({ startSource: 'image' });
+    expect(proxy.grants.has(privateIp)).toBe(true);
+    expect(f.workspace().allocation).toMatchObject({ granted: true, grantPending: undefined });
+
+    const timeoutFixture = fixture();
+    const timeoutProxy = attachProxy(timeoutFixture, faultingStackProxy());
+    const timeoutRef = await timeoutFixture.controller.reserve(firstAllocation);
+    timeoutProxy.grantFaults.push('precommit-timeout');
+    await expect(timeoutFixture.controller.launch(timeoutRef, startup, 5000)).rejects.toMatchObject(
+      { code: 'EgressGrantTimedOut' }
+    );
+    expect(timeoutProxy.grants.size).toBe(0);
+    expect(timeoutFixture.workspace().allocation.grantPending).toBe(true);
+    expect(await timeoutFixture.restartController().retireAllocation(firstAllocation)).toBe(
+      'pending'
+    );
+    expect(timeoutProxy.grants.size).toBe(0);
+    expect(timeoutFixture.egress.revoke).toHaveBeenCalledTimes(1);
+    expect(timeoutFixture.ec2.terminate).toHaveBeenCalledExactlyOnceWith(instanceId);
+    expect(timeoutFixture.workspace().allocation).toMatchObject({
+      granted: undefined,
+      grantPending: undefined,
+    });
+  });
+
+  it('guards grantPending against launch cancellation, unconfirmed admission, and missing privateIp', async () => {
+    let active = true;
+    const cancelled = fixture(() => {
+      if (!active) throw new Error('Launch cancelled');
+    });
+    const cancelRef = await cancelled.controller.reserve(firstAllocation);
+    cancelled.objects.putLaunch.mockImplementationOnce(async (key: string, body: string) => {
+      cancelled.documents.set(key, body);
+      active = false;
+    });
+    await expect(cancelled.controller.launch(cancelRef, startup, 5000)).rejects.toThrow(
+      'Launch cancelled'
+    );
+    expect(cancelled.workspace().allocation.grantPending).toBeUndefined();
+    expect(cancelled.egress.grant).not.toHaveBeenCalled();
+
+    const f = fixture();
+    const ref = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(ref, startup, 5000);
+    f.workspace().allocation.granted = undefined;
+    f.workspace().allocation.grantPending = true;
+    await expect(f.controller.validateAdmission(ref)).rejects.toBeInstanceOf(ProviderStoppedError);
+
+    const generation = f.workspace().generation;
+    f.workspace().privateIp = undefined;
+    await expect(f.controller.stop(firstAllocation)).rejects.toMatchObject({
+      code: 'invalid_configuration',
+    });
+    await expect(f.controller.destroy({ generation })).rejects.toMatchObject({
+      code: 'invalid_configuration',
+    });
+  });
+});
+
 describe('EC2 environment images', () => {
   const generation = '76bf1701-e687-499f-9794-f8ee092ce438';
   const captureId = '66cbfa79-4c6e-48b9-bd61-58b132a345c8';

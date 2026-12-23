@@ -1,19 +1,17 @@
 const mockSelect = jest.fn();
+const mockExecute = jest.fn();
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
-  readDb: { select: (...args: unknown[]) => mockSelect(...args) },
-}));
-jest.mock('./feature-adoption', () => ({
-  ...jest.requireActual<typeof FeatureAdoptionModule>('./feature-adoption'),
-  getFeatureAdoptionState: jest.fn(),
+  readDb: {
+    select: (...args: unknown[]) => mockSelect(...args),
+    execute: (...args: unknown[]) => mockExecute(...args),
+  },
 }));
 jest.mock('./organization-seats', () => ({ getOrganizationSeatUsage: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
   resolveEffectiveOrganizationSsoPolicy: jest.fn(),
 }));
 
-import type * as FeatureAdoptionModule from './feature-adoption';
-import { getFeatureAdoptionState } from './feature-adoption';
 import { getOrganizationSeatUsage } from './organization-seats';
 import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
@@ -66,8 +64,12 @@ function find(state: RecommendationState, key: string) {
   return buildRecommendations(organizationId, state).find(r => r.key === key);
 }
 
-function mockRecommendationQueries(agentConfigRows: unknown[]) {
-  const results: unknown[][] = [agentConfigRows, [], [{ value: 1 }]];
+function mockRecommendationQueries(
+  agentConfigRows: unknown[],
+  integrationRows: unknown[] = [],
+  cloudAgentUsed = false
+) {
+  const results: unknown[][] = [agentConfigRows, integrationRows, [{ value: 1 }]];
   mockSelect.mockImplementation(() => ({
     from: () => ({
       where: () => ({
@@ -77,6 +79,7 @@ function mockRecommendationQueries(agentConfigRows: unknown[]) {
       }),
     }),
   }));
+  mockExecute.mockResolvedValue({ rows: [{ cloud_agent_used: cloudAgentUsed }] });
 }
 
 describe('buildRecommendations', () => {
@@ -210,56 +213,86 @@ describe('getRecommendationState', () => {
     });
   });
 
-  it('uses canonical feature-adoption flags instead of recomputing from agent configs', async () => {
-    jest.mocked(getFeatureAdoptionState).mockResolvedValue({
-      sourceControlConnected: true,
-      codeReviewerEnabled: false,
-      securityAgentEnabled: false,
-      teamIntegrationConnected: true,
-      cloudAgentUsed: true,
-    });
-    mockRecommendationQueries([
-      {
-        agent_type: 'code_review',
-        platform: 'github',
-        is_enabled: true,
-        config: { focus_areas: ['security'], gate_threshold: 'high' },
-      },
-      {
-        agent_type: 'security_scan',
-        platform: 'github',
-        is_enabled: true,
-        config: { sla_enabled: true, auto_analysis_enabled: true },
-      },
-    ]);
+  it('derives feature adoption and recommendation gaps from one shared snapshot', async () => {
+    mockRecommendationQueries(
+      [
+        {
+          agent_type: 'code_review',
+          platform: 'github',
+          is_enabled: true,
+          config: { focus_areas: ['security'], gate_threshold: 'high' },
+        },
+        {
+          agent_type: 'security_scan',
+          platform: 'github',
+          is_enabled: true,
+          config: { sla_enabled: true, auto_analysis_enabled: true },
+        },
+      ],
+      [
+        {
+          platform: 'github',
+          integration_status: 'active',
+          auth_invalid_at: null,
+          suspended_at: null,
+          github_app_type: 'full',
+          metadata: null,
+        },
+        {
+          platform: 'linear',
+          integration_status: 'active',
+          auth_invalid_at: null,
+          suspended_at: null,
+          github_app_type: null,
+          metadata: { bot_enabled: true },
+        },
+      ],
+      true
+    );
 
     const state = await getRecommendationState(organizationId);
 
     expect(state).toMatchObject({
       sourceControlConnected: true,
-      codeReviewerEnabled: false,
-      securityAgentEnabled: false,
-      teamIntegrationConnected: true,
-      cloudAgentUsed: true,
-    });
-    expect(state.codeReviewMissingSecurityFocus).toBe(false);
-    expect(state.securitySlaDisabled).toBe(false);
-    expect(state.securityAutoAnalysisDisabled).toBe(false);
-  });
-
-  it('surfaces canonical enabled flags even when no agent config rows are present', async () => {
-    jest.mocked(getFeatureAdoptionState).mockResolvedValue({
-      sourceControlConnected: false,
       codeReviewerEnabled: true,
       securityAgentEnabled: true,
-      teamIntegrationConnected: false,
-      cloudAgentUsed: false,
+      teamIntegrationConnected: true,
+      cloudAgentUsed: true,
+      codeReviewMissingSecurityFocus: false,
+      securitySlaDisabled: false,
+      securityAutoAnalysisDisabled: false,
     });
+  });
+
+  it('excludes broken integrations from active flags and reports them as broken', async () => {
+    mockRecommendationQueries(
+      [],
+      [
+        {
+          platform: 'github',
+          integration_status: 'active',
+          auth_invalid_at: '2026-01-01T00:00:00Z',
+          suspended_at: null,
+          github_app_type: 'full',
+          metadata: null,
+        },
+      ]
+    );
+
+    const state = await getRecommendationState(organizationId);
+
+    expect(state.brokenIntegrationPlatforms).toEqual(['github']);
+    expect(state.sourceControlConnected).toBe(false);
+    expect(state.githubConnected).toBe(false);
+  });
+
+  it('keeps feature flags off when no snapshot rows are present', async () => {
     mockRecommendationQueries([]);
 
     const state = await getRecommendationState(organizationId);
 
-    expect(state.codeReviewerEnabled).toBe(true);
-    expect(state.securityAgentEnabled).toBe(true);
+    expect(state.codeReviewerEnabled).toBe(false);
+    expect(state.securityAgentEnabled).toBe(false);
+    expect(state.sourceControlConnected).toBe(false);
   });
 });

@@ -62,6 +62,7 @@ import {
 import {
   getOpenRouterChatModelIdsFromDatabase,
   getCachedVercelInferenceProviderIdsForModel,
+  getCachedVercelModelEndpointsForModelWithSource,
   getOpenRouterModelsMetadataFromDatabase,
   getVercelLanguageModelIdsFromDatabase,
   isValidOpenRouterModelId,
@@ -594,6 +595,10 @@ beforeEach(() => {
   process.env.ENKRYPT_API_KEY = 'test-enkrypt-key';
   mockedGetVercelLanguageModelIds.mockResolvedValue(everyVercelModel);
   jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValue({});
+  jest.mocked(getCachedVercelModelEndpointsForModelWithSource).mockResolvedValue({
+    endpoints: null,
+    coldDefault: true,
+  });
   mockedResolveOpenRouterModelAlias.mockImplementation(async modelId => {
     if (modelId === AUTO_ROUTING_FALLBACK_MODELS.efficient) return fallbackTargets.efficient;
     if (modelId === AUTO_ROUTING_FALLBACK_MODELS.frontier) return fallbackTargets.frontier;
@@ -4113,6 +4118,120 @@ describe('POST /api/v1/chat/completions request handling', () => {
       expect(mockedUpstreamRequest).toHaveBeenCalled();
     });
 
+    it('rejects a Kilo-paid Vercel route when no endpoint serves the model in the data region', async () => {
+      setOrganization({ data_region: 'eu' });
+      mockedGetProvider.mockResolvedValue(
+        providerResult({
+          provider: vercelProvider,
+          userByok: null,
+          isFree: false,
+          bypassAccessCheck: false,
+        })
+      );
+      jest.mocked(getCachedVercelModelEndpointsForModelWithSource).mockResolvedValue({
+        endpoints: [
+          {
+            providerId: 'openai',
+            hasNoTraining: true,
+            hasZdr: true,
+            regions: new Set(['us'] as const),
+          },
+        ],
+        coldDefault: false,
+      });
+
+      const { handleLlmProxyRequest } = await import('./llm-proxy');
+      const response = await handleLlmProxyRequest(makeRequest(makeBody(VERCEL_MODEL)) as never);
+
+      expect(response.status).toBe(404);
+      await expect(response.json()).resolves.toMatchObject({
+        error:
+          'Your organization requires inference in the European Union region, which this request cannot use.',
+        error_type: 'provider_not_allowed',
+      });
+      expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+    });
+
+    it('serves a Kilo-paid Vercel route when an endpoint serves the model in the data region', async () => {
+      setOrganization({ data_region: 'eu' });
+      mockedGetProvider.mockResolvedValue(
+        providerResult({
+          provider: vercelProvider,
+          userByok: null,
+          isFree: false,
+          bypassAccessCheck: false,
+        })
+      );
+      jest.mocked(getCachedVercelModelEndpointsForModelWithSource).mockResolvedValue({
+        endpoints: [
+          {
+            providerId: 'openai',
+            hasNoTraining: true,
+            hasZdr: true,
+            regions: new Set(['eu'] as const),
+          },
+        ],
+        coldDefault: false,
+      });
+
+      const { handleLlmProxyRequest } = await import('./llm-proxy');
+      const response = await handleLlmProxyRequest(makeRequest(makeBody(VERCEL_MODEL)) as never);
+
+      expect(response.status).toBe(200);
+      expect(mockedUpstreamRequest).toHaveBeenCalled();
+    });
+
+    it('exempts a provider BYOK Vercel route from the regional endpoint check', async () => {
+      setOrganization({ data_region: 'eu' });
+      mockedGetProvider.mockResolvedValue(
+        providerResult({
+          provider: vercelProvider,
+          userByok: [{ decryptedAPIKey: 'key', providerId: 'moonshotai' }],
+          isFree: false,
+          bypassAccessCheck: false,
+        })
+      );
+      jest.mocked(getCachedVercelModelEndpointsForModelWithSource).mockResolvedValue({
+        endpoints: [
+          {
+            providerId: 'openai',
+            hasNoTraining: true,
+            hasZdr: true,
+            regions: new Set(['us'] as const),
+          },
+        ],
+        coldDefault: false,
+      });
+
+      const { handleLlmProxyRequest } = await import('./llm-proxy');
+      const response = await handleLlmProxyRequest(makeRequest(makeBody(VERCEL_MODEL)) as never);
+
+      expect(response.status).toBe(200);
+      expect(mockedUpstreamRequest).toHaveBeenCalled();
+    });
+
+    it('fails open on a cold Vercel metadata cache for a Kilo-paid route', async () => {
+      setOrganization({ data_region: 'eu' });
+      mockedGetProvider.mockResolvedValue(
+        providerResult({
+          provider: vercelProvider,
+          userByok: null,
+          isFree: false,
+          bypassAccessCheck: false,
+        })
+      );
+      jest.mocked(getCachedVercelModelEndpointsForModelWithSource).mockResolvedValue({
+        endpoints: null,
+        coldDefault: true,
+      });
+
+      const { handleLlmProxyRequest } = await import('./llm-proxy');
+      const response = await handleLlmProxyRequest(makeRequest(makeBody(VERCEL_MODEL)) as never);
+
+      expect(response.status).toBe(200);
+      expect(mockedUpstreamRequest).toHaveBeenCalled();
+    });
+
     it('pins Vercel AI Gateway requests to the data region', async () => {
       setOrganization({ data_region: 'jp' });
       mockedGetProvider.mockResolvedValue(
@@ -7600,10 +7719,20 @@ describe('kilo-auto/efficient classifier billing', () => {
   );
 
   it.each(['efficient', 'frontier'] as const)(
-    'applies organization restrictions to the concrete %s fallback target',
+    'answers auto_routing_unavailable when organization restrictions deny the %s fallback target',
     async tier => {
       const model = `kilo-auto/${tier}`;
       const target = fallbackTargets[tier];
+      const lunaTarget = 'openai/gpt-6-luna';
+      const haikuTarget = 'anthropic/claude-haiku-5.5';
+      const deniedTargets = [target, lunaTarget, haikuTarget];
+      mockedResolveOpenRouterModelAlias.mockImplementation(async modelId => {
+        if (modelId === AUTO_ROUTING_FALLBACK_MODELS.efficient) return fallbackTargets.efficient;
+        if (modelId === AUTO_ROUTING_FALLBACK_MODELS.frontier) return fallbackTargets.frontier;
+        if (modelId === '~openai/gpt-luna-latest') return lunaTarget;
+        if (modelId === '~anthropic/claude-haiku-latest') return haikuTarget;
+        return modelId;
+      });
       const actualResolution = jest.requireActual<typeof AutoModelResolution>(
         '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution'
       );
@@ -7619,12 +7748,14 @@ describe('kilo-auto/efficient classifier billing', () => {
       });
       mockedGetBalanceAndOrgSettings.mockResolvedValue({
         balance: 1000,
-        settings: { model_deny_list: [target] },
+        settings: { model_deny_list: deniedTargets },
         plan: 'enterprise',
       });
-      mockedCollectDeniedAutoRoutingModelIds.mockResolvedValue([target]);
+      mockedCollectDeniedAutoRoutingModelIds.mockResolvedValue(deniedTargets);
       mockedGetEffectiveModelDecision.mockImplementation(async (_, id) =>
-        id === target ? { allowed: false, denialSource: 'organization_model' } : { allowed: true }
+        deniedTargets.includes(id)
+          ? { allowed: false, denialSource: 'organization_model' }
+          : { allowed: true }
       );
       mockedFetchEfficientAutoDecision.mockResolvedValue({
         decision: null,
@@ -7636,7 +7767,7 @@ describe('kilo-auto/efficient classifier billing', () => {
       const response = await handleLlmProxyRequest(makeRequest(makeBody(model)) as never);
 
       expect(response.status).toBe(503);
-      expect(await response.json()).toMatchObject({ error_type: 'model_not_allowed' });
+      expect(await response.json()).toMatchObject({ error_type: 'auto_routing_unavailable' });
       expect(mockedUpstreamRequest).not.toHaveBeenCalled();
     }
   );
@@ -9149,6 +9280,10 @@ describe('auto routing with organization gateway settings', () => {
       useActualResolution();
       // The gateway's cached table is empty or stale, so the pick is not among the denials.
       mockedGetCachedRoutingTable.mockResolvedValue(null);
+      const allowed = new Set([inRegionModel, fallbackTargets.efficient, fallbackTargets.frontier]);
+      mockedGatewaySettingsIneligibleCandidates.mockImplementation(async (_routing, candidateIds) =>
+        candidateIds.filter(modelId => !allowed.has(modelId))
+      );
     });
 
     it.each(['efficient', 'frontier'] as const)(
@@ -9248,6 +9383,74 @@ describe('auto routing with organization gateway settings', () => {
         expect(mockedGatewaySettingsIneligibleCandidates).not.toHaveBeenCalled();
       }
     );
+  });
+
+  describe('built-in fallback candidates and kilo-auto/small', () => {
+    const lunaTarget = 'openai/gpt-6-luna';
+    const haikuTarget = 'anthropic/claude-haiku-5.5';
+
+    function resolveTestAliases() {
+      mockedResolveOpenRouterModelAlias.mockImplementation(async modelId => {
+        if (modelId === AUTO_ROUTING_FALLBACK_MODELS.efficient) return fallbackTargets.efficient;
+        if (modelId === AUTO_ROUTING_FALLBACK_MODELS.frontier) return fallbackTargets.frontier;
+        if (modelId === '~openai/gpt-luna-latest') return lunaTarget;
+        if (modelId === '~anthropic/claude-haiku-latest') return haikuTarget;
+        return modelId;
+      });
+    }
+
+    it('skips a denied fallback after a /decide timeout and serves the first in-region one', async () => {
+      regionEnabled();
+      useActualResolution();
+      mockedGetCachedRoutingTable.mockResolvedValue(null);
+      resolveTestAliases();
+      const allowed = new Set([lunaTarget]);
+      mockedGatewaySettingsIneligibleCandidates.mockImplementation(async (_routing, candidateIds) =>
+        candidateIds.filter(modelId => !allowed.has(modelId))
+      );
+      jest.mocked(getCachedVercelInferenceProviderIdsForModel).mockResolvedValueOnce(['openai']);
+
+      const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/efficient')));
+
+      expect(response.status).toBe(200);
+      expect(mockedFetchEfficientAutoDecision).toHaveBeenCalledTimes(1);
+      expect(mockedGetProvider.mock.calls[0]?.[0].requestedModel).toBe(lunaTarget);
+      expect(response.headers.get(RESOLVED_MODEL_HEADER)).toBe(lunaTarget);
+      expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.model).toBe(lunaTarget);
+    });
+
+    it('answers 503 when every fallback candidate is denied', async () => {
+      regionEnabled();
+      useActualResolution();
+      mockedGetCachedRoutingTable.mockResolvedValue(null);
+      resolveTestAliases();
+      mockedGatewaySettingsIneligibleCandidates.mockImplementation(
+        async (_routing, candidateIds) => [...candidateIds]
+      );
+
+      const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/efficient')));
+
+      expect(response.status).toBe(503);
+      expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+    });
+
+    it('skips the paid target when the region has no endpoint for it', async () => {
+      regionEnabled();
+      useActualResolution();
+      mockedGetCachedRoutingTable.mockResolvedValue(null);
+      resolveTestAliases();
+      const allowed = new Set([lunaTarget]);
+      mockedGatewaySettingsIneligibleCandidates.mockImplementation(async (_routing, candidateIds) =>
+        candidateIds.filter(modelId => !allowed.has(modelId))
+      );
+      jest.mocked(getCachedVercelInferenceProviderIdsForModel).mockResolvedValueOnce(['openai']);
+
+      const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/small')));
+
+      expect(response.status).toBe(200);
+      expect(mockedGetProvider.mock.calls[0]?.[0].requestedModel).toBe(lunaTarget);
+      expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.model).toBe(lunaTarget);
+    });
   });
 
   it('passes the member group policy to the region check of the denials', async () => {
@@ -9400,7 +9603,9 @@ describe('auto routing with organization gateway settings', () => {
 
       await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/efficient')));
 
-      expect(mockedGatewaySettingsIneligibleCandidates.mock.calls.at(-1)?.[1]).toEqual([alias]);
+      expect(mockedGatewaySettingsIneligibleCandidates).toHaveBeenCalledWith(expect.anything(), [
+        alias,
+      ]);
     });
   });
 
@@ -9625,6 +9830,10 @@ describe('auto routing with organization gateway settings', () => {
     it('discards a classifier pick Kilo’s route cannot serve', async () => {
       useActualResolution();
       mockedGetCachedRoutingTable.mockResolvedValue(null);
+      const allowed = new Set([inRegionModel, fallbackTargets.efficient]);
+      mockedGatewaySettingsIneligibleCandidates.mockImplementation(async (_routing, candidateIds) =>
+        candidateIds.filter(modelId => !allowed.has(modelId))
+      );
       mockedFetchEfficientAutoDecision.mockResolvedValue({
         decision: {
           model: outOfRegionModel,

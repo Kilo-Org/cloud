@@ -10,6 +10,7 @@ import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations
 import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import {
   AutoRoutingPreviewComparisonsSchema,
+  AutoRoutingPreviewPublicResponseSchema,
   AutoRoutingPreviewResponseSchema,
   type AutoRoutingPreviewResponse,
 } from '@kilocode/auto-routing-contracts';
@@ -347,7 +348,9 @@ test('sends only the normalized draft and projects the public response', async (
     })
   );
   const { comparisonContext: _context, ...publicPreview } = responseFixture;
-  await expect(response.json()).resolves.toEqual({
+  const body = await response.json();
+  expect(AutoRoutingPreviewPublicResponseSchema.parse(body)).toEqual(body);
+  expect(body).toEqual({
     ...publicPreview,
     comparisons: {
       status: 'available',

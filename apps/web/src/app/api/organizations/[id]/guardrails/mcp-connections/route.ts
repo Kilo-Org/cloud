@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import * as z from 'zod';
+import { OrganizationMcpConnectTargetSchema } from '@kilocode/db/schema-types';
 import { MAX_SEMVER_LENGTH } from '@/lib/organizations/guardrails/version-spec';
 import { getAuthorizedOrgContext } from '@/lib/organizations/organization-auth';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
@@ -19,14 +20,7 @@ import {
 export const MAX_MCP_CONNECTIONS_PER_REQUEST = 50;
 
 const ConnectionSchema = z.object({
-  target: z.discriminatedUnion('kind', [
-    z.object({ kind: z.literal('remote'), url: z.string().max(2048) }),
-    z.object({
-      kind: z.literal('package'),
-      ecosystem: z.enum(['npm', 'pypi']),
-      identifier: z.string().max(300),
-    }),
-  ]),
+  target: OrganizationMcpConnectTargetSchema,
   serverName: z.string().max(200).nullish(),
   version: z.string().trim().max(MAX_SEMVER_LENGTH).nullish(),
 });

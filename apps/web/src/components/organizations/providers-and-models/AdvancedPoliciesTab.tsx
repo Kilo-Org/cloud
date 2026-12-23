@@ -47,9 +47,17 @@ export function AdvancedPoliciesTab({ organizationId, canEdit, settings, dataCol
 
   const mutationCallbacks = {
     onSuccess: async () => {
-      await queryClient.invalidateQueries({
-        queryKey: trpc.organizations.settings.getGatewaySettings.queryKey({ organizationId }),
-      });
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: trpc.organizations.settings.getGatewaySettings.queryKey({ organizationId }),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: trpc.organizations.settings.listAvailableModels.pathKey(),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: trpc.organizations.settings.getProvidersAndModelsSummary.pathKey(),
+        }),
+      ]);
       toast.success('Advanced policies saved');
     },
     onError: (error: { message: string }) => {

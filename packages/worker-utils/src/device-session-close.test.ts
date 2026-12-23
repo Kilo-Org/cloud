@@ -1,7 +1,36 @@
 import { describe, expect, it, vi } from 'vitest';
-import { closeDeviceSessionsBatch } from './device-session-close';
+import {
+  closeDeviceSessionsBatch,
+  DEVICE_CLOSE_PATH,
+  deviceCloseEventServiceBody,
+  deviceCloseSessionIngestBody,
+  deviceCloseSingleBody,
+} from './device-session-close';
 
 const ids = Array.from({ length: 100 }, (_, index) => `user-${index}`);
+
+describe('device-session close protocol', () => {
+  it('keeps the revoke path and per-receiver single-close fields aligned', () => {
+    expect(DEVICE_CLOSE_PATH).toBe('/internal/device-session/revoke');
+    const input = { kiloUserId: 'user-1', deviceSessionId: '123e4567-e89b-12d3-a456-426614174000' };
+    expect(deviceCloseSingleBody('session-ingest', input)).toEqual(input);
+    expect(deviceCloseSingleBody('event-service', input)).toEqual({
+      userId: 'user-1',
+      deviceSessionId: input.deviceSessionId,
+    });
+    expect(deviceCloseSessionIngestBody.safeParse(input).success).toBe(true);
+    expect(deviceCloseEventServiceBody.safeParse(input).success).toBe(false);
+    expect(
+      deviceCloseEventServiceBody.safeParse({
+        userId: 'user-1',
+        deviceSessionId: input.deviceSessionId,
+      }).success
+    ).toBe(true);
+    const batch = { userIds: ['user-1', 'user-2'] };
+    expect(deviceCloseSessionIngestBody.safeParse(batch).success).toBe(true);
+    expect(deviceCloseEventServiceBody.safeParse(batch).success).toBe(true);
+  });
+});
 
 describe('closeDeviceSessionsBatch', () => {
   it('confirms a full batch at 400ms per RPC with up to 16 concurrent calls', async () => {

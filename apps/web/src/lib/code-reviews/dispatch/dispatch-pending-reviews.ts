@@ -46,7 +46,7 @@ import { CodeReviewPlatformSchema, type CodeReviewPlatform } from '../core/schem
 import { DEFAULT_CODE_REVIEW_MODEL } from '../core/constants';
 import { resolveEffectiveModel } from '../core/model-selection';
 import { enabledSpecialists, isCouncilActive } from '@kilocode/worker-utils/code-review-council';
-import type { CodeReviewAgentConfig } from '@kilocode/db/schema-types';
+import { isLocalKiloManualCodeReview, type CodeReviewAgentConfig } from '@kilocode/db/schema-types';
 import { appendCodeReviewAnalyticsPromptAppendix } from '../analytics/contracts';
 import { getReviewAnalyticsEnabledFromConfig } from '../analytics/settings';
 import { getIntegrationById } from '@/lib/integrations/db/platform-integrations';
@@ -931,12 +931,14 @@ async function dispatchReservedReview(reservation: ReservedReview, owner: Owner)
     platform,
   });
   const analyticsPrompt =
-    owner.type === 'org' && manualConfig?.outputMode !== 'kilo' && platform !== PLATFORM.BITBUCKET
+    owner.type === 'org' &&
+    !isLocalKiloManualCodeReview(manualConfig) &&
+    platform !== PLATFORM.BITBUCKET
       ? appendCodeReviewAnalyticsPromptAppendix(payload.sessionInput.prompt)
       : null;
   const shouldEnrollAnalytics =
     owner.type === 'org' &&
-    manualConfig?.outputMode !== 'kilo' &&
+    !isLocalKiloManualCodeReview(manualConfig) &&
     platform !== PLATFORM.BITBUCKET &&
     getReviewAnalyticsEnabledFromConfig(agentConfig.config) &&
     analyticsPrompt !== null;
@@ -989,7 +991,7 @@ async function dispatchReservedReview(reservation: ReservedReview, owner: Owner)
     };
   }
 
-  if (platform === PLATFORM.GITLAB && manualConfig?.outputMode !== 'kilo') {
+  if (platform === PLATFORM.GITLAB && !isLocalKiloManualCodeReview(manualConfig)) {
     dispatchPayload = {
       ...dispatchPayload,
       sessionInput: {

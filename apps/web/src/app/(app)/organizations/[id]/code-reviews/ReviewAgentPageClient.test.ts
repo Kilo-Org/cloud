@@ -9,6 +9,18 @@ import type { ReviewAgentPageClient as ReviewAgentPageClientComponent } from './
 const mockPush = jest.fn<(href: string) => void>();
 const mockQueryData: Record<string, unknown> = {};
 
+type TestControls = {
+  window: {
+    history: { pushState?: (data: unknown, title: string, url?: string | URL | null) => void };
+    Event: typeof Event;
+    dispatchEvent: (event: Event) => boolean;
+  };
+  setLocation: (path: string) => void;
+  location: { search: string; href: string };
+};
+
+let testControls: TestControls | undefined;
+
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: mockPush }),
   useSearchParams: () => new URLSearchParams(),
@@ -150,8 +162,45 @@ function installDom() {
   Object.assign(globals, values);
   const container = document.getElementById('root');
   if (!container) throw new Error('ReviewAgentPageClient test root missing');
+
+  let currentUrl = 'https://example.test/organizations/org-1/code-reviews';
+  const pushState = jest.fn((data: unknown, title: string, url?: string | URL | null) => {
+    void data;
+    void title;
+    if (url != null) {
+      currentUrl = new URL(String(url), currentUrl).href;
+    }
+  });
+  const location = {
+    get href() {
+      return currentUrl;
+    },
+    get pathname() {
+      return new URL(currentUrl).pathname;
+    },
+    get search() {
+      return new URL(currentUrl).search;
+    },
+  };
+  Object.defineProperty(window, 'location', { configurable: true, value: location });
+  Object.defineProperty(window, 'history', {
+    configurable: true,
+    value: { pushState },
+  });
+
+  const testWindow = window as unknown as TestControls['window'];
+  const controls: TestControls = {
+    window: testWindow,
+    location,
+    setLocation: path => {
+      currentUrl = new URL(path, currentUrl).href;
+    },
+  };
+  testControls = controls;
+
   return {
     container: container as HTMLElement,
+    controls,
     cleanup: () => previous.forEach((value, name) => (globals[name] = value)),
   };
 }
@@ -191,6 +240,7 @@ describe('ReviewAgentPageClient URL tab state', () => {
     const dom = installDom();
     container = dom.container;
     cleanup = dom.cleanup;
+    testControls = dom.controls;
     root = createRoot(container);
     act(() => {
       root?.render(
@@ -217,6 +267,15 @@ describe('ReviewAgentPageClient URL tab state', () => {
       const event = new Event('mousedown', { bubbles: true });
       Object.assign(event, { button: 0, ctrlKey: false });
       tab(text).dispatchEvent(event);
+    });
+  }
+
+  async function dispatchPopState(search: string) {
+    if (!testControls) throw new Error('Test window not installed');
+    const controls = testControls;
+    controls.setLocation(`/organizations/org-1/code-reviews${search}`);
+    await act(async () => {
+      controls.window.dispatchEvent(new controls.window.Event('popstate'));
     });
   }
 
@@ -272,16 +331,79 @@ describe('ReviewAgentPageClient URL tab state', () => {
     expect(props.initialBitbucketView).toBe('jobs');
   });
 
-  it('updates the URL when switching GitHub tabs and omits tab for config', async () => {
+  it('updates client state and history URL when switching GitHub tabs', async () => {
     renderClient({ initialPlatform: 'github', initialTab: 'config' });
 
     await selectTab('Analytics');
-    expect(mockPush).toHaveBeenLastCalledWith('/organizations/org-1/code-reviews?tab=analytics');
+    expect(mockPush).not.toHaveBeenCalled();
+    expect(testControls?.window.history.pushState).toHaveBeenLastCalledWith(
+      null,
+      '',
+      '/organizations/org-1/code-reviews?tab=analytics'
+    );
+    expect(testControls?.location.search).toBe('?tab=analytics');
     expect(container.querySelector('[data-testid="analytics-panel"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="review-config"]')).toBeNull();
 
     await selectTab('Config');
-    expect(mockPush).toHaveBeenLastCalledWith('/organizations/org-1/code-reviews');
+    expect(mockPush).not.toHaveBeenCalled();
+    expect(testControls?.window.history.pushState).toHaveBeenLastCalledWith(
+      null,
+      '',
+      '/organizations/org-1/code-reviews'
+    );
+    expect(testControls?.location.search).toBe('');
     expect(container.querySelector('[data-testid="review-config"]')).not.toBeNull();
+  });
+
+  it('switches platforms client-side and omits default query parameters', async () => {
+    renderClient({ initialPlatform: 'github', initialTab: 'config' });
+
+    await selectTab('GitLab');
+    expect(mockPush).not.toHaveBeenCalled();
+    expect(testControls?.window.history.pushState).toHaveBeenLastCalledWith(
+      null,
+      '',
+      '/organizations/org-1/code-reviews?platform=gitlab'
+    );
+    expect(testControls?.location.search).toBe('?platform=gitlab');
+    const gitlabConfig = container.querySelector('[data-testid="review-config"]');
+    expect(gitlabConfig?.getAttribute('data-platform')).toBe('gitlab');
+
+    mockQueryData.getBitbucketReadiness = {
+      connected: true,
+      ready: true,
+      missingRequiredScopes: [],
+    };
+    await selectTab('Bitbucket');
+    expect(mockPush).not.toHaveBeenCalled();
+    expect(testControls?.window.history.pushState).toHaveBeenLastCalledWith(
+      null,
+      '',
+      '/organizations/org-1/code-reviews?platform=bitbucket'
+    );
+    expect(testControls?.location.search).toBe('?platform=bitbucket');
+    expect(container.querySelector('[data-testid="bitbucket-config"]')).not.toBeNull();
+
+    await selectTab('Jobs');
+    expect(mockPush).not.toHaveBeenCalled();
+    expect(testControls?.window.history.pushState).toHaveBeenLastCalledWith(
+      null,
+      '',
+      '/organizations/org-1/code-reviews?platform=bitbucket&view=jobs'
+    );
+    expect(container.querySelector('[data-testid="jobs-panel"]')).not.toBeNull();
+
+    await selectTab('GitHub');
+    expect(mockPush).not.toHaveBeenCalled();
+    expect(testControls?.window.history.pushState).toHaveBeenLastCalledWith(
+      null,
+      '',
+      '/organizations/org-1/code-reviews'
+    );
+    expect(
+      container.querySelector('[data-testid="review-config"]')?.getAttribute('data-platform')
+    ).toBe('github');
   });
 
   it.each(['github', 'gitlab'] as const)(
@@ -340,13 +462,76 @@ describe('ReviewAgentPageClient URL tab state', () => {
     });
 
     await selectTab('Analytics');
-    expect(mockPush).toHaveBeenLastCalledWith(
+    expect(mockPush).not.toHaveBeenCalled();
+    expect(testControls?.window.history.pushState).toHaveBeenLastCalledWith(
+      null,
+      '',
       '/organizations/org-1/code-reviews?platform=gitlab&tab=analytics&returnTo=%2Fsettings%3Fx%3D1'
     );
 
     await selectTab('Config');
-    expect(mockPush).toHaveBeenLastCalledWith(
+    expect(mockPush).not.toHaveBeenCalled();
+    expect(testControls?.window.history.pushState).toHaveBeenLastCalledWith(
+      null,
+      '',
       '/organizations/org-1/code-reviews?platform=gitlab&returnTo=%2Fsettings%3Fx%3D1'
     );
+  });
+
+  it('restores platform, tab, and Bitbucket view on popstate', async () => {
+    renderClient({ initialPlatform: 'github', initialTab: 'config' });
+
+    await dispatchPopState('?platform=gitlab&tab=analytics');
+    const gitlabAnalytics = container.querySelector('[data-testid="analytics-panel"]');
+    expect(gitlabAnalytics?.getAttribute('data-platform')).toBe('gitlab');
+    expect(container.querySelector('[data-testid="review-config"]')).toBeNull();
+    expect(tab('Analytics').getAttribute('aria-selected')).toBe('true');
+
+    await dispatchPopState('?platform=bitbucket&view=jobs');
+    expect(container.querySelector('[data-testid="jobs-panel"]')).not.toBeNull();
+    expect(tab('Jobs').getAttribute('aria-selected')).toBe('true');
+
+    await dispatchPopState('?platform=gitlab&tab=memory');
+    const gitlabConfig = container.querySelector('[data-testid="review-config"]');
+    expect(gitlabConfig?.getAttribute('data-platform')).toBe('gitlab');
+    expect(tab('Config').getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('resyncs local state when initial props change', async () => {
+    renderClient({ initialPlatform: 'github', initialTab: 'config' });
+
+    await act(async () => {
+      root?.render(
+        createElement(ReviewAgentPageClient, {
+          organizationId: 'org-1',
+          organizationName: 'Acme',
+          canManageGitLab: true,
+          initialPlatform: 'bitbucket',
+          initialTab: 'config',
+          initialBitbucketView: 'jobs',
+        })
+      );
+    });
+
+    expect(container.querySelector('[data-testid="jobs-panel"]')).not.toBeNull();
+    expect(tab('Jobs').getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('keeps state changes working when history.pushState throws or is unavailable', async () => {
+    renderClient({ initialPlatform: 'github', initialTab: 'config' });
+
+    if (!testControls) throw new Error('Test window not installed');
+    testControls.window.history.pushState = jest.fn(() => {
+      throw new Error('history disabled');
+    });
+
+    await selectTab('Analytics');
+    expect(mockPush).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-testid="analytics-panel"]')).not.toBeNull();
+
+    testControls.window.history.pushState = undefined;
+    await selectTab('Config');
+    expect(mockPush).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-testid="review-config"]')).not.toBeNull();
   });
 });

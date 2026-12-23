@@ -26,6 +26,7 @@ RELAY_SKIP_BUILD="${RELAY_SKIP_BUILD:-false}"
 RELAY_SSH_KEY_EXPIRE_AFTER="${RELAY_SSH_KEY_EXPIRE_AFTER:-15m}"
 RELAY_SSH_ATTEMPTS="${RELAY_SSH_ATTEMPTS:-4}"
 RELAY_SSH_RETRY_SLEEP_SECONDS="${RELAY_SSH_RETRY_SLEEP_SECONDS:-5}"
+RELAY_SSH_ATTEMPT_TIMEOUT="${RELAY_SSH_ATTEMPT_TIMEOUT:-180}"
 RELAY_SSH_CONNECT_TIMEOUT="${RELAY_SSH_CONNECT_TIMEOUT:-15}"
 RELAY_SSH_SERVER_ALIVE_INTERVAL="${RELAY_SSH_SERVER_ALIVE_INTERVAL:-15}"
 RELAY_SSH_SERVER_ALIVE_COUNT_MAX="${RELAY_SSH_SERVER_ALIVE_COUNT_MAX:-3}"
@@ -39,8 +40,8 @@ CURL_BIN="${CURL_BIN:-curl}"
 PNPM_BIN="${PNPM_BIN:-pnpm}"
 
 for var_name in RELAY_HEALTH_ATTEMPTS RELAY_EXTERNAL_HEALTH_ATTEMPTS RELAY_SSH_ATTEMPTS \
-  RELAY_SSH_CONNECT_TIMEOUT RELAY_SSH_SERVER_ALIVE_INTERVAL RELAY_SSH_SERVER_ALIVE_COUNT_MAX \
-  RELAY_CURL_CONNECT_TIMEOUT; do
+  RELAY_SSH_ATTEMPT_TIMEOUT RELAY_SSH_CONNECT_TIMEOUT RELAY_SSH_SERVER_ALIVE_INTERVAL \
+  RELAY_SSH_SERVER_ALIVE_COUNT_MAX RELAY_CURL_CONNECT_TIMEOUT; do
   if ! [[ "${!var_name}" =~ ^[1-9][0-9]*$ ]]; then
     echo "::error::${var_name} must be a positive integer" >&2
     exit 1
@@ -71,6 +72,59 @@ elif [[ ! -f "${HOME:-}/.ssh/google_compute_engine" ]]; then
   SSH_KEY_ARGS=(--ssh-key-file="$TMP_DIR/id_ed25519" --ssh-key-expire-after="$RELAY_SSH_KEY_EXPIRE_AFTER")
 fi
 
+# Bound each SSH/SCP attempt by a wall-clock timeout. OpenSSH connect and
+# keepalive options do not cover the gcloud API call or IAP ProxyCommand before
+# the SSH handshake starts, nor a hung gcloud process. Prefer GNU timeout
+# (which also kills the child process group), with a bash watchdog fallback.
+run_with_timeout() {
+  local timeout_seconds="$1"
+  shift
+  local timeout_bin=""
+  if command -v timeout >/dev/null 2>&1; then
+    timeout_bin="timeout"
+  elif command -v gtimeout >/dev/null 2>&1; then
+    timeout_bin="gtimeout"
+  fi
+  if [[ -n "$timeout_bin" ]]; then
+    "$timeout_bin" --kill-after=5 "${timeout_seconds}s" "$@"
+    return $?
+  fi
+
+  local timeout_marker
+  timeout_marker="$(mktemp "${TMPDIR:-/tmp}/relay-command-timeout.XXXXXX")"
+  rm -f "$timeout_marker"
+  "$@" &
+  local cmd_pid=$!
+  (
+    exec >/dev/null 2>&1
+    watchdog_sleep_pid=""
+    trap 'kill "$watchdog_sleep_pid" 2>/dev/null || true; exit 0' TERM
+    sleep "$timeout_seconds" &
+    watchdog_sleep_pid=$!
+    wait "$watchdog_sleep_pid" || exit 0
+    : > "$timeout_marker"
+    kill -TERM "$cmd_pid" 2>/dev/null || exit 0
+    sleep 5 &
+    watchdog_sleep_pid=$!
+    wait "$watchdog_sleep_pid" || exit 0
+    kill -KILL "$cmd_pid" 2>/dev/null || true
+  ) &
+  local watchdog_pid=$!
+  local rc=0
+  wait "$cmd_pid" || rc=$?
+  kill "$watchdog_pid" 2>/dev/null || true
+  wait "$watchdog_pid" 2>/dev/null || true
+  local timed_out=false
+  if [[ -e "$timeout_marker" ]]; then
+    timed_out=true
+  fi
+  rm -f "$timeout_marker"
+  if [[ "$timed_out" == "true" ]]; then
+    return 124
+  fi
+  return "$rc"
+}
+
 # Both helpers retry a transient transport/authentication failure. OS Login
 # intermittently rejects its own short-lived SSH certificate with "Certificate
 # does not contain an authorized principal"; the same key succeeds on the next
@@ -82,7 +136,7 @@ gcloud_ssh() {
   local attempt=1 rc=0
   while :; do
     rc=0
-    "$GCLOUD_BIN" compute ssh "$RELAY_GCP_INSTANCE" \
+    run_with_timeout "$RELAY_SSH_ATTEMPT_TIMEOUT" "$GCLOUD_BIN" compute ssh "$RELAY_GCP_INSTANCE" \
       --project="$RELAY_GCP_PROJECT" \
       --zone="$RELAY_GCP_ZONE" \
       --tunnel-through-iap \
@@ -98,6 +152,10 @@ gcloud_ssh() {
     if [[ "$rc" -eq 0 ]]; then
       return 0
     fi
+    if [[ "$rc" -eq 124 || "$rc" -eq 137 ]]; then
+      echo "SSH to ${RELAY_GCP_INSTANCE} timed out after ${RELAY_SSH_ATTEMPT_TIMEOUT}s (exit ${rc}); treating as transport failure." >&2
+      rc=255
+    fi
     if [[ "$rc" -ne 255 || "$attempt" -ge "$max_attempts" ]]; then
       return "$rc"
     fi
@@ -111,7 +169,7 @@ gcloud_scp() {
   local attempt=1 rc=0
   while :; do
     rc=0
-    "$GCLOUD_BIN" compute scp \
+    run_with_timeout "$RELAY_SSH_ATTEMPT_TIMEOUT" "$GCLOUD_BIN" compute scp \
       --project="$RELAY_GCP_PROJECT" \
       --zone="$RELAY_GCP_ZONE" \
       --tunnel-through-iap \
@@ -125,6 +183,9 @@ gcloud_scp() {
       "$@" < /dev/null || rc=$?
     if [[ "$rc" -eq 0 ]]; then
       return 0
+    fi
+    if [[ "$rc" -eq 124 || "$rc" -eq 137 ]]; then
+      echo "SCP to ${RELAY_GCP_INSTANCE} timed out after ${RELAY_SSH_ATTEMPT_TIMEOUT}s (exit ${rc})." >&2
     fi
     if [[ "$attempt" -ge "$RELAY_SSH_ATTEMPTS" ]]; then
       return "$rc"

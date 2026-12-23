@@ -12,9 +12,10 @@ import {
   lockGitHubGrant,
   type GitHubIdentityPrecondition,
 } from '@kilocode/db/github-identity';
-import { and, eq, exists, getTableColumns } from 'drizzle-orm';
+import { and, eq, exists, getTableColumns, isNull, lte, or } from 'drizzle-orm';
 import { z } from 'zod';
 import { readBoundedJsonBody } from './lib/bounded-read.js';
+import { isLastUsedAtFresh, lastUsedAtStaleBefore } from './lib/last-used-at.js';
 import {
   GitHubAppCredentialLifecycle,
   CredentialSelectionError,
@@ -368,10 +369,22 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
         pushPermissionCache.set(pushPermissionCacheKey, authorization.id, probedRepository);
       }
 
-      await db
-        .update(user_github_app_tokens)
-        .set({ last_used_at: new Date().toISOString() })
-        .where(eq(user_github_app_tokens.id, authorization.id));
+      const now = Date.now();
+      if (!isLastUsedAtFresh(authorization.last_used_at, now)) {
+        const staleBefore = lastUsedAtStaleBefore(now);
+        await db
+          .update(user_github_app_tokens)
+          .set({ last_used_at: new Date(now).toISOString() })
+          .where(
+            and(
+              eq(user_github_app_tokens.id, authorization.id),
+              or(
+                isNull(user_github_app_tokens.last_used_at),
+                lte(user_github_app_tokens.last_used_at, staleBefore)
+              )
+            )
+          );
+      }
       const email = `${authorization.github_user_id}+${authorization.github_login}@users.noreply.github.com`;
       // The row conditions are cheap and go first, so an account without a
       // stored key never reads organization membership.

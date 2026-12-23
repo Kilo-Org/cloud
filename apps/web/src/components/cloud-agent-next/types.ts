@@ -109,7 +109,103 @@ export function stripHtmlComments(value: string): string {
 
 function hasVisibleReasoningText(text: string | undefined): boolean {
   if (text == null) return false;
-  return stripHtmlComments(text.replaceAll('[REDACTED]', '')).replace('<!--', '').trim() !== '';
+  const redacted = '[REDACTED]';
+  let position = 0;
+  const length = text.length;
+  const skipRedacted = () => {
+    while (text.charCodeAt(position) === 91 && text.startsWith(redacted, position)) {
+      position += redacted.length;
+    }
+  };
+  const peek = (): string | undefined => {
+    skipRedacted();
+    return position < length ? text[position] : undefined;
+  };
+  const advance = (): string | undefined => {
+    const value = peek();
+    if (value !== undefined) position++;
+    return value;
+  };
+  const peekAt = (offset: number): string | undefined => {
+    const saved = position;
+    let value: string | undefined;
+    for (let index = 0; index <= offset; index++) {
+      if (index === offset) {
+        value = peek();
+        break;
+      }
+      if (advance() === undefined) break;
+    }
+    position = saved;
+    return value;
+  };
+  const isWhitespace = (value: string): boolean => /^\s$/.test(value);
+
+  let pending = '';
+  let openerFound = false;
+  const feed = (value: string): boolean => {
+    if (openerFound) return !isWhitespace(value);
+    const combined = pending + value;
+    const opener = combined.indexOf('<!--');
+    if (opener !== -1) {
+      for (let index = 0; index < opener; index++) {
+        if (!isWhitespace(combined[index])) return true;
+      }
+      openerFound = true;
+      pending = '';
+      for (let index = opener + 4; index < combined.length; index++) {
+        if (!isWhitespace(combined[index])) return true;
+      }
+      return false;
+    }
+    let keep = 0;
+    if (combined.endsWith('<!-')) keep = 3;
+    else if (combined.endsWith('<!')) keep = 2;
+    else if (combined.endsWith('<')) keep = 1;
+    const finalizedEnd = combined.length - keep;
+    for (let index = 0; index < finalizedEnd; index++) {
+      if (!isWhitespace(combined[index])) return true;
+    }
+    pending = combined.slice(finalizedEnd);
+    return false;
+  };
+
+  let commentsActive = true;
+  for (;;) {
+    const value = peek();
+    if (value === undefined) return openerFound ? false : pending.length > 0;
+    if (
+      commentsActive &&
+      value === '<' &&
+      peekAt(1) === '!' &&
+      peekAt(2) === '-' &&
+      peekAt(3) === '-'
+    ) {
+      const openerPosition = position;
+      advance();
+      advance();
+      advance();
+      advance();
+      let closerFound = false;
+      for (;;) {
+        const inner = peek();
+        if (inner === undefined) break;
+        if (inner === '-' && peekAt(1) === '-' && peekAt(2) === '>') {
+          advance();
+          advance();
+          advance();
+          closerFound = true;
+          break;
+        }
+        advance();
+      }
+      if (closerFound) continue;
+      position = openerPosition;
+      commentsActive = false;
+    }
+    const next = advance();
+    if (next !== undefined && feed(next)) return true;
+  }
 }
 
 export function shouldRenderReasoningPart(part: Part): boolean {

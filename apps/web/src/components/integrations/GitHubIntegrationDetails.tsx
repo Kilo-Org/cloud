@@ -256,10 +256,30 @@ function GitHubIntegrationDetailsContent({
     enabled: !!organizationId && !appReturnPath,
   });
 
-  // Fetch models for the model selector
+  // Fetch GitHub App installation status
+  const {
+    data: installationData,
+    isLoading,
+    refetch,
+  } = useQuery(trpc.githubApps.getInstallation.queryOptions(input));
+
+  const installation = installationData?.installation;
+  const isInstalled = installationData?.installed;
+  const status = installation?.status;
+  const isPendingApproval = status === 'awaiting_installation';
+  const isMismatchLanding = error === 'install_state_user_mismatch' && !fromApp;
+  const isFromAppOutcomeLanding = Boolean(fromApp && hasAppOutcome);
+
+  // Fetch models for the model selector only when the installed management card renders.
   const { data: openRouterModels, isLoading: isLoadingModels } = useModelSelectorList(
     organizationId,
-    !appReturnPath
+    Boolean(
+      !isMismatchLanding &&
+      !isFromAppOutcomeLanding &&
+      isInstalled &&
+      installation &&
+      !isPendingApproval
+    )
   );
 
   const modelOptions = useMemo<ModelOption[]>(() => {
@@ -295,17 +315,17 @@ function GitHubIntegrationDetailsContent({
     return process.env.NEXT_PUBLIC_GITHUB_APP_NAME || 'KiloConnect';
   }, [appReturnPath, onboardingAppType, organizationData?.settings?.github_app_type]);
 
-  // Fetch GitHub App installation status
-  const {
-    data: installationData,
-    isLoading,
-    refetch,
-  } = useQuery(trpc.githubApps.getInstallation.queryOptions(input));
-
-  // Check if user has pending installation in another org
-  const { data: pendingCheck } = useQuery(
-    trpc.githubApps.checkUserPendingInstallation.queryOptions(input)
-  );
+  // Check if user has pending installation in another org.
+  const { data: pendingCheck } = useQuery({
+    ...trpc.githubApps.checkUserPendingInstallation.queryOptions(input),
+    enabled: Boolean(
+      installationData &&
+      !isMismatchLanding &&
+      !isFromAppOutcomeLanding &&
+      !isPendingApproval &&
+      !(isInstalled && installation)
+    ),
+  });
 
   const uninstallApp = useMutation(
     trpc.githubApps.uninstallApp.mutationOptions({
@@ -382,7 +402,6 @@ function GitHubIntegrationDetailsContent({
     };
   }, [appReturnPath, refetch]);
 
-  const isInstalled = installationData?.installed;
   useEffect(() => {
     if (!appReturnPath || !isInstalled || installationDetectedRef.current) return;
     installationDetectedRef.current = true;
@@ -577,10 +596,7 @@ function GitHubIntegrationDetailsContent({
     );
   }
 
-  const installation = installationData?.installation;
   const managementInput = buildGitHubManagementInput(organizationId, installation?.id);
-  const status = installation?.status;
-  const isPendingApproval = status === 'awaiting_installation';
 
   // Non-app mismatch landing: show corrective copy when the callback
   // detected a user mismatch and redirects without fromApp=1.  The

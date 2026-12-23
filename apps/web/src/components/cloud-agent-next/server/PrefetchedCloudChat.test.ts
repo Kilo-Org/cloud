@@ -3,6 +3,7 @@ import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals
 import { TRPCError } from '@trpc/server';
 import { ServiceFetchTimeoutError } from '@/lib/bounded-service-fetch';
 import type { PrefetchedCloudChat as PrefetchedCloudChatComponent } from './PrefetchedCloudChat';
+import type { AuthorizedCliSessionRow } from '@/routers/cli-sessions-v2-router';
 
 Object.assign(globalThis, { React });
 
@@ -61,8 +62,8 @@ function sessionRow(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function loaded(overrides: Record<string, unknown> = {}) {
-  return { session: sessionRow(overrides) };
+function loaded(overrides: Record<string, unknown> = {}): AuthorizedCliSessionRow {
+  return { session: sessionRow(overrides) } as unknown as AuthorizedCliSessionRow;
 }
 
 function previewPage() {
@@ -96,10 +97,14 @@ async function flushTicks(count = 12) {
   for (let index = 0; index < count; index += 1) await Promise.resolve();
 }
 
-async function seededPage(organization: string | null) {
+async function seededPage(
+  organization: string | null,
+  prefetchedSession?: Parameters<typeof PrefetchedCloudChat>[0]['prefetchedSession']
+) {
   const element = await PrefetchedCloudChat({
     sessionId: kiloSessionId,
     organizationId: organization,
+    prefetchedSession,
     children: null,
   });
   const { QueryClient, hydrate } = await import('@tanstack/react-query');
@@ -140,6 +145,12 @@ describe('chat server prefetch', () => {
     const page = await seededPage(null);
 
     expect(mockLoadAuthorizedCliSession).toHaveBeenCalledTimes(1);
+    expect(mockLoadAuthorizedCliSession).toHaveBeenCalledWith(
+      expect.anything(),
+      kiloSessionId,
+      null,
+      undefined
+    );
     expect(mockReadPersonalPage).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({
@@ -149,6 +160,56 @@ describe('chat server prefetch', () => {
     );
     expect(mockReadCliMessagesPage).not.toHaveBeenCalled();
     expect(page?.messages).toHaveLength(1);
+  });
+
+  it('reuses the page-loaded session row without another session lookup', async () => {
+    const prefetched = loaded();
+    mockLoadAuthorizedCliSession.mockResolvedValue(prefetched);
+    const loadPrefetched = jest.fn(async () => prefetched);
+
+    const page = await seededPage(null, loadPrefetched);
+
+    expect(loadPrefetched).toHaveBeenCalledTimes(1);
+    expect(mockLoadAuthorizedCliSession).toHaveBeenCalledWith(
+      expect.anything(),
+      kiloSessionId,
+      null,
+      prefetched
+    );
+    expect(page?.messages).toHaveLength(1);
+  });
+
+  it('bounds a stalled page-loaded session lookup by the prefetch deadline', async () => {
+    const stalled = Promise.withResolvers<AuthorizedCliSessionRow | null>();
+    jest.useFakeTimers();
+    try {
+      const pending = seededPage(null, () => stalled.promise);
+      await flushTicks();
+      expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
+      expect(mockLoadAuthorizedCliSession).not.toHaveBeenCalled();
+
+      await jest.advanceTimersByTimeAsync(1_500);
+      expect(await pending).toBeUndefined();
+      expect(mockLoadAuthorizedCliSession).not.toHaveBeenCalled();
+
+      stalled.resolve(loaded());
+      await flushTicks();
+      expect(mockLoadAuthorizedCliSession).not.toHaveBeenCalled();
+      expect(mockReadRuntimeState).not.toHaveBeenCalled();
+      expect(mockReadPersonalPage).not.toHaveBeenCalled();
+      expect(mockCaptureException).not.toHaveBeenCalled();
+    } finally {
+      stalled.resolve(null);
+      jest.useRealTimers();
+    }
+  });
+
+  it('skips session loading when the page already knows the session is missing', async () => {
+    expect(await seededPage(null, null)).toBeUndefined();
+    expect(mockLoadAuthorizedCliSession).not.toHaveBeenCalled();
+    expect(mockReadRuntimeState).not.toHaveBeenCalled();
+    expect(mockReadPersonalPage).not.toHaveBeenCalled();
+    expect(mockReadCliMessagesPage).not.toHaveBeenCalled();
   });
 
   it('reads an organization Cloud Agent chat through the organization helper', async () => {

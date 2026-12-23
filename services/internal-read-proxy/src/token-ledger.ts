@@ -60,6 +60,11 @@ const IN_FLIGHT_LEASE_TTL_MS = 45_000;
 // Strictly below UTS's 70-minute `revoked_before` feed retention window so any unobserved coverage
 // gap fails closed instead of letting an aged-out UTS cutoff resurrect a dormant token.
 export const MAX_FEED_COVERAGE_GAP_MS = 60 * 60 * 1000;
+// Bound how often hot-path admission writes informational `last_used_at` and KV feed watermarks.
+// Both coalescing intervals sit well inside MAX_FEED_COVERAGE_GAP_MS so fail-closed gap checks
+// and watermark cleanup keep their full coverage guarantee.
+const LAST_USED_AT_UPDATE_INTERVAL_MS = MINUTE_MS;
+const FEED_WATERMARK_WRITE_INTERVAL_MS = MINUTE_MS;
 const ENCODER = new TextEncoder();
 const HEX_TABLE: readonly string[] = Array.from({ length: 256 }, (_, i) =>
   i.toString(16).padStart(2, '0')
@@ -1125,11 +1130,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
       );
       if (lease === null) return { status: 'rate_limited', retryAfterSeconds: 2 };
 
-      this.#db
-        .update(schema.readProxyToken)
-        .set({ lastUsedAt: now })
-        .where(eq(schema.readProxyToken.tokenId, row.tokenId))
-        .run();
+      this.#touchLastUsedAtSync(row, now);
       const token: Extract<AuthenticateTokenOutcome, { status: 'ok' }> = {
         status: 'ok',
         tokenId: row.tokenId,
@@ -1192,11 +1193,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
       const rateLimit = this.#consumeRateWindowSync(`${row.subject}:${row.service}`, now);
       if (rateLimit !== null) return rateLimit;
 
-      this.#db
-        .update(schema.readProxyToken)
-        .set({ lastUsedAt: now })
-        .where(eq(schema.readProxyToken.tokenId, row.tokenId))
-        .run();
+      this.#touchLastUsedAtSync(row, now);
       return {
         status: 'ok',
         tokenId: row.tokenId,
@@ -1644,17 +1641,37 @@ export class TokenLedgerDO extends DurableObject<Env> {
     write = true
   ): boolean {
     const kvKey = feedVerifiedKey(row.tokenId);
-    const lastVerifiedAt = this.ctx.storage.kv.get<number>(kvKey) ?? row.createdAt;
+    const stored = this.ctx.storage.kv.get<number>(kvKey);
+    const lastVerifiedAt = stored ?? row.createdAt;
     if (
       verifiedAt - lastVerifiedAt > MAX_FEED_COVERAGE_GAP_MS ||
       now - lastVerifiedAt > MAX_FEED_COVERAGE_GAP_MS
     ) {
       return false;
     }
-    if (write && verifiedAt > lastVerifiedAt) {
+    if (
+      write &&
+      verifiedAt > lastVerifiedAt &&
+      (stored === undefined || verifiedAt - stored >= FEED_WATERMARK_WRITE_INTERVAL_MS)
+    ) {
       this.ctx.storage.kv.put(kvKey, verifiedAt);
     }
     return true;
+  }
+
+  /**
+   * Persists informational `last_used_at` at most once per interval, while still recording the
+   * first authenticated use immediately.
+   */
+  #touchLastUsedAtSync(row: { tokenId: string; lastUsedAt: number | null }, now: number): void {
+    if (row.lastUsedAt !== null && now - row.lastUsedAt < LAST_USED_AT_UPDATE_INTERVAL_MS) {
+      return;
+    }
+    this.#db
+      .update(schema.readProxyToken)
+      .set({ lastUsedAt: now })
+      .where(eq(schema.readProxyToken.tokenId, row.tokenId))
+      .run();
   }
 
   /**

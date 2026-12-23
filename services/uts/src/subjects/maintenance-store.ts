@@ -1,5 +1,6 @@
 import { inArray, lt, sql } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
+import { ROW_MAINTENANCE_BATCH } from '../audit/row-maintenance';
 import { subjectOperations, unconfirmedMailboxReceipts } from '../db/schema';
 
 export async function maintainSubjectOperationRows(tx: UtsDb) {
@@ -10,7 +11,7 @@ export async function maintainSubjectOperationRows(tx: UtsDb) {
         .select({ operationId: subjectOperations.operationId })
         .from(subjectOperations)
         .where(lt(subjectOperations.expiresAt, sql`now()`))
-        .limit(5000)
+        .limit(ROW_MAINTENANCE_BATCH)
     )
   );
   const mailbox = await tx.delete(unconfirmedMailboxReceipts).where(
@@ -21,7 +22,7 @@ export async function maintainSubjectOperationRows(tx: UtsDb) {
         .from(unconfirmedMailboxReceipts)
         .where(lt(unconfirmedMailboxReceipts.expiresAt, sql`now()`))
         .orderBy(unconfirmedMailboxReceipts.expiresAt)
-        .limit(5000)
+        .limit(ROW_MAINTENANCE_BATCH)
     )
   );
   return [

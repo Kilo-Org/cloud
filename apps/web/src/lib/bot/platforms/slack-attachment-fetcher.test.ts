@@ -1,7 +1,24 @@
 import { afterEach, describe, expect, it, jest } from '@jest/globals';
+import { AttachmentUrlPolicyError } from '../attachment-url-policy';
 import { createSlackAttachmentUrlFetcher, isSlackFileUrl } from './slack-attachment-fetcher';
 
 const BOT_TOKEN = 'test-slack-token';
+
+async function expectPolicyError(
+  promise: Promise<unknown>,
+  expectedMessage: string
+): Promise<void> {
+  let caught: unknown;
+  try {
+    await promise;
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught).toBeInstanceOf(AttachmentUrlPolicyError);
+  if (caught instanceof AttachmentUrlPolicyError) {
+    expect(caught.message).toContain(expectedMessage);
+  }
+}
 
 afterEach(() => {
   jest.restoreAllMocks();
@@ -76,11 +93,12 @@ describe('createSlackAttachmentUrlFetcher', () => {
       })
     );
 
-    await expect(
+    await expectPolicyError(
       createSlackAttachmentUrlFetcher(BOT_TOKEN)(
         'https://files.slack.com/files-pri/T1-F1/notes.txt'
-      )
-    ).rejects.toThrow('outside the Slack file hosts');
+      ),
+      'outside the Slack file hosts'
+    );
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
@@ -92,19 +110,94 @@ describe('createSlackAttachmentUrlFetcher', () => {
       })
     );
 
-    await expect(
+    await expectPolicyError(
       createSlackAttachmentUrlFetcher(BOT_TOKEN)(
         'https://files.slack.com/files-pri/T1-F1/notes.txt'
-      )
-    ).rejects.toThrow('disallowed content type');
+      ),
+      'disallowed content type'
+    );
+  });
+
+  it('rejects HTML response content types on 2xx responses with AttachmentUrlPolicyError', async () => {
+    jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response('<html>login</html>', {
+        status: 200,
+        headers: { 'content-type': 'text/html; charset=utf-8' },
+      })
+    );
+
+    await expectPolicyError(
+      createSlackAttachmentUrlFetcher(BOT_TOKEN)(
+        'https://files.slack.com/files-pri/T1-F1/notes.txt'
+      ),
+      'disallowed content type'
+    );
+  });
+
+  it('returns non-2xx HTML error responses without raising AttachmentUrlPolicyError', async () => {
+    jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response('<html>unavailable</html>', {
+        status: 503,
+        headers: { 'content-type': 'text/html; charset=utf-8' },
+      })
+    );
+
+    const response = await createSlackAttachmentUrlFetcher(BOT_TOKEN)(
+      'https://files.slack.com/files-pri/T1-F1/notes.txt'
+    );
+    expect(response.status).toBe(503);
+  });
+
+  it('refuses when redirect hop cap is exceeded', async () => {
+    const fetchMock = jest.spyOn(globalThis, 'fetch').mockImplementation(
+      async () =>
+        new Response(null, {
+          status: 302,
+          headers: { location: 'https://files.slack.com/files-tmb/T1-F1/notes.txt' },
+        })
+    );
+
+    await expectPolicyError(
+      createSlackAttachmentUrlFetcher(BOT_TOKEN)(
+        'https://files.slack.com/files-pri/T1-F1/notes.txt'
+      ),
+      'too many redirects'
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
+  it('refuses redirects without a location header or with an invalid location', async () => {
+    jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(null, { status: 302 }))
+      .mockResolvedValueOnce(
+        new Response(null, {
+          status: 302,
+          headers: { location: 'http://[::1' },
+        })
+      );
+
+    await expectPolicyError(
+      createSlackAttachmentUrlFetcher(BOT_TOKEN)(
+        'https://files.slack.com/files-pri/T1-F1/notes.txt'
+      ),
+      'without a location'
+    );
+    await expectPolicyError(
+      createSlackAttachmentUrlFetcher(BOT_TOKEN)(
+        'https://files.slack.com/files-pri/T1-F1/notes.txt'
+      ),
+      'invalid location'
+    );
   });
 
   it('refuses to authorize a URL outside the Slack file hosts', async () => {
     const fetchMock = jest.spyOn(globalThis, 'fetch');
 
-    await expect(
-      createSlackAttachmentUrlFetcher(BOT_TOKEN)('https://files.example.com/notes.txt')
-    ).rejects.toThrow('outside the Slack file hosts');
+    await expectPolicyError(
+      createSlackAttachmentUrlFetcher(BOT_TOKEN)('https://files.example.com/notes.txt'),
+      'outside the Slack file hosts'
+    );
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });

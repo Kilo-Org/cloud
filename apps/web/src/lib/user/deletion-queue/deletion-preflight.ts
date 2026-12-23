@@ -379,10 +379,18 @@ async function evaluateDeletionPreflight(
       await assertNoLiveSubscriptionsForSoftDelete(adoptedUser.id, tx);
     } catch (error) {
       if (error instanceof SoftDeletePreconditionError) {
-        const code = error.message.includes('Kilo Pass')
-          ? 'kilo_pass_active'
-          : 'kiloclaw_subscription_active';
-        return { request: effectiveRequest, outcome: { kind: 'needs_attention', errorCode: code } };
+        const code =
+          error.subscriptionKind === 'kilo_pass'
+            ? 'kilo_pass_active'
+            : error.subscriptionKind === 'kiloclaw'
+              ? 'kiloclaw_subscription_active'
+              : null;
+        if (code) {
+          return {
+            request: effectiveRequest,
+            outcome: { kind: 'needs_attention', errorCode: code },
+          };
+        }
       }
       throw error;
     }

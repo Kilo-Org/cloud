@@ -111,6 +111,12 @@ export type RuntimeDelegations = {
    * returns again so the caller republishes it.
    */
   revoke(input: Delegation, store?: IdentityStore): Promise<FeedEntry[]>;
+  /**
+   * Deletes a just-created lease that the exchange never returned to its caller. Unlike `revoke`
+   * it writes no revocation entry and publishes nothing: no `delegation_id` escaped, so there is
+   * nothing to revoke, and a retry creates a fresh id.
+   */
+  discard(input: Delegation, store?: IdentityStore): Promise<void>;
 };
 
 export function runtimeDelegations(
@@ -358,6 +364,16 @@ export function runtimeDelegations(
               ON CONFLICT (kind, subject_id) DO NOTHING
             `);
           return liveFeedEntries(tx, 'runtime_lease', id);
+        })
+      ),
+    discard: ({ environment, actor, id }, sharedStore) =>
+      usingStore(sharedStore, store =>
+        store.transaction(async tx => {
+          await tx
+            .delete(leases)
+            .where(
+              and(eq(leases.id, id), eq(leases.environment, environment), eq(leases.actor, actor))
+            );
         })
       ),
   };

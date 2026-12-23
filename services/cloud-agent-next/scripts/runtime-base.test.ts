@@ -428,6 +428,52 @@ it('runs the base check in the published image before it accepts the base', asyn
   }
 });
 
+it('includes exit status and stderr tail when verifyRuntimeBase docker run fails', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-base-verify-fail-'));
+  const previousPath = process.env.PATH;
+  try {
+    const bin = path.join(root, 'bin');
+    await fs.mkdir(bin);
+    const inputId = 'a'.repeat(64);
+    await fs.writeFile(
+      path.join(bin, 'docker'),
+      `#!/usr/bin/env node
+const args = process.argv.slice(2);
+if (args[0] === 'pull') process.exit(0);
+if (args[0] === 'image' && args[1] === 'inspect') {
+  console.log(${JSON.stringify(
+    JSON.stringify({
+      Os: 'linux',
+      Architecture: 'amd64',
+      Config: { Labels: { 'io.kilo.runtime-base-input': inputId } },
+    })
+  )});
+  process.exit(0);
+}
+if (args[0] === 'run') {
+  console.error('base binary missing: gh');
+  process.exit(127);
+}
+process.exit(1);`,
+      { mode: 0o755 }
+    );
+    process.env.PATH = bin + path.delimiter + previousPath;
+    const image = `registry.cloudflare.com/${'c'.repeat(32)}/kilo-runtime-base@sha256:${'d'.repeat(64)}`;
+
+    expect(() =>
+      verifyRuntimeBase(
+        { format: 1, inputId, platform: RUNTIME_BASE_PLATFORM, abi: RUNTIME_BASE_ABI, image },
+        root
+      )
+    ).toThrow(
+      /docker runtime publication command failed \(status=127, stderr=base binary missing: gh\)/
+    );
+  } finally {
+    process.env.PATH = previousPath;
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
 it('changes the base identity when only the runtime ABI changes', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-base-abi-'));
   try {

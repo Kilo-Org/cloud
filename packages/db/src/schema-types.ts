@@ -1871,18 +1871,28 @@ export const OrganizationGuardrailsSettingsSchema = z.object({
 
 export type OrganizationGuardrailsSettings = z.infer<typeof OrganizationGuardrailsSettingsSchema>;
 
+export const ORGANIZATION_MCP_PACKAGE_ECOSYSTEMS = ['npm', 'pypi'] as const;
+export type OrganizationMcpPackageEcosystem = (typeof ORGANIZATION_MCP_PACKAGE_ECOSYSTEMS)[number];
+
+export const OrganizationMcpConnectTargetSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('remote'), url: z.string().max(2048) }),
+  z.object({
+    kind: z.literal('package'),
+    ecosystem: z.enum(ORGANIZATION_MCP_PACKAGE_ECOSYSTEMS),
+    identifier: z.string().max(300),
+  }),
+]);
+export type OrganizationMcpConnectTarget = z.infer<typeof OrganizationMcpConnectTargetSchema>;
+
 export type OrganizationMcpGuardrailConfig =
-  | { kind: 'remote'; url: string }
-  | {
-      kind: 'package';
-      ecosystem: 'npm' | 'pypi';
-      identifier: string;
+  | Extract<OrganizationMcpConnectTarget, { kind: 'remote' }>
+  | (Extract<OrganizationMcpConnectTarget, { kind: 'package' }> & {
       version_spec: string | null;
       /** True when a stored range or legacy minimum cannot be parsed. */
       version_spec_invalid?: boolean;
       /** Transitional floor for clients deployed before version ranges. */
       min_version?: string | null;
-    };
+    });
 
 export type OrganizationGuardrailConfig = OrganizationMcpGuardrailConfig;
 
@@ -1893,10 +1903,6 @@ export type OrganizationGuardrailSource = {
 
 export const ORGANIZATION_MCP_CONNECT_DECISIONS = ['allowed', 'denied'] as const;
 export type OrganizationMcpConnectDecision = (typeof ORGANIZATION_MCP_CONNECT_DECISIONS)[number];
-
-export type OrganizationMcpConnectTarget =
-  | { kind: 'remote'; url: string }
-  | { kind: 'package'; ecosystem: 'npm' | 'pypi'; identifier: string };
 
 // The Vercel AI Gateway inference regions: https://vercel.com/docs/ai-gateway/security-and-compliance/regional-inference
 // The region list lives in @kilocode/app-shared/organizations so the audit-log
@@ -3160,15 +3166,48 @@ export type CodeReviewThreadResolutionBinding = {
   candidates: CodeReviewThreadResolutionCandidate[];
 };
 
+export const MANUAL_CODE_REVIEW_OUTPUT_MODE_FIELD = 'outputMode' as const;
+export const MANUAL_CODE_REVIEW_OUTPUT_MODE_PROVIDER = 'provider' as const;
+export const MANUAL_CODE_REVIEW_OUTPUT_MODE_KILO = 'kilo' as const;
+export const MANUAL_CODE_REVIEW_OUTPUT_MODES = [
+  MANUAL_CODE_REVIEW_OUTPUT_MODE_PROVIDER,
+  MANUAL_CODE_REVIEW_OUTPUT_MODE_KILO,
+] as const;
+
+export const ManualCodeReviewOutputModeSchema = z.enum(MANUAL_CODE_REVIEW_OUTPUT_MODES);
+
+export type ManualCodeReviewOutputMode = z.infer<typeof ManualCodeReviewOutputModeSchema>;
+
 export const ManualCodeReviewConfigSchema = z
   .object({
     agentConfig: CodeReviewAgentConfigSchema,
     instructions: z.string().max(4_000).nullable(),
-    outputMode: z.enum(['provider', 'kilo']),
+    [MANUAL_CODE_REVIEW_OUTPUT_MODE_FIELD]: ManualCodeReviewOutputModeSchema,
   })
   .strict();
 
 export type ManualCodeReviewConfig = z.infer<typeof ManualCodeReviewConfigSchema>;
+
+type ManualCodeReviewOutputModeConfig = Pick<ManualCodeReviewConfig, 'outputMode'>;
+
+/**
+ * Whether a stored manual review config publishes to the provider. An absent
+ * config is an automatic review, which publishes. This is the single in-memory
+ * source of truth for the decision; the SQL predicate and dispatch/retry
+ * branches reuse it or its constants.
+ */
+export function isProviderPublishingManualCodeReview(
+  config: ManualCodeReviewOutputModeConfig | null
+): boolean {
+  return config === null || config.outputMode === MANUAL_CODE_REVIEW_OUTPUT_MODE_PROVIDER;
+}
+
+/** Whether a stored manual review config is the local-only Kilo output mode. */
+export function isLocalKiloManualCodeReview(
+  config: ManualCodeReviewOutputModeConfig | null
+): boolean {
+  return config?.outputMode === MANUAL_CODE_REVIEW_OUTPUT_MODE_KILO;
+}
 
 // --- Security types ---
 
@@ -5185,7 +5224,10 @@ export const EndpointInferenceRegionSchema = z.object({
 export const EndpointSchema = z.object({
   tag: z.string().optional(),
   provider_name: z.string().optional(),
+  status: z.number().int().optional().catch(undefined),
+  supports_tools: z.boolean().optional(),
   context_length: z.number().optional(),
+  max_completion_tokens: z.number().int().positive().optional().catch(undefined),
   pricing: EndpointPricingSchema.optional(),
   // Vercel AI Gateway endpoint data policy flags; OpenRouter does not set them.
   has_zdr: z.boolean().optional().catch(undefined),
@@ -5197,8 +5239,16 @@ export const EndpointSchema = z.object({
 
 export type Endpoint = z.infer<typeof EndpointSchema>;
 
+// Keep the same compact capability flag as the stored endpoint projection.
+const UpstreamEndpointSchema = EndpointSchema.omit({ supports_tools: true })
+  .extend({ supported_parameters: z.array(z.unknown()).optional().catch(undefined) })
+  .transform(({ supported_parameters, ...endpoint }) => ({
+    ...endpoint,
+    ...(supported_parameters && { supports_tools: supported_parameters.includes('tools') }),
+  }));
+
 export const EndpointsSchema = z.object({
-  data: z.object({ endpoints: z.array(EndpointSchema) }),
+  data: z.object({ endpoints: z.array(UpstreamEndpointSchema) }),
 });
 
 // =============================================================================

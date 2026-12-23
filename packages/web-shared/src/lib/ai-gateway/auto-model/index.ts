@@ -106,11 +106,21 @@ export const AUTO_ROUTING_FALLBACK_MODELS = {
   frontier: '~openai/gpt-terra-latest',
 } as const satisfies Record<AutoRouter, string>;
 
+export const AUTO_ROUTING_REGIONAL_FALLBACK_ALIASES = [
+  '~openai/gpt-luna-latest',
+  '~anthropic/claude-haiku-latest',
+] as const;
+
 export const AUTO_SMALL_TARGET_MODELS = {
   paid: GEMMA_4_26B_A4B_IT_ID,
   // Internal-only, Kilo-funded alias served through the paid target, unavailable for direct requests.
   free: GEMMA_4_26B_A4B_IT_FREE_ID,
 } as const;
+
+export const AUTO_SMALL_PAID_FALLBACK_ALIASES = [
+  '~openai/gpt-luna-latest',
+  '~anthropic/claude-haiku-latest',
+] as const;
 
 export const KILO_AUTO_EFFICIENT_MODEL: AutoModel = {
   ...KILO_AUTO_BALANCED_MODEL,

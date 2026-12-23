@@ -1,4 +1,12 @@
-import { getReasoningHeader, getReasoningPresentation } from './reasoning-presentation';
+import {
+  clearReasoningPresentationCache,
+  getReasoningHeader,
+  getReasoningPresentation,
+  getReasoningSummary,
+  REASONING_CACHE_MAX_CHARS,
+  REASONING_CACHE_MAX_ENTRIES,
+  REASONING_CACHE_TTL_MS,
+} from './reasoning-presentation';
 
 it.each([
   [undefined, undefined, false, 'Thought'],
@@ -55,9 +63,192 @@ it.each([
   expect(getReasoningPresentation(text)).toEqual(expected);
 });
 
-it('presents reasoning with repeated unclosed HTML comment openers in linear time', () => {
+function measureJoinedCharacters<T>(run: () => T): { result: T; joinedChars: number } {
+  const join = jest.spyOn(Array.prototype, 'join');
+  try {
+    const result = run();
+    const joinedChars = join.mock.contexts.reduce<number>(
+      (total, context) => total + (Array.isArray(context) ? context.length : 0),
+      0
+    );
+    return { result, joinedChars };
+  } finally {
+    join.mockRestore();
+  }
+}
+
+it('presents reasoning with repeated unclosed HTML comment openers without rescanning', () => {
   const text = '<!--'.repeat(50_000) + ' visible';
-  const startedAt = performance.now();
-  expect(getReasoningPresentation(text).body).toContain('visible');
-  expect(performance.now() - startedAt).toBeLessThan(250);
+  const replace = jest.spyOn(String.prototype, 'replace');
+  let presentation;
+  let fullTextReplaces = 0;
+  try {
+    presentation = getReasoningPresentation(text);
+    fullTextReplaces = replace.mock.contexts.filter(
+      context => typeof context === 'string' && context.length === text.length
+    ).length;
+  } finally {
+    replace.mockRestore();
+  }
+  expect(presentation.body).toContain('visible');
+  expect(fullTextReplaces).toBe(0);
+});
+
+it('summarizes unclosed HTML headings without rescanning for every angle bracket', () => {
+  const text = `<h1>${'>'.repeat(50_000)}`;
+  const { result, joinedChars } = measureJoinedCharacters(() => getReasoningSummary(text));
+  expect(result.title).toBeUndefined();
+  expect(joinedChars).toBeLessThanOrEqual(text.length * 2);
+});
+
+it('summarizes closed HTML headings containing many angle brackets', () => {
+  const text = `<h1>Status ${'>'.repeat(50_000)}</h1>\n\nBody.`;
+  const { result, joinedChars } = measureJoinedCharacters(() => getReasoningSummary(text));
+  expect(result).toEqual({
+    title: `Status ${'>'.repeat(50_000)}`,
+    hasBody: true,
+  });
+  expect(joinedChars).toBeLessThanOrEqual(text.length * 2);
+});
+
+it('ignores HTML headings with invalid opening tags or mismatched closing tags', () => {
+  const mismatched = `<h1>Title ${'</h2>'.repeat(50_000)}\nBody.`;
+  const invalidOpening = `<h1x>${'</h1>'.repeat(50_000)}`;
+  const { result: mismatchedSummary, joinedChars: mismatchedJoins } = measureJoinedCharacters(() =>
+    getReasoningSummary(mismatched)
+  );
+  const { result: invalidSummary, joinedChars: invalidJoins } = measureJoinedCharacters(() =>
+    getReasoningSummary(invalidOpening)
+  );
+  expect(mismatchedSummary.title).toBeUndefined();
+  expect(mismatchedSummary.hasBody).toBe(true);
+  expect(mismatchedJoins).toBeLessThanOrEqual(mismatched.length * 2);
+  expect(invalidSummary.title).toBeUndefined();
+  expect(invalidSummary.hasBody).toBe(true);
+  expect(invalidJoins).toBeLessThanOrEqual(invalidOpening.length * 2);
+  expect(getReasoningSummary('<h1>Title</h2>').title).toBeUndefined();
+  expect(getReasoningSummary('<h1x>Title</h1>').title).toBeUndefined();
+});
+
+it.each([
+  '',
+  '   \n\t',
+  'Plain reasoning.',
+  'Plain reasoning followed by a very long body.\n\n' + 'more '.repeat(200),
+  '**Inspect the parser**\n\nRead the implementation.',
+  '## Check `parse` [calls](https://example.com) ##\r\n\r\n- Read the tests',
+  'Review the changes\r------------------\r\rCheck the result.',
+  '<h3>Check <em>provider</em> status</h3>\n\nContinue.',
+  '__Summary__',
+  '[REDACTED]\n**Review**\n\nKeep [REDACTED] the readable text.',
+  '**Review**\n\n<!-- -->',
+  '<!-- -->',
+  '**Review**\n\n<!--\nKeep reading.',
+  '<!-- unclosed',
+  '<!-- unclosed   ',
+  '<!--a-->before<!-- unclosed',
+  '<!---><!-- -->',
+  '***',
+  '# **',
+  '# **\n---',
+  'Title\r[REDACTED]\n---\nBody',
+  '**Title**\u00a0',
+  'Title\n---\u00a0',
+  '## Title ##\u00a0',
+  'Title\u00a0[REDACTED]  ',
+  '\ufeff## Title\f',
+] as const)('summarizes reasoning %j consistently with its presentation', text => {
+  clearReasoningPresentationCache();
+  const summary = getReasoningSummary(text);
+  clearReasoningPresentationCache();
+  const presentation = getReasoningPresentation(text);
+  expect(summary).toEqual({
+    title: presentation.title,
+    hasBody: presentation.body.length > 0,
+  });
+});
+
+describe('reasoning presentation cache', () => {
+  beforeEach(() => {
+    clearReasoningPresentationCache();
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    clearReasoningPresentationCache();
+  });
+
+  it('reuses cached presentation and summary lookups', () => {
+    const text = '## Review\n\nA long explanation.';
+    const presentation = getReasoningPresentation(text);
+    expect(getReasoningPresentation(text)).toBe(presentation);
+
+    const summary = getReasoningSummary(text);
+    expect(getReasoningSummary(text)).toBe(summary);
+    expect(summary).toEqual({ title: 'Review', hasBody: true });
+
+    clearReasoningPresentationCache();
+    expect(getReasoningPresentation(text)).not.toBe(presentation);
+    expect(getReasoningSummary(text)).not.toBe(summary);
+  });
+
+  it('shares cached summary and presentation results for the same text', () => {
+    const text = '## Review\n\nA long explanation.';
+    const summary = getReasoningSummary(text);
+    expect(getReasoningSummary(text)).toBe(summary);
+    expect(getReasoningPresentation(text)).toEqual({
+      title: 'Review',
+      body: 'A long explanation.',
+    });
+    expect(getReasoningSummary(text)).toBe(summary);
+  });
+
+  it('bounds the number of cached entries', () => {
+    const first = 'first reasoning';
+    const cached = getReasoningPresentation(first);
+    for (let index = 0; index <= REASONING_CACHE_MAX_ENTRIES; index++) {
+      getReasoningPresentation(`reasoning ${index}`);
+    }
+    expect(getReasoningPresentation(first)).not.toBe(cached);
+  });
+
+  it('bounds the total cached source characters', () => {
+    const chunk = 'x'.repeat(Math.floor(REASONING_CACHE_MAX_CHARS / 2) + 1);
+    const first = getReasoningPresentation(chunk);
+    getReasoningPresentation(`${chunk}y`);
+    expect(getReasoningPresentation(chunk)).not.toBe(first);
+  });
+
+  it('expires cached entries after the ttl', () => {
+    let now = 1_000;
+    jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const text = 'cached reasoning';
+    const cached = getReasoningPresentation(text);
+    now += REASONING_CACHE_TTL_MS - 1;
+    expect(getReasoningPresentation(text)).toBe(cached);
+    now += 1;
+    expect(getReasoningPresentation(text)).not.toBe(cached);
+  });
+
+  it('skips redaction replacement for typical reasoning text', () => {
+    const replaceAll = jest.spyOn(String.prototype, 'replaceAll');
+    const text = 'Plain reasoning text with no markers.\n\nSecond paragraph.';
+    replaceAll.mockClear();
+    const presentation = getReasoningPresentation(text);
+    expect(replaceAll).not.toHaveBeenCalled();
+    expect(presentation).toEqual({ body: text });
+  });
+
+  it('does not trim the whole body when summarizing a collapsed card', () => {
+    const text = '## Review\n\n' + 'readable body '.repeat(500);
+    const trim = jest.spyOn(String.prototype, 'trim');
+    clearReasoningPresentationCache();
+    const summary = getReasoningSummary(text);
+    const longestTrimmed = Math.max(
+      0,
+      ...trim.mock.contexts.map(context => (typeof context === 'string' ? context.length : 0))
+    );
+    expect(summary).toEqual({ title: 'Review', hasBody: true });
+    expect(longestTrimmed).toBeLessThan(text.length);
+  });
 });

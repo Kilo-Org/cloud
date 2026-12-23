@@ -1,12 +1,13 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import type { inferRouterOutputs } from '@trpc/server';
 import { useTRPC } from '@/lib/trpc/utils';
 import type { RootRouter } from '@/routers/root-router';
 import { modelNameWithRetirement } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/retirement';
 import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
+import { CLOUD_AGENT_METADATA_STALE_TIME } from '@/lib/cloud-agent/constants';
 import { ModelCombobox, type ModelOption } from '@/components/shared/ModelCombobox';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -32,6 +33,16 @@ type RouteStep = Extract<ByokRoutingPreview, { kind: 'routes' }>['steps'][number
 const API_KINDS = Object.keys(API_KIND_LABELS).filter(isApiKind);
 
 const GATEWAY_NAMES = { vercel: 'Vercel AI Gateway', openrouter: 'OpenRouter' } as const;
+
+const MODEL_CATALOG_CACHE_OPTIONS = {
+  staleTime: CLOUD_AGENT_METADATA_STALE_TIME,
+  gcTime: CLOUD_AGENT_METADATA_STALE_TIME,
+};
+
+/** Whether picker intent has requested the routing preview's model catalog. */
+export function shouldLoadRoutingPreviewModelCatalog(requested: boolean) {
+  return requested;
+}
 
 // Provider model IDs such as `synthetic/...` route straight to their provider, not through this list.
 const DIRECT_BYOK_MODEL_PREFIXES = Object.keys(DIRECT_BYOK_PROVIDERS_META).map(id => `${id}/`);
@@ -268,11 +279,28 @@ export function BYOKRoutingPreview({
   const trpc = useTRPC();
   const [modelId, setModelId] = useState('');
   const [apiKind, setApiKind] = useState<ApiKind>('chat_completions');
+  const [modelCatalogRequested, setModelCatalogRequested] = useState(false);
+  const cachedCatalogErrorRef = useRef<unknown>(undefined);
   const {
     data: models,
     isLoading: modelsLoading,
+    isFetching: modelsFetching,
     error: modelsError,
-  } = useModelSelectorList(organizationId);
+  } = useModelSelectorList(
+    organizationId,
+    shouldLoadRoutingPreviewModelCatalog(modelCatalogRequested),
+    'member',
+    MODEL_CATALOG_CACHE_OPTIONS
+  );
+  const requestModelCatalog = useCallback(() => {
+    if (modelCatalogRequested) return;
+    // The shared query entry can hold an error from another surface. Only show
+    // an error produced by an attempt made after picker intent.
+    cachedCatalogErrorRef.current = modelsError;
+    setModelCatalogRequested(true);
+  }, [modelCatalogRequested, modelsError]);
+  const catalogError =
+    modelCatalogRequested && modelsError !== cachedCatalogErrorRef.current ? modelsError : null;
 
   const modelOptions = useMemo<ModelOption[]>(
     () =>
@@ -317,9 +345,12 @@ export function BYOKRoutingPreview({
             models={modelOptions}
             value={modelId}
             onValueChange={setModelId}
-            isLoading={modelsLoading}
+            isLoading={modelCatalogRequested ? !models || modelsFetching : modelsLoading}
+            onLoadModels={requestModelCatalog}
             error={
-              modelsError ? 'Models could not be loaded. Reload the page to try again.' : undefined
+              !modelsFetching && catalogError
+                ? 'Models could not be loaded. Reload the page to try again.'
+                : undefined
             }
           />
           <div className="space-y-2">

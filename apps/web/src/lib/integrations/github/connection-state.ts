@@ -12,16 +12,11 @@ const Payload = z.object({
   selectedInstallationId: z.string().optional(),
 });
 
-export async function createGitHubConnectionOAuthState(
-  input:
-    | { attemptId: string; userId: string; stage: 'discover' }
-    | {
-        attemptId: string;
-        userId: string;
-        stage: 'confirm';
-        selectedInstallationId: string;
-      }
-) {
+export async function createGitHubConnectionOAuthState(input: {
+  attemptId: string;
+  userId: string;
+  stage: 'discover' | 'confirm';
+}) {
   return await createGitHubPkceOAuthState({
     prefix: PREFIX,
     userId: input.userId,
@@ -31,9 +26,6 @@ export async function createGitHubConnectionOAuthState(
       attemptId: input.attemptId,
       stage: input.stage,
       verifierRef,
-      ...(input.stage === 'confirm'
-        ? { selectedInstallationId: input.selectedInstallationId }
-        : {}),
     }),
   });
 }

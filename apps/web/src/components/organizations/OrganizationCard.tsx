@@ -34,9 +34,9 @@ export function OrganizationCard({ org }: OrganizationCardProps) {
     <Link
       prefetch={false}
       href={`/organizations/${encodeURIComponent(org.organizationId)}`}
-      className="group hover:bg-surface-hover focus-visible:ring-ring flex min-w-0 flex-col gap-3 rounded-xl p-4 transition-colors duration-150 focus-visible:z-10 focus-visible:ring-[3px] focus-visible:outline-none motion-reduce:transition-none sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-5 sm:py-4"
+      className="group hover:bg-surface-hover focus-visible:ring-ring flex min-w-0 items-center justify-between gap-3 rounded-xl p-4 transition-colors duration-150 focus-visible:z-10 focus-visible:ring-[3px] focus-visible:outline-none motion-reduce:transition-none sm:gap-4 sm:px-5 sm:py-4"
     >
-      <div className="flex min-w-0 flex-1 items-start gap-3 sm:items-center">
+      <div className="flex min-w-0 flex-1 items-center gap-3">
         <div className="bg-surface-overlay border-border text-foreground flex size-10 shrink-0 items-center justify-center rounded-lg border">
           <Building2 className="size-5" aria-hidden="true" />
         </div>
@@ -69,8 +69,8 @@ export function OrganizationCard({ org }: OrganizationCardProps) {
           </div>
         </div>
       </div>
-      <span className="text-muted-foreground group-hover:text-foreground group-focus-visible:text-foreground inline-flex min-h-11 shrink-0 items-center gap-1 self-start text-sm font-medium whitespace-nowrap transition-colors duration-150 motion-reduce:transition-none sm:self-center">
-        {workspaceActionLabel}
+      <span className="text-muted-foreground group-hover:text-foreground group-focus-visible:text-foreground inline-flex min-h-11 shrink-0 items-center gap-1 text-sm font-medium whitespace-nowrap transition-colors duration-150 motion-reduce:transition-none">
+        <span className="sr-only sm:not-sr-only">{workspaceActionLabel}</span>
         <ChevronRight className="size-4 shrink-0" aria-hidden="true" />
       </span>
     </Link>

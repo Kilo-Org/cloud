@@ -632,9 +632,6 @@ allowBuilds:
   '@openrouter/sdk': false
   spawn-sync: false
   tree-sitter-bash: false
-  # WebDriver binary for the extension's Firefox e2e suite; the postinstall
-  # downloads the driver for the current platform from its GitHub release.
-  geckodriver: true
   dtrace-provider: false
   '@scarf/scarf': false
   '@parcel/watcher': false

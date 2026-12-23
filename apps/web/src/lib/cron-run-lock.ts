@@ -29,6 +29,7 @@ return 0
 export type CronRunLockResult<T> = { locked: true } | { locked: false; value: T };
 
 type Acquisition = 'acquired' | 'locked' | 'unavailable';
+const RETRY_INTERVAL_MS = 1_000;
 
 async function acquire(name: string, token: string, ttlMs: number): Promise<Acquisition> {
   try {
@@ -58,17 +59,34 @@ async function release(name: string, token: string): Promise<void> {
  * run killed without releasing it frees it when the TTL ends. It is released
  * only by the run that holds it.
  *
- * Redis being unreachable does not stop the cron: `run` goes ahead unlocked,
- * and whatever it writes must stay safe under overlap.
+ * By default contention skips the tick immediately. Callers with spare runtime
+ * can opt into a bounded wait. An initial Redis outage still permits running
+ * unlocked, but after observing a holder we require a successful handoff.
  */
 export async function withCronRunLock<T>(
   name: string,
   ttlMs: number,
-  run: () => Promise<T>
+  run: () => Promise<T>,
+  options?: { waitMs: number }
 ): Promise<CronRunLockResult<T>> {
   const token = randomUUID();
-  const acquisition = await acquire(name, token, ttlMs);
-  if (acquisition === 'locked') return { locked: true };
+  const deadline = performance.now() + (options?.waitMs ?? 0);
+  let acquisition = await acquire(name, token, ttlMs);
+  while (acquisition === 'locked') {
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) return { locked: true };
+    await new Promise(resolve => setTimeout(resolve, Math.min(RETRY_INTERVAL_MS, remaining)));
+    if (performance.now() > deadline) return { locked: true };
+    acquisition = await acquire(name, token, ttlMs);
+    if (
+      acquisition === 'unavailable' ||
+      (acquisition === 'acquired' && performance.now() > deadline)
+    ) {
+      // A lost or late response may have left our token in Redis. Never delete the holder's.
+      await release(name, token);
+      return { locked: true };
+    }
+  }
   try {
     return { locked: false, value: await run() };
   } finally {

@@ -49,18 +49,18 @@ export async function GET(request: NextRequest) {
     const openRouterResponse = await getRawOpenRouterModels();
     const enhancedOpenRouterResponse = await getEnhancedOpenRouterModels({ countryCode: null });
 
-    // Create a map of enhanced models for pricing lookup (includes Kilo free models with $0 pricing)
     const enhancedModelsMap = new Map(
       enhancedOpenRouterResponse.data.map(model => [model.id, model])
     );
 
-    // Merge pricing from enhanced models into raw models
-    // This ensures Kilo free models have their $0 pricing applied
+    // Keep raw catalog coverage, but give Auto routing the same limits clients see.
     const allModels: OpenRouterCatalogModel[] = openRouterResponse.data.map(model => {
       const enhancedModel = enhancedModelsMap.get(model.id);
       if (enhancedModel) {
         return {
           ...model,
+          context_length: enhancedModel.context_length,
+          top_provider: enhancedModel.top_provider,
           pricing: enhancedModel.pricing,
           name: enhancedModel.name,
           retires_on: enhancedModel.retires_on,

@@ -4,12 +4,30 @@ import {
   STEP_UP_PURPOSES,
   type StepUpOperationBinding,
 } from '@kilocode/web-shared/lib/admin/privileged-access';
+import { PASSKEY_STEP_UP_ERROR_CODES } from '@kilocode/web-shared/lib/auth/passkey-step-up-error-codes';
 import {
   parseStepUpRequirement,
   stepUpDialogDescription,
   stepUpDialogTitle,
   stepUpRequirementFromError,
 } from './step-up-error';
+
+describe('shared passkey and step-up refusal contract', () => {
+  it('keeps the guard codes in order and aligned with the shared values', () => {
+    expect(STEP_UP_ERROR_CODES).toEqual([
+      'MFA_REQUIRED',
+      'MFA_EXPIRED',
+      PASSKEY_STEP_UP_ERROR_CODES.notEnrolled,
+      PASSKEY_STEP_UP_ERROR_CODES.sessionUnbound,
+      'BEARER_NOT_ALLOWED',
+      'REAUTH_REQUIRED',
+      'STEP_UP_UNAVAILABLE',
+    ]);
+    expect(PASSKEY_STEP_UP_ERROR_CODES.notEnrolled).toBe('NOT_ENROLLED');
+    expect(PASSKEY_STEP_UP_ERROR_CODES.sessionUnbound).toBe('SESSION_UNBOUND');
+    expect(PASSKEY_STEP_UP_ERROR_CODES.verificationFailed).toBe('VERIFICATION_FAILED');
+  });
+});
 
 describe('stepUpRequirementFromError', () => {
   it('reads the formatter contract', () => {

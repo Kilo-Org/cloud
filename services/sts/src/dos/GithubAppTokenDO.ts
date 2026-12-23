@@ -49,8 +49,13 @@ import { policyIdentityDigest, type PolicyIndex } from '../policy/load';
 import {
   GITHUB_APP_TOKEN_MAX_PER_HOUR_CEILING,
   GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING,
+  isPinnedKwfGhRunnerIdentity,
   isPinnedKwfPublisherIdentity,
   isPinnedKwfReadonlyFleetIdentity,
+  KWF_GH_RUNNER_ALLOWED_PERMISSIONS,
+  KWF_GH_RUNNER_MAX_PER_HOUR_CEILING,
+  KWF_GH_RUNNER_REPOSITORY,
+  KWF_GH_RUNNER_WORKLOAD,
   KWF_PUBLISHER_MAX_PER_HOUR_CEILING,
   KWF_READONLY_FLEET_MAX_PER_HOUR_CEILING,
   GithubAppTokenGrantSchema,
@@ -441,6 +446,13 @@ export class GithubAppTokenDO extends DurableObject<Env> {
         return { status: 'denied', reason: 'request_exceeds_grant' };
       }
     }
+    const isKwfGhRunnerGrant =
+      caller.identity === 'gcp' &&
+      caller.workload === KWF_GH_RUNNER_WORKLOAD &&
+      grant.installation === 'kilo-kwf-gh-runner';
+    if (grant.installation === 'kilo-kwf-gh-runner' && !isKwfGhRunnerGrant) {
+      return { status: 'denied', reason: 'request_exceeds_grant' };
+    }
     if (caller.identity === 'github') {
       if (
         input.attestationJti !== undefined &&
@@ -496,6 +508,29 @@ export class GithubAppTokenDO extends DurableObject<Env> {
         grant.maxPerHour > maxPerHourCeiling ||
         exceedsPublisherCap ||
         workflowsWriteDisallowedRepo
+      ) {
+        return { status: 'denied', reason: 'request_exceeds_grant' };
+      }
+    } else if (isKwfGhRunnerGrant) {
+      const invalidIdentity =
+        bundledPolicy.environments.length !== 1 ||
+        bundledPolicy.environments[0] !== 'production' ||
+        !isPinnedKwfGhRunnerIdentity(bundledPolicy);
+      const invalidRepo =
+        grant.repositories.length !== 1 ||
+        grant.repositories[0] !== KWF_GH_RUNNER_REPOSITORY ||
+        asked.length !== 1 ||
+        asked[0] !== KWF_GH_RUNNER_REPOSITORY;
+      const invalidPerm = [grant.permissions, permissions].some(grantPermissions =>
+        Object.keys(grantPermissions).some(
+          name => !KWF_GH_RUNNER_ALLOWED_PERMISSIONS.includes(name)
+        )
+      );
+      if (
+        invalidIdentity ||
+        invalidRepo ||
+        invalidPerm ||
+        grant.maxPerHour > KWF_GH_RUNNER_MAX_PER_HOUR_CEILING
       ) {
         return { status: 'denied', reason: 'request_exceeds_grant' };
       }

@@ -28,6 +28,7 @@ jest.mock('sonner', () => ({ toast: { error: jest.fn(), success: jest.fn() } }))
 jest.mock('@/components/auth/UtsSessionProvider', () => ({
   useBrowserViewer: () => ({
     id: 'oauth/github/creator',
+    kiloUserId: 'kilo-user-creator',
     name: 'test-creator',
     email: 'creator@example.com',
   }),
@@ -157,10 +158,20 @@ jest.mock('@/components/ui/dialog', () => ({
   DialogTitle: ({ children }: { children: React.ReactNode }) => createElement('h2', {}, children),
 }));
 jest.mock('@/components/cloud-agent/ProfileSelector', () => ({
-  ProfileSelector: ({ onProfileSelect }: { onProfileSelect: (profileId: string) => void }) =>
+  ProfileSelector: ({
+    currentUserId,
+    onProfileSelect,
+  }: {
+    currentUserId?: string;
+    onProfileSelect: (profileId: string) => void;
+  }) =>
     createElement(
       'button',
-      { type: 'button', onClick: () => onProfileSelect('replacement-profile') },
+      {
+        type: 'button',
+        'data-current-user-id': currentUserId ?? '',
+        onClick: () => onProfileSelect('replacement-profile'),
+      },
       'select-profile'
     ),
 }));
@@ -710,12 +721,20 @@ describe('TriggerForm variants', () => {
     );
   });
 
+  it('passes the canonical Kilo user id, not the provider id, to profile management', () => {
+    const { container } = render({ mode: 'create', organizationId: 'org-1' });
+
+    const selector = container.querySelector('[data-current-user-id]');
+    expect(selector?.getAttribute('data-current-user-id')).toBe('kilo-user-creator');
+    expect(selector?.getAttribute('data-current-user-id')).not.toBe('oauth/github/creator');
+  });
+
   it('shows saved creator mode as immutable when editing', () => {
     const { container, onSubmit } = render({
       organizationId: 'org-1',
       initialData: {
         ...initialData('high', 'scheduled'),
-        executionUserId: 'oauth/github/creator',
+        executionUserId: 'kilo-user-creator',
       },
     });
     expect(
@@ -756,7 +775,7 @@ describe('TriggerForm variants', () => {
       organizationId: 'org-1',
       initialData: {
         ...initialData('high', 'scheduled'),
-        executionUserId: 'oauth/github/creator',
+        executionUserId: 'kilo-user-creator',
       },
     });
 

@@ -1,3 +1,4 @@
+import type * as CouncilEntitlementRule from './council-entitlement-rule';
 import { TRPCError } from '@trpc/server';
 import { eq } from 'drizzle-orm';
 import { organization_seats_purchases, organizations } from '@kilocode/db/schema';
@@ -11,6 +12,14 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   isLocalCodeReviewDevelopmentEnabled: () => mockIsLocalCodeReviewDevelopmentEnabled(),
 }));
 
+jest.mock('./council-entitlement-rule', () => {
+  const actual = jest.requireActual<typeof CouncilEntitlementRule>('./council-entitlement-rule');
+  return {
+    ...actual,
+    isCouncilEntitledByClassification: jest.fn(actual.isCouncilEntitledByClassification),
+  };
+});
+
 import {
   readOrganizationEntitlementClassification,
   requireActiveSubscriptionOrTrial,
@@ -21,6 +30,9 @@ import {
   isCouncilEntitledForOwner,
   assertCouncilCreationAllowed,
 } from './council-entitlement';
+import { isCouncilEntitledByClassification } from './council-entitlement-rule';
+
+const mockIsCouncilEntitledByClassification = jest.mocked(isCouncilEntitledByClassification);
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const hardExpiredTrialEnd = new Date(Date.now() - 5 * DAY_MS).toISOString();
@@ -103,6 +115,20 @@ describe('isCouncilEntitledForOrganization', () => {
     await insertSeatPurchase(organizationId, 'active');
 
     await expect(isCouncilEntitledForOrganization(organizationId)).resolves.toBe(true);
+  });
+
+  it('delegates the council enterprise decision to the shared predicate', async () => {
+    const organizationId = await createOrganization();
+    await insertSeatPurchase(organizationId, 'active');
+
+    await expect(isCouncilEntitledForOrganization(organizationId)).resolves.toBe(true);
+    expect(mockIsCouncilEntitledByClassification).toHaveBeenCalledTimes(1);
+    expect(mockIsCouncilEntitledByClassification).toHaveBeenCalledWith(
+      expect.objectContaining({
+        hasEntitlement: true,
+        billingOrganization: expect.objectContaining({ plan: 'enterprise' }),
+      })
+    );
   });
 
   it('returns false for a lapsed enterprise org (plan still enterprise, subscription ended, trial hard-expired)', async () => {
@@ -305,6 +331,37 @@ describe('single-query lookup', () => {
     } finally {
       selectSpy.mockRestore();
     }
+  });
+});
+
+describe('isCouncilEntitledByClassification', () => {
+  it('requires both the enterprise plan and active entitlement', () => {
+    expect(
+      isCouncilEntitledByClassification({
+        billingOrganization: { plan: 'enterprise' },
+        hasEntitlement: true,
+      })
+    ).toBe(true);
+    expect(
+      isCouncilEntitledByClassification({
+        billingOrganization: { plan: 'enterprise' },
+        hasEntitlement: false,
+      })
+    ).toBe(false);
+    expect(
+      isCouncilEntitledByClassification({
+        billingOrganization: { plan: 'teams' },
+        hasEntitlement: true,
+      })
+    ).toBe(false);
+    expect(
+      isCouncilEntitledByClassification({
+        billingOrganization: null,
+        hasEntitlement: true,
+      })
+    ).toBe(false);
+    expect(isCouncilEntitledByClassification(null)).toBe(false);
+    expect(isCouncilEntitledByClassification(undefined)).toBe(false);
   });
 });
 

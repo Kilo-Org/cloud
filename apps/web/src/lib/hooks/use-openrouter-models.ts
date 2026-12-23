@@ -16,9 +16,10 @@ import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
 
 const NO_PROVIDERS: NormalizedProvider[] = [];
 
-export function useOpenRouterModels() {
+export function useOpenRouterModels(enabled = true) {
   return useQuery<OpenRouterModelsResponse>({
     queryKey: ['openrouter-models'],
+    enabled,
     queryFn: async (): Promise<OpenRouterModelsResponse> => {
       const response = await fetch('/api/openrouter/models');
       if (!response.ok) {
@@ -67,7 +68,12 @@ export function useModelSelectorList(
     ...trpc.models.selectorList.queryOptions({ organizationId, audience }, { enabled }),
   });
 
-  return { data: query.data, isLoading: query.isLoading, error: query.error };
+  return {
+    data: query.data,
+    isLoading: query.isLoading,
+    isFetching: query.isFetching,
+    error: query.error,
+  };
 }
 
 export function useCloudAgentModelSelectorList({

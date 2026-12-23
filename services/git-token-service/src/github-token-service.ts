@@ -282,6 +282,11 @@ export class GitHubTokenService {
    * The `request` option for an Octokit client that must carry the egress `fetch` and the
    * caller's abort signal. It returns undefined on the direct path without a signal, so the
    * client keeps its own defaults.
+   *
+   * When `requireNoRedirect` is set (read-only issuance), the transport forces
+   * `redirect: 'manual'` and rejects any 3xx or already-followed response after cancelling
+   * its body. This fails closed so a token-bearing request is never forwarded to a redirect
+   * target; the safeguard is intentionally scoped to this path only.
    */
   private octokitRequest(
     githubFetch: GitHubEgressFetch | null,
@@ -1166,6 +1171,10 @@ export class GitHubTokenService {
         expiresAt: new Date(result.expiresAt).getTime(),
       };
       if (!readOnly) return token;
+      // Fail closed: only return/cache a read-only token when the provider response proves
+      // repositorySelection === 'selected', a single positive repository ID, exactly
+      // {contents: 'read', metadata: 'read'}, and a non-empty, unexpired token. Any broader
+      // or mis-scoped token is rejected rather than trusted.
       const scoped = readOnlyRepositoryTokenScope.safeParse(result);
       if (!scoped.success || !token.token || !(token.expiresAt > Date.now()))
         throw new GitHubRepositoryPermissionsUnavailableError();

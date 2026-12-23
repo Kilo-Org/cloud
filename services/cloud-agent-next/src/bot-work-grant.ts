@@ -34,6 +34,7 @@ import {
   UTS_ENDPOINTS,
 } from '@kilocode/uts-contracts';
 import { createVerifier, MAX_AUTHORIZATION_LENGTH, type Verifier } from '@kilocode/verify';
+import { withTimeout } from '@kilocode/worker-utils';
 import { runtimeAuthorizationMaximumLifetimeMs } from '@kilocode/worker-utils/runtime-authorization-contract';
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import { WEB_PRODUCTION_ORIGINS } from '@kilocode/worker-utils/web-internal-credential';
@@ -370,8 +371,8 @@ export async function authorizeBotSession(input: {
     admissionAuth = read.token;
   }
   const webhook = (async () => {
-    const allowed = await binding
-      .authorizeDispatch(
+    const allowed = await withTimeout(
+      binding.authorizeDispatch(
         {
           source,
           cloudAgentSessionId: BOT_SESSION_ID.parse(input.sessionId),
@@ -379,10 +380,12 @@ export async function authorizeBotSession(input: {
           ...(input.repository === undefined ? {} : { repository: input.repository }),
         },
         admissionAuth
-      )
-      .catch(() => {
-        throw botDependencyUnavailable();
-      });
+      ),
+      4_000,
+      'Webhook runtime admission timed out'
+    ).catch(() => {
+      throw botDependencyUnavailable();
+    });
     if (!allowed) throw botGrantDenied();
   })();
   const web = authorizeWebSession(input);

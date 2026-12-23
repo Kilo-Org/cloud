@@ -94,6 +94,8 @@ const upstreamEndpoints = [
     tag: 'provider-one/fp8',
     provider_name: 'Provider One',
     context_length: 200_000,
+    max_completion_tokens: 16_384,
+    supported_parameters: ['temperature', 'tools', 'tool_choice'],
     pricing: {
       prompt: '0.000001',
       completion: '0.000002',
@@ -106,7 +108,7 @@ const upstreamEndpoints = [
     uptime_last_30m: 99.5,
     latency_last_30m: { p50: 120 },
   },
-  { tag: 'provider-two', provider_name: 'Provider Two', status: 0 },
+  { tag: 'provider-two', provider_name: 'Provider Two', status: 0, supported_parameters: [] },
 ];
 
 beforeEach(async () => {
@@ -198,6 +200,9 @@ describe('readStoredGatewayModels', () => {
 
     const stored = await read();
 
+    expect(storedEndpointsOf(stored).get('vendor/full')).toEqual(
+      gatewayModelEndpointsSource(gateway, 'vendor/full').parse(endpointsBody(upstreamEndpoints))
+    );
     expect(modelsOf(stored)).toEqual([
       { id: 'vendor/b', name: 'B' },
       {
@@ -221,6 +226,8 @@ describe('readStoredGatewayModels', () => {
               tag: 'provider-one/fp8',
               provider_name: 'Provider One',
               context_length: 200_000,
+              max_completion_tokens: 16_384,
+              supports_tools: true,
               pricing: {
                 prompt: '0.000001',
                 completion: '0.000002',
@@ -230,7 +237,12 @@ describe('readStoredGatewayModels', () => {
               has_zdr: true,
               has_no_training: false,
             },
-            { tag: 'provider-two', provider_name: 'Provider Two' },
+            {
+              tag: 'provider-two',
+              provider_name: 'Provider Two',
+              status: 0,
+              supports_tools: false,
+            },
           ],
         ],
         ['vendor/a', [{ provider_name: 'a' }]],
@@ -269,6 +281,8 @@ describe('readStoredGatewayModels', () => {
                 tag: 'provider-one/fp8',
                 provider_name: 'Provider One',
                 context_length: 200_000,
+                max_completion_tokens: 16_384,
+                supports_tools: true,
                 pricing: {
                   prompt: '0.000001',
                   completion: '0.000002',
@@ -278,7 +292,12 @@ describe('readStoredGatewayModels', () => {
                 has_zdr: true,
                 has_no_training: false,
               },
-              { tag: 'provider-two', provider_name: 'Provider Two' },
+              {
+                tag: 'provider-two',
+                provider_name: 'Provider Two',
+                status: 0,
+                supports_tools: false,
+              },
             ],
           },
           ...fillerModels.map(() => null),

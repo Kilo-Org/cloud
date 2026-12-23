@@ -1,4 +1,6 @@
 import {
+  isLocalKiloManualCodeReview,
+  isProviderPublishingManualCodeReview,
   ManualCodeReviewConfigSchema,
   type ManualCodeReviewConfig,
 } from '@kilocode/db/schema-types';
@@ -45,10 +47,9 @@ export function getManualCodeReviewConfigForDetail(
 }
 
 export function isLocalKiloCodeReview(review: ReviewWithManualConfig): boolean {
-  return getManualCodeReviewConfig(review)?.outputMode === 'kilo';
+  return isLocalKiloManualCodeReview(getManualCodeReviewConfig(review));
 }
 
 export function shouldPublishCodeReviewToProvider(review: ReviewWithManualConfig): boolean {
-  const manualConfig = getManualCodeReviewConfig(review);
-  return manualConfig === null || manualConfig.outputMode === 'provider';
+  return isProviderPublishingManualCodeReview(getManualCodeReviewConfig(review));
 }

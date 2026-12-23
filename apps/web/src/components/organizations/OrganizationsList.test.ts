@@ -140,9 +140,12 @@ describe('OrganizationsList', () => {
     expect(html.match(/<li /g)).toHaveLength(2);
     expect(html).toContain('min-w-0 flex-1');
     expect(html).toContain(
-      'flex min-w-0 flex-col gap-3 rounded-xl p-4 transition-colors duration-150'
+      'flex min-w-0 items-center justify-between gap-3 rounded-xl p-4 transition-colors duration-150'
     );
-    expect(html).toContain('sm:flex-row sm:items-center sm:justify-between sm:gap-4');
+    expect(html).not.toContain('flex-col');
+    expect(html).not.toContain('self-start');
+    expect(html).toContain('sm:gap-4 sm:px-5 sm:py-4');
+    expect(html).toContain('sr-only sm:not-sr-only');
     expect(html).toContain('flex-wrap');
     expect(html).toContain('break-words');
     expect(html).toContain('size-10 shrink-0');
@@ -180,12 +183,18 @@ describe('OrganizationCard', () => {
   it('keeps identity content shrinkable, uses h2, and renders a single non-nested action link', () => {
     const html = renderToStaticMarkup(createElement(OrganizationCard, { org: longNamedOrg }));
 
-    expect(html).toContain('flex min-w-0 flex-1 items-start gap-3');
+    expect(html).toContain('flex min-w-0 flex-1 items-center gap-3');
     expect(html).toContain(
-      'flex min-w-0 flex-col gap-3 rounded-xl p-4 transition-colors duration-150'
+      'flex min-w-0 items-center justify-between gap-3 rounded-xl p-4 transition-colors duration-150'
     );
-    expect(html).toContain('sm:flex-row sm:items-center sm:justify-between sm:gap-4');
-    expect(html).toContain('inline-flex min-h-11 shrink-0 items-center gap-1 self-start');
+    expect(html).not.toContain('flex-col');
+    expect(html).not.toContain('self-start');
+    expect(html).toContain('inline-flex min-h-11 shrink-0 items-center gap-1');
+    expect(html).toContain('<span class="sr-only sm:not-sr-only">Open workspace</span>');
+    expect(html).toContain('lucide-chevron-right');
+    expect(html.indexOf('sr-only sm:not-sr-only')).toBeLessThan(
+      html.indexOf('lucide-chevron-right')
+    );
     expect(html).toContain('whitespace-nowrap');
     expect(html).toContain('focus-visible:ring-[3px]');
     expect(html).toContain('min-h-11');
@@ -291,11 +300,17 @@ describe('OrganizationsLoading', () => {
     expect(html).toContain('mx-auto flex w-full min-w-0 max-w-4xl flex-col gap-6');
     expect(html).toContain('bg-surface-raised');
     expect(html).toContain('divide-y divide-border');
+    expect(html).toContain('h-11 w-40 max-w-full');
+    expect(html).not.toContain('h-11 w-full');
+    expect(html).toContain('shrink-0 self-start sm:self-auto');
     expect(html).toContain(
-      'flex min-w-0 flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between sm:gap-4'
+      'flex min-w-0 items-center justify-between gap-3 p-4 sm:gap-4 sm:px-5 sm:py-4'
     );
+    expect(html).toContain('flex min-w-0 flex-1 items-center gap-3');
+    expect(html).toContain('size-4 rounded-sm sm:hidden');
+    expect(html).toContain('hidden h-11 w-32 rounded-md sm:block');
     expect(html.match(/size-10 shrink-0 rounded-lg/g)).toHaveLength(3);
-    expect(html.match(/h-11 w-32/g)).toHaveLength(3);
+    expect(html.match(/hidden h-11 w-32/g)).toHaveLength(3);
   });
 });
 
@@ -348,7 +363,9 @@ describe('OrganizationsPage', () => {
     expect(markup).toContain('bg-primary');
     expect(markup).toContain('text-primary-foreground');
     expect(markup).toContain('min-h-11');
-    expect(markup).toContain('w-full sm:w-auto');
+    expect(markup).toContain('lucide-plus');
+    expect(markup).toContain('shrink-0 self-start sm:self-auto');
+    expect(markup).not.toContain('w-full sm:w-auto');
     expect(markup.match(/Create organization/g)).toHaveLength(1);
     expect(markup).not.toContain('Create new organization');
     expect(markup).not.toContain('border-dashed');
@@ -367,10 +384,35 @@ describe('OrganizationsPage', () => {
     expect(markup).toContain('Scale with Kilo Code teams');
     expect(markup).toContain('Create organization');
     expect(markup).toContain('href="/organizations/new"');
+    expect(markup).toContain('lucide-plus');
+    expect(markup).toContain('shrink-0 self-start sm:self-auto');
+    expect(markup).not.toContain('w-full sm:w-auto');
     expect(markup.match(/Create organization/g)).toHaveLength(1);
     expect(markup.match(/href="\/organizations\/new"/g)).toHaveLength(1);
     expect(markup).not.toContain('Start free trial');
     expect(markup).not.toContain('role="alert"');
+  });
+
+  it('constrains the CTA width and keeps organization cards in one horizontal row', async () => {
+    const markup = renderToStaticMarkup(await OrganizationsPage());
+
+    const createHrefIndex = markup.indexOf('href="/organizations/new"');
+    const createLinkTag = markup.slice(
+      markup.lastIndexOf('<a', createHrefIndex),
+      markup.indexOf('>', createHrefIndex) + 1
+    );
+    expect(createLinkTag).toContain('min-h-11');
+    expect(createLinkTag).not.toContain('w-full');
+    expect(markup).toContain('lucide-plus');
+
+    const cardHrefIndex = markup.indexOf('href="/organizations/org-1"');
+    const cardStart = markup.lastIndexOf('<a', cardHrefIndex);
+    const cardLinkTag = markup.slice(cardStart, markup.indexOf('>', cardHrefIndex) + 1);
+    const cardHtml = markup.slice(cardStart, markup.indexOf('</a>', cardHrefIndex) + 4);
+    expect(cardLinkTag).toContain('items-center justify-between');
+    expect(cardHtml).not.toContain('flex-col');
+    expect(cardHtml).not.toContain('self-start');
+    expect(cardHtml).toContain('sr-only sm:not-sr-only');
   });
 
   it('renders a retryable alert with the page heading and reports transient load failures', async () => {

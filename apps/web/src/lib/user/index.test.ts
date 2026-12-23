@@ -48,6 +48,9 @@ import {
   security_audit_log,
   organizations,
   user_feedback,
+  contributor_champion_contributors,
+  contributor_champion_events,
+  contributor_champion_memberships,
   cloud_agent_feedback,
   code_indexing_manifest,
   code_indexing_search,
@@ -559,6 +562,9 @@ describe('User', () => {
     await db.delete(microdollar_usage_metadata);
     await db.delete(microdollar_usage_v2);
     await db.delete(microdollar_usage);
+    await db.delete(contributor_champion_events);
+    await db.delete(contributor_champion_memberships);
+    await db.delete(contributor_champion_contributors);
     await db.delete(user_feedback);
     await db.delete(cloud_agent_feedback);
     await db.delete(user_admin_notes);
@@ -9647,6 +9653,110 @@ describe('User', () => {
       expect(otherUserRun.data.requirements).toBe('Other user requirements.');
     });
 
+    it('anonymizes contributor emails and links on deletion', async () => {
+      const user = await insertTestUser({
+        google_user_email: 'canary-contributor-owner@example.test',
+      });
+      const otherUser = await insertTestUser({
+        google_user_email: 'other-contributor@example.test',
+      });
+      const linkedContributorId = randomUUID();
+      const emailContributorId = randomUUID();
+      const otherContributorId = randomUUID();
+
+      await db.insert(contributor_champion_contributors).values([
+        {
+          id: linkedContributorId,
+          github_login: 'canary-linked-contributor',
+          github_profile_url: 'https://example.test/canary-linked',
+          // Deliberately not the deleted user's address: this contributor must be
+          // anonymized through its membership link alone.
+          manual_email: 'linked-manual@example.test',
+        },
+        {
+          id: emailContributorId,
+          github_login: 'canary-email-contributor',
+          github_profile_url: 'https://example.test/canary-email',
+          manual_email: 'Canary-Contributor-Owner@Example.Test',
+        },
+        {
+          id: otherContributorId,
+          github_login: 'other-contributor',
+          github_profile_url: 'https://example.test/other',
+          manual_email: 'other-contributor@example.test',
+        },
+      ]);
+      await db.insert(contributor_champion_memberships).values([
+        {
+          contributor_id: linkedContributorId,
+          selected_tier: 'champion',
+          enrolled_tier: 'champion',
+          linked_kilo_user_id: user.id,
+        },
+        {
+          contributor_id: otherContributorId,
+          selected_tier: 'contributor',
+          enrolled_tier: 'contributor',
+          linked_kilo_user_id: otherUser.id,
+        },
+      ]);
+      await db.insert(contributor_champion_events).values([
+        {
+          contributor_id: linkedContributorId,
+          repo_full_name: 'example/linked-repo',
+          github_pr_number: 1,
+          github_pr_url: 'https://example.test/pr/1',
+          github_pr_title: 'Synthetic linked contributor PR',
+          github_author_login: 'canary-linked-contributor',
+          github_author_email: 'linked-author@example.test',
+          merged_at: '2026-02-01T00:00:00.000Z',
+        },
+        {
+          contributor_id: emailContributorId,
+          repo_full_name: 'example/email-repo',
+          github_pr_number: 2,
+          github_pr_url: 'https://example.test/pr/2',
+          github_pr_title: 'Synthetic email contributor PR',
+          github_author_login: 'canary-email-contributor',
+          github_author_email: 'CANARY-CONTRIBUTOR-OWNER@EXAMPLE.TEST',
+          merged_at: '2026-02-02T00:00:00.000Z',
+        },
+        {
+          contributor_id: otherContributorId,
+          repo_full_name: 'example/other-repo',
+          github_pr_number: 3,
+          github_pr_url: 'https://example.test/pr/3',
+          github_pr_title: 'Synthetic other contributor PR',
+          github_author_login: 'other-contributor',
+          github_author_email: 'other-author@example.test',
+          merged_at: '2026-02-03T00:00:00.000Z',
+        },
+      ]);
+
+      await softDeleteUser(user.id);
+
+      const contributors = await db.select().from(contributor_champion_contributors);
+      const byId = new Map(contributors.map(row => [row.id, row]));
+      expect(byId.get(linkedContributorId)?.manual_email).toBeNull();
+      expect(byId.get(emailContributorId)?.manual_email).toBeNull();
+      expect(byId.get(otherContributorId)?.manual_email).toBe('other-contributor@example.test');
+
+      const memberships = await db.select().from(contributor_champion_memberships);
+      const membershipByContributor = new Map(memberships.map(row => [row.contributor_id, row]));
+      expect(membershipByContributor.get(linkedContributorId)?.linked_kilo_user_id).toBeNull();
+      expect(membershipByContributor.get(otherContributorId)?.linked_kilo_user_id).toBe(
+        otherUser.id
+      );
+
+      const events = await db.select().from(contributor_champion_events);
+      const eventByContributor = new Map(events.map(row => [row.contributor_id, row]));
+      expect(eventByContributor.get(linkedContributorId)?.github_author_email).toBeNull();
+      expect(eventByContributor.get(emailContributorId)?.github_author_email).toBeNull();
+      expect(eventByContributor.get(otherContributorId)?.github_author_email).toBe(
+        'other-author@example.test'
+      );
+    });
+
     it('should delete user_feedback content for the deleted user and preserve other users', async () => {
       const user = await insertTestUser();
       const otherUser = await insertTestUser();
@@ -11325,6 +11435,32 @@ describe('User', () => {
           assigned_at: new Date().toISOString(),
         })
         .returning();
+      const [canceledRevokedInventory] = await db
+        .insert(coding_plan_key_inventory)
+        .values({
+          plan_id: 'minimax-token-plan-plus',
+          provider_id: 'minimax',
+          upstream_plan_id: 'minimax-gdpr-canceled-revoked',
+          ...sealedInventoryColumns('test-key-for-gdpr-revoked'),
+          credential_fingerprint: `gdpr-revoked-${randomUUID()}`,
+          status: 'revoked',
+          assigned_to_user_id: user.id,
+          assigned_at: new Date().toISOString(),
+        })
+        .returning();
+      const [canceledAssignedInventory] = await db
+        .insert(coding_plan_key_inventory)
+        .values({
+          plan_id: 'minimax-token-plan-plus',
+          provider_id: 'minimax',
+          upstream_plan_id: 'minimax-gdpr-canceled-assigned',
+          ...sealedInventoryColumns('test-key-for-gdpr-assigned'),
+          credential_fingerprint: `gdpr-assigned-${randomUUID()}`,
+          status: 'assigned',
+          assigned_to_user_id: user.id,
+          assigned_at: new Date().toISOString(),
+        })
+        .returning();
       const [byokKey] = await db
         .insert(byok_api_keys)
         .values({
@@ -11336,26 +11472,45 @@ describe('User', () => {
         })
         .returning();
 
-      await db.insert(coding_plan_subscriptions).values({
+      const subscriptionValues = {
         user_id: user.id,
         plan_id: 'minimax-token-plan-plus',
         provider_id: 'minimax',
-        key_inventory_id: inventoryKey.id,
-        installed_byok_key_id: byokKey.id,
-        status: 'active',
         cost_microdollars: 20_000_000,
         billing_period_days: 30,
         current_period_start: new Date().toISOString(),
         current_period_end: new Date(Date.now() + 30 * 86_400_000).toISOString(),
         credit_renewal_at: new Date(Date.now() + 30 * 86_400_000).toISOString(),
-      });
+      };
+      await db.insert(coding_plan_subscriptions).values([
+        {
+          ...subscriptionValues,
+          key_inventory_id: inventoryKey.id,
+          installed_byok_key_id: byokKey.id,
+          status: 'active',
+        },
+        {
+          ...subscriptionValues,
+          key_inventory_id: canceledRevokedInventory.id,
+          status: 'canceled',
+          cancellation_reason: 'user_canceled',
+          canceled_at: new Date().toISOString(),
+        },
+        {
+          ...subscriptionValues,
+          key_inventory_id: canceledAssignedInventory.id,
+          status: 'canceled',
+          cancellation_reason: 'user_canceled',
+          canceled_at: new Date().toISOString(),
+        },
+      ]);
 
       await softDeleteUser(user.id);
 
       const [subscription] = await db
         .select()
         .from(coding_plan_subscriptions)
-        .where(eq(coding_plan_subscriptions.user_id, user.id));
+        .where(eq(coding_plan_subscriptions.key_inventory_id, inventoryKey.id));
       expect(subscription.status).toBe('canceled');
       expect(subscription.cancellation_reason).toBe('account_deleted');
       expect(subscription.canceled_at).not.toBeNull();
@@ -11369,13 +11524,224 @@ describe('User', () => {
       expect(retainedInventory.upstream_plan_id).toBe('minimax-gdpr-plan');
       expect(retainedInventory.encrypted_api_key_envelope).toBeNull();
       expect(retainedInventory.assigned_to_user_id).toBeNull();
+      expect(retainedInventory.assigned_at).toBeNull();
       expect(retainedInventory.revocation_requested_at).not.toBeNull();
+
+      const [revokedInventoryAfterDelete] = await db
+        .select()
+        .from(coding_plan_key_inventory)
+        .where(eq(coding_plan_key_inventory.id, canceledRevokedInventory.id));
+      expect(revokedInventoryAfterDelete.status).toBe('revoked');
+      expect(revokedInventoryAfterDelete.assigned_to_user_id).toBeNull();
+      expect(revokedInventoryAfterDelete.assigned_at).toBeNull();
+
+      const [assignedInventoryAfterDelete] = await db
+        .select()
+        .from(coding_plan_key_inventory)
+        .where(eq(coding_plan_key_inventory.id, canceledAssignedInventory.id));
+      expect(assignedInventoryAfterDelete.status).toBe('revocation_pending');
+      expect(assignedInventoryAfterDelete.encrypted_api_key_envelope).toBeNull();
+      expect(assignedInventoryAfterDelete.assigned_to_user_id).toBeNull();
+      expect(assignedInventoryAfterDelete.assigned_at).toBeNull();
+      expect(assignedInventoryAfterDelete.revocation_requested_at).not.toBeNull();
 
       const byokKeys = await db
         .select()
         .from(byok_api_keys)
         .where(eq(byok_api_keys.kilo_user_id, user.id));
       expect(byokKeys).toHaveLength(0);
+    });
+
+    it('should not revoke a recycled inventory row reassigned to another user on soft delete', async () => {
+      const { sealedInventoryColumns } =
+        await import('@/tests/helpers/coding-plan-inventory.helper');
+      const erasedUser = await insertTestUser();
+      const otherUser = await insertTestUser();
+      const [recycledInventory] = await db
+        .insert(coding_plan_key_inventory)
+        .values({
+          plan_id: 'minimax-token-plan-plus',
+          provider_id: 'minimax',
+          upstream_plan_id: 'minimax-gdpr-recycled',
+          ...sealedInventoryColumns('test-key-for-recycled'),
+          credential_fingerprint: `gdpr-recycled-${randomUUID()}`,
+          status: 'assigned',
+          assigned_to_user_id: otherUser.id,
+          assigned_at: new Date().toISOString(),
+        })
+        .returning();
+      await db.insert(coding_plan_subscriptions).values({
+        user_id: erasedUser.id,
+        plan_id: 'minimax-token-plan-plus',
+        provider_id: 'minimax',
+        key_inventory_id: recycledInventory.id,
+        cost_microdollars: 20_000_000,
+        billing_period_days: 30,
+        current_period_start: new Date().toISOString(),
+        current_period_end: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+        credit_renewal_at: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+        status: 'canceled',
+        cancellation_reason: 'user_canceled',
+        canceled_at: new Date().toISOString(),
+      });
+
+      await softDeleteUser(erasedUser.id);
+
+      const [inventoryAfterDelete] = await db
+        .select()
+        .from(coding_plan_key_inventory)
+        .where(eq(coding_plan_key_inventory.id, recycledInventory.id));
+      expect(inventoryAfterDelete.status).toBe('assigned');
+      expect(inventoryAfterDelete.assigned_to_user_id).toBe(otherUser.id);
+      expect(inventoryAfterDelete.assigned_at).toEqual(recycledInventory.assigned_at);
+      expect(inventoryAfterDelete.encrypted_api_key_envelope).toEqual(
+        recycledInventory.encrypted_api_key_envelope
+      );
+      expect(inventoryAfterDelete.revocation_requested_at).toBeNull();
+    });
+
+    it('should lock coding-plan subscriptions before deriving the credential cleanup queue', async () => {
+      const { sealedInventoryColumns } =
+        await import('@/tests/helpers/coding-plan-inventory.helper');
+      const user = await insertTestUser();
+      const [inventoryKey] = await db
+        .insert(coding_plan_key_inventory)
+        .values({
+          plan_id: 'minimax-token-plan-plus',
+          provider_id: 'minimax',
+          upstream_plan_id: 'minimax-lock-test',
+          ...sealedInventoryColumns('test-key-for-lock'),
+          credential_fingerprint: `lock-${randomUUID()}`,
+          status: 'assigned',
+          assigned_to_user_id: user.id,
+          assigned_at: new Date().toISOString(),
+        })
+        .returning();
+      const [reassignmentTarget] = await db
+        .insert(coding_plan_key_inventory)
+        .values({
+          plan_id: 'minimax-token-plan-plus',
+          provider_id: 'minimax',
+          upstream_plan_id: `minimax-reassigned-${randomUUID()}`,
+          ...sealedInventoryColumns('test-key-for-reassignment'),
+          credential_fingerprint: `reassigned-${randomUUID()}`,
+          status: 'available',
+        })
+        .returning();
+      const [subscription] = await db
+        .insert(coding_plan_subscriptions)
+        .values({
+          user_id: user.id,
+          plan_id: 'minimax-token-plan-plus',
+          provider_id: 'minimax',
+          key_inventory_id: inventoryKey.id,
+          cost_microdollars: 20_000_000,
+          billing_period_days: 30,
+          current_period_start: new Date().toISOString(),
+          current_period_end: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+          credit_renewal_at: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+          status: 'active',
+        })
+        .returning();
+
+      const { promise: lockHeld, resolve: signalLockHeld } = Promise.withResolvers<number>();
+      const { promise: releaseGate, resolve: allowRelease } = Promise.withResolvers<void>();
+      let holder: Promise<void> | undefined;
+      let deletePromise: Promise<unknown> | undefined;
+      let probePromise: Promise<unknown> | undefined;
+
+      try {
+        // Hold the inventory row lock so the deletion pauses after it has read the
+        // user's coding-plan subscriptions but before it queues credential cleanup.
+        holder = db.transaction(async tx => {
+          await tx
+            .select({ id: coding_plan_key_inventory.id })
+            .from(coding_plan_key_inventory)
+            .where(eq(coding_plan_key_inventory.id, inventoryKey.id))
+            .for('update');
+          const backend = await tx.execute<{ pid: number }>(
+            sql`SELECT pg_backend_pid()::int AS pid`
+          );
+          const pid = backend.rows[0]?.pid;
+          if (pid === undefined) throw new Error('PostgreSQL backend pid unavailable');
+          signalLockHeld(pid);
+          await releaseGate;
+        });
+        const holderPid = await lockHeld;
+        deletePromise = softDeleteUser(user.id);
+
+        let blocked = false;
+        for (let attempt = 0; attempt < 2000 && !blocked; attempt += 1) {
+          const waiting = await db.execute(sql`
+            SELECT 1 FROM pg_stat_activity
+            WHERE datname = current_database()
+              AND wait_event_type = 'Lock'
+              AND ${holderPid} = ANY(pg_blocking_pids(pid))
+          `);
+          blocked = waiting.rows.length > 0;
+        }
+        expect(blocked).toBe(true);
+
+        // A concurrent reassignment tries to move the live subscription to another
+        // credential while the deletion waits. The deletion must already hold the
+        // subscription row lock, so the reassignment waits and then finds no live
+        // subscription once the deletion cancels it.
+        let probeSettled = false;
+        probePromise = db
+          .execute<{ id: string }>(sql`
+            /* credential-reassignment-probe */
+            UPDATE coding_plan_subscriptions
+            SET key_inventory_id = ${reassignmentTarget.id}
+            WHERE id = ${subscription.id}
+              AND status IN ('active', 'past_due')
+            RETURNING id
+          `)
+          .then(result => {
+            probeSettled = true;
+            return result;
+          });
+
+        let probeBlocked = false;
+        for (let attempt = 0; attempt < 2000 && !probeSettled && !probeBlocked; attempt += 1) {
+          const waiting = await db.execute(sql`
+            SELECT 1 FROM pg_stat_activity
+            WHERE datname = current_database()
+              AND wait_event_type = 'Lock'
+              AND query LIKE '%credential-reassignment-probe%'
+          `);
+          probeBlocked = waiting.rows.length > 0;
+        }
+        expect(probeBlocked).toBe(true);
+
+        allowRelease();
+        await holder;
+        await deletePromise;
+        const probeResult = (await probePromise) as { rows: { id: string }[] };
+        expect(probeResult.rows).toHaveLength(0);
+
+        const [inventoryAfterDelete] = await db
+          .select()
+          .from(coding_plan_key_inventory)
+          .where(eq(coding_plan_key_inventory.id, inventoryKey.id));
+        expect(inventoryAfterDelete.status).toBe('revocation_pending');
+        expect(inventoryAfterDelete.assigned_to_user_id).toBeNull();
+        expect(inventoryAfterDelete.encrypted_api_key_envelope).toBeNull();
+
+        const [targetAfterDelete] = await db
+          .select()
+          .from(coding_plan_key_inventory)
+          .where(eq(coding_plan_key_inventory.id, reassignmentTarget.id));
+        expect(targetAfterDelete.status).toBe('available');
+        expect(targetAfterDelete.assigned_to_user_id).toBeNull();
+        expect(targetAfterDelete.encrypted_api_key_envelope).toEqual(
+          reassignmentTarget.encrypted_api_key_envelope
+        );
+      } finally {
+        allowRelease();
+        await probePromise?.catch(() => undefined);
+        await deletePromise?.catch(() => undefined);
+        await holder?.catch(() => undefined);
+      }
     });
 
     it('should delete device sessions and refresh tokens', async () => {

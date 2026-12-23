@@ -47,7 +47,7 @@ import {
 import { z } from 'zod';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
 import { type Params, readForm } from '../oauth/params';
-import { signMinted } from '../oauth/token-endpoint';
+import { signMinted, type SignedMint } from '../oauth/token-endpoint';
 import { jsonResponse } from '../responses';
 import type { FeedEntry } from '../revocation/entries';
 import { clientScopeRefusal } from '../scopes/policy';
@@ -64,7 +64,7 @@ import {
   sessionFields,
   stepUpRequired,
 } from './responses';
-import type { HandleInput } from './store';
+import type { HandleInput, MintInput } from './store';
 
 /**
  * The browser-session API of the web BFF (design 5.3, 5.5): `read`, `token`, `tickets`,
@@ -171,6 +171,34 @@ function refusal(
     return accountHeld();
   }
   return stepUpRequired();
+}
+
+/**
+ * A confirmation-backed mint whose atomic redemption found the single-use confirmation already
+ * taken by a concurrent request (or expired while signing): the signed token is discarded.
+ */
+function confirmationUnavailable(): Response {
+  return oauthError(
+    'insufficient_user_authentication',
+    403,
+    'the approval confirmation is no longer available'
+  );
+}
+
+/** The 200 token payload of a signed browser-session mint. */
+function mintedTokenResponse(signed: SignedMint, deadlineSeconds?: number): Response {
+  const [claims] = signed.claims;
+  return jsonResponse(
+    {
+      access_token: signed.tokens[0],
+      token_type: 'Bearer',
+      expires_in: claims.exp - Math.ceil(signed.nowMs / 1000),
+      ...(deadlineSeconds === undefined ? {} : { session_deadline: deadlineSeconds }),
+      scope: claims.scope,
+    },
+    200,
+    { Pragma: 'no-cache' }
+  );
 }
 
 async function mintSessionToken(
@@ -306,21 +334,52 @@ async function mintSessionToken(
     }
     recoveryClear = parsedTarget.data;
   }
-  const result = await deps.sessions(sessions =>
-    sessions.mint({
-      ...input,
-      scope: scope.data,
-      stepUp: entry.stepUp,
-      orgId,
-      ...(inheritedMembership === undefined ? {} : { inheritedMembership }),
-      ...(confirmationCodeHash === undefined ? {} : { confirmationCodeHash }),
-      ...(revokeKid === undefined ? {} : { revokeKid }),
-      ...(recoveryClear === undefined ? {} : { recoveryClear }),
-      ...(entry.subjects.kind === 'staff'
-        ? { staff: { accountIds: deps.config.staffAccountIds ?? new Set<string>() } }
-        : {}),
-    })
-  );
+  const mintInput: MintInput = {
+    ...input,
+    scope: scope.data,
+    stepUp: entry.stepUp,
+    orgId,
+    ...(inheritedMembership === undefined ? {} : { inheritedMembership }),
+    ...(confirmationCodeHash === undefined ? {} : { confirmationCodeHash }),
+    ...(revokeKid === undefined ? {} : { revokeKid }),
+    ...(recoveryClear === undefined ? {} : { recoveryClear }),
+    ...(entry.subjects.kind === 'staff'
+      ? { staff: { accountIds: deps.config.staffAccountIds ?? new Set<string>() } }
+      : {}),
+  };
+  if (confirmationCodeHash !== undefined) {
+    // The approval mint signs before consuming the single-use confirmation: the read-only
+    // preflight leaves the confirmation and client assertion reusable if the signer is down.
+    const prepared = await deps.sessions(sessions => sessions.prepareMint(mintInput));
+    if (prepared.outcome !== 'prepared') return refusal(prepared.outcome);
+    if (control && !hasInteractiveBrowserSignIn(prepared.amr)) {
+      return oauthError('invalid_grant', 400, 'runtime control needs interactive sign-in');
+    }
+    const deadlineSeconds = Math.floor(prepared.sessionDeadline.getTime() / 1000);
+    const signed = await signMinted(deps, client, prepared.sessionId, prepared, {
+      now: deps.now,
+      issuedAtSeconds: Math.floor(prepared.mintTime.getTime() / 1000),
+      deadlineSeconds,
+      ended: invalidSession,
+      ...(cloudSession.status === 'present' ? { cloudSession: cloudSession.value } : {}),
+    });
+    if (signed instanceof Response) return signed;
+    // Only an atomic redemption after signing delivers a token; concurrent losers discard their
+    // already-signed JWT and answer insufficient_user_authentication.
+    const finalized = await deps.sessions(sessions =>
+      sessions.mint({ ...mintInput, tokenId: prepared.tokenIds[0] })
+    );
+    if (finalized.outcome !== 'issued') {
+      return finalized.outcome === 'step_up_required'
+        ? confirmationUnavailable()
+        : refusal(finalized.outcome);
+    }
+    return mintedTokenResponse(
+      signed,
+      deadlineParam.status === 'present' ? deadlineSeconds : undefined
+    );
+  }
+  const result = await deps.sessions(sessions => sessions.mint(mintInput));
   if (result.outcome !== 'issued') return refusal(result.outcome);
   if (control && !hasInteractiveBrowserSignIn(result.amr)) {
     return oauthError('invalid_grant', 400, 'runtime control needs interactive sign-in');
@@ -334,17 +393,9 @@ async function mintSessionToken(
     ...(cloudSession.status === 'present' ? { cloudSession: cloudSession.value } : {}),
   });
   if (signed instanceof Response) return signed;
-  const [claims] = signed.claims;
-  return jsonResponse(
-    {
-      access_token: signed.tokens[0],
-      token_type: 'Bearer',
-      expires_in: claims.exp - Math.ceil(signed.nowMs / 1000),
-      ...(deadlineParam.status === 'present' ? { session_deadline: deadlineSeconds } : {}),
-      scope: claims.scope,
-    },
-    200,
-    { Pragma: 'no-cache' }
+  return mintedTokenResponse(
+    signed,
+    deadlineParam.status === 'present' ? deadlineSeconds : undefined
   );
 }
 

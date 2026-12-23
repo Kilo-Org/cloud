@@ -1,5 +1,5 @@
-import { organizations } from '@kilocode/db/schema';
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { agent_configs, organizations, platform_integrations } from '@kilocode/db/schema';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { INTEGRATION_STATUS } from '@/lib/integrations/core/constants';
 
@@ -32,13 +32,136 @@ export type FeatureAdoptionState = {
   cloudAgentUsed: boolean;
 };
 
-type FeatureAdoptionStateRow = {
-  source_control_connected: boolean;
-  code_reviewer_enabled: boolean;
-  security_agent_enabled: boolean;
-  team_integration_connected: boolean;
-  cloud_agent_used: boolean;
+type CloudAgentUsedRow = { cloud_agent_used: boolean };
+
+export type OrganizationAdoptionAgentConfig = {
+  agent_type: string;
+  platform: string;
+  is_enabled: boolean;
+  config: unknown;
 };
+
+export type OrganizationAdoptionIntegration = {
+  platform: string;
+  integration_status: string | null;
+  auth_invalid_at: string | null;
+  suspended_at: string | null;
+  github_app_type: string | null;
+  metadata: unknown;
+};
+
+export type OrganizationAdoptionSnapshot = {
+  agentConfigs: OrganizationAdoptionAgentConfig[];
+  integrations: OrganizationAdoptionIntegration[];
+  cloudAgentUsed: boolean;
+};
+
+function readBoolean(config: unknown, key: string): boolean | undefined {
+  if (config && typeof config === 'object' && key in config) {
+    const value = (config as Record<string, unknown>)[key];
+    return typeof value === 'boolean' ? value : undefined;
+  }
+  return undefined;
+}
+
+export function isIntegrationBroken(row: OrganizationAdoptionIntegration): boolean {
+  return (
+    row.integration_status === INTEGRATION_STATUS.SUSPENDED ||
+    row.auth_invalid_at !== null ||
+    row.suspended_at !== null
+  );
+}
+
+export function isIntegrationActive(row: OrganizationAdoptionIntegration): boolean {
+  return row.integration_status === INTEGRATION_STATUS.ACTIVE && !isIntegrationBroken(row);
+}
+
+export function isEnabledCodeReviewConfig(row: OrganizationAdoptionAgentConfig): boolean {
+  return (
+    row.agent_type === 'code_review' &&
+    row.is_enabled &&
+    (row.platform === 'github' || row.platform === 'gitlab')
+  );
+}
+
+export function isEnabledSecurityConfig(row: OrganizationAdoptionAgentConfig): boolean {
+  return row.agent_type === 'security_scan' && row.is_enabled && row.platform === 'github';
+}
+
+export function isSourceControlIntegration(row: OrganizationAdoptionIntegration): boolean {
+  return row.platform === 'github' || row.platform === 'gitlab';
+}
+
+export function isTeamIntegration(row: OrganizationAdoptionIntegration): boolean {
+  if (row.platform === 'slack' || row.platform === 'discord') {
+    return true;
+  }
+  return row.platform === 'linear' && readBoolean(row.metadata, 'bot_enabled') === true;
+}
+
+export function deriveFeatureAdoptionState(
+  snapshot: OrganizationAdoptionSnapshot
+): FeatureAdoptionState {
+  const activeIntegrations = snapshot.integrations.filter(isIntegrationActive);
+  return {
+    sourceControlConnected: activeIntegrations.some(isSourceControlIntegration),
+    codeReviewerEnabled: snapshot.agentConfigs.some(isEnabledCodeReviewConfig),
+    securityAgentEnabled: snapshot.agentConfigs.some(isEnabledSecurityConfig),
+    teamIntegrationConnected: activeIntegrations.some(isTeamIntegration),
+    cloudAgentUsed: snapshot.cloudAgentUsed,
+  };
+}
+
+export async function getOrganizationAdoptionSnapshot(
+  organizationId: string
+): Promise<OrganizationAdoptionSnapshot> {
+  const [agentConfigRows, integrationRows, cloudAgentUsedResult] = await Promise.all([
+    readDb
+      .select({
+        agent_type: agent_configs.agent_type,
+        platform: agent_configs.platform,
+        is_enabled: agent_configs.is_enabled,
+        config: agent_configs.config,
+      })
+      .from(agent_configs)
+      .where(
+        and(
+          eq(agent_configs.owned_by_organization_id, organizationId),
+          inArray(agent_configs.agent_type, ['code_review', 'security_scan'])
+        )
+      ),
+    readDb
+      .select({
+        platform: platform_integrations.platform,
+        integration_status: platform_integrations.integration_status,
+        auth_invalid_at: platform_integrations.auth_invalid_at,
+        suspended_at: platform_integrations.suspended_at,
+        github_app_type: platform_integrations.github_app_type,
+        metadata: platform_integrations.metadata,
+      })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.owned_by_organization_id, organizationId)),
+    readDb.execute<CloudAgentUsedRow>(sql`
+      SELECT (
+        EXISTS (
+          SELECT 1 FROM cli_sessions_v2
+          WHERE organization_id = ${organizationId}
+            AND cloud_agent_session_id IS NOT NULL
+        ) OR EXISTS (
+          SELECT 1 FROM cli_sessions
+          WHERE organization_id = ${organizationId}
+            AND cloud_agent_session_id IS NOT NULL
+        )
+      ) AS cloud_agent_used
+    `),
+  ]);
+  const cloudRow = cloudAgentUsedResult.rows[0];
+  return {
+    agentConfigs: agentConfigRows,
+    integrations: integrationRows,
+    cloudAgentUsed: cloudRow?.cloud_agent_used ?? false,
+  };
+}
 
 export function buildFeatureAdoptionChecks(
   organizationId: string,
@@ -104,61 +227,8 @@ export function buildFeatureAdoptionChecks(
 export async function getFeatureAdoptionState(
   organizationId: string
 ): Promise<FeatureAdoptionState> {
-  const result = await readDb.execute(sql`
-    SELECT
-      EXISTS (
-        SELECT 1 FROM platform_integrations
-        WHERE owned_by_organization_id = ${organizationId}
-          AND platform IN ('github', 'gitlab')
-          AND integration_status = ${INTEGRATION_STATUS.ACTIVE}
-          AND suspended_at IS NULL
-          AND auth_invalid_at IS NULL
-      ) AS source_control_connected,
-      EXISTS (
-        SELECT 1 FROM agent_configs
-        WHERE owned_by_organization_id = ${organizationId}
-          AND agent_type = 'code_review'
-          AND platform IN ('github', 'gitlab')
-          AND is_enabled = true
-      ) AS code_reviewer_enabled,
-      EXISTS (
-        SELECT 1 FROM agent_configs
-        WHERE owned_by_organization_id = ${organizationId}
-          AND agent_type = 'security_scan'
-          AND platform = 'github'
-          AND is_enabled = true
-      ) AS security_agent_enabled,
-      EXISTS (
-        SELECT 1 FROM platform_integrations
-        WHERE owned_by_organization_id = ${organizationId}
-          AND integration_status = ${INTEGRATION_STATUS.ACTIVE}
-          AND suspended_at IS NULL
-          AND auth_invalid_at IS NULL
-          AND (
-            platform IN ('slack', 'discord') OR
-            (platform = 'linear' AND metadata -> 'bot_enabled' = 'true'::jsonb)
-          )
-      ) AS team_integration_connected,
-      (
-        EXISTS (
-          SELECT 1 FROM cli_sessions_v2
-          WHERE organization_id = ${organizationId}
-            AND cloud_agent_session_id IS NOT NULL
-        ) OR EXISTS (
-          SELECT 1 FROM cli_sessions
-          WHERE organization_id = ${organizationId}
-            AND cloud_agent_session_id IS NOT NULL
-        )
-      ) AS cloud_agent_used
-  `);
-  const row = result.rows[0] as FeatureAdoptionStateRow | undefined;
-  return {
-    sourceControlConnected: row?.source_control_connected ?? false,
-    codeReviewerEnabled: row?.code_reviewer_enabled ?? false,
-    securityAgentEnabled: row?.security_agent_enabled ?? false,
-    teamIntegrationConnected: row?.team_integration_connected ?? false,
-    cloudAgentUsed: row?.cloud_agent_used ?? false,
-  };
+  const snapshot = await getOrganizationAdoptionSnapshot(organizationId);
+  return deriveFeatureAdoptionState(snapshot);
 }
 
 export async function getOrganizationFeatureAdoption(organizationId: string): Promise<{

@@ -41,6 +41,7 @@ import type {
   DownloadTarget,
 } from './browser-download-hold';
 import {
+  dispositionOf,
   DOWNLOAD_FAIL_REASON,
   DOWNLOAD_RESPONSE_PATTERNS,
   downloadResponseName,
@@ -1425,10 +1426,12 @@ const observeDownloads = async ({
 };
 
 /** Whether a response was served as an attachment: the one answer that becomes a download instead of a page. */
-const isAttachment = (request: { readonly responseHeaders?: Record<string, string> }): boolean =>
+export const isAttachment = (request: {
+  readonly responseHeaders?: Record<string, string>;
+}): boolean =>
   Object.entries(request.responseHeaders ?? {}).some(
     ([name, value]) =>
-      name.toLowerCase() === 'content-disposition' && value.toLowerCase().includes('attachment')
+      name.toLowerCase() === 'content-disposition' && dispositionOf(value) === 'attachment'
   );
 
 /**

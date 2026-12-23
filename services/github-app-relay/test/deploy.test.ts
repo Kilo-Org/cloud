@@ -219,8 +219,25 @@ esac
 set -euo pipefail
 log_line="$(printf '%s' "$*" | tr '\\n' ' ')"
 printf 'gcloud %s\\n' "$log_line" >> "$CALLS_LOG"
+stall_for_fault() {
+  local fault_kind="$1"
+  if [[ "\${FAULT_STALL_KIND:-}" != "$fault_kind" ]]; then
+    return 0
+  fi
+  local attempts_file="$VM_STATE_DIR/stall-\${fault_kind}-attempts"
+  local attempts=0
+  if [[ -f "$attempts_file" ]]; then attempts="$(cat "$attempts_file")"; fi
+  attempts=$((attempts + 1))
+  echo "$attempts" > "$attempts_file"
+  if (( attempts <= \${FAULT_STALL_COUNT:-1} )); then
+    exec 3<>"/dev/tcp/127.0.0.1/\${FAULT_STALL_PORT:?FAULT_STALL_PORT must be set}"
+    read -r -u 3 || true
+    exit 255
+  fi
+}
 sub="$2"
 if [[ "$sub" == "scp" ]]; then
+  stall_for_fault scp
   args=("$@")
   dest="\${args[\${#args[@]}-1]}"
   rel="\${dest#*:}"
@@ -265,6 +282,7 @@ if [[ "$kind" == "apply" ]]; then
   fi
   if [[ -f "$VM_STATE_DIR/reject-apply" ]]; then exit 255; fi
 fi
+stall_for_fault "$kind"
 rc=0
 HOME="$VM_HOME" PATH="$FAKE_BIN:$PATH" bash -c "$cmd" || rc=$?
 if [[ "$kind" == "apply" && -f "$VM_STATE_DIR/transport-dropped" ]]; then
@@ -340,6 +358,31 @@ function applyAttempts(fixture: Fixture) {
   return existsSync(path) ? Number(readFileSync(path, 'utf8').trim()) : 0;
 }
 
+async function startBlackholeListener() {
+  const sockets = new Set<Socket>();
+  const server = createNetServer(socket => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.on('error', reject);
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+  const address = server.address();
+  if (address === null || typeof address === 'string') {
+    throw new Error('expected a TCP address');
+  }
+  return {
+    port: address.port,
+    async close() {
+      for (const socket of sockets) {
+        socket.destroy();
+      }
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    },
+  };
+}
+
 describe('github-app-relay deploy resilience', () => {
   afterAll(() => {
     for (const fixture of fixtures) {
@@ -391,6 +434,132 @@ describe('github-app-relay deploy resilience', () => {
     assert.match(result.stderr, /RELAY_SSH_CONNECT_TIMEOUT must be a positive integer/);
     assert.equal(readLog(fixture), '');
   });
+
+  it('rejects non-positive SSH attempt timeout settings before invoking gcloud', () => {
+    const fixture = createFixture();
+    const result = runDeploy(fixture, { RELAY_SSH_ATTEMPT_TIMEOUT: '0' });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /RELAY_SSH_ATTEMPT_TIMEOUT must be a positive integer/);
+    assert.equal(readLog(fixture), '');
+  });
+
+  it('retries a stalled SSH apply through a local blackhole listener and recovers', async () => {
+    const blackhole = await startBlackholeListener();
+    try {
+      const fixture = createFixture();
+      const started = Date.now();
+      const result = runDeploy(fixture, {
+        RELAY_SSH_ATTEMPT_TIMEOUT: '1',
+        FAULT_STALL_KIND: 'apply',
+        FAULT_STALL_COUNT: '1',
+        FAULT_STALL_PORT: String(blackhole.port),
+      });
+      const elapsed = Date.now() - started;
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(applyAttempts(fixture), 2);
+      assert.match(result.stderr, /SSH to github-relay timed out after 1s \(exit \d+\)/);
+      assert.ok(elapsed < 8000, `stalled SSH apply recovery took ${elapsed}ms`);
+      assert.equal(readFileSync(join(fixture.optDir, 'server.mjs'), 'utf8'), DEFAULT_DEPLOY_SERVER);
+      assert.deepEqual(stagedDirectories(fixture), []);
+    } finally {
+      await blackhole.close();
+    }
+  }, 15_000);
+
+  it('retries a stalled SCP through a local blackhole listener and recovers', async () => {
+    const blackhole = await startBlackholeListener();
+    try {
+      const fixture = createFixture();
+      const started = Date.now();
+      const result = runDeploy(fixture, {
+        RELAY_SSH_ATTEMPT_TIMEOUT: '1',
+        FAULT_STALL_KIND: 'scp',
+        FAULT_STALL_COUNT: '1',
+        FAULT_STALL_PORT: String(blackhole.port),
+      });
+      const elapsed = Date.now() - started;
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(applyAttempts(fixture), 1);
+      assert.match(result.stderr, /SCP to github-relay timed out after 1s \(exit \d+\)/);
+      assert.ok(elapsed < 8000, `stalled SCP recovery took ${elapsed}ms`);
+      const scpCalls = readLog(fixture)
+        .split('\n')
+        .filter(line => line.startsWith('gcloud compute scp'));
+      assert.equal(scpCalls.length, 2);
+      assert.equal(
+        Number(readFileSync(join(fixture.stateDir, 'stall-scp-attempts'), 'utf8').trim()),
+        2
+      );
+      assert.equal(readFileSync(join(fixture.optDir, 'server.mjs'), 'utf8'), DEFAULT_DEPLOY_SERVER);
+      assert.deepEqual(stagedDirectories(fixture), []);
+    } finally {
+      await blackhole.close();
+    }
+  }, 15_000);
+
+  it('retries a stalled automatic rollback through a local blackhole listener', async () => {
+    const blackhole = await startBlackholeListener();
+    try {
+      const fixture = createFixture();
+      const started = Date.now();
+      const result = runDeploy(fixture, {
+        RELAY_SSH_ATTEMPT_TIMEOUT: '1',
+        FAKE_EXTERNAL_HEALTH: 'down',
+        FAULT_STALL_KIND: 'rollback',
+        FAULT_STALL_COUNT: '1',
+        FAULT_STALL_PORT: String(blackhole.port),
+      });
+      const elapsed = Date.now() - started;
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /SSH to github-relay timed out after 1s/);
+      assert.match(result.stderr, /rolling back/);
+      assert.ok(elapsed < 8000, `stalled rollback recovery took ${elapsed}ms`);
+      assert.equal(
+        Number(readFileSync(join(fixture.stateDir, 'stall-rollback-attempts'), 'utf8').trim()),
+        2
+      );
+      assert.equal(readFileSync(join(fixture.optDir, 'server.mjs'), 'utf8'), DEFAULT_APP_SERVER);
+      assert.equal(
+        readFileSync(join(fixture.systemdDir, 'github-app-relay.service'), 'utf8'),
+        DEFAULT_APP_UNIT
+      );
+      assert.equal(
+        readFileSync(join(fixture.caddyDir, 'Caddyfile'), 'utf8'),
+        DEFAULT_INITIAL_CADDYFILE
+      );
+      assert.deepEqual(stagedDirectories(fixture), []);
+      assert.equal(existsSync(join(fixture.optDir, '.deploy-snapshot-id')), false);
+    } finally {
+      await blackhole.close();
+    }
+  }, 15_000);
+
+  it('runs guarded rollback when a stalled apply exhausts timeout retries', async () => {
+    const blackhole = await startBlackholeListener();
+    try {
+      const fixture = createFixture();
+      const started = Date.now();
+      const result = runDeploy(fixture, {
+        RELAY_SSH_ATTEMPT_TIMEOUT: '1',
+        RELAY_SSH_ATTEMPTS: '2',
+        FAULT_STALL_KIND: 'apply',
+        FAULT_STALL_COUNT: '2',
+        FAULT_STALL_PORT: String(blackhole.port),
+      });
+      const elapsed = Date.now() - started;
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /attempting guarded rollback/);
+      assert.match(result.stderr, /SSH to github-relay timed out after 1s/);
+      assert.equal(applyAttempts(fixture), 2);
+      assert.ok(elapsed < 8000, `exhausted stalled apply took ${elapsed}ms`);
+      assert.match(readLog(fixture), /^gcloud compute ssh .*No matching deploy snapshot/m);
+      assert.equal(readFileSync(join(fixture.optDir, 'server.mjs'), 'utf8'), DEFAULT_APP_SERVER);
+      assert.deepEqual(stagedDirectories(fixture), []);
+      assert.equal(existsSync(join(fixture.optDir, '.deploy-snapshot-id')), false);
+    } finally {
+      await blackhole.close();
+    }
+  }, 15_000);
 
   it('bounds both startup.sh downloads and times out a local blackhole proxy', async () => {
     const root = mkdtempSync(join(tmpdir(), 'relay-deploy-startup-'));

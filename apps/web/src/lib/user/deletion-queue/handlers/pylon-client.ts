@@ -59,7 +59,7 @@ export async function pylonJson(
 }
 
 export function normalizePylonTicket(ref: string): string {
-  return ref.replace(/^#/, '').trim();
+  return ref.trim().replace(/^#/, '').trim();
 }
 
 export async function addPylonIssueTag(
@@ -104,23 +104,116 @@ export async function addPylonIssueTag(
   return { issue: patched };
 }
 
-export type PylonIssueForPreflight = {
+function trimmedNonEmptyString(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed || null;
+}
+
+function pylonEmailList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const emails: string[] = [];
+  for (const entry of value) {
+    const email = trimmedNonEmptyString(entry);
+    if (email) emails.push(email);
+  }
+  return emails;
+}
+
+export type PylonIssue = {
   id: string;
   tags: string[];
   requesterEmail: string | null;
 };
 
-export type PylonMessageForPreflight = {
-  emailInfo: Record<string, unknown> | null;
-  authorContactEmail: string | null;
-  authorUserEmail: string | null;
+export type PylonMessage = {
+  id: string;
+  isPrivate: boolean;
+  html: string | null;
   timestamp: string | null;
+  threadId: string | null;
+  authorUserId: string | null;
+  authorUserEmail: string | null;
+  toEmails: string[];
+  ccEmails: string[];
+  bccEmails: string[];
+  contactEmail: string | null;
+  fromEmail: string | null;
+  emailInfo: Record<string, unknown> | null;
+};
+
+export type PylonIssueForPreflight = Pick<PylonIssue, 'id' | 'tags' | 'requesterEmail'>;
+
+export type PylonMessageForPreflight = Pick<
+  PylonMessage,
+  'emailInfo' | 'authorUserEmail' | 'timestamp'
+> & {
+  authorContactEmail: string | null;
 };
 
 export type PylonPreflightFetchResult<T> =
   | { kind: 'ok'; value: T }
   | { kind: 'retryable'; status: number | null }
   | { kind: 'attention'; code: string };
+
+export function parsePylonIssue(payload: unknown, requestedIssueId: string): PylonIssue | null {
+  const data = pylonData(payload);
+  if (!isRecord(data)) return null;
+  const id = trimmedNonEmptyString(data.id) ?? trimmedNonEmptyString(requestedIssueId);
+  if (!id) return null;
+  const requester = isRecord(data.requester) ? data.requester : null;
+  return {
+    id,
+    tags: Array.isArray(data.tags)
+      ? data.tags.filter((tag): tag is string => typeof tag === 'string')
+      : [],
+    requesterEmail: requester ? trimmedNonEmptyString(requester.email) : null,
+  };
+}
+
+export function parsePylonMessage(entry: unknown): PylonMessage | null {
+  if (!isRecord(entry)) return null;
+  const id = trimmedNonEmptyString(entry.id);
+  if (!id) return null;
+  const author = isRecord(entry.author) ? entry.author : null;
+  const authorUser = author && isRecord(author.user) ? author.user : null;
+  const authorContact = author && isRecord(author.contact) ? author.contact : null;
+  const emailInfo = isRecord(entry.email_info) ? entry.email_info : null;
+  return {
+    id,
+    isPrivate: entry.is_private === true,
+    html: typeof entry.message_html === 'string' ? entry.message_html : null,
+    timestamp: trimmedNonEmptyString(entry.timestamp),
+    threadId: trimmedNonEmptyString(entry.thread_id),
+    authorUserId: authorUser ? trimmedNonEmptyString(authorUser.id) : null,
+    authorUserEmail: authorUser ? trimmedNonEmptyString(authorUser.email) : null,
+    toEmails: emailInfo ? pylonEmailList(emailInfo.to_emails) : [],
+    ccEmails: emailInfo ? pylonEmailList(emailInfo.cc_emails) : [],
+    bccEmails: emailInfo ? pylonEmailList(emailInfo.bcc_emails) : [],
+    contactEmail: authorContact ? trimmedNonEmptyString(authorContact.email) : null,
+    fromEmail: emailInfo ? trimmedNonEmptyString(emailInfo.from_email) : null,
+    emailInfo,
+  };
+}
+
+export function parsePylonMessagesPage(
+  payload: unknown
+): { messages: PylonMessage[]; nextCursor: string | undefined } | null {
+  const data = pylonData(payload);
+  if (!Array.isArray(data)) return null;
+  const messages: PylonMessage[] = [];
+  for (const entry of data) {
+    const message = parsePylonMessage(entry);
+    if (!message) return null;
+    messages.push(message);
+  }
+  const pagination = isRecord(payload) && isRecord(payload.pagination) ? payload.pagination : null;
+  const nextCursor =
+    pagination?.has_next_page === true
+      ? (trimmedNonEmptyString(pagination.cursor) ?? undefined)
+      : undefined;
+  return { messages, nextCursor };
+}
 
 export async function fetchPylonIssueForPreflight(
   ticket: string
@@ -131,25 +224,11 @@ export async function fetchPylonIssueForPreflight(
   if (!('apiKey' in config)) return { kind: 'attention', code: 'configuration_missing' };
   const fetched = await pylonGetJson(`/issues/${encodeURIComponent(issueId)}`, config.apiKey);
   if (fetched.kind !== 'ok') return fetched;
-  const data = pylonData(fetched.value);
-  if (!isRecord(data)) {
+  const issue = parsePylonIssue(fetched.value, issueId);
+  if (!issue) {
     return { kind: 'attention', code: 'pylon_issue_unparsed' };
   }
-  const id = typeof data.id === 'string' && data.id.trim() ? data.id.trim() : issueId;
-  const tags = Array.isArray(data.tags)
-    ? data.tags.filter((tag): tag is string => typeof tag === 'string')
-    : [];
-  const requester = isRecord(data.requester) ? data.requester : null;
-  const requesterEmail =
-    requester && typeof requester.email === 'string' ? requester.email.trim() : '';
-  return {
-    kind: 'ok',
-    value: {
-      id,
-      tags,
-      requesterEmail: requesterEmail || null,
-    },
-  };
+  return { kind: 'ok', value: issue };
 }
 
 export async function fetchPylonIssueMessagesForPreflight(
@@ -166,23 +245,19 @@ export async function fetchPylonIssueMessagesForPreflight(
       config.apiKey
     );
     if (fetched.kind !== 'ok') return fetched;
-    const data = pylonData(fetched.value);
-    if (!Array.isArray(data)) {
+    const page = parsePylonMessagesPage(fetched.value);
+    if (!page) {
       return { kind: 'attention', code: 'pylon_messages_unparsed' };
     }
-    for (const entry of data) {
-      const parsed = parsePylonMessageForPreflight(entry);
-      if (!parsed) return { kind: 'attention', code: 'pylon_messages_unparsed' };
-      messages.push(parsed);
+    for (const message of page.messages) {
+      messages.push({
+        emailInfo: message.emailInfo,
+        authorContactEmail: message.contactEmail,
+        authorUserEmail: message.authorUserEmail,
+        timestamp: message.timestamp,
+      });
     }
-    const pagination =
-      isRecord(fetched.value) && isRecord(fetched.value.pagination)
-        ? fetched.value.pagination
-        : null;
-    cursor =
-      pagination?.has_next_page === true && typeof pagination.cursor === 'string'
-        ? pagination.cursor
-        : undefined;
+    cursor = page.nextCursor;
   } while (cursor);
   messages.sort((a, b) => {
     const aTime = a.timestamp ? Date.parse(a.timestamp) : Number.NaN;
@@ -193,20 +268,6 @@ export async function fetchPylonIssueMessagesForPreflight(
     return aTime - bTime;
   });
   return { kind: 'ok', value: messages };
-}
-
-function parsePylonMessageForPreflight(entry: unknown): PylonMessageForPreflight | null {
-  if (!isRecord(entry)) return null;
-  const author = isRecord(entry.author) ? entry.author : null;
-  const authorContact = author && isRecord(author.contact) ? author.contact : null;
-  const authorUser = author && isRecord(author.user) ? author.user : null;
-  return {
-    emailInfo: isRecord(entry.email_info) ? entry.email_info : null,
-    authorContactEmail:
-      authorContact && typeof authorContact.email === 'string' ? authorContact.email : null,
-    authorUserEmail: authorUser && typeof authorUser.email === 'string' ? authorUser.email : null,
-    timestamp: typeof entry.timestamp === 'string' ? entry.timestamp : null,
-  };
 }
 
 async function pylonGetJson(

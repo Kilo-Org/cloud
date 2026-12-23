@@ -219,12 +219,57 @@ export function extractVercelEndpointRoutingInfo(
   return endpoints;
 }
 
+export type VercelModelEndpointsWithSource = {
+  endpoints: readonly VercelEndpointRoutingInfo[] | null;
+  coldDefault: boolean;
+};
+
+type VercelModelType = NonNullable<GatewayModelWithEndpoints['type']>;
+
 // Memoized on the metadata snapshot like `vercelInferenceProviderIdsByModel`, so a cold-read
 // failure's empty fallback is replaced as soon as the metadata cache recovers.
-const vercelLanguageModelEndpointsByModel = new WeakMap<
+const vercelModelEndpointsByType = new WeakMap<
   GatewayModelMap,
-  ReadonlyMap<string, readonly VercelEndpointRoutingInfo[]>
+  ReadonlyMap<string, ReadonlyMap<string, readonly VercelEndpointRoutingInfo[]>>
 >();
+
+function projectVercelModelEndpoints(
+  models: GatewayModelMap
+): ReadonlyMap<string, ReadonlyMap<string, readonly VercelEndpointRoutingInfo[]>> {
+  let byType = vercelModelEndpointsByType.get(models);
+  if (byType === undefined) {
+    const mutable = new Map<string, Map<string, readonly VercelEndpointRoutingInfo[]>>();
+    for (const model of Object.values(models)) {
+      if (!model.type) continue;
+      let byId = mutable.get(model.type);
+      if (byId === undefined) {
+        byId = new Map();
+        mutable.set(model.type, byId);
+      }
+      byId.set(model.id, extractVercelEndpointRoutingInfo(model));
+    }
+    byType = mutable;
+    vercelModelEndpointsByType.set(models, byType);
+  }
+  return byType;
+}
+
+/**
+ * Per-endpoint routing and privacy metadata for a Vercel model of `modelType`, with whether the
+ * metadata read served a cold-start default (an outage) rather than a catalog snapshot.
+ */
+export async function getCachedVercelModelEndpointsForModelWithSource(
+  vercelModelId: string,
+  modelType: VercelModelType = 'language'
+): Promise<VercelModelEndpointsWithSource> {
+  const { value: models, coldDefault } = await readCachedWithSource(
+    getVercelModelsMetadataFromDatabase
+  );
+  return {
+    endpoints: projectVercelModelEndpoints(models).get(modelType)?.get(vercelModelId) ?? null,
+    coldDefault,
+  };
+}
 
 /**
  * Per-endpoint routing and privacy metadata for a Vercel language model, or null when Vercel
@@ -233,17 +278,11 @@ const vercelLanguageModelEndpointsByModel = new WeakMap<
 export async function getCachedVercelLanguageModelEndpointsForModel(
   vercelModelId: string
 ): Promise<readonly VercelEndpointRoutingInfo[] | null> {
-  const models = await getVercelModelsMetadataFromDatabase();
-  let endpointsByModel = vercelLanguageModelEndpointsByModel.get(models);
-  if (endpointsByModel === undefined) {
-    endpointsByModel = new Map(
-      Object.values(models)
-        .filter(model => model.type === 'language')
-        .map(model => [model.id, extractVercelEndpointRoutingInfo(model)])
-    );
-    vercelLanguageModelEndpointsByModel.set(models, endpointsByModel);
-  }
-  return endpointsByModel.get(vercelModelId) ?? null;
+  const { endpoints } = await getCachedVercelModelEndpointsForModelWithSource(
+    vercelModelId,
+    'language'
+  );
+  return endpoints;
 }
 
 // Derived per metadata snapshot like `vercelInferenceProviderIdsByModel` so a cold-start failure's

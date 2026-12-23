@@ -3,6 +3,7 @@ import {
   ORGANIZATION_GUARDRAIL_STATUSES,
   ORGANIZATION_MCP_CONNECT_DECISIONS,
   OrganizationGuardrailEnforcementSchema,
+  OrganizationMcpConnectTargetSchema,
   type OrganizationGuardrailConfig,
   type OrganizationGuardrailSource,
   type OrganizationGuardrailType,
@@ -57,6 +58,11 @@ import { isUniqueViolation } from '@/lib/db-errors';
 
 export const MAX_ORGANIZATION_GUARDRAILS = 500;
 
+/** Serializes guardrail creation per organization so the count/insert cap check is atomic. */
+export function organizationGuardrailLockKey(organizationId: string): string {
+  return `organization-guardrails:${organizationId}`;
+}
+
 const GuardrailStatusSchema = z.enum(ORGANIZATION_GUARDRAIL_STATUSES);
 const McpCatalogSourceSchema = z.enum(['kilo_marketplace', 'mcp_registry']);
 
@@ -80,14 +86,7 @@ const AddCustomInputSchema = OrganizationIdInputSchema.extend({
   type: z.literal('mcp'),
   source: z.literal('custom'),
   name: GuardrailNameSchema.optional(),
-  target: z.discriminatedUnion('kind', [
-    z.object({ kind: z.literal('remote'), url: z.string().max(2048) }),
-    z.object({
-      kind: z.literal('package'),
-      ecosystem: z.enum(['npm', 'pypi']),
-      identifier: z.string().max(300),
-    }),
-  ]),
+  target: OrganizationMcpConnectTargetSchema,
   versionSpec: VersionSpecInputSchema,
   /** Transitional alias for clients deployed before version ranges. */
   minVersion: VersionSpecInputSchema,
@@ -330,6 +329,11 @@ async function createGuardrail(params: {
 }) {
   const identityKey = identityKeyForAllowList(params.target);
   return await db.transaction(async tx => {
+    // Every create path counts and inserts under this lock; without it, concurrent adds
+    // could each observe the same pre-insert count and exceed the organization limit.
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtextextended(${organizationGuardrailLockKey(params.organizationId)}, 0))`
+    );
     const [{ total }] = await tx
       .select({ total: count() })
       .from(organization_guardrails)

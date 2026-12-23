@@ -47,6 +47,7 @@ import {
   type AuthAuditAttempt,
 } from '@/lib/auth/auth-audit';
 import { scheduleSecurityNotice, securityNoticeRequestFromHeaders } from '@/lib/security-notices';
+import { PASSKEY_STEP_UP_ERROR_CODES } from '@kilocode/web-shared/lib/auth/passkey-step-up-error-codes';
 
 /**
  * Vercel Firewall rate-limit rule applied to `{ action: 'send_code' }` and
@@ -222,7 +223,10 @@ async function recordAdminPasskeyEnrollment(params: {
 }
 
 function managementAuthorizationInvalid(): NextResponse {
-  return NextResponse.json({ error: 'PASSKEY_MANAGEMENT_AUTHORIZATION_INVALID' }, { status: 401 });
+  return NextResponse.json(
+    { error: PASSKEY_STEP_UP_ERROR_CODES.passkeyManagementAuthorizationInvalid },
+    { status: 401 }
+  );
 }
 
 /**

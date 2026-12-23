@@ -13,7 +13,10 @@ import {
   organizationAdminMutationProcedure,
   organizationMemberProcedure,
 } from '@kilocode/web-shared/routers/organizations/utils';
-import { listAvailableModelsProcedure } from '@kilocode/web-shared/routers/organizations/organization-available-models-procedure';
+import {
+  listAvailableModelsProcedure,
+  loadAvailableModelsForOrganization,
+} from '@kilocode/web-shared/routers/organizations/organization-available-models-procedure';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
@@ -43,6 +46,8 @@ import {
   readModelCatalogForEdit,
 } from '@/lib/organizations/model-allow-list';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
+import { getModelsByProviderSnapshot } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-snapshot.server';
+import { computeProvidersAndModelsSummary } from '@/lib/organizations/providers-and-models-summary';
 import { normalizeInferenceProviderIds } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
@@ -554,6 +559,18 @@ const ModelGatewayAvailabilityResponseSchema = z.object({
   gateways: z.array(z.enum(['vercel', 'openrouter', 'direct'])),
 });
 
+const ProvidersAndModelsSummaryResponseSchema = z.object({
+  modelCount: z.number(),
+  providersUnavailable: z.boolean(),
+  providers: z.array(
+    z.object({
+      slug: z.string(),
+      displayName: z.string(),
+      modelCount: z.number(),
+    })
+  ),
+});
+
 function requireAdvancedPolicies(organization: Organization | null) {
   if (!organization || organization.deleted_at) {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
@@ -596,6 +613,27 @@ async function withOrganizationSettingsWrite<T>(
 
 export const organizationsSettingsRouter = createTRPCRouter({
   listAvailableModels: listAvailableModelsProcedure,
+
+  getProvidersAndModelsSummary: organizationMemberProcedure
+    .input(OrganizationIdInputSchema)
+    .output(ProvidersAndModelsSummaryResponseSchema)
+    .query(async ({ input, ctx }) => {
+      const [availableModels, snapshot] = await Promise.all([
+        loadAvailableModelsForOrganization({
+          userId: ctx.user.id,
+          organizationId: input.organizationId,
+          audience: 'member',
+          scopeProvidersToMember: true,
+          headersList: ctx.headersList,
+          fromDb: ctx.fromDb,
+        }),
+        getModelsByProviderSnapshot(),
+      ]);
+      return computeProvidersAndModelsSummary({
+        snapshot,
+        availableModels: availableModels.data,
+      });
+    }),
 
   /** The BYOK-only provider rules that apply to the organization, by whether it is a non-trial enterprise. */
   getKiloByokOnlyProviderRules: organizationMemberProcedure

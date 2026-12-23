@@ -16,6 +16,7 @@ import {
 } from '@kilocode/worker-utils/gitlab-credential';
 import { normalizeGitLabInstanceUrl } from '@kilocode/worker-utils/gitlab-url';
 import type { GitLabCredentialCrypto } from './gitlab-credential-crypto.js';
+import { isLastUsedAtFresh, lastUsedAtStaleBefore } from './lib/last-used-at.js';
 
 export type GitLabCredentialActor = { userId: string; orgId?: string };
 
@@ -66,7 +67,8 @@ export type GitLabCredentialStore = {
     actor: GitLabCredentialActor;
     integrationId: string;
   }): Promise<boolean>;
-  markUsed(fence: GitLabCredentialFence, at: string): Promise<boolean>;
+  verifyFence(fence: GitLabCredentialFence): Promise<boolean>;
+  markUsed(fence: GitLabCredentialFence, at: string, staleBefore?: string): Promise<boolean>;
 };
 
 export type GitLabCredentialResult =
@@ -139,6 +141,38 @@ export class GitLabCredentialService {
     integrationId: string
   ): Promise<boolean> {
     return this.store.hasProjectCredentialCandidates({ actor, integrationId });
+  }
+
+  private async verifyFenceAndMaybeMarkUsed(
+    fence: GitLabCredentialFence,
+    lastUsedAt: string | null
+  ): Promise<'ok' | 'reconnect_required' | 'temporarily_unavailable'> {
+    let verified: boolean;
+    try {
+      verified = await this.store.verifyFence(fence);
+    } catch {
+      return 'temporarily_unavailable';
+    }
+    if (!verified) return 'reconnect_required';
+
+    const now = Date.now();
+    if (isLastUsedAtFresh(lastUsedAt, now)) return 'ok';
+
+    try {
+      const marked = await this.store.markUsed(
+        fence,
+        new Date(now).toISOString(),
+        lastUsedAtStaleBefore(now)
+      );
+      if (marked) return 'ok';
+      // A zero-row update can also mean a fence predicate changed after verifyFence, so
+      // re-check the fence before releasing the credential instead of assuming a concurrent
+      // timestamp refresh.
+      const stillVerified = await this.store.verifyFence(fence);
+      return stillVerified ? 'ok' : 'reconnect_required';
+    } catch {
+      return 'temporarily_unavailable';
+    }
   }
 
   async getCredential(
@@ -268,13 +302,8 @@ export class GitLabCredentialService {
             }
           : {}),
       };
-      try {
-        if (!(await this.store.markUsed(fence, new Date().toISOString()))) {
-          return { status: 'reconnect_required' };
-        }
-      } catch {
-        return { status: 'temporarily_unavailable' };
-      }
+      const usage = await this.verifyFenceAndMaybeMarkUsed(fence, credential.last_used_at);
+      if (usage !== 'ok') return { status: usage };
       return {
         status: 'available',
         token: decrypted.token,
@@ -347,13 +376,8 @@ export class GitLabCredentialService {
         credentialId: credential.id,
         credentialVersion: credential.credential_version,
       };
-      try {
-        if (!(await this.store.markUsed(fence, new Date().toISOString()))) {
-          return { status: 'reconnect_required' };
-        }
-      } catch {
-        return { status: 'temporarily_unavailable' };
-      }
+      const usage = await this.verifyFenceAndMaybeMarkUsed(fence, credential.last_used_at);
+      if (usage !== 'ok') return { status: usage };
       return {
         status: 'available',
         token: decrypted.token,
@@ -400,13 +424,8 @@ export class GitLabCredentialService {
       credentialId: credential.id,
       credentialVersion: credential.credential_version,
     };
-    try {
-      if (!(await this.store.markUsed(fence, new Date().toISOString()))) {
-        return { status: 'reconnect_required' };
-      }
-    } catch {
-      return { status: 'temporarily_unavailable' };
-    }
+    const usage = await this.verifyFenceAndMaybeMarkUsed(fence, credential.last_used_at);
+    if (usage !== 'ok') return { status: usage };
 
     return {
       status: 'available',

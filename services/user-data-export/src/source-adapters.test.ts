@@ -7,6 +7,9 @@ import {
   findPresentWarehouseTables,
   warehouseRequirements,
   SCOPE_PREDICATES,
+  CONTRIBUTOR_CHAMPION_MEMBERSHIP_SCOPE,
+  CONTRIBUTOR_CHAMPION_CONTRIBUTOR_SCOPE,
+  CONTRIBUTOR_CHAMPION_EVENT_SCOPE,
   IDENTITY_FIELDS,
   WAREHOUSE_SOURCE_COLUMNS,
   warehouseQueries,
@@ -112,6 +115,9 @@ describe('warehouse scoping guard', () => {
   const TABLE_FOR_PREDICATE = {
     'id = $1': /FROM kilocode_users\b/,
     'user_id = $1': /FROM users\b/,
+    [CONTRIBUTOR_CHAMPION_MEMBERSHIP_SCOPE]: /FROM contributor_champion_memberships\b/,
+    [CONTRIBUTOR_CHAMPION_CONTRIBUTOR_SCOPE]: /FROM contributor_champion_contributors\b/,
+    [CONTRIBUTOR_CHAMPION_EVENT_SCOPE]: /FROM contributor_champion_events\b/,
   } as const;
 
   it.each(Object.entries(sourceQueries))('%s pairs its predicate with its table', (name, query) => {
@@ -134,7 +140,17 @@ describe('warehouse scoping guard', () => {
     '%s scopes on the owner column its name claims',
     (name, scope) => {
       if (name.endsWith('OrgQuery')) expect(scope).toBe('organization_id = $1');
-      if (name.endsWith('UserQuery')) expect(scope).toBe('kilo_user_id = $1');
+      if (name.endsWith('UserQuery')) {
+        if (name === 'contributorChampionContributorUserQuery') {
+          expect(scope).toBe(CONTRIBUTOR_CHAMPION_CONTRIBUTOR_SCOPE);
+        } else if (name === 'contributorChampionEventUserQuery') {
+          expect(scope).toBe(CONTRIBUTOR_CHAMPION_EVENT_SCOPE);
+        } else if (name === 'contributorChampionMembershipUserQuery') {
+          expect(scope).toBe(CONTRIBUTOR_CHAMPION_MEMBERSHIP_SCOPE);
+        } else {
+          expect(scope).toBe('kilo_user_id = $1');
+        }
+      }
     }
   );
 
@@ -183,6 +199,9 @@ describe('warehouse scoping guard', () => {
     'orbCustomerUserQuery',
     'impactAdvocateParticipantUserQuery',
     'userFeedbackUserQuery',
+    'contributorChampionContributorUserQuery',
+    'contributorChampionEventUserQuery',
+    'contributorChampionMembershipUserQuery',
   ];
   it('pairs every warehouse source with both subject variants', () => {
     const names = Object.keys(warehouseQueries).filter(
@@ -264,9 +283,9 @@ describe('warehouse scoping guard', () => {
   it.each(Object.entries(WAREHOUSE_SOURCE_COLUMNS))(
     '%s declares every column its queries select',
     (table, declared) => {
-      const queries = Object.entries(sourceQueries)
-        .filter(([, query]) => new RegExp(`FROM ${table}\\b`).test(query))
-        .map(([, query]) => query);
+      const queries = Object.values(sourceQueryDefinitions)
+        .filter(definition => definition.table === table)
+        .map(definition => definition.query);
       expect(queries.length).toBeGreaterThan(0);
       for (const query of queries) {
         for (const column of plainSelectedColumns(query)) {
@@ -411,6 +430,9 @@ describe('warehouse availability probe', () => {
       'audiences',
       'enrichment_data',
       'user_auth_provider',
+      'contributor_champion_contributors',
+      'contributor_champion_events',
+      'contributor_champion_memberships',
     ]);
   });
 
@@ -481,6 +503,9 @@ describe('source adapters', () => {
       'audiences',
       'enrichment_data',
       'user_auth_provider',
+      'contributor_champion_contributors',
+      'contributor_champion_events',
+      'contributor_champion_memberships',
     ]);
   });
 
@@ -2782,4 +2807,383 @@ describe('composite position journal queries', () => {
       }
     }
   );
+});
+
+describe('contributor champion sources', () => {
+  // Production warehouse rows carry timestamp columns as `Date` objects because the
+  // export pool uses `pg`'s default timestamptz parser. Strings here would hide a
+  // mapper that silently drops every timestamp.
+  const CONTRIBUTOR_ROW = {
+    id: 'contributor-canary-1',
+    github_login: 'canary-login',
+    github_profile_url: 'https://example.test/canary-profile',
+    github_user_id: 987654321,
+    first_contribution_at: new Date('2026-01-02T03:04:05.000Z'),
+    last_contribution_at: new Date('2026-02-03T04:05:06.000Z'),
+    all_time_contributions: 7,
+    manual_email: 'canary-contributor@example.test',
+    created_at: new Date('2026-01-01T00:00:00.000Z'),
+  };
+  const EVENT_ROW = {
+    id: 'event-canary-1',
+    contributor_id: 'contributor-canary-1',
+    repo_full_name: 'example/repo',
+    github_pr_number: 42,
+    github_pr_url: 'https://example.test/pr/42',
+    github_pr_title: 'Synthetic canary PR title',
+    github_author_login: 'canary-login',
+    github_author_email: 'canary-pr-author@example.test',
+    merged_at: new Date('2026-02-03T04:05:06.000Z'),
+    created_at: new Date('2026-02-03T04:05:06.000Z'),
+  };
+  const MEMBERSHIP_ROW = {
+    id: 'membership-canary-1',
+    contributor_id: 'contributor-canary-1',
+    selected_tier: 'champion',
+    enrolled_tier: 'ambassador',
+    enrolled_at: new Date('2026-02-04T05:06:07.000Z'),
+    credit_amount_microdollars: 5000000,
+    credits_last_granted_at: new Date('2026-02-05T06:07:08.000Z'),
+    credits_window_granted_microdollars: 2500000,
+    linked_kilo_user_id: 'owner-user',
+  };
+
+  it('emits every contributor canary field keyed by row id', async () => {
+    const { adapters } = harness([CONTRIBUTOR_ROW]);
+
+    const page = await requireAdapter(adapters, 'contributor_champion_contributors').readPage?.(
+      READ_PAGE_INPUT
+    );
+
+    expect(page?.records).toEqual(
+      [
+        ['github_login', 'canary-login'],
+        ['github_profile_url', 'https://example.test/canary-profile'],
+        ['github_user_id', '987654321'],
+        ['first_contribution_at', '2026-01-02T03:04:05.000Z'],
+        ['last_contribution_at', '2026-02-03T04:05:06.000Z'],
+        ['all_time_contributions', '7'],
+        ['manual_email', 'canary-contributor@example.test'],
+      ].map(([field, value]) => ({
+        source: 'contributor_champion_contributors',
+        id: 'contributor-canary-1',
+        field,
+        value,
+      }))
+    );
+    expect(page?.nextCursor).toBeNull();
+  });
+
+  it('emits every contributor event canary field keyed by row id', async () => {
+    const { adapters } = harness([EVENT_ROW]);
+
+    const page = await requireAdapter(adapters, 'contributor_champion_events').readPage?.(
+      READ_PAGE_INPUT
+    );
+
+    expect(page?.records).toEqual(
+      [
+        ['contributor_id', 'contributor-canary-1'],
+        ['repo_full_name', 'example/repo'],
+        ['github_pr_number', '42'],
+        ['github_pr_url', 'https://example.test/pr/42'],
+        ['github_pr_title', 'Synthetic canary PR title'],
+        ['github_author_login', 'canary-login'],
+        ['github_author_email', 'canary-pr-author@example.test'],
+        ['merged_at', '2026-02-03T04:05:06.000Z'],
+      ].map(([field, value]) => ({
+        source: 'contributor_champion_events',
+        id: 'event-canary-1',
+        field,
+        value,
+      }))
+    );
+  });
+
+  it('emits membership tiers and credit windows without returning the account link', async () => {
+    const { adapters } = harness([MEMBERSHIP_ROW]);
+
+    const page = await requireAdapter(adapters, 'contributor_champion_memberships').readPage?.(
+      READ_PAGE_INPUT
+    );
+
+    expect(page?.records).toEqual(
+      [
+        ['contributor_id', 'contributor-canary-1'],
+        ['selected_tier', 'champion'],
+        ['enrolled_tier', 'ambassador'],
+        ['enrolled_at', '2026-02-04T05:06:07.000Z'],
+        ['credit_amount_microdollars', '5000000'],
+        ['credits_last_granted_at', '2026-02-05T06:07:08.000Z'],
+        ['credits_window_granted_microdollars', '2500000'],
+      ].map(([field, value]) => ({
+        source: 'contributor_champion_memberships',
+        id: 'membership-canary-1',
+        field,
+        value,
+      }))
+    );
+    expect(page?.records.map(record => record.field)).not.toContain('linked_kilo_user_id');
+  });
+
+  it('scopes membership reads by linked user or email association and pages by id', async () => {
+    const { adapters, warehouseCalls } = harness([MEMBERSHIP_ROW]);
+
+    await requireAdapter(adapters, 'contributor_champion_memberships').readPage?.({
+      ...READ_PAGE_INPUT,
+      cursor: { key: ['membership-canary-0'] },
+    });
+
+    const query = warehouseCalls[0].text;
+    expect(query).toContain('WHERE (linked_kilo_user_id = $1');
+    expect(query).toContain('FROM contributor_champion_contributors');
+    expect(query).toContain('lower(manual_email)');
+    expect(query).toContain('FROM contributor_champion_events');
+    expect(query).toContain('lower(github_author_email)');
+    expect(query).toContain('FROM users WHERE user_id = $1');
+    expect(query).toContain('AND ($2::text IS NULL OR id > $2::text)');
+    expect(query).toContain('ORDER BY id');
+    expect(query).not.toContain('organization_id');
+    expect(query).not.toContain('kilocode_users');
+    expect(warehouseCalls[0].values).toEqual(['owner-user', 'membership-canary-0', 100]);
+  });
+
+  it.each([
+    ['contributor_champion_contributors', CONTRIBUTOR_ROW, 'manual_email'],
+    ['contributor_champion_events', EVENT_ROW, 'github_author_email'],
+  ] as const)(
+    '%s scopes by membership link or email association and pages by id',
+    async (source, row, emailColumn) => {
+      const { adapters, warehouseCalls } = harness([row]);
+
+      await requireAdapter(adapters, source).readPage?.({
+        ...READ_PAGE_INPUT,
+        cursor: { key: ['canary-0'] },
+      });
+
+      const query = warehouseCalls[0].text;
+      expect(query).toContain('contributor_champion_memberships');
+      expect(query).toContain('linked_kilo_user_id = $1');
+      expect(query).toContain('contributor_champion_events');
+      expect(query).toContain('FROM users WHERE user_id = $1');
+      expect(query).toContain(`lower(${emailColumn})`);
+      if (source === 'contributor_champion_contributors') {
+        expect(query).toContain('lower(github_author_email)');
+      }
+      expect(query).toContain('AND ($2::text IS NULL OR id > $2::text)');
+      expect(query).toContain('ORDER BY id');
+      expect(query).not.toContain('kilocode_users');
+      expect(query).not.toContain('organization_id');
+      expect(warehouseCalls[0].values).toEqual(['owner-user', 'canary-0', 100]);
+    }
+  );
+
+  it.each([
+    'contributor_champion_contributors',
+    'contributor_champion_events',
+    'contributor_champion_memberships',
+  ] as const)('refuses an organization read of %s rather than returning nothing', async source => {
+    const { adapters } = harness([CONTRIBUTOR_ROW]);
+
+    await expect(requireAdapter(adapters, source).readPage?.(ORG_READ_PAGE_INPUT)).rejects.toThrow(
+      'no organization scope'
+    );
+  });
+
+  it('normalizes Date timestamps to UTC ISO strings and keeps nullable timestamps null', async () => {
+    const { adapters } = harness([
+      {
+        ...CONTRIBUTOR_ROW,
+        first_contribution_at: new Date('2026-01-02T05:04:05+02:00'),
+        last_contribution_at: null,
+      },
+    ]);
+
+    const page = await requireAdapter(adapters, 'contributor_champion_contributors').readPage?.(
+      READ_PAGE_INPUT
+    );
+
+    const byField = new Map(page?.records.map(record => [record.field, record.value]));
+    expect(byField.get('first_contribution_at')).toBe('2026-01-02T03:04:05.000Z');
+    expect(byField.get('last_contribution_at')).toBeNull();
+  });
+
+  it('requires contributor cross-table dependencies for availability probing', () => {
+    const { adapters } = harness();
+    const requirements = new Map(
+      warehouseRequirements(adapters, 'user').map(item => [item.table, item])
+    );
+
+    expect(requirements.get('contributor_champion_contributors')?.dependencies).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          table: 'contributor_champion_memberships',
+          requiredColumns: expect.arrayContaining(['contributor_id', 'linked_kilo_user_id']),
+        }),
+        expect.objectContaining({
+          table: 'contributor_champion_events',
+          requiredColumns: expect.arrayContaining(['contributor_id', 'github_author_email']),
+        }),
+        expect.objectContaining({
+          table: 'users',
+          requiredColumns: expect.arrayContaining(['user_id', 'email']),
+        }),
+      ])
+    );
+    expect(requirements.get('contributor_champion_events')?.dependencies).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          table: 'contributor_champion_memberships',
+          requiredColumns: expect.arrayContaining(['contributor_id', 'linked_kilo_user_id']),
+        }),
+        expect.objectContaining({
+          table: 'users',
+          requiredColumns: expect.arrayContaining(['user_id', 'email']),
+        }),
+      ])
+    );
+    expect(requirements.get('contributor_champion_memberships')?.dependencies).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          table: 'contributor_champion_contributors',
+          requiredColumns: expect.arrayContaining(['id', 'manual_email']),
+        }),
+        expect.objectContaining({
+          table: 'contributor_champion_events',
+          requiredColumns: expect.arrayContaining(['contributor_id', 'github_author_email']),
+        }),
+        expect.objectContaining({
+          table: 'users',
+          requiredColumns: expect.arrayContaining(['user_id', 'email']),
+        }),
+      ])
+    );
+  });
+
+  it('withholds contributor sources until dependency tables and columns are present', async () => {
+    const contributorAdapters = harness().adapters.filter(adapter =>
+      adapter.name.startsWith('contributor_champion_')
+    );
+    const requirements = warehouseRequirements(contributorAdapters, 'user');
+    const schema: Record<string, string[]> = {
+      users: ['user_id', 'email'],
+      contributor_champion_contributors: [
+        'id',
+        'github_login',
+        'github_profile_url',
+        'github_user_id',
+        'first_contribution_at',
+        'last_contribution_at',
+        'all_time_contributions',
+        'manual_email',
+      ],
+      contributor_champion_events: [
+        'id',
+        'contributor_id',
+        'repo_full_name',
+        'github_pr_number',
+        'github_pr_url',
+        'github_pr_title',
+        'github_author_login',
+        'github_author_email',
+        'merged_at',
+      ],
+      contributor_champion_memberships: [
+        'id',
+        'linked_kilo_user_id',
+        'contributor_id',
+        'selected_tier',
+        'enrolled_tier',
+        'enrolled_at',
+        'credit_amount_microdollars',
+        'credits_last_granted_at',
+        'credits_window_granted_microdollars',
+      ],
+    };
+    const probe = (available: Record<string, string[]>) => {
+      const calls: unknown[][] = [];
+      const warehouseQuery: ReplicaQuery = async (_text, values) => {
+        calls.push(values);
+        return Object.entries(available).flatMap(([table, columns]) =>
+          columns.map(column => ({ table_name: table, column_name: column }))
+        );
+      };
+      return { calls, warehouseQuery };
+    };
+
+    const present = await findPresentWarehouseTables(probe(schema).warehouseQuery, requirements);
+    expect([...present]).toEqual([
+      'contributor_champion_contributors',
+      'contributor_champion_events',
+      'contributor_champion_memberships',
+    ]);
+
+    const missingMemberships = probe({ ...schema, contributor_champion_memberships: [] });
+    const presentWithoutMemberships = await findPresentWarehouseTables(
+      missingMemberships.warehouseQuery,
+      requirements
+    );
+    expect([...presentWithoutMemberships]).toEqual([]);
+    expect(missingMemberships.calls[0]?.[0]).toEqual(
+      expect.arrayContaining([
+        'contributor_champion_contributors',
+        'contributor_champion_events',
+        'contributor_champion_memberships',
+        'users',
+      ])
+    );
+
+    const missingUserEmail = probe({ ...schema, users: ['user_id'] });
+    const presentWithoutUserEmail = await findPresentWarehouseTables(
+      missingUserEmail.warehouseQuery,
+      requirements
+    );
+    expect([...presentWithoutUserEmail]).toEqual([]);
+  });
+
+  it('requires every queried contributor column for availability probing', () => {
+    const { adapters } = harness();
+    const requirements = new Map(
+      warehouseRequirements(adapters, 'user').map(item => [item.table, item.requiredColumns])
+    );
+
+    expect(requirements.get('contributor_champion_memberships')).toEqual(
+      expect.arrayContaining([
+        'id',
+        'linked_kilo_user_id',
+        'contributor_id',
+        'selected_tier',
+        'enrolled_tier',
+        'enrolled_at',
+        'credit_amount_microdollars',
+        'credits_last_granted_at',
+        'credits_window_granted_microdollars',
+      ])
+    );
+    expect(requirements.get('contributor_champion_contributors')).toEqual(
+      expect.arrayContaining([
+        'id',
+        'github_login',
+        'github_profile_url',
+        'github_user_id',
+        'first_contribution_at',
+        'last_contribution_at',
+        'all_time_contributions',
+        'manual_email',
+      ])
+    );
+    expect(requirements.get('contributor_champion_events')).toEqual(
+      expect.arrayContaining([
+        'id',
+        'contributor_id',
+        'repo_full_name',
+        'github_pr_number',
+        'github_pr_url',
+        'github_pr_title',
+        'github_author_login',
+        'github_author_email',
+        'merged_at',
+      ])
+    );
+  });
 });

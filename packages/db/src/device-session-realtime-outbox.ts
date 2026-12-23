@@ -80,6 +80,7 @@ export const REALTIME_CLOSE_REASONS = [
   'credential_refused',
   'credential_unavailable',
   'http_status',
+  'invalid_receiver',
   'invalid_response',
   'network',
   'partial_unconfirmed',

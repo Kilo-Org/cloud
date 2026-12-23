@@ -220,7 +220,9 @@ export function TriggerForm({
   const canSkipIfRunning = supportsSkipIfRunning(targetType);
   const [runAsCreator, setRunAsCreator] = useState(!!initialData?.executionUserId);
   const isOtherCreator =
-    isEditMode && !!initialData?.executionUserId && initialData.executionUserId !== viewer.id;
+    isEditMode &&
+    !!initialData?.executionUserId &&
+    initialData.executionUserId !== viewer.kiloUserId;
   const creatorLabel = isOtherCreator
     ? 'Webhook creator'
     : viewer.name || viewer.email || 'Your account';
@@ -1173,6 +1175,7 @@ export function TriggerForm({
                 ) : (
                   <ProfileSelector
                     organizationId={runAsCreator ? undefined : organizationId}
+                    currentUserId={viewer.kiloUserId}
                     emptyLabel="Use defaults"
                     savedSelectionLabel={
                       isEditMode && profileId === initialData?.profileId

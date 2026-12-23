@@ -32,8 +32,13 @@ import { guardNextAuthLogger } from '@kilocode/web-shared/lib/auth/next-auth-log
 import { IS_DEVELOPMENT, ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import { redirect } from 'next/navigation';
 import type { Organization, User } from '@kilocode/db/schema';
-import { kilocode_users } from '@kilocode/db/schema';
-import { eq } from 'drizzle-orm';
+import {
+  kilocode_users,
+  organization_memberships,
+  organization_service_accounts,
+  organizations,
+} from '@kilocode/db/schema';
+import { and, eq, isNull } from 'drizzle-orm';
 import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
 import { isDeviceSessionActive } from '@kilocode/web-shared/lib/auth/device-session-cache';
 import { liveDeviceSessionCondition } from '@kilocode/db/device-session-condition';
@@ -125,6 +130,7 @@ import {
   KILO_API_MCP_READ_SCOPE,
   UTS_TOKEN_EXCHANGE_ACTOR,
   isInteractiveUserUtsGrant,
+  isServiceAccountUserId,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { isBenchmarkBotGrant } from '@kilocode/web-shared/lib/user/benchmark-bot-grant';
@@ -2174,6 +2180,7 @@ async function resolveKiloApiBearer(
         mcpDelegation || organizationMembership === 'replica'
           ? (organizationId ?? undefined)
           : undefined,
+      serviceAccountOrganizationId: organizationId ?? undefined,
       fromDb: accountDb,
       anonymousTelemetry: true,
     });
@@ -2840,6 +2847,12 @@ type UserAuthorizationRequest = {
   opts: RequiredPermissions;
   isNewUser?: boolean;
   organizationId?: Organization['id'];
+  /**
+   * Verified organization context when `organizationId` is omitted to defer the route's membership
+   * read (`organizationMembership === 'route'`). Managed service accounts still validate active
+   * status against it.
+   */
+  serviceAccountOrganizationId?: Organization['id'];
   internalApiUse?: boolean;
   fromDb?: typeof db;
   /** The admission read for the domain blacklist; the legacy bearer path pins it to the primary. */
@@ -2863,12 +2876,46 @@ type UserAuthorizationRequest = {
   };
 };
 
+async function readServiceAccountOrganizationAccess(
+  fromDb: typeof db,
+  { kiloUserId, organizationId }: { kiloUserId: string; organizationId: string }
+) {
+  const [row] = await fromDb
+    .select({
+      membershipId: organization_memberships.id,
+      status: organization_service_accounts.status,
+    })
+    .from(organizations)
+    .leftJoin(
+      organization_memberships,
+      and(
+        eq(organization_memberships.organization_id, organizations.id),
+        eq(organization_memberships.kilo_user_id, kiloUserId)
+      )
+    )
+    .leftJoin(
+      organization_service_accounts,
+      and(
+        eq(organization_service_accounts.organization_id, organizations.id),
+        eq(organization_service_accounts.kilo_user_id, kiloUserId),
+        isNull(organization_service_accounts.deleted_at)
+      )
+    )
+    .where(and(eq(organizations.id, organizationId), isNull(organizations.deleted_at)))
+    .limit(1);
+  return {
+    membershipId: row?.membershipId ?? null,
+    status: row?.status ?? null,
+  };
+}
+
 async function validateUserAuthorization({
   kiloUserId,
   user,
   opts,
   isNewUser,
   organizationId,
+  serviceAccountOrganizationId,
   internalApiUse,
   fromDb = db,
   blacklistDb,
@@ -2986,7 +3033,54 @@ async function validateUserAuthorization({
     }
   }
 
-  if (organizationId !== undefined) {
+  if (isServiceAccountUserId(kiloUserId)) {
+    if (!user.is_bot) {
+      return authError(403, 'Access denied (service_account_suspended)', loggedUserId, {
+        authorizationRefused: true,
+        internalApiUse,
+        tokenSource,
+        cloudAgentAuthority,
+      });
+    }
+    const targetOrganizationId = organizationId ?? serviceAccountOrganizationId;
+    if (targetOrganizationId === undefined) {
+      return authError(403, 'Access denied (service_account_org_required)', loggedUserId, {
+        authorizationRefused: true,
+        internalApiUse,
+        tokenSource,
+        cloudAgentAuthority,
+      });
+    }
+    const uuidResult = uuid.safeParse(targetOrganizationId);
+    if (!uuidResult.success) {
+      return authError(400, 'Invalid organization ID format', loggedUserId, {
+        internalApiUse,
+        tokenSource,
+        cloudAgentAuthority,
+        ...(targetOrganizationId === '' && { rejectionReason: 'empty_organization_context' }),
+      });
+    }
+    const saAccess = await readServiceAccountOrganizationAccess(fromDb, {
+      kiloUserId,
+      organizationId: targetOrganizationId,
+    });
+    if (saAccess.membershipId === null) {
+      return authError(403, 'Access denied (not a member of the organization)', loggedUserId, {
+        authorizationRefused: true,
+        internalApiUse,
+        tokenSource,
+        cloudAgentAuthority,
+      });
+    }
+    if (saAccess.status !== 'active') {
+      return authError(403, 'Access denied (service_account_suspended)', loggedUserId, {
+        authorizationRefused: true,
+        internalApiUse,
+        tokenSource,
+        cloudAgentAuthority,
+      });
+    }
+  } else if (organizationId !== undefined) {
     const uuidResult = uuid.safeParse(organizationId);
     if (!uuidResult.success) {
       return authError(400, 'Invalid organization ID format', loggedUserId, {

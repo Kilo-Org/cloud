@@ -1,3 +1,5 @@
+import type * as CouncilEntitlementRule from './council-entitlement-rule';
+
 const mockReadCachedOrganizationEntitlementClassification = jest.fn();
 const mockLogExceptInTest = jest.fn();
 const mockIsLocalCodeReviewDevelopmentEnabled = jest.fn();
@@ -15,6 +17,14 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   logExceptInTest: (...args: unknown[]) => mockLogExceptInTest(...args),
 }));
 
+jest.mock('./council-entitlement-rule', () => {
+  const actual = jest.requireActual<typeof CouncilEntitlementRule>('./council-entitlement-rule');
+  return {
+    ...actual,
+    isCouncilEntitledByClassification: jest.fn(actual.isCouncilEntitledByClassification),
+  };
+});
+
 import {
   CODE_REVIEW_ADMISSION_CHECK_FAILED_EVENT,
   CODE_REVIEW_ADMISSION_SKIPPED_EVENT,
@@ -22,6 +32,9 @@ import {
   readAutomatedReviewAdmission,
   readAutomatedReviewEntitlement,
 } from './organization-admission';
+import { isCouncilEntitledByClassification } from './council-entitlement-rule';
+
+const mockIsCouncilEntitledByClassification = jest.mocked(isCouncilEntitledByClassification);
 
 const orgOwner = { type: 'org' as const, id: 'org-1', userId: 'bot-1' };
 
@@ -86,6 +99,24 @@ describe('readAutomatedReviewAdmission', () => {
       readAutomatedReviewEntitlement({ type: 'user', id: 'user-1', userId: 'user-1' }, 'github')
     ).resolves.toEqual({ admission: 'admitted', councilEntitled: true });
     expect(mockReadCachedOrganizationEntitlementClassification).not.toHaveBeenCalled();
+  });
+
+  it('denies council eligibility for a lapsed enterprise organization', async () => {
+    mockReadCachedOrganizationEntitlementClassification.mockResolvedValue({
+      hasEntitlement: false,
+      isTrialExpiredForEnforcement: true,
+      billingOrganization: { plan: 'enterprise' },
+    });
+
+    await expect(readAutomatedReviewEntitlement(orgOwner, 'github')).resolves.toEqual({
+      admission: 'access_blocked',
+      councilEntitled: false,
+    });
+    expect(mockIsCouncilEntitledByClassification).toHaveBeenCalledWith({
+      hasEntitlement: false,
+      isTrialExpiredForEnforcement: true,
+      billingOrganization: { plan: 'enterprise' },
+    });
   });
 
   it('grants council eligibility in local development for organizations on any plan', async () => {

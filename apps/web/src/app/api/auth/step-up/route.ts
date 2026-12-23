@@ -15,6 +15,7 @@ import { PRIVILEGED_ACTION_CLASSES } from '@kilocode/web-shared/lib/admin/privil
 import { stepUpOperationSchema } from '@kilocode/web-shared/lib/admin/step-up-binding';
 import { reportStepUpFailure } from '@kilocode/web-shared/lib/admin/step-up-observation';
 import { adminNetworkRefusalFor } from '@kilocode/web-shared/lib/admin/admin-network';
+import { PASSKEY_STEP_UP_ERROR_CODES } from '@kilocode/web-shared/lib/auth/passkey-step-up-error-codes';
 
 /**
  * Firewall rate-limit rule ids, created in the Vercel project. Until a rule
@@ -85,7 +86,10 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 });
   }
   if (!webSessionId) {
-    return NextResponse.json({ error: 'SESSION_UNBOUND' }, { status: 401 });
+    return NextResponse.json(
+      { error: PASSKEY_STEP_UP_ERROR_CODES.sessionUnbound },
+      { status: 401 }
+    );
   }
 
   const body = await request.json().catch(() => undefined);

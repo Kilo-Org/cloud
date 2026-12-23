@@ -1,4 +1,15 @@
-import { useRef, useState, type PointerEvent, type ReactNode, type Ref } from 'react';
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type PointerEvent,
+  type ReactNode,
+  type Ref,
+} from 'react';
 import { createPortal } from 'react-dom';
 import {
   Apple,
@@ -78,14 +89,96 @@ export type PermissionPatternRow<RuleType extends PatternRule = Rule> = {
   os: PermissionScope;
   index: number;
 };
+type CachedRowBounds<RuleType extends PatternRule> = {
+  top: number;
+  bottom: number;
+  row: PermissionPatternRow<RuleType> | undefined;
+};
 type RuleDrag<RuleType extends PatternRule = Rule> = {
   pointerId: number;
   row: PermissionPatternRow<RuleType>;
   startY: number;
+  grabOffsetY: number;
+  clientX: number;
+  clientY: number;
+  table: HTMLTableElement;
+  tableRow: HTMLTableRowElement;
+  handle: HTMLButtonElement;
   bounds: DOMRect;
   columns: string;
   portal: HTMLElement;
+  handleLeft: number;
+  tableBounds: { left: number; top: number; right: number; bottom: number };
+  rowBounds: CachedRowBounds<RuleType>[];
 };
+type DragPreviewState<RuleType extends PatternRule = Rule> = {
+  drag: RuleDrag<RuleType>;
+  destination: PermissionPatternRow<RuleType> | null;
+  offsetY: number;
+};
+type PatternRuleRowActions<RuleType extends PatternRule> = {
+  change: (row: PermissionPatternRow<RuleType>, nextRule: RuleType) => void;
+  changeOs: (
+    row: PermissionPatternRow<RuleType>,
+    position: number,
+    destination: PermissionScope
+  ) => void;
+  remove: (row: PermissionPatternRow<RuleType>, osIndex: number) => void;
+  dragStart: (event: PointerEvent<HTMLButtonElement>, row: PermissionPatternRow<RuleType>) => void;
+  dragMove: (event: PointerEvent<HTMLButtonElement>) => void;
+  dragEnd: (event: PointerEvent<HTMLButtonElement>, drop: boolean) => void;
+  keyDown: (event: KeyboardEvent<HTMLButtonElement>, row: PermissionPatternRow<RuleType>) => void;
+  setInputRef: (rule: RuleType, element: HTMLInputElement | null) => void;
+};
+function measureDragBounds<RuleType extends PatternRule>(
+  table: HTMLTableElement,
+  tableRow: HTMLTableRowElement,
+  handle: HTMLButtonElement,
+  rows: PermissionPatternRow<RuleType>[]
+) {
+  const tableRect = table.getBoundingClientRect();
+  const handleRect = handle.getBoundingClientRect();
+  const columns: string[] = [];
+  for (const cell of Array.from(tableRow.children)) {
+    if (cell.tagName === 'TD' || cell.tagName === 'TH') {
+      columns.push(`${cell.getBoundingClientRect().width}px`);
+    }
+  }
+  const rowBounds: CachedRowBounds<RuleType>[] = Array.from(
+    table.querySelectorAll<HTMLTableRowElement>('tr[data-rule-position]')
+  ).map(target => {
+    const rect = target.getBoundingClientRect();
+    const position = Number(target.getAttribute('data-rule-position'));
+    return { top: rect.top, bottom: rect.bottom, row: rows[position] };
+  });
+  return {
+    bounds: tableRow.getBoundingClientRect(),
+    columns: columns.join(' '),
+    handleLeft: handleRect.left,
+    tableBounds: {
+      left: tableRect.left,
+      top: tableRect.top,
+      right: tableRect.right,
+      bottom: tableRect.bottom,
+    },
+    rowBounds,
+  };
+}
+function destinationAtPoint<RuleType extends PatternRule>(
+  active: RuleDrag<RuleType>,
+  clientX: number,
+  clientY: number
+): PermissionPatternRow<RuleType> | null {
+  if (clientX < active.handleLeft) return null;
+  const x = Math.max(active.tableBounds.left + 1, clientX);
+  if (x > active.tableBounds.right) return null;
+  const target = active.rowBounds.find(bounds => clientY >= bounds.top && clientY <= bounds.bottom);
+  const row = target?.row;
+  return row && row.os === active.row.os && row.rule !== active.row.rule ? row : null;
+}
+function dragTransform<RuleType extends PatternRule>(active: RuleDrag<RuleType>, offsetY: number) {
+  return `translate3d(${active.bounds.x}px, ${active.bounds.y + offsetY}px, 0)`;
+}
 
 export type PermissionRuleSecondaryField<RuleType extends PatternRule> = {
   label: string;
@@ -543,18 +636,21 @@ export function PermissionTable({
 function RuleDragOverlay<RuleType extends PatternRule>({
   drag,
   offsetY,
+  overlayRef,
   patternPlaceholder,
   secondaryField,
 }: {
   drag: RuleDrag<RuleType>;
   offsetY: number;
+  overlayRef?: Ref<HTMLDivElement>;
   patternPlaceholder: string;
   secondaryField?: PermissionRuleSecondaryField<RuleType>;
 }) {
   const { rule, os } = drag.row;
-  const { x, y, width, height } = drag.bounds;
+  const { width, height } = drag.bounds;
   return createPortal(
     <div
+      ref={overlayRef}
       aria-hidden="true"
       data-rule-drag-overlay=""
       className="bg-surface-raised ring-border pointer-events-none fixed top-0 left-0 z-[80] grid rounded-sm shadow-lg ring-1 will-change-transform"
@@ -562,7 +658,7 @@ function RuleDragOverlay<RuleType extends PatternRule>({
         width,
         height,
         gridTemplateColumns: drag.columns,
-        transform: `translate3d(${x}px, ${y + offsetY}px, 0)`,
+        transform: dragTransform(drag, offsetY),
       }}
     >
       <GripVertical
@@ -609,6 +705,176 @@ function RuleDragOverlay<RuleType extends PatternRule>({
     drag.portal
   );
 }
+
+type PatternRuleRowProps<RuleType extends PatternRule> = {
+  row: PermissionPatternRow<RuleType>;
+  position: number;
+  labelIndex: number;
+  name: string;
+  noun: string;
+  patternPlaceholder: string;
+  secondaryField?: PermissionRuleSecondaryField<RuleType>;
+  disabled: boolean;
+  canReorder: boolean;
+  isDragging: boolean;
+  actions: PatternRuleRowActions<RuleType>;
+};
+
+function PatternRuleRowComponent<RuleType extends PatternRule>({
+  row,
+  position,
+  labelIndex,
+  name,
+  noun,
+  patternPlaceholder,
+  secondaryField,
+  disabled,
+  canReorder,
+  isDragging,
+  actions,
+}: PatternRuleRowProps<RuleType>) {
+  const { rule, os, index: osIndex } = row;
+  const target = `pattern ${labelIndex + 1} for ${name}`;
+  const inputRef = useCallback(
+    (element: HTMLInputElement | null) => actions.setInputRef(rule, element),
+    [actions, rule]
+  );
+
+  return (
+    <TableRow data-rule-position={position} className={cn('group/rule', isDragging && 'opacity-0')}>
+      <TableCell className="relative p-0 has-[input:focus]:z-10 has-[input:focus]:ring-1 has-[input:focus]:ring-ring has-[input:focus]:ring-inset">
+        {canReorder && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            className={cn(
+              secondaryIcon,
+              'absolute top-1/2 z-1 -translate-y-1/2 touch-none cursor-grab opacity-0 hover:bg-transparent focus-visible:ring-0 focus-visible:[&_svg]:text-foreground group-hover/rule:opacity-100 group-focus-within/rule:opacity-100 active:cursor-grabbing pointer-coarse:opacity-100',
+              secondaryField
+                ? 'left-0'
+                : 'right-full w-5 pointer-coarse:right-auto pointer-coarse:left-0 pointer-coarse:-translate-x-4'
+            )}
+            data-reorder-handle
+            aria-label={`Reorder ${target}`}
+            aria-keyshortcuts="ArrowUp ArrowDown"
+            onPointerDown={event => actions.dragStart(event, row)}
+            onPointerMove={actions.dragMove}
+            onPointerUp={event => actions.dragEnd(event, true)}
+            onPointerCancel={event => actions.dragEnd(event, false)}
+            onLostPointerCapture={event => actions.dragEnd(event, false)}
+            onKeyDown={event => actions.keyDown(event, row)}
+          >
+            <GripVertical aria-hidden="true" />
+          </Button>
+        )}
+        <Input
+          ref={inputRef}
+          aria-label={`Pattern ${labelIndex + 1} for ${name}`}
+          className={cn(
+            'h-9 min-w-0 rounded-none border-0 bg-transparent px-2 font-mono focus-visible:ring-0 pointer-coarse:h-11',
+            canReorder && (secondaryField ? 'pl-8 pointer-coarse:pl-11' : 'pointer-coarse:pl-8')
+          )}
+          value={rule.pattern}
+          placeholder={patternPlaceholder}
+          maxLength={512}
+          spellCheck={false}
+          disabled={disabled}
+          aria-invalid={!rule.pattern.trim()}
+          onKeyDown={event => {
+            if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
+            event.preventDefault();
+            event.currentTarget.blur();
+          }}
+          onChange={event => actions.change(row, { ...rule, pattern: event.target.value })}
+        />
+      </TableCell>
+      {secondaryField && (
+        <TableCell className="border-border border-l p-0 focus-within:z-10 focus-within:ring-1 focus-within:ring-ring focus-within:ring-inset">
+          {secondaryField.render ? (
+            secondaryField.render({
+              rule,
+              disabled,
+              label: `${secondaryField.label} ${labelIndex + 1} for ${name}`,
+              onChange: nextRule => actions.change(row, nextRule),
+            })
+          ) : (
+            <Input
+              aria-label={`${secondaryField.label} ${labelIndex + 1} for ${name}`}
+              className="h-9 min-w-0 rounded-none border-0 bg-transparent px-2 font-mono focus-visible:ring-0 pointer-coarse:h-11"
+              value={secondaryField.value(rule)}
+              placeholder={secondaryField.placeholder}
+              maxLength={512}
+              spellCheck={false}
+              disabled={disabled}
+              aria-invalid={secondaryField.invalid?.(rule)}
+              onKeyDown={event => {
+                if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
+                event.preventDefault();
+                event.currentTarget.blur();
+              }}
+              onChange={event =>
+                actions.change(row, secondaryField.update(rule, event.target.value))
+              }
+            />
+          )}
+        </TableCell>
+      )}
+      <OsCell
+        target={target}
+        os={os}
+        disabled={disabled}
+        onOsChange={destination => actions.changeOs(row, position, destination)}
+      />
+      <TableCell className={controlCell}>
+        <RuleActions
+          target={target}
+          value={rule.action}
+          options={permissionActions}
+          disabled={disabled}
+          onChange={action => actions.change(row, { ...rule, action })}
+        />
+      </TableCell>
+      <TableCell className={controlCell}>
+        <RuleIconButton
+          className={secondaryIcon}
+          aria-label={`Delete ${target}`}
+          tooltip={`Delete ${noun}`}
+          disabled={disabled}
+          onClick={() => actions.remove(row, osIndex)}
+        >
+          <Trash2 aria-hidden="true" />
+        </RuleIconButton>
+      </TableCell>
+    </TableRow>
+  );
+}
+
+function arePatternRuleRowPropsEqual<RuleType extends PatternRule>(
+  previous: PatternRuleRowProps<RuleType>,
+  next: PatternRuleRowProps<RuleType>
+) {
+  return (
+    previous.row.rule === next.row.rule &&
+    previous.row.os === next.row.os &&
+    previous.row.index === next.row.index &&
+    previous.position === next.position &&
+    previous.labelIndex === next.labelIndex &&
+    previous.name === next.name &&
+    previous.noun === next.noun &&
+    previous.patternPlaceholder === next.patternPlaceholder &&
+    previous.secondaryField === next.secondaryField &&
+    previous.disabled === next.disabled &&
+    previous.canReorder === next.canReorder &&
+    previous.isDragging === next.isDragging &&
+    previous.actions === next.actions
+  );
+}
+
+const PatternRuleRow = memo(
+  PatternRuleRowComponent,
+  arePatternRuleRowPropsEqual
+) as unknown as typeof PatternRuleRowComponent;
 
 export function PermissionPatternRulesTable<RuleType extends PatternRule>({
   name,
@@ -658,123 +924,418 @@ export function PermissionPatternRulesTable<RuleType extends PatternRule>({
   const inputToFocus = useRef<RuleType | null>(null);
   const add = useRef<HTMLButtonElement>(null);
   const drag = useRef<RuleDrag<RuleType> | null>(null);
-  const [dragPreview, setDragPreview] = useState<{
-    drag: RuleDrag<RuleType>;
-    destination: PermissionPatternRow<RuleType> | null;
+  const dragPreviewRef = useRef<DragPreviewState<RuleType> | null>(null);
+  const overlayRef = useRef<HTMLDivElement | null>(null);
+  const frameRef = useRef<number | null>(null);
+  const pendingMove = useRef<{
     offsetY: number;
+    destination: PermissionPatternRow<RuleType> | null;
   } | null>(null);
+  const detachDragListeners = useRef<(() => void) | null>(null);
+  const [dragPreview, setDragPreview] = useState<DragPreviewState<RuleType> | null>(null);
   const [reorderStatus, setReorderStatus] = useState('');
-  const identity = (rule: RuleType) => ruleIdentities?.get(rule) ?? rule;
-  const positions = new Map(order.map((rule, index) => [identity(rule), index]));
-  const rulesByOs = Map.groupBy(rules, row => row.os);
-  const nextIndexByOs = new Map<PermissionScope, number>();
-  const rows = rules
-    .toSorted(
-      (a, b) =>
-        (positions.get(identity(a.rule)) ?? order.length) -
-        (positions.get(identity(b.rule)) ?? order.length)
-    )
-    .map(row => {
+
+  const positions = useMemo(
+    () => new Map(order.map((rule, index) => [ruleIdentities?.get(rule) ?? rule, index] as const)),
+    [order, ruleIdentities]
+  );
+  const rulesByOs = useMemo(() => Map.groupBy(rules, row => row.os), [rules]);
+  const rows = useMemo(() => {
+    const identity = (rule: RuleType) => ruleIdentities?.get(rule) ?? rule;
+    const byRule = new Map<RuleType, PermissionPatternRow<RuleType>[]>();
+    for (const row of rules) {
+      const key = identity(row.rule);
+      const bucket = byRule.get(key);
+      if (bucket) bucket.push(row);
+      else byRule.set(key, [row]);
+    }
+    const ordered: PermissionPatternRow<RuleType>[] = [];
+    const matched = new Set<PermissionPatternRow<RuleType>>();
+    const seen = new Set<RuleType>();
+    let orderedAll = true;
+    for (const rule of order) {
+      const key = identity(rule);
+      if (seen.has(key)) {
+        orderedAll = false;
+        break;
+      }
+      seen.add(key);
+      const bucket = byRule.get(key);
+      if (!bucket) continue;
+      if (bucket.length !== 1) {
+        orderedAll = false;
+        break;
+      }
+      const row = bucket[0];
+      if (!row) continue;
+      matched.add(row);
+      ordered.push(row);
+    }
+    if (!orderedAll) {
+      ordered.length = 0;
+      matched.clear();
+      ordered.push(
+        ...rules.toSorted(
+          (a, b) =>
+            (positions.get(identity(a.rule)) ?? order.length) -
+            (positions.get(identity(b.rule)) ?? order.length)
+        )
+      );
+    } else {
+      for (const row of rules) {
+        if (!matched.has(row)) ordered.push(row);
+      }
+    }
+    const nextIndexByOs = new Map<PermissionScope, number>();
+    return ordered.map(row => {
       const index = nextIndexByOs.get(row.os) ?? 0;
       nextIndexByOs.set(row.os, index + 1);
       return rulesByOs.get(row.os)?.[index] ?? row;
     });
-  const scopedRows = rows
-    .map((row, position) => ({ row, position }))
-    .filter(({ row }) => filter === 'all' || row.os === filter);
-  const sortableRows = Map.groupBy(
-    scopedRows.filter(({ row }) => !matchesRule || matchesRule(row.rule)),
-    ({ row }) => row.os
+  }, [rules, order, ruleIdentities, positions, rulesByOs]);
+  const scopedRows = useMemo(
+    () =>
+      rows
+        .map((row, position) => ({ row, position }))
+        .filter(({ row }) => filter === 'all' || row.os === filter),
+    [rows, filter]
   );
-  const rulesFor = (os: PermissionScope) => (rulesByOs.get(os) ?? []).map(row => row.rule);
+  const sortableRows = useMemo(
+    () =>
+      Map.groupBy(
+        scopedRows.filter(({ row }) => !matchesRule || matchesRule(row.rule)),
+        ({ row }) => row.os
+      ),
+    [scopedRows, matchesRule]
+  );
 
-  function reorderedScope(
-    source: PermissionPatternRow<RuleType>,
-    destination: PermissionPatternRow<RuleType>
-  ) {
-    const next = [...(rulesByOs.get(source.os) ?? [])];
-    next.splice(source.index, 1);
-    next.splice(destination.index, 0, source);
-    return next;
-  }
+  const latest = useRef({
+    rows,
+    rulesByOs,
+    sortableRows,
+    matchesRule,
+    disabled,
+    onOrderChange,
+    onChange,
+    onEdit,
+    onMoveScope,
+  });
+  latest.current = {
+    rows,
+    rulesByOs,
+    sortableRows,
+    matchesRule,
+    disabled,
+    onOrderChange,
+    onChange,
+    onEdit,
+    onMoveScope,
+  };
 
-  function previewOrder(
-    source: PermissionPatternRow<RuleType>,
-    destination: PermissionPatternRow<RuleType>
-  ) {
-    const visible = reorderedScope(source, destination).filter(
-      row => !matchesRule || matchesRule(row.rule)
-    );
-    return new Map(sortableRows.get(source.os)?.map(({ position }, i) => [position, visible[i]]));
-  }
+  const rulesFor = useCallback((os: PermissionScope) => {
+    return (latest.current.rulesByOs.get(os) ?? []).map(row => row.rule);
+  }, []);
 
-  const previewRows = dragPreview?.destination
-    ? previewOrder(dragPreview.drag.row, dragPreview.destination)
-    : null;
+  const reorderedScope = useCallback(
+    (source: PermissionPatternRow<RuleType>, destination: PermissionPatternRow<RuleType>) => {
+      const next = [...(latest.current.rulesByOs.get(source.os) ?? [])];
+      next.splice(source.index, 1);
+      next.splice(destination.index, 0, source);
+      return next;
+    },
+    []
+  );
 
-  function move(
-    source: PermissionPatternRow<RuleType>,
-    destination: PermissionPatternRow<RuleType>,
-    handle: HTMLButtonElement
-  ) {
-    const table = handle.closest('table');
-    const position = rows.findIndex(row => row.rule === destination.rule);
-    const next = reorderedScope(source, destination);
-    onOrderChange(rows.map(row => (row.os === source.os ? next[row.index].rule : row.rule)));
-    onChange(
-      source.os,
-      next.map(row => row.rule)
-    );
-    setReorderStatus(
-      `${source.rule.pattern || 'Rule'} moved to position ${destination.index + 1} for ${osLabels[source.os]}.`
-    );
-    requestAnimationFrame(() =>
-      table
-        ?.querySelector<HTMLButtonElement>(
-          `[data-rule-position="${position}"] [data-reorder-handle]`
-        )
-        ?.focus({ preventScroll: true })
-    );
-  }
+  const previewOrder = useCallback(
+    (source: PermissionPatternRow<RuleType>, destination: PermissionPatternRow<RuleType>) => {
+      const { matchesRule: currentMatchesRule, sortableRows: currentSortableRows } = latest.current;
+      const visible = reorderedScope(source, destination).filter(
+        row => !currentMatchesRule || currentMatchesRule(row.rule)
+      );
+      return new Map(
+        currentSortableRows.get(source.os)?.map(({ position }, i) => [position, visible[i]])
+      );
+    },
+    [reorderedScope]
+  );
 
-  function targetAtPointer(
-    event: PointerEvent<HTMLButtonElement>,
-    source: PermissionPatternRow<RuleType>
-  ) {
-    const handle = event.currentTarget;
-    const table = handle.closest('table');
-    if (!table || event.clientX < handle.getBoundingClientRect().left) return null;
-    const x = Math.max(table.getBoundingClientRect().left + 1, event.clientX);
-    const target = handle.ownerDocument
-      .elementFromPoint(x, event.clientY)
-      ?.closest('tr[data-rule-position]');
-    if (!target || target.closest('table') !== table) return null;
-    const row = rows[Number(target.getAttribute('data-rule-position'))];
-    return row?.os === source.os && row.rule !== source.rule ? row : null;
-  }
+  const previewRows = useMemo(() => {
+    if (!dragPreview?.destination) return null;
+    return previewOrder(dragPreview.drag.row, dragPreview.destination);
+  }, [dragPreview, previewOrder]);
 
-  function clearDrag() {
-    drag.current = null;
-    setDragPreview(null);
-  }
+  const stopDragListeners = useCallback(() => {
+    detachDragListeners.current?.();
+    detachDragListeners.current = null;
+  }, []);
 
-  function finishDrag(event: PointerEvent<HTMLButtonElement>, drop: boolean) {
+  const refreshDragBounds = useCallback(() => {
     const active = drag.current;
-    if (!active || active.pointerId !== event.pointerId) return;
-    clearDrag();
-    if (!drop || disabled || Math.abs(event.clientY - active.startY) < 4) return;
-    const destination = targetAtPointer(event, active.row);
-    if (destination) move(active.row, destination, event.currentTarget);
-  }
-
-  function change(row: PermissionPatternRow<RuleType>, nextRule: RuleType) {
-    onOrderChange(rows.map(({ rule }) => (rule === row.rule ? nextRule : rule)));
-    onEdit?.(nextRule);
-    onChange(
-      row.os,
-      rulesFor(row.os).map((item, i) => (i === row.index ? nextRule : item))
+    if (!active) return;
+    const previousWidth = active.bounds.width;
+    const previousHeight = active.bounds.height;
+    const previousColumns = active.columns;
+    const measured = measureDragBounds(
+      active.table,
+      active.tableRow,
+      active.handle,
+      latest.current.rows
     );
-  }
+    active.bounds = measured.bounds;
+    active.columns = measured.columns;
+    active.handleLeft = measured.handleLeft;
+    active.tableBounds = measured.tableBounds;
+    active.rowBounds = measured.rowBounds;
+    const offsetY = active.clientY - active.grabOffsetY - active.bounds.top;
+    const destination = destinationAtPoint(active, active.clientX, active.clientY);
+    const pending = pendingMove.current;
+    if (pending) {
+      pending.offsetY = offsetY;
+      pending.destination = destination;
+    }
+    if (overlayRef.current) {
+      overlayRef.current.style.transform = dragTransform(active, offsetY);
+      overlayRef.current.style.width = `${active.bounds.width}px`;
+      overlayRef.current.style.height = `${active.bounds.height}px`;
+      overlayRef.current.style.gridTemplateColumns = active.columns;
+    }
+    const previous = dragPreviewRef.current;
+    if (
+      previous &&
+      (destination !== previous.destination ||
+        offsetY !== previous.offsetY ||
+        active.bounds.width !== previousWidth ||
+        active.bounds.height !== previousHeight ||
+        active.columns !== previousColumns)
+    ) {
+      const next = { drag: active, destination, offsetY };
+      dragPreviewRef.current = next;
+      setDragPreview(next);
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      stopDragListeners();
+      if (frameRef.current !== null) {
+        cancelAnimationFrame(frameRef.current);
+        frameRef.current = null;
+      }
+      pendingMove.current = null;
+      drag.current = null;
+      dragPreviewRef.current = null;
+    };
+  }, [stopDragListeners]);
+
+  const clearDrag = useCallback(() => {
+    stopDragListeners();
+    if (frameRef.current !== null) {
+      cancelAnimationFrame(frameRef.current);
+      frameRef.current = null;
+    }
+    pendingMove.current = null;
+    drag.current = null;
+    dragPreviewRef.current = null;
+    setDragPreview(null);
+  }, [stopDragListeners]);
+
+  const move = useCallback(
+    (
+      source: PermissionPatternRow<RuleType>,
+      destination: PermissionPatternRow<RuleType>,
+      handle: HTMLButtonElement
+    ) => {
+      const current = latest.current;
+      const table = handle.closest('table');
+      const position = current.rows.findIndex(row => row.rule === destination.rule);
+      const next = reorderedScope(source, destination);
+      current.onOrderChange(
+        current.rows.map(row => (row.os === source.os ? next[row.index].rule : row.rule))
+      );
+      current.onChange(
+        source.os,
+        next.map(row => row.rule)
+      );
+      setReorderStatus(
+        `${source.rule.pattern || 'Rule'} moved to position ${destination.index + 1} for ${osLabels[source.os]}.`
+      );
+      requestAnimationFrame(() =>
+        table
+          ?.querySelector<HTMLButtonElement>(
+            `[data-rule-position="${position}"] [data-reorder-handle]`
+          )
+          ?.focus({ preventScroll: true })
+      );
+    },
+    [reorderedScope]
+  );
+
+  const finishDrag = useCallback(
+    (event: PointerEvent<HTMLButtonElement>, drop: boolean) => {
+      const active = drag.current;
+      if (!active || active.pointerId !== event.pointerId) return;
+      clearDrag();
+      if (!drop || latest.current.disabled || Math.abs(event.clientY - active.startY) < 4) {
+        return;
+      }
+      const destination = destinationAtPoint(active, event.clientX, event.clientY);
+      if (destination) move(active.row, destination, event.currentTarget);
+    },
+    [clearDrag, move]
+  );
+
+  const dragStart = useCallback(
+    (event: PointerEvent<HTMLButtonElement>, row: PermissionPatternRow<RuleType>) => {
+      if (!event.isPrimary || event.button !== 0) return;
+      const handle = event.currentTarget;
+      const tableRow = handle.closest<HTMLTableRowElement>('tr');
+      const table = handle.closest<HTMLTableElement>('table');
+      if (!tableRow || !table) return;
+      handle.focus({ preventScroll: true });
+      handle.setPointerCapture(event.pointerId);
+      const measured = measureDragBounds(table, tableRow, handle, latest.current.rows);
+      drag.current = {
+        pointerId: event.pointerId,
+        row,
+        startY: event.clientY,
+        grabOffsetY: event.clientY - measured.bounds.top,
+        clientX: event.clientX,
+        clientY: event.clientY,
+        table,
+        tableRow,
+        handle,
+        ...measured,
+        portal: handle.ownerDocument.body,
+      };
+      stopDragListeners();
+      const view = handle.ownerDocument.defaultView;
+      if (view) {
+        const refresh = () => refreshDragBounds();
+        view.addEventListener('scroll', refresh, true);
+        view.addEventListener('resize', refresh);
+        detachDragListeners.current = () => {
+          view.removeEventListener('scroll', refresh, true);
+          view.removeEventListener('resize', refresh);
+        };
+      }
+    },
+    [refreshDragBounds, stopDragListeners]
+  );
+
+  const dragMove = useCallback((event: PointerEvent<HTMLButtonElement>) => {
+    const active = drag.current;
+    if (active?.pointerId !== event.pointerId) return;
+    active.clientX = event.clientX;
+    active.clientY = event.clientY;
+    const offsetY = event.clientY - active.grabOffsetY - active.bounds.top;
+    const destination = destinationAtPoint(active, event.clientX, event.clientY);
+    pendingMove.current = { offsetY, destination };
+    if (frameRef.current !== null) return;
+    frameRef.current = requestAnimationFrame(() => {
+      frameRef.current = null;
+      const pending = pendingMove.current;
+      pendingMove.current = null;
+      const current = drag.current;
+      if (!current || !pending) return;
+      if (overlayRef.current) {
+        overlayRef.current.style.transform = dragTransform(current, pending.offsetY);
+      }
+      const previous = dragPreviewRef.current;
+      if (!previous) {
+        if (Math.abs(pending.offsetY) < 4) return;
+        const next = { drag: current, destination: pending.destination, offsetY: pending.offsetY };
+        dragPreviewRef.current = next;
+        setDragPreview(next);
+        return;
+      }
+      if (previous.destination !== pending.destination) {
+        const next = { drag: current, destination: pending.destination, offsetY: pending.offsetY };
+        dragPreviewRef.current = next;
+        setDragPreview(next);
+      }
+    });
+  }, []);
+
+  const change = useCallback((row: PermissionPatternRow<RuleType>, nextRule: RuleType) => {
+    const current = latest.current;
+    current.onOrderChange(current.rows.map(({ rule }) => (rule === row.rule ? nextRule : rule)));
+    current.onEdit?.(nextRule);
+    const nextRules = (current.rulesByOs.get(row.os) ?? []).map((item, i) =>
+      i === row.index ? nextRule : item.rule
+    );
+    current.onChange(row.os, nextRules);
+  }, []);
+
+  const changeOs = useCallback(
+    (row: PermissionPatternRow<RuleType>, position: number, destination: PermissionScope) => {
+      const current = latest.current;
+      current.onOrderChange(current.rows.map(item => item.rule));
+      current.onMoveScope(
+        row,
+        destination,
+        current.rows.slice(0, position).filter(item => item.os === destination).length
+      );
+    },
+    []
+  );
+
+  const remove = useCallback((row: PermissionPatternRow<RuleType>, osIndex: number) => {
+    const current = latest.current;
+    add.current?.focus();
+    current.onOrderChange(
+      current.rows
+        .filter(item => item.rule !== row.rule || item.os !== row.os)
+        .map(item => item.rule)
+    );
+    current.onEdit?.(null);
+    const nextRules = (current.rulesByOs.get(row.os) ?? [])
+      .map(item => item.rule)
+      .filter((_, i) => i !== osIndex);
+    current.onChange(row.os, nextRules);
+  }, []);
+
+  const keyDown = useCallback(
+    (event: KeyboardEvent<HTMLButtonElement>, row: PermissionPatternRow<RuleType>) => {
+      if (drag.current) {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          const { pointerId } = drag.current;
+          clearDrag();
+          event.currentTarget.releasePointerCapture(pointerId);
+        }
+        return;
+      }
+      if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+      event.preventDefault();
+      const siblings = latest.current.sortableRows.get(row.os) ?? [];
+      const from = siblings.findIndex(item => item.row.rule === row.rule && item.row.os === row.os);
+      const to = siblings[from + (event.key === 'ArrowUp' ? -1 : 1)];
+      if (!to) return;
+      move(row, to.row, event.currentTarget);
+    },
+    [clearDrag, move]
+  );
+
+  const setInputRef = useCallback((rule: RuleType, element: HTMLInputElement | null) => {
+    if (element && inputToFocus.current === rule) {
+      inputToFocus.current = null;
+      element.focus();
+    }
+  }, []);
+
+  const rowActions = useMemo<PatternRuleRowActions<RuleType>>(
+    () => ({
+      change,
+      changeOs,
+      remove,
+      dragStart,
+      dragMove,
+      dragEnd: finishDrag,
+      keyDown,
+      setInputRef,
+    }),
+    [change, changeOs, remove, dragStart, dragMove, finishDrag, keyDown, setInputRef]
+  );
 
   const tableHeader = headers ? (
     <TableRow className="h-9 hover:bg-transparent [&>th]:border-b [&>th]:border-border">
@@ -802,187 +1363,23 @@ export function PermissionPatternRulesTable<RuleType extends PatternRule>({
         {children}
         {scopedRows.map(({ row: slot, position }, index) => {
           const row = previewRows?.get(position) ?? slot;
-          const { rule, os, index: osIndex } = row;
           if (matchesRule && !matchesRule(slot.rule)) return null;
-          const siblings = sortableRows.get(os) ?? [];
-          const canReorder = !disabled && siblings.length > 1;
-          const target = `pattern ${index + 1} for ${name}`;
+          const siblings = sortableRows.get(row.os) ?? [];
           return (
-            <TableRow
+            <PatternRuleRow
               key={position}
-              data-rule-position={position}
-              className={cn('group/rule', dragPreview?.drag.row.rule === rule && 'opacity-0')}
-            >
-              <TableCell className="relative p-0 has-[input:focus]:z-10 has-[input:focus]:ring-1 has-[input:focus]:ring-ring has-[input:focus]:ring-inset">
-                {canReorder && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-sm"
-                    className={cn(
-                      secondaryIcon,
-                      'absolute top-1/2 z-1 -translate-y-1/2 touch-none cursor-grab opacity-0 hover:bg-transparent focus-visible:ring-0 focus-visible:[&_svg]:text-foreground group-hover/rule:opacity-100 group-focus-within/rule:opacity-100 active:cursor-grabbing pointer-coarse:opacity-100',
-                      secondaryField
-                        ? 'left-0'
-                        : 'right-full w-5 pointer-coarse:right-auto pointer-coarse:left-0 pointer-coarse:-translate-x-4'
-                    )}
-                    data-reorder-handle
-                    aria-label={`Reorder ${target}`}
-                    aria-keyshortcuts="ArrowUp ArrowDown"
-                    onPointerDown={event => {
-                      if (!event.isPrimary || event.button !== 0) return;
-                      const handle = event.currentTarget;
-                      const tableRow = handle.closest('tr');
-                      if (!tableRow) return;
-                      handle.focus({ preventScroll: true });
-                      handle.setPointerCapture(event.pointerId);
-                      drag.current = {
-                        pointerId: event.pointerId,
-                        row,
-                        startY: event.clientY,
-                        bounds: tableRow.getBoundingClientRect(),
-                        columns: Array.from(
-                          tableRow.cells,
-                          cell => `${cell.getBoundingClientRect().width}px`
-                        ).join(' '),
-                        portal: handle.ownerDocument.body,
-                      };
-                    }}
-                    onPointerMove={event => {
-                      const active = drag.current;
-                      if (active?.pointerId !== event.pointerId) return;
-                      const offsetY = event.clientY - active.startY;
-                      const destination = targetAtPointer(event, active.row);
-                      setDragPreview(previous =>
-                        !previous && Math.abs(offsetY) < 4
-                          ? null
-                          : { drag: active, destination, offsetY }
-                      );
-                    }}
-                    onPointerUp={event => finishDrag(event, true)}
-                    onPointerCancel={event => finishDrag(event, false)}
-                    onLostPointerCapture={event => finishDrag(event, false)}
-                    onKeyDown={event => {
-                      if (drag.current) {
-                        if (event.key === 'Escape') {
-                          event.preventDefault();
-                          const { pointerId } = drag.current;
-                          clearDrag();
-                          event.currentTarget.releasePointerCapture(pointerId);
-                        }
-                        return;
-                      }
-                      if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
-                      event.preventDefault();
-                      const from = siblings.findIndex(item => item.row === row);
-                      const to = siblings[from + (event.key === 'ArrowUp' ? -1 : 1)];
-                      if (!to) return;
-                      move(row, to.row, event.currentTarget);
-                    }}
-                  >
-                    <GripVertical aria-hidden="true" />
-                  </Button>
-                )}
-                <Input
-                  ref={element => {
-                    if (element && inputToFocus.current === rule) {
-                      inputToFocus.current = null;
-                      element.focus();
-                    }
-                  }}
-                  aria-label={`Pattern ${index + 1} for ${name}`}
-                  className={cn(
-                    'h-9 min-w-0 rounded-none border-0 bg-transparent px-2 font-mono focus-visible:ring-0 pointer-coarse:h-11',
-                    canReorder &&
-                      (secondaryField ? 'pl-8 pointer-coarse:pl-11' : 'pointer-coarse:pl-8')
-                  )}
-                  value={rule.pattern}
-                  placeholder={patternPlaceholder}
-                  maxLength={512}
-                  spellCheck={false}
-                  disabled={disabled}
-                  aria-invalid={!rule.pattern.trim()}
-                  onKeyDown={event => {
-                    if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
-                    event.preventDefault();
-                    event.currentTarget.blur();
-                  }}
-                  onChange={event => change(row, { ...rule, pattern: event.target.value })}
-                />
-              </TableCell>
-              {secondaryField && (
-                <TableCell className="border-border border-l p-0 focus-within:z-10 focus-within:ring-1 focus-within:ring-ring focus-within:ring-inset">
-                  {secondaryField.render ? (
-                    secondaryField.render({
-                      rule,
-                      disabled,
-                      label: `${secondaryField.label} ${index + 1} for ${name}`,
-                      onChange: nextRule => change(row, nextRule),
-                    })
-                  ) : (
-                    <Input
-                      aria-label={`${secondaryField.label} ${index + 1} for ${name}`}
-                      className="h-9 min-w-0 rounded-none border-0 bg-transparent px-2 font-mono focus-visible:ring-0 pointer-coarse:h-11"
-                      value={secondaryField.value(rule)}
-                      placeholder={secondaryField.placeholder}
-                      maxLength={512}
-                      spellCheck={false}
-                      disabled={disabled}
-                      aria-invalid={secondaryField.invalid?.(rule)}
-                      onKeyDown={event => {
-                        if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
-                        event.preventDefault();
-                        event.currentTarget.blur();
-                      }}
-                      onChange={event =>
-                        change(row, secondaryField.update(rule, event.target.value))
-                      }
-                    />
-                  )}
-                </TableCell>
-              )}
-              <OsCell
-                target={target}
-                os={os}
-                disabled={disabled}
-                onOsChange={destination => {
-                  onOrderChange(rows.map(row => row.rule));
-                  onMoveScope(
-                    row,
-                    destination,
-                    rows.slice(0, position).filter(row => row.os === destination).length
-                  );
-                }}
-              />
-              <TableCell className={controlCell}>
-                <RuleActions
-                  target={target}
-                  value={rule.action}
-                  options={permissionActions}
-                  disabled={disabled}
-                  onChange={action => change(row, { ...rule, action })}
-                />
-              </TableCell>
-              <TableCell className={controlCell}>
-                <RuleIconButton
-                  className={secondaryIcon}
-                  aria-label={`Delete ${target}`}
-                  tooltip={`Delete ${noun}`}
-                  disabled={disabled}
-                  onClick={() => {
-                    add.current?.focus();
-                    onOrderChange(rows.filter(item => item !== row).map(item => item.rule));
-                    onEdit?.(null);
-                    onChange(
-                      os,
-                      rulesFor(os).filter((_, i) => i !== osIndex)
-                    );
-                  }}
-                >
-                  <Trash2 aria-hidden="true" />
-                </RuleIconButton>
-              </TableCell>
-            </TableRow>
+              row={row}
+              position={position}
+              labelIndex={index}
+              name={name}
+              noun={noun}
+              patternPlaceholder={patternPlaceholder}
+              secondaryField={secondaryField}
+              disabled={disabled}
+              canReorder={!disabled && siblings.length > 1}
+              isDragging={dragPreview?.drag.row.rule === row.rule}
+              actions={rowActions}
+            />
           );
         })}
       </PermissionTable>
@@ -990,6 +1387,7 @@ export function PermissionPatternRulesTable<RuleType extends PatternRule>({
         <RuleDragOverlay
           drag={dragPreview.drag}
           offsetY={dragPreview.offsetY}
+          overlayRef={overlayRef}
           patternPlaceholder={patternPlaceholder}
           secondaryField={secondaryField}
         />

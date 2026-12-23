@@ -134,8 +134,9 @@ export function ModelCombobox({
   const showLabel = !isCompact && label;
   const selectedCollectsData =
     selectedModel?.showGatewayMetadata !== false && mayTrainOnYourPrompts(selectedModel);
+  const defersCatalog = onLoadModels !== undefined;
 
-  if (isLoading) {
+  if (isLoading && !defersCatalog) {
     if (isCompact) {
       return <Skeleton className={cn('h-9 w-40 pointer-coarse:min-h-11', className)} />;
     }
@@ -189,7 +190,7 @@ export function ModelCombobox({
     );
   }
 
-  if ((!models || models.length === 0) && !pinnedModel) {
+  if ((!models || models.length === 0) && !pinnedModel && !defersCatalog) {
     if (isCompact) {
       return (
         <Button
@@ -264,6 +265,9 @@ export function ModelCombobox({
             onSelect={handleSelectModel}
             searchPlaceholder={searchPlaceholder}
             noResultsText={noResultsText}
+            isLoading={isLoading}
+            emptyStateText={emptyStateText}
+            loadingText={loadingText}
           />
         </PopoverContent>
       </Popover>
@@ -324,6 +328,9 @@ export function ModelCombobox({
             onSelect={handleSelectModel}
             searchPlaceholder={searchPlaceholder}
             noResultsText={noResultsText}
+            isLoading={isLoading}
+            emptyStateText={emptyStateText}
+            loadingText={loadingText}
           />
         </PopoverContent>
       </Popover>
@@ -365,6 +372,9 @@ type ModelComboboxContentProps = {
   onSelect: (modelId: string) => void;
   searchPlaceholder: string;
   noResultsText: string;
+  isLoading?: boolean;
+  emptyStateText: string;
+  loadingText: string;
 };
 
 function ModelComboboxContent({
@@ -381,6 +391,9 @@ function ModelComboboxContent({
   onSelect,
   searchPlaceholder,
   noResultsText,
+  isLoading,
+  emptyStateText,
+  loadingText,
 }: ModelComboboxContentProps) {
   const listRef = useRef<HTMLDivElement>(null);
   const pendingStarFocusRef = useRef<string | null>(null);
@@ -491,9 +504,13 @@ function ModelComboboxContent({
       {favorites && favoritesError && (
         <FavoritesReadError message={favoritesError} onRetry={onRetryFavorites} />
       )}
-      {!showPinned && modelLayout.entries.length === 0 && (
+      {isLoading ? (
+        <div className="text-muted-foreground py-6 text-center text-sm">{loadingText}</div>
+      ) : models.length === 0 && !pinnedModel ? (
+        <div className="text-muted-foreground py-6 text-center text-sm">{emptyStateText}</div>
+      ) : !showPinned && modelLayout.entries.length === 0 ? (
         <div className="py-6 text-center text-sm">{noResultsText}</div>
-      )}
+      ) : null}
       <CommandList ref={listRef} className="max-h-64 overflow-auto">
         {pinnedModel && showPinned && (
           <PinnedModelOption

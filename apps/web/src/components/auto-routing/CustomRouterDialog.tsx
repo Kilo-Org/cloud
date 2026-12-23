@@ -122,13 +122,23 @@ export function CustomRouterDialog({ scope, organizationId, router, onClose, onS
     ],
     queryFn: () => fetchPlatformMeasurements(draft.baseRouter, organizationId),
   });
-  const measuredModels = measurementsQuery.data?.models.map(item => item.model) ?? [];
-  const measurementOptions: ModelOption[] = measuredModels.map(model => ({
-    id: model,
-    name: model,
-  }));
+  const measuredModels = useMemo(
+    () => measurementsQuery.data?.models.map(item => item.model) ?? [],
+    [measurementsQuery.data]
+  );
+  const measurementOptions = useMemo<ModelOption[]>(
+    () =>
+      measuredModels.map(model => ({
+        id: model,
+        name: model,
+      })),
+    [measuredModels]
+  );
 
-  const entryKeys = useMemo(() => new Set(draft.entries.map(customRouterEntryKey)), [draft]);
+  const entryKeys = useMemo(
+    () => new Set(draft.entries.map(customRouterEntryKey)),
+    [draft.entries]
+  );
   const modelOptions = useMemo<ModelOption[]>(
     () =>
       (modelsQuery.data?.data ?? [])

@@ -4761,6 +4761,13 @@ test('runtime publication shares one queue and waits for the STS slot without ch
 
 test('runtime publication keeps the environment, admission and exact-SHA contract STS verifies', () => {
   const publish = runtimePublish.jobs['publish-sts'];
+  // publish-runtime.ts and prepare-runtime-deploy.ts both run linux/amd64 containers without
+  // QEMU, so pin both jobs to native x86_64 runners.
+  assert.equal(publish['runs-on'], 'blacksmith-8vcpu-ubuntu-2404');
+  assert.equal(
+    workflow('deploy-cloud-agent-next').jobs.deploy['runs-on'],
+    'blacksmith-2vcpu-ubuntu-2404'
+  );
   // STS verifies the GitHub environment at mint time; a mismatch is refused.
   assert.equal(publish.environment, 'cloud-agent-runtime-publication');
   assert.equal(publish.needs, 'admit');

@@ -737,7 +737,8 @@ grant ([GitHub App installation tokens](#github-app-installation-tokens)); it de
 so a policy without it requests nothing. No policy may name a minting credential
 (`CLOUDFLARE_MINTING_TOKEN`, `KILOCODE_MAINTAINER_APP_PRIVATE_KEY`,
 `KWF_READONLY_APP_PRIVATE_KEY`, `KWF_PUBLISHER_APP_PRIVATE_KEY`,
-`KILOCODE_RELEASE_COMMITTER_APP_PRIVATE_KEY`) in `secrets`, whatever its
+`KILOCODE_RELEASE_COMMITTER_APP_PRIVATE_KEY`, `KILO_ENV_SYNC_APP_PRIVATE_KEY`,
+`KILO_KWF_GH_RUNNER_APP_PRIVATE_KEY`) in `secrets`, whatever its
 identity.
 
 ```yaml
@@ -1412,8 +1413,10 @@ grants. A Vercel production deployment presents its exchanged Vercel identity in
 the same kind of token under a read-only grant. STS reads the App private key from
 `/ci/minting/KILOCODE_MAINTAINER_APP_PRIVATE_KEY` as the `minting` identity (the read-only KWF
 App's from `/ci/minting/KWF_READONLY_APP_PRIVATE_KEY`, the KWF publisher App's from
-`/ci/minting/KWF_PUBLISHER_APP_PRIVATE_KEY`, and the kilocode release-committer App's from
-`/ci/minting/KILOCODE_RELEASE_COMMITTER_APP_PRIVATE_KEY`, each key signing only its own App's JWT), signs the RS256 App
+`/ci/minting/KWF_PUBLISHER_APP_PRIVATE_KEY`, the kilocode release-committer App's from
+`/ci/minting/KILOCODE_RELEASE_COMMITTER_APP_PRIVATE_KEY`, the `kilo-env-sync` App's from
+`/ci/minting/KILO_ENV_SYNC_APP_PRIVATE_KEY`, and the `kilo-kwf-gh-runner` App's from
+`/ci/minting/KILO_KWF_GH_RUNNER_APP_PRIVATE_KEY`, each key signing only its own App's JWT), signs the RS256 App
 JWT itself (GitHub allows at most 10 minutes), resolves the App's installation id from a cache in
 the object's DO KV storage (kept up to 24h under `(owner, slug, clientId, keyThumbprint)`), and
 calls `POST /app/installations/<id>/access_tokens` with the grant's exact
@@ -1451,8 +1454,11 @@ Rules the loader enforces:
   `organization_secrets`, `administration`, `environments`, `members`, `organization_administration`,
   `organization_custom_org_roles`, `organization_custom_roles`, `organization_self_hosted_runners`,
   `organization_user_blocking`, `keys` or `gpg_keys` fails the load: it can mint or grant a
-  credential that outlives the token.
-- `maxPerHour` is at most 12 for a GitHub job, 60 for a read-only Vercel or GCP grant, and 240
+  credential that outlives the token (with the sole pinned exception of `kwf-webhook` on
+  `kilo-kwf-gh-runner`, restricted to `Kilo-Org/cloud` with `actions` and
+  `organization_self_hosted_runners` only and zero repo `administration: write`).
+- `maxPerHour` is at most 12 for a GitHub job, 60 for a read-only Vercel or GCP grant, 120 for the
+  pinned production `kwf-webhook` GCP workload on `kilo-kwf-gh-runner`, and 240
   for the pinned production `gcp-oidc` KWF workloads (`kwf-fixer` and `kwf-fixer-launcher` on
   `kwf-readonly`, and `kwf-publisher` on `kwf-publisher`, each enforced by both loader and Durable
   Object on its exact service account and subject); `maxPerRun` is at most 64. Without `maxPerRun`, the workload's mints in the last hour count. Under `maxPerRun`, each other run attempt counts once against `maxPerHour`
@@ -1506,8 +1512,10 @@ Setup and deploy order (automated in `.github/workflows/deploy-production.yml`):
    the same value as `/shared/KILOCODE_MAINTAINER_APP_KEY`, which stays until step 6. Likewise
    store the read-only KWF App's PEM key at `/ci/minting/KWF_READONLY_APP_PRIVATE_KEY`, the
    KWF publisher App's PEM key at `/ci/minting/KWF_PUBLISHER_APP_PRIVATE_KEY`, the kilocode
-   release-committer App's PEM key at `/ci/minting/KILOCODE_RELEASE_COMMITTER_APP_PRIVATE_KEY`, and
-   the dedicated `kilo-env-sync` App's PEM key at `/ci/minting/KILO_ENV_SYNC_APP_PRIVATE_KEY`,
+   release-committer App's PEM key at `/ci/minting/KILOCODE_RELEASE_COMMITTER_APP_PRIVATE_KEY`,
+   the dedicated `kilo-env-sync` App's PEM key at `/ci/minting/KILO_ENV_SYNC_APP_PRIVATE_KEY`, and
+   the dedicated `kilo-kwf-gh-runner` App's PEM key at
+   `/ci/minting/KILO_KWF_GH_RUNNER_APP_PRIVATE_KEY`,
    readable by the
    `minting` identity alone; rotating any App key is replacing its `/ci/minting` value, and no
    policy may name any of them as a bundle secret.
@@ -2721,8 +2729,9 @@ other tenant of a shared zone can route, resolve or firewall-exempt traffic for 
 Production `STS_ISSUER` names that origin on STS and every receiver accepts that one issuer alone
 (`test/repo/issuer-defaults.test.ts` pins those manifests). The deployment watch monitors the
 dedicated zone: it refuses an intercepting route, a stray DNS record or an unproxied
-`A`/`AAAA`/`CNAME` record there (the apex `NS`/`SOA` records, which can never be proxied, are the
-one exception), and a WAF `skip`/`allow` rule there.
+`A`/`AAAA`/`CNAME` record there (the apex `NS`/`SOA` records and the allowlisted apex `CAA`
+records `0 issue "letsencrypt.org"` and `0 issue "pki.goog"`, which can never be proxied, are the
+only exceptions), and a WAF `skip`/`allow` rule there.
 
 Changing `STS_ISSUER` also changes the manager login issuer (`STS_ISSUER` + `/manager-auth`), so
 update the Issuer on every Infisical JWT Auth identity (refresher, minting, crud, dev-crud) right

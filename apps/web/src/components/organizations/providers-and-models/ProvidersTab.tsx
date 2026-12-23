@@ -90,7 +90,7 @@ export function ProvidersTab({
         <p>
           {scope === 'organization'
             ? 'Enable which providers organization members can use. A group policy in "Specific models and providers" mode gives its own members the providers it selects.'
-            : 'Grant models offered by enabled providers through this policy.'}
+            : 'An enabled provider grants every model it offers, including models the organization disabled.'}
         </p>
         <ListPrivacyDescription list="providers" />
         {filteredProviderRows.some(row => row.byokOnly) ? (

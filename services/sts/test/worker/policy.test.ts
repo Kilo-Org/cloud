@@ -2947,7 +2947,18 @@ describe('the shipped KWF security workload policies', () => {
       ],
       audiences: [],
       scopes: [],
-      dynamic: [],
+      dynamic: [
+        {
+          grant: 'github-app-token',
+          installation: 'kilo-kwf-gh-runner',
+          repositories: ['Kilo-Org/cloud'],
+          permissions: {
+            actions: 'write',
+            organization_self_hosted_runners: 'write',
+          },
+          maxPerHour: 120,
+        },
+      ],
       environmentGrants: {},
     });
     expect(policyIndex.get('development', 'kwf-webhook')).toBeNull();

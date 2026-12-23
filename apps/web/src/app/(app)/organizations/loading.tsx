@@ -10,7 +10,7 @@ export default function OrganizationsLoading() {
           Loading organizations…
         </span>
 
-        <OrganizationsPageHeader action={<Skeleton className="h-11 w-full sm:w-40" />} />
+        <OrganizationsPageHeader action={<Skeleton className="h-11 w-40 max-w-full" />} />
 
         <div
           className="bg-surface-raised border-border divide-y divide-border rounded-xl border"
@@ -19,9 +19,9 @@ export default function OrganizationsLoading() {
           {Array.from({ length: 3 }, (_, index) => (
             <div
               key={index}
-              className="flex min-w-0 flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-5 sm:py-4"
+              className="flex min-w-0 items-center justify-between gap-3 p-4 sm:gap-4 sm:px-5 sm:py-4"
             >
-              <div className="flex min-w-0 flex-1 items-start gap-3 sm:items-center">
+              <div className="flex min-w-0 flex-1 items-center gap-3">
                 <Skeleton className="size-10 shrink-0 rounded-lg" />
                 <div className="flex min-w-0 flex-1 flex-col gap-2">
                   <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -34,7 +34,10 @@ export default function OrganizationsLoading() {
                   </div>
                 </div>
               </div>
-              <Skeleton className="h-11 w-32 shrink-0 self-start rounded-md sm:self-center" />
+              <div className="flex min-h-11 shrink-0 items-center">
+                <Skeleton className="size-4 rounded-sm sm:hidden" />
+                <Skeleton className="hidden h-11 w-32 rounded-md sm:block" />
+              </div>
             </div>
           ))}
         </div>

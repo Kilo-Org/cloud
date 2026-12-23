@@ -79,11 +79,11 @@ function ensurePreRuntimeOwnerLoaded(): Promise<string | null> {
   if (preRuntimeLoad !== null) {
     return preRuntimeLoad;
   }
+  if (!isProtectedDataAvailable()) {
+    return Promise.resolve(null);
+  }
   const load: Promise<string | null> = (async () => {
     try {
-      if (!isProtectedDataAvailable()) {
-        return null;
-      }
       // Loaded lazily: expo-secure-store binds a native module that throws at
       // load time in pure unit tests and builds without the keychain module.
       const SecureStore = await import('expo-secure-store');

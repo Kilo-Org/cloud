@@ -220,4 +220,20 @@ describe('SSH rehydration ownership races and clear barrier serialization', () =
     expect(store.sessionById('user-c-app')?.phase).toEqual({ kind: 'connected' });
     expect(store.sessionsRehydrated()).toBe(false);
   });
+
+  it('does not pin pre-runtime owner lookup when called while protected data is unavailable', async () => {
+    state.secureStore.set(SSH_SESSION_OWNER_KEY, 'user-a');
+    const { setProtectedDataAvailable } = await import('@/lib/protected-data');
+    const { readPreRuntimeSshSessionOwner } = await import('./owner');
+
+    setProtectedDataAvailable(false);
+    try {
+      expect(await readPreRuntimeSshSessionOwner()).toBeNull();
+
+      setProtectedDataAvailable(true);
+      expect(await readPreRuntimeSshSessionOwner()).toBe('user-a');
+    } finally {
+      setProtectedDataAvailable(true);
+    }
+  });
 });

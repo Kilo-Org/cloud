@@ -484,7 +484,7 @@ async function getOwnerEmailsForOrg(organizationId: string): Promise<string[]> {
   return activeRecipients.map(o => o.email);
 }
 
-function handleSubscriptionUpdatedNonEssential(meta: SubscriptionMetadata, seats: number) {
+export function handleSubscriptionUpdatedNonEssential(meta: SubscriptionMetadata, seats: number) {
   if (IS_IN_AUTOMATED_TEST) {
     return;
   }
@@ -512,14 +512,14 @@ function handleSubscriptionUpdatedNonEssential(meta: SubscriptionMetadata, seats
       } catch (emailError) {
         captureException(emailError, {
           tags: { source: 'subscription_renewed_email' },
-          extra: { email, organizationId: meta.organizationId },
+          extra: { organizationId: meta.organizationId },
         });
       }
     }
   });
 }
 
-function handleSubscriptionEndedNonEssential(meta: SubscriptionMetadata) {
+export function handleSubscriptionEndedNonEssential(meta: SubscriptionMetadata) {
   if (IS_IN_AUTOMATED_TEST) {
     return;
   }
@@ -545,14 +545,14 @@ function handleSubscriptionEndedNonEssential(meta: SubscriptionMetadata) {
       } catch (emailError) {
         captureException(emailError, {
           tags: { source: 'subscription_cancelled_email' },
-          extra: { email, organizationId: meta.organizationId },
+          extra: { organizationId: meta.organizationId },
         });
       }
     }
   });
 }
 
-function handleSubscriptionCreatedNonEssential(meta: SubscriptionMetadata) {
+export function handleSubscriptionCreatedNonEssential(meta: SubscriptionMetadata) {
   if (IS_IN_AUTOMATED_TEST) {
     return;
   }
@@ -578,7 +578,7 @@ function handleSubscriptionCreatedNonEssential(meta: SubscriptionMetadata) {
     } catch (emailError) {
       captureException(emailError, {
         tags: { source: 'subscription_created_email' },
-        extra: { email: user.google_user_email, organizationId: meta.organizationId },
+        extra: { organizationId: meta.organizationId },
       });
     }
   });

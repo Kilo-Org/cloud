@@ -105,7 +105,7 @@ export function DataExportsContent() {
   useEffect(() => {
     const queryString = searchParams.toString();
     const pendingNavigationQueries = pendingNavigationQueriesRef.current;
-    const pendingIndex = pendingNavigationQueries.lastIndexOf(queryString);
+    const pendingIndex = pendingNavigationQueries.indexOf(queryString);
     if (pendingIndex !== -1) {
       pendingNavigationQueries.splice(0, pendingIndex + 1);
       return;

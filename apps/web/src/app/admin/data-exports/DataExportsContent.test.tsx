@@ -44,10 +44,10 @@ const mockListInputs: Array<{
   search?: string;
 }> = [];
 
-let mockClampPageMax = 4;
+let mockTotalPages = 4;
 
-function clampPage(page: number) {
-  return Math.min(page, mockClampPageMax);
+function normalizePage(page: number) {
+  return mockTotalPages === 0 || page > mockTotalPages ? 1 : page;
 }
 
 jest.mock('next/navigation', () => ({
@@ -91,7 +91,7 @@ jest.mock('@tanstack/react-query', () => ({
       data: {
         rows: [],
         asOf: undefined,
-        pagination: { page: clampPage(input.page), total: 100, totalPages: 4 },
+        pagination: { page: normalizePage(input.page), total: 100, totalPages: mockTotalPages },
       },
       isLoading: false,
       isFetching: false,
@@ -275,7 +275,7 @@ describe('DataExportsContent', () => {
     mockPush.mockClear();
     mockReplace.mockClear();
     mockListInputs.length = 0;
-    mockClampPageMax = 4;
+    mockTotalPages = 4;
     const { createRoot } = await import('react-dom/client');
     const { DataExportsContent } = await import('./DataExportsContent');
     Content = DataExportsContent;
@@ -362,15 +362,32 @@ describe('DataExportsContent', () => {
   it('normalizes a server-clamped page in local state and the URL without locking controls', async () => {
     await renderWithSearchParams(new URLSearchParams('page=5&tab=audit'));
 
-    expect(lastListInput()?.page).toBe(4);
+    expect(lastListInput()?.page).toBe(1);
     const replacedUrl = mockReplace.mock.calls.at(-1)?.[0];
     if (!replacedUrl) throw new Error('No replace recorded');
     const replacedParams = new URL(replacedUrl, 'https://example.test').searchParams;
-    expect(replacedParams.get('page')).toBe('4');
+    expect(replacedParams.has('page')).toBe(false);
     expect(replacedParams.get('tab')).toBe('audit');
     expect(dom.container.querySelector<HTMLInputElement>('#data-export-search')?.disabled).toBe(
       false
     );
+  });
+
+  it('keeps a duplicate pending query string recognized in FIFO order', async () => {
+    await submitSearch('first');
+    await submitSearch('second');
+    await submitSearch('first');
+
+    expect(lastListInput()?.search).toBe('first');
+
+    await renderWithSearchParams(new URLSearchParams('q=first'));
+    expect(lastListInput()?.search).toBe('first');
+
+    await renderWithSearchParams(new URLSearchParams('q=second'));
+    expect(lastListInput()?.search).toBe('first');
+
+    await renderWithSearchParams(new URLSearchParams('q=first'));
+    expect(lastListInput()?.search).toBe('first');
   });
 
   it('pushes a reverted filter even when it matches unsettled search params', async () => {
@@ -416,26 +433,26 @@ describe('DataExportsContent', () => {
   });
 
   it('normalizes a clamped page even while a higher page navigation is in flight', async () => {
-    mockClampPageMax = 3;
     await renderWithSearchParams(new URLSearchParams('page=3&tab=audit'));
 
     const nextButton = [...dom.container.querySelectorAll('button')].find(
       button => button.textContent === 'Next'
     );
     if (!nextButton) throw new Error('Next button missing');
+    mockTotalPages = 3;
     await act(async () => {
       nextButton.dispatchEvent(new Event('click', { bubbles: true }));
       await Promise.resolve();
     });
 
-    expect(lastListInput()?.page).toBe(3);
+    expect(lastListInput()?.page).toBe(1);
     const replacedUrl = mockReplace.mock.calls.at(-1)?.[0];
     if (!replacedUrl) throw new Error('No replace recorded');
     const replacedParams = new URL(replacedUrl, 'https://example.test').searchParams;
-    expect(replacedParams.get('page')).toBe('3');
+    expect(replacedParams.has('page')).toBe(false);
     expect(replacedParams.get('tab')).toBe('audit');
 
     await renderWithSearchParams(new URLSearchParams('page=4&tab=audit'));
-    expect(lastListInput()?.page).toBe(3);
+    expect(lastListInput()?.page).toBe(1);
   });
 });

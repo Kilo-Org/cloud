@@ -34,6 +34,9 @@ vi.mock('@kilocode/db/client', async importOriginal => {
         select: () => ({
           from: () => ({
             where: () => ({}),
+            innerJoin: () => ({
+              where: () => ({}),
+            }),
             leftJoin: () => ({
               innerJoin: () => ({
                 where: () => ({
@@ -168,6 +171,8 @@ function activeRow(expiresInMs?: number, owner: TestOwner = { type: 'user', id: 
     credential: credential(expiresInMs, owner),
     integrationId: 'integration-1',
     integrationStatus: 'active',
+    suspendedAt: null,
+    authInvalidAt: null,
     installationId: '123e4567-e89b-12d3-a456-426614174020',
     accountId: '123e4567-e89b-12d3-a456-426614174020',
     accountLogin: 'acme',
@@ -207,6 +212,8 @@ describe('BitbucketAuthorizationService', () => {
     expect(query.sql).toContain('"kilocode_users"."blocked_at" is null');
     expect(query.sql).toContain('"kilocode_users"."blocked_reason" is null');
     expect(query.sql).toContain('"organization_memberships"');
+    expect(query.sql).toContain('inner join "organizations"');
+    expect(query.sql).toContain('"organizations"."deleted_at" is null');
     expect(query.params).toContain('member-1');
     expect(query.params).toContain('123e4567-e89b-12d3-a456-426614174030');
   });
@@ -227,6 +234,7 @@ describe('BitbucketAuthorizationService', () => {
     const query = buildBitbucketAuthorizationQuery(db, { userId: 'user-1' }).toSQL();
 
     expect(query.sql).not.toContain('"organization_memberships"');
+    expect(query.sql).not.toContain('"organizations"');
     expect(query.sql).not.toContain('"kilocode_users"."is_admin"');
     expect(query.sql).toContain('"platform_integrations"."owned_by_user_id" =');
     expect(query.sql).toContain('"platform_integrations"."owned_by_organization_id" is null');
@@ -264,6 +272,17 @@ describe('BitbucketAuthorizationService', () => {
         revocation_reason: 'refresh_token_rejected',
       },
     };
+
+    await expect(service().getAuthorization({ userId: 'user-1' })).resolves.toEqual({
+      status: 'reconnect_required',
+    });
+  });
+
+  it.each([
+    ['suspended', { suspendedAt: '2026-06-24T09:30:00.000Z' }],
+    ['auth invalid', { authInvalidAt: '2026-06-24T09:30:00.000Z' }],
+  ])('refuses an integration marked %s', async (_label, overrides) => {
+    database.row = { ...activeRow(), ...overrides };
 
     await expect(service().getAuthorization({ userId: 'user-1' })).resolves.toEqual({
       status: 'reconnect_required',

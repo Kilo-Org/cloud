@@ -78,6 +78,7 @@ function candidate(
     accountId: workspaceUuid,
     accountLogin: 'acme',
     authInvalidAt: null,
+    suspendedAt: null,
     createdByUserId: 'member-1',
     workflowGrantId: null,
     workflowGrantSubjectId: null,
@@ -180,6 +181,8 @@ describe('BitbucketWorkspaceAccessTokenAuthorizationService', () => {
     expect(query.sql).toContain(
       '"platform_access_token_credentials"."platform_integration_id" = "platform_integrations"."id"'
     );
+    expect(query.sql).toContain('inner join "organizations"');
+    expect(query.sql).toContain('"organizations"."deleted_at" is null');
     expect(query.sql).toContain('"platform_access_token_credentials"."expires_at"');
     expect(query.sql).toContain('inner join "kilocode_users"');
     expect(query.sql).toContain('exists (select');
@@ -216,6 +219,11 @@ describe('BitbucketWorkspaceAccessTokenAuthorizationService', () => {
     ).toSQL();
     expect(generationQuery.sql).toContain('from "platform_access_token_credentials"');
     expect(generationQuery.sql).toContain('inner join "platform_integrations"');
+    expect(generationQuery.sql).toContain('inner join "organizations"');
+    expect(generationQuery.sql).toContain('"organizations"."deleted_at" is null');
+    expect(generationQuery.sql).toContain('"platform_integrations"."integration_status" =');
+    expect(generationQuery.sql).toContain('"platform_integrations"."suspended_at" is null');
+    expect(generationQuery.sql).toContain('"platform_integrations"."auth_invalid_at" is null');
     expect(generationQuery.sql).toContain('"platform_integrations"."owned_by_organization_id" =');
     expect(generationQuery.sql).not.toContain(
       '"platform_access_token_credentials"."owned_by_organization_id"'
@@ -280,15 +288,50 @@ describe('BitbucketWorkspaceAccessTokenAuthorizationService', () => {
     ).toSQL();
 
     expect(query.sql).toContain('update "platform_access_token_credentials"');
-    expect(query.sql).not.toContain('"owned_by_organization_id"');
+    expect(query.sql).not.toContain(
+      '"platform_access_token_credentials"."owned_by_organization_id"'
+    );
+    expect(query.sql).toContain('exists (select');
+    expect(query.sql).toContain('inner join "organizations"');
+    expect(query.sql).toContain('"organizations"."deleted_at" is null');
+    expect(query.sql).toContain('"platform_integrations"."owned_by_organization_id" =');
+    expect(query.sql).toContain('"platform_integrations"."integration_status" =');
+    expect(query.sql).toContain('"platform_integrations"."suspended_at" is null');
+    expect(query.sql).toContain('"platform_integrations"."auth_invalid_at" is null');
     expect(query.sql).toContain('"platform_integration_id" =');
     expect(query.sql).toContain('"credential_version" =');
     expect(query.sql).toContain('"last_used_at" is null');
     expect(query.sql).toContain('"last_used_at" <');
     expect(query.params).toEqual(
-      expect.arrayContaining([integrationId, credentialId, 3, now.toISOString()])
+      expect.arrayContaining([organizationId, integrationId, credentialId, 3, now.toISOString()])
     );
-    expect(query.params).not.toContain(organizationId);
+  });
+
+  it('refuses soft-deleted organizations across authorization, generation fence, and markUsed', async () => {
+    const db = getWorkerDb('postgres://query-builder');
+    const authorizationFence = fence(candidate());
+
+    for (const query of [
+      buildBitbucketWorkspaceAccessTokenAuthorizationQuery(db, {
+        userId: 'member-1',
+        organizationId,
+      }).toSQL(),
+      buildBitbucketWorkspaceAccessTokenCredentialGenerationQuery(db, authorizationFence).toSQL(),
+      buildBitbucketWorkspaceAccessTokenMarkUsedQuery(
+        db,
+        authorizationFence,
+        now.toISOString()
+      ).toSQL(),
+    ]) {
+      expect(query.sql).toContain('inner join "organizations"');
+      expect(query.sql).toContain('"organizations"."deleted_at" is null');
+    }
+
+    const store = new StatefulAuthorizationStore(null);
+    await expect(
+      service(store).getAuthorization({ userId: 'member-1', orgId: organizationId })
+    ).resolves.toEqual({ status: 'not_connected' });
+    expect(store.used).toEqual([]);
   });
 
   it.each([undefined, '', 'not-an-organization-id'])(
@@ -497,6 +540,7 @@ describe('BitbucketWorkspaceAccessTokenAuthorizationService', () => {
     { providerScopes: ['repository:write', 'account'] },
     { providerVerifiedAt: 'not-a-timestamp' },
     { authInvalidAt: '2026-06-24T09:30:00.000Z' },
+    { suspendedAt: '2026-06-24T09:30:00.000Z' },
     { integrationStatus: 'suspended' },
     { ownedByUserId: 'user-1' },
   ])('fails closed for an unverified or inactive candidate %#', async overrides => {

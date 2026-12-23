@@ -1,12 +1,17 @@
 import { getWorkerDb } from '@kilocode/db/client';
-import { platform_integrations, platform_oauth_credentials } from '@kilocode/db/schema';
+import {
+  organization_memberships,
+  organizations,
+  platform_integrations,
+  platform_oauth_credentials,
+} from '@kilocode/db/schema';
 import {
   GITLAB_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
   GitLabOAuthCredentialRowSchema,
   buildGitLabOAuthCredentialAad,
 } from '@kilocode/worker-utils/gitlab-credential';
 import { normalizeGitLabInstanceUrl } from '@kilocode/worker-utils/gitlab-url';
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, exists, isNotNull, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import {
   GitLabCredentialCrypto,
@@ -133,6 +138,126 @@ function ownsParent(
     : row.ownedByUserId === input.owner.id && row.ownedByOrganizationId === null;
 }
 
+export function buildGitLabOAuthRefreshRowQuery(
+  db: WorkerDb | WorkerTransaction,
+  input: Pick<RefreshInput, 'actor' | 'owner' | 'parent'>
+) {
+  return db
+    .select({
+      credential: platform_oauth_credentials,
+      integrationId: platform_integrations.id,
+      platform: platform_integrations.platform,
+      integrationType: platform_integrations.integration_type,
+      integrationStatus: platform_integrations.integration_status,
+      suspendedAt: platform_integrations.suspended_at,
+      authInvalidAt: platform_integrations.auth_invalid_at,
+      ownedByUserId: platform_integrations.owned_by_user_id,
+      ownedByOrganizationId: platform_integrations.owned_by_organization_id,
+      organizationId: organizations.id,
+      organizationDeletedAt: organizations.deleted_at,
+      membershipId: organization_memberships.id,
+      accountId: platform_integrations.platform_account_id,
+      accountLogin: platform_integrations.platform_account_login,
+      metadata: platform_integrations.metadata,
+    })
+    .from(platform_integrations)
+    .innerJoin(
+      platform_oauth_credentials,
+      eq(platform_oauth_credentials.platform_integration_id, platform_integrations.id)
+    )
+    .leftJoin(organizations, eq(organizations.id, platform_integrations.owned_by_organization_id))
+    .leftJoin(
+      organization_memberships,
+      and(
+        eq(
+          organization_memberships.organization_id,
+          platform_integrations.owned_by_organization_id
+        ),
+        eq(organization_memberships.kilo_user_id, input.actor.userId)
+      )
+    )
+    .where(
+      and(
+        eq(platform_integrations.id, input.parent.integrationId),
+        eq(platform_integrations.platform, 'gitlab'),
+        eq(platform_integrations.integration_type, 'oauth'),
+        eq(platform_integrations.integration_status, 'active'),
+        isNull(platform_integrations.suspended_at),
+        isNull(platform_integrations.auth_invalid_at),
+        input.owner.type === 'org'
+          ? and(
+              eq(platform_integrations.owned_by_organization_id, input.owner.id),
+              isNull(platform_integrations.owned_by_user_id),
+              isNotNull(organizations.id),
+              isNull(organizations.deleted_at),
+              isNotNull(organization_memberships.id)
+            )
+          : and(
+              eq(platform_integrations.owned_by_user_id, input.owner.id),
+              isNull(platform_integrations.owned_by_organization_id)
+            )
+      )
+    )
+    .limit(1);
+}
+
+export function buildLiveGitLabOAuthParentCondition(
+  db: WorkerDb | WorkerTransaction,
+  input: Pick<RefreshInput, 'actor' | 'owner' | 'parent'>
+) {
+  const baseConditions = [
+    eq(platform_integrations.id, input.parent.integrationId),
+    eq(platform_integrations.platform, 'gitlab'),
+    eq(platform_integrations.integration_type, 'oauth'),
+    eq(platform_integrations.integration_status, 'active'),
+    isNull(platform_integrations.suspended_at),
+    isNull(platform_integrations.auth_invalid_at),
+  ];
+
+  if (input.owner.type === 'org') {
+    return exists(
+      db
+        .select({ id: platform_integrations.id })
+        .from(platform_integrations)
+        .innerJoin(
+          organizations,
+          eq(organizations.id, platform_integrations.owned_by_organization_id)
+        )
+        .innerJoin(
+          organization_memberships,
+          and(
+            eq(
+              organization_memberships.organization_id,
+              platform_integrations.owned_by_organization_id
+            ),
+            eq(organization_memberships.kilo_user_id, input.actor.userId)
+          )
+        )
+        .where(
+          and(
+            ...baseConditions,
+            eq(platform_integrations.owned_by_organization_id, input.owner.id),
+            isNull(platform_integrations.owned_by_user_id),
+            isNull(organizations.deleted_at)
+          )
+        )
+    );
+  }
+
+  return exists(
+    db
+      .select({ id: platform_integrations.id })
+      .from(platform_integrations)
+      .where(
+        and(
+          ...baseConditions,
+          eq(platform_integrations.owned_by_user_id, input.owner.id),
+          isNull(platform_integrations.owned_by_organization_id)
+        )
+      )
+  );
+}
+
 export class GitLabOAuthCredentialRefresher implements GitLabOAuthCredentialRefresherContract {
   private crypto: GitLabCredentialCrypto;
 
@@ -213,26 +338,7 @@ export class GitLabOAuthCredentialRefresher implements GitLabOAuthCredentialRefr
     db: WorkerDb | WorkerTransaction,
     input: RefreshInput
   ): Promise<LoadedRefreshRow | null> {
-    const [loaded] = await db
-      .select({
-        credential: platform_oauth_credentials,
-        integrationId: platform_integrations.id,
-        platform: platform_integrations.platform,
-        integrationType: platform_integrations.integration_type,
-        integrationStatus: platform_integrations.integration_status,
-        ownedByUserId: platform_integrations.owned_by_user_id,
-        ownedByOrganizationId: platform_integrations.owned_by_organization_id,
-        accountId: platform_integrations.platform_account_id,
-        accountLogin: platform_integrations.platform_account_login,
-        metadata: platform_integrations.metadata,
-      })
-      .from(platform_integrations)
-      .innerJoin(
-        platform_oauth_credentials,
-        eq(platform_oauth_credentials.platform_integration_id, platform_integrations.id)
-      )
-      .where(eq(platform_integrations.id, input.parent.integrationId))
-      .limit(1);
+    const [loaded] = await buildGitLabOAuthRefreshRowQuery(db, input);
     if (!loaded) return null;
 
     const parsedCredential = GitLabOAuthCredentialRowSchema.safeParse(loaded.credential);
@@ -249,12 +355,18 @@ export class GitLabOAuthCredentialRefresher implements GitLabOAuthCredentialRefr
       loaded.platform !== 'gitlab' ||
       loaded.integrationType !== 'oauth' ||
       loaded.integrationStatus !== 'active' ||
+      loaded.suspendedAt !== null ||
+      loaded.authInvalidAt !== null ||
       credential.id !== input.credential.id ||
       loaded.integrationId !== credential.platform_integration_id ||
       loaded.accountId !== credential.provider_subject_id ||
       loaded.accountLogin !== credential.provider_subject_login ||
       credential.revoked_at !== null ||
-      !ownsParent(loaded, input)
+      !ownsParent(loaded, input) ||
+      (input.owner.type === 'org' &&
+        (loaded.organizationId !== input.owner.id ||
+          loaded.organizationDeletedAt !== null ||
+          loaded.membershipId === null))
     ) {
       return null;
     }
@@ -404,6 +516,8 @@ export class GitLabOAuthCredentialRefresher implements GitLabOAuthCredentialRefr
       return { status: 'current', credential };
     }
 
+    const liveParent = buildLiveGitLabOAuthParentCondition(tx, input);
+
     if (refreshed.status === 'invalid_grant') {
       await tx
         .update(platform_oauth_credentials)
@@ -415,7 +529,8 @@ export class GitLabOAuthCredentialRefresher implements GitLabOAuthCredentialRefr
           and(
             eq(platform_oauth_credentials.id, credential.id),
             eq(platform_oauth_credentials.credential_version, credential.credential_version),
-            isNull(platform_oauth_credentials.revoked_at)
+            isNull(platform_oauth_credentials.revoked_at),
+            liveParent
           )
         );
       return { status: 'reconnect_required' };
@@ -466,11 +581,15 @@ export class GitLabOAuthCredentialRefresher implements GitLabOAuthCredentialRefr
         and(
           eq(platform_oauth_credentials.id, credential.id),
           eq(platform_oauth_credentials.credential_version, credential.credential_version),
-          isNull(platform_oauth_credentials.revoked_at)
+          isNull(platform_oauth_credentials.revoked_at),
+          liveParent
         )
       )
       .returning({ id: platform_oauth_credentials.id });
-    if (!updated) return { status: 'temporarily_unavailable' };
+    if (!updated) {
+      const current = await this.loadRefreshRow(tx, input);
+      return current ? { status: 'temporarily_unavailable' } : { status: 'reconnect_required' };
+    }
 
     await tx
       .update(platform_integrations)
@@ -479,7 +598,7 @@ export class GitLabOAuthCredentialRefresher implements GitLabOAuthCredentialRefr
         scopes: refreshed.data.scope.split(/\s+/).filter(Boolean),
         updated_at: now.toISOString(),
       })
-      .where(eq(platform_integrations.id, loaded.integrationId));
+      .where(and(eq(platform_integrations.id, loaded.integrationId), liveParent));
     return {
       status: 'available',
       token: refreshed.data.access_token,

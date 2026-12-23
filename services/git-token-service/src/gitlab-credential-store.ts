@@ -3,11 +3,12 @@ import {
   agent_configs,
   kilocode_users,
   organization_memberships,
+  organizations,
   platform_access_token_credentials,
   platform_integrations,
   platform_oauth_credentials,
 } from '@kilocode/db/schema';
-import { and, eq, exists, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, eq, exists, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
 import {
   GITLAB_FORGE_GRANT_METADATA_KEY,
   hasGitLabForgeGrantKey,
@@ -135,11 +136,37 @@ export class DrizzleGitLabCredentialStore implements GitLabCredentialStore {
     };
   }
 
-  private oauthFenceConditions(fence: GitLabCredentialFence) {
+  private liveIntegrationCondition(db: WorkerDb, integrationId: string) {
+    return exists(
+      db
+        .select({ id: platform_integrations.id })
+        .from(platform_integrations)
+        .leftJoin(
+          organizations,
+          eq(platform_integrations.owned_by_organization_id, organizations.id)
+        )
+        .where(
+          and(
+            eq(platform_integrations.id, integrationId),
+            eq(platform_integrations.platform, 'gitlab'),
+            eq(platform_integrations.integration_status, 'active'),
+            isNull(platform_integrations.suspended_at),
+            isNull(platform_integrations.auth_invalid_at),
+            or(
+              isNull(platform_integrations.owned_by_organization_id),
+              and(isNotNull(organizations.id), isNull(organizations.deleted_at))
+            )
+          )
+        )
+    );
+  }
+
+  private oauthFenceConditions(db: WorkerDb, fence: GitLabCredentialFence) {
     return [
       eq(platform_oauth_credentials.id, fence.credentialId),
       eq(platform_oauth_credentials.platform_integration_id, fence.integrationId),
       eq(platform_oauth_credentials.credential_version, fence.credentialVersion),
+      this.liveIntegrationCondition(db, fence.integrationId),
     ];
   }
 
@@ -181,6 +208,8 @@ export class DrizzleGitLabCredentialStore implements GitLabCredentialStore {
                 eq(platform_integrations.id, fence.integrationId),
                 eq(platform_integrations.platform, 'gitlab'),
                 eq(platform_integrations.integration_status, 'active'),
+                isNull(platform_integrations.suspended_at),
+                isNull(platform_integrations.auth_invalid_at),
                 eq(platform_integrations.platform_account_id, binding.provider_account_id),
                 sql`${platform_integrations.metadata}->${GITLAB_FORGE_GRANT_METADATA_KEY}::text->>'grant_id' = ${binding.grant_id}`,
                 orgId === null
@@ -202,10 +231,15 @@ export class DrizzleGitLabCredentialStore implements GitLabCredentialStore {
             db
               .select({ id: organization_memberships.id })
               .from(organization_memberships)
+              .innerJoin(
+                organizations,
+                eq(organizations.id, organization_memberships.organization_id)
+              )
               .where(
                 and(
                   eq(organization_memberships.organization_id, orgId),
-                  eq(organization_memberships.kilo_user_id, binding.subject_user_id)
+                  eq(organization_memberships.kilo_user_id, binding.subject_user_id),
+                  isNull(organizations.deleted_at)
                 )
               )
           )
@@ -233,6 +267,8 @@ export class DrizzleGitLabCredentialStore implements GitLabCredentialStore {
                 eq(platform_integrations.id, fence.integrationId),
                 eq(platform_integrations.platform, 'gitlab'),
                 eq(platform_integrations.integration_status, 'active'),
+                isNull(platform_integrations.suspended_at),
+                isNull(platform_integrations.auth_invalid_at),
                 sql`NOT (COALESCE(${platform_integrations.metadata}, '{}'::jsonb) ? ${GITLAB_FORGE_GRANT_METADATA_KEY})`,
                 unenrolled.ownerOrgId === null
                   ? eq(platform_integrations.owned_by_user_id, unenrolled.ownerUserId ?? '')
@@ -257,6 +293,21 @@ export class DrizzleGitLabCredentialStore implements GitLabCredentialStore {
             )
         )
       );
+      if (unenrolled.ownerOrgId !== null) {
+        conditions.push(
+          exists(
+            db
+              .select({ id: organizations.id })
+              .from(organizations)
+              .where(
+                and(eq(organizations.id, unenrolled.ownerOrgId), isNull(organizations.deleted_at))
+              )
+          )
+        );
+      }
+    }
+    if (!workflow && !unenrolled) {
+      conditions.push(this.liveIntegrationCondition(db, fence.integrationId));
     }
     return conditions;
   }
@@ -267,7 +318,7 @@ export class DrizzleGitLabCredentialStore implements GitLabCredentialStore {
       const rows = await db
         .select({ id: platform_oauth_credentials.id })
         .from(platform_oauth_credentials)
-        .where(and(...this.oauthFenceConditions(fence)))
+        .where(and(...this.oauthFenceConditions(db, fence)))
         .limit(1);
       return rows.length === 1;
     }
@@ -282,7 +333,7 @@ export class DrizzleGitLabCredentialStore implements GitLabCredentialStore {
   async markUsed(fence: GitLabCredentialFence, at: string, staleBefore?: string): Promise<boolean> {
     const db = this.getDb();
     if (fence.credentialTable === 'oauth') {
-      const conditions = this.oauthFenceConditions(fence);
+      const conditions = this.oauthFenceConditions(db, fence);
       if (staleBefore !== undefined) {
         conditions.push(
           or(

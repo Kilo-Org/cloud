@@ -4,6 +4,7 @@ import { getWorkerDb } from '@kilocode/db/client';
 import {
   kilocode_users,
   organization_memberships,
+  organizations,
   platform_integrations,
   platform_oauth_credentials,
 } from '@kilocode/db/schema';
@@ -149,10 +150,12 @@ export function buildBitbucketAuthorizationQuery(
         db
           .select({ id: organization_memberships.id })
           .from(organization_memberships)
+          .innerJoin(organizations, eq(organizations.id, organization_memberships.organization_id))
           .where(
             and(
               eq(organization_memberships.organization_id, owner.orgId),
-              eq(organization_memberships.kilo_user_id, owner.userId)
+              eq(organization_memberships.kilo_user_id, owner.userId),
+              isNull(organizations.deleted_at)
             )
           )
       )
@@ -163,6 +166,8 @@ export function buildBitbucketAuthorizationQuery(
       credential: platform_oauth_credentials,
       integrationId: platform_integrations.id,
       integrationStatus: platform_integrations.integration_status,
+      suspendedAt: platform_integrations.suspended_at,
+      authInvalidAt: platform_integrations.auth_invalid_at,
       installationId: platform_integrations.platform_installation_id,
       accountId: platform_integrations.platform_account_id,
       accountLogin: platform_integrations.platform_account_login,
@@ -272,6 +277,8 @@ export class BitbucketAuthorizationService {
     }
     if (
       row.integrationStatus !== 'active' ||
+      row.suspendedAt != null ||
+      row.authInvalidAt != null ||
       metadata.data.state !== 'active' ||
       row.installationId !== metadata.data.workspace.uuid ||
       row.accountId !== metadata.data.workspace.uuid ||

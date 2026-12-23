@@ -1241,6 +1241,44 @@ process.stdout.write(JSON.stringify(event));`;
     expect(controlled.properties.$el_text).toBe('Open https://app.kilo.ai/profile?x=1)');
   });
 
+  it('redacts plain email addresses from autocapture text and attributes', () => {
+    const canaryEmail = 'canary.person@example.invalid';
+
+    const event = sanitizePostHogEvent({
+      uuid: 'test-event',
+      event: '$autocapture',
+      properties: {
+        $el_text: `Signed in as ${canaryEmail}, welcome back!`,
+        $elements_chain: `span:text="${canaryEmail}"`,
+        attr__title: `Account: ${canaryEmail}`,
+        $elements: [
+          {
+            tag_name: 'span',
+            $el_text: `Signed in as ${canaryEmail}, welcome back!`,
+            attr__title: `Account: ${canaryEmail}`,
+            attributes: {
+              attr__title: `Account: ${canaryEmail}`,
+              'attr__aria-label': `Signed in as ${canaryEmail}`,
+            },
+          },
+        ],
+      },
+    });
+
+    expect(JSON.stringify(event)).not.toContain(canaryEmail);
+    expect(event.properties.$el_text).toBe('Signed in as [redacted-email], welcome back!');
+    expect(event.properties.$elements_chain).toBe('span:text="[redacted-email]"');
+    expect(event.properties.attr__title).toBe('Account: [redacted-email]');
+    expect(event.properties.$elements[0].$el_text).toBe(
+      'Signed in as [redacted-email], welcome back!'
+    );
+    expect(event.properties.$elements[0].attr__title).toBe('Account: [redacted-email]');
+    expect(event.properties.$elements[0].attributes.attr__title).toBe('Account: [redacted-email]');
+    expect(event.properties.$elements[0].attributes['attr__aria-label']).toBe(
+      'Signed in as [redacted-email]'
+    );
+  });
+
   it('returns unchanged events without mutating them', () => {
     const event = {
       uuid: 'test-event',

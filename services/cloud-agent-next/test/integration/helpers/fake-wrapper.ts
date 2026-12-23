@@ -28,6 +28,7 @@ import {
   WRAPPER_VERSION_HEADER,
 } from '../../../src/shared/control-plane-runtime-contract.js';
 import { SELF } from 'cloudflare:test';
+import { INTEGRATION_WAIT_TIMEOUT_MS } from '../wait-for.js';
 import {
   CONTROL_PLANE_PROTOCOL_VERSION,
   controlPlaneWrapperFrameSchema,
@@ -214,7 +215,7 @@ export class FakeWrapper {
   }
 
   /** The next frame, or null when the socket closes or the wait times out. */
-  next(timeoutMs = 2_000): Promise<ControlPlaneWrapperFrame | null> {
+  next(timeoutMs = INTEGRATION_WAIT_TIMEOUT_MS): Promise<ControlPlaneWrapperFrame | null> {
     const queued = this.messages.shift();
     if (queued) return Promise.resolve(queued);
     if (this.closeCode !== null) return Promise.resolve(null);

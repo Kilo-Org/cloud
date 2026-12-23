@@ -2178,7 +2178,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
           };
         };
         instance.cloudAgentMcpGrantFor = issueMcpGrant;
-        setTimers(instance, { grantIssueMs: 100 });
+        setTimers(instance, { mcpGrantIssueMs: 100 });
       });
       const session = await createSession({
         sessionId,

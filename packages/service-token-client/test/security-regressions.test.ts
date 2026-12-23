@@ -536,4 +536,133 @@ describe('identity generation fencing', () => {
       dropped.resolve(false);
     }
   });
+
+  it('does not promote an untagged ok answer when a stale sibling call invokes onIdentityRejected', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.UTC(2026, 11, 13, 0, 0, 0));
+
+    const readRejected = Promise.withResolvers<void>();
+    const readRetry = Promise.withResolvers<MintResult>();
+    const writeReject = Promise.withResolvers<void>();
+    const writeDone = Promise.withResolvers<void>();
+
+    const transport = vi.fn<MintTransport>(async (request, hooks) => {
+      const scope = request.tokens[0]?.scope;
+      if (scope === WEB_READ.scope) {
+        hooks?.onIdentityRejected?.();
+        readRejected.resolve();
+        return await readRetry.promise;
+      }
+      await writeReject.promise;
+      // Stale generation (0 < 1): calling onIdentityRejected must NOT promote this untagged ok.
+      hooks?.onIdentityRejected?.();
+      const result = issued(request, 'stale-promoted');
+      writeDone.resolve();
+      return result;
+    });
+
+    const tokens = createServiceTokens(transport, { attemptTimeoutMs: 10_000 });
+
+    try {
+      expect(tokens.getHeld(WEB_READ)).toEqual({ status: 'not_held' });
+      expect(tokens.getHeld(WEB_WRITE)).toEqual({ status: 'not_held' });
+      await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 1);
+      await readRejected.promise;
+
+      writeReject.resolve();
+      await writeDone.promise;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(tokens.getHeld(WEB_WRITE)).toEqual({ status: 'not_held' });
+
+      readRetry.resolve(issued({ tokens: [WEB_READ] }, 'fresh-retry'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(tokens.getHeld(WEB_READ)).toEqual({
+        status: 'token',
+        token: 'web:read#fresh-retry',
+      });
+    } finally {
+      readRetry.resolve(issued({ tokens: [WEB_READ] }, 'fresh-retry'));
+      writeReject.resolve();
+    }
+  });
+
+  it('preserves this receiver on identity.invalidate and fences an in-flight mint whose token is rejected concurrently', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.UTC(2026, 11, 13, 0, 0, 0));
+
+    const dropped = Promise.withResolvers<boolean>();
+    const invalidated = Promise.withResolvers<void>();
+    let identity = 'old-identity';
+    let observedThisTag: string | undefined;
+    const identitySource = Object.assign(() => identity, {
+      tag: 'bound-source',
+      invalidate(this: { tag?: string }, _rejected: string) {
+        observedThisTag = this?.tag;
+        invalidated.resolve();
+        return dropped.promise;
+      },
+    });
+
+    const readStarted = Promise.withResolvers<void>();
+    const writeStarted = Promise.withResolvers<void>();
+    const readRefusal = Promise.withResolvers<void>();
+    const writeAnswer = Promise.withResolvers<void>();
+    const writeParsed = Promise.withResolvers<void>();
+    let writeCalls = 0;
+
+    const fetchFn = vi.fn<typeof fetch>(async (_url, init) => {
+      const request = JSON.parse(init?.body as string) as MintRequest;
+      const auth = new Headers(init?.headers).get('Authorization');
+      const scope = request.tokens[0]?.scope;
+      if (auth === 'Bearer fresh-identity') {
+        return Response.json(issued(request, 'fresh'));
+      }
+      if (scope === WEB_READ.scope) {
+        readStarted.resolve();
+        await readRefusal.promise;
+        return Response.json({ status: 'identity_rejected' }, { status: 401 });
+      }
+      writeCalls += 1;
+      writeStarted.resolve();
+      await writeAnswer.promise;
+      return Response.json(issued(request, 'stale-in-flight'));
+    });
+
+    const tokens = createHttpServiceTokens({
+      stsUrl: 'https://sts.test',
+      getIdentityToken: identitySource,
+      fetch: fetchFn,
+      onMintResult: outcome => {
+        if (outcome.request.tokens[0]?.scope === WEB_WRITE.scope && writeCalls === 1) {
+          writeParsed.resolve();
+        }
+      },
+    });
+
+    try {
+      expect(tokens.getHeld(WEB_READ)).toEqual({ status: 'not_held' });
+      expect(tokens.getHeld(WEB_WRITE)).toEqual({ status: 'not_held' });
+      await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 1);
+      await Promise.all([readStarted.promise, writeStarted.promise]);
+
+      readRefusal.resolve();
+      await invalidated.promise;
+      expect(observedThisTag).toBe('bound-source');
+
+      writeAnswer.resolve();
+      await writeParsed.promise;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(tokens.getHeld(WEB_WRITE)).toEqual({ status: 'not_held' });
+
+      identity = 'fresh-identity';
+      dropped.resolve(true);
+      await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 5);
+      expect(tokens.getHeld(WEB_READ)).toEqual({ status: 'token', token: 'web:read#fresh' });
+      expect(tokens.getHeld(WEB_WRITE)).toEqual({ status: 'token', token: 'web:write#fresh' });
+    } finally {
+      readRefusal.resolve();
+      writeAnswer.resolve();
+      dropped.resolve(false);
+    }
+  });
 });

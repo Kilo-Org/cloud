@@ -127,50 +127,90 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Held
    * the same rejected token clamps its generation to the rejected generation so it cannot publish
    * held tokens. Removed if the source explicitly refuses to drop the token.
    */
-  const rejectedTokens = new Map<string, number>();
-  /** In-flight `invalidate(token)` promises so concurrent calls wait for eviction instead of reusing a rejected token. */
-  const inFlightInvalidations = new Map<string, Promise<void>>();
+  const rejectedTokens = new Map<string, { generation: number; confirmedDrop: boolean }>();
+  /**
+   * Active `invalidate(token)` promises per token so concurrent calls wait for all active
+   * evictions instead of reusing a rejected token. Bounded by `MAX_REJECTED_TOKENS` and expired at
+   * each call's deadline so a hanging `invalidate()` cannot leak or stall later attempts forever.
+   */
+  const inFlightInvalidations = new Map<string, Set<Promise<void>>>();
   const sourceInvalidate = identity.invalidate;
-  const trackedIdentity: IdentityTokenSource =
-    sourceInvalidate === undefined
-      ? identity
-      : Object.assign(() => identity(), {
-          invalidate: async (token: string) => {
-            const pending = Promise.withResolvers<void>();
-            inFlightInvalidations.set(token, pending.promise);
-            try {
-              const dropped = await sourceInvalidate(token);
-              if (!dropped) rejectedTokens.delete(token);
-              return dropped;
-            } catch (cause) {
-              rejectedTokens.delete(token);
-              throw cause;
-            } finally {
-              if (inFlightInvalidations.get(token) === pending.promise) {
-                inFlightInvalidations.delete(token);
-              }
-              pending.resolve();
-            }
-          },
-        });
+
+  function removeInFlight(token: string, entry: Promise<void>): void {
+    const active = inFlightInvalidations.get(token);
+    if (active === undefined) return;
+    active.delete(entry);
+    if (active.size === 0) inFlightInvalidations.delete(token);
+  }
+
+  function trackedIdentityFor(deadline: number): IdentityTokenSource {
+    if (sourceInvalidate === undefined) return identity;
+    return Object.assign(() => identity(), {
+      invalidate: async (token: string) => {
+        const pending = Promise.withResolvers<void>();
+        let active = inFlightInvalidations.get(token);
+        if (active === undefined) {
+          if (inFlightInvalidations.size >= MAX_REJECTED_TOKENS) {
+            const oldest = inFlightInvalidations.keys().next().value;
+            if (oldest !== undefined) inFlightInvalidations.delete(oldest);
+          }
+          active = new Set();
+          inFlightInvalidations.set(token, active);
+        }
+        active.add(pending.promise);
+        // Evict this tracking entry if `sourceInvalidate` hangs past the attempt deadline.
+        const release = () => {
+          removeInFlight(token, pending.promise);
+          pending.resolve();
+        };
+        const expiry = clearableTimeout(deadline - Date.now());
+        expiry.signal.addEventListener('abort', release, { once: true });
+        try {
+          const dropped = await sourceInvalidate.call(identity, token);
+          const record = rejectedTokens.get(token);
+          if (dropped) {
+            if (record !== undefined) record.confirmedDrop = true;
+          } else if (record?.confirmedDrop !== true) {
+            removeInFlight(token, pending.promise);
+            if (!inFlightInvalidations.has(token)) rejectedTokens.delete(token);
+          }
+          return dropped;
+        } catch (cause) {
+          const record = rejectedTokens.get(token);
+          if (record?.confirmedDrop !== true) {
+            removeInFlight(token, pending.promise);
+            if (!inFlightInvalidations.has(token)) rejectedTokens.delete(token);
+          }
+          throw cause;
+        } finally {
+          expiry.signal.removeEventListener('abort', release);
+          expiry.clear();
+          release();
+        }
+      },
+    });
+  }
 
   async function waitForInvalidation(token: string, identityDeadline: number): Promise<void> {
-    const pending = inFlightInvalidations.get(token);
-    if (pending === undefined) return;
-    const remaining = identityDeadline - Date.now();
-    if (remaining <= 0) {
-      throw new StsTransportError('timeout', 'STS identity invalidation timed out');
-    }
-    const timeout = clearableTimeout(remaining);
-    const aborted = Promise.withResolvers<never>();
-    const onAbort = () =>
-      aborted.reject(new StsTransportError('timeout', 'STS identity invalidation timed out'));
-    timeout.signal.addEventListener('abort', onAbort, { once: true });
-    try {
-      await Promise.race([pending, aborted.promise]);
-    } finally {
-      timeout.signal.removeEventListener('abort', onAbort);
-      timeout.clear();
+    for (;;) {
+      const active = inFlightInvalidations.get(token);
+      if (active === undefined || active.size === 0) return;
+      const remaining = identityDeadline - Date.now();
+      if (remaining <= 0) {
+        throw new StsTransportError('timeout', 'STS identity invalidation timed out');
+      }
+      const snapshot = [...active];
+      const timeout = clearableTimeout(remaining);
+      const aborted = Promise.withResolvers<never>();
+      const onAbort = () =>
+        aborted.reject(new StsTransportError('timeout', 'STS identity invalidation timed out'));
+      timeout.signal.addEventListener('abort', onAbort, { once: true });
+      try {
+        await Promise.race([Promise.all(snapshot), aborted.promise]);
+      } finally {
+        timeout.signal.removeEventListener('abort', onAbort);
+        timeout.clear();
+      }
     }
   }
 
@@ -199,18 +239,21 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Held
   function recordRejectedToken(token: string, generation: number | undefined): void {
     if (sourceInvalidate === undefined || generation === undefined) return;
     const existing = rejectedTokens.get(token);
-    if (existing !== undefined && existing <= generation) return;
-    if (rejectedTokens.size >= MAX_REJECTED_TOKENS && existing === undefined) {
+    if (existing !== undefined) {
+      if (generation < existing.generation) existing.generation = generation;
+      return;
+    }
+    if (rejectedTokens.size >= MAX_REJECTED_TOKENS) {
       const oldest = rejectedTokens.keys().next().value;
       if (oldest !== undefined) rejectedTokens.delete(oldest);
     }
-    rejectedTokens.set(token, generation);
+    rejectedTokens.set(token, { generation, confirmedDrop: false });
   }
 
   function effectiveGeneration(token: string, captured: number | undefined): number | undefined {
     if (captured === undefined) return undefined;
-    const rejectedAt = rejectedTokens.get(token);
-    return rejectedAt === undefined ? captured : Math.min(captured, rejectedAt);
+    const rejected = rejectedTokens.get(token);
+    return rejected === undefined ? captured : Math.min(captured, rejected.generation);
   }
 
   async function mintWithToken(
@@ -318,7 +361,7 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Held
       // retry carries STS's retry delay into the pending denial instead. A second refusal
       // answers itself once its source confirms the drop (no `secondRefusalPendingOnDrop`).
       return postStsWithIdentityRetry({
-        identity: trackedIdentity,
+        identity: trackedIdentityFor(deadline),
         deadline,
         firstToken,
         // Fires only on the contract-validated `identity_rejected` `classify` reads below:
@@ -330,8 +373,8 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Held
         },
         attempt: async token => {
           currentToken = token;
-          const generation = effectiveGeneration(token, tryGeneration);
           const answer = await mintWithToken(request, token, deadline);
+          const generation = effectiveGeneration(token, tryGeneration);
           return generation === undefined ? answer : { ...answer, identityGeneration: generation };
         },
         classify: answer =>

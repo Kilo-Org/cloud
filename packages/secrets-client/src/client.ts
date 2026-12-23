@@ -201,6 +201,13 @@ export function createSecrets(transport: BundleTransport, options: SecretsOption
    * may restore the cache.
    */
   let identityGeneration = 0;
+  /**
+   * Highest `(generation, attempt.id)` whose eager 403 suspended the cache. Strictly older
+   * attempts cannot restore `ready` over it, while the suspending attempt itself and newer
+   * attempts still settle normally.
+   */
+  let suspendedGeneration = 0;
+  let suspendedAttemptId = 0;
   let cache: Cache = { phase: 'empty' };
   /**
    * Attempts still awaiting an answer, including timed-out ones whose success can still land.
@@ -227,7 +234,11 @@ export function createSecrets(transport: BundleTransport, options: SecretsOption
   }
 
   function succeed(attempt: Attempt, bundle: CachedBundle, generation: number): void {
-    if (generation < identityGeneration) {
+    if (
+      generation < identityGeneration ||
+      generation < suspendedGeneration ||
+      (generation === suspendedGeneration && attempt.id < suspendedAttemptId)
+    ) {
       releaseRunningSlot(attempt);
       return;
     }
@@ -254,7 +265,10 @@ export function createSecrets(transport: BundleTransport, options: SecretsOption
     cache = { phase: 'ready', bundle, fetch: { state: 'idle' } };
   }
 
-  /** Suspends the held bundle without advancing `identityGeneration` (eager HTTP 403). */
+  /**
+   * Suspends the held bundle without advancing `identityGeneration` (eager HTTP 403), and records
+   * a suspension watermark so older overlapping attempts cannot restore a bundle over it.
+   */
   function suspendBundle(attempt: Attempt, generation: number): void {
     if (
       generation < identityGeneration ||
@@ -262,6 +276,13 @@ export function createSecrets(transport: BundleTransport, options: SecretsOption
       (generation === authoritativeGeneration && attempt.id < authoritativeAttemptId)
     ) {
       return;
+    }
+    if (
+      generation > suspendedGeneration ||
+      (generation === suspendedGeneration && attempt.id > suspendedAttemptId)
+    ) {
+      suspendedGeneration = generation;
+      suspendedAttemptId = attempt.id;
     }
     if (cache.phase !== 'ready') return;
     cache = {
@@ -278,19 +299,18 @@ export function createSecrets(transport: BundleTransport, options: SecretsOption
 
   /**
    * Advances the identity generation (idempotently for `rejectedGeneration`) and suspends the
-   * held bundle the moment a verified identity refusal lands for `attempt`. Returns whether this
-   * refusal is current (not already superseded by a newer authoritative answer).
+   * held bundle the moment a verified identity refusal lands for `attempt`. Returns `true` only
+   * when this refusal actually advanced `identityGeneration` (not stale or already superseded).
    */
   function suspendForIdentityRejection(attempt: Attempt, rejectedGeneration: number): boolean {
     if (
+      rejectedGeneration < identityGeneration ||
       rejectedGeneration < authoritativeGeneration ||
       (rejectedGeneration === authoritativeGeneration && attempt.id < authoritativeAttemptId)
     ) {
       return false;
     }
-    if (rejectedGeneration >= identityGeneration) {
-      identityGeneration = rejectedGeneration + 1;
-    }
+    identityGeneration = rejectedGeneration + 1;
     if (cache.phase !== 'ready') return true;
     cache = {
       phase: 'denied',
@@ -477,15 +497,19 @@ export function createSecrets(transport: BundleTransport, options: SecretsOption
       base: cache.phase === 'ready' ? cache.bundle : null,
     };
     const initialGeneration = identityGeneration;
+    let lastCapturedGeneration = initialGeneration;
     let rejectedGeneration: number | null = null;
     let retryGeneration: number | null = null;
     const hooks: BundleHooks = {
-      getIdentityGeneration: () => identityGeneration,
+      getIdentityGeneration: () => {
+        lastCapturedGeneration = identityGeneration;
+        return lastCapturedGeneration;
+      },
       onSuspendBundle: explicitGeneration => {
-        suspendBundle(attempt, explicitGeneration ?? initialGeneration);
+        suspendBundle(attempt, explicitGeneration ?? lastCapturedGeneration);
       },
       onIdentityRejected: explicitGeneration => {
-        const gen = explicitGeneration ?? initialGeneration;
+        const gen = explicitGeneration ?? lastCapturedGeneration;
         if (suspendForIdentityRejection(attempt, gen)) {
           rejectedGeneration = gen;
           retryGeneration = identityGeneration;

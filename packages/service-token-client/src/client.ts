@@ -454,15 +454,20 @@ export function createServiceTokens(
       tokens: batch.map(entry => ({ audience: entry.target.audience, scope: entry.target.scope })),
     };
     const initialGeneration = identityGeneration;
+    let lastCapturedGeneration = initialGeneration;
     let rejectedGeneration: number | null = null;
     let retryGeneration: number | null = null;
     const hooks: MintHooks = {
-      getIdentityGeneration: () => identityGeneration,
+      getIdentityGeneration: () => {
+        lastCapturedGeneration = identityGeneration;
+        return lastCapturedGeneration;
+      },
       onIdentityRejected: explicitGeneration => {
-        const gen = explicitGeneration ?? initialGeneration;
-        clearHeldForRejectedIdentity(gen);
-        rejectedGeneration = gen;
-        retryGeneration = identityGeneration;
+        const gen = explicitGeneration ?? lastCapturedGeneration;
+        if (clearHeldForRejectedIdentity(gen)) {
+          rejectedGeneration = gen;
+          retryGeneration = identityGeneration;
+        }
       },
     };
     const fallbackGeneration = (kind: 'success' | 'rejection'): number =>

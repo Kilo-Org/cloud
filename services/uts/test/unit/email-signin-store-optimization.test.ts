@@ -311,6 +311,7 @@ describe('settleEmailStart single-statement settlement', () => {
     expect(text).toMatch(/exhausted/i);
     expect(text).toMatch(/is not null/i);
     expect(text).not.toMatch(/settled as/i);
+    expect(statements[0].params).toEqual([Buffer.from(LIMIT_HASH), Buffer.from(HASH), CODE_ID]);
   });
 
   it('supersedes only strictly older pending rows in one round trip when delivered', async () => {
@@ -324,6 +325,7 @@ describe('settleEmailStart single-statement settlement', () => {
     expect(text).toMatch(/settled as/i);
     expect(text).toMatch(/update "uts"\."email_codes"/i);
     expect(text).toMatch(/<\s*\(settled\.created_at/i);
+    expect(statements[0].params).toEqual([Buffer.from(LIMIT_HASH), CODE_ID, Buffer.from(HASH)]);
   });
 
   it('runs the settlement statement through drizzle without a transaction', async () => {

@@ -369,18 +369,22 @@ describe('code-review command guard policy', () => {
     );
 
     for (const command of [
-      // Every added argument, including a short-option bundle that `gh` parses
-      // into a method or a field, takes no decision and is prompt-rejected.
-      'gh api repos/o/r/pulls/7 --jq .head.sha',
+      // Mutating flags, short-option bundles, and redirects are explicitly denied.
       'gh api repos/o/r/pulls/7 -X PATCH',
       'gh api repos/o/r/pulls/7 -sX PATCH',
       'gh api repos/o/r/pulls/7 -sf body=x',
       'gh api repos/o/r/pulls/7 -F body=@body.json',
-      'gh api repos/o/r/pulls/7 --input -',
       'gh api repos/o/r/pulls/7 > pr.json',
+    ]) {
+      expect(resolveCommandGuardBashPermission(permissions, command), command).toBe('deny');
+    }
+
+    for (const command of [
+      // Non-mutating extra arguments, subresources, and other targets match no
+      // read rule and are prompt-rejected.
+      'gh api repos/o/r/pulls/7 --jq .head.sha',
+      'gh api repos/o/r/pulls/7 --input -',
       'gh api repos/o/r/pulls/7\t--jq .head.sha',
-      // A subresource of the pull, another pull number and another repository
-      // each match no read rule.
       'gh api repos/o/r/pulls/7/merge',
       'gh api repos/o/r/pulls/8',
       'gh api repos/x/r/pulls/7',
@@ -665,6 +669,10 @@ describe('code-review command guard policy', () => {
       "rg '''--p're sh src",
       "rg $'--pre' sh src",
       'rg ${a}--pre sh src',
+      'rg -$a-pre sh src',
+      'rg --${a}pre sh src',
+      'rg --pre${a} sh src',
+      'rg $a-$b-pre sh src',
       "rg --p'r'e sh src",
       'rg --p"r""e" sh src',
       'rg --p\\re sh src',
@@ -673,13 +681,20 @@ describe('code-review command guard policy', () => {
       "find . '-exec' sh -c id +",
       'find . -\\exec sh -c id +',
       'find . \\-\\exec sh -c id +',
+      "find . -''exec sh -c id +",
+      'find . -${a}exec sh -c id +',
       "sort '--compress-program=/bin/sh' src/app.ts",
       'sort \\-\\-compress-program=/bin/sh src/app.ts',
+      "sort -''-compress-program=/bin/sh src/app.ts",
       "sort '--output=out.txt' src/app.ts",
       'uniq in.txt\tout.txt',
       'git fetch \\-\\-upload-pack=./helper .',
+      "git fetch -''-upload-pack=./helper .",
       'git fetch e\\x\\t::./helper',
       'git diff \\-\\-ext-diff HEAD',
+      "git diff -''-ext-diff HEAD",
+      "git diff --''output=/tmp/pwn HEAD",
+      'git diff -${a}-ext-diff HEAD',
     ]) {
       expect(resolveCommandGuardBashPermission(permissions, command), command).toBe('deny');
     }
@@ -689,10 +704,11 @@ describe('code-review command guard policy', () => {
       'rg --pretty "createSession" src',
       'rg --prefix "createSession" src',
       'rg --pcre2 "foo|bar" src',
-      'rg "->" src',
+      'rg "--" src',
       'rg "---" docs',
       'rg "-1" src',
       'rg -F "--method" src',
+      'rg "foo$" src',
       "rg '\\d+' src",
       'rg -n "foo\\nbar" src',
     ]) {

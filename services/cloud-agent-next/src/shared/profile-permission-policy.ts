@@ -905,6 +905,7 @@ function effectiveSessionPolicyForTool(
 }
 
 function valuePreservesActiveDenies(
+  context: PolicyContext,
   activeDenies: readonly ActiveDeny[],
   narrowedValue: PermissionValue | undefined
 ): boolean {
@@ -912,9 +913,25 @@ function valuePreservesActiveDenies(
   if (narrowedValue === undefined) return false;
   if (narrowedValue === 'deny') return true;
   if (typeof narrowedValue === 'string') return false;
-  return activeDenies.every(
-    deny => narrowedValue[deny.pattern] === 'deny' || narrowedValue['*'] === 'deny'
-  );
+  const entries = Object.entries(narrowedValue);
+  return activeDenies.every(deny => {
+    let denyIndex = -1;
+    for (let index = entries.length - 1; index >= 0; index--) {
+      const [pattern, action] = entries[index];
+      if (action === 'deny' && (pattern === deny.pattern || pattern === '*')) {
+        denyIndex = index;
+        break;
+      }
+    }
+    if (denyIndex < 0) return false;
+    for (let laterIndex = denyIndex + 1; laterIndex < entries.length; laterIndex++) {
+      const [laterPattern, laterAction] = entries[laterIndex];
+      if (laterAction !== 'deny' && context.mayCover(laterPattern, deny.pattern)) {
+        return false;
+      }
+    }
+    return true;
+  });
 }
 
 function narrowPermissionWithContext(
@@ -1101,10 +1118,10 @@ function narrowPermissionWithContext(
             return true;
           }
           const activeDenies = getActiveDenies(context, effectivePolicy);
-          return valuePreservesActiveDenies(activeDenies, narrowedValue);
+          return valuePreservesActiveDenies(context, activeDenies, narrowedValue);
         }
         const activeDenies = getActiveDenies(context, effectivePolicy);
-        return valuePreservesActiveDenies(activeDenies, deferredWildcard.value);
+        return valuePreservesActiveDenies(context, activeDenies, deferredWildcard.value);
       }
     );
     if (otherSessionDenialsPreserved) {

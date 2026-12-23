@@ -825,6 +825,21 @@ describe('narrowProfilePermission', () => {
     expect(resolveWithToolGlobs(session, composed, 'edit', 'a.ts')).toBe('deny');
     expect(resolveWithToolGlobs(session, composed, 'webfetch', 'https://x')).toBe('ask');
     expect(resolveWithToolGlobs(session, composed, 'bash', 'git push')).toBe('ask');
+
+    // A wildcard map that places an overlapping `'ask'` rule AFTER `'*': 'deny'`
+    // must not be accepted as preserving session denials.
+    const denySession: PermissionMap = {
+      edit: 'deny',
+      bash: { 'git push *': 'deny' },
+    };
+    const narrowedDeny = narrowProfilePermission(denySession, {
+      '*': { '*': 'deny', 'src/*': 'ask', 'git push *': 'ask' },
+    }) as PermissionMap;
+    expect(narrowedDeny).toEqual({ '*': { '*': 'deny' } });
+    expect(resolveWithToolGlobs(denySession, narrowedDeny, 'edit', 'src/a.ts')).toBe('deny');
+    expect(resolveWithToolGlobs(denySession, narrowedDeny, 'bash', 'git push origin main')).toBe(
+      'deny'
+    );
   });
 
   it('composes per-tool flat ask against session pattern maps that retain non-denied commands', () => {

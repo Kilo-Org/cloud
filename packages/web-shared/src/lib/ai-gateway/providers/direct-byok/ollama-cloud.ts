@@ -17,8 +17,11 @@ export default {
     responseTransforms: ReasoningDetailsTransform.ReasoningContent,
   }),
   models: cachedDirectByokModelList(id),
+  // Chat Completions only; Muse models otherwise classify as OpenAI and use Responses.
+  getAiSdkProvider: () => ({ aiSdkProvider: undefined }),
   provider_listing: providerListing({
     siteUrl: 'https://ollama.com/',
+    headquarters: 'US',
     training: false,
     retainsPrompts: false,
     termsOfServiceURL: 'https://ollama.com/terms',

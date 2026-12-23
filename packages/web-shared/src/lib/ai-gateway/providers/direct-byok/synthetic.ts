@@ -19,6 +19,7 @@ export default {
   models: cachedDirectByokModelList(id),
   provider_listing: providerListing({
     siteUrl: 'https://synthetic.new/',
+    headquarters: 'US',
     training: false,
     retainsPrompts: false,
     termsOfServiceURL: 'https://synthetic.new/policies/terms-of-service',

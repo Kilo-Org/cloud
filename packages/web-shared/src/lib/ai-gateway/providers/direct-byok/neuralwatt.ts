@@ -19,6 +19,8 @@ export default {
   models: cachedDirectByokModelList(id),
   provider_listing: providerListing({
     siteUrl: 'https://neuralwatt.com/',
+    headquarters: 'US',
+    iconTreatment: 'mono',
     training: false,
     retainsPrompts: true,
     termsOfServiceURL: 'https://neuralwatt.com/terms',

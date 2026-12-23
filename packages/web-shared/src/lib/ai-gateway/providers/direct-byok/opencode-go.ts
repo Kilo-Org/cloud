@@ -68,6 +68,7 @@ export default {
   models: cachedDirectByokModelList(id),
   provider_listing: providerListing({
     siteUrl: 'https://opencode.ai/',
+    headquarters: 'US',
     training: true,
     retainsPrompts: true,
     termsOfServiceURL: 'https://opencode.ai/legal/terms-of-service',

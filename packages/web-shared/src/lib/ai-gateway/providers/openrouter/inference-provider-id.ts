@@ -177,11 +177,11 @@ export const UserByokTestModels = {
   [DirectUserByokInferenceProviderIdSchema.enum['alibaba-token-plan']]: 'qwen3.8-flash',
   [DirectUserByokInferenceProviderIdSchema.enum['byteplus-coding']]: 'dola-seed-2.0-lite',
   [DirectUserByokInferenceProviderIdSchema.enum['chutes-byok']]: 'google/gemma-4-26B-A4B-it-TEE',
-  [DirectUserByokInferenceProviderIdSchema.enum.edenai]: 'openai/gpt-5.6-luna',
+  [DirectUserByokInferenceProviderIdSchema.enum.edenai]: 'gpt-5.6-luna',
   [DirectUserByokInferenceProviderIdSchema.enum['kimi-coding']]: 'kimi-for-coding',
   [DirectUserByokInferenceProviderIdSchema.enum['inceptron-byok']]: 'moonshotai/Kimi-K2.6',
   [DirectUserByokInferenceProviderIdSchema.enum['morph-byok']]: 'morph-qwen4-35b-a3b',
-  [DirectUserByokInferenceProviderIdSchema.enum.neuralwatt]: 'qwen3.6-35b',
+  [DirectUserByokInferenceProviderIdSchema.enum.neuralwatt]: 'qwen4-35b',
   [DirectUserByokInferenceProviderIdSchema.enum['nvidia-byok']]:
     'nvidia/nemotron-3.5-lightning-30b-a3b',
   [DirectUserByokInferenceProviderIdSchema.enum['orcarouter']]: 'google/gemini-3.6-flash',

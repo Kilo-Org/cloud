@@ -7,7 +7,7 @@ import {
   type BillingCorrelationContext,
 } from '@kilocode/worker-utils/kiloclaw-billing-observability';
 
-import { authorizeInternalRouteRequest } from '@/lib/internal-api-auth';
+import { authorizeInternalStsOnlyRequest } from '@/lib/internal-api-auth';
 import { send as sendEmail } from '@kilocode/web-shared/lib/email';
 import { maybePerformAutoTopUp } from '@kilocode/web-shared/lib/autoTopUp';
 import { ensureAutoIntroSchedule } from '@/lib/kiloclaw/stripe-handlers';
@@ -390,7 +390,7 @@ function getActionLogFields(body: z.infer<typeof BodySchema>): {
 
 export async function POST(request: NextRequest) {
   const correlation = readBillingCorrelationHeaders(request.headers) ?? undefined;
-  const admitted = await authorizeInternalRouteRequest(
+  const admitted = await authorizeInternalStsOnlyRequest(
     request,
     'kiloclaw_billing_side_effects',
     'kiloclaw_billing_side_effects'

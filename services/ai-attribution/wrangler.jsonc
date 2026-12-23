@@ -107,6 +107,9 @@
       "triggers": { "crons": [] },
       "vars": {
         "ENVIRONMENT": "development",
+        "STS_ENVIRONMENT": "development",
+        "STS_ISSUER": "http://localhost:8825",
+        "STS_RESOURCE_ORIGIN": "http://localhost:8787",
       },
       "secrets_store_secrets": [
         {

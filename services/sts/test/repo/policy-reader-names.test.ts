@@ -73,7 +73,7 @@ const DEPLOYMENT_CONFIGS: Readonly<Record<string, true>> = {
  * `INTERNAL_API_SECRET` or `NEXTAUTH_SECRET` for a non-production arm: `session-ingest` for local
  * `pnpm dev` (`SESSION_INGEST_CALLER_ACCEPT=legacy-only` against the loopback broker), `auto-routing`
  * for its sender switches, `kilo-code-review-worker` for its `legacy` caller arm, `user-data-export`
- * for its `INTERNAL_CREDENTIAL_ACCEPT` shared-key admission arm, `cloud-agent-next` for its
+ * for its non-production shared-key admission arm, `cloud-agent-next` for its
  * local `pnpm dev` and e2e profiles, `auto-routing-benchmark` for its local assignment signing,
  * and `git-token-service` for its local shared-key git assertion. Production mints every bot token at UTS
  * and pins the STS sender, so the policy grants none of them.

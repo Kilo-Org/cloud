@@ -13,12 +13,42 @@ import {
   shareSession,
   unshareSession,
 } from './session-ingest-client';
+import type * as KiloTokenSigning from '@/lib/auth/kilo-token-signing';
 import { notifyCliSessionRenamed } from './cloud-agent/session-events';
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/config.server'),
   SESSION_INGEST_WORKER_URL: 'https://session-ingest.test.invalid',
 }));
+
+jest.mock('@/lib/session-ingest-web-request', () => {
+  const signing = jest.requireActual<typeof KiloTokenSigning>('@/lib/auth/kilo-token-signing');
+  return {
+    assertSessionIngestWebDestination: () => {},
+    sessionIngestWebRequest: async (path: string, userId: string, request: { scope: string }) => {
+      const token =
+        request.scope === 'session-ingest:session-rename.notify'
+          ? await signing.generatePurposeLabelledInternalServiceToken(userId, {
+              audience: 'session-ingest',
+              expiresIn: 60 * 60,
+            })
+          : await signing.generateBoundedInternalServiceToken(userId, {
+              audience: 'session-ingest',
+              expiresIn: 60 * 60,
+            });
+      return {
+        url: `https://session-ingest.test.invalid${path}`,
+        init: {
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'x-kilo-service-authorization': 'Bearer fixture-sts-service',
+          },
+          redirect: 'error' as const,
+        },
+      };
+    },
+  };
+});
 
 const mockFetch = jest.fn();
 const originalFetch = global.fetch;

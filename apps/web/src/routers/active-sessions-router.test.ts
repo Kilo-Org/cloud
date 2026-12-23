@@ -19,6 +19,7 @@ import type {
   createCallerForUser as CreateCallerForUser,
   createSessionCallerForUser as CreateSessionCallerForUser,
 } from '@/routers/test-utils';
+import type * as KiloTokenSigning from '@/lib/auth/kilo-token-signing';
 import { CONTROL_PLANE_UPSTREAM_BUDGET_MS } from '@/lib/bounded-service-fetch';
 import {
   isExpectedSessionIngestCredentialFailure,
@@ -74,6 +75,35 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   browserSessionSetup: (...args: unknown[]) => mockBrowserSessionSetup(...args),
   existingBrowserSessionSetup: (...args: unknown[]) => mockBrowserSessionSetup(...args),
 }));
+
+jest.mock('@/lib/session-ingest-web-request', () => {
+  const signing = jest.requireActual<typeof KiloTokenSigning>('@/lib/auth/kilo-token-signing');
+  return {
+    assertSessionIngestWebDestination: () => {},
+    sessionIngestWebRequest: async (path: string, userId: string, request: { scope: string }) => {
+      const token =
+        request.scope === 'session-ingest:session-rename.notify'
+          ? await signing.generatePurposeLabelledInternalServiceToken(userId, {
+              audience: 'session-ingest',
+              expiresIn: 60 * 60,
+            })
+          : await signing.generateBoundedInternalServiceToken(userId, {
+              audience: 'session-ingest',
+              expiresIn: 60 * 60,
+            });
+      return {
+        url: `${mockWorkerUrl}${path}`,
+        init: {
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'x-kilo-service-authorization': 'Bearer fixture-sts-service',
+          },
+          redirect: 'error' as const,
+        },
+      };
+    },
+  };
+});
 
 // NOTE: `activeSessionSchema` validation is covered in the sibling
 // `active-sessions-router.schema.test.ts`. It is deliberately NOT imported

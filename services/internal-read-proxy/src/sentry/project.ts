@@ -332,6 +332,8 @@ export function createSentryProjections() {
           projects?.some(project => !isAllowedSentryProjectSlug(project.slug)) ?? false;
         return {
           ...release,
+          // Commit metadata is not project-scoped, so retaining it on a mixed-scope release
+          // could expose a commit belonging to an out-of-scope project.
           lastCommit: mixedScope ? undefined : release.lastCommit,
           inScope,
         };

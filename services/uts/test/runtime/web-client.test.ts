@@ -2592,6 +2592,19 @@ describe('revoke-kid staff mint', () => {
     }
   });
 
+  it('accepts an OIDC signer kid (uts-oidc-*) in revoke_kid and binds decision_binding to it', async () => {
+    const oidcKid = `uts-oidc-07-${'D'.repeat(43)}`;
+    const { response, calls } = await mintRevokeKid({ revoke_kid: oidcKid });
+    expect(response.status).toBe(200);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.input).toMatchObject({ scope: UTS_KEYS_REVOKE_KID_SCOPE, revokeKid: oidcKid });
+    const { access_token } = BrowserSessionTokenSchema.parse(await response.json());
+    expect(decodeJwt(access_token).decision_binding).toEqual({
+      action: 'revoke_kid',
+      kid: oidcKid,
+    });
+  });
+
   it('still mints an unbound token when revoke_kid is omitted during dual-accept rollout', async () => {
     const { response, calls } = await mintRevokeKid({});
     expect(response.status).toBe(200);

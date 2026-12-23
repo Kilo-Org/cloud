@@ -32,7 +32,7 @@ import {
   UtsScopeSchema,
   UtsTicketPurposeSchema,
   UtsTicketResourceSchema,
-  UtsTokenKidSchema,
+  UtsSignerKidSchema,
   parsePreviewTicketResource,
   resourceOriginOf,
   ticketMappingOfScope,
@@ -263,7 +263,7 @@ async function mintSessionToken(
     if (revokeKidParam.status !== 'present' || typeof revokeKidParam.value !== 'string') {
       return oauthError('invalid_request', 400, 'revoke_kid must be one signing key id');
     }
-    const parsedKid = UtsTokenKidSchema.safeParse(revokeKidParam.value);
+    const parsedKid = UtsSignerKidSchema.safeParse(revokeKidParam.value);
     if (!parsedKid.success || parsedKid.data !== revokeKidParam.value.trim()) {
       return oauthError('invalid_request', 400, 'revoke_kid must be one signing key id');
     }

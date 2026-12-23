@@ -33,7 +33,7 @@ const RELATED_WEB_ROOTS = [
 ];
 
 const MAX_RELATED_FILES = 30;
-const FULL_WEB_SHARDS = [1, 2, 3, 4, 5, 6];
+const FULL_WEB_SHARDS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 
 // dorny/paths-filter matched with picomatch `{ dot: true }`; path.matchesGlob
 // has no dot option, so rewrite leading dots on both sides before matching.

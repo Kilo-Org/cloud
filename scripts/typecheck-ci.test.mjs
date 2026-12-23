@@ -1352,7 +1352,10 @@ test('one trpc-checks job builds the declarations once and runs typecheck and li
     "contains(fromJSON(needs.changes.outputs.typecheck_groups), 'trpc') || contains(fromJSON(needs.changes.outputs.lint_groups), 'trpc')",
     'a run that selects neither trpc check must not pay for the job'
   );
-  assert.equal(job['runs-on'], "${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}");
+  assert.equal(
+    job['runs-on'],
+    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && vars.KWF_WARM_RUNNER_LABEL || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}"
+  );
   assert.equal(
     job.steps.filter(step => String(step.uses).startsWith('useblacksmith/checkout@')).length,
     1,
@@ -1628,7 +1631,7 @@ test('the web-test shards install the closure their Jest suite reads', () => {
   );
   const run = job.steps.find(step => step.name === 'Run web tests');
   assert.match(run.run, /--findRelatedTests/);
-  assert.match(run.run, /pnpm --filter web test --shard="\$SHARD\/6"/);
+  assert.match(run.run, /pnpm --filter web test --shard="\$SHARD\/12"/);
 });
 
 // The cloud-agent-next parts run one service suite, and the suite reaches

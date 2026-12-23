@@ -148,6 +148,38 @@ describe('workspace grant TTL eviction and live-delete guards', () => {
         )
       )
     ).toBe(CHECK_VIOLATION);
+    expect(
+      await sqlStateOf(() =>
+        app.query(
+          "UPDATE uts.workspace_sidebar_grants SET expires_at = now() + interval '1 millisecond' WHERE id = $1",
+          [liveSidebar]
+        )
+      )
+    ).toBe(CHECK_VIOLATION);
+
+    const expiredSession = await insertBrowserSession(owner, account);
+    await owner.query(
+      "UPDATE uts.browser_sessions SET created_at = now() - interval '3 days', expires_at = now() - interval '2 days', idle_expires_at = now() - interval '2 days' WHERE id = $1",
+      [expiredSession]
+    );
+    const otherAccount = await insertAccount(owner);
+    const otherSession = await insertBrowserSession(owner, otherAccount);
+    expect(
+      await sqlStateOf(() =>
+        app.query('UPDATE uts.workspace_sidebar_grants SET browser_session_id = $1 WHERE id = $2', [
+          expiredSession,
+          liveSidebar,
+        ])
+      )
+    ).toBe(CHECK_VIOLATION);
+    expect(
+      await sqlStateOf(() =>
+        app.query('UPDATE uts.workspace_sidebar_grants SET browser_session_id = $1 WHERE id = $2', [
+          otherSession,
+          liveSidebar,
+        ])
+      )
+    ).toBe(CHECK_VIOLATION);
 
     const remainingWorktree = await owner.query(
       'SELECT 1 FROM uts.worktree_runtime_grants WHERE id = $1',

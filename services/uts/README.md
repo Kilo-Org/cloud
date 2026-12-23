@@ -2905,8 +2905,9 @@ filters on the watermark instead walks every relayed row of the shard on each re
 
 The minute cron (`src/scheduled.ts`) arms the 8 relay objects and, on one connection, ends UTS
 transactions over 30 seconds (`uts.end_long_transactions()`), runs partition maintenance, the
-partition alerts, the eight row-maintenance steps (OAuth, sign-in, provider sign-in, subject
-operation, attestation, third-party client, runtime delegation and bot runtime delegation rows)
+partition alerts, the nine row-maintenance steps (OAuth, sign-in, provider sign-in, subject
+operation, attestation, third-party client, runtime delegation, bot runtime delegation and
+workspace grant rows)
 and the lag check (`src/audit/maintenance.ts`), then one notice sweep. Each step logs its own failure and the next
 step still runs, so a partition call that gives up still leaves the kept-partition alerts and the
 runway check to run. It does nothing while `IDENTITY_STORE` is unbound. Its error log lines are
@@ -2921,7 +2922,7 @@ raw query strings out of `cloudflare-logpush`):
 | `uts.audit_relay.not_started` | The cron could not arm a shard's relay object |
 | `uts.audit_partitions.kept_unrelayed` | A partition past the 7-day tier still holds an unrelayed row |
 | `uts.audit_partitions.runway_short` | Fewer than today's and the next 7 days' partitions exist |
-| `uts.oauth_rows.behind`, `uts.sign_in_rows.behind`, `uts.provider_sign_in_rows.behind`, `uts.subject_operation_rows.behind`, `uts.attestation_rows.behind`, `uts.third_party_client_rows.behind`, `uts.runtime_delegations.behind`, `uts.bot_runtime_delegations.behind` | A kind still deleted a full batch on the run's last maintenance call |
+| `uts.oauth_rows.behind`, `uts.sign_in_rows.behind`, `uts.provider_sign_in_rows.behind`, `uts.subject_operation_rows.behind`, `uts.attestation_rows.behind`, `uts.third_party_client_rows.behind`, `uts.runtime_delegations.behind`, `uts.bot_runtime_delegations.behind`, `uts.workspace_grants.behind` | A kind still deleted a full batch on the run's last maintenance call |
 | `uts.maintenance.transaction_ended` | The cron ended a UTS session whose transaction passed 30 seconds (`login`, `ageSeconds`) |
 | `uts.maintenance.failed` | A cron step failed (`step`, `sqlState`, `constraint`, `table`, `systemCode`) |
 

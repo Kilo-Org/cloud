@@ -35,14 +35,45 @@ $$;
 REVOKE ALL ON FUNCTION uts.guard_workspace_sidebar_grant_delete() FROM PUBLIC;
 --> statement-breakpoint
 
-CREATE FUNCTION uts.guard_workspace_sidebar_expires_at() RETURNS trigger
+-- Prevent uts_app from backdating expires_at or repointing browser_session_id to an inactive,
+-- expired, or foreign browser session (which would bypass the delete guard via ON DELETE CASCADE).
+CREATE FUNCTION uts.guard_workspace_sidebar_grant_update() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  session_expires_at timestamptz;
+  parent_deadline timestamptz;
 BEGIN
-  RAISE EXCEPTION 'live workspace sidebar grant expiry cannot be backdated' USING ERRCODE = '23514';
+  IF NEW.browser_session_id IS DISTINCT FROM OLD.browser_session_id
+     OR NEW.expires_at IS DISTINCT FROM OLD.expires_at THEN
+    SELECT expires_at INTO session_expires_at
+    FROM uts.browser_sessions
+    WHERE id = NEW.browser_session_id
+      AND account_id = OLD.account_id
+      AND status = 'active'
+      AND expires_at > now()
+      AND idle_expires_at > now();
+    IF session_expires_at IS NULL THEN
+      RAISE EXCEPTION 'workspace sidebar grant update requires an active browser session of the same account'
+        USING ERRCODE = '23514';
+    END IF;
+    IF NEW.expires_at < OLD.expires_at THEN
+      IF jsonb_typeof(OLD.parent_binding -> 'deadline') = 'number' THEN
+        parent_deadline := to_timestamp((OLD.parent_binding ->> 'deadline')::double precision);
+        IF NEW.expires_at < least(parent_deadline, date_trunc('second', session_expires_at)) THEN
+          RAISE EXCEPTION 'workspace sidebar grant expiry cannot be backdated below its active session deadline'
+            USING ERRCODE = '23514';
+        END IF;
+      ELSE
+        RAISE EXCEPTION 'workspace sidebar grant expiry cannot be shortened without a numeric parent deadline'
+          USING ERRCODE = '23514';
+      END IF;
+    END IF;
+  END IF;
+  RETURN NEW;
 END
 $$;
 --> statement-breakpoint
-REVOKE ALL ON FUNCTION uts.guard_workspace_sidebar_expires_at() FROM PUBLIC;
+REVOKE ALL ON FUNCTION uts.guard_workspace_sidebar_grant_update() FROM PUBLIC;
 --> statement-breakpoint
 
 -- Acquire the CREATE TRIGGER locks on the live tables with `NOWAIT` inside a savepointed retry
@@ -78,10 +109,10 @@ BEFORE DELETE ON uts.workspace_sidebar_grants
 FOR EACH ROW WHEN (current_user <> 'uts_owner')
 EXECUTE FUNCTION uts.guard_workspace_sidebar_grant_delete();
 --> statement-breakpoint
-CREATE TRIGGER workspace_sidebar_grant_expires_at_guard
-BEFORE UPDATE OF expires_at ON uts.workspace_sidebar_grants
-FOR EACH ROW WHEN (current_user <> 'uts_owner' AND OLD.expires_at > now() AND NEW.expires_at <= now())
-EXECUTE FUNCTION uts.guard_workspace_sidebar_expires_at();
+CREATE TRIGGER workspace_sidebar_grant_update_guard
+BEFORE UPDATE OF browser_session_id, expires_at ON uts.workspace_sidebar_grants
+FOR EACH ROW WHEN (current_user <> 'uts_owner')
+EXECUTE FUNCTION uts.guard_workspace_sidebar_grant_update();
 --> statement-breakpoint
 
 GRANT DELETE ON uts.worktree_runtime_grants TO uts_app;

@@ -13,10 +13,14 @@ export function canOrganizationUseMultipleGitHubInstallations(organizationId: st
   ).has(organizationId);
 }
 
-export function canOrganizationCreateSharedGitHubConnection(organizationId: string): boolean {
+export function getSharedGitHubInstallationOrganizationIds(): Set<string> {
   return parseSharedGitHubInstallationOrganizationIds(
     getEnvVariable('GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS')
-  ).has(organizationId);
+  );
+}
+
+export function canOrganizationCreateSharedGitHubConnection(organizationId: string): boolean {
+  return getSharedGitHubInstallationOrganizationIds().has(organizationId);
 }
 
 export function parseSharedGitHubInstallationOrganizationIds(value: string): Set<string> {

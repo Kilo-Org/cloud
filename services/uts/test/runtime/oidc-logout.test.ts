@@ -1,13 +1,19 @@
 import { Buffer } from 'node:buffer';
 import {
+  KILO_CLI_CLIENT_ID,
+  KILO_MOBILE_CLIENT_ID,
+  KILO_MOBILE_REDIRECT_URI,
+  KILO_WEB_CLIENT_ID,
   OIDC_BACKCHANNEL_LOGOUT_EVENT,
   UTS_END_SESSION_PATH,
   feedKid,
+  firstPartyClient,
   tokenKid,
 } from '@kilocode/uts-contracts';
 import { createLocalJWKSet, decodeJwt, decodeProtectedHeader, jwtVerify } from 'jose';
 import { describe, expect, it } from 'vitest';
 import { getSignerStub } from '../../src/dos/stubs';
+import { resolveClientRedirect } from '../../src/oauth/clients';
 import { handleOAuthRequest, type OAuthDeps } from '../../src/oauth/routes';
 import type { PublishOutcome } from '../../src/revocation/publish';
 import type { ThirdPartyClients } from '../../src/third-party/clients';
@@ -243,6 +249,85 @@ describe('OIDC RP-Initiated Logout: /logout', () => {
     );
     expect(wrongPort.status).toBe(400);
     expect(wrongPort.headers.get('Location')).toBeNull();
+  });
+
+  it('dispatches redirect validation by client kind in the shared validator', async () => {
+    const web = firstPartyClient(KILO_WEB_CLIENT_ID);
+    if (web?.kind !== 'confidential_web') throw new Error('kilo-web is confidential');
+    const [webRedirect] = web.redirectUris[config.environment];
+    const resolve = (clientId: string, redirectUri: string, endSession = true) =>
+      resolveClientRedirect({
+        clientId,
+        redirectParam: { status: 'present', value: redirectUri },
+        config,
+        clients: cimdClients,
+        address: null,
+        endSession,
+      });
+
+    // Confidential web: exact per-environment registered URIs only.
+    expect(await resolve(KILO_WEB_CLIENT_ID, webRedirect)).toMatchObject({
+      status: 'resolved',
+      redirectUri: webRedirect,
+      client: { kind: 'confidential_web', preregistered: false },
+    });
+    expect(await resolve(KILO_WEB_CLIENT_ID, EVIL)).toEqual({ status: 'unregistered' });
+
+    // First-party native: its redirect rule is enforced.
+    expect(await resolve(KILO_CLI_CLIENT_ID, 'http://127.0.0.1:54321/callback')).toMatchObject({
+      status: 'resolved',
+      client: { kind: 'first_party', preregistered: false },
+    });
+    expect(await resolve(KILO_CLI_CLIENT_ID, EVIL)).toEqual({ status: 'unregistered' });
+
+    // Discovered third-party (CIMD): registered redirect_uris are enforced, including at logout.
+    expect(await resolve(CLIENT_ID, REDIRECT)).toMatchObject({
+      status: 'resolved',
+      redirectUri: REDIRECT,
+      client: { kind: 'third_party', preregistered: false },
+    });
+    expect(await resolve(CLIENT_ID, EVIL)).toEqual({ status: 'unregistered' });
+    expect(await resolve(CLIENT_ID, EVIL, false)).toEqual({ status: 'unregistered' });
+
+    // Explicit post_logout_redirect_uris require an exact match, including the loopback port.
+    const signedOut = 'http://127.0.0.1:3000/signed-out';
+    const exactLogout = await resolveClientRedirect({
+      clientId: CLIENT_ID,
+      redirectParam: { status: 'present', value: 'http://127.0.0.1:4000/signed-out' },
+      config,
+      clients: clientsWithPostLogout([signedOut]),
+      address: null,
+      endSession: true,
+    });
+    expect(exactLogout).toEqual({ status: 'unregistered' });
+  });
+
+  it('validates first-party and confidential-web returns through the shared client-kind path', async () => {
+    const { deps } = logoutDeps();
+    const web = firstPartyClient(KILO_WEB_CLIENT_ID);
+    if (web?.kind !== 'confidential_web') throw new Error('kilo-web is confidential');
+    const [webRedirect] = web.redirectUris[config.environment];
+    const cases = [
+      { clientId: KILO_CLI_CLIENT_ID, registered: 'http://127.0.0.1:54321/callback' },
+      { clientId: KILO_MOBILE_CLIENT_ID, registered: KILO_MOBILE_REDIRECT_URI },
+      { clientId: KILO_WEB_CLIENT_ID, registered: webRedirect },
+    ];
+    for (const { clientId, registered } of cases) {
+      const accepted = await call(
+        browserGet({ client_id: clientId, post_logout_redirect_uri: registered, state: 's' }, null),
+        deps
+      );
+      expect(accepted.status, clientId).toBe(303);
+      expect(accepted.headers.get('Location')).toBe(`${registered}?state=s`);
+      for (const refusedUri of [EVIL, `${registered}/more`]) {
+        const refused = await call(
+          browserGet({ client_id: clientId, post_logout_redirect_uri: refusedUri }, null),
+          deps
+        );
+        expect(refused.status, `${clientId} ${refusedUri}`).toBe(400);
+        expect(refused.headers.get('Location')).toBeNull();
+      }
+    }
   });
 
   it('takes an ES384 id_token_hint, and refuses one whose alg, signature or key class is wrong', async () => {

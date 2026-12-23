@@ -1,6 +1,7 @@
 import type { UtsEnvironment, UtsFirstPartyClient } from '@kilocode/uts-contracts';
 import {
   firstPartyClient,
+  isPreregisteredThirdPartyClientId,
   KILO_CLI_CLIENT_ID,
   KILO_EXTENSION_CLIENT_ID,
   KILO_MOBILE_CLIENT_ID,
@@ -11,10 +12,14 @@ import {
 import type { UtsConfig } from '../env';
 import type { AttestationPolicy } from '../attest/config';
 import { matchesPrivateUseRedirect } from '../signin/native/redirect';
+import type { ThirdPartyClients } from '../third-party/clients';
 import {
   THIRD_PARTY_CLIENT_ID_MAX_LENGTH,
   THIRD_PARTY_CLIENT_ID_PATTERN,
+  isAllowedThirdPartyRedirect,
+  matchesRegisteredThirdPartyRedirect,
 } from '../third-party/metadata';
+import type { ThirdPartyClientRecord } from '../third-party/store';
 import { oauthError } from './errors';
 import type { Param, Params } from './params';
 
@@ -232,4 +237,135 @@ export function resolveWebRedirect(
     return { status: 'unregistered' };
   }
   return { status: 'resolved', redirectUri: redirectParam.value };
+}
+
+/** The client a validated redirect belongs to, with its third-party preregistration state. */
+export type RedirectClient =
+  | {
+      kind: 'first_party';
+      client: FirstPartyClient;
+      preregistered: false;
+    }
+  | {
+      kind: 'confidential_web';
+      client: Extract<UtsFirstPartyClient, { kind: 'confidential_web' }>;
+      preregistered: false;
+    }
+  | { kind: 'third_party'; client: ThirdPartyClientRecord; preregistered: boolean };
+
+/**
+ * The outcome of `resolveClientRedirect`: the accepted redirect and its resolved client, or the
+ * reason it was rejected. `endSession` selects the logout matching rules; authorize passes
+ * `requireAuthorizationCode`.
+ */
+export type ClientRedirectResult =
+  | { status: 'resolved'; redirectUri: string; client: RedirectClient }
+  | { status: 'required' }
+  | { status: 'unregistered' }
+  | { status: 'unknown' }
+  | { status: 'unauthorized_client'; client: ThirdPartyClientRecord; preregistered: boolean }
+  | { status: 'refused'; reason: string }
+  | { status: 'unavailable'; retryAfterSeconds: number }
+  | { status: 'rate_limited'; retryAfterSeconds: number };
+
+/**
+ * The one client-kind dispatch for redirect URI validation at `/authorize` and `/logout`. The
+ * confidential web client uses its per-environment list (`resolveWebRedirect`), an enrolled
+ * first-party client its redirect rule (`isRegisteredRedirect`), and a third-party client its
+ * preregistered loopback callback or its Client ID Metadata Document (`redirect_uris`, or at
+ * logout the exact `post_logout_redirect_uris` list when the document names one).
+ */
+export async function resolveClientRedirect(options: {
+  clientId: string;
+  redirectParam: Param;
+  config: Pick<UtsConfig, 'environment' | 'extensionRedirectUris'>;
+  clients: ThirdPartyClients;
+  address: string | null;
+  endSession?: boolean;
+  requireAuthorizationCode?: boolean;
+}): Promise<ClientRedirectResult> {
+  const { clientId, redirectParam, config, clients, address, endSession = false } = options;
+  const webClient = firstPartyClient(clientId);
+  if (webClient?.kind === 'confidential_web') {
+    const resolution = resolveWebRedirect(webClient, config.environment, redirectParam);
+    if (resolution.status === 'resolved') {
+      return {
+        status: 'resolved',
+        redirectUri: resolution.redirectUri,
+        client: { kind: 'confidential_web', client: webClient, preregistered: false },
+      };
+    }
+    return resolution;
+  }
+  const identity = identifyClient(clientId);
+  if (identity.kind === 'unknown') return { status: 'unknown' };
+  if (identity.kind === 'first_party') {
+    let redirectUri: string;
+    if (redirectParam.status === 'present') {
+      redirectUri = redirectParam.value;
+    } else if (
+      !endSession &&
+      redirectParam.status === 'absent' &&
+      identity.client.redirect.kind === 'private_use_scheme'
+    ) {
+      // OAuth 2.1 section 4.1.1: a client with exactly one registered redirect URI may omit it.
+      redirectUri = identity.client.redirect.uri;
+    } else {
+      return { status: 'required' };
+    }
+    if (!isRegisteredRedirect(identity.client, redirectUri, config)) {
+      return { status: 'unregistered' };
+    }
+    return {
+      status: 'resolved',
+      redirectUri,
+      client: { kind: 'first_party', client: identity.client, preregistered: false },
+    };
+  }
+  const resolved = await clients(clientId, address);
+  switch (resolved.kind) {
+    case 'unavailable':
+      return { status: 'unavailable', retryAfterSeconds: resolved.retryAfterSeconds };
+    case 'rate_limited':
+      return { status: 'rate_limited', retryAfterSeconds: resolved.retryAfterSeconds };
+    case 'refused':
+      return { status: 'refused', reason: resolved.reason };
+    case 'client': {
+      const record = resolved.client;
+      const preregistered = isPreregisteredThirdPartyClientId(clientId);
+      if (!endSession && options.requireAuthorizationCode && !record.authorizationCode) {
+        return { status: 'unauthorized_client', client: record, preregistered };
+      }
+      let redirectUri: string;
+      if (redirectParam.status === 'present') {
+        redirectUri = redirectParam.value;
+        const valid = preregistered
+          ? isPreregisteredThirdPartyRedirect(redirectUri)
+          : endSession && record.postLogoutRedirectUris !== undefined
+            ? // OIDC RP-Initiated Logout 1.0 §2: declared `post_logout_redirect_uris` require an
+              // exact registered match (including port on loopback URIs).
+              isAllowedThirdPartyRedirect(redirectUri) &&
+              record.postLogoutRedirectUris.includes(redirectUri)
+            : matchesRegisteredThirdPartyRedirect(record.redirectUris, redirectUri);
+        if (!valid) return { status: 'unregistered' };
+      } else if (
+        !endSession &&
+        redirectParam.status === 'absent' &&
+        !preregistered &&
+        record.redirectUris.length === 1 &&
+        isAllowedThirdPartyRedirect(record.redirectUris[0])
+      ) {
+        // OAuth 2.1 section 4.1.1: a CIMD client with exactly one registered redirect URI may
+        // omit `redirect_uri` at the authorization endpoint.
+        redirectUri = record.redirectUris[0];
+      } else {
+        return { status: 'required' };
+      }
+      return {
+        status: 'resolved',
+        redirectUri,
+        client: { kind: 'third_party', client: record, preregistered },
+      };
+    }
+  }
 }

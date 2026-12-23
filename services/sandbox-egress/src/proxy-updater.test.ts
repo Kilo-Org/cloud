@@ -1,6 +1,6 @@
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -936,6 +936,50 @@ describe('proxy activation crash recovery (deterministic seeded fault injection)
     expect(existsSync(join(state.stateDir, 'current'))).toBe(false);
     expect(existsSync(join(state.stateDir, 'previous'))).toBe(false);
     expect(existsSync(journalPath(state.stateDir))).toBe(false);
+  });
+
+  it('does not roll back or blacklist a release when success cleanup fails after readiness', async () => {
+    const state = await setupState();
+    await runProxyUpdate(state.base(v1, bytesV1, state.readyRestart));
+    await mkdir(join(state.stateDir, 'previous'));
+
+    await expect(runProxyUpdate(state.base(v2, bytesV2, state.readyRestart))).rejects.toThrow();
+    expect(await readlink(join(state.stateDir, 'current'))).toBe(`releases/${v2.sha256}`);
+    expect(existsSync(journalPath(state.stateDir))).toBe(false);
+    expect(existsSync(join(state.stateDir, 'failed-sha256'))).toBe(false);
+
+    const deps = state.base(v2, bytesV2, state.readyRestart);
+    deps.downloadBytes = vi.fn(async () => {
+      throw new Error('must not redownload a healthy release after cleanup failure');
+    });
+    await expect(runProxyUpdate(deps)).resolves.toEqual({
+      status: 'up_to_date',
+      version: v2.version,
+      sha256: v2.sha256,
+    });
+    expect(await readlink(join(state.stateDir, 'current'))).toBe(`releases/${v2.sha256}`);
+    expect(deps.downloadBytes).not.toHaveBeenCalled();
+  });
+
+  it('does not restore the previous release when baked-revert cleanup fails after readiness', async () => {
+    const state = await setupState();
+    await runProxyUpdate(state.base(v1, bytesV1, state.readyRestart));
+    const stubbornPrevious = join(state.stateDir, 'previous');
+    await mkdir(stubbornPrevious);
+
+    await expect(
+      runProxyUpdate(state.base('baked', bytesV1, state.readyRestart))
+    ).rejects.toThrow();
+    expect(existsSync(join(state.stateDir, 'current'))).toBe(false);
+    expect(existsSync(journalPath(state.stateDir))).toBe(false);
+
+    await rm(stubbornPrevious, { recursive: true, force: true });
+    await expect(runProxyUpdate(state.base('baked', bytesV1, state.readyRestart))).resolves.toEqual(
+      {
+        status: 'baked',
+      }
+    );
+    expect(existsSync(join(state.stateDir, 'current'))).toBe(false);
   });
 
   it('retains the journal through a mid-rollback restart failure and recovers before skipping', async () => {

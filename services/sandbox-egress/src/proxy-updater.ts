@@ -114,6 +114,14 @@ async function atomicSymlink(linkPath: string, target: string) {
   await rename(tmp, linkPath);
 }
 
+async function syncDirectory(directory: string) {
+  const dirHandle = await open(directory, 'r').catch(() => undefined);
+  if (dirHandle) {
+    await dirHandle.sync().catch(() => {});
+    await dirHandle.close().catch(() => {});
+  }
+}
+
 async function atomicWriteFile(path: string, contents: string, mode = 0o644) {
   const directory = dirname(path);
   const tmp = `${path}.tmp-${process.pid}-${Date.now()}`;
@@ -133,11 +141,7 @@ async function atomicWriteFile(path: string, contents: string, mode = 0o644) {
     await rm(tmp, { force: true }).catch(() => {});
     throw error;
   }
-  const dirHandle = await open(directory, 'r').catch(() => undefined);
-  if (dirHandle) {
-    await dirHandle.sync().catch(() => {});
-    await dirHandle.close().catch(() => {});
-  }
+  await syncDirectory(directory);
 }
 
 async function readPendingActivation(path: string): Promise<PendingActivation | undefined> {
@@ -204,6 +208,10 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
   const writePendingActivation = async (pending: PendingActivation) => {
     await atomicWriteFile(pendingFile, `${JSON.stringify(pending)}\n`);
   };
+  const removePendingActivation = async () => {
+    await rm(pendingFile, { force: true });
+    await syncDirectory(deps.stateDir);
+  };
   const rollbackToTarget = async (rollbackTarget: string | null) => {
     if (rollbackTarget) {
       await atomicSymlink(currentLink, rollbackTarget);
@@ -221,7 +229,7 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
     }
     await rm(deps.readyFile, { force: true });
     await deps.restartProxy();
-    await rm(pendingFile, { force: true });
+    await removePendingActivation();
     if (pending.kind === 'baked') {
       throw new Error('Baked proxy did not become ready; restored previous release');
     }
@@ -253,15 +261,17 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
     await writePendingActivation({ kind: 'baked', rollbackTarget: existingTarget });
     await rm(currentLink, { force: true });
     if (await restartAndConfirmReady()) {
+      // Retire the journal as soon as readiness is confirmed so a crash during
+      // best-effort cleanup cannot roll back a healthy baked proxy.
+      await removePendingActivation();
       await rm(failedFile, { force: true });
       await rm(previousLink, { force: true });
-      await rm(pendingFile, { force: true });
       return { status: 'reverted_to_baked' };
     }
     await atomicSymlink(currentLink, existingTarget);
     await rm(deps.readyFile, { force: true });
     await deps.restartProxy();
-    await rm(pendingFile, { force: true });
+    await removePendingActivation();
     throw new Error('Baked proxy did not become ready; restored previous release');
   }
 
@@ -349,6 +359,9 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
   }
   const becameReady = await restartAndConfirmReady();
   if (becameReady) {
+    // Retire the journal as soon as readiness is confirmed so a crash during
+    // best-effort cleanup cannot roll back and blacklist the healthy release.
+    await removePendingActivation();
     await rm(failedFile, { force: true });
     if (repairing) {
       if (previousTarget === releaseRelative) await rm(previousLink, { force: true });
@@ -357,7 +370,6 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
     } else {
       await rm(previousLink, { force: true });
     }
-    await rm(pendingFile, { force: true });
     await pruneOldReleases(deps.stateDir, [releaseRelative, rollbackTarget]);
     return { status: 'updated', version: manifest.version, sha256: manifest.sha256 };
   }
@@ -367,7 +379,7 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
   await atomicWriteFile(failedFile, `${manifest.sha256}\n`);
   await rm(deps.readyFile, { force: true });
   await deps.restartProxy();
-  await rm(pendingFile, { force: true });
+  await removePendingActivation();
   return { status: 'rolled_back', version: manifest.version, sha256: manifest.sha256 };
 }
 

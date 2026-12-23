@@ -24,6 +24,10 @@ import { TRPCError } from '@trpc/server';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { activeFinding, activeReview } from '../job-link';
 
+// Admission callers time out at 4s, so the worker lookup must share that
+// deadline instead of spending the full 8s control-plane budget.
+const WORKER_TRIGGER_ADMISSION_BUDGET_MS = 3_000;
+
 const grants = [
   {
     scope: UTS_AUTOMATION_RUNTIME_ADMISSION_SCOPE,
@@ -191,7 +195,8 @@ export async function POST(request: Request): Promise<Response> {
       const worker = await getWorkerTrigger(
         workerTrigger.userId,
         workerTrigger.organizationId,
-        workerTrigger.triggerId
+        workerTrigger.triggerId,
+        { budgetMs: WORKER_TRIGGER_ADMISSION_BUDGET_MS, signal: request.signal }
       );
       if (worker.found === 'error') return outcome(503);
       if (!worker.found) return outcome(403);

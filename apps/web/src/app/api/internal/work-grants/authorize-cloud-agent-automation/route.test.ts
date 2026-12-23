@@ -119,13 +119,14 @@ beforeEach(() => {
   });
 });
 
-async function postAdmission(body: unknown) {
+async function postAdmission(body: unknown, signal?: AbortSignal) {
   const { POST } = await import('./route');
   return POST(
     new Request(`${ORIGIN}${UTS_AUTOMATION_RUNTIME_ADMISSION_PATH}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body),
+      ...(signal ? { signal } : {}),
     })
   );
 }
@@ -934,6 +935,44 @@ it('gates worker trigger lookup on payer, membership, and trigger-row checks', a
   } finally {
     clearTimeout(fallback);
   }
+});
+
+it('bounds the worker trigger lookup to the admission request budget', async () => {
+  authorizeRuntimeAdmission();
+  const owner = await insertTestUser();
+  const organization = await createTestOrganization(`bounded-org-${randomUUID()}`, owner.id, 0);
+  const triggerId = `bounded-trigger-${randomUUID()}`;
+  await db.insert(triggers).values({
+    trigger_id: triggerId,
+    organization_id: organization.id,
+    target_type: 'cloud_agent',
+    github_repo: 'acme/repo',
+    is_active: true,
+  });
+  const source = organizationSource(organization.id, owner.id, triggerId);
+  mockGetWorkerTrigger.mockResolvedValueOnce({
+    found: true,
+    config: { ...defaultWorkerConfig, executionUserId: owner.id },
+  });
+  const controller = new AbortController();
+
+  const response = await postAdmission(
+    {
+      source,
+      phase: 'prepare',
+      cloudAgentSessionId: await automationWorkspaceId(source),
+      repository: { platform: 'github', identity: 'acme/repo' },
+    },
+    controller.signal
+  );
+
+  expect(response.status).toBe(204);
+  const options = mockGetWorkerTrigger.mock.calls[0]?.[3] as
+    | { budgetMs?: number; signal?: AbortSignal }
+    | undefined;
+  expect(options?.budgetMs).toBeGreaterThan(0);
+  expect(options?.budgetMs).toBeLessThan(4_000);
+  expect(options?.signal).toBeDefined();
 });
 
 it('preserves admission precedence over later worker failures and rejections', async () => {

@@ -20,6 +20,7 @@ import {
   CONTROL_PLANE_UPSTREAM_BUDGET_MS,
   fetchWithinBudget,
   readJsonWithinBudget,
+  untilAborted,
   withinBudget,
 } from '@/lib/bounded-service-fetch';
 
@@ -57,6 +58,34 @@ export type TriggerConfigResponse = {
   lastScheduledAt?: string | null;
   nextScheduledAt?: string | null;
 };
+
+export type WorkerRequestOptions = {
+  budgetMs?: number;
+  signal?: AbortSignal;
+};
+
+const triggerConfigResponseSchema = z
+  .object({
+    triggerId: z.string(),
+    namespace: z.string(),
+    userId: z.string().nullable(),
+    orgId: z.string().nullable(),
+    createdAt: z.string(),
+    isActive: z.boolean(),
+    targetType: z.enum(['cloud_agent', 'cloud_agent_chat', 'kiloclaw_chat']),
+    githubRepo: z.string().nullable(),
+    mode: z.string().nullable(),
+    model: z.string().nullable(),
+    promptTemplate: z.string(),
+    webhookAuthConfigured: z.boolean(),
+    activationMode: z.enum(['webhook', 'scheduled']),
+  })
+  .passthrough();
+
+function parseTriggerConfigResponse(value: unknown): TriggerConfigResponse | null {
+  const parsed = triggerConfigResponseSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
+}
 
 /**
  * Input for creating a new trigger.
@@ -231,8 +260,8 @@ const STS_REQUEST: RequestInit = webhookAgentSender.kind === 'sts' ? { redirect:
  * The credential headers of one worker call. Throws before anything is sent without one: a
  * refused switch, or no token within `budgetMs`, so a cold mint cannot hold the call open.
  */
-function workerHeaders(budgetMs: number): Promise<Record<string, string>> {
-  return withinBudget(
+function workerHeaders(budgetMs: number, signal?: AbortSignal): Promise<Record<string, string>> {
+  const headers = withinBudget(
     serviceSenderHeaders({
       sender: webhookAgentSender,
       variable: 'WEBHOOK_AGENT_URL',
@@ -242,19 +271,27 @@ function workerHeaders(budgetMs: number): Promise<Record<string, string>> {
     }),
     budgetMs
   );
+  return signal ? untilAborted(headers, signal) : headers;
 }
 
 /** The scheduled-trigger invocation's one deadline: credential and request share it. */
 const INVOKE_TIMEOUT_MS = 30_000;
 
-async function workerFetch<T>(path: string, options: RequestInit = {}): Promise<WorkerResponse<T>> {
+async function workerFetch<T>(
+  path: string,
+  options: RequestInit = {},
+  requestOptions: WorkerRequestOptions = {}
+): Promise<WorkerResponse<T>> {
   const baseUrl = webhookAgentBaseUrl();
   if (baseUrl === null) {
     return { success: false, error: UNCONFIGURED_ERROR, status: 503 };
   }
   // One internal-service budget covers the credential, the request and its body: a cold mint and a
   // stalled body share it instead of adding up.
+  const budgetMs = requestOptions.budgetMs ?? CONTROL_PLANE_UPSTREAM_BUDGET_MS;
+  const signal = requestOptions.signal ?? options.signal ?? undefined;
   const startedAt = Date.now();
+  const remainingBudgetMs = () => Math.max(0, budgetMs - (Date.now() - startedAt));
   const url = `${baseUrl}${path}`;
 
   const response = await fetchWithinBudget(
@@ -262,19 +299,21 @@ async function workerFetch<T>(path: string, options: RequestInit = {}): Promise<
     {
       ...options,
       ...STS_REQUEST,
+      signal,
       headers: {
         'Content-Type': 'application/json',
-        ...(await workerHeaders(CONTROL_PLANE_UPSTREAM_BUDGET_MS)),
+        ...(await workerHeaders(budgetMs, signal)),
         ...options.headers,
       },
     },
-    { budgetMs: Math.max(0, CONTROL_PLANE_UPSTREAM_BUDGET_MS - (Date.now() - startedAt)) }
+    { budgetMs: remainingBudgetMs() }
   );
 
   const body = await readJsonWithinBudget<{ success?: boolean; data?: T; error?: string }>(
     response,
-    Math.max(0, CONTROL_PLANE_UPSTREAM_BUDGET_MS - (Date.now() - startedAt)),
-    CONTROL_PLANE_UPSTREAM_BUDGET_MS
+    remainingBudgetMs(),
+    budgetMs,
+    signal
   );
 
   if (!response.ok) {
@@ -316,7 +355,7 @@ export async function createWorkerTrigger(
   const result = await workerFetch<{
     triggerId: string;
     inboundUrl: string;
-    config?: TriggerConfigResponse;
+    config?: unknown;
   }>(path, {
     method: 'POST',
     body: JSON.stringify(input),
@@ -331,11 +370,12 @@ export async function createWorkerTrigger(
     };
   }
 
+  const config = parseTriggerConfigResponse(result.data.config);
   return {
     success: true,
     inboundUrl: result.data.inboundUrl,
     // Older workers omit the config payload; callers fetch it from GET instead.
-    ...(result.data.config ? { config: result.data.config } : {}),
+    ...(config ? { config } : {}),
   };
 }
 
@@ -346,7 +386,8 @@ export async function createWorkerTrigger(
 export async function getWorkerTrigger(
   userId: string | undefined,
   organizationId: string | undefined,
-  triggerId: string
+  triggerId: string,
+  options?: WorkerRequestOptions
 ): Promise<
   | { found: true; config: TriggerConfigResponse }
   | { found: false }
@@ -355,9 +396,7 @@ export async function getWorkerTrigger(
   const namespace = buildNamespace(userId, organizationId);
   const path = buildTriggerPath(namespace, triggerId);
 
-  const result = await workerFetch<TriggerConfigResponse>(path, {
-    method: 'GET',
-  });
+  const result = await workerFetch<unknown>(path, { method: 'GET' }, options);
 
   if (!result.success) {
     // 404 means trigger doesn't exist - this is expected
@@ -368,14 +407,21 @@ export async function getWorkerTrigger(
     return { found: 'error', error: result.error, status: result.status };
   }
 
-  return { found: true, config: result.data };
+  const config = parseTriggerConfigResponse(result.data);
+  if (!config) {
+    console.error('Webhook agent worker returned an invalid trigger configuration', { path });
+    return { found: 'error', error: 'Invalid trigger configuration response', status: 502 };
+  }
+
+  return { found: true, config };
 }
 
 export async function updateWorkerTrigger(
   userId: string | undefined,
   organizationId: string | undefined,
   triggerId: string,
-  input: UpdateTriggerInput
+  input: UpdateTriggerInput,
+  options?: WorkerRequestOptions
 ): Promise<
   | { success: true; config?: TriggerConfigResponse }
   | { success: false; error: string; status: number; isNotFound: boolean }
@@ -383,10 +429,14 @@ export async function updateWorkerTrigger(
   const namespace = buildNamespace(userId, organizationId);
   const path = buildTriggerPath(namespace, triggerId);
 
-  const result = await workerFetch<TriggerConfigResponse>(path, {
-    method: 'PUT',
-    body: JSON.stringify(input),
-  });
+  const result = await workerFetch<unknown>(
+    path,
+    {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    },
+    options
+  );
 
   if (!result.success) {
     return {
@@ -397,23 +447,23 @@ export async function updateWorkerTrigger(
     };
   }
 
+  const config = parseTriggerConfigResponse(result.data);
   return {
     success: true,
-    ...(result.data ? { config: result.data } : {}),
+    ...(config ? { config } : {}),
   };
 }
 
 export async function deleteWorkerTrigger(
   userId: string | undefined,
   organizationId: string | undefined,
-  triggerId: string
+  triggerId: string,
+  options?: WorkerRequestOptions
 ): Promise<{ success: boolean; error?: string }> {
   const namespace = buildNamespace(userId, organizationId);
   const path = buildTriggerPath(namespace, triggerId);
 
-  const result = await workerFetch<{ message: string }>(path, {
-    method: 'DELETE',
-  });
+  const result = await workerFetch<{ message: string }>(path, { method: 'DELETE' }, options);
 
   if (!result.success) {
     // 404 is acceptable for delete - trigger already doesn't exist

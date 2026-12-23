@@ -235,6 +235,7 @@ import {
   web_session_signout_attempts,
 } from '@kilocode/db/schema';
 import { lockAccountErasure } from '@/lib/user/account-erasure-lock';
+import { prepareWebhookTriggersForErasure } from '@/lib/user/webhook-trigger-erasure';
 import { eq, and, inArray, isNotNull, isNull, sql, or, ne, notExists } from 'drizzle-orm';
 import { allow_fake_login, IS_DEVELOPMENT } from '@kilocode/web-shared/lib/constants';
 import {
@@ -2716,30 +2717,13 @@ export async function anonymizeCloudUserData(
   await tx.delete(byoc_connections).where(eq(byoc_connections.user_id, userId));
 
   // cloud_agent_webhook_triggers has RESTRICT FK on agent_environment_profiles,
-  // so purge and delete triggers before profiles. TriggerDO is authoritative for
-  // configuration and captured requests: never drop the registry row unless its
-  // worker storage was purged first, otherwise a live orphan survives erasure.
-  const personalTriggers = await tx
-    .select({
-      id: cloud_agent_webhook_triggers.id,
-      triggerId: cloud_agent_webhook_triggers.trigger_id,
-    })
-    .from(cloud_agent_webhook_triggers)
+  // so delete triggers before profiles. Worker storage was purged before this
+  // transaction by prepareWebhookTriggersForErasure; never drop a registry row
+  // without purging its worker storage first, otherwise a live orphan survives
+  // erasure.
+  await tx
+    .delete(cloud_agent_webhook_triggers)
     .where(eq(cloud_agent_webhook_triggers.user_id, userId));
-  if (personalTriggers.length > 0) {
-    const { deleteWorkerTrigger } = await import('@/lib/webhook-agent/webhook-agent-client');
-    for (const trigger of personalTriggers) {
-      const purge = await deleteWorkerTrigger(userId, undefined, trigger.triggerId);
-      if (!purge.success) {
-        throw new Error(
-          `Failed to purge webhook trigger ${trigger.triggerId} before account deletion: ${purge.error ?? 'unknown error'}`
-        );
-      }
-    }
-    await tx
-      .delete(cloud_agent_webhook_triggers)
-      .where(eq(cloud_agent_webhook_triggers.user_id, userId));
-  }
   // Organization triggers can retain a creator's personal profile reference.
   // Keep those triggers while releasing the profile FK before profile deletion.
   await tx
@@ -3604,6 +3588,14 @@ async function purgeDeletedUserBotLinks(userId: string): Promise<void> {
   }
 }
 
+const WEBHOOK_TRIGGER_ERASURE_CLEANUP_BUDGET_MS = 30_000;
+
+function eraseWebhookTriggers(userId: string): Promise<void> {
+  return prepareWebhookTriggersForErasure(userId, {
+    deadlineMs: Date.now() + WEBHOOK_TRIGGER_ERASURE_CLEANUP_BUDGET_MS,
+  });
+}
+
 export async function softDeleteUser(userId: string) {
   const user = await findUserById(userId);
   if (!user) return;
@@ -3623,7 +3615,10 @@ export async function softDeleteUser(userId: string) {
     ] as const;
     await runHeldWebAuthorityMutation({
       subject: userId,
-      beforeApply: () => deleteUserClaudeProfiles(userId),
+      beforeApply: async () => {
+        await deleteUserClaudeProfiles(userId);
+        await eraseWebhookTriggers(userId);
+      },
       async plan(tx) {
         await lockAccountErasure(tx);
         await lockGitHubIdentityWrites(tx, userId);
@@ -3655,6 +3650,7 @@ export async function softDeleteUser(userId: string) {
   }
 
   await deleteUserClaudeProfiles(userId);
+  await eraseWebhookTriggers(userId);
   erasedDeviceSessionIds =
     (await withWebAuthorityWriter(async tx => {
       const erased = await anonymizeCloudUserData(tx, userId, true, hashOpenAiIdentity);

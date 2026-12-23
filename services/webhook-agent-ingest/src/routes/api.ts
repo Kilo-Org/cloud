@@ -349,6 +349,26 @@ export const TriggerConfigUpdateInput = z
     }
   });
 
+async function readStoredConfigForResponse(
+  c: RouteContext,
+  doKey: string,
+  namespace: string,
+  triggerId: string
+) {
+  try {
+    return await triggerStub(c, doKey).getConfigForResponse();
+  } catch (error) {
+    // The mutation already succeeded; failing the response would make the caller
+    // roll back its registry row while the Trigger DO stays live.
+    logger.error('Failed to read trigger config for response', {
+      namespace,
+      triggerId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return null;
+  }
+}
+
 async function handleCreateTrigger(
   c: RouteContext,
   namespace: string,
@@ -394,7 +414,7 @@ async function handleCreateTrigger(
       return c.json(resError('Failed to configure trigger'), 500);
     }
 
-    const storedConfig = await triggerStub(c, doKey).getConfigForResponse();
+    const storedConfig = await readStoredConfigForResponse(c, doKey, namespace, triggerId);
 
     // Generate inbound URL (encode userId for OAuth IDs that contain '/')
     const inboundUrl = namespace.startsWith('user/')
@@ -555,7 +575,7 @@ async function handleUpdateTrigger(c: RouteContext, namespace: string, triggerId
       triggerId,
     });
 
-    const updatedConfig = await triggerStub(c, doKey).getConfigForResponse();
+    const updatedConfig = await readStoredConfigForResponse(c, doKey, namespace, triggerId);
 
     return c.json(resSuccess(updatedConfig));
   } catch (error) {

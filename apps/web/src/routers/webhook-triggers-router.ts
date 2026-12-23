@@ -424,15 +424,20 @@ async function readProjectedTriggerConfig(
   userId: string | undefined,
   organizationId: string | undefined,
   triggerId: string,
+  dbTriggerId: string,
   config: TriggerConfigResponse | undefined
 ): Promise<TriggerConfigResponse> {
   if (config) return config;
   const result = await getWorkerTrigger(userId, organizationId, triggerId);
-  if (result.found !== true) {
+  if (result.found === 'error') {
     throw new TRPCError({
       code: 'INTERNAL_SERVER_ERROR',
       message: 'Failed to read trigger configuration',
     });
+  }
+  if (!result.found) {
+    await cleanupOrphanDbRecord(dbTriggerId, triggerId);
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Trigger not found' });
   }
   return result.config;
 }
@@ -1258,6 +1263,7 @@ export const webhookTriggersRouter = createTRPCRouter({
         input.organizationId ? undefined : userId,
         input.organizationId,
         input.triggerId,
+        dbRecord.id,
         workerResult.config
       );
       await projectTriggerRegistry(dbRecord.id, authoritativeConfig);
@@ -1454,6 +1460,7 @@ export const webhookTriggersRouter = createTRPCRouter({
         input.organizationId ? undefined : userId,
         input.organizationId,
         input.triggerId,
+        dbTrigger.id,
         workerResult.config
       );
       await projectTriggerRegistry(dbTrigger.id, updatedConfig);

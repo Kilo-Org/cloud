@@ -414,8 +414,16 @@ const mockDeleteWorkerTrigger = jest.fn(
     success: true,
   })
 );
+const mockUpdateWorkerTrigger = jest.fn(
+  async (
+    ..._args: unknown[]
+  ): Promise<{ success: boolean; error?: string; isNotFound?: boolean }> => ({
+    success: true,
+  })
+);
 jest.mock('@/lib/webhook-agent/webhook-agent-client', () => ({
   deleteWorkerTrigger: (...args: unknown[]) => mockDeleteWorkerTrigger(...args),
+  updateWorkerTrigger: (...args: unknown[]) => mockUpdateWorkerTrigger(...args),
 }));
 
 const mockRecordAffiliateAttributionAndQueueParentEvent = jest.mocked(
@@ -5328,7 +5336,8 @@ describe('User', () => {
       expect(mockDeleteWorkerTrigger).toHaveBeenCalledWith(
         user.id,
         undefined,
-        'deleted-user-trigger'
+        'deleted-user-trigger',
+        expect.objectContaining({ budgetMs: expect.any(Number) })
       );
       expect(
         await db
@@ -5358,6 +5367,110 @@ describe('User', () => {
           .from(cloud_agent_webhook_triggers)
           .where(eq(cloud_agent_webhook_triggers.user_id, user.id))
       ).toEqual([{ triggerId: 'failed-purge-trigger' }]);
+    });
+
+    it('clears deleted creator profiles from organization trigger worker configs', async () => {
+      const user = await insertTestUser();
+      const owner = await insertTestUser();
+      const organization = await createTestOrganization(
+        `Trigger profile erasure ${randomUUID()}`,
+        owner.id,
+        0
+      );
+      const [deletedProfile, retainedProfile] = await db
+        .insert(agent_environment_profiles)
+        .values([
+          { owned_by_user_id: user.id, name: 'Deleted profile' },
+          { owned_by_user_id: owner.id, name: 'Retained profile' },
+        ])
+        .returning();
+      await db.insert(cloud_agent_webhook_triggers).values([
+        {
+          trigger_id: 'deleted-profile-trigger',
+          organization_id: organization.id,
+          github_repo: 'owner/repo',
+          profile_id: deletedProfile.id,
+        },
+        {
+          trigger_id: 'retained-profile-trigger',
+          organization_id: organization.id,
+          github_repo: 'owner/repo',
+          profile_id: retainedProfile.id,
+        },
+      ]);
+      mockUpdateWorkerTrigger.mockClear();
+
+      await softDeleteUser(user.id);
+
+      expect(mockUpdateWorkerTrigger).toHaveBeenCalledTimes(1);
+      expect(mockUpdateWorkerTrigger).toHaveBeenCalledWith(
+        undefined,
+        organization.id,
+        'deleted-profile-trigger',
+        { profileId: null },
+        expect.objectContaining({ budgetMs: expect.any(Number) })
+      );
+      expect(
+        await db
+          .select({
+            triggerId: cloud_agent_webhook_triggers.trigger_id,
+            profileId: cloud_agent_webhook_triggers.profile_id,
+          })
+          .from(cloud_agent_webhook_triggers)
+          .where(eq(cloud_agent_webhook_triggers.organization_id, organization.id))
+      ).toEqual(
+        expect.arrayContaining([
+          { triggerId: 'deleted-profile-trigger', profileId: null },
+          {
+            triggerId: 'retained-profile-trigger',
+            profileId: retainedProfile.id,
+          },
+        ])
+      );
+      expect(
+        await db
+          .select()
+          .from(agent_environment_profiles)
+          .where(eq(agent_environment_profiles.id, deletedProfile.id))
+      ).toEqual([]);
+    });
+
+    it('aborts erasure and keeps the profile when clearing a deleted profile fails in the worker', async () => {
+      const user = await insertTestUser();
+      const owner = await insertTestUser();
+      const organization = await createTestOrganization(
+        `Trigger profile failure ${randomUUID()}`,
+        owner.id,
+        0
+      );
+      const [deletedProfile] = await db
+        .insert(agent_environment_profiles)
+        .values({ owned_by_user_id: user.id, name: 'Deleted profile' })
+        .returning();
+      await db.insert(cloud_agent_webhook_triggers).values({
+        trigger_id: 'profile-clear-failure-trigger',
+        organization_id: organization.id,
+        github_repo: 'owner/repo',
+        profile_id: deletedProfile.id,
+      });
+      mockUpdateWorkerTrigger
+        .mockClear()
+        .mockResolvedValueOnce({ success: false, error: 'worker unavailable', isNotFound: false });
+
+      await expect(softDeleteUser(user.id)).rejects.toThrow(
+        'Failed to clear deleted profile from webhook trigger profile-clear-failure-trigger before account deletion: worker unavailable'
+      );
+      expect(
+        await db
+          .select()
+          .from(agent_environment_profiles)
+          .where(eq(agent_environment_profiles.id, deletedProfile.id))
+      ).toHaveLength(1);
+      const [trigger] = await db
+        .select({ profileId: cloud_agent_webhook_triggers.profile_id })
+        .from(cloud_agent_webhook_triggers)
+        .where(eq(cloud_agent_webhook_triggers.trigger_id, 'profile-clear-failure-trigger'));
+      expect(trigger?.profileId).toBe(deletedProfile.id);
     });
 
     it('purges bot-identity links during direct deletion', async () => {

@@ -1802,6 +1802,28 @@ describe('webhook trigger variant inputs', () => {
     expect(mockDbUpdateSet).toHaveBeenLastCalledWith(expect.objectContaining(expectedProjection));
   });
 
+  it('cleans up and returns NOT_FOUND when a create fallback read confirms the worker trigger is missing', async () => {
+    mockCreateWorkerTrigger.mockResolvedValueOnce({ success: true, inboundUrl: 'https://inbound' });
+    mockGetWorkerTrigger.mockResolvedValueOnce({ found: false });
+
+    await expect(createCaller({ user }).create(createInput)).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+    expect(mockDbDelete).toHaveBeenCalledTimes(1);
+  });
+
+  it('cleans up and returns NOT_FOUND when an update fallback read confirms the worker trigger is missing', async () => {
+    mockGetWorkerTrigger
+      .mockResolvedValueOnce({ found: true, config: triggerConfig })
+      .mockResolvedValueOnce({ found: false });
+    mockUpdateWorkerTrigger.mockResolvedValueOnce({ success: true });
+
+    await expect(
+      createCaller({ user }).update({ triggerId: 'trigger-id', promptTemplate: 'Updated' })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(mockDbDelete).toHaveBeenCalledTimes(1);
+  });
+
   it('validates updates against live worker config rather than the PostgreSQL projection', async () => {
     mockGetWorkerTrigger.mockResolvedValueOnce({
       found: true,

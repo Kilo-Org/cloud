@@ -576,6 +576,41 @@ describe('trigger environment selection routes', () => {
   });
 });
 
+describe('trigger configuration response enrichment', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it.each(['POST', 'PUT'] as const)(
+    'keeps a successful %s when reading the response config fails',
+    async method => {
+      const harness = createRouteHarness(method === 'POST' ? null : existingConfig('cloud_agent'));
+      harness.getConfigForResponse.mockRejectedValueOnce(new Error('rpc unavailable'));
+      const payload =
+        method === 'POST'
+          ? {
+              githubRepo: 'owner/repo',
+              mode: 'code',
+              model: 'openai/gpt-4.1',
+              promptTemplate: 'Process {{body}}',
+            }
+          : { promptTemplate: 'Changed' };
+
+      const response = await requestTrigger(harness.env, method, payload);
+
+      expect(response.status).toBe(method === 'POST' ? 201 : 200);
+      const body = (await response.json()) as {
+        success: boolean;
+        data?: { config?: unknown };
+      };
+      expect(body.success).toBe(true);
+      expect(body.data?.config).toBeUndefined();
+      if (method === 'POST') expect(harness.configure).toHaveBeenCalledOnce();
+      else expect(harness.updateConfig).toHaveBeenCalledOnce();
+    }
+  );
+});
+
 describe('scheduled trigger invocation routes', () => {
   it('uses the decoded OAuth namespace and invokes without accepting configuration', async () => {
     const oauthUserId = 'oauth/google:100000000000000000003';

@@ -17,16 +17,16 @@ const FOREIGN_ISSUER = 'https://sts.example.test';
 describe('isConfirmedVercelProductionDeployment', () => {
   it('requires both labels to be production and agrees with the STS delegate', () => {
     const cases = [
-      PRODUCTION,
-      { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'production' },
-      { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'preview' },
-      { VERCEL_ENV: 'production' },
-      { VERCEL_TARGET_ENV: 'production' },
-      STAGING,
-      LOCAL,
+      [PRODUCTION, true],
+      [{ ...PRODUCTION }, true],
+      [{ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'production' }, false],
+      [{ VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'preview' }, false],
+      [{ VERCEL_ENV: 'production' }, false],
+      [{ VERCEL_TARGET_ENV: 'production' }, false],
+      [STAGING, false],
+      [LOCAL, false],
     ] as const;
-    for (const runtime of cases) {
-      const expected = runtime === PRODUCTION;
+    for (const [runtime, expected] of cases) {
       expect(isConfirmedVercelProductionDeployment(runtime)).toBe(expected);
       expect(isConfirmedVercelProductionSts(runtime)).toBe(expected);
     }

@@ -9,21 +9,18 @@ export function useGitHubIntegration(organizationId?: string) {
   const trpc = useTRPC();
 
   const query = useQuery(
-    organizationId
-      ? trpc.organizations.cloudAgentNext.listGitHubRepositories.queryOptions({
-          organizationId,
-          forceRefresh: false,
-        })
-      : trpc.cloudAgentNext.listGitHubRepositories.queryOptions({
-          forceRefresh: false,
-        })
+    trpc.platformIntegrations.listSetupStatus.queryOptions(
+      organizationId ? { organizationId } : undefined
+    )
   );
 
-  const isIntegrationMissing = !query.isLoading && query.data?.integrationInstalled === false;
+  const githubStatus = query.data?.find(status => status.platform === 'github');
+  const isIntegrationMissing =
+    !query.isLoading && query.data !== undefined && !githubStatus?.installed;
 
   return {
     isLoading: query.isLoading,
     isIntegrationMissing,
-    errorMessage: query.data?.errorMessage,
+    errorMessage: undefined as string | undefined,
   };
 }

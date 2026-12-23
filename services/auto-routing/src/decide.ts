@@ -123,7 +123,7 @@ const COLD_CACHE_READ_BUDGET_MS = 500;
 
 async function readConversationStateWithinBudget(
   cacheReadSettled: Promise<ConversationState | undefined>,
-  executionCtx: ExecutionContext,
+  executionCtx: Context<HonoEnv>['executionCtx'],
   remainingMs: number
 ): Promise<ConversationState> {
   const waitMs = Math.floor(remainingMs);

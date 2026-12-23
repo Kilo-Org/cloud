@@ -19,7 +19,9 @@ import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader'
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { fetchAutoRoutingPreview } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-decision';
 import { getPreviewCandidateComparisons } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-preview-comparisons';
+import { getAllowedClassifiers } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-classifier-policy';
 import {
+  autoRoutingPolicyForCaller,
   candidateModelIdsFromTable,
   deniedAutoRoutingModelIdsForMember,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models';
@@ -296,10 +298,25 @@ export async function prepareAutoRoutingPreview(request: Request) {
     if (organizationId && !table) {
       return { kind: 'error', response: previewError(503, 'preview_unavailable') } as const;
     }
-    const [tableDenied, configuredUnavailable, current] = await Promise.all([
+    const dataCollection = account.settings?.data_collection;
+    const classifierProvider = dataCollection ? { data_collection: dataCollection } : undefined;
+    const [tableDenied, configuredUnavailable, current, allowedClassifiers] = await Promise.all([
       deniedModels(candidateModelIdsFromTable(table)),
       getConfiguredUnavailableModelIdSet(),
       resolvePreviewCurrentModel(currentModel, policy),
+      autoRoutingPolicyForCaller({
+        userId: principalKiloUserId,
+        organizationId: organizationId ?? null,
+        organizationBot,
+        apiKind: 'chat_completions',
+        modelIds: [],
+      }).then(callerPolicy =>
+        getAllowedClassifiers({
+          policy: callerPolicy,
+          privacy: classifierProvider,
+          openRouterDisabled: gatewaySettings.openRouterDisabled,
+        })
+      ),
     ]);
     const deniedModelIds = new Set([...tableDenied, ...configuredUnavailable]);
 
@@ -340,13 +357,13 @@ export async function prepareAutoRoutingPreview(request: Request) {
             })
           )
         : undefined;
-    const dataCollection = account.settings?.data_collection;
     const result = await fetchAutoRoutingPreview({
       input,
       router: profile,
       userId: principalKiloUserId,
       organizationId: organizationId ?? null,
-      ...(dataCollection && { classifierProvider: { data_collection: dataCollection } }),
+      ...(classifierProvider && { classifierProvider }),
+      ...(allowedClassifiers && { allowedClassifiers }),
       ...(bouncerSpendWatch && { bouncerSpendWatch }),
       ...(deniedModelIds.size && { routingPolicy: { deniedModelIds: [...deniedModelIds] } }),
       ...(promptTokensEstimate > 0 && { constraints: { promptTokensEstimate } }),

@@ -8,8 +8,8 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/handlers/llm-proxy', () => ({
   handleLlmProxyRequest: jest.fn(async () => new Response('{}', { status: 200 })),
 }));
 
-jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models', () => ({
-  deniedAutoRoutingModelIdsForMember: jest.fn(),
+jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-classifier-policy', () => ({
+  autoRoutingPolicyForMember: jest.fn(),
 }));
 
 jest.mock('@vercel/functions', () => ({ waitUntil: jest.fn() }));
@@ -30,7 +30,7 @@ import {
 import { deriveCallbackToken } from '@kilocode/worker-utils/callback-token';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { NextRequest } from 'next/server';
-import { deniedAutoRoutingModelIdsForMember } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models';
+import { autoRoutingPolicyForMember } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-classifier-policy';
 import { handleLlmProxyRequest } from '@kilocode/web-shared/lib/ai-gateway/handlers/llm-proxy';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import {
@@ -303,13 +303,14 @@ describe('denied-models service-token admission', () => {
   }
 
   it('admits only the scoped workload in production without reading the shared secret', async () => {
-    jest.mocked(deniedAutoRoutingModelIdsForMember).mockResolvedValue(['fixture/model']);
+    const policy = { deniedModelIds: ['fixture/model'], allowedClassifiers: null };
+    jest.mocked(autoRoutingPolicyForMember).mockResolvedValue(policy);
     const body = JSON.stringify(request);
     expect((await deniedModels(`Bearer ${DELIVERED}`, body)).status).toBe(401);
     const response = await deniedModels(await bearer(), body);
     expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toEqual({ deniedModelIds: ['fixture/model'] });
-    expect(deniedAutoRoutingModelIdsForMember).toHaveBeenCalledWith(request);
+    await expect(response.json()).resolves.toEqual(policy);
+    expect(autoRoutingPolicyForMember).toHaveBeenCalledWith(request);
     expect(installedRead).not.toHaveBeenCalled();
   });
 
@@ -328,7 +329,7 @@ describe('denied-models service-token admission', () => {
     expect((await deniedModels(await bearer('auto-routing', 'ai-gateway:other'))).status).toBe(403);
     expect((await deniedModels(`${await bearer()}, Bearer ${DELIVERED}`)).status).toBe(400);
     expect(installedRead).not.toHaveBeenCalled();
-    expect(deniedAutoRoutingModelIdsForMember).not.toHaveBeenCalled();
+    expect(autoRoutingPolicyForMember).not.toHaveBeenCalled();
   });
 
   it('authenticates benchmark inference under its own scope and never reads the old secret in strict mode', async () => {

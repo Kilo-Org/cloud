@@ -2,6 +2,7 @@ import * as z from 'zod';
 import {
   ClassifierOutputSchema,
   type ClassifierOutput,
+  type ClassifierProvider,
   type NormalizedClassifierInput,
 } from '../index';
 import { classifierTaxonomy } from './taxonomy';
@@ -24,7 +25,11 @@ export type ClassifierRunResult = {
   classification: ClassifierOutput;
 };
 
-export type ClassifierFailureStage = 'transport' | `http_${number}` | 'invalid_response';
+export type ClassifierFailureStage =
+  | 'policy_denied'
+  | 'transport'
+  | `http_${number}`
+  | 'invalid_response';
 
 export type ClassifierRunFailureMetadata = {
   cost: number | null;
@@ -178,12 +183,12 @@ export function buildClassifierState(input: NormalizedClassifierInput) {
   };
 }
 
-type ClassifierProvider = { data_collection: 'allow' | 'deny' };
+export type ClassifierRequestProvider = ClassifierProvider & { only?: string[] };
 
 export function buildClassifierRequest(
   input: NormalizedClassifierInput,
   classifierModel: string,
-  provider?: ClassifierProvider
+  provider?: ClassifierRequestProvider
 ) {
   return {
     model: classifierModel,
@@ -355,7 +360,7 @@ export async function classifyWithSystemOne(
   client: SystemOneClient,
   input: NormalizedClassifierInput,
   classifierModel: string,
-  provider?: ClassifierProvider,
+  provider?: ClassifierRequestProvider,
   options: { maxTotalMs?: number } = {}
 ): Promise<ClassifierRunResult> {
   const response = await requestSystemOne(

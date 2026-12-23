@@ -1,5 +1,6 @@
 import type { ClassifierOutput } from '@kilocode/auto-routing-contracts/classifier';
 import { AUTO_ROUTING_CLASSIFIER_METRICS_DATASET } from '@kilocode/sts-contracts';
+import { isPolicyDenial } from './classifier-policy';
 import { ClassifierRunError } from './model-classifier';
 
 // The v2 dataset starts at the 2026-06-11 slim-mirror cutover (PR #3975).
@@ -57,6 +58,7 @@ export const CLASSIFIER_ANALYTICS_STATUS = {
   classified: 'classified',
   invalidJson: 'invalid_json',
   invalidEnvelope: 'invalid_envelope',
+  policyDenied: 'policy_denied',
   errorPrefix: 'classifier_error:',
 } as const;
 
@@ -64,6 +66,7 @@ export type ClassifierAnalyticsStatus =
   | typeof CLASSIFIER_ANALYTICS_STATUS.classified
   | typeof CLASSIFIER_ANALYTICS_STATUS.invalidJson
   | typeof CLASSIFIER_ANALYTICS_STATUS.invalidEnvelope
+  | typeof CLASSIFIER_ANALYTICS_STATUS.policyDenied
   | `${typeof CLASSIFIER_ANALYTICS_STATUS.errorPrefix}${string}`;
 
 // 'decision' rows are the complete /decide population; 'classify_only' rows are
@@ -88,7 +91,11 @@ export type ClassifierAnalyticsSource =
 // NULL both stay counted.
 export const CLASSIFIER_ANALYTICS_DECISION_ROWS_PREDICATE = `if(${CLASSIFIER_ANALYTICS_BLOBS.source} = '${CLASSIFIER_ANALYTICS_SOURCE.classifyOnly}', 0, 1) = 1`;
 
-export function classifierErrorStatus(error: unknown): `classifier_error:${string}` {
+export function classifierErrorStatus(
+  error: unknown
+): `classifier_error:${string}` | typeof CLASSIFIER_ANALYTICS_STATUS.policyDenied {
+  // Working as configured, so it must not count as a classifier error.
+  if (isPolicyDenial(error)) return CLASSIFIER_ANALYTICS_STATUS.policyDenied;
   if (error instanceof ClassifierRunError) {
     return `${CLASSIFIER_ANALYTICS_STATUS.errorPrefix}${error.failureStage}`;
   }
@@ -119,7 +126,8 @@ type ClassifierAnalyticsEnv = Pick<Env, 'AUTO_ROUTING_CLASSIFIER_METRICS_V2'>;
  *   index1  = classifierModel, or "unknown" when no classifier call happened
  *   blob1   = classifierModel
  *   blob2   = requestedModel
- *   blob3   = status: 'classified', an invalid-request status, or
+ *   blob3   = status: 'classified', an invalid-request status,
+ *             'policy_denied' when a policy forbids the classifier, or
  *             classifier_error:<subtype> for classifier failures
  *             (which carry no classification, so classification-derived
  *             blobs are empty)
@@ -134,7 +142,7 @@ type ClassifierAnalyticsEnv = Pick<Env, 'AUTO_ROUTING_CLASSIFIER_METRICS_V2'>;
  *             'classify_only' with a NULL-safe predicate
  *             (if(blob10 = 'classify_only', 0, 1) = 1) rather than match
  *             'decision', so historic rows stay counted
- *   double1 = classifier model-call duration ms; forced to 0 for cache hits
+ *   double1 = classifier model-call duration ms; forced to 0 for cache hits and policy denials
  *             so duration queries (which filter double1 > 0) keep measuring
  *             model calls only — filter on double4, not the 0 sentinel, to
  *             select cache hits
@@ -161,8 +169,10 @@ export function writeClassifierMetricsDataPoint(
     requiresTools: classification ? (classification.requiresTools ? '1' : '0') : '',
     source: params.source,
   };
+  const ranClassifier =
+    !params.cacheHit && params.status !== CLASSIFIER_ANALYTICS_STATUS.policyDenied;
   const doubleValues: Record<ClassifierAnalyticsDoubleField, number> = {
-    durationMs: params.cacheHit ? 0 : (params.classifierDurationMs ?? 0),
+    durationMs: ranClassifier ? (params.classifierDurationMs ?? 0) : 0,
     costCredits: params.classifierCostCredits ?? 0,
     confidence: classification?.confidence ?? -1,
     cacheHit: params.cacheHit ? 1 : 0,

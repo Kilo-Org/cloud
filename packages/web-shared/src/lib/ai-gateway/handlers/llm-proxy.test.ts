@@ -64,6 +64,7 @@ import {
   getCachedVercelInferenceProviderIdsForModel,
   getCachedVercelModelEndpointsForModelWithSource,
   getOpenRouterModelsMetadataFromDatabase,
+  getOpenRouterSystemOneModelIdsFromDatabase,
   getVercelLanguageModelIdsFromDatabase,
   isValidOpenRouterModelId,
   resolveOpenRouterModelAlias,
@@ -599,6 +600,9 @@ beforeEach(() => {
     endpoints: null,
     coldDefault: true,
   });
+  jest
+    .mocked(getOpenRouterSystemOneModelIdsFromDatabase)
+    .mockResolvedValue(new Set(['lab/classifier', 'lab/classifier:free']));
   mockedResolveOpenRouterModelAlias.mockImplementation(async modelId => {
     if (modelId === AUTO_ROUTING_FALLBACK_MODELS.efficient) return fallbackTargets.efficient;
     if (modelId === AUTO_ROUTING_FALLBACK_MODELS.frontier) return fallbackTargets.frontier;
@@ -6573,6 +6577,7 @@ describe('kilo-auto/efficient classifier billing', () => {
           provider: { data_collection: 'deny', zdr: true },
           providerOptions: null,
         },
+        classifierProvider: { data_collection: 'deny', zdr: true },
         deniedModelIds: expect.arrayContaining([
           'openai/gpt-4o',
           'meta/muse-spark-1.3-contributor',
@@ -6580,6 +6585,33 @@ describe('kilo-auto/efficient classifier billing', () => {
       })
     );
   });
+
+  it.each([
+    { plan: 'enterprise' as const, settings: { disable_openrouter: true } },
+    { plan: 'enterprise' as const, settings: { data_region: 'eu' as const } },
+    { plan: undefined, settings: {} },
+  ])(
+    'permits no classifier for an organization with plan $plan and settings $settings',
+    async ({ plan, settings }) => {
+      mockedGetUserFromAuth.mockResolvedValue({
+        user: { id: 'user-123', microdollars_used: 0 } as User,
+        authFailedResponse: null,
+        organizationId: 'org-123',
+      });
+      mockedGetBalanceAndOrgSettings.mockResolvedValue({
+        balance: 1000,
+        settings,
+        plan,
+      });
+      mockedFetchEfficientAutoDecision.mockResolvedValue(null);
+
+      await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/frontier')));
+
+      expect(mockedFetchEfficientAutoDecision).toHaveBeenCalledWith(
+        expect.objectContaining({ allowedClassifiers: {} })
+      );
+    }
+  );
 
   it('does not classify frontier requests without an authenticated user', async () => {
     mockedGetUserFromAuth.mockResolvedValue({
@@ -7637,7 +7669,10 @@ describe('kilo-auto/efficient classifier billing', () => {
         expect.objectContaining({ zdr })
       );
       expect(mockedFetchEfficientAutoDecision).toHaveBeenCalledWith(
-        expect.objectContaining({ deniedModelIds: ['meta/muse-spark-1.3-contributor'] })
+        expect.objectContaining({
+          deniedModelIds: ['meta/muse-spark-1.3-contributor'],
+          allowedClassifiers: { 'lab/classifier': { model: 'lab/classifier' } },
+        })
       );
     }
   );
@@ -8482,6 +8517,11 @@ describe('custom routers and signed auto decisions', () => {
 
     it('resolves an organization router in the active organization and applies its policy', async () => {
       setOrganizationAuth('org-1');
+      mockedGetBalanceAndOrgSettings.mockResolvedValue({
+        balance: 1000,
+        settings: { data_collection: 'deny' },
+        plan: 'enterprise',
+      });
       mockedFindDecisionPool.mockResolvedValue({
         router: {
           ...personalRouter,
@@ -8514,6 +8554,7 @@ describe('custom routers and signed auto decisions', () => {
           customRouter: { scope: 'org', slug: 'team' },
           requestedModel: 'kilo-auto/custom/org/team',
           organizationId: 'org-1',
+          classifierProvider: { data_collection: 'deny' },
           deniedModelIds: ['openai/gpt-5-mini'],
         })
       );
@@ -8521,6 +8562,21 @@ describe('custom routers and signed auto decisions', () => {
         auto_model: 'kilo-auto/custom/org/team',
         organizationId: 'org-1',
       });
+    });
+
+    it('permits no classifier for a custom router when the organization disables OpenRouter', async () => {
+      setOrganizationAuth('org-1');
+      mockedGetBalanceAndOrgSettings.mockResolvedValue({
+        balance: 1000,
+        settings: { disable_openrouter: true },
+        plan: 'enterprise',
+      });
+
+      await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/custom/mine')));
+
+      expect(mockedFetchCustomRouterDecision).toHaveBeenCalledWith(
+        expect.objectContaining({ allowedClassifiers: {} })
+      );
     });
 
     it('checks policy on the catalog id a catalog-mode key serves a stored bespoke entry under', async () => {

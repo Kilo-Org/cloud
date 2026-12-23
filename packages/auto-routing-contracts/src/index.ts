@@ -82,6 +82,16 @@ export {
 // The gateway bounds client header values to this length; a web-shared test keeps the two equal.
 export const MAX_PARENT_SESSION_ID_LENGTH = 500;
 
+import { AllowedClassifiersSchema, ClassifierProviderSchema } from './classifier-policy';
+
+export {
+  AllowedClassifiersSchema,
+  ClassifierProviderSchema,
+  type AllowedClassifiers,
+  type ClassifierPolicy,
+  type ClassifierProvider,
+} from './classifier-policy';
+
 // What the gateway mirrors to the auto-routing worker per request: the
 // already-normalized classifier input plus caller identity. The gateway
 // normalizes before sending so the multi-hundred-KB request body never
@@ -94,6 +104,10 @@ export const MirrorPayloadSchema = z.object({
       deniedModelIds: z.array(z.string().trim().min(1)),
     })
     .optional(),
+  // The organization's and the request's policies for the classifier call (`ClassifierPolicy`).
+  // Optional so an older gateway still decides; its classifier request is then unrestricted.
+  classifierProvider: ClassifierProviderSchema.optional(),
+  allowedClassifiers: AllowedClassifiersSchema.optional(),
   // Authenticated user id, or the gateway's synthetic anonymous id
   // ('anon:<ip>'). Scopes the worker's conversation identity.
   userId: z.string().trim().min(1),
@@ -181,10 +195,11 @@ export const AutoRoutingPreviewRequestSchema = MirrorPayloadSchema.pick({
   userId: true,
   organizationId: true,
   constraints: true,
+  classifierProvider: true,
+  allowedClassifiers: true,
 })
   .required({ router: true })
   .extend({
-    classifierProvider: z.strictObject({ data_collection: z.enum(['allow', 'deny']) }).optional(),
     // The caller's current model after the gateway's alias and policy checks.
     currentModel: BenchmarkPairSchema.optional(),
     bouncerSpendWatch: z

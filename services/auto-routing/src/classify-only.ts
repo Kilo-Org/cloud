@@ -10,7 +10,8 @@ import {
   getManualSampleRate,
   MANUAL_LABELING_ENABLED,
 } from './classifier-config';
-import { classifyNormalizedInput, ClassifierRunError } from './model-classifier';
+import { classifyUnderPolicy } from './classifier-policy';
+import { ClassifierRunError } from './model-classifier';
 import { classifierErrorStatus, writeClassifierMetricsDataPoint } from './classifier-analytics';
 
 // A classify-only request labels one manual turn, without a routing decision,
@@ -47,7 +48,13 @@ export const classifyOnlyHandler: Handler<HonoEnv> = async c => {
   const classifierModel = await getClassifierModel(c.env, ctx);
   const startedAt = performance.now();
   try {
-    const classifier = await classifyNormalizedInput(c.env, payload.input, classifierModel, ctx);
+    const classifier = await classifyUnderPolicy(
+      c.env,
+      payload.input,
+      classifierModel,
+      ctx,
+      payload
+    );
     writeClassifierMetricsDataPoint(c.env, {
       source: 'classify_only',
       status: 'classified',

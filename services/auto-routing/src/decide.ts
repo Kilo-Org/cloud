@@ -13,7 +13,6 @@ import {
   type AutoRoutingLabelSource,
   type AutoRoutingMode,
   type AutoRoutingPreviewComparisonContext,
-  type AutoRoutingPreviewRequest,
   type BenchmarkPair,
   type CustomRouterDefinition,
   type CustomRouterReference,
@@ -65,7 +64,8 @@ import {
   type DecisionSelection,
   type ShadowDecision,
 } from './decision-engine';
-import { ClassifierRunError, classifyNormalizedInput } from './model-classifier';
+import { classifyUnderPolicy, isPolicyDenial } from './classifier-policy';
+import { ClassifierRunError } from './model-classifier';
 import type { ClassifierRunResult } from './model-classifier';
 import { requestContext } from './secrets';
 import { getRoutingTable } from './routing-table';
@@ -323,7 +323,8 @@ function recordDecision(
   const routeChanged =
     routeKey !== null && incumbent?.routeKey != null ? routeKey !== incumbent.routeKey : null;
 
-  const isFailure = summary.status !== 'classified';
+  // A policy denial repeats on every request of the organization, so it is sampled like a success.
+  const isFailure = summary.status !== 'classified' && summary.status !== 'policy_denied';
   const paidSpeculation =
     (classification === 'speculative' || speculativeCost !== undefined) && (summary.cost ?? 0) > 0;
   const alwaysLog = isFailure || switched || paidSpeculation;
@@ -474,18 +475,18 @@ function platformTarget(c: Context<HonoEnv>, payload: MirrorPayload): DecisionTa
 
 async function classifyAndRecordUsage(
   c: Context<HonoEnv>,
-  payload: MirrorPayload & Pick<AutoRoutingPreviewRequest, 'classifierProvider'>,
+  payload: MirrorPayload,
   identity: ClassifierUsageIdentity,
   usageCreatedAt: string,
   maxTotalMs?: number
 ): Promise<ClassifierRunResult> {
   try {
-    const classifier = await classifyNormalizedInput(
+    const classifier = await classifyUnderPolicy(
       c.env,
       payload.input,
       identity.classifierModel,
       c.executionCtx,
-      payload.classifierProvider,
+      payload,
       maxTotalMs
     );
     c.executionCtx.waitUntil(
@@ -832,7 +833,8 @@ export async function runDecision(
                 )
           );
         } catch (error) {
-          if (speculative) {
+          const policyDenied = isPolicyDenial(error);
+          if (speculative || policyDenied) {
             backgroundCtx.timings.classifierMs = timings.classifierMs;
             recordDecision(
               c.env,
@@ -847,6 +849,7 @@ export async function runDecision(
               getClassifierFailureMetadata(error).cost ?? 0
             );
           }
+          if (policyDenied) return;
           console.warn(
             JSON.stringify({
               event: 'auto_routing_background_classify_failed',

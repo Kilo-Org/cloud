@@ -21,6 +21,7 @@ import {
   detectRequiredInputModalities,
   estimateRoutingTokens,
   normalizeClassifierInput,
+  type ClassifierPolicy,
   type CustomRouterDefinition,
 } from '@kilocode/auto-routing-contracts';
 
@@ -549,6 +550,36 @@ describe('fetchEfficientAutoDecision', () => {
     const body: unknown = JSON.parse(init?.body as string);
     expect(body).not.toHaveProperty('feature');
     expect(body).not.toHaveProperty('parentSessionId');
+  });
+
+  it.each([
+    [{ classifierProvider: { data_collection: 'deny', zdr: true } } as const],
+    [
+      {
+        allowedClassifiers: {
+          'fixture/classifier': { model: 'fixture/classifier', only: ['fixture-host'] },
+        },
+      },
+    ],
+    [{ allowedClassifiers: {} }],
+    [{ classifierProvider: {} }, {}],
+  ])('sends the classifier policy %j', async (policy: ClassifierPolicy, expected = policy) => {
+    mockedFetch.mockImplementation(async () => Response.json(validResponse));
+    const params = { ...makeParams(), ...policy };
+
+    await fetchEfficientAutoDecision(params, options);
+    await fetchCustomRouterDecision(
+      { ...params, customRouter: { scope: 'user', slug: 'mine' } },
+      options
+    );
+
+    const sent = mockedFetch.mock.calls.map(([, init]) => JSON.parse(init?.body as string));
+    expect(
+      sent.map(({ classifierProvider, allowedClassifiers }) => ({
+        classifierProvider,
+        allowedClassifiers,
+      }))
+    ).toEqual([expected, expected]);
   });
 
   it('keeps the omitted router on the efficient default payload', async () => {

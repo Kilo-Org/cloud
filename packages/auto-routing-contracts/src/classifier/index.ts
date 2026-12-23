@@ -9,6 +9,7 @@ export {
   OPENROUTER_SYSTEM_ONE_URL,
   requestSystemOne,
   type ClassifierFailureStage,
+  type ClassifierRequestProvider,
   type ClassifierRunFailureMetadata,
   type ClassifierRunResult,
   type SystemOneClient,

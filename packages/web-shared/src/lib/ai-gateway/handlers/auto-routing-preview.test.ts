@@ -3,6 +3,7 @@ import { getGatewayUserFromAuth, resolveGatewayBearer } from './gateway-bearer';
 import { handleAutoRoutingPreview, prepareAutoRoutingPreview } from './auto-routing-preview';
 import { getDeferredRedisClient } from '@kilocode/web-shared/lib/redis';
 import { fetchAutoRoutingPreview } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-decision';
+import { getAllowedClassifiers } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-classifier-policy';
 import { deniedAutoRoutingModelIdsForMember } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models';
 import { getConfiguredUnavailableModelIdSet } from '@kilocode/web-shared/lib/ai-gateway/unavailable-models';
 import { getCachedRoutingTable } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache';
@@ -46,6 +47,10 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache', () => 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models'),
   deniedAutoRoutingModelIdsForMember: jest.fn(),
+  autoRoutingPolicyForCaller: jest.fn(async () => null),
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-classifier-policy', () => ({
+  getAllowedClassifiers: jest.fn(async () => undefined),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/unavailable-models', () => ({
   getConfiguredUnavailableModelIdSet: jest.fn(),
@@ -626,11 +631,16 @@ test('applies the org policy before selection and rechecks returned pairs for ta
   deniedForMember
     .mockResolvedValueOnce(['fixture/blocked'])
     .mockResolvedValueOnce(['fixture/prediction']);
+  const allowedClassifiers = {
+    'fixture/classifier': { model: 'fixture/classifier', only: ['fixture-host'] },
+  };
+  jest.mocked(getAllowedClassifiers).mockResolvedValueOnce(allowedClassifiers);
   const result = await prepareAutoRoutingPreview(request());
 
   expect(fetchPreview).toHaveBeenCalledWith(
     expect.objectContaining({
       organizationId,
+      allowedClassifiers,
       classifierProvider: { data_collection: 'deny' },
       routingPolicy: { deniedModelIds: ['fixture/blocked'] },
     })

@@ -12,7 +12,11 @@ import {
   type CustomRouterReference,
   normalizeRoutingRequest,
 } from '@kilocode/auto-routing-contracts';
-import type { ClassifierApiKind, MirrorPayload } from '@kilocode/auto-routing-contracts';
+import type {
+  ClassifierApiKind,
+  ClassifierPolicy,
+  MirrorPayload,
+} from '@kilocode/auto-routing-contracts';
 import { AUTO_ROUTING_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
 import { parseInternalServiceUrl } from '@kilocode/web-shared/lib/internal-service-url';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
@@ -28,7 +32,7 @@ export type { DecisionRoutingUsage } from '@kilocode/usage-contracts';
 
 export const EFFICIENT_DECISION_TIMEOUT_MS = 5_000;
 
-export type EfficientDecisionParams = {
+export type EfficientDecisionParams = ClassifierPolicy & {
   router?: AutoRouter;
   customRouter?: CustomRouterReference;
   /**
@@ -120,6 +124,10 @@ function buildDecidePayload(params: EfficientDecisionParams): DecidePayload | nu
       ? { routingPolicy: { deniedModelIds: [...params.deniedModelIds] } }
       : {}),
     ...(constraints ? { constraints } : {}),
+    ...(params.classifierProvider && Object.keys(params.classifierProvider).length > 0
+      ? { classifierProvider: params.classifierProvider }
+      : {}),
+    ...(params.allowedClassifiers ? { allowedClassifiers: params.allowedClassifiers } : {}),
     userId: params.userId,
     organizationId: params.organizationId,
     sessionId: params.sessionId,

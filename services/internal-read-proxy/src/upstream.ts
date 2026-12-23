@@ -532,10 +532,7 @@ export function isClosingDelimiterQuote(
       const hasBoundedShort =
         /(?:^|[_.-])(?:jwt|dsn|pat)(?:$|[_.-])/i.test(key) ||
         /[a-z](?:Jwt|Dsn|Pat)(?:$|[A-Z_.-])/.test(key);
-      if (
-        !hasBoundedShort &&
-        !isSensitiveFieldKey(key.replace(/(?:jwt|dsn|pat)/gi, 'x'))
-      ) {
+      if (!hasBoundedShort && !isSensitiveFieldKey(key.replace(/(?:jwt|dsn|pat)/gi, 'x'))) {
         return false;
       }
     }

@@ -444,7 +444,10 @@ describe('redactSensitive', () => {
       ['note="bad token:" key="hunter2"', 'hunter2'],
       ['note="bad token:" session_id="hunter2"', 'hunter2'],
       ['note="bad token:" database_url="hunter2"', 'hunter2'],
-      [`level=warn msg="invalid token:" status=401\n${'x'.repeat(4200)}\nlevel=info password="hunter2"`, 'hunter2'],
+      [
+        `level=warn msg="invalid token:" status=401\n${'x'.repeat(4200)}\nlevel=info password="hunter2"`,
+        'hunter2',
+      ],
       [`note="bad token:" status=401 ${'x'.repeat(4200)} password="hunter2"`, 'hunter2'],
       ["msg='unterminated password: ' a=b\ninfo=can't password='hunter2'", 'a=b'],
       ['"invalid token:" password="hunter2"', 'hunter2'],
@@ -453,7 +456,9 @@ describe('redactSensitive', () => {
       expect(redactSensitive(raw), `${raw} leaked ${secret}`).not.toContain(secret);
     }
     expect(redactSensitive(`msg="bad token:" ${'a=1'.repeat(80)} ! k="x"`)).toContain('[secret]');
-    expect(redactSensitive(`msg="bad token:" ${'a='.repeat(60)} ! token="x"`)).toContain('[secret]');
+    expect(redactSensitive(`msg="bad token:" ${'a='.repeat(60)} ! token="x"`)).toContain(
+      '[secret]'
+    );
     expect(redactSensitive('password:\nvalue')).toBe('password:[secret]');
     expect(redactSensitive('password\n: value')).toBe('password:[secret]');
     expect(redactSensitive("users' password: ';s3cr3t!'")).toBe("users' password:[secret]");

@@ -3,8 +3,10 @@ import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/provide
 import {
   extractRequestParts,
   joinSegments,
+  renderedSegmentHeaderLength,
   renderedSegmentLength,
   renderSegment,
+  renderSegmentBody,
   segmentHeaderLine,
 } from './request-text';
 
@@ -52,6 +54,17 @@ describe('rendering', () => {
       { header: 'h'.repeat(12_000), body: 'x'.repeat(100) },
     ]) {
       expect(renderedSegmentLength(segment)).toBe(renderSegment(segment).length);
+    }
+  });
+
+  it('frames header lines, body rendering, and header lengths consistently', () => {
+    for (const header of ['user', 'emoji 😀', 'h'.repeat(12_000)]) {
+      for (const suffix of ['', ' omitted', ', beginning and end omitted']) {
+        const headerLine = segmentHeaderLine(header, suffix);
+        expect(headerLine).toBe(`[${header}${suffix}]`);
+        expect(renderedSegmentHeaderLength(header, suffix)).toBe(`${headerLine}\n`.length);
+        expect(renderSegmentBody(headerLine, 'body')).toBe(`${headerLine}\nbody`);
+      }
     }
   });
 });

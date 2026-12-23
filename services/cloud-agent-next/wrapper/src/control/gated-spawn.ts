@@ -120,7 +120,9 @@ export function spawnGated(
     throw new Error(`Invalid gated spawn command with postGateEnv: ${command}`);
   }
   const execArgs =
-    assignments.length > 0 ? ['/usr/bin/env', ...assignments, command, ...args] : [command, ...args];
+    assignments.length > 0
+      ? ['/usr/bin/env', ...assignments, command, ...args]
+      : [command, ...args];
   return spawn('/bin/sh', ['-c', GATE_SCRIPT, 'kilo-owned', ...execArgs], {
     ...spawnOptions,
     shell: false,

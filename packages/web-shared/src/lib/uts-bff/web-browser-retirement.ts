@@ -3,6 +3,7 @@ import { createCipheriv, createDecipheriv, createHmac, randomBytes } from 'node:
 import { eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { web_browser_authorities, web_browser_continuations } from '@kilocode/db/schema';
+import { SessionHandleSchema, UTS_BROWSER_SESSION_ABSOLUTE_SECONDS } from '@kilocode/uts-contracts';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type { BrowserSessionSetup } from './browser-session';
@@ -11,7 +12,7 @@ import { readBrowserCohortKeyring } from './web-browser-cohort-key';
 
 const RETIREMENT_PREFIX = 'uts-session-retirement:';
 const RETIREMENT_LEASE_MS = 60_000;
-const MAX_SESSION_AGE_MS = 30 * 24 * 60 * 60_000;
+const MAX_SESSION_AGE_MS = UTS_BROWSER_SESSION_ABSOLUTE_SECONDS * 1000;
 const MAX_PENDING_PER_RUN = 12;
 const sealedSchema = z.strictObject({
   iv: z.string().length(16),
@@ -19,10 +20,7 @@ const sealedSchema = z.strictObject({
   ciphertext: z.string().min(1).max(1024),
 });
 export { MAX_RETIRED_HANDLES };
-const handlesSchema = z
-  .array(z.string().regex(/^[A-Za-z0-9_-]{43}$/))
-  .min(1)
-  .max(MAX_RETIRED_HANDLES);
+const handlesSchema = z.array(SessionHandleSchema).min(1).max(MAX_RETIRED_HANDLES);
 
 export type BrowserSessionRetirement = {
   environment: BrowserSessionSetup['environment'];

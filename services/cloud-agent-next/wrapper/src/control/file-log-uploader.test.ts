@@ -703,7 +703,8 @@ describe('control-plane file log archive', () => {
       signal: AbortSignal.timeout(10_000),
     });
     expect(worldWritableBody).toBeDefined();
-    if (!worldWritableBody) throw new Error('Expected wrapper-only archive for world-writable root');
+    if (!worldWritableBody)
+      throw new Error('Expected wrapper-only archive for world-writable root');
     const worldWritableArchive = await extract(Buffer.from(worldWritableBody), files.root);
     expect([...worldWritableArchive.keys()]).toEqual(['kilocode-control-wrapper.log']);
   });

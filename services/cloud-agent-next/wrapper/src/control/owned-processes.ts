@@ -20,11 +20,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type * as BunFFI from 'bun:ffi';
 import { pidStillMatches, readListenerOwnership, readProcessEntries } from '../tool-cgroup.js';
 import { nativeControlPlaneLogsEnabled } from '../../../src/shared/control-diagnostics.js';
-import {
-  releaseGate,
-  spawnGated,
-  type GatedSpawnOptionsWithoutStdio,
-} from './gated-spawn.js';
+import { releaseGate, spawnGated, type GatedSpawnOptionsWithoutStdio } from './gated-spawn.js';
 
 /**
  * Native stderr is captured as operational logs, so the raw containment error

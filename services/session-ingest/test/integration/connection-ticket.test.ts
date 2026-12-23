@@ -244,12 +244,24 @@ describe('connection ticket integration', () => {
     expect(attempts).toEqual(expect.arrayContaining([state, null]));
   });
 
-  it('rejects a forged secret for a real object id', async () => {
+  it('rejects a forged secret for a real object id without touching the Durable Object', async () => {
     const ticket = await mintTicket('usr_ticket_forged');
     const [prefix] = ticket.split('.');
+    const forgedTicket = `${prefix}.${crypto.randomUUID()}`;
+    const { namespace, calls, ticketEnvWithNamespace } = countingNamespace();
 
-    await expect(consumeTicket(`${prefix}.${crypto.randomUUID()}`)).resolves.toBeNull();
-    await expect(consumeTicket(ticket)).resolves.toEqual({
+    await expect(resolveConnectionTicket(namespace, forgedTicket, TEST_SECRET)).resolves.toBeNull();
+    expect(calls).toEqual({ idFromString: 0, get: 0 });
+
+    const forgedUpgrade = await upgrade(`ticket=${forgedTicket}`, ticketEnvWithNamespace);
+    expect(forgedUpgrade.status).toBe(401);
+    expect(calls).toEqual({ idFromString: 0, get: 0 });
+
+    const resolved = await resolveConnectionTicket(namespace, ticket, TEST_SECRET);
+    expect(resolved).not.toBeNull();
+    expect(resolved?.subscriptionOnly).toBe(false);
+    expect(calls).toEqual({ idFromString: 1, get: 1 });
+    await expect(resolved?.stub.consume(resolved.secret)).resolves.toEqual({
       tenant: 'account',
       userId: 'usr_ticket_forged',
     });

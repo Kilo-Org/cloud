@@ -96,6 +96,40 @@ describe('createConnectionTicket', () => {
     expect(shardNames.every(name => /^ticket-shard-[0-7]$/.test(name))).toBe(true);
     expect(new Set(shardNames).size).toBeGreaterThan(1);
   });
+
+  it('emits a v2 secret-bound MAC that rejects forged secrets without touching the namespace', async () => {
+    const { namespace } = makeNamespace();
+    const plain = await createConnectionTicket(namespace as never, SIGNING_SECRET, FUTURE, false);
+    const sub = await createConnectionTicket(namespace as never, SIGNING_SECRET, FUTURE, true);
+    const [plainPrefix] = plain.ticket.split('.');
+    const [subPrefix] = sub.ticket.split('.');
+    const forgedPlainSecret = plain.secret === OTHER_UUID ? UUID : OTHER_UUID;
+    const forgedSubSecret =
+      sub.secret === `subscription.${OTHER_UUID}`
+        ? `subscription.${UUID}`
+        : `subscription.${OTHER_UUID}`;
+
+    await expect(resolve(namespace, `${plainPrefix}.${forgedPlainSecret}`)).resolves.toBeNull();
+    await expect(resolve(namespace, `${subPrefix}.${forgedSubSecret}`)).resolves.toBeNull();
+    expect(namespace.idFromString).not.toHaveBeenCalled();
+    expect(namespace.get).not.toHaveBeenCalled();
+
+    const resolvedPlain = await resolve(namespace, plain.ticket);
+    expect(resolvedPlain).not.toBeNull();
+    expect(resolvedPlain?.secret).toBe(plain.secret);
+    expect(resolvedPlain?.subscriptionOnly).toBe(false);
+    expect(namespace.idFromString).toHaveBeenCalledTimes(1);
+    expect(namespace.idFromString).toHaveBeenCalledWith(OBJECT_ID);
+    expect(namespace.get).toHaveBeenCalledTimes(1);
+    expect(namespace.get).toHaveBeenCalledWith(OBJECT_ID);
+
+    const resolvedSub = await resolve(namespace, sub.ticket);
+    expect(resolvedSub).not.toBeNull();
+    expect(resolvedSub?.secret).toBe(sub.secret);
+    expect(resolvedSub?.subscriptionOnly).toBe(true);
+    expect(namespace.idFromString).toHaveBeenCalledTimes(2);
+    expect(namespace.get).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('isConnectionTicketFormat', () => {
@@ -148,6 +182,19 @@ describe('resolveConnectionTicket', () => {
     expect(resolved?.secret).toBe(UUID);
     expect(resolved?.subscriptionOnly).toBe(false);
     expect(resolved?.stub).toBeDefined();
+    expect(namespace.idFromString).toHaveBeenCalledWith(OBJECT_ID);
+    expect(namespace.get).toHaveBeenCalledWith(OBJECT_ID);
+  });
+
+  it('still resolves in-flight v1 subscription tickets signed by signConnectionTicket', async () => {
+    const { namespace } = makeNamespace();
+    const ticket = `${await sign(OBJECT_ID, FUTURE, true)}.subscription.${UUID}`;
+
+    const resolved = await resolve(namespace, ticket);
+
+    expect(resolved).not.toBeNull();
+    expect(resolved?.secret).toBe(`subscription.${UUID}`);
+    expect(resolved?.subscriptionOnly).toBe(true);
     expect(namespace.idFromString).toHaveBeenCalledWith(OBJECT_ID);
     expect(namespace.get).toHaveBeenCalledWith(OBJECT_ID);
   });
@@ -240,7 +287,7 @@ describe('resolveConnectionTicket', () => {
     expect(namespace.get).not.toHaveBeenCalled();
   });
 
-  it('still resolves v1 tickets minted by createConnectionTicket', async () => {
+  it('resolves v2 tickets minted by createConnectionTicket', async () => {
     const { namespace } = makeNamespace();
     const created = await createConnectionTicket(namespace as never, SIGNING_SECRET, FUTURE, false);
 

@@ -201,6 +201,7 @@ import {
   type GitHubCommitSigningFailureReason,
   type GitHubCommitSigningGrant as InternalGitHubCommitSigningGrant,
   type GitHubCommitSigningResult as UserCommitSigningResult,
+  type GitHubProbedRepositoryMetadata,
 } from './github-user-authorization-service.js';
 import {
   listBitbucketRepositories,
@@ -239,6 +240,7 @@ export type PinnedGitHubUserAuthorization =
   | (InternalGetCloudAgentAuthForRepoSuccess & {
       credentialSource: 'github_app' | 'provided_token';
       installationPermissions?: Record<string, unknown> | null;
+      repository?: GitHubProbedRepositoryMetadata;
     })
   | Exclude<GetCloudAgentAuthForRepoResult, { success: true }>;
 
@@ -1510,6 +1512,7 @@ export class GitTokenRPCEntrypoint
                 installationPermissions,
                 expectedRepositoryId,
                 expectedRepositoryNodeIds,
+                repository: probedRepository,
               }) => {
                 try {
                   let rawPermissions = installationPermissions;
@@ -1533,19 +1536,25 @@ export class GitTokenRPCEntrypoint
                       rawPermissions
                     ));
                   const resources = new GitHubTaskResources(token, this.env, this.secretsCtx);
-                  const repository = await resources.repository(owner, repo);
-                  if (
-                    expectedRepositoryId !== undefined &&
-                    repository.id !== expectedRepositoryId
-                  ) {
+                  let repositoryId: number;
+                  let repositoryNodeId: string;
+                  if (probedRepository) {
+                    repositoryId = probedRepository.id;
+                    repositoryNodeId = probedRepository.nodeId;
+                  } else {
+                    const repository = await resources.repository(owner, repo);
+                    repositoryId = repository.id;
+                    repositoryNodeId = repository.node_id;
+                  }
+                  if (expectedRepositoryId !== undefined && repositoryId !== expectedRepositoryId) {
                     return { success: false, reason: 'repository_mismatch' };
                   }
-                  if (expectedRepositoryNodeIds?.some(nodeId => nodeId !== repository.node_id)) {
+                  if (expectedRepositoryNodeIds?.some(nodeId => nodeId !== repositoryNodeId)) {
                     return { success: false, reason: 'repository_mismatch' };
                   }
                   const scopedToken = await resources.scopeUserToken({
                     owner,
-                    repositoryIds: [repository.id],
+                    repositoryIds: [repositoryId],
                     permissions,
                   });
                   return { success: true, token: scopedToken };
@@ -1773,6 +1782,7 @@ export class GitTokenRPCEntrypoint
       ownedByOrganizationId: installation.ownedByOrganizationId,
       credentialSource: selection.credentialSource,
       installationPermissions: installation.permissions,
+      ...(selection.repository === undefined ? {} : { repository: selection.repository }),
       gitAuthor: selection.gitAuthor,
       commitCoAuthor: this.#getInstallationAuthor(installation.githubAppType),
     };

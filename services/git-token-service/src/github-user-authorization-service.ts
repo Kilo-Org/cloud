@@ -78,12 +78,20 @@ export type ManagedGitHubFallbackReason =
   | 'credential_unreadable'
   | 'credential_configuration_error';
 
+/** Validated repository identity from the push-permission probe. */
+export type GitHubProbedRepositoryMetadata = {
+  id: number;
+  nodeId: string;
+};
+
 export type UserAuthorizationSelection =
   | {
       selected: true;
       token: string;
       gitAuthor: GitAuthorConfig;
       credentialSource: 'github_app' | 'provided_token';
+      /** Validated repository identity from the push-permission probe, when present. */
+      repository?: GitHubProbedRepositoryMetadata;
       /** Present only for a non-task-scoped personal grant with a stored signing key. */
       gitSigning?: GitHubCommitSigningGrant;
     }
@@ -102,6 +110,8 @@ const DEFAULT_REPO_PUSH_PERMISSION_CACHE_TTL_MS = 60_000;
 const RepositoryAccessSchema = z.object({
   full_name: z.string().min(1),
   permissions: z.object({ push: z.boolean() }),
+  id: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
+  node_id: z.string().min(1).optional(),
 });
 
 type WorkerDb = ReturnType<typeof getWorkerDb>;
@@ -117,7 +127,8 @@ function availableKiloAccount(db: Pick<WorkerDb, 'select'>, userId: string) {
 
 export type GitHubRepoPushPermissionCache = {
   get(key: string): boolean;
-  set(key: string, authorizationId: string): void;
+  getRepository(key: string): GitHubProbedRepositoryMetadata | undefined;
+  set(key: string, authorizationId: string, repository?: GitHubProbedRepositoryMetadata): void;
   invalidateAuthorization(authorizationId: string): void;
   clear(): void;
 };
@@ -130,7 +141,10 @@ export function createGitHubRepoPushPermissionCache(
     Math.floor(options.maxEntries ?? DEFAULT_REPO_PUSH_PERMISSION_CACHE_MAX_ENTRIES)
   );
   const ttlMs = Math.max(0, options.ttlMs ?? DEFAULT_REPO_PUSH_PERMISSION_CACHE_TTL_MS);
-  const entries = new Map<string, { authorizationId: string; expiresAt: number }>();
+  const entries = new Map<
+    string,
+    { authorizationId: string; expiresAt: number; repository?: GitHubProbedRepositoryMetadata }
+  >();
   return {
     get(key) {
       const entry = entries.get(key);
@@ -144,9 +158,22 @@ export function createGitHubRepoPushPermissionCache(
       entries.set(key, entry);
       return true;
     },
-    set(key, authorizationId) {
+    getRepository(key) {
+      const entry = entries.get(key);
+      if (!entry) return undefined;
+      if (Date.now() >= entry.expiresAt) {
+        entries.delete(key);
+        return undefined;
+      }
+      return entry.repository;
+    },
+    set(key, authorizationId, repository) {
       entries.delete(key);
-      entries.set(key, { authorizationId, expiresAt: Date.now() + ttlMs });
+      entries.set(key, {
+        authorizationId,
+        expiresAt: Date.now() + ttlMs,
+        ...(repository === undefined ? {} : { repository }),
+      });
       while (entries.size > maxEntries) {
         const oldest = entries.keys().next().value;
         if (oldest === undefined) break;
@@ -283,7 +310,10 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
         authorization.github_user_id,
         `${owner}/${repo}`.toLowerCase(),
       ]);
-      if (!pushPermissionCache.get(pushPermissionCacheKey)) {
+      let probedRepository: GitHubProbedRepositoryMetadata | undefined;
+      if (pushPermissionCache.get(pushPermissionCacheKey)) {
+        probedRepository = pushPermissionCache.getRepository(pushPermissionCacheKey);
+      } else {
         const endpoint = `${apiBaseUrl}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
         let response: Response;
         try {
@@ -331,7 +361,11 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
         ) {
           return { selected: false, reason: 'insufficient_user_access' };
         }
-        pushPermissionCache.set(pushPermissionCacheKey, authorization.id);
+        probedRepository =
+          repositoryAccess.data.id !== undefined && repositoryAccess.data.node_id !== undefined
+            ? { id: repositoryAccess.data.id, nodeId: repositoryAccess.data.node_id }
+            : undefined;
+        pushPermissionCache.set(pushPermissionCacheKey, authorization.id, probedRepository);
       }
 
       await db
@@ -364,6 +398,7 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
         selected: true,
         token,
         credentialSource: authorization.credential_source,
+        ...(probedRepository === undefined ? {} : { repository: probedRepository }),
         gitAuthor: {
           name: authorization.github_login,
           email,

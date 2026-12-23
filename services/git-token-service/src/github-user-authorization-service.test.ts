@@ -2231,6 +2231,80 @@ describe('GitHubUserAuthorizationService repository push-permission cache', () =
     }
   });
 
+  it('returns validated probed repository metadata and reuses it from cache', async () => {
+    const fetchMock = vi.fn(async () =>
+      Response.json({
+        id: 101,
+        node_id: 'R_repo',
+        full_name: 'acme/repo',
+        permissions: { push: true },
+      })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const first = await makeService().selectUserAuthorization({
+      userId: 'user_1',
+      githubRepo: 'acme/repo',
+    });
+    const second = await makeService().selectUserAuthorization({
+      userId: 'user_1',
+      githubRepo: 'acme/repo',
+    });
+
+    expect(first).toMatchObject({
+      selected: true,
+      repository: { id: 101, nodeId: 'R_repo' },
+    });
+    expect(second).toMatchObject({
+      selected: true,
+      repository: { id: 101, nodeId: 'R_repo' },
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects malformed probed repository metadata without caching it', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({
+          id: '101',
+          node_id: 'R_repo',
+          full_name: 'acme/repo',
+          permissions: { push: true },
+        })
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          id: 101,
+          node_id: '',
+          full_name: 'acme/repo',
+          permissions: { push: true },
+        })
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          id: 101,
+          node_id: 'R_repo',
+          full_name: 'acme/repo',
+          permissions: { push: true },
+        })
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await expect(
+        makeService().selectUserAuthorization({ userId: 'user_1', githubRepo: 'acme/repo' })
+      ).resolves.toEqual({ selected: false, reason: 'insufficient_user_access' });
+    }
+    await expect(
+      makeService().selectUserAuthorization({ userId: 'user_1', githubRepo: 'acme/repo' })
+    ).resolves.toMatchObject({
+      selected: true,
+      repository: { id: 101, nodeId: 'R_repo' },
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
   it('invalidates cached entries on disconnect', async () => {
     const fetchMock = pushAccessFetch();
     vi.stubGlobal('fetch', fetchMock);

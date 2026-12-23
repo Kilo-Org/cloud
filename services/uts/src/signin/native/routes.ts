@@ -65,6 +65,7 @@ import {
 } from '../providers/exchange';
 import type {
   AccountRefusal,
+  CompleteFlowInput,
   CompleteFlowResult,
   ProviderIdentity,
   SignedIn,
@@ -263,8 +264,12 @@ function appleBundleAudiences(attestation: AttestationService): string[] {
   return bundleId.length > 0 && bundleId !== appId ? [bundleId] : [];
 }
 
+type PrefetchedMethod = NonNullable<CompleteFlowInput['prefetchedMethod']>;
+
 /** A lazy-import refusal: its answer, and whether no retry of the same proof can change it. */
 type ResolveRefusal = { refusal: Response; terminal: boolean };
+
+type ResolvedAccount = { accountId: string; prefetchedMethod?: PrefetchedMethod } | ResolveRefusal;
 
 /** The expected account of a local miss, through the lazy import; undefined when there is none. */
 async function resolvedAccount(
@@ -275,8 +280,18 @@ async function resolvedAccount(
   emailProven: boolean,
   providerClientId: string | undefined,
   observedAt: string
-): Promise<string | undefined | ResolveRefusal> {
-  const owner = await deps.methods.store(store => store.localSignInOwner(provider, subject));
+): Promise<ResolvedAccount | undefined> {
+  const owner = await deps.methods.store(async store => {
+    const readOwnerAccount = store.localSignInOwnerAccount;
+    if (readOwnerAccount !== undefined) {
+      const account = await readOwnerAccount(provider, subject);
+      return account === undefined
+        ? undefined
+        : { accountId: account.id, prefetchedMethod: account };
+    }
+    const id = await store.localSignInOwner(provider, subject);
+    return id === undefined ? undefined : { accountId: id };
+  });
   if (owner !== undefined) return owner;
   const resolve = deps.methods.resolve;
   if (resolve === undefined) return undefined;
@@ -301,7 +316,7 @@ async function resolvedAccount(
   );
   switch (resolved.outcome) {
     case 'ready':
-      return resolved.accountId;
+      return { accountId: resolved.accountId };
     case 'retry':
       return { refusal: retryLater(), terminal: false };
     case 'sso_required':
@@ -944,7 +959,7 @@ async function settleIdentity(
       if (identity instanceof Response) return identity;
       const sessionToken = randomCredential();
       const sessionTokenHash = await sha256(sessionToken);
-      const expectedAccount = await resolvedAccount(
+      const resolved = await resolvedAccount(
         deps,
         method,
         identity.subject,
@@ -953,13 +968,13 @@ async function settleIdentity(
         identity.profile?.clientId,
         new Date().toISOString()
       );
-      if (typeof expectedAccount === 'object') {
+      if (resolved !== undefined && 'refusal' in resolved) {
         // A refusal no retry of this proof can change spends the challenge, so one challenge
         // cannot ask the resolver again.
-        if (expectedAccount.terminal) {
+        if (resolved.terminal) {
           await deps.methods.store(store => store.consumeFlow(stateHash, binderHash, method));
         }
-        return expectedAccount.refusal;
+        return resolved.refusal;
       }
       const result = await deps.methods.store(store =>
         store.completeFlow({
@@ -970,7 +985,12 @@ async function settleIdentity(
           identity,
           sessionTokenHash,
           network,
-          ...(expectedAccount === undefined ? {} : { expectedAccount }),
+          ...(resolved === undefined ? {} : { expectedAccount: resolved.accountId }),
+          ...(resolved?.prefetchedMethod === undefined
+            ? {}
+            : { prefetchedMethod: resolved.prefetchedMethod }),
+          // Native challenges are always local sign-in flows, never a browser link session.
+          sessionSso: null,
         })
       );
       if (result instanceof Response) return result;
@@ -1045,7 +1065,7 @@ async function settleIdentity(
     }
     if (verified.outcome !== 'redeemed_email') return signInRefusal(verified.outcome);
     try {
-      const expectedAccount = await resolvedAccount(
+      const resolved = await resolvedAccount(
         deps,
         'email',
         email,
@@ -1054,17 +1074,17 @@ async function settleIdentity(
         undefined,
         new Date().toISOString()
       );
-      if (typeof expectedAccount === 'object') {
+      if (resolved !== undefined && 'refusal' in resolved) {
         // The code is already consumed: a retryable account-read failure cannot be retried with
         // the same OTP. Tell the app to replace the code instead of inviting a doomed retry.
-        return expectedAccount.terminal
-          ? expectedAccount.refusal
+        return resolved.terminal
+          ? resolved.refusal
           : refusal(
               'invalid_code',
               'that code was accepted but the account could not be loaded; request a new email'
             );
       }
-      if (expectedAccount === undefined) {
+      if (resolved === undefined) {
         return refusal('link_required', 'no account holds this address');
       }
       const settled = await deps.methods.store(store =>
@@ -1074,7 +1094,10 @@ async function settleIdentity(
           network,
           proof: verified,
           method: 'email_code',
-          expectedAccount,
+          expectedAccount: resolved.accountId,
+          ...(resolved.prefetchedMethod === undefined
+            ? {}
+            : { prefetchedMethod: resolved.prefetchedMethod }),
         })
       );
       if (settled instanceof Response) return settled;

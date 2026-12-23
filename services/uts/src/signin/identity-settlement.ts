@@ -152,7 +152,7 @@ export type SignInSubject =
  * transaction: the account and address the organization SSO policy applies to. Null when no
  * account matches, which every caller treats as no policy to apply.
  */
-async function signInAccount(
+export async function signInAccount(
   db: UtsDb,
   subject: SignInSubject
 ): Promise<{ id: string; email: string | null } | null> {

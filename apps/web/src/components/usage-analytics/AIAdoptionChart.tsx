@@ -56,9 +56,6 @@ export function AIAdoptionChart({
 }: AIAdoptionChartProps) {
   const [activeTab, setActiveTab] = useState<'timeline' | 'distribution'>('timeline');
   const activeTabLabel = activeTab === 'timeline' ? 'Timeline' : 'Distribution';
-  const [hoveredMetric, setHoveredMetric] = useState<'frequency' | 'depth' | 'coverage' | null>(
-    null
-  );
   const [drawerMetric, setDrawerMetric] = useState<'frequency' | 'depth' | 'coverage' | null>(null);
 
   // Process data for the chart
@@ -119,6 +116,7 @@ export function AIAdoptionChart({
         frequency: [[], []] as [number[], number[]],
         depth: [[], []] as [number[], number[]],
         coverage: [[], []] as [number[], number[]],
+        total: [[], []] as [number[], number[]],
       };
     }
 
@@ -127,6 +125,7 @@ export function AIAdoptionChart({
       frequency: [timestamps, last7ScoredDays.map(d => d.Frequency)] as [number[], number[]],
       depth: [timestamps, last7ScoredDays.map(d => d.Depth)] as [number[], number[]],
       coverage: [timestamps, last7ScoredDays.map(d => d.Coverage)] as [number[], number[]],
+      total: [timestamps, last7ScoredDays.map(d => d.total)] as [number[], number[]],
     };
   }, [chartData, last7ScoredDays]);
 
@@ -267,7 +266,17 @@ export function AIAdoptionChart({
         ) : isNewOrganization ? (
           <AIAdoptionEmptyState />
         ) : activeTab === 'timeline' ? (
-          <>
+          <div
+            className={cn(
+              'ai-adoption-timeline',
+              '[&:has(.metric-card-frequency:hover)_.ai-adoption-bar-depth]:[fill-opacity:0.5]',
+              '[&:has(.metric-card-frequency:hover)_.ai-adoption-bar-coverage]:[fill-opacity:0.5]',
+              '[&:has(.metric-card-depth:hover)_.ai-adoption-bar-frequency]:[fill-opacity:0.5]',
+              '[&:has(.metric-card-depth:hover)_.ai-adoption-bar-coverage]:[fill-opacity:0.5]',
+              '[&:has(.metric-card-coverage:hover)_.ai-adoption-bar-frequency]:[fill-opacity:0.5]',
+              '[&:has(.metric-card-coverage:hover)_.ai-adoption-bar-depth]:[fill-opacity:0.5]'
+            )}
+          >
             <div className="relative h-[180px] w-full">
               {isLoading ? (
                 <Skeleton className="h-full w-full" />
@@ -307,30 +316,25 @@ export function AIAdoptionChart({
                       dataKey="Frequency"
                       stackId="a"
                       fill={SERIES_COLORS.frequency}
-                      fillOpacity={
-                        hoveredMetric === null || hoveredMetric === 'frequency' ? 1 : 0.5
-                      }
+                      className="ai-adoption-bar-frequency transition-[fill-opacity] duration-200 ease-in-out"
                       radius={[0, 0, 0, 0]}
                       isAnimationActive={false}
-                      style={{ transition: 'fill-opacity 200ms ease-in-out' }}
                     />
                     <Bar
                       dataKey="Depth"
                       stackId="a"
                       fill={SERIES_COLORS.depth}
-                      fillOpacity={hoveredMetric === null || hoveredMetric === 'depth' ? 1 : 0.5}
+                      className="ai-adoption-bar-depth transition-[fill-opacity] duration-200 ease-in-out"
                       radius={[0, 0, 0, 0]}
                       isAnimationActive={false}
-                      style={{ transition: 'fill-opacity 200ms ease-in-out' }}
                     />
                     <Bar
                       dataKey="Coverage"
                       stackId="a"
                       fill={SERIES_COLORS.coverage}
-                      fillOpacity={hoveredMetric === null || hoveredMetric === 'coverage' ? 1 : 0.5}
+                      className="ai-adoption-bar-coverage transition-[fill-opacity] duration-200 ease-in-out"
                       radius={[4, 4, 0, 0]}
                       isAnimationActive={false}
-                      style={{ transition: 'fill-opacity 200ms ease-in-out' }}
                     />
                   </BarChart>
                 </ResponsiveContainer>
@@ -351,10 +355,7 @@ export function AIAdoptionChart({
                 <div className="relative overflow-hidden rounded-lg border border-gray-800 bg-gray-900/50 p-4">
                   <div className="pointer-events-none">
                     <BackgroundChart
-                      data={[
-                        last7ScoredDays.map(d => d.timestamp),
-                        last7ScoredDays.map(d => d.total),
-                      ]}
+                      data={sparklineData.total}
                       color="#9ca3af"
                       className="opacity-40"
                     />
@@ -393,9 +394,7 @@ export function AIAdoptionChart({
 
                 {/* Frequency Trend */}
                 <div
-                  className="relative cursor-pointer overflow-hidden rounded-lg border border-gray-800 bg-gray-900/50 p-4 transition-all hover:border-gray-700 hover:bg-gray-900/70 hover:shadow-md"
-                  onMouseEnter={() => setHoveredMetric('frequency')}
-                  onMouseLeave={() => setHoveredMetric(null)}
+                  className="metric-card-frequency relative cursor-pointer overflow-hidden rounded-lg border border-gray-800 bg-gray-900/50 p-4 transition-all hover:border-gray-700 hover:bg-gray-900/70 hover:shadow-md"
                   onClick={() => setDrawerMetric('frequency')}
                 >
                   <div className="pointer-events-none">
@@ -441,9 +440,7 @@ export function AIAdoptionChart({
 
                 {/* Depth Trend */}
                 <div
-                  className="relative cursor-pointer overflow-hidden rounded-lg border border-gray-800 bg-gray-900/50 p-4 transition-all hover:border-gray-700 hover:bg-gray-900/70 hover:shadow-md"
-                  onMouseEnter={() => setHoveredMetric('depth')}
-                  onMouseLeave={() => setHoveredMetric(null)}
+                  className="metric-card-depth relative cursor-pointer overflow-hidden rounded-lg border border-gray-800 bg-gray-900/50 p-4 transition-all hover:border-gray-700 hover:bg-gray-900/70 hover:shadow-md"
                   onClick={() => setDrawerMetric('depth')}
                 >
                   <div className="pointer-events-none">
@@ -487,9 +484,7 @@ export function AIAdoptionChart({
 
                 {/* Coverage Trend */}
                 <div
-                  className="relative cursor-pointer overflow-hidden rounded-lg border border-gray-800 bg-gray-900/50 p-4 transition-all hover:border-gray-700 hover:bg-gray-900/70 hover:shadow-md"
-                  onMouseEnter={() => setHoveredMetric('coverage')}
-                  onMouseLeave={() => setHoveredMetric(null)}
+                  className="metric-card-coverage relative cursor-pointer overflow-hidden rounded-lg border border-gray-800 bg-gray-900/50 p-4 transition-all hover:border-gray-700 hover:bg-gray-900/70 hover:shadow-md"
                   onClick={() => setDrawerMetric('coverage')}
                 >
                   <div className="pointer-events-none">
@@ -534,7 +529,7 @@ export function AIAdoptionChart({
                 </div>
               </div>
             ) : null}
-          </>
+          </div>
         ) : (
           <AIAdoptionDistribution userScores={userScores || []} isLoading={isLoading} />
         )}

@@ -2,8 +2,8 @@ const ipv4Pattern =
   /^(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}$/;
 
 function ipv4ToNumberUnchecked(address: string): number {
-  const parts = address.split('.').map(Number);
-  return ((parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | parts[3]) >>> 0;
+  const [a = 0, b = 0, c = 0, d = 0] = address.split('.').map(Number);
+  return ((a << 24) | (b << 16) | (c << 8) | d) >>> 0;
 }
 
 function ipv4ToNumber(address: string): number | null {
@@ -69,11 +69,11 @@ function parseHexGroup(part: string): number {
 function parseIpv6Parts(value: string): number[] | null {
   if (!value) return [];
   const parts = value.split(':');
-  const values = new Array<number>(parts.length);
-  for (let index = 0; index < parts.length; index += 1) {
-    const parsed = parseHexGroup(parts[index]);
+  const values: number[] = [];
+  for (const part of parts) {
+    const parsed = parseHexGroup(part);
     if (parsed < 0) return null;
-    values[index] = parsed;
+    values.push(parsed);
   }
   return values;
 }
@@ -92,11 +92,11 @@ function parseIpv6(address: string): number[] | null {
   if (left.length + right.length >= 8) return null;
   const result = new Array<number>(8).fill(0);
   for (let index = 0; index < left.length; index += 1) {
-    result[index] = left[index];
+    result[index] = left[index] ?? 0;
   }
   const offset = 8 - right.length;
   for (let index = 0; index < right.length; index += 1) {
-    result[offset + index] = right[index];
+    result[offset + index] = right[index] ?? 0;
   }
   return result;
 }
@@ -112,7 +112,7 @@ function makeIpv6Prefix(prefixBits: number, words: readonly number[]): Ipv6Prefi
   let remaining = prefixBits;
   for (let index = 0; index < 8 && remaining > 0; index += 1) {
     const bits = Math.min(remaining, 16);
-    const mask = IPV6_WORD_MASKS[bits];
+    const mask = IPV6_WORD_MASKS[bits] ?? 0;
     entries.push([index, mask, ((words[index] ?? 0) & mask) >>> 0]);
     remaining -= bits;
   }
@@ -143,9 +143,8 @@ const IPV6_NON_PUBLIC: readonly Ipv6PrefixCheck[] = [
 const IPV6_GLOBAL_UNICAST = ipv6Prefix(3, 0x2000);
 
 function matchesIpv6Prefix(address: readonly number[], prefix: Ipv6PrefixCheck): boolean {
-  for (let index = 0; index < prefix.length; index += 1) {
-    const [word, mask, network] = prefix[index];
-    if ((address[word] & mask) !== network) return false;
+  for (const [word, mask, network] of prefix) {
+    if (((address[word] ?? 0) & mask) !== network) return false;
   }
   return true;
 }
@@ -157,8 +156,7 @@ export function isIpAddress(value: string): boolean {
 export function isPublicIp(address: string): boolean {
   const ipv4 = ipv4ToNumber(address);
   if (ipv4 !== null) {
-    for (let index = 0; index < IPV4_NON_PUBLIC.length; index += 1) {
-      const [network, mask] = IPV4_NON_PUBLIC[index];
+    for (const [network, mask] of IPV4_NON_PUBLIC) {
       if ((ipv4 & mask) >>> 0 === network) return false;
     }
     return true;
@@ -166,8 +164,8 @@ export function isPublicIp(address: string): boolean {
 
   const parsed = parseIpv6(address);
   if (!parsed) return false;
-  for (let index = 0; index < IPV6_NON_PUBLIC.length; index += 1) {
-    if (matchesIpv6Prefix(parsed, IPV6_NON_PUBLIC[index])) return false;
+  for (const prefix of IPV6_NON_PUBLIC) {
+    if (matchesIpv6Prefix(parsed, prefix)) return false;
   }
   return matchesIpv6Prefix(parsed, IPV6_GLOBAL_UNICAST);
 }

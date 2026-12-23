@@ -24,6 +24,12 @@ function computeRippleOrigin(rect: DOMRect, clientX: number, clientY: number): R
   };
 }
 
+function readMeasuredRect(element: HTMLElement): DOMRect | null {
+  const rect = element.getBoundingClientRect();
+  if (rect.width === 0 || rect.height === 0) return null;
+  return rect;
+}
+
 /**
  * CardLinkFooter component with liquid ripple effect on hover.
  * Use this component for card footers that are also primary CTA's
@@ -31,10 +37,20 @@ function computeRippleOrigin(rect: DOMRect, clientX: number, clientY: number): R
 export const CardLinkFooter = React.forwardRef<HTMLAnchorElement, CardLinkFooterProps>(
   ({ className, children, onMouseEnter, onMouseLeave, onMouseMove, ...props }, ref) => {
     const [isHovering, setIsHovering] = useState(false);
+    const anchorRef = useRef<HTMLAnchorElement | null>(null);
     const rippleRef = useRef<HTMLDivElement>(null);
     const rectRef = useRef<DOMRect | null>(null);
     const pointerRef = useRef<RipplePointer | null>(null);
     const rafRef = useRef<number | null>(null);
+
+    const setAnchorRef = React.useCallback(
+      (node: HTMLAnchorElement | null) => {
+        anchorRef.current = node;
+        if (typeof ref === 'function') ref(node);
+        else if (ref) ref.current = node;
+      },
+      [ref]
+    );
 
     const applyRippleOrigin = (pointer: RipplePointer) => {
       const ripple = rippleRef.current;
@@ -61,6 +77,25 @@ export const CardLinkFooter = React.forwardRef<HTMLAnchorElement, CardLinkFooter
       };
     }, []);
 
+    useEffect(() => {
+      if (!isHovering) return;
+      const handleViewportChange = () => {
+        const anchor = anchorRef.current;
+        const pointer = pointerRef.current;
+        if (!anchor || !pointer) return;
+        const rect = readMeasuredRect(anchor);
+        rectRef.current = rect;
+        if (!rect) return;
+        applyRippleOrigin(computeRippleOrigin(rect, pointer.x, pointer.y));
+      };
+      window.addEventListener('scroll', handleViewportChange, true);
+      window.addEventListener('resize', handleViewportChange);
+      return () => {
+        window.removeEventListener('scroll', handleViewportChange, true);
+        window.removeEventListener('resize', handleViewportChange);
+      };
+    }, [isHovering]);
+
     const updateRippleFromCachedRect = (clientX: number, clientY: number) => {
       const rect = rectRef.current;
       if (!rect) return;
@@ -79,8 +114,8 @@ export const CardLinkFooter = React.forwardRef<HTMLAnchorElement, CardLinkFooter
 
     const handleMouseEnter = (event: React.MouseEvent<HTMLAnchorElement>) => {
       onMouseEnter?.(event);
-      const rect = event.currentTarget.getBoundingClientRect();
-      if (rect.width === 0 || rect.height === 0) {
+      const rect = readMeasuredRect(event.currentTarget);
+      if (!rect) {
         rectRef.current = null;
         setIsHovering(true);
         return;
@@ -108,7 +143,7 @@ export const CardLinkFooter = React.forwardRef<HTMLAnchorElement, CardLinkFooter
 
     return (
       <Link
-        ref={ref}
+        ref={setAnchorRef}
         onMouseEnter={handleMouseEnter}
         onMouseMove={handleMouseMove}
         onMouseLeave={handleMouseLeave}

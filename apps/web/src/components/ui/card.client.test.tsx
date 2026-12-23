@@ -300,6 +300,49 @@ describe('CardLinkFooter', () => {
     expect(ripple.style.getPropertyValue('--ripple-y')).toBe('50%');
   });
 
+  it('re-reads the cached rect on scroll and resize while keeping per-move caching', async () => {
+    const link = await renderCard();
+    const ripple = getRipple();
+
+    await act(async () => {
+      dispatchMouse(link, 'mouseover', 150, 225);
+    });
+    expect(rectReads).toBe(1);
+    expect(ripple.style.getPropertyValue('--ripple-x')).toBe('25%');
+    expect(ripple.style.getPropertyValue('--ripple-y')).toBe('25%');
+
+    rect = createRect(0, 0, 100, 100);
+    await act(async () => {
+      window.dispatchEvent(new Event('scroll'));
+    });
+    expect(rectReads).toBe(2);
+    expect(ripple.style.getPropertyValue('--ripple-x')).toBe('100%');
+    expect(ripple.style.getPropertyValue('--ripple-y')).toBe('100%');
+    expect(rafCallbacks.size).toBe(0);
+
+    rect = createRect(200, 200, 200, 100);
+    await act(async () => {
+      window.dispatchEvent(new Event('resize'));
+    });
+    expect(rectReads).toBe(3);
+    expect(ripple.style.getPropertyValue('--ripple-x')).toBe('0%');
+    expect(ripple.style.getPropertyValue('--ripple-y')).toBe('25%');
+
+    await act(async () => {
+      dispatchMouse(link, 'mousemove', 250, 225);
+      flushAnimationFrame();
+    });
+    expect(rectReads).toBe(3);
+    expect(ripple.style.getPropertyValue('--ripple-x')).toBe('25%');
+    expect(ripple.style.getPropertyValue('--ripple-y')).toBe('25%');
+
+    await act(async () => {
+      dispatchMouse(link, 'mouseout', 250, 225, document.body);
+      window.dispatchEvent(new Event('scroll'));
+    });
+    expect(rectReads).toBe(3);
+  });
+
   it('cancels a pending frame on unmount', async () => {
     const link = await renderCard();
 

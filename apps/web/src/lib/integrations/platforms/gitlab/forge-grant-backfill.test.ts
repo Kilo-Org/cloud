@@ -401,15 +401,21 @@ async function seedBulkOrgGitLabConnections(count: number) {
       integrationId: row.id,
       projectCredentialId: projectCredByIntegration.get(row.id)!,
     }))
-    .sort((a, b) => (a.integrationId < b.integrationId ? -1 : a.integrationId > b.integrationId ? 1 : 0));
+    .sort((a, b) =>
+      a.integrationId < b.integrationId ? -1 : a.integrationId > b.integrationId ? 1 : 0
+    );
 
   return items;
 }
 
-function jsonResponse(body: unknown, status: number): Response {
+function jsonResponse(
+  body: unknown,
+  status: number,
+  extraHeaders?: Record<string, string>
+): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...extraHeaders },
   });
 }
 
@@ -619,9 +625,9 @@ it('revokes an abandoned migration grant via /migrate-git-forge/revoke when proj
     skipped: 0,
     unavailable: 1,
   });
-  expect(revokeBodies.map(body => WorkflowGrantMigrateGitForgeRevokeRequestSchema.parse(body))).toEqual([
-    { grant_id: firstGrantId, user_id: conn.userId },
-  ]);
+  expect(
+    revokeBodies.map(body => WorkflowGrantMigrateGitForgeRevokeRequestSchema.parse(body))
+  ).toEqual([{ grant_id: firstGrantId, user_id: conn.userId }]);
   expect(
     redisStrings.get(`${GITLAB_FORGE_GRANT_BACKFILL_COOLDOWN_KEY_PREFIX}${conn.integrationId}`)
   ).toEqual({ value: 'provider_error', ex: 900 });
@@ -703,7 +709,9 @@ it('triggers derived-arm revoke on ambiguous mint timeout, queues retry on revok
   });
   expect(mintBodies).toHaveLength(1);
   const mintedKey = WorkflowGrantMigrateGitForgeRequestSchema.parse(mintBodies[0]).idempotency_key;
-  expect(revokeBodies.map(body => WorkflowGrantMigrateGitForgeRevokeRequestSchema.parse(body))).toEqual([
+  expect(
+    revokeBodies.map(body => WorkflowGrantMigrateGitForgeRevokeRequestSchema.parse(body))
+  ).toEqual([
     {
       idempotency_key: mintedKey,
       user_id: conn.userId,
@@ -870,9 +878,9 @@ it('revokes an abandoned grant and preserves tombstone if connection is tombston
     skipped: 1,
     unavailable: 0,
   });
-  expect(revokeBodies.map(body => WorkflowGrantMigrateGitForgeRevokeRequestSchema.parse(body))).toEqual([
-    { grant_id: mintedGrantId, user_id: conn.userId },
-  ]);
+  expect(
+    revokeBodies.map(body => WorkflowGrantMigrateGitForgeRevokeRequestSchema.parse(body))
+  ).toEqual([{ grant_id: mintedGrantId, user_id: conn.userId }]);
 
   const [row] = await db
     .select({ metadata: platform_integrations.metadata })
@@ -911,15 +919,25 @@ it('never selects or modifies connections carrying a uts_forge_grant: null tombs
 });
 
 it.each([
-  { status: 403, error: 'sso_required', expectedCooldownSeconds: 6 * 60 * 60 },
-  { status: 403, error: 'subject_revoked', expectedCooldownSeconds: 6 * 60 * 60 },
-  { status: 403, error: 'org_denied', expectedCooldownSeconds: 6 * 60 * 60 },
-  { status: 404, error: 'subject_not_found', expectedCooldownSeconds: 60 * 60 },
+  { status: 403, error: 'sso_required', headers: undefined, expectedCooldownSeconds: 6 * 60 * 60 },
+  {
+    status: 403,
+    error: 'subject_revoked',
+    headers: undefined,
+    expectedCooldownSeconds: 6 * 60 * 60,
+  },
+  { status: 403, error: 'org_denied', headers: undefined, expectedCooldownSeconds: 6 * 60 * 60 },
+  {
+    status: 404,
+    error: 'subject_not_found',
+    headers: { 'X-Kilo-Subject-Absent': '1' },
+    expectedCooldownSeconds: 60 * 60,
+  },
 ])(
   'counts $status $error as skipped with bounded cooldown without revoking or writing metadata',
-  async ({ status, error, expectedCooldownSeconds }) => {
+  async ({ status, error, headers, expectedCooldownSeconds }) => {
     const conn = await seedGitLabConnection();
-    fetchSpy.mockResolvedValue(jsonResponse({ error }, status));
+    fetchSpy.mockResolvedValue(jsonResponse({ error }, status, headers));
 
     const summary = await backfillGitLabForgeGrants(Date.now() + 30_000);
     expect(summary).toEqual({
@@ -932,7 +950,8 @@ it.each([
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     expect(mockPrepareProject).not.toHaveBeenCalled();
     expect(
-      redisStrings.get(`${GITLAB_FORGE_GRANT_BACKFILL_COOLDOWN_KEY_PREFIX}${conn.integrationId}`)?.ex
+      redisStrings.get(`${GITLAB_FORGE_GRANT_BACKFILL_COOLDOWN_KEY_PREFIX}${conn.integrationId}`)
+        ?.ex
     ).toBe(expectedCooldownSeconds);
 
     const [row] = await db
@@ -942,6 +961,44 @@ it.each([
     expect(row?.metadata).toEqual({ gitlab_instance_url: providerBase });
   }
 );
+
+it('treats 404 subject_not_found without X-Kilo-Subject-Absent as unavailable with short retryable cooldown', async () => {
+  const conn = await seedGitLabConnection();
+  fetchSpy.mockResolvedValue(jsonResponse({ error: 'subject_not_found' }, 404));
+
+  const summary = await backfillGitLabForgeGrants(Date.now() + 30_000);
+  expect(summary).toEqual({
+    enabled: true,
+    scanned: 1,
+    enrolled: 0,
+    skipped: 0,
+    unavailable: 1,
+  });
+  expect(
+    redisStrings.get(`${GITLAB_FORGE_GRANT_BACKFILL_COOLDOWN_KEY_PREFIX}${conn.integrationId}`)?.ex
+  ).toBe(15 * 60);
+});
+
+it('keeps pending-revoke queued when /migrate-git-forge/revoke answers 404', async () => {
+  await seedGitLabConnection();
+  const mintedGrantId = '01950000-0000-7000-8000-000000000404';
+  mockPrepareProject.mockRejectedValueOnce(new Error('GitLab 503 temporary error'));
+
+  fetchSpy.mockImplementation(async input => {
+    const url = String(input);
+    if (url.endsWith(UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_PATH)) {
+      return jsonResponse({ grant_id: mintedGrantId }, 201);
+    }
+    if (url.endsWith(UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_REVOKE_PATH)) {
+      return jsonResponse({ error: 'not_found' }, 404);
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  });
+
+  const summary = await backfillGitLabForgeGrants(Date.now() + 30_000);
+  expect(summary.unavailable).toBe(1);
+  expect(redisHashes.get(GITLAB_FORGE_GRANT_BACKFILL_PENDING_REVOKES_KEY)?.size).toBe(1);
+});
 
 it.each([
   {
@@ -1022,7 +1079,8 @@ it.each([
       revokeBodies.map(body => WorkflowGrantMigrateGitForgeRevokeRequestSchema.parse(body))
     ).toEqual([{ grant_id: mintedGrantId, user_id: conn.userId }]);
     expect(
-      redisStrings.get(`${GITLAB_FORGE_GRANT_BACKFILL_COOLDOWN_KEY_PREFIX}${conn.integrationId}`)?.ex
+      redisStrings.get(`${GITLAB_FORGE_GRANT_BACKFILL_COOLDOWN_KEY_PREFIX}${conn.integrationId}`)
+        ?.ex
     ).toBe(expectedCooldownSeconds);
   }
 );
@@ -1167,7 +1225,9 @@ it('advances the scan cursor across ticks, wraps to null at end of table, and co
 });
 
 it('degrades gracefully without crashing when Redis is unavailable', async () => {
-  mockGetDeferredRedisClient.mockRejectedValue(new Error('UPSTASH_REDIS_REST_URL is not configured'));
+  mockGetDeferredRedisClient.mockRejectedValue(
+    new Error('UPSTASH_REDIS_REST_URL is not configured')
+  );
   const conn = await seedGitLabConnection();
   const grantId = randomUUID();
 

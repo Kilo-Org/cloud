@@ -31,7 +31,10 @@ import type { AgentConfigOwner } from '@/lib/agent-config/db/agent-configs';
 import { enrollSelectedGitLabProjects } from '../../gitlab-service';
 import { gitForgeUtsConnection, type GitForgeGrantCreation } from '../git-forge-grants';
 import { GitLabAuthenticationError, GitLabProjectAccessTokenPermissionError } from './adapter';
-import { classifyGitLabProjectEnrollmentError, configSelectedGitLabProjectIds } from './forge-grant';
+import {
+  classifyGitLabProjectEnrollmentError,
+  configSelectedGitLabProjectIds,
+} from './forge-grant';
 
 const UTS_REQUEST_TIMEOUT_MS = 8_000;
 const BATCH_SIZE = 20;
@@ -474,7 +477,9 @@ export async function migrateGitLabForgeGrant(input: {
     return { kind: 'unavailable' };
   }
   if (response.status === 404) {
-    if (error === 'subject_not_found') return { kind: 'denied', reason: 'subject_not_found' };
+    if (error === 'subject_not_found' && response.headers.get('X-Kilo-Subject-Absent') === '1') {
+      return { kind: 'denied', reason: 'subject_not_found' };
+    }
     return { kind: 'unavailable' };
   }
   if (response.status === 400) {
@@ -551,9 +556,6 @@ export async function revokeMigratedGitLabForgeGrant(
     if (WorkflowGrantMigrateGitForgeRevokeResponseSchema.safeParse(body).success) {
       return true;
     }
-  }
-  if (response.status === 404) {
-    return true;
   }
 
   logExceptInTest(

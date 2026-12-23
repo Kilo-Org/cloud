@@ -18,6 +18,7 @@ concurrency:
 jobs:
   validate:
     name: OpenTofu fmt, validate, and plan-guard tests
+    if: github.repository == 'Kilo-Org/cloud'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 10
     steps:

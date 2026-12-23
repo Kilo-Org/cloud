@@ -58,14 +58,21 @@ jobs:
       - name: Init and plan
         working-directory: infra
         run: |
-          tofu init -input=false
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          : "${CLOUDFLARE_API_TOKEN:?CLOUDFLARE_API_TOKEN must be minted via STS ci-infra-apply before running infra-apply}"
+          tofu init -input=false -lockfile=readonly
           tofu plan -input=false -out=tfplan
           tofu show -json tfplan > tfplan.json
 
       - name: Enforce no-destroy plan guard
-        run: node infra/scripts/check-plan-no-destroy.mjs infra/tfplan.json
+        run: |
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          node infra/scripts/check-plan-no-destroy.mjs infra/tfplan.json
 
       - name: Apply plan
         if: inputs.mode == 'apply'
         working-directory: infra
-        run: tofu apply -input=false -auto-approve tfplan
+        run: |
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          : "${CLOUDFLARE_API_TOKEN:?CLOUDFLARE_API_TOKEN must be minted via STS ci-infra-apply before running infra-apply}"
+          tofu apply -input=false -auto-approve tfplan

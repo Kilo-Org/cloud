@@ -3,6 +3,7 @@ import { runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DO_CAPABILITY_BUCKET_MS,
+  capabilityConfig,
   clearDoCapabilityCache,
   mintDoCapability,
   verifyDoCapability,
@@ -300,6 +301,76 @@ describe('capability verdicts', () => {
       clearDoCapabilityCache();
       await mintDoCapability(configured, ...args, now);
       expect(sign).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('capability config cache', () => {
+    beforeEach(() => {
+      clearDoCapabilityCache();
+    });
+    afterEach(() => {
+      vi.restoreAllMocks();
+      clearDoCapabilityCache();
+    });
+
+    it('reuses parsed configs for equal env values and refreshes after rotation, clearing and TTL', () => {
+      let clock = 1_700_000_000_000;
+      vi.spyOn(Date, 'now').mockImplementation(() => clock);
+      const first = capabilityConfig(configured);
+      expect(capabilityConfig({ ...configured })).toBe(first);
+      const rotated = capabilityConfig({
+        ...configured,
+        STS_DO_CAPABILITY_KEY_PREVIOUS: 'rotated-previous-key-that-is-long-enough-0123456789',
+      });
+      expect(rotated).not.toBe(first);
+      expect(rotated).toEqual({
+        kind: 'configured',
+        current: configured.STS_DO_CAPABILITY_KEY,
+        secrets: [
+          configured.STS_DO_CAPABILITY_KEY,
+          'rotated-previous-key-that-is-long-enough-0123456789',
+        ],
+      });
+      clearDoCapabilityCache();
+      const afterClear = capabilityConfig(configured);
+      expect(afterClear).not.toBe(first);
+      clock += 3 * DO_CAPABILITY_BUCKET_MS;
+      expect(capabilityConfig(configured)).not.toBe(afterClear);
+    });
+
+    it('bounds cached config entries by evicting the oldest', () => {
+      const keyFor = (index: number) => `config-cache-key-${index}-that-is-long-enough-0123456789`;
+      const oldest = capabilityConfig({ STS_DO_CAPABILITY_KEY: keyFor(0) });
+      for (let index = 1; index <= 100; index += 1) {
+        capabilityConfig({ STS_DO_CAPABILITY_KEY: keyFor(index) });
+      }
+      expect(capabilityConfig({ STS_DO_CAPABILITY_KEY: keyFor(0) })).not.toBe(oldest);
+    });
+
+    it('stops accepting the previous key as soon as env rotation changes it', async () => {
+      const previous = await mintDoCapability(
+        { STS_DO_CAPABILITY_KEY: configured.STS_DO_CAPABILITY_KEY_PREVIOUS },
+        'TokenSignerDO',
+        'mint',
+        'production:0',
+        now
+      );
+      await expect(
+        verifyDoCapability(configured, 'TokenSignerDO', 'mint', 'production:0', previous, now)
+      ).resolves.toEqual({ mode: 'verified' });
+      await expect(
+        verifyDoCapability(
+          {
+            STS_DO_CAPABILITY_KEY: configured.STS_DO_CAPABILITY_KEY,
+            STS_DO_CAPABILITY_KEY_PREVIOUS: 'different-previous-key-long-enough-0123456789abc',
+          },
+          'TokenSignerDO',
+          'mint',
+          'production:0',
+          previous,
+          now
+        )
+      ).resolves.toEqual({ mode: 'refused' });
     });
   });
 });

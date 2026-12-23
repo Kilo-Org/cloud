@@ -56,61 +56,134 @@ let warnedInvalidKey = false;
 const CAPABILITY_CACHE_MAX_ENTRIES = 256;
 const CAPABILITY_CACHE_TTL_MS = 3 * DO_CAPABILITY_BUCKET_MS;
 
-type CapabilityCacheEntry = { mac: Uint8Array; token: string; expiresAt: number };
+type CapabilityCacheEntry = {
+  secret: string;
+  doClass: string;
+  method: string;
+  objectName: string;
+  bucket: number;
+  mac: Uint8Array;
+  token: string;
+  expiresAt: number;
+};
 
-const capabilityCache = new Map<string, CapabilityCacheEntry>();
+// Small linear-scan caches avoid per-call key strings, intermediate arrays and Map
+// delete/set churn while still bounding entries and expiring stale values.
+const capabilityCache: CapabilityCacheEntry[] = [];
 
-function capabilityCacheKey(
+/** Parsed key configurations by exact env values; rotations bypass stale entries. */
+const CAPABILITY_CONFIG_CACHE_MAX_ENTRIES = 64;
+
+type CapabilityConfigCacheEntry = {
+  capabilityKey: string | undefined;
+  previousKey: string | undefined;
+  environment: string | undefined;
+  issuer: string | undefined;
+  config: CapabilityConfig;
+  expiresAt: number;
+};
+
+const capabilityConfigCache: CapabilityConfigCacheEntry[] = [];
+
+/** Clears cached per-bucket capability MACs, tokens, and key configurations. */
+export function clearDoCapabilityCache(): void {
+  capabilityCache.length = 0;
+  capabilityConfigCache.length = 0;
+}
+
+function cachedCapability(
   secret: string,
   doClass: string,
   method: string,
   objectName: string,
-  bucket: number
-): string {
-  // Length-prefix every component so no separator can appear inside a field and collide.
-  return [secret, doClass, method, objectName]
-    .map(part => `${part.length}:${part}`)
-    .concat(String(bucket))
-    .join('|');
-}
-
-/** Clears cached per-bucket capability MACs and tokens. */
-export function clearDoCapabilityCache(): void {
-  capabilityCache.clear();
-}
-
-function cachedCapability(key: string, now: number): CapabilityCacheEntry | undefined {
-  const entry = capabilityCache.get(key);
-  if (entry === undefined) return undefined;
-  if (entry.expiresAt <= now) {
-    capabilityCache.delete(key);
-    return undefined;
+  bucket: number,
+  now: number
+): CapabilityCacheEntry | undefined {
+  for (let index = 0; index < capabilityCache.length; index += 1) {
+    const entry = capabilityCache[index];
+    if (
+      entry.secret !== secret ||
+      entry.doClass !== doClass ||
+      entry.method !== method ||
+      entry.objectName !== objectName ||
+      entry.bucket !== bucket
+    ) {
+      continue;
+    }
+    if (entry.expiresAt <= now) {
+      capabilityCache.splice(index, 1);
+      return undefined;
+    }
+    return entry;
   }
-  // Refresh recency so hot buckets survive capacity eviction.
-  capabilityCache.delete(key);
-  capabilityCache.set(key, entry);
-  return entry;
+  return undefined;
 }
 
-function storeCapability(key: string, entry: CapabilityCacheEntry, now: number): void {
-  if (capabilityCache.has(key)) capabilityCache.delete(key);
-  for (const [cachedKey, cached] of capabilityCache) {
-    if (cached.expiresAt <= now) capabilityCache.delete(cachedKey);
+function storeCapability(entry: CapabilityCacheEntry, now: number): void {
+  for (let index = capabilityCache.length - 1; index >= 0; index -= 1) {
+    if (capabilityCache[index].expiresAt <= now) capabilityCache.splice(index, 1);
   }
-  while (capabilityCache.size >= CAPABILITY_CACHE_MAX_ENTRIES) {
-    const oldest = capabilityCache.keys().next().value;
-    if (oldest === undefined) break;
-    capabilityCache.delete(oldest);
-  }
-  capabilityCache.set(key, entry);
+  while (capabilityCache.length >= CAPABILITY_CACHE_MAX_ENTRIES) capabilityCache.shift();
+  capabilityCache.push(entry);
 }
 
-type CapabilityConfig =
+export type CapabilityConfig =
   | { kind: 'unconfigured' }
   | { kind: 'malformed' }
   | { kind: 'configured'; current: string | null; secrets: string[] };
 
-function capabilityConfig(env: DoCapabilityEnv): CapabilityConfig {
+function cachedCapabilityConfig(env: DoCapabilityEnv, now: number): CapabilityConfig | undefined {
+  const capabilityKey = env.STS_DO_CAPABILITY_KEY;
+  const previousKey = env.STS_DO_CAPABILITY_KEY_PREVIOUS;
+  const environment = env.STS_ENVIRONMENT;
+  const issuer = env.STS_ISSUER;
+  for (let index = 0; index < capabilityConfigCache.length; index += 1) {
+    const entry = capabilityConfigCache[index];
+    // Compare every field directly so no separator or length prefix can collide.
+    if (
+      entry.capabilityKey !== capabilityKey ||
+      entry.previousKey !== previousKey ||
+      entry.environment !== environment ||
+      entry.issuer !== issuer
+    ) {
+      continue;
+    }
+    if (entry.expiresAt <= now) {
+      capabilityConfigCache.splice(index, 1);
+      return undefined;
+    }
+    return entry.config;
+  }
+  return undefined;
+}
+
+function storeCapabilityConfig(env: DoCapabilityEnv, config: CapabilityConfig, now: number): void {
+  for (let index = capabilityConfigCache.length - 1; index >= 0; index -= 1) {
+    if (capabilityConfigCache[index].expiresAt <= now) capabilityConfigCache.splice(index, 1);
+  }
+  while (capabilityConfigCache.length >= CAPABILITY_CONFIG_CACHE_MAX_ENTRIES) {
+    capabilityConfigCache.shift();
+  }
+  capabilityConfigCache.push({
+    capabilityKey: env.STS_DO_CAPABILITY_KEY,
+    previousKey: env.STS_DO_CAPABILITY_KEY_PREVIOUS,
+    environment: env.STS_ENVIRONMENT,
+    issuer: env.STS_ISSUER,
+    config,
+    expiresAt: now + CAPABILITY_CACHE_TTL_MS,
+  });
+}
+
+export function capabilityConfig(env: DoCapabilityEnv): CapabilityConfig {
+  const now = Date.now();
+  const cached = cachedCapabilityConfig(env, now);
+  if (cached !== undefined) return cached;
+  const config = parseCapabilityConfig(env);
+  storeCapabilityConfig(env, config, now);
+  return config;
+}
+
+function parseCapabilityConfig(env: DoCapabilityEnv): CapabilityConfig {
   const secrets: string[] = [];
   let current: string | null = null;
   for (const [index, raw] of [
@@ -167,9 +240,8 @@ async function capabilityMac(
   objectName: string,
   bucket: number
 ): Promise<CapabilityCacheEntry> {
-  const cacheKey = capabilityCacheKey(secret, doClass, method, objectName, bucket);
   const now = Date.now();
-  const cached = cachedCapability(cacheKey, now);
+  const cached = cachedCapability(secret, doClass, method, objectName, bucket, now);
   if (cached !== undefined) return cached;
   const key = await importCapabilityKey(secret);
   const mac = new Uint8Array(
@@ -180,11 +252,16 @@ async function capabilityMac(
     )
   );
   const entry: CapabilityCacheEntry = {
+    secret,
+    doClass,
+    method,
+    objectName,
+    bucket,
     mac,
     token: `v2.${bytesToBase64url(mac)}`,
     expiresAt: now + CAPABILITY_CACHE_TTL_MS,
   };
-  storeCapability(cacheKey, entry, now);
+  storeCapability(entry, now);
   return entry;
 }
 

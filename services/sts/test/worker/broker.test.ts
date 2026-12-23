@@ -3,8 +3,11 @@ import { runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { clearDenialBuffers } from '../../src/audit/denials';
 import { SecretsBroker } from '../fixtures/worker';
+import { serveBundle } from '../../src/broker';
 import { BUNDLE_OBJECT_DEADLINE_MS, BUNDLE_OBJECT_RETRY_AFTER_SECONDS } from '../../src/constants';
+import { clearDoCapabilityCache, mintDoCapability } from '../../src/dos/capability-auth';
 import type { BundleDO } from '../../src/dos/BundleDO';
+import { loadPolicies } from '../../src/policy/load';
 import { getBundleStub, getDenialStub } from '../../src/dos/stubs';
 import { servedPolicies } from '../fixtures/served-policies';
 import { stubOfflineNetwork } from './manager';
@@ -65,6 +68,62 @@ function bindingContext(caller: string): ExecutionContext {
 
 const bundleBrokerEnv = fixtureBrokerEnv('o11y', 'not-a-workload');
 const bundleProof = () => fixtureBrokerProof('getBundle', 'o11y');
+
+describe('hop parallelization', () => {
+  it('starts capability minting while the policy identity digest is still pending', async () => {
+    const capabilityKey = 'parallel-capability-key-that-is-long-enough-0123456789';
+    const hopEnv = Object.assign(
+      Object.defineProperties({}, Object.getOwnPropertyDescriptors(env)),
+      { STS_DO_CAPABILITY_KEY: capabilityKey }
+    ) as Env;
+    const policies = loadPolicies({
+      'hop-parallel.yaml': `
+workload: hop-parallel
+environments: [development]
+identity:
+  kind: worker-binding
+secrets: []
+`,
+    });
+    await mintDoCapability(hopEnv, 'BundleDO', 'getBundle', 'development:hop-parallel');
+    clearDoCapabilityCache();
+    standInBundleObject(async () => OK_BUNDLE);
+
+    const originalDigest = crypto.subtle.digest.bind(crypto.subtle);
+    const originalSign = crypto.subtle.sign.bind(crypto.subtle);
+    const digestGate = Promise.withResolvers<void>();
+    let gatedDigest = false;
+    let digestReleased = false;
+    let signedBeforeDigestReleased = false;
+    vi.spyOn(crypto.subtle, 'digest').mockImplementation(async (algorithm, data) => {
+      if (!gatedDigest) {
+        gatedDigest = true;
+        await digestGate.promise;
+      }
+      return await originalDigest(algorithm, data);
+    });
+    vi.spyOn(crypto.subtle, 'sign').mockImplementation(async (...args) => {
+      if (!digestReleased) signedBeforeDigestReleased = true;
+      return await originalSign(...args);
+    });
+
+    const serving = serveBundle(
+      hopEnv,
+      config,
+      'hop-parallel',
+      {},
+      { channel: 'worker_rpc', policies }
+    );
+    for (let spins = 0; spins < 50 && !signedBeforeDigestReleased; spins += 1) {
+      await Promise.resolve();
+    }
+    digestReleased = true;
+    digestGate.resolve();
+    await expect(serving).resolves.toEqual(OK_BUNDLE);
+    clearDoCapabilityCache();
+    expect(signedBeforeDigestReleased).toBe(true);
+  });
+});
 
 describe('SecretsBroker', () => {
   it('answers a plain copy and disposes the bundle object result', async () => {

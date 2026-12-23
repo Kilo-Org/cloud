@@ -41,8 +41,9 @@ export type DoCapabilityVerdict =
 
 export const DO_CAPABILITY_BUCKET_MS = 30_000;
 
-/** A configured key: opaque secret text; its UTF-8 bytes are the HMAC key. */
-const CapabilityKeySchema = z.string().min(32).max(512);
+/** Capability keys are opaque strings whose UTF-8 bytes are the HMAC key. */
+const CAPABILITY_KEY_MIN_LENGTH = 32;
+const CAPABILITY_KEY_MAX_LENGTH = 512;
 
 const PresentedCapabilitySchema = z.string().regex(/^v2\.[A-Za-z0-9_-]{64}$/);
 
@@ -68,14 +69,14 @@ function capabilityCacheKey(
   bucket: number
 ): string {
   // Length-prefix every component so no separator can appear inside a field and collide.
-  return [secret, doClass, method, objectName]
-    .map(part => `${part.length}:${part}`)
-    .concat(String(bucket))
-    .join('|');
+  const prefix = `${secret.length}:${secret}|${doClass.length}:${doClass}|`;
+  return `${prefix}${method.length}:${method}|${objectName.length}:${objectName}|${bucket}`;
 }
 
-/** Clears cached per-bucket capability MACs and tokens. */
+/** Clears cached capability key configuration and per-bucket capability MACs and tokens. */
 export function clearDoCapabilityCache(): void {
+  capabilityConfigCache.clear();
+  lastCapabilityConfig = undefined;
   capabilityCache.clear();
 }
 
@@ -110,21 +111,48 @@ type CapabilityConfig =
   | { kind: 'malformed' }
   | { kind: 'configured'; current: string | null; secrets: string[] };
 
-function capabilityConfig(env: DoCapabilityEnv): CapabilityConfig {
+const CAPABILITY_CONFIG_CACHE_MAX_ENTRIES = 16;
+
+type CapabilityConfigCacheEntry = { config: CapabilityConfig; expiresAt: number };
+
+const capabilityConfigCache = new Map<string, CapabilityConfigCacheEntry>();
+type CapabilityConfigFields = {
+  current: string | undefined;
+  previous: string | undefined;
+  environment: string | undefined;
+  issuer: string | undefined;
+  entry: CapabilityConfigCacheEntry;
+};
+let lastCapabilityConfig: CapabilityConfigFields | undefined;
+
+function lengthPrefixed(value: string | undefined): string {
+  return value === undefined ? '-:' : `${value.length}:${value}`;
+}
+
+function capabilityConfigCacheKey(env: DoCapabilityEnv): string {
+  const current = lengthPrefixed(env.STS_DO_CAPABILITY_KEY);
+  const previous = lengthPrefixed(env.STS_DO_CAPABILITY_KEY_PREVIOUS);
+  const environment = lengthPrefixed(env.STS_ENVIRONMENT);
+  const issuer = lengthPrefixed(env.STS_ISSUER);
+  return `${current}|${previous}|${environment}|${issuer}`;
+}
+
+function validCapabilityKey(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length >= CAPABILITY_KEY_MIN_LENGTH &&
+    value.length <= CAPABILITY_KEY_MAX_LENGTH
+  );
+}
+
+function computeCapabilityConfig(env: DoCapabilityEnv): CapabilityConfig {
+  const current = env.STS_DO_CAPABILITY_KEY;
+  const previous = env.STS_DO_CAPABILITY_KEY_PREVIOUS;
+  if (current !== undefined && !validCapabilityKey(current)) return { kind: 'malformed' };
+  if (previous !== undefined && !validCapabilityKey(previous)) return { kind: 'malformed' };
   const secrets: string[] = [];
-  let current: string | null = null;
-  for (const [index, raw] of [
-    env.STS_DO_CAPABILITY_KEY,
-    env.STS_DO_CAPABILITY_KEY_PREVIOUS,
-  ].entries()) {
-    if (raw === undefined) continue;
-    const parsed = CapabilityKeySchema.safeParse(raw);
-    // Present but unusable is a failed provisioning, never the pre-provisioning state:
-    // refusing (and refusing to mint) makes the breakage loud instead of unauthenticated.
-    if (!parsed.success) return { kind: 'malformed' };
-    secrets.push(parsed.data);
-    if (index === 0) current = parsed.data;
-  }
+  if (current !== undefined) secrets.push(current);
+  if (previous !== undefined) secrets.push(previous);
   if (secrets.length === 0) {
     const issuer = env.STS_ISSUER?.replace(/\/+$/, '');
     return env.STS_ENVIRONMENT === 'development' &&
@@ -132,7 +160,51 @@ function capabilityConfig(env: DoCapabilityEnv): CapabilityConfig {
       ? { kind: 'unconfigured' }
       : { kind: 'malformed' };
   }
-  return { kind: 'configured', current, secrets };
+  return { kind: 'configured', current: current ?? null, secrets };
+}
+
+function capabilityConfig(env: DoCapabilityEnv): CapabilityConfig {
+  const current = env.STS_DO_CAPABILITY_KEY;
+  const previous = env.STS_DO_CAPABILITY_KEY_PREVIOUS;
+  const environment = env.STS_ENVIRONMENT;
+  const issuer = env.STS_ISSUER;
+  const now = Date.now();
+  const last = lastCapabilityConfig;
+  if (
+    last !== undefined &&
+    last.current === current &&
+    last.previous === previous &&
+    last.environment === environment &&
+    last.issuer === issuer
+  ) {
+    if (last.entry.expiresAt > now) return last.entry.config;
+    lastCapabilityConfig = undefined;
+  }
+  const cacheKey = capabilityConfigCacheKey(env);
+  const cached = capabilityConfigCache.get(cacheKey);
+  if (cached !== undefined) {
+    if (cached.expiresAt > now) {
+      // Refresh recency so hot configurations survive capacity eviction.
+      capabilityConfigCache.delete(cacheKey);
+      capabilityConfigCache.set(cacheKey, cached);
+      lastCapabilityConfig = { current, previous, environment, issuer, entry: cached };
+      return cached.config;
+    }
+    capabilityConfigCache.delete(cacheKey);
+  }
+  const config = computeCapabilityConfig(env);
+  for (const [key, entry] of capabilityConfigCache) {
+    if (entry.expiresAt <= now) capabilityConfigCache.delete(key);
+  }
+  while (capabilityConfigCache.size >= CAPABILITY_CONFIG_CACHE_MAX_ENTRIES) {
+    const oldest = capabilityConfigCache.keys().next().value;
+    if (oldest === undefined) break;
+    capabilityConfigCache.delete(oldest);
+  }
+  const entry = { config, expiresAt: now + CAPABILITY_CACHE_TTL_MS };
+  capabilityConfigCache.set(cacheKey, entry);
+  lastCapabilityConfig = { current, previous, environment, issuer, entry };
+  return config;
 }
 
 function logMalformedConfig(): void {

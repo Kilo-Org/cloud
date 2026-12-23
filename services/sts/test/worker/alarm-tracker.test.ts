@@ -53,8 +53,6 @@ function createStrictFifoAlarmStorage(initial: number | null = null) {
   };
 }
 
-type StrictFifoAlarmStorage = ReturnType<typeof createStrictFifoAlarmStorage>;
-
 /**
  * Strict-FIFO storage whose next setAlarm blocks until released, allowing a
  * test to hold an in-flight write open while issuing another tracker call.

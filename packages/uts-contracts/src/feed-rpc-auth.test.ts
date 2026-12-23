@@ -112,6 +112,14 @@ describe('feed RPC proofs', () => {
     const valid = await mintFeedRpcProof(CURRENT, SIGNER_KEYS, NOW);
     expect(await verifyFeedRpcProof([], SIGNER_KEYS, valid, NOW)).toBe(false);
   });
+
+  it.each(['Session-Sync', 'session_sync', ' session-sync', 'a'.repeat(64)])(
+    'rejects a malformed workload caller %j when minting a proof',
+    async caller => {
+      const target = { ...SIGNER_KEYS, caller } as FeedRpcTarget;
+      await expect(mintFeedRpcProof(CURRENT, target, NOW)).rejects.toThrow();
+    }
+  );
 });
 
 describe('readFeedRpcSecretKeys', () => {

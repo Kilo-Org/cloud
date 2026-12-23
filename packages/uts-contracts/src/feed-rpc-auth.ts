@@ -1,3 +1,4 @@
+import { WorkloadNameSchema } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import { UtsEnvironmentSchema } from './environment';
 import {
@@ -23,7 +24,7 @@ export type FeedRpcOperation = z.infer<typeof FeedRpcOperationSchema>;
 
 const FeedRpcIdentitySchema = z.object({
   environment: UtsEnvironmentSchema,
-  caller: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
+  caller: WorkloadNameSchema,
 });
 const FeedRpcTargetSchema = z.intersection(FeedRpcOperationSchema, FeedRpcIdentitySchema);
 export type FeedRpcTarget = z.infer<typeof FeedRpcTargetSchema>;

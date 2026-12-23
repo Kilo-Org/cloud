@@ -38,6 +38,8 @@ export type RuntimeSkillInstallOptions = {
   homeFd?: number;
   /** Pinned descriptor for the validated pnpm cache root, when provided. */
   pnpmCacheFd?: number;
+  /** Unprivileged workload UID allowed to own a previously handed-over HOME. */
+  trustedUid?: number;
 };
 
 type CacheRootState = {

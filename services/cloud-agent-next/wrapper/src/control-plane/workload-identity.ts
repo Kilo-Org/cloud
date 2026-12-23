@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { RUNTIME_DISTRIBUTION } from '../../../src/shared/runtime-distribution.js';
-import { git, type ExecResult, type ProcessOptions } from '../utils.js';
+import { git, type ExecResult, type ProcessOptions, type ProcessSpawn } from '../utils.js';
 import { pinWorkspaceDirectory } from './sandbox-files.js';
 
 /** The unprivileged identity every workload process runs under. */
@@ -151,6 +151,30 @@ export async function workloadOwnsDirectory(directory: string, uid: number): Pro
   }
 }
 
+/**
+ * Git `-c` flags that neutralize repository-local command execution hooks in
+ * `.git/config` when inspecting or operating on an attacker-writable worktree.
+ */
+export const WORKLOAD_HARDENED_GIT_CONFIG_ARGS = [
+  '-c',
+  'core.fsmonitor=false',
+  '-c',
+  'core.sshCommand=false',
+  '-c',
+  'protocol.ext.allow=never',
+  '-c',
+  'core.hooksPath=/dev/null',
+] as const;
+
+/** Wraps `node:child_process.spawn` to drop privileges to `workload`. */
+export function createWorkloadSpawn(
+  workload: WorkloadIdentity,
+  spawnImpl: ProcessSpawn = spawn
+): ProcessSpawn {
+  return (command, argv, opts) =>
+    spawnImpl(command, argv, { ...opts, uid: workload.uid, gid: workload.gid });
+}
+
 export async function runWorkloadGit(
   workload: WorkloadIdentity,
   executablePath: string | undefined,
@@ -171,11 +195,37 @@ export async function runWorkloadGit(
         GIT_CONFIG_NOSYSTEM: '1',
         GIT_TERMINAL_PROMPT: '0',
       },
-      spawn: (command, argv, opts) =>
-        spawn(command, argv, { ...opts, uid: workload.uid, gid: workload.gid }),
+      spawn: createWorkloadSpawn(workload),
     });
   } finally {
     pin.close();
+  }
+}
+
+/**
+ * Assigns ownership of `target` (without following symlinks) and each parent
+ * directory up to and including `stopAt` to `identity` when running as root.
+ * Unlike `handOverWorkspace`, this does not skip when the top-level directory
+ * is already owned by `identity`, so files written by the wrapper during a
+ * restart or credential refresh remain accessible to the workload.
+ */
+export async function chownPathToWorkload(
+  identity: WorkloadIdentity,
+  target: string,
+  stopAt?: string
+): Promise<void> {
+  if (process.getuid?.() !== 0 || !separatesFromWrapper(identity)) return;
+  const resolvedStop = stopAt === undefined ? undefined : path.resolve(stopAt);
+  let current = path.resolve(target);
+  for (;;) {
+    await fsp.lchown(current, identity.uid, identity.gid).catch(error => {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    });
+    if (resolvedStop === undefined || current === resolvedStop) break;
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    if (!parent.startsWith(`${resolvedStop}${path.sep}`) && parent !== resolvedStop) break;
+    current = parent;
   }
 }
 

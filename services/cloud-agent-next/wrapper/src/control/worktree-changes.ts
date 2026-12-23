@@ -32,6 +32,13 @@ import {
   type WorktreeFileRecord,
   type WorktreeRecovery,
 } from '../../../src/shared/worktree-changes-wire.js';
+import {
+  WORKLOAD_HARDENED_GIT_CONFIG_ARGS,
+  chownPathToWorkload,
+  createWorkloadSpawn,
+  separatesFromWrapper,
+  type WorkloadIdentity,
+} from '../control-plane/workload-identity.js';
 import { git, withTimeoutAndAbort } from '../utils.js';
 import {
   WorktreeFileCaptureError,
@@ -313,6 +320,8 @@ export type WorktreeCaptureGitEnvironment = {
   env?: NodeJS.ProcessEnv;
   /** Managed host arguments, e.g. GitHub proactive auth for lazy fetches. */
   configArgs?: readonly string[];
+  /** Unprivileged workload identity to drop privileges to when invoking git. */
+  workload?: WorkloadIdentity;
 };
 
 export async function collectWorktreeChanges(
@@ -366,15 +375,25 @@ async function collectWorktree(
     remainingTime();
     const payload = sessionGitSummaryPayloadSchema.parse(request);
     const root = await realpath(directory);
+    const workload =
+      gitEnvironment?.workload !== undefined && separatesFromWrapper(gitEnvironment.workload)
+        ? gitEnvironment.workload
+        : undefined;
+    const workloadSpawn = workload === undefined ? undefined : createWorkloadSpawn(workload);
     const preparedEnvironment = gitEnvironment?.env;
     const captureEnvironment: NodeJS.ProcessEnv = {
       ...(preparedEnvironment ?? {}),
+      ...(preparedEnvironment?.HOME === undefined && workload !== undefined
+        ? { HOME: workload.home }
+        : {}),
       PATH: preparedEnvironment?.PATH ?? process.env.PATH,
       GIT_CONFIG_NOSYSTEM: '1',
       GIT_CONFIG_GLOBAL: '/dev/null',
       GIT_TERMINAL_PROMPT: '0',
       GIT_NO_REPLACE_OBJECTS: '1',
       GIT_LITERAL_PATHSPECS: '1',
+      GIT_SSH: undefined,
+      GIT_SSH_COMMAND: undefined,
     };
     // A blobless clone may lazily fetch a missing object during a diff; that
     // request must use the prepared credential environment, so lazy fetching is
@@ -400,12 +419,12 @@ async function collectWorktree(
           'color.ui=false',
           '-c',
           'core.quotepath=false',
-          '-c',
-          'core.fsmonitor=false',
+          ...WORKLOAD_HARDENED_GIT_CONFIG_ARGS,
           '-c',
           'diff.autoRefreshIndex=false',
           '-c',
           'diff.suppressBlankEmpty=false',
+          ...(workload === undefined ? [] : ['-c', 'safe.directory=*']),
           ...(gitEnvironment?.configArgs ?? []),
           ...(options.rawInput
             ? ['-c', 'core.autocrlf=false', '-c', 'core.attributesFile=/dev/null']
@@ -415,6 +434,7 @@ async function collectWorktree(
         {
           cwd: options.cwd ?? root,
           stdinFd: options.stdinFd,
+          ...(workloadSpawn === undefined ? {} : { spawn: workloadSpawn }),
           inheritEnv: false,
           env: {
             ...captureEnvironment,
@@ -587,7 +607,10 @@ async function collectWorktree(
     for (const file of tracked) {
       if (!append(file)) break;
     }
-    if (includeFiles) temporaryDirectory = await mkdtemp(join(tmpdir(), 'worktree-patch-'));
+    if (includeFiles) {
+      temporaryDirectory = await mkdtemp(join(tmpdir(), 'worktree-patch-'));
+      if (workload !== undefined) await chownPathToWorkload(workload, temporaryDirectory);
+    }
     const budget = { remaining: MAX_UNTRACKED_READ_BYTES };
     const capturedUntracked = new Map<string, CapturedUntrackedFile>();
     const failedFiles = new Map<string, FileOmissionReason>();
@@ -680,6 +703,7 @@ async function collectWorktree(
           runGit: snapshotGit,
           remainingTime: remainingFileTime,
           reservedBytes: MAX_WORKTREE_CHANGES_BYTES + Buffer.byteLength(',"recovery":'),
+          workload,
         })
       : [];
     let recovery: WorktreeRecovery | undefined;
@@ -729,6 +753,7 @@ async function collectWorktree(
             runGit: snapshotGit,
             remainingTime: remainingFileTime,
             captureContent: false,
+            workload,
           });
       const recoveryFiles: WorktreeRecovery['files'] = recoverySummary.files.map(file => ({
         path: file.path,
@@ -871,6 +896,7 @@ async function collectSnapshotFiles({
   remainingTime,
   captureContent = true,
   reservedBytes = 0,
+  workload,
 }: {
   root: string;
   temporaryDirectory: string;
@@ -883,6 +909,7 @@ async function collectSnapshotFiles({
   remainingTime: () => number;
   captureContent?: boolean;
   reservedBytes?: number;
+  workload?: WorkloadIdentity;
 }): Promise<WorktreeFileRecord[]> {
   const records = summary.files.map(file =>
     omittedRecord(summary.revision, file, 'budget_exhausted')
@@ -930,7 +957,9 @@ async function collectSnapshotFiles({
         const originalPath = join(directory, 'a', path);
         await mkdir(dirname(originalPath), { recursive: true });
         await writeFile(originalPath, original.bytes, { mode: original.mode });
+        if (workload !== undefined) await chownPathToWorkload(workload, originalPath, directory);
       }
+      if (workload !== undefined) await chownPathToWorkload(workload, temporaryPath, directory);
       const operand = path === '-' ? './-' : path;
       return await runGit(
         [

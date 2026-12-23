@@ -1,5 +1,6 @@
 import { constants } from 'node:fs';
 import fsp from 'node:fs/promises';
+import path from 'node:path';
 import { createWrapperWakeups } from './cloud-wakeups.js';
 import {
   CONTROL_PLANE_ALLOCATION_ID_ENV,
@@ -34,7 +35,11 @@ import {
 } from '../sentry.js';
 import { createControlPlaneConnection, type ControlPlaneConnection } from './connection.js';
 import { createSandboxRuntime, type SandboxRuntime } from './sandbox-runtime.js';
-import { resolveWorkloadIdentity } from './workload-identity.js';
+import {
+  handOverWorkspace,
+  protectWrapperState,
+  resolveWorkloadIdentity,
+} from './workload-identity.js';
 import {
   cleanupStaleKiloPidfiles,
   createKiloRuntimes,
@@ -524,12 +529,14 @@ async function main(
     ...(logClient === undefined ? {} : { client: logClient, logPathPrefix: 'logs' }),
     projector,
   });
+  const sandboxWorkload = resolveWorkloadIdentity(env);
   const fileLogs = createControlFileLogUploader({
     uploadUrl,
     uploadGrant,
     ...(logClient === undefined ? {} : { client: logClient, logPathPrefix: 'logs' }),
     wrapperLogPath: wrapperLogPath(env),
     environment: env,
+    ...(sandboxWorkload === null ? {} : { workloadUid: sandboxWorkload.uid }),
     onDiagnostic: diagnostics.onDiagnostic,
     projector,
   });
@@ -564,6 +571,18 @@ async function main(
   // Keep the tool/workload cgroup placement for the Kilo server chain.
   const workload = initializeControlWorkload({ env, report: diagnostics.onDiagnostic });
   const artifactsReady = artifactsEnabled && (await ensureWorkspaceArtifactRoot());
+  if (sandboxWorkload !== null && process.getuid?.() === 0) {
+    if (
+      env.HOME !== undefined &&
+      env.HOME.length > 0 &&
+      path.resolve(env.HOME) !== path.resolve(sandboxWorkload.home)
+    ) {
+      await protectWrapperState([env.HOME]).catch(() => undefined);
+    }
+    if (artifactsReady) {
+      await handOverWorkspace(sandboxWorkload, WORKSPACE_ARTIFACT_ROOT).catch(() => undefined);
+    }
+  }
   // Pre-create root-owned `/tmp/attachments` (0700) before any workload starts
   // so sticky `/tmp` prevents unprivileged processes from planting symlinks.
   // Fail startup if the root cannot be established so a tampered or wrong-owned
@@ -633,6 +652,7 @@ async function main(
       artifacts: artifactsReady,
       log: logToFile,
       workload,
+      ...(sandboxWorkload === null ? {} : { workloadIdentity: sandboxWorkload }),
       onNativeDiagnostic: projector,
       onTerminalDiagnostic: diagnostics.onDiagnostic,
     },
@@ -767,7 +787,6 @@ async function main(
     wrapperId: connection.wrapperId,
     runtimes,
   });
-  const sandboxWorkload = resolveWorkloadIdentity(env);
   preparationRef.current = createPreparationManager({
     ...(sandboxWorkload === null ? {} : { sandboxWorkload }),
     timers,
@@ -835,6 +854,7 @@ async function main(
     isPrepared: sessionId => preparationRef.current?.isPrepared(sessionId) ?? false,
     roots: sessionId => preparationRef.current?.preparedRoute(sessionId)?.roots,
     gitContext: preparedGitContext,
+    ...(sandboxWorkload === null ? {} : { workload: sandboxWorkload }),
     log: logToFile,
   });
   worktreeGitRef.current = createControlPlaneWorktreeGit({
@@ -844,6 +864,7 @@ async function main(
     hasActiveTurnInDirectory: directory =>
       turnsRef.current?.hasActiveTurnInDirectory(directory) ?? false,
     resumeDirectory: directory => turnsRef.current?.resumeDirectory(directory),
+    ...(sandboxWorkload === null ? {} : { workload: sandboxWorkload }),
     log: logToFile,
   });
   worktreeDeletionRef.current = createControlPlaneWorktreeDeletion({
@@ -863,6 +884,7 @@ async function main(
     emit: frame => connection.send(frame),
     preparedRoute: sessionId => preparationRef.current?.preparedRoute(sessionId) ?? null,
     clientFor: key => liveRuntimeClient(runtimes.get(key))?.reads ?? null,
+    ...(sandboxWorkload === null ? {} : { workload: sandboxWorkload }),
     log: logToFile,
     onDiagnostic: diagnostics.onDiagnostic,
   });

@@ -35,7 +35,13 @@ function harness(
   overrides: Partial<
     Pick<
       ControlPlaneWorktreeChangesDeps,
-      'captureSnapshot' | 'captureChanges' | 'isPrepared' | 'gitContext' | 'refreshRemotes'
+      | 'captureSnapshot'
+      | 'captureChanges'
+      | 'isPrepared'
+      | 'gitContext'
+      | 'refreshRemotes'
+      | 'roots'
+      | 'workload'
     >
   > = {}
 ) {
@@ -297,5 +303,36 @@ describe('control-plane wrapper worktree changes', () => {
         error: { code: 'git_network_failed', message: 'fetch failed', retryable: true },
       },
     ]);
+  });
+
+  it('forwards workload identity into worktree capture environments', async () => {
+    const workload = {
+      uid: 10001,
+      gid: 10001,
+      user: 'kilo-workload',
+      home: '/home/kilo-workload',
+    };
+    const seenEnvironments: unknown[] = [];
+    const { adapter, frames } = harness({
+      workload,
+      gitContext: () => ({ directory: '/workspace/x', env: { HOME: '/home/x' } }),
+      refreshRemotes: async (_executor, request) => ({ request }),
+      captureSnapshot: async (_directory, _payload, environment) => {
+        seenEnvironments.push(environment);
+        return SNAPSHOT;
+      },
+    });
+
+    await adapter.handle({
+      type: 'worktree.snapshot',
+      requestId: 'req-workload',
+      session,
+      payload: { revision: 1 },
+    });
+
+    expect(frames).toMatchObject([
+      { type: 'worktree.result', requestId: 'req-workload', ok: true },
+    ]);
+    expect(seenEnvironments).toEqual([{ env: { HOME: '/home/x' }, workload }]);
   });
 });

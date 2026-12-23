@@ -139,6 +139,13 @@ async function replaceCredentialRecord(home: string, record: string): Promise<vo
       await handle.close();
     }
     await fs.rename(temporaryPath, recordPath);
+    if (process.getuid?.() === 0) {
+      const homeStat = await fs.lstat(home).catch(() => null);
+      if (homeStat !== null && homeStat.uid !== 0) {
+        await fs.lchown(directory, homeStat.uid, homeStat.gid);
+        await fs.lchown(recordPath, homeStat.uid, homeStat.gid);
+      }
+    }
   } catch (error) {
     await fs.rm(temporaryPath, { force: true }).catch(() => undefined);
     throw error;

@@ -211,6 +211,7 @@ function createRuntime(options: {
   prepareFilesystem?: KiloRuntimeOptions['prepareFilesystem'];
   sandboxProvider?: KiloRuntimeOptions['sandboxProvider'];
   artifacts?: KiloRuntimeOptions['artifacts'];
+  workloadIdentity?: KiloRuntimeOptions['workloadIdentity'];
   spawnKilo?: KiloProcessSpawner;
   timers?: ControlPlaneTimers;
   onRestart?: KiloRuntimeOptions['onRestart'];
@@ -250,6 +251,7 @@ function createRuntime(options: {
     prepareFilesystem: options.prepareFilesystem ?? (async () => {}),
     ...(options.sandboxProvider ? { sandboxProvider: options.sandboxProvider } : {}),
     ...(options.artifacts ? { artifacts: options.artifacts } : {}),
+    ...(options.workloadIdentity ? { workloadIdentity: options.workloadIdentity } : {}),
     ...(options.sampleMemory ? { sampleMemory: options.sampleMemory } : {}),
     onMemoryHold: info => options.memoryHolds?.push(info.held),
     onRestart: info => {
@@ -419,6 +421,38 @@ describe('prepareKiloFilesystem', () => {
     await runtime.ensure();
     expect(providers).toEqual(['aws-ec2']);
     expect(artifacts).toEqual([true]);
+    await runtime.shutdown();
+  });
+
+  it('passes workloadIdentity to both prepareFilesystem and spawnKilo', async () => {
+    const workloadIdentity = {
+      uid: 10001,
+      gid: 10001,
+      user: 'kilo-workload',
+      home: '/home/kilo-workload',
+    };
+    const preparedIdentities: unknown[] = [];
+    const spawnedIdentities: unknown[] = [];
+    const spawner = createSpawner();
+    const { runtime } = createRuntime({
+      spawner: {
+        ...spawner,
+        spawn: async input => {
+          spawnedIdentities.push(input.workloadIdentity);
+          return spawner.spawn(input);
+        },
+      },
+      feed: createFeedFactory(),
+      scheduler: createScheduler(),
+      probe: createProbe(true),
+      workloadIdentity,
+      prepareFilesystem: async (_env, _directory, _sandboxProvider, _artifacts, identity) => {
+        preparedIdentities.push(identity);
+      },
+    });
+    await runtime.ensure();
+    expect(preparedIdentities).toEqual([workloadIdentity]);
+    expect(spawnedIdentities).toEqual([workloadIdentity]);
     await runtime.shutdown();
   });
 });

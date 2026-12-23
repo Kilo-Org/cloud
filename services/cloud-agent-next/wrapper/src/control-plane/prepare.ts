@@ -2166,6 +2166,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
               spawn: deps.spawnSetup,
             }),
           signal,
+          ...(deps.sandboxWorkload === undefined ? {} : { trustedUid: deps.sandboxWorkload.uid }),
           onProgress: detail => {
             if (!signal.aborted) emitProgress(sessionId, 'setup', detail);
           },

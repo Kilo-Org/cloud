@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, it } from 'bun:test';
+import type { ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { RUNTIME_DISTRIBUTION } from '../../../src/shared/runtime-distribution.js';
 import {
+  createWorkloadSpawn,
   defaultWorkloadHome,
   handOverWorkspace,
   resolveWorkloadIdentity,
@@ -224,5 +226,26 @@ describe('workload identity', () => {
     } finally {
       await fsp.rm(root, { recursive: true, force: true });
     }
+  });
+
+  it('forwards workload uid and gid through createWorkloadSpawn', () => {
+    const calls: Array<{ command: string; args: string[]; opts: Record<string, unknown> }> = [];
+    const workloadSpawn = createWorkloadSpawn(
+      { uid: 10001, gid: 10002, user: 'kilo-workload', home: '/home/kilo-workload' },
+      (command, args, opts) => {
+        calls.push({ command, args, opts: opts as Record<string, unknown> });
+        return {} as ChildProcess;
+      }
+    );
+
+    workloadSpawn('git', ['status'], { cwd: '/workspace', uid: 0, gid: 0 });
+
+    expect(calls).toEqual([
+      {
+        command: 'git',
+        args: ['status'],
+        opts: { cwd: '/workspace', uid: 10001, gid: 10002 },
+      },
+    ]);
   });
 });

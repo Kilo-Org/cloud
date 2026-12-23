@@ -1,5 +1,14 @@
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  chownSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  rmdirSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EXECUTION_RESERVED_ENV_VAR_PREFIXES } from '../../src/shared/runtime-environment.js';
@@ -58,6 +67,11 @@ export type PreparedKiloServerSpawnEnv = {
 export type PrepareKiloServerSpawnEnvDeps = {
   /** Removes the prepared script directory; returns whether removal succeeded. */
   removeDirectory?: (directory: string) => boolean;
+  /**
+   * Unprivileged identity that will run `kilo serve`. When the wrapper runs as
+   * root, grants read-only group access to the startup scripts without allowing writes.
+   */
+  owner?: { uid: number; gid: number };
 };
 
 const BUN_OPTIONS_PATH_WHITESPACE = /\s/;
@@ -371,6 +385,10 @@ export function prepareKiloServerSpawnEnv(
   const runtimeRoot = serverRuntimeDirectory(env);
   const rootExisted = existsSync(runtimeRoot);
   mkdirSync(runtimeRoot, { recursive: true, mode: 0o700 });
+  const workloadOwner =
+    deps.owner !== undefined && deps.owner.uid !== 0 && process.getuid?.() === 0
+      ? deps.owner
+      : undefined;
   let directory: string;
   try {
     directory = mkdtempSync(join(runtimeRoot, 'kilo-server-env-'));
@@ -387,6 +405,15 @@ export function prepareKiloServerSpawnEnv(
     writeFileSync(bashEnvPath, scrubScript('BASH_ENV', originals), { mode: 0o600 });
     writeFileSync(envPath, scrubScript('ENV', originals), { mode: 0o600 });
     writeFileSync(preloadPath, preloadScript(preloadOption), { mode: 0o600 });
+    if (workloadOwner !== undefined) {
+      if (!rootExisted) chownSync(runtimeRoot, workloadOwner.uid, workloadOwner.gid);
+      chownSync(directory, 0, workloadOwner.gid);
+      chmodSync(directory, 0o750);
+      for (const scriptPath of [bashEnvPath, envPath, preloadPath]) {
+        chownSync(scriptPath, 0, workloadOwner.gid);
+        chmodSync(scriptPath, 0o640);
+      }
+    }
   } catch (error) {
     try {
       if (removeDirectory(directory)) removeRuntimeRootIfCreated(runtimeRoot, rootExisted);

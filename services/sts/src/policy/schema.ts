@@ -27,7 +27,6 @@ import {
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import {
-  ACCOUNT_WIDE_SCRIPTS_WORKLOADS,
   CLOUDFLARE_DEPLOY_PINS,
   CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID,
   type CloudflareDeployPins,
@@ -562,7 +561,6 @@ export const Q71_CLOUDFLARE_DEPLOY_CARVE_OUT = {
   ...KILO_ORG_CLOUD_REPOSITORY,
   jobWorkflowRefs: [
     'Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main',
-    'Kilo-Org/cloud/.github/workflows/deploy-o11y.yml@refs/heads/main',
     'Kilo-Org/cloud/.github/workflows/deploy-sts.yml@refs/heads/main',
     'Kilo-Org/cloud/.github/workflows/deploy-uts.yml@refs/heads/main',
     'Kilo-Org/cloud/.github/workflows/deploy-uts-feed.yml@refs/heads/main',
@@ -614,8 +612,7 @@ const CloudflareRoutePatternSchema = z
  * patterns it may add or change for audit and review. `scriptTags` maps each Worker to its Cloudflare script tag.
  * A mint selects one tag by name, or every tag when `allowAllScripts` is set and the request
  * names no Worker. The mint uses `Individual Workers Editor` on those tags, never account-wide,
- * except for the two `ACCOUNT_WIDE_SCRIPTS_WORKLOADS` exceptions allowed by
- * `allowsAccountWideScripts`.
+ * — no workload may hold account-wide Workers Scripts Write without `scriptTags`.
  */
 export const CloudflareDeployGrantSchema = z.strictObject({
   grant: z.literal(CLOUDFLARE_DEPLOY_GRANT),
@@ -1517,7 +1514,6 @@ function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): str
 const CUSTOM_DOMAIN_CLOUD_WORKFLOWS: Readonly<Record<string, string>> = {
   'ci-deploy-audit-relay': 'deploy-audit-relay.yml',
   'ci-deploy-internal-read-proxy': 'deploy-internal-read-proxy.yml',
-  'ci-deploy-o11y': 'deploy-o11y.yml',
   'ci-deploy-sts': 'deploy-sts.yml',
   'ci-deploy-uts': 'deploy-uts.yml',
   'ci-deploy-uts-feed': 'deploy-uts-feed.yml',
@@ -1600,45 +1596,6 @@ function matchesCustomDomainDeployIdentity(policy: Policy): boolean {
 }
 
 /**
- * The sole account-wide Scripts Write exceptions (`ACCOUNT_WIDE_SCRIPTS_WORKLOADS`, shared with
- * the deploy-token object's defence in depth): o11y's Basin Pipelines upload fails with
- * Cloudflare 10164 under Individual Workers Editor (T6-A1), and the bench workflow deploys both
- * Workers with one token while only dashboard has a script tag until the first ingest deploy
- * creates its Worker (T6-A2). Until T6-A1/A2 tags their Workers, these two tokens stay
- * account-wide and can still in principle replace a reserved Worker; every other grant with
- * Workers Scripts Write must declare `scriptTags`. Remove each exception when its blocker is gone.
- */
-function allowsAccountWideScripts(policy: Policy, entry: CloudflareDeployGrant): boolean {
-  const { identity } = policy;
-  if (!ACCOUNT_WIDE_SCRIPTS_WORKLOADS.includes(policy.workload)) return false;
-  if (
-    identity.kind !== 'github-oidc' ||
-    identity.requireRefProtected !== true ||
-    identity.repositoryOwnerId !== KILO_ORG_CLOUD_REPOSITORY.repositoryOwnerId ||
-    identity.environment !== 'production' ||
-    !sameList(policy.environments, ['production'])
-  ) {
-    return false;
-  }
-  switch (policy.workload) {
-    case 'ci-deploy-o11y':
-      return matchesCustomDomainDeployIdentity(policy) && sameList(entry.intendedScripts, ['o11y']);
-    case 'ci-deploy-kilo-bench':
-      return (
-        identity.repository === 'Kilo-Org/kilo-bench' &&
-        identity.repositoryId === '1160413907' &&
-        identity.directWorkflow === true &&
-        sameList(identity.jobWorkflowRefs ?? [], [
-          'Kilo-Org/kilo-bench/.github/workflows/deploy-prod.yml@refs/heads/main',
-        ]) &&
-        sameList(entry.intendedScripts, ['kilo-bench-dashboard', 'kilo-bench-ingest'])
-      );
-    default:
-      return false;
-  }
-}
-
-/**
  * A Cloudflare deploy-token grant serves only a GitHub job bound to a protected GitHub environment
  * that runs on `refs/heads/main` alone: a deploy token reaches production Workers. Every group must
  * be one of `pins.allowedGroups` with the same scope, and none may administer tokens or members, by its
@@ -1702,11 +1659,7 @@ function cloudflareDeployProblems(
   const hasAccountWideScripts = entry.permissionGroups.some(
     group => group.id === pins.scriptsWriteGroupId && group.scope === 'account'
   );
-  if (
-    hasAccountWideScripts &&
-    entry.scriptTags === undefined &&
-    !allowsAccountWideScripts(policy, entry)
-  ) {
+  if (hasAccountWideScripts && entry.scriptTags === undefined) {
     problems.push(`dynamic ${CLOUDFLARE_DEPLOY_GRANT}: Workers Scripts Write requires scriptTags`);
   }
   if (

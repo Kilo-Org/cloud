@@ -1,5 +1,10 @@
 import { UGC_AGE_POSTURE } from '@kilocode/app-shared/moderation';
 import {
+  USER_DATA_EXPORT_ACTIVE_STATUS_SQL,
+  USER_DATA_EXPORT_STATUS_SQL,
+  type UserDataExportStatus,
+} from '@kilocode/app-shared/control-plane';
+import {
   ENVIRONMENT_SETUP_RUN_STATUSES,
   OPEN_SETUP_RUN_STATUSES,
   TERMINAL_SETUP_RUN_STATUSES,
@@ -1006,10 +1011,7 @@ export const user_data_exports = pgTable(
     // rows owned by organization_id, and never a member's personal rows.
     subject_type: text().$type<'user' | 'organization'>().notNull().default('user'),
     organization_id: uuid().references(() => organizations.id, { onDelete: 'restrict' }),
-    status: text()
-      .$type<'queued' | 'processing' | 'finalizing' | 'ready' | 'failed' | 'expired'>()
-      .notNull()
-      .default('queued'),
+    status: text().$type<UserDataExportStatus>().notNull().default('queued'),
     schema_version: integer().notNull().default(1),
     snapshot_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
     current_source: text(),
@@ -1050,14 +1052,14 @@ export const user_data_exports = pgTable(
     uniqueIndex('UQ_user_data_exports_single_active')
       .on(table.kilo_user_id)
       .where(
-        sql`${table.status} IN ('queued', 'processing', 'finalizing') AND ${table.subject_type} = 'user'`
+        sql`${table.status} IN (${sql.raw(USER_DATA_EXPORT_ACTIVE_STATUS_SQL)}) AND ${table.subject_type} = 'user'`
       ),
     // One active export per organization, keyed on the org rather than the requester:
     // two admins of the same org must not each generate a copy of the same data.
     uniqueIndex('UQ_user_data_exports_single_active_org')
       .on(table.organization_id)
       .where(
-        sql`${table.status} IN ('queued', 'processing', 'finalizing') AND ${table.subject_type} = 'organization'`
+        sql`${table.status} IN (${sql.raw(USER_DATA_EXPORT_ACTIVE_STATUS_SQL)}) AND ${table.subject_type} = 'organization'`
       ),
     index('IDX_user_data_exports_user_created').on(table.kilo_user_id, table.created_at, table.id),
     // The organization branch of the history list, mirroring the personal index above.
@@ -1080,7 +1082,7 @@ export const user_data_exports = pgTable(
       .where(sql`${table.email_status} = 'sending'`),
     check(
       'user_data_exports_status_check',
-      sql`${table.status} IN ('queued', 'processing', 'finalizing', 'ready', 'failed', 'expired')`
+      sql`${table.status} IN (${sql.raw(USER_DATA_EXPORT_STATUS_SQL)})`
     ),
     check(
       'user_data_exports_subject_type_check',

@@ -361,6 +361,7 @@ jobs:
     if: ${{ !cancelled() && needs.check-changes.result == 'success' && needs.check-changes.outputs.should_build == 'true' && needs.check-changes.outputs.allowed == 'true' && (needs.check-changes.outputs.reuse == 'false' || needs.reuse.outputs.suite == 'fallback') && github.repository == 'Kilo-Org/cloud' }}
     permissions:
       contents: read
+      actions: read
     uses: ./.github/workflows/kilo-app-ci.yml
 
   # Installs the app closure without id-token and hands its node_modules to the

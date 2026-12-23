@@ -54,3 +54,10 @@ it.each([
 ] as const)('presents reasoning %j without losing readable content', (text, expected) => {
   expect(getReasoningPresentation(text)).toEqual(expected);
 });
+
+it('presents reasoning with repeated unclosed HTML comment openers in linear time', () => {
+  const text = '<!--'.repeat(50_000) + ' visible';
+  const startedAt = performance.now();
+  expect(getReasoningPresentation(text).body).toContain('visible');
+  expect(performance.now() - startedAt).toBeLessThan(250);
+});

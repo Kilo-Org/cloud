@@ -280,7 +280,7 @@ export function passkeyStepUpPage(
     `<p>${prompt}</p>
 <div id="passkey-step-up" data-return-to="${escapeHtml(returnTo)}" data-session-id="${escapeHtml(sessionId)}"${purposeAttribute} hidden></div>
 <p id="passkey-step-up-failed" class="notice notice-error" role="alert" hidden>This sign-in cannot complete the passkey step-up. <a href="${escapeHtml(recoveryHref)}">Sign in again through Kilo</a>.</p>
-<button type="button" id="passkey-step-up-button" data-passkey>Verify with your passkey</button>`,
+<button type="button" id="passkey-step-up-button" data-passkey>${marked(PASSKEY_MARK, 'Verify with your passkey')}</button>`,
     200,
     {
       rpId,
@@ -617,7 +617,7 @@ export function signInPage(choices: SignInChoices): Response {
 </div>
 <div class="provider-views-control">
 <input type="checkbox" id="other-providers-state" class="provider-views-state" aria-controls="provider-view-other"${checked}>
-<label for="other-providers-state" class="button button-outline provider-views-toggle" id="other-providers-toggle">
+<label for="other-providers-state" class="button button-ghost provider-views-toggle" id="other-providers-toggle">
 <span class="provider-views-open-label"><span>Other sign-in options</span>${CHEVRON_MARK}</span>
 <span class="provider-views-close-label">${CHEVRON_MARK}<span>Back to main options</span></span>
 </label>
@@ -629,13 +629,17 @@ export function signInPage(choices: SignInChoices): Response {
       `<ul class="providers" role="list">${providerTiles(only, returnQuery, lastUsed)}</ul>`
     );
   }
-  if (form !== null && choices.ssoHint === undefined) parts.push(form);
+  if (form !== null && choices.ssoHint === undefined) {
+    if (parts.length > 0) parts.push('<div class="divider"><span>or</span></div>');
+    parts.push(form);
+  }
   // After a passkey sign-in the script navigates to this page's return path, not the page itself:
   // a picker shown on the way to an unusable connection, or from "Use another sign-in method",
   // must not come back after the sign-in completes. `returnTo` is already the request without
   // those hints; the script accepts only a same-origin relative path.
+  const passkeyDivider = parts.length > 0 ? '<div class="divider"><span>or</span></div>\n' : '';
   parts.push(`<div class="stack" data-passkey>
-<button type="button" id="passkey-sign-in" data-return-to="${returnTo}"${form === null ? '' : ' class="button-outline"'}>${marked(PASSKEY_MARK, 'Sign in with a passkey', lastUsed === 'passkey')}</button>
+${passkeyDivider}<button type="button" id="passkey-sign-in" data-return-to="${returnTo}"${form === null ? '' : ' class="button-outline"'}>${marked(PASSKEY_MARK, 'Sign in with a passkey', lastUsed === 'passkey')}</button>
 </div>`);
   const otherMethods = parts.length > 1;
   const turnstile = choices.email !== null && choices.email.turnstileSiteKey !== null;
@@ -957,7 +961,7 @@ export function passkeysPage(
 <label for="passkey-name">Passkey name (optional)</label>
 <input id="passkey-name" name="name" maxlength="100" autocomplete="off">
 </div>
-<button type="submit" id="passkey-register">Add a passkey</button>
+<button type="submit" id="passkey-register">${marked(PASSKEY_MARK, 'Add a passkey')}</button>
 </div>
 </form>${passkeySignalMarkup(signal)}${profileHref === null ? '' : `\n<p><a href="${escapeHtml(profileHref)}" class="back-link">Return to account settings</a></p>`}`,
     200,
@@ -1233,10 +1237,14 @@ ${
 <button type="submit" id="device-sign-out">Not you? Sign out</button>
 </form>
 </div>
-<dl class="details">
-<dt>Code</dt><dd id="device-user-code" data-user-code="${escapeHtml(userCode)}" data-code-source="${source}" data-approval-session="${escapedApprovalSession}" data-device-code-id="${escapeHtml(device.deviceCodeId)}" data-session-id="${escapeHtml(device.sessionId)}"${
+<div class="details-panel">
+<div class="code-hero">
+<span class="code-hero-label">Confirm code matches your device</span>
+<span class="code-hero-value" id="device-user-code" data-user-code="${escapeHtml(userCode)}" data-code-source="${source}" data-approval-session="${escapedApprovalSession}" data-device-code-id="${escapeHtml(device.deviceCodeId)}" data-session-id="${escapeHtml(device.sessionId)}"${
       approvalBinding === undefined ? '' : ` data-approval-binding="${escapeHtml(approvalBinding)}"`
-    }>${escapeHtml(userCode)}</dd>
+    }>${escapeHtml(userCode)}</span>
+</div>
+<dl class="details">
 <dt>Application</dt><dd>${escapeHtml(clientName)}</dd>
 ${thirdParty === undefined ? '' : thirdPartyClientDetails(device.clientId)}
 ${organizationDetails}
@@ -1245,6 +1253,7 @@ ${organizationDetails}
 <dt>Device</dt><dd>${escapeHtml(device.userAgent ?? 'unknown')}</dd>
 ${thirdParty === undefined || cannotApprove ? `<dt>Access</dt><dd><ul>${scopes}</ul></dd>` : ''}${requestedDetails}
 </dl>
+</div>
 ${organizationNotice}
 ${noOrganization}
 ${
@@ -1368,9 +1377,9 @@ export function switchAccountForm(switchAccount: SwitchAccount, label = 'Switch 
 /** "Signed in as" with, when given, the form to switch to another account. */
 function signedInLine(email: string | null | undefined, switchAccount?: SwitchAccount): string {
   if (email === undefined || email === null) return '';
-  return `<p>Signed in as <strong>${escapeHtml(email)}</strong></p>\n${
-    switchAccount === undefined ? '' : switchAccountForm(switchAccount)
-  }`;
+  return `<div class="account">
+<p>Signed in as <strong>${escapeHtml(email)}</strong></p>
+${switchAccount === undefined ? '' : switchAccountForm(switchAccount)}</div>\n`;
 }
 
 /**
@@ -1576,10 +1585,13 @@ export function ipv6LoopbackRedirectPage(location: URL): Response {
 <link rel="stylesheet" href="${SIGNIN_STYLE_URL}">
 </head>
 <body data-page="loopback-redirect">
-<main>
-<h1>Returning to app</h1>
+<main class="auth-shell">
+${KILO_BRAND}
+<section class="card" aria-labelledby="page-title">
+<h1 id="page-title">Returning to app</h1>
 <p>If the app does not open automatically, select Continue below.</p>
-<p><a class="button" href="${href}">Continue</a></p>
+<a class="button" href="${href}">Continue</a>
+</section>
 </main>
 </body>
 </html>
@@ -1688,7 +1700,7 @@ function organizationPicker(
 ): string {
   if (picker.organizations.length === 0) {
     if (picker.requireExplicitChoice === true && picker.allowPersonal && personalValue !== '') {
-      return `<label for="consent-organization">Organization</label><select name="organization" id="consent-organization" required><option value="" disabled selected>Select where to grant access</option><option value="${escapeHtml(personalValue)}"${stepUp?.required === true && stepUp.consentedOrgs?.has(null) !== true ? ' data-step-up="true"' : ''}>Personal account</option></select>`;
+      return `<div class="field"><label for="consent-organization">Organization</label><div class="select-wrap"><select name="organization" id="consent-organization" required><option value="" disabled selected>Select where to grant access</option><option value="${escapeHtml(personalValue)}"${stepUp?.required === true && stepUp.consentedOrgs?.has(null) !== true ? ' data-step-up="true"' : ''}>Personal account</option></select></div></div>`;
     }
     // A form with no picker would post no `organization`, and the hand-off would fall back to the
     // request's organization hint. A personal-capable request names its choice explicitly instead.
@@ -1712,7 +1724,7 @@ function organizationPicker(
     : picker.allowPersonal
       ? personal
       : `<option value="" disabled${personalSelected}>Select an organization</option>`;
-  return `<label for="consent-organization">Organization</label><select name="organization" id="consent-organization"${explicit || !picker.allowPersonal ? ' required' : ''}>${empty}${options}</select>`;
+  return `<div class="field"><label for="consent-organization">Organization</label><div class="select-wrap"><select name="organization" id="consent-organization"${explicit || !picker.allowPersonal ? ' required' : ''}>${empty}${options}</select></div></div>`;
 }
 
 export type ConsentView = {
@@ -1902,10 +1914,12 @@ export function consentPage(view: ConsentView): Response {
     view.allowServiceAccount && (orgsWithServiceAccounts.length > 0 || hasAnyManageableOrg)
       ? `<fieldset id="consent-service-account-fieldset" class="picker">
 <legend>Act as Organization Service Account (optional)</legend>
+<div class="field">
 <label for="consent-service-account">Account</label>
-<select id="consent-service-account" name="service_account_id" aria-describedby="consent-service-account-hint"${requiresStepUp ? ' data-session-stale="true"' : ''}>
+<div class="select-wrap"><select id="consent-service-account" name="service_account_id" aria-describedby="consent-service-account-hint"${requiresStepUp ? ' data-session-stale="true"' : ''}>
 <option value="">My own account</option>${serviceAccountOptions}${createOption}
-</select>
+</select></div>
+</div>
 ${
   hasAnyManageableOrg
     ? `<div id="consent-new-service-account-row"${showNewNameInitially ? '' : ' hidden'}>

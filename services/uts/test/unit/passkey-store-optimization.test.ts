@@ -204,6 +204,7 @@ function liveSessionRow(overrides: Record<string, unknown> = {}) {
     id: SESSION_ID,
     accountId: ACCOUNT_ID,
     authTime: '2026-01-01T00:00:00.000Z',
+    provenAuthTime: '2026-01-01T00:00:00.000Z',
     amr: ['passkey'] as LiveBrowserSession['amr'],
     email: 'operator@example.com',
     importedAt: null,
@@ -211,6 +212,7 @@ function liveSessionRow(overrides: Record<string, unknown> = {}) {
     ssoOrganizationId: null,
     selectedSsoActivation: null,
     recent: true,
+    provenRecent: true,
     refresh: false,
     ...overrides,
   };
@@ -285,8 +287,7 @@ describe('passkey assertion reads', () => {
     await liveBrowserSession(tx, TOKEN_HASH);
     const selection = selects(statements)[0]?.selection ?? [];
     const params = selection.flatMap(value => dialect.sqlToQuery(value).params);
-    expect(params).toEqual(expect.arrayContaining([300, 600]));
-    expect(params).toHaveLength(2);
+    expect(params).toEqual([600, 600, 300]);
   });
 
   it('reads a step_up assertion with one joined query and touches only after success', async () => {

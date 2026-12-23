@@ -14,6 +14,7 @@ import { CopyableCommand } from '@/components/CopyableCommand';
 import { OpenInEditorButton } from '@/app/share/[shareId]/open-in-editor-button';
 import { useCloudSessionFork } from './use-cloud-session-fork';
 import { SessionSharePanel } from './SessionSharePanel';
+import { CloudForkCliHint } from './CloudForkCliHint';
 
 type SessionActionsDialogProps = {
   open: boolean;
@@ -153,6 +154,7 @@ export function SessionActionsDialog({
                     command={`kilo --session ${kiloSessionId} --cloud-fork`}
                     className="bg-muted rounded-md px-3 py-2 text-sm"
                   />
+                  <CloudForkCliHint organizationId={organizationId} />
                 </div>
               </div>
             ) : (

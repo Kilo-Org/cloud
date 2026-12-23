@@ -4,6 +4,7 @@ import {
   isAmbiguousCloudSessionCreationError,
   isPartStreaming,
   shouldRenderReasoningPart,
+  stripHtmlComments,
 } from './types';
 
 function makeReasoningPart(text: string, ended = true): ReasoningPart {
@@ -155,6 +156,33 @@ describe('shouldRenderReasoningPart', () => {
     const part = makeReasoningPart('thinking');
     delete (part as { text?: unknown }).text;
     expect(shouldRenderReasoningPart(part)).toBe(false);
+  });
+
+  it('renders large reasoning with repeated unclosed HTML comment openers in linear time', () => {
+    const text = '<!--'.repeat(50_000) + ' visible';
+    const startedAt = performance.now();
+    expect(shouldRenderReasoningPart(makeReasoningPart(text))).toBe(true);
+    expect(performance.now() - startedAt).toBeLessThan(250);
+  });
+});
+
+describe('stripHtmlComments', () => {
+  it.each([
+    ['', ''],
+    ['plain text', 'plain text'],
+    ['<!-- -->', ''],
+    ['<!---->', ''],
+    ['before<!-- a -->after', 'beforeafter'],
+    ['<!-- first\nsecond -->', ''],
+    ['<!--a--><!--b-->', ''],
+    ['<!--->', '<!--->'],
+    ['<!-- unclosed', '<!-- unclosed'],
+    ['<!--a-->before<!-- unclosed', 'before<!-- unclosed'],
+    ['<!---><!-- -->', ''],
+    ['a<!--b-->c<!--d-->e', 'ace'],
+  ])('strips comments from %j', (input, expected) => {
+    expect(stripHtmlComments(input)).toBe(expected);
+    expect(stripHtmlComments(input)).toBe(input.replace(/<!--[\s\S]*?-->/g, ''));
   });
 });
 

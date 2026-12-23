@@ -42,6 +42,7 @@ const mockCreateTRPCOptionsProxy = jest.fn((_args: unknown) => ({
 const mockCaptureException = jest.fn();
 const mockSmartAppBannerItunes = jest.fn((path: string) => `banner:${path}`);
 const mockIsLocalCodeReviewDevelopmentEnabled = jest.fn(() => false);
+let mockIsInAutomatedTest = false;
 const mockReviewAgentPageClient = jest.fn(() => null);
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
@@ -77,6 +78,9 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   isLocalCodeReviewDevelopmentEnabled: mockIsLocalCodeReviewDevelopmentEnabled,
+  get IS_IN_AUTOMATED_TEST() {
+    return mockIsInAutomatedTest;
+  },
 }));
 jest.mock('@/lib/smart-app-banner', () => ({
   smartAppBannerItunes: mockSmartAppBannerItunes,
@@ -94,6 +98,8 @@ async function loadPage() {
 describe('PersonalReviewAgentPage prefetch', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockIsLocalCodeReviewDevelopmentEnabled.mockReturnValue(false);
+    mockIsInAutomatedTest = false;
     mockGetUserFromAuthOrRedirect.mockResolvedValue({
       id: 'user-1',
       google_user_name: 'Test User',
@@ -146,6 +152,24 @@ describe('PersonalReviewAgentPage prefetch', () => {
       initialPlatform: 'gitlab',
     });
     expect(hydratedQueryData(page, ['githubStatus'])).toBeUndefined();
+  });
+
+  it('disables the local Code Reviewer bypass in automated fake-login sessions', async () => {
+    mockIsLocalCodeReviewDevelopmentEnabled.mockReturnValue(true);
+    const PersonalReviewAgentPage = await loadPage();
+
+    const localPage = await PersonalReviewAgentPage({ searchParams: Promise.resolve({}) });
+    const localClient = collectElements(localPage).find(
+      element => element.type === mockReviewAgentPageClient
+    );
+    expect(localClient?.props).toMatchObject({ localCodeReviewDevelopmentEnabled: true });
+
+    mockIsInAutomatedTest = true;
+    const automatedPage = await PersonalReviewAgentPage({ searchParams: Promise.resolve({}) });
+    const automatedClient = collectElements(automatedPage).find(
+      element => element.type === mockReviewAgentPageClient
+    );
+    expect(automatedClient?.props).toMatchObject({ localCodeReviewDevelopmentEnabled: false });
   });
 
   it('skips prefetch when the timeout elapses before the context resolves', async () => {

@@ -51,6 +51,27 @@ export async function generateKiloWebTestKey(): Promise<KiloWebTestKey> {
   return { privateJwk, publicKey, kid };
 }
 
+/** The P-384 twin of `generateKiloWebTestKey`: same shape, ES384 key material. */
+export async function generateKiloWebEs384TestKey(): Promise<KiloWebTestKey> {
+  const { publicKey, privateKey } = await generateKeyPair('ES384', { extractable: true });
+  const jwk = await exportJWK(privateKey);
+  if (jwk.x === undefined || jwk.y === undefined || jwk.d === undefined) {
+    throw new Error('no key material');
+  }
+  const kid = `kilo-web-${await calculateJwkThumbprint({ kty: 'EC', crv: 'P-384', x: jwk.x, y: jwk.y })}`;
+  const privateJwk = JSON.stringify({
+    kty: 'EC',
+    crv: 'P-384',
+    alg: 'ES384',
+    use: 'sig',
+    kid,
+    x: jwk.x,
+    y: jwk.y,
+    d: jwk.d,
+  });
+  return { privateJwk, publicKey, kid };
+}
+
 /** How the session signed in at UTS: its methods and, for SSO, the verified WorkOS ids. */
 export type FakeSignIn = { amr: string[]; sso_connection?: string; sso_organization?: string };
 

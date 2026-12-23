@@ -178,35 +178,6 @@ vars:
     production: 'org:*'
     targets:
       - worker:cloud-agent-next
-  CF_ACCESS_AUD:
-    description: Cloudflare Worker Wrangler non-secret variable `CF_ACCESS_AUD`.
-    production: 7f6eda4c0714f6ea2afb74a3f055db65659b67571a913eab42468636a9b8c8be
-    targets:
-      - worker:kilo-ops-dev
-  CF_ACCESS_AUD_KILO_OPS:
-    description: Cloudflare Worker Wrangler non-secret variable `CF_ACCESS_AUD`.
-    production: ff0440ec2c45e7188331f1430ddf35d2b11fa408ca9b3a58068b80816a0e1d80
-    targets:
-      - target: worker:kilo-ops
-        as: CF_ACCESS_AUD
-  CF_ACCESS_TEAM:
-    description: Cloudflare Worker Wrangler non-secret variable `CF_ACCESS_TEAM`.
-    production: engineering-e11
-    targets:
-      - worker:kilo-ops
-      - worker:kilo-ops-dev
-  CF_ACCOUNT_ID:
-    description: Cloudflare Worker Wrangler non-secret variable `CF_ACCOUNT_ID`.
-    production: e115e769bcdd4c3d66af59d3332cb394
-    targets:
-      - worker:kilo-ops
-      - worker:kilo-ops-dev
-  CF_CLICKHOUSE_URL:
-    description: Cloudflare Worker Wrangler non-secret variable `CF_CLICKHOUSE_URL`.
-    production: https://api.cloudflare.com/client/v4/accounts/e115e769bcdd4c3d66af59d3332cb394/analytics_engine/sql
-    targets:
-      - worker:kilo-ops
-      - worker:kilo-ops-dev
   CF_DEPLOY_ACCOUNT_ID:
     description: Cloudflare Worker Wrangler non-secret variable `CF_DEPLOY_ACCOUNT_ID`.
     production: ''
@@ -339,7 +310,6 @@ vars:
       - worker:cloud-agent-next
       - worker:code-review-infra
       - worker:internal-read-proxy
-      - worker:kilo-ops
       - worker:model-eval-ingest
       - worker:scim-sync
       - worker:security-auto-analysis
@@ -353,8 +323,6 @@ vars:
       - target: worker:ai-attribution-dev
         as: ENVIRONMENT
       - target: worker:cloud-agent-next-dev
-        as: ENVIRONMENT
-      - target: worker:kilo-ops-dev
         as: ENVIRONMENT
       - target: worker:model-eval-ingest-dev
         as: ENVIRONMENT
@@ -391,11 +359,6 @@ vars:
     production: kiloclaw-machines
     targets:
       - worker:kiloclaw
-  GF_SERVER_ROOT_URL:
-    description: Cloudflare Worker Wrangler non-secret variable `GF_SERVER_ROOT_URL`.
-    production: https://ops.kiloapps.io/
-    targets:
-      - worker:kilo-ops
   GITHUB_APP_BOT_USER_ID:
     description: Cloudflare Worker Wrangler non-secret variable `GITHUB_APP_BOT_USER_ID`.
     production: '240665456'
@@ -1385,6 +1348,11 @@ vars:
     targets:
       - worker:uts
       - worker:uts-feed
+  UTS_EMIT_SSO_ORG_CLAIM:
+    description: Cloudflare Worker Wrangler non-secret variable `UTS_EMIT_SSO_ORG_CLAIM`.
+    production: 'on'
+    targets:
+      - worker:uts
   UTS_ENVIRONMENT_UTS_FEED_LOCAL:
     description: Cloudflare Worker Wrangler non-secret variable `UTS_ENVIRONMENT`.
     production: development

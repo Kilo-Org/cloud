@@ -493,6 +493,95 @@ describe('ScheduledTaskToolCard', () => {
     expect(nearMissHtml).toContain('aria-label="Output"');
   });
 
+  it('parses adversarial cron list output without regex backtracking', () => {
+    const output = `wku  0 3 * * * ${'next '.repeat(15000)}x`;
+    const part = completedTool('cron_list', {}, output);
+    const started = performance.now();
+    const html = expanded(ScheduledTaskToolCard({ toolPart: part }));
+    const elapsed = performance.now() - started;
+
+    expect(elapsed).toBeLessThan(250);
+    expect(html).toContain('aria-label="Output"');
+  });
+
+  it('parses adversarial list output sharing a closing parenthesis in linear time', () => {
+    const cronOutput = `wku 0 3 * * * next t ${' (in  '.repeat(10000)}a)${' '.repeat(10000)}!`;
+    const wakeupOutput = `wku due t ${' (in  '.repeat(10000)}a)${' '.repeat(10000)}!`;
+
+    const cronStarted = performance.now();
+    const cronHtml = expanded(
+      ScheduledTaskToolCard({
+        toolPart: completedTool('cron_list', {}, cronOutput),
+      })
+    );
+    const cronElapsed = performance.now() - cronStarted;
+
+    const wakeupStarted = performance.now();
+    const wakeupHtml = expanded(
+      ScheduledTaskToolCard({
+        toolPart: completedTool('cancel_wakeup', { action: 'list' }, wakeupOutput),
+      })
+    );
+    const wakeupElapsed = performance.now() - wakeupStarted;
+
+    expect(cronElapsed).toBeLessThan(250);
+    expect(wakeupElapsed).toBeLessThan(250);
+    expect(cronHtml).toContain('aria-label="Scheduled tasks"');
+    expect(wakeupHtml).toContain('aria-label="Scheduled tasks"');
+  });
+
+  it('parses adversarial confirmation output without regex backtracking', () => {
+    const wakeup = `Scheduled wakeup wku_1, due ${' (in '.repeat(12000)}x`;
+    const cron = `Scheduled cron task wku_1, schedule ${'a, next fire '.repeat(10000)}b`;
+
+    const wakeupStarted = performance.now();
+    const wakeupHtml = expanded(
+      ScheduledTaskToolCard({
+        toolPart: completedTool('schedule_wakeup', {}, wakeup),
+      })
+    );
+    const wakeupElapsed = performance.now() - wakeupStarted;
+
+    const cronStarted = performance.now();
+    const cronHtml = expanded(
+      ScheduledTaskToolCard({
+        toolPart: completedTool('cron_create', {}, cron),
+      })
+    );
+    const cronElapsed = performance.now() - cronStarted;
+
+    expect(wakeupElapsed).toBeLessThan(250);
+    expect(cronElapsed).toBeLessThan(250);
+    expect(wakeupHtml).toContain('aria-label="Output"');
+    expect(cronHtml).toContain('aria-label="Output"');
+  });
+
+  it('parses adversarial confirmation output sharing a closing parenthesis in linear time', () => {
+    const wakeup = `Scheduled wakeup wku_1, due x${' (in '.repeat(10000)}a).${' '.repeat(10000)}!`;
+    const cron = `Scheduled cron task wku_1, schedule x, next fire y${' (in '.repeat(10000)}a).${' '.repeat(10000)}!`;
+
+    const wakeupStarted = performance.now();
+    const wakeupHtml = expanded(
+      ScheduledTaskToolCard({
+        toolPart: completedTool('schedule_wakeup', {}, wakeup),
+      })
+    );
+    const wakeupElapsed = performance.now() - wakeupStarted;
+
+    const cronStarted = performance.now();
+    const cronHtml = expanded(
+      ScheduledTaskToolCard({
+        toolPart: completedTool('cron_create', {}, cron),
+      })
+    );
+    const cronElapsed = performance.now() - cronStarted;
+
+    expect(wakeupElapsed).toBeLessThan(250);
+    expect(cronElapsed).toBeLessThan(250);
+    expect(wakeupHtml).toContain('aria-label="Output"');
+    expect(cronHtml).toContain('aria-label="Output"');
+  });
+
   it('renders a completed part with missing or malformed input', () => {
     for (const malformed of [undefined, null, 'bad', 42]) {
       const part = completedTool('schedule_wakeup', { prompt: 'x' }, '');

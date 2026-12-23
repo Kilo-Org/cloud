@@ -172,7 +172,6 @@ describe('GET /api/code-reviews/up', () => {
         : nativeFetch(input, init)) as typeof fetch;
     delete process.env.VERCEL_ENV;
     delete process.env.VERCEL_TARGET_ENV;
-    process.env.CODE_REVIEW_HEALTH_RECEIVER_AUTH = 'dual';
 
     try {
       const accepted = await GET(
@@ -195,7 +194,6 @@ describe('GET /api/code-reviews/up', () => {
       else process.env.VERCEL_ENV = vercel;
       if (target === undefined) delete process.env.VERCEL_TARGET_ENV;
       else process.env.VERCEL_TARGET_ENV = target;
-      delete process.env.CODE_REVIEW_HEALTH_RECEIVER_AUTH;
     }
   });
 

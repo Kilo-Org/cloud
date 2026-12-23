@@ -254,6 +254,83 @@ describe('MessageBubble', () => {
     expect(html).not.toContain('No summary is available');
   });
 
+  it('renders adversarial scheduled task output in a compaction message without SSR backtracking', () => {
+    const info: AssistantMessage = {
+      id: 'msg-compaction-tool',
+      sessionID: 'ses-1',
+      role: 'assistant',
+      time: { created: 1, completed: 2 },
+      parentID: 'msg-parent',
+      modelID: 'test-model',
+      providerID: 'test-provider',
+      mode: 'code',
+      agent: 'test-agent',
+      path: { cwd: '/', root: '/' },
+      cost: 0,
+      tokens: {
+        input: 0,
+        output: 0,
+        reasoning: 0,
+        cache: { read: 0, write: 0 },
+      },
+    };
+    const messages: StoredMessage[] = [
+      {
+        info,
+        parts: [
+          {
+            id: 'compaction-part',
+            sessionID: 'ses-1',
+            messageID: info.id,
+            type: 'compaction',
+            auto: true,
+          },
+          {
+            id: 'tool-part',
+            sessionID: 'ses-1',
+            messageID: info.id,
+            type: 'tool',
+            callID: 'call-1',
+            tool: 'cron_list',
+            state: {
+              status: 'completed',
+              input: {},
+              output: `wku 0 3 * * * next t ${' (in  '.repeat(10000)}a)${' '.repeat(10000)}!`,
+              title: 'cron_list',
+              metadata: {},
+              time: { start: 1, end: 2 },
+            },
+          },
+          {
+            id: 'tool-part-2',
+            sessionID: 'ses-1',
+            messageID: info.id,
+            type: 'tool',
+            callID: 'call-2',
+            tool: 'schedule_wakeup',
+            state: {
+              status: 'completed',
+              input: {},
+              output: `Scheduled wakeup wku_1, due x${' (in '.repeat(10000)}a).${' '.repeat(10000)}!`,
+              title: 'schedule_wakeup',
+              metadata: {},
+              time: { start: 1, end: 2 },
+            },
+          },
+        ],
+      },
+    ];
+
+    const started = performance.now();
+    const html = renderToStaticMarkup(React.createElement(CloudSharedTranscript, { messages }));
+    const elapsed = performance.now() - started;
+
+    expect(elapsed).toBeLessThan(250);
+    expect(html).toContain('Context compacted');
+    expect(html).toContain('List cron tasks');
+    expect(html).toContain('Schedule wakeup');
+  });
+
   it('keeps one resume anchor for a compaction-only group', () => {
     const message = userMessage('');
     message.parts = [

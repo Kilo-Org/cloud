@@ -16,7 +16,7 @@ This document lists all environment variables used in the Kilo Code cloud monore
 
 ## App (apps/web)
 
-STS-backed secrets live in Infisical under the service's workload folder and are read through STS only when the target environment grants the name, the runtime enrolls it, and the reader uses STS; a credential that has not been migrated stays in its existing source. Non-secret configuration may still be set on the `kilocode-app` and `kilocode-ai-gateway` Vercel projects. See [DEVELOPMENT.md](DEVELOPMENT.md#b-add-or-rotate-a-production-secret).
+Infisical is the sole source of truth for all secrets: store them in Infisical Cloud EU under the service's workload folder (or `/shared`) and deliver them through STS or an Infisical Secret Sync. This repository is the sole source of truth for all non-secret environment variables: declare them in `config/env/` (`vercel.yaml`, `workers.yaml`, `github.yaml`, `eas.yaml`, `local.yaml`), validated by `@kilocode/env-config` and reconciled to remote platforms by `.github/workflows/reconcile-env-vars.yml`. See [DEVELOPMENT.md](DEVELOPMENT.md#b-add-or-rotate-a-production-secret).
 
 ### Personal access tokens and organization bot keys
 
@@ -64,11 +64,9 @@ Keep credentials out of tracked defaults. For local monitor development, generat
 a separate value with `openssl rand -base64 32` and set it in the local environment;
 ordinary local startup does not require this credential.
 
-Production also accepts a scoped `web:code-reviews-health.read` token from the `web-health-check`
-Worker (`services/web-health-check`), which probes this endpoint every minute. The legacy bearer
-stays accepted in production until that Worker's alerts are verified and the external monitor is
-disabled; `CODE_REVIEW_HEALTH_RECEIVER_AUTH` selects the arm outside production only (unset, empty
-or `legacy` keeps the bearer, `dual` also accepts the token, `sts` accepts only the token).
+Production accepts both a scoped `web:code-reviews-health.read` token from the `web-health-check`
+Worker (`services/web-health-check`) and the Infisical/STS-managed `CODE_REVIEW_HEALTH_SECRET`
+external monitor bearer.
 
 ### Cloud agent dispatch health monitor
 
@@ -120,11 +118,8 @@ Keep the credential out of tracked defaults. For local probing, generate a separ
 with `openssl rand -base64 32` and set it in the local environment; ordinary local startup
 does not require this credential.
 
-Production also accepts a scoped `web:uptime.read` token from the `web-health-check` Worker,
-which probes this endpoint every minute. The legacy bearer stays accepted in production until that
-Worker's alerts are verified and the external monitor is disabled; `UPTIME_PROBE_RECEIVER_AUTH`
-selects the arm outside production only (unset, empty or `legacy` keeps the bearer, `dual` also
-accepts the token, `sts` accepts only the token).
+Production accepts both a scoped `web:uptime.read` token from the `web-health-check` Worker and the
+Infisical/STS-managed `UPTIME_PROBE_SECRET` external monitor bearer.
 
 ### Configuration & Constant URLs
 
@@ -212,7 +207,6 @@ Confirmed Vercel production publishes LLM, Enkrypt, and Exa usage only with an S
 - `USAGE_WRITER_URL` - Complete LLM usage-writer endpoint (`/api/internal/usage/record`) used by the Cloudflare `usage-ingest` consumer. Production pins the Frankfurt-only `kilocode-app` writer. Development uses a loopback writer. The consumer derives the sibling Exa and Enkrypt writer endpoints by replacing the path suffix. No default. [SERVER]
 - `USAGE_WRITER_SECRET` - Removed. The Cloudflare `usage-ingest` consumer authenticates to the writer with STS in production and development. `[SECRET]`
 - Web usage record routes require each writer's scoped STS token in production. The token must match the writer's workload, route, and exact `x-usage-write-source`. Local and preview writers can still use the internal API secret instead. Do not send both credentials. [SERVER]
-- `*_RECEIVER_AUTH` - `UPTIME_PROBE_RECEIVER_AUTH` and `CODE_REVIEW_HEALTH_RECEIVER_AUTH` apply only outside production. Unset, empty or `legacy` accepts the legacy credential; `dual` also accepts the scoped STS token; `sts` requires the token. Production accepts either credential on these two routes. Graduated receivers require STS in production; local and preview callers can still use legacy credentials on edges that support them. [SERVER]
 - `USAGE_WRITER_PROTECTION_BYPASS` - Optional target-writer deployment-protection automation bypass read by the Cloudflare `usage-ingest` consumer. When configured, it sends `x-vercel-protection-bypass`. Set it only when the target writer requires deployment protection. `[SECRET]`
 - `USAGE_INGEST_PUBLISH_SECRET` - Optional dedicated Bearer secret for the gateway usage publisher helper outside confirmed production; not used for STS requests. Must match the usage-ingest Worker's setting of the same name. Separate from `INTERNAL_API_SECRET` and user credentials. Use only a synthetic matching value in local fixtures. `[SECRET]`
 - The MCP broker's exchange-only scopes are verified like every other UTS route. A read token
@@ -294,7 +288,6 @@ The connection-role migration preserves a sole eligible connection, prefers an u
 
 - `GITHUB_ADMIN_STATS_TOKEN` - Token for admin GitHub API stats lookups in local development and previews, and for `apps/web/src/scripts/backfill-pr-author-github-ids.ts`. A Vercel production deployment mints the Kilo Maintainer installation token from STS instead and never reads this value. `[SECRET]`
 - `GH_TOKEN` - Short alias used by GitHub CLI processes. `[SECRET]`
-- `GITHUB_USER_TOKEN_SOURCE_METADATA_ENABLED` - Enables App source/refresh metadata in git-token-service responses after tolerant web readers deploy. Defaults to disabled; provided-token responses always carry this metadata. `[SERVER]`
 - `GIT_TOKEN` - Dynamic git credential token (often a GitHub App installation token) scoped for git clone/push; consumed by the Cloud Agent Next wrapper in `services/cloud-agent-next/wrapper/src/control-plane/prepare.ts`. `[SECRET]`
 - `GOOGLE_WORKSPACE_OAUTH_CLIENT_ID` - Google Workspace OAuth client ID; used in tests and integration code. [PUBLIC]
 - `GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET` - Google Workspace OAuth client secret. `[SECRET]`
@@ -447,7 +440,7 @@ admission responses within the same slot and deadline.
 - `CODE_REVIEW_WORKER_URL` - URL for the code review worker. In Vercel production the STS sender requires `https://kilo-code-review-worker.engineering-e11.workers.dev`, with or without one trailing slash. [SERVER]
 - `KILOCLAW_API_URL` - Base URL for KiloClaw API; used heavily by `apps/web/src/routers/kiloclaw-router.ts` and tests. It is also the legacy host in the dashboard's KiloClaw Open link (`workerUrl`). In the production Vercel deployment an unset value there means `https://claw.kilo.ai`. Anywhere else the link uses only an explicit `http(s)` value off the production KiloClaw hosts; otherwise the dashboard shows no Open link. [SERVER]
 - `CLOUD_AGENT_NEXT_API_URL` - URL for the Cloud Agent Next API. [SERVER]
-- Organization pending-interactions rollout also requires a separate STS broker policy change granting the `web` workload exactly `uts:selected-organization-grants.current` (audience `uts`) and `cloud-agent-next:org-pending-interactions.forward` (audience `cloud-agent-next`). Both scopes are registered but ungranted. Keep the selectors off until the grants and both receivers are deployed and verified. [SERVER]
+- Organization pending-interactions rollout uses the `web` workload production STS grants `uts:selected-organization-grants.current` (audience `uts`) and `cloud-agent-next:org-pending-interactions.forward` (audience `cloud-agent-next`). Keep the selectors off until the STS policy and both receivers are deployed and verified. [SERVER]
 - `KILO_MCP_ORG_PENDING_INTERACTIONS` - `on`, with `KILO_MCP_AUTHORIZATION_SERVER=uts`, offers the separate consent and requires it to read pending questions and permissions in the selected organization. Enable the issuer and both receivers first. A scoped refusal does not fall back to legacy. [SERVER]
 - `NEXT_PUBLIC_CLOUD_AGENT_NEXT_WS_URL` - WebSocket URL for Cloud Agent Next from the browser. [PUBLIC]
 - `CLOUD_AGENT_R2_ATTACHMENTS_BUCKET_NAME` - R2 bucket for cloud agent file attachments. [SERVER]
@@ -734,6 +727,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 - `POSTHOG_API_KEY` - PostHog public project key for the mobile app's analytics and feature-flag evaluation, read as `posthogApiKey` in `apps/mobile/src/lib/env-keys.js` and required at startup by `apps/mobile/src/lib/config.ts`. Use the same PostHog project as the web app's `NEXT_PUBLIC_POSTHOG_KEY`: one person's flag then evaluates identically on both clients. [PUBLIC]
 - `GOOGLE_PLAY_INTEGRITY_PROJECT_NUMBER` - Google Cloud project number for Play Integrity, read only by the mobile build (`apps/mobile/app.config.ts` and `apps/mobile/src/lib/env-keys.js`); it ships in the bundle and is an identifier, not a secret. The web app's Play Integrity verifier does not read it. Required for a production mobile build, and an EAS production environment without it fails the release workflow check. [PUBLIC]
 - `EXPO_PUBLIC_POSTHOG_DEV_HOST` - Development-only PostHog API host for flag evaluation, such as a local mock. A development build contacts no PostHog project and resolves every flag to its default unless this is set; a release build ignores it. Read in `apps/mobile/src/lib/analytics/posthog.ts`, inlined into the bundle. [PUBLIC]
+- `EXPO_PUBLIC_ARTIFACT_DEV_ORIGIN` - Development-only exact origin for artifact fixture downloads. A development build accepts this origin alongside the artifact storage origin family; a release build ignores it and accepts only the storage origin family. Read in `apps/mobile/src/lib/url-authority.ts`, inlined into the bundle. [PUBLIC]
 - `MOBILE_DEV_HOST` - LAN host override for mobile dev (replaces `localhost` on physical devices); read in `dev/local/mobile-env.ts`. [SERVER]
 
 ## Tests / Dev
@@ -827,11 +821,6 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `BYOC_PROXY_RELEASE_ENABLED` | `github:repo` | — | `false` | Enable signed production proxy releases after deployment. |
 | `BYOK_KMS_EXPECTED_ORIGIN` | `vercel:kilocode-app`, `vercel:kilocode-ai-gateway` | — | `https://3zd10mddkwkcfp6y.lambda-web.global.on.aws` | Production non-secret Vercel configuration variable `BYOK_KMS_EXPECTED_ORIGIN` shared by kilocode-app and kilocode-ai-gateway. |
 | `BYOK_KMS_SERVICE_URL` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `https://3zd10mddkwkcfp6y.lambda-web.global.on.aws` | Production non-secret Vercel config for BYOK_KMS_SERVICE_URL. |
-| `CF_ACCESS_AUD` | `worker:kilo-ops-dev` | — | `7f6eda4c0714f6ea2afb74a3f055db65659b67571a913eab42468636a9b8c8be` | Cloudflare Worker Wrangler non-secret variable `CF_ACCESS_AUD`. |
-| `CF_ACCESS_AUD_KILO_OPS` | `worker:kilo-ops` (`CF_ACCESS_AUD`) | — | `ff0440ec2c45e7188331f1430ddf35d2b11fa408ca9b3a58068b80816a0e1d80` | Cloudflare Worker Wrangler non-secret variable `CF_ACCESS_AUD`. |
-| `CF_ACCESS_TEAM` | `worker:kilo-ops`, `worker:kilo-ops-dev` | — | `engineering-e11` | Cloudflare Worker Wrangler non-secret variable `CF_ACCESS_TEAM`. |
-| `CF_ACCOUNT_ID` | `worker:kilo-ops`, `worker:kilo-ops-dev` | — | `e115e769bcdd4c3d66af59d3332cb394` | Cloudflare Worker Wrangler non-secret variable `CF_ACCOUNT_ID`. |
-| `CF_CLICKHOUSE_URL` | `worker:kilo-ops`, `worker:kilo-ops-dev` | — | `https://api.cloudflare.com/client/v4/accounts/e115e769bcdd4c3…` | Cloudflare Worker Wrangler non-secret variable `CF_CLICKHOUSE_URL`. |
 | `CF_DEPLOY_ACCOUNT_ID` | `worker:sts-local` | — | _empty_ | Cloudflare Worker Wrangler non-secret variable `CF_DEPLOY_ACCOUNT_ID`. |
 | `CF_DEPLOY_ACCOUNT_ID_STS` | `worker:sts` (`CF_DEPLOY_ACCOUNT_ID`) | — | `e115e769bcdd4c3d66af59d3332cb394` | Cloudflare Worker Wrangler non-secret variable `CF_DEPLOY_ACCOUNT_ID`. |
 | `CI` | `eas:mobile-all` | — | `1` | Enables non-interactive CI behavior in mobile builds. |
@@ -887,8 +876,8 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `DO_JURISDICTION` | `worker:internal-read-proxy`, `worker:sts`, `worker:uts` | — | `eu` | Cloudflare Worker Wrangler non-secret variable `DO_JURISDICTION`. |
 | `DO_JURISDICTION_STS_LOCAL` | `worker:sts-local` (`DO_JURISDICTION`) | — | `none` | Cloudflare Worker Wrangler non-secret variable `DO_JURISDICTION`. |
 | `EMAIL_SIGNUPS_ENABLED` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `true` | Production non-secret Vercel config for EMAIL_SIGNUPS_ENABLED. |
-| `ENVIRONMENT` | `worker:ai-attribution`, `worker:cloud-agent-next`, `worker:code-review-infra`, `worker:internal-read-proxy`, `worker:kilo-ops`, `worker:model-eval-ingest`, `worker:scim-sync`, `worker:security-auto-analysis`, `worker:security-sync`, `worker:session-sync`, `worker:webhook-agent-ingest` | — | `production` | Cloudflare Worker Wrangler non-secret variable `ENVIRONMENT`. |
-| `ENVIRONMENT_GROUP_2` | `worker:ai-attribution-dev` (`ENVIRONMENT`), `worker:cloud-agent-next-dev` (`ENVIRONMENT`), `worker:kilo-ops-dev` (`ENVIRONMENT`), `worker:model-eval-ingest-dev` (`ENVIRONMENT`), `worker:security-auto-analysis-dev` (`ENVIRONMENT`), `worker:security-sync-dev` (`ENVIRONMENT`), `worker:session-sync-local` (`ENVIRONMENT`), `worker:webhook-agent-ingest-dev` (`ENVIRONMENT`) | — | `development` | Cloudflare Worker Wrangler non-secret variable `ENVIRONMENT`. |
+| `ENVIRONMENT` | `worker:ai-attribution`, `worker:cloud-agent-next`, `worker:code-review-infra`, `worker:internal-read-proxy`, `worker:model-eval-ingest`, `worker:scim-sync`, `worker:security-auto-analysis`, `worker:security-sync`, `worker:session-sync`, `worker:webhook-agent-ingest` | — | `production` | Cloudflare Worker Wrangler non-secret variable `ENVIRONMENT`. |
+| `ENVIRONMENT_GROUP_2` | `worker:ai-attribution-dev` (`ENVIRONMENT`), `worker:cloud-agent-next-dev` (`ENVIRONMENT`), `worker:model-eval-ingest-dev` (`ENVIRONMENT`), `worker:security-auto-analysis-dev` (`ENVIRONMENT`), `worker:security-sync-dev` (`ENVIRONMENT`), `worker:session-sync-local` (`ENVIRONMENT`), `worker:webhook-agent-ingest-dev` (`ENVIRONMENT`) | — | `development` | Cloudflare Worker Wrangler non-secret variable `ENVIRONMENT`. |
 | `ENV_SYNC_VERCEL_DRIFT_OIDC_POLICY_ID` | `github:repo` | — | `pol_8db3828e-3bb6-4da5-915d-6bd47d5c7af9` | Read-only Vercel OIDC policy ID used by sync-env-vars.yml drift-vercel job. |
 | `ENV_SYNC_VERCEL_OIDC_POLICY_ID` | `github:repo` | — | `pol_313e47d0-dd41-4b77-8cf1-aa1c8413adca` | Production write Vercel OIDC policy ID used by deploy-production.yml sync-vercel-env job. |
 | `EVENT_SERVICE_URL` | `eas:shared` | — | `wss://events.kiloapps.io` | Event service WebSocket URL for the mobile app. |
@@ -900,7 +889,6 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `FLY_REGISTRY_APP` | `worker:kiloclaw` | — | `kiloclaw-machines` | Cloudflare Worker Wrangler non-secret variable `FLY_REGISTRY_APP`. |
 | `GCP_GITHUB_APP_RELAY_DEPLOY_SERVICE_ACCOUNT` | `github:repo` | — | `github-relay-deploy@kilocode.iam.gserviceaccount.com` | Google service account used by the GitHub App relay deploy workflow. |
 | `GCP_GITHUB_APP_RELAY_WORKLOAD_IDENTITY_PROVIDER` | `github:repo` | — | `projects/1000529458754/locations/global/workloadIdentityPools…` | Workload Identity Provider resource for GitHub App relay deploys. |
-| `GF_SERVER_ROOT_URL` | `worker:kilo-ops` | — | `https://ops.kiloapps.io/` | Cloudflare Worker Wrangler non-secret variable `GF_SERVER_ROOT_URL`. |
 | `GITHUB_APP_BOT_USER_ID` | `worker:cloud-agent-next`, `worker:git-token-service` | — | `240665456` | Cloudflare Worker Wrangler non-secret variable `GITHUB_APP_BOT_USER_ID`. |
 | `GITHUB_APP_BOT_USER_ID_GROUP_2` | `worker:cloud-agent-next-dev` (`GITHUB_APP_BOT_USER_ID`), `worker:git-token-service-dev` (`GITHUB_APP_BOT_USER_ID`) | — | `367816113` | Cloudflare Worker Wrangler non-secret variable `GITHUB_APP_BOT_USER_ID`. |
 | `GITHUB_APP_CLIENT_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `Iv23liqBUYl6hSadD9Us` | Production non-secret Vercel config for GITHUB_APP_CLIENT_ID. |
@@ -1131,9 +1119,9 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `REAPER_INTERVAL_MS` | `worker:cloud-agent-next`, `worker:cloud-agent-next-dev` | — | `300000` | Cloudflare Worker Wrangler non-secret variable `REAPER_INTERVAL_MS`. |
 | `RELEASE_SMOKE_PAYER_ORGANIZATION_ID` | `vercel:kilocode-app` | — | `94947e28-8963-4217-9d15-da7c0531023a` | Production non-secret Vercel configuration variable `RELEASE_SMOKE_PAYER_ORGANIZATION_ID` for kilocode-app. |
 | `REQUIRE_PROXY_TOKEN` | `worker:kiloclaw` | — | `true` | Boolean flag enabling proxy token enforcement on the Worker (not a secret token value). |
-| `RUNNER_DEFAULT_LABEL` | `github:repo` | — | `blacksmith-2vcpu-ubuntu-2404` | Default GitHub Actions runner label. |
-| `RUNNER_LARGE_LABEL` | `github:repo` | — | `blacksmith-8vcpu-ubuntu-2404` | Large GitHub Actions runner label. |
-| `RUNNER_MEDIUM_LABEL` | `github:repo` | — | `blacksmith-4vcpu-ubuntu-2404` | Medium GitHub Actions runner label. |
+| `RUNNER_DEFAULT_LABEL` | `github:repo` | — | `blacksmith-2vcpu-ubuntu-2404-arm` | Default GitHub Actions runner label. |
+| `RUNNER_LARGE_LABEL` | `github:repo` | — | `blacksmith-8vcpu-ubuntu-2404-arm` | Large GitHub Actions runner label. |
+| `RUNNER_MEDIUM_LABEL` | `github:repo` | — | `blacksmith-4vcpu-ubuntu-2404-arm` | Medium GitHub Actions runner label. |
 | `RUNTIME_HANDLE_ISSUER` | `worker:cloud-agent-next` | — | `legacy` | Cloudflare Worker Wrangler non-secret variable `RUNTIME_HANDLE_ISSUER`. |
 | `SANDBOX_GRANT_ISSUER` | `worker:cloud-agent-next` | — | `legacy` | Cloudflare Worker Wrangler non-secret variable `SANDBOX_GRANT_ISSUER`. |
 | `SANDBOX_SELECTION_IDS` | `worker:cloud-agent-next-dev` | — | `*` | Cloudflare Worker Wrangler non-secret variable `SANDBOX_SELECTION_IDS`. |
@@ -1246,6 +1234,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS` | `worker:uts` | — | `bundled:production` | Cloudflare Worker Wrangler non-secret variable `UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS`. |
 | `UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS` | `worker:uts` | — | `bundled:production` | Cloudflare Worker Wrangler non-secret variable `UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS`. |
 | `UTS_BROWSER_SESSIONS` | `vercel:kilocode-app` | — | `on` | Production non-secret Vercel config for UTS_BROWSER_SESSIONS. |
+| `UTS_EMIT_SSO_ORG_CLAIM` | `worker:uts` | — | `on` | Cloudflare Worker Wrangler non-secret variable `UTS_EMIT_SSO_ORG_CLAIM`. |
 | `UTS_ENVIRONMENT` | `worker:uts`, `worker:uts-feed` | — | `production` | Cloudflare Worker Wrangler non-secret variable `UTS_ENVIRONMENT`. |
 | `UTS_ENVIRONMENT_UTS_FEED_LOCAL` | `worker:uts-feed-local` (`UTS_ENVIRONMENT`) | — | `development` | Cloudflare Worker Wrangler non-secret variable `UTS_ENVIRONMENT`. |
 | `UTS_MAILGUN_DOMAIN` | `worker:uts` | — | `app.kilocode.ai` | Cloudflare Worker Wrangler non-secret variable `UTS_MAILGUN_DOMAIN`. |

@@ -9,16 +9,18 @@ import { ReviewMemoryPanel } from '@/components/code-reviews/ReviewMemoryPanel';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { SetPageTitle } from '@/components/SetPageTitle';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import {
   AlertCircle,
   Brain,
+  ChevronDown,
   ExternalLink,
   ListChecks,
   Loader2,
   RefreshCw,
-  Rocket,
   Settings2,
 } from 'lucide-react';
 import { useTRPC } from '@/lib/trpc/utils';
@@ -109,6 +111,118 @@ function QueryErrorAlert({
   );
 }
 
+type SetupStep = { title: string; description: string };
+
+function SetupCard({
+  eyebrow,
+  title,
+  description,
+  steps,
+  ctaHref,
+  ctaLabel,
+}: {
+  eyebrow: string;
+  title: string;
+  description: string;
+  steps: SetupStep[];
+  ctaHref: string;
+  ctaLabel: string;
+}) {
+  return (
+    <Card className="bg-card border-border overflow-hidden">
+      <CardHeader className="gap-2">
+        <p className="type-eyebrow text-muted-foreground">{eyebrow}</p>
+        <CardTitle className="type-heading text-balance">{title}</CardTitle>
+        <CardDescription className="max-w-2xl text-pretty">{description}</CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-6">
+        <ol className="grid sm:grid-cols-3">
+          {steps.map((step, index) => (
+            <li
+              key={step.title}
+              className={
+                index > 0
+                  ? 'border-border mt-4 flex flex-col gap-1.5 border-t pt-4 sm:mt-0 sm:border-t-0 sm:border-l sm:pt-0 sm:pl-5'
+                  : 'flex flex-col gap-1.5 sm:pr-5'
+              }
+            >
+              <span className="type-eyebrow text-muted-foreground font-mono tabular-nums">
+                {String(index + 1).padStart(2, '0')}
+              </span>
+              <span className="type-body font-medium text-foreground">{step.title}</span>
+              <span className="type-body text-muted-foreground">{step.description}</span>
+            </li>
+          ))}
+        </ol>
+        <Button
+          asChild
+          variant="default"
+          size="sm"
+          className="min-h-11 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
+        >
+          <Link href={ctaHref}>
+            {ctaLabel}
+            <ExternalLink className="ml-2 h-3 w-3" aria-hidden="true" />
+          </Link>
+        </Button>
+      </CardContent>
+    </Card>
+  );
+}
+
+function PreInstallSettings({
+  platform,
+  conversionUiEnabled,
+  localCodeReviewDevelopmentEnabled,
+  hasConfigError,
+  configError,
+  configIsFetching,
+  onRetryConfig,
+}: {
+  platform: Platform;
+  conversionUiEnabled: boolean;
+  localCodeReviewDevelopmentEnabled: boolean;
+  hasConfigError: boolean;
+  configError: unknown;
+  configIsFetching: boolean;
+  onRetryConfig: () => Promise<unknown> | void;
+}) {
+  return (
+    <Collapsible className="group border-border bg-card rounded-xl border">
+      <CollapsibleTrigger className="focus-visible:ring-ring/50 hover:bg-surface-overlay/60 flex min-h-11 w-full items-start justify-between gap-4 rounded-xl px-4 py-3 text-left transition-colors focus-visible:ring-[3px] focus-visible:outline-none motion-reduce:transition-none sm:min-h-9">
+        <span className="flex flex-col gap-1">
+          <span className="type-label text-foreground">Pre-install review settings</span>
+          <span className="type-body text-muted-foreground">
+            Optionally choose your model, focus areas, and rules before connecting. You can change
+            these later.
+          </span>
+        </span>
+        <ChevronDown
+          className="mt-0.5 h-4 w-4 shrink-0 transition-transform group-data-[state=open]:rotate-180 motion-reduce:transition-none"
+          aria-hidden="true"
+        />
+      </CollapsibleTrigger>
+      <CollapsibleContent className="border-border border-t px-4 py-4">
+        {hasConfigError ? (
+          <QueryErrorAlert
+            title="Could not load review settings"
+            error={configError}
+            onRetry={onRetryConfig}
+            isRetrying={configIsFetching}
+          />
+        ) : (
+          <ReviewConfigForm
+            platform={platform}
+            conversionUiEnabled={conversionUiEnabled}
+            integrationConnected={false}
+            localCodeReviewDevelopmentEnabled={localCodeReviewDevelopmentEnabled}
+          />
+        )}
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}
+
 type ReviewAgentPageClientProps = {
   userId: string;
   userName: string;
@@ -116,6 +230,64 @@ type ReviewAgentPageClientProps = {
   errorMessage?: string;
   initialPlatform?: Platform;
   localCodeReviewDevelopmentEnabled?: boolean;
+};
+
+const SETUP_COPY: Record<
+  Platform,
+  {
+    eyebrow: string;
+    title: string;
+    description: string;
+    steps: SetupStep[];
+    ctaHref: string;
+    ctaLabel: string;
+  }
+> = {
+  github: {
+    eyebrow: 'Get started',
+    title: 'Connect GitHub to start reviewing pull requests',
+    description:
+      'Install the Kilo GitHub App to let Code Reviewer read pull requests, run reviews, and post findings directly on GitHub.',
+    steps: [
+      {
+        title: 'Install the GitHub App',
+        description: 'Authorize Kilo for your GitHub account or organization.',
+      },
+      {
+        title: 'Set your review preferences',
+        description: 'Adjust review scope, focus areas, and rules whenever you are ready.',
+      },
+      {
+        title: 'Open a pull request',
+        description: 'Kilo reviews new pull requests automatically and comments on findings.',
+      },
+    ],
+    ctaHref: '/integrations/github',
+    ctaLabel: 'Install GitHub App',
+  },
+  gitlab: {
+    eyebrow: 'Get started',
+    title: 'Connect GitLab to start reviewing merge requests',
+    description:
+      'Connect your GitLab account and add a project webhook to let Code Reviewer review merge requests and post findings directly in GitLab.',
+    steps: [
+      {
+        title: 'Connect your GitLab account',
+        description: 'Link your GitLab account so Kilo can access your projects.',
+      },
+      {
+        title: 'Configure a project webhook',
+        description:
+          'Add a webhook in GitLab project settings so Kilo is notified of merge requests.',
+      },
+      {
+        title: 'Open a merge request',
+        description: 'Kilo reviews new merge requests automatically and comments on findings.',
+      },
+    ],
+    ctaHref: '/integrations/gitlab',
+    ctaLabel: 'Connect GitLab',
+  },
 };
 
 export function ReviewAgentPageClient({
@@ -159,13 +331,25 @@ export function ReviewAgentPageClient({
   const isGitLabConnected = gitlabStatusData?.connected ?? false;
   const canUseGitHubJobs = isGitHubAppInstalled || localCodeReviewDevelopmentEnabled;
   const canUseGitLabJobs = isGitLabConnected || localCodeReviewDevelopmentEnabled;
-  // Only treat the integration as connected once status reports an active connection.
-  // Anything else (loading, error, disconnected) keeps Save Configuration secondary so
-  // the setup CTA remains the single filled primary action.
-  const githubIntegrationConnected =
-    localCodeReviewDevelopmentEnabled || githubStatusData?.connected === true;
-  const gitlabIntegrationConnected =
-    localCodeReviewDevelopmentEnabled || gitlabStatusData?.connected === true;
+
+  const selectedStatusQuery = selectedPlatform === 'github' ? githubStatusQuery : gitlabStatusQuery;
+  const selectedStatusData = selectedPlatform === 'github' ? githubStatusData : gitlabStatusData;
+  const selectedIntegrationConnected =
+    localCodeReviewDevelopmentEnabled || selectedStatusData?.connected === true;
+  const showStatusLoading =
+    !localCodeReviewDevelopmentEnabled && !selectedStatusData && !selectedStatusQuery.isError;
+  const showStatusError =
+    !localCodeReviewDevelopmentEnabled && !selectedStatusData && selectedStatusQuery.isError;
+  // Treat a cached status as authoritative even if a background refetch fails so the
+  // connected/operational view never regresses to an error or setup screen.
+  const showOperationalView =
+    localCodeReviewDevelopmentEnabled ||
+    (!showStatusLoading && !showStatusError && selectedIntegrationConnected);
+  const showSetupView =
+    !localCodeReviewDevelopmentEnabled &&
+    !showStatusLoading &&
+    !showStatusError &&
+    !selectedIntegrationConnected;
 
   // Show toast messages from URL params
   useEffect(() => {
@@ -181,6 +365,8 @@ export function ReviewAgentPageClient({
       });
     }
   }, [successMessage, errorMessage]);
+
+  const setupCopy = SETUP_COPY[selectedPlatform];
 
   return (
     <PageContainer>
@@ -244,235 +430,208 @@ export function ReviewAgentPageClient({
 
         {/* GitHub Tab Content */}
         <TabsContent value="github" className="mt-6 space-y-6">
-          {/* GitHub App Required Alert */}
-          {!localCodeReviewDevelopmentEnabled &&
-            (githubStatusQuery.isError && !githubStatusData ? (
-              <QueryErrorAlert
-                title="Could not check GitHub connection"
-                error={githubStatusQuery.error}
-                onRetry={() => githubStatusQuery.refetch()}
-                isRetrying={githubStatusQuery.isFetching}
-              />
-            ) : !githubStatusData ? (
-              <QueryLoadingAlert
-                title="Checking GitHub connection"
-                description="Loading your GitHub App installation status..."
-              />
-            ) : (
-              !isGitHubAppInstalled && (
-                <Alert>
-                  <Rocket className="h-4 w-4" aria-hidden="true" />
-                  <AlertTitle className="line-clamp-none">GitHub App Required</AlertTitle>
-                  <AlertDescription className="space-y-3">
-                    <p>
-                      The Kilo GitHub App must be installed to use Code Reviewer. The app
-                      automatically manages workflows and triggers reviews on your pull requests.
-                    </p>
-                    <Button
-                      asChild
-                      variant="default"
-                      size="sm"
-                      className="min-h-11 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
-                    >
-                      <Link href="/integrations/github">
-                        Install GitHub App
-                        <ExternalLink className="ml-2 h-3 w-3" aria-hidden="true" />
-                      </Link>
-                    </Button>
-                  </AlertDescription>
-                </Alert>
-              )
-            ))}
-
           {selectedPlatform === 'github' && selectedActionRequired && (
             <CodeReviewActionRequiredAlert actionRequired={selectedActionRequired} />
           )}
 
-          {/* GitHub Configuration Tabs */}
-          <Tabs defaultValue="config" className="w-full">
-            <TabsList className="grid h-auto w-full max-w-2xl grid-cols-3">
-              <TabsTrigger
-                value="config"
-                className="flex min-h-11 items-center gap-2 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
-              >
-                <Settings2 className="h-4 w-4" />
-                Config
-              </TabsTrigger>
-              <TabsTrigger
-                value="jobs"
-                className="flex min-h-11 items-center gap-2 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
-                disabled={!canUseGitHubJobs}
-              >
-                <ListChecks className="h-4 w-4" />
-                Jobs
-              </TabsTrigger>
-              <TabsTrigger
-                value="memory"
-                className="flex min-h-11 items-center gap-2 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
-                disabled={!isGitHubAppInstalled}
-              >
-                <Brain className="h-4 w-4" />
-                Memory
-              </TabsTrigger>
-            </TabsList>
+          {showStatusLoading ? (
+            <QueryLoadingAlert
+              title="Checking GitHub connection"
+              description="Loading your GitHub App installation status..."
+            />
+          ) : showStatusError ? (
+            <QueryErrorAlert
+              title="Could not check GitHub connection"
+              error={githubStatusQuery.error}
+              onRetry={() => githubStatusQuery.refetch()}
+              isRetrying={githubStatusQuery.isFetching}
+            />
+          ) : showSetupView ? (
+            <>
+              <SetupCard {...setupCopy} />
+              <PreInstallSettings
+                platform="github"
+                conversionUiEnabled={conversionUiEnabled}
+                localCodeReviewDevelopmentEnabled={localCodeReviewDevelopmentEnabled}
+                hasConfigError={hasConfigError}
+                configError={configQuery.error}
+                configIsFetching={configQuery.isFetching}
+                onRetryConfig={() => configQuery.refetch()}
+              />
+            </>
+          ) : showOperationalView ? (
+            <Tabs defaultValue="config" className="w-full">
+              <TabsList className="grid h-auto w-full max-w-2xl grid-cols-3">
+                <TabsTrigger
+                  value="config"
+                  className="flex min-h-11 items-center gap-2 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
+                >
+                  <Settings2 className="h-4 w-4" />
+                  Config
+                </TabsTrigger>
+                <TabsTrigger
+                  value="jobs"
+                  className="flex min-h-11 items-center gap-2 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
+                  disabled={!canUseGitHubJobs}
+                >
+                  <ListChecks className="h-4 w-4" />
+                  Jobs
+                </TabsTrigger>
+                <TabsTrigger
+                  value="memory"
+                  className="flex min-h-11 items-center gap-2 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
+                  disabled={!isGitHubAppInstalled}
+                >
+                  <Brain className="h-4 w-4" />
+                  Memory
+                </TabsTrigger>
+              </TabsList>
 
-            <TabsContent value="config" className="mt-6 space-y-4">
-              {hasConfigError ? (
-                <QueryErrorAlert
-                  title="Could not load review settings"
-                  error={configQuery.error}
-                  onRetry={() => configQuery.refetch()}
-                  isRetrying={configQuery.isFetching}
-                />
-              ) : (
-                <ReviewConfigForm
-                  platform="github"
-                  conversionUiEnabled={conversionUiEnabled}
-                  integrationConnected={githubIntegrationConnected}
-                  localCodeReviewDevelopmentEnabled={localCodeReviewDevelopmentEnabled}
-                />
-              )}
-            </TabsContent>
+              <TabsContent value="config" className="mt-6 space-y-4">
+                {hasConfigError ? (
+                  <QueryErrorAlert
+                    title="Could not load review settings"
+                    error={configQuery.error}
+                    onRetry={() => configQuery.refetch()}
+                    isRetrying={configQuery.isFetching}
+                  />
+                ) : (
+                  <ReviewConfigForm
+                    platform="github"
+                    conversionUiEnabled={conversionUiEnabled}
+                    integrationConnected={true}
+                    localCodeReviewDevelopmentEnabled={localCodeReviewDevelopmentEnabled}
+                  />
+                )}
+              </TabsContent>
 
-            <TabsContent value="jobs" className="mt-6 space-y-4">
-              {canUseGitHubJobs ? (
-                <CodeReviewJobsCard
-                  platform="github"
-                  localCodeReviewDevelopmentEnabled={localCodeReviewDevelopmentEnabled}
-                  defaultModelSlug={selectedConfigData?.modelSlug}
-                  defaultThinkingEffort={selectedConfigData?.thinkingEffort}
-                />
-              ) : (
-                <Alert>
-                  <ListChecks className="h-4 w-4" aria-hidden="true" />
-                  <AlertTitle className="line-clamp-none">No Jobs Yet</AlertTitle>
-                  <AlertDescription>
-                    Install the GitHub App and configure your review settings to see code review
-                    jobs here.
-                  </AlertDescription>
-                </Alert>
-              )}
-            </TabsContent>
+              <TabsContent value="jobs" className="mt-6 space-y-4">
+                {canUseGitHubJobs ? (
+                  <CodeReviewJobsCard
+                    platform="github"
+                    localCodeReviewDevelopmentEnabled={localCodeReviewDevelopmentEnabled}
+                    defaultModelSlug={selectedConfigData?.modelSlug}
+                    defaultThinkingEffort={selectedConfigData?.thinkingEffort}
+                  />
+                ) : (
+                  <Alert>
+                    <ListChecks className="h-4 w-4" aria-hidden="true" />
+                    <AlertTitle className="line-clamp-none">No Jobs Yet</AlertTitle>
+                    <AlertDescription>
+                      Install the GitHub App and configure your review settings to see code review
+                      jobs here.
+                    </AlertDescription>
+                  </Alert>
+                )}
+              </TabsContent>
 
-            <TabsContent value="memory" className="mt-6 space-y-4">
-              {isGitHubAppInstalled ? (
-                <ReviewMemoryPanel platform="github" />
-              ) : (
-                <Alert>
-                  <Brain className="h-4 w-4" aria-hidden="true" />
-                  <AlertTitle className="line-clamp-none">No memory yet</AlertTitle>
-                  <AlertDescription>
-                    Install the GitHub App before enabling review memory.
-                  </AlertDescription>
-                </Alert>
-              )}
-            </TabsContent>
-          </Tabs>
+              <TabsContent value="memory" className="mt-6 space-y-4">
+                {isGitHubAppInstalled ? (
+                  <ReviewMemoryPanel platform="github" />
+                ) : (
+                  <Alert>
+                    <Brain className="h-4 w-4" aria-hidden="true" />
+                    <AlertTitle className="line-clamp-none">No memory yet</AlertTitle>
+                    <AlertDescription>
+                      Install the GitHub App before enabling review memory.
+                    </AlertDescription>
+                  </Alert>
+                )}
+              </TabsContent>
+            </Tabs>
+          ) : null}
         </TabsContent>
 
         {/* GitLab Tab Content */}
         <TabsContent value="gitlab" className="mt-6 space-y-6">
-          {/* GitLab Connection Required Alert */}
-          {!localCodeReviewDevelopmentEnabled &&
-            (gitlabStatusQuery.isError && !gitlabStatusData ? (
-              <QueryErrorAlert
-                title="Could not check GitLab connection"
-                error={gitlabStatusQuery.error}
-                onRetry={() => gitlabStatusQuery.refetch()}
-                isRetrying={gitlabStatusQuery.isFetching}
-              />
-            ) : !gitlabStatusData ? (
-              <QueryLoadingAlert
-                title="Checking GitLab connection"
-                description="Loading your GitLab integration status..."
-              />
-            ) : (
-              !isGitLabConnected && (
-                <Alert>
-                  <Rocket className="h-4 w-4" aria-hidden="true" />
-                  <AlertTitle className="line-clamp-none">GitLab Connection Required</AlertTitle>
-                  <AlertDescription className="space-y-3">
-                    <p>
-                      Connect your GitLab account to use Code Reviews for GitLab. You'll also need
-                      to configure a webhook in your GitLab project settings.
-                    </p>
-                    <Button
-                      asChild
-                      variant="default"
-                      size="sm"
-                      className="min-h-11 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
-                    >
-                      <Link href="/integrations/gitlab">
-                        Connect GitLab
-                        <ExternalLink className="ml-2 h-3 w-3" aria-hidden="true" />
-                      </Link>
-                    </Button>
-                  </AlertDescription>
-                </Alert>
-              )
-            ))}
-
           {selectedPlatform === 'gitlab' && selectedActionRequired && (
             <CodeReviewActionRequiredAlert actionRequired={selectedActionRequired} />
           )}
 
-          {/* GitLab Configuration Tabs */}
-          <Tabs defaultValue="config" className="w-full">
-            <TabsList className="grid h-auto w-full max-w-2xl grid-cols-2">
-              <TabsTrigger
-                value="config"
-                className="flex min-h-11 items-center gap-2 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
-              >
-                <Settings2 className="h-4 w-4" />
-                Config
-              </TabsTrigger>
-              <TabsTrigger
-                value="jobs"
-                className="flex min-h-11 items-center gap-2 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
-                disabled={!canUseGitLabJobs}
-              >
-                <ListChecks className="h-4 w-4" />
-                Jobs
-              </TabsTrigger>
-            </TabsList>
+          {showStatusLoading ? (
+            <QueryLoadingAlert
+              title="Checking GitLab connection"
+              description="Loading your GitLab integration status..."
+            />
+          ) : showStatusError ? (
+            <QueryErrorAlert
+              title="Could not check GitLab connection"
+              error={gitlabStatusQuery.error}
+              onRetry={() => gitlabStatusQuery.refetch()}
+              isRetrying={gitlabStatusQuery.isFetching}
+            />
+          ) : showSetupView ? (
+            <>
+              <SetupCard {...setupCopy} />
+              <PreInstallSettings
+                platform="gitlab"
+                conversionUiEnabled={conversionUiEnabled}
+                localCodeReviewDevelopmentEnabled={localCodeReviewDevelopmentEnabled}
+                hasConfigError={hasConfigError}
+                configError={configQuery.error}
+                configIsFetching={configQuery.isFetching}
+                onRetryConfig={() => configQuery.refetch()}
+              />
+            </>
+          ) : showOperationalView ? (
+            <Tabs defaultValue="config" className="w-full">
+              <TabsList className="grid h-auto w-full max-w-2xl grid-cols-2">
+                <TabsTrigger
+                  value="config"
+                  className="flex min-h-11 items-center gap-2 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
+                >
+                  <Settings2 className="h-4 w-4" />
+                  Config
+                </TabsTrigger>
+                <TabsTrigger
+                  value="jobs"
+                  className="flex min-h-11 items-center gap-2 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
+                  disabled={!canUseGitLabJobs}
+                >
+                  <ListChecks className="h-4 w-4" />
+                  Jobs
+                </TabsTrigger>
+              </TabsList>
 
-            <TabsContent value="config" className="mt-6 space-y-4">
-              {hasConfigError ? (
-                <QueryErrorAlert
-                  title="Could not load review settings"
-                  error={configQuery.error}
-                  onRetry={() => configQuery.refetch()}
-                  isRetrying={configQuery.isFetching}
-                />
-              ) : (
-                <ReviewConfigForm
-                  platform="gitlab"
-                  conversionUiEnabled={conversionUiEnabled}
-                  integrationConnected={gitlabIntegrationConnected}
-                  localCodeReviewDevelopmentEnabled={localCodeReviewDevelopmentEnabled}
-                />
-              )}
-            </TabsContent>
+              <TabsContent value="config" className="mt-6 space-y-4">
+                {hasConfigError ? (
+                  <QueryErrorAlert
+                    title="Could not load review settings"
+                    error={configQuery.error}
+                    onRetry={() => configQuery.refetch()}
+                    isRetrying={configQuery.isFetching}
+                  />
+                ) : (
+                  <ReviewConfigForm
+                    platform="gitlab"
+                    conversionUiEnabled={conversionUiEnabled}
+                    integrationConnected={true}
+                    localCodeReviewDevelopmentEnabled={localCodeReviewDevelopmentEnabled}
+                  />
+                )}
+              </TabsContent>
 
-            <TabsContent value="jobs" className="mt-6 space-y-4">
-              {canUseGitLabJobs ? (
-                <CodeReviewJobsCard
-                  platform="gitlab"
-                  localCodeReviewDevelopmentEnabled={localCodeReviewDevelopmentEnabled}
-                  defaultModelSlug={selectedConfigData?.modelSlug}
-                  defaultThinkingEffort={selectedConfigData?.thinkingEffort}
-                />
-              ) : (
-                <Alert>
-                  <ListChecks className="h-4 w-4" aria-hidden="true" />
-                  <AlertTitle className="line-clamp-none">No Jobs Yet</AlertTitle>
-                  <AlertDescription>
-                    Connect GitLab and configure your review settings to see code review jobs here.
-                  </AlertDescription>
-                </Alert>
-              )}
-            </TabsContent>
-          </Tabs>
+              <TabsContent value="jobs" className="mt-6 space-y-4">
+                {canUseGitLabJobs ? (
+                  <CodeReviewJobsCard
+                    platform="gitlab"
+                    localCodeReviewDevelopmentEnabled={localCodeReviewDevelopmentEnabled}
+                    defaultModelSlug={selectedConfigData?.modelSlug}
+                    defaultThinkingEffort={selectedConfigData?.thinkingEffort}
+                  />
+                ) : (
+                  <Alert>
+                    <ListChecks className="h-4 w-4" aria-hidden="true" />
+                    <AlertTitle className="line-clamp-none">No Jobs Yet</AlertTitle>
+                    <AlertDescription>
+                      Connect GitLab and configure your review settings to see code review jobs
+                      here.
+                    </AlertDescription>
+                  </Alert>
+                )}
+              </TabsContent>
+            </Tabs>
+          ) : null}
         </TabsContent>
       </Tabs>
     </PageContainer>

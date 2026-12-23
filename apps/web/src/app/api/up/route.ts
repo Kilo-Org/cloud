@@ -54,7 +54,7 @@ async function authorizeLegacy(request: Request): Promise<NextResponse | null> {
   if (!token || !secret || !timingSafeEqual(token, secret)) {
     return NextResponse.json(
       { database: false, recentAIActivity: false },
-      { status: 401, headers: NO_STORE_HEADERS }
+      { status: 401, headers: { ...NO_STORE_HEADERS, 'WWW-Authenticate': 'Bearer' } }
     );
   }
   observeInternalAuth(

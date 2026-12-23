@@ -27,14 +27,20 @@ export const INVARIANT_IDS = [
 ] as const;
 export type InvariantId = (typeof INVARIANT_IDS)[number];
 
+// PostgreSQL `bigint` values arrive from `pg` as numeric strings. Accept only
+// safe nonnegative integers as numbers or digit-only numeric strings so
+// malformed values fail closed instead of coercing through `Number()`.
+const NonNegativePgIntSchema = z
+  .union([z.number(), z.string().regex(/^\d+$/).transform(Number)])
+  .pipe(z.number().int().nonnegative().refine(Number.isSafeInteger, 'must be a safe integer'));
+
 export const ByokBillingRowSchema = z
   .object({
     requestId: z.string().min(1),
     credentialSource: z.enum(['byok', 'managed']),
     outcome: z.enum(['completed', 'errored', 'cancelled']),
     billedSource: z.enum(['byok', 'managed', 'none']),
-    // PostgreSQL `bigint` values arrive from `pg` as numeric strings.
-    billedAmountMicrousd: z.coerce.number().int().nonnegative(),
+    billedAmountMicrousd: NonNegativePgIntSchema,
   })
   .strict();
 export type ByokBillingRow = z.infer<typeof ByokBillingRowSchema>;
@@ -53,8 +59,7 @@ export const LiveSessionRowSchema = z
   .object({
     sessionId: z.string().min(1),
     status: z.enum(['live', 'ended', 'errored']),
-    // `::bigint` epoch millis arrive from `pg` as a numeric string.
-    lastActivityAtMs: z.coerce.number().int().nonnegative().nullable(),
+    lastActivityAtMs: NonNegativePgIntSchema.nullable(),
   })
   .strict();
 export type LiveSessionRow = z.infer<typeof LiveSessionRowSchema>;

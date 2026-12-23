@@ -23,8 +23,9 @@ import {
   type OrgsDirectory,
 } from '../sso-authority/ports';
 import {
-  endIssuerBrowserSession,
   endIssuerBrowserSessionWithBackchannelLogouts,
+  lockReplacedSession,
+  type SessionEndWithBackchannelLogouts,
 } from '../bff/session-end';
 import {
   resolvePersonalGrantSso,
@@ -41,7 +42,6 @@ import {
 } from '../db/client';
 import type { authMethod, webauthnCeremony } from '../db/tables';
 import type { DeviceContext } from '../grants/store';
-import type { BackchannelLogoutTarget } from '../oauth/backchannel-logout-dispatch';
 import type { DpopProof } from '../oauth/dpop';
 import type { FeedEntry } from '../revocation/entries';
 import type { ScopeRegistry } from '../scopes/policy';
@@ -52,6 +52,7 @@ import {
   selectedOrgSsoFromBrowser,
 } from '../subjects/selected-sso';
 import type { StaffStepUpPurpose } from './passkey/step-up-purpose';
+import type { ReplacedSession } from './session';
 import { ssoRequiredForSignIn } from './identity-settlement';
 import { DeviceAuthorityPrefetchMissing, exchangeDeviceCode } from './device/exchange-store';
 import {
@@ -94,6 +95,8 @@ export type BrowserSession = {
   /** The account's primary email, joined from `accounts` by the issuer session read. */
   primaryEmail?: string;
   authTime: Date;
+  /** When the user proved who they are; null or absent for a sign-in that could be silent. */
+  provenAuthTime?: Date | null;
   amr: AuthMethod[];
   /** Whether the session carries a BFF handle (only handle-backed sessions can redeem codes). */
   hasHandle?: boolean;
@@ -152,10 +155,7 @@ export type ChallengeInput = {
   newUserHandle: Uint8Array | null;
   /** The session the page was rendered for, checked against the live session it reads. */
   expectedSessionId?: string;
-  /**
-   * A step-up that admits only device-bound passkeys (`UTS_STEP_UP_REQUIRE_HARDWARE_PASSKEY`,
-   * src/signin/passkey/hardware.ts).
-   */
+  /** Restricts the challenge to device-bound passkeys only. */
   deviceBoundOnly?: true;
 };
 
@@ -214,11 +214,12 @@ export type PasskeyUse = {
   backedUp: boolean;
 };
 
-export type SignInInput = PasskeyUse & {
-  environment: UtsEnvironment;
-  sessionTokenHash: Uint8Array;
-  network: NetworkContext;
-};
+export type SignInInput = PasskeyUse &
+  ReplacedSession & {
+    environment: UtsEnvironment;
+    sessionTokenHash: Uint8Array;
+    network: NetworkContext;
+  };
 
 export type SignInResult =
   | { outcome: 'signed_in'; session: BrowserSession }
@@ -481,11 +482,14 @@ export type SignInStore = {
     orgId: string,
     options?: Pick<IssuerSessionRead, 'renew'>
   ): Promise<CliOrgPreflight>;
-  endSession(environment: UtsEnvironment, sessionTokenHash: Uint8Array): Promise<FeedEntry[]>;
-  endSessionWithBackchannelLogouts?(
+  /**
+   * Ends the issuer session with its OIDC families and their durable Back-Channel Logout rows. The
+   * minute cron delivers them; `targets` lets a caller that can sign send them at once.
+   */
+  endSession(
     environment: UtsEnvironment,
     sessionTokenHash: Uint8Array
-  ): Promise<{ feedEntries: FeedEntry[]; targets: BackchannelLogoutTarget[] }>;
+  ): Promise<SessionEndWithBackchannelLogouts>;
   createChallenge(input: ChallengeInput): Promise<ChallengeResult>;
   /** Stores the single-use challenge of one native email start (design 5.5). */
   createEmailChallenge(input: {
@@ -816,16 +820,6 @@ export function identityStoreSignIn(
       invalidateSessionSso(sessionTokenHash);
       try {
         return await store.transaction(tx =>
-          endIssuerBrowserSession(tx, environment, sessionTokenHash)
-        );
-      } finally {
-        invalidateSessionSso(sessionTokenHash);
-      }
-    },
-    endSessionWithBackchannelLogouts: async (environment, sessionTokenHash) => {
-      invalidateSessionSso(sessionTokenHash);
-      try {
-        return await store.transaction(tx =>
           endIssuerBrowserSessionWithBackchannelLogouts(tx, environment, sessionTokenHash)
         );
       } finally {
@@ -854,7 +848,10 @@ export function identityStoreSignIn(
         const decision = await store.drizzle(db =>
           ssoRequiredForSignIn(db, freshSso, { kind: 'passkey', passkeyId: input.passkeyId })
         );
-        return await store.transaction(tx => completeSignIn(tx, input, decision));
+        return await store.transaction(async tx => {
+          await lockReplacedSession(tx, input.replacedSessionTokenHash, decision);
+          return await completeSignIn(tx, input, decision);
+        });
       } finally {
         invalidateSessionSso(input.sessionTokenHash);
       }

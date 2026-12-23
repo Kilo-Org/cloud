@@ -533,3 +533,19 @@ it('invalidates preparation and commit replacements independently', () => {
   expect(commitOnly.presentation.preparations).toBe(prepOnly.presentation.preparations);
   expect(commitOnly.message.content[0]).toBe(prepOnly.message.content[0]);
 });
+
+it('projects reasoning with repeated unclosed HTML comment openers in linear time', () => {
+  const reasoning: Part = {
+    id: 'reasoning',
+    type: 'reasoning',
+    sessionID: 'ses-fixture',
+    messageID: 'a',
+    text: '<!--'.repeat(50_000) + ' visible',
+    time: { start: 1, end: 2 },
+  };
+  const source = assistant('a', {}, [reasoning]);
+  const startedAt = performance.now();
+  const [row] = createCloudMessageProjector()({ messages: [source], isStreaming: false });
+  expect(row.presentation.segments).toHaveLength(1);
+  expect(performance.now() - startedAt).toBeLessThan(250);
+});

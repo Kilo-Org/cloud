@@ -1,14 +1,15 @@
 import { captureException } from '@sentry/nextjs';
 
 import { collectReplicationHealth, type ReplicationHealthReport } from '@/lib/replication-health';
+import type * as ReplicationHealth from '@/lib/replication-health';
 
 beforeEach(() => {
   process.env.CRON_SECRET = 'cron-secret';
 });
 
 jest.mock('@/lib/replication-health', () => ({
+  ...jest.requireActual<typeof ReplicationHealth>('@/lib/replication-health'),
   collectReplicationHealth: jest.fn(),
-  isReplicationSlotMonitored: (slotName: string) => !slotName.startsWith('snowflake_'),
 }));
 
 jest.mock('@sentry/nextjs', () => ({
@@ -197,27 +198,33 @@ describe('GET /api/cron/db-replication-health', () => {
     expect(mockCaptureException).toHaveBeenCalledTimes(1);
   });
 
-  it('does not alert for an at-risk Snowflake slot while replication is disabled', async () => {
-    mockCollect.mockResolvedValue(
-      report({
-        slots: [
-          {
-            slot_name: 'snowflake_backend_slot',
-            slot_type: 'logical',
-            active: false,
-            wal_status: 'lost',
-            retained_wal_bytes: '0',
-            at_risk: true,
-          },
-        ],
-      })
-    );
+  it.each(['snowflake_backend_slot', 'openflow_replication_slot'])(
+    'logs but does not alert for disabled slot %s',
+    async slotName => {
+      mockCollect.mockResolvedValue(
+        report({
+          slots: [
+            {
+              slot_name: slotName,
+              slot_type: 'logical',
+              active: false,
+              wal_status: 'lost',
+              retained_wal_bytes: '0',
+              at_risk: true,
+            },
+          ],
+        })
+      );
 
-    const response = await GET(createRequest({ authorization: 'Bearer cron-secret' }));
+      const response = await GET(createRequest({ authorization: 'Bearer cron-secret' }));
 
-    await expect(response.json()).resolves.toEqual(
-      expect.objectContaining({ healthy: true, problems: [] })
-    );
-    expect(mockCaptureException).not.toHaveBeenCalled();
-  });
+      await expect(response.json()).resolves.toEqual(
+        expect.objectContaining({ healthy: true, problems: [] })
+      );
+      expect(console.log).toHaveBeenCalledWith(
+        expect.stringContaining(`"slot_name":"${slotName}"`)
+      );
+      expect(mockCaptureException).not.toHaveBeenCalled();
+    }
+  );
 });

@@ -96,3 +96,150 @@ export function parseHttpUrlAuthority(uri: string): HttpUrlAuthority | null {
   }
   return { protocol, hostname: host.hostname, port, hasUserInfo: userInfoEnd !== -1 };
 }
+
+/**
+ * The only network origin family a stored artifact URL may name: R2's S3 API
+ * endpoint in front of account buckets.
+ */
+const ALLOWED_ARTIFACT_HOST_SUFFIX = '.r2.cloudflarestorage.com';
+
+/** An R2 account id is the endpoint's only host label: 32 lowercase hex digits. */
+const R2_ACCOUNT_LABEL = /^[0-9a-f]{32}$/;
+
+/**
+ * Optional development-only origin accepted for attachment downloads. Release
+ * builds ignore it and accept only the storage origin family above.
+ */
+function isAllowedDevOrigin(authority: HttpUrlAuthority): boolean {
+  if (!__DEV__) {
+    return false;
+  }
+  const configuredValue = process.env.EXPO_PUBLIC_ARTIFACT_DEV_ORIGIN;
+  const configured = configuredValue?.trim();
+  if (!configured) {
+    return false;
+  }
+  const origin = parseHttpUrlAuthority(configured);
+  if (origin === null || origin.hasUserInfo) {
+    return false;
+  }
+  return (
+    authority.protocol === origin.protocol &&
+    authority.hostname === origin.hostname &&
+    authority.port === origin.port
+  );
+}
+
+/** True only for an `https` URL on the artifact storage origin family, or the
+ *  configured development origin when development builds allow one. */
+export function isAllowedArtifactUrl(url: string): boolean {
+  const authority = parseHttpUrlAuthority(url);
+  if (authority === null || authority.hasUserInfo) {
+    return false;
+  }
+  if (isAllowedDevOrigin(authority)) {
+    return true;
+  }
+  if (authority.protocol !== 'https') {
+    return false;
+  }
+  // A non-default port would reach a service this allowlist says nothing about.
+  if (authority.port !== '' && authority.port !== '443') {
+    return false;
+  }
+  if (!authority.hostname.endsWith(ALLOWED_ARTIFACT_HOST_SUFFIX)) {
+    return false;
+  }
+  const accountLabel = authority.hostname.slice(
+    0,
+    authority.hostname.length - ALLOWED_ARTIFACT_HOST_SUFFIX.length
+  );
+  return R2_ACCOUNT_LABEL.test(accountLabel);
+}
+
+/** The path and query of an `http(s)` URL, with the authority removed. */
+function urlPathOf(url: string): string {
+  const schemeEnd = url.indexOf('://');
+  const remainder = url.slice(schemeEnd + 3);
+  const authorityEnd = remainder.search(/[/?#\\]/);
+  return authorityEnd === -1 ? '/' : remainder.slice(authorityEnd);
+}
+
+/** The path of an `http(s)` URL with its query and fragment removed. */
+function basePathOf(path: string): string {
+  const queryIndex = path.search(/[?#]/);
+  return queryIndex === -1 ? path : path.slice(0, queryIndex);
+}
+
+/**
+ * Resolve a relative reference against the path it answered for, per RFC 3986:
+ * a leading `/` replaces the path, a leading `?` keeps it and replaces the
+ * query, and anything else replaces the last segment. Dot segments resolve
+ * against the origin root, so the result never climbs above it.
+ */
+function resolveRelativePath(from: string, target: string): string {
+  const basePath = basePathOf(urlPathOf(from));
+  const directory = basePath.endsWith('/')
+    ? basePath
+    : basePath.slice(0, basePath.lastIndexOf('/') + 1);
+  let resolved = target;
+  if (target.startsWith('?')) {
+    resolved = `${basePath}${target}`;
+  } else if (!target.startsWith('/')) {
+    resolved = `${directory}${target}`;
+  }
+  const queryIndex = resolved.search(/[?#]/);
+  const resolvedPath = queryIndex === -1 ? resolved : resolved.slice(0, queryIndex);
+  const suffix = queryIndex === -1 ? '' : resolved.slice(queryIndex);
+  const segments: string[] = [];
+  for (const segment of resolvedPath.split('/')) {
+    if (segment === '..') {
+      segments.pop();
+    } else if (segment !== '.') {
+      segments.push(segment);
+    }
+  }
+  const path = segments.join('/');
+  return `${path.startsWith('/') ? path : `/${path}`}${suffix}`;
+}
+
+/**
+ * The URL a redirect's `Location` points at, or null when it must not be
+ * followed.
+ *
+ * An absolute target is adjudicated on its own. A relative one is resolved
+ * against the URL it answered for, while the origin stays the one already
+ * validated, so a hop can be followed without leaving that origin.
+ */
+export function resolveAllowedRedirectTarget(
+  from: string,
+  location: string | null,
+  isAllowed: (url: string) => boolean = isAllowedArtifactUrl
+): string | null {
+  if (location === null) {
+    return null;
+  }
+  const target = location.trim().replaceAll('\\', '/');
+  if (target === '') {
+    return null;
+  }
+  // A scheme-relative reference names its own host, so it is adjudicated like
+  // an absolute one.
+  if (target.startsWith('//')) {
+    const absolute = `https:${target}`;
+    return isAllowed(absolute) ? absolute : null;
+  }
+  if (/^[a-z][a-z0-9+.-]*:/i.test(target)) {
+    return isAllowed(target) ? target : null;
+  }
+  const origin = parseHttpUrlAuthority(from);
+  if (origin === null || origin.hasUserInfo) {
+    return null;
+  }
+  if (!isAllowed(from)) {
+    return null;
+  }
+  const authority = origin.port === '' ? origin.hostname : `${origin.hostname}:${origin.port}`;
+  const resolved = `${origin.protocol}://${authority}${resolveRelativePath(from, target)}`;
+  return isAllowed(resolved) ? resolved : null;
+}

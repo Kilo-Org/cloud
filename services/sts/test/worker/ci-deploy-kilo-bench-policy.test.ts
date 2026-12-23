@@ -96,6 +96,11 @@ describe('shipped ci-deploy-kilo-bench policy', () => {
           ],
           zones: ['9f7103cbcadbe93a052c120f231e8507'],
           intendedScripts: ['kilo-bench-dashboard', 'kilo-bench-ingest'],
+          scriptTags: {
+            'kilo-bench-dashboard': 'f29106504f8a4673860a1ea6483e33b6',
+            'kilo-bench-ingest': '750de67b848c4fcb955d8a0f876d9ad8',
+          },
+          allowAllScripts: true,
           intendedRoutes: ['bench.kiloapps.io/*', 'bench-ingest.kiloapps.io/*'],
           intendedRoutesByScript: {
             'kilo-bench-dashboard': ['bench.kiloapps.io/*'],
@@ -113,21 +118,15 @@ describe('shipped ci-deploy-kilo-bench policy', () => {
     expect(policyIndex.get('development', WORKLOAD)).toBeNull();
   });
 
-  it('refuses the bootstrap permission for a changed repository ID or workflow', () => {
+  it('refuses account-wide Workers Scripts Write without scriptTags', () => {
     const policy = policyIndex.get('production', WORKLOAD);
-    if (policy?.identity.kind !== 'github-oidc') throw new Error('missing bench deploy policy');
-    for (const identity of [
-      { ...policy.identity, repositoryId: '1160413908' },
-      {
-        ...policy.identity,
-        jobWorkflowRefs: ['Kilo-Org/kilo-bench/.github/workflows/other.yml@refs/heads/main'],
-      },
-      { ...policy.identity, requireRefProtected: undefined },
-    ]) {
-      expect(policyFileProblems({ ...policy, identity }).join('\n')).toContain(
-        'Workers Scripts Write requires scriptTags'
-      );
-    }
+    if (policy === null) throw new Error('missing bench deploy policy');
+    const grant = policy.dynamic[0];
+    if (grant?.grant !== 'cloudflare-deploy') throw new Error('missing deploy grant');
+    const { scriptTags: _tags, allowAllScripts: _all, ...unscoped } = grant;
+    expect(policyFileProblems({ ...policy, dynamic: [unscoped] }).join('\n')).toContain(
+      'Workers Scripts Write requires scriptTags'
+    );
   });
 
   it.each(['push', 'workflow_dispatch'])('issues it to the deploy job on %s', async event => {

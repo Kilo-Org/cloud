@@ -232,6 +232,63 @@ describe('event-service shard connection ticket Durable Object', () => {
     });
   });
 
+  it('treats a named object as a shard and persists the marker on consume', async () => {
+    const namespace = ticketNamespace();
+    const stub = namespace.get(namespace.idFromName(`ticket-shard-${crypto.randomUUID()}`));
+    const expiresAt = Date.now() + 60_000;
+    const first: TicketMintRequest = {
+      userId: 'named-shard-first',
+      secret: crypto.randomUUID(),
+      expiresAt,
+    };
+    const second: TicketMintRequest = {
+      userId: 'named-shard-second',
+      secret: crypto.randomUUID(),
+      expiresAt,
+    };
+    const firstKey = await ticketStorageKey(first.secret);
+    const secondKey = await ticketStorageKey(second.secret);
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.storage.put(firstKey, first);
+      await state.storage.put(secondKey, second);
+      expect(await state.storage.get('_shard')).toBeUndefined();
+    });
+
+    await expect(stub.consume(first.secret)).resolves.toEqual({ userId: 'named-shard-first' });
+    let snapshot = await storageSnapshot(stub);
+    expect(snapshot.marker).toBe(true);
+    expect(snapshot.legacy).toBeUndefined();
+    expect(snapshot.keys).toEqual(['_shard', secondKey].sort());
+
+    await expect(stub.consume(second.secret)).resolves.toEqual({ userId: 'named-shard-second' });
+    snapshot = await storageSnapshot(stub);
+    expect(snapshot.marker).toBe(true);
+    expect(snapshot.keys).toEqual(['_shard']);
+  });
+
+  it('persists the shard marker when a named object first runs its alarm', async () => {
+    const namespace = ticketNamespace();
+    const stub = namespace.get(namespace.idFromName(`ticket-shard-${crypto.randomUUID()}`));
+    const live: TicketMintRequest = {
+      userId: 'named-shard-alarm',
+      secret: crypto.randomUUID(),
+      expiresAt: Date.now() + 60_000,
+    };
+    const key = await ticketStorageKey(live.secret);
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.storage.put(key, live);
+      await state.storage.setAlarm(Date.now() + 1_000);
+      expect(await state.storage.get('_shard')).toBeUndefined();
+    });
+
+    await expect(runDurableObjectAlarm(stub)).resolves.toBe(true);
+    const snapshot = await storageSnapshot(stub);
+    expect(snapshot.marker).toBe(true);
+    expect(snapshot.legacy).toBeUndefined();
+    expect(snapshot.keys).toEqual(['_shard', key].sort());
+    assertSweepAlarm(await sweepAlarm(stub), live.expiresAt);
+  });
+
   it('deletes invalid UTS tickets on a shard without touching siblings', async () => {
     const stub = freshShard();
     const nowSeconds = Math.floor(Date.now() / 1000);
@@ -290,7 +347,7 @@ describe('event-service shard connection ticket Durable Object', () => {
     const expired: TicketMintRequest = {
       userId: 'shard-sweep-expired',
       secret: crypto.randomUUID(),
-      expiresAt: now - 1_000,
+      expiresAt: now + 60_000,
     };
     const live: TicketMintRequest = {
       userId: 'shard-sweep-live',
@@ -299,8 +356,10 @@ describe('event-service shard connection ticket Durable Object', () => {
     };
     await stub.mint(expired, { sharded: true });
     await stub.mint(live, { sharded: true });
+    const expiredKey = await ticketStorageKey(expired.secret);
     const malformedKey = `ticket:${await sha256Hex(crypto.randomUUID())}`;
     await runInDurableObject(stub, async (_instance, state) => {
+      await state.storage.put(expiredKey, { ...expired, expiresAt: Date.now() - 1_000 });
       await state.storage.put(malformedKey, { userId: 'malformed', secret: 42 });
     });
 
@@ -323,9 +382,13 @@ describe('event-service shard connection ticket Durable Object', () => {
     const expired: TicketMintRequest = {
       userId: 'shard-sweep-only-expired',
       secret: crypto.randomUUID(),
-      expiresAt: Date.now() - 1_000,
+      expiresAt: Date.now() + 60_000,
     };
     await stub.mint(expired, { sharded: true });
+    const key = await ticketStorageKey(expired.secret);
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.storage.put(key, { ...expired, expiresAt: Date.now() - 1_000 });
+    });
     await expect(runDurableObjectAlarm(stub)).resolves.toBe(true);
     const snapshot = await storageSnapshot(stub);
     expect(snapshot.marker).toBe(true);
@@ -344,15 +407,20 @@ describe('event-service shard connection ticket Durable Object', () => {
     await stub.mint(first, { sharded: true });
     assertSweepAlarm(await sweepAlarm(stub), first.expiresAt);
 
-    await runInDurableObject(stub, async (_instance, state) => {
-      await state.storage.setAlarm(Date.now() - 5_000);
-    });
+    const staleScheduled = Date.now() - 6 * 60_000;
     const staleMint: TicketMintRequest = {
       userId: 'shard-alarm-stale',
       secret: crypto.randomUUID(),
       expiresAt: base + 100_000,
     };
-    await stub.mint(staleMint, { sharded: true });
+    await runInDurableObject(stub, async (instance, state) => {
+      const getAlarm = vi.spyOn(state.storage, 'getAlarm').mockResolvedValue(staleScheduled);
+      try {
+        await instance.mint(staleMint, { sharded: true });
+      } finally {
+        getAlarm.mockRestore();
+      }
+    });
     const recovered = await sweepAlarm(stub);
     assertSweepAlarm(recovered, staleMint.expiresAt);
     expect(recovered).toBeGreaterThan(Date.now());
@@ -380,6 +448,29 @@ describe('event-service shard connection ticket Durable Object', () => {
     };
     await stub.mint(later, { sharded: true });
     expect((await storageSnapshot(stub)).alarm).toBe(base + 200_000);
+  });
+
+  it('preserves a recently due alarm instead of postponing it', async () => {
+    const stub = freshShard();
+    const now = Date.now();
+    const first: TicketMintRequest = {
+      userId: 'shard-alarm-recent-first',
+      secret: crypto.randomUUID(),
+      expiresAt: now + 120_000,
+    };
+    await stub.mint(first, { sharded: true });
+    const recentlyDue = await runInDurableObject(stub, async (_instance, state) => {
+      await state.storage.setAlarm(Date.now() - 1_000);
+      return state.storage.getAlarm();
+    });
+    expect(recentlyDue).toBeTypeOf('number');
+    const second: TicketMintRequest = {
+      userId: 'shard-alarm-recent-second',
+      secret: crypto.randomUUID(),
+      expiresAt: now + 300_000,
+    };
+    await stub.mint(second, { sharded: true });
+    expect(await sweepAlarm(stub)).toBe(recentlyDue);
   });
 });
 
@@ -443,6 +534,54 @@ describe('event-service legacy single-ticket Durable Object', () => {
     });
   });
 
+  it('returns a legacy ticket payload to at most one concurrent consumer', async () => {
+    const stub = freshUniqueTicket();
+    const input: TicketMintRequest = {
+      userId: 'legacy-concurrent-consume',
+      secret: crypto.randomUUID(),
+      expiresAt: Date.now() + 30_000,
+    };
+    await stub.mint(input);
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.storage.put('sentinel', 'deleteAll must remove this too');
+    });
+
+    const results = await Promise.all([stub.consume(input.secret), stub.consume(input.secret)]);
+    expect(results.filter(result => result !== null)).toEqual([
+      { userId: 'legacy-concurrent-consume' },
+    ]);
+    expect(results.filter(result => result === null)).toHaveLength(1);
+    await expect(storageSnapshot(stub)).resolves.toEqual({
+      keys: [],
+      marker: undefined,
+      legacy: undefined,
+      alarm: null,
+    });
+  });
+
+  it('falls back to a valid keyed copy when the legacy slot is malformed', async () => {
+    const stub = freshUniqueTicket();
+    const input: TicketMintRequest = {
+      userId: 'legacy-malformed-fallback',
+      secret: crypto.randomUUID(),
+      expiresAt: Date.now() + 30_000,
+    };
+    await stub.mint(input);
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.storage.put('ticket', { userId: 'malformed', secret: 42 });
+    });
+
+    await expect(stub.consume(input.secret)).resolves.toEqual({
+      userId: 'legacy-malformed-fallback',
+    });
+    await expect(storageSnapshot(stub)).resolves.toEqual({
+      keys: [],
+      marker: undefined,
+      legacy: undefined,
+      alarm: null,
+    });
+  });
+
   it('redeems a keyed legacy ticket when the legacy slot is absent', async () => {
     const stub = freshUniqueTicket();
     const input: TicketMintRequest = {
@@ -486,6 +625,21 @@ describe('event-service legacy single-ticket Durable Object', () => {
       legacy: undefined,
       alarm: null,
     });
+  });
+
+  it('reschedules an early legacy alarm for an unexpired ticket', async () => {
+    const stub = freshUniqueTicket();
+    const input: TicketMintRequest = {
+      userId: 'legacy-early-alarm',
+      secret: crypto.randomUUID(),
+      expiresAt: Date.now() + 60_000,
+    };
+    await stub.mint(input);
+
+    await expect(runDurableObjectAlarm(stub)).resolves.toBe(true);
+    const snapshot = await storageSnapshot(stub);
+    expect(snapshot.legacy).toEqual(input);
+    expect(snapshot.alarm).toBe(input.expiresAt);
   });
 
   it('keeps an unexpired keyed ticket alive when the legacy slot is absent at alarm time', async () => {

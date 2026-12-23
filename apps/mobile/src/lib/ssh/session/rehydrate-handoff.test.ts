@@ -111,7 +111,10 @@ beforeEach(() => {
   state.listSessionsGate = null;
   state.dbGate = null;
   state.onDbOpen = null;
-  state.disconnect.mockResolvedValue(undefined);
+  state.disconnect.mockImplementation(sessionId => {
+    state.sessions = state.sessions.filter(session => session.sessionId !== sessionId);
+    return Promise.resolve();
+  });
   state.closeShell.mockImplementation(() => undefined);
   state.closeSftp.mockResolvedValue(undefined);
   state.stopForwardById.mockResolvedValue(undefined);
@@ -280,9 +283,13 @@ describe('rehydrating after a reload', () => {
       nativeSession({ sessionId: 'foreign-1', appSessionId: 'a1' }),
       nativeSession({ sessionId: 'foreign-2', appSessionId: 'a2' }),
     ];
-    state.disconnect.mockImplementation(sessionId =>
-      sessionId === 'foreign-1' ? Promise.reject(new Error('gone')) : Promise.resolve()
-    );
+    state.disconnect.mockImplementation(sessionId => {
+      if (sessionId === 'foreign-1') {
+        return Promise.reject(new Error('gone'));
+      }
+      state.sessions = state.sessions.filter(session => session.sessionId !== sessionId);
+      return Promise.resolve();
+    });
     const store = await import('./session-store');
     const { rehydrateSshSessions } = await import('./rehydrate');
 
@@ -292,7 +299,8 @@ describe('rehydrating after a reload', () => {
     expect(store.sessionList()).toEqual([]);
     expect(state.disconnect).toHaveBeenCalledWith('foreign-1');
     expect(state.disconnect).toHaveBeenCalledWith('foreign-2');
-    expect(store.sessionsRehydrated()).toBe(true);
+    expect(store.sessionsRehydrated()).toBe(false);
+    expect(state.secureStore.get(SSH_SESSION_OWNER_KEY)).toBe('user-a');
   });
 
   it('aborts an in-flight rehydration without adopting when the auth epoch advances', async () => {

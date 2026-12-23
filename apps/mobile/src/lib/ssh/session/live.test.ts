@@ -4,7 +4,7 @@ import { bumpAuthEpoch, currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
 
 import { type SshHost } from '../hosts';
-import { live, type LiveSession, stillOpen } from './live';
+import { canProceedWithSessionWork, live, type LiveSession, stillOpen } from './live';
 
 const HOST: SshHost = {
   id: 'host-1',
@@ -72,5 +72,19 @@ describe('stillOpen', () => {
     expect(stillOpen(fresh)).toBe(true);
     live.delete(fresh.id);
     expect(stillOpen(fresh)).toBe(false);
+  });
+});
+
+describe('canProceedWithSessionWork', () => {
+  it('blocks active connection work while sign-out is active without changing stillOpen', () => {
+    const entry = makeEntry(currentAuthEpoch());
+    live.set(entry.id, entry);
+
+    setSignOutActive(true);
+    expect(stillOpen(entry)).toBe(true);
+    expect(canProceedWithSessionWork(entry)).toBe(false);
+
+    setSignOutActive(false);
+    expect(canProceedWithSessionWork(entry)).toBe(true);
   });
 });

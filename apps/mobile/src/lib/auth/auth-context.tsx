@@ -384,9 +384,10 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       // widgets/activities and live SSH sessions never outlive grant retirement.
       writeSignedOutSnapshotAndEnd();
       clearAccountBoundPendingDeepLink();
-      setActiveSshAccountUserId(null);
-      const sshTeardown = clearSshSessions();
+      let sshTeardown: Promise<void> = Promise.resolve();
       try {
+        setActiveSshAccountUserId(null);
+        sshTeardown = clearSshSessions();
         reportAuthBranch({ cause });
         captureEvent(LOGOUT_EVENT);
         await flushLastPostHogEvent();

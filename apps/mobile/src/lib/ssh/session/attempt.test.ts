@@ -5,7 +5,8 @@ import { captureEvent } from '@/lib/analytics/posthog';
 
 import { type SshHost } from '../hosts';
 import type * as Biometric from './biometric';
-import { attempt, fail } from './attempt';
+import { attempt } from './attempt';
+import { fail } from './fail';
 import { createLiveSession } from './attempt.test-helpers';
 import { MAX_RECONNECT_ATTEMPTS } from './backoff';
 import { live } from './live';

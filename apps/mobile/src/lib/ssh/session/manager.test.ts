@@ -51,13 +51,15 @@ vi.mock('../forwards-runtime', () => ({
   resetSessionForwards: vi.fn(),
 }));
 vi.mock('./idle-notify', () => ({ forgetIdleNotify: vi.fn() }));
-vi.mock('./attempt', () => ({ attempt: state.attempt, fail: state.fail }));
+vi.mock('./attempt', () => ({ attempt: state.attempt }));
+vi.mock('./fail', () => ({ fail: state.fail }));
 vi.mock('./connection', () => ({ forgetSession: vi.fn() }));
 vi.mock('./live', () => ({
   live: state.live,
   clearTimer: vi.fn(),
   setPhase: vi.fn(),
   stillOpen: state.stillOpen,
+  canProceedWithSessionWork: state.stillOpen,
 }));
 
 const HOST: SshHost = {

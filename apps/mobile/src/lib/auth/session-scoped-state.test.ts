@@ -143,11 +143,7 @@ import {
 } from '@/lib/ssh/session/biometric-state';
 import { clearIdleNotify, setIdleNotify } from '@/lib/ssh/session/idle-notify';
 import { live, type LiveSession } from '@/lib/ssh/session/live';
-import {
-  clearSshSessionOwner,
-  readPreRuntimeSshSessionOwner,
-  recordSshSessionOwner,
-} from '@/lib/ssh/session/owner';
+import { clearSshSessionOwner, recordSshSessionOwner } from '@/lib/ssh/session/owner';
 import {
   clearSessions,
   sessionById,
@@ -331,6 +327,14 @@ const SESSION_MEMBERS = [
 
 /** Android mirror root: `Paths.document` plus the mirror folder name. */
 const MIRROR_ROOT_URI = 'file:///documents/artifacts';
+
+async function flushMicrotasks(turns: number): Promise<void> {
+  if (turns <= 0) {
+    return;
+  }
+  await Promise.resolve();
+  await flushMicrotasks(turns - 1);
+}
 
 beforeEach(async () => {
   vi.clearAllMocks();
@@ -666,6 +670,7 @@ describe('clearSystemSearchIndexOnSignedOutLaunch', () => {
 
   it('disconnects surviving native SSH sessions and forwards on a signed-out launch', async () => {
     await recordSshSessionOwner('user-a');
+    expect(secureStoreMock.items.get(SSH_SESSION_OWNER_KEY)).toBe('user-a');
     sshNativeMock.listSessions.mockResolvedValueOnce([
       {
         sessionId: 'surviving-native',
@@ -697,7 +702,7 @@ describe('clearSystemSearchIndexOnSignedOutLaunch', () => {
     expect(sshNativeMock.closeSftp).toHaveBeenCalledWith('surviving-sftp');
     expect(sshNativeMock.stopForwardById).toHaveBeenCalledWith('surviving-fwd');
     expect(sshNativeMock.disconnect).toHaveBeenCalledWith('surviving-native');
-    expect(await readPreRuntimeSshSessionOwner()).toBeNull();
+    expect(secureStoreMock.items.has(SSH_SESSION_OWNER_KEY)).toBe(false);
     expect(secureStoreMock.deleteItemAsync).toHaveBeenCalledWith(SSH_SESSION_OWNER_KEY);
   });
 });
@@ -891,6 +896,7 @@ describe('clearSessionScopedState', () => {
       setKeyAccessUnlocked(true);
       setCreatedKeyId('key-1');
       await recordSshSessionOwner('user-a');
+      expect(secureStoreMock.items.get(SSH_SESSION_OWNER_KEY)).toBe('user-a');
       transfers.set('transfer-1', {
         id: 'transfer-1',
         sessionId: entry.id,
@@ -970,7 +976,7 @@ describe('clearSessionScopedState', () => {
       expect(sshNativeMock.disconnect).toHaveBeenCalledWith('hop-inner');
       expect(sshNativeMock.disconnect).toHaveBeenCalledWith('hop-outer');
       expect(sshNativeMock.disconnect).toHaveBeenCalledWith('native-untracked');
-      expect(await readPreRuntimeSshSessionOwner()).toBeNull();
+      expect(secureStoreMock.items.has(SSH_SESSION_OWNER_KEY)).toBe(false);
       expect(secureStoreMock.deleteItemAsync).toHaveBeenCalledWith(SSH_SESSION_OWNER_KEY);
     } finally {
       vi.useRealTimers();
@@ -1086,20 +1092,27 @@ describe('clearSessionScopedState', () => {
   });
 
   it('drains in-flight native connect attempts before sweeping the registry', async () => {
+    vi.useFakeTimers();
     const inFlight = Promise.withResolvers<string>();
     void trackInFlightConnect(inFlight.promise);
-    let connectSettledBeforeSweep = false;
+    let sweepStarted = false;
     sshNativeMock.listSessions.mockImplementationOnce(() => {
-      connectSettledBeforeSweep = true;
+      sweepStarted = true;
       return Promise.resolve([]);
     });
+    try {
+      clearSessionScopedState();
+      await flushMicrotasks(50);
+      expect(vi.getTimerCount()).toBe(1);
+      expect(sweepStarted).toBe(false);
 
-    clearSessionScopedState();
-    await Promise.resolve();
-    expect(connectSettledBeforeSweep).toBe(false);
-
-    inFlight.resolve('late-native-session');
-    await waitForSshClear();
-    expect(connectSettledBeforeSweep).toBe(true);
+      inFlight.resolve('late-native-session');
+      await flushMicrotasks(50);
+      expect(sweepStarted).toBe(true);
+    } finally {
+      inFlight.resolve('late-native-session');
+      await waitForSshClear();
+      vi.useRealTimers();
+    }
   });
 });

@@ -4,7 +4,7 @@ import {
   type HostKeyRequest,
   type KeyboardInteractiveRequest,
 } from '../../../../modules/kilo-ssh/src';
-import { fail } from './attempt';
+import { fail } from './fail';
 import { type LiveSession } from './live';
 import {
   handleDisconnect,
@@ -44,7 +44,7 @@ vi.mock('../native', () => ({
 }));
 vi.mock('../store', () => ({ sshDatabase: state.sshDatabase }));
 vi.mock('../known-hosts', () => ({ findKnownHost: () => null, trustHostKey: vi.fn() }));
-vi.mock('./attempt', () => ({ fail: vi.fn() }));
+vi.mock('./fail', () => ({ fail: vi.fn() }));
 vi.mock('./connection', () => ({ forgetSession: vi.fn() }));
 vi.mock('./session-store', () => ({
   patchSession: vi.fn(),
@@ -54,6 +54,7 @@ vi.mock('./live', () => ({
   live: state.live,
   setPhase: state.setPhase,
   stillOpen: state.stillOpen,
+  canProceedWithSessionWork: state.stillOpen,
 }));
 
 function connect(attemptId: string): ConnectingSession {

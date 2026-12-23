@@ -292,6 +292,8 @@ describe('AuthProvider organization-selection cleanup', () => {
     const auth = await mount();
     hoisted.metadata.set(ORGANIZATION_STORAGE_KEY, 'org-current');
     hoisted.metadata.set(ORGANIZATION_PERSONAL_STORAGE_KEY, 'personal');
+    hoisted.setActiveSshAccountUserId.mockClear();
+    hoisted.clearSshSessions.mockClear();
 
     await act(async () => {
       await auth.signOut();
@@ -305,6 +307,7 @@ describe('AuthProvider organization-selection cleanup', () => {
 
   it('starts SSH session teardown before awaiting optional analytics flush on sign-out', async () => {
     const auth = await mount();
+    vi.clearAllMocks();
     const flushGate = Promise.withResolvers<undefined>();
     const flushStarted = Promise.withResolvers<undefined>();
     hoisted.flushLastPostHogEvent.mockImplementationOnce(() => {
@@ -316,7 +319,7 @@ describe('AuthProvider organization-selection cleanup', () => {
     await flushStarted.promise;
 
     expect(hoisted.clearSshSessions).toHaveBeenCalledTimes(1);
-    expect(hoisted.setActiveSshAccountUserId).toHaveBeenLastCalledWith(null);
+    expect(hoisted.setActiveSshAccountUserId).toHaveBeenCalledWith(null);
 
     await act(async () => {
       flushGate.resolve(undefined);

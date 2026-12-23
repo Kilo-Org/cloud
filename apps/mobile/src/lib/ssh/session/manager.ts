@@ -8,8 +8,16 @@ import { sshPackage } from '../native';
 import { trackSshReconnect } from '../analytics';
 import { handleForwardError, resetSessionForwards } from '../forwards-runtime';
 import { forgetIdleNotify } from './idle-notify';
-import { attempt, fail } from './attempt';
-import { clearTimer, live, type LiveSession, setPhase, stillOpen } from './live';
+import { attempt } from './attempt';
+import { fail } from './fail';
+import {
+  canProceedWithSessionWork,
+  clearTimer,
+  live,
+  type LiveSession,
+  setPhase,
+  stillOpen,
+} from './live';
 import {
   cancelPromptsQuietlySync,
   closeShellQuietlySync,
@@ -163,7 +171,7 @@ export function decideHostKey(id: string, decision: SshHostKeyDecision): void {
     return;
   }
   entry.hostKey = null;
-  respondToHostKey(entry, pending, stillOpen(entry) ? decision : 'cancel');
+  respondToHostKey(entry, pending, canProceedWithSessionWork(entry) ? decision : 'cancel');
 }
 
 /** Supplies the password the connection is waiting on, for the host that asked. */
@@ -195,7 +203,7 @@ export function submitPrompts(id: string, answers: string[] | null): void {
     return;
   }
   entry.prompts = null;
-  if (!stillOpen(entry)) {
+  if (!canProceedWithSessionWork(entry)) {
     answerPrompts(pending.requestId, null);
     return;
   }

@@ -8,10 +8,10 @@ import { hostPattern } from '../known-host-pattern';
 import { findKnownHost, trustHostKey } from '../known-hosts';
 import { sshPackage } from '../native';
 import { sshDatabase } from '../store';
-import { fail } from './attempt';
 import { forgetSession } from './connection';
+import { fail } from './fail';
 import { type HostKeyVerdict, judgeHostKey } from './host-key';
-import { live, type LiveSession, setPhase, stillOpen } from './live';
+import { canProceedWithSessionWork, live, type LiveSession, setPhase } from './live';
 import { patchSession, sessionById } from './session-store';
 import { type SshHostKeyAwaiting, type SshHostKeyDecision } from './types';
 
@@ -106,7 +106,11 @@ async function judgeOfferedKey(entry: LiveSession, request: HostKeyRequest): Pro
     knownFingerprintSha256: null,
   };
   const verdict = await readVerdict(awaiting);
-  if (verdict === null || !stillOpen(entry) || entry.connectAttemptId !== request.attemptId) {
+  if (
+    verdict === null ||
+    !canProceedWithSessionWork(entry) ||
+    entry.connectAttemptId !== request.attemptId
+  ) {
     await answerHostKey(request.requestId, false);
     return;
   }
@@ -136,14 +140,14 @@ async function recordDecision(
   pending: SshHostKeyAwaiting,
   decision: SshHostKeyDecision
 ): Promise<void> {
-  if (decision === 'cancel' || !stillOpen(entry)) {
+  if (decision === 'cancel' || !canProceedWithSessionWork(entry)) {
     await answerHostKey(pending.requestId, false);
     return;
   }
   if (decision === 'save') {
     try {
       const db = await sshDatabase();
-      if (!stillOpen(entry)) {
+      if (!canProceedWithSessionWork(entry)) {
         await answerHostKey(pending.requestId, false);
         return;
       }
@@ -160,7 +164,7 @@ async function recordDecision(
       // again because nothing was stored.
     }
   }
-  if (!stillOpen(entry)) {
+  if (!canProceedWithSessionWork(entry)) {
     await answerHostKey(pending.requestId, false);
     return;
   }

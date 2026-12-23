@@ -54,21 +54,34 @@ export function trackInFlightConnect<T>(promise: Promise<T>): Promise<T> {
   return promise;
 }
 
-/** Waits up to `timeoutMs` for tracked in-flight native connect attempts to settle. */
-export async function drainInFlightConnects(timeoutMs = 2000): Promise<void> {
+/**
+ * Waits up to `timeoutMs` for tracked in-flight native connect attempts to
+ * settle, repeating while new connects are added. Any connect that outlives
+ * this cap is still closed by `abandonOpened` when its attempt settles.
+ */
+export function drainInFlightConnects(timeoutMs = 2000): Promise<void> {
+  return drainInFlightRound(Date.now() + timeoutMs);
+}
+
+async function drainInFlightRound(deadline: number): Promise<void> {
   if (inFlightConnects.size === 0) {
+    return;
+  }
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) {
     return;
   }
   const pending = Promise.allSettled(inFlightConnects);
   const { promise: timeout, resolve } = Promise.withResolvers<undefined>();
   const timerId = setTimeout(() => {
     resolve(undefined);
-  }, timeoutMs);
+  }, remaining);
   try {
     await Promise.race([pending, timeout]);
   } finally {
     clearTimeout(timerId);
   }
+  await drainInFlightRound(deadline);
 }
 
 /** Waits for any in-flight SSH teardown pass to finish before reading or opening native sessions. */
@@ -196,7 +209,8 @@ export async function disconnectNativeSessions(
   sessions: readonly SessionInfo[],
   forwards: readonly ForwardInfo[],
   ssh: SshModule
-): Promise<void> {
+): Promise<boolean> {
+  const sessionIds = new Set(sessions.map(session => session.sessionId));
   const forwardIds = new Set<string>();
   for (const forward of forwards) {
     forwardIds.add(forward.forwardId);
@@ -219,5 +233,20 @@ export async function disconnectNativeSessions(
     ...[...sftpIds].map(sftpId => closeSftpQuietly(ssh, sftpId)),
   ]);
 
-  await disconnectSequentially(ssh, orderSessionsForDisconnect(sessions));
+  if (sessionIds.size === 0) {
+    return true;
+  }
+
+  const succeeded = new Set<string>();
+  const ordered = orderSessionsForDisconnect(sessions);
+  await disconnectSequentially(ssh, ordered, succeeded);
+  if (ordered.some(sessionId => !succeeded.has(sessionId))) {
+    return false;
+  }
+  try {
+    const remaining = await ssh.listSessions();
+    return !remaining.some(session => sessionIds.has(session.sessionId));
+  } catch {
+    return false;
+  }
 }

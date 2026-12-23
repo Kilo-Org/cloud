@@ -1,0 +1,191 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { type ForwardInfo, type SessionInfo } from '../../../../modules/kilo-ssh/src';
+import { SSH_SESSION_OWNER_KEY } from '@/lib/storage-keys';
+import { type SshHost } from '../hosts';
+
+const HOST: SshHost = {
+  id: 'host-1',
+  label: 'bastion',
+  hostname: '172.19.0.4',
+  port: 2222,
+  username: 'user',
+  authMethod: 'password',
+  password: null,
+  keyId: null,
+  jumpHostId: null,
+  tmuxAttach: false,
+  tmuxSessionName: null,
+  sortOrder: 0,
+  createdAt: 0,
+  updatedAt: 0,
+  lastConnectedAt: null,
+};
+
+const nativeSession = (overrides: Partial<SessionInfo> = {}): SessionInfo => ({
+  sessionId: 'session-1',
+  appSessionId: 'app-session-1',
+  viaSessionId: null,
+  host: HOST.hostname,
+  port: HOST.port,
+  username: HOST.username,
+  shellIds: ['shell-1'],
+  sftpIds: [],
+  forwardIds: [],
+  ...overrides,
+});
+
+const state = vi.hoisted(() => ({
+  sessions: [] as SessionInfo[],
+  forwards: [] as ForwardInfo[],
+  secureStore: new Map<string, string>(),
+  listSessionsError: false,
+  getItemGate: null as Promise<string | null> | null,
+  onGetItem: null as (() => void) | null,
+  disconnect: vi.fn<(sessionId: string) => Promise<void>>(),
+  closeShell: vi.fn<(shellId: string) => void>(),
+  closeSftp: vi.fn<(sftpId: string) => Promise<void>>(),
+  stopForwardById: vi.fn<(forwardId: string) => Promise<void>>(),
+}));
+
+vi.mock('../../../../modules/kilo-ssh/src', () => ({}));
+
+vi.mock('expo-secure-store', () => ({
+  getItemAsync: vi.fn((key: string) => {
+    state.onGetItem?.();
+    if (state.getItemGate !== null) {
+      const gate = state.getItemGate;
+      state.getItemGate = null;
+      return gate;
+    }
+    return Promise.resolve(state.secureStore.get(key) ?? null);
+  }),
+  setItemAsync: vi.fn((key: string, value: string) => {
+    state.secureStore.set(key, value);
+    return Promise.resolve();
+  }),
+  deleteItemAsync: vi.fn((key: string) => {
+    state.secureStore.delete(key);
+    return Promise.resolve();
+  }),
+}));
+
+vi.mock('../native', () => ({
+  sshPackage: () =>
+    Promise.resolve({
+      listSessions: () =>
+        state.listSessionsError
+          ? Promise.reject(new Error('registry unavailable'))
+          : Promise.resolve(state.sessions),
+      listForwards: () => Promise.resolve(state.forwards),
+      stopForwardById: state.stopForwardById,
+      disconnect: state.disconnect,
+      closeShell: state.closeShell,
+      closeSftp: state.closeSftp,
+    }),
+}));
+
+vi.mock('../store', () => ({ sshDatabase: () => Promise.resolve({}) }));
+vi.mock('../hosts', () => ({ listHosts: () => [HOST] }));
+vi.mock('../forwards', () => ({ listForwardsForHost: () => [] }));
+vi.mock('../forwards-runtime', () => ({
+  adoptForwards: () => undefined,
+  resetSessionForwards: () => Promise.resolve(),
+}));
+vi.mock('./manager', () => ({ ensureSshEvents: () => Promise.resolve() }));
+vi.mock('./idle-notify', () => ({ forgetIdleNotify: () => undefined }));
+
+beforeEach(() => {
+  vi.resetModules();
+  vi.clearAllMocks();
+  state.sessions = [];
+  state.forwards = [];
+  state.secureStore.clear();
+  state.listSessionsError = false;
+  state.getItemGate = null;
+  state.onGetItem = null;
+  state.disconnect.mockImplementation(sessionId => {
+    state.sessions = state.sessions.filter(session => session.sessionId !== sessionId);
+    return Promise.resolve();
+  });
+  state.closeShell.mockImplementation(() => undefined);
+  state.closeSftp.mockResolvedValue(undefined);
+  state.stopForwardById.mockResolvedValue(undefined);
+});
+
+describe('SSH rehydration ownership teardown invariants', () => {
+  it('does not publish incoming owner or mark rehydration complete when a foreign disconnect fails', async () => {
+    state.secureStore.set(SSH_SESSION_OWNER_KEY, 'user-a');
+    state.sessions = [
+      nativeSession({ sessionId: 'foreign-1', appSessionId: 'a1' }),
+      nativeSession({ sessionId: 'foreign-2', appSessionId: 'a2' }),
+    ];
+    state.disconnect.mockImplementation(sessionId => {
+      if (sessionId === 'foreign-1') {
+        return Promise.reject(new Error('disconnect refused'));
+      }
+      state.sessions = state.sessions.filter(session => session.sessionId !== sessionId);
+      return Promise.resolve();
+    });
+    const { recordSshSessionOwner } = await import('./owner');
+    const store = await import('./session-store');
+    const { rehydrateSshSessions } = await import('./rehydrate');
+
+    await recordSshSessionOwner('user-b');
+    expect(state.secureStore.get(SSH_SESSION_OWNER_KEY)).toBe('user-a');
+
+    const result = await rehydrateSshSessions({ ownerUserId: 'user-b' });
+
+    expect(result.adopted).toBe(0);
+    expect(store.sessionsRehydrated()).toBe(false);
+    expect(state.secureStore.get(SSH_SESSION_OWNER_KEY)).toBe('user-a');
+    expect(state.disconnect).toHaveBeenCalledWith('foreign-1');
+    expect(state.disconnect).toHaveBeenCalledWith('foreign-2');
+  });
+
+  it('persists ownerUserId for adopted pre-runtime sessions after current owner was cleared', async () => {
+    state.secureStore.set(SSH_SESSION_OWNER_KEY, 'user-a');
+    state.sessions = [nativeSession({ sessionId: 'user-a-native', appSessionId: 'user-a-app' })];
+    const readGate = Promise.withResolvers<string | null>();
+    const readStarted = Promise.withResolvers<undefined>();
+    state.getItemGate = readGate.promise;
+    state.onGetItem = () => {
+      readStarted.resolve(undefined);
+    };
+    const { currentAuthEpoch } = await import('@/lib/auth/auth-epoch');
+    const { clearCurrentSshSessionOwner, recordSshSessionOwner } = await import('./owner');
+    const store = await import('./session-store');
+    const { rehydrateSshSessions } = await import('./rehydrate');
+
+    const authEpoch = currentAuthEpoch();
+    const pending = rehydrateSshSessions({ ownerUserId: 'user-a', authEpoch });
+    await readStarted.promise;
+
+    // User opens and closes a session before initial rehydration finishes,
+    // clearing currentOwnerState to null while unverified.
+    const recordPromise = recordSshSessionOwner('user-a');
+    const clearPromise = clearCurrentSshSessionOwner();
+    readGate.resolve('user-a');
+    const result = await pending;
+    await Promise.all([recordPromise, clearPromise]);
+
+    expect(result.adopted).toBe(1);
+    expect(store.sessionsRehydrated()).toBe(true);
+    expect(store.sessionById('user-a-app')).not.toBeNull();
+    expect(state.secureStore.get(SSH_SESSION_OWNER_KEY)).toBe('user-a');
+  });
+
+  it('does not mark rehydration complete when the native registry cannot be read', async () => {
+    state.secureStore.set(SSH_SESSION_OWNER_KEY, 'user-a');
+    state.sessions = [nativeSession()];
+    state.listSessionsError = true;
+    const store = await import('./session-store');
+    const { rehydrateSshSessions } = await import('./rehydrate');
+
+    const result = await rehydrateSshSessions({ ownerUserId: 'user-a' });
+
+    expect(result.adopted).toBe(0);
+    expect(store.sessionList()).toEqual([]);
+    expect(store.sessionsRehydrated()).toBe(false);
+  });
+});

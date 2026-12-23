@@ -78,7 +78,11 @@ vi.mock('expo-secure-store', () => ({
 vi.mock('../native', () => ({
   sshPackage: () =>
     Promise.resolve({
-      listSessions: () => state.listSessionsGate ?? Promise.resolve(state.sessions),
+      listSessions: () => {
+        const gate = state.listSessionsGate;
+        state.listSessionsGate = null;
+        return gate ?? Promise.resolve(state.sessions);
+      },
       listForwards: () => Promise.resolve(state.forwards),
       stopForwardById: state.stopForwardById,
       disconnect: state.disconnect,
@@ -107,7 +111,10 @@ beforeEach(() => {
   state.getItemGate = null;
   state.onGetItem = null;
   state.listSessionsGate = null;
-  state.disconnect.mockResolvedValue(undefined);
+  state.disconnect.mockImplementation(sessionId => {
+    state.sessions = state.sessions.filter(session => session.sessionId !== sessionId);
+    return Promise.resolve();
+  });
   state.closeShell.mockImplementation(() => undefined);
   state.closeSftp.mockResolvedValue(undefined);
   state.stopForwardById.mockResolvedValue(undefined);

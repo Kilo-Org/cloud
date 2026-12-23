@@ -8,6 +8,7 @@ import {
   parseConnectionTicket,
   resolveConnectionTicket,
   signConnectionTicket,
+  signConnectionTicketV2,
 } from '../../src/dos/connection-ticket';
 import type { Env } from '../../src/env';
 import { testSts } from '../../src/sts-test-fixture';
@@ -409,5 +410,40 @@ describe('connection ticket integration', () => {
       tenant: 'account',
       userId: 'usr_warm_shard_again',
     });
+  });
+
+  it('redeems a v2 secret-bound shard ticket once and blocks forged secrets with zero DO touches', async () => {
+    const shardId = env.CONNECTION_TICKET_DO.idFromName(connectionTicketShardName(0));
+    const stub = env.CONNECTION_TICKET_DO.get(shardId);
+    const expiresAt = Date.now() + 60_000;
+    const secret = crypto.randomUUID();
+    const v2Prefix = await signConnectionTicketV2(
+      TEST_SECRET,
+      shardId.toString(),
+      expiresAt,
+      secret
+    );
+    const v2Ticket = `${v2Prefix}.${secret}`;
+    await stub.mint({ tenant: 'account', userId: 'usr_v2_ticket', expiresAt, secret });
+
+    const { namespace, calls, ticketEnvWithNamespace } = countingNamespace();
+    const forgedTicket = `${v2Prefix}.${crypto.randomUUID()}`;
+
+    await expect(resolveConnectionTicket(namespace, forgedTicket, TEST_SECRET)).resolves.toBeNull();
+    expect(calls).toEqual({ idFromString: 0, get: 0 });
+
+    const forgedUpgrade = await upgrade(`ticket=${forgedTicket}`, ticketEnvWithNamespace);
+    expect(forgedUpgrade.status).toBe(401);
+    expect(calls).toEqual({ idFromString: 0, get: 0 });
+
+    const resolved = await resolveConnectionTicket(namespace, v2Ticket, TEST_SECRET);
+    expect(resolved).not.toBeNull();
+    expect(resolved?.subscriptionOnly).toBe(false);
+    expect(calls).toEqual({ idFromString: 1, get: 1 });
+    await expect(resolved?.stub.consume(resolved.secret)).resolves.toEqual({
+      tenant: 'account',
+      userId: 'usr_v2_ticket',
+    });
+    await expect(resolved?.stub.consume(resolved.secret)).resolves.toBeNull();
   });
 });

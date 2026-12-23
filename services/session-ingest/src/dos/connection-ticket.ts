@@ -17,6 +17,7 @@ const encoder = new TextEncoder();
  * names this use and never overlaps the input to a signed token or another service's tickets.
  */
 const TICKET_MAC_DOMAIN = 'session-ingest:connection-ticket:v1';
+const TICKET_MAC_DOMAIN_V2 = 'session-ingest:connection-ticket:v2';
 
 const OBJECT_ID_FORMAT = /^[0-9a-f]{64}$/;
 const HEX_FORMAT = /^[0-9a-f]+$/;
@@ -38,6 +39,18 @@ function macInput(
 ): Uint8Array<ArrayBufferLike> {
   const mode = subscriptionOnly ? 'subscription' : 'full';
   return encoder.encode(`${TICKET_MAC_DOMAIN}\0${objectId}\0${expiresAt.toString(16)}\0${mode}`);
+}
+
+function macInputV2(
+  objectId: string,
+  expiresAt: number,
+  subscriptionOnly: boolean,
+  secret: string
+): Uint8Array<ArrayBufferLike> {
+  const mode = subscriptionOnly ? 'subscription' : 'full';
+  return encoder.encode(
+    `${TICKET_MAC_DOMAIN_V2}\0${objectId}\0${expiresAt.toString(16)}\0${mode}\0${secret}`
+  );
 }
 
 async function importMacKey(secret: string): Promise<CryptoKey> {
@@ -88,6 +101,45 @@ export async function signConnectionTicket(
   return `${objectId}_${expiresAt.toString(16)}_${toHex(new Uint8Array(signature))}`;
 }
 
+function isValidTicketSecret(secret: string, subscriptionOnly: boolean): boolean {
+  if (subscriptionOnly) {
+    return (
+      secret.startsWith('subscription.') && SECRET_FORMAT.test(secret.slice('subscription.'.length))
+    );
+  }
+  return SECRET_FORMAT.test(secret);
+}
+
+/**
+ * Sign a v2 ticket prefix that binds the per-ticket secret into the MAC alongside the
+ * shard object id, expiry, and ticket mode, so a forged secret paired with a captured
+ * prefix fails edge MAC verification before touching any Durable Object shard.
+ */
+export async function signConnectionTicketV2(
+  keySecret: string,
+  objectId: string,
+  expiresAt: number,
+  secret: string,
+  subscriptionOnly = false
+): Promise<string> {
+  if (
+    !OBJECT_ID_FORMAT.test(objectId) ||
+    !Number.isSafeInteger(expiresAt) ||
+    expiresAt <= 0 ||
+    secret === '' ||
+    !isValidTicketSecret(secret, subscriptionOnly)
+  ) {
+    throw new TypeError('Invalid connection ticket prefix input');
+  }
+  const key = await importMacKey(keySecret);
+  const signature = await crypto.subtle.sign(
+    'HMAC',
+    key,
+    macInputV2(objectId, expiresAt, subscriptionOnly, secret)
+  );
+  return `${objectId}_${expiresAt.toString(16)}_${toHex(new Uint8Array(signature))}`;
+}
+
 /**
  * Parse a ticket without reading a secret or touching a Durable Object. The prefix must be
  * strict and canonical; the secret is a UUID, optionally capability-marked for subscription.
@@ -131,10 +183,21 @@ export async function verifyConnectionTicket(
 ): Promise<boolean> {
   if (keySecret === '') return false;
   const key = await importMacKey(keySecret);
+  const macBytes = fromHex(parsed.macHex);
+  if (
+    await crypto.subtle.verify(
+      'HMAC',
+      key,
+      macBytes,
+      macInputV2(parsed.objectId, parsed.expiresAt, parsed.subscriptionOnly, parsed.secret)
+    )
+  ) {
+    return true;
+  }
   return crypto.subtle.verify(
     'HMAC',
     key,
-    fromHex(parsed.macHex),
+    macBytes,
     macInput(parsed.objectId, parsed.expiresAt, parsed.subscriptionOnly)
   );
 }

@@ -6,12 +6,14 @@ import {
   parseConnectionTicket,
   resolveConnectionTicket,
   signConnectionTicket,
+  signConnectionTicketV2,
 } from './connection-ticket';
 
 const OBJECT_ID = 'a'.repeat(64);
 const SIGNING_SECRET = 'ticket-signing-secret-for-tests';
 const FUTURE = Date.now() + 60_000;
 const UUID = '11111111-1111-4111-8111-111111111111';
+const OTHER_UUID = '22222222-2222-4222-8222-222222222222';
 
 function makeNamespace() {
   const stub = { consume: vi.fn(), mint: vi.fn() };
@@ -236,5 +238,142 @@ describe('resolveConnectionTicket', () => {
     await expect(resolve(namespace, ticket)).resolves.toBeNull();
     expect(namespace.idFromString).toHaveBeenCalledWith(objectId);
     expect(namespace.get).not.toHaveBeenCalled();
+  });
+
+  it('still resolves v1 tickets minted by createConnectionTicket', async () => {
+    const { namespace } = makeNamespace();
+    const created = await createConnectionTicket(namespace as never, SIGNING_SECRET, FUTURE, false);
+
+    const resolved = await resolve(namespace, created.ticket);
+
+    expect(resolved).not.toBeNull();
+    expect(resolved?.secret).toBe(created.secret);
+    expect(resolved?.subscriptionOnly).toBe(false);
+    expect(namespace.idFromString).toHaveBeenCalledTimes(1);
+    expect(namespace.idFromString).toHaveBeenCalledWith(OBJECT_ID);
+    expect(namespace.get).toHaveBeenCalledTimes(1);
+    expect(namespace.get).toHaveBeenCalledWith(OBJECT_ID);
+  });
+});
+
+describe('signConnectionTicketV2', () => {
+  it('accepts a v2-signed plain ticket and touches the namespace once', async () => {
+    const { namespace } = makeNamespace();
+    const prefix = await signConnectionTicketV2(SIGNING_SECRET, OBJECT_ID, FUTURE, UUID, false);
+
+    const resolved = await resolve(namespace, `${prefix}.${UUID}`);
+
+    expect(resolved).not.toBeNull();
+    expect(resolved?.secret).toBe(UUID);
+    expect(resolved?.subscriptionOnly).toBe(false);
+    expect(namespace.idFromString).toHaveBeenCalledTimes(1);
+    expect(namespace.idFromString).toHaveBeenCalledWith(OBJECT_ID);
+    expect(namespace.get).toHaveBeenCalledTimes(1);
+    expect(namespace.get).toHaveBeenCalledWith(OBJECT_ID);
+  });
+
+  it('accepts a v2-signed subscription ticket and touches the namespace once', async () => {
+    const { namespace } = makeNamespace();
+    const secret = `subscription.${UUID}`;
+    const prefix = await signConnectionTicketV2(SIGNING_SECRET, OBJECT_ID, FUTURE, secret, true);
+
+    const resolved = await resolve(namespace, `${prefix}.${secret}`);
+
+    expect(resolved).not.toBeNull();
+    expect(resolved?.secret).toBe(secret);
+    expect(resolved?.subscriptionOnly).toBe(true);
+    expect(namespace.idFromString).toHaveBeenCalledTimes(1);
+    expect(namespace.idFromString).toHaveBeenCalledWith(OBJECT_ID);
+    expect(namespace.get).toHaveBeenCalledTimes(1);
+    expect(namespace.get).toHaveBeenCalledWith(OBJECT_ID);
+  });
+
+  it('rejects a v2 prefix paired with a forged secret without touching the namespace', async () => {
+    const { namespace } = makeNamespace();
+    const plainPrefix = await signConnectionTicketV2(
+      SIGNING_SECRET,
+      OBJECT_ID,
+      FUTURE,
+      UUID,
+      false
+    );
+    const subPrefix = await signConnectionTicketV2(
+      SIGNING_SECRET,
+      OBJECT_ID,
+      FUTURE,
+      `subscription.${UUID}`,
+      true
+    );
+
+    await expect(resolve(namespace, `${plainPrefix}.${OTHER_UUID}`)).resolves.toBeNull();
+    await expect(resolve(namespace, `${subPrefix}.subscription.${OTHER_UUID}`)).resolves.toBeNull();
+    expect(namespace.idFromString).not.toHaveBeenCalled();
+    expect(namespace.get).not.toHaveBeenCalled();
+  });
+
+  it('rejects stripping subscription. from a v2 subscription ticket without touching the namespace', async () => {
+    const { namespace } = makeNamespace();
+    const prefix = await signConnectionTicketV2(
+      SIGNING_SECRET,
+      OBJECT_ID,
+      FUTURE,
+      `subscription.${UUID}`,
+      true
+    );
+
+    await expect(resolve(namespace, `${prefix}.${UUID}`)).resolves.toBeNull();
+    expect(namespace.idFromString).not.toHaveBeenCalled();
+    expect(namespace.get).not.toHaveBeenCalled();
+  });
+
+  it('rejects v1/v2 domain confusion MACs without touching the namespace', async () => {
+    const { namespace } = makeNamespace();
+    const v2WithoutSecret = createHmac('sha256', SIGNING_SECRET)
+      .update(`session-ingest:connection-ticket:v2\0${OBJECT_ID}\0${FUTURE.toString(16)}\0full`)
+      .digest('hex');
+    const v1WithSecret = createHmac('sha256', SIGNING_SECRET)
+      .update(
+        `session-ingest:connection-ticket:v1\0${OBJECT_ID}\0${FUTURE.toString(16)}\0full\0${UUID}`
+      )
+      .digest('hex');
+
+    await expect(
+      resolve(namespace, `${OBJECT_ID}_${FUTURE.toString(16)}_${v2WithoutSecret}.${UUID}`)
+    ).resolves.toBeNull();
+    await expect(
+      resolve(namespace, `${OBJECT_ID}_${FUTURE.toString(16)}_${v1WithSecret}.${UUID}`)
+    ).resolves.toBeNull();
+    expect(namespace.idFromString).not.toHaveBeenCalled();
+    expect(namespace.get).not.toHaveBeenCalled();
+  });
+
+  it('rejects invalid inputs and secret/mode mismatches when signing v2 prefixes', async () => {
+    await expect(
+      signConnectionTicketV2(SIGNING_SECRET, OBJECT_ID, FUTURE, '', false)
+    ).rejects.toThrow(TypeError);
+    await expect(
+      signConnectionTicketV2(SIGNING_SECRET, OBJECT_ID, FUTURE, '', true)
+    ).rejects.toThrow(TypeError);
+    await expect(
+      signConnectionTicketV2(SIGNING_SECRET, OBJECT_ID, FUTURE, `subscription.${UUID}`, false)
+    ).rejects.toThrow(TypeError);
+    await expect(
+      signConnectionTicketV2(SIGNING_SECRET, OBJECT_ID, FUTURE, UUID, true)
+    ).rejects.toThrow(TypeError);
+    await expect(
+      signConnectionTicketV2(SIGNING_SECRET, OBJECT_ID, FUTURE, 'not-a-uuid', false)
+    ).rejects.toThrow(TypeError);
+    await expect(
+      signConnectionTicketV2(SIGNING_SECRET, OBJECT_ID, FUTURE, 'subscription.not-a-uuid', true)
+    ).rejects.toThrow(TypeError);
+    await expect(
+      signConnectionTicketV2(SIGNING_SECRET, 'short', FUTURE, UUID, false)
+    ).rejects.toThrow(TypeError);
+    await expect(signConnectionTicketV2(SIGNING_SECRET, OBJECT_ID, 0, UUID, false)).rejects.toThrow(
+      TypeError
+    );
+    await expect(signConnectionTicketV2('', OBJECT_ID, FUTURE, UUID, false)).rejects.toThrow(
+      'Connection ticket signing secret is empty'
+    );
   });
 });

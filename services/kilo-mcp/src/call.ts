@@ -35,6 +35,11 @@ import {
 } from './types';
 import { traceHeaders, type TraceContext } from './trace';
 import { createToolSchemaCache } from './tool-schema-cache';
+import {
+  labelSavingsModes,
+  SAVINGS_BREAKDOWN_PATH,
+  summarizeSavingsBreakdown,
+} from './savings-breakdown-result';
 
 /** JSON-RPC error codes (see https://www.jsonrpc.org/specification). */
 const INVALID_PARAMS = JSON_RPC_ERROR_CODES.INVALID_PARAMS;
@@ -265,6 +270,7 @@ function fitArrayPrefix(
 /**
  * Serialize `data` for the tool result, capped at `maxBytes`.
  *
+ * A caller may summarize an oversized result before generic truncation.
  * When an oversized payload is a top-level array or an object whose largest
  * field is an array, trailing whole items are dropped so the result stays valid,
  * parseable JSON with `truncated`, `totalCount`, and `returnedCount`. Other
@@ -273,7 +279,8 @@ function fitArrayPrefix(
  */
 export function serializeWithCap(
   data: unknown,
-  maxBytes = MAX_RESULT_BYTES
+  maxBytes = MAX_RESULT_BYTES,
+  summarize?: (data: unknown, maxBytes: number) => { text: string; truncated: boolean } | null
 ): {
   text: string;
   truncated: boolean;
@@ -283,6 +290,9 @@ export function serializeWithCap(
   if (encoded.byteLength <= maxBytes) {
     return { text: full, truncated: false };
   }
+  const summary = summarize?.(data, maxBytes);
+  if (summary) return summary;
+
   if (Array.isArray(data) && data.length > 0) {
     const fitted = fitArrayPrefix(data, maxBytes, (items, kept) =>
       JSON.stringify({
@@ -727,7 +737,20 @@ export async function forwardCatalogCall(options: {
   signal?: AbortSignal;
   trace?: TraceContext;
 }): Promise<{ text: string; truncated: boolean }> {
-  return serializeWithCap(await fetchCatalogCall(options), options.maxResultBytes);
+  const upstream = await fetchCatalogCall(options);
+  return serializeCatalogResult(options.row.path, options.input, upstream, options.maxResultBytes);
+}
+
+function serializeCatalogResult(
+  path: string,
+  input: unknown,
+  upstream: unknown,
+  maxBytes = MAX_RESULT_BYTES
+) {
+  if (path !== SAVINGS_BREAKDOWN_PATH) return serializeWithCap(upstream, maxBytes);
+
+  const data = labelSavingsModes(input, upstream);
+  return serializeWithCap(data, maxBytes, summarizeSavingsBreakdown);
 }
 
 export async function fetchCatalogCall(options: {
@@ -1052,7 +1075,9 @@ export async function callCatalogEndpoint(options: {
     path,
     decodedInput
   );
-  return serializeWithCap(
+  return serializeCatalogResult(
+    row.path,
+    decodedInput,
     await fetchCatalogCallAfterAuthority({
       row,
       input: decodedInput,

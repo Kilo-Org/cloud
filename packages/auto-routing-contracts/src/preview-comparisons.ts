@@ -80,7 +80,7 @@ export type AutoRoutingPreviewComparisonUnavailableReason = z.infer<
   typeof AutoRoutingPreviewComparisonUnavailableReasonSchema
 >;
 
-const PreviewCandidateComparisonSchema = BenchmarkPairSchema.extend({
+export const AutoRoutingPreviewComparisonCandidateSchema = BenchmarkPairSchema.extend({
   avgCostUsdPerBenchmarkCase: z
     .number()
     .nonnegative()
@@ -125,7 +125,7 @@ export const AutoRoutingPreviewComparisonsSchema = z
         .describe('Version of the published routing table the preview decided from.'),
       tableGeneratedAt: TableGeneratedAtSchema,
       candidates: z
-        .array(PreviewCandidateComparisonSchema)
+        .array(AutoRoutingPreviewComparisonCandidateSchema)
         .max(MAX_ROUTING_RECORD_CANDIDATES + 1)
         .describe(
           'Eligible pairs in routing order, unique by model and variant and filtered by the ' +

@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  AutoRoutingPreviewComparisonCandidateSchema,
   AutoRoutingPreviewComparisonContextSchema,
   AutoRoutingPreviewComparisonsSchema,
   AutoRoutingPreviewComparisonUnavailableReasonSchema,
+  AutoRoutingPreviewPublicRequestSchema,
+  AutoRoutingPreviewPublicResponseSchema,
   AutoRoutingPreviewRequestSchema,
   AutoRoutingPreviewResponseSchema,
 } from './index';
@@ -185,5 +188,76 @@ describe('AutoRoutingPreviewComparisonsSchema', () => {
     expect(json).toContain('unpooled');
     expect(json).toContain('every repetition and errored run');
     expect(json).toContain('not when any candidate was measured');
+  });
+});
+
+describe('public preview HTTP contracts', () => {
+  const response = {
+    model: 'vendor/model',
+    predictedVariant: null,
+    taskType: 'implementation',
+    subtaskType: 'code_generation',
+    classifierAttributes: {
+      contextComplexity: 'small',
+      reasoningComplexity: 'low',
+      riskLevel: 'low',
+      executionMode: 'code_change',
+      requiresTools: false,
+    },
+    comparisons: { status: 'unavailable', reason: 'no_comparison_context' },
+  } as const;
+
+  it('validates the public preview request with trimmed prompt bounds and strict fields', () => {
+    expect(
+      AutoRoutingPreviewPublicRequestSchema.parse({
+        prompt: '  fix the bug  ',
+        profile: 'efficient',
+        currentModel: { model: 'vendor/model', variant: null },
+      })
+    ).toEqual({
+      prompt: 'fix the bug',
+      profile: 'efficient',
+      currentModel: { model: 'vendor/model', variant: null },
+    });
+    for (const value of [
+      { prompt: '', profile: 'efficient' },
+      { prompt: 'x'.repeat(8001), profile: 'efficient' },
+      { prompt: 'ok', profile: 'unknown' },
+      { prompt: 'ok', profile: 'efficient', currentModel: { model: 'vendor/model' } },
+      { prompt: 'ok', profile: 'efficient', extra: true },
+    ]) {
+      expect(AutoRoutingPreviewPublicRequestSchema.safeParse(value).success).toBe(false);
+    }
+  });
+
+  it('derives the public response from the shared response and comparison contracts', () => {
+    expect(AutoRoutingPreviewPublicResponseSchema.parse(response)).toEqual(response);
+    expect(Object.keys(AutoRoutingPreviewPublicResponseSchema.shape)).toEqual([
+      ...Object.keys(AutoRoutingPreviewResponseSchema.shape).filter(
+        key => key !== 'comparisonContext'
+      ),
+      'comparisons',
+    ]);
+    expect(
+      Object.keys(AutoRoutingPreviewPublicResponseSchema.shape.classifierAttributes.shape)
+    ).toEqual(Object.keys(AutoRoutingPreviewResponseSchema.shape.classifierAttributes.shape));
+    expect(
+      AutoRoutingPreviewPublicResponseSchema.safeParse({ ...response, comparisonContext: null })
+        .success
+    ).toBe(false);
+    expect(
+      AutoRoutingPreviewPublicResponseSchema.safeParse({ ...response, selection: null }).success
+    ).toBe(false);
+    expect(
+      AutoRoutingPreviewComparisonCandidateSchema.safeParse({
+        model: 'vendor/model',
+        variant: null,
+        avgCostUsdPerBenchmarkCase: 0,
+        taskFit: null,
+        benchmarkRuns: null,
+        predicted: false,
+        current: false,
+      }).success
+    ).toBe(true);
   });
 });

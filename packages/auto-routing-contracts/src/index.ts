@@ -4,7 +4,10 @@ import { OwnerIdentityShape } from './owner';
 import { OptionalAutoRoutingRecordSchema } from './routing-record';
 import { ReasoningEffortSchema, refineVariantExclusivity, VariantSchema } from './reasoning';
 import { BenchmarkPairSchema } from './routing-table';
-import { AutoRoutingPreviewComparisonContextReadSchema } from './preview-comparisons';
+import {
+  AutoRoutingPreviewComparisonContextReadSchema,
+  AutoRoutingPreviewComparisonsSchema,
+} from './preview-comparisons';
 import {
   CustomRouterAliasTargetsSchema,
   CustomRouterClientEntryIdSchema,
@@ -67,6 +70,7 @@ export {
   isAutoRoutingBillingModelId,
 } from './billing-models';
 export {
+  AutoRoutingPreviewComparisonCandidateSchema,
   AutoRoutingPreviewComparisonContextSchema,
   AutoRoutingPreviewComparisonsSchema,
   AutoRoutingPreviewComparisonUnavailableReasonSchema,
@@ -218,6 +222,24 @@ export const AutoRoutingPreviewResponseSchema = z.object({
   comparisonContext: AutoRoutingPreviewComparisonContextReadSchema.optional().catch(undefined),
 });
 export type AutoRoutingPreviewResponse = z.infer<typeof AutoRoutingPreviewResponseSchema>;
+
+/** Public HTTP request accepted by the auto-routing preview endpoint. */
+export const AutoRoutingPreviewPublicRequestSchema = z.strictObject({
+  prompt: z.string().trim().min(1).max(8_000),
+  profile: AutoRouterSchema,
+  currentModel: BenchmarkPairSchema.strict().optional(),
+});
+export type AutoRoutingPreviewPublicRequest = z.infer<typeof AutoRoutingPreviewPublicRequestSchema>;
+
+/** Public HTTP response returned by the auto-routing preview endpoint. */
+export const AutoRoutingPreviewPublicResponseSchema = AutoRoutingPreviewResponseSchema.omit({
+  comparisonContext: true,
+})
+  .extend({ comparisons: AutoRoutingPreviewComparisonsSchema })
+  .strict();
+export type AutoRoutingPreviewPublicResponse = z.infer<
+  typeof AutoRoutingPreviewPublicResponseSchema
+>;
 
 const SwitchReasonSchema = z.enum(['threshold', 'cost', 'capability']);
 

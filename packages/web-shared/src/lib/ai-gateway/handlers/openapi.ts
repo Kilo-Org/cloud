@@ -1,10 +1,8 @@
 import {
-  CLASSIFIER_SUBTASK_TYPES,
-  CLASSIFIER_TASK_TYPES,
-  CONTEXT_COMPLEXITY_VALUES,
-  EXECUTION_MODE_VALUES,
-  REASONING_COMPLEXITY_VALUES,
-  RISK_LEVEL_VALUES,
+  AutoRoutingPreviewComparisonCandidateSchema,
+  AutoRoutingPreviewComparisonsSchema,
+  AutoRoutingPreviewPublicRequestSchema,
+  AutoRoutingPreviewPublicResponseSchema,
 } from '@kilocode/auto-routing-contracts';
 import { DEFAULT_CLASSIFIER_MODEL } from '@kilocode/auto-routing-contracts/classifier';
 import * as z from 'zod';
@@ -40,7 +38,7 @@ function componentSchema(schema: z.ZodType, io: 'input' | 'output'): JsonSchema 
   return jsonSchema;
 }
 
-function inlineSystemOneDefs(schema: JsonSchema): void {
+function inlineLocalDefs(schema: JsonSchema): void {
   const defs = schema.$defs;
   if (typeof defs !== 'object' || defs === null || Array.isArray(defs)) return;
   delete schema.$defs;
@@ -115,8 +113,47 @@ function systemOneComponentSchema(
     }) as JsonSchema),
   };
   delete jsonSchema.$schema;
-  inlineSystemOneDefs(jsonSchema);
+  inlineLocalDefs(jsonSchema);
   normalizeSystemOneSchema(jsonSchema);
+  return jsonSchema;
+}
+
+function normalizeUnionSchemas(schema: unknown): void {
+  if (typeof schema !== 'object' || schema === null || Array.isArray(schema)) return;
+  const record = schema as Record<string, unknown>;
+  if (Array.isArray(record.anyOf)) {
+    record.oneOf = record.anyOf;
+    delete record.anyOf;
+  }
+  for (const value of Object.values(record)) {
+    if (Array.isArray(value)) value.forEach(normalizeUnionSchemas);
+    else normalizeUnionSchemas(value);
+  }
+}
+
+function contractComponentSchema(
+  schema: z.ZodType,
+  io: 'input' | 'output',
+  refs: readonly (readonly [z.ZodType, JsonSchema])[] = []
+): JsonSchema {
+  const refMap = new Map<object, JsonSchema>(refs);
+  const jsonSchema = {
+    ...(z.toJSONSchema(schema, {
+      target: 'draft-2020-12',
+      io,
+      override: ctx => {
+        const replacement = refMap.get(ctx.zodSchema);
+        if (!replacement) return;
+        for (const key of Object.keys(ctx.jsonSchema)) {
+          delete (ctx.jsonSchema as Record<string, unknown>)[key];
+        }
+        Object.assign(ctx.jsonSchema, replacement);
+      },
+    }) as JsonSchema),
+  };
+  delete jsonSchema.$schema;
+  inlineLocalDefs(jsonSchema);
+  normalizeUnionSchemas(jsonSchema);
   return jsonSchema;
 }
 
@@ -750,127 +787,29 @@ function generateGatewayOpenApiDocument() {
           },
           additionalProperties: true,
         },
-        AutoRoutingPreviewRequest: {
-          type: 'object',
-          required: ['prompt', 'profile'],
-          properties: {
-            prompt: { type: 'string', minLength: 1, maxLength: 8000 },
-            profile: { type: 'string', enum: ['efficient', 'frontier'] },
-            currentModel: {
-              type: 'object',
-              required: ['model', 'variant'],
-              properties: {
-                model: { type: 'string', minLength: 1 },
-                variant: { type: ['string', 'null'], minLength: 1 },
-              },
-              additionalProperties: false,
-            },
-          },
-          additionalProperties: false,
-        },
-        AutoRoutingComparisonCandidate: {
-          type: 'object',
-          required: [
-            'model',
-            'variant',
-            'avgCostUsdPerBenchmarkCase',
-            'taskFit',
-            'benchmarkRuns',
-            'predicted',
-            'current',
-          ],
-          properties: {
-            model: { type: 'string', minLength: 1 },
-            variant: { type: ['string', 'null'], minLength: 1 },
-            avgCostUsdPerBenchmarkCase: { type: ['number', 'null'], minimum: 0 },
-            taskFit: {
-              type: ['string', 'null'],
-              enum: ['meets_threshold', 'below_threshold', null],
-            },
-            benchmarkRuns: { type: ['integer', 'null'], minimum: 0 },
-            predicted: { type: 'boolean' },
-            current: { type: 'boolean' },
-          },
-          additionalProperties: false,
-        },
-        AutoRoutingComparisons: {
-          description:
-            'Benchmark comparison for a draft routing preview. It uses no usage or billing data and has no tier recommendation.',
-          oneOf: [
-            {
-              type: 'object',
-              required: ['status', 'tableVersion', 'tableGeneratedAt', 'candidates'],
-              properties: {
-                status: { const: 'available' },
-                tableVersion: { type: 'string', minLength: 1 },
-                tableGeneratedAt: { type: ['string', 'null'], minLength: 1 },
-                candidates: {
-                  type: 'array',
-                  items: schemaRef('AutoRoutingComparisonCandidate'),
-                },
-              },
-              additionalProperties: false,
-            },
-            {
-              type: 'object',
-              required: ['status', 'reason'],
-              properties: {
-                status: { const: 'unavailable' },
-                reason: {
-                  type: 'string',
-                  enum: ['no_comparison_context', 'no_benchmark_numbers', 'policy_check_failed'],
-                },
-              },
-              additionalProperties: false,
-            },
-          ],
-        },
-        AutoRoutingPreviewResponse: {
-          type: 'object',
-          required: [
-            'model',
-            'predictedVariant',
-            'taskType',
-            'subtaskType',
-            'classifierAttributes',
-            'comparisons',
-          ],
-          properties: {
-            model: { type: ['string', 'null'], minLength: 1 },
-            predictedVariant: { type: ['string', 'null'], minLength: 1 },
-            taskType: {
-              type: 'string',
-              enum: CLASSIFIER_TASK_TYPES,
-            },
-            subtaskType: {
-              type: 'string',
-              enum: CLASSIFIER_SUBTASK_TYPES,
-            },
-            classifierAttributes: {
-              type: 'object',
-              required: [
-                'contextComplexity',
-                'reasoningComplexity',
-                'riskLevel',
-                'executionMode',
-                'requiresTools',
-              ],
-              properties: {
-                contextComplexity: { type: 'string', enum: CONTEXT_COMPLEXITY_VALUES },
-                reasoningComplexity: { type: 'string', enum: REASONING_COMPLEXITY_VALUES },
-                riskLevel: { type: 'string', enum: RISK_LEVEL_VALUES },
-                executionMode: {
-                  type: 'string',
-                  enum: EXECUTION_MODE_VALUES,
-                },
-                requiresTools: { type: 'boolean' },
-              },
-              additionalProperties: false,
-            },
-            comparisons: schemaRef('AutoRoutingComparisons'),
-          },
-          additionalProperties: false,
-        },
+        AutoRoutingPreviewRequest: contractComponentSchema(
+          AutoRoutingPreviewPublicRequestSchema,
+          'input'
+        ),
+        AutoRoutingComparisonCandidate: contractComponentSchema(
+          AutoRoutingPreviewComparisonCandidateSchema,
+          'output'
+        ),
+        AutoRoutingComparisons: contractComponentSchema(
+          AutoRoutingPreviewComparisonsSchema,
+          'output',
+          [
+            [
+              AutoRoutingPreviewComparisonCandidateSchema,
+              schemaRef('AutoRoutingComparisonCandidate'),
+            ],
+          ]
+        ),
+        AutoRoutingPreviewResponse: contractComponentSchema(
+          AutoRoutingPreviewPublicResponseSchema,
+          'output',
+          [[AutoRoutingPreviewComparisonsSchema, schemaRef('AutoRoutingComparisons')]]
+        ),
         ProfileResponse: {
           type: 'object',
           required: ['account', 'organization', 'balance'],

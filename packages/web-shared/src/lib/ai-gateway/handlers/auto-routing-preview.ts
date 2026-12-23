@@ -5,10 +5,11 @@ import {
 import { NextResponse } from 'next/server';
 import * as z from 'zod';
 import {
-  AutoRouterSchema,
+  AutoRoutingPreviewPublicRequestSchema,
   AutoRoutingPreviewRequestSchema,
-  BenchmarkPairSchema,
   estimateRoutingTokens,
+  type AutoRoutingPreviewPublicRequest,
+  type AutoRoutingPreviewPublicResponse,
   type BenchmarkPair,
   isVirtualAutoModelId,
   normalizeClassifierInput,
@@ -50,11 +51,6 @@ import { FEATURE_HEADER, validateFeatureHeader } from '@kilocode/web-shared/lib/
 const PREVIEW_BODY_BYTES = 64 * 1024;
 const PREVIEW_LIMIT = 5;
 const MINUTE_MS = 60_000;
-const PreviewInputSchema = z.strictObject({
-  prompt: z.string().trim().min(1).max(8_000),
-  profile: AutoRouterSchema,
-  currentModel: BenchmarkPairSchema.strict().optional(),
-});
 const CounterResultSchema = z.tuple([z.number().int().positive(), z.literal(1)]);
 
 function previewError(status: number, code: string, headers?: HeadersInit) {
@@ -65,13 +61,15 @@ function previewError(status: number, code: string, headers?: HeadersInit) {
 
 async function readPreviewInput(
   request: Request
-): Promise<z.infer<typeof PreviewInputSchema> | NextResponse> {
+): Promise<AutoRoutingPreviewPublicRequest | NextResponse> {
   if (!request.body) return previewError(400, 'invalid_preview');
   const read = await readBoundedStream(request.body, PREVIEW_BODY_BYTES);
   if (!read.ok) return previewError(413, 'preview_too_large');
 
   try {
-    const parsed = PreviewInputSchema.safeParse(JSON.parse(new TextDecoder().decode(read.bytes)));
+    const parsed = AutoRoutingPreviewPublicRequestSchema.safeParse(
+      JSON.parse(new TextDecoder().decode(read.bytes))
+    );
     return parsed.success ? parsed.data : previewError(400, 'invalid_preview');
   } catch (error) {
     if (!(error instanceof SyntaxError)) throw error;
@@ -367,15 +365,16 @@ export async function prepareAutoRoutingPreview(request: Request) {
     } = result;
     const allowedModel = model && !(await deniedModels([model])).has(model) ? model : null;
     const predictedModel = allowedModel ? { model: allowedModel, variant: predictedVariant } : null;
+    const preview: Omit<AutoRoutingPreviewPublicResponse, 'comparisons'> = {
+      model: allowedModel,
+      predictedVariant: predictedModel?.variant ?? null,
+      taskType,
+      subtaskType,
+      classifierAttributes,
+    };
     return {
       kind: 'ok',
-      preview: {
-        model: allowedModel,
-        predictedVariant: predictedModel?.variant ?? null,
-        taskType,
-        subtaskType,
-        classifierAttributes,
-      },
+      preview,
       comparisons: await getPreviewCandidateComparisons({
         comparisonContext: comparisonContext ?? null,
         predictedModel,
@@ -395,8 +394,9 @@ export async function prepareAutoRoutingPreview(request: Request) {
 export async function handleAutoRoutingPreview(request: Request): Promise<Response> {
   const result = await prepareAutoRoutingPreview(request);
   if (result.kind === 'error') return result.response;
-  return NextResponse.json(
-    { ...result.preview, comparisons: result.comparisons },
-    { headers: { 'cache-control': 'no-store' } }
-  );
+  const body: AutoRoutingPreviewPublicResponse = {
+    ...result.preview,
+    comparisons: result.comparisons,
+  };
+  return NextResponse.json(body, { headers: { 'cache-control': 'no-store' } });
 }

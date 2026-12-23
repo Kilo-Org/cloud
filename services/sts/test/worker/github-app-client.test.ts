@@ -508,6 +508,79 @@ describe('installation token revocation', () => {
     });
   });
 
+  it.each([
+    ['forbidden', 'Resource not accessible by integration'],
+    [
+      'ip_allow_list',
+      'Although you appear to have the correct authorization credentials, the Kilo-Org organization has an IP allow list enabled',
+    ],
+    ['installation_suspended', 'This installation has been suspended'],
+  ] as const)(
+    'returns retryAfterMs null for a non-rate-limit 403 revocation (%s) without Retry-After',
+    async (cause, message) => {
+      const { tokens } = client(() => Response.json({ message }, { status: 403 }));
+      expect(await tokens.revokeInstallationTokenWithOutcome('ghs_synthetic')).toEqual({
+        status: 'unavailable',
+        retryAfterMs: null,
+        httpStatus: 403,
+        cause,
+      });
+    }
+  );
+
+  it.each([
+    ['rate_limit', 'API rate limit exceeded for app', '17', 17_000],
+    [
+      'secondary_rate_limit',
+      'You have exceeded a secondary rate limit. Please wait a few minutes.',
+      '25',
+      25_000,
+    ],
+  ] as const)(
+    'honors an explicit Retry-After on a rate-limit 403 revocation (%s)',
+    async (cause, message, retryAfter, expectedWait) => {
+      const { tokens } = client(() =>
+        Response.json({ message }, { status: 403, headers: { 'retry-after': retryAfter } })
+      );
+      expect(await tokens.revokeInstallationTokenWithOutcome('ghs_synthetic')).toEqual({
+        status: 'unavailable',
+        retryAfterMs: expectedWait,
+        httpStatus: 403,
+        cause,
+      });
+    }
+  );
+
+  it('applies the 60s default wait to a secondary rate-limit 403 revocation without Retry-After', async () => {
+    const { tokens } = client(() =>
+      Response.json(
+        { message: 'You have exceeded a secondary rate limit. Please wait a few minutes.' },
+        { status: 403 }
+      )
+    );
+    expect(await tokens.revokeInstallationTokenWithOutcome('ghs_synthetic')).toEqual({
+      status: 'unavailable',
+      retryAfterMs: 60_000,
+      httpStatus: 403,
+      cause: 'secondary_rate_limit',
+    });
+  });
+
+  it('preserves an explicit Retry-After on a non-rate-limit 403 revocation', async () => {
+    const { tokens } = client(() =>
+      Response.json(
+        { message: 'Resource not accessible by integration' },
+        { status: 403, headers: { 'retry-after': '22' } }
+      )
+    );
+    expect(await tokens.revokeInstallationTokenWithOutcome('ghs_synthetic')).toEqual({
+      status: 'unavailable',
+      retryAfterMs: 22_000,
+      httpStatus: 403,
+      cause: 'forbidden',
+    });
+  });
+
   it('classifies a timeout or transport failure during revocation as unavailable transport', async () => {
     const { tokens } = client('throw');
     expect(await tokens.revokeInstallationTokenWithOutcome('ghs_synthetic')).toEqual({

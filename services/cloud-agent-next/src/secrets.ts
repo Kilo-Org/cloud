@@ -168,6 +168,26 @@ export async function readOptionalCloudAgentNextSecret(
 }
 
 /**
+ * Reads the dedicated HMAC secret for stream and preview entry tickets.
+ * Once `CLOUD_AGENT_STREAM_TICKET_SECRET` is provisioned (and always in `production`),
+ * `NEXTAUTH_SECRET` is never accepted or used to sign stream or preview entry tickets.
+ * Non-production environments without the dedicated secret fall back to `NEXTAUTH_SECRET`.
+ */
+export async function readCloudAgentStreamTicketSecret(
+  env: CloudAgentNextSecretsEnv,
+  ctx?: SecretsExecutionContext
+): Promise<string | null> {
+  const dedicated = await readOptionalCloudAgentNextSecret(
+    env,
+    'CLOUD_AGENT_STREAM_TICKET_SECRET',
+    ctx
+  );
+  if (dedicated !== undefined) return dedicated;
+  if (env.ENVIRONMENT?.trim().toLowerCase() === 'production') return null;
+  return (await readOptionalCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx)) ?? null;
+}
+
+/**
  * A secret read that produced no usable value: the bundle's typed refusal, an empty value,
  * or a failure that carried no classified reason. `retryable` is true only for a typed
  * transient read.

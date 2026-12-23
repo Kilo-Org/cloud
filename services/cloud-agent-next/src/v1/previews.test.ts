@@ -53,6 +53,7 @@ function makeHandle(): SandboxHandle {
 }
 
 function makeEnv(secrets: {
+  ENVIRONMENT?: string;
   CLOUD_AGENT_STREAM_TICKET_SECRET?: string;
   NEXTAUTH_SECRET?: string;
 }): Env {
@@ -146,4 +147,18 @@ describe('createPreview', () => {
       });
     }
   );
+
+  it('fails closed in production when CLOUD_AGENT_STREAM_TICKET_SECRET is missing even if NEXTAUTH_SECRET is present', async () => {
+    const env = makeEnv({ ENVIRONMENT: 'production', NEXTAUTH_SECRET });
+
+    const error = await createPreview(env, makeAuth(), makeHandle(), { port: PORT }).catch(
+      err => err
+    );
+
+    expect(error).toBeInstanceOf(V1Failure);
+    expect(error).toMatchObject({
+      status: 503,
+      code: 'preview_unavailable',
+    });
+  });
 });

@@ -1,9 +1,106 @@
-import { describe, expect, it, vi } from 'vitest';
-import { resolveGitLabRuntimeToken } from './gitlab-runtime-token-resolver.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  clearGitLabProjectIdCache,
+  createGitLabProjectIdCache,
+  invalidateGitLabProjectIdCacheForIntegration,
+  resolveGitLabRuntimeToken,
+} from './gitlab-runtime-token-resolver.js';
+
+const integrationId = 'test-integration-id';
+const credentialId = 'test-credential-id';
+const instanceUrl = 'https://gitlab.example.com';
+const repositoryUrl = `${instanceUrl}/group/project.git`;
+
+function createCodeReviewDependencies(
+  overrides: {
+    getIntegrationStatus?: () => 'available' | 'reconnect_required' | 'not_connected';
+    instanceUrl?: string;
+    credentialVersion?: number;
+    hasProjectCredentialCandidates?: () => Promise<boolean>;
+    projectLookupTimeoutMs?: number;
+    projectIdCache?: ReturnType<typeof createGitLabProjectIdCache>;
+  } = {}
+) {
+  let projectId = 4242;
+  const credentialResolver = {
+    resolveCredential: vi.fn(async (_params, selector) => {
+      if (selector.credential === 'integration') {
+        const status = overrides.getIntegrationStatus?.() ?? 'available';
+        if (status !== 'available') {
+          return { status };
+        }
+        return {
+          status: 'available' as const,
+          token: 'integration-token',
+          instanceUrl: overrides.instanceUrl ?? instanceUrl,
+          glabIsOAuth2: true,
+          integrationId,
+          credentialId,
+          credentialVersion: overrides.credentialVersion ?? 1,
+          source: { type: 'integration' as const },
+        };
+      }
+      return {
+        status: 'available' as const,
+        token: 'project-token',
+        instanceUrl: overrides.instanceUrl ?? instanceUrl,
+        glabIsOAuth2: false,
+        integrationId,
+        credentialId,
+        credentialVersion: overrides.credentialVersion ?? 1,
+        source: { type: 'project' as const, projectId: String(projectId) },
+      };
+    }),
+    ...(overrides.hasProjectCredentialCandidates
+      ? { hasProjectCredentialCandidates: overrides.hasProjectCredentialCandidates }
+      : {}),
+  };
+  const lookupService = {
+    findGitLabIntegration: vi.fn(),
+    findAuthorizedGitLabIntegrations: vi.fn().mockResolvedValue({
+      success: true,
+      integrations: [
+        {
+          integrationId,
+          integrationType: 'oauth',
+          accountId: '42',
+          accountLogin: 'octocat',
+          metadata: { gitlab_instance_url: overrides.instanceUrl ?? instanceUrl },
+        },
+      ],
+    }),
+  };
+  return {
+    dependencies: {
+      lookupService,
+      credentialResolver,
+      ...(overrides.projectLookupTimeoutMs !== undefined
+        ? { projectLookupTimeoutMs: overrides.projectLookupTimeoutMs }
+        : {}),
+      ...(overrides.projectIdCache ? { projectIdCache: overrides.projectIdCache } : {}),
+    },
+    setProjectId: (id: number) => {
+      projectId = id;
+    },
+  };
+}
+
+function projectIdentityResponse(id: number): Response {
+  return new Response(JSON.stringify({ id }), {
+    status: 200,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+afterEach(() => {
+  clearGitLabProjectIdCache();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 describe('resolveGitLabRuntimeToken one-way credentials', () => {
   it('resolves an OAuth integration through the unified resolver and fences only its stable ID', async () => {
-    const integrationId = '123e4567-e89b-12d3-a456-426614174011';
+    const integrationId = 'test-integration-id';
     const credentialResolver = {
       resolveCredential: vi.fn().mockResolvedValue({
         status: 'available',
@@ -11,7 +108,7 @@ describe('resolveGitLabRuntimeToken one-way credentials', () => {
         instanceUrl: 'https://gitlab.example.com',
         glabIsOAuth2: true,
         integrationId,
-        credentialId: '123e4567-e89b-12d3-a456-426614174012',
+        credentialId: 'test-credential-id',
         credentialVersion: 4,
         source: { type: 'integration' },
       }),
@@ -38,8 +135,254 @@ describe('resolveGitLabRuntimeToken one-way credentials', () => {
       integrationId,
       source: {
         type: 'integration',
-        credentialId: '123e4567-e89b-12d3-a456-426614174012',
+        credentialId: 'test-credential-id',
       },
     });
+  });
+});
+
+describe('resolveGitLabRuntimeToken GitLab project-ID caching', () => {
+  it('reuses a cached positive project ID instead of fetching again', async () => {
+    const fetchMock = vi.fn(async () => projectIdentityResponse(4242));
+    vi.stubGlobal('fetch', fetchMock);
+    const { dependencies } = createCodeReviewDependencies();
+
+    const first = await resolveGitLabRuntimeToken(
+      { userId: 'user-1', repositoryUrl, createdOnPlatform: 'code-review' },
+      dependencies
+    );
+    const second = await resolveGitLabRuntimeToken(
+      { userId: 'user-1', repositoryUrl, createdOnPlatform: 'code-review' },
+      dependencies
+    );
+
+    expect(first).toMatchObject({ success: true, source: { type: 'project', projectId: 4242 } });
+    expect(second).toEqual(first);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('passes an AbortSignal timeout to the project lookup request', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(projectIdentityResponse(4242));
+    vi.stubGlobal('fetch', fetchMock);
+    const { dependencies } = createCodeReviewDependencies({ projectLookupTimeoutMs: 250 });
+
+    await resolveGitLabRuntimeToken(
+      { userId: 'user-1', repositoryUrl, createdOnPlatform: 'code-review' },
+      dependencies
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const init = fetchMock.mock.calls[0]?.[1] as RequestInit | undefined;
+    expect(init?.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it('fails closed on lookup timeout or error without caching the failure', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockRejectedValueOnce(Object.assign(new Error('timed out'), { name: 'TimeoutError' }))
+      .mockResolvedValueOnce(projectIdentityResponse(4242));
+    vi.stubGlobal('fetch', fetchMock);
+    const { dependencies } = createCodeReviewDependencies();
+
+    await expect(
+      resolveGitLabRuntimeToken(
+        { userId: 'user-1', repositoryUrl, createdOnPlatform: 'code-review' },
+        dependencies
+      )
+    ).resolves.toEqual({ success: false, reason: 'project_lookup_failed' });
+
+    await expect(
+      resolveGitLabRuntimeToken(
+        { userId: 'user-1', repositoryUrl, createdOnPlatform: 'code-review' },
+        dependencies
+      )
+    ).resolves.toMatchObject({ success: true, source: { type: 'project', projectId: 4242 } });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not cache non-positive or failed lookup results', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(projectIdentityResponse(4242));
+    vi.stubGlobal('fetch', fetchMock);
+    const { dependencies } = createCodeReviewDependencies();
+
+    await expect(
+      resolveGitLabRuntimeToken(
+        { userId: 'user-1', repositoryUrl, createdOnPlatform: 'code-review' },
+        dependencies
+      )
+    ).resolves.toEqual({ success: false, reason: 'project_lookup_failed' });
+    await expect(
+      resolveGitLabRuntimeToken(
+        { userId: 'user-1', repositoryUrl, createdOnPlatform: 'code-review' },
+        dependencies
+      )
+    ).resolves.toMatchObject({ success: true, source: { type: 'project', projectId: 4242 } });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('isolates cache entries by credential version', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(projectIdentityResponse(100))
+      .mockResolvedValueOnce(projectIdentityResponse(200));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const versionOne = createCodeReviewDependencies({ credentialVersion: 1 });
+    const versionTwo = createCodeReviewDependencies({ credentialVersion: 2 });
+
+    await expect(
+      resolveGitLabRuntimeToken(
+        { userId: 'user-1', repositoryUrl, createdOnPlatform: 'code-review' },
+        versionOne.dependencies
+      )
+    ).resolves.toMatchObject({ source: { type: 'project', projectId: 100 } });
+    await expect(
+      resolveGitLabRuntimeToken(
+        { userId: 'user-1', repositoryUrl, createdOnPlatform: 'code-review' },
+        versionTwo.dependencies
+      )
+    ).resolves.toMatchObject({ source: { type: 'project', projectId: 200 } });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('isolates cache entries by instance URL', async () => {
+    const otherInstanceUrl = 'https://gitlab.other.example.test';
+    const otherRepositoryUrl = `${otherInstanceUrl}/group/project.git`;
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(projectIdentityResponse(100))
+      .mockResolvedValueOnce(projectIdentityResponse(200));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const primary = createCodeReviewDependencies({ instanceUrl });
+    const secondary = createCodeReviewDependencies({ instanceUrl: otherInstanceUrl });
+
+    await expect(
+      resolveGitLabRuntimeToken(
+        { userId: 'user-1', repositoryUrl, createdOnPlatform: 'code-review' },
+        primary.dependencies
+      )
+    ).resolves.toMatchObject({
+      success: true,
+      instanceUrl,
+      source: { type: 'project', projectId: 100 },
+    });
+    await expect(
+      resolveGitLabRuntimeToken(
+        { userId: 'user-1', repositoryUrl: otherRepositoryUrl, createdOnPlatform: 'code-review' },
+        secondary.dependencies
+      )
+    ).resolves.toMatchObject({
+      success: true,
+      instanceUrl: otherInstanceUrl,
+      source: { type: 'project', projectId: 200 },
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('expires entries by insertion TTL without extending expiry on hits', () => {
+    let now = 0;
+    const cache = createGitLabProjectIdCache({ ttlMs: 1000, now: () => now });
+    cache.set('key', 42, integrationId);
+    now = 400;
+    expect(cache.get('key')).toBe(42);
+    now = 999;
+    expect(cache.get('key')).toBe(42);
+    now = 1000;
+    expect(cache.get('key')).toBeUndefined();
+    expect(cache.size()).toBe(0);
+  });
+
+  it('evicts least-recently-used entries at maxEntries and ignores non-positive values', () => {
+    const cache = createGitLabProjectIdCache({ maxEntries: 2 });
+    cache.set('a', 1, 'i1');
+    cache.set('b', 2, 'i1');
+    expect(cache.get('a')).toBe(1);
+    cache.set('c', 3, 'i1');
+    expect(cache.get('b')).toBeUndefined();
+    expect(cache.get('a')).toBe(1);
+    expect(cache.get('c')).toBe(3);
+    cache.set('d', 0, 'i1');
+    cache.set('e', -5, 'i1');
+    expect(cache.size()).toBe(2);
+  });
+
+  it('invalidates entries by integration and clears all entries', () => {
+    const cache = createGitLabProjectIdCache();
+    cache.set('a', 1, 'i1');
+    cache.set('b', 2, 'i2');
+    cache.invalidateIntegration('i1');
+    expect(cache.get('a')).toBeUndefined();
+    expect(cache.get('b')).toBe(2);
+    cache.clear();
+    expect(cache.size()).toBe(0);
+  });
+
+  it('invalidates cached project IDs when project candidates disappear', async () => {
+    const fetchMock = vi.fn(async () => projectIdentityResponse(4242));
+    vi.stubGlobal('fetch', fetchMock);
+    let hasCandidates = true;
+    const { dependencies } = createCodeReviewDependencies({
+      hasProjectCredentialCandidates: vi.fn(async () => hasCandidates),
+    });
+    const params = { userId: 'user-1', repositoryUrl, createdOnPlatform: 'code-review' };
+
+    await resolveGitLabRuntimeToken(params, dependencies);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    hasCandidates = false;
+    await expect(resolveGitLabRuntimeToken(params, dependencies)).resolves.toEqual({
+      success: false,
+      reason: 'no_project_token',
+    });
+
+    hasCandidates = true;
+    await expect(resolveGitLabRuntimeToken(params, dependencies)).resolves.toMatchObject({
+      success: true,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates cached project IDs when the integration credential requires reconnection', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(projectIdentityResponse(4242));
+    vi.stubGlobal('fetch', fetchMock);
+    const cache = createGitLabProjectIdCache();
+    let integrationStatus: 'available' | 'reconnect_required' = 'available';
+    const { dependencies } = createCodeReviewDependencies({
+      projectIdCache: cache,
+      getIntegrationStatus: () => integrationStatus,
+    });
+    const params = { userId: 'user-1', repositoryUrl, createdOnPlatform: 'code-review' };
+
+    await resolveGitLabRuntimeToken(params, dependencies);
+    expect(cache.size()).toBe(1);
+
+    integrationStatus = 'reconnect_required';
+    await expect(resolveGitLabRuntimeToken(params, dependencies)).resolves.toEqual({
+      success: false,
+      reason: 'no_token',
+    });
+    expect(cache.size()).toBe(0);
+  });
+
+  it('invalidates the default cache through the exported integration invalidator', async () => {
+    const fetchMock = vi.fn(async () => projectIdentityResponse(4242));
+    vi.stubGlobal('fetch', fetchMock);
+    const { dependencies } = createCodeReviewDependencies();
+    const params = { userId: 'user-1', repositoryUrl, createdOnPlatform: 'code-review' };
+
+    await resolveGitLabRuntimeToken(params, dependencies);
+    await resolveGitLabRuntimeToken(params, dependencies);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    invalidateGitLabProjectIdCacheForIntegration(integrationId);
+    await expect(resolveGitLabRuntimeToken(params, dependencies)).resolves.toMatchObject({
+      success: true,
+      source: { type: 'project', projectId: 4242 },
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });

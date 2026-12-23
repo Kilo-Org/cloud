@@ -65,7 +65,6 @@
     "@useblacksmith/vitest": "catalog:",
     "@vitest/coverage-v8": "catalog:vitest5",
     "@wxt-dev/module-react": "1.2.2",
-    "geckodriver": "^6.1.0",
     "jsdom": "29.1.1",
     "selenium-webdriver": "^4.45.0",
     "tailwindcss": "4.3.1",

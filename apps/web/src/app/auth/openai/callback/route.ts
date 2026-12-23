@@ -13,6 +13,7 @@ import { browserSessionResponse } from '@kilocode/web-shared/lib/uts-bff/browser
 import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 import { withAfterSignInAttributionProof } from '@/lib/auth/after-sign-in-attribution-proof-response';
 import { handleStandaloneOpenAiConnectCallback } from '@/lib/auth/openai/connect-callback';
+import { openAiChatGptByokPath, openAiChatGptConnectErrorUrl } from '@/lib/auth/openai/connect';
 import { isMatchingStandaloneOpenAiConnectCallback } from '@/lib/auth/openai/connect-oauth';
 import { UTS_OPENAI_WEB_CONNECT_CALLBACK_PARAMS } from '@kilocode/uts-contracts';
 import { NextRequest, NextResponse } from 'next/server';
@@ -100,7 +101,7 @@ async function scopedCallback(request: NextRequest): Promise<Response> {
         const headers = new Headers(response.headers);
         headers.set(
           'location',
-          `${attempt.returnPath}?openai_error=${DEFAULT_CALLBACK_FAILURE_CODE}`
+          openAiChatGptConnectErrorUrl(attempt.returnPath, DEFAULT_CALLBACK_FAILURE_CODE)
         );
         return new Response(response.body, {
           status: response.status,
@@ -119,10 +120,9 @@ async function redirectToByok(request: NextRequest, errorCode: string): Promise<
   // where NextAuth has not consumed it.
   const organizationId = (await getAccountLinkingSession())?.organizationId;
   const redirectUrl = new URL(
-    organizationId ? `/organizations/${organizationId}/byok` : '/byok',
+    openAiChatGptConnectErrorUrl(openAiChatGptByokPath(organizationId), errorCode),
     request.nextUrl.origin
   );
-  redirectUrl.searchParams.set('openai_error', errorCode);
   return NextResponse.redirect(redirectUrl);
 }
 

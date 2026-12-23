@@ -33,6 +33,10 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store', () => ({
     kiloUserId,
     organizationId: null,
   })),
+  openAiChatGptSharedServicesOwner: jest.fn((organizationId: string) => ({
+    organizationId,
+    scope: 'shared_services',
+  })),
   saveOpenAiChatGptConnection: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/eligibility', () => ({
@@ -50,8 +54,78 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/eligibility';
 import {
   assertOpenAiOrganizationConnectAuthorized,
+  buildOpenAiAccountInfo,
+  openAiChatGptConnectFailureUrl,
+  openAiChatGptConnectOwner,
+  openAiChatGptConnectRequiredRoles,
   probeAndMarkOpenAiChatGptEligibility,
 } from './chatgpt-connection';
+import {
+  isOpenAiChatGptByokReturnPath,
+  openAiChatGptByokPath,
+  openAiChatGptConnectErrorUrl,
+} from './connect';
+import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants';
+import { OPENAI_ISSUER } from '@kilocode/web-shared/lib/auth/openai/config';
+
+describe('ChatGPT connect contracts', () => {
+  it('builds issuer-qualified OpenAI account info with email fallbacks', () => {
+    expect(
+      buildOpenAiAccountInfo({
+        id: 'subject-1',
+        email: 'person@example.com',
+        name: '',
+        image: null,
+      })
+    ).toEqual({
+      google_user_email: 'person@example.com',
+      google_user_name: 'person',
+      google_user_image_url: '',
+      hosted_domain: hosted_domain_specials.openai,
+      provider: 'openai',
+      provider_account_id: `${OPENAI_ISSUER}#subject-1`,
+      display_name: null,
+    });
+  });
+
+  it('maps shared-services scope to owner/admin roles and keeps member connects unscoped', () => {
+    expect(openAiChatGptConnectRequiredRoles('shared_services')).toEqual(['owner', 'admin']);
+    expect(openAiChatGptConnectRequiredRoles(undefined)).toBeUndefined();
+  });
+
+  it('derives connect owners from the signed session scope', () => {
+    expect(openAiChatGptConnectOwner({ kiloUserId: 'user-1' })).toEqual({
+      kiloUserId: 'user-1',
+      organizationId: null,
+    });
+    expect(openAiChatGptConnectOwner({ kiloUserId: 'user-1', organizationId: 'org-1' })).toEqual({
+      kiloUserId: 'user-1',
+      organizationId: 'org-1',
+    });
+    expect(
+      openAiChatGptConnectOwner({
+        kiloUserId: 'user-1',
+        organizationId: 'org-1',
+        chatGptScope: 'shared_services',
+      })
+    ).toEqual({ organizationId: 'org-1', scope: 'shared_services' });
+  });
+
+  it('builds and validates canonical BYOK return paths and error URLs', () => {
+    expect(openAiChatGptByokPath(undefined)).toBe('/byok');
+    expect(openAiChatGptByokPath('org-1')).toBe('/organizations/org-1/byok');
+    expect(isOpenAiChatGptByokReturnPath('/byok')).toBe(true);
+    expect(isOpenAiChatGptByokReturnPath('/organizations/org-1/byok')).toBe(true);
+    expect(isOpenAiChatGptByokReturnPath('/profile')).toBe(false);
+    expect(isOpenAiChatGptByokReturnPath('/organizations/org-1/byok?openai_error=x')).toBe(false);
+    expect(openAiChatGptConnectErrorUrl('/byok', 'LINKING-FAILED')).toBe(
+      '/byok?openai_error=LINKING-FAILED'
+    );
+    expect(openAiChatGptConnectFailureUrl('org-1', 'LINKING-FAILED')).toBe(
+      '/organizations/org-1/byok?openai_error=LINKING-FAILED'
+    );
+  });
+});
 
 type Role = (typeof ORGANIZATION_PARENT_ACCESS_ROLES)[number] | 'member';
 type UserRow = { id: string; blocked_reason: string | null; blocked_at: string | null };

@@ -27,6 +27,7 @@ import {
   type OpenAiVerifiedProfile,
   type ParsedOpenAiProfile,
 } from './chatgpt-connection';
+import { isOpenAiChatGptByokReturnPath } from './connect';
 
 const DISCOVERY_TTL_MS = 60 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 10_000;
@@ -81,12 +82,7 @@ export const standaloneOpenAiConnectFactsSchema = z.strictObject({
       'Invalid OpenAI connect redirect URI'
     )
     .optional(),
-  returnPath: z
-    .string()
-    .refine(
-      value => value === '/byok' || /^\/organizations\/[A-Za-z0-9_-]+\/byok$/.test(value),
-      'Invalid ChatGPT BYOK return path'
-    ),
+  returnPath: z.string().refine(isOpenAiChatGptByokReturnPath, 'Invalid ChatGPT BYOK return path'),
   openAiLink: openAiConnectIntentSchema,
 });
 

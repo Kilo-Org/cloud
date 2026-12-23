@@ -385,6 +385,7 @@ export {
   isStalePastAlarm,
   shouldReplaceAlarm,
   scheduleAlarmAt,
+  replaceAlarmAt,
 } from './durable-object-alarm.js';
 export type { AlarmStorage } from './durable-object-alarm.js';
 

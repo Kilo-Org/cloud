@@ -1,7 +1,22 @@
+import { fileURLToPath } from 'node:url';
 import { cloudflareTest } from '@cloudflare/vitest-plugin';
 import { defineConfig } from 'vitest/config';
 import { pgCjsDependenciesPlugin } from './test/helpers/pg-cjs-plugin.js';
 import { FAKE_DOWNLOADED_RUNTIME_ENV } from './test/integration/helpers/fake-runtime-env.js';
+
+// `test/test-worker.ts` loads the uts-feed Worker's own `FeedReader` source by
+// relative path so the integration suite binds the real feed entrypoint. That
+// source resolves its workspace dependencies from `services/uts-feed/node_modules`,
+// which a `cloud-agent-next...` install does not link, so map the workspace
+// packages its module graph imports to their sources.
+const utsFeedWorkspaceAliases = [
+  ['@kilocode/sts-contracts', '../../packages/sts-contracts/src/index.ts'],
+  ['@kilocode/uts-contracts', '../../packages/uts-contracts/src/index.ts'],
+  ['@kilocode/verify', '../../packages/verify/src/index.ts'],
+].map(([name, relative]) => ({
+  find: new RegExp(`^${name}$`),
+  replacement: fileURLToPath(new URL(relative, import.meta.url).href),
+}));
 
 /**
  * An auxiliary Worker behind a real service binding. It throws the same typed
@@ -47,6 +62,9 @@ const GIT_COMMIT_SIGNER_STUB = `
 // Integration tests - run in Cloudflare Workers runtime via Miniflare
 // Use cloudflare:test utilities: env, runInDurableObject, createMessageBatch, etc.
 export default defineConfig({
+  resolve: {
+    alias: utsFeedWorkspaceAliases,
+  },
   plugins: [
     pgCjsDependenciesPlugin(),
     cloudflareTest({

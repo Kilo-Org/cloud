@@ -260,6 +260,7 @@ import type { AuditDetail, SpendAlertRuleKind } from '@kilocode/app-shared/organ
 import type { AnyPgColumn as DrizzleAnyPgColumn } from 'drizzle-orm/pg-core';
 import { INSTANCE_TYPE_VALUES } from '@kilocode/kiloclaw-instance-tiers';
 import { EXPORT_MESSAGE_OPERATION, type ExportMessageOperation } from './user-data-export-contract';
+import { GONE_OR_DELETING_BLOCK_REASON_PREFIXES } from './user-soft-delete-reasons';
 
 /**
  * Generates a complete check constraint for an enum column.
@@ -279,6 +280,15 @@ function enumValueSql(value: string) {
 
 function enumValuesSql(enumObj: Record<string, string>) {
   return sql.join(Object.values(enumObj).map(enumValueSql), sql.raw(', '));
+}
+
+function goneOrDeletingBlockedReasonIndexSql(column: DrizzleAnyPgColumn) {
+  return sql`(${sql.join(
+    GONE_OR_DELETING_BLOCK_REASON_PREFIXES.map(
+      prefix => sql`${column} LIKE ${sql.raw(`'${prefix}%'`)}`
+    ),
+    sql` OR `
+  )})`;
 }
 
 export function enumCheck<T extends Record<string, string>>(
@@ -791,6 +801,28 @@ export const kilocode_users = pgTable(
       .concurrently(),
     index('IDX_kilocode_users_email_domain').on(table.email_domain),
     index('IDX_kilocode_users_stripe_customer_id').on(table.stripe_customer_id).concurrently(),
+    index('IDX_kilocode_users_missing_normalized_email')
+      .on(table.id)
+      .concurrently()
+      .where(
+        sql`${table.normalized_email} IS NULL AND (${table.blocked_reason} IS NULL OR NOT ${goneOrDeletingBlockedReasonIndexSql(table.blocked_reason)})`
+      ),
+    index('IDX_kilocode_users_missing_email_domain')
+      .on(table.id)
+      .concurrently()
+      .where(
+        sql`${table.email_domain} IS NULL AND (${table.blocked_reason} IS NULL OR NOT ${goneOrDeletingBlockedReasonIndexSql(table.blocked_reason)})`
+      ),
+    index('IDX_kilocode_users_missing_blocked_at')
+      .on(table.id)
+      .concurrently()
+      .where(
+        sql`${table.blocked_reason} IS NOT NULL AND ${table.blocked_at} IS NULL AND NOT ${goneOrDeletingBlockedReasonIndexSql(table.blocked_reason)}`
+      ),
+    index('IDX_kilocode_users_missing_blocked_user_pepper')
+      .on(table.id)
+      .concurrently()
+      .where(sql`${table.blocked_reason} IS NOT NULL AND ${table.api_token_pepper} IS NULL`),
   ]
 );
 

@@ -141,6 +141,7 @@ export async function grantConsent(
     session_active?: boolean;
     client_active?: boolean;
     existing_consent_id?: string | null;
+    existing_requires_review?: boolean | null;
     recent?: boolean | null;
     passkey?: boolean | null;
   }>(sql`
@@ -165,18 +166,18 @@ export async function grantConsent(
         AND ${thirdPartyClients.status} = 'active'
       FOR SHARE
     ),
-    -- Materialized so the shared row lock is taken in this CTE rather than inlined into the
-    -- scalar subquery the outer SELECT uses to read the consent id.
+    -- Materialized so the row lock is taken in this CTE rather than inlined into the
+    -- scalar subquery. Reads any active row on the unique key (including requires_review)
+    -- so review-required approvals enforce Tier B and update the active row in place without
+    -- tripping third_party_consents_active_resources_key (23505).
     existing_consent AS MATERIALIZED (
-      SELECT id FROM ${thirdPartyConsents}
-      WHERE NOT ${requiresReview}::boolean
-        AND NOT requires_review
-        AND account_id = ${session.accountId} AND client_id = ${clientId}
+      SELECT id, requires_review FROM ${thirdPartyConsents}
+      WHERE account_id = ${session.accountId} AND client_id = ${clientId}
         AND org_id IS NOT DISTINCT FROM ${orgId}::uuid AND scopes = ${sql.param(scopes)}::text[]
         AND selected_sso_activation IS NOT DISTINCT FROM ${selectedSso?.activation ?? null}::uuid
         AND service_account_id IS NOT DISTINCT FROM ${serviceAccountId}
         AND resources IS NOT DISTINCT FROM ${sql.param(resources)}::text[]
-        AND status = 'active' FOR SHARE
+        AND status = 'active' FOR UPDATE
     ),
     gate AS (
       SELECT
@@ -202,15 +203,19 @@ export async function grantConsent(
       EXISTS (SELECT 1 FROM live_session) AS session_active,
       EXISTS (SELECT 1 FROM live_client) AS client_active,
       (SELECT id FROM existing_consent LIMIT 1) AS existing_consent_id,
+      (SELECT requires_review FROM existing_consent LIMIT 1) AS existing_requires_review,
       (SELECT recent FROM gate) AS recent,
       (SELECT passkey FROM gate) AS passkey
   `);
   if (rows[0]?.session_active !== true) return { outcome: 'no_session' };
   if (rows[0]?.client_active !== true) return { outcome: 'unknown_client' };
-  if (!requiresReview && typeof rows[0]?.existing_consent_id === 'string') {
+  const existingConsentId =
+    typeof rows[0]?.existing_consent_id === 'string' ? rows[0].existing_consent_id : null;
+  const existingRequiresReview = rows[0]?.existing_requires_review === true;
+  if (!requiresReview && !existingRequiresReview && existingConsentId !== null) {
     return {
       outcome: 'granted',
-      consentId: rows[0].existing_consent_id,
+      consentId: existingConsentId,
       ...(selectedSso && { selectedSso }),
     };
   }
@@ -233,27 +238,45 @@ export async function grantConsent(
     return { outcome: 'gate_required' };
   }
 
-  const consentId = crypto.randomUUID();
-  const gatePass = await tx.execute<{ id?: unknown }>(sql`
-    WITH pass AS (
-      INSERT INTO ${gatePasses} (
-        account_id, browser_session_id, tier, action, satisfied_by, expires_at, status, consumed_at
-      ) VALUES (
-        ${session.accountId}, ${session.id}, 'b', 'third_party_approve',
-        ${sql.param(checks)}::uts.gate_check[], now() + ${recentSignInInterval}, 'consumed', now()
-      ) RETURNING id
-    )
-    INSERT INTO ${thirdPartyConsents} (
-      id, account_id, client_id, org_id, scopes, gate_pass_id, selected_sso_activation,
-      service_account_id, resources, requires_review
-    )
-    SELECT ${consentId}::uuid, ${session.accountId}::text, ${clientId}::text,
-      ${orgId}::uuid, ${sql.param(scopes)}::text[], pass.id,
-      ${selectedSso?.activation ?? null}::uuid, ${serviceAccountId}::text,
-      ${sql.param(resources)}::text[], ${requiresReview}::boolean
-    FROM pass
-    RETURNING gate_pass_id AS id
-  `);
+  const consentId = existingConsentId ?? crypto.randomUUID();
+  const gatePass =
+    existingConsentId !== null
+      ? await tx.execute<{ id?: unknown }>(sql`
+          WITH pass AS (
+            INSERT INTO ${gatePasses} (
+              account_id, browser_session_id, tier, action, satisfied_by, expires_at, status, consumed_at
+            ) VALUES (
+              ${session.accountId}, ${session.id}, 'b', 'third_party_approve',
+              ${sql.param(checks)}::uts.gate_check[], now() + ${recentSignInInterval}, 'consumed', now()
+            ) RETURNING id
+          )
+          UPDATE ${thirdPartyConsents}
+          SET gate_pass_id = pass.id, requires_review = ${requiresReview}::boolean
+          FROM pass
+          WHERE ${thirdPartyConsents.id} = ${existingConsentId}::uuid
+            AND ${thirdPartyConsents.status} = 'active'
+          RETURNING gate_pass_id AS id
+        `)
+      : await tx.execute<{ id?: unknown }>(sql`
+          WITH pass AS (
+            INSERT INTO ${gatePasses} (
+              account_id, browser_session_id, tier, action, satisfied_by, expires_at, status, consumed_at
+            ) VALUES (
+              ${session.accountId}, ${session.id}, 'b', 'third_party_approve',
+              ${sql.param(checks)}::uts.gate_check[], now() + ${recentSignInInterval}, 'consumed', now()
+            ) RETURNING id
+          )
+          INSERT INTO ${thirdPartyConsents} (
+            id, account_id, client_id, org_id, scopes, gate_pass_id, selected_sso_activation,
+            service_account_id, resources, requires_review
+          )
+          SELECT ${consentId}::uuid, ${session.accountId}::text, ${clientId}::text,
+            ${orgId}::uuid, ${sql.param(scopes)}::text[], pass.id,
+            ${selectedSso?.activation ?? null}::uuid, ${serviceAccountId}::text,
+            ${sql.param(resources)}::text[], ${requiresReview}::boolean
+          FROM pass
+          RETURNING gate_pass_id AS id
+        `);
   const passId: unknown = gatePass.rows[0]?.id;
   if (typeof passId !== 'string') throw new Error('consent gate insert returned no ID');
   const clientRef = await auditClientId(clientId);

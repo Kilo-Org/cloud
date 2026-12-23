@@ -260,15 +260,6 @@ async function coreImport(
   const live = authority.authority;
   const domain = mailboxDomain(email);
   const matchingSso = hasSsoIdentity(request);
-  if (
-    identities.some(
-      identity =>
-        identity.provider === 'email' &&
-        (identity.provider_subject !== email || identity.verified_email !== email)
-    )
-  ) {
-    return unverified;
-  }
   if (bulk) {
     if (sso !== null && !matchingSso) return ssoMismatch;
     if (!identities.some(identity => identity.verified_email === email)) {
@@ -328,6 +319,15 @@ async function coreImport(
       (identities.length === 0 && passkeys.length === 0)
     )
       return recovery;
+  }
+  if (
+    identities.some(
+      identity =>
+        identity.provider === 'email' &&
+        (identity.provider_subject !== email || identity.verified_email !== email)
+    )
+  ) {
+    return unverified;
   }
   const known = state.known.map(row => ({
     ...row,

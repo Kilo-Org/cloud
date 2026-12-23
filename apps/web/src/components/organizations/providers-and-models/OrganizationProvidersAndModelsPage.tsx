@@ -39,10 +39,7 @@ import { modelSelectionFromSettings } from '@kilocode/app-shared/organizations/m
 import { usePreferredModels } from '@/components/shared/usePreferredModels';
 import { CustomRoutersCard } from '@/components/auto-routing/CustomRoutersCard';
 import { AutoRoutingModeCard } from '@/components/auto-routing/AutoRoutingModeCard';
-import {
-  modelRetainsPrompts,
-  modelTrains,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/model-data-policy';
+import { getOfferingDataPolicy } from '@/components/organizations/providers-and-models/offeringDataPolicy';
 import { getOfferingPricing } from '@/components/organizations/providers-and-models/offeringPricing';
 import {
   KILO_BYOK_ONLY_OFFERING_DESCRIPTION,
@@ -344,9 +341,7 @@ function EnterpriseModelAccess({
         providerSlug,
         providerDisplayName: provider.displayName,
         providerIcon: provider.icon,
-        trains: modelTrains(model, provider.dataPolicy.training),
-        retainsPrompts: modelRetainsPrompts(model, provider.dataPolicy.retainsPrompts),
-        safetyRetention: model.endpoint.data_policy?.safetyRetention === true,
+        ...getOfferingDataPolicy(provider, model),
         byokOnly: provider.byokOnly || kiloByokOnly,
         openRouterRequired: model.endpoint.openrouter_required === true,
         ...(kiloByokOnly && { byokOnlyDescription: KILO_BYOK_ONLY_OFFERING_DESCRIPTION }),
@@ -384,13 +379,11 @@ function EnterpriseModelAccess({
         if (!model.endpoint) continue;
         const modelId = normalizeModelId(model.slug);
         const current = map.get(modelId);
+        const policy = getOfferingDataPolicy(provider, model);
         map.set(modelId, {
-          trains: current?.trains || modelTrains(model, provider.dataPolicy.training),
-          retainsPrompts:
-            current?.retainsPrompts ||
-            modelRetainsPrompts(model, provider.dataPolicy.retainsPrompts),
-          safetyRetention:
-            current?.safetyRetention || model.endpoint.data_policy?.safetyRetention === true,
+          trains: current?.trains || policy.trains,
+          retainsPrompts: current?.retainsPrompts || policy.retainsPrompts,
+          safetyRetention: current?.safetyRetention || policy.safetyRetention,
           openRouterRequired:
             (current?.openRouterRequired ?? true) && model.endpoint.openrouter_required === true,
         });
@@ -500,9 +493,7 @@ function EnterpriseModelAccess({
         openRouterRequired: model.endpoint.openrouter_required === true,
         inferenceRegions: model.endpoint.vercel_inference_regions ?? [],
         ...getOfferingPricing(model.endpoint.pricing, model.output_modalities),
-        trains: modelTrains(model, provider.dataPolicy.training),
-        retainsPrompts: modelRetainsPrompts(model, provider.dataPolicy.retainsPrompts),
-        safetyRetention: model.endpoint.data_policy?.safetyRetention === true,
+        ...getOfferingDataPolicy(provider, model),
       });
     }
 

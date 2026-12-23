@@ -42,7 +42,12 @@ function PolicyFilterSelect({
         if (option) onChange(option.value);
       }}
     >
-      <SelectTrigger size="sm" title={title} className="gap-1.5">
+      <SelectTrigger
+        size="sm"
+        aria-label={`${label}: ${policyFilterOptions.find(option => option.value === value)?.label}`}
+        title={title}
+        className="gap-1.5"
+      >
         <span className="text-muted-foreground">{label}:</span>
         <SelectValue />
       </SelectTrigger>

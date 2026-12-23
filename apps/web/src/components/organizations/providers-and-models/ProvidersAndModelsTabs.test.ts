@@ -413,6 +413,13 @@ describe('providers and models tabs', () => {
     });
   });
 
+  it('reports no protections for routers that pick a provider per request', () => {
+    const [row] = buildProviderRows([
+      { ...defaultProviders[0], slug: 'virtual', displayName: 'Virtual' },
+    ] as never);
+    expect(row).toMatchObject({ trains: true, retainsPrompts: true, safetyRetention: false });
+  });
+
   it('does not show safety-only retention as ZDR', () => {
     const model = defaultProviders[0].models[0];
     const [row] = buildProviderRows([

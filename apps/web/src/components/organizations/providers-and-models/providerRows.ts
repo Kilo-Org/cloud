@@ -1,13 +1,10 @@
 import type { NormalizedProvider } from '@kilocode/db/schema-types';
-import {
-  modelRetainsPrompts,
-  modelTrains,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/model-data-policy';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import {
   NO_KILO_BYOK_ONLY_OFFERINGS,
   type IsKiloByokOnlyOffering,
 } from './kilo-byok-only-offerings';
+import { getOfferingDataPolicy } from './offeringDataPolicy';
 import type { ProviderRow } from './providersAndModels.types';
 
 export function buildProviderRows(
@@ -21,17 +18,16 @@ export function buildProviderRows(
     if (!models.length) continue;
 
     const providerSlug = normalizeSlug ? normalizeSlug(provider.slug) : provider.slug;
+    const policies = models.map(model => getOfferingDataPolicy(provider, model));
     // A protection applies provider-wide only when every listed offering has it.
     rows.push({
       providerSlug,
       providerDisplayName: provider.displayName,
       providerIcon: provider.icon,
       modelCount: models.length,
-      trains: models.some(model => modelTrains(model, provider.dataPolicy.training)),
-      retainsPrompts: models.some(model =>
-        modelRetainsPrompts(model, provider.dataPolicy.retainsPrompts)
-      ),
-      safetyRetention: models.some(model => model.endpoint?.data_policy?.safetyRetention === true),
+      trains: policies.some(policy => policy.trains),
+      retainsPrompts: policies.some(policy => policy.retainsPrompts),
+      safetyRetention: policies.some(policy => policy.safetyRetention),
       headquarters: provider.headquarters,
       datacenters: provider.datacenters,
       byokOnly: provider.byokOnly,

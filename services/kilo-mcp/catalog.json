@@ -19264,17 +19264,6 @@
     ],
     "searchBlob": "dolthub.verifyUpstream Verify that a DoltHub upstream repository (owner/repo) exists and is accessible. dolthub verifyupstream organizationid upstream organizationId upstream"
   },
-  "factory.uiAccess": {
-    "path": "factory.uiAccess",
-    "kind": "query",
-    "summary": "Check whether the signed-in platform admin has Factory access and can open Factory. API tokens cannot use Factory navigation.",
-    "inputSchema": {},
-    "tags": [
-      "factory",
-      "uiaccess"
-    ],
-    "searchBlob": "factory.uiAccess Check whether the signed-in platform admin has Factory access and can open Factory. API tokens cannot use Factory navigation. factory uiaccess"
-  },
   "feedback.submit": {
     "path": "feedback.submit",
     "kind": "mutation",
@@ -21290,6 +21279,17 @@
       "instanceurl"
     ],
     "searchBlob": "gitlab.validatePAT Test a GitLab personal access token to confirm it is valid and has the needed scopes. Use to check credentials before saving a GitLab connection. gitlab validatepat token instanceurl token instanceUrl"
+  },
+  "kfactory.uiAccess": {
+    "path": "kfactory.uiAccess",
+    "kind": "query",
+    "summary": "Check whether the signed-in platform admin has KFactory access and can open KFactory. API tokens cannot use KFactory navigation.",
+    "inputSchema": {},
+    "tags": [
+      "kfactory",
+      "uiaccess"
+    ],
+    "searchBlob": "kfactory.uiAccess Check whether the signed-in platform admin has KFactory access and can open KFactory. API tokens cannot use KFactory navigation. kfactory uiaccess"
   },
   "kiloChat.getToken": {
     "path": "kiloChat.getToken",

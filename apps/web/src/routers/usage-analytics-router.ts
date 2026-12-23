@@ -166,7 +166,7 @@ const MAX_USER_LABEL_LOOKUP_IDS = 1_000;
 
 const UserListInputSchema = z.object({
   organizationIds: z.array(z.uuid()).min(1).max(MAX_SCOPE_ORGANIZATION_IDS),
-  userIds: z.array(z.string()).max(MAX_USER_LABEL_LOOKUP_IDS),
+  userIds: z.array(z.string()).max(MAX_USER_LABEL_LOOKUP_IDS).optional(),
 });
 
 const UserListOutputSchema = z.object({
@@ -739,13 +739,18 @@ export const usageAnalyticsRouter = createTRPCRouter({
         const role = accessByOrg.get(orgId);
         return role === 'owner' || role === 'billing_manager';
       });
-      const allowedIds = canSeeAllMembers
-        ? input.userIds
-        : input.userIds.filter(id => id === ctx.user.id);
-
-      if (allowedIds.length === 0) return { users: [] };
-
       const visibility = orgUserLabelVisibility(organizationIds);
+
+      // Omitting `userIds` asks for an initial bounded preload of every visible
+      // member. Non-admin callers still only learn about themselves.
+      const allowedIds: string[] | undefined = canSeeAllMembers
+        ? input.userIds
+        : input.userIds === undefined
+          ? [ctx.user.id]
+          : input.userIds.filter(id => id === ctx.user.id);
+
+      if (allowedIds !== undefined && allowedIds.length === 0) return { users: [] };
+
       const rows = await readDb
         .select({
           id: kilocode_users.id,
@@ -753,7 +758,12 @@ export const usageAnalyticsRouter = createTRPCRouter({
           email: kilocode_users.google_user_email,
         })
         .from(kilocode_users)
-        .where(and(inArray(kilocode_users.id, allowedIds), visibility));
+        .where(
+          allowedIds === undefined
+            ? visibility
+            : and(inArray(kilocode_users.id, allowedIds), visibility)
+        )
+        .limit(MAX_USER_LABEL_LOOKUP_IDS);
 
       const usersById = new Map(
         rows.map(r => [
@@ -767,7 +777,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
       );
 
       // An alias can map to a different account. Self-only lookups must use the canonical ID.
-      const legacyLookups = allowedIds
+      const legacyLookups = (allowedIds ?? [])
         .filter(id => canSeeAllMembers && !usersById.has(id))
         .map(id => ({ id, parsed: parseLegacyOAuthUserId(id) }))
         .filter((lookup): lookup is { id: string; parsed: NonNullable<typeof lookup.parsed> } =>
@@ -815,6 +825,9 @@ export const usageAnalyticsRouter = createTRPCRouter({
         }
       }
 
+      if (allowedIds === undefined) {
+        return { users: Array.from(usersById.values()) };
+      }
       return {
         users: allowedIds.flatMap(id => {
           const user = usersById.get(id);

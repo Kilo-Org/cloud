@@ -1,5 +1,14 @@
 'use client';
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from 'react';
 import { useSearchParams } from 'next/navigation';
 import { skipToken, useQuery } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
@@ -54,6 +63,7 @@ import {
   useUsageSummary,
   useUsageTable,
   useUsageTimeseries,
+  type UsageCoverage,
   type UsageFilters,
   type ViewAs,
 } from './hooks';
@@ -138,6 +148,15 @@ type ActiveFilter = {
   direction: FilterDirection;
   value: string;
 };
+
+type ResolvedOrgUser = {
+  id: string;
+  name: string | null;
+  email: string | null;
+};
+
+const EMPTY_RESOLVED_USERS: ResolvedOrgUser[] = [];
+const EMPTY_USER_IDS: string[] = [];
 
 const METRIC_OPTIONS: MetricKey[] = [
   'cost',
@@ -458,200 +477,6 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
     ]
   );
 
-  const {
-    data: summary,
-    isLoading: summaryQueryLoading,
-    isError: summaryError,
-    error: summaryQueryError,
-    refetch: refetchSummary,
-  } = useUsageSummary({
-    ...commonArgs,
-    enabled: showDetailedUsage && !awaitingScopeOrgs,
-  });
-
-  const splitByDimension = groupBy !== 'none' ? groupBy : undefined;
-  const {
-    data: timeseries,
-    isLoading: timeseriesQueryLoading,
-    isError: timeseriesError,
-    error: timeseriesQueryError,
-    refetch: refetchTimeseries,
-  } = useUsageTimeseries({
-    ...commonArgs,
-    metric: chartMetric,
-    splitBy: splitByDimension,
-    enabled: showDetailedUsage && !awaitingScopeOrgs,
-  });
-
-  const {
-    data: featureBreakdown,
-    isLoading: featureBreakdownQueryLoading,
-    isError: featureBreakdownError,
-    error: featureBreakdownQueryError,
-    refetch: refetchFeatureBreakdown,
-  } = useUsageBreakdown({
-    ...commonArgs,
-    dimension: 'feature',
-    metric: 'cost',
-    limit: USAGE_BREAKDOWN_LIMITS.feature,
-    enabled: showDetailedUsage && !awaitingScopeOrgs,
-  });
-  const {
-    data: modelBreakdown,
-    isLoading: modelBreakdownQueryLoading,
-    isError: modelBreakdownError,
-    error: modelBreakdownQueryError,
-    refetch: refetchModelBreakdown,
-  } = useUsageBreakdown({
-    ...commonArgs,
-    dimension: 'model',
-    metric: 'cost',
-    limit: USAGE_BREAKDOWN_LIMITS.model,
-    enabled: showDetailedUsage && !awaitingScopeOrgs,
-  });
-  const {
-    data: projectBreakdown,
-    isLoading: projectBreakdownQueryLoading,
-    isError: projectBreakdownError,
-    error: projectBreakdownQueryError,
-    refetch: refetchProjectBreakdown,
-  } = useUsageBreakdown({
-    ...commonArgs,
-    dimension: 'project',
-    metric: 'cost',
-    limit: USAGE_BREAKDOWN_LIMITS.project,
-    enabled: showDetailedUsage && !awaitingScopeOrgs,
-  });
-  const {
-    data: userBreakdown,
-    isLoading: userBreakdownQueryLoading,
-    isError: userBreakdownError,
-    error: userBreakdownQueryError,
-    refetch: refetchUserBreakdown,
-  } = useUsageBreakdown({
-    ...commonArgs,
-    dimension: 'user',
-    metric: 'cost',
-    limit: USAGE_BREAKDOWN_LIMITS.user,
-    enabled: isOrgWideView && showDetailedUsage && !awaitingScopeOrgs,
-  });
-
-  const {
-    data: benchmarkCharges,
-    isLoading: benchmarkChargesQueryLoading,
-    isError: benchmarkChargesError,
-    refetch: refetchBenchmarkCharges,
-  } = useBenchmarkCharges({
-    ...commonArgs,
-    enabled: showDetailedUsage && !awaitingScopeOrgs,
-  });
-
-  const tableGroupBy = useMemo<Dimension[]>(() => (groupBy === 'none' ? [] : [groupBy]), [groupBy]);
-
-  // Auth, validation, and step-up failures are non-retryable; surface them
-  // without a misleading retry action.
-  const featureBreakdownRetryable = shouldRetryUsageQuery(0, featureBreakdownQueryError);
-  const modelBreakdownRetryable = shouldRetryUsageQuery(0, modelBreakdownQueryError);
-  const projectBreakdownRetryable = shouldRetryUsageQuery(0, projectBreakdownQueryError);
-  const userBreakdownRetryable = shouldRetryUsageQuery(0, userBreakdownQueryError);
-
-  const {
-    data: tableData,
-    isLoading: tableQueryLoading,
-    isError: tableError,
-    error: tableQueryError,
-    refetch: refetchTable,
-  } = useUsageTable({
-    ...commonArgs,
-    groupBy: tableGroupBy,
-    limit: USAGE_BREAKDOWN_LIMITS.table,
-    enabled: showDetailedUsage && !awaitingScopeOrgs,
-  });
-
-  const summaryRetryable = shouldRetryUsageQuery(0, summaryQueryError);
-  const timeseriesRetryable = shouldRetryUsageQuery(0, timeseriesQueryError);
-  const tableRetryable = shouldRetryUsageQuery(0, tableQueryError);
-
-  // The page-level error state renders only for fresh-load failures (a query
-  // with cached data keeps rendering after a failed background refetch). Offer
-  // Try again only when every blocking failure is transient; auth, validation,
-  // and step-up failures cannot be recovered by refetching.
-  const blockingQueryErrors: unknown[] = [];
-  if (summaryError && summary === undefined) blockingQueryErrors.push(summaryQueryError);
-  if (timeseriesError && timeseries === undefined) blockingQueryErrors.push(timeseriesQueryError);
-  if (featureBreakdownError && featureBreakdown === undefined) {
-    blockingQueryErrors.push(featureBreakdownQueryError);
-  }
-  if (modelBreakdownError && modelBreakdown === undefined) {
-    blockingQueryErrors.push(modelBreakdownQueryError);
-  }
-  if (projectBreakdownError && projectBreakdown === undefined) {
-    blockingQueryErrors.push(projectBreakdownQueryError);
-  }
-  if (isOrgWideView && userBreakdownError && userBreakdown === undefined) {
-    blockingQueryErrors.push(userBreakdownQueryError);
-  }
-  if (tableError && tableData === undefined) blockingQueryErrors.push(tableQueryError);
-  const usageDataRetryable =
-    blockingQueryErrors.length > 0 &&
-    blockingQueryErrors.every(error => shouldRetryUsageQuery(0, error));
-
-  // A query waiting on the scope's org list is loading even though it is not
-  // fetching yet, so sections keep their skeletons instead of rendering empty.
-  const summaryLoading = summaryQueryLoading || awaitingScopeOrgs;
-  const timeseriesLoading = timeseriesQueryLoading || awaitingScopeOrgs;
-  const featureBreakdownLoading = featureBreakdownQueryLoading || awaitingScopeOrgs;
-  const modelBreakdownLoading = modelBreakdownQueryLoading || awaitingScopeOrgs;
-  const projectBreakdownLoading = projectBreakdownQueryLoading || awaitingScopeOrgs;
-  const userBreakdownLoading = userBreakdownQueryLoading || awaitingScopeOrgs;
-  const benchmarkChargesLoading = benchmarkChargesQueryLoading || awaitingScopeOrgs;
-  const tableLoading = tableQueryLoading || awaitingScopeOrgs;
-
-  // Resolve user ID -> email for labels whenever there is an effective org
-  // scope. Key off `effectiveOrgId` (not the prop `organizationId`) so that
-  // future paths which surface user-dimension data in personal-with-org mode
-  // resolve labels correctly; today that path is hidden in the UI, but the
-  // resolver should not depend on UI gating.
-  const userIds = useMemo(() => {
-    if (userResolutionOrgIds.length === 0) return [];
-    const fromBreakdown = userBreakdown?.breakdown.map(b => b.key) ?? [];
-    const fromFilters = [...filters.userIds, ...filters.excludedUserIds];
-    const fromTable =
-      tableData?.rows.flatMap(row => {
-        const userId = row.dimensions.user;
-        return userId ? [userId] : [];
-      }) ?? [];
-    return Array.from(new Set([...fromBreakdown, ...fromFilters, ...fromTable]));
-  }, [userBreakdown, userResolutionOrgIds, filters.userIds, filters.excludedUserIds, tableData]);
-  const { data: userResolution } = useResolveOrgUsers(userResolutionOrgIds, userIds);
-  const resolvedUsersById = useMemo(
-    () => new Map(userResolution?.users.map(user => [user.id, user])),
-    [userResolution]
-  );
-  const userLabelFor = useCallback(
-    (value: string) => {
-      const match = resolvedUsersById.get(value);
-      if (isSalesDemo) return match?.name || match?.email || value;
-      return match?.email || match?.name || value;
-    },
-    [resolvedUsersById, isSalesDemo]
-  );
-
-  const featureLabelFor = useCallback((value: string) => humanize(value), []);
-  const modeLabelFor = useCallback((value: string) => humanize(value), []);
-  const projectLabelFor = useCallback((value: string) => labelForProjectValue(value), []);
-
-  const labelForDimensionValue = useCallback(
-    (dim: Dimension, value: string): string => {
-      if (dim === 'user' && userResolutionOrgIds.length > 0) return userLabelFor(value);
-      if (dim === 'feature') return featureLabelFor(value);
-      if (dim === 'mode') return modeLabelFor(value);
-      if (dim === 'project') return projectLabelFor(value);
-      return value;
-    },
-    [userResolutionOrgIds, userLabelFor, featureLabelFor, modeLabelFor, projectLabelFor]
-  );
-
   const activeFilters = useMemo((): ActiveFilter[] => {
     const list: ActiveFilter[] = [];
     for (const [dim, dir, vals] of [
@@ -673,107 +498,71 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
     return list;
   }, [filters]);
 
-  const usageDashboardState = resolveUsageDashboardState({
-    period,
-    hasActiveFilters: activeFilters.length > 0,
-    summary,
-    tableRowCount: tableData?.rows.length,
-    queries: [
-      usageQueryOutcome({
-        isLoading: summaryLoading,
-        isError: summaryError,
-        hasData: summary !== undefined,
-      }),
-      usageQueryOutcome({
-        isLoading: tableLoading,
-        isError: tableError,
-        hasData: tableData !== undefined,
-      }),
-      usageQueryOutcome({
-        isLoading: timeseriesLoading,
-        isError: timeseriesError,
-        hasData: timeseries !== undefined,
-      }),
-      usageQueryOutcome({
-        isLoading: featureBreakdownLoading,
-        isError: featureBreakdownError,
-        hasData: featureBreakdown !== undefined,
-      }),
-      usageQueryOutcome({
-        isLoading: modelBreakdownLoading,
-        isError: modelBreakdownError,
-        hasData: modelBreakdown !== undefined,
-      }),
-      usageQueryOutcome({
-        isLoading: projectBreakdownLoading,
-        isError: projectBreakdownError,
-        hasData: projectBreakdown !== undefined,
-      }),
-      ...(isOrgWideView
-        ? [
-            usageQueryOutcome({
-              isLoading: userBreakdownLoading,
-              isError: userBreakdownError,
-              hasData: userBreakdown !== undefined,
-            }),
-          ]
-        : []),
-    ],
-  });
+  const hasActiveUserFilters = filters.userIds.length > 0 || filters.excludedUserIds.length > 0;
+  const shouldPreloadOrgUsers =
+    userResolutionOrgIds.length > 0 && (isOrgWideView || hasActiveUserFilters);
 
-  const retryUsageQueries = useCallback(() => {
-    // Recover only the queries that failed so a partial failure does not fire
-    // another full burst of concurrent reads against the pool.
-    const erroredRefetches = [
-      ...(summaryError && summaryRetryable ? [refetchSummary] : []),
-      ...(timeseriesError && timeseriesRetryable ? [refetchTimeseries] : []),
-      ...(featureBreakdownError && featureBreakdownRetryable ? [refetchFeatureBreakdown] : []),
-      ...(modelBreakdownError && modelBreakdownRetryable ? [refetchModelBreakdown] : []),
-      ...(projectBreakdownError && projectBreakdownRetryable ? [refetchProjectBreakdown] : []),
-      ...(benchmarkChargesError ? [refetchBenchmarkCharges] : []),
-      ...(tableError && tableRetryable ? [refetchTable] : []),
-      ...(isOrgWideView && userBreakdownError && userBreakdownRetryable
-        ? [refetchUserBreakdown]
-        : []),
-    ];
-    if (erroredRefetches.length > 0) {
-      for (const refetch of erroredRefetches) void refetch();
-      return;
-    }
-    void refetchSummary();
-    void refetchTimeseries();
-    void refetchFeatureBreakdown();
-    void refetchModelBreakdown();
-    void refetchProjectBreakdown();
-    void refetchBenchmarkCharges();
-    void refetchTable();
-    if (isOrgWideView) void refetchUserBreakdown();
-  }, [
-    isOrgWideView,
-    summaryError,
-    summaryRetryable,
-    timeseriesError,
-    timeseriesRetryable,
-    featureBreakdownError,
-    featureBreakdownRetryable,
-    modelBreakdownError,
-    modelBreakdownRetryable,
-    projectBreakdownError,
-    projectBreakdownRetryable,
-    benchmarkChargesError,
-    tableError,
-    tableRetryable,
-    userBreakdownError,
-    userBreakdownRetryable,
-    refetchFeatureBreakdown,
-    refetchModelBreakdown,
-    refetchProjectBreakdown,
-    refetchBenchmarkCharges,
-    refetchSummary,
-    refetchTable,
-    refetchTimeseries,
-    refetchUserBreakdown,
-  ]);
+  // Preload visible org members in parallel with the usage queries so charts
+  // and filters do not wait for userBreakdown/tableData to resolve before
+  // rendering user labels.
+  const preloadOrgUsersQuery = useResolveOrgUsers(userResolutionOrgIds, undefined, {
+    enabled: shouldPreloadOrgUsers,
+  });
+  const preloadedUsers = preloadOrgUsersQuery.data?.users ?? EMPTY_RESOLVED_USERS;
+  const preloadSettled =
+    !shouldPreloadOrgUsers ||
+    preloadOrgUsersQuery.isSuccess === true ||
+    preloadOrgUsersQuery.isError === true ||
+    preloadOrgUsersQuery.isLoading === false;
+  const preloadedUserIds = useMemo(
+    () => new Set(preloadedUsers.map(user => user.id)),
+    [preloadedUsers]
+  );
+
+  const filterUserIds = useMemo(
+    () => Array.from(new Set([...filters.userIds, ...filters.excludedUserIds])),
+    [filters.userIds, filters.excludedUserIds]
+  );
+  const missingFilterUserIds = useMemo(
+    () =>
+      preloadSettled && userResolutionOrgIds.length > 0
+        ? filterUserIds.filter(id => !preloadedUserIds.has(id))
+        : EMPTY_USER_IDS,
+    [preloadSettled, userResolutionOrgIds.length, filterUserIds, preloadedUserIds]
+  );
+  const filterFallbackQuery = useResolveOrgUsers(userResolutionOrgIds, missingFilterUserIds, {
+    enabled: preloadSettled && missingFilterUserIds.length > 0,
+  });
+  const outerResolvedUsers = useMemo(() => {
+    const fallbackUsers = filterFallbackQuery.data?.users;
+    if (!fallbackUsers || fallbackUsers.length === 0) return preloadedUsers;
+    return [...preloadedUsers, ...fallbackUsers];
+  }, [preloadedUsers, filterFallbackQuery.data]);
+  const outerResolvedUsersById = useMemo(
+    () => new Map(outerResolvedUsers.map(user => [user.id, user])),
+    [outerResolvedUsers]
+  );
+  const userLabelFor = useCallback(
+    (value: string) => {
+      const match = outerResolvedUsersById.get(value);
+      if (isSalesDemo) return match?.name || match?.email || value;
+      return match?.email || match?.name || value;
+    },
+    [outerResolvedUsersById, isSalesDemo]
+  );
+  const featureLabelFor = useCallback((value: string) => humanize(value), []);
+  const modeLabelFor = useCallback((value: string) => humanize(value), []);
+  const projectLabelFor = useCallback((value: string) => labelForProjectValue(value), []);
+  const labelForDimensionValue = useCallback(
+    (dim: Dimension, value: string): string => {
+      if (dim === 'user' && userResolutionOrgIds.length > 0) return userLabelFor(value);
+      if (dim === 'feature') return featureLabelFor(value);
+      if (dim === 'mode') return modeLabelFor(value);
+      if (dim === 'project') return projectLabelFor(value);
+      return value;
+    },
+    [userResolutionOrgIds, userLabelFor, featureLabelFor, modeLabelFor, projectLabelFor]
+  );
 
   const addFilter = useCallback(
     (dimension: Dimension, direction: FilterDirection, value: string): void => {
@@ -803,107 +592,6 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
   );
 
   const clearAllFilters = useCallback((): void => setState({ filters: EMPTY_FILTERS }), [setState]);
-
-  const tableColumns: UsageTableColumn[] = useMemo(() => {
-    const renderDatetime = (value: unknown): string => {
-      const v = value as string;
-      if (granularity !== 'hour') return formatIsoDateString_UsaDateOnlyFormat(v);
-      // Invariant: `defaultGranularityForPeriod` only returns `'hour'` for
-      // `'today' | 'yesterday' | '7d'`. If a new hourly period is ever added
-      // (e.g. `'48h'`) decide here whether it wants hour-only or date+hour
-      // rather than silently falling through to the "Past Week" branch.
-      if (period === 'today' || period === 'yesterday') {
-        return formatIsoHourString_UsaHourFormat(v);
-      }
-      return formatIsoDateTime_UsaDateHourFormat(v);
-    };
-    const cols: UsageTableColumn[] = [
-      {
-        key: 'datetime',
-        label:
-          granularity === 'hour'
-            ? 'Hour'
-            : granularity === 'week'
-              ? 'Week'
-              : granularity === 'month'
-                ? 'Month'
-                : 'Date',
-        render: renderDatetime,
-        sortAccessor: row => (row.datetime as string) ?? '',
-      },
-      ...tableGroupBy.map((d): UsageTableColumn => ({
-        key: `dim_${d}`,
-        label: DIMENSION_LABELS[d],
-        render: (_v, row) => {
-          const dims = (row.dimensions as Record<string, string>) ?? {};
-          const rawVal = dims[d];
-          if (rawVal == null || (d !== 'project' && rawVal === '')) return '—';
-          return labelForDimensionValue(d, rawVal);
-        },
-        sortAccessor: row => {
-          const dims = (row.dimensions as Record<string, string>) ?? {};
-          const rawVal = dims[d];
-          if (rawVal == null || (d !== 'project' && rawVal === '')) return '';
-          return labelForDimensionValue(d, rawVal);
-        },
-      })),
-      {
-        key: 'costMicrodollars',
-        label: costSource === 'market' ? 'Estimated Market Cost' : 'Cost',
-        align: 'right',
-        render: value => formatDollarsFromMicrodollars(value as number),
-        sortAccessor: row => (row.costMicrodollars as number) ?? 0,
-      },
-      {
-        key: 'requestCount',
-        label: 'Requests',
-        align: 'right',
-        render: value => formatLargeNumber(value as number),
-        sortAccessor: row => (row.requestCount as number) ?? 0,
-      },
-      {
-        key: 'inputTokens',
-        label: 'Input Tokens',
-        align: 'right',
-        render: value => formatLargeNumber(value as number, true),
-        sortAccessor: row => (row.inputTokens as number) ?? 0,
-      },
-      {
-        key: 'outputTokens',
-        label: 'Output Tokens',
-        align: 'right',
-        render: value => formatLargeNumber(value as number, true),
-        sortAccessor: row => (row.outputTokens as number) ?? 0,
-      },
-    ];
-    return cols;
-  }, [granularity, period, tableGroupBy, labelForDimensionValue, costSource]);
-
-  const tableRows = useMemo(() => {
-    return (tableData?.rows ?? []).map((row, idx) => ({
-      id: `${row.datetime}-${idx}`,
-      datetime: row.datetime,
-      dimensions: row.dimensions,
-      costMicrodollars: row.costMicrodollars,
-      requestCount: row.requestCount,
-      inputTokens: row.inputTokens,
-      outputTokens: row.outputTokens,
-      cacheWriteTokens: row.cacheWriteTokens,
-      cacheHitTokens: row.cacheHitTokens,
-      errorCount: row.errorCount,
-    }));
-  }, [tableData]);
-
-  const handleExportCsv = useCallback(() => {
-    exportUsageTableToCsv({
-      rows: tableData?.rows ?? [],
-      groupBy: tableGroupBy,
-      granularity,
-      period,
-      costSource,
-      labelForDimensionValue,
-    });
-  }, [tableData, tableGroupBy, granularity, period, costSource, labelForDimensionValue]);
 
   const analyticsControlsProps: UsageAnalyticsSidebarProps = {
     context,
@@ -1069,175 +757,24 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
                     <AIAdoptionScoreCard organizationId={effectiveOrgId} dateRange={dateRange} />
                   )}
 
-                  {usageDashboardState === 'error' ? (
-                    <UsageDataErrorState
-                      onRetry={usageDataRetryable ? retryUsageQueries : undefined}
-                    />
-                  ) : usageDashboardState === 'pending' ? (
-                    <UsageDataPendingState />
-                  ) : (
-                    <>
-                      <SummarySection
-                        summary={summary}
-                        loading={summaryLoading}
-                        costSource={costSource}
-                        showActiveUsers={isOrgWideView}
-                      />
-
-                      <BreakdownPieChart
-                        title="Features"
-                        dimension="feature"
-                        data={featureBreakdown}
-                        loading={featureBreakdownLoading}
-                        labelFor={featureLabelFor}
-                        period={period}
-                        hasActiveFilters={activeFilters.length > 0}
-                        onExpandPeriod={handlePeriodChange}
-                        onClearFilters={clearAllFilters}
-                        isError={featureBreakdownError}
-                        onRetry={
-                          featureBreakdownError && featureBreakdownRetryable
-                            ? () => void refetchFeatureBreakdown()
-                            : undefined
-                        }
-                      />
-                      <BreakdownBarChart
-                        title="Models"
-                        dimension="model"
-                        data={modelBreakdown}
-                        loading={modelBreakdownLoading}
-                        metric="cost"
-                        period={period}
-                        hasActiveFilters={activeFilters.length > 0}
-                        onExpandPeriod={handlePeriodChange}
-                        onClearFilters={clearAllFilters}
-                        isError={modelBreakdownError}
-                        onRetry={
-                          modelBreakdownError && modelBreakdownRetryable
-                            ? () => void refetchModelBreakdown()
-                            : undefined
-                        }
-                      />
-                      <BreakdownBarChart
-                        title="Top Projects"
-                        dimension="project"
-                        data={projectBreakdown}
-                        loading={projectBreakdownLoading}
-                        metric="cost"
-                        labelFor={projectLabelFor}
-                        period={period}
-                        hasActiveFilters={activeFilters.length > 0}
-                        onExpandPeriod={handlePeriodChange}
-                        onClearFilters={clearAllFilters}
-                        isError={projectBreakdownError}
-                        onRetry={
-                          projectBreakdownError && projectBreakdownRetryable
-                            ? () => void refetchProjectBreakdown()
-                            : undefined
-                        }
-                      />
-                      {/* Shown only when there is benchmark spend to report (or a
-                        failure to surface): most usage pages have none, and the
-                        reserved project still appears under Top Projects. */}
-                      {(benchmarkCharges?.status === 'ok' || benchmarkChargesError) && (
-                        <BenchmarkChargesCard
-                          data={benchmarkCharges}
-                          loading={benchmarkChargesLoading}
-                          isError={benchmarkChargesError}
-                          onRetry={() => void refetchBenchmarkCharges()}
-                        />
-                      )}
-                      {isOrgWideView && (
-                        <BreakdownBarChart
-                          title="Users"
-                          dimension="user"
-                          data={userBreakdown}
-                          loading={userBreakdownLoading}
-                          metric="cost"
-                          labelFor={userLabelFor}
-                          period={period}
-                          hasActiveFilters={activeFilters.length > 0}
-                          onExpandPeriod={handlePeriodChange}
-                          onClearFilters={clearAllFilters}
-                          isError={userBreakdownError}
-                          onRetry={
-                            userBreakdownError && userBreakdownRetryable
-                              ? () => void refetchUserBreakdown()
-                              : undefined
-                          }
-                        />
-                      )}
-
-                      <Card>
-                        <CardHeader className="pb-2">
-                          <CardTitle className="text-base">Trends</CardTitle>
-                        </CardHeader>
-                        <CardContent>
-                          <PrimaryChart
-                            metric={chartMetric}
-                            costSource={costSource}
-                            data={timeseries}
-                            dateRange={dateRange}
-                            coverage={coverageState?.coverage}
-                            loading={timeseriesLoading}
-                            splitByLabel={
-                              splitByDimension
-                                ? DIMENSION_LABELS[splitByDimension as Dimension]
-                                : undefined
-                            }
-                            seriesLabelFor={
-                              splitByDimension
-                                ? value => labelForDimensionValue(splitByDimension, value)
-                                : undefined
-                            }
-                            period={period}
-                            granularity={granularity}
-                          />
-                        </CardContent>
-                      </Card>
-
-                      {!tableLoading &&
-                        (tableData?.rows.length ?? 0) === 0 &&
-                        activeFilters.length > 0 && (
-                          <div className="bg-card border-border flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4 text-sm">
-                            <p className="text-muted-foreground">
-                              No usage matches the active filters.
-                            </p>
-                            <Button
-                              variant="secondary"
-                              size="sm"
-                              className="pointer-coarse:min-h-11"
-                              onClick={clearAllFilters}
-                            >
-                              Clear filters
-                            </Button>
-                          </div>
-                        )}
-
-                      <UsageTableBase
-                        title="Detailed Breakdown"
-                        columns={tableColumns}
-                        data={tableRows}
-                        loading={tableLoading}
-                        emptyMessage="No usage data."
-                        sortable
-                        defaultSort={{ key: 'datetime', direction: 'desc' }}
-                        headerActions={
-                          !isSupport && (
-                            <Button
-                              variant="secondary"
-                              size="sm"
-                              onClick={handleExportCsv}
-                              disabled={tableLoading || (tableData?.rows.length ?? 0) === 0}
-                            >
-                              <Download className="mr-1.5 h-3.5 w-3.5" />
-                              Download CSV
-                            </Button>
-                          )
-                        }
-                      />
-                    </>
-                  )}
+                  <UsageDetailedReport
+                    commonArgs={commonArgs}
+                    queriesEnabled={showDetailedUsage && !awaitingScopeOrgs}
+                    awaitingScopeOrgs={awaitingScopeOrgs}
+                    period={period}
+                    chartMetric={chartMetric}
+                    groupBy={groupBy}
+                    isOrgWideView={isOrgWideView}
+                    isSalesDemo={isSalesDemo}
+                    isSupport={isSupport}
+                    activeFilters={activeFilters}
+                    userResolutionOrgIds={userResolutionOrgIds}
+                    baseUsers={outerResolvedUsers}
+                    preloadSettled={preloadSettled}
+                    coverage={coverageState?.coverage}
+                    onExpandPeriod={handlePeriodChange}
+                    onClearFilters={clearAllFilters}
+                  />
 
                   {!isSalesDemo && isOrgAdmin && effectiveOrgId && (
                     <ActiveKiloclawsTable organizationId={effectiveOrgId} />
@@ -1249,6 +786,666 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
         </div>
       </div>
     </div>
+  );
+}
+
+const SummaryPanel = memo(function SummaryPanel(props: ComponentProps<typeof SummarySection>) {
+  return <SummarySection {...props} />;
+});
+
+const BreakdownPiePanel = memo(function BreakdownPiePanel(
+  props: ComponentProps<typeof BreakdownPieChart>
+) {
+  return <BreakdownPieChart {...props} />;
+});
+
+const BreakdownBarPanel = memo(function BreakdownBarPanel(
+  props: ComponentProps<typeof BreakdownBarChart>
+) {
+  return <BreakdownBarChart {...props} />;
+});
+
+const BenchmarkChargesPanel = memo(function BenchmarkChargesPanel(
+  props: ComponentProps<typeof BenchmarkChargesCard>
+) {
+  return <BenchmarkChargesCard {...props} />;
+});
+
+const TimeseriesPanel = memo(function TimeseriesPanel(props: ComponentProps<typeof PrimaryChart>) {
+  return (
+    <Card>
+      <CardHeader className="pb-2">
+        <CardTitle className="text-base">Trends</CardTitle>
+      </CardHeader>
+      <CardContent>
+        <PrimaryChart {...props} />
+      </CardContent>
+    </Card>
+  );
+});
+
+type UsageTablePanelProps = {
+  columns: UsageTableColumn[];
+  data: ComponentProps<typeof UsageTableBase>['data'];
+  loading: boolean;
+  isSupport: boolean;
+  canExport: boolean;
+  onExportCsv: () => void;
+};
+
+const UsageTablePanel = memo(function UsageTablePanel({
+  columns,
+  data,
+  loading,
+  isSupport,
+  canExport,
+  onExportCsv,
+}: UsageTablePanelProps) {
+  return (
+    <UsageTableBase
+      title="Detailed Breakdown"
+      columns={columns}
+      data={data}
+      loading={loading}
+      emptyMessage="No usage data."
+      sortable
+      defaultSort={{ key: 'datetime', direction: 'desc' }}
+      headerActions={
+        !isSupport && (
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={onExportCsv}
+            disabled={loading || !canExport}
+          >
+            <Download className="mr-1.5 h-3.5 w-3.5" />
+            Download CSV
+          </Button>
+        )
+      }
+    />
+  );
+});
+
+type UsageDetailedReportProps = {
+  commonArgs: Parameters<typeof useUsageSummary>[0];
+  queriesEnabled: boolean;
+  awaitingScopeOrgs: boolean;
+  period: PeriodOption;
+  chartMetric: MetricKey;
+  groupBy: Dimension | 'none';
+  isOrgWideView: boolean;
+  isSalesDemo: boolean;
+  isSupport: boolean;
+  activeFilters: ActiveFilter[];
+  userResolutionOrgIds: string[];
+  baseUsers: ResolvedOrgUser[];
+  preloadSettled: boolean;
+  coverage: UsageCoverage | null | undefined;
+  onExpandPeriod: (period: PeriodOption) => void;
+  onClearFilters: () => void;
+};
+
+/**
+ * Owns the detailed usage report queries so that their settlements only
+ * re-render this subtree. Each section is memoized so an unrelated query
+ * settling does not re-render unaffected charts or the table.
+ */
+function UsageDetailedReport({
+  commonArgs,
+  queriesEnabled,
+  awaitingScopeOrgs,
+  period,
+  chartMetric,
+  groupBy,
+  isOrgWideView,
+  isSalesDemo,
+  isSupport,
+  activeFilters,
+  userResolutionOrgIds,
+  baseUsers,
+  preloadSettled,
+  coverage,
+  onExpandPeriod,
+  onClearFilters,
+}: UsageDetailedReportProps) {
+  const { dateRange, granularity, costSource } = commonArgs;
+  const enabled = queriesEnabled && !awaitingScopeOrgs;
+  const splitByDimension = groupBy !== 'none' ? groupBy : undefined;
+
+  const {
+    data: summary,
+    isLoading: summaryQueryLoading,
+    isError: summaryError,
+    error: summaryQueryError,
+    refetch: refetchSummary,
+  } = useUsageSummary({ ...commonArgs, enabled });
+
+  const {
+    data: timeseries,
+    isLoading: timeseriesQueryLoading,
+    isError: timeseriesError,
+    error: timeseriesQueryError,
+    refetch: refetchTimeseries,
+  } = useUsageTimeseries({
+    ...commonArgs,
+    metric: chartMetric,
+    splitBy: splitByDimension,
+    enabled,
+  });
+
+  const {
+    data: featureBreakdown,
+    isLoading: featureBreakdownQueryLoading,
+    isError: featureBreakdownError,
+    error: featureBreakdownQueryError,
+    refetch: refetchFeatureBreakdown,
+  } = useUsageBreakdown({
+    ...commonArgs,
+    dimension: 'feature',
+    metric: 'cost',
+    limit: USAGE_BREAKDOWN_LIMITS.feature,
+    enabled,
+  });
+  const {
+    data: modelBreakdown,
+    isLoading: modelBreakdownQueryLoading,
+    isError: modelBreakdownError,
+    error: modelBreakdownQueryError,
+    refetch: refetchModelBreakdown,
+  } = useUsageBreakdown({
+    ...commonArgs,
+    dimension: 'model',
+    metric: 'cost',
+    limit: USAGE_BREAKDOWN_LIMITS.model,
+    enabled,
+  });
+  const {
+    data: projectBreakdown,
+    isLoading: projectBreakdownQueryLoading,
+    isError: projectBreakdownError,
+    error: projectBreakdownQueryError,
+    refetch: refetchProjectBreakdown,
+  } = useUsageBreakdown({
+    ...commonArgs,
+    dimension: 'project',
+    metric: 'cost',
+    limit: USAGE_BREAKDOWN_LIMITS.project,
+    enabled,
+  });
+  const {
+    data: userBreakdown,
+    isLoading: userBreakdownQueryLoading,
+    isError: userBreakdownError,
+    error: userBreakdownQueryError,
+    refetch: refetchUserBreakdown,
+  } = useUsageBreakdown({
+    ...commonArgs,
+    dimension: 'user',
+    metric: 'cost',
+    limit: USAGE_BREAKDOWN_LIMITS.user,
+    enabled: isOrgWideView && enabled,
+  });
+
+  const {
+    data: benchmarkCharges,
+    isLoading: benchmarkChargesQueryLoading,
+    isError: benchmarkChargesError,
+    refetch: refetchBenchmarkCharges,
+  } = useBenchmarkCharges({ ...commonArgs, enabled });
+
+  const tableGroupBy = useMemo<Dimension[]>(() => (groupBy === 'none' ? [] : [groupBy]), [groupBy]);
+
+  const {
+    data: tableData,
+    isLoading: tableQueryLoading,
+    isError: tableError,
+    error: tableQueryError,
+    refetch: refetchTable,
+  } = useUsageTable({
+    ...commonArgs,
+    groupBy: tableGroupBy,
+    limit: USAGE_BREAKDOWN_LIMITS.table,
+    enabled,
+  });
+
+  // Auth, validation, and step-up failures are non-retryable; surface them
+  // without a misleading retry action.
+  const summaryRetryable = shouldRetryUsageQuery(0, summaryQueryError);
+  const timeseriesRetryable = shouldRetryUsageQuery(0, timeseriesQueryError);
+  const featureBreakdownRetryable = shouldRetryUsageQuery(0, featureBreakdownQueryError);
+  const modelBreakdownRetryable = shouldRetryUsageQuery(0, modelBreakdownQueryError);
+  const projectBreakdownRetryable = shouldRetryUsageQuery(0, projectBreakdownQueryError);
+  const userBreakdownRetryable = shouldRetryUsageQuery(0, userBreakdownQueryError);
+  const tableRetryable = shouldRetryUsageQuery(0, tableQueryError);
+
+  const blockingQueryErrors: unknown[] = [];
+  if (summaryError && summary === undefined) blockingQueryErrors.push(summaryQueryError);
+  if (timeseriesError && timeseries === undefined) blockingQueryErrors.push(timeseriesQueryError);
+  if (featureBreakdownError && featureBreakdown === undefined) {
+    blockingQueryErrors.push(featureBreakdownQueryError);
+  }
+  if (modelBreakdownError && modelBreakdown === undefined) {
+    blockingQueryErrors.push(modelBreakdownQueryError);
+  }
+  if (projectBreakdownError && projectBreakdown === undefined) {
+    blockingQueryErrors.push(projectBreakdownQueryError);
+  }
+  if (isOrgWideView && userBreakdownError && userBreakdown === undefined) {
+    blockingQueryErrors.push(userBreakdownQueryError);
+  }
+  if (tableError && tableData === undefined) blockingQueryErrors.push(tableQueryError);
+  const usageDataRetryable =
+    blockingQueryErrors.length > 0 &&
+    blockingQueryErrors.every(error => shouldRetryUsageQuery(0, error));
+
+  const summaryLoading = summaryQueryLoading || awaitingScopeOrgs;
+  const timeseriesLoading = timeseriesQueryLoading || awaitingScopeOrgs;
+  const featureBreakdownLoading = featureBreakdownQueryLoading || awaitingScopeOrgs;
+  const modelBreakdownLoading = modelBreakdownQueryLoading || awaitingScopeOrgs;
+  const projectBreakdownLoading = projectBreakdownQueryLoading || awaitingScopeOrgs;
+  const userBreakdownLoading = userBreakdownQueryLoading || awaitingScopeOrgs;
+  const benchmarkChargesLoading = benchmarkChargesQueryLoading || awaitingScopeOrgs;
+  const tableLoading = tableQueryLoading || awaitingScopeOrgs;
+
+  const retryUsageQueries = useCallback(() => {
+    // Recover only the queries that failed so a partial failure does not fire
+    // another full burst of concurrent reads against the pool.
+    const erroredRefetches = [
+      ...(summaryError && summaryRetryable ? [refetchSummary] : []),
+      ...(timeseriesError && timeseriesRetryable ? [refetchTimeseries] : []),
+      ...(featureBreakdownError && featureBreakdownRetryable ? [refetchFeatureBreakdown] : []),
+      ...(modelBreakdownError && modelBreakdownRetryable ? [refetchModelBreakdown] : []),
+      ...(projectBreakdownError && projectBreakdownRetryable ? [refetchProjectBreakdown] : []),
+      ...(benchmarkChargesError ? [refetchBenchmarkCharges] : []),
+      ...(tableError && tableRetryable ? [refetchTable] : []),
+      ...(isOrgWideView && userBreakdownError && userBreakdownRetryable
+        ? [refetchUserBreakdown]
+        : []),
+    ];
+    if (erroredRefetches.length > 0) {
+      for (const refetch of erroredRefetches) void refetch();
+      return;
+    }
+    void refetchSummary();
+    void refetchTimeseries();
+    void refetchFeatureBreakdown();
+    void refetchModelBreakdown();
+    void refetchProjectBreakdown();
+    void refetchBenchmarkCharges();
+    void refetchTable();
+    if (isOrgWideView) void refetchUserBreakdown();
+  }, [
+    isOrgWideView,
+    summaryError,
+    summaryRetryable,
+    timeseriesError,
+    timeseriesRetryable,
+    featureBreakdownError,
+    featureBreakdownRetryable,
+    modelBreakdownError,
+    modelBreakdownRetryable,
+    projectBreakdownError,
+    projectBreakdownRetryable,
+    benchmarkChargesError,
+    tableError,
+    tableRetryable,
+    userBreakdownError,
+    userBreakdownRetryable,
+    refetchFeatureBreakdown,
+    refetchModelBreakdown,
+    refetchProjectBreakdown,
+    refetchBenchmarkCharges,
+    refetchSummary,
+    refetchTable,
+    refetchTimeseries,
+    refetchUserBreakdown,
+  ]);
+
+  const retryFeatureBreakdown = useCallback(
+    () => void refetchFeatureBreakdown(),
+    [refetchFeatureBreakdown]
+  );
+  const retryModelBreakdown = useCallback(
+    () => void refetchModelBreakdown(),
+    [refetchModelBreakdown]
+  );
+  const retryProjectBreakdown = useCallback(
+    () => void refetchProjectBreakdown(),
+    [refetchProjectBreakdown]
+  );
+  const retryUserBreakdown = useCallback(() => void refetchUserBreakdown(), [refetchUserBreakdown]);
+  const retryBenchmarkCharges = useCallback(
+    () => void refetchBenchmarkCharges(),
+    [refetchBenchmarkCharges]
+  );
+
+  // Resolve only user IDs missing from the initial preload. This covers legacy
+  // OAuth aliases and organizations whose membership exceeds the preload cap,
+  // and waits for the preload to settle so it never fires an interim refetch.
+  const neededUserIds = useMemo(() => {
+    if (userResolutionOrgIds.length === 0) return EMPTY_USER_IDS;
+    const ids = new Set<string>();
+    for (const item of userBreakdown?.breakdown ?? []) ids.add(item.key);
+    for (const row of tableData?.rows ?? []) {
+      const userId = row.dimensions.user;
+      if (userId) ids.add(userId);
+    }
+    return Array.from(ids);
+  }, [userResolutionOrgIds.length, userBreakdown, tableData]);
+  const baseUserIds = useMemo(() => new Set(baseUsers.map(user => user.id)), [baseUsers]);
+  const missingUserIds = useMemo(
+    () => (preloadSettled ? neededUserIds.filter(id => !baseUserIds.has(id)) : EMPTY_USER_IDS),
+    [preloadSettled, neededUserIds, baseUserIds]
+  );
+  const fallbackUsersQuery = useResolveOrgUsers(userResolutionOrgIds, missingUserIds, {
+    enabled: preloadSettled && missingUserIds.length > 0,
+  });
+  const fallbackUsers = fallbackUsersQuery.data?.users ?? EMPTY_RESOLVED_USERS;
+  const resolvedUsersById = useMemo(() => {
+    const users = new Map<string, ResolvedOrgUser>();
+    for (const user of baseUsers) users.set(user.id, user);
+    for (const user of fallbackUsers) users.set(user.id, user);
+    return users;
+  }, [baseUsers, fallbackUsers]);
+
+  const userLabelFor = useCallback(
+    (value: string) => {
+      const match = resolvedUsersById.get(value);
+      if (isSalesDemo) return match?.name || match?.email || value;
+      return match?.email || match?.name || value;
+    },
+    [resolvedUsersById, isSalesDemo]
+  );
+  const featureLabelFor = useCallback((value: string) => humanize(value), []);
+  const modeLabelFor = useCallback((value: string) => humanize(value), []);
+  const projectLabelFor = useCallback((value: string) => labelForProjectValue(value), []);
+  const labelForDimensionValue = useCallback(
+    (dim: Dimension, value: string): string => {
+      if (dim === 'user' && userResolutionOrgIds.length > 0) return userLabelFor(value);
+      if (dim === 'feature') return featureLabelFor(value);
+      if (dim === 'mode') return modeLabelFor(value);
+      if (dim === 'project') return projectLabelFor(value);
+      return value;
+    },
+    [userResolutionOrgIds, userLabelFor, featureLabelFor, modeLabelFor, projectLabelFor]
+  );
+  const seriesLabelFor = useMemo(
+    () =>
+      splitByDimension
+        ? (value: string) => labelForDimensionValue(splitByDimension, value)
+        : undefined,
+    [splitByDimension, labelForDimensionValue]
+  );
+
+  const tableColumns: UsageTableColumn[] = useMemo(() => {
+    const renderDatetime = (value: unknown): string => {
+      const v = value as string;
+      if (granularity !== 'hour') return formatIsoDateString_UsaDateOnlyFormat(v);
+      if (period === 'today' || period === 'yesterday') {
+        return formatIsoHourString_UsaHourFormat(v);
+      }
+      return formatIsoDateTime_UsaDateHourFormat(v);
+    };
+    const cols: UsageTableColumn[] = [
+      {
+        key: 'datetime',
+        label:
+          granularity === 'hour'
+            ? 'Hour'
+            : granularity === 'week'
+              ? 'Week'
+              : granularity === 'month'
+                ? 'Month'
+                : 'Date',
+        render: renderDatetime,
+        sortAccessor: row => (row.datetime as string) ?? '',
+      },
+      ...tableGroupBy.map((d): UsageTableColumn => ({
+        key: `dim_${d}`,
+        label: DIMENSION_LABELS[d],
+        render: (_v, row) => {
+          const dims = (row.dimensions as Record<string, string>) ?? {};
+          const rawVal = dims[d];
+          if (rawVal == null || (d !== 'project' && rawVal === '')) return '—';
+          return labelForDimensionValue(d, rawVal);
+        },
+        sortAccessor: row => {
+          const dims = (row.dimensions as Record<string, string>) ?? {};
+          const rawVal = dims[d];
+          if (rawVal == null || (d !== 'project' && rawVal === '')) return '';
+          return labelForDimensionValue(d, rawVal);
+        },
+      })),
+      {
+        key: 'costMicrodollars',
+        label: costSource === 'market' ? 'Estimated Market Cost' : 'Cost',
+        align: 'right',
+        render: value => formatDollarsFromMicrodollars(value as number),
+        sortAccessor: row => (row.costMicrodollars as number) ?? 0,
+      },
+      {
+        key: 'requestCount',
+        label: 'Requests',
+        align: 'right',
+        render: value => formatLargeNumber(value as number),
+        sortAccessor: row => (row.requestCount as number) ?? 0,
+      },
+      {
+        key: 'inputTokens',
+        label: 'Input Tokens',
+        align: 'right',
+        render: value => formatLargeNumber(value as number, true),
+        sortAccessor: row => (row.inputTokens as number) ?? 0,
+      },
+      {
+        key: 'outputTokens',
+        label: 'Output Tokens',
+        align: 'right',
+        render: value => formatLargeNumber(value as number, true),
+        sortAccessor: row => (row.outputTokens as number) ?? 0,
+      },
+    ];
+    return cols;
+  }, [granularity, period, tableGroupBy, labelForDimensionValue, costSource]);
+
+  const tableRows = useMemo(() => {
+    return (tableData?.rows ?? []).map((row, idx) => ({
+      id: `${row.datetime}-${idx}`,
+      datetime: row.datetime,
+      dimensions: row.dimensions,
+      costMicrodollars: row.costMicrodollars,
+      requestCount: row.requestCount,
+      inputTokens: row.inputTokens,
+      outputTokens: row.outputTokens,
+      cacheWriteTokens: row.cacheWriteTokens,
+      cacheHitTokens: row.cacheHitTokens,
+      errorCount: row.errorCount,
+    }));
+  }, [tableData]);
+
+  const handleExportCsv = useCallback(() => {
+    exportUsageTableToCsv({
+      rows: tableData?.rows ?? [],
+      groupBy: tableGroupBy,
+      granularity,
+      period,
+      costSource,
+      labelForDimensionValue,
+    });
+  }, [tableData, tableGroupBy, granularity, period, costSource, labelForDimensionValue]);
+
+  const usageDashboardState = resolveUsageDashboardState({
+    period,
+    hasActiveFilters: activeFilters.length > 0,
+    summary,
+    tableRowCount: tableData?.rows.length,
+    queries: [
+      usageQueryOutcome({
+        isLoading: summaryLoading,
+        isError: summaryError,
+        hasData: summary !== undefined,
+      }),
+      usageQueryOutcome({
+        isLoading: tableLoading,
+        isError: tableError,
+        hasData: tableData !== undefined,
+      }),
+      usageQueryOutcome({
+        isLoading: timeseriesLoading,
+        isError: timeseriesError,
+        hasData: timeseries !== undefined,
+      }),
+      usageQueryOutcome({
+        isLoading: featureBreakdownLoading,
+        isError: featureBreakdownError,
+        hasData: featureBreakdown !== undefined,
+      }),
+      usageQueryOutcome({
+        isLoading: modelBreakdownLoading,
+        isError: modelBreakdownError,
+        hasData: modelBreakdown !== undefined,
+      }),
+      usageQueryOutcome({
+        isLoading: projectBreakdownLoading,
+        isError: projectBreakdownError,
+        hasData: projectBreakdown !== undefined,
+      }),
+      ...(isOrgWideView
+        ? [
+            usageQueryOutcome({
+              isLoading: userBreakdownLoading,
+              isError: userBreakdownError,
+              hasData: userBreakdown !== undefined,
+            }),
+          ]
+        : []),
+    ],
+  });
+
+  if (usageDashboardState === 'error') {
+    return <UsageDataErrorState onRetry={usageDataRetryable ? retryUsageQueries : undefined} />;
+  }
+  if (usageDashboardState === 'pending') {
+    return <UsageDataPendingState />;
+  }
+
+  return (
+    <>
+      <SummaryPanel
+        summary={summary}
+        loading={summaryLoading}
+        costSource={costSource}
+        showActiveUsers={isOrgWideView}
+      />
+
+      <BreakdownPiePanel
+        title="Features"
+        dimension="feature"
+        data={featureBreakdown}
+        loading={featureBreakdownLoading}
+        labelFor={featureLabelFor}
+        period={period}
+        hasActiveFilters={activeFilters.length > 0}
+        onExpandPeriod={onExpandPeriod}
+        onClearFilters={onClearFilters}
+        isError={featureBreakdownError}
+        onRetry={
+          featureBreakdownError && featureBreakdownRetryable ? retryFeatureBreakdown : undefined
+        }
+      />
+      <BreakdownBarPanel
+        title="Models"
+        dimension="model"
+        data={modelBreakdown}
+        loading={modelBreakdownLoading}
+        metric="cost"
+        period={period}
+        hasActiveFilters={activeFilters.length > 0}
+        onExpandPeriod={onExpandPeriod}
+        onClearFilters={onClearFilters}
+        isError={modelBreakdownError}
+        onRetry={modelBreakdownError && modelBreakdownRetryable ? retryModelBreakdown : undefined}
+      />
+      <BreakdownBarPanel
+        title="Top Projects"
+        dimension="project"
+        data={projectBreakdown}
+        loading={projectBreakdownLoading}
+        metric="cost"
+        labelFor={projectLabelFor}
+        period={period}
+        hasActiveFilters={activeFilters.length > 0}
+        onExpandPeriod={onExpandPeriod}
+        onClearFilters={onClearFilters}
+        isError={projectBreakdownError}
+        onRetry={
+          projectBreakdownError && projectBreakdownRetryable ? retryProjectBreakdown : undefined
+        }
+      />
+      {(benchmarkCharges?.status === 'ok' || benchmarkChargesError) && (
+        <BenchmarkChargesPanel
+          data={benchmarkCharges}
+          loading={benchmarkChargesLoading}
+          isError={benchmarkChargesError}
+          onRetry={retryBenchmarkCharges}
+        />
+      )}
+      {isOrgWideView && (
+        <BreakdownBarPanel
+          title="Users"
+          dimension="user"
+          data={userBreakdown}
+          loading={userBreakdownLoading}
+          metric="cost"
+          labelFor={userLabelFor}
+          period={period}
+          hasActiveFilters={activeFilters.length > 0}
+          onExpandPeriod={onExpandPeriod}
+          onClearFilters={onClearFilters}
+          isError={userBreakdownError}
+          onRetry={userBreakdownError && userBreakdownRetryable ? retryUserBreakdown : undefined}
+        />
+      )}
+
+      <TimeseriesPanel
+        metric={chartMetric}
+        costSource={costSource}
+        data={timeseries}
+        dateRange={dateRange}
+        coverage={coverage}
+        loading={timeseriesLoading}
+        splitByLabel={
+          splitByDimension ? DIMENSION_LABELS[splitByDimension as Dimension] : undefined
+        }
+        seriesLabelFor={seriesLabelFor}
+        period={period}
+        granularity={granularity}
+      />
+
+      {!tableLoading && (tableData?.rows.length ?? 0) === 0 && activeFilters.length > 0 && (
+        <div className="bg-card border-border flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4 text-sm">
+          <p className="text-muted-foreground">No usage matches the active filters.</p>
+          <Button
+            variant="secondary"
+            size="sm"
+            className="pointer-coarse:min-h-11"
+            onClick={onClearFilters}
+          >
+            Clear filters
+          </Button>
+        </div>
+      )}
+
+      <UsageTablePanel
+        columns={tableColumns}
+        data={tableRows}
+        loading={tableLoading}
+        isSupport={isSupport}
+        canExport={(tableData?.rows.length ?? 0) > 0}
+        onExportCsv={handleExportCsv}
+      />
+    </>
   );
 }
 

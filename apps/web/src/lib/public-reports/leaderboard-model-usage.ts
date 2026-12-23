@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 import { resolveLeaderboardModel } from '@/lib/leaderboard-model';
 import {
+  LEADERBOARD_MODEL_USAGE_MODES,
   loadLeaderboardWindowUsage,
   type LeaderboardModelUsageRow,
 } from '@/lib/leaderboard-window-usage';
@@ -11,7 +12,7 @@ export const modelUsageSchema = z.array(
   z.object({
     usageDate: z.string(),
     model: z.string().min(1),
-    mode: z.enum(['code', 'review', 'plan', 'ask', 'debug']).nullable(),
+    mode: z.enum(LEADERBOARD_MODEL_USAGE_MODES).nullable(),
     tokens: z.number(),
   })
 );

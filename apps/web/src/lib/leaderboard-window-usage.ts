@@ -83,7 +83,9 @@ export type LeaderboardModelProviderUsageRow = {
   served_model: string | null;
 };
 
-export type LeaderboardModelUsageMode = 'code' | 'review' | 'plan' | 'ask' | 'debug' | null;
+export const LEADERBOARD_MODEL_USAGE_MODES = ['code', 'review', 'plan', 'ask', 'debug'] as const;
+
+export type LeaderboardModelUsageMode = (typeof LEADERBOARD_MODEL_USAGE_MODES)[number] | null;
 
 export type LeaderboardModelUsageRow = {
   usage_date: string;

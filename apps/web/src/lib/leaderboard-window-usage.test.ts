@@ -3,11 +3,15 @@ import { cleanupDbForTest, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { insertLeaderboardUsage, utcDaysAgo } from '@/tests/helpers/leaderboard-usage.helper';
 import {
   invalidateLeaderboardWindowUsageCache,
+  LEADERBOARD_MODEL_USAGE_MODES,
   LEADERBOARD_WINDOW_USAGE_CACHE_TTL_MS,
   loadLeaderboardWindowUsage,
 } from '@/lib/leaderboard-window-usage';
 import { leaderboardModelProviderUsageReport } from '@/lib/public-reports/leaderboard-model-provider-usage';
-import { leaderboardModelUsageReport } from '@/lib/public-reports/leaderboard-model-usage';
+import {
+  leaderboardModelUsageReport,
+  modelUsageSchema,
+} from '@/lib/public-reports/leaderboard-model-usage';
 
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 
@@ -41,6 +45,17 @@ describe('leaderboard window usage', () => {
   afterEach(() => {
     invalidateLeaderboardWindowUsageCache();
     jest.restoreAllMocks();
+  });
+
+  test('public model usage schema accepts every canonical usage mode and null', () => {
+    const rows = [...LEADERBOARD_MODEL_USAGE_MODES, null].map(mode => ({
+      usageDate: '2026-01-01',
+      model: 'model',
+      mode,
+      tokens: 1,
+    }));
+
+    expect(modelUsageSchema.parse(rows)).toEqual(rows);
   });
 
   test('serves cached window usage within the TTL, refreshes after it expires, and clears on invalidation', async () => {

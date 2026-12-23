@@ -278,7 +278,9 @@ export function OrganizationGitHubInstallations({
                     ? 'GitHub ownership or Kilo administration could not be verified. Start again to reconnect.'
                     : connectionError === 'installation_listing_too_large'
                       ? INSTALLATION_LISTING_TOO_LARGE_MESSAGE
-                      : 'The GitHub connection could not be completed. Start again or install the App on GitHub.'}
+                      : connectionError === 'sso_required'
+                        ? 'This organization requires SSO sign-in. Sign in with SSO, then start the GitHub connection again.'
+                        : 'The GitHub connection could not be completed. Start again or install the App on GitHub.'}
           </p>
         )}
         {connectionAttemptId && (

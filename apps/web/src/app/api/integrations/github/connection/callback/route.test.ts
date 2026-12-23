@@ -18,6 +18,11 @@ import {
   GitHubListingBudgetExceededError,
 } from '@/lib/integrations/platforms/github/listing-budget';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  OrganizationSsoRequiredError,
+  assertOAuthOrganizationSso,
+  buildInteractiveOrganizationSsoContext,
+} from '@/lib/integrations/oauth/common';
 
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/user/server');
@@ -27,6 +32,11 @@ jest.mock('@/lib/integrations/platforms/github/adapter');
 jest.mock('@/lib/integrations/github/installation-authorization');
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
   ensureMemberOrganizationAccess: jest.fn(),
+}));
+jest.mock('@/lib/integrations/oauth/common', () => ({
+  ...jest.requireActual('@/lib/integrations/oauth/common'),
+  assertOAuthOrganizationSso: jest.fn(),
+  buildInteractiveOrganizationSsoContext: jest.fn(),
 }));
 jest.mock('@/lib/integrations/platforms/github/app-selector', () => ({
   getGitHubAppCredentials: () => ({ appId: '7' }),
@@ -74,7 +84,12 @@ const mockedVerify = jest.mocked(verifyGitHubInstallationAuthorization);
 const mockedRecordDiscovery = jest.mocked(recordGitHubConnectionDiscovery);
 const mockedComplete = jest.mocked(completeGitHubConnectionAttempt);
 const mockedEnsureMemberOrganizationAccess = jest.mocked(ensureMemberOrganizationAccess);
+const mockedAssertOAuthOrganizationSso = jest.mocked(assertOAuthOrganizationSso);
+const mockedBuildInteractiveOrganizationSsoContext = jest.mocked(
+  buildInteractiveOrganizationSsoContext
+);
 const mockedCaptureException = jest.mocked(captureException);
+const ssoContext = { browserSso: {} };
 let consoleErrorSpy: jest.SpyInstance;
 
 beforeEach(() => {
@@ -87,6 +102,8 @@ beforeEach(() => {
   } as never);
   mockedExchange.mockResolvedValue({ id: '12', login: 'owner', accessToken: 'token' });
   mockedEnsureMemberOrganizationAccess.mockResolvedValue('admin');
+  mockedBuildInteractiveOrganizationSsoContext.mockReturnValue(ssoContext as never);
+  mockedAssertOAuthOrganizationSso.mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -140,9 +157,105 @@ test('rechecks GitHub and Kilo authority before completing confirmation', async 
     new NextRequest(`https://example.test/callback?state=state&code=code`) as never
   );
   expect(mockedEnsureMemberOrganizationAccess).toHaveBeenCalledTimes(2);
+  expect(mockedAssertOAuthOrganizationSso).toHaveBeenCalledTimes(2);
+  expect(mockedAssertOAuthOrganizationSso).toHaveBeenNthCalledWith(1, ssoContext, organizationId);
+  expect(mockedAssertOAuthOrganizationSso).toHaveBeenNthCalledWith(2, ssoContext, organizationId);
   expect(response.headers.get('location')).toContain('github_connection=success');
   expect(consoleErrorSpy).not.toHaveBeenCalled();
   expect(mockedCaptureException).not.toHaveBeenCalled();
+});
+
+test('enforces organization SSO policy before exchanging the discovery OAuth code', async () => {
+  const auth = {
+    user: { id: 'oauth/user' },
+    authFailedResponse: null,
+    browserSessionSsoOrganization: 'workos-org',
+    ssoSourceOrganizationId: organizationId,
+  };
+  mockedGetUser.mockResolvedValue(auth as never);
+  mockedBuildInteractiveOrganizationSsoContext.mockReturnValue({
+    browserSso: { workosOrganizationId: 'workos-org', ssoOrganizationId: organizationId },
+  } as never);
+  mockedAssertOAuthOrganizationSso.mockRejectedValue(new OrganizationSsoRequiredError());
+  mockedConsumeState.mockResolvedValue({
+    attemptId,
+    stage: 'discover',
+    verifierRef: 'ref',
+    codeVerifier: 'secret-verifier',
+  });
+  const { GET } = await import('./route');
+  const response = await GET(
+    new NextRequest('https://example.test/callback?state=state&code=secret-code') as never
+  );
+
+  expect(mockedBuildInteractiveOrganizationSsoContext).toHaveBeenCalledWith(auth);
+  expect(mockedAssertOAuthOrganizationSso).toHaveBeenCalledWith(
+    { browserSso: { workosOrganizationId: 'workos-org', ssoOrganizationId: organizationId } },
+    organizationId
+  );
+  expect(mockedExchange).not.toHaveBeenCalled();
+  expect(mockedRecordDiscovery).not.toHaveBeenCalled();
+  expect(mockedComplete).not.toHaveBeenCalled();
+  expect(response.headers.get('location')).toContain(
+    `/organizations/${organizationId}/integrations/github`
+  );
+  expect(response.headers.get('location')).toContain('github_connection_error=sso_required');
+  expect(mockedCaptureException).not.toHaveBeenCalled();
+});
+
+test('rechecks organization SSO policy before completing the connection', async () => {
+  mockedConsumeState.mockResolvedValue({
+    attemptId,
+    stage: 'confirm',
+    verifierRef: 'ref',
+    codeVerifier: 'verifier',
+  });
+  mockedVerify.mockResolvedValue({ identity: { id: '12', login: 'owner' }, candidate });
+  mockedComplete.mockImplementation(async input => {
+    await input.authorizeOwner({ type: 'org', id: organizationId });
+    return { ok: true, integrationId: '00000000-0000-4000-8000-000000000003' };
+  });
+  mockedAssertOAuthOrganizationSso
+    .mockResolvedValueOnce(undefined)
+    .mockRejectedValueOnce(new OrganizationSsoRequiredError());
+  const { GET } = await import('./route');
+  const response = await GET(
+    new NextRequest('https://example.test/callback?state=state&code=code') as never
+  );
+
+  expect(mockedAssertOAuthOrganizationSso).toHaveBeenCalledTimes(2);
+  expect(mockedAssertOAuthOrganizationSso).toHaveBeenNthCalledWith(2, ssoContext, organizationId);
+  expect(response.headers.get('location')).toContain(
+    `/organizations/${organizationId}/integrations/github`
+  );
+  expect(response.headers.get('location')).toContain('github_connection_error=sso_required');
+  expect(response.headers.get('location')).not.toContain('github_connection=success');
+  expect(mockedCaptureException).not.toHaveBeenCalled();
+});
+
+test('fails closed on non-policy SSO lookup errors before exchanging the OAuth code', async () => {
+  mockedAssertOAuthOrganizationSso.mockRejectedValue(new Error('SERVICE_UNAVAILABLE internal'));
+  mockedConsumeState.mockResolvedValue({
+    attemptId,
+    stage: 'discover',
+    verifierRef: 'ref',
+    codeVerifier: 'verifier',
+  });
+  const { GET } = await import('./route');
+  const response = await GET(
+    new NextRequest('https://example.test/callback?state=state&code=code') as never
+  );
+
+  expect(mockedExchange).not.toHaveBeenCalled();
+  expect(mockedRecordDiscovery).not.toHaveBeenCalled();
+  expect(response.headers.get('location')).toContain(
+    `/organizations/${organizationId}/integrations/github`
+  );
+  expect(response.headers.get('location')).toContain(
+    'github_connection_error=authorization_revoked'
+  );
+  expect(mockedCaptureException).toHaveBeenCalledTimes(1);
+  expect(JSON.stringify(consoleErrorSpy.mock.calls)).not.toContain('SERVICE_UNAVAILABLE internal');
 });
 
 test('logs and captures a sanitized authorization failure', async () => {

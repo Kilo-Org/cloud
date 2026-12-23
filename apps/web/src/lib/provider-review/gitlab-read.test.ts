@@ -401,6 +401,72 @@ describe('getMergeRequest', () => {
     expect(summary.deletions).toBe(50 * 20);
     expect(summary.changedFiles).toBe(1000);
   });
+
+  it('starts the first diff page alongside the merge request detail', async () => {
+    let resolveDetail!: (value: unknown) => void;
+    mockFetchGitLabMergeRequest.mockReturnValue(
+      new Promise(resolve => {
+        resolveDetail = resolve;
+      })
+    );
+    const requestedDiffPages: string[] = [];
+    fetchMock.mockImplementation(url => {
+      const parsed = new URL(String(url));
+      if (parsed.pathname.endsWith('/diffs')) {
+        requestedDiffPages.push(parsed.searchParams.get('page') ?? '');
+      }
+      return Promise.resolve(jsonResponse([]));
+    });
+
+    const pending = getMergeRequest(OWNER, PROJECT_PATH, 12);
+    await new Promise(resolve => setImmediate(resolve));
+
+    expect(requestedDiffPages).toContain('1');
+    resolveDetail(mrFixture);
+    await expect(pending).resolves.toMatchObject({ title: mrFixture.title });
+  });
+
+  it('fetches subsequent diff pages concurrently and stops folding at a short page', async () => {
+    const fullPage = Array.from({ length: 50 }, (_, index) => ({
+      old_path: `src/${index}.ts`,
+      new_path: `src/${index}.ts`,
+      new_file: false,
+      renamed_file: false,
+      deleted_file: false,
+      diff: '@@ -1 +1 @@\n-old\n+new\n',
+    }));
+    const shortPage = [
+      {
+        ...fullPage[0],
+        diff: '@@ -1 +1,2 @@\n-old\n+new\n+extra\n',
+      },
+    ];
+    let inFlight = 0;
+    let peakInFlight = 0;
+    fetchMock.mockImplementation(async url => {
+      const parsed = new URL(String(url));
+      if (parsed.pathname.endsWith('/diffs')) {
+        const page = Number(parsed.searchParams.get('page'));
+        inFlight += 1;
+        peakInFlight = Math.max(peakInFlight, inFlight);
+        await new Promise(resolve => setTimeout(resolve, 0));
+        inFlight -= 1;
+        // Page 2 is short; page 3 is full but must not be folded after it.
+        if (page === 2) return jsonResponse(shortPage);
+        return jsonResponse(fullPage);
+      }
+      return jsonResponse([]);
+    });
+    mockFetchGitLabMergeRequest.mockResolvedValue({ ...mrFixture, changes_count: '151' });
+
+    const summary = await getMergeRequest(OWNER, PROJECT_PATH, 12);
+
+    expect(peakInFlight).toBeGreaterThan(1);
+    expect(peakInFlight).toBeLessThanOrEqual(4);
+    expect(summary.changedFiles).toBe(151);
+    expect(summary.additions).toBe(50 + 2);
+    expect(summary.deletions).toBe(50 + 1);
+  });
 });
 
 describe('listChangedFiles', () => {
@@ -1110,6 +1176,35 @@ describe('getMergeState', () => {
     expect(state.blockedReasons).toEqual(
       blocked ? [{ code: 'other', message: 'Resolve all discussions before merging.' }] : []
     );
+  });
+
+  it('reads MR detail, project settings, and approvals in parallel', async () => {
+    let resolveMr!: (value: unknown) => void;
+    mockFetchGitLabMergeRequest.mockReturnValue(
+      new Promise(resolve => {
+        resolveMr = resolve;
+      })
+    );
+    fetchMock.mockImplementation(url => {
+      const path = new URL(String(url)).pathname;
+      if (path.endsWith('/approvals')) {
+        return Promise.resolve(jsonResponse({ approvals_required: 1, approvals_left: 0 }));
+      }
+      return Promise.resolve(jsonResponse({ only_allow_merge_if_pipeline_succeeds: true }));
+    });
+
+    const pending = getMergeState(OWNER, PROJECT_PATH, 12);
+    await new Promise(resolve => setImmediate(resolve));
+
+    const paths = fetchMock.mock.calls.map(entry => new URL(String(entry[0])).pathname);
+    expect(paths.some(path => path.endsWith('/approvals'))).toBe(true);
+    expect(paths.some(path => path.endsWith(encodeURIComponent(PROJECT_PATH)))).toBe(true);
+    expect(mockFetchGitLabMergeRequest).toHaveBeenCalledTimes(1);
+    resolveMr(mrFixture);
+    await expect(pending).resolves.toMatchObject({
+      approvalsRequired: 1,
+      pipelineMustSucceed: true,
+    });
   });
 
   it('treats a 404 approvals endpoint (no approval rules) as no approval gate', async () => {

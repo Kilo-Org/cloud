@@ -4,6 +4,7 @@ import { buildModelIdToProviderSlugsIndex } from '@kilocode/web-shared/lib/ai-ga
 import { VIRTUAL_PROVIDER } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/virtual-models';
 import {
   getEffectiveModelDecision,
+  isModelAllowedForProviderKey,
   type EffectiveOrganizationModelPolicy,
 } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
 import { getProviderGrants } from './providerGrants';
@@ -20,7 +21,8 @@ const provider = (slug: string, models: string[], byokOnly = false) =>
 const providers = [
   provider('One', ['grants-test/alpha', 'grants-test/beta']),
   provider('two', ['grants-test/beta', 'grants-test/gamma']),
-  provider('byok', ['grants-test/alpha', 'grants-test/delta'], true),
+  provider('byok', ['grants-test/alpha', 'grants-test/gamma'], true),
+  provider('three', ['grants-test/delta']),
   provider(VIRTUAL_PROVIDER.slug, ['grants-test/router']),
 ];
 const modelIds = ['alpha', 'beta', 'gamma', 'delta', 'router'].map(name => `grants-test/${name}`);
@@ -56,13 +58,25 @@ describe('getProviderGrants', () => {
     const policy = policyGranting(slugs);
     const granted: string[] = [];
     for (const modelId of modelIds) {
-      const decision = await getEffectiveModelDecision(
-        policy,
-        modelId,
-        async id => index.get(id) ?? new Set()
-      );
-      if (decision.allowed) granted.push(modelId);
+      const lookup = async (id: string) => index.get(id) ?? new Set<string>();
+      const decision = await getEffectiveModelDecision(policy, modelId, lookup);
+      const servedByOwnKey =
+        ['grants-test/alpha', 'grants-test/gamma'].includes(modelId) &&
+        (await isModelAllowedForProviderKey(policy, modelId, 'byok', lookup));
+      if (decision.allowed || servedByOwnKey) granted.push(modelId);
     }
     expect([...getProviderGrants(providers, new Set(slugs)).keys()].sort()).toEqual(granted.sort());
+  });
+
+  it('names the limits of a grant', () => {
+    const [one, , byok] = providers;
+    const freeOnly = {
+      ...one,
+      displayName: 'Free',
+      models: [{ ...one.models[0], endpoint: { variant: 'free' } }],
+    } as unknown as NormalizedProvider;
+    expect(
+      getProviderGrants([freeOnly, byok], new Set(['one', 'byok'])).get('grants-test/alpha')
+    ).toEqual(['Free (:free only)', 'byok (BYOK)']);
   });
 });

@@ -28,7 +28,7 @@ import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-util
 import { normalizeInferenceProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { useTRPC } from '@/lib/trpc/utils';
 import type { ModelAccessPolicyTarget } from './model-access.definition.client';
-import { getProviderGrants } from './providerGrants';
+import { getProviderGrants, isVirtualProviderAlone } from './providerGrants';
 
 const accessDescriptions = {
   default:
@@ -204,16 +204,18 @@ export function ModelAccessPolicyEditor({
           ?.models ?? [];
       counts.set(
         provider.providerSlug,
-        // Granting a provider grants every model it offers.
-        selectedProviders.has(provider.providerSlug)
-          ? provider.modelCount
-          : models.filter(
-              model => model.endpoint && selectedModels.has(normalizeModelId(model.slug))
-            ).length
+        models.filter(model => {
+          if (!model.endpoint) return false;
+          const modelId = normalizeModelId(model.slug);
+          return (
+            selectedModels.has(modelId) ||
+            (selectedProviders.has(provider.providerSlug) && providerGrants.has(modelId))
+          );
+        }).length
       );
     });
     return counts;
-  }, [providerRows, providers, selectedModels, selectedProviders]);
+  }, [providerGrants, providerRows, providers, selectedModels, selectedProviders]);
 
   function save() {
     onSave({
@@ -290,6 +292,11 @@ export function ModelAccessPolicyEditor({
             />
           </TabsContent>
           <TabsContent value="providers" className="mt-4">
+            {isVirtualProviderAlone(selectedProviders) && (
+              <p role="status" className="type-body text-status-warning mb-2">
+                Virtual offers only routers. Enable another provider to grant them.
+              </p>
+            )}
             <ProvidersTab
               showOpenRouterRequired={gateway?.available === true}
               scope="group"

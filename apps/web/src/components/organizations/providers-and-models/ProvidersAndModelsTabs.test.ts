@@ -892,6 +892,8 @@ describe('providers and models tabs', () => {
 
       showEnabledModelsOnly(container);
       expect(modelTable(container).map(row => row.name)).toEqual(['alpha', 'beta', 'gamma']);
+      // Enabling the listed models would also allow them on every other provider.
+      expect(button(container, 'Enable all shown (0)').disabled).toBe(true);
 
       click(button(container, 'Apply'));
       expect(onSave).toHaveBeenCalledWith({
@@ -909,10 +911,29 @@ describe('providers and models tabs', () => {
       expect(modelTable(container)[1]).toEqual({
         name: 'beta',
         checked: true,
-        grantedBy: 'Provider One + 1 more',
+        grantedBy: 'Provider One+1',
       });
-      expect(container.querySelector('[title="Provider One, Provider Two"]')).not.toBeNull();
+      expect(container.querySelector('[aria-label="Also granted by Provider Two"]')).not.toBeNull();
       expect(container.textContent).toContain('1 enabled • 3 more granted by providers • 4 shown');
+    });
+
+    it('does not count routers while the virtual provider is enabled alone', () => {
+      mockProviders = [catalogProvider('virtual', 'Virtual', ['router']), catalog[0]];
+      const enabledCount = (container: HTMLElement) =>
+        Array.from(container.querySelectorAll('[aria-label="Providers"] tbody tr'))
+          .find(row => row.textContent?.includes('Virtual'))
+          ?.querySelector('td:last-child')?.textContent;
+      const warning = 'Enable another provider to grant them.';
+
+      const alone = mountEditor({ model_allow_list: [], provider_allow_list: ['virtual'] });
+      expect(enabledCount(alone.container)).toBe('0');
+      expect(alone.container.textContent).toContain(warning);
+      act(() => root?.unmount());
+      cleanup?.();
+
+      const both = mountEditor({ model_allow_list: [], provider_allow_list: ['one', 'virtual'] });
+      expect(enabledCount(both.container)).toBe('1');
+      expect(both.container.textContent).not.toContain(warning);
     });
 
     it('counts only catalog selections and keeps the others in the saved policy', () => {

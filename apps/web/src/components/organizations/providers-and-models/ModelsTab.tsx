@@ -11,7 +11,8 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { Check, Info, TriangleAlert } from 'lucide-react';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { Info, TriangleAlert } from 'lucide-react';
 import type {
   ModelRow,
   ModelRoutePolicy,
@@ -35,13 +36,26 @@ const NO_PROVIDERS: ReadonlySet<string> = new Set();
 
 function ProviderGrants({ names }: { names: readonly string[] }) {
   return (
-    <span title={names.join(', ')}>
-      <Check
-        aria-hidden="true"
-        className="text-status-success-icon mr-1 inline size-4 align-text-bottom"
-      />
-      {names[0]}
-      {names.length > 1 && ` + ${names.length - 1} more`}
+    <span className="inline-flex max-w-full items-center gap-1 align-bottom">
+      <span className="truncate" title={names[0]}>
+        {names[0]}
+      </span>
+      {names.length > 1 && (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <span
+              tabIndex={0}
+              role="img"
+              aria-label={`Also granted by ${names.slice(1).join(', ')}`}
+              className="text-muted-foreground focus-visible:ring-ring shrink-0 cursor-help rounded-xs focus-visible:ring-2"
+            >
+              +{names.length - 1}
+            </span>
+          </TooltipTrigger>
+          {/* Above the group policy drawer. */}
+          <TooltipContent className="z-[90] max-w-xs">{names.join(', ')}</TooltipContent>
+        </Tooltip>
+      )}
     </span>
   );
 }
@@ -98,9 +112,12 @@ export function ModelsTab({
 }) {
   const id = useId();
   const showEnabledProviders = scope === 'organization';
-  const modelsToEnable = filteredModelRows
-    .filter(row => !row.unavailableReason && !allowedModelIds.has(row.modelId))
-    .map(row => row.modelId);
+  // "Show enabled only" also lists models granted by a provider, which are enabled already.
+  const modelsToEnable = enabledOnly
+    ? []
+    : filteredModelRows
+        .filter(row => !row.unavailableReason && !allowedModelIds.has(row.modelId))
+        .map(row => row.modelId);
   const modelsToDisable = filteredModelRows
     .filter(row => allowedModelIds.has(row.modelId) || pendingAutoEnable?.has(row.modelId))
     .map(row => row.modelId);

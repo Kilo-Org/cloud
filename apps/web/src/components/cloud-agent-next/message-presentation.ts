@@ -6,6 +6,30 @@ import type {
 import type { Part, StoredMessage, ToolPart } from './types';
 import { isAssistantMessage, isCompactionPart, shouldRenderReasoningPart } from './types';
 
+export function canGroupConversationMessages(
+  previous: StoredMessage,
+  message: StoredMessage,
+  messageIds: ReadonlySet<string>,
+  preparationByMessageId: ReadonlyMap<string, readonly PreparationAttempt[]>,
+  commitsAfterMessage: ReadonlyMap<string, readonly SessionCommit[]> = new Map()
+): boolean {
+  return (
+    isAssistantMessage(previous.info) &&
+    isAssistantMessage(message.info) &&
+    !previous.parts.some(isCompactionPart) &&
+    !message.parts.some(isCompactionPart) &&
+    previous.info.sessionID === message.info.sessionID &&
+    // A native turn can answer a Kilo-written prompt that the live feed never shows.
+    // Only a prompt present in the transcript starts a new turn.
+    (previous.info.parentID === message.info.parentID || !messageIds.has(message.info.parentID)) &&
+    previous.info.error == null &&
+    message.info.error == null &&
+    !commitsAfterMessage.has(previous.info.id) &&
+    !preparationByMessageId.get(previous.info.id)?.length &&
+    !preparationByMessageId.get(message.info.id)?.length
+  );
+}
+
 export function groupConversationMessages(
   messages: StoredMessage[],
   preparationByMessageId: ReadonlyMap<string, readonly PreparationAttempt[]>,
@@ -20,20 +44,13 @@ export function groupConversationMessages(
     if (
       previousGroup &&
       previous &&
-      isAssistantMessage(previous.info) &&
-      isAssistantMessage(message.info) &&
-      !previous.parts.some(isCompactionPart) &&
-      !message.parts.some(isCompactionPart) &&
-      previous.info.sessionID === message.info.sessionID &&
-      // A native turn can answer a Kilo-written prompt that the live feed never shows.
-      // Only a prompt present in the transcript starts a new turn.
-      (previous.info.parentID === message.info.parentID ||
-        !messageIds.has(message.info.parentID)) &&
-      previous.info.error == null &&
-      message.info.error == null &&
-      !commitsAfterMessage.has(previous.info.id) &&
-      !preparationByMessageId.get(previous.info.id)?.length &&
-      !preparationByMessageId.get(message.info.id)?.length
+      canGroupConversationMessages(
+        previous,
+        message,
+        messageIds,
+        preparationByMessageId,
+        commitsAfterMessage
+      )
     ) {
       previousGroup.push(message);
     } else {

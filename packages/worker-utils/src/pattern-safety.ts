@@ -139,6 +139,7 @@ class PatternParser {
     this.index = close + 1;
     const min = Number(bounds[1]);
     const max = bounds[2] === undefined ? min : bounds[2] === '' ? Infinity : Number(bounds[2]);
+    if (max < min) throw new Error('Invalid quantifier');
     return { min, max };
   }
 
@@ -205,17 +206,17 @@ class PatternParser {
     return lookaround ? { kind: 'lookaround', body } : body;
   }
 
-  private classEscape(): CharSet {
+  private classEscape(): { kind: 'char'; char: string } | { kind: 'set'; set: CharSet } {
     const char = this.source[this.index];
     if (char === undefined) throw new Error('Unterminated escape');
     this.index++;
     switch (char) {
       case 'd':
-        return DIGITS;
+        return { kind: 'set', set: DIGITS };
       case 'w':
-        return WORD;
+        return { kind: 'set', set: WORD };
       case 's':
-        return SPACES;
+        return { kind: 'set', set: SPACES };
       case 'D':
       case 'W':
       case 'S':
@@ -226,34 +227,51 @@ class PatternParser {
           if (close < 0) throw new Error('Unterminated property escape');
           this.index = close + 1;
         }
-        return 'any';
+        return { kind: 'set', set: 'any' };
       case 'b':
-        return new Set(['\b']);
-      default: {
-        const literal = this.escapedChar(char);
-        return literal === null ? 'any' : new Set([literal]);
-      }
+        return { kind: 'char', char: '\b' };
+      default:
+        return { kind: 'char', char: this.escapedChar(char) };
     }
   }
 
-  /** Decodes the escape body after the backslash; null means "cannot be narrowed". */
-  private escapedChar(char: string): string | null {
-    const hex = (length: number): string => {
+  /** Decodes the escape body after the backslash into a single Unicode code point. */
+  private escapedChar(char: string): string {
+    const readHex = (length: number): number => {
       const digits = this.source.slice(this.index, this.index + length);
       if (!/^[0-9a-fA-F]+$/.test(digits) || digits.length !== length) {
         throw new Error('Invalid escape');
       }
       this.index += length;
-      return String.fromCharCode(Number.parseInt(digits, 16));
+      return Number.parseInt(digits, 16);
     };
     switch (char) {
       case 'x':
-        return hex(2);
+        return String.fromCharCode(readHex(2));
       case 'u': {
-        if (this.source[this.index] !== '{') return hex(4);
+        if (this.source[this.index] !== '{') {
+          const code = readHex(4);
+          if (
+            code >= 0xd800 &&
+            code <= 0xdbff &&
+            this.source[this.index] === '\\' &&
+            this.source[this.index + 1] === 'u'
+          ) {
+            const trailDigits = this.source.slice(this.index + 2, this.index + 6);
+            if (/^[0-9a-fA-F]{4}$/.test(trailDigits)) {
+              const trail = Number.parseInt(trailDigits, 16);
+              if (trail >= 0xdc00 && trail <= 0xdfff) {
+                this.index += 6;
+                return String.fromCodePoint(((code - 0xd800) << 10) + (trail - 0xdc00) + 0x10000);
+              }
+            }
+          }
+          return String.fromCharCode(code);
+        }
         const close = this.source.indexOf('}', this.index);
         if (close < 0) throw new Error('Unterminated escape');
         const digits = this.source.slice(this.index + 1, close);
+        if (!/^[0-9a-fA-F]+$/.test(digits)) throw new Error('Invalid escape');
         this.index = close + 1;
         return String.fromCodePoint(Number.parseInt(digits, 16));
       }
@@ -311,7 +329,17 @@ class PatternParser {
     if (char === 's') return { kind: 'atom', first: SPACES };
     if (char === 'D' || char === 'W' || char === 'S') return { kind: 'atom', first: 'any' };
     const literal = this.escapedChar(char);
-    return { kind: 'atom', first: literal === null ? 'any' : new Set([literal]) };
+    return { kind: 'atom', first: new Set([literal]) };
+  }
+
+  private readClassAtom(): { kind: 'char'; char: string } | { kind: 'set'; set: CharSet } {
+    if (this.source[this.index] === '\\') {
+      this.index++;
+      return this.classEscape();
+    }
+    const literal = this.codePointAt(this.index);
+    this.index += literal.length;
+    return { kind: 'char', char: literal.char };
   }
 
   private characterClass(): PatternNode {
@@ -334,23 +362,16 @@ class PatternParser {
         this.index++;
         return { kind: 'atom', first: negated ? 'any' : chars };
       }
-      if (unit === '\\') {
-        this.index++;
-        add(this.classEscape());
-        continue;
-      }
-      const start = this.codePointAt(this.index);
-      this.index += start.length;
-      const rangeEnd = this.source[this.index + 1];
+      const start = this.readClassAtom();
       if (
-        start.char !== '-' &&
         this.source[this.index] === '-' &&
-        rangeEnd !== undefined &&
-        rangeEnd !== ']' &&
-        rangeEnd !== '\\'
+        this.source[this.index + 1] !== undefined &&
+        this.source[this.index + 1] !== ']'
       ) {
-        const end = this.codePointAt(this.index + 1);
-        this.index += 1 + end.length;
+        if (start.kind !== 'char') throw new Error('Invalid range');
+        this.index++;
+        const end = this.readClassAtom();
+        if (end.kind !== 'char') throw new Error('Invalid range');
         const from = start.char.codePointAt(0) ?? 0;
         const to = end.char.codePointAt(0) ?? 0;
         if (to < from) throw new Error('Invalid range');
@@ -361,7 +382,7 @@ class PatternParser {
         add(new Set(charsInRange(start.char, end.char)));
         continue;
       }
-      add(new Set([start.char]));
+      add(start.kind === 'char' ? new Set([start.char]) : start.set);
     }
   }
 }
@@ -481,7 +502,7 @@ function computeConsumesChars(node: PatternNode): boolean {
     case 'reference':
       return true;
     case 'repeat':
-      return consumesChars(node.body);
+      return node.max > 0 && consumesChars(node.body);
     case 'alternation':
       return node.branches.some(consumesChars);
     case 'sequence':
@@ -520,10 +541,18 @@ function computeRepeatFactor(node: PatternNode): number {
         (factor, item) => Math.max(factor, repeatFactor(item)),
         concatenatedRepeatFactor(node)
       );
-    case 'alternation':
-      return node.branches.reduce((factor, branch) => Math.max(factor, repeatFactor(branch)), 1);
-    case 'repeat':
-      return product(node.max, repeatFactor(node.body));
+    case 'alternation': {
+      const branchMax = node.branches.reduce(
+        (factor, branch) => Math.max(factor, repeatFactor(branch)),
+        1
+      );
+      return node.branches.some(canBeEmpty) ? Math.max(branchMax, 2) : branchMax;
+    }
+    case 'repeat': {
+      if (node.max === 0) return 1;
+      const count = node.min === 0 && node.max === 1 ? 2 : node.max;
+      return product(count, repeatFactor(node.body));
+    }
   }
 }
 
@@ -542,7 +571,10 @@ function concatenatedRepeatFactor(node: PatternNode): number {
     for (let left = index - 1; left >= 0; left--) {
       const previous = items[left];
       if (previous === undefined) continue;
-      if (overlaps(lastSet(previous), firstSet(item))) {
+      if (
+        overlaps(lastSet(previous), firstSet(item)) ||
+        (canBeEmpty(previous) && canBeEmpty(item) && overlaps(firstSet(previous), firstSet(item)))
+      ) {
         const beforeTwo = two[left] ?? 0;
         const beforeOne = one[left] ?? 0;
         if (beforeTwo > 0) bestTwo = Math.max(bestTwo, product(beforeTwo, factor));
@@ -637,6 +669,12 @@ function firstIssue(node: PatternNode): string | null {
     case 'reference':
       return PATTERN_ISSUE_MESSAGES.backreference;
     case 'repeat': {
+      if (node.max === 0) return firstIssue(node.body);
+      const ambiguity = node.max > 1 ? ambiguityIssue(node.body) : null;
+      if (ambiguity) return ambiguity;
+      if (node.max > 1 && canBeEmpty(node.body)) {
+        return PATTERN_ISSUE_MESSAGES.nested;
+      }
       const inner = repeatFactor(node.body);
       if (
         node.max > 1 &&
@@ -645,8 +683,10 @@ function firstIssue(node: PatternNode): string | null {
       ) {
         return PATTERN_ISSUE_MESSAGES.nested;
       }
-      const ambiguity = node.max > 1 ? ambiguityIssue(node.body) : null;
-      return ambiguity ?? firstIssue(node.body);
+      if (node.min === 0 && node.max === 1 && canBeEmpty(node.body)) {
+        return PATTERN_ISSUE_MESSAGES.nested;
+      }
+      return firstIssue(node.body);
     }
     case 'sequence': {
       for (const item of node.items) {

@@ -119,12 +119,12 @@ jobs:
       # scopes; merge_group and push runs never take this path.
       - name: Verify KWF verified commit scopes on PR
         id: kwf_verified
-        if: github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.user.login == 'kilo-kwf-publisher[bot]'
+        if: github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.user.login == 'kilo-kwf-publisher[bot]' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud'
         env:
           GH_TOKEN: ${{ github.token }}
           PR_AUTHOR_LOGIN: ${{ github.event.pull_request.user.login }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
           if ! git rev-parse --verify HEAD^2 > /dev/null 2>&1 ||
@@ -134,7 +134,14 @@ jobs:
             echo "scopes=[]" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          res=$(node scripts/ci/verify-kwf-verified-pr.mjs)
+          merge_head=$(git rev-parse HEAD^2)
+          merge_base=$(git rev-parse HEAD^1)
+          if [ "$merge_head" != "$PR_HEAD_SHA" ] || [ -z "$merge_base" ]; then
+            echo '{"verified":false,"scopes":[],"reason":"merge-parent-mismatch"}'
+            echo "scopes=[]" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          res=$(PR_BASE_SHA="$merge_base" node scripts/ci/verify-kwf-verified-pr.mjs)
           echo "$res"
           echo "scopes=$(jq -c '.scopes // []' <<< "$res")" >> "$GITHUB_OUTPUT"
 

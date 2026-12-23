@@ -18,6 +18,7 @@ const baseEnv = {
   repository: 'Kilo-Org/cloud',
   token: 'test-token',
   prAuthorLogin: 'kilo-kwf-publisher[bot]',
+  prHeadRepo: 'Kilo-Org/cloud',
   prHeadSha: HEAD_SHA,
   prBaseSha: BASE_SHA,
   apiBase: 'https://api.github.test',
@@ -47,10 +48,22 @@ function jsonResponse(data, status = 200) {
 }
 
 function makeFetch(commit, overrides = {}) {
+  const signature =
+    overrides.signature === undefined
+      ? {
+          isValid: true,
+          state: 'VALID',
+          signer: { login: 'iscekic' },
+        }
+      : overrides.signature;
   return async (url, init) => {
     overrides.urls?.push({ url, init });
     if (overrides.status) return jsonResponse({}, overrides.status);
     if (overrides.throwError) throw new Error('network down');
+    if (url.endsWith('/graphql')) {
+      if (overrides.graphqlErrors) return jsonResponse({ errors: [{ message: 'boom' }] });
+      return jsonResponse({ data: { repository: { object: { signature } } } });
+    }
     if (url.endsWith(`/repos/Kilo-Org/cloud/commits/${HEAD_SHA}`)) return jsonResponse(commit);
     return jsonResponse({}, 404);
   };
@@ -66,17 +79,17 @@ test('verifies a GPG-signed Kwf-Verified PR commit and returns its scopes', asyn
   assert.equal(result.baseSha, BASE_SHA);
   assert.equal(result.patchSha, '0123456789ab');
   assert.deepEqual(result.scopes, SCOPES);
-  assert.equal(urls.length, 1);
+  assert.equal(urls.length, 2);
   assert.equal(urls[0].url, `https://api.github.test/repos/Kilo-Org/cloud/commits/${HEAD_SHA}`);
   assert.equal(urls[0].init.headers.Authorization, 'Bearer test-token');
+  assert.equal(urls[1].url, 'https://api.github.test/graphql');
+  assert.equal(urls[1].init.method, 'POST');
 });
 
-test('accepts a remoter as the trusted signer alongside the author match', async () => {
-  const commit = makeCommit(`feat: change\n\n${trailer()}\n`, {
-    author: { login: null },
-    committer: { login: 'iscekic' },
+test('accepts a trailer appended after a body paragraph', async () => {
+  const result = await verifyKwfVerifiedPr(baseEnv, {
+    fetchImpl: makeFetch(makeCommit(`feat: change\n\nBody paragraph.\n\n${trailer()}\n`)),
   });
-  const result = await verifyKwfVerifiedPr(baseEnv, { fetchImpl: makeFetch(commit) });
   assert.equal(result.verified, true);
 });
 
@@ -93,7 +106,7 @@ test('never activates on merge_group or push events', async () => {
   assert.equal(called, false);
 });
 
-test('fails closed on non-canonical repo, missing token, non-publisher author, or invalid SHAs', async () => {
+test('fails closed on non-canonical repo, fork PR, missing token, non-publisher author, or invalid SHAs', async () => {
   const fetchImpl = async () => {
     throw new Error('must not call API');
   };
@@ -101,6 +114,8 @@ test('fails closed on non-canonical repo, missing token, non-publisher author, o
     [{ repository: 'fork/cloud' }, 'non-canonical-repo'],
     [{ token: '' }, 'missing-token'],
     [{ prAuthorLogin: 'someone' }, 'non-publisher-author'],
+    [{ prHeadRepo: 'fork/cloud' }, 'fork-head-repo'],
+    [{ prHeadRepo: '' }, 'fork-head-repo'],
     [{ prHeadSha: 'not-a-sha' }, 'invalid-head-sha'],
     [{ prBaseSha: 'not-a-sha' }, 'invalid-base-sha'],
   ];
@@ -119,15 +134,27 @@ test('fails closed on API failures', async () => {
   }
 });
 
-test('fails closed on commit SHA mismatch, unverified signature, or untrusted signer', async () => {
-  const fetchImplFor = commit => makeFetch(commit);
+test('rejects a spoofed Git author when the GraphQL cryptographic signer is untrusted', async () => {
+  const commit = makeCommit(`feat: change\n\n${trailer()}\n`, {
+    author: { login: 'iscekic' },
+    committer: { login: 'attacker' },
+  });
+  const result = await verifyKwfVerifiedPr(baseEnv, {
+    fetchImpl: makeFetch(commit, {
+      signature: { isValid: true, state: 'VALID', signer: { login: 'attacker' } },
+    }),
+  });
+  assert.deepEqual(result, { verified: false, scopes: [], reason: 'unverified-signer' });
+});
+
+test('fails closed on commit SHA mismatch, unverified signature, or invalid GraphQL signer state', async () => {
   let result = await verifyKwfVerifiedPr(baseEnv, {
-    fetchImpl: fetchImplFor(makeCommit(`feat: change\n\n${trailer()}\n`, { sha: OTHER_SHA })),
+    fetchImpl: makeFetch(makeCommit(`feat: change\n\n${trailer()}\n`, { sha: OTHER_SHA })),
   });
   assert.deepEqual(result, { verified: false, scopes: [], reason: 'commit-sha-mismatch' });
 
   result = await verifyKwfVerifiedPr(baseEnv, {
-    fetchImpl: fetchImplFor(
+    fetchImpl: makeFetch(
       makeCommit(`feat: change\n\n${trailer()}\n`, {
         commit: { verification: { verified: false } },
       })
@@ -136,31 +163,52 @@ test('fails closed on commit SHA mismatch, unverified signature, or untrusted si
   assert.deepEqual(result, { verified: false, scopes: [], reason: 'unverified-signature' });
 
   result = await verifyKwfVerifiedPr(baseEnv, {
-    fetchImpl: fetchImplFor(
+    fetchImpl: makeFetch(
       makeCommit(`feat: change\n\n${trailer()}\n`, {
-        author: { login: 'attacker' },
-        committer: { login: 'attacker' },
+        commit: { verification: { verified: true, reason: 'unverified_email' } },
       })
     ),
   });
-  assert.deepEqual(result, { verified: false, scopes: [], reason: 'untrusted-signer' });
+  assert.deepEqual(result, { verified: false, scopes: [], reason: 'unverified-signature' });
+
+  result = await verifyKwfVerifiedPr(baseEnv, {
+    fetchImpl: makeFetch(makeCommit(`feat: change\n\n${trailer()}\n`), {
+      signature: { isValid: true, state: 'INVALID', signer: { login: 'iscekic' } },
+    }),
+  });
+  assert.deepEqual(result, { verified: false, scopes: [], reason: 'unverified-signer' });
+
+  result = await verifyKwfVerifiedPr(baseEnv, {
+    fetchImpl: makeFetch(makeCommit(`feat: change\n\n${trailer()}\n`), {
+      signature: { isValid: false, state: 'VALID', signer: { login: 'iscekic' } },
+    }),
+  });
+  assert.deepEqual(result, { verified: false, scopes: [], reason: 'unverified-signer' });
 });
 
-test('fails closed on missing, duplicated, or malformed trailers and stale bases', async () => {
+test('fails closed on missing, duplicated, body-quoted, or malformed trailers', async () => {
   const cases = [
     [makeCommit('feat: change'), 'missing-trailer'],
     [makeCommit(`feat: change\n\n${trailer()}\n${trailer()}\n`), 'invalid-trailer'],
     [
-      makeCommit(`feat: change\n\nKwf-Verified: v1 base=${BASE_SHA} patch=0123456789ab scopes=\n`),
+      makeCommit(`feat: change\n\n${trailer()}\n\nQuoted receipt from the body.\n`),
       'missing-trailer',
+    ],
+    [
+      makeCommit(`feat: change\n\nLooks good:\n${trailer()}\n`),
+      'invalid-trailer',
+    ],
+    [
+      makeCommit(`feat: change\n\nKwf-Verified: v1 base=${BASE_SHA} patch=0123456789ab scopes=\n`),
+      'invalid-trailer',
     ],
     [
       makeCommit(`feat: change\n\n${trailer({ patch: 'abcdef12345' })}\n`),
-      'missing-trailer',
+      'invalid-trailer',
     ],
     [
       makeCommit(`feat: change\n\n${trailer({ scopes: ['package.json#lint', 'a,,b'] })}\n`),
-      'missing-trailer',
+      'invalid-trailer',
     ],
     [
       makeCommit(
@@ -173,9 +221,12 @@ test('fails closed on missing, duplicated, or malformed trailers and stale bases
     const result = await verifyKwfVerifiedPr(baseEnv, { fetchImpl: makeFetch(commit) });
     assert.deepEqual(result, { verified: false, scopes: [], reason });
   }
+});
 
-  const stale = await verifyKwfVerifiedPr(baseEnv, {
-    fetchImpl: makeFetch(makeCommit(`feat: change\n\n${trailer({ base: OTHER_SHA })}\n`)),
-  });
+test('rejects a stale trailer base that differs from the HEAD^1 base SHA', async () => {
+  const stale = await verifyKwfVerifiedPr(
+    { ...baseEnv, prBaseSha: OTHER_SHA },
+    { fetchImpl: makeFetch(makeCommit(`feat: change\n\n${trailer({ base: BASE_SHA })}\n`)) }
+  );
   assert.deepEqual(stale, { verified: false, scopes: [], reason: 'base-mismatch' });
 });

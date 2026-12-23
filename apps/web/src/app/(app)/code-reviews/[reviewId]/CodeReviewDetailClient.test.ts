@@ -219,7 +219,7 @@ describe('CodeReviewDetailClient', () => {
     }
   });
 
-  it('stops the 5s detail poll for in-flight v2 reviews and refreshes once on status transitions', async () => {
+  it('replaces the 5s detail poll with transition refreshes and a slow fallback for in-flight v2 reviews', async () => {
     let serverStatus = 'queued';
     mockGetDetail.mockImplementation(async () => detail({ status: serverStatus }));
     await render();
@@ -228,21 +228,66 @@ describe('CodeReviewDetailClient', () => {
     expect(mockStreamViewState.props).toBeDefined();
 
     await settle(() => mockStreamViewState.props?.onStatusChange?.('queued'));
-    await advanceTime(15_000);
+    await advanceTime(14_000);
     expect(mockGetDetail).toHaveBeenCalledTimes(1);
+
+    await advanceTime(17_000);
+    expect(mockGetDetail).toHaveBeenCalledTimes(2);
 
     serverStatus = 'running';
     await settle(() => mockStreamViewState.props?.onStatusChange?.('running'));
-    expect(mockGetDetail).toHaveBeenCalledTimes(2);
+    expect(mockGetDetail).toHaveBeenCalledTimes(3);
 
-    await advanceTime(15_000);
-    expect(mockGetDetail).toHaveBeenCalledTimes(2);
+    await advanceTime(14_000);
+    expect(mockGetDetail).toHaveBeenCalledTimes(3);
 
     serverStatus = 'completed';
     await settle(() => mockStreamViewState.props?.onStatusChange?.('completed'));
-    expect(mockGetDetail).toHaveBeenCalledTimes(3);
+    expect(mockGetDetail).toHaveBeenCalledTimes(4);
 
-    await advanceTime(15_000);
+    await advanceTime(60_000);
+    expect(mockGetDetail).toHaveBeenCalledTimes(4);
+  });
+
+  it('keeps the slow fallback poll when a transition invalidation reads a stale parent status', async () => {
+    let serverStatus = 'running';
+    mockGetDetail.mockImplementation(async () => detail({ status: serverStatus }));
+    await render();
+    expect(mockGetDetail).toHaveBeenCalledTimes(1);
+
+    await settle(() => mockStreamViewState.props?.onStatusChange?.('completed'));
+    expect(mockGetDetail).toHaveBeenCalledTimes(2);
+
+    await advanceTime(14_000);
+    expect(mockGetDetail).toHaveBeenCalledTimes(2);
+
+    serverStatus = 'completed';
+    await advanceTime(17_000);
+    expect(mockGetDetail).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps the slow fallback poll after a transient failed detail refetch', async () => {
+    let serverStatus = 'running';
+    let failNext = false;
+    mockGetDetail.mockImplementation(async () => {
+      if (failNext) {
+        return { success: false, error: 'Temporarily unavailable.' } as unknown as DetailOutput;
+      }
+      return detail({ status: serverStatus });
+    });
+    await render();
+    expect(mockGetDetail).toHaveBeenCalledTimes(1);
+
+    failNext = true;
+    serverStatus = 'completed';
+    await settle(() => mockStreamViewState.props?.onStatusChange?.('completed'));
+    expect(mockGetDetail).toHaveBeenCalledTimes(2);
+
+    await advanceTime(14_000);
+    expect(mockGetDetail).toHaveBeenCalledTimes(2);
+
+    failNext = false;
+    await advanceTime(17_000);
     expect(mockGetDetail).toHaveBeenCalledTimes(3);
   });
 
@@ -259,7 +304,7 @@ describe('CodeReviewDetailClient', () => {
       expect(mockGetDetail).toHaveBeenCalledTimes(2);
 
       await settle(() => mockStreamViewState.props?.onStatusChange?.(terminalStatus));
-      await advanceTime(10_000);
+      await advanceTime(35_000);
       expect(mockGetDetail).toHaveBeenCalledTimes(2);
     }
   );
@@ -270,7 +315,7 @@ describe('CodeReviewDetailClient', () => {
     expect(mockGetDetail).toHaveBeenCalledTimes(1);
 
     await settle(() => mockStreamViewState.props?.onStatusChange?.('completed'));
-    await advanceTime(10_000);
+    await advanceTime(35_000);
     expect(mockGetDetail).toHaveBeenCalledTimes(1);
   });
 

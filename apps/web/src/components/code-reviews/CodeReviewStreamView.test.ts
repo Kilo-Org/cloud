@@ -879,28 +879,37 @@ describe('CodeReviewStreamView', () => {
     }
   );
 
-  it('ignores status changes on a non-latest historical attempt', async () => {
+  it('keeps reporting latest-attempt status changes while a historical attempt is selected', async () => {
     let previousStatus = 'running';
+    let latestStatus = 'running';
     mockSearchParams = new URLSearchParams({ attemptId: previousAttemptId });
     mockGetStreamInfo.mockImplementation(async input =>
       streamInfo({
-        status: input.attemptId === previousAttemptId ? previousStatus : 'running',
+        status: input.attemptId === previousAttemptId ? previousStatus : latestStatus,
         cloudAgentSessionId: input.attemptId === previousAttemptId ? 'agent-previous' : runtimeId,
       })
     );
     await renderView({ attempts, onStatusChange: mockOnStatusChange });
-    expect(mockOnStatusChange).not.toHaveBeenCalled();
+    expect(mockOnStatusChange.mock.calls).toEqual([['running']]);
 
     previousStatus = 'failed';
+    latestStatus = 'running';
     await advanceTime(2000);
-    expect(mockOnStatusChange).not.toHaveBeenCalled();
+    expect(mockOnStatusChange.mock.calls).toEqual([['running']]);
+    expect(status()).toBe('Failed');
+
+    latestStatus = 'failed';
+    await advanceTime(2000);
+    expect(mockOnStatusChange.mock.calls).toEqual([['running'], ['failed']]);
+    expect(mockOnComplete).toHaveBeenCalledTimes(1);
+    expect(status()).toBe('Failed');
+
+    await advanceTime(6000);
+    expect(mockOnStatusChange).toHaveBeenCalledTimes(2);
+    expect(mockOnComplete).toHaveBeenCalledTimes(1);
 
     await navigateToAttempt(currentAttemptId);
-    expect(mockOnStatusChange.mock.calls).toEqual([['running']]);
-
-    await navigateToAttempt(previousAttemptId);
-    previousStatus = 'completed';
-    await advanceTime(2000);
-    expect(mockOnStatusChange.mock.calls).toEqual([['running']]);
+    expect(mockOnStatusChange).toHaveBeenCalledTimes(2);
+    expect(status()).toBe('Failed');
   });
 });

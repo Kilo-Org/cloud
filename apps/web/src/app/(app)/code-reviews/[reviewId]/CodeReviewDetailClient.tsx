@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { PageContainer } from '@/components/layouts/PageContainer';
 import { CodeReviewStreamView } from '@/components/code-reviews/CodeReviewStreamView';
-import { shouldPollCodeReviewDetail } from '@/components/code-reviews/code-review-stream-behavior';
+import { getCodeReviewDetailPollInterval } from '@/components/code-reviews/code-review-stream-behavior';
 import { CouncilGovernancePanel } from '@/components/code-reviews/CouncilGovernancePanel';
 import { formatTokenCount } from '@/lib/code-reviews/summary/usage-footer';
 import { getCodeReviewJobsHref } from '@/lib/code-reviews/code-review-links';
@@ -25,7 +25,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { formatDistanceToNow, format } from 'date-fns';
 import { TRPCClientError } from '@trpc/client';
 import { toast } from 'sonner';
-import { useCallback } from 'react';
+import { useCallback, useRef } from 'react';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import {
@@ -49,14 +49,33 @@ export function CodeReviewDetailClient({ reviewId }: CodeReviewDetailClientProps
     });
   }, [queryClient, reviewId, trpc]);
 
+  const lastPollableReviewRef = useRef<{
+    status: string;
+    agentVersion: string | null | undefined;
+  } | null>(null);
   const { data, isLoading, error } = useQuery({
     ...trpc.codeReviews.get.queryOptions({ reviewId }),
     refetchInterval: query => {
       const result = query.state.data;
-      if (!result?.success) return false;
-      return shouldPollCodeReviewDetail(result.review.status, result.review.agent_version)
-        ? 5000
-        : false;
+      if (result?.success) {
+        const interval = getCodeReviewDetailPollInterval(
+          result.review.status,
+          result.review.agent_version
+        );
+        lastPollableReviewRef.current =
+          interval === false
+            ? null
+            : { status: result.review.status, agentVersion: result.review.agent_version };
+        return interval;
+      }
+      // Transient failures resolve `{ success: false }` instead of throwing, so
+      // keep the fallback poll alive based on the last known in-flight review.
+      const lastPollableReview = lastPollableReviewRef.current;
+      if (!lastPollableReview) return false;
+      return getCodeReviewDetailPollInterval(
+        lastPollableReview.status,
+        lastPollableReview.agentVersion
+      );
     },
   });
 

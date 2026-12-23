@@ -186,6 +186,24 @@ export function CodeReviewStreamView({
     enabled: !!reviewId && !accessDenied,
   });
 
+  const shouldTrackLatestAttemptStatus =
+    !isSelectedLatestAttempt && !!latestAttempt && isInFlightReviewStatus(latestAttempt.status);
+  const { data: latestStreamInfo } = useQuery({
+    ...trpc.codeReviews.getReviewStreamInfo.queryOptions({
+      reviewId,
+      attemptId: latestAttempt?.id,
+    }),
+    refetchInterval: query => {
+      if (isAccessDeniedError(query.state.error)) return false;
+      const data = query.state.data;
+      if (!data?.success) return 2000;
+
+      return getCodeReviewDisplayBehavior(data).shouldPollStatus ? 2000 : false;
+    },
+    retry: (failureCount, error) => !isAccessDeniedError(error) && failureCount < 3,
+    enabled: !!reviewId && shouldTrackLatestAttemptStatus && !accessDenied,
+  });
+
   const cloudAgentSessionId = streamInfo?.success ? streamInfo.cloudAgentSessionId : null;
   const organizationId = streamInfo?.success ? streamInfo.organizationId : undefined;
   const reviewStatus = streamInfo?.success ? streamInfo.status : undefined;
@@ -196,21 +214,22 @@ export function CodeReviewStreamView({
   const shouldPollMessages = displayBehavior?.shouldPollMessages ?? false;
   const useWebSocket =
     !!displayBehavior && !shouldLoadMessages && isSelectedLatestAttempt && !accessDenied;
+  const reportedStatus = isSelectedLatestAttempt
+    ? reviewStatus
+    : latestStreamInfo?.success
+      ? latestStreamInfo.status
+      : undefined;
 
   useEffect(() => {
-    if (!reviewStatus) return;
-    if (!isSelectedLatestAttempt) {
-      previousStatusRef.current = null;
-      return;
-    }
+    if (!reportedStatus) return;
     const previousStatus = previousStatusRef.current;
-    previousStatusRef.current = reviewStatus;
-    if (previousStatus === reviewStatus) return;
-    onStatusChange?.(reviewStatus);
-    if (previousStatus !== null && isTerminalReviewStatus(reviewStatus)) {
+    previousStatusRef.current = reportedStatus;
+    if (previousStatus === reportedStatus) return;
+    onStatusChange?.(reportedStatus);
+    if (previousStatus !== null && isTerminalReviewStatus(reportedStatus)) {
       onComplete?.();
     }
-  }, [reviewStatus, isSelectedLatestAttempt, onComplete, onStatusChange]);
+  }, [reportedStatus, onComplete, onStatusChange]);
 
   const getTicket = useCallback(
     async (

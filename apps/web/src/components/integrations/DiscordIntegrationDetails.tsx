@@ -52,14 +52,20 @@ export function DiscordIntegrationDetails({
     refetch,
   } = useQuery(trpc.discord.getInstallation.queryOptions(input));
 
+  // Only fetch the model catalog when an installation is actually shown.
+  const showModelSelector = Boolean(
+    !isLoading && installationData?.installed && installationData.installation
+  );
+
   // Fetch models for the model selector
   const { data: openRouterModels, isLoading: isLoadingModels } = useModelSelectorList(
     organizationId,
-    true,
+    showModelSelector,
     'shared_services'
   );
 
   const modelOptions = useMemo<ModelOption[]>(() => {
+    if (!showModelSelector) return [];
     return (
       openRouterModels?.data.map(model => ({
         id: model.id,
@@ -69,7 +75,7 @@ export function DiscordIntegrationDetails({
         hasUserByokAvailable: model.hasUserByokAvailable,
       })) ?? []
     );
-  }, [openRouterModels]);
+  }, [openRouterModels, showModelSelector]);
 
   // Track selected model
   const [selectedModel, setSelectedModel] = useState<string>('');

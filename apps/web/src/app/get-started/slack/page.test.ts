@@ -115,7 +115,10 @@ describe('GetStartedSlackPage', () => {
       VERCEL_TARGET_ENV: 'preview',
     });
   });
-  afterEach(() => jest.restoreAllMocks());
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
 
   test('sends a restricted account to the restricted-account page', async () => {
     signInUser({ blocked_reason: 'policy violation' });
@@ -254,7 +257,6 @@ describe('GetStartedSlackPage', () => {
     rejectContext(new Error('Late context failure'));
     await jest.advanceTimersByTimeAsync(0);
     expect(Sentry.captureException).toHaveBeenCalledWith(expect.any(Error));
-    jest.useRealTimers();
   });
 
   test('skips the organizations query when context resolves after the deadline', async () => {
@@ -277,7 +279,6 @@ describe('GetStartedSlackPage', () => {
     expect(createTRPCOptionsProxy).not.toHaveBeenCalled();
     expect(hydratedOrganizations(element)).toBeUndefined();
     expect(Sentry.captureException).not.toHaveBeenCalled();
-    jest.useRealTimers();
   });
 
   test('still renders the flow when the prefetch fails and reports unexpected errors', async () => {

@@ -1595,7 +1595,9 @@ describe('organizationCloudAgentNextRouter.getSandboxStatus', () => {
             }
           )
         ).not.toContain('private-membership');
-        expect(select).toHaveBeenCalledTimes(1);
+        // The membership read and the concurrent live SSO policy read each
+        // issue one query; the failure is the membership read's.
+        expect(select).toHaveBeenCalledTimes(2);
         expect(mockVerifyOrgOwnsSessionV2ByCloudAgentId).not.toHaveBeenCalled();
         expect(mockCreateCloudAgentNextClient).not.toHaveBeenCalled();
         expect(mockGetSandboxStatus).not.toHaveBeenCalled();

@@ -41,6 +41,7 @@ export async function createSessionCallerForUser(
     browserSessionFamily?: 'uts';
     interactiveUtsBrowser?: true;
     utsBrowserSession?: RequestSessionMintSession;
+    browserSso?: { ssoOrganizationId?: string; workosOrganizationId?: string };
     headers?: Record<string, string>;
   }
 ) {
@@ -55,6 +56,7 @@ export async function createSessionCallerForUser(
     authViaToken: false,
     webSessionId: opts?.webSessionId ?? 'test-web-session',
     webSessionPepper: opts?.webSessionPepper ?? user.web_session_pepper,
+    browserSso: opts?.browserSso ?? {},
     ...(opts?.browserSessionFamily === 'uts' && {
       browserSessionFamily: 'uts' as const,
       scopedUtsBrowserSession: true as const,

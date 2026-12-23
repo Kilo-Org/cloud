@@ -46,6 +46,8 @@ import {
   assertSignedOrganizationTarget,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import {
+  isGrantBasedOrganizationCredential,
+  personalUtsBearerSsoContext,
   resolveEffectiveOrganizationSsoPolicies,
   type EffectiveOrganizationSsoPolicy,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
@@ -53,6 +55,7 @@ import {
   admitsSsoPolicy,
   browserSsoProof,
   interactiveSsoProof,
+  NO_SSO_PROOF,
   type SsoProof,
 } from '@kilocode/app-shared/organizations/sso-policy';
 
@@ -167,6 +170,11 @@ async function exportableOrganizations(
     | 'userBearerFamily'
     | 'utsInteractiveSso'
     | 'browserSso'
+    | 'credential'
+    | 'internalApiUse'
+    | 'cloudAgentAuthority'
+    | 'tokenSource'
+    | 'authViaToken'
   >
 ): Promise<{ id: string; name: string }[]> {
   // A personal MCP grant consented to no organization at all, so it has no exportable
@@ -217,7 +225,15 @@ async function exportableOrganizations(
 async function filterOrganizationsBySsoPolicy(
   ctx: Pick<
     TRPCContext,
-    'signedOrganizationId' | 'userBearerFamily' | 'utsInteractiveSso' | 'browserSso'
+    | 'signedOrganizationId'
+    | 'userBearerFamily'
+    | 'utsInteractiveSso'
+    | 'browserSso'
+    | 'credential'
+    | 'internalApiUse'
+    | 'cloudAgentAuthority'
+    | 'tokenSource'
+    | 'authViaToken'
   >,
   organizations: { id: string; name: string }[]
 ): Promise<{ id: string; name: string }[]> {
@@ -225,21 +241,31 @@ async function filterOrganizationsBySsoPolicy(
 
   // Mirrors assertOrganizationSso / assertOrganizationsSso: an interactive UTS bearer
   // proves SSO through its own provenance; a browser session through its browser
-  // provenance; credentials with neither carry no SSO proof and are not filtered here.
+  // provenance; grant-based credentials keep their admission; legacy Kilo API bearers
+  // and other unproven credentials carry no SSO proof.
+  const ssoCtx = personalUtsBearerSsoContext(ctx);
   let proof: SsoProof;
-  if (ctx.userBearerFamily === 'uts' && ctx.utsInteractiveSso !== undefined) {
+  if (ssoCtx.userBearerFamily === 'uts') {
+    const sso = ssoCtx.utsInteractiveSso;
+    if (sso === undefined) return organizations;
+    const signedOrganizationId =
+      typeof ssoCtx.signedOrganizationId === 'string' && ssoCtx.signedOrganizationId.length > 0
+        ? ssoCtx.signedOrganizationId
+        : undefined;
     proof = interactiveSsoProof({
-      amr: ctx.utsInteractiveSso.amr,
-      tokenOrganizationId: ctx.signedOrganizationId,
-      workosOrganizationId: ctx.utsInteractiveSso.ssoOrganizationId,
+      amr: sso.amr,
+      ...(signedOrganizationId !== undefined && { tokenOrganizationId: signedOrganizationId }),
+      workosOrganizationId: sso.ssoOrganizationId,
     });
-  } else if (ctx.browserSso !== undefined) {
+  } else if (ssoCtx.browserSso !== undefined) {
     proof = browserSsoProof({
-      kiloSourceOrganizationId: ctx.browserSso.ssoOrganizationId,
-      workosOrganizationId: ctx.browserSso.workosOrganizationId,
+      kiloSourceOrganizationId: ssoCtx.browserSso.ssoOrganizationId,
+      workosOrganizationId: ssoCtx.browserSso.workosOrganizationId,
     });
-  } else {
+  } else if (isGrantBasedOrganizationCredential(ssoCtx)) {
     return organizations;
+  } else {
+    proof = NO_SSO_PROOF;
   }
 
   const canonicalIds = organizations.map(organization => organization.id.toLowerCase());
@@ -277,7 +303,9 @@ async function requireExportableOrganization(
   organizationId: string
 ): Promise<void> {
   assertSignedOrganizationTarget(ctx, organizationId);
-  await assertOrganizationSso(ctx, organizationId);
+  // Settle existence and membership before the policy read so a deleted or non-member
+  // organization answers as such, while a caller admitted on membership still answers to
+  // the live policy below.
   const { rows } = await db.execute<{ allowed: number }>(sql`
     SELECT 1 AS allowed
     WHERE ${organizationExportAccess({
@@ -291,6 +319,7 @@ async function requireExportableOrganization(
       message: 'You do not have permission to export this organization',
     });
   }
+  await assertOrganizationSso(ctx, organizationId);
 }
 
 /**

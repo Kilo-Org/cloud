@@ -913,11 +913,12 @@ describe('active-sessions-router.list', () => {
         personalSelectSpy.mockRestore();
       }
 
-      // Org filter: ensureOrganizationAccess issues two selects, then
-      // enrichment is the third. Pass the auth selects through.
+      // Org filter: ensureOrganizationAccess reads the direct and inherited
+      // membership rows and the live SSO policy (three selects), then
+      // enrichment is the fourth. Pass the auth selects through.
       const orgSelectSpy = jest.spyOn(db, 'select');
       orgSelectSpy.mockImplementation(fields => {
-        if (orgSelectSpy.mock.calls.length <= 2) {
+        if (orgSelectSpy.mock.calls.length <= 3) {
           return Reflect.apply(originalSelect, db, fields === undefined ? [] : [fields]);
         }
         throw new Error('synthetic enrichment db failure org');

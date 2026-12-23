@@ -115,15 +115,20 @@ function mockKms() {
   const originalToken = process.env.BYOK_KMS_SERVICE_TOKEN;
   const originalFetch = global.fetch;
   const dataKeys: string[] = [];
+  const dataKeysByKeyId = new Map<string, string>();
   const probe: { onRequest?: () => Promise<void> } = {};
   process.env.BYOK_KMS_SERVICE_URL = 'http://kms.test';
   process.env.BYOK_KMS_SERVICE_TOKEN = 'token';
-  const fetchMock = jest.fn(async (input: RequestInfo | URL) => {
+  const fetchMock = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     await probe.onRequest?.();
     // Inventory rows are sealed with the fake service's key, so reading one needs it back.
     if (String(input).endsWith('/decrypt')) return Response.json({ data_key: TEST_BYOK_DATA_KEY });
     const data_key = randomBytes(32).toString('base64');
     dataKeys.push(data_key);
+    if (typeof init?.body === 'string') {
+      const parsed = JSON.parse(init.body) as { key_id?: unknown };
+      if (typeof parsed.key_id === 'string') dataKeysByKeyId.set(parsed.key_id, data_key);
+    }
     return Response.json({
       data_key,
       wrapped_dek: 'wrapped',
@@ -135,6 +140,7 @@ function mockKms() {
   return {
     fetchMock,
     dataKeys,
+    dataKeysByKeyId,
     probe,
     restore() {
       if (originalUrl === undefined) delete process.env.BYOK_KMS_SERVICE_URL;
@@ -146,18 +152,29 @@ function mockKms() {
   };
 }
 
+let lockProbeQueue: Promise<unknown> = Promise.resolve();
+
 async function isRowLocked(
   table: 'coding_plan_key_inventory' | 'coding_plan_subscriptions',
   id: string
 ) {
-  try {
-    await db.execute(
-      sql`SELECT id FROM ${sql.identifier(table)} WHERE id = ${id} FOR UPDATE NOWAIT`
-    );
-    return false;
-  } catch {
-    return true;
-  }
+  // Parallel KMS calls probe at the same time; serialize so two probes never contend for the
+  // same row's FOR UPDATE lock and misreport it as held by the code under test.
+  const check = lockProbeQueue.then(async () => {
+    try {
+      await db.execute(
+        sql`SELECT id FROM ${sql.identifier(table)} WHERE id = ${id} FOR UPDATE NOWAIT`
+      );
+      return false;
+    } catch {
+      return true;
+    }
+  });
+  lockProbeQueue = check.then(
+    () => undefined,
+    () => undefined
+  );
+  return await check;
 }
 
 const STALE_ENVELOPE = {
@@ -1905,36 +1922,44 @@ describe('coding plans router', () => {
         wrapped_dek: 'wrapped',
         kms_key_id: 'alias/test',
       });
+      const byokDataKey = kms.dataKeysByKeyId.get(installedByok.id);
+      const inventoryDataKey = kms.dataKeysByKeyId.get(assigned.id);
+      expect(byokDataKey).toBeDefined();
+      expect(inventoryDataKey).toBeDefined();
+      expect(byokDataKey).not.toBe(inventoryDataKey);
       expect(
-        decryptApiKey(replacedByok.encrypted_api_key_envelope!.encrypted_data, kms.dataKeys[1])
+        decryptApiKey(replacedByok.encrypted_api_key_envelope!.encrypted_data, byokDataKey!)
       ).toBe('assigned-replacement-key');
       expect(kms.fetchMock).toHaveBeenCalledTimes(2);
       const requestBodies = kms.fetchMock.mock.calls.map(call => {
         const [, init] = call as unknown as [string, RequestInit];
         return JSON.parse(String(init.body));
       });
-      expect(requestBodies).toEqual([
-        {
-          key_id: assigned.id,
-          actor_user_id: admin.id,
-          owner_type: 'organization',
-          owner_id: KILO_ORGANIZATION_ID,
-          provider_id: 'coding-plan-inventory',
-        },
-        {
-          key_id: installedByok.id,
-          actor_user_id: admin.id,
-          owner_type: 'user',
-          owner_id: user.id,
-          provider_id: 'minimax',
-        },
-      ]);
+      expect(requestBodies).toHaveLength(2);
+      const inventoryBody = {
+        key_id: assigned.id,
+        actor_user_id: admin.id,
+        owner_type: 'organization',
+        owner_id: KILO_ORGANIZATION_ID,
+        provider_id: 'coding-plan-inventory',
+      };
+      const byokBody = {
+        key_id: installedByok.id,
+        actor_user_id: admin.id,
+        owner_type: 'user',
+        owner_id: user.id,
+        provider_id: 'minimax',
+      };
+      expect(requestBodies).toEqual(expect.arrayContaining([inventoryBody, byokBody]));
       const [replacedInventory] = await db
         .select()
         .from(coding_plan_key_inventory)
         .where(eq(coding_plan_key_inventory.id, assigned.id));
       expect(
-        decryptApiKey(replacedInventory.encrypted_api_key_envelope!.encrypted_data, kms.dataKeys[0])
+        decryptApiKey(
+          replacedInventory.encrypted_api_key_envelope!.encrypted_data,
+          inventoryDataKey!
+        )
       ).toBe('assigned-replacement-key');
     } finally {
       kms.restore();

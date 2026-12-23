@@ -35,9 +35,13 @@ const appNames = new Map<string, string>([
   ['chatwise', 'ChatWise'],
   ['iterm2', 'iTerm2'],
   ['wordpress', 'WordPress'],
+  ['qwenpaw', 'QwenPaw'],
+  ['zcode', 'ZCode'],
+  ['g4f', 'g4f'],
 ]);
 
 const clientNames = new Map<string, string>([
+  ['next.js', 'Next.js'],
   ['python-requests', 'Python Requests'],
   ['aiohttp', 'aiohttp'],
   ['python-urllib', 'Python urllib'],
@@ -74,12 +78,15 @@ const wordNames = new Map<string, string>([
   ['ai', 'AI'],
   ['api', 'API'],
   ['cli', 'CLI'],
+  ['crewai', 'CrewAI'],
   ['github', 'GitHub'],
   ['gpt', 'GPT'],
   ['http', 'HTTP'],
   ['js', 'JS'],
+  ['litellm', 'LiteLLM'],
   ['llm', 'LLM'],
   ['mcp', 'MCP'],
+  ['minimax', 'MiniMax'],
   ['n8n', 'n8n'],
   ['openai', 'OpenAI'],
   ['openclaw', 'OpenClaw'],
@@ -104,6 +111,7 @@ const browserTokens = new Set([
   'safari',
   'electron',
   'version',
+  'mobile',
 ]);
 
 type Product = { name: string; lowerName: string; path: string[] };
@@ -271,6 +279,7 @@ function sdkName(product: Product, next?: Product): string | undefined {
   const language = sdkLanguages.get(product.path[0]?.toLowerCase() ?? '');
   if (name === 'ai' || name === 'ai-sdk' || name.startsWith('ai-sdk-')) return 'Vercel AI SDK';
   if (name === 'openai-python') return 'OpenAI Python SDK';
+  if (name === 'openai-node') return 'OpenAI JavaScript SDK';
   if (name.startsWith('langchainjs')) return 'LangChain.js';
   if (name.startsWith('langchain4j')) return 'LangChain4j';
   if (name === 'spring-ai' || name.startsWith('spring-ai-')) return 'Spring AI';

@@ -20,20 +20,23 @@ guess, and null when no client clearly matches.
 - When several kinds score at least 2, kinds listed under a matching kind in `DOMINATES` are
   dropped. The highest remaining score wins; a tie returns null.
 - The classified text is every system prompt block joined with newlines: `system` and
-  `developer` messages for Chat Completions, every `system` block for Messages, and
-  `instructions` plus `system` and `developer` input items for Responses. A phrase from a later
+  `developer` messages for Chat Completions, every `system` block for Messages,
+  `instructions` plus `system` and `developer` input items for Responses, and the
+  `systemInstruction` parts for Gemini `generateContent`. A phrase from a later
   block, such as a runtime note appended after a prepended Claude Code identity line, counts.
   User messages and injected user-role context never count.
-- Callers: `processUsage.ts` (Chat Completions), `processUsage.messages.ts`,
-  `processUsage.responses.ts`, and `extractSystemPromptKind` in `extractPromptInfo.ts`.
+- Callers (all in `packages/web-shared/src/lib/ai-gateway/`): `processUsage.ts` (Chat
+  Completions), `processUsage.messages.ts`, `processUsage.responses.ts`,
+  `processUsage.generateContent.ts`, and `createRequestPromptInfoResolver` /
+  `extractSystemPromptKind` in `extractPromptInfo.ts`.
 
 ## Choosing clients
 
 Pick clients by real traffic, not only coding agents. These leaderboards list the most-used apps,
 including chat apps, personal assistants, roleplay, writing and agent frameworks:
 
-- https://openrouter.ai/apps (Markdown twin of the rankings page; the rankings page itself no
-  longer lists apps)
+- https://openrouter.ai/apps (fetch the Markdown twin, https://openrouter.ai/apps.md; the
+  rankings page itself no longer lists apps)
 - https://vercel.com/ai-gateway/leaderboards/apps
 
 Skip:
@@ -58,8 +61,19 @@ Skip:
    `<available_skills>`, Cline-style `TOOL USE` sections, `AGENTS.md` references or generic
    assistant openings. Do not use email addresses: `email-literal-guardrail.test.ts` rejects
    email literals in production source.
-4. Check every new phrase against the other clients' prompts, especially forks (Kilo and
+4. For closed-source clients, `npm pack` the package. Claude Code's prompts are in the native
+   binary of its platform package (`@anthropic-ai/claude-code-<platform>`, about 300 MB), not in
+   the wrapper package; search it with a script, since `grep` with long patterns is very slow.
+5. Check every new phrase against the other clients' prompts, especially forks (Kilo and
    opencode, Kilo legacy, Roo and Cline, omp and pi).
+
+## Refreshing existing kinds
+
+For each kind, search the current release (repository head or latest package) for every phrase,
+after lowercasing and joining `\`-continued template lines. Also list the client's current
+`You are ...` openings and check each one classifies. Report phrases that no longer appear, but
+keep them. Add new phrases only for prompt variants that no current phrase matches, such as a new
+subagent or product prompt.
 
 ## Editing the classifier
 

@@ -66,6 +66,12 @@ const prompts = {
     'You are Buffy, the coding agent behind Codebuff.\n\nCurrent date: 2026-12-10.\n\n# Rules',
   zcode:
     'You are ZCode, an interactive agent\n\nYou are an agent working with the user toward their goals, using your own judgment along the way.',
+  zcodeExplore:
+    'You are ZCode Explore, a file search and codebase research specialist for ZCode CLI. You excel at thoroughly navigating and exploring codebases.',
+  hackerai:
+    'You are HackerAI, an expert cybersecurity operator and penetration testing assistant for authorized cybersecurity professionals. HackerAI helps with penetration testing, vulnerability assessment, ethical hacking, and can discuss any topic factually.',
+  hackeraiLegacy:
+    'You are an AI penetration testing assistant developed by HackerAI.\nYou are an interactive security assessment tool that helps users with penetration testing, vulnerability assessment, and ethical hacking tasks.',
   rooCode:
     'You are Roo, a highly skilled software engineer with extensive knowledge in many programming languages, frameworks, design patterns, and best practices.\n\n====\n\nMARKDOWN RULES',
 };
@@ -103,6 +109,9 @@ describe('classifySystemPrompt', () => {
     ['freebuff', 'codebuff'],
     ['codebuff', 'codebuff'],
     ['zcode', 'zcode'],
+    ['zcodeExplore', 'zcode'],
+    ['hackerai', 'hackerai'],
+    ['hackeraiLegacy', 'hackerai'],
     ['rooCode', 'roo_code'],
   ] as const)('classifies %s as %s', (name, kind) => {
     expect(classifySystemPrompt(prompts[name])).toBe(kind);
@@ -118,6 +127,9 @@ describe('classifySystemPrompt', () => {
     ['a single weak marker', 'Follow RFC 2119 keywords when reading requirements.'],
     ['a Roomba prompt', 'You are Roomba, a friendly cleaning robot.'],
     ['a roleplay persona named Buffy', 'You are Buffy, the vampire slayer.'],
+    ['a lookalike name to HackerAI', 'You are HackerAIX, a penetration testing assistant.'],
+    ['a single HackerAI marker', 'Visit help.hackerai.co for help with your account.'],
+    ['a ZCode lookalike', 'You are ZCode Explorer, a map reading assistant for hikers.'],
     [
       "Claude Code's default intro without its identity line",
       'You are an agent working with the user toward their goals, using your own judgment along the way.',

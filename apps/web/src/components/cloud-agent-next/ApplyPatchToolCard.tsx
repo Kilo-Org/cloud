@@ -1,4 +1,5 @@
 import { cloudAgentFileLabel } from '@kilocode/app-shared/cloud-agent';
+import { memo, useMemo } from 'react';
 import { FileDiff } from 'lucide-react';
 import { readToolDetailMarker } from '@kilocode/cloud-agent-sdk/tool-part-detail';
 import { ToolCardShell } from './ToolCardShell';
@@ -24,19 +25,35 @@ const changeLabels = {
   move: 'Moved',
 };
 
-export function ApplyPatchToolCard({ toolPart }: ApplyPatchToolCardProps) {
+export const ApplyPatchToolCard = memo(function ApplyPatchToolCard({
+  toolPart,
+}: ApplyPatchToolCardProps) {
   const state = toolPart.state;
-  const files = readApplyPatchFiles(state.status === 'pending' ? undefined : state.metadata);
+  const metadata = state.status === 'pending' ? undefined : state.metadata;
+  const files = useMemo(() => readApplyPatchFiles(metadata), [metadata]);
   const patchText = typeof state.input.patchText === 'string' ? state.input.patchText : undefined;
-  const filePaths =
-    files.length > 0
-      ? files.map(file =>
-          cloudAgentFileLabel(file.relativePath ?? file.movePath ?? file.filePath ?? '')
-        )
-      : // A preview keeps every patched path even when its patch input is shortened.
-        (readToolDetailMarker(toolPart)?.summary?.paths ?? readApplyPatchInputPaths(patchText)).map(
-          cloudAgentFileLabel
-        );
+  const fileEntries = useMemo(
+    () =>
+      files.map(file => ({
+        file,
+        filePath: cloudAgentFileLabel(file.relativePath ?? file.movePath ?? file.filePath ?? ''),
+        patch: getUnifiedPatch(file.patch) ?? getUnifiedPatch(file.diff),
+      })),
+    [files]
+  );
+  const detailPaths = useMemo(
+    () => (files.length === 0 ? readToolDetailMarker(toolPart)?.summary?.paths : undefined),
+    [files.length, toolPart]
+  );
+  const filePaths = useMemo(
+    () =>
+      fileEntries.length > 0
+        ? fileEntries.map(entry => entry.filePath)
+        : // A preview keeps every patched path even when its patch input is shortened.
+          (detailPaths ?? readApplyPatchInputPaths(patchText)).map(cloudAgentFileLabel),
+    [detailPaths, fileEntries, patchText]
+  );
+  const fileChanges = useMemo(() => sumFileChanges(files), [files]);
   const error = state.status === 'error' ? state.error : undefined;
 
   return (
@@ -53,13 +70,10 @@ export function ApplyPatchToolCard({ toolPart }: ApplyPatchToolCardProps) {
           </span>
         ) : undefined
       }
-      badge={<ToolDiffStats {...sumFileChanges(files)} />}
+      badge={<ToolDiffStats {...fileChanges} />}
       status={state.status}
     >
-      {files.map((file, index) => {
-        const filePath = cloudAgentFileLabel(
-          file.relativePath ?? file.movePath ?? file.filePath ?? ''
-        );
+      {fileEntries.map(({ file, filePath, patch }, index) => {
         return (
           <section key={`${index}:${filePath}`} className="min-w-0 space-y-2">
             <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-xs">
@@ -87,10 +101,7 @@ export function ApplyPatchToolCard({ toolPart }: ApplyPatchToolCardProps) {
                 </div>
               </div>
             )}
-            <ToolDiff
-              patch={getUnifiedPatch(file.patch) ?? getUnifiedPatch(file.diff)}
-              filePath={filePath}
-            />
+            <ToolDiff patch={patch} filePath={filePath} patchValidated />
           </section>
         );
       })}
@@ -133,4 +144,4 @@ export function ApplyPatchToolCard({ toolPart }: ApplyPatchToolCardProps) {
       )}
     </ToolCardShell>
   );
-}
+});

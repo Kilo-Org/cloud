@@ -1,7 +1,7 @@
 'use client';
 
 import dynamic from 'next/dynamic';
-import { useLayoutEffect, useRef } from 'react';
+import { memo, useLayoutEffect, useMemo, useRef } from 'react';
 import type { DiffEditorProps, DiffOnMount } from '@monaco-editor/react';
 import { cloudAgentFileLabel } from '@kilocode/app-shared/cloud-agent';
 import { cn } from '@/lib/utils';
@@ -51,21 +51,62 @@ type ToolDiffProps = {
   modified?: string;
   filePath?: string;
   textLabel?: string;
+  patchValidated?: boolean;
 };
 
-export function ToolDiff({ patch, original, modified, filePath, textLabel }: ToolDiffProps) {
-  const unifiedPatch = getUnifiedPatch(patch);
+export const ToolDiff = memo(function ToolDiff({
+  patch,
+  original,
+  modified,
+  filePath,
+  textLabel,
+  patchValidated = false,
+}: ToolDiffProps) {
+  const unifiedPatch = useMemo(
+    () =>
+      patchValidated ? (typeof patch === 'string' ? patch : undefined) : getUnifiedPatch(patch),
+    [patch, patchValidated]
+  );
   const tooLargeMessage = 'Diff preview unavailable: this change is too large to display inline.';
-
-  if (unifiedPatch !== undefined) {
-    if (unifiedPatch.length > MAX_TOOL_DIFF_CHARACTERS) {
-      return <div className="text-muted-foreground text-xs">{tooLargeMessage}</div>;
+  const patchElements = useMemo(() => {
+    if (unifiedPatch === undefined || unifiedPatch.length > MAX_TOOL_DIFF_CHARACTERS) {
+      return undefined;
     }
     const lines = unifiedPatch.split(/\r?\n/, MAX_TOOL_DIFF_LINES + 1);
-    if (lines.length > MAX_TOOL_DIFF_LINES) {
+    if (lines.length > MAX_TOOL_DIFF_LINES) return undefined;
+    let inHunk = false;
+    return lines.map((line, index) => {
+      const isHunkHeader = line.startsWith('@@');
+      const isFileBoundary = line.startsWith('diff ') || line.startsWith('Index:');
+      if (isFileBoundary) inHunk = false;
+      else if (isHunkHeader) inHunk = true;
+      const isHeader =
+        !inHunk &&
+        (line.startsWith('--- ') ||
+          line.startsWith('+++ ') ||
+          isFileBoundary ||
+          line.startsWith('==='));
+      return (
+        <span
+          key={index}
+          className={cn(
+            'block min-w-max px-2',
+            isHeader && 'text-muted-foreground',
+            isHunkHeader && 'bg-muted text-muted-foreground',
+            inHunk && line.startsWith('+') && 'bg-diff-add-surface text-diff-add-text',
+            inHunk && line.startsWith('-') && 'bg-diff-delete-surface text-diff-delete-text'
+          )}
+        >
+          {line || ' '}
+        </span>
+      );
+    });
+  }, [unifiedPatch]);
+
+  if (unifiedPatch !== undefined) {
+    if (!patchElements) {
       return <div className="text-muted-foreground text-xs">{tooLargeMessage}</div>;
     }
-    let inHunk = false;
     return (
       <pre
         className="bg-background focus-visible:ring-ring max-h-80 min-w-0 overflow-auto rounded-md py-2 text-xs focus-visible:ring-2 focus-visible:outline-none"
@@ -73,34 +114,7 @@ export function ToolDiff({ patch, original, modified, filePath, textLabel }: Too
         role="region"
         aria-label={filePath ? `Unified patch for ${filePath}` : 'Unified patch'}
       >
-        <code className="block w-max min-w-full">
-          {lines.map((line, index) => {
-            const isHunkHeader = line.startsWith('@@');
-            const isFileBoundary = line.startsWith('diff ') || line.startsWith('Index:');
-            if (isFileBoundary) inHunk = false;
-            else if (isHunkHeader) inHunk = true;
-            const isHeader =
-              !inHunk &&
-              (line.startsWith('--- ') ||
-                line.startsWith('+++ ') ||
-                isFileBoundary ||
-                line.startsWith('==='));
-            return (
-              <span
-                key={index}
-                className={cn(
-                  'block min-w-max px-2',
-                  isHeader && 'text-muted-foreground',
-                  isHunkHeader && 'bg-muted text-muted-foreground',
-                  inHunk && line.startsWith('+') && 'bg-diff-add-surface text-diff-add-text',
-                  inHunk && line.startsWith('-') && 'bg-diff-delete-surface text-diff-delete-text'
-                )}
-              >
-                {line || ' '}
-              </span>
-            );
-          })}
-        </code>
+        <code className="block w-max min-w-full">{patchElements}</code>
       </pre>
     );
   }
@@ -168,9 +182,12 @@ export function ToolDiff({ patch, original, modified, filePath, textLabel }: Too
       </div>
     </div>
   );
-}
+});
 
-export function ToolDiffStats({ additions, deletions }: ToolFileChanges) {
+export const ToolDiffStats = memo(function ToolDiffStats({
+  additions,
+  deletions,
+}: ToolFileChanges) {
   if (additions === undefined && deletions === undefined) return null;
   return (
     <span className="inline-flex shrink-0 gap-1.5 font-mono text-xs tabular-nums">
@@ -186,9 +203,13 @@ export function ToolDiffStats({ additions, deletions }: ToolFileChanges) {
       )}
     </span>
   );
-}
+});
 
-export function ToolFilePath({ filePath }: { filePath: string | undefined }) {
+export const ToolFilePath = memo(function ToolFilePath({
+  filePath,
+}: {
+  filePath: string | undefined;
+}) {
   if (!filePath) return null;
   const normalized = cloudAgentFileLabel(filePath);
   const filename = getFilename(normalized);
@@ -199,7 +220,7 @@ export function ToolFilePath({ filePath }: { filePath: string | undefined }) {
       {directory && <span className="text-muted-foreground min-w-0 truncate">{directory}</span>}
     </span>
   );
-}
+});
 
 export function ToolDiagnostics({
   diagnostics,

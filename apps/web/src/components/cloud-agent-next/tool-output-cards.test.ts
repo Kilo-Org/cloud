@@ -269,7 +269,7 @@ describe('BackgroundProcessToolCard', () => {
       'id: bgp-1\nstatus: running\npid: 42\ncwd: /actual-cwd\ncommand: pnpm dev\nlast_output: \u001b[32mReady\u001b[0m\nlifetime: session',
       { processID: 'stale-id', status: 'stopped' }
     );
-    const html = expanded(BackgroundProcessToolCard({ toolPart: part }));
+    const html = expanded(React.createElement(BackgroundProcessToolCard, { toolPart: part }));
 
     for (const value of [
       'Web server',
@@ -310,7 +310,7 @@ describe('BackgroundProcessToolCard', () => {
         extra: { keep: true },
       })
     );
-    const html = expanded(BackgroundProcessToolCard({ toolPart: part }));
+    const html = expanded(React.createElement(BackgroundProcessToolCard, { toolPart: part }));
 
     expect(html).toContain('bgp-json');
     expect(html).toContain('123');
@@ -327,7 +327,7 @@ describe('BackgroundProcessToolCard', () => {
       { action: 'start', command },
       JSON.stringify({ id: 'bgp-1', output: '  ready\n' })
     );
-    const html = expanded(BackgroundProcessToolCard({ toolPart: part }));
+    const html = expanded(React.createElement(BackgroundProcessToolCard, { toolPart: part }));
 
     expect(html).toContain(`<code>${command}</code>`);
     expect(html).toContain('<code>  ready\n</code>');
@@ -339,7 +339,7 @@ describe('BackgroundProcessToolCard', () => {
       { action: 'status', id: 'fallback-id', ready: { port: { invalid: true } } },
       '{"id":{"nested":"preserved"},"pid":[7]}'
     );
-    const html = expanded(BackgroundProcessToolCard({ toolPart: part }));
+    const html = expanded(React.createElement(BackgroundProcessToolCard, { toolPart: part }));
 
     expect(html).toContain('fallback-id');
     expect(html).toContain('preserved');
@@ -357,7 +357,7 @@ describe('BackgroundProcessToolCard', () => {
         'status: internal log message\npid: not process metadata\nmore output',
         { processID: 'bgp-meta', status: 'running' }
       );
-      const html = expanded(BackgroundProcessToolCard({ toolPart: part }));
+      const html = expanded(React.createElement(BackgroundProcessToolCard, { toolPart: part }));
 
       expect(html).toContain('bgp-meta');
       expect(html).toContain(
@@ -369,7 +369,7 @@ describe('BackgroundProcessToolCard', () => {
 
   it.each(['[{"id":"array-id"}]', 'null', 'Unrecognized result'])('keeps raw result %j', output => {
     const part = completedTool('background_process', { action: 'status' }, output);
-    const html = expanded(BackgroundProcessToolCard({ toolPart: part }));
+    const html = expanded(React.createElement(BackgroundProcessToolCard, { toolPart: part }));
     const code = renderToStaticMarkup(React.createElement('code', null, output));
 
     expect(html).toContain(code);

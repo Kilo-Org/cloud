@@ -1,4 +1,4 @@
-import { Fragment } from 'react';
+import { Fragment, memo, useMemo } from 'react';
 import { Terminal } from 'lucide-react';
 import * as z from 'zod';
 import { ToolCardShell } from './ToolCardShell';
@@ -71,22 +71,31 @@ function structuredOutput(raw: string, enabled: boolean) {
   return { fields, output: rest.join('\n').trimEnd() };
 }
 
-export function BackgroundProcessToolCard({ toolPart }: { toolPart: ToolPart }) {
+export const BackgroundProcessToolCard = memo(function BackgroundProcessToolCard({
+  toolPart,
+}: {
+  toolPart: ToolPart;
+}) {
   const state = toolPart.state;
   const input = state.input;
   const metadata = state.status === 'pending' ? undefined : state.metadata;
   const action = text(input.action) ?? 'status';
-  const rawOutput = state.status === 'completed' ? normalizeTerminalOutput(state.output) : '';
-  const data = structuredOutput(
-    rawOutput,
-    state.status === 'completed' && structuredActions.has(action)
+  const completedOutput = state.status === 'completed' ? state.output : '';
+  const rawOutput = useMemo(
+    () => (completedOutput ? normalizeTerminalOutput(completedOutput) : ''),
+    [completedOutput]
+  );
+  const structuredEnabled = state.status === 'completed' && structuredActions.has(action);
+  const data = useMemo(
+    () => structuredOutput(rawOutput, structuredEnabled),
+    [rawOutput, structuredEnabled]
   );
   const id = data.fields.get('id') ?? text(metadata?.processID) ?? text(input.id);
   const status = data.fields.get('status') ?? text(metadata?.status);
   const command = text(input.command) ?? data.fields.get('command');
   const description = text(input.description);
   const cwd = data.fields.get('cwd') ?? text(input.cwd) ?? text(input.workdir);
-  const parsedReadiness = readinessSchema.safeParse(input.ready);
+  const parsedReadiness = useMemo(() => readinessSchema.safeParse(input.ready), [input.ready]);
   const readiness = parsedReadiness.success ? parsedReadiness.data : undefined;
   const rows: [string, string | undefined][] = [
     ['Description', description],
@@ -98,10 +107,21 @@ export function BackgroundProcessToolCard({ toolPart }: { toolPart: ToolPart }) 
     ['Readiness pattern', text(readiness?.pattern)],
     ['Readiness timeout', readiness?.timeout !== undefined ? `${readiness.timeout} ms` : undefined],
   ];
-  const output = normalizeTerminalOutput(
-    [data.fields.get('output'), data.output].filter(Boolean).join('\n\n')
+  const output = useMemo(() => {
+    const combined = [data.fields.get('output'), data.output].filter(Boolean).join('\n\n');
+    return combined ? normalizeTerminalOutput(combined) : '';
+  }, [data]);
+  const hasOutput = useMemo(() => Boolean(output.trim()), [output]);
+  const lastOutput = useMemo(() => {
+    const rawLastOutput = data.fields.get('last_output');
+    return rawLastOutput ? normalizeTerminalOutput(rawLastOutput) : '';
+  }, [data]);
+  const hasRawOutput = useMemo(() => Boolean(rawOutput.trim()), [rawOutput]);
+  const errorText = state.status === 'error' ? state.error : '';
+  const normalizedError = useMemo(
+    () => (errorText ? normalizeTerminalOutput(errorText) : ''),
+    [errorText]
   );
-  const lastOutput = normalizeTerminalOutput(data.fields.get('last_output') ?? '');
   const count = metadata?.count;
   const subtitle =
     action === 'list' && typeof count === 'number' && Number.isInteger(count) && count >= 0
@@ -135,13 +155,13 @@ export function BackgroundProcessToolCard({ toolPart }: { toolPart: ToolPart }) 
           </dl>
         )}
         {lastOutput && <ToolCodeBlock content={lastOutput} label="Last output" />}
-        {output.trim() ? <ToolCodeBlock content={output} label="Output" /> : null}
-        {state.status === 'completed' && !rawOutput.trim() && (
+        {hasOutput ? <ToolCodeBlock content={output} label="Output" /> : null}
+        {state.status === 'completed' && !hasRawOutput && (
           <div className="text-muted-foreground text-xs">No output.</div>
         )}
         {state.status === 'error' && (
           <ToolCodeBlock
-            content={normalizeTerminalOutput(state.error)}
+            content={normalizedError}
             label="Error"
             className="[&_pre]:text-destructive"
           />
@@ -155,4 +175,4 @@ export function BackgroundProcessToolCard({ toolPart }: { toolPart: ToolPart }) 
       </div>
     </ToolCardShell>
   );
-}
+});

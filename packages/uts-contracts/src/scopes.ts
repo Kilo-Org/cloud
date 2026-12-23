@@ -139,12 +139,17 @@ export type UtsScopeEntry = {
    */
   accountOnly?: boolean;
   /**
+   * Whether the sandbox broker may mint it as a destination scope. The sandbox allowlist is
+   * derived from the registry entries carrying this flag, and an `org_member` destination admits
+   * only the roles the entry itself requires.
+   */
+  sandboxDestination?: true;
+  /**
    * Whether the general RFC 8693 broker exchange (`token_exchange` issuance) may mint it as a
    * delegated token with an `act` actor chain (design 5.10). A renewable runtime delegation rule
    * can still mint its target scope when this is false (for example `kilo-gateway:inference`
-   * delegated from `kilo-api:cloud-agent.sessions.write`), and the sandbox broker's mint uses its
-   * own fixed scope allowlist (`kilo-api:profile.read`, `kilo-gateway:inference`, and role-checked
-   * `ai-attribution:identity.read`) instead of this flag.
+   * delegated from `kilo-api:cloud-agent.sessions.write`), and the sandbox broker's mint uses the
+   * registry's `sandboxDestination` allowlist instead of this flag.
    */
   delegable: boolean;
   /**
@@ -557,6 +562,7 @@ function firstPartyScope(
     orgRoles?: 'any' | readonly UtsOrgRole[];
     delegatesTo?: readonly string[];
     accountOnly?: boolean;
+    sandboxDestination?: true;
     staffList?: string;
     stepUp?: boolean;
     privileged?: boolean;
@@ -581,6 +587,7 @@ function firstPartyScope(
     requiresSession: options.requiresSession,
     requiresOrgClaim: options.orgRoles !== undefined,
     ...(options.accountOnly === true ? { accountOnly: true } : {}),
+    ...(options.sandboxDestination === true ? { sandboxDestination: true } : {}),
     ...(options.browserSessionMint === true ? { browserSessionMint: true } : {}),
     ...(options.browserSessionCoalescable === true ? { browserSessionCoalescable: true } : {}),
     delegable: false,
@@ -842,6 +849,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   }),
   [KILO_API_PROFILE_READ_SCOPE]: {
     audience: KILO_API_AUDIENCE,
+    sandboxDestination: true,
     maxLifetimeSeconds: UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
     allowedClients: [CLI, MOBILE, EXTENSION, PI],
     subjects: { kind: 'any_user' },
@@ -1276,6 +1284,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   [AI_ATTRIBUTION_IDENTITY_READ_SCOPE]: firstPartyScope(AI_ATTRIBUTION_AUDIENCE, [CLI, BFF], {
     requiresSession: true,
     orgRoles: ['owner', 'member'],
+    sandboxDestination: true,
     browserSessionMint: true,
     browserSessionCoalescable: true,
   }),
@@ -1335,6 +1344,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   // checks any organization the request names. PATs and org bot keys may carry it as well.
   [KILO_GATEWAY_INFERENCE_SCOPE]: {
     audience: KILO_GATEWAY_AUDIENCE,
+    sandboxDestination: true,
     maxLifetimeSeconds: UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
     allowedClients: [CLI, MOBILE, EXTENSION, BFF, PI, THIRD_PARTY_CLIENTS],
     subjects: { kind: 'any_user' },
@@ -1643,6 +1653,17 @@ export function utsExchangeRules(actor: string): readonly ExchangeRule[] {
 export const BROWSER_SESSION_MINT_SCOPES: ReadonlySet<string> = new Set(
   Object.entries(UTS_SCOPE_REGISTRY)
     .filter(([, entry]) => entry.browserSessionMint === true)
+    .map(([scope]) => scope)
+);
+
+/**
+ * Every destination scope the sandbox broker may mint, derived from the registry's
+ * `sandboxDestination` metadata. Role-limited destinations check the registry entry's own
+ * organization roles through `sandboxDestinationScopeAllowed`.
+ */
+export const SANDBOX_DESTINATION_SCOPES: ReadonlySet<string> = new Set(
+  Object.entries(UTS_SCOPE_REGISTRY)
+    .filter(([, entry]) => entry.sandboxDestination === true)
     .map(([scope]) => scope)
 );
 

@@ -1,16 +1,16 @@
 import {
-  AI_ATTRIBUTION_IDENTITY_READ_SCOPE,
   audienceOfScope,
   type SandboxGrantDenial,
   type SandboxTokenDenial,
   type UtsEnvironment,
   UTS_SANDBOX_GRANT_MAX_SCOPES,
-  UTS_SANDBOX_GRANT_MAX_TTL_SECONDS,
-  UTS_SANDBOX_GRANT_MIN_TTL_SECONDS,
   UTS_SANDBOX_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_SANDBOX_WORKLOAD,
-  UTS_SCOPE_PATTERN,
-  parseSandboxSessionKey,
+  SandboxGrantTtlSchema,
+  SandboxResourceIdSchema,
+  SandboxScopeSchema,
+  SandboxSessionKeySchema,
+  sandboxDestinationScopeAllowed,
 } from '@kilocode/uts-contracts';
 import { sql } from 'drizzle-orm';
 import { createHash } from 'node:crypto';
@@ -92,14 +92,6 @@ export type SandboxGrantAccess = <Result>(
   work: (store: SandboxGrantStore) => Promise<Result>
 ) => Promise<Result>;
 
-function scopeAllowed(scope: string, role: string | null): boolean {
-  return (
-    scope === 'kilo-api:profile.read' ||
-    scope === 'kilo-gateway:inference' ||
-    (scope === AI_ATTRIBUTION_IDENTITY_READ_SCOPE && (role === 'owner' || role === 'member'))
-  );
-}
-
 // These opaque inputs can contain arbitrary strings. Correlate them without logging their values.
 function auditRef(id: string): string {
   return `sha256:${createHash('sha256').update(id).digest('hex')}`;
@@ -120,7 +112,7 @@ function issueAuthorityOutcome(
 ): 'allowed' | 'membership_denied' | 'sso_required' | 'scope_denied' {
   if (!orgAuthorityIsMember(authority)) return 'membership_denied';
   if (selectedOrgSsoRequirement(authority) === 'required') return 'sso_required';
-  if (scopes.some(scope => !scopeAllowed(scope, orgAuthorityRole(authority)))) {
+  if (scopes.some(scope => !sandboxDestinationScopeAllowed(scope, orgAuthorityRole(authority)))) {
     return 'scope_denied';
   }
   return 'allowed';
@@ -130,11 +122,13 @@ function mintAuthorityOutcome(
   authority: OrgAuthorityAnswer | null,
   scope: string
 ): 'allowed' | 'membership_denied' | 'sso_required' | 'scope_denied' | 'fenced' {
-  if (authority === null) return scopeAllowed(scope, null) ? 'allowed' : 'scope_denied';
+  if (authority === null) {
+    return sandboxDestinationScopeAllowed(scope, null) ? 'allowed' : 'scope_denied';
+  }
   if (authority.kind === 'unavailable') return 'fenced';
   if (!orgAuthorityIsMember(authority)) return 'membership_denied';
   if (selectedOrgSsoRequirement(authority) === 'required') return 'sso_required';
-  if (!scopeAllowed(scope, orgAuthorityRole(authority))) return 'scope_denied';
+  if (!sandboxDestinationScopeAllowed(scope, orgAuthorityRole(authority))) return 'scope_denied';
   return 'allowed';
 }
 
@@ -159,19 +153,16 @@ function sandboxGrantStore(
   return {
     async issue(input) {
       if (
-        !Number.isInteger(input.ttlSeconds) ||
-        input.ttlSeconds < UTS_SANDBOX_GRANT_MIN_TTL_SECONDS ||
-        input.ttlSeconds > UTS_SANDBOX_GRANT_MAX_TTL_SECONDS ||
+        !SandboxGrantTtlSchema.safeParse(input.ttlSeconds).success ||
         input.scopes.length < 1 ||
         input.scopes.length > UTS_SANDBOX_GRANT_MAX_SCOPES ||
         input.scopes.some(
-          (scope, i) => !UTS_SCOPE_PATTERN.test(scope) || (i > 0 && input.scopes[i - 1] >= scope)
+          (scope, i) =>
+            !SandboxScopeSchema.safeParse(scope).success || (i > 0 && input.scopes[i - 1] >= scope)
         ) ||
-        parseSandboxSessionKey(input.sessionId) === null ||
-        [input.sessionId, input.authorizationId, input.allocationId].some(id => {
-          const length = [...id].length;
-          return length < 1 || length > 256;
-        })
+        !SandboxSessionKeySchema.safeParse(input.sessionId).success ||
+        !SandboxResourceIdSchema.safeParse(input.authorizationId).success ||
+        !SandboxResourceIdSchema.safeParse(input.allocationId).success
       )
         invalidInput();
       if (input.orgId !== null) release();
@@ -323,7 +314,7 @@ function sandboxGrantStore(
       });
     },
     async mint(input) {
-      if (!UTS_SCOPE_PATTERN.test(input.scope)) invalidInput();
+      if (!SandboxScopeSchema.safeParse(input.scope).success) invalidInput();
       const binding = await store.drizzle(db => sandboxGrantBinding(db, input.grantId));
       if (binding !== null) {
         if (binding.status !== 'active' || binding.expired) return { outcome: 'grant_ended' };

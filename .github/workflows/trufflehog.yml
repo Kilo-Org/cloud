@@ -39,7 +39,7 @@ jobs:
       - name: Checkout code
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
-          fetch-depth: ${{ github.event_name == 'schedule' && 0 || 50 }}
+          fetch-depth: ${{ github.event_name == 'schedule' && '0' || '50' }}
           persist-credentials: false
 
       - name: Setup Node
@@ -171,7 +171,7 @@ jobs:
           else
             # Fail closed: unshallow if needed and scan full history when base is unavailable.
             if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
-              git fetch --unshallow --no-tags --quiet || true
+              git fetch --unshallow --no-tags --quiet
             fi
             trufflehog git file://. \
               --no-update \

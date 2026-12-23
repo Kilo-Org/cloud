@@ -14,6 +14,8 @@ import { createOrGetIssuanceHeader } from '@kilocode/web-shared/lib/kilo-pass/is
 import { getEffectiveKiloPassThreshold } from '@kilocode/web-shared/lib/kilo-pass/threshold';
 import {
   computeMonthlyKiloPassStreak,
+  getEndedKiloPassStreakFields,
+  resolveKiloPassStreakMonths,
   updateKiloPassThresholdAfterBaseCredits,
 } from '@/lib/kilo-pass/subscription-accounting';
 
@@ -71,6 +73,84 @@ test('computeMonthlyKiloPassStreak counts consecutive issuance months', async ()
       })
     ).resolves.toBe(2);
   });
+});
+
+test('resolveKiloPassStreakMonths resets ended and non-monthly subscriptions while preserving active streaks', async () => {
+  const user = await insertTestUser({ total_microdollars_acquired: 0, microdollars_used: 0 });
+  const { subscriptionId } = await createTestSubscription({
+    kiloUserId: user.id,
+    tier: KiloPassTier.Tier49,
+    cadence: KiloPassCadence.Monthly,
+  });
+
+  await db.transaction(async tx => {
+    await createOrGetIssuanceHeader(tx, {
+      subscriptionId,
+      issueMonth: '2026-01-01',
+      source: KiloPassIssuanceSource.StripeInvoice,
+      stripeInvoiceId: `inv-resolve-jan-${crypto.randomUUID()}`,
+    });
+    await createOrGetIssuanceHeader(tx, {
+      subscriptionId,
+      issueMonth: '2026-02-01',
+      source: KiloPassIssuanceSource.StripeInvoice,
+      stripeInvoiceId: `inv-resolve-feb-${crypto.randomUUID()}`,
+    });
+
+    await expect(
+      resolveKiloPassStreakMonths(tx, {
+        subscriptionId,
+        cadence: KiloPassCadence.Monthly,
+        status: 'active',
+        priorStatus: 'active',
+        issueMonth: '2026-02-01',
+      })
+    ).resolves.toBe(2);
+
+    await expect(
+      resolveKiloPassStreakMonths(tx, {
+        subscriptionId,
+        cadence: KiloPassCadence.Monthly,
+        status: 'active',
+        priorStatus: 'active',
+        issueMonth: '2026-03-01',
+      })
+    ).resolves.toBe(1);
+
+    for (const status of ['canceled', 'unpaid', 'incomplete_expired']) {
+      await expect(
+        resolveKiloPassStreakMonths(tx, {
+          subscriptionId,
+          cadence: KiloPassCadence.Monthly,
+          status,
+          priorStatus: 'active',
+          issueMonth: '2026-02-01',
+        })
+      ).resolves.toBe(0);
+    }
+
+    await expect(
+      resolveKiloPassStreakMonths(tx, {
+        subscriptionId,
+        cadence: KiloPassCadence.Yearly,
+        status: 'active',
+        priorStatus: 'active',
+        issueMonth: '2026-02-01',
+      })
+    ).resolves.toBe(0);
+
+    await expect(
+      resolveKiloPassStreakMonths(tx, {
+        subscriptionId,
+        cadence: KiloPassCadence.Monthly,
+        status: 'active',
+        priorStatus: 'canceled',
+        issueMonth: '2026-02-01',
+      })
+    ).resolves.toBe(1);
+  });
+
+  expect(getEndedKiloPassStreakFields()).toEqual({ current_streak_months: 0 });
 });
 
 test.each([

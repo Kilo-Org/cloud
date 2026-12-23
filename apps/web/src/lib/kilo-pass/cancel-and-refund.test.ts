@@ -203,6 +203,7 @@ describe('cancelAndRefundKiloPassForUser', () => {
         cadence: KiloPassCadence.Monthly,
         status: 'active',
         started_at: '2026-01-01T00:00:00.000Z',
+        current_streak_months: 5,
       })
       .returning({ id: kilo_pass_subscriptions.id });
     await db.insert(kilo_pass_pause_events).values({
@@ -239,6 +240,10 @@ describe('cancelAndRefundKiloPassForUser', () => {
     expect(await getKiloPassStateForUser(db, user.id)).toEqual(
       expect.objectContaining({ status: 'canceled', resumesAt: null })
     );
+    const subRow = await db.query.kilo_pass_subscriptions.findFirst({
+      where: eq(kilo_pass_subscriptions.id, subscription!.id),
+    });
+    expect(subRow?.current_streak_months).toBe(0);
   });
 
   it('treats a 404 resource_missing Stripe cancel error as already canceled and completes cancellation', async () => {

@@ -22,6 +22,7 @@ import { KiloPassPaymentProvider } from '@kilocode/web-shared/lib/kilo-pass/enum
 import { assertNotReservedBlockReason, blockUser } from '@/lib/user/block';
 import { retireCreditBalance } from '@kilocode/web-shared/lib/creditAdjustments';
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
+import { getEndedKiloPassStreakFields } from '@/lib/kilo-pass/subscription-accounting';
 
 type Db = typeof defaultDb;
 
@@ -232,7 +233,7 @@ export async function cancelAndRefundKiloPassForUser({
         status: 'canceled',
         cancel_at_period_end: false,
         ended_at: endedAt,
-        current_streak_months: 0,
+        ...getEndedKiloPassStreakFields(),
       })
       .where(eq(kilo_pass_subscriptions.stripe_subscription_id, stripeSubscriptionId));
     await closePauseEvent(tx, {

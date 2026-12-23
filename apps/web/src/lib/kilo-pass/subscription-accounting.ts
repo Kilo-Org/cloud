@@ -5,6 +5,14 @@ import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { toMicrodollars } from '@kilocode/web-shared/lib/microdollars';
 import { getPausedMonthSet } from '@kilocode/web-shared/lib/kilo-pass/pause-events';
 import { getPreviousIssueMonth } from '@kilocode/web-shared/lib/kilo-pass/issue-month';
+import { KiloPassCadence } from '@kilocode/web-shared/lib/kilo-pass/enums';
+import { isStripeSubscriptionEnded } from '@kilocode/web-shared/lib/kilo-pass/stripe-subscription-status';
+
+export const ENDED_KILO_PASS_STREAK_MONTHS = 0;
+
+export function getEndedKiloPassStreakFields(): { current_streak_months: number } {
+  return { current_streak_months: ENDED_KILO_PASS_STREAK_MONTHS };
+}
 
 export async function updateKiloPassThresholdAfterBaseCredits(
   tx: DrizzleTransaction,
@@ -21,6 +29,34 @@ export async function updateKiloPassThresholdAfterBaseCredits(
       )}, ${kilocode_users.total_microdollars_acquired})`,
     })
     .where(eq(kilocode_users.id, params.kiloUserId));
+}
+
+export async function resolveKiloPassStreakMonths(
+  tx: DrizzleTransaction,
+  params: {
+    subscriptionId: string;
+    cadence: KiloPassCadence;
+    status: string;
+    priorStatus?: string | null;
+    issueMonth: string;
+  }
+): Promise<number> {
+  if (params.cadence !== KiloPassCadence.Monthly) {
+    return ENDED_KILO_PASS_STREAK_MONTHS;
+  }
+  if (isStripeSubscriptionEnded(params.status)) {
+    return ENDED_KILO_PASS_STREAK_MONTHS;
+  }
+  if (params.priorStatus != null && isStripeSubscriptionEnded(params.priorStatus)) {
+    return 1;
+  }
+  return Math.max(
+    1,
+    await computeMonthlyKiloPassStreak(tx, {
+      subscriptionId: params.subscriptionId,
+      issueMonth: params.issueMonth,
+    })
+  );
 }
 
 export async function computeMonthlyKiloPassStreak(

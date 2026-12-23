@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { sql } from 'drizzle-orm';
 
 import { cleanupDbForTest } from '@kilocode/web-shared/lib/drizzle';
+import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { clearUsageCoverageCacheForTest } from '@/lib/usage-analytics/coverage';
 import {
@@ -25,6 +26,25 @@ import {
   type BreakdownDimension,
 } from '@/routers/usage-analytics-schemas';
 import { insertUsageHourly, recordUsageHours } from '@/tests/helpers/usage-hourly.helper';
+
+const mockResolveEffectiveOrganizationSsoPolicies = jest.fn<Promise<unknown>, unknown[]>();
+
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => {
+  const actual = jest.requireActual<Record<string, unknown>>(
+    '@kilocode/web-shared/lib/organizations/organization-sso-policy'
+  );
+  return {
+    ...actual,
+    resolveEffectiveOrganizationSsoPolicies: (...args: unknown[]) =>
+      mockResolveEffectiveOrganizationSsoPolicies(...args),
+  };
+});
+
+const actualResolveEffectiveOrganizationSsoPolicies = jest.requireActual<{
+  resolveEffectiveOrganizationSsoPolicies: (...args: unknown[]) => Promise<unknown>;
+}>(
+  '@kilocode/web-shared/lib/organizations/organization-sso-policy'
+).resolveEffectiveOrganizationSsoPolicies;
 
 const NOW = '2026-12-15T12:30:00.000Z';
 const HOUR = '2026-11-10T10:00:00.000Z';
@@ -50,6 +70,10 @@ const TIER_DIMENSIONS = {
 } satisfies UsageDimensionRegistry<BreakdownDimension | 'tier'>;
 
 beforeEach(async () => {
+  mockResolveEffectiveOrganizationSsoPolicies.mockReset();
+  mockResolveEffectiveOrganizationSsoPolicies.mockImplementation((...args: unknown[]) =>
+    actualResolveEffectiveOrganizationSsoPolicies(...args)
+  );
   await cleanupDbForTest();
   jest.spyOn(console, 'log').mockImplementation(() => undefined);
   jest.spyOn(Date, 'now').mockReturnValue(Date.parse(NOW));
@@ -80,6 +104,27 @@ describe('ensureScopeAccess', () => {
     await expect(
       ensureScopeAccess(ctx, { ...filters, personalScope: 'personal-only' })
     ).resolves.toBeUndefined();
+  });
+});
+
+describe('authorizeAndPlan', () => {
+  test('include-orgs fails closed when organization SSO policies cannot be resolved', async () => {
+    const user = await insertTestUser();
+    await createTestOrganization('SSO failure org', user.id, 0);
+    mockResolveEffectiveOrganizationSsoPolicies.mockRejectedValue(
+      new Error('policy lookup failed')
+    );
+    const filters = UsageAnalyticsFiltersSchema.parse({
+      startDate: '2026-11-10T00:00:00.000Z',
+      endDate: '2026-11-11T00:00:00.000Z',
+      granularity: 'day',
+      personalScope: 'include-orgs',
+    });
+
+    await expect(authorizeAndPlan({ user }, filters, 'test')).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Organization SSO policy is unavailable',
+    });
   });
 });
 

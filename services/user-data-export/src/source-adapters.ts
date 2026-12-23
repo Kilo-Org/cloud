@@ -25,6 +25,11 @@ export type ExportRecord = {
  * `user_feedback` likewise scopes only to a Kilo user: the feedback they submitted, with
  * no organization column.
  *
+ * The three contributor-champion tables likewise describe an individual only: contributor
+ * profiles and pull requests, and program memberships, joined to the requester by an
+ * explicit account link or a case-insensitive email match. They have no organization
+ * reading, so organization exports never ask for them.
+ *
  * All are declared here rather than left to the probe, which would report their tables as
  * unavailable on every organization export and make an inapplicable source look like a
  * missing one.
@@ -37,7 +42,24 @@ export const USER_ONLY_SOURCES: ReadonlySet<string> = new Set([
   'orb_customer',
   'impact_advocate_participants',
   'user_feedback',
+  'contributor_champion_contributors',
+  'contributor_champion_events',
+  'contributor_champion_memberships',
 ]);
+
+/**
+ * Contributor-champion rows are associated with a person either through the membership's
+ * explicit account link or through a case-insensitive email match against the warehouse
+ * `users` row — the same rules account deletion and the leaderboard use. The warehouse
+ * `users` table is the snapshot the rest of the export reads; the live primary is never
+ * consulted. These predicates are part of the closed scope set below so the query guard
+ * can pin each one to its table.
+ */
+export const CONTRIBUTOR_CHAMPION_MEMBERSHIP_SCOPE = 'linked_kilo_user_id = $1';
+export const CONTRIBUTOR_CHAMPION_CONTRIBUTOR_SCOPE =
+  '(id IN (SELECT contributor_id FROM contributor_champion_memberships WHERE linked_kilo_user_id = $1) OR lower(manual_email) = (SELECT lower(email) FROM users WHERE user_id = $1))';
+export const CONTRIBUTOR_CHAMPION_EVENT_SCOPE =
+  '(contributor_id IN (SELECT contributor_id FROM contributor_champion_memberships WHERE linked_kilo_user_id = $1) OR lower(github_author_email) = (SELECT lower(email) FROM users WHERE user_id = $1))';
 
 export type SourcePage = { records: ExportRecord[]; nextCursor: ExportCursor | null };
 
@@ -476,6 +498,93 @@ const userFeedbackQuery = singleKeyPageQuery({
   columns: USER_FEEDBACK_COLUMNS,
   scope: 'user',
 });
+
+/**
+ * Every stored contributor-champion field relevant to the person, paired with its reader.
+ * The owner/scope columns are omitted from the returned fields: `linked_kilo_user_id` is
+ * only read to scope memberships, and `created_at`/`updated_at` are bookkeeping like the
+ * timestamps every other source omits.
+ */
+const CONTRIBUTOR_CHAMPION_CONTRIBUTOR_FIELDS: Record<
+  string,
+  (value: unknown) => string | number | boolean | null
+> = {
+  github_login: warehouseText,
+  github_profile_url: warehouseText,
+  github_user_id: warehouseIntegerText,
+  first_contribution_at: warehouseText,
+  last_contribution_at: warehouseText,
+  all_time_contributions: warehouseIntegerText,
+  manual_email: warehouseText,
+};
+
+const CONTRIBUTOR_CHAMPION_EVENT_FIELDS: Record<
+  string,
+  (value: unknown) => string | number | boolean | null
+> = {
+  contributor_id: warehouseText,
+  repo_full_name: warehouseText,
+  github_pr_number: warehouseIntegerText,
+  github_pr_url: warehouseText,
+  github_pr_title: warehouseText,
+  github_author_login: warehouseText,
+  github_author_email: warehouseText,
+  merged_at: warehouseText,
+};
+
+const CONTRIBUTOR_CHAMPION_MEMBERSHIP_FIELDS: Record<
+  string,
+  (value: unknown) => string | number | boolean | null
+> = {
+  contributor_id: warehouseText,
+  selected_tier: warehouseText,
+  enrolled_tier: warehouseText,
+  enrolled_at: warehouseText,
+  credit_amount_microdollars: warehouseIntegerText,
+  credits_last_granted_at: warehouseText,
+  credits_window_granted_microdollars: warehouseIntegerText,
+};
+
+/**
+ * User-only contributor-champion sources, keyset-paginated by the row's unique `id`.
+ * Each query resolves the requesting person against the warehouse `users` row and the
+ * memberships table rather than the live primary. See `USER_ONLY_SOURCES`.
+ */
+const contributorChampionContributorQuery = {
+  query: `SELECT id, ${Object.keys(CONTRIBUTOR_CHAMPION_CONTRIBUTOR_FIELDS).join(', ')}
+FROM contributor_champion_contributors
+WHERE ${CONTRIBUTOR_CHAMPION_CONTRIBUTOR_SCOPE}
+  AND ($2::text IS NULL OR id > $2::text)
+ORDER BY id
+LIMIT $3`,
+  scope: CONTRIBUTOR_CHAMPION_CONTRIBUTOR_SCOPE,
+  table: 'contributor_champion_contributors',
+  columns: ['id', ...Object.keys(CONTRIBUTOR_CHAMPION_CONTRIBUTOR_FIELDS)],
+} as const satisfies SourceQueryDefinition;
+
+const contributorChampionEventQuery = {
+  query: `SELECT id, ${Object.keys(CONTRIBUTOR_CHAMPION_EVENT_FIELDS).join(', ')}
+FROM contributor_champion_events
+WHERE ${CONTRIBUTOR_CHAMPION_EVENT_SCOPE}
+  AND ($2::text IS NULL OR id > $2::text)
+ORDER BY id
+LIMIT $3`,
+  scope: CONTRIBUTOR_CHAMPION_EVENT_SCOPE,
+  table: 'contributor_champion_events',
+  columns: ['id', ...Object.keys(CONTRIBUTOR_CHAMPION_EVENT_FIELDS)],
+} as const satisfies SourceQueryDefinition;
+
+const contributorChampionMembershipQuery = {
+  query: `SELECT id, ${Object.keys(CONTRIBUTOR_CHAMPION_MEMBERSHIP_FIELDS).join(', ')}
+FROM contributor_champion_memberships
+WHERE ${CONTRIBUTOR_CHAMPION_MEMBERSHIP_SCOPE}
+  AND ($2::text IS NULL OR id > $2::text)
+ORDER BY id
+LIMIT $3`,
+  scope: CONTRIBUTOR_CHAMPION_MEMBERSHIP_SCOPE,
+  table: 'contributor_champion_memberships',
+  columns: ['id', 'linked_kilo_user_id', ...Object.keys(CONTRIBUTOR_CHAMPION_MEMBERSHIP_FIELDS)],
+} as const satisfies SourceQueryDefinition;
 
 /**
  * System prompts and user prompts ship as two independent sets.
@@ -1446,6 +1555,10 @@ type OrbCustomerRow = {
 type ImpactAdvocateParticipantRow = {
   id: string;
   fields: { field: string; value: string | null }[];
+};
+type ContributorChampionRow = {
+  id: string;
+  fields: { field: string; value: string | number | boolean | null }[];
 };
 type DeploymentEventRow = {
   build_id: string;
@@ -2567,6 +2680,106 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
         };
       },
     },
+    {
+      name: 'contributor_champion_contributors',
+      warehouseTable: 'contributor_champion_contributors',
+      async readPage(input): Promise<SourcePage> {
+        // Unreachable: `USER_ONLY_SOURCES` drops this source before an organization
+        // export reaches a read. It has no organization column to answer with.
+        if (input.subject.type !== 'user') {
+          throw new Error('contributor_champion_contributors has no organization scope');
+        }
+        const [after] = keyCursorValues(input.cursor, 1);
+        const rows: ContributorChampionRow[] = await warehouseQuery(
+          contributorChampionContributorQuery.query,
+          [subjectScopeValue(input.subject), after, input.limit]
+        ).then(result =>
+          result.map(row => ({
+            id: requiredString(row.id, 'id'),
+            fields: Object.entries(CONTRIBUTOR_CHAMPION_CONTRIBUTOR_FIELDS).map(
+              ([field, read]) => ({ field, value: read(row[field]) })
+            ),
+          }))
+        );
+        return {
+          records: rows.flatMap(row =>
+            row.fields.map(({ field, value }) => ({
+              source: 'contributor_champion_contributors',
+              id: row.id,
+              field,
+              value,
+            }))
+          ),
+          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
+        };
+      },
+    },
+    {
+      name: 'contributor_champion_events',
+      warehouseTable: 'contributor_champion_events',
+      async readPage(input): Promise<SourcePage> {
+        if (input.subject.type !== 'user') {
+          throw new Error('contributor_champion_events has no organization scope');
+        }
+        const [after] = keyCursorValues(input.cursor, 1);
+        const rows: ContributorChampionRow[] = await warehouseQuery(
+          contributorChampionEventQuery.query,
+          [subjectScopeValue(input.subject), after, input.limit]
+        ).then(result =>
+          result.map(row => ({
+            id: requiredString(row.id, 'id'),
+            fields: Object.entries(CONTRIBUTOR_CHAMPION_EVENT_FIELDS).map(([field, read]) => ({
+              field,
+              value: read(row[field]),
+            })),
+          }))
+        );
+        return {
+          records: rows.flatMap(row =>
+            row.fields.map(({ field, value }) => ({
+              source: 'contributor_champion_events',
+              id: row.id,
+              field,
+              value,
+            }))
+          ),
+          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
+        };
+      },
+    },
+    {
+      name: 'contributor_champion_memberships',
+      warehouseTable: 'contributor_champion_memberships',
+      async readPage(input): Promise<SourcePage> {
+        if (input.subject.type !== 'user') {
+          throw new Error('contributor_champion_memberships has no organization scope');
+        }
+        const [after] = keyCursorValues(input.cursor, 1);
+        const rows: ContributorChampionRow[] = await warehouseQuery(
+          contributorChampionMembershipQuery.query,
+          [subjectScopeValue(input.subject), after, input.limit]
+        ).then(result =>
+          result.map(row => ({
+            id: requiredString(row.id, 'id'),
+            fields: Object.entries(CONTRIBUTOR_CHAMPION_MEMBERSHIP_FIELDS).map(([field, read]) => ({
+              field,
+              value: read(row[field]),
+            })),
+          }))
+        );
+        return {
+          records: rows.flatMap(row =>
+            row.fields.map(({ field, value }) => ({
+              source: 'contributor_champion_memberships',
+              id: row.id,
+              field,
+              value,
+            }))
+          ),
+          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
+        };
+      },
+    },
   ];
 }
 
@@ -2592,6 +2805,9 @@ export const SCOPE_PREDICATES = [
   'organization_id = $1',
   'id = $1',
   'user_id = $1',
+  CONTRIBUTOR_CHAMPION_MEMBERSHIP_SCOPE,
+  CONTRIBUTOR_CHAMPION_CONTRIBUTOR_SCOPE,
+  CONTRIBUTOR_CHAMPION_EVENT_SCOPE,
 ] as const;
 export type ScopePredicate = (typeof SCOPE_PREDICATES)[number];
 
@@ -2663,6 +2879,10 @@ const warehouseSourceDefinitions = {
   usageDailyOrgQuery: usageDailyQueries.organization,
   // No org counterpart, deliberately. See `userAuthProviderQuery` and `USER_ONLY_SOURCES`.
   userAuthProviderUserQuery: userAuthProviderQuery,
+  // No org counterparts, deliberately. See USER_ONLY_SOURCES.
+  contributorChampionContributorUserQuery: contributorChampionContributorQuery,
+  contributorChampionEventUserQuery: contributorChampionEventQuery,
+  contributorChampionMembershipUserQuery: contributorChampionMembershipQuery,
 } as const satisfies Record<string, SourceQueryDefinition>;
 
 /**

@@ -1,4 +1,5 @@
 import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
+import { tracing } from 'cloudflare:workers';
 import { testSts } from './sts-test-fixture';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -27,7 +28,8 @@ import {
 import { SourceReadError, TerminalExportError } from './errors';
 import type { ExportJob } from './databases';
 import type { ExportCursor } from './contracts';
-import type { SourceAdapter } from './source-adapters';
+import { createSourceAdapters, type ReplicaQuery, type SourceAdapter } from './source-adapters';
+import { logExportEvent, safeError } from './observability';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -1411,6 +1413,132 @@ describe('streamExportSources', () => {
       })
     ).rejects.toMatchObject({ failureCode: 'export_deadline_exceeded' });
     expect(readPage).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('contributor champion export telemetry', () => {
+  it('keeps contributor canary PII out of logs and spans', async () => {
+    const canaryEmail = 'canary-contributor@example.test';
+    const canaryPrEmail = 'canary-pr-author@example.test';
+    const canaryProfileUrl = 'https://example.test/canary-profile';
+    const canaryPrTitle = 'Synthetic canary PR title';
+    const canaryMarkers = [canaryEmail, canaryPrEmail, canaryProfileUrl, canaryPrTitle];
+
+    const warehouseQuery: ReplicaQuery = async text => {
+      if (text.includes('\nFROM contributor_champion_memberships')) {
+        return [
+          {
+            id: 'membership-canary-1',
+            contributor_id: 'contributor-canary-1',
+            selected_tier: 'champion',
+            enrolled_tier: 'ambassador',
+            enrolled_at: '2026-02-04T05:06:07.000Z',
+            credit_amount_microdollars: 5000000,
+            credits_last_granted_at: '2026-02-05T06:07:08.000Z',
+            credits_window_granted_microdollars: 2500000,
+          },
+        ];
+      }
+      if (text.includes('\nFROM contributor_champion_contributors')) {
+        return [
+          {
+            id: 'contributor-canary-1',
+            github_login: 'canary-login',
+            github_profile_url: canaryProfileUrl,
+            github_user_id: 987654321,
+            first_contribution_at: '2026-01-02T03:04:05.000Z',
+            last_contribution_at: '2026-02-03T04:05:06.000Z',
+            all_time_contributions: 7,
+            manual_email: canaryEmail,
+          },
+        ];
+      }
+      if (text.includes('\nFROM contributor_champion_events')) {
+        return [
+          {
+            id: 'event-canary-1',
+            contributor_id: 'contributor-canary-1',
+            repo_full_name: 'example/repo',
+            github_pr_number: 42,
+            github_pr_url: 'https://example.test/pr/42',
+            github_pr_title: canaryPrTitle,
+            github_author_login: 'canary-login',
+            github_author_email: canaryPrEmail,
+            merged_at: '2026-02-03T04:05:06.000Z',
+          },
+        ];
+      }
+      return [];
+    };
+    const contributorAdapters = createSourceAdapters({ warehouseQuery }).filter(adapter =>
+      adapter.name.startsWith('contributor_champion_')
+    );
+    expect(contributorAdapters).toHaveLength(3);
+
+    const consoleCalls: string[] = [];
+    const capture = (...args: unknown[]) => {
+      consoleCalls.push(args.map(String).join(' '));
+    };
+    vi.spyOn(console, 'log').mockImplementation(capture);
+    vi.spyOn(console, 'warn').mockImplementation(capture);
+    vi.spyOn(console, 'error').mockImplementation(capture);
+    const spanAttributes: string[] = [];
+    const spanImplementation = (name: string, callback: (span: unknown) => unknown): unknown =>
+      callback({
+        isTraced: true,
+        setAttribute: (key: string, value: unknown) => {
+          spanAttributes.push(`${name}:${key}=${String(value)}`);
+        },
+      });
+    vi.spyOn(tracing, 'enterSpan').mockImplementation(
+      spanImplementation as unknown as typeof tracing.enterSpan
+    );
+
+    const chunks: Uint8Array[] = [];
+    const writer = {
+      write: vi.fn(async (chunk: Uint8Array) => {
+        chunks.push(chunk);
+      }),
+    };
+    const adapters: SourceAdapter[] = [
+      ...contributorAdapters,
+      {
+        name: 'contributor_champion_failing_source',
+        readPage: async () => {
+          throw new Error(`query failure carrying ${canaryMarkers.join(' ')}`);
+        },
+      },
+    ];
+
+    const result = await streamExportSources({
+      adapters,
+      initialAdapter: adapters[0]!,
+      subject: { type: 'user', kiloUserId: 'user-1' },
+      snapshotAt: '2026-01-01T00:00:00.000000Z',
+      writer,
+      encoder: new TextEncoder(),
+      processingStartedAt: Date.now(),
+      onSourceFailed: (source, cause) => {
+        logExportEvent('warn', 'export_source_failed', {
+          exportId: 'export-canary-1',
+          source,
+          ...safeError(cause),
+        });
+      },
+    });
+
+    const exportFile = chunks.map(chunk => new TextDecoder().decode(chunk)).join('');
+    expect(exportFile).toContain(canaryEmail);
+    expect(exportFile).toContain(canaryProfileUrl);
+    expect(exportFile).toContain(canaryPrTitle);
+    expect(exportFile).toContain(canaryPrEmail);
+    expect(result.failedSources).toEqual(['contributor_champion_failing_source']);
+
+    const telemetry = [...consoleCalls, ...spanAttributes].join('\n');
+    for (const marker of canaryMarkers) {
+      expect(telemetry).not.toContain(marker);
+    }
+    expect(spanAttributes.length).toBeGreaterThan(0);
   });
 });
 

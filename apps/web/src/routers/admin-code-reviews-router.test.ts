@@ -145,6 +145,11 @@ describe('adminCodeReviewsRouter', () => {
       reviewValues({
         owner: personalOwner,
         status: 'pending',
+        createdAt: timestamp(840),
+      }),
+      reviewValues({
+        owner: personalOwner,
+        status: 'pending',
         createdAt: minutesAgo(120),
       }),
       reviewValues({

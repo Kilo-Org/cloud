@@ -11,6 +11,7 @@ import {
   encodeBase64Url,
   KiloWebClientJwksSchema,
   UTS_CLIENT_ASSERTION_TYPE,
+  UTS_CLIENT_AUTHENTICATION_JWT_TYPE,
 } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import { calculateJwkThumbprint, decodeProtectedHeader, importJWK, jwtVerify } from 'jose';
@@ -115,20 +116,6 @@ const HeaderSchema = z.strictObject({
   typ: z.string().optional(),
 });
 
-/**
- * The one `typ` a `private_key_jwt` client assertion may carry: `client-authentication+jwt`
- * (RFC 7523 as updated by RFC 10070 section 4). Any other `typ`, or an absent `typ`, is refused so
- * one kind of `kilo-web` JWT never passes as another.
- */
-const CLIENT_ASSERTION_TYPS: ReadonlySet<string | undefined> = new Set([
-  'client-authentication+jwt',
-]);
-
-/** The one `typ` a browser recovery request carries. */
-const RECOVERY_REQUEST_TYPS: ReadonlySet<string | undefined> = new Set([
-  KILO_WEB_RECOVERY_REQUEST_TYP,
-]);
-
 /** A `jti` the statement can store: 16 to 128 URL-safe characters. */
 const JtiSchema = z.string().regex(/^[A-Za-z0-9._~-]{16,128}$/);
 const Seconds = z.number().int().positive();
@@ -150,13 +137,13 @@ const ClientAssertionClaimsSchema = z.looseObject({
 type Verified = { claims: unknown; use: { jkt: Uint8Array; exp: number } };
 
 /**
- * Verifies `jwt`'s signature, `iss`, `exp` and `nbf` under one of `keys` with a `typ` in `typs`
- * (`undefined`: absent). The caller checks the other claims. Null for any failure.
+ * Verifies `jwt`'s signature, `iss`, `exp` and `nbf` under one of `keys` with a `typ` equal to
+ * `typ` (absent never matches). The caller checks the other claims. Null for any failure.
  */
 async function verifyJwt(
   jwt: string,
   keys: ClientKeys,
-  typs: ReadonlySet<string | undefined>,
+  typ: string,
   nowSeconds: number
 ): Promise<Verified | null> {
   let header;
@@ -167,7 +154,7 @@ async function verifyJwt(
   }
   if (!header.success) return null;
   const key = keys.get(header.data.kid);
-  if (!typs.has(header.data.typ) || key?.alg !== header.data.alg) return null;
+  if (header.data.typ !== typ || key?.alg !== header.data.alg) return null;
   try {
     const { payload } = await jwtVerify(jwt, key.key, {
       algorithms: [key.alg],
@@ -244,7 +231,12 @@ export async function authenticateWebClient(
   ) {
     return { status: 'refused' };
   }
-  const verified = await verifyJwt(assertion.value, keys.keys, CLIENT_ASSERTION_TYPS, nowSeconds);
+  const verified = await verifyJwt(
+    assertion.value,
+    keys.keys,
+    UTS_CLIENT_AUTHENTICATION_JWT_TYPE,
+    nowSeconds
+  );
   if (verified === null) return { status: 'refused' };
   const claims = ClientAssertionClaimsSchema.safeParse(verified.claims);
   if (
@@ -300,7 +292,12 @@ export async function verifyBrowserRecoveryRequest(
   nowMs: number
 ) {
   if (request.length > 1536) return null;
-  const verified = await verifyJwt(request, keys, RECOVERY_REQUEST_TYPS, Math.floor(nowMs / 1000));
+  const verified = await verifyJwt(
+    request,
+    keys,
+    KILO_WEB_RECOVERY_REQUEST_TYP,
+    Math.floor(nowMs / 1000)
+  );
   if (verified === null) return null;
   const claims = z
     .strictObject({

@@ -8,7 +8,6 @@ import { nativeErrorCode, sshPackage } from '../native';
 import { SSH_FILES_CACHE_DIRECTORY } from './cache-cleanup';
 import {
   calls,
-  clearAllTransfers,
   jobs,
   publishTransfers,
   type SshTransfer,
@@ -18,7 +17,7 @@ import {
   transfersSnapshot,
 } from './transfers-state';
 
-export { clearAllTransfers, type SshTransfer, subscribeTransfers, transfersSnapshot };
+export { type SshTransfer, subscribeTransfers, transfersSnapshot };
 
 const MAX_FINISHED = 20;
 

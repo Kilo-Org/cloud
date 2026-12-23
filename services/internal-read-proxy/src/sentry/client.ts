@@ -56,16 +56,9 @@ export function nextSentryCursor(link: string | null): string | null {
   return null;
 }
 
-type PreparedSentry = { fetchImpl: typeof fetch; url: URL; token: string };
+export type PreparedSentry = { fetchImpl: typeof fetch; url: URL; token: string };
 
-async function prepareSentry(
-  env: Env,
-  deps: RouteDeps,
-  waitUntil: (promise: Promise<unknown>) => void,
-  request: SentryRequest
-): Promise<PreparedSentry | InternalReadProxyServiceError> {
-  const secret = await readRequiredProxySecret(env, 'IRP_SENTRY_READ_TOKEN', { waitUntil });
-  if (!secret.ok) return secret.refusal;
+function buildSentryUrl(request: SentryRequest): URL {
   const url = new URL(`${SENTRY_API_BASE}/${request.segments.map(encodeURIComponent).join('/')}/`);
   for (const [key, value] of Object.entries(request.query ?? {})) {
     if (typeof value === 'string' || typeof value === 'number') {
@@ -74,7 +67,90 @@ async function prepareSentry(
       for (const item of value) url.searchParams.append(key, item);
     }
   }
-  return { fetchImpl: deps.fetch ?? fetch, url, token: secret.value };
+  return url;
+}
+
+/**
+ * Resolves the upstream credential once and prepares several Sentry requests for concurrent
+ * execution after admission (one bundle read shared by every lookup).
+ */
+export async function prepareSentryRequests(
+  env: Env,
+  deps: RouteDeps,
+  waitUntil: (promise: Promise<unknown>) => void,
+  requests: readonly SentryRequest[]
+): Promise<PreparedSentry[] | InternalReadProxyServiceError> {
+  const secret = await readRequiredProxySecret(env, 'IRP_SENTRY_READ_TOKEN', { waitUntil });
+  if (!secret.ok) return secret.refusal;
+  const fetchImpl = deps.fetch ?? fetch;
+  return requests.map(request => ({
+    fetchImpl,
+    url: buildSentryUrl(request),
+    token: secret.value,
+  }));
+}
+
+async function prepareSentry(
+  env: Env,
+  deps: RouteDeps,
+  waitUntil: (promise: Promise<unknown>) => void,
+  request: SentryRequest
+): Promise<PreparedSentry | InternalReadProxyServiceError> {
+  const prepared = await prepareSentryRequests(env, deps, waitUntil, [request]);
+  return Array.isArray(prepared) ? (prepared.at(0) ?? UPSTREAM_UNAVAILABLE) : prepared;
+}
+
+type SentryRawResponse =
+  | { ok: true; bytes: Uint8Array; response: Response; startedAt: number }
+  | { ok: false; refusal: InternalReadProxyServiceError };
+
+async function readSentryResponse(
+  prepared: PreparedSentry,
+  maxUpstreamBytes: number,
+  hardDeadlineMs: number
+): Promise<SentryRawResponse> {
+  const startedAt = Date.now();
+  const timeoutMs = Math.min(SENTRY_TIMEOUT_MS, hardDeadlineMs - startedAt - 1);
+  if (timeoutMs <= 0) return { ok: false, refusal: { status: 'timeout' } };
+  return await withTimeoutSignal(timeoutMs, async signal => {
+    const { fetchImpl, url, token } = prepared;
+    let response: Response;
+    try {
+      response = await fetchImpl(url, {
+        method: 'GET',
+        redirect: 'manual',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'User-Agent': 'kilo-internal-read-proxy/1.0',
+          Accept: 'application/json',
+        },
+        signal,
+      });
+    } catch {
+      const refusal: InternalReadProxyServiceError = signal.aborted
+        ? { status: 'timeout' }
+        : UPSTREAM_UNAVAILABLE;
+      return { ok: false as const, refusal };
+    }
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => undefined);
+      const refusal = mapUpstreamStatus(response.status, response.headers.get('Retry-After'));
+      return { ok: false as const, refusal };
+    }
+    const read = await readBoundedResponse(response, maxUpstreamBytes, startedAt + timeoutMs);
+    if (!read.ok) {
+      if (read.kind === 'unavailable') {
+        const refusal: InternalReadProxyServiceError = signal.aborted
+          ? { status: 'timeout' }
+          : UPSTREAM_UNAVAILABLE;
+        return { ok: false as const, refusal };
+      }
+      const refusal: InternalReadProxyServiceError =
+        read.kind === 'timeout' ? { status: 'timeout' } : { status: 'response_too_large' };
+      return { ok: false as const, refusal };
+    }
+    return { ok: true as const, bytes: read.bytes, response, startedAt };
+  });
 }
 
 function sentryExecutor(
@@ -83,60 +159,36 @@ function sentryExecutor(
   handle: (bytes: Uint8Array, response: Response, startedAt: number) => RouteExecutionOutput
 ): RouteExecutor {
   return async ({ hardDeadlineMs }) => {
-    const startedAt = Date.now();
-    const timeoutMs = Math.min(SENTRY_TIMEOUT_MS, hardDeadlineMs - startedAt - 1);
-    if (timeoutMs <= 0) return encodeRouteOutput({ status: 'timeout' }, SENTRY_MAX_BYTES);
-    return await withTimeoutSignal(timeoutMs, signal =>
-      runSentryRequest(prepared, maxUpstreamBytes, handle, startedAt, timeoutMs, signal)
-    );
+    const raw = await readSentryResponse(prepared, maxUpstreamBytes, hardDeadlineMs);
+    if (!raw.ok) return encodeRouteOutput(raw.refusal, SENTRY_MAX_BYTES);
+    return handle(raw.bytes, raw.response, raw.startedAt);
   };
 }
 
-async function runSentryRequest(
+export type SentryJsonLookupResult<Payload> =
+  | { ok: true; data: Payload; durationMs: number }
+  | { ok: false; refusal: InternalReadProxyServiceError };
+
+/**
+ * Resolves one typed JSON Sentry document directly, without serializing it through a route
+ * response envelope. Callers map `not_found` and other refusals to their own policy.
+ */
+export async function lookupSentryJson<Payload>(
   prepared: PreparedSentry,
-  maxUpstreamBytes: number,
-  handle: (bytes: Uint8Array, response: Response, startedAt: number) => RouteExecutionOutput,
-  startedAt: number,
-  timeoutMs: number,
-  signal: AbortSignal
-): Promise<RouteExecutionOutput> {
-  const { fetchImpl, url, token } = prepared;
-  let response: Response;
+  projection: z.ZodType<Payload>,
+  hardDeadlineMs: number
+): Promise<SentryJsonLookupResult<Payload>> {
+  const raw = await readSentryResponse(prepared, SENTRY_MAX_BYTES, hardDeadlineMs);
+  if (!raw.ok) return raw;
+  let value: unknown;
   try {
-    response = await fetchImpl(url, {
-      method: 'GET',
-      redirect: 'manual',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'User-Agent': 'kilo-internal-read-proxy/1.0',
-        Accept: 'application/json',
-      },
-      signal,
-    });
+    value = JSON.parse(decoder.decode(raw.bytes));
   } catch {
-    return encodeRouteOutput(
-      signal.aborted ? { status: 'timeout' } : UPSTREAM_UNAVAILABLE,
-      SENTRY_MAX_BYTES
-    );
+    return { ok: false, refusal: UPSTREAM_UNAVAILABLE };
   }
-  if (!response.ok) {
-    void response.body?.cancel().catch(() => undefined);
-    return encodeRouteOutput(
-      mapUpstreamStatus(response.status, response.headers.get('Retry-After')),
-      SENTRY_MAX_BYTES
-    );
-  }
-  const read = await readBoundedResponse(response, maxUpstreamBytes, startedAt + timeoutMs);
-  if (!read.ok) {
-    if (read.kind === 'unavailable') {
-      return encodeRouteOutput(
-        signal.aborted ? { status: 'timeout' } : UPSTREAM_UNAVAILABLE,
-        SENTRY_MAX_BYTES
-      );
-    }
-    return encodeRouteOutput({ status: read.kind }, SENTRY_MAX_BYTES);
-  }
-  return handle(read.bytes, response, startedAt);
+  const parsed = projection.safeParse(value);
+  if (!parsed.success) return { ok: false, refusal: UPSTREAM_UNAVAILABLE };
+  return { ok: true, data: parsed.data, durationMs: Date.now() - raw.startedAt };
 }
 
 export async function connectSentry<Payload>(

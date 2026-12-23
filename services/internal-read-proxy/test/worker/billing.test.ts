@@ -2,6 +2,7 @@ import {
   AuditEventSchema,
   INTERNAL_READ_PROXY_MAX_RESULT_ROWS,
   INTERNAL_READ_PROXY_PATHS as PATHS,
+  INTERNAL_READ_PROXY_SENTRY_ALLOWED_PROJECT_SLUGS,
   InternalReadProxyBillingVercelChargesResultSchema,
   isInternalReadProxyAuditEvent,
   STS_INTERNAL_READ_PROXY_BILLING_READ,
@@ -520,36 +521,45 @@ describe('billing & sentry stats IRP routes for kwf-scanner', () => {
     expect(axiomIngestAuditCount).toBeGreaterThan(0);
   });
 
-  it('filters Sentry stats_v2 strictly to allowlisted Kilo projects and refuses non-kwf-scanner workloads', async () => {
+  it('resolves allowlisted Sentry projects concurrently, skips missing ones, and filters stats_v2', async () => {
+    const allowed = INTERNAL_READ_PROXY_SENTRY_ALLOWED_PROJECT_SLUGS;
+    let releaseLookups: (() => void) | undefined;
+    const allLookupsStarted = new Promise<void>(resolve => {
+      releaseLookups = resolve;
+    });
+    let lookupCount = 0;
+    const projectUrls: string[] = [];
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = requestUrlOf(input);
       if (url.includes('/projects/')) {
-        if (!url.includes('cursor=0%3A100%3A0')) {
-          return new Response(
-            JSON.stringify([{ id: '999', slug: 'other-org-secret-project', name: 'Other' }]),
-            {
-              status: 200,
-              headers: {
-                'content-type': 'application/json',
-                link: '<https://sentry.io/api/0/organizations/anaconda-nq/projects/?cursor=0:100:0>; rel="next"; results="true"; cursor="0:100:0"',
-              },
-            }
-          );
+        projectUrls.push(url);
+        lookupCount += 1;
+        if (lookupCount === allowed.length) releaseLookups?.();
+        await allLookupsStarted;
+        const slug = allowed.find(candidate => url.endsWith(`/projects/anaconda-nq/${candidate}/`));
+        expect(slug).toBeDefined();
+        if (slug === 'kilo-app') {
+          return new Response(JSON.stringify({ detail: 'not found' }), { status: 404 });
         }
         return new Response(
-          JSON.stringify([{ id: '101', slug: 'kilocode-web', name: 'Kilo Web' }]),
+          JSON.stringify({
+            id: slug === 'kilocode-web' ? '101' : '102',
+            slug,
+          }),
           { status: 200, headers: { 'content-type': 'application/json' } }
         );
       }
       expect(url).toContain('/stats_v2/');
-      expect(url).toContain('project=101');
-      expect(url).not.toContain('999');
       return new Response(
         JSON.stringify({
           groups: [
             {
               by: { project: 101, category: 'error', outcome: 'accepted' },
               totals: { 'sum(quantity)': 9001 },
+            },
+            {
+              by: { project: 102, category: 'error', outcome: 'accepted' },
+              totals: { 'sum(quantity)': 9002 },
             },
             {
               by: { project: 999, category: 'error', outcome: 'accepted' },
@@ -568,8 +578,20 @@ describe('billing & sentry stats IRP routes for kwf-scanner', () => {
     );
     expect(response.status).toBe(200);
     expect(json.status).toBe('ok');
+    expect(projectUrls).toHaveLength(allowed.length);
+    expect(projectUrls.map(url => new URL(url).pathname).sort()).toEqual(
+      allowed.map(slug => `/api/0/projects/anaconda-nq/${slug}/`).sort()
+    );
+    for (const url of projectUrls) {
+      expect(url).not.toContain('/organizations/');
+      expect(new URL(url).search).toBe('');
+    }
+    const statsUrl = new URL(requestUrlOf(fetchMock.mock.calls.at(-1)![0]));
+    expect(statsUrl.pathname).toBe('/api/0/organizations/anaconda-nq/stats_v2/');
+    expect(statsUrl.searchParams.getAll('project')).toEqual(['101', '102']);
     expect(json.stats).toEqual([
       { project: 'kilocode-web', category: 'error', outcome: 'accepted', quantity: 9001 },
+      { project: 'kilo-cloud-agent', category: 'error', outcome: 'accepted', quantity: 9002 },
     ]);
     expect(verifier.verify).toHaveBeenCalledWith(
       `Bearer ${STS_BEARER}`,
@@ -597,6 +619,107 @@ describe('billing & sentry stats IRP routes for kwf-scanner', () => {
     expect(refusedSentry.response.status).toBe(401);
     expect(refusedSentry.json.status).toBe('unauthorized');
     expect(refusedFetch).not.toHaveBeenCalled();
+  });
+
+  it('returns empty Sentry stats without calling stats_v2 when every allowlisted project is absent', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = requestUrlOf(input);
+      expect(url).toContain('/projects/anaconda-nq/');
+      expect(url).not.toContain('/stats_v2/');
+      return new Response('{}', { status: 404 });
+    });
+    const { response, json } = await callRoute(
+      PATHS.sentryStatsGet,
+      { statsPeriod: '30d', category: 'error' },
+      fetchMock,
+      { IRP_SENTRY_READ_TOKEN: ['sntrys', 'synthetic-only'].join('_') }
+    );
+    expect(response.status).toBe(200);
+    expect(json).toMatchObject({ status: 'ok', rowCount: 0, stats: [] });
+    expect(fetchMock).toHaveBeenCalledTimes(
+      INTERNAL_READ_PROXY_SENTRY_ALLOWED_PROJECT_SLUGS.length
+    );
+  });
+
+  it.each([
+    {
+      name: 'upstream denied',
+      slug: 'kilocode-web',
+      reply: () => new Response('{}', { status: 401 }),
+      expectedHttpStatus: 400,
+      expectedStatus: 'query_error',
+      expectedCode: 'upstream_denied',
+    },
+    {
+      name: 'upstream server error',
+      slug: 'kilo-app',
+      reply: () => new Response('{}', { status: 500 }),
+      expectedHttpStatus: 503,
+      expectedStatus: 'unavailable',
+      expectedCode: undefined,
+    },
+    {
+      name: 'malformed project JSON',
+      slug: 'kilo-cloud-agent',
+      reply: () => new Response('{', { status: 200 }),
+      expectedHttpStatus: 503,
+      expectedStatus: 'unavailable',
+      expectedCode: undefined,
+    },
+    {
+      name: 'project schema mismatch',
+      slug: 'kilocode-web',
+      reply: () => new Response(JSON.stringify({ id: 101, slug: 'kilocode-web' }), { status: 200 }),
+      expectedHttpStatus: 503,
+      expectedStatus: 'unavailable',
+      expectedCode: undefined,
+    },
+  ])(
+    'fails closed without calling stats_v2 on $name',
+    async ({ slug, reply, expectedHttpStatus, expectedStatus, expectedCode }) => {
+      let statsCalls = 0;
+      const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+        const url = requestUrlOf(input);
+        if (url.includes('/stats_v2/')) {
+          statsCalls += 1;
+          return new Response(JSON.stringify({ groups: [] }), { status: 200 });
+        }
+        if (url.endsWith(`/projects/anaconda-nq/${slug}/`)) return reply();
+        return new Response(JSON.stringify({ id: '101', slug }), { status: 200 });
+      });
+      const { response, json } = await callRoute(
+        PATHS.sentryStatsGet,
+        { statsPeriod: '30d', category: 'error' },
+        fetchMock,
+        { IRP_SENTRY_READ_TOKEN: ['sntrys', 'synthetic-only'].join('_') }
+      );
+      expect(response.status).toBe(expectedHttpStatus);
+      expect(json.status).toBe(expectedStatus);
+      if (expectedCode !== undefined) expect(json.code).toBe(expectedCode);
+      expect(statsCalls).toBe(0);
+    }
+  );
+
+  it('excludes a resolved project whose upstream slug is outside the allowlist', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = requestUrlOf(input);
+      if (url.includes('/stats_v2/')) return new Response(JSON.stringify({ groups: [] }));
+      if (url.endsWith('/projects/anaconda-nq/kilo-app/')) {
+        return new Response(JSON.stringify({ id: '555', slug: 'unexpected-project' }));
+      }
+      return new Response('{}', { status: 404 });
+    });
+    const { response, json } = await callRoute(
+      PATHS.sentryStatsGet,
+      { statsPeriod: '30d', category: 'error' },
+      fetchMock,
+      { IRP_SENTRY_READ_TOKEN: ['sntrys', 'synthetic-only'].join('_') }
+    );
+    expect(response.status).toBe(200);
+    expect(json).toMatchObject({ status: 'ok', rowCount: 0, stats: [] });
+    expect(fetchMock.mock.calls.some(([input]) => requestUrlOf(input).includes('/stats_v2/'))).toBe(
+      false
+    );
   });
 
   it('fails closed on empty Cloudflare accounts, empty Vercel FOCUS objects, and partial Axiom responses', async () => {

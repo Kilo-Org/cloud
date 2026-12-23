@@ -4,6 +4,7 @@ import { signKiloToken } from '@kilocode/worker-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as GitLabCredentialBrokerHandlerModule from './gitlab-credential-broker-handler.js';
 import type * as GitLabLookupServiceModule from './gitlab-lookup-service.js';
+import type * as GitHubTokenServiceModule from './github-token-service.js';
 import { GitHubRepositoryPermissionsUnavailableError } from './github-token-service.js';
 import type * as InstallationLookupServiceModule from './installation-lookup-service.js';
 import type * as GitHubEgressModule from './github-egress.js';
@@ -54,7 +55,7 @@ vi.mock('cloudflare:workers', () => ({
 }));
 
 vi.mock('./github-token-service.js', async importOriginal => ({
-  ...(await importOriginal<typeof import('./github-token-service.js')>()),
+  ...(await importOriginal<typeof GitHubTokenServiceModule>()),
   GitHubTokenService: class GitHubTokenService {
     getToken = serviceMocks.getToken;
     getTokenForRepo = serviceMocks.getTokenForRepo;

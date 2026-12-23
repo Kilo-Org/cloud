@@ -298,7 +298,7 @@ describe('connected identity isolation for organization worktrees', () => {
       expect(tokens.resolveSessionRepositoryPermissions).toHaveBeenCalledWith(
         '123',
         'standard',
-        permissions ?? null
+        null
       );
       expect(JSON.parse(fetchMock.mock.calls.at(-1)?.[1].body)).toEqual({
         access_token: 'ambient-personal-token',
@@ -319,4 +319,17 @@ describe('connected identity isolation for organization worktrees', () => {
       ).toBe(false);
     }
   );
+
+  it('fails closed when resolved permissions do not allow repository writes', async () => {
+    tokens.resolveSessionRepositoryPermissions.mockResolvedValueOnce({ contents: 'read' });
+    await expect(
+      credential(
+        { method: 'GET', url: 'https://api.github.com/repos/acme/current' },
+        { ...auth, installationPermissions: null }
+      )
+    ).rejects.toMatchObject({ reason: 'source_unavailable' });
+    expect(
+      fetchMock.mock.calls.some(([url]) => new URL(url).pathname.endsWith('/token/scoped'))
+    ).toBe(false);
+  });
 });

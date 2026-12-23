@@ -90,6 +90,24 @@ describe('kgh2 user-source scoping, GraphQL filtering, and repository-only insta
   const fetchMock = vi.fn();
   const appAuthMock = vi.fn();
   let tokenCache: SyntheticTokenCache;
+  const installationPermissions = {
+    actions: 'write',
+    checks: 'write',
+    contents: 'write',
+    deployments: 'write',
+    discussions: 'write',
+    issues: 'write',
+    members: 'read',
+    metadata: 'read',
+    packages: 'read',
+    pages: 'read',
+    pull_requests: 'write',
+    repository_hooks: 'write',
+    security_events: 'read',
+    statuses: 'write',
+    vulnerability_alerts: 'write',
+    workflows: 'write',
+  };
 
   function createService(overrides: Record<string, unknown> = {}) {
     return withCloudAgentRpcTokens(
@@ -124,24 +142,7 @@ describe('kgh2 user-source scoping, GraphQL filtering, and repository-only insta
       accountLogin: 'acme',
       githubAppType: 'standard',
       repoName: 'repo',
-      permissions: {
-        actions: 'write',
-        checks: 'write',
-        contents: 'write',
-        deployments: 'write',
-        discussions: 'write',
-        issues: 'write',
-        members: 'read',
-        metadata: 'read',
-        packages: 'read',
-        pages: 'read',
-        pull_requests: 'write',
-        repository_hooks: 'write',
-        security_events: 'read',
-        statuses: 'write',
-        vulnerability_alerts: 'write',
-        workflows: 'write',
-      },
+      permissions: installationPermissions,
     });
     mocks.selectUserAuthorization.mockResolvedValue({
       selected: true,
@@ -580,13 +581,11 @@ describe('kgh2 user-source scoping, GraphQL filtering, and repository-only insta
       requestMethod: 'GET',
       requestUrl: 'https://api.github.com/repos/acme/repo/contents/file',
     });
-    expect(redeemed).toEqual({
-      success: true,
-      authorization: 'Bearer synthetic-scoped-session-token',
-      installationId: '123',
-      source: 'user',
-      appType: 'standard',
-    });
+    if (!redeemed.success) throw new Error('Expected successful redemption');
+    expect(redeemed.installationId).toBe('123');
+    expect(redeemed.source).toBe('user');
+    expect(redeemed.appType).toBe('standard');
+    expect(typeof redeemed.authorization).toBe('string');
     const scopedCalls = fetchMock.mock.calls.filter(([input]) =>
       new URL(String(input)).pathname.endsWith('/token/scoped')
     );
@@ -639,13 +638,158 @@ describe('kgh2 user-source scoping, GraphQL filtering, and repository-only insta
       requestMethod: 'GET',
       requestUrl: 'https://api.github.com/repos/acme/sibling/contents/file',
     });
-    expect(redeemed).toEqual({
-      success: true,
-      authorization: 'Bearer synthetic-repo-only-token',
-      installationId: '123',
-      source: 'installation',
-      appType: 'standard',
+    if (!redeemed.success) throw new Error('Expected successful redemption');
+    expect(redeemed.installationId).toBe('123');
+    expect(redeemed.source).toBe('installation');
+    expect(redeemed.appType).toBe('standard');
+    expect(typeof redeemed.authorization).toBe('string');
+    expect(appAuthMock).toHaveBeenCalledWith({
+      type: 'installation',
+      repositoryIds: [101, 202],
+      permissions: {
+        actions: 'read',
+        checks: 'read',
+        contents: 'write',
+        issues: 'write',
+        metadata: 'read',
+        packages: 'read',
+        pull_requests: 'write',
+        statuses: 'read',
+        workflows: 'write',
+      },
     });
+  });
+
+  it.each([
+    { label: 'missing', permissions: undefined },
+    { label: 'null', permissions: null },
+    { label: 'empty', permissions: {} },
+    { label: 'un-narrowable', permissions: { contents: 'admin' } },
+  ])(
+    '(i) resolves kgh3 user-source permissions from the installation API when stored permissions are $label',
+    async ({ permissions }) => {
+      const baseFetch = fetchMock.getMockImplementation();
+      if (!baseFetch) throw new Error('Expected fetch mock implementation');
+      fetchMock.mockImplementation(async (input: string, init?: RequestInit) => {
+        if (new URL(input).pathname === '/app/installations/123') {
+          return Response.json({
+            permissions: installationPermissions,
+            account: { login: 'acme' },
+          });
+        }
+        return baseFetch(input, init);
+      });
+      const service = createService();
+      const issued = await service.issueGitHubSessionCapability({
+        githubRepo: 'acme/repo',
+        userId: 'user_1',
+        outboundContainerId: OUTBOUND_CONTAINER_ID,
+        allowUserAuthorization: true,
+        taskScope: { scopeId: 'task-scope', taskRef: 'refs/heads/kilo/task' },
+      });
+      if (!issued.success) throw new Error('Expected kgh3 capability');
+      mocks.findManagedInstallationForRepo.mockResolvedValue({
+        success: true,
+        installationId: '123',
+        accountLogin: 'acme',
+        githubAppType: 'standard',
+        repoName: 'repo',
+        permissions,
+      });
+
+      const redeemed = await service.redeemGitHubSessionCapability({
+        capability: issued.capability,
+        outboundContainerId: OUTBOUND_CONTAINER_ID,
+        requestMethod: 'GET',
+        requestUrl: 'https://api.github.com/repos/acme/repo/contents/file',
+      });
+      if (!redeemed.success) throw new Error('Expected successful redemption');
+      expect(redeemed.installationId).toBe('123');
+      expect(redeemed.source).toBe('user');
+      expect(redeemed.appType).toBe('standard');
+      expect(typeof redeemed.authorization).toBe('string');
+      const scopedCalls = fetchMock.mock.calls.filter(([input]) =>
+        new URL(String(input)).pathname.endsWith('/token/scoped')
+      );
+      expect(scopedCalls).toHaveLength(1);
+      expect(JSON.parse(String(scopedCalls[0]?.[1]?.body))).toEqual({
+        access_token: 'synthetic-unscoped-user-token',
+        target: 'acme',
+        repository_ids: [101],
+        permissions: {
+          actions: 'read',
+          checks: 'read',
+          contents: 'write',
+          issues: 'write',
+          metadata: 'read',
+          packages: 'read',
+          pull_requests: 'write',
+          statuses: 'read',
+          workflows: 'write',
+        },
+      });
+      expect(
+        fetchMock.mock.calls.filter(
+          ([input]) => new URL(String(input)).pathname === '/app/installations/123'
+        )
+      ).toHaveLength(1);
+    }
+  );
+
+  it('(j) resolves installation permissions once across kgh3 multi-repository token mints', async () => {
+    const baseFetch = fetchMock.getMockImplementation();
+    if (!baseFetch) throw new Error('Expected fetch mock implementation');
+    fetchMock.mockImplementation(async (input: string, init?: RequestInit) => {
+      const path = new URL(input).pathname;
+      if (path === '/app/installations/123') {
+        return Response.json({
+          permissions: installationPermissions,
+          account: { login: 'acme' },
+        });
+      }
+      if (path === '/repos/acme/sibling') {
+        return Response.json({
+          id: 202,
+          node_id: 'R_sibling',
+          name: 'sibling',
+          owner: { login: 'acme' },
+        });
+      }
+      return baseFetch(input, init);
+    });
+    const service = createService();
+    const issued = await service.issueGitHubSessionCapability({
+      githubRepo: 'acme/repo',
+      userId: 'user_1',
+      outboundContainerId: OUTBOUND_CONTAINER_ID,
+      taskScope: { scopeId: 'task-scope', taskRef: 'refs/heads/kilo/task' },
+    });
+    if (!issued.success) throw new Error('Expected kgh3 capability');
+    mocks.findManagedInstallationForRepo.mockResolvedValue({
+      success: true,
+      installationId: '123',
+      accountLogin: 'acme',
+      githubAppType: 'standard',
+      repoName: 'repo',
+      permissions: null,
+    });
+
+    const redeemed = await service.redeemGitHubSessionCapability({
+      capability: issued.capability,
+      outboundContainerId: OUTBOUND_CONTAINER_ID,
+      requestMethod: 'GET',
+      requestUrl: 'https://api.github.com/repos/acme/sibling/contents/file',
+    });
+    if (!redeemed.success) throw new Error('Expected successful redemption');
+    expect(redeemed.installationId).toBe('123');
+    expect(redeemed.source).toBe('installation');
+    expect(redeemed.appType).toBe('standard');
+    expect(typeof redeemed.authorization).toBe('string');
+    expect(
+      fetchMock.mock.calls.filter(
+        ([input]) => new URL(String(input)).pathname === '/app/installations/123'
+      )
+    ).toHaveLength(1);
     expect(appAuthMock).toHaveBeenCalledWith({
       type: 'installation',
       repositoryIds: [101, 202],

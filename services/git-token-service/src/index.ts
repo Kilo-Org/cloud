@@ -96,6 +96,7 @@ import {
   GitHubTokenService,
   narrowSessionRepositoryPermissions,
   type GitHubAppType,
+  type SessionRepositoryPermissions,
 } from './github-token-service.js';
 import { GitLabLookupService, type GitLabLookupSuccess } from './gitlab-lookup-service.js';
 import {
@@ -241,7 +242,7 @@ export type GetCloudAgentAuthForRepoResult =
   | { success: false; reason: GitHubUserAuthorizationFailure };
 
 type InternalCloudAgentAuth =
-  | GetCloudAgentAuthForRepoResult
+  | Exclude<GetCloudAgentAuthForRepoResult, { success: true }>
   | (GetCloudAgentAuthForRepoSuccess & {
       installationPermissions?: Record<string, unknown> | null;
     });
@@ -1190,6 +1191,24 @@ export class GitTokenRPCEntrypoint
     }
   }
 
+  async #resolveTaskInstallationPermissions(installation: {
+    installationId: string;
+    githubAppType: GitHubAppType;
+    permissions: Record<string, unknown> | null;
+  }): Promise<SessionRepositoryPermissions> {
+    const stored = installation.permissions ?? null;
+    const narrowed = narrowSessionRepositoryPermissions(stored);
+    if (narrowed !== null) return narrowed;
+    if (stored !== null && Object.keys(stored).length > 0) {
+      throw new GitHubRepositoryPermissionsUnavailableError();
+    }
+    return this.githubService.resolveSessionRepositoryPermissions(
+      installation.installationId,
+      installation.githubAppType,
+      null
+    );
+  }
+
   async #resolveCloudAgentAuthForRepo(
     params: GetCloudAgentAuthForRepoParams & { taskScope?: GitHubTaskScope },
     options?: { includeInstallationPermissions?: boolean }
@@ -1223,13 +1242,17 @@ export class GitTokenRPCEntrypoint
       fallbackReason?: ManagedGitHubFallbackReason
     ): Promise<InternalCloudAgentAuth> => {
       try {
+        const installationPermissions =
+          options?.includeInstallationPermissions === true
+            ? await this.#resolveTaskInstallationPermissions(installation)
+            : installation.permissions;
         return {
           success: true,
           githubToken: await this.githubService.getRepositoryOnlyToken(
             installation.installationId,
             installation.repoName,
             installation.githubAppType,
-            installation.permissions
+            installationPermissions
           ),
           installationId: installation.installationId,
           accountLogin: installation.accountLogin,
@@ -1238,9 +1261,7 @@ export class GitTokenRPCEntrypoint
           ownedByOrganizationId: installation.ownedByOrganizationId,
           gitAuthor: installationAuthor,
           ...(fallbackReason !== undefined ? { fallbackReason } : {}),
-          ...(options?.includeInstallationPermissions
-            ? { installationPermissions: installation.permissions }
-            : {}),
+          ...(options?.includeInstallationPermissions ? { installationPermissions } : {}),
         };
       } catch (error) {
         if (error instanceof GitHubRepositoryPermissionsUnavailableError) {
@@ -1687,8 +1708,11 @@ export class GitTokenRPCEntrypoint
                     (await this.githubService.resolveSessionRepositoryPermissions(
                       installationId,
                       appType,
-                      rawPermissions
+                      null
                     ));
+                  if (permissions.contents !== 'write' || permissions.pull_requests !== 'write') {
+                    return { success: false, reason: 'source_unavailable' };
+                  }
                   const resources = new GitHubTaskResources(token, this.env, this.secretsCtx);
                   const repository = await resources.repository(owner, repo);
                   if (
@@ -1918,14 +1942,22 @@ export class GitTokenRPCEntrypoint
       return { success: false, reason: 'integration_mismatch' };
     }
     if (!installation.success || installation.githubAppType === 'lite') return null;
-    if (
-      installation.permissions?.contents !== 'write' ||
-      installation.permissions?.pull_requests !== 'write'
-    ) {
+    const installationPermissions = installation.permissions ?? null;
+    const narrowedPermissions = narrowSessionRepositoryPermissions(installationPermissions);
+    const hasStoredPermissions =
+      installationPermissions !== null && Object.keys(installationPermissions).length > 0;
+    const storedPermissionsAllowWrite =
+      narrowedPermissions !== null &&
+      narrowedPermissions.contents === 'write' &&
+      narrowedPermissions.pull_requests === 'write';
+    if (hasStoredPermissions && narrowedPermissions !== null && !storedPermissionsAllowWrite) {
       return null;
     }
     const selection = await this.githubUserAuthorizationService.selectUserAuthorization(params);
     if (!selection.selected) return null;
+    if (!storedPermissionsAllowWrite && selection.credentialSource === 'provided_token') {
+      return null;
+    }
     return {
       success: true,
       githubToken: selection.token,
@@ -1935,7 +1967,7 @@ export class GitTokenRPCEntrypoint
       source: 'user',
       ownedByOrganizationId: installation.ownedByOrganizationId,
       credentialSource: selection.credentialSource,
-      installationPermissions: installation.permissions,
+      installationPermissions,
       gitAuthor: selection.gitAuthor,
       commitCoAuthor: this.#getInstallationAuthor(installation.githubAppType),
     };

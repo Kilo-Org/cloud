@@ -1350,4 +1350,66 @@ describe('organization membership revocation cutoff', () => {
       await h.verifier.verify(bearer(token), { issuer: 'uts', scope: SCOPE, org: orgO }, h.ctx)
     ).toMatchObject({ ok: false, status: 401, reason: 'revoked_subject' });
   });
+
+  it('enforces org membership cutoffs in checkUtsTokenRecord and checkBrowserSession', async () => {
+    const orgO = '11111111-1111-4111-8111-111111111111';
+    const orgP = '22222222-2222-4222-8222-222222222222';
+    const sid = '33333333-3333-4333-8333-333333333333';
+    const issuedAt = nowSeconds() - 10;
+    const cutoff = issuedAt;
+    const orgOKey = await orgMembershipRevocationKey('user-1', orgO);
+    h.feed.list = {
+      ...emptyList(),
+      revokedBefore: new Map([[orgOKey, cutoff]]),
+    };
+
+    const tokenRecord = { sub: 'user-1', sid, issuedAt, kid: h.uts.kid };
+    const sessionRecord = { sub: 'user-1', sid, issuedAt };
+
+    // Records scoped to the removed org are rejected with revoked_session.
+    expect(await h.verifier.checkUtsTokenRecord({ ...tokenRecord, org: orgO }, h.ctx)).toEqual({
+      ok: false,
+      status: 401,
+      reason: 'revoked_session',
+    });
+    expect(await h.verifier.checkBrowserSession({ ...sessionRecord, org: orgO }, h.ctx)).toEqual({
+      ok: false,
+      status: 401,
+      reason: 'revoked_session',
+    });
+
+    // Personal records, other-org records, and records issued after the cutoff stay live.
+    expect(await h.verifier.checkUtsTokenRecord(tokenRecord, h.ctx)).toEqual({ ok: true });
+    expect(await h.verifier.checkUtsTokenRecord({ ...tokenRecord, org: orgP }, h.ctx)).toEqual({
+      ok: true,
+    });
+    expect(
+      await h.verifier.checkUtsTokenRecord(
+        { ...tokenRecord, org: orgO, issuedAt: cutoff + 1 },
+        h.ctx
+      )
+    ).toEqual({ ok: true });
+    expect(await h.verifier.checkBrowserSession(sessionRecord, h.ctx)).toEqual({ ok: true });
+    expect(await h.verifier.checkBrowserSession({ ...sessionRecord, org: orgP }, h.ctx)).toEqual({
+      ok: true,
+    });
+    expect(
+      await h.verifier.checkBrowserSession(
+        { ...sessionRecord, org: orgO, issuedAt: cutoff + 1 },
+        h.ctx
+      )
+    ).toEqual({ ok: true });
+
+    // Empty org string is refused fail-closed as malformed record.
+    expect(await h.verifier.checkUtsTokenRecord({ ...tokenRecord, org: '' }, h.ctx)).toEqual({
+      ok: false,
+      status: 401,
+      reason: 'invalid_record',
+    });
+    expect(await h.verifier.checkBrowserSession({ ...sessionRecord, org: '' }, h.ctx)).toEqual({
+      ok: false,
+      status: 401,
+      reason: 'invalid_session_record',
+    });
+  });
 });

@@ -1264,6 +1264,7 @@ app.get('/stream', async (c: Context<HonoContext>) => {
       issuedAt,
       expiresAt: utsGrantExpiresAt,
       kid: utsGrantKid,
+      ...(ticketResult.payload.organizationId ? { org: ticketResult.payload.organizationId } : {}),
     };
     const verdict = await checkUtsSocketRevocation(
       c.env,

@@ -285,7 +285,12 @@ export type VerifyResult = VerifySuccess | VerifyFailure;
  * A browser session as UTS answered it to `kilo-web` (`read` or the code exchange): `sid` is its
  * `session_id` and `issuedAt` its `issued_at`, never a client time.
  */
-export type BrowserSessionRecord = { sub: string; sid: string; issuedAt: number };
+export type BrowserSessionRecord = {
+  sub: string;
+  sid: string;
+  issuedAt: number;
+  org?: string | null;
+};
 
 /**
  * The fields of a UTS access token that the caller verified earlier and kept in a capability it
@@ -451,6 +456,7 @@ const BrowserSessionRecordSchema = z.object({
     .int()
     .positive()
     .refine(issuedAt => issuedAt <= Date.now() / 1000 + RECORD_FUTURE_SKEW_SECONDS),
+  org: z.string().min(1).max(255).nullish(),
 });
 
 const UtsTokenRecordSchema = BrowserSessionRecordSchema.extend({
@@ -1416,12 +1422,12 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     return await issuer.feed.read(scope, requireFresh && !wasCold);
   }
 
-  function checkRecordAgainstFeed(
+  async function checkRecordAgainstFeed(
     read: FeedRead,
     record: BrowserSessionRecord,
     kid: string | null,
     reportHead = false
-  ): RecordCheckResult {
+  ): Promise<RecordCheckResult> {
     if (read.status === 'unavailable') {
       return {
         ok: false,
@@ -1437,6 +1443,14 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     if (revokedBefore !== undefined && revokedBefore >= record.issuedAt) {
       return refused('revoked_session');
     }
+    if (record.org !== undefined && record.org !== null && list.revokedBefore.size > 0) {
+      const orgRevokedBefore = list.revokedBefore.get(
+        await orgMembershipRevocationKey(record.sub, record.org)
+      );
+      if (orgRevokedBefore !== undefined && orgRevokedBefore >= record.issuedAt) {
+        return refused('revoked_session');
+      }
+    }
     if (list.blockedAccounts.has(record.sub)) return refused('account_blocked');
     return reportHead ? { ok: true, feedHeadAt: read.headAt } : { ok: true };
   }
@@ -1449,17 +1463,17 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     ctx: BrowserSessionCheckContext
   ): Promise<RecordCheckResult> {
     if (ctx.feed === 'held-only') {
-      return checkRecordAgainstFeed(issuer.feed.held(), record, kid, kid === null);
+      return await checkRecordAgainstFeed(issuer.feed.held(), record, kid, kid === null);
     }
     const requireFresh = ctx.feed === 'refresh';
     const scope = newCallScope();
     try {
       const read = await recordFeed(issuer, scope, requireFresh);
       if (read.status === 'unavailable' && ctx.allowHeldDenialOnRefreshFailure !== false) {
-        const held = checkRecordAgainstFeed(issuer.feed.held(), record, kid);
+        const held = await checkRecordAgainstFeed(issuer.feed.held(), record, kid);
         if (!held.ok && held.status === 401) return held;
       }
-      return checkRecordAgainstFeed(read, record, kid, requireFresh);
+      return await checkRecordAgainstFeed(read, record, kid, requireFresh);
     } finally {
       handOff(scope, ctx.waitUntil);
     }

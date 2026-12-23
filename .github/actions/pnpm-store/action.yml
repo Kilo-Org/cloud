@@ -29,14 +29,22 @@ runs:
           echo "available=true" >> "$GITHUB_OUTPUT"
           if [ -f /run/kwf-warm/pnpm-store/.ready ]; then
             echo "populated=true" >> "$GITHUB_OUTPUT"
-          elif [ -n "$(ls -A /run/kwf-warm/pnpm-store 2>/dev/null)" ]; then
-            rm -rf /run/kwf-warm/pnpm-store/* /run/kwf-warm/pnpm-store/.[!.]* /run/kwf-warm/pnpm-store/..?* 2>/dev/null || true
           fi
         fi
 
     - name: Cache pnpm store (non-Blacksmith, read-only restore on cold VM)
-      if: ${{ startsWith(runner.name, 'kwf-spot-') && steps.warm_store.outputs.populated != 'true' }}
+      if: ${{ startsWith(runner.name, 'kwf-spot-') && steps.warm_store.outputs.populated != 'true' && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && github.job == 'build') }}
       uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+      with:
+        path: ./node_modules/.pnpm-store
+        key: ${{ runner.os }}-${{ runner.arch }}-pnpm-store-${{ hashFiles('pnpm-lock.yaml') }}
+        restore-keys: |
+          ${{ runner.os }}-${{ runner.arch }}-pnpm-store-
+
+    - name: Cache pnpm store (non-Blacksmith, main cache refresh on lockfile change)
+      id: main_cache
+      if: ${{ startsWith(runner.name, 'kwf-spot-') && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.job == 'build' }}
+      uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
       with:
         path: ./node_modules/.pnpm-store
         key: ${{ runner.os }}-${{ runner.arch }}-pnpm-store-${{ hashFiles('pnpm-lock.yaml') }}
@@ -54,14 +62,20 @@ runs:
       shell: bash
       env:
         IS_WARM_SPOT: ${{ startsWith(runner.name, 'kwf-spot-') }}
+        MAIN_CACHE_REFRESH: ${{ startsWith(runner.name, 'kwf-spot-') && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.job == 'build' && steps.main_cache.outputs.cache-hit != 'true' }}
       run: |
-        if [ "$IS_WARM_SPOT" = "true" ] && [ -d /run/kwf-warm/pnpm-store ] && [ -w /run/kwf-warm/pnpm-store ]; then
+        if [ "$IS_WARM_SPOT" = "true" ] && [ "$MAIN_CACHE_REFRESH" != "true" ] && [ -d /run/kwf-warm/pnpm-store ] && [ -w /run/kwf-warm/pnpm-store ]; then
           if [ ! -f /run/kwf-warm/pnpm-store/.ready ]; then
-            if [ -d "$GITHUB_WORKSPACE/node_modules/.pnpm-store" ]; then
-              cp -an "$GITHUB_WORKSPACE/node_modules/.pnpm-store/." /run/kwf-warm/pnpm-store/ && touch /run/kwf-warm/pnpm-store/.ready
-            else
-              touch /run/kwf-warm/pnpm-store/.ready
-            fi
+            (
+              flock -x 9
+              if [ ! -f /run/kwf-warm/pnpm-store/.ready ]; then
+                find /run/kwf-warm/pnpm-store -mindepth 1 -maxdepth 1 ! -name '.seed.lock' -exec rm -rf -- {} +
+                if [ -d "$GITHUB_WORKSPACE/node_modules/.pnpm-store" ]; then
+                  cp -an "$GITHUB_WORKSPACE/node_modules/.pnpm-store/." /run/kwf-warm/pnpm-store/
+                fi
+                touch /run/kwf-warm/pnpm-store/.ready
+              fi
+            ) 9>/run/kwf-warm/pnpm-store/.seed.lock
           fi
           {
             echo "pnpm_config_store_dir=/run/kwf-warm/pnpm-store"

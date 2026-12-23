@@ -89,7 +89,11 @@ function isRateLimit(failure: ManagerFailure): boolean {
 
 /** Whether a create failed before the manager could have opened a secret or approval request. */
 function isPreMutationCreateFailure(failure: ManagerFailure): boolean {
-  if (failure.status === 'refused' || isRateLimit(failure)) return true;
+  // Once the create POST returned 2xx, a response mismatch is post-mutation contract drift:
+  // keep the write-ahead awaiting_approval state so the next run polls describe instead of
+  // posting the same secret again.
+  if (failure.status === 'refused') return !failure.detail.includes('create response');
+  if (isRateLimit(failure)) return true;
   return failure.detail.toLowerCase().includes('login');
 }
 
@@ -362,7 +366,11 @@ async function store(
           wait: true,
         };
       }
-      log('warn', 'retry', { ...fields, detail: created.detail });
+      if (created.status === 'refused') {
+        log('error', 'refused', { ...fields, detail: created.detail });
+      } else {
+        log('warn', 'retry', { ...fields, detail: created.detail });
+      }
       return { state: writeAhead, wait: true };
   }
 }

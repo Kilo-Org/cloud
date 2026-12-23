@@ -47,13 +47,39 @@ async function cancelBody(response: Response): Promise<void> {
   await response.body?.cancel().catch(() => undefined);
 }
 
-/** A manager JSON answer read to a byte cap, so a faulty upstream cannot exhaust the isolate. */
-async function boundedJson(response: Response): Promise<unknown> {
+/** A timeout or transport failure, preserving whether the request timed out. */
+function transportError(error: unknown, action?: 'login' | 'create'): ManagerError {
+  const timedOut = error instanceof Error && error.name === 'TimeoutError';
+  const source = action === undefined ? 'manager' : `manager ${action}`;
+  return new ManagerError({
+    status: 'unreachable',
+    detail: timedOut ? `${source} request timed out` : `${source} request failed`,
+    retryAfterMs: null,
+  });
+}
+
+/**
+ * A manager JSON answer read to a byte cap, so a faulty upstream cannot exhaust the isolate.
+ * A read error after a 2xx means the manager may already have mutated state, so it is
+ * `unreachable`, never a configuration refusal. An oversized body or valid JSON that fails
+ * the caller's schema stays `null` for the caller to refuse.
+ */
+async function boundedJson(response: Response, action: 'login' | 'create'): Promise<unknown> {
+  let text: string | null;
   try {
-    const text = await readBoundedText(response.body, 64 * 1024);
-    return text === null ? null : JSON.parse(text);
+    text = await readBoundedText(response.body, 64 * 1024);
+  } catch (error) {
+    throw transportError(error, action);
+  }
+  if (text === null) return null;
+  try {
+    return JSON.parse(text);
   } catch {
-    return null;
+    throw new ManagerError({
+      status: 'unreachable',
+      detail: `manager ${action} response truncated`,
+      retryAfterMs: null,
+    });
   }
 }
 
@@ -114,7 +140,7 @@ export class ManagerClient {
         await cancelBody(response);
         throw failureFor(response, 'create');
       }
-      const parsed = CreateResponseSchema.safeParse(await boundedJson(response));
+      const parsed = CreateResponseSchema.safeParse(await boundedJson(response, 'create'));
       if (!parsed.success) {
         return { status: 'refused', detail: 'manager create response did not match' };
       }
@@ -185,13 +211,7 @@ export class ManagerClient {
         MANAGER_FETCH_TIMEOUT_MS
       );
     } catch (error) {
-      const timedOut = error instanceof Error && error.name === 'TimeoutError';
-      const source = action === undefined ? 'manager' : `manager ${action}`;
-      throw new ManagerError({
-        status: 'unreachable',
-        detail: timedOut ? `${source} request timed out` : `${source} request failed`,
-        retryAfterMs: null,
-      });
+      throw transportError(error, action);
     }
   }
 
@@ -244,7 +264,7 @@ export class ManagerClient {
       await cancelBody(response);
       throw failureFor(response, 'login');
     }
-    const parsed = ManagerLoginResponseSchema.safeParse(await boundedJson(response));
+    const parsed = ManagerLoginResponseSchema.safeParse(await boundedJson(response, 'login'));
     if (!parsed.success) {
       throw new ManagerError({ status: 'refused', detail: 'manager login response did not match' });
     }

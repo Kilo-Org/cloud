@@ -1,15 +1,34 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  jest,
+} from '@jest/globals';
+import { createRequire } from 'node:module';
+import { act, createElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { createElement } from 'react';
 
 type MutationOptions = { onSuccess?: () => unknown };
 
 const mockUseQuery = jest.fn();
 const mockUseMutation = jest.fn((_options?: MutationOptions) => ({
   isPending: false,
-  mutateAsync: jest.fn(async () => undefined),
+  mutateAsync: jest.fn(async () => {}),
 }));
 const mockUseQueryClient = jest.fn(() => ({ invalidateQueries: jest.fn() }));
+const mockToastSuccess = jest.fn();
+
+jest.mock('sonner', () => ({
+  toast: {
+    success: (...args: unknown[]) => mockToastSuccess(...args),
+    error: jest.fn(),
+  },
+}));
 
 jest.mock('@tanstack/react-query', () => ({
   useQuery: () => mockUseQuery(),
@@ -34,8 +53,26 @@ jest.mock('@/lib/trpc/utils', () => ({
 
 import type { NamedPolicyEditorPanel as NamedPolicyEditorPanelComponent } from './NamedPolicyPanels';
 
+type LinkedomModule = {
+  parseHTML: (html: string) => { window: typeof globalThis; document: Document };
+};
+
+const requireHere = createRequire(__filename);
+const linkedom = (() => {
+  try {
+    return requireHere('linkedom') as LinkedomModule;
+  } catch {
+    return requireHere(
+      '../../../../node_modules/.pnpm/linkedom@0.18.12/node_modules/linkedom'
+    ) as LinkedomModule;
+  }
+})();
+
 let NamedPolicyEditorPanel: typeof NamedPolicyEditorPanelComponent;
 const originalReact = Object.getOwnPropertyDescriptor(globalThis, 'React');
+let mutationError: Error | null = null;
+let mutates: jest.Mock[] = [];
+let mounted: { root?: Root; cleanup: () => void } | undefined;
 
 beforeAll(async () => {
   Object.defineProperty(globalThis, 'React', {
@@ -53,14 +90,87 @@ afterAll(() => {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockToastSuccess.mockClear();
+  mutationError = null;
+  mutates = [];
   mockUseQuery.mockReset();
   mockUseMutation.mockReset();
-  mockUseMutation.mockImplementation(() => ({
-    isPending: false,
-    mutateAsync: jest.fn(async () => undefined),
-  }));
+  mockUseMutation.mockImplementation((options?: MutationOptions) => {
+    const mutateAsync = jest.fn(async () => {
+      if (mutationError) throw mutationError;
+      await options?.onSuccess?.();
+    });
+    mutates.push(mutateAsync);
+    return { isPending: false, mutateAsync };
+  });
   mockUseQueryClient.mockReturnValue({ invalidateQueries: jest.fn() });
 });
+
+afterEach(() => {
+  mounted?.cleanup();
+  mounted = undefined;
+});
+
+function installDom() {
+  const { window, document } = linkedom.parseHTML(
+    '<!doctype html><html><body><div id="root"></div></body></html>'
+  );
+  if (!window.HTMLInputElement.prototype.select) {
+    window.HTMLInputElement.prototype.select = () => {};
+  }
+  const installed = {
+    window,
+    document,
+    HTMLElement: window.HTMLElement,
+    HTMLInputElement: window.HTMLInputElement,
+    Element: window.Element,
+    Node: window.Node,
+    Text: window.Text,
+    Comment: window.Comment,
+    DocumentFragment: window.DocumentFragment,
+    Document: window.Document,
+    SVGElement: window.SVGElement,
+    Event: window.Event,
+    CustomEvent: window.CustomEvent,
+    navigator: window.navigator,
+    requestAnimationFrame: (callback: FrameRequestCallback) =>
+      setTimeout(() => callback(Date.now()), 0),
+    cancelAnimationFrame: (id: number) => clearTimeout(id),
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  const saved = Object.keys(installed).map(
+    name => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const
+  );
+  for (const [name, value] of Object.entries(installed)) {
+    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+  }
+  const container = document.getElementById('root');
+  if (!container) throw new Error('linkedom root missing');
+  return {
+    container: container as HTMLElement,
+    cleanup: () => {
+      for (const [name, descriptor] of saved) {
+        if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+        else Reflect.deleteProperty(globalThis, name);
+      }
+    },
+  };
+}
+
+function button(container: HTMLElement, label: string) {
+  const result = Array.from(container.querySelectorAll('button')).find(
+    candidate => candidate.textContent?.trim() === label
+  );
+  if (!result) throw new Error(`Button missing: ${label}`);
+  return result;
+}
+
+async function clickAndFlush(element: HTMLElement) {
+  await act(async () => {
+    element.dispatchEvent(new Event('click', { bubbles: true }));
+    for (let index = 0; index < 5; index += 1) await Promise.resolve();
+  });
+}
 
 describe('NamedPolicyEditorPanel invalid policy message', () => {
   const renderPanel = () =>
@@ -98,41 +208,115 @@ describe('NamedPolicyEditorPanel invalid policy message', () => {
 });
 
 describe('NamedPolicyEditorPanel save invalidation', () => {
-  it('fires list invalidation asynchronously so create and update saves do not block on it', () => {
-    const invalidateQueries = jest.fn((_options?: unknown) => new Promise<void>(() => {}));
-    mockUseQueryClient.mockReturnValue({ invalidateQueries });
+  const existingPolicy = {
+    id: 'policy-id',
+    kind: 'client_configuration',
+    name: 'Client configuration',
+    schema_version: 2,
+    compatible: true,
+    document: {},
+    restrict_to_organization: false,
+  };
+
+  function mountPanel({
+    policyId,
+    policies,
+    onClose,
+  }: {
+    policyId: string | null;
+    policies: unknown[];
+    onClose: () => void;
+  }) {
     mockUseQuery.mockReturnValue({
       data: {
         activeSchemaVersion: 2,
         organizationLocksEnabled: false,
         writesEnabled: true,
-        policies: [
-          {
-            id: 'policy-id',
-            kind: 'client_configuration',
-            name: 'Client configuration',
-            schema_version: 2,
-            compatible: true,
-            document: {},
-            restrict_to_organization: false,
-          },
-        ],
+        policies,
       },
     });
-    renderToStaticMarkup(
-      createElement(NamedPolicyEditorPanel, {
-        organizationId: 'organization-id',
-        policyId: 'policy-id',
-        defaultKind: 'agent_permissions',
-        onClose: jest.fn(),
-      })
-    );
+    const dom = installDom();
+    const entry: { root?: Root; cleanup: () => void } = {
+      cleanup: () => {
+        if (entry.root) act(() => entry.root?.unmount());
+        dom.cleanup();
+      },
+    };
+    mounted = entry;
+    act(() => {
+      entry.root = createRoot(dom.container);
+      entry.root.render(
+        createElement(NamedPolicyEditorPanel, {
+          organizationId: 'organization-id',
+          policyId,
+          defaultKind: 'client_configuration',
+          onClose,
+        })
+      );
+    });
+    return dom.container;
+  }
 
-    expect(mockUseMutation).toHaveBeenCalledTimes(2);
-    for (const [options] of mockUseMutation.mock.calls as [MutationOptions][]) {
-      expect(options.onSuccess?.()).toBeUndefined();
-    }
-    expect(invalidateQueries).toHaveBeenCalledTimes(2);
+  it('toasts and closes while list invalidation is pending for update saves', async () => {
+    const invalidateQueries = jest.fn((_options?: unknown) => new Promise<void>(() => {}));
+    mockUseQueryClient.mockReturnValue({ invalidateQueries });
+    const onClose = jest.fn();
+    const container = mountPanel({
+      policyId: 'policy-id',
+      policies: [existingPolicy],
+      onClose,
+    });
+
+    await clickAndFlush(button(container, 'Save changes'));
+
+    expect(mutates).toHaveLength(2);
+    expect(mutates[1]).toHaveBeenCalledWith({
+      organizationId: 'organization-id',
+      policyId: 'policy-id',
+      name: 'Client configuration',
+      document: {},
+    });
     expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ['list'] });
+    expect(mockToastSuccess).toHaveBeenCalledWith('Policy saved.');
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('toasts and closes while list invalidation is pending for create saves', async () => {
+    const invalidateQueries = jest.fn((_options?: unknown) => new Promise<void>(() => {}));
+    mockUseQueryClient.mockReturnValue({ invalidateQueries });
+    const onClose = jest.fn();
+    const container = mountPanel({ policyId: null, policies: [], onClose });
+
+    await clickAndFlush(button(container, 'Create policy'));
+
+    expect(mutates).toHaveLength(2);
+    expect(mutates[0]).toHaveBeenCalledWith({
+      organizationId: 'organization-id',
+      kind: 'client_configuration',
+      name: 'Client configuration',
+      document: {},
+    });
+    expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ['list'] });
+    expect(mockToastSuccess).toHaveBeenCalledWith('Policy saved.');
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the mutation error without toasting, closing, or invalidating', async () => {
+    mutationError = new Error('Policy write failed');
+    const invalidateQueries = jest.fn();
+    mockUseQueryClient.mockReturnValue({ invalidateQueries });
+    const onClose = jest.fn();
+    const container = mountPanel({
+      policyId: 'policy-id',
+      policies: [existingPolicy],
+      onClose,
+    });
+
+    await clickAndFlush(button(container, 'Save changes'));
+
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe('Policy write failed');
+    expect(invalidateQueries).not.toHaveBeenCalled();
+    expect(mockToastSuccess).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
   });
 });

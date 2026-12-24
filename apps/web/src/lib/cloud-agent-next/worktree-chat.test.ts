@@ -118,7 +118,7 @@ describe('createWorktreeChat', () => {
     const where = compileCondition(mockWhere.mock.calls.at(-1)?.[0]);
     expect(where.sql).toContain('"cli_sessions_v2"."organization_id" is null');
     expect(where.sql).toContain('"cli_sessions_v2"."session_id" =');
-    expect(where.sql).toContain('jsonb_array_length');
+    expect(where.sql).not.toContain('jsonb_array_length');
     expect(where.sql).toContain(
       '"cloud_agent_worktrees"."worktree_id" = "cli_sessions_v2"."cloud_agent_worktree_id"'
     );

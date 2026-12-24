@@ -65,9 +65,13 @@ async function workspace(count = 4, organizationId: string | null = null) {
   return { worktreeId, sessionIds };
 }
 
+function manifestSessionId() {
+  return `ses_${randomUUID().replaceAll('-', '').slice(0, 26)}`;
+}
+
 async function manifestWorkspace(count = 4, organizationId: string | null = null) {
   const worktreeId: `worktree_${string}` = `worktree_${randomUUID()}`;
-  const sessionIds = Array.from({ length: count }, () => `ses_${randomUUID()}`);
+  const sessionIds = Array.from({ length: count }, manifestSessionId);
   await db.insert(cloud_agent_worktrees).values({
     worktree_id: worktreeId,
     kilo_user_id: scope.userId,
@@ -353,7 +357,7 @@ describe('manifest-backed workspace tabs', () => {
     expect(await state(worktreeId)).toEqual({ closed: [], order: [c, a, b] });
   });
 
-  it('treats a non-empty manifest as sole membership authority over legacy rows', async () => {
+  it('keeps pre-manifest legacy root chats usable beside a partially backfilled manifest', async () => {
     const {
       worktreeId,
       sessionIds: [a],
@@ -364,11 +368,112 @@ describe('manifest-backed workspace tabs', () => {
       kilo_user_id: scope.userId,
       cloud_agent_worktree_id: worktreeId,
     });
-    await expect(closeWorkspaceTab(scope, input(worktreeId, legacyOnly))).rejects.toMatchObject({
+    await closeWorkspaceTab(scope, input(worktreeId, legacyOnly));
+    expect((await state(worktreeId)).closed).toEqual([legacyOnly]);
+    await reopenWorkspaceTab(scope, input(worktreeId, legacyOnly));
+    expect(await state(worktreeId)).toEqual({ closed: [], order: [a, legacyOnly] });
+  });
+
+  it('orders pre-manifest legacy roots by creation time beside manifest entries', async () => {
+    const {
+      worktreeId,
+      sessionIds: [a, b],
+    } = await manifestWorkspace(2);
+    const legacyOnly = manifestSessionId();
+    await db.insert(cli_sessions_v2).values({
+      session_id: legacyOnly,
+      kilo_user_id: scope.userId,
+      cloud_agent_worktree_id: worktreeId,
+      created_at: '2025-12-31T00:00:00.000Z',
+      updated_at: '2025-12-31T00:00:00.000Z',
+    });
+    await reorderWorkspaceTab(scope, { ...input(worktreeId, b), beforeSessionId: a });
+    expect((await state(worktreeId)).order).toEqual([legacyOnly, b, a]);
+  });
+
+  it('does not grant membership from a manifest entry that fails the strict schema', async () => {
+    const worktreeId: `worktree_${string}` = `worktree_${randomUUID()}`;
+    const sessionId = manifestSessionId();
+    await db.insert(cloud_agent_worktrees).values({
+      worktree_id: worktreeId,
+      kilo_user_id: scope.userId,
+      session_manifest: [{ sessionId, cloudAgentSessionId: `workspace_${randomUUID()}` }] as never,
+    });
+    await expect(closeWorkspaceTab(scope, input(worktreeId, sessionId))).rejects.toMatchObject({
       code: 'NOT_FOUND',
     });
-    await closeWorkspaceTab(scope, input(worktreeId, a));
-    expect((await state(worktreeId)).closed).toEqual([a]);
+  });
+
+  it('ignores a manifest entry that fails the strict schema and falls back to legacy root rows', async () => {
+    const worktreeId: `worktree_${string}` = `worktree_${randomUUID()}`;
+    const sessionId = manifestSessionId();
+    await db.insert(cloud_agent_worktrees).values({
+      worktree_id: worktreeId,
+      kilo_user_id: scope.userId,
+      session_manifest: [{ sessionId, cloudAgentSessionId: `workspace_${randomUUID()}` }] as never,
+    });
+    await db.insert(cli_sessions_v2).values({
+      session_id: sessionId,
+      kilo_user_id: scope.userId,
+      cloud_agent_worktree_id: worktreeId,
+    });
+    await closeWorkspaceTab(scope, input(worktreeId, sessionId));
+    expect((await state(worktreeId)).closed).toEqual([sessionId]);
+  });
+
+  it('keeps valid manifest entries and legacy roots usable beside a legacy-id manifest entry', async () => {
+    const worktreeId: `worktree_${string}` = `worktree_${randomUUID()}`;
+    const validSession = manifestSessionId();
+    const legacyManifestSession = `ses_${randomUUID()}`;
+    const legacyOnly = manifestSessionId();
+    await db.insert(cloud_agent_worktrees).values({
+      worktree_id: worktreeId,
+      kilo_user_id: scope.userId,
+      session_manifest: [
+        {
+          sessionId: validSession,
+          cloudAgentSessionId: `workspace_${randomUUID()}`,
+          createdAt: '2026-01-01T00:00:02.000Z',
+        },
+        {
+          sessionId: legacyManifestSession,
+          cloudAgentSessionId: `legacy_${randomUUID()}`,
+          createdAt: '2026-01-01T00:00:01.000Z',
+        },
+      ],
+    });
+    await db.insert(cli_sessions_v2).values([
+      {
+        session_id: legacyManifestSession,
+        kilo_user_id: scope.userId,
+        cloud_agent_worktree_id: worktreeId,
+        created_at: '2026-01-01T00:00:01.000Z',
+        updated_at: '2026-01-01T00:00:01.000Z',
+      },
+      {
+        session_id: legacyOnly,
+        kilo_user_id: scope.userId,
+        cloud_agent_worktree_id: worktreeId,
+        created_at: '2026-01-01T00:00:03.000Z',
+        updated_at: '2026-01-01T00:00:03.000Z',
+      },
+    ]);
+
+    for (const sessionId of [validSession, legacyManifestSession, legacyOnly]) {
+      await closeWorkspaceTab(scope, input(worktreeId, sessionId));
+    }
+    expect((await state(worktreeId)).closed).toEqual([
+      legacyOnly,
+      legacyManifestSession,
+      validSession,
+    ]);
+    await reopenWorkspaceTab(scope, input(worktreeId, validSession));
+    await reopenWorkspaceTab(scope, input(worktreeId, legacyManifestSession));
+    await reopenWorkspaceTab(scope, input(worktreeId, legacyOnly));
+    expect((await state(worktreeId)).order).toEqual(
+      expect.arrayContaining([validSession, legacyManifestSession, legacyOnly])
+    );
+    expect((await state(worktreeId)).order).toHaveLength(3);
   });
 });
 

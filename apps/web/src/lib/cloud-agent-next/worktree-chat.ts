@@ -119,7 +119,7 @@ export async function createWorktreeChat({
   }
 
   // The shared placement helper resolves manifest membership first and consults the retired row
-  // only for a workspace that has no manifest yet, within the caller's live tenant scope.
+  // only when the manifest does not carry the chat, within the caller's live tenant scope.
   const scope = { userId: user.id, organizationId: organizationId ?? null };
   const placement =
     sourceKiloSessionId !== undefined

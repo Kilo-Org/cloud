@@ -61,7 +61,8 @@ export async function readSessionComputeCharges(
       : eq(cli_sessions_v2.organization_id, input.organizationId)
   );
   // The workspace manifest names the chat and every sibling that shared its sandbox. The retired
-  // row is consulted only when no non-empty manifest owns the workspace.
+  // row is consulted when the manifest does not carry the chat, including pre-manifest chats in a
+  // partially backfilled workspace.
   const placement = await findWorkspaceChatPlacement(
     database,
     { userId: input.userId, organizationId: input.organizationId },

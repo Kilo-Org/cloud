@@ -14,6 +14,10 @@ import { assertSessionWorktree } from './worktree-review-access';
 const USER_ID = 'oauth/github|worktree-review-owner';
 let user: User;
 
+function manifestSessionId() {
+  return `ses_${randomUUID().replaceAll('-', '').slice(0, 26)}`;
+}
+
 beforeAll(async () => {
   user = await insertTestUser({ id: USER_ID, is_admin: false });
   expect(user.id).toBe(USER_ID);
@@ -31,7 +35,7 @@ async function fixture(
   } = {}
 ) {
   const worktreeId = `worktree_${randomUUID()}`;
-  const kiloSessionId = `ses_${randomUUID()}`;
+  const kiloSessionId = manifestSessionId();
   const cloudAgentSessionId = `workspace_${randomUUID()}`;
   const organizationId = options.organizationId ?? null;
   const createdAt = new Date(Date.UTC(2026, 0, 1)).toISOString();
@@ -43,7 +47,7 @@ async function fixture(
       ...(options.manifestOther
         ? [
             {
-              sessionId: `ses_${randomUUID()}`,
+              sessionId: manifestSessionId(),
               cloudAgentSessionId: `workspace_${randomUUID()}`,
               createdAt,
             },
@@ -88,8 +92,8 @@ describe('assertSessionWorktree', () => {
 
   it('rejects a session id paired with another manifest entry runtime id', async () => {
     const worktreeId = `worktree_${randomUUID()}`;
-    const kiloSessionId = `ses_${randomUUID()}`;
-    const otherKiloSessionId = `ses_${randomUUID()}`;
+    const kiloSessionId = manifestSessionId();
+    const otherKiloSessionId = manifestSessionId();
     const cloudAgentSessionId = `workspace_${randomUUID()}`;
     const otherCloudAgentSessionId = `workspace_${randomUUID()}`;
     const createdAt = new Date(Date.UTC(2026, 0, 1)).toISOString();
@@ -111,12 +115,109 @@ describe('assertSessionWorktree', () => {
     ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
   });
 
-  it('rejects a legacy-only member when a non-empty manifest owns the workspace', async () => {
+  it('accepts a pre-manifest legacy root beside a partially backfilled manifest', async () => {
     const { input } = await fixture({ manifestOther: true, legacy: true });
 
-    await expect(assertSessionWorktree(db, input)).rejects.toMatchObject({
-      code: 'PRECONDITION_FAILED',
+    await expect(assertSessionWorktree(db, input)).resolves.toBeUndefined();
+  });
+
+  it('rejects a legacy row whose session the manifest carries under another runtime id', async () => {
+    const worktreeId = `worktree_${randomUUID()}`;
+    const kiloSessionId = manifestSessionId();
+    const cloudAgentSessionId = `workspace_${randomUUID()}`;
+    const manifestCloudAgentSessionId = `workspace_${randomUUID()}`;
+    await db.insert(cloud_agent_worktrees).values({
+      worktree_id: worktreeId,
+      kilo_user_id: USER_ID,
+      session_manifest: [
+        {
+          sessionId: kiloSessionId,
+          cloudAgentSessionId: manifestCloudAgentSessionId,
+          createdAt: new Date(Date.UTC(2026, 0, 1)).toISOString(),
+        },
+      ],
     });
+    await db.insert(cli_sessions_v2).values({
+      session_id: kiloSessionId,
+      cloud_agent_session_id: cloudAgentSessionId,
+      cloud_agent_worktree_id: worktreeId,
+      kilo_user_id: USER_ID,
+    });
+
+    await expect(
+      assertSessionWorktree(db, {
+        kiloSessionId,
+        cloudAgentSessionId,
+        expectedWorktreeId: worktreeId,
+      })
+    ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+  });
+
+  it('falls back to the legacy row when a manifest entry fails the strict stored schema', async () => {
+    const worktreeId = `worktree_${randomUUID()}`;
+    const kiloSessionId = manifestSessionId();
+    const cloudAgentSessionId = `workspace_${randomUUID()}`;
+    await db.insert(cloud_agent_worktrees).values({
+      worktree_id: worktreeId,
+      kilo_user_id: USER_ID,
+      session_manifest: [{ sessionId: kiloSessionId, cloudAgentSessionId }] as never,
+    });
+    await db.insert(cli_sessions_v2).values({
+      session_id: kiloSessionId,
+      cloud_agent_session_id: cloudAgentSessionId,
+      cloud_agent_worktree_id: worktreeId,
+      kilo_user_id: USER_ID,
+    });
+
+    await expect(
+      assertSessionWorktree(db, {
+        kiloSessionId,
+        cloudAgentSessionId,
+        expectedWorktreeId: worktreeId,
+      })
+    ).resolves.toBeUndefined();
+  });
+
+  it('keeps valid manifest membership beside a legacy-id manifest entry', async () => {
+    const worktreeId = `worktree_${randomUUID()}`;
+    const kiloSessionId = manifestSessionId();
+    const cloudAgentSessionId = `workspace_${randomUUID()}`;
+    const legacyKiloSessionId = `ses_${randomUUID()}`;
+    const legacyCloudAgentSessionId = `legacy_${randomUUID()}`;
+    const createdAt = new Date(Date.UTC(2026, 0, 1)).toISOString();
+    await db.insert(cloud_agent_worktrees).values({
+      worktree_id: worktreeId,
+      kilo_user_id: USER_ID,
+      session_manifest: [
+        { sessionId: kiloSessionId, cloudAgentSessionId, createdAt },
+        {
+          sessionId: legacyKiloSessionId,
+          cloudAgentSessionId: legacyCloudAgentSessionId,
+          createdAt,
+        },
+      ],
+    });
+    await db.insert(cli_sessions_v2).values({
+      session_id: legacyKiloSessionId,
+      cloud_agent_session_id: legacyCloudAgentSessionId,
+      cloud_agent_worktree_id: worktreeId,
+      kilo_user_id: USER_ID,
+    });
+
+    await expect(
+      assertSessionWorktree(db, {
+        kiloSessionId,
+        cloudAgentSessionId,
+        expectedWorktreeId: worktreeId,
+      })
+    ).resolves.toBeUndefined();
+    await expect(
+      assertSessionWorktree(db, {
+        kiloSessionId: legacyKiloSessionId,
+        cloudAgentSessionId: legacyCloudAgentSessionId,
+        expectedWorktreeId: worktreeId,
+      })
+    ).resolves.toBeUndefined();
   });
 
   it.each([

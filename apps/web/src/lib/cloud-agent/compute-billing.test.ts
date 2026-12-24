@@ -170,7 +170,7 @@ describe('readSessionComputeCharges', () => {
     ).resolves.toMatchObject({ amountMicrodollars: 3000, seconds: 120, scope: 'workspace' });
   });
 
-  it('does not fall back to a legacy session row when a non-empty manifest owns the workspace', async () => {
+  it('charges a pre-manifest legacy chat beside a partially backfilled manifest', async () => {
     const legacySession = 'ses_cccccccccccccccccccccccccc';
     await db.insert(cli_sessions_v2).values({
       session_id: legacySession,
@@ -187,7 +187,7 @@ describe('readSessionComputeCharges', () => {
         userId: USER_ID,
         organizationId: null,
       })
-    ).resolves.toBeNull();
+    ).resolves.toMatchObject({ amountMicrodollars: 1000, seconds: 60, scope: 'workspace' });
   });
 
   it('charges a workspace whose chat has no legacy session row', async () => {

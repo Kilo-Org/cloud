@@ -131,6 +131,8 @@ async function dropMirroredRecord(): Promise<void> {
 // in-memory record stays the source of truth. An idle chain still starts its
 // operation synchronously, so a lone write mirrors immediately.
 let mirrorTail: Promise<void> | null = null;
+// The latest delete scheduled by clearLastRoute, so callers can await durability.
+let mirrorClear: Promise<void> | null = null;
 
 function chainMirror(operation: () => Promise<void>): void {
   const run = async (): Promise<void> => {
@@ -268,6 +270,14 @@ export function clearLastRoute(): void {
   chainMirror(async () => {
     await dropMirroredRecord();
   });
+  mirrorClear = mirrorTail;
+}
+
+/** Resolve once the durable delete scheduled by clearLastRoute settles. */
+export async function waitForLastRouteClear(): Promise<void> {
+  if (mirrorClear !== null) {
+    await mirrorClear;
+  }
 }
 
 // Whether the relaunch repair has evaluated the restored record. The recorder
@@ -350,6 +360,7 @@ export function _resetLastRouteForTests(): void {
   repairEvaluated = false;
   restoredRouteOpenHref = null;
   mirrorTail = null;
+  mirrorClear = null;
   listeners.clear();
   secureStoreForTests = null;
 }

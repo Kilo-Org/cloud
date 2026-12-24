@@ -60,6 +60,7 @@ import { clearHideThinkingPreference } from '@/lib/hooks/use-hide-thinking-prefe
 import {
   clearSessionScopedState,
   clearSystemSearchIndexOnSignedOutLaunch,
+  waitForSessionScopedStateClears,
 } from '@/lib/auth/session-scoped-state';
 import { takeAccountIndependentLaunchUrl } from '@/lib/native-launcher-surfaces';
 import { resetPurchaseErrorToastDedup } from '@/lib/credits/use-store-credit-purchase';
@@ -315,6 +316,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           setPendingDeepLink(parkedLaunchHref, 'universal-link');
         }
         clearSessionScopedState();
+        await waitForSessionScopedStateClears();
       } catch (error) {
         // A grant that could not be published must not keep minting: revoke it and
         // delete its signing key, so the next attempt starts from nothing.
@@ -448,6 +450,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           clearLiveActivityPreference();
           clearTrackingPromptDismissed();
           clearSessionScopedState();
+          await waitForSessionScopedStateClears();
           forgetRemoteMcp();
           clearRemoteMcpServers();
           clearPrReviewFooterPreference();

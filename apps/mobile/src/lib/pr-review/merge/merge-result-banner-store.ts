@@ -40,6 +40,11 @@ export function clearMergePartialSuccess(ref: ProviderPrTriple): void {
   store.delete(key(ref));
 }
 
+/** Drop every pending banner at an account boundary. */
+export function clearAllMergePartialSuccess(): void {
+  store.clear();
+}
+
 /** Test-only: drop every entry. Never call from production code. */
 export function __resetMergePartialSuccessStoreForTests(): void {
   store.clear();

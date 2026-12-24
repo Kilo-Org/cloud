@@ -23,6 +23,11 @@ const hoisted = vi.hoisted(() => {
     clearSshSessions: vi.fn(() => Promise.resolve(undefined)),
     setActiveSshAccountUserId: vi.fn(),
     flushLastPostHogEvent: vi.fn(() => Promise.resolve(undefined)),
+    sessionScoped: {
+      clearSessionScopedState: vi.fn(),
+      clearSystemSearchIndexOnSignedOutLaunch: vi.fn(),
+      waitForSessionScopedStateClears: vi.fn<() => Promise<void>>(() => Promise.resolve(undefined)),
+    },
     protectedData: {
       available: true,
       whenAvailable: vi.fn(() => Promise.resolve(undefined)),
@@ -131,10 +136,7 @@ vi.mock('@/lib/hooks/use-reasoning-preference', () => ({
 vi.mock('@/lib/hooks/use-hide-thinking-preference', () => ({
   clearHideThinkingPreference: vi.fn(),
 }));
-vi.mock('@/lib/auth/session-scoped-state', () => ({
-  clearSessionScopedState: vi.fn(),
-  clearSystemSearchIndexOnSignedOutLaunch: vi.fn(),
-}));
+vi.mock('@/lib/auth/session-scoped-state', () => hoisted.sessionScoped);
 vi.mock('@/lib/native-launcher-surfaces', () => ({
   takeAccountIndependentLaunchUrl: () => null,
 }));
@@ -223,6 +225,7 @@ beforeEach(() => {
   );
   hoisted.retireMobileGrant.mockResolvedValue(undefined);
   hoisted.flushLastPostHogEvent.mockResolvedValue(undefined);
+  hoisted.sessionScoped.waitForSessionScopedStateClears.mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -269,6 +272,58 @@ describe('AuthProvider protected-data restore', () => {
     await waitFor(() => captured?.hasSession === true);
     expect(hoisted.restoreMobileGrant).toHaveBeenCalledTimes(1);
     expect(captured?.isLoading).toBe(false);
+  });
+});
+
+describe('AuthProvider durable session-scoped clear awaiting', () => {
+  it('waits for durable session-scoped clears before sign-out completes', async () => {
+    const auth = await mount();
+    const gate = Promise.withResolvers<undefined>();
+    hoisted.sessionScoped.waitForSessionScopedStateClears.mockImplementationOnce(
+      () => gate.promise
+    );
+    let settled = false;
+
+    const signingOut = (async () => {
+      await auth.signOut();
+      settled = true;
+    })();
+    await vi.waitFor(() => {
+      expect(hoisted.sessionScoped.clearSessionScopedState).toHaveBeenCalledTimes(1);
+      expect(hoisted.sessionScoped.waitForSessionScopedStateClears).toHaveBeenCalledTimes(1);
+    });
+    expect(settled).toBe(false);
+
+    await act(async () => {
+      gate.resolve(undefined);
+      await signingOut;
+    });
+    expect(settled).toBe(true);
+  });
+
+  it('waits for durable session-scoped clears during a direct account switch', async () => {
+    const auth = await mount();
+    const gate = Promise.withResolvers<undefined>();
+    hoisted.sessionScoped.waitForSessionScopedStateClears.mockImplementationOnce(
+      () => gate.promise
+    );
+    let settled = false;
+
+    const switching = (async () => {
+      await auth.signInWithUtsSession(session, new AbortController().signal);
+      settled = true;
+    })();
+    await vi.waitFor(() => {
+      expect(hoisted.sessionScoped.clearSessionScopedState).toHaveBeenCalledTimes(1);
+      expect(hoisted.sessionScoped.waitForSessionScopedStateClears).toHaveBeenCalledTimes(1);
+    });
+    expect(settled).toBe(false);
+
+    await act(async () => {
+      gate.resolve(undefined);
+      await switching;
+    });
+    expect(settled).toBe(true);
   });
 });
 

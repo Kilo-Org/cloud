@@ -187,4 +187,42 @@ describe('ImportPreviewRow', () => {
     expect(text).toContain('ssh.forwards.remoteLine');
     expect(text).toContain('127.0.0.1:9000 → localhost:22');
   });
+
+  it('names the resolved jump host and spells out control characters', () => {
+    const draft: SshConfigHostDraft = {
+      alias: 'web',
+      hostname: 'web.test',
+      port: 22,
+      username: 'ada',
+      authMethod: 'password',
+      identityFile: null,
+      jumpTarget: 'bastion\nx \u202Eevil',
+      jumpHostId: 'h1',
+      forwards: [],
+      warnings: [],
+    };
+    const text = printed(<ImportPreviewRow draft={draft} checked onToggle={() => undefined} />);
+
+    expect(text).toContain('ssh.hosts.viaJump');
+    expect(text).toContain(String.raw`bastion\\nx \\u202eevil`);
+    expect(text).not.toMatch(/[\n\u202E]/u);
+  });
+
+  it('omits the jump host line when the host has no jump target', () => {
+    const draft: SshConfigHostDraft = {
+      alias: 'web',
+      hostname: 'web.test',
+      port: 22,
+      username: 'ada',
+      authMethod: 'password',
+      identityFile: null,
+      jumpTarget: null,
+      jumpHostId: null,
+      forwards: [],
+      warnings: [],
+    };
+    const text = printed(<ImportPreviewRow draft={draft} checked onToggle={() => undefined} />);
+
+    expect(text).not.toContain('ssh.hosts.viaJump');
+  });
 });

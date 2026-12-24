@@ -94,6 +94,7 @@ import {
 } from '@kilocode/db/unattended-work-grants';
 import {
   createSoftDeletedBlockedReason,
+  createSoftDeletedUserEmail,
   isSoftDeletedBlockedReason,
 } from '@kilocode/db/user-soft-delete';
 import {
@@ -2444,7 +2445,7 @@ export async function anonymizeCloudUserData(
     );
 
   const originalEmail = user.google_user_email;
-  const deletedEmail = `deleted+${userId}@deleted.invalid`;
+  const deletedEmail = createSoftDeletedUserEmail(userId);
   const originalAppStoreAccountToken = user.app_store_account_token;
 
   // ── Precondition checks (inside tx to avoid TOCTOU races) ──────────
@@ -3533,7 +3534,7 @@ export async function anonymizeCloudUserData(
 
   await tx
     .update(model_eval_ingestions)
-    .set({ promoted_by_email: `deleted+${userId}@deleted.invalid` })
+    .set({ promoted_by_email: createSoftDeletedUserEmail(userId) })
     .where(sql`lower(${model_eval_ingestions.promoted_by_email}) = lower(${originalEmail})`);
 
   // Credit campaigns: strip the creator-admin reference. The campaigns

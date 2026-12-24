@@ -4,6 +4,7 @@ import { and, eq, isNull, lte, sql } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { maintenance_windows, type MaintenanceWindow } from '@kilocode/db/schema';
 import type { MaintenanceWindowNotificationKind } from '@kilocode/db/schema-types';
+import { SOFT_DELETED_USER_EMAIL_LIKE_PATTERN } from '@kilocode/db/user-soft-delete-reasons';
 import {
   sendMaintenanceCancelledEmail,
   sendMaintenanceNoticeEmail,
@@ -175,7 +176,7 @@ async function noticeRecipients(
       AND u.is_bot = false
       AND u.blocked_reason IS NULL
       AND u.google_user_email IS NOT NULL
-      AND u.google_user_email NOT LIKE '%@deleted.invalid'
+      AND u.google_user_email NOT LIKE ${SOFT_DELETED_USER_EMAIL_LIKE_PATTERN}
       AND organizations.deleted_at IS NULL
       AND ${audience.predicate}
       AND NOT EXISTS (
@@ -211,7 +212,7 @@ async function noticeRecipientsRemain(window: MaintenanceWindow): Promise<boolea
         AND u.is_bot = false
         AND u.blocked_reason IS NULL
         AND u.google_user_email IS NOT NULL
-        AND u.google_user_email NOT LIKE '%@deleted.invalid'
+        AND u.google_user_email NOT LIKE ${SOFT_DELETED_USER_EMAIL_LIKE_PATTERN}
         AND organizations.deleted_at IS NULL
         AND ${audience.predicate}
         AND NOT EXISTS (
@@ -243,7 +244,7 @@ async function cancellationRecipients(
       AND n.failed_reason IS NULL
       AND u.is_bot = false
       AND u.blocked_reason IS NULL
-      AND u.google_user_email NOT LIKE '%@deleted.invalid'
+      AND u.google_user_email NOT LIKE ${SOFT_DELETED_USER_EMAIL_LIKE_PATTERN}
       AND NOT EXISTS (
         SELECT 1 FROM maintenance_window_notifications c
         WHERE c.window_id = n.window_id
@@ -282,7 +283,7 @@ async function cancellationRecipientsRemain(
         )
         AND u.is_bot = false
         AND u.blocked_reason IS NULL
-        AND u.google_user_email NOT LIKE '%@deleted.invalid'
+        AND u.google_user_email NOT LIKE ${SOFT_DELETED_USER_EMAIL_LIKE_PATTERN}
         AND NOT EXISTS (
           SELECT 1 FROM maintenance_window_notifications c
           WHERE c.window_id = n.window_id

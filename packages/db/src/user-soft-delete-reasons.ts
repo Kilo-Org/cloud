@@ -49,3 +49,21 @@ export function isRetiredInternalBotBlockedReason(reason: string | null): boolea
 export function isGoneOrDeletingBlockedReason(reason: string | null): boolean {
   return GONE_OR_DELETING_BLOCK_REASON_PREFIXES.some(prefix => reason?.startsWith(prefix) ?? false);
 }
+
+/**
+ * Canonical anonymized email format written when a user is soft-deleted.
+ * Shared by soft deletion, historical backfill, maintenance notices, and
+ * billing lifecycle checks so the tombstone address cannot drift.
+ */
+export const SOFT_DELETED_USER_EMAIL_PREFIX = 'deleted+';
+export const SOFT_DELETED_USER_EMAIL_DOMAIN = 'deleted.invalid';
+export const SOFT_DELETED_USER_EMAIL_SUFFIX = `@${SOFT_DELETED_USER_EMAIL_DOMAIN}`;
+export const SOFT_DELETED_USER_EMAIL_LIKE_PATTERN = `%${SOFT_DELETED_USER_EMAIL_SUFFIX}`;
+
+export function createSoftDeletedUserEmail(userId: string): string {
+  return `${SOFT_DELETED_USER_EMAIL_PREFIX}${userId}${SOFT_DELETED_USER_EMAIL_SUFFIX}`;
+}
+
+export function isSoftDeletedUserEmail(email: string | null | undefined): boolean {
+  return email?.endsWith(SOFT_DELETED_USER_EMAIL_SUFFIX) ?? false;
+}

@@ -3,13 +3,17 @@ import {
   DELETION_IN_PROGRESS_BLOCK_REASON_PREFIX,
   RETIRED_INTERNAL_BOT_BLOCK_REASON_PREFIX,
   SOFT_DELETED_BLOCK_REASON_PREFIX,
+  SOFT_DELETED_USER_EMAIL_LIKE_PATTERN,
+  SOFT_DELETED_USER_EMAIL_SUFFIX,
   createDeletionInProgressBlockedReason,
   createRetiredInternalBotBlockedReason,
   createSoftDeletedBlockedReason,
+  createSoftDeletedUserEmail,
   isDeletionInProgressBlockedReason,
   isGoneOrDeletingBlockedReason,
   isRetiredInternalBotBlockedReason,
   isSoftDeletedBlockedReason,
+  isSoftDeletedUserEmail,
 } from './user-soft-delete';
 
 describe('user-soft-delete blocked-reason helpers', () => {
@@ -54,5 +58,24 @@ describe('user-soft-delete blocked-reason helpers', () => {
     ).toBe(false);
     expect(isGoneOrDeletingBlockedReason(null)).toBe(false);
     expect(isGoneOrDeletingBlockedReason('abuse')).toBe(false);
+  });
+});
+
+describe('soft-deleted user tombstone email helpers', () => {
+  it('creates canonical deleted user emails', () => {
+    expect(createSoftDeletedUserEmail('user-123')).toBe('deleted+user-123@deleted.invalid');
+  });
+
+  it('detects tombstone emails by suffix', () => {
+    expect(isSoftDeletedUserEmail(createSoftDeletedUserEmail('user-123'))).toBe(true);
+    expect(isSoftDeletedUserEmail('legacy@deleted.invalid')).toBe(true);
+    expect(isSoftDeletedUserEmail('user@example.com')).toBe(false);
+    expect(isSoftDeletedUserEmail(null)).toBe(false);
+    expect(isSoftDeletedUserEmail(undefined)).toBe(false);
+  });
+
+  it('derives the SQL LIKE pattern from the canonical suffix', () => {
+    expect(SOFT_DELETED_USER_EMAIL_SUFFIX).toBe('@deleted.invalid');
+    expect(SOFT_DELETED_USER_EMAIL_LIKE_PATTERN).toBe('%@deleted.invalid');
   });
 });

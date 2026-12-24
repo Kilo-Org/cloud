@@ -6,7 +6,10 @@ import {
   UserDeletionRequestStatus,
   UserDeletionStepStatus,
 } from '@kilocode/db/schema-types';
-import { SOFT_DELETED_BLOCK_REASON_PREFIX } from '@kilocode/db/user-soft-delete-reasons';
+import {
+  createSoftDeletedUserEmail,
+  SOFT_DELETED_BLOCK_REASON_PREFIX,
+} from '@kilocode/db/user-soft-delete-reasons';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
@@ -71,7 +74,7 @@ export async function enqueueHistoricalUserDeletion(params: {
   adminUserId: string;
   execute?: boolean;
 }): Promise<BackfillResult> {
-  const syntheticEmail = `deleted+${params.userId}@deleted.invalid`;
+  const syntheticEmail = createSoftDeletedUserEmail(params.userId);
   const email = normalizeDeletionEmail(syntheticEmail);
   const targetEmailHmac = await hmacDeletionEmail(email);
   const proofRef = `${BACKFILL_CODE}:${await hmacResourceRef(`${BACKFILL_CODE}:${params.userId}`)}`;
@@ -201,7 +204,7 @@ export async function previewHistoricalUserDeletions(params: {
   const hmacKey = await readDeletionHmacKey();
   const items: PreviewItem[] = await Promise.all(
     params.userIds.map(async userId => {
-      const syntheticEmail = `deleted+${userId}@deleted.invalid`;
+      const syntheticEmail = createSoftDeletedUserEmail(userId);
       const email = normalizeDeletionEmail(syntheticEmail);
       const targetEmailHmac = await hmacDeletionEmail(email, hmacKey);
       const proofRef = `${BACKFILL_CODE}:${await hmacResourceRef(

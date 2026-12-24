@@ -1895,9 +1895,7 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
   const unit = job.steps.find(step => step.name === 'Run cloud-agent-next unit tests');
   assert.equal(unit.if, "startsWith(matrix.part, 'unit-')");
   assert.match(unit.run, /--shard="\$SHARD\/4"/);
-  const pgStep = job.steps.find(
-    step => step.name === 'Run Cloud Agent Postgres aggregate tests'
-  );
+  const pgStep = job.steps.find(step => step.name === 'Run Cloud Agent Postgres aggregate tests');
   assert.equal(pgStep.if, "matrix.part == 'other-pg'");
   assert.match(
     String(job.services?.postgres?.image ?? ''),

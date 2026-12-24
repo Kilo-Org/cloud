@@ -1,6 +1,11 @@
 import { StsTransportError, type MintRequest, type MintResult } from '@kilocode/sts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { MINT_BATCH_WINDOW_MS, createServiceTokens, type MintTransport } from '../src/client';
+import {
+  MINT_BATCH_WINDOW_MS,
+  createServiceTokens,
+  type MintAnswer,
+  type MintTransport,
+} from '../src/client';
 import { ServiceTokenError } from '../src/errors';
 import { createHttpServiceTokens } from '../src/http';
 import { vercelExchange, VERCEL_EXCHANGE_MAX_BYTES } from '../src/vercel/index';
@@ -664,6 +669,205 @@ describe('identity generation fencing', () => {
       readRefusal.resolve();
       writeAnswer.resolve();
       dropped.resolve(false);
+    }
+  });
+
+  it.each([
+    {
+      label: 'a per-token scope_not_allowed denial',
+      denied: (request: MintRequest): MintResult => ({
+        status: 'ok',
+        tokens: request.tokens.map(({ audience, scope }) => ({
+          status: 'denied',
+          audience,
+          scope,
+          reason: 'scope_not_allowed',
+        })),
+      }),
+    },
+    {
+      label: 'a whole-call identity_rejected denial',
+      denied: (_request: MintRequest): MintResult => ({ status: 'identity_rejected' }),
+    },
+  ])(
+    'releases the running fetch slot when a stale denied outcome arrives ($label)',
+    async ({ denied }) => {
+      vi.useFakeTimers();
+      vi.setSystemTime(Date.UTC(2026, 11, 13, 0, 0, 0));
+
+      const staleAnswer = Promise.withResolvers<MintAnswer>();
+      const renewalStarted = Promise.withResolvers<void>();
+      let calls = 0;
+      const transport = vi.fn<MintTransport>(async request => {
+        calls += 1;
+        if (calls === 1) {
+          return { result: issued(request, 'initial'), identityGeneration: 1 };
+        }
+        if (calls === 2) {
+          renewalStarted.resolve();
+          return await staleAnswer.promise;
+        }
+        return { result: issued(request, 'fresh'), identityGeneration: 1 };
+      });
+
+      const tokens = createServiceTokens(transport, {
+        attemptTimeoutMs: 10_000,
+        batchWindowMs: 0,
+        notifyWaiters: true,
+      });
+
+      const initial = tokens.get(WEB);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await initial).toBe('web:sts.canary#initial');
+
+      // Past the held token's usable window, a read starts renewal attempt 2.
+      await vi.advanceTimersByTimeAsync(280_000);
+      const renewal = tokens.get(WEB);
+      await vi.advanceTimersByTimeAsync(0);
+      await renewalStarted.promise;
+      expect(calls).toBe(2);
+
+      // A second reader waits on attempt 2's running fetch slot.
+      const waiter = tokens.get(WEB);
+      await vi.advanceTimersByTimeAsync(0);
+
+      // Attempt 2 answers denied under generation 0, older than appliedGeneration 1: the
+      // outcome must be dropped and its running slot released so a fresh mint starts at once.
+      staleAnswer.resolve({ result: denied({ tokens: [WEB] }), identityGeneration: 0 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls).toBe(3);
+
+      expect(await renewal).toBe('web:sts.canary#fresh');
+      expect(await waiter).toBe('web:sts.canary#fresh');
+      expect(tokens.getHeld(WEB)).toEqual({ status: 'token', token: 'web:sts.canary#fresh' });
+    }
+  );
+
+  it('releases the running fetch slot when effectiveGeneration clamps a stale denied HTTP outcome', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.UTC(2026, 11, 13, 0, 0, 0));
+
+    const OLD_A = 'old-identity-a';
+    const OLD_B = 'old-identity-b';
+    const FRESH_1 = 'fresh-identity-1';
+    const FRESH_2 = 'fresh-identity-2';
+
+    let identity = OLD_B;
+    const invalidatedB = Promise.withResolvers<void>();
+    const invalidationB = Promise.withResolvers<boolean>();
+    const invalidate = vi.fn((token: string) => {
+      if (token === OLD_A) {
+        identity = FRESH_1;
+        return Promise.resolve(true);
+      }
+      invalidatedB.resolve();
+      return invalidationB.promise;
+    });
+    const getIdentityToken = Object.assign(() => identity, { invalidate });
+
+    const o11yStarted = Promise.withResolvers<void>();
+    const o11yRefusal = Promise.withResolvers<void>();
+    const webRenewalStarted = Promise.withResolvers<void>();
+    const webDenied = Promise.withResolvers<void>();
+
+    const fetchFn = vi.fn<typeof fetch>(async (_url, init) => {
+      const request = JSON.parse(init?.body as string) as MintRequest;
+      const auth = new Headers(init?.headers).get('Authorization');
+      const audience = request.tokens[0]?.audience;
+
+      if (auth === `Bearer ${OLD_A}`) {
+        return Response.json({ status: 'identity_rejected' }, { status: 401 });
+      }
+      if (auth === `Bearer ${OLD_B}` && audience === 'o11y') {
+        o11yStarted.resolve();
+        await o11yRefusal.promise;
+        return Response.json({ status: 'identity_rejected' }, { status: 401 });
+      }
+      if (auth === `Bearer ${OLD_B}` && audience === 'web') {
+        webRenewalStarted.resolve();
+        await webDenied.promise;
+        return Response.json({
+          status: 'ok',
+          tokens: request.tokens.map(({ audience, scope }) => ({
+            status: 'denied',
+            audience,
+            scope,
+            reason: 'scope_not_allowed',
+          })),
+        });
+      }
+      if (auth === `Bearer ${FRESH_1}`) {
+        return Response.json({
+          status: 'ok',
+          tokens: request.tokens.map(({ audience, scope }) => ({
+            status: 'issued',
+            audience,
+            scope,
+            token: `${scope}#fresh-1`,
+            jti: `jti-fresh-1-${audience}`,
+            expiresAt: Math.floor(Date.now() / 1000) + 31,
+          })),
+        });
+      }
+      if (auth === `Bearer ${FRESH_2}`) {
+        return Response.json(issued(request, 'fresh-2'));
+      }
+      throw new Error(`unexpected mint authorization ${String(auth)}`);
+    });
+
+    const tokens = createHttpServiceTokens({
+      stsUrl: 'https://sts.test',
+      getIdentityToken,
+      fetch: fetchFn,
+    });
+
+    try {
+      // D starts under generation 0 with OLD_B and stays in flight.
+      tokens.get(O11Y).catch((caught: unknown) => caught);
+      await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 5);
+      await o11yStarted.promise;
+
+      // WEB starts under generation 0 with OLD_A, rejects it, advances to generation 1, and
+      // publishes a fresh token with a short usable window.
+      await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 5);
+      identity = OLD_A;
+      const webInit = tokens.get(WEB);
+      await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 5);
+      expect(await webInit).toBe('web:sts.canary#fresh-1');
+
+      // Near expiry WEB renews. It captures generation 1 but still receives OLD_B.
+      await vi.advanceTimersByTimeAsync(1_500);
+      identity = OLD_B;
+      const renewal = tokens.get(WEB);
+      const waiter = tokens.get(WEB);
+      await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 5);
+      await webRenewalStarted.promise;
+
+      // D's earlier-generation rejection records OLD_B at generation 0 without advancing the
+      // already generation-1 client state.
+      o11yRefusal.resolve();
+      await invalidatedB.promise;
+      expect(invalidate).toHaveBeenCalledWith(OLD_A);
+      expect(invalidate).toHaveBeenCalledWith(OLD_B);
+      identity = FRESH_2;
+
+      // WEB's renewal is clamped to generation 0 and answers denied; the stale denial must
+      // release the running slot so waiting readers start a fresh mint immediately.
+      webDenied.resolve();
+      await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 5);
+      const fresh2Auth = fetchFn.mock.calls.filter(
+        ([, init]) => new Headers(init?.headers).get('Authorization') === `Bearer ${FRESH_2}`
+      );
+      expect(fresh2Auth).toHaveLength(1);
+
+      expect(await renewal).toBe('web:sts.canary#fresh-2');
+      expect(await waiter).toBe('web:sts.canary#fresh-2');
+      expect(tokens.getHeld(WEB)).toEqual({ status: 'token', token: 'web:sts.canary#fresh-2' });
+    } finally {
+      o11yRefusal.resolve();
+      webDenied.resolve();
+      invalidationB.resolve(false);
+      await vi.advanceTimersByTimeAsync(0);
     }
   });
 });

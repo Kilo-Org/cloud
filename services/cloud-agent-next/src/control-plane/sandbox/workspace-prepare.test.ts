@@ -1,12 +1,40 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SandboxPrepareSpec } from '../../shared/control-plane-protocol.js';
+import type * as WorkspaceSnapshotModule from './workspace-snapshot.js';
+import type * as WorkspaceSpecModule from './workspace-spec.js';
 import { initialAllocationState } from './allocation.js';
 import {
   prepareCredentialRefusal,
   prepareRefusal,
   wakeDecision,
   wakeDiskRefusal,
+  workspaceDiskCanRestore,
 } from './workspace-prepare.js';
+
+const diskState = vi.hoisted(() => ({
+  workspace: null as unknown,
+  snapshot: null as unknown,
+  allocation: undefined as unknown,
+}));
+
+vi.mock('./workspace-spec.js', async importOriginal => ({
+  ...(await importOriginal<typeof WorkspaceSpecModule>()),
+  readWorkspaceSpec: () => diskState.workspace,
+  isSandboxV1Workspace: (record: unknown) =>
+    (record as { contract?: string } | null)?.contract === 'sandbox_v1',
+}));
+
+vi.mock('./workspace-snapshot.js', async importOriginal => ({
+  ...(await importOriginal<typeof WorkspaceSnapshotModule>()),
+  readWorkspaceSnapshot: () => diskState.snapshot,
+  readWorkspaceSnapshotAllocation: () => diskState.allocation,
+}));
+
+beforeEach(() => {
+  diskState.workspace = null;
+  diskState.snapshot = null;
+  diskState.allocation = undefined;
+});
 
 const WORKSPACE_ID = 'worktree_11111111-1111-4111-8111-111111111111';
 const SESSION_ID = 'workspace_11111111-1111-4111-8111-111111111111';
@@ -466,6 +494,94 @@ describe('wakeDecision', () => {
 });
 
 type DiskFacts = Parameters<typeof wakeDiskRefusal>[0];
+
+describe('workspaceDiskCanRestore', () => {
+  const workspace = {
+    workspaceId: WORKSPACE_ID,
+    contract: 'sandbox_v1',
+    spec: { directory: '/workspace' },
+  };
+  const disk = {
+    allocationId: 'allocation-1',
+    runtimeIdentity: 'runtime-1',
+    owner: {
+      sandboxId: 'sbx_test',
+      workspaceId: WORKSPACE_ID,
+      directory: '/workspace',
+      userId: 'user-1',
+    },
+    prepared: true,
+    idleConnectionId: 'connection-1',
+    lastMutationAt: 0,
+    invalidationGeneration: 0,
+  };
+  const platform = {
+    sandboxId: 'sbx_test',
+    timers: () => ({ providerStopAttemptMs: 1_000 }),
+  } as never;
+  const ownersFor = (available: () => Promise<boolean>) =>
+    ({
+      teardown: { releaseStarted: () => false },
+      stop: { read: async () => ({}) },
+      provider: {
+        adapter: () => ({
+          retainedWorkspace: { available },
+        }),
+      },
+    }) as never;
+
+  it('maps a hung retained disk lookup to the retryable stopping refusal', async () => {
+    vi.useFakeTimers();
+    try {
+      diskState.workspace = workspace;
+      diskState.snapshot = null;
+      diskState.allocation = disk;
+      let started!: () => void;
+      const called = new Promise<void>(resolve => {
+        started = resolve;
+      });
+      const available = vi.fn(() => {
+        started();
+        return new Promise<boolean>(() => {});
+      });
+      const check = workspaceDiskCanRestore(
+        platform,
+        {} as never,
+        ownersFor(available),
+        workspace as never
+      );
+      const checkOutcome = check.then(
+        value => ({ state: 'resolved' as const, value }),
+        error => ({ state: 'rejected' as const, error })
+      );
+      await called;
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      const outcome = await Promise.race([
+        checkOutcome,
+        Promise.resolve({ state: 'pending' as const }),
+      ]);
+      expect(outcome).toMatchObject({
+        state: 'rejected',
+        error: expect.objectContaining({ code: 'stopping' }),
+      });
+      expect(available).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('accepts a retained disk that answers before the deadline', async () => {
+    diskState.workspace = workspace;
+    diskState.snapshot = null;
+    diskState.allocation = disk;
+    const available = vi.fn(async () => true);
+    await expect(
+      workspaceDiskCanRestore(platform, {} as never, ownersFor(available), workspace as never)
+    ).resolves.toBe(true);
+    expect(available).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe('wakeDiskRefusal', () => {
   it.each<[string, DiskFacts, string | null]>([

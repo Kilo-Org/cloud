@@ -10,6 +10,7 @@ import { z } from 'zod';
 import type { ProviderAdapter } from '../../sandbox-control/provider.js';
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
 import { SANDBOX_INTERACTION_POLICIES } from '../../shared/control-plane-permission.js';
+import { CONTROL_PLANE_TIMERS } from '../../shared/control-plane-timers.js';
 import type { ControlPlaneWrapperFrame } from '../../shared/control-plane-protocol.js';
 import {
   SANDBOX_CONTROL_ATTACH_TIMEOUT_MS,
@@ -120,8 +121,8 @@ const retainedWorkspaceReleaseSchema = z.object({
  */
 const workspaceResetSchema = z.object({ graceMs: z.number().int().nonnegative() });
 type WorkspaceResetMarker = z.infer<typeof workspaceResetSchema>;
-type RetainedWorkspaceDeletion = z.infer<typeof retainedWorkspaceDeletionSchema>;
-type RetainedWorkspaceRelease = z.infer<typeof retainedWorkspaceReleaseSchema>;
+export type RetainedWorkspaceDeletion = z.infer<typeof retainedWorkspaceDeletionSchema>;
+export type RetainedWorkspaceRelease = z.infer<typeof retainedWorkspaceReleaseSchema>;
 /**
  * The one retained-disk lifecycle record: a scheduled release or an immediate
  * deletion, never both.
@@ -131,6 +132,15 @@ const retainedWorkspaceLifecycleSchema = z.discriminatedUnion('phase', [
   retainedWorkspaceDeletionSchema.extend({ phase: z.literal('deletion') }),
 ]);
 type RetainedWorkspaceLifecycle = z.infer<typeof retainedWorkspaceLifecycleSchema>;
+
+/**
+ * The retained-disk attempts the alarm claims at the start of its serial-queue pass. A release
+ * with `startedAt` set is committed (destroy only); one without it still needs its target read.
+ */
+export type RetainedWorkspaceTeardownClaims = {
+  deletion?: RetainedWorkspaceDeletion;
+  release?: RetainedWorkspaceRelease;
+};
 
 /**
  * Reads the canonical lifecycle record, falling back to the legacy split
@@ -719,9 +729,18 @@ async function deleteWorktreeInternal(
     }
     targetReads += 1;
     // Phase 1b (off-queue): read the retained disk generation without holding
-    // the serial queue, so a sibling lifecycle task still makes progress.
+    // the serial queue, so a sibling lifecycle task still makes progress. The
+    // provider read is bounded so a hung stub cannot stall the deletion either.
+    const retainedProvider = owners.provider.adapter().retainedWorkspace;
     const retainedGeneration =
-      (await owners.provider.adapter().retainedWorkspace?.target())?.generation ?? null;
+      (retainedProvider === undefined
+        ? undefined
+        : await withTimeout(
+            retainedProvider.target(),
+            platform.timers().providerStopAttemptMs,
+            'Retained workspace target lookup timed out'
+          )
+      )?.generation ?? null;
     const expected = phase.allocation;
     phase = await platform.enqueue(async () => {
       // Re-read binding, routes and allocation state: a create may have
@@ -1023,12 +1042,19 @@ async function observeWorktreeRuntime(
 /** Records the retained provider disk for the alarm to destroy, unless one is already recorded. */
 export async function scheduleRetainedWorkspaceDeletion(
   owners: TeardownOwners,
-  state: AllocationState
+  state: AllocationState,
+  platform?: Pick<Platform, 'timers'>
 ): Promise<void> {
   if (owners.teardown.retained()) return;
   // A started release already owns the provider teardown; never replace it.
   if (owners.teardown.releaseStarted()) return;
-  const disk = await owners.provider.adapter().retainedWorkspace?.target();
+  const target = owners.provider.adapter().retainedWorkspace?.target();
+  if (target === undefined) return;
+  const disk = await withTimeout(
+    target,
+    platform?.timers().providerStopAttemptMs ?? CONTROL_PLANE_TIMERS.sandbox.providerStopAttemptMs,
+    'Retained workspace target lookup timed out'
+  );
   if (!disk) return;
   // Immediate deletion atomically replaces an unstarted release.
   owners.teardown.retain({
@@ -1048,6 +1074,7 @@ export type RetainedWorkspaceReleaseState = Pick<
   | 'putRelease'
   | 'forgetRelease'
   | 'retained'
+  | 'retain'
   | 'resetMarker'
   | 'writeResetMarker'
   | 'forgetResetMarker'
@@ -1059,6 +1086,118 @@ export type RetainedWorkspaceReleaseOwners = {
   teardown: RetainedWorkspaceReleaseState;
   provider: { adapter(): ProviderAdapter };
 };
+
+type RetainedWorkspaceReleaseClaim =
+  | { kind: 'lost' }
+  | { kind: 'not_due' }
+  | { kind: 'cancelled' }
+  | { kind: 'claimed'; claimed: RetainedWorkspaceRelease }
+  | { kind: 'needs_target'; paced: RetainedWorkspaceRelease };
+
+function paceRetainedWorkspaceRelease(current: RetainedWorkspaceRelease): RetainedWorkspaceRelease {
+  const attempts = (current.attempts ?? 0) + 1;
+  return {
+    ...current,
+    attempts,
+    retryAt:
+      Date.now() +
+      Math.min(
+        RETAINED_WORKSPACE_RELEASE_RETRY_BASE_MS * 2 ** (attempts - 1),
+        RETAINED_WORKSPACE_RELEASE_RETRY_MAX_MS
+      ),
+  };
+}
+
+/**
+ * Claims one due release attempt inside the serial queue, persisting its backoff before any
+ * provider read and cancelling it when the policy now blocks it.
+ */
+async function claimRetainedWorkspaceRelease(
+  platform: Platform,
+  db: TeardownDatabase,
+  owners: RetainedWorkspaceReleaseOwners,
+  release: RetainedWorkspaceRelease
+): Promise<RetainedWorkspaceReleaseClaim> {
+  const provider = owners.provider.adapter().retainedWorkspace;
+  const cancel = (current: RetainedWorkspaceRelease, reason: string) => {
+    owners.teardown.forgetRelease();
+    logControlDiagnostic('retained_workspace_release_cancelled', {
+      sandboxId: platform.sandboxId,
+      reason,
+      idleMs: Math.max(0, Date.now() - current.scheduledAt),
+      diskSizeGiB: provider?.diskSizeGiB,
+    });
+  };
+  const current = owners.teardown.release();
+  // The record must still be the one read outside. A replacement for another
+  // allocation, or a fresh release for the same disk, is not this attempt.
+  if (!isSameRetainedWorkspaceRelease(current, release)) return { kind: 'lost' };
+  // A concurrent pass may have claimed this attempt after the outer read.
+  if (current.retryAt > Date.now()) return { kind: 'not_due' };
+  // Persist the backoff before any provider read. A throw then leaves a
+  // future retryAt, so the alarm never re-arms at the past deadline.
+  const paced = paceRetainedWorkspaceRelease(current);
+  if (current.startedAt !== undefined) {
+    // A started release does not re-read the target: the provider's teardown
+    // fence decides, so a record can never be cancelled after it committed.
+    const claimed = { ...paced, startedAt: current.startedAt };
+    owners.teardown.putRelease(claimed);
+    return { kind: 'claimed', claimed };
+  }
+  owners.teardown.putRelease(paced);
+  const blocker = await retainedWorkspaceReleaseBlockerFor(db, await owners.allocation.read());
+  if (blocker !== undefined) {
+    cancel(current, blocker);
+    return { kind: 'cancelled' };
+  }
+  return { kind: 'needs_target', paced };
+}
+
+/**
+ * Claims due retained-disk work at the start of the alarm's serial-queue pass. A deletion and a
+ * release both advance their retry deadline here, and a release the policy now blocks is
+ * cancelled, so the closing re-arm never sees a still-due instant and clamps it to now.
+ * Must run on the serial queue: it persists the claims it returns for the background pass.
+ */
+export async function claimDueRetainedWorkspaceTeardown(
+  platform: Platform,
+  db: TeardownDatabase,
+  owners: RetainedWorkspaceReleaseOwners
+): Promise<RetainedWorkspaceTeardownClaims> {
+  const claims: RetainedWorkspaceTeardownClaims = {};
+  const now = Date.now();
+  const deletion = owners.teardown.retained();
+  if (deletion !== undefined && deletion.retryAt <= now) {
+    const next = { ...deletion, retryAt: Date.now() + RETAINED_WORKSPACE_DELETION_RETRY_MS };
+    owners.teardown.retain(next);
+    claims.deletion = next;
+  }
+  const release = owners.teardown.release();
+  if (release !== undefined && release.retryAt <= now) {
+    const claim = await claimRetainedWorkspaceRelease(platform, db, owners, release);
+    if (claim.kind === 'claimed') claims.release = claim.claimed;
+    else if (claim.kind === 'needs_target') claims.release = claim.paced;
+  }
+  return claims;
+}
+
+function logRetainedWorkspaceReleaseFailure(
+  platform: Platform,
+  provider: NonNullable<ProviderAdapter['retainedWorkspace']>,
+  release: RetainedWorkspaceRelease,
+  error: unknown
+): void {
+  logControlDiagnostic(
+    'retained_workspace_release_failed',
+    {
+      sandboxId: platform.sandboxId,
+      idleMs: Math.max(0, Date.now() - release.scheduledAt),
+      diskSizeGiB: provider.diskSizeGiB,
+      errorName: error instanceof Error ? error.name : 'unknown',
+    },
+    'error'
+  );
+}
 
 /** Why the retained disk must stay now, or undefined when it may be released. */
 export async function retainedWorkspaceReleaseBlockerFor(
@@ -1099,7 +1238,11 @@ export async function scheduleRetainedWorkspaceRelease(
   if (owners.teardown.retained() !== undefined) return;
   if (owners.teardown.release() !== undefined) return;
   if ((await retainedWorkspaceReleaseBlockerFor(db, state)) !== undefined) return;
-  const disk = await provider.target();
+  const disk = await withTimeout(
+    provider.target(),
+    platform.timers().providerStopAttemptMs,
+    'Retained workspace target lookup timed out'
+  );
   // A first release only targets a disk the provider holds for a resume. A
   // reserved or live disk belongs to an allocation that is still starting.
   if (!disk?.retained) return;
@@ -1155,10 +1298,11 @@ export async function cancelRetainedWorkspaceRelease(
 export async function reconcileRetainedWorkspaceRelease(
   platform: Platform,
   db: TeardownDatabase,
-  owners: RetainedWorkspaceReleaseOwners
+  owners: RetainedWorkspaceReleaseOwners,
+  preclaimed?: RetainedWorkspaceRelease
 ): Promise<void> {
-  const release = owners.teardown.release();
-  if (!release || release.retryAt > Date.now()) return;
+  const release = preclaimed ?? owners.teardown.release();
+  if (!release || (preclaimed === undefined && release.retryAt > Date.now())) return;
   const provider = owners.provider.adapter().retainedWorkspace;
   if (!provider) throw new Error('Retained workspace provider is unavailable');
   const cancel = (current: RetainedWorkspaceRelease, reason: string) => {
@@ -1170,41 +1314,12 @@ export async function reconcileRetainedWorkspaceRelease(
       diskSizeGiB: provider.diskSizeGiB,
     });
   };
-  const claim = await platform.enqueue(async () => {
-    const current = owners.teardown.release();
-    // The record must still be the one read outside. A replacement for another
-    // allocation, or a fresh release for the same disk, is not this attempt.
-    if (!isSameRetainedWorkspaceRelease(current, release)) return { kind: 'lost' as const };
-    // A concurrent pass may have claimed this attempt after the outer read.
-    if (current.retryAt > Date.now()) return { kind: 'not_due' as const };
-    const attempts = (current.attempts ?? 0) + 1;
-    // Persist the backoff before any provider read. A throw then leaves a
-    // future retryAt, so the alarm never re-arms at the past deadline.
-    const paced = {
-      ...current,
-      attempts,
-      retryAt:
-        Date.now() +
-        Math.min(
-          RETAINED_WORKSPACE_RELEASE_RETRY_BASE_MS * 2 ** (attempts - 1),
-          RETAINED_WORKSPACE_RELEASE_RETRY_MAX_MS
-        ),
-    };
-    if (current.startedAt !== undefined) {
-      // A started release does not re-read the target: the provider's teardown
-      // fence decides, so a record can never be cancelled after it committed.
-      const claimed = { ...paced, startedAt: current.startedAt };
-      owners.teardown.putRelease(claimed);
-      return { kind: 'claimed' as const, claimed };
-    }
-    owners.teardown.putRelease(paced);
-    const blocker = await retainedWorkspaceReleaseBlockerFor(db, await owners.allocation.read());
-    if (blocker !== undefined) {
-      cancel(current, blocker);
-      return { kind: 'cancelled' as const };
-    }
-    return { kind: 'needs_target' as const, paced };
-  });
+  const claim: RetainedWorkspaceReleaseClaim =
+    preclaimed === undefined
+      ? await platform.enqueue(() => claimRetainedWorkspaceRelease(platform, db, owners, release))
+      : preclaimed.startedAt !== undefined
+        ? { kind: 'claimed', claimed: preclaimed }
+        : { kind: 'needs_target', paced: preclaimed };
   if (claim.kind === 'lost' || claim.kind === 'not_due' || claim.kind === 'cancelled') return;
 
   let claimed: RetainedWorkspaceRelease;
@@ -1217,7 +1332,11 @@ export async function reconcileRetainedWorkspaceRelease(
     // A first release needs the disk the provider still holds for a resume
     // under the allocation that retained it. Read it off-queue so the serial
     // queue keeps serving sibling lifecycle tasks.
-    const disk = await provider.target();
+    const disk = await withTimeout(
+      provider.target(),
+      platform.timers().providerStopAttemptMs,
+      'Retained workspace target lookup timed out'
+    );
     const reason = !disk?.retained
       ? disk === undefined
         ? 'disk_gone'
@@ -1249,10 +1368,14 @@ export async function reconcileRetainedWorkspaceRelease(
     claimed = committed.claimed;
   }
   try {
-    const destroyed = await provider.destroy({
-      generation: claimed.generation,
-      allocationId: claimed.allocationId,
-    });
+    const destroyed = await withTimeout(
+      provider.destroy({
+        generation: claimed.generation,
+        allocationId: claimed.allocationId,
+      }),
+      platform.timers().providerStopAttemptMs,
+      'Retained workspace release destroy timed out'
+    );
     if (destroyed !== 'retryable') {
       await platform.enqueue(async () =>
         finishRetainedWorkspaceRelease(platform, owners, claimed, destroyed)
@@ -1260,16 +1383,7 @@ export async function reconcileRetainedWorkspaceRelease(
       return;
     }
   } catch (error) {
-    logControlDiagnostic(
-      'retained_workspace_release_failed',
-      {
-        sandboxId: platform.sandboxId,
-        idleMs: Math.max(0, Date.now() - claimed.scheduledAt),
-        diskSizeGiB: provider.diskSizeGiB,
-        errorName: error instanceof Error ? error.name : 'unknown',
-      },
-      'error'
-    );
+    logRetainedWorkspaceReleaseFailure(platform, provider, claimed, error);
     return;
   }
   if (claimed.attempts === 1) {
@@ -1318,29 +1432,39 @@ function finishRetainedWorkspaceRelease(
 
 async function reconcileRetainedWorkspaceDeletion(
   platform: Platform,
-  owners: TeardownOwners
+  owners: TeardownOwners,
+  preclaimed?: RetainedWorkspaceDeletion
 ): Promise<void> {
-  const deletion = owners.teardown.retained();
-  if (!deletion || deletion.retryAt > Date.now()) return;
+  const deletion = preclaimed ?? owners.teardown.retained();
+  if (!deletion || (preclaimed === undefined && deletion.retryAt > Date.now())) return;
   const provider = owners.provider.adapter().retainedWorkspace;
   if (!provider) throw new Error('Retained workspace provider is unavailable');
-  const claimed = await platform.enqueue(async () => {
-    const current = owners.teardown.retained();
-    // The record must still be the one read outside: a concurrent pass may have
-    // claimed this attempt, or an unstarted replacement may own the disk.
-    if (!isSameRetainedWorkspaceDeletion(current, deletion)) return undefined;
-    if (current.retryAt > Date.now()) return undefined;
-    // Persist the next retry deadline before the off-queue provider call, so a
-    // throw leaves a future deadline and another pass cannot claim it again.
-    const next = {
-      ...current,
-      retryAt: Date.now() + RETAINED_WORKSPACE_DELETION_RETRY_MS,
-    };
-    owners.teardown.retain(next);
-    return next;
-  });
+  const claimed =
+    preclaimed ??
+    (await platform.enqueue(async () => {
+      const current = owners.teardown.retained();
+      // The record must still be the one read outside: a concurrent pass may have
+      // claimed this attempt, or an unstarted replacement may own the disk.
+      if (!isSameRetainedWorkspaceDeletion(current, deletion)) return undefined;
+      if (current.retryAt > Date.now()) return undefined;
+      // Persist the next retry deadline before the off-queue provider call, so a
+      // throw leaves a future deadline and another pass cannot claim it again.
+      const next = {
+        ...current,
+        retryAt: Date.now() + RETAINED_WORKSPACE_DELETION_RETRY_MS,
+      };
+      owners.teardown.retain(next);
+      return next;
+    }));
   if (claimed === undefined) return;
-  if ((await provider.destroy({ generation: claimed.generation })) === 'retryable') return;
+  if (
+    (await withTimeout(
+      provider.destroy({ generation: claimed.generation }),
+      platform.timers().providerStopAttemptMs,
+      'Retained workspace deletion timed out'
+    )) === 'retryable'
+  )
+    return;
   await platform.enqueue(async () => {
     const current = owners.teardown.retained();
     // A stale completion must not clear a replacement record.
@@ -1353,44 +1477,65 @@ async function reconcileRetainedWorkspaceDeletion(
   });
 }
 
+function runRetainedWorkspaceDeletion(
+  platform: Platform,
+  owners: TeardownOwners,
+  preclaimed?: RetainedWorkspaceDeletion
+): Promise<void> {
+  return reconcileRetainedWorkspaceDeletion(platform, owners, preclaimed)
+    .catch(error => {
+      logControlDiagnostic('retained_workspace_deletion_failed', {
+        sandboxId: platform.sandboxId,
+        error: error instanceof Error ? error.name : 'unknown',
+      });
+    })
+    .finally(() => platform.enqueue(async () => platform.reschedule()));
+}
+
+function runRetainedWorkspaceRelease(
+  platform: Platform,
+  db: TeardownDatabase,
+  owners: RetainedWorkspaceReleaseOwners,
+  preclaimed?: RetainedWorkspaceRelease
+): Promise<void> {
+  return reconcileRetainedWorkspaceRelease(platform, db, owners, preclaimed)
+    .catch(error => {
+      logControlDiagnostic('retained_workspace_release_failed', {
+        sandboxId: platform.sandboxId,
+        error: error instanceof Error ? error.name : 'unknown',
+      });
+    })
+    .finally(() => platform.enqueue(async () => platform.reschedule()));
+}
+
 /**
  * The alarm's teardown pass: retries a workspace deletion that has not finished and destroys a
  * retained disk whose retry is due. Both run in the background and rearm the alarm when they end.
+ * Direct callers without `claims` still discover due records themselves; the alarm passes the
+ * attempts it already claimed and backed off before arming.
  */
 export async function resumeWorkspaceTeardown(
   platform: Platform,
   storage: DurableObjectStorage,
   db: TeardownDatabase,
-  owners: TeardownOwners
+  owners: TeardownOwners,
+  claims?: RetainedWorkspaceTeardownClaims
 ): Promise<void> {
   const workspace = readWorkspaceSpec(db);
   if (workspace?.desiredState === 'deleted' && (await workspaceDeletionPending(storage, workspace)))
     platform.waitUntil(finishWorkspaceDeletion(platform, storage, db, owners, workspace));
+  if (claims !== undefined) {
+    if (claims.deletion !== undefined)
+      platform.waitUntil(runRetainedWorkspaceDeletion(platform, owners, claims.deletion));
+    if (claims.release !== undefined)
+      platform.waitUntil(runRetainedWorkspaceRelease(platform, db, owners, claims.release));
+    return;
+  }
   const now = Date.now();
   const retained = owners.teardown.retained();
-  if (retained && retained.retryAt <= now) {
-    platform.waitUntil(
-      reconcileRetainedWorkspaceDeletion(platform, owners)
-        .catch(error => {
-          logControlDiagnostic('retained_workspace_deletion_failed', {
-            sandboxId: platform.sandboxId,
-            error: error instanceof Error ? error.name : 'unknown',
-          });
-        })
-        .finally(() => platform.enqueue(async () => platform.reschedule()))
-    );
-  }
+  if (retained && retained.retryAt <= now)
+    platform.waitUntil(runRetainedWorkspaceDeletion(platform, owners));
   const release = owners.teardown.release();
-  if (release !== undefined && release.retryAt <= now) {
-    platform.waitUntil(
-      reconcileRetainedWorkspaceRelease(platform, db, owners)
-        .catch(error => {
-          logControlDiagnostic('retained_workspace_release_failed', {
-            sandboxId: platform.sandboxId,
-            error: error instanceof Error ? error.name : 'unknown',
-          });
-        })
-        .finally(() => platform.enqueue(async () => platform.reschedule()))
-    );
-  }
+  if (release !== undefined && release.retryAt <= now)
+    platform.waitUntil(runRetainedWorkspaceRelease(platform, db, owners));
 }

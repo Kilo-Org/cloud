@@ -68,9 +68,11 @@ import {
 } from './workspace-prepare.js';
 import { readWorkspacePrepareGrant } from './workspace-grant.js';
 import {
+  claimDueRetainedWorkspaceTeardown,
   pruneDeletedWorkspaceStopRecords,
   resumeWorkspaceTeardown,
   workspaceDeletionRetryAt,
+  type RetainedWorkspaceTeardownClaims,
   type TeardownOwners,
 } from './workspace-teardown.js';
 import { providerDeadline } from './provider-lifecycle.js';
@@ -146,6 +148,7 @@ export async function runSandboxAlarm(
   ) {
     return;
   }
+  let teardownClaims: RetainedWorkspaceTeardownClaims = {};
   try {
     await runAlarmObligation(
       platform,
@@ -162,6 +165,18 @@ export async function runSandboxAlarm(
     );
     await platform.enqueue(async () => {
       try {
+        // Back off every due deadline before any obligation can reschedule or
+        // tick: an arm that still reads a due instant would clamp it to now and
+        // then keep that due alarm ahead of the backed-off one.
+        owners.teardown.postponeDueRetry();
+        await runAlarmObligation(
+          platform,
+          backoff,
+          SANDBOX_ALARM_OBLIGATIONS.retainedWorkspaceDeletion,
+          async () => {
+            teardownClaims = await claimDueRetainedWorkspaceTeardown(platform, db, owners);
+          }
+        );
         await owners.status.recheck();
         await runAlarmObligation(
           platform,
@@ -355,7 +370,6 @@ export async function runSandboxAlarm(
           async () => expireWorkspacePrepareGrant(platform, db)
         );
       } finally {
-        owners.teardown.postponeDueRetry();
         await armSandboxAlarm(
           platform,
           storage,
@@ -381,7 +395,7 @@ export async function runSandboxAlarm(
         )
       )
     );
-    await resumeWorkspaceTeardown(platform, storage, db, owners);
+    await resumeWorkspaceTeardown(platform, storage, db, owners, teardownClaims);
   }
 }
 

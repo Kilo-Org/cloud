@@ -79,6 +79,8 @@ export function createByocAwsEc2ProviderAdapter(input: {
    * adapters are created per allocation and their own locks are not shared.
    */
   serialize?: <T>(run: () => Promise<T>) => Promise<T>;
+  /** Bounds one lifecycle operation; the adapter's default is the stop-attempt bound. */
+  providerStopAttemptMs?: number;
 }): ProviderAdapter {
   const configuration = () => resolveAwsEc2ByocConfiguration(input.env, input.source, input.ctx);
   const runtime = createAwsEc2RuntimeAccess(input.env, input.ctx);
@@ -91,6 +93,9 @@ export function createByocAwsEc2ProviderAdapter(input: {
     instanceType,
     egress: awsStackProxyEgress(input.env, input.egress),
     ...(input.serialize === undefined ? {} : { serialize: input.serialize }),
+    ...(input.providerStopAttemptMs === undefined
+      ? {}
+      : { operationTimeoutMs: input.providerStopAttemptMs }),
   });
   async function restoreId(
     snapshot: SnapshotRestoreRequest,

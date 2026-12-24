@@ -53,6 +53,8 @@ export type ProviderAdapterDeps = {
    * reintroduce the reserve/teardown interleaving.
    */
   serializeWorkspaceStorage: <T>(run: () => Promise<T>) => Promise<T>;
+  /** Bounds one EC2 lifecycle operation; the Sandbox DO passes its stop-attempt bound. */
+  providerStopAttemptMs?: number;
 };
 
 export function createProviderAdapter(
@@ -75,6 +77,9 @@ export function createProviderAdapter(
           : {}),
         storage: awsEc2WorkspaceStorage(deps.operationStorage),
         serialize: deps.serializeWorkspaceStorage,
+        ...(deps.providerStopAttemptMs === undefined
+          ? {}
+          : { providerStopAttemptMs: deps.providerStopAttemptMs }),
         egress: {
           ...(pin.egressAllowlist === undefined ? {} : { allowlist: pin.egressAllowlist }),
           audit: pin.egressAudit === true,

@@ -50,6 +50,7 @@ function fixture(
     instanceType?: AwsEc2InstanceType;
     tierSupported?: boolean;
     serialize?: <T>(run: () => Promise<T>) => Promise<T>;
+    operationTimeoutMs?: number;
     beforeGet?: () => Promise<void> | undefined;
     beforePut?: (value: AwsEc2Workspace) => void;
   } = {}
@@ -74,7 +75,7 @@ function fixture(
     };
   });
   const ec2 = {
-    describeInstance: vi.fn(async () => vm),
+    describeInstance: vi.fn<AwsEc2Client['describeInstance']>(async () => vm),
     findGeneration: vi.fn(async () => vm),
     generationVolumes: vi.fn<AwsEc2Client['generationVolumes']>(async () => {
       const volume = await describeVolume(root.id);
@@ -176,6 +177,9 @@ function fixture(
     runtime,
     ...(options.instanceType === undefined ? {} : { instanceType: options.instanceType }),
     ...(options.serialize === undefined ? {} : { serialize: options.serialize }),
+    ...(options.operationTimeoutMs === undefined
+      ? {}
+      : { operationTimeoutMs: options.operationTimeoutMs }),
     egress,
     now: () => now,
   };
@@ -224,10 +228,29 @@ function fixture(
 
 function deferred<T = void>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>(r => {
-    resolve = r;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
+}
+
+type Settlement<T> = { state: 'resolved'; value: T } | { state: 'rejected'; error: unknown };
+
+function settlementOf<T>(promise: Promise<T>): Promise<Settlement<T>> {
+  return promise.then(
+    value => ({ state: 'resolved' as const, value }),
+    error => ({ state: 'rejected' as const, error })
+  );
+}
+
+function outcomeOf<T>(settlement: Promise<Settlement<T>>) {
+  return Promise.race([settlement, Promise.resolve({ state: 'pending' as const })]);
+}
+
+async function flushMicrotasks(rounds = 20) {
+  for (let i = 0; i < rounds; i++) await Promise.resolve();
 }
 
 /** A queue shared by every adapter that touches one workspace storage. */
@@ -1034,6 +1057,147 @@ describe('EC2 retained workspace lifecycle', () => {
     await expect(f.controller.validateAdmission(ref)).resolves.toBeUndefined();
     f.workspace().allocation.granted = undefined;
     await expect(f.controller.validateAdmission(ref)).rejects.toBeInstanceOf(ProviderStoppedError);
+  });
+
+  it.each(['internal', 'shared'] as const)(
+    'bounds a hung verification read, aborts it, and releases the %s storage queue',
+    async mode => {
+      const f = fixture(undefined, {
+        ...(mode === 'shared' ? { serialize: sharedSerializer() } : {}),
+        operationTimeoutMs: 1_000,
+      });
+      const ref = await f.controller.reserve(firstAllocation);
+      await f.controller.launch(ref, startup, 5000);
+      await f.controller.confirmAdmission(ref);
+      f.state('stopped');
+      expect(await f.controller.stop(firstAllocation)).toBe('ready');
+      const generation = f.workspace().generation;
+      const hungRead = deferred<AwsEc2Instance | null>();
+      let readSignal: AbortSignal | undefined;
+      let readStarted!: () => void;
+      const started = new Promise<void>(resolve => {
+        readStarted = resolve;
+      });
+      f.ec2.describeInstance.mockImplementationOnce((_id, signal) => {
+        readSignal = signal;
+        readStarted();
+        return hungRead.promise;
+      });
+
+      vi.useFakeTimers();
+      try {
+        const check = f.controller.hasRetainedWorkspace(generation);
+        const checkOutcome = settlementOf(check);
+        await started;
+        await vi.advanceTimersByTimeAsync(1_000);
+        await flushMicrotasks();
+
+        const outcome = await outcomeOf(checkOutcome);
+        expect(outcome.state).toBe('rejected');
+        if (outcome.state === 'rejected')
+          expect(outcome.error).toEqual(
+            expect.objectContaining({ message: expect.stringMatching(/timed out/i) })
+          );
+        expect(readSignal?.aborted).toBe(true);
+
+        // The released queue serves the next operation while the hung read is still pending.
+        expect(await f.controller.hasRetainedWorkspace(generation)).toBe(true);
+
+        // A late rejection from the abandoned attempt is detached, not unhandled.
+        hungRead.reject(new Error('late provider rejection'));
+        await flushMicrotasks();
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+  );
+
+  it('fences a late storage write from a timed-out teardown', async () => {
+    const f = fixture(undefined, {
+      serialize: sharedSerializer(),
+      operationTimeoutMs: 1_000,
+    });
+    const ref = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(ref, startup, 5000);
+    const generation = f.workspace().generation;
+    const hungRevoke = deferred<'revoked' | 'pending'>();
+    let revokeStarted!: () => void;
+    const started = new Promise<void>(resolve => {
+      revokeStarted = resolve;
+    });
+    f.egress.revoke.mockImplementationOnce(() => {
+      revokeStarted();
+      return hungRevoke.promise;
+    });
+
+    vi.useFakeTimers();
+    try {
+      const tearing = f.controller.destroy({ generation });
+      const tearingOutcome = settlementOf(tearing);
+      await started;
+      await vi.advanceTimersByTimeAsync(1_000);
+      await flushMicrotasks();
+
+      const outcome = await outcomeOf(tearingOutcome);
+      expect(outcome.state).toBe('rejected');
+      expect(f.workspace()).toMatchObject({
+        phase: 'destroying',
+        allocation: { granted: true },
+      });
+
+      // The resolve after the deadline must not clear the grant or terminate.
+      hungRevoke.resolve('revoked');
+      await flushMicrotasks();
+      expect(f.workspace()).toMatchObject({
+        phase: 'destroying',
+        allocation: { granted: true },
+      });
+      expect(f.ec2.terminate).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('fences a late storage delete from a timed-out destroy', async () => {
+    const f = fixture(undefined, {
+      serialize: sharedSerializer(),
+      operationTimeoutMs: 1_000,
+    });
+    const ref = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(ref, startup, 5000);
+    await f.controller.confirmAdmission(ref);
+    f.state('terminated');
+    f.deleteTestVolumes();
+    const generation = f.workspace().generation;
+    f.ec2.generationVolumes.mockResolvedValueOnce([]);
+    const hungVolume = deferred<Awaited<ReturnType<AwsEc2Client['describeVolume']>>>();
+    let volumeStarted!: () => void;
+    const started = new Promise<void>(resolve => {
+      volumeStarted = resolve;
+    });
+    f.ec2.describeVolume.mockImplementationOnce(() => {
+      volumeStarted();
+      return hungVolume.promise;
+    });
+
+    vi.useFakeTimers();
+    try {
+      const destroying = f.controller.destroy({ generation });
+      const destroyingOutcome = settlementOf(destroying);
+      await started;
+      await vi.advanceTimersByTimeAsync(1_000);
+      await flushMicrotasks();
+
+      const outcome = await outcomeOf(destroyingOutcome);
+      expect(outcome.state).toBe('rejected');
+
+      // The resolve after the deadline must not delete the workspace record.
+      hungVolume.resolve(null);
+      await flushMicrotasks();
+      expect(f.workspace()).toMatchObject({ phase: 'destroying' });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('resumes a retained workspace across an in-place stack HostAmiId/LaunchTemplateVersion update while keeping its creation-time AMI', async () => {

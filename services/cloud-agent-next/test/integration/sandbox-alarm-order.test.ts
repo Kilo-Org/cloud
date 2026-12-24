@@ -244,7 +244,7 @@ describe('one alarm run', () => {
     }
   });
 
-  it('destroys a due retained disk, and arms the still-due alarm at now', async () => {
+  it('destroys a due retained disk, and arms its backed-off retry deadline', async () => {
     const sandbox = await start();
     const destroyed: string[] = [];
     const retainedWorkspace: NonNullable<ProviderAdapter['retainedWorkspace']> = {
@@ -270,9 +270,9 @@ describe('one alarm run', () => {
     expect(await runInDurableObject(sandbox.stub, (_i, state) => readRetainedDeletion(state))).toBe(
       undefined
     );
-    // The allocation tick arms the alarm while the retry is still due; the overdue instant is
-    // clamped to now, so the alarm fires again at once.
-    expect(await readAlarm(sandbox.stub)).toBe(retryAt + 1);
+    // The alarm claims the due retry before arming, so the closing arm reads the backed-off
+    // deadline instead of clamping the still-due instant to now.
+    expect(await readAlarm(sandbox.stub)).toBe(retryAt + 1 + 15_000);
   });
 
   it('runs the later obligations after one fails, and backs the failed one off', async () => {

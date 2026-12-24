@@ -397,11 +397,18 @@ export function createAwsEc2Client(
       if (found && found.id !== id) invalid();
       return found ?? null;
     },
-    async generationVolumes(config: AwsEc2ByocConfiguration, generation: string) {
-      const rows = await volumes({
-        ...filter(`tag:${AWS_EC2_TAGS.installation}`, config.installation),
-        ...filter(`tag:${AWS_EC2_TAGS.generation}`, z.uuid().parse(generation), 2),
-      });
+    async generationVolumes(
+      config: AwsEc2ByocConfiguration,
+      generation: string,
+      signal?: AbortSignal
+    ) {
+      const rows = await volumes(
+        {
+          ...filter(`tag:${AWS_EC2_TAGS.installation}`, config.installation),
+          ...filter(`tag:${AWS_EC2_TAGS.generation}`, z.uuid().parse(generation), 2),
+        },
+        signal
+      );
       return rows.map(volume);
     },
     async deleteVolume(id: string) {

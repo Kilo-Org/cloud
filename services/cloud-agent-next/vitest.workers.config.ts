@@ -11,6 +11,7 @@ import { FAKE_DOWNLOADED_RUNTIME_ENV } from './test/integration/helpers/fake-run
 // packages its module graph imports to their sources.
 const utsFeedWorkspaceAliases = [
   ['@kilocode/sts-contracts', '../../packages/sts-contracts/src/index.ts'],
+  ['@kilocode/sts-contracts/service-names', '../../packages/sts-contracts/src/service-names.ts'],
   ['@kilocode/uts-contracts', '../../packages/uts-contracts/src/index.ts'],
   ['@kilocode/verify', '../../packages/verify/src/index.ts'],
 ].map(([name, relative]) => ({

@@ -39,6 +39,40 @@ These settings stay outside this public repository, whatever their live value:
 |Log drains|Endpoints and headers are not public|
 |Static IPs|Egress addresses are not public|
 
+## Self-serve Cloudflare resources (`infra/self-serve`)
+
+Engineers request a new D1 database, R2 bucket, KV namespace or Queue by editing one file: `infra/self-serve/resources.auto.tfvars.json`. Every field is required; `null` omits that optional provider attribute. Start from the example shape below and add only new entries (removing or changing an existing entry fails the check):
+
+```json
+{
+  "d1_databases": { "my-db": { "jurisdiction": null, "primary_location_hint": "weur" } },
+  "r2_buckets": { "my-bucket": { "jurisdiction": "eu", "location": null } },
+  "kv_namespaces": ["my-cache"],
+  "queues": { "my-jobs": { "jurisdiction": null, "message_retention_seconds": 345600 } }
+}
+```
+
+**Creation on `main` is not switched on yet.** A merged entry creates nothing until the write path below is approved and deployed.
+
+Engineer steps:
+
+1. Open a PR that edits `infra/self-serve/resources.auto.tfvars.json` only. Additions only: CI rejects a removed or changed entry, a wrong or missing field, a duplicate name, a name already declared in `infra/*.tf`, and any plan that is not `create` or `no-op` on the four self-serve types.
+2. The `infra-plan.yml` job (`self-serve`) runs on pull requests, including forks, with no secrets or OIDC. It compares the base and head file, lists additions, runs `tofu test` against a mocked Cloudflare provider, and writes both results to the job summary.
+3. Wait for review. `/infra/` is owned by `@Kilo-Org/cloud-codeowners`; protected `main` requires their approval. Once creation is enabled, a second approval from the `infra-create` environment reviewers is required before anything is created.
+4. After merge, the main run plans and pauses for the `infra-create` approval, then creates the resources and prints the new D1 database and KV namespace IDs. Do not merge a second PR that binds the resource before this step succeeds.
+5. Add the binding to the worker's `wrangler.jsonc`: D1 `d1_databases[].database_id` (from step 4), KV `kv_namespaces[].id` (from step 4), R2 `r2_buckets[].bucket_name`, or Queue `queues.producers[].queue` / `queues.consumers[].queue`. D1 and KV require explicit IDs.
+
+Write path still needed (awaits approval):
+
+- Add a `push` event to the `ci-infra-cloud-apply` read policy alongside `workflow_dispatch`, so a `main` push can mint the read-only plan token.
+- Deploy STS policy `ci-infra-cloud-create`: identity `Kilo-Org/cloud/.github/workflows/infra-apply.yml@refs/heads/main`, environment `infra-create`, event `push`; account permissions D1 Write, Workers R2 Storage Write, Workers KV Storage Write and Queues Write; `ttlSeconds: 900`, `maxActive: 1`. The Workers KV Storage Write group ID must be copied from the live Cloudflare account list into `services/sts/src/constants.ts`, `DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING` must rise from 100 to 110, and `pnpm --filter cloudflare-sts compile:policies` must regenerate the compiled file.
+- Create the GitHub `infra-create` environment: required reviewers, deployment branch `main` only, no admin bypass.
+- Allow the `infra-create` environment for `Kilo-Org/cloud` in the live Google WIF provider condition (`opentofu-cloud-iac/github-actions`) and its private-root HCL.
+- Extend `infra-apply.yml`: a `push` trigger for `infra/self-serve/**` on `main` runs the read-only plan plus `check-plan-no-destroy.mjs --create-only`; a `create` job in the `infra-create` environment mints the write token, plans again, stops unless the addresses equal the approved list, applies the saved plan, requires a clean follow-up plan, prints only new D1 and KV IDs, and revokes the token.
+- Remove the other creators before enabling: add `kilo-mcp`'s existing KV ID to `wrangler.jsonc` and pass `--experimental-provision=false` on production deploys, remove the create branch from `services/usage-ingest/scripts/provision-queues.mjs`, declare the E2E queue once through self-serve, replace the README and `wrangler.jsonc` create commands, and add `infra/scripts/check-worker-bindings.mjs` for D1/R2/queue declarations and explicit D1/KV IDs.
+
+Cloudflare issues no create-only token: the write token can delete a resource if both the guard and review fail. The short lifetime, `main`-only workflow, environment approval and pinned provider reduce that risk but do not remove it.
+
 ## Kilo-Org/cloud Infrastructure-to-OpenTofu Provider Map
 
 Cross-matched against `config/env/targets.yaml`, `config/env/*.yaml`, `ENVIRONMENT.md`, and `services/*/wrangler.jsonc`:

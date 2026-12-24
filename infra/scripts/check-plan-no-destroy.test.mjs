@@ -212,3 +212,174 @@ test('CLI prints sanitized addresses for refused plans', () => {
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+const SELF_SERVE_TYPES = [
+  'cloudflare_d1_database',
+  'cloudflare_r2_bucket',
+  'cloudflare_workers_kv_namespace',
+  'cloudflare_queue',
+];
+
+function createOnlyPlan(...resourceChanges) {
+  return { resource_changes: resourceChanges };
+}
+
+function selfServeChange(type, key, actions, extra = {}) {
+  return {
+    address: `${type}.self_serve[${JSON.stringify(key)}]`,
+    change: { actions },
+    ...extra,
+  };
+}
+
+test('create-only mode allows create and no-op on all four self-serve types', () => {
+  const create = { createOnly: true };
+  for (const type of SELF_SERVE_TYPES) {
+    assert.equal(
+      checkPlanNoDestroy(createOnlyPlan(selfServeChange(type, 'example', ['create'])), create).ok,
+      true
+    );
+    assert.equal(
+      checkPlanNoDestroy(createOnlyPlan(selfServeChange(type, 'example', ['no-op'])), create).ok,
+      true
+    );
+  }
+  assert.equal(checkPlanNoDestroy({}, create).ok, true);
+  assert.equal(checkPlanNoDestroy({ resource_changes: [] }, create).ok, true);
+});
+
+test('create-only mode refuses every other action and malformed action arrays', () => {
+  const create = { createOnly: true };
+  const refused = [
+    ['update'],
+    ['delete'],
+    ['delete', 'create'],
+    ['create', 'delete'],
+    ['forget'],
+    ['read'],
+    ['create', 'create'],
+    [],
+  ];
+  for (const actions of refused) {
+    const result = checkPlanNoDestroy(
+      createOnlyPlan(selfServeChange('cloudflare_queue', 'my-jobs', actions)),
+      create
+    );
+    assert.equal(result.ok, false, `actions ${JSON.stringify(actions)} must be refused`);
+  }
+  const unknown = checkPlanNoDestroy(
+    createOnlyPlan(selfServeChange('cloudflare_queue', 'my-jobs', ['replace'])),
+    create
+  );
+  assert.equal(unknown.ok, false);
+  assert.match(unknown.error, /^Invalid plan JSON: /);
+});
+
+test('create-only mode refuses addresses outside the four types or this root', () => {
+  const create = { createOnly: true };
+  const foreign = [
+    'cloudflare_hyperdrive_config.self_serve["my-drive"]',
+    'cloudflare_zone.self_serve["example.com"]',
+    'cloudflare_queue.all["my-jobs"]',
+    'cloudflare_queue.self_serve',
+    'cloudflare_queue.self_serve[]',
+    'cloudflare_queue.self_serve[0]',
+    'data.cloudflare_queue.self_serve["my-jobs"]',
+    'module.self_serve.cloudflare_queue.self_serve["my-jobs"]',
+    'cloudflare_queue.self_serve["a"]["b"]',
+    'cloudflare_queue.self_serve[""]',
+    'aws_s3_bucket.self_serve["my-bucket"]',
+  ];
+  for (const address of foreign) {
+    const result = checkPlanNoDestroy(
+      createOnlyPlan({ address, change: { actions: ['create'] } }),
+      create
+    );
+    assert.equal(result.ok, false, `${address} must be refused`);
+    assert.match(result.error, /\[address\]/);
+  }
+});
+
+test('create-only mode refuses imports and moves', () => {
+  const create = { createOnly: true };
+  const imported = selfServeChange('cloudflare_d1_database', 'my-db', ['no-op']);
+  imported.change.importing = { id: 'account/my-db' };
+  const importedTopLevel = selfServeChange('cloudflare_d1_database', 'my-db', ['no-op'], {
+    importing: { id: 'account/my-db' },
+  });
+  const moved = selfServeChange('cloudflare_queue', 'my-jobs', ['no-op'], {
+    previous_address: 'cloudflare_queue.old["my-jobs"]',
+  });
+  const movedChange = selfServeChange('cloudflare_queue', 'my-jobs', ['no-op']);
+  movedChange.change.previous_address = 'cloudflare_queue.old["my-jobs"]';
+  for (const change of [imported, importedTopLevel, moved, movedChange]) {
+    const result = checkPlanNoDestroy(createOnlyPlan(change), create);
+    assert.equal(result.ok, false);
+  }
+  assert.match(checkPlanNoDestroy(createOnlyPlan(imported), create).error, /\[import\]/);
+  assert.match(checkPlanNoDestroy(createOnlyPlan(moved), create).error, /\[move\]/);
+});
+
+test('create-only mode refuses data mode and malformed or errored plans', () => {
+  const create = { createOnly: true };
+  const dataMode = selfServeChange('cloudflare_queue', 'my-jobs', ['create'], { mode: 'data' });
+  assert.equal(checkPlanNoDestroy(createOnlyPlan(dataMode), create).ok, false);
+  assert.equal(checkPlanNoDestroy({ errored: true }, create).ok, false);
+  assert.equal(checkPlanNoDestroy({ errored: 'no' }, create).ok, false);
+  assert.equal(checkPlanNoDestroy(null, create).ok, false);
+  assert.equal(checkPlanNoDestroy([], create).ok, false);
+  assert.equal(checkPlanNoDestroy({ resource_changes: 'bad' }, create).ok, false);
+  assert.equal(checkPlanNoDestroy(createOnlyPlan({ address: 'x', change: {} }), create).ok, false);
+  assert.equal(
+    checkPlanNoDestroy(
+      createOnlyPlan(selfServeChange('cloudflare_queue', 'my-jobs', ['create']), null),
+      create
+    ).ok,
+    false
+  );
+});
+
+test('create-only CLI accepts create, refuses other actions, and rejects conflicting flags', () => {
+  const root = mkdtempSync(join(tmpdir(), 'guard-create-only-'));
+  const script = fileURLToPath(new URL('./check-plan-no-destroy.mjs', import.meta.url));
+  try {
+    const planPath = join(root, 'plan.json');
+    writeFileSync(
+      planPath,
+      JSON.stringify(
+        createOnlyPlan(
+          selfServeChange('cloudflare_queue', 'my-jobs', ['create']),
+          selfServeChange('cloudflare_d1_database', 'my-db', ['no-op'])
+        )
+      )
+    );
+    const allowed = spawnSync(process.execPath, [script, planPath, '--create-only'], {
+      encoding: 'utf8',
+    });
+    assert.equal(allowed.status, 0);
+    assert.match(allowed.stdout, /create-only plan guard passed/);
+
+    writeFileSync(
+      planPath,
+      JSON.stringify(createOnlyPlan(selfServeChange('cloudflare_queue', 'my-jobs', ['update'])))
+    );
+    const refused = spawnSync(process.execPath, [script, planPath, '--create-only'], {
+      encoding: 'utf8',
+    });
+    assert.equal(refused.status, 1);
+    assert.match(refused.stderr, /^::error::Refusing create-only plan/);
+    assert.match(
+      refused.stderr,
+      /cloudflare_queue\.self_serve\["<redacted>"\] \(update\) \[action\]/
+    );
+
+    const conflict = spawnSync(
+      process.execPath,
+      [script, planPath, '--create-only', '--import-only'],
+      { encoding: 'utf8' }
+    );
+    assert.equal(conflict.status, 2);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

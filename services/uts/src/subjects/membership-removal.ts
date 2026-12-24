@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { TOKEN_CLOCK_SKEW_SECONDS } from '@kilocode/sts-contracts';
 import {
   KILO_CLI_CLIENT_ID,
   UTS_AUTHORITY_KIND_MEMBERSHIP_REMOVED,
@@ -60,8 +61,12 @@ const operation = 'membership_sync';
 const effectKind = UTS_AUTHORITY_KIND_MEMBERSHIP_REMOVED;
 const reason = 'member_removed';
 
-/** How long after its audit row a verifier can still accept a workflow token: its life plus skew. */
-const WORKFLOW_TOKEN_ACCEPTED_SECONDS = UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS + 60;
+/**
+ * How long after its audit row a verifier can still accept a workflow token: its life, the skew
+ * a verifier allows past `exp`, and as much again for a verifier whose clock runs behind ours.
+ */
+const WORKFLOW_TOKEN_ACCEPTED_SECONDS =
+  UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS + 2 * TOKEN_CLOCK_SKEW_SECONDS;
 
 /** Whether a plain member may hold every one of these scopes; an unregistered scope has no rule. */
 function memberMayHold(scopes: readonly string[]): boolean {

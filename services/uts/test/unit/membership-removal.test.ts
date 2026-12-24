@@ -811,8 +811,8 @@ describe('syncMembershipRemoval', () => {
       query => query.table === 'workflow_grants' && query.text.includes('audit_events')
     );
     expect(lookup?.params).toEqual(expect.arrayContaining(['security_actor', ORG, SUBJECT]));
-    // 300 seconds of token life and 60 of verifier clock skew.
-    expect(lookup?.params).toContain(360);
+    // 300 seconds of token life, and 60 of verifier clock skew at each end.
+    expect(lookup?.params).toContain(420);
     const feedWrite = hoisted.queries.find(query => /'workflow_grant'::uts/i.test(query.text));
     expect(feedWrite?.params).toContainEqual(['wf-security']);
     // The revocation trigger looks the audit row up by the grant's own account.

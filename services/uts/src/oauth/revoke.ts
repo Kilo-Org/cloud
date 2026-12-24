@@ -17,7 +17,7 @@ import { grantIdOfFirstPartyRefreshToken, isRandomCredential, sha256 } from '../
 import { identifyClient } from './clients';
 import type { DpopNonceRead } from './dpop-nonce';
 import { failureResponse, oauthError, temporarilyUnavailable } from './errors';
-import { readForm } from './params';
+import { type Params, readForm } from './params';
 import {
   carriesClientAttestation,
   clientAttestationRefusal,
@@ -68,6 +68,18 @@ function tooManyRequests(retryAfterSeconds: number): Response {
 /** A compact JWS: three base64url parts, the header always starting `eyJ`. */
 const JWT_SHAPE = /^eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
 
+/** The one refresh credential the request names, or the refusal of a missing or access token. */
+function refreshCredentialOf(params: Params): string | Response {
+  const token = params.one('token');
+  if (token.status !== 'present') {
+    return oauthError('invalid_request', 400, 'token is required once');
+  }
+  if (JWT_SHAPE.test(token.value)) {
+    return oauthError('unsupported_token_type', 400, 'revoke the refresh token instead');
+  }
+  return token.value;
+}
+
 export async function handleRevoke(request: Request, deps: RevokeDeps): Promise<Response> {
   if (request.method !== 'POST') {
     return oauthError('invalid_request', 405, 'use POST', { Allow: 'POST' });
@@ -82,6 +94,7 @@ export async function handleRevoke(request: Request, deps: RevokeDeps): Promise<
     form.params.all('client_assertion').length > 0 ||
     form.params.all('client_assertion_type').length > 0;
 
+  const token = refreshCredentialOf(form.params);
   let resolvedClientId: string;
   let webAssertion: JtiUse | null = null;
   let assertionSlot: RefusalReservation | null = null;
@@ -90,11 +103,16 @@ export async function handleRevoke(request: Request, deps: RevokeDeps): Promise<
     if (authorization !== null || form.params.all('client_secret').length > 0) {
       return multipleClientAuthentication(authorization);
     }
+    // Nothing between the slot and the replay check may answer for another reason: releasing the
+    // slot there would hand a replayed assertion free signature checks, and keeping it would
+    // charge the web app for a malformed request.
+    if (token instanceof Response) return token;
+    const keys = await deps.web.keys();
     const slot = reserveRefusal(requestNetwork(request).clientIp, 'client_assertion');
     if (!slot.allowed) return tooManyRequests(slot.retryAfterSeconds);
     const auth = await authenticateWebClient(
       form.params,
-      await deps.web.keys(),
+      keys,
       deps.config.endpoints.issuer,
       Math.floor(Date.now() / 1000)
     );
@@ -121,16 +139,10 @@ export async function handleRevoke(request: Request, deps: RevokeDeps): Promise<
     resolvedClientId = clientId.value;
   }
 
-  const token = form.params.one('token');
-  if (token.status !== 'present') {
-    return oauthError('invalid_request', 400, 'token is required once');
-  }
-  if (JWT_SHAPE.test(token.value)) {
-    return oauthError('unsupported_token_type', 400, 'revoke the refresh token instead');
-  }
+  if (token instanceof Response) return token;
   const revoked = new Response(null, { status: 200, headers: { 'Cache-Control': 'no-store' } });
   const revocableShape =
-    grantIdOfFirstPartyRefreshToken(token.value) !== null || isRandomCredential(token.value);
+    grantIdOfFirstPartyRefreshToken(token) !== null || isRandomCredential(token);
   if (webAssertion === null) {
     const hasAttestation = carriesClientAttestation(request);
     if (!revocableShape && !hasAttestation) return revoked;
@@ -168,7 +180,7 @@ export async function handleRevoke(request: Request, deps: RevokeDeps): Promise<
       // attempt still leaves the token intact and records a denied audit row.
       const res = await grants.revoke({
         environment: deps.config.environment,
-        tokenHash: await sha256(token.value),
+        tokenHash: await sha256(token),
         clientId: resolvedClientId,
       });
       return { replayed: false as const, feedEntries: res.feedEntries };

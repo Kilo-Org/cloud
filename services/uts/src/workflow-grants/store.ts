@@ -1181,7 +1181,8 @@ export function identityStoreWorkflowGrants(
         return deny('grant_inactive');
       }
       if (bot !== null) {
-        // Web writes no local revocation when it removes a bot, so only its live answer says so.
+        // Web's removal event can arrive after the removal, so its live answer decides, and the
+        // version fence below refuses an answer read before an event UTS already applied.
         if (!membershipAdmits(botMembership)) return deny('membership_denied');
         const version = botMembership?.kind === 'ok' ? botMembership.authorityVersion : undefined;
         if (!(await reviewerBotLive(tx, bot, grant.createdAt, version)))

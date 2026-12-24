@@ -1063,17 +1063,17 @@ describe('stack proxy link', () => {
     }
   });
 
-  it('keeps a body-carrying slot held after an early upstream response until the upload stream finishes or cancels', async () => {
+  it('keeps a body-carrying slot held after an early 200 response until the upload stream finishes or cancels', async () => {
     const readers: Array<ReadableStreamDefaultReader<Uint8Array>> = [];
     const f = link({
       upstream: vi.fn(async (request: Request) => {
         const reader = request.body?.getReader();
         if (!reader) throw new Error('Expected streamed request body');
-        // Pull one chunk so the upload is actively streaming, then resolve early (e.g. 429) while
+        // Pull one chunk so the upload is actively streaming, then resolve early (200) while
         // the upload stream has not yet completed or cancelled.
         await reader.read();
         readers.push(reader);
-        return new Response('rate-limited', { status: 429 });
+        return new Response('streaming-ok', { status: 200 });
       }),
     });
     const [socket] = f.sockets;
@@ -1094,7 +1094,7 @@ describe('stack proxy link', () => {
         )
       );
       expect(earlyResponses.map(response => response.status)).toEqual(
-        Array(MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX).fill(429)
+        Array(MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX).fill(200)
       );
       expect(readers).toHaveLength(MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX);
 
@@ -1111,14 +1111,51 @@ describe('stack proxy link', () => {
         // drain remaining chunks
       }
       const afterDrain = await call(new AbortController().signal);
-      expect(afterDrain.status).toBe(429);
+      expect(afterDrain.status).toBe(200);
       expect(readers).toHaveLength(MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX + 1);
 
       // Cancelling an in-flight upload stream also frees its slot.
       await readers[1].cancel();
       const afterCancel = await call(new AbortController().signal);
-      expect(afterCancel.status).toBe(429);
+      expect(afterCancel.status).toBe(200);
       expect(readers).toHaveLength(MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX + 2);
+    } finally {
+      await Promise.allSettled(readers.map(reader => reader.cancel()));
+      lease.release();
+      await f.stop();
+    }
+  });
+
+  it('aborts the buffered upload stream and frees its slot immediately on an early error response', async () => {
+    const readers: Array<ReadableStreamDefaultReader<Uint8Array>> = [];
+    const f = link({
+      upstream: vi.fn(async (request: Request) => {
+        const reader = request.body?.getReader();
+        if (!reader) throw new Error('Expected streamed request body');
+        await reader.read();
+        readers.push(reader);
+        return new Response('rate-limited', { status: 429 });
+      }),
+    });
+    const [socket] = f.sockets;
+    await handshake(socket);
+    authorizeScm(socket, { kind: 'forward', headers: [] });
+    const lease = await f.stack.grants.acquire(
+      '10.0.1.20',
+      'api.github.com',
+      () => {},
+      new AbortController().signal
+    );
+    const call = (signal: AbortSignal) => lease.forwardScm(graphqlRequest(), signal);
+    try {
+      for (let index = 0; index < MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX + 1; index += 1) {
+        const response = await call(new AbortController().signal);
+        expect(response.status).toBe(429);
+      }
+      // Each aborted upload stream was closed cleanly so no buffered body remains retained.
+      for (const reader of readers) {
+        await expect(reader.read()).resolves.toEqual({ done: true, value: undefined });
+      }
     } finally {
       await Promise.allSettled(readers.map(reader => reader.cancel()));
       lease.release();

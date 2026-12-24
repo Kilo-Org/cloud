@@ -117,6 +117,10 @@ export function createTransparentHttpServer(input: {
           recordUpstreamFailure(error, signal, diagnostics, url.hostname, 'http');
         throw error;
       }
+      if (outbound.body !== null && !request.readableEnded) {
+        response.shouldKeepAlive = false;
+        response.once('finish', () => request.socket?.destroy());
+      }
       sendHttpResponse(upstream, response, signal);
     })().catch(error => {
       recordLeaseFailure(error, signal, diagnostics, url.hostname, 'http');

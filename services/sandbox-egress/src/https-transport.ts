@@ -80,16 +80,24 @@ function requestAtAddress(
     const headerDeadline = setTimeout(() => upstream.destroy(new Error('header deadline')), 15_000);
     upstream.setTimeout(120_000, () => upstream.destroy(new Error('idle deadline')));
     let requestBody: Readable | undefined;
+    let bodyErrorIgnored = false;
     const onBodyError = () => upstream.destroy(new Error('request body failed'));
-    const stopRequestBody = () => {
+    const ignoreBodyError = () => {};
+    // Unpipe and pause instead of destroying: `request.body` may wrap an IncomingMessage whose
+    // cancel destroys the client socket before the proxy can flush an error response back.
+    const pauseRequestBody = () => {
       if (!requestBody) return;
+      if (!bodyErrorIgnored) {
+        bodyErrorIgnored = true;
+        requestBody.on('error', ignoreBodyError);
+      }
       requestBody.removeListener('error', onBodyError);
       requestBody.unpipe(upstream);
-      if (!requestBody.destroyed) requestBody.destroy();
+      if (!requestBody.readableEnded) requestBody.pause();
     };
     upstream.once('error', () => {
       clearTimeout(headerDeadline);
-      stopRequestBody();
+      pauseRequestBody();
       reject(new EgressTransportError('connection_failed'));
     });
     upstream.once('response', incoming => {
@@ -98,7 +106,7 @@ function requestAtAddress(
         const status = incoming.statusCode ?? 502;
         const abortIncompleteUpload =
           status >= 400 && requestBody !== undefined && !upstream.writableFinished;
-        if (abortIncompleteUpload) stopRequestBody();
+        if (abortIncompleteUpload) pauseRequestBody();
         const responseHeaders = new Headers();
         for (let i = 0; i < incoming.rawHeaders.length; i += 2)
           responseHeaders.append(incoming.rawHeaders[i], incoming.rawHeaders[i + 1]);
@@ -133,7 +141,7 @@ function requestAtAddress(
     if (request.body) {
       requestBody = Readable.fromWeb(request.body as NodeReadableStream<Uint8Array>);
       requestBody.once('error', onBodyError);
-      upstream.once('close', stopRequestBody);
+      upstream.once('close', pauseRequestBody);
       requestBody.pipe(upstream);
     } else upstream.end();
   });

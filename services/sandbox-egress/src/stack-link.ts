@@ -289,6 +289,7 @@ async function discardUnreadBody(request: Request): Promise<void> {
 type TrackedBodyStream = {
   stream: ReadableStream<Uint8Array>;
   isInFlight: (request: Request) => boolean;
+  abort: () => void;
 };
 
 /**
@@ -297,25 +298,31 @@ type TrackedBodyStream = {
  * even if `input.upstream` resolves early on response headers while the upload is still in flight.
  */
 function trackedBodyStream(bytes: Uint8Array<ArrayBuffer>, onDone: () => void): TrackedBodyStream {
+  let remaining: Uint8Array<ArrayBuffer> | undefined = bytes;
   let offset = 0;
   let started = false;
   let finished = false;
+  let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
   const finish = () => {
     if (finished) return;
     finished = true;
+    remaining = undefined;
     onDone();
   };
   const stream = new ReadableStream<Uint8Array>(
     {
+      start(controller) {
+        streamController = controller;
+      },
       pull(controller) {
         started = true;
-        if (offset >= bytes.byteLength) {
+        if (!remaining || offset >= remaining.byteLength) {
           controller.close();
           finish();
           return;
         }
-        const end = Math.min(offset + INITIAL_BODY_BUFFER_BYTES, bytes.byteLength);
-        controller.enqueue(bytes.subarray(offset, end));
+        const end = Math.min(offset + INITIAL_BODY_BUFFER_BYTES, remaining.byteLength);
+        controller.enqueue(remaining.subarray(offset, end));
         offset = end;
       },
       cancel() {
@@ -329,6 +336,15 @@ function trackedBodyStream(bytes: Uint8Array<ArrayBuffer>, onDone: () => void): 
   return {
     stream,
     isInFlight: request => (started || request.body?.locked === true) && !finished,
+    abort() {
+      if (finished) return;
+      finish();
+      try {
+        streamController?.close();
+      } catch {
+        // Stream may already be closed or errored.
+      }
+    },
   };
 }
 
@@ -851,7 +867,12 @@ export function createStackLink(input: {
         signal,
       };
       upstreamRequest = new Request(target, options);
-      return await input.upstream(upstreamRequest);
+      const response = await input.upstream(upstreamRequest);
+      if (response.status >= 400) tracked?.abort();
+      return response;
+    } catch (error) {
+      tracked?.abort();
+      throw error;
     } finally {
       upstreamSettled = true;
       if (!tracked || !upstreamRequest || !tracked.isInFlight(upstreamRequest)) {

@@ -831,4 +831,69 @@ describe('network secrets at the stack proxy', () => {
       f.close();
     }
   });
+
+  it('delivers an early 413 response to the sandbox while its request upload is still open', async () => {
+    const f = fixture({ allowlist: ['api.example.com'] });
+    const material = await certificates.certificate('api.example.com');
+    const upstream = createHttpsServer(
+      { key: material.privateKey, cert: material.certificate },
+      (incoming, response) => {
+        incoming.once('data', () => {
+          response.writeHead(413, { 'content-type': 'text/plain' });
+          response.end('entity too large');
+        });
+      }
+    );
+    upstream.listen(0, '127.0.0.1');
+    await once(upstream, 'listening');
+    const upstreamAddress = upstream.address();
+    if (!upstreamAddress || typeof upstreamAddress === 'string')
+      throw new Error('Missing upstream address');
+    const send: HttpsRequestFactory = options =>
+      httpsRequest({
+        ...options,
+        hostname: '127.0.0.1',
+        port: upstreamAddress.port,
+        ca: certificates.authority,
+        checkServerIdentity: () => undefined,
+      });
+    const proxy = createTransparentTlsServer({
+      leases: f.leases,
+      resolve: async () => ['1.1.1.1'],
+      certificate: host => certificates.certificate(host),
+      send,
+    });
+    proxy.server.listen(0, '127.0.0.1');
+    await once(proxy.server, 'listening');
+    const listening = proxy.server.address();
+    if (!listening || typeof listening === 'string') throw new Error('Missing proxy address');
+    const socket = connectTls({
+      host: '127.0.0.1',
+      port: listening.port,
+      servername: 'api.example.com',
+      ca: certificates.authority,
+      checkServerIdentity: () => undefined,
+    });
+    socket.on('error', () => {});
+    try {
+      await once(socket, 'secureConnect');
+      // Send headers + partial body without terminating the chunked upload; the sandbox must still
+      // receive the full 413 error response rather than a reset socket.
+      socket.write(
+        'POST /v1/upload HTTP/1.1\r\nHost: api.example.com\r\nTransfer-Encoding: chunked\r\n\r\n' +
+          '5\r\nhello\r\n'
+      );
+      const chunks: Buffer[] = [];
+      for await (const chunk of socket) chunks.push(Buffer.from(chunk));
+      const raw = Buffer.concat(chunks).toString();
+      expect(raw).toMatch(/^HTTP\/1\.1 413/);
+      expect(raw.toLowerCase()).toContain('connection: close');
+      expect(raw).toContain('entity too large');
+    } finally {
+      socket.destroy();
+      proxy.close();
+      upstream.close();
+      f.leases.close();
+    }
+  });
 });

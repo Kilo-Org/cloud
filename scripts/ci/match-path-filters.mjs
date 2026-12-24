@@ -17,11 +17,19 @@ const FULL_WEB_TEST_PATTERNS = [
   'apps/web/tsconfig*.json',
   'apps/web/.env*',
   'apps/web/src/tests/setup/**',
-  // High-fanout shared web roots: --findRelatedTests can match 150-200 suites
-  // and run them all on a single shard (>550s); fan out across all 24 shards.
-  'apps/web/src/lib/**',
+  // Runtime-invisible DB migrations, partition provisioners, email templates, and
+  // ultra-high-fanout core hubs (>1,000 related suites) must run all 24 shards.
+  'apps/web/src/lib/kfactory/migrations/**',
+  'apps/web/src/lib/usage-partitions.ts',
+  'apps/web/src/lib/integrations/db/webhook-event-partitions.ts',
+  'apps/web/src/lib/env.ts',
   'packages/web-shared/package.json',
-  'packages/web-shared/src/**',
+  'packages/web-shared/src/emails/**',
+  'packages/web-shared/src/lib/drizzle.ts',
+  'packages/web-shared/src/lib/config.server.ts',
+  'packages/web-shared/src/lib/logger.ts',
+  'packages/web-shared/src/lib/redis.ts',
+  'packages/web-shared/src/lib/supabase*.ts',
   'packages/db/**',
   'packages/encryption/**',
   'packages/worker-utils/**',
@@ -36,6 +44,31 @@ const RELATED_WEB_ROOTS = [
   /^apps\/ai-gateway\/src\/.+\.(ts|tsx|js|jsx|mjs|cjs)$/,
 ];
 
+// Shared web roots where --findRelatedTests typically matches 50-400 suites:
+// 4 shards keeps per-shard work fast while cutting jobs/slot-seconds 6x vs 24 full shards.
+const SHARDED_RELATED_WEB_PATTERNS = ['apps/web/src/lib/**', 'packages/web-shared/src/**'];
+const SHARDED_RELATED_WEB_SHARDS = [1, 2, 3, 4];
+
+// Source-scanning guardrail tests read repository files via readdirSync/readFileSync
+// rather than static imports, so Jest --findRelatedTests cannot discover them from a
+// changed source file. Appending them explicitly guarantees they run in related-sharded mode.
+export const WEB_SOURCE_GUARD_TESTS = [
+  'apps/web/src/runtime-secrets.test.ts',
+  'apps/web/src/app/(app-shell)/app-shell/shell-boundary.test.ts',
+  'apps/web/src/app/(app-shell)/app-shell/shell-procedures.test.ts',
+  'apps/web/src/app/api/organizations/[id]/route.test.ts',
+  'apps/web/src/lib/cron-auth.test.ts',
+  'apps/web/src/lib/email-literal-guardrail.test.ts',
+  'apps/web/src/lib/spend-writer-audit.test.ts',
+  'apps/web/src/lib/auth/kilo-token-signing-boundary.test.ts',
+  'apps/web/src/middleware/withAuthenticatedAdminApiRoutes.test.ts',
+  'apps/web/src/routers/auto-routing-analytics-savings.test.ts',
+  'apps/web/src/routers/privileged-inventory.test.ts',
+  'apps/web/src/routers/admin/support-access-router.test.ts',
+  'apps/web/src/routers/trpc-parity-manifest.test.ts',
+  'packages/web-shared/src/lib/ai-gateway/providers/provider-api-key-header.test.ts',
+  'packages/web-shared/src/lib/auth/openai/config.test.ts',
+];
 const MAX_RELATED_FILES = 30;
 const FULL_WEB_SHARDS = Array.from({ length: 24 }, (_, index) => index + 1);
 
@@ -115,9 +148,17 @@ export function evaluateFilters({
     );
 
   if (!forceFullWeb && onlyWebSourcesChanged) {
-    outputs.web_test_mode = 'related';
-    outputs.web_test_shards = '[1]';
-    outputs.web_test_files = JSON.stringify(webSourceFiles);
+    const needsShardedRelated = webSourceFiles.some(file =>
+      SHARDED_RELATED_WEB_PATTERNS.some(pattern => matchesFilterPattern(file, pattern))
+    );
+    outputs.web_test_mode = needsShardedRelated ? 'related-sharded' : 'related';
+    outputs.web_test_shards = needsShardedRelated
+      ? JSON.stringify(SHARDED_RELATED_WEB_SHARDS)
+      : '[1]';
+    const selectedFiles = needsShardedRelated
+      ? [...new Set([...webSourceFiles, ...WEB_SOURCE_GUARD_TESTS])]
+      : webSourceFiles;
+    outputs.web_test_files = JSON.stringify(selectedFiles);
   } else {
     outputs.web_test_mode = 'full';
     outputs.web_test_shards = JSON.stringify(FULL_WEB_SHARDS);

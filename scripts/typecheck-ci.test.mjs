@@ -2379,7 +2379,14 @@ test('the UTS Postgres job installs the UTS closure and tests against its servic
   assert.deepEqual(job.strategy, {
     'fail-fast': false,
     matrix: {
-      suite: ['identity-store-1', 'identity-store-2', 'migration-gate', 'issuance-receipts'],
+      suite: [
+        'identity-store-1',
+        'identity-store-2',
+        'identity-store-3',
+        'identity-store-4',
+        'migration-gate',
+        'issuance-receipts',
+      ],
     },
   });
   const installs = job.steps.filter(step => /^pnpm\b.*\binstall\b/.test(step.run ?? ''));

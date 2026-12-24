@@ -79,6 +79,7 @@ import {
 import {
   createWorkerTrigger,
   getWorkerTrigger,
+  getOrgWorkerTriggerExecutionUserIds,
   updateWorkerTrigger,
   deleteWorkerTrigger,
   invokeWorkerScheduledTrigger,
@@ -92,8 +93,9 @@ import {
 
 const TRIGGER_WRITE_ROLES: readonly OrganizationRole[] = ORGANIZATION_SESSION_ACCESS_ROLES;
 
-// `list` reads the worker once per row to answer editability. The cap keeps a
-// large organization's list from turning one query into an unbounded burst.
+// `list` falls back to one worker read per row for workers without the batch
+// execution-identity endpoint. The cap keeps that fallback from turning one
+// query into an unbounded burst.
 const TRIGGER_EDITABILITY_CONCURRENCY = 4;
 
 export const WebhookTriggerCreateInput = z
@@ -537,6 +539,58 @@ async function resolveTriggerViewerRole(
   }
 }
 
+/**
+ * Resolve execution identities for organization trigger rows in one batched
+ * worker call, degrading worker failures to role-based editability. When an
+ * older worker lacks the batch endpoint, fall back to per-trigger reads with
+ * bounded concurrency during the rolling deploy.
+ */
+async function readOrganizationExecutionUserIds(
+  organizationId: string,
+  triggerIds: readonly string[]
+): Promise<Map<string, string | null>> {
+  if (triggerIds.length === 0) {
+    return new Map();
+  }
+
+  let batch: Awaited<ReturnType<typeof getOrgWorkerTriggerExecutionUserIds>>;
+  try {
+    batch = await getOrgWorkerTriggerExecutionUserIds(organizationId, triggerIds);
+  } catch (error) {
+    console.error('Worker batch request failed while reading list editability', {
+      organizationId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return new Map();
+  }
+
+  if (batch.supported) {
+    return batch.executionUserIds;
+  }
+
+  const limit = pLimit(TRIGGER_EDITABILITY_CONCURRENCY);
+  const entries = await Promise.all(
+    triggerIds.map(triggerId =>
+      limit(async () => {
+        try {
+          const workerResult = await getWorkerTrigger(undefined, organizationId, triggerId);
+          return [
+            triggerId,
+            workerResult.found === true ? (workerResult.config.executionUserId ?? null) : null,
+          ] as const;
+        } catch (error) {
+          console.error('Worker request failed while reading list editability', {
+            triggerId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return [triggerId, null] as const;
+        }
+      })
+    )
+  );
+  return new Map(entries);
+}
+
 async function getOrganizationTriggerExecutionUserId(
   organizationId: string,
   triggerId: string,
@@ -868,12 +922,14 @@ export const webhookTriggersRouter = createTRPCRouter({
    * `withEditability` also answers, per organization row, whether this viewer
    * may write it — the question `get` answers for one trigger. That answer
    * depends on the execution identity the worker holds for a run-as-creator
-   * trigger, so it costs one worker read per row, capped and isolated per row:
-   * a worker failure leaves that row at what the viewer's role alone allows
-   * rather than failing a list the database can serve. A surface that renders a
-   * write control per row asks for it and the web list, which does not, keeps
-   * its single database read. Without the flag an organization row reports
-   * `canEdit: null` (unknown), never a guessed `false`.
+   * trigger, so organization rows resolve identities in batched worker requests,
+   * with per-trigger failure isolation and a bounded per-trigger fallback for
+   * workers without the batch endpoint: a worker failure leaves that row at
+   * what the viewer's role alone allows rather than failing a list the database
+   * can serve. A surface that renders a write control per row asks for it and
+   * the web list, which does not, keeps its single database read. Without the
+   * flag an organization row reports `canEdit: null` (unknown), never a guessed
+   * `false`.
    */
   list: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.webhooksRead })
@@ -950,37 +1006,30 @@ export const webhookTriggersRouter = createTRPCRouter({
 
       const organizationId = input.organizationId;
       const readsEditability = organizationId !== undefined && input.withEditability === true;
-      const limit = pLimit(TRIGGER_EDITABILITY_CONCURRENCY);
-      const projectedRows: Promise<ProjectedTriggerListRow[]> = Promise.all(
-        rows.map(row =>
-          limit(async (): Promise<ProjectedTriggerListRow> => {
-            if (organizationId === undefined) {
-              return projectRow(row, true, null);
-            }
-            if (!readsEditability) {
-              return projectRow(row, null, null);
-            }
-            // The worker client throws on a transient error. That is one row's
-            // unknown execution identity, not a reason to fail a list the
-            // database can serve, so it degrades exactly like `found: 'error'`
-            // and keeps what the viewer's role alone allows.
-            let executionUserId: string | null = null;
-            try {
-              const workerResult = await getWorkerTrigger(undefined, organizationId, row.triggerId);
-              executionUserId =
-                workerResult.found === true ? (workerResult.config.executionUserId ?? null) : null;
-            } catch (error) {
-              console.error('Worker request failed while reading list editability', {
-                triggerId: row.triggerId,
-                error: error instanceof Error ? error.message : String(error),
-              });
-            }
-            const editability = triggerEditability(actorRole, executionUserId, userId);
-            return projectRow(row, editability.canEdit, editability.canEditReason);
-          })
-        )
+
+      if (organizationId === undefined) {
+        return rows.map(row => projectRow(row, true, null));
+      }
+      if (!readsEditability) {
+        return rows.map(row => projectRow(row, null, null));
+      }
+
+      // KiloClaw Chat triggers cannot carry a creator execution identity, so
+      // only the remaining rows need a worker lookup.
+      const lookupTriggerIds = rows
+        .filter(row => row.targetType !== 'kiloclaw_chat')
+        .map(row => row.triggerId);
+      const executionUserIds = await readOrganizationExecutionUserIds(
+        organizationId,
+        lookupTriggerIds
       );
-      return projectedRows;
+
+      return rows.map(row => {
+        const executionUserId =
+          row.targetType === 'kiloclaw_chat' ? null : (executionUserIds.get(row.triggerId) ?? null);
+        const editability = triggerEditability(actorRole, executionUserId, userId);
+        return projectRow(row, editability.canEdit, editability.canEditReason);
+      });
     }),
 
   /**

@@ -34,6 +34,20 @@ const writableSandboxAllocationSchema = sandboxAllocationSchema.refine(
 
 const webhookSecretTooShort = `Webhook auth secret must be at least ${MIN_WEBHOOK_SECRET_LENGTH} characters`;
 
+const MAX_EXECUTION_IDENTITY_BATCH = 100;
+const EXECUTION_IDENTITY_CONCURRENCY = 8;
+
+const TriggerExecutionIdentitiesInput = z.object({
+  triggerIds: z
+    .array(
+      z
+        .string()
+        .min(1)
+        .refine(id => !id.includes('/'), 'Trigger ID must not contain "/"')
+    )
+    .max(MAX_EXECUTION_IDENTITY_BATCH),
+});
+
 const api = new Hono<HonoContext>();
 
 api.use('*', internalApiMiddleware);
@@ -139,6 +153,47 @@ api.delete('/triggers/org/:orgId/:triggerId', async c => {
   const namespace = `org/${orgId}`;
 
   return handleDeleteTrigger(c, namespace, triggerId);
+});
+
+api.post('/org/:orgId/triggers/execution-identities', async c => {
+  const { orgId } = c.req.param();
+  const namespace = `org/${orgId}`;
+  let body: unknown;
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json(resError('Invalid JSON body'), 400);
+  }
+
+  const parsed = TriggerExecutionIdentitiesInput.safeParse(body);
+  if (!parsed.success) {
+    return c.json(resError(parsed.error.message), 400);
+  }
+
+  const triggerIds = [...new Set(parsed.data.triggerIds)];
+  const entries: Array<readonly [string, string | null]> = [];
+  for (let i = 0; i < triggerIds.length; i += EXECUTION_IDENTITY_CONCURRENCY) {
+    const chunk = triggerIds.slice(i, i + EXECUTION_IDENTITY_CONCURRENCY);
+    const results = await Promise.all(
+      chunk.map(async triggerId => {
+        const doKey = buildDOKey(namespace, triggerId);
+        try {
+          const executionUserId = await triggerStub(c, doKey).getExecutionUserId();
+          return [triggerId, executionUserId ?? null] as const;
+        } catch (error) {
+          logger.error('Failed to read trigger execution identity', {
+            namespace,
+            triggerId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return [triggerId, null] as const;
+        }
+      })
+    );
+    entries.push(...results);
+  }
+
+  return c.json(resSuccess({ executionUserIds: Object.fromEntries(entries) }));
 });
 
 type RouteContext = Context<HonoContext>;

@@ -15,6 +15,7 @@ import { parseInternalServiceUrl } from '@kilocode/web-shared/lib/internal-servi
 import { encodeUserIdForPath } from '@kilocode/worker-utils/user-id-encoding';
 import type { SandboxAllocation } from '@kilocode/worker-utils/sandbox-allocation';
 import { TRPCError } from '@trpc/server';
+import pLimit from 'p-limit';
 import * as z from 'zod';
 import {
   CONTROL_PLANE_UPSTREAM_BUDGET_MS,
@@ -309,12 +310,22 @@ async function workerFetch<T>(
     { budgetMs: remainingBudgetMs() }
   );
 
-  const body = await readJsonWithinBudget<{ success?: boolean; data?: T; error?: string }>(
-    response,
-    remainingBudgetMs(),
-    budgetMs,
-    signal
-  );
+  let body: { success?: boolean; data?: T; error?: string };
+  try {
+    body = await readJsonWithinBudget<{ success?: boolean; data?: T; error?: string }>(
+      response,
+      remainingBudgetMs(),
+      budgetMs,
+      signal
+    );
+  } catch (error) {
+    // An error answer from an older worker (e.g. a plain-text 404 for an
+    // unknown route) is still a response, not a transport failure.
+    if (response.ok || !(error instanceof SyntaxError)) {
+      throw error;
+    }
+    body = {};
+  }
 
   if (!response.ok) {
     console.error('Webhook agent worker request failed', {
@@ -414,6 +425,75 @@ export async function getWorkerTrigger(
   }
 
   return { found: true, config };
+}
+
+const EXECUTION_IDENTITY_BATCH_SIZE = 100;
+const EXECUTION_IDENTITY_CHUNK_CONCURRENCY = 4;
+
+const executionIdentitiesResponseSchema = z.object({
+  executionUserIds: z.record(z.string(), z.string().nullable()),
+});
+
+export type OrgWorkerTriggerExecutionUserIdsResult =
+  | { supported: true; executionUserIds: Map<string, string | null> }
+  | { supported: false };
+
+/**
+ * Read execution identities for many organization triggers in batched worker
+ * requests. Returns `{ supported: false }` when the worker predates the batch
+ * endpoint (404) so the caller can fall back to per-trigger reads.
+ */
+export async function getOrgWorkerTriggerExecutionUserIds(
+  organizationId: string,
+  triggerIds: readonly string[],
+  options?: WorkerRequestOptions
+): Promise<OrgWorkerTriggerExecutionUserIdsResult> {
+  const uniqueTriggerIds = [...new Set(triggerIds)];
+  const executionUserIds = new Map<string, string | null>();
+  if (uniqueTriggerIds.length === 0) {
+    return { supported: true, executionUserIds };
+  }
+
+  const path = `/api/org/${organizationId}/triggers/execution-identities`;
+  const chunks: string[][] = [];
+  for (let i = 0; i < uniqueTriggerIds.length; i += EXECUTION_IDENTITY_BATCH_SIZE) {
+    chunks.push(uniqueTriggerIds.slice(i, i + EXECUTION_IDENTITY_BATCH_SIZE));
+  }
+
+  const limit = pLimit(EXECUTION_IDENTITY_CHUNK_CONCURRENCY);
+  const chunkResults = await Promise.all(
+    chunks.map(chunk =>
+      limit(async () => {
+        const result = await workerFetch<unknown>(
+          path,
+          { method: 'POST', body: JSON.stringify({ triggerIds: chunk }) },
+          options
+        );
+        if (!result.success) {
+          if (result.status === 404) {
+            return { supported: false as const };
+          }
+          throw new Error(result.error);
+        }
+        const parsed = executionIdentitiesResponseSchema.safeParse(result.data);
+        if (!parsed.success) {
+          console.error('Webhook agent worker returned invalid trigger execution identities');
+          throw new Error('Invalid trigger execution identity response');
+        }
+        return { supported: true as const, entries: parsed.data.executionUserIds };
+      })
+    )
+  );
+
+  for (const result of chunkResults) {
+    if (!result.supported) {
+      return { supported: false };
+    }
+    for (const [triggerId, executionUserId] of Object.entries(result.entries)) {
+      executionUserIds.set(triggerId, executionUserId);
+    }
+  }
+  return { supported: true, executionUserIds };
 }
 
 export async function updateWorkerTrigger(

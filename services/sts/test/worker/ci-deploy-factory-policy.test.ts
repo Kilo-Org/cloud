@@ -316,6 +316,6 @@ describe('shipped factory worker-binding policies', () => {
     ).toEqual({ ok: true });
     expect(
       checkProductionWriteTarget(policyIndex.forEnvironment('production'), '/shared', name)
-    ).toMatchObject({ ok: false });
+    ).toEqual({ ok: false, reason: 'undeclared_in_production_policy' });
   });
 });

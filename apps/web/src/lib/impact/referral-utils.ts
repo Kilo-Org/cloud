@@ -1,4 +1,8 @@
-import { ImpactAdvocateProgramKey, ImpactReferralProduct } from '@kilocode/db/schema-types';
+import {
+  getImpactAdvocateProgramKeyForProduct,
+  ImpactReferralProduct,
+  type ImpactAdvocateProgramKey,
+} from '@kilocode/db/schema-types';
 import {
   IMPACT_AFFILIATE_QUERY_PARAMS,
   IMPACT_REFERRAL_QUERY_PARAMS,
@@ -100,9 +104,10 @@ function resolveImpactReferralTouchScope(url: URL): {
   programKey: ImpactAdvocateProgramKey;
 } | null {
   if (!urlTargetsKiloPass(url)) return null;
+  const product = ImpactReferralProduct.KiloPass;
   return {
-    product: ImpactReferralProduct.KiloPass,
-    programKey: ImpactAdvocateProgramKey.KiloPass,
+    product,
+    programKey: getImpactAdvocateProgramKeyForProduct(product),
   };
 }
 

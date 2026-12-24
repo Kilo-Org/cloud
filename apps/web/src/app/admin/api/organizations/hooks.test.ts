@@ -42,6 +42,7 @@ jest.mock('@/lib/trpc/utils', () => {
     useTRPC: () => ({
       organizations: {
         pathKey: () => [['organizations']],
+        update: proc(['organizations', 'update']),
         withMembers: proc(['organizations', 'withMembers']),
         updateSeatsRequired: proc(['organizations', 'updateSeatsRequired']),
         updatePlan: proc(['organizations', 'updatePlan']),
@@ -83,6 +84,9 @@ jest.mock('@/lib/trpc/utils', () => {
           addExistingOrgToOss: proc(['admin', 'ossSponsorship', 'addExistingOrgToOss']),
           listOssSponsorships: proc(['admin', 'ossSponsorship', 'listOssSponsorships']),
         },
+      },
+      githubApps: {
+        listOrganizationInstallations: proc(['githubApps', 'listOrganizationInstallations']),
       },
       usageAnalytics: { pathKey: () => [['usageAnalytics']] },
     }),
@@ -208,6 +212,10 @@ const adminListQueryKey = [
 ];
 const organizationMembersQueryKey = [
   ['organizations', 'withMembers'],
+  { input: { organizationId: 'org-1' }, type: 'query' },
+];
+const organizationGitHubInstallationsQueryKey = [
+  ['githubApps', 'listOrganizationInstallations'],
   { input: { organizationId: 'org-1' }, type: 'query' },
 ];
 const otherOrganizationMembersQueryKey = [
@@ -458,12 +466,35 @@ describe('admin organization mutation cache invalidation', () => {
     seedQuery(usageAnalyticsQueryKey);
     const mutation = readMutationOptions(useHook);
 
-    mutation.onSuccess?.();
+    mutation.onSuccess?.(undefined, { organizationId: 'org-1' });
 
     expect(invalidatedKeys()).toContainEqual([['organizations']]);
     expectQueryInvalidated(organizationScopedQueryKey);
     expectQueryInvalidated(adminListQueryKey);
     expectQueryNotInvalidated(usageAnalyticsQueryKey);
+    expectNoLegacyOrganizationKeys();
+  });
+
+  it.each([
+    {
+      name: 'renaming an organization',
+      useHook: () => organizationHooks.useUpdateOrganizationName(),
+    },
+    {
+      name: 'updating GitHub egress',
+      useHook: () => organizationHooks.useUpdateGitHubEgressEnabled(),
+    },
+  ])('refreshes the organization GitHub installation summary after $name', ({ useHook }) => {
+    seedQuery(organizationGitHubInstallationsQueryKey);
+    const mutation = readMutationOptions(useHook);
+
+    mutation.onSuccess?.(undefined, { organizationId: 'org-1' });
+
+    expect(invalidatedKeys()).toContainEqual([
+      ['githubApps', 'listOrganizationInstallations'],
+      { input: { organizationId: 'org-1' }, type: 'query' },
+    ]);
+    expectQueryInvalidated(organizationGitHubInstallationsQueryKey);
     expectNoLegacyOrganizationKeys();
   });
 });

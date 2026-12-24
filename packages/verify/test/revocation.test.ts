@@ -1254,7 +1254,7 @@ describe('a cancelled request', () => {
 
 describe('organization membership revocation cutoff', () => {
   it('revokes org-scoped tokens carrying a live personal sid without revoking personal or other-org tokens', async () => {
-    const orgO = '11111111-1111-4111-8111-111111111111';
+    const orgO = '11111111-1111-4111-8111-11111111111a';
     const orgP = '22222222-2222-4222-8222-222222222222';
     const personalSid = '33333333-3333-4333-8333-333333333333';
     const issuedAt = nowSeconds();

@@ -44,6 +44,8 @@ vi.mock('../uts-socket-revocation.js', async importOriginal => {
   };
 });
 
+import { orgMembershipRevocationKey } from '@kilocode/uts-contracts';
+import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
 import type { Env } from '../types.js';
 import { PREVIEW_REQUEST_TOO_LARGE_TEXT } from './failures.js';
 import {
@@ -1020,5 +1022,77 @@ describe('PreviewTunnel browser liveness alarms', () => {
     deferredB.resolve('live');
     await expect(checkA).resolves.toBe('revoked');
     await expect(checkB).resolves.toBe('live');
+  });
+
+  it('closes only the removed org preview socket when its membership cutoff is published', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(ALARM_BASE);
+    const org = '11111111-1111-4111-8111-11111111111a';
+    const issuedAt = Math.floor(ALARM_BASE / 1000);
+    const fixture = await createUtsFixture();
+    const actual = await vi.importActual<typeof UtsSocketRevocation>('../uts-socket-revocation.js');
+    const feedEnv = { ENVIRONMENT: 'development', UTS_FEED: fixture.feed } as unknown as Env;
+    const check: typeof actual.checkUtsSocketRevocation = (_env, waitUntil, record) =>
+      actual.checkUtsSocketRevocation(feedEnv, waitUntil, record);
+    utsSpies.check.mockImplementation(check);
+    const accepted: FakeSocket[] = [];
+    vi.stubGlobal(
+      'WebSocketPair',
+      class {
+        readonly 0 = new FakeSocket([]);
+        readonly 1 = new FakeSocket([]);
+        constructor() {
+          accepted.push(this[1]);
+        }
+      }
+    );
+    vi.stubGlobal(
+      'Response',
+      class {
+        readonly status: number;
+        constructor(_body: unknown, init?: { status?: number }) {
+          this.status = init?.status ?? 200;
+        }
+      }
+    );
+    const { instance, tunnel } = setupWithBrowsers([]);
+    const openBrowser = async (parentOrg?: string): Promise<FakeSocket> => {
+      tunnel.sent.length = 0;
+      const headers = new Headers({
+        'x-kilo-preview-port': '3000',
+        'x-kilo-preview-allocation': 'alloc_test',
+        Upgrade: 'websocket',
+        Connection: 'Upgrade',
+      });
+      setPreviewParentMarkers(headers, {
+        sub: 'user_1',
+        sid: UTS_SID_ONE,
+        issuedAt,
+        org: parentOrg,
+      });
+      const pending = instance.fetch(new Request('https://preview.test/api', { headers }));
+      await waitFor(() => tunnel.sent.length > 0);
+      const stream = openStreamId(tunnel);
+      await instance.webSocketMessage(
+        tunnel as unknown as WebSocket,
+        encodePreviewTunnelFrame({ type: 'ws_accept', stream, protocol: '' }).buffer as ArrayBuffer
+      );
+      expect((await pending).status).toBe(101);
+      return accepted[accepted.length - 1];
+    };
+    const orgBrowser = await openBrowser(org);
+    const personalBrowser = await openBrowser();
+    const orgClose = vi.spyOn(orgBrowser, 'close');
+    const personalClose = vi.spyOn(personalBrowser, 'close');
+
+    await fixture.setRevokedBefore({
+      [await orgMembershipRevocationKey('user_1', org)]: issuedAt,
+    });
+    vi.setSystemTime(ALARM_BASE + UTS_SOCKET_RECHECK_INTERVAL_MS);
+    await instance.alarm();
+
+    expect(orgClose).toHaveBeenCalledWith(1008, 'Session revoked');
+    expect(personalClose).not.toHaveBeenCalled();
+    expect(personalBrowser.readyState).toBe(FakeSocket.OPEN);
   });
 });

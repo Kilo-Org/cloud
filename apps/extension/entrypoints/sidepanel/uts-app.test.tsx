@@ -306,7 +306,11 @@ describe('UTS panel account lifecycle', () => {
 
     state.channel?.dispatchEvent(new Event('message'));
 
-    expect(await screen.findByRole('heading', { name: 'Switching Kilo accounts' })).toBeTruthy();
+    const status = await screen.findByRole('status');
+    expect(status.textContent).toContain('Switching Kilo accounts');
+    expect(status.textContent).toContain("Removing the previous account's data before switching.");
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
     expect(screen.queryByText('signed in as synthetic@example.test')).toBeNull();
     settled.resolve();
     expect(await screen.findByText('signed in as other@example.test')).toBeTruthy();
@@ -319,7 +323,8 @@ describe('UTS panel account lifecycle', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
 
-    expect(await screen.findByRole('heading', { name: 'Signing out of Kilo' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Retry' })).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toContain('Signing out of Kilo');
     expect(state.signOutUts).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     await screen.findByRole('button', { name: 'Sign in' });
@@ -360,7 +365,7 @@ describe('UTS panel account lifecycle', () => {
     await screen.findByText('signed in as synthetic@example.test');
     state.clearAccountScopedState.mockRejectedValueOnce(new Error('storage unavailable'));
     fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
-    await screen.findByRole('heading', { name: 'Signing out of Kilo' });
+    await screen.findByRole('button', { name: 'Retry' });
 
     expect(JSON.parse(String(state.storageValues.get('local:kiloAccountCleanup')))).toStrictEqual({
       grant: GRANT_1,
@@ -389,22 +394,26 @@ describe('UTS panel account lifecycle', () => {
     expect(screen.queryByText('signed in as synthetic@example.test')).toBeNull();
   });
 
-  it('runs one cleanup and one revocation when Retry is pressed during a cleanup', async () => {
+  it('hides Retry during an in-progress cleanup and ignores concurrent session changes', async () => {
     const settled = Promise.withResolvers<void>();
     renderApp();
     await screen.findByText('signed in as synthetic@example.test');
-    state.clearAccountScopedState.mockReturnValue(settled.promise);
-
+    state.clearAccountScopedState.mockRejectedValueOnce(new Error('storage unavailable'));
     fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
-    await screen.findByRole('heading', { name: 'Signing out of Kilo' });
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    const retry = await screen.findByRole('button', { name: 'Retry' });
+
+    state.clearAccountScopedState.mockReturnValueOnce(settled.promise);
+    fireEvent.click(retry);
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    });
+    state.channel?.dispatchEvent(new Event('message'));
 
     settled.resolve();
     await screen.findByRole('button', { name: 'Sign in' });
     const cleanups = state.clearAccountScopedState.mock.calls.length;
     const revocations = state.signOutUts.mock.calls.length;
-    expect(cleanups).toBe(1);
+    expect(cleanups).toBe(2);
     expect(revocations).toBe(1);
   });
 
@@ -446,7 +455,8 @@ describe('UTS panel account lifecycle', () => {
 
     renderApp();
 
-    expect(await screen.findByRole('heading', { name: 'Switching Kilo accounts' })).toBeTruthy();
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('Switching Kilo accounts');
     expect(screen.queryByText('signed in as synthetic@example.test')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
 
@@ -461,7 +471,8 @@ describe('UTS panel account lifecycle', () => {
     state.failingRemovals.add('local:kiloAccountCleanup');
     renderApp();
 
-    expect(await screen.findByRole('heading', { name: 'Switching Kilo accounts' })).toBeTruthy();
+    expect(await screen.findByRole('alert')).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toContain('Switching Kilo accounts');
     expect(screen.queryByText('signed in as synthetic@example.test')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(await screen.findByText('signed in as synthetic@example.test')).toBeTruthy();
@@ -716,8 +727,29 @@ describe('UTS panel account lifecycle', () => {
     expect(signIn.className).toContain('text-brand-primary-foreground');
     expect(signIn.className).toContain('hover:bg-brand-primary-hover');
     expect(signIn.className).toContain('min-h-11');
-    expect(screen.queryByRole('status')).toBeNull();
+    const status = screen.getByRole('status');
+    expect(status.textContent).toContain('Sign in to Kilo');
+    expect(status.getAttribute('aria-live')).toBe('polite');
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('keeps one persistent live region from the resting card through authorizing', async () => {
+    state.session = { kind: 'signedOut' };
+    state.stored = undefined;
+    renderApp();
+
+    await screen.findByRole('heading', { name: 'Sign in to Kilo' });
+    const status = screen.getByRole('status');
+    const pendingSignIn = Promise.withResolvers<unknown>();
+    state.session = pendingSignIn.promise;
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+
+    const authorizing = await screen.findByRole('status');
+    expect(authorizing).toBe(status);
+    expect(authorizing.textContent).toContain('Complete sign in');
+    expect(authorizing.textContent).toContain('Continue in the browser sign-in window.');
+    pendingSignIn.resolve({ kind: 'signedOut' });
+    expect(await screen.findByRole('button', { name: 'Sign in' })).toBeTruthy();
   });
 
   it('announces checking and authorizing states as status with a reduced-motion-safe spinner', async () => {

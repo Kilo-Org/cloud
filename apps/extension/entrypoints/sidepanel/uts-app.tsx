@@ -47,7 +47,18 @@ import { useAnalyticsIdentity } from './use-analytics-identity';
 import type { SignInSource } from './use-analytics-identity';
 
 type Operation = 'authorizing' | 'checking';
-type ViewState = AccountState | { kind: Operation } | { kind: 'signingOut' };
+type ConfirmedAccountState = Exclude<AccountState, { kind: 'cleaning' }>;
+interface CleaningState {
+  readonly failed: boolean;
+  readonly intent: CleanupIntent;
+  readonly kind: 'cleaning';
+  readonly retry: ConfirmedAccountState | null;
+}
+type ViewState =
+  | ConfirmedAccountState
+  | CleaningState
+  | { kind: Operation }
+  | { kind: 'signingOut' };
 
 function failureText(reason: string): string {
   switch (reason) {
@@ -99,7 +110,7 @@ async function operate(
 const grantOf = (status: UtsSessionStatus): AccountGrant | null =>
   status.kind === 'signedIn' ? { grantId: status.grantId, subject: status.subject } : null;
 
-const endedState = (status: UtsSessionStatus): AccountState => {
+const endedState = (status: UtsSessionStatus): ConfirmedAccountState => {
   switch (status.kind) {
     case 'signedOut': {
       return {
@@ -138,7 +149,9 @@ const readPendingIntent = async (): Promise<CleanupIntent | null | 'unreadable'>
   }
 };
 
-const signedInState = (status: Extract<UtsSessionStatus, { kind: 'signedIn' }>): AccountState => ({
+const signedInState = (
+  status: Extract<UtsSessionStatus, { kind: 'signedIn' }>
+): ConfirmedAccountState => ({
   email: status.email,
   grant: { grantId: status.grantId, subject: status.subject },
   kind: 'signedIn',
@@ -248,11 +261,22 @@ function phaseContent({
       };
     }
     case 'cleaning': {
+      const heading = cleaningHeading(state.intent.reason);
+      if (!state.failed) {
+        return {
+          detail:
+            state.intent.reason === 'switch'
+              ? "Removing the previous account's data before switching."
+              : 'Finishing sign-out on this device.',
+          heading,
+          tone: 'loading',
+        };
+      }
       return {
         action: <ActionButton onClick={retryCleanup}>Retry</ActionButton>,
         detail:
           "Kilo could not remove the previous account's data yet. Nothing is shown until it is removed.",
-        heading: cleaningHeading(state.intent.reason),
+        heading,
         tone: 'error',
       };
     }
@@ -403,14 +427,23 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
    * stored grant non-active.
    */
   const runBarrier = useCallback(
-    async (intent: CleanupIntent, next: AccountState | null): Promise<boolean> => {
+    async (intent: CleanupIntent, next: ConfirmedAccountState | null): Promise<boolean> => {
       const stored = await readPendingIntent();
       if (stored === 'unreadable') {
         update({ action: 'resume', canSignOut: false, grant: null, kind: 'unavailable' });
         return false;
       }
       const active = stored ?? intent;
-      update({ intent: active, kind: 'cleaning', retry: next });
+      const cleaning: CleaningState = {
+        failed: false,
+        intent: active,
+        kind: 'cleaning',
+        retry: next,
+      };
+      update(cleaning);
+      const failCleaning = (): void => {
+        update({ ...cleaning, failed: true });
+      };
       setAccountScope(null);
       try {
         await markCleanup(storage, active);
@@ -426,7 +459,8 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
         await retireUtsOrgSessions(target, active.subject ?? null);
         await Promise.resolve(storage.removeItem(ACCOUNT_OWNER_KEY));
       } catch {
-        /* The cleaning state stays; Retry resumes the same intent and nothing may mount. */
+        /* The failed cleaning state stays; Retry resumes the same intent and nothing may mount. */
+        failCleaning();
         return false;
       }
       /* Remote organization retirement is best effort: a failed revoke never blocks local sign-out. */
@@ -440,6 +474,7 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
         try {
           await clearCleanupMarker(storage);
         } catch {
+          failCleaning();
           return false;
         }
         /* Remote organization retirement starts once the stores lock is released. */
@@ -460,6 +495,7 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
           await claimGrant(storage, next.grant);
         }
       } catch {
+        failCleaning();
         return false;
       }
       /* Remote organization retirement starts once the stores lock is released. */
@@ -717,7 +753,7 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
           );
           return;
         }
-        update(status as AccountState);
+        update(endedState(status));
       });
     },
     [runBarrier, target, update, withStoresLock]
@@ -945,12 +981,12 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
     signOut,
     state,
   });
-  let feedbackRole: 'alert' | 'status' | undefined = undefined;
-  if (tone === 'loading') {
-    feedbackRole = 'status';
-  } else if (tone === 'error') {
-    feedbackRole = 'alert';
-  }
+  /*
+   * One persistent live region is mounted for every phase: screen readers announce content
+   * changes reliably only when the region already exists before that change.
+   */
+  const feedbackRole = tone === 'error' ? 'alert' : 'status';
+  const feedbackLive = tone === 'error' ? 'assertive' : 'polite';
   return (
     <Shell>
       <ShellHeader>
@@ -962,7 +998,12 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
           className="m-auto w-full max-w-sm rounded-xl border border-border bg-surface-raised p-6"
         >
           <div className="flex flex-col gap-4">
-            <div className="flex flex-col gap-2" role={feedbackRole}>
+            <div
+              aria-atomic="true"
+              aria-live={feedbackLive}
+              className="flex flex-col gap-2"
+              role={feedbackRole}
+            >
               <div className="flex items-center gap-2.5">
                 <PhaseIcon tone={tone} />
                 <h1 className="type-heading text-foreground" id="uts-onboarding-heading">

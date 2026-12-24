@@ -30,18 +30,17 @@ import {
   withoutUnshownValues,
 } from '@/lib/byok/credential-fields';
 import { type KeySaveFailure, refusedKeyMessage } from '@/lib/byok/key-refusal';
+import { providerKeyName } from '@/lib/byok/provider-key-name';
+import { providerKeyNewRoute, type ProviderKeyNewRoute } from '@/lib/byok/provider-key-new-route';
 import {
-  providerKeyNewParams,
   providerKeyPermissions,
   providerKeyScope,
   providerKeyScopeInput,
   providerKeysHref,
 } from '@/lib/byok/provider-key-scope';
-import { providerKeyName } from '@/lib/byok/provider-key-name';
 import { useOrgBoundary } from '@/lib/hooks/use-organization-queries';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
-import { normalizeOrgQueryParam } from '@/lib/org-deep-link';
 import { PROFILE_TAB_HREF } from '@/lib/profile-navigation';
 import { useTRPC } from '@/lib/trpc';
 
@@ -55,15 +54,18 @@ const NO_FIELD_ERRORS: Partial<Record<CredentialFieldId, string>> = {};
 
 /** One provider's credential form; the value lives in a ref, is sent once and is unreadable after saving. */
 export function ProviderKeyNewScreen() {
+  // Warm navigation updates search params without unmounting the screen. Keying
+  // the content on the parsed target remounts it so the previous target's
+  // plaintext refs, uncontrolled inputs and in-flight save are dropped.
+  const { route, routeKey } = providerKeyNewRoute(useLocalSearchParams());
+  return <ProviderKeyNewScreenContent key={routeKey} route={route} />;
+}
+
+function ProviderKeyNewScreenContent({ route }: { readonly route: ProviderKeyNewRoute }) {
   const { t } = useTranslation();
   const trpc = useTRPC();
   const router = useRouter();
   const queryClient = useQueryClient();
-  const params = useLocalSearchParams();
-  // A repeated `?org=` arrives as an array; every other org route takes its
-  // first value rather than failing the parse this screen answers with.
-  const normalizedOrg = normalizeOrgQueryParam(params.org);
-  const parsedParam = providerKeyNewParams.safeParse({ ...params, org: normalizedOrg });
   const keyRef = useRef('');
   const valuesRef = useRef<CredentialDraft>({});
   const mappingsRef = useRef(new Map<number, Partial<ModelMapping>>());
@@ -71,9 +73,9 @@ export function ProviderKeyNewScreen() {
   const [fieldErrors, setFieldErrors] =
     useState<Partial<Record<CredentialFieldId, string>>>(NO_FIELD_ERRORS);
   const save = useSurfaceFeedback<KeySaveFailure>();
-  const scope = providerKeyScope(parsedParam.success ? parsedParam.data.org : undefined);
+  const scope = providerKeyScope(route.success ? route.data.org : undefined);
   const scopeInput = providerKeyScopeInput(scope);
-  const keyId = parsedParam.success ? parsedParam.data.id : undefined;
+  const keyId = route.success ? route.data.id : undefined;
   const { role, org, isResolving } = useOrgBoundary(
     scope.kind === 'organization' ? scope.organizationId : undefined
   );
@@ -145,8 +147,8 @@ export function ProviderKeyNewScreen() {
     );
   }
 
-  const provider: ProviderOption | undefined = parsedParam.success
-    ? providers.data.find(row => row.id === parsedParam.data.provider)
+  const provider: ProviderOption | undefined = route.success
+    ? providers.data.find(row => row.id === route.data.provider)
     : undefined;
   if (!provider) {
     return <InvalidRouteState backTo={backHref} />;

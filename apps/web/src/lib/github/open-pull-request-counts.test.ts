@@ -1441,6 +1441,56 @@ describe('multi-repo aggregation', () => {
   });
 });
 
+describe('open pull request read bounds', () => {
+  it('stops at the page cap and reports a truncated count', async () => {
+    let pages = 0;
+    const fetchMock = jest.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      if (String(input).includes('/orgs/Kilo-Org/members')) return emptyOrgMembersResponse();
+      pages += 1;
+      return mockGithubJsonResponse(
+        Array.from({ length: 100 }, (_, index) => externalOpenPr(pages * 100 + index))
+      );
+    });
+
+    try {
+      const { getKilocodeRepoOpenPullRequestCounts, MAX_OPEN_PULL_REQUEST_PAGES } =
+        await importModule();
+      const counts = await getKilocodeRepoOpenPullRequestCounts({ ttlMs: 0 });
+
+      expect(pages).toBe(MAX_OPEN_PULL_REQUEST_PAGES);
+      expect(counts).toMatchObject({
+        truncated: true,
+        totalOpenPullRequests: MAX_OPEN_PULL_REQUEST_PAGES * 100,
+      });
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
+  it('refuses a response past the byte cap without buffering it', async () => {
+    const chunk = new Uint8Array(1024 * 1024);
+    const cancel = jest.fn();
+    const fetchMock = jest.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(
+        new ReadableStream<Uint8Array>({
+          pull: controller => controller.enqueue(chunk),
+          cancel,
+        })
+      )
+    );
+
+    try {
+      const { getKilocodeRepoOpenPullRequestCounts } = await importModule();
+      await expect(getKilocodeRepoOpenPullRequestCounts({ ttlMs: 0 })).rejects.toThrow(
+        'GitHub list pulls returned an oversized response'
+      );
+      expect(cancel).toHaveBeenCalledTimes(1);
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+});
+
 function externalOpenPr(number: number) {
   return {
     number,

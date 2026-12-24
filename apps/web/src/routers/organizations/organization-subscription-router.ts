@@ -337,6 +337,13 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
           message: 'Manage the seat subscription through the parent organization.',
         });
       }
+      const { used } = await getOrganizationSeatUsage(organizationId);
+      if (used > seats) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: `Cannot subscribe with fewer seats: organization is using ${used} seats, but only ${seats} were requested.`,
+        });
+      }
       const customerId = await getOrCreateStripeCustomerIdForOrganization(org.id);
       const subscriptions = await getSubscriptionsForStripeCustomerId(customerId);
 

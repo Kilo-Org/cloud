@@ -12,8 +12,10 @@ const native = vi.hoisted(() => ({
   authenticateAsync: vi.fn(),
   SecurityLevel: { NONE: 0, SECRET: 1, BIOMETRIC_WEAK: 2, BIOMETRIC_STRONG: 3 },
 }));
+export const AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY = 1;
 const storage = vi.hoisted(() => ({
   value: null as string | null,
+  AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY: 1,
   getItemAsync: vi.fn(),
   setItemAsync: vi.fn(),
 }));

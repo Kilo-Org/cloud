@@ -37,29 +37,42 @@ const OMITTED_NOTE_RESERVE = 40;
  * Resolution order for the base URL:
  *   1. NEXT_PUBLIC_CLOUD_AGENT_NEXT_WS_URL  (preferred, purpose-built for WS)
  *   2. CLOUD_AGENT_NEXT_API_URL              (fallback, the tRPC API base)
+ *
+ * The stream ticket travels in this URL, so an absolute or protocol-relative
+ * value must stay on one of those two configured origins, and plaintext is
+ * accepted only outside production.
  */
 export function resolveStreamUrl(streamUrl: string): string {
   if (!streamUrl) {
     throw new Error('Cloud Agent stream URL is missing');
   }
 
-  let url: URL;
-  if (/^(wss?|https?):\/\//i.test(streamUrl)) {
-    url = new URL(streamUrl);
-  } else {
-    const baseUrl = CLOUD_AGENT_NEXT_WS_URL || CLOUD_AGENT_NEXT_API_URL;
-    if (!baseUrl) {
-      throw new Error(
-        'Neither NEXT_PUBLIC_CLOUD_AGENT_NEXT_WS_URL nor CLOUD_AGENT_NEXT_API_URL is configured'
-      );
-    }
-    url = new URL(streamUrl, baseUrl);
+  const configuredUrls = [CLOUD_AGENT_NEXT_WS_URL, CLOUD_AGENT_NEXT_API_URL].filter(Boolean);
+  const [baseUrl] = configuredUrls;
+  if (!baseUrl) {
+    throw new Error(
+      'Neither NEXT_PUBLIC_CLOUD_AGENT_NEXT_WS_URL nor CLOUD_AGENT_NEXT_API_URL is configured'
+    );
   }
 
-  if (url.protocol === 'http:') url.protocol = 'ws:';
-  else if (url.protocol === 'https:') url.protocol = 'wss:';
+  const url = toWebSocketUrl(streamUrl, baseUrl);
+  if (
+    !configuredUrls.some(configured => toWebSocketUrl(configured, baseUrl).origin === url.origin)
+  ) {
+    throw new Error('Cloud Agent stream URL is not on the configured Cloud Agent origin');
+  }
+  if (url.protocol !== 'wss:' && process.env.NODE_ENV === 'production') {
+    throw new Error('Cloud Agent stream URL must use a secure WebSocket');
+  }
 
   return url.toString();
+}
+
+function toWebSocketUrl(value: string, baseUrl: string): URL {
+  const url = new URL(value, baseUrl);
+  if (url.protocol === 'http:') url.protocol = 'ws:';
+  else if (url.protocol === 'https:') url.protocol = 'wss:';
+  return url;
 }
 
 /** Retries ticket issuance for transient failures; rethrows the last failure. */

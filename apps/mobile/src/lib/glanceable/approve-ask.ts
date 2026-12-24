@@ -2,6 +2,7 @@ import { type GlanceableSessionRow } from '@kilocode/app-shared/glanceable-agent
 import { isNeedsInputAttentionKind } from '@kilocode/notifications';
 
 import { buildActiveSessionsTrayInput } from '@/lib/active-sessions-live';
+import { readAppUnlockPreference } from '@/lib/auth/app-unlock-preference';
 import { StreamTicketHttpError } from '@/lib/cloud-agent-stream-ticket';
 import { ackSessionAttention } from '@/lib/session-attention';
 import { trpcClient } from '@/lib/trpc';
@@ -52,6 +53,8 @@ export type GlanceableApproveResult =
    * session is still waiting and must keep counting as needs-input.
    */
   | { kind: 'gone'; replaced?: true }
+  /** Biometric App Lock is enabled: the approval must authenticate in the app. */
+  | { kind: 'locked' }
   | { kind: 'none' };
 
 /** Permission answers must not be batched into a composed request. */
@@ -201,8 +204,24 @@ function classifyUnauthorized(): Promise<GlanceableApproveResult> {
  * still waiting, and the next tap has to answer that same session.
  */
 export async function runGlanceableApprove(
-  options: { now?: () => number; target?: GlanceableApproveTarget } = {}
+  options: {
+    now?: () => number;
+    target?: GlanceableApproveTarget;
+    aggregateTarget?: { kiloSessionId: string; permissionId: string };
+    onAggregateMismatch?: () => void;
+  } = {}
 ): Promise<GlanceableApproveResult> {
+  // Biometric App Lock runs outside the mounted app tree on the Live Activity
+  // and Live Update paths, so approve must refuse in place and let the app
+  // authenticate. A preference the keychain cannot confirm leaves the approval
+  // unanswered rather than approving blind.
+  const appUnlock = await readAppUnlockPreference();
+  if (appUnlock === 'enabled') {
+    return { kind: 'locked' };
+  }
+  if (appUnlock === 'unreadable') {
+    return { kind: 'retryable' };
+  }
   if (options.target !== undefined) {
     // A session card names its own session and request; the recorded ask is
     // the aggregate card's and stays as it is. A card's Approve answers a
@@ -230,6 +249,17 @@ export async function runGlanceableApprove(
     return result;
   }
   const ask = await readWaitingAsk();
+  if (options.aggregateTarget !== undefined) {
+    const target = options.aggregateTarget;
+    if (
+      ask === null ||
+      ask.kiloSessionId !== target.kiloSessionId ||
+      ask.boundPermissionId !== target.permissionId
+    ) {
+      options.onAggregateMismatch?.();
+      return { kind: 'gone', replaced: true };
+    }
+  }
   if (ask?.status !== 'permission' || !ask.isCloudAgent) {
     return { kind: 'none' };
   }
@@ -377,9 +407,7 @@ async function fetchTrayRowsOrNull(
 
 async function defaultSleep(ms: number): Promise<void> {
   await new Promise<void>(resolve => {
-    setTimeout(() => {
-      resolve();
-    }, ms);
+    setTimeout(resolve, ms);
   });
 }
 
@@ -428,41 +456,29 @@ export async function refreshGlanceableSnapshot(
   },
   deps?: RefreshGlanceableSnapshotDeps
 ): Promise<void> {
-  const fetchRows = deps?.fetchRows ?? defaultFetchTrayRows;
+  const {
+    fetchRows = defaultFetchTrayRows,
+    sleep = defaultSleep,
+    pollIntervalMs: pollMs = GLANCEABLE_REFRESH_POLL_MS,
+    deadlineMs = GLANCEABLE_REFRESH_DEADLINE_MS,
+  } = deps ?? {};
   const ctx = { userId: input.userId, organizationId: input.organizationId };
-  const createPublisher: () => GlanceableSnapshotPublisher =
-    deps?.createPublisher ??
-    (() =>
-      createGlanceablePublisher({
+  const publisher: GlanceableSnapshotPublisher = deps?.createPublisher
+    ? deps.createPublisher()
+    : createGlanceablePublisher({
         context: ctx,
-        // The tray's row for the session this refresh just answered can still
-        // read permission/question while the control plane's status sync lands,
-        // and it is usually the oldest asking row, so an ended ask's selection
-        // has to skip it: recording it would put Approve back on the
-        // notification the user already actioned. Dropping the selected ask
-        // instead would leave a second waiting session unrecorded, so the skip
-        // happens at selection.
+        // Skip the answered session's row so a stale status sync does not
+        // re-surface Approve while leaving other waiting sessions eligible.
         skipWaitingAskSessionId: input.askEnded ? input.answeredKiloSessionId : undefined,
-        // This publisher lives for one refresh: the binding wait below redraws
-        // it, and a subscription would outlive it in the module-level listener
-        // set.
+        // One-shot refresh publisher: redraws explicitly after binding settles.
         redrawOnAskBound: false,
-      }));
-  const sleep = deps?.sleep ?? defaultSleep;
-  const pollMs = deps?.pollIntervalMs ?? GLANCEABLE_REFRESH_POLL_MS;
-  const deadlineMs = deps?.deadlineMs ?? GLANCEABLE_REFRESH_DEADLINE_MS;
-  const publisher = createPublisher();
-  // Armed once, before the loop: this refresh can run in a fresh headless
-  // process whose ack store has not read its KV yet, so the first derive holds
-  // for hydration to settle (bounded). A tick only awaits the one promise, so no
-  // poll tick accumulates the deadline.
+      });
+  // Armed once before the loop so a fresh headless process waits once for KV hydration.
   const hydrationSettled = whenGlanceableAckHydrationSettled();
-  let elapsedMs = 0;
-  for (;;) {
+  for (let elapsedMs = 0; ; elapsedMs += pollMs) {
     // eslint-disable-next-line no-await-in-loop -- one fetch per poll tick
     const rows = await fetchTrayRowsOrNull(fetchRows, input.organizationId);
     if (rows === null) {
-      // The last published snapshot stays; nothing is fabricated.
       break;
     }
     // eslint-disable-next-line no-await-in-loop -- armed once above; already racing the fetch
@@ -473,7 +489,6 @@ export async function refreshGlanceableSnapshot(
     }
     // eslint-disable-next-line no-await-in-loop -- 1 s poll cadence
     await sleep(pollMs);
-    elapsedMs += pollMs;
   }
   // The surface reads the ask's request binding at draw time, and the select
   // above starts that read. The headless caller ends with this promise, so wait

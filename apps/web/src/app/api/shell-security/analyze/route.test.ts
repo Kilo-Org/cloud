@@ -1,9 +1,17 @@
 import { describe, it, expect, beforeEach } from '@jest/globals';
 import { NextResponse } from 'next/server';
+import { eq } from 'drizzle-orm';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { captureException } from '@sentry/nextjs';
 import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
-import type { User } from '@kilocode/db/schema';
+import {
+  credit_transactions,
+  device_auth_requests,
+  kilocode_users,
+  type User,
+} from '@kilocode/db/schema';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { admitShellSecurityScan } from '@/lib/shell-security/rate-limiter';
 import { trackShellSecurityScanCompleted } from '@/lib/shell-security/posthog-tracking';
 import { RATE_LIMIT_PER_DAY } from '@/lib/shell-security/schemas';
@@ -279,6 +287,31 @@ describe('POST /api/shell-security/analyze', () => {
     expect(log).not.toHaveBeenCalled();
     expect(afterCallbacks).toHaveLength(0);
     log.mockRestore();
+  });
+
+  it('grants no credit to a validated new account that paired the plugin itself', async () => {
+    const user = await insertTestUser({ has_validation_stytch: true });
+    try {
+      await db.insert(device_auth_requests).values({
+        kilo_user_id: user.id,
+        status: 'consumed',
+        created_at: new Date(Date.parse(user.created_at) - 60_000).toISOString(),
+        expires_at: new Date(Date.now() + 600_000).toISOString(),
+      });
+      mockedGetUserFromAuth.mockResolvedValue({ user, authFailedResponse: null });
+      setRateLimitAllowed();
+      const { POST } = await import('./route');
+
+      const response = await POST(makeRequest() as never);
+
+      expect(response.status).toBe(200);
+      expect(
+        await db.$count(credit_transactions, eq(credit_transactions.kilo_user_id, user.id))
+      ).toBe(0);
+    } finally {
+      await db.delete(credit_transactions).where(eq(credit_transactions.kilo_user_id, user.id));
+      await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+    }
   });
 
   it('records scan synchronously before response', async () => {

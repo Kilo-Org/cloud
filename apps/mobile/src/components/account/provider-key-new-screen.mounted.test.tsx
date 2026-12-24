@@ -2,6 +2,8 @@
 // eslint-disable-next-line import/no-nodejs-modules -- test-only fixture: a real key, because the form refuses anything else
 import { generateKeyPairSync } from 'node:crypto';
 
+import { type QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import type * as ReactQuery from '@tanstack/react-query';
 import { createElement, type ElementType } from 'react';
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 
@@ -18,7 +20,6 @@ import { renderWithProviders } from '@/test/render-with-providers';
 import { type ModelMapping } from '@/lib/byok/credential-fields';
 
 import { ProviderKeyNewScreen } from './provider-key-new-screen';
-import type * as ReactQuery from '@tanstack/react-query';
 
 /**
  * A real key: the Vertex form refuses a private key that is not a PEM, so a
@@ -31,7 +32,7 @@ const PEM_KEY = typeof exportedKey === 'string' ? exportedKey : exportedKey.toSt
 type MutationOptions = { kind?: 'create' | 'update' };
 
 type ScreenState = {
-  params: Record<string, string>;
+  params: Record<string, string | string[]>;
   providers: { id: string; name: string }[];
   error: boolean;
   role: string | undefined;
@@ -42,6 +43,7 @@ type ScreenState = {
 
 const ORG_ID = '6f1c2f9a-0d3b-4a55-9c1e-2b8f7c4d5e60';
 const ORG_NAME = 'Acme Robotics';
+const OTHER_ORG_ID = '00000000-0000-4000-8000-000000000002';
 const KEY_ID = '2b8f7c4d-5e60-4a55-9c1e-6f1c2f9a0d3b';
 
 const state = vi.hoisted((): ScreenState => ({
@@ -130,11 +132,27 @@ function serverRefusal(code: string, message: string): Error {
 }
 
 let renderer: ReactTestRenderer | undefined = undefined;
+let queryClient: QueryClient | undefined = undefined;
 
 async function mount() {
   const view = await renderWithProviders(createElement(ProviderKeyNewScreen));
   renderer = view.renderer;
+  queryClient = view.queryClient;
   return view.renderer.root;
+}
+
+function rerender() {
+  const mounted = renderer;
+  const client = queryClient;
+  if (!mounted || !client) {
+    throw new Error('missing renderer');
+  }
+  act(() => {
+    mounted.update(
+      createElement(QueryClientProvider, { client }, createElement(ProviderKeyNewScreen))
+    );
+  });
+  return mounted.root;
 }
 
 function statusMessages(root: ReactTestRenderer['root']) {
@@ -209,6 +227,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => renderer?.unmount());
   renderer = undefined;
+  queryClient = undefined;
 });
 
 describe('ProviderKeyNewScreen', () => {
@@ -732,5 +751,132 @@ describe('ProviderKeyNewScreen', () => {
 
     expect(root.findAll(node => Object.is(node.type, 'InvalidRouteState'))).toHaveLength(1);
     expect(root.findAll(node => Object.is(node.type, BUTTON))).toHaveLength(0);
+  });
+
+  it('drops a typed key when warm navigation changes between organization scopes', async () => {
+    state.params = { provider: 'anthropic', org: ORG_ID };
+    const root = await mount();
+    act(() => {
+      (apiKeyField(root).props.onChangeText as (value: string) => void)('first-org-key');
+    });
+
+    state.params = { provider: 'anthropic', org: OTHER_ORG_ID };
+    const nextRoot = rerender();
+    await act(() => {
+      (addButton(nextRoot).props.onPress as () => void)();
+    });
+
+    expect(state.mutateAsync).not.toHaveBeenCalled();
+    expect(statusMessages(nextRoot)).toEqual(['Enter the key.']);
+  });
+
+  it('drops a typed key when warm navigation changes the provider or the key target', async () => {
+    state.providers = [
+      { id: 'anthropic', name: 'Anthropic' },
+      { id: 'openai', name: 'OpenAI' },
+    ];
+    const root = await mount();
+    act(() => {
+      (apiKeyField(root).props.onChangeText as (value: string) => void)('first-provider-key');
+    });
+
+    state.params = { provider: 'openai' };
+    const providerRoot = rerender();
+    await act(() => {
+      (addButton(providerRoot).props.onPress as () => void)();
+    });
+    expect(state.mutateAsync).not.toHaveBeenCalled();
+    expect(statusMessages(providerRoot)).toEqual(['Enter the key.']);
+
+    act(() => {
+      (apiKeyField(providerRoot).props.onChangeText as (value: string) => void)(
+        'second-provider-key'
+      );
+    });
+    state.params = { provider: 'openai', id: KEY_ID };
+    const editRoot = rerender();
+    await act(() => {
+      (addButton(editRoot).props.onPress as () => void)();
+    });
+
+    expect(state.mutateAsync).not.toHaveBeenCalled();
+    expect(statusMessages(editRoot)).toEqual(['Enter the key.']);
+  });
+
+  it('drops a typed key when warm navigation passes through invalid route parameters', async () => {
+    const root = await mount();
+    act(() => {
+      (apiKeyField(root).props.onChangeText as (value: string) => void)('stale-route-key');
+    });
+
+    state.params = { provider: '' };
+    const invalidRoot = rerender();
+    expect(invalidRoot.findAll(node => Object.is(node.type, 'InvalidRouteState'))).toHaveLength(1);
+
+    state.params = { provider: 'anthropic' };
+    const validRoot = rerender();
+    await act(() => {
+      (addButton(validRoot).props.onPress as () => void)();
+    });
+
+    expect(state.mutateAsync).not.toHaveBeenCalled();
+    expect(statusMessages(validRoot)).toEqual(['Enter the key.']);
+  });
+
+  it('ignores a save that settles after warm navigation to another organization', async () => {
+    let resolveSave: (value: unknown) => void = () => undefined;
+    state.mutateAsync.mockReturnValueOnce(
+      new Promise(resolve => {
+        resolveSave = resolve;
+      })
+    );
+    const root = await mount();
+    act(() => {
+      (apiKeyField(root).props.onChangeText as (value: string) => void)('previous-scope-key');
+    });
+    await act(() => {
+      (addButton(root).props.onPress as () => void)();
+    });
+
+    state.params = { provider: 'anthropic', org: ORG_ID };
+    const nextRoot = rerender();
+    act(() => {
+      (apiKeyField(nextRoot).props.onChangeText as (value: string) => void)('current-scope-key');
+    });
+    await act(async () => {
+      resolveSave(undefined);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(state.dismissTo).not.toHaveBeenCalled();
+    await act(() => {
+      (addButton(nextRoot).props.onPress as () => void)();
+    });
+    expect(state.mutateAsync).toHaveBeenLastCalledWith('create', {
+      organizationId: ORG_ID,
+      provider_id: 'anthropic',
+      api_key: 'current-scope-key',
+    });
+  });
+
+  it('keeps form state across re-renders with the same normalized route target', async () => {
+    state.params = { provider: 'anthropic', org: [ORG_ID, OTHER_ORG_ID] };
+    const root = await mount();
+    act(() => {
+      (apiKeyField(root).props.onChangeText as (value: string) => void)('retained-key');
+    });
+
+    state.params = { provider: 'anthropic', org: ORG_ID };
+    const nextRoot = rerender();
+    await act(() => {
+      (addButton(nextRoot).props.onPress as () => void)();
+    });
+
+    expect(state.mutateAsync).toHaveBeenCalledWith('create', {
+      organizationId: ORG_ID,
+      provider_id: 'anthropic',
+      api_key: 'retained-key',
+    });
   });
 });

@@ -1,3 +1,4 @@
+import { USAGE_INGEST_PRODUCER_BINDINGS, USAGE_INGEST_QUEUES } from '@kilocode/worker-utils';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { unstable_readConfig } from 'wrangler';
@@ -16,12 +17,13 @@ it('bounds production EU processing to 450 direct Frankfurt writer calls, 475 wi
       props: { caller: 'usage-ingest' },
     },
   ]);
+  const bindings = USAGE_INGEST_PRODUCER_BINDINGS;
   expect(production.queues.producers).toEqual([
-    { binding: 'USAGE_INGEST_QUEUE', queue: 'usage-ingest-processing-eu' },
-    { binding: 'USAGE_INGEST_DLQ', queue: 'usage-ingest-processing-dlq-eu' },
-    { binding: 'USAGE_INGEST_HEDGE_QUEUE', queue: 'usage-ingest-processing' },
-    { binding: 'USAGE_INGEST_ENKRYPT_QUEUE', queue: 'usage-ingest-enkrypt-eu' },
-    { binding: 'USAGE_INGEST_ENKRYPT_DLQ', queue: 'usage-ingest-enkrypt-dlq-eu' },
+    { binding: bindings.main, queue: USAGE_INGEST_QUEUES.eu.source },
+    { binding: bindings.mainDlq, queue: USAGE_INGEST_QUEUES.eu.dlq },
+    { binding: bindings.hedge, queue: USAGE_INGEST_QUEUES.global.source },
+    { binding: bindings.enkrypt, queue: USAGE_INGEST_QUEUES.enkrypt.source },
+    { binding: bindings.enkryptDlq, queue: USAGE_INGEST_QUEUES.enkrypt.dlq },
   ]);
   expect(production.vars.USAGE_WRITER_URL).toBe('https://app.kilo.ai/api/internal/usage/record');
   // Successful flags retired into source: production always runs two slots, hedges LLM publishes
@@ -41,31 +43,31 @@ it('bounds production EU processing to 450 direct Frankfurt writer calls, 475 wi
   expect(production.vars.USAGE_WRITER_SECRET).toBeUndefined();
   expect(production.queues.consumers).toEqual([
     {
-      queue: 'usage-ingest-processing-eu',
+      queue: USAGE_INGEST_QUEUES.eu.source,
       max_batch_size: 6,
       max_batch_timeout: 0,
       max_concurrency: 225,
       max_retries: QUEUE_MAX_RETRIES,
       retry_delay: 60,
-      dead_letter_queue: 'usage-ingest-processing-dlq-eu',
+      dead_letter_queue: USAGE_INGEST_QUEUES.eu.dlq,
     },
     {
-      queue: 'usage-ingest-processing',
+      queue: USAGE_INGEST_QUEUES.global.source,
       max_batch_size: 1,
       max_batch_timeout: 0,
       max_concurrency: 25,
       max_retries: QUEUE_MAX_RETRIES,
       retry_delay: 60,
-      dead_letter_queue: 'usage-ingest-processing-dlq',
+      dead_letter_queue: USAGE_INGEST_QUEUES.global.dlq,
     },
     {
-      queue: 'usage-ingest-enkrypt-eu',
+      queue: USAGE_INGEST_QUEUES.enkrypt.source,
       max_batch_size: 1,
       max_batch_timeout: 0,
       max_concurrency: 50,
       max_retries: QUEUE_MAX_RETRIES,
       retry_delay: 60,
-      dead_letter_queue: 'usage-ingest-enkrypt-dlq-eu',
+      dead_letter_queue: USAGE_INGEST_QUEUES.enkrypt.dlq,
     },
   ]);
   const [main, hedge, enkrypt] = production.queues.consumers ?? [];

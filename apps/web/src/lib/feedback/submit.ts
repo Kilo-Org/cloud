@@ -1,5 +1,6 @@
 import 'server-only';
 
+import { TRPCError } from '@trpc/server';
 import { desc, eq } from 'drizzle-orm';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { user_feedback } from '@kilocode/db/schema';
@@ -38,6 +39,36 @@ export type SubmitUserFeedbackInput = {
 export type SubmitUserFeedbackResult = {
   id: string;
 };
+
+export const MAX_FEEDBACK_TEXT_LENGTH = 50_000;
+export const MAX_FEEDBACK_LABEL_LENGTH = 256;
+export const MAX_FEEDBACK_CONTEXT_BYTES = 64 * 1024;
+
+/** Refuses an oversized submission here, so every entry point shares one bound. */
+function assertFeedbackWithinLimits(input: SubmitUserFeedbackInput): void {
+  const refuse = (message: string): never => {
+    throw new TRPCError({ code: 'PAYLOAD_TOO_LARGE', message });
+  };
+  if ((input.feedbackText?.length ?? 0) > MAX_FEEDBACK_TEXT_LENGTH) {
+    refuse(`Feedback text must be at most ${MAX_FEEDBACK_TEXT_LENGTH} characters`);
+  }
+  for (const label of [input.feedbackFor, input.feedbackBatch, input.source]) {
+    if ((label?.length ?? 0) > MAX_FEEDBACK_LABEL_LENGTH) {
+      refuse(`Feedback labels must be at most ${MAX_FEEDBACK_LABEL_LENGTH} characters`);
+    }
+  }
+  if (input.contextJson === undefined) return;
+  let contextBytes: number;
+  try {
+    contextBytes = Buffer.byteLength(JSON.stringify(input.contextJson));
+  } catch {
+    // Nesting too deep to serialize.
+    contextBytes = Infinity;
+  }
+  if (contextBytes > MAX_FEEDBACK_CONTEXT_BYTES) {
+    refuse(`Feedback context must be at most ${MAX_FEEDBACK_CONTEXT_BYTES} bytes of JSON`);
+  }
+}
 
 /**
  * Largest submission stored, as serialized UTF-8 bytes. The user data export reads feedback in
@@ -107,8 +138,9 @@ async function notifySlack(input: SubmitUserFeedbackInput): Promise<void> {
  * cannot slip between the read and the write.
  *
  * Throws {@link FeedbackRateLimitError} when the user submitted feedback within
- * the last {@link FEEDBACK_RATE_LIMIT_WINDOW_MS}, and {@link FeedbackTooLargeError} above
- * {@link MAX_FEEDBACK_BYTES}.
+ * the last {@link FEEDBACK_RATE_LIMIT_WINDOW_MS}, {@link FeedbackTooLargeError} above
+ * {@link MAX_FEEDBACK_BYTES}, and a `PAYLOAD_TOO_LARGE` `TRPCError` when a field passes its
+ * per-field size limit.
  */
 export async function submitUserFeedback(
   input: SubmitUserFeedbackInput
@@ -116,7 +148,7 @@ export async function submitUserFeedback(
   if (Buffer.byteLength(JSON.stringify(input), 'utf8') > MAX_FEEDBACK_BYTES) {
     throw new FeedbackTooLargeError();
   }
-
+  assertFeedbackWithinLimits(input);
   const inserted = await db.transaction(async (tx: DrizzleTransaction) => {
     await enforceFeedbackRateLimit(tx, {
       namespace: RATE_LIMIT_NAMESPACE,

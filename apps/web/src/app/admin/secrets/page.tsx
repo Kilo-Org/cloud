@@ -114,6 +114,17 @@ export default function AdminSecretsPage() {
   const isNonSuperadmin = !(permissions.isPermissionResolved && permissions.isSuperadmin);
   const showAttestation = isNonSuperadmin && !permissions.isLoading;
   const canApprove = permissions.isPermissionResolved && permissions.isSuperadmin;
+  // Losing a permission remounts the open tab, which drops every revealed secret,
+  // draft, and pending read. A refetch that keeps or adds permissions changes nothing.
+  const permissionLevel = !permissions.isPermissionResolved ? 0 : permissions.isSuperadmin ? 2 : 1;
+  const previousPermissionLevelRef = useRef(permissionLevel);
+  const [permissionLossCount, setPermissionLossCount] = useState(0);
+  useLayoutEffect(() => {
+    if (permissionLevel < previousPermissionLevelRef.current) {
+      setPermissionLossCount(lossCount => lossCount + 1);
+    }
+    previousPermissionLevelRef.current = permissionLevel;
+  }, [permissionLevel]);
   // Start on DEV on both the server and the first client render so hydration
   // matches. No tab mounts until the mount effect resolves the initial tab, so
   // a production deep link never mounts DEV or fires its inventory read.
@@ -328,9 +339,14 @@ export default function AdminSecretsPage() {
         {!initialTabResolved ? (
           <p>Loading secrets…</p>
         ) : tab === 'dev' ? (
-          <DevTab onChanged={invalidateAll} onReauthRequired={() => setReauthRequired(true)} />
+          <DevTab
+            key={permissionLossCount}
+            onChanged={invalidateAll}
+            onReauthRequired={() => setReauthRequired(true)}
+          />
         ) : (
           <ProdTab
+            key={permissionLossCount}
             onChanged={invalidateAll}
             onRequestsChanged={invalidateRequests}
             onReauthRequired={() => setReauthRequired(true)}

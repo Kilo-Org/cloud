@@ -3,7 +3,8 @@ import {
   isSharedSessionPath,
 } from '@kilocode/web-shared/lib/sanitize-analytics-url';
 
-const CLOUD_AGENT_ORG_PATH = /^\/organizations\/[^/]+\/cloud(?:\/|$)/;
+// A malformed escape stays as a literal `%` after decoding, so it ends the segment too.
+const CLOUD_AGENT_PATH = /^(?:\/organizations\/[^/]+)?\/cloud(?:[/%]|$)/;
 
 const RESTRICTED_PATH_PREFIXES = [
   '/admin',
@@ -14,18 +15,6 @@ const RESTRICTED_PATH_PREFIXES = [
   '/kfactory-workflow-approval',
 ] as const;
 const MAX_PERCENT_DECODING_LAYERS = 4;
-
-function stripTrailingSlash(pathname: string): string {
-  return pathname.replace(/\/+$/, '') || '/';
-}
-
-function decodePathname(pathname: string): string {
-  try {
-    return decodeURIComponent(pathname);
-  } catch {
-    return pathname;
-  }
-}
 
 function decodePercentGroup(encoded: string): string {
   try {
@@ -61,17 +50,11 @@ function normalizeRestrictedPathname(pathname: string): string {
   return `/${segments.join('/')}`;
 }
 
-function matchesCloudAgentPath(pathname: string): boolean {
-  return (
-    pathname === '/cloud' || pathname.startsWith('/cloud/') || CLOUD_AGENT_ORG_PATH.test(pathname)
-  );
-}
-
 function isCloudAgentPath(pathname: string): boolean {
-  const raw = stripTrailingSlash(pathname);
-  if (matchesCloudAgentPath(raw)) return true;
-  const decoded = stripTrailingSlash(decodePathname(pathname));
-  return decoded !== raw && matchesCloudAgentPath(decoded);
+  // An organization id can hold an encoded slash, so the raw spelling counts too.
+  return (
+    CLOUD_AGENT_PATH.test(pathname) || CLOUD_AGENT_PATH.test(normalizeRestrictedPathname(pathname))
+  );
 }
 
 export function shouldDisablePostHog(pathname: string): boolean {

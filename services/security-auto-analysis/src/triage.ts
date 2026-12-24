@@ -1,3 +1,4 @@
+import { APICallError, generateText, jsonSchema, tool } from 'ai';
 import { z } from 'zod';
 import {
   TRIAGE_SERVICE_USER_AGENT,
@@ -9,35 +10,21 @@ import {
   createFallbackTriage,
   parseAndFinalizeTriageResult,
 } from '@kilocode/worker-utils/security-auto-analysis-policy';
+import { createGatewayModel, type GatewayApi } from './gateway-model.js';
 import { extractJsonContent } from './json-content.js';
 import { logger } from './logger.js';
 import type { SecurityFindingRecord } from './db/queries.js';
 import type { SecurityFindingTriage } from './types.js';
 
-const TriageResponseSchema = z.object({
-  choices: z.array(
-    z.object({
-      message: z.object({
-        content: z.string().nullable().optional(),
-        tool_calls: z
-          .array(
-            z.object({
-              type: z.literal('function'),
-              function: z.object({
-                name: z.string(),
-                arguments: z.string(),
-              }),
-            })
-          )
-          .optional(),
-      }),
-    })
-  ),
+const TRIAGE_TIMEOUT_MS = 45_000;
+
+const submitTriageTool = tool({
+  description: SUBMIT_TRIAGE_TOOL.function.description,
+  inputSchema: jsonSchema(SUBMIT_TRIAGE_TOOL.function.parameters),
 });
 
 export const MAX_TRIAGE_ERROR_LOG_CHARS = 200;
-const MAX_TRIAGE_ERROR_READ_BYTES = 2048;
-const TRIAGE_ERROR_DECODER = new TextDecoder();
+const MAX_TRIAGE_ERROR_PREVIEW_CHARS = 2048;
 const STRUCTURED_SECRET_START_PATTERN =
   /(\\?["']?)([A-Za-z0-9._-]*(?:tokens?|secrets?|passw(?:or)?ds?|api[_-]?keys?|access[_-]?keys?|private[_-]?keys?|authorization|credentials?|cookies?|session[_-]?ids?)[A-Za-z0-9._-]*)\1\s*[:=]\s*([[{])/gi;
 
@@ -165,36 +152,47 @@ export function redactAndBoundErrorText(
   return `${redacted.slice(0, maxChars)}...`;
 }
 
-async function readBoundedErrorPreview(response: Response): Promise<string> {
-  const reader = response.body?.getReader?.() as
-    | ReadableStreamDefaultReader<Uint8Array>
-    | undefined;
-  if (!reader) {
-    const text = await response.text().catch(() => '');
-    return redactAndBoundErrorText(text.slice(0, MAX_TRIAGE_ERROR_READ_BYTES));
-  }
-  const chunks: Uint8Array[] = [];
-  let totalBytes = 0;
+const GatewayErrorSchema = z.object({
+  error_type: z.string().optional(),
+  message: z.string().optional(),
+});
+
+function parseGatewayError(responseBody: string | undefined) {
+  if (!responseBody) return undefined;
   try {
-    while (totalBytes < MAX_TRIAGE_ERROR_READ_BYTES) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      const remaining = MAX_TRIAGE_ERROR_READ_BYTES - totalBytes;
-      const slice = value.byteLength > remaining ? value.subarray(0, remaining) : value;
-      chunks.push(slice);
-      totalBytes += slice.byteLength;
-      if (value.byteLength > remaining) break;
-    }
-  } finally {
-    await reader.cancel().catch(() => {});
+    return GatewayErrorSchema.safeParse(JSON.parse(responseBody)).data;
+  } catch {
+    return undefined;
   }
-  const combined = new Uint8Array(totalBytes);
-  let offset = 0;
-  for (const chunk of chunks) {
-    combined.set(chunk, offset);
-    offset += chunk.byteLength;
+}
+
+function handleApiCallError(
+  error: APICallError,
+  context: { finding_id: string; model: string; api: GatewayApi }
+): SecurityFindingTriage {
+  if (error.statusCode !== undefined && error.statusCode >= 200 && error.statusCode < 300) {
+    logger.warn('Triage response did not match expected shape', context);
+    return createFallbackTriage('Invalid response shape');
   }
-  return redactAndBoundErrorText(TRIAGE_ERROR_DECODER.decode(combined));
+  const gatewayError = parseGatewayError(error.responseBody);
+  const details = {
+    ...context,
+    status: error.statusCode,
+    error_type: gatewayError?.error_type,
+    // Prefer the message over the body: a failed response can carry partial model output.
+    error: redactAndBoundErrorText(
+      (gatewayError?.message ?? (error.message || (error.responseBody ?? ''))).slice(
+        0,
+        MAX_TRIAGE_ERROR_PREVIEW_CHARS
+      )
+    ),
+  };
+  if (gatewayError?.error_type === 'api_kind_not_supported') {
+    logger.error('Triage API not supported by the model', details);
+    return createFallbackTriage(`the model does not support the ${context.api} API`);
+  }
+  logger.error('Triage request failed', details);
+  return createFallbackTriage(`API error: ${error.statusCode ?? 'no response'}`);
 }
 
 export async function triageSecurityFinding(params: {
@@ -204,71 +202,52 @@ export async function triageSecurityFinding(params: {
   backendBaseUrl: string;
   organizationId?: string;
 }): Promise<SecurityFindingTriage> {
-  const requestBody = {
-    model: params.model,
-    messages: [
-      { role: 'system', content: TRIAGE_SYSTEM_PROMPT },
-      { role: 'user', content: buildTriagePrompt(params.finding) },
-    ],
-    tools: [SUBMIT_TRIAGE_TOOL],
-    tool_choice: 'auto',
-    stream: false,
-  };
-
-  const headers = new Headers({
-    'Content-Type': 'application/json',
-    Authorization: `Bearer ${params.authToken}`,
+  const headers = {
     'X-KiloCode-Version': TRIAGE_SERVICE_VERSION,
     'User-Agent': TRIAGE_SERVICE_USER_AGENT,
-  });
+    ...(params.organizationId && { 'X-KiloCode-OrganizationId': params.organizationId }),
+  };
 
-  if (params.organizationId) {
-    headers.set('X-KiloCode-OrganizationId', params.organizationId);
-  }
+  const { api, languageModel, maxOutputTokens } = await createGatewayModel(params.model, {
+    backendBaseUrl: params.backendBaseUrl,
+    authToken: params.authToken,
+    headers,
+  });
+  const context = { finding_id: params.finding.id, model: params.model, api };
 
   try {
-    const response = await fetch(`${params.backendBaseUrl}/api/openrouter/chat/completions`, {
-      method: 'POST',
+    const { toolCalls, text } = await generateText({
+      model: languageModel,
+      instructions: TRIAGE_SYSTEM_PROMPT,
+      prompt: buildTriagePrompt(params.finding),
+      tools: { [TRIAGE_TOOL_NAME]: submitTriageTool },
+      toolChoice: 'auto',
+      maxOutputTokens,
+      maxRetries: 0,
+      // The Responses API stores requests by default; Chat Completions does not.
+      providerOptions: { openai: { store: false } },
+      // Without call-level headers, the AI SDK puts its own User-Agent first.
       headers,
-      body: JSON.stringify(requestBody),
-      signal: AbortSignal.timeout(45_000),
+      abortSignal: AbortSignal.timeout(TRIAGE_TIMEOUT_MS),
     });
 
-    if (!response.ok) {
-      const errorPreview = await readBoundedErrorPreview(response);
-      logger.error('Triage request failed', {
-        finding_id: params.finding.id,
-        status: response.status,
-        error: errorPreview,
-      });
-      return createFallbackTriage(`API error: ${response.status}`);
-    }
-
-    const parsedResponse = TriageResponseSchema.safeParse(await response.json());
-    if (!parsedResponse.success) {
-      logger.warn('Triage response did not match expected shape', {
-        finding_id: params.finding.id,
-      });
-      return createFallbackTriage('Invalid response shape');
-    }
-
-    const message = parsedResponse.data.choices[0]?.message;
-    const toolCall = message?.tool_calls?.find(
-      candidate => candidate.function.name === TRIAGE_TOOL_NAME
-    );
-    const structuredJson = toolCall?.function.arguments ?? extractJsonContent(message?.content);
+    const toolCall = toolCalls.find(candidate => candidate.toolName === TRIAGE_TOOL_NAME);
+    const structuredJson = toolCall ? JSON.stringify(toolCall.input) : extractJsonContent(text);
     if (!structuredJson) {
+      logger.warn('Triage response had no structured result', context);
       return createFallbackTriage('Structured response missing');
     }
 
     const result = parseAndFinalizeTriageResult(params.finding, structuredJson);
     if (!result) {
+      logger.warn('Triage response had an invalid structured result', context);
       return createFallbackTriage('Structured response invalid');
     }
     return result;
   } catch (error) {
+    if (APICallError.isInstance(error)) return handleApiCallError(error, context);
     logger.error('Triage call threw', {
-      finding_id: params.finding.id,
+      ...context,
       error: redactAndBoundErrorText(error instanceof Error ? error.message : String(error)),
     });
     return createFallbackTriage(error instanceof Error ? error.message : 'Unknown triage error');

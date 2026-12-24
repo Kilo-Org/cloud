@@ -13,6 +13,12 @@ import { APP_UNLOCK_ENABLED_KEY } from '@/lib/storage-keys';
 
 import { type ApproveRunner, handleApproveTask, runApproveTask } from './approve-task';
 
+const AGGREGATE_INPUT = {
+  action: 'com.kilocode.activeagentsliveupdate.action.APPROVE',
+  session_id: 'ses_1',
+  permission_id: 'perm_1',
+};
+
 const ASK: WaitingAsk = {
   kiloSessionId: 'ses_1',
   status: 'permission',
@@ -34,6 +40,9 @@ const mocks = vi.hoisted(() => {
     runGlanceableApprove: vi.fn<() => Promise<GlanceableApproveResult>>(),
     refreshGlanceableSnapshot: vi.fn<() => Promise<void>>(),
     setGlanceableActionNotice: vi.fn<(notice: string | null) => void>(),
+    setGlanceableActionApproving: vi.fn<(approving: boolean) => void>(),
+    approving: false,
+    renderedApproving: [] as boolean[],
     renderStoredSnapshotWithNotice:
       vi.fn<(ctx: { userId: string; organizationId: string | null }) => void | Promise<void>>(),
     // The raise's app-owned needs-input notification, retired by an ended ask.
@@ -101,7 +110,7 @@ vi.mock('@/lib/hooks/use-language-preference', () => ({
 vi.mock('./android-sink', () => ({
   androidSink: mocks.sink,
   setGlanceableActionNotice: mocks.setGlanceableActionNotice,
-  setGlanceableActionApproving: (): void => undefined,
+  setGlanceableActionApproving: mocks.setGlanceableActionApproving,
   renderStoredSnapshotWithNotice: mocks.renderStoredSnapshotWithNotice,
 }));
 
@@ -144,6 +153,15 @@ const WORKER_SOURCE = readFileSync(join(NATIVE_SOURCE_DIR, 'ActiveAgentsApproveW
 beforeEach(async () => {
   vi.clearAllMocks();
   mocks.order.length = 0;
+  mocks.approving = false;
+  mocks.renderedApproving = [];
+  mocks.setGlanceableActionApproving.mockImplementation(approving => {
+    mocks.approving = approving;
+  });
+  mocks.renderStoredSnapshotWithNotice.mockImplementation(async () => {
+    mocks.renderedApproving.push(mocks.approving);
+    await Promise.resolve();
+  });
   mocks.language.whenLanguagePreferenceLoaded.mockResolvedValue(undefined);
   mocks.language.getResolvedLanguage.mockReturnValue('en');
   mocks.readWaitingAsk.mockResolvedValue(ASK);
@@ -174,7 +192,7 @@ describe('handleApproveTask', () => {
   it('republishes once with the answered session and leaves no notice on approval', async () => {
     mocks.runGlanceableApprove.mockResolvedValue({ kind: 'approved' });
 
-    await handleApproveTask();
+    await handleApproveTask(AGGREGATE_INPUT);
 
     expect(mocks.runGlanceableApprove).toHaveBeenCalledTimes(1);
     // s3 clears the record inside the shared approve flow; the task must not
@@ -195,10 +213,34 @@ describe('handleApproveTask', () => {
     expect(mocks.dismissNeedsInputNotification).toHaveBeenCalledWith('ses_1');
   });
 
+  it('clears the in-flight indicator silently and keeps the ask when the answer is locked', async () => {
+    let approvingDuringAnswer = false;
+    mocks.runGlanceableApprove.mockImplementation(async () => {
+      approvingDuringAnswer = mocks.approving;
+      await Promise.resolve();
+      return { kind: 'locked' };
+    });
+
+    await handleApproveTask(AGGREGATE_INPUT);
+
+    expect(approvingDuringAnswer).toBe(true);
+    expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
+    expect(mocks.setGlanceableActionNotice).not.toHaveBeenCalled();
+    expect(mocks.refreshGlanceableSnapshot).not.toHaveBeenCalled();
+    expect(mocks.dismissNeedsInputNotification).not.toHaveBeenCalled();
+    expect(mocks.renderStoredSnapshotWithNotice).toHaveBeenCalledTimes(2);
+    expect(mocks.setGlanceableActionApproving.mock.calls.map(call => call[0])).toEqual([
+      true,
+      false,
+    ]);
+    expect(mocks.renderedApproving).toEqual([true, false]);
+    expect(mocks.approving).toBe(false);
+  });
+
   it('keeps the ask, shows the failure line and republishes on a retryable failure', async () => {
     mocks.runGlanceableApprove.mockResolvedValue({ kind: 'retryable' });
 
-    await handleApproveTask();
+    await handleApproveTask(AGGREGATE_INPUT);
 
     expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
     // The raise is still waiting, so its notification must stay offered.
@@ -252,7 +294,7 @@ describe('handleApproveTask', () => {
         await firstRender.promise;
       });
 
-    const pending = handleApproveTask();
+    const pending = handleApproveTask(AGGREGATE_INPUT);
     // The task must not republish, let alone resolve, while the first draw is
     // still in flight: the headless process would exit with the line unshown.
     await vi.waitFor(() => {
@@ -274,7 +316,7 @@ describe('handleApproveTask', () => {
     mocks.runGlanceableApprove.mockResolvedValue({ kind: 'retryable' });
     mocks.refreshGlanceableSnapshot.mockRejectedValue(new Error('offline'));
 
-    await expect(handleApproveTask()).resolves.toBeUndefined();
+    await expect(handleApproveTask(AGGREGATE_INPUT)).resolves.toBeUndefined();
 
     expect(mocks.setGlanceableActionNotice).toHaveBeenCalledWith(APPROVE_FAILED);
     expect(mocks.renderStoredSnapshotWithNotice).toHaveBeenCalledWith({
@@ -290,7 +332,7 @@ describe('handleApproveTask', () => {
     mocks.language.getResolvedLanguage.mockReturnValue('ar');
     mocks.runGlanceableApprove.mockResolvedValue({ kind: 'retryable' });
 
-    await handleApproveTask();
+    await handleApproveTask(AGGREGATE_INPUT);
 
     expect(mocks.language.whenLanguagePreferenceLoaded).toHaveBeenCalledTimes(1);
     expect(i18n.language).toBe('ar');
@@ -311,7 +353,7 @@ describe('handleApproveTask', () => {
   it('clears the record and republishes when the ask is already gone', async () => {
     mocks.runGlanceableApprove.mockResolvedValue({ kind: 'gone' });
 
-    await handleApproveTask();
+    await handleApproveTask(AGGREGATE_INPUT);
 
     expect(mocks.recordWaitingAsk).toHaveBeenCalledTimes(1);
     expect(mocks.recordWaitingAsk).toHaveBeenCalledWith(null);
@@ -331,7 +373,7 @@ describe('handleApproveTask', () => {
   it('clears a replaced request and keeps its session row in the republish', async () => {
     mocks.runGlanceableApprove.mockResolvedValue({ kind: 'gone', replaced: true });
 
-    await handleApproveTask();
+    await handleApproveTask(AGGREGATE_INPUT);
 
     expect(mocks.recordWaitingAsk).toHaveBeenCalledWith(null);
     expect(mocks.setGlanceableActionNotice).not.toHaveBeenCalled();
@@ -348,7 +390,7 @@ describe('handleApproveTask', () => {
   it('republishes with no notice when there is no approvable ask', async () => {
     mocks.runGlanceableApprove.mockResolvedValue({ kind: 'none' });
 
-    await handleApproveTask();
+    await handleApproveTask(AGGREGATE_INPUT);
 
     expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
     expect(mocks.setGlanceableActionNotice).not.toHaveBeenCalled();
@@ -365,10 +407,61 @@ describe('handleApproveTask', () => {
     });
   });
 
+  it.each([
+    ['no input', undefined],
+    ['missing permission', { action: AGGREGATE_INPUT.action, session_id: 'ses_1' }],
+    ['missing session', { action: AGGREGATE_INPUT.action, permission_id: 'perm_1' }],
+    [
+      'empty permission',
+      { action: AGGREGATE_INPUT.action, session_id: 'ses_1', permission_id: '' },
+    ],
+  ])(
+    'refuses an unbound aggregate Approve (%s) without touching the ask',
+    async (_label, input) => {
+      await expect(handleApproveTask(input)).resolves.toBeUndefined();
+
+      expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
+      expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
+      expect(mocks.refreshGlanceableSnapshot).not.toHaveBeenCalled();
+      expect(mocks.dismissNeedsInputNotification).not.toHaveBeenCalled();
+    }
+  );
+
+  it('refuses a tap whose recorded ask names a different request and redraws it', async () => {
+    await handleApproveTask({ ...AGGREGATE_INPUT, permission_id: 'perm_2' });
+
+    expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
+    expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
+    expect(mocks.dismissNeedsInputNotification).not.toHaveBeenCalled();
+    expect(mocks.refreshGlanceableSnapshot).toHaveBeenCalledWith({
+      userId: 'u1',
+      organizationId: 'org_1',
+      answeredKiloSessionId: 'ses_1',
+      askEnded: false,
+    });
+  });
+
+  it('keeps a newer ask that replaced the tapped one mid-flight', async () => {
+    const newer = { ...ASK, boundPermissionId: 'perm_2' };
+    mocks.readWaitingAsk.mockResolvedValueOnce(ASK).mockResolvedValueOnce(newer);
+    mocks.runGlanceableApprove.mockResolvedValue({ kind: 'gone', replaced: true });
+
+    await handleApproveTask(AGGREGATE_INPUT);
+
+    expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
+    expect(mocks.dismissNeedsInputNotification).not.toHaveBeenCalled();
+    expect(mocks.refreshGlanceableSnapshot).toHaveBeenCalledWith({
+      userId: 'u1',
+      organizationId: 'org_1',
+      answeredKiloSessionId: 'ses_1',
+      askEnded: false,
+    });
+  });
+
   it('does nothing when no ask is recorded', async () => {
     mocks.readWaitingAsk.mockResolvedValue(null);
 
-    await expect(handleApproveTask()).resolves.toBeUndefined();
+    await expect(handleApproveTask(AGGREGATE_INPUT)).resolves.toBeUndefined();
 
     expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
     expect(mocks.refreshGlanceableSnapshot).not.toHaveBeenCalled();
@@ -377,7 +470,7 @@ describe('handleApproveTask', () => {
   it('treats a thrown approve error as retryable', async () => {
     mocks.runGlanceableApprove.mockRejectedValue(new Error('offline'));
 
-    await expect(handleApproveTask()).resolves.toBeUndefined();
+    await expect(handleApproveTask(AGGREGATE_INPUT)).resolves.toBeUndefined();
 
     expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
     expect(mocks.setGlanceableActionNotice).toHaveBeenCalledWith(APPROVE_FAILED);
@@ -398,7 +491,7 @@ describe('handleApproveTask', () => {
   it('resolves without republishing when the record read itself throws', async () => {
     mocks.readWaitingAsk.mockRejectedValue(new Error('store unavailable'));
 
-    await expect(handleApproveTask()).resolves.toBeUndefined();
+    await expect(handleApproveTask(AGGREGATE_INPUT)).resolves.toBeUndefined();
 
     // No ask means no ids to render with and no Approve left to keep.
     expect(mocks.renderStoredSnapshotWithNotice).not.toHaveBeenCalled();
@@ -408,7 +501,7 @@ describe('handleApproveTask', () => {
   it('resolves when the republish itself fails', async () => {
     mocks.refreshGlanceableSnapshot.mockRejectedValue(new Error('offline'));
 
-    await expect(handleApproveTask()).resolves.toBeUndefined();
+    await expect(handleApproveTask(AGGREGATE_INPUT)).resolves.toBeUndefined();
   });
 
   it('registers the Android sink so the republish reaches the notification', () => {

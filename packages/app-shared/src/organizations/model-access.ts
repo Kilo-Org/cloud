@@ -26,12 +26,12 @@ export type ModelSelection = {
   pendingAutoEnable?: readonly string[];
 };
 
-/** Without individual denials there is no record of which models were disabled. Keep all off. */
-export function hasExplicitDenyAll(settings: {
-  model_allow_list?: readonly string[];
-  model_deny_list?: readonly string[];
-}): boolean {
-  return settings.model_allow_list?.length === 0 && !settings.model_deny_list?.length;
+/**
+ * An empty stored list keeps every model off until an administrator enables one. Turning
+ * every model off also records individual denials, so they do not weaken it.
+ */
+export function hasExplicitDenyAll(settings: { model_allow_list?: readonly string[] }): boolean {
+  return settings.model_allow_list?.length === 0;
 }
 
 /** Preserve hidden selections. An omitted list inherits the catalog minus any legacy denials. */

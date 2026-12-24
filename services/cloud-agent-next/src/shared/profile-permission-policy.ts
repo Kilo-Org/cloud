@@ -671,6 +671,7 @@ function composeRuleMap(
   const entries = policy.entries;
   let activeDenies: ActiveDeny[] | undefined;
   const composed: Array<[string, PermissionAction]> = [];
+  const priorAgentRules: Array<[string, PermissionAction]> = [];
   const priorAgentDenies: string[] = [];
   for (const [pattern, action] of agentEntriesBroadestFirst(context, Object.entries(agent))) {
     // A refusal and an ask apply as written; an allowance needs the session to
@@ -678,6 +679,7 @@ function composeRuleMap(
     const index = policy.indexByPattern.get(pattern) ?? -1;
     if (action === 'allow' && entries[index]?.[1] !== 'allow') continue;
     composed.push([pattern, action]);
+    priorAgentRules.push([pattern, action]);
     if (action === 'deny') {
       priorAgentDenies.push(pattern);
       continue;
@@ -753,7 +755,77 @@ function composeRuleMap(
         composed.push([restrictionPattern, restrictionAction]);
       }
       for (const replayDeny of agentDeniesToReplay) {
+        // Snapshot the rules already composed so a replayed refusal neither
+        // moves past them nor overrides the current effective action of any
+        // exception it replays.
+        const preReplayComposed = composed.slice();
         composed.push([replayDeny, 'deny']);
+        const priorDenyIndex = priorAgentRules.findIndex(
+          ([priorPattern, priorAction]) => priorPattern === replayDeny && priorAction === 'deny'
+        );
+        if (priorDenyIndex < 0) continue;
+        const exceptionPatterns = new Set<string>();
+        for (
+          let priorIndex = priorDenyIndex + 1;
+          priorIndex < priorAgentRules.length;
+          priorIndex++
+        ) {
+          const [priorPattern, priorAction] = priorAgentRules[priorIndex];
+          if (priorAction !== 'deny' && context.coveredBy(priorPattern, replayDeny) === 'covered') {
+            exceptionPatterns.add(priorPattern);
+          }
+        }
+        if (exceptionPatterns.size === 0) continue;
+        const effectiveIndex = new Map<string, number>();
+        const effectiveAction = new Map<string, PermissionAction>();
+        preReplayComposed.forEach(([pattern, action], index) => {
+          if (!exceptionPatterns.has(pattern)) return;
+          effectiveIndex.set(pattern, index);
+          effectiveAction.set(pattern, action);
+        });
+        // Replay the exceptions in their composed order, with their current
+        // effective action, keeping every later more restrictive rule that
+        // constrains one of them after it. A later refusal overlapping a rule
+        // this replay moves forward also stays after it, so replaying a
+        // carried `ask` never lifts a refusal that followed it.
+        const replayedNonDenyRules: Array<{ index: number; pattern: string }> = [];
+        const exceptionEntries = [...exceptionPatterns];
+        for (let index = 0; index < preReplayComposed.length; index++) {
+          const [pattern, action] = preReplayComposed[index];
+          if (exceptionPatterns.has(pattern)) {
+            if (effectiveIndex.get(pattern) === index) {
+              const replayedAction = effectiveAction.get(pattern) ?? action;
+              composed.push([pattern, replayedAction]);
+              if (replayedAction !== 'deny') {
+                replayedNonDenyRules.push({ index, pattern });
+              }
+            }
+            continue;
+          }
+          const constrainsException = exceptionEntries.some(exceptionPattern => {
+            const exceptionIndex = effectiveIndex.get(exceptionPattern);
+            const exceptionAction = effectiveAction.get(exceptionPattern);
+            if (exceptionIndex === undefined || exceptionAction === undefined) return false;
+            return (
+              exceptionIndex < index &&
+              ACTION_RANK[action] > ACTION_RANK[exceptionAction] &&
+              context.mayCover(pattern, exceptionPattern)
+            );
+          });
+          if (constrainsException) {
+            composed.push([pattern, action]);
+            if (action !== 'deny') replayedNonDenyRules.push({ index, pattern });
+            continue;
+          }
+          if (
+            action === 'deny' &&
+            replayedNonDenyRules.some(
+              replayed => replayed.index < index && context.mayCover(pattern, replayed.pattern)
+            )
+          ) {
+            composed.push([pattern, action]);
+          }
+        }
       }
       continue;
     }
@@ -986,6 +1058,7 @@ function effectiveSessionPolicyForTool(
 
 function valuePreservesActiveDenies(
   context: PolicyContext,
+  policy: ToolPolicy,
   activeDenies: readonly ActiveDeny[],
   narrowedValue: PermissionValue | undefined
 ): boolean {
@@ -1007,7 +1080,16 @@ function valuePreservesActiveDenies(
     for (let laterIndex = denyIndex + 1; laterIndex < entries.length; laterIndex++) {
       const [laterPattern, laterAction] = entries[laterIndex];
       if (laterAction !== 'deny' && context.mayCover(laterPattern, deny.pattern)) {
-        return false;
+        // A later non-deny rule is safe when the effective session policy itself
+        // keeps a later exception covering it at equal or lower restrictiveness.
+        const coveredBySessionException = policy.entries.some(
+          ([exceptionPattern, exceptionAction], exceptionIndex) =>
+            exceptionIndex > deny.index &&
+            exceptionAction !== 'deny' &&
+            context.coveredBy(laterPattern, exceptionPattern) === 'covered' &&
+            ACTION_RANK[exceptionAction] <= ACTION_RANK[laterAction]
+        );
+        if (!coveredBySessionException) return false;
       }
     }
     return true;
@@ -1199,10 +1281,15 @@ function narrowPermissionWithContext(
             return true;
           }
           const activeDenies = getActiveDenies(context, effectivePolicy);
-          return valuePreservesActiveDenies(context, activeDenies, narrowedValue);
+          return valuePreservesActiveDenies(context, effectivePolicy, activeDenies, narrowedValue);
         }
         const activeDenies = getActiveDenies(context, effectivePolicy);
-        return valuePreservesActiveDenies(context, activeDenies, deferredWildcard.value);
+        return valuePreservesActiveDenies(
+          context,
+          effectivePolicy,
+          activeDenies,
+          deferredWildcard.value
+        );
       }
     );
     if (otherSessionDenialsPreserved) {

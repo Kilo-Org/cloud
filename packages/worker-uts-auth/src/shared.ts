@@ -3,9 +3,12 @@ import {
   type FeedReaderBinding,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
+import { NO_STORE_HEADERS, bearerChallengeHeader } from '@kilocode/sts-contracts/service-names';
 import type { VerifySuccess } from '@kilocode/verify';
 import { classifyBearerFamily } from '@kilocode/verify/bearer-family';
 import type { FeedAuth } from './feed-auth';
+
+export { NO_STORE_HEADERS };
 
 /** The verified claims of a UTS access token. */
 export type UtsAccessTokenClaims = Extract<VerifySuccess, { credential: 'access_token' }>['claims'];
@@ -50,14 +53,16 @@ export const WORKFLOW_CLAIMS = new Set([
 /** Shared RFC 6750 challenge: `resource_metadata` is named only when metadata is served. */
 export function bearerChallenge(metadataUrl: string | null, insufficientScope?: string) {
   const code = insufficientScope === undefined ? 'invalid_token' : 'insufficient_scope';
-  const scope = insufficientScope === undefined ? '' : `, scope="${insufficientScope}"`;
-  const metadata = metadataUrl === null ? '' : `, resource_metadata="${metadataUrl}"`;
   const body: Record<string, string> =
     insufficientScope === undefined ? { error: code } : { error: code, scope: insufficientScope };
   return {
     status: insufficientScope === undefined ? 401 : 403,
     code,
-    header: `Bearer error="${code}"${scope}${metadata}`,
+    header: bearerChallengeHeader({
+      error: code,
+      ...(insufficientScope === undefined ? {} : { scope: insufficientScope }),
+      resourceMetadataUrl: metadataUrl,
+    }),
     body,
   };
 }

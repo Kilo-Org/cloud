@@ -326,6 +326,15 @@ for (const environment of ['production'])
     const owned = { type: 'worker', script: worker, consumer_id: 'c'.repeat(32) };
     const fixture = (t, existing) => createFixture(t, existing, environment);
 
+    test('stays synchronously require-able from the deployment workflow CommonJS check', async () => {
+      const helper = new URL('./provision-queues.mjs', import.meta.url).pathname;
+      await execute(process.execPath, [
+        '--input-type=commonjs',
+        '-e',
+        `const helper = require(${JSON.stringify(helper)}); if (helper.supportedEnvironments?.includes('production') !== true) throw new Error('missing production support');`,
+      ]);
+    });
+
     for (const existing of [[], [dlq], [source], [dlq, source]])
       test(`CLI creates only missing EU queues (${existing.length} existing); rerun reuses them`, async t => {
         const f = await fixture(t, existing);

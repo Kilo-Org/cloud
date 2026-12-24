@@ -79,6 +79,7 @@ describe('createSecureStorePreference', () => {
 
       expect(store.get()).toBe(false);
       expect(store.getHasLoaded()).toBe(true);
+      expect(store.getIsConfirmed()).toBe(false);
       expect(events.map(event => event.fingerprint)).toEqual([['secure-store-failure', 'read']]);
       expect(captureException).not.toHaveBeenCalled();
       expect(toastError).not.toHaveBeenCalled();
@@ -329,9 +330,47 @@ describe('createSecureStorePreference', () => {
 
       expect(store.get()).toBe(true);
       expect(store.getHasLoaded()).toBe(true);
+      expect(store.getIsConfirmed()).toBe(true);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('confirms a value supplied by a lock-readable reader', async () => {
+    const store = createSecureStorePreference<boolean>({
+      key: 'k',
+      defaultValue: true,
+      parse: raw => raw !== 'false',
+      serialize: value => (value ? 'true' : 'false'),
+      read: async () => {
+        await Promise.resolve();
+        return { status: 'value', value: 'false' };
+      },
+    });
+
+    await store.whenLoaded();
+
+    expect(store.get()).toBe(false);
+    expect(store.getIsConfirmed()).toBe(true);
+  });
+
+  it('keeps the default unconfirmed when a lock-readable reader cannot confirm it', async () => {
+    const store = createSecureStorePreference<boolean>({
+      key: 'k',
+      defaultValue: true,
+      parse: raw => raw !== 'false',
+      serialize: value => (value ? 'true' : 'false'),
+      read: async () => {
+        await Promise.resolve();
+        return { status: 'unreadable' };
+      },
+    });
+
+    await store.whenLoaded();
+
+    expect(store.get()).toBe(true);
+    expect(store.getHasLoaded()).toBe(true);
+    expect(store.getIsConfirmed()).toBe(false);
   });
 
   it('shows a toast and keeps the last stored value when the write fails', async () => {
@@ -649,6 +688,59 @@ describe('createSecureStorePreference', () => {
     expect(deleteItemAsync).toHaveBeenCalled();
     expect(store.get()).toBe(false);
     unsubscribe();
+  });
+
+  it('confirms the cleared default on a read after clear()', async () => {
+    getItemAsync.mockResolvedValue('true');
+    const store = createSecureStorePreference<boolean>({
+      key: 'k',
+      defaultValue: false,
+      parse: raw => raw === 'true',
+      serialize: value => (value ? 'true' : 'false'),
+    });
+
+    await store.whenLoaded();
+    expect(store.get()).toBe(true);
+
+    store.clear();
+    await store.whenCleared();
+    getItemAsync.mockResolvedValue(null);
+    await store.refresh();
+
+    expect(store.get()).toBe(false);
+    expect(store.getIsConfirmed()).toBe(true);
+  });
+
+  it('waits for an in-flight read before refresh resolves', async () => {
+    const pendingRead = Promise.withResolvers<string | null>();
+    getItemAsync.mockReturnValueOnce(pendingRead.promise);
+    const store = createSecureStorePreference<boolean>({
+      key: 'k',
+      defaultValue: false,
+      parse: raw => raw === 'true',
+      serialize: value => (value ? 'true' : 'false'),
+    });
+
+    const first = store.refresh();
+    const second = store.refresh();
+    let settled = 0;
+    void (async () => {
+      await first;
+      settled += 1;
+    })();
+    void (async () => {
+      await second;
+      settled += 1;
+    })();
+    await flushMicrotasks();
+    expect(settled).toBe(0);
+
+    pendingRead.resolve('true');
+    await Promise.all([first, second]);
+    expect(settled).toBe(2);
+
+    expect(store.get()).toBe(true);
+    expect(store.getIsConfirmed()).toBe(true);
   });
 
   it('keeps a pre-clear read out of the store when a set() follows the clear', async () => {

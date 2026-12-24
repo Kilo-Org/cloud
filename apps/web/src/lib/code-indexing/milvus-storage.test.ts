@@ -14,9 +14,37 @@ jest.mock('./milvus', () => ({
   }),
 }));
 
+const mockManifestDeletes: unknown[] = [];
+
+jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
+  db: {
+    delete: () => ({
+      where: async (condition: unknown) => {
+        mockManifestDeletes.push(condition);
+      },
+    }),
+  },
+}));
+
 function createStorage() {
   return new MilvusIndexStorage({} as EmbeddingService);
 }
+
+test('deleteByFilePath keeps the customer file path out of the log', async () => {
+  const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+
+  await createStorage().deleteByFilePath({
+    organizationId: '11111111-2222-5333-8444-555555555555',
+    projectId: 'project',
+    gitBranch: 'main',
+    filePath: 'secret/path.ts\n[forged] line',
+  });
+
+  expect(mockDeletes.pop()?.filter).toContain('secret/path.ts');
+  expect(mockManifestDeletes).toHaveLength(1);
+  expect(JSON.stringify(log.mock.calls)).not.toMatch(/secret|forged/);
+  log.mockRestore();
+});
 
 describe('MilvusIndexStorage.deleteOrganizationIndex', () => {
   afterEach(() => {

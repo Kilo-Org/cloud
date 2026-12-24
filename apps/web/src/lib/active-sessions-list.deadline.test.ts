@@ -90,7 +90,7 @@ function fakeQuery(outcome: unknown[] | 'stall' | 'fail', resolveAfterMs = 0): u
   query.then = (resolve: (value: unknown[]) => void, reject: (error: unknown) => void): void => {
     if (outcome === 'stall') return;
     if (outcome === 'fail') {
-      reject(new Error('read failed'));
+      reject(new Error('Failed query: select ... params: user-1,ses_private'));
       return;
     }
     if (resolveAfterMs > 0) {
@@ -225,7 +225,37 @@ function selectByProjection(
   return fields => ('run_open' in fields ? cloud() : enrichment());
 }
 
+function readFailureLine(read: 'enrichment' | 'cloud_candidates'): string {
+  return JSON.stringify({
+    event: 'active_sessions_db_read_failed',
+    read,
+    reason: 'budget_exhausted',
+  });
+}
+
 describe('listActiveSessions budgets', () => {
+  it('never logs the parameters of a failed read', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    selectMock.mockImplementation(
+      selectByProjection(
+        () => fakeQuery('fail'),
+        () => fakeQuery('fail')
+      )
+    );
+    try {
+      await listActiveSessions({
+        userId: 'user-1',
+        organizationId: undefined,
+        includeCloudAgentSessions: true,
+      });
+      const logged = warn.mock.calls.map(call => call.map(String).join(' ')).join('\n');
+      expect(logged).toContain('active_sessions_db_read_failed');
+      expect(logged).not.toContain('params');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it('answers the heartbeat rows instead of waiting for a stalled enrichment read', async () => {
     jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -242,10 +272,7 @@ describe('listActiveSessions budgets', () => {
 
       await jest.advanceTimersByTimeAsync(1);
       await expect(pending).resolves.toEqual({ sessions: liveSessions });
-      expect(warn).toHaveBeenCalledWith(
-        '[active-sessions] enrichment db query failed:',
-        expect.anything()
-      );
+      expect(warn).toHaveBeenCalledWith(readFailureLine('enrichment'));
     } finally {
       warn.mockRestore();
       jest.useRealTimers();
@@ -280,10 +307,7 @@ describe('listActiveSessions budgets', () => {
       await jest.advanceTimersByTimeAsync(1);
       await expect(pending).resolves.toEqual({ sessions: liveSessions });
       expect(limitCalls).toHaveBeenCalledTimes(1);
-      expect(warn).toHaveBeenCalledWith(
-        '[active-sessions] cloud candidates db query failed:',
-        expect.anything()
-      );
+      expect(warn).toHaveBeenCalledWith(readFailureLine('cloud_candidates'));
     } finally {
       warn.mockRestore();
       jest.useRealTimers();
@@ -384,10 +408,7 @@ describe('listActiveSessions budgets', () => {
 
       await jest.advanceTimersByTimeAsync(1);
       await expect(pending).resolves.toEqual({ sessions: liveSessions });
-      expect(warn).toHaveBeenCalledWith(
-        '[active-sessions] enrichment db query failed:',
-        expect.anything()
-      );
+      expect(warn).toHaveBeenCalledWith(readFailureLine('enrichment'));
     } finally {
       warn.mockRestore();
       jest.useRealTimers();
@@ -418,10 +439,7 @@ describe('listActiveSessions budgets', () => {
 
       await jest.advanceTimersByTimeAsync(1);
       await expect(pending).resolves.toEqual({ sessions: liveSessions });
-      expect(warn).toHaveBeenCalledWith(
-        '[active-sessions] cloud candidates db query failed:',
-        expect.anything()
-      );
+      expect(warn).toHaveBeenCalledWith(readFailureLine('cloud_candidates'));
     } finally {
       warn.mockRestore();
       jest.useRealTimers();

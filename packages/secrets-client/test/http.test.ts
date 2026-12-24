@@ -404,6 +404,45 @@ describe('createHttpSecrets', () => {
     expect(invalidate.mock.calls).toEqual([['identity-1']]);
   });
 
+  it('recovers with the same identity token after an invalidation timeout and backoff', async () => {
+    let serve = false;
+    let refusedOnce = false;
+    const invalidate = vi.fn(async () => await new Promise<boolean>(() => {}));
+    const getIdentityToken = Object.assign(() => 'identity-token', { invalidate });
+    const fetchFn = vi.fn<typeof fetch>(async () => {
+      if (serve) return json(ok('recovered'));
+      if (!refusedOnce) {
+        refusedOnce = true;
+        return json({ status: 'denied', reason: 'identity_rejected' }, 401);
+      }
+      // Retries inside the first-load window fail at the transport, so only the first attempt
+      // registers a rejected token whose invalidation hangs.
+      throw new Error('STS unreachable');
+    });
+    const secrets = createHttpSecrets({ stsUrl: STS_URL, getIdentityToken, fetch: fetchFn });
+
+    const read = secrets.get(SECRET).catch((err: unknown) => err);
+    await advance(FIRST_LOAD_DEADLINE_MS / 1000);
+    const error = await read;
+    expect(error).toBeInstanceOf(SecretUnavailableError);
+    expect(error).toMatchObject({
+      reason: 'unavailable',
+      retryable: true,
+      code: 'upstream_unavailable',
+    });
+
+    // Once the backoff elapses, the same token must reach STS again rather than stay blocked.
+    serve = true;
+    await advance(PENDING_DENIAL_RETRY_MS / 1000);
+    const callsBeforeRecovery = fetchFn.mock.calls.length;
+    expect(await secrets.get(SECRET)).toBe('recovered');
+    expect(fetchFn).toHaveBeenCalledTimes(callsBeforeRecovery + 1);
+    expect(headersOf(fetchFn.mock.calls.at(-1)?.[1]).get('Authorization')).toBe(
+      'Bearer identity-token'
+    );
+    expect(invalidate).toHaveBeenCalledWith('identity-token');
+  });
+
   it('passes the second refused identity to the source before keeping the denial', async () => {
     let identities = 0;
     let invalidations = 0;

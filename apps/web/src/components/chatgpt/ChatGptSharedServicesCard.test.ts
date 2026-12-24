@@ -63,6 +63,16 @@ describe('ChatGptSharedServicesCardView', () => {
     expect(html).not.toContain(USAGE_LINK_SUMMARY);
   });
 
+  it.each(['__proto__', 'constructor', 'toString', 'unknown'])(
+    'shows the generic failure for the returned code %s',
+    async authErrorCode => {
+      const html = await render({ status: { state: 'disconnected' }, authErrorCode });
+
+      expect(html).toContain('Try again');
+      expect(html).not.toContain('function');
+    }
+  );
+
   it('names the connected account, its scope, the usage link and a disconnect action', async () => {
     const html = await render({ status: connectedStatus() });
 

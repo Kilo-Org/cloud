@@ -9,6 +9,7 @@ import type { Env } from './env';
 import { sha256Hex as sha256BytesHex } from './relay/infisical-audit';
 import { AckConflictError, noteAxiomAckedBatch, type AxiomAckBatchResult } from './dos/RegistryDO';
 import { getStreamDOStub } from './dos/StreamDO';
+import { UNKNOWN_STREAM_OBJECT } from './dos/stream/dead-letter-backup';
 import { mintDoCapability } from './dos/capability-auth';
 import {
   deadLetterKey,
@@ -423,41 +424,12 @@ async function preserveFinalDeadLetter(
     } catch (caught) {
       detail = errorName(caught);
     }
-    try {
-      const capability = await mintDoCapability(
-        env,
-        'StreamDO',
-        'holdDeadLetterBackup',
-        auditBatch.stream
-      );
-      const admission = await getStreamDOStub(env, auditBatch.stream).holdDeadLetterBackup(
-        {
-          key,
-          owner: auditBatch.stream,
-          enqueuedAt: message.timestamp.getTime(),
-          messageId: message.id,
-          queue,
-          bytes,
-          disposition: {
-            fate: 'waiting',
-            reason: 'final_dlq_attempt',
-            attempts: message.attempts,
-            final: true,
-            stream: auditBatch.stream,
-            fromSeq: auditBatch.fromSeq,
-            toSeq: auditBatch.toSeq,
-          },
-        },
-        capability
-      );
-      if (admission.kind === 'held') {
-        message.ack();
-        return;
-      }
-      detail = `${detail};backup_${admission.kind}`;
-    } catch (caught) {
-      detail = `${detail};backup_${errorName(caught)}`;
+    const backup = await holdFinalBackup(message, queue, key, bytes, auditBatch, env);
+    if (backup === 'held') {
+      message.ack();
+      return;
     }
+    detail = `${detail};backup_${backup}`;
   }
   console.error(
     JSON.stringify({
@@ -473,6 +445,48 @@ async function preserveFinalDeadLetter(
     })
   );
   message.ack();
+}
+
+/**
+ * Asks the owning StreamDO to hold one final-attempt dead letter that R2 did not retain. A body
+ * with no trusted stream (`owner: null`) belongs to the shared unknown-stream object. Returns
+ * `held` only on a proven admission, otherwise a short reason.
+ */
+async function holdFinalBackup(
+  message: Message<unknown>,
+  queue: string,
+  key: string,
+  bytes: Uint8Array,
+  owner: BatchIdentity | null,
+  env: Env
+): Promise<string> {
+  const objectName = owner?.stream ?? UNKNOWN_STREAM_OBJECT;
+  try {
+    const capability = await mintDoCapability(env, 'StreamDO', 'holdDeadLetterBackup', objectName);
+    const admission = await getStreamDOStub(env, objectName).holdDeadLetterBackup(
+      {
+        key,
+        owner: owner?.stream ?? null,
+        enqueuedAt: message.timestamp.getTime(),
+        messageId: message.id,
+        queue,
+        bytes,
+        disposition: {
+          fate: 'waiting',
+          reason: 'final_dlq_attempt',
+          attempts: message.attempts,
+          final: true,
+          stream: owner?.stream ?? null,
+          fromSeq: owner?.fromSeq ?? null,
+          toSeq: owner?.toSeq ?? null,
+        },
+      },
+      capability
+    );
+    return admission.kind;
+  } catch (caught) {
+    return errorName(caught);
+  }
 }
 
 /** Leave sink failures unacknowledged; at the DLQ limit this adds no retention copy. */
@@ -503,7 +517,8 @@ function retryDelivery(
 
 /**
  * Quarantines one poison body: an undecodable message, or one that does not belong to its queue.
- * Writes create-only under `dead-letter/unknown/`, then acks only when retained. For a refused
+ * Writes create-only under `dead-letter/unknown/`, then acks only when retained; on the final DLQ
+ * attempt an unproven write falls back to a durable backup, or a loss log. For a refused
  * credential issuance delivery, retain refusal metadata rather than unvalidated input bytes.
  * Valid batches with sink failures stay unacked and do not take this path.
  */
@@ -560,10 +575,29 @@ async function quarantine(
         error,
       })
     );
-    if (options?.retryOnFailure !== false) {
+    if (options?.retryOnFailure === false) return false;
+    if (!isAuditDeadLetterQueue(queue) || message.attempts < FINAL_DLQ_ATTEMPT) {
       message.retry({ delaySeconds: DEAD_LETTER_RETRY_SECONDS });
+      return false;
     }
-    return false;
+    // Terminal: the DLQ will never offer this body again. It has no trusted stream of its own, so
+    // the unknown-stream object holds the bytes this quarantine already chose for its key.
+    const backup = await holdFinalBackup(message, queue, key, bytes, null, env);
+    if (backup !== 'held') {
+      console.error(
+        JSON.stringify({
+          event: 'audit_relay.batch_delivery_lost',
+          ...log,
+          toSeq: metadataOnly ? null : (auditBatch?.toSeq ?? null),
+          attempts: message.attempts,
+          key,
+          error,
+          detail: `backup_${backup}`,
+        })
+      );
+    }
+    message.ack();
+    return backup === 'held';
   }
 
   message.ack();

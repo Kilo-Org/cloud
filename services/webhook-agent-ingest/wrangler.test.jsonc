@@ -17,6 +17,19 @@
     "STS_BROKER_CALLER_HMAC_KEY": "synthetic-sts-worker-test-broker-key",
   },
 
+  "ratelimits": [
+    {
+      "name": "INBOUND_SENDER_RATE_LIMITER",
+      "namespace_id": "1045",
+      "simple": { "limit": 3000, "period": 60 },
+    },
+    {
+      "name": "INBOUND_TRIGGER_RATE_LIMITER",
+      "namespace_id": "1046",
+      "simple": { "limit": 300, "period": 60 },
+    },
+  ],
+
   // Durable Objects
   "durable_objects": {
     "bindings": [

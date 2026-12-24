@@ -52,9 +52,10 @@ import {
   type CustomRoutingTableResponse,
   type PolicySettingSource,
 } from '@kilocode/auto-routing-contracts';
-import { formatError, zodJsonValidator } from '@kilocode/worker-utils';
+import { zodJsonValidator } from '@kilocode/worker-utils';
 import type { Context, Hono } from 'hono';
 import { getBenchmarkConfig, getBenchmarkConfigPolicy, saveBenchmarkConfig } from './config';
+import { formatError } from './error-log';
 import { routingTablePolicyKnobs } from './routing-table-builder';
 import { requestContext } from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
@@ -343,7 +344,7 @@ async function syncRegistryAfterConfigSave(
 }
 
 function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+  return formatError(error).error;
 }
 
 /**
@@ -570,7 +571,9 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
 
   app.on(routes.runsGet.method, routes.runsGet.path, async c => {
     // Reads only: the per-minute cron sweeps stale runs, so listing never writes.
-    const limit = Math.min(Number(c.req.query('limit') ?? 20) || 20, 100);
+    // SQLite reads a negative LIMIT as unbounded, so only a positive whole count is taken.
+    const requestedLimit = Math.trunc(Number(c.req.query('limit') ?? 20));
+    const limit = requestedLimit >= 1 ? Math.min(requestedLimit, 100) : 20;
     const kind = BenchmarkKindSchema.safeParse(c.req.query('kind'));
     const purpose = BenchmarkRunPurposeSchema.safeParse(c.req.query('purpose'));
     const router = requestRouter(c);
@@ -675,9 +678,7 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
             enqueuedModels: started.reduce((total, run) => total + run.entryCount, 0),
             skippedModels: [],
             startedRuns: started,
-            drainErrors: drainErrors.map(error =>
-              error instanceof Error ? error.message : String(error)
-            ),
+            drainErrors: drainErrors.map(error => formatError(error).error),
           },
           started.length > 0 ? 202 : 200
         );

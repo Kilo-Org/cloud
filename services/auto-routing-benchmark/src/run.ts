@@ -22,7 +22,6 @@ import {
   type BenchmarkProfileFailureClass,
   taxonomyRouteKey,
 } from '@kilocode/auto-routing-contracts';
-import { formatError } from '@kilocode/worker-utils';
 import { chunkArray } from '@kilocode/worker-utils/chunk-array';
 import {
   KILO_API_AUDIENCE,
@@ -30,6 +29,7 @@ import {
 } from '@kilocode/worker-utils/internal-service-token-audiences';
 import * as z from 'zod';
 import { getBenchmarkConfig } from './config';
+import { formatError } from './error-log';
 import { currentProfileContextFromConfig } from './profiles';
 import { CLASSIFIER_CASES } from './datasets/classifier-cases';
 import caseComplexity from './datasets/case-complexity.json';
@@ -180,6 +180,7 @@ import {
   isUnbilledTransientProviderResult,
   type CaseInferenceProxy,
   isUnsupportedModelResult,
+  recordedCaseError,
   parseContainerRunResponse,
   runDeciderCaseViaCli,
   warmUpCliContainer,
@@ -2254,7 +2255,7 @@ export async function deliverPaidCaseCancellations(
       await markPaidCancellationDelivered(env.BENCH_DB, intent);
       delivered += 1;
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const message = formatError(error).error;
       if (intent.attempts >= 7) {
         // The container never answered. The generation is already fenced (no payer, no
         // charge) and any late output is recovered separately, so stop retrying.
@@ -2617,7 +2618,7 @@ async function recordDeciderOutput(
         cached_input_tokens: result.cachedInputTokens,
         output_tokens: result.outputTokens,
         reasoning_tokens: result.reasoningTokens,
-        error: result.exitCode !== 0 ? result.stderrTail.slice(0, 500) : null,
+        error: result.exitCode !== 0 ? recordedCaseError(result, key.model) : null,
         fallback_reason: null,
         route_hit: null,
         retried,
@@ -4072,9 +4073,7 @@ async function processDeciderJob(
       // not a missing template: the case is cleared and the chunk retried, never failed.
       const catalog = await catalogForProbes.catch(error => {
         throw new BenchmarkCatalogLoadError(
-          `Benchmark model catalog could not be loaded: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
+          `Benchmark model catalog could not be loaded: ${formatError(error).error}`,
           'catalog_load'
         );
       });

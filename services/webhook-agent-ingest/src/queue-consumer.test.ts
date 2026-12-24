@@ -189,11 +189,11 @@ describe('existing Cloud Agent chat delivery', () => {
   it.each([
     [
       'POST',
-      `${dataHandlingPreamble}\n\nPOST <untrusted_webhook_data field="body">{}</untrusted_webhook_data> `,
+      `${dataHandlingPreamble}\n\n<untrusted_webhook_data field="method">POST</untrusted_webhook_data> <untrusted_webhook_data field="body">{}</untrusted_webhook_data> `,
     ],
     [
       'SCHEDULED',
-      `${dataHandlingPreamble}\n\nSCHEDULED <untrusted_webhook_data field="body">{}</untrusted_webhook_data> 2026-05-08T12:00:00Z`,
+      `${dataHandlingPreamble}\n\n<untrusted_webhook_data field="method">SCHEDULED</untrusted_webhook_data> <untrusted_webhook_data field="body">{}</untrusted_webhook_data> 2026-05-08T12:00:00Z`,
     ],
   ])('queues a %s follow-up without preparing a session', async (method, prompt) => {
     const h = harness(method);

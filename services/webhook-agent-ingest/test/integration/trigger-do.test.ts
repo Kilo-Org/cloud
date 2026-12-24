@@ -223,7 +223,7 @@ describe('TriggerDO', () => {
         const input = {
           executionUserId: 'creator',
           promptTemplate: 'test',
-          webhookAuth: { header: 'x-secret', secret: 'secret' },
+          webhookAuth: { header: 'x-secret', secret: 'shared-secret-0123' },
         };
         await expect(
           instance.configure(testUserNamespace, 'invalid-creator', input)
@@ -368,6 +368,8 @@ describe('TriggerDO', () => {
       const triggerId = 'sandbox-allocation-legacy';
       const id = env.TRIGGER_DO.idFromName(`${testUserNamespace}/${triggerId}`);
       const stub = env.TRIGGER_DO.get(id);
+      // Creates the schema without a trigger row.
+      await stub.listRequests();
 
       await runInDurableObject(stub, async (_instance, state) => {
         drizzle(state.storage)
@@ -530,6 +532,8 @@ describe('TriggerDO', () => {
       const triggerId = 'environment-legacy';
       const id = env.TRIGGER_DO.idFromName(`${testUserNamespace}/${triggerId}`);
       const stub = env.TRIGGER_DO.get(id);
+      // Creates the schema without a trigger row.
+      await stub.listRequests();
 
       await runInDurableObject(stub, async (_instance, state) => {
         drizzle(state.storage)
@@ -663,6 +667,8 @@ describe('TriggerDO', () => {
     it('preserves existing columns and leaves variant unset for a legacy-shaped row', async () => {
       const id = env.TRIGGER_DO.idFromName(`${testUserNamespace}/variant-legacy`);
       const stub = env.TRIGGER_DO.get(id);
+      // Creates the schema without a trigger row.
+      await stub.listRequests();
 
       await runInDurableObject(stub, async (_instance, state) => {
         drizzle(state.storage)
@@ -1761,6 +1767,34 @@ describe('TriggerDO', () => {
     });
   });
 
+  it('stores nothing when a request names a trigger that was never configured', async () => {
+    const stub = env.TRIGGER_DO.get(env.TRIGGER_DO.idFromName('user/nobody/never-configured'));
+
+    await expect(stub.getAuthConfig()).resolves.toBeNull();
+    await expect(
+      stub.captureRequest({
+        method: 'POST',
+        path: '/webhook',
+        queryString: null,
+        headers: {},
+        body: '{}',
+        contentType: null,
+        sourceIp: null,
+      })
+    ).resolves.toEqual({ success: false, error: 'Trigger not configured or inactive' });
+
+    await expect(
+      runInDurableObject(stub, async (_instance, state) =>
+        state.storage.sql
+          .exec<{ name: string }>(
+            `SELECT name FROM sqlite_schema WHERE type = 'table'
+             AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'`
+          )
+          .toArray()
+      )
+    ).resolves.toEqual([]);
+  });
+
   describe('deleteTrigger', () => {
     it('should delete all trigger data', async () => {
       const id = env.TRIGGER_DO.idFromName(`${testUserNamespace}/${testTriggerId}`);
@@ -1871,13 +1905,15 @@ describe('webhook body validation', () => {
     await stub.configure('user/schema', 'auth', {
       promptTemplate: '{{body}}',
       bodySchema,
-      webhookAuth: { header: 'x-secret', secret: 'test-secret' },
+      webhookAuth: { header: 'x-secret', secret: 'test-secret-0123456' },
     });
     expect(await stub.captureRequest(captured('{'))).toEqual({
       success: false,
       error: 'Unauthorized',
     });
-    expect(await stub.captureRequest(captured('{', { 'x-secret': 'test-secret' }))).toMatchObject({
+    expect(
+      await stub.captureRequest(captured('{', { 'x-secret': 'test-secret-0123456' }))
+    ).toMatchObject({
       success: false,
       error: 'Body validation failed',
     });

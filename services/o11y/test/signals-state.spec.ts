@@ -7,6 +7,9 @@ import { MONITORED_JOBS, stuckJobFingerprint } from '../src/signals/invariants';
 import { MAX_FINDINGS_PER_RUN, parseSignalConfig, runSignalRunner } from '../src/signals/runner';
 import {
   getSignalStateDOStub,
+  MAX_HISTORY_KEY_CHARS,
+  MAX_HISTORY_KEYS,
+  MAX_NEW_HISTORY_KEYS_PER_RUN,
   REFUSAL_KEY_RETENTION_MS,
   type SignalRunCommit,
   type SignalStateSnapshot,
@@ -105,6 +108,63 @@ const brokenRow = {
   failCount: 30,
   failingActors: 5,
 };
+
+describe('SignalStateDO history bounds', () => {
+  const flood = (length: number) => ({
+    servedSightings: Array.from({ length }, (_, index) => ({
+      routeKey: `POST /api/trpc/flood.${index}`,
+      atMs: T0,
+      ok: true,
+    })),
+    refusalSightings: Array.from({ length }, (_, index) => ({
+      refusalKey: `api|flood-${index}`,
+      atMs: T0,
+    })),
+  });
+
+  it('bounds the keys one run adds and drops oversized ones', async () => {
+    const long = 'x'.repeat(MAX_HISTORY_KEY_CHARS + 1);
+    await commitOnce(runId => {
+      const { servedSightings, refusalSightings } = flood(MAX_NEW_HISTORY_KEYS_PER_RUN + 1);
+      return {
+        ...emptyCommit(runId, T0),
+        servedSightings: [{ routeKey: long, atMs: T0, ok: true }, ...servedSightings],
+        refusalSightings: [{ refusalKey: long, atMs: T0 }, ...refusalSightings],
+      };
+    });
+
+    const state = await getSignalStateDOStub(env).loadSignalState();
+    expect(state.servedRoutes).toHaveLength(MAX_NEW_HISTORY_KEYS_PER_RUN);
+    expect(state.refusalKeys).toHaveLength(MAX_NEW_HISTORY_KEYS_PER_RUN);
+    expect(state.servedRoutes.some(row => row.routeKey === long)).toBe(false);
+    expect(state.refusalKeys.some(row => row.refusalKey === long)).toBe(false);
+  });
+
+  it('adds nothing past the total bound but keeps updating known keys', async () => {
+    await runInDurableObject(getSignalStateDOStub(env), (_instance, state) => {
+      state.storage.sql.exec(
+        `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+         INSERT INTO signal_served_routes (route_key, first_seen_at_ms, last_seen_at_ms)
+         SELECT 'POST /known/' || i, ?, ? FROM n`,
+        MAX_HISTORY_KEYS,
+        T0 - DAY,
+        T0 - DAY
+      );
+    });
+    await commitOnce(runId => ({
+      ...emptyCommit(runId, T0),
+      servedSightings: [
+        { routeKey: 'POST /known/1', atMs: T0, ok: true },
+        { routeKey: 'POST /new', atMs: T0, ok: true },
+      ],
+    }));
+
+    const { servedRoutes } = await getSignalStateDOStub(env).loadSignalState();
+    expect(servedRoutes).toHaveLength(MAX_HISTORY_KEYS);
+    expect(servedRoutes.some(row => row.routeKey === 'POST /new')).toBe(false);
+    expect(servedRoutes.find(row => row.routeKey === 'POST /known/1')?.lastOkAtMs).toBe(T0);
+  });
+});
 
 describe('SignalStateDO run lease', () => {
   it('rejects a commit from a run that does not hold the lease and writes nothing', async () => {

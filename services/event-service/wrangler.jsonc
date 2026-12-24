@@ -28,6 +28,15 @@
     },
   ],
 
+  // Tickets one account may mint per minute, far above any client's reconnect rate.
+  "ratelimits": [
+    {
+      "name": "TICKET_MINT_RATE_LIMITER",
+      "namespace_id": "1040",
+      "simple": { "limit": 120, "period": 60 },
+    },
+  ],
+
   "durable_objects": {
     "bindings": [
       { "name": "USER_SESSION_DO", "class_name": "UserSessionDO" },

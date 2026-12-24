@@ -9,7 +9,7 @@
  */
 import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
-import { and, eq, lt } from 'drizzle-orm';
+import { and, count, eq, lt } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 
@@ -58,6 +58,13 @@ export {
 
 /** Longer than any run (queries 15 s each, dispatch 25 s), shorter than the 5-minute cadence. */
 export const SIGNAL_RUN_LEASE_MS = 4 * 60 * 1000;
+/**
+ * Bounds on the stored route and refusal history, whose keys come from request paths. All are far
+ * above what the apps serve. Past one, new keys are dropped and every key already known stays.
+ */
+export const MAX_HISTORY_KEYS = 20_000;
+export const MAX_NEW_HISTORY_KEYS_PER_RUN = 5_000;
+export const MAX_HISTORY_KEY_CHARS = 512;
 const BASELINE_ROW_ID = 1;
 const LEASE_ROW_ID = 1;
 
@@ -349,6 +356,17 @@ export class SignalStateDO extends DurableObject<Env> {
     });
   }
 
+  /** How many keys one run may still add to a history table. */
+  private newKeyBudget(table: typeof signalServedRoutes | typeof signalRefusalKeys): number {
+    const stored = this.db.select({ keys: count() }).from(table).get()?.keys ?? 0;
+    return Math.min(MAX_NEW_HISTORY_KEYS_PER_RUN, MAX_HISTORY_KEYS - stored);
+  }
+
+  private logDroppedKeys(history: 'served_routes' | 'refusal_keys', dropped: number): void {
+    if (dropped === 0) return;
+    console.warn(JSON.stringify({ event: 'o11y.signal.history_keys_dropped', history, dropped }));
+  }
+
   private applyServedSightings(sightings: readonly ServedRouteSighting[]): void {
     const merged = new Map<string, { first: number; last: number; lastOk: number | null }>();
     for (const sighting of sightings) {
@@ -361,6 +379,8 @@ export class SignalStateDO extends DurableObject<Env> {
         lastOk: priorOk === null ? okAt : okAt === null ? priorOk : Math.max(priorOk, okAt),
       });
     }
+    let budget = this.newKeyBudget(signalServedRoutes);
+    let dropped = 0;
     for (const [routeKey, next] of merged) {
       const stored = this.db
         .select()
@@ -368,6 +388,11 @@ export class SignalStateDO extends DurableObject<Env> {
         .where(eq(signalServedRoutes.route_key, routeKey))
         .get();
       if (stored === undefined) {
+        if (budget <= 0 || routeKey.length > MAX_HISTORY_KEY_CHARS) {
+          dropped += 1;
+          continue;
+        }
+        budget -= 1;
         this.db
           .insert(signalServedRoutes)
           .values({
@@ -393,6 +418,7 @@ export class SignalStateDO extends DurableObject<Env> {
         .where(eq(signalServedRoutes.route_key, routeKey))
         .run();
     }
+    this.logDroppedKeys('served_routes', dropped);
   }
 
   private applyRefusalSightings(sightings: readonly RefusalKeySighting[]): void {
@@ -404,6 +430,8 @@ export class SignalStateDO extends DurableObject<Env> {
         last: Math.max(entry?.last ?? sighting.atMs, sighting.atMs),
       });
     }
+    let budget = this.newKeyBudget(signalRefusalKeys);
+    let dropped = 0;
     for (const [refusalKey, next] of merged) {
       const stored = this.db
         .select()
@@ -411,6 +439,11 @@ export class SignalStateDO extends DurableObject<Env> {
         .where(eq(signalRefusalKeys.refusal_key, refusalKey))
         .get();
       if (stored === undefined) {
+        if (budget <= 0 || refusalKey.length > MAX_HISTORY_KEY_CHARS) {
+          dropped += 1;
+          continue;
+        }
+        budget -= 1;
         this.db
           .insert(signalRefusalKeys)
           .values({
@@ -433,6 +466,7 @@ export class SignalStateDO extends DurableObject<Env> {
         .where(eq(signalRefusalKeys.refusal_key, refusalKey))
         .run();
     }
+    this.logDroppedKeys('refusal_keys', dropped);
   }
 }
 

@@ -332,8 +332,9 @@ export function filterSignalRows(
   return kept;
 }
 
+/** 207 is a tRPC batch with mixed results: it proves no single procedure succeeded. */
 export function isSuccessStatus(status: number): boolean {
-  return status >= 200 && status < 300;
+  return status >= 200 && status < 300 && status !== 207;
 }
 
 export function isFailureStatus(status: number): boolean {

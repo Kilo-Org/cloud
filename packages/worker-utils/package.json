@@ -110,6 +110,7 @@
     "./github-task-lfs": "./src/github-task-lfs.ts",
     "./github-authorization": "./src/github-authorization.ts",
     "./pr-observations": "./src/pr-observations.ts",
+    "./binding-caller": "./src/binding-caller.ts",
     "./bounded-stream-reader": "./src/bounded-stream-reader.ts",
     "./postgres-scram": "./src/postgres-scram.ts",
     "./serve-favicon": "./src/serve-favicon.ts",

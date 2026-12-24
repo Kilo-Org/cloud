@@ -147,7 +147,7 @@ vars:
       - github:repo
   KWF_PR_WARM_RUNNER_LABEL:
     description: Warm GCE Spot 16-vCPU runner label for same-repo PR CI jobs ('disabled' falls back to Blacksmith).
-    production: disabled
+    production: kwf-gcp-pr-warm-16vcpu
     targets:
       - github:repo
   KWF_WARM_RUNNER_LABEL:

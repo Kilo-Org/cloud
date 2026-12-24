@@ -16,10 +16,12 @@ export const DAY_MS = 24 * HOUR_MS;
 export const USAGE_HOURS_PER_DAY = 24;
 
 /**
- * Every non-`day` column of `usage_daily`, split into the dimensions rows are
- * grouped by and the measures that are summed. Tested against the schema.
+ * Canonical column manifests for `usage_hourly`, `usage_daily`, and
+ * `auto_routing_usage_hourly`. Readers, writers, parity checks, and the schema
+ * parity test consume these lists so positional UNION ALL projections cannot
+ * drift. Tested against the Drizzle schemas.
  */
-export const USAGE_DAILY_DIMENSIONS = [
+export const USAGE_ROLLUP_SHARED_DIMENSIONS = [
   'user_numeric_id',
   'organization_numeric_id',
   'model_id',
@@ -30,11 +32,41 @@ export const USAGE_DAILY_DIMENSIONS = [
   'feature_id',
   'mode_id',
   'project_id',
-  'is_user_byok',
-  'is_free',
 ] as const;
 
-export const USAGE_DAILY_MEASURES = [
+export const USAGE_ROLLUP_GENERAL_ONLY_DIMENSIONS = ['is_user_byok', 'is_free'] as const;
+
+export const USAGE_ROLLUP_LOOKUP_TEXT_BY_ID_COLUMN = {
+  model_id: 'model',
+  requested_model_id: 'requested_model',
+  provider_id: 'provider',
+  inference_provider_id: 'inference_provider',
+  project_id: 'project',
+} as const;
+
+export const USAGE_ROLLUP_LIVE_TEXT_COLUMNS = [
+  'model',
+  'requested_model',
+  'provider',
+  'inference_provider',
+  'project',
+] as const;
+
+/** The shared dimensions as raw usage keys, before lookup-table id resolution. */
+export const USAGE_ROLLUP_SHARED_RAW_DIMENSIONS = [
+  'user_numeric_id',
+  'organization_numeric_id',
+  'model',
+  'requested_model',
+  'auto_model_id',
+  'provider',
+  'inference_provider',
+  'feature_id',
+  'mode_id',
+  'project',
+] as const;
+
+export const USAGE_ROLLUP_SHARED_BIGINT_MEASURES = [
   'input_tokens',
   'output_tokens',
   'cache_write_tokens',
@@ -43,11 +75,63 @@ export const USAGE_DAILY_MEASURES = [
   'market_cost_microdollars',
   'latency_ms_sum',
   'generation_time_ms_sum',
+] as const;
+
+export const USAGE_ROLLUP_SHARED_COUNT_MEASURES = [
   'request_count',
   'error_count',
   'cancelled_count',
   'latency_count',
   'generation_time_count',
+] as const;
+
+export const USAGE_ROLLUP_SHARED_MEASURES = [
+  ...USAGE_ROLLUP_SHARED_BIGINT_MEASURES,
+  ...USAGE_ROLLUP_SHARED_COUNT_MEASURES,
+] as const;
+
+export const AUTO_ROUTING_TASK_DIMENSIONS = ['task_type', 'subtask_type'] as const;
+
+export const AUTO_ROUTING_SAVINGS_MEASURES = [
+  'auto_answer_count',
+  'auto_answer_cost_microdollars',
+] as const;
+
+export const AUTO_ROUTING_COUNT_MEASURES = [
+  ...USAGE_ROLLUP_SHARED_COUNT_MEASURES,
+  'auto_answer_count',
+] as const;
+
+export const AUTO_ROUTING_BIGINT_MEASURES = [
+  ...USAGE_ROLLUP_SHARED_BIGINT_MEASURES,
+  'auto_answer_cost_microdollars',
+] as const;
+
+/** Routing raw dimensions: the shared raw grain plus its task labels. */
+export const AUTO_ROUTING_ROLLUP_DIMENSIONS = [
+  ...USAGE_ROLLUP_SHARED_RAW_DIMENSIONS,
+  ...AUTO_ROUTING_TASK_DIMENSIONS,
+] as const;
+
+/**
+ * Every non-`day` column of `usage_daily`: the shared dimensions plus the
+ * general-only flags, and the summed measures.
+ */
+export const USAGE_DAILY_DIMENSIONS = [
+  ...USAGE_ROLLUP_SHARED_DIMENSIONS,
+  ...USAGE_ROLLUP_GENERAL_ONLY_DIMENSIONS,
+] as const;
+
+export const USAGE_DAILY_MEASURES = USAGE_ROLLUP_SHARED_MEASURES;
+
+/** The 25 rollup columns selected in order by every usage reader. */
+export const USAGE_ROLLUP_COLUMNS = [...USAGE_DAILY_DIMENSIONS, ...USAGE_DAILY_MEASURES] as const;
+
+/** The `usageSourceSql` projection: the hour, rollup columns, then live text columns. */
+export const USAGE_SOURCE_COLUMNS = [
+  'hour',
+  ...USAGE_ROLLUP_COLUMNS,
+  ...USAGE_ROLLUP_LIVE_TEXT_COLUMNS,
 ] as const;
 
 export const USAGE_DAILY_DIMENSION_COLUMNS = sql.raw(USAGE_DAILY_DIMENSIONS.join(', '));

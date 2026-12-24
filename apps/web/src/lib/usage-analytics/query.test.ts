@@ -2,6 +2,11 @@ import { describe, expect, test } from '@jest/globals';
 import { sql, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 
+import {
+  USAGE_ROLLUP_COLUMNS,
+  USAGE_ROLLUP_LIVE_TEXT_COLUMNS,
+  USAGE_SOURCE_COLUMNS,
+} from '@kilocode/db';
 import { PRODUCT_BOT_TYPES, productBotUserId } from '@kilocode/uts-contracts';
 import {
   planRollupSegments,
@@ -9,8 +14,10 @@ import {
   rollupReadCoverage,
   scopeConditions,
   splitAtBuiltEnd,
+  usageSourceSql,
   type NumericIds,
   type RollupSegment,
+  type UsageRows,
 } from '@/lib/usage-analytics/query';
 import { USAGE_HOURLY_START } from '@/lib/usage-hourly-rollup';
 import { UsageAnalyticsFiltersSchema } from '@/routers/usage-analytics-schemas';
@@ -220,6 +227,38 @@ function renderConditions(conditions: SQL[]): { sql: string; params: unknown[] }
 function countMatches(text: string, pattern: RegExp): number {
   return text.match(pattern)?.length ?? 0;
 }
+
+describe('usageSourceSql column projections', () => {
+  test('every hourly, daily, and live branch projects the canonical columns in order', () => {
+    const rows: UsageRows = {
+      rollup: [
+        hourly('2026-11-10T00:00:00.000Z', '2026-11-11T00:00:00.000Z'),
+        daily('2026-11-11T00:00:00.000Z', '2026-11-12T00:00:00.000Z'),
+      ],
+      live: {
+        kind: 'unbuilt',
+        window: { start: '2026-11-12T00:00:00.000Z', end: '2026-11-12T01:00:00.000Z' },
+        scope: { organizationIds: null, userId: 'user-1' },
+      },
+    };
+    const { sql: text } = new PgDialect().sqlToQuery(usageSourceSql(rows, () => []).from);
+    const rollup = USAGE_ROLLUP_COLUMNS.map(column => `u.${column}`).join(', ');
+    const nullColumns = USAGE_ROLLUP_LIVE_TEXT_COLUMNS.map(column => `NULL::text AS ${column}`);
+    const nullText = nullColumns.join(', ');
+    const liveText = USAGE_ROLLUP_LIVE_TEXT_COLUMNS.map(column => `u.${column}`).join(', ');
+
+    expect(USAGE_SOURCE_COLUMNS).toEqual([
+      'hour',
+      ...USAGE_ROLLUP_COLUMNS,
+      ...USAGE_ROLLUP_LIVE_TEXT_COLUMNS,
+    ]);
+    expect(text).toContain(`SELECT u.hour, ${rollup}, ${nullText}`);
+    expect(text).toContain(
+      `SELECT (u.day::timestamp AT TIME ZONE 'UTC') AS hour, ${rollup}, ${nullText}`
+    );
+    expect(text).toContain(`SELECT u.hour, ${rollup}, ${liveText}`);
+  });
+});
 
 describe('scopeConditions account type', () => {
   test('intersects bots with included users', () => {

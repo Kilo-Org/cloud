@@ -1,7 +1,11 @@
 'use client';
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { isAgentWritableSetupRunStatus, isOpenSetupRunStatus } from '@kilocode/cloud-agent-profile';
+import {
+  isAgentWritableSetupRunStatus,
+  isOpenSetupRunStatus,
+  type OpenSetupRunSummary,
+} from '@kilocode/cloud-agent-profile';
 import { useTRPC } from '@/lib/trpc/utils';
 import type { SetupRunResponse } from '@/lib/cloud-agent/environment-setup/response';
 
@@ -78,6 +82,36 @@ export function useEnvironmentSetupRunsForEnvironment(
   );
 }
 
+export function useOpenEnvironmentSetupRuns(options: Options = {}) {
+  const trpc = useTRPC();
+  const enabled = options.enabled !== false;
+  return useQuery(
+    trpc.cloudEnvironments.setupRuns.listOpen.queryOptions(
+      { organizationId: options.organizationId },
+      {
+        enabled,
+        refetchInterval: query =>
+          enabled && query.state.data?.some(run => isAgentActive(run.status))
+            ? POLL_INTERVAL_MS
+            : false,
+      }
+    )
+  );
+}
+
+export function openSetupRunEnvironmentIds(
+  runs: readonly OpenSetupRunSummary[] | undefined
+): Set<string> {
+  const ids = new Set<string>();
+  for (const run of runs ?? []) {
+    if (!isOpenSetupRunStatus(run.status)) continue;
+    if (run.draftEnvironmentId) ids.add(run.draftEnvironmentId);
+    if (run.targetEnvironmentId) ids.add(run.targetEnvironmentId);
+    if (run.publishedEnvironmentId) ids.add(run.publishedEnvironmentId);
+  }
+  return ids;
+}
+
 export function useEnvironmentSetupRunMutations() {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
@@ -87,6 +121,7 @@ export function useEnvironmentSetupRunMutations() {
         trpc.cloudEnvironments.setupRuns.get.queryKey(),
         trpc.cloudEnvironments.setupRuns.getBySession.queryKey(),
         trpc.cloudEnvironments.setupRuns.listForEnvironment.queryKey(),
+        trpc.cloudEnvironments.setupRuns.listOpen.queryKey(),
         trpc.cloudEnvironments.list.queryKey(),
         trpc.cloudEnvironments.listAll.queryKey(),
         trpc.cloudEnvironments.get.queryKey(),

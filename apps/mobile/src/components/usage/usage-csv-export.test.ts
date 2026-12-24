@@ -67,7 +67,7 @@ vi.mock('@/lib/temp-file-registry', () => ({
   registerTempFile: tempState.registerTempFile,
 }));
 
-const ROWS: UsageTableRow[] = [
+const ROWS: [UsageTableRow, UsageTableRow] = [
   {
     datetime: '2026-12-18T12:00:00.000Z',
     dimensions: { model: '=SUM(A1)' },
@@ -106,7 +106,16 @@ const exportCsv = (
     labelForDimensionValue,
     ...overrides,
   });
-
+const buildCsv = (
+  overrides: Partial<Parameters<typeof buildUsageTableCsv>[0]> = {}
+): ReturnType<typeof buildUsageTableCsv> =>
+  buildUsageTableCsv({
+    rows: ROWS,
+    groupBy: [],
+    granularity: 'day',
+    labelForDimensionValue,
+    ...overrides,
+  });
 beforeEach(() => {
   fsState.files = [];
   fsState.failWrite = false;
@@ -120,7 +129,6 @@ beforeEach(() => {
 afterEach(() => {
   setSignOutActive(false);
 });
-
 describe('escapeCsvField', () => {
   it.each(['=1+1', '+cmd', '-2', '@SUM', '\tfoo', '\rfoo', ' =1+1', '  +cmd', '\n@SUM'])(
     'neutralizes the spreadsheet formula prefix in %j',
@@ -142,30 +150,55 @@ describe('escapeCsvField', () => {
 
 describe('buildUsageTableCsv', () => {
   it('emits headers, decimal USD cost, raw counts and formula-safe cells', () => {
-    const csv = buildUsageTableCsv({
-      rows: ROWS,
-      groupBy: ['model'],
-      granularity: 'day',
-      labelForDimensionValue,
-    });
+    const csv = buildCsv({ groupBy: ['model'] });
     const lines = csv.split('\n');
     expect(lines[0]).toBe('Date,Model,Cost (USD),Requests,Input Tokens,Output Tokens');
     expect(lines[1]).toBe("2026-12-18,'=SUM(A1),1.5,2,3,4");
     expect(lines[2]).toBe('2026-12-17,"a,""b""",0.00001,1,0,0');
   });
-
   it('keeps sub-cent costs as decimal USD without exponent notation', () => {
-    const subCent = ROWS[1];
-    if (subCent === undefined) {
-      throw new Error('fixture row missing');
-    }
-    const csv = buildUsageTableCsv({
-      rows: [subCent],
-      groupBy: [],
-      granularity: 'day',
-      labelForDimensionValue,
-    });
+    const csv = buildCsv({ rows: [ROWS[1]] });
     expect(csv.split('\n')[1]).toBe('2026-12-17,0.00001,1,0,0');
+  });
+
+  it.each([
+    ['hour', 'Hour', '2026-12-18T12:00:00.000Z'],
+    ['week', 'Week', '2026-12-18'],
+    ['month', 'Month', '2026-12'],
+  ] as const)('formats %s granularity', (granularity, header, stamp) => {
+    const csv = buildCsv({ rows: [ROWS[0]], granularity });
+    expect(csv).toBe(
+      `${header},Cost (USD),Requests,Input Tokens,Output Tokens\n${stamp},1.5,2,3,4`
+    );
+  });
+
+  it('skips labels for missing or empty dimensions', () => {
+    const label = vi.fn((_dimension: string, value: string) => value);
+    const rows: UsageTableRow[] = [
+      { ...ROWS[0], dimensions: { model: 'gpt-5' } },
+      { ...ROWS[0], dimensions: { model: '', user: 'alice' } },
+    ];
+    const csv = buildCsv({ rows, groupBy: ['model', 'user'], labelForDimensionValue: label });
+    expect(csv).toBe(
+      'Date,Model,User,Cost (USD),Requests,Input Tokens,Output Tokens\n2026-12-18,gpt-5,,1.5,2,3,4\n2026-12-18,,alice,1.5,2,3,4'
+    );
+    expect(label.mock.calls).toEqual([
+      ['model', 'gpt-5'],
+      ['user', 'alice'],
+    ]);
+  });
+
+  it('escapes custom header labels', () => {
+    const labels = {
+      datetime: () => 'Time,Stamp',
+      dimension: () => 'Mod"el',
+      cost: '=Cost',
+      requests: 'Req\nCount',
+      inputTokens: '+Input',
+      outputTokens: '@Output',
+    };
+    const csv = buildCsv({ rows: [], groupBy: ['model'], labels });
+    expect(csv).toBe('"Time,Stamp","Mod""el",\'=Cost,"Req\nCount",\'+Input,\'@Output');
   });
 });
 

@@ -78,9 +78,17 @@ export function setPendingShareNavigation(next: PendingShareNavigation): void {
 
 /** Read-and-remove the oldest pending navigation, or null when empty. */
 export function takePendingShareNavigation(): PendingShareNavigation | null {
-  const next = pendingQueue.shift()?.pending ?? null;
-  void persistShareNavigationNow();
-  return next;
+  const entry = pendingQueue.shift();
+  if (!entry) {
+    return null;
+  }
+  // Only an entry this account staged refreshes the durable draft: an empty
+  // take or a memory-only entry would otherwise rewrite (or clobber) the
+  // account's retained draft on every navigation transition.
+  if (entry.stagedUserId !== null && entry.stagedUserId === getSharePersistUserId()) {
+    void persistShareNavigationNow();
+  }
+  return entry.pending;
 }
 
 /**

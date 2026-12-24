@@ -5,10 +5,12 @@ import {
   ADMISSION_RECOVERY_UNKNOWN_KEY,
   AdmissionChallengeResponseSchema,
   DEV_SENTINEL_PAYLOAD,
+  PASSKEY_MANAGEMENT_OPERATIONS,
   PENDING_LINK_FAILURE_FALLBACK,
   PENDING_LINK_FAILURE_REASONS,
   parseAdmissionRecoveryHint,
   parsePendingLinkFailureReason,
+  passkeyManagementOperationSchema,
 } from './native-auth-contract';
 
 describe('admission wire contract', () => {
@@ -46,6 +48,20 @@ describe('admission recovery hints', () => {
     ['an object', { hint: 'IOS_ASSERTION_UNKNOWN_KEY' }],
   ])('drops %s', (_label, value) => {
     expect(parseAdmissionRecoveryHint(value)).toBeUndefined();
+  });
+});
+
+describe('passkey management operations', () => {
+  it('pins the exact wire values', () => {
+    expect(PASSKEY_MANAGEMENT_OPERATIONS).toEqual(['enroll', 'rename', 'remove']);
+  });
+
+  it.each(PASSKEY_MANAGEMENT_OPERATIONS)('accepts %s unchanged', operation => {
+    expect(passkeyManagementOperationSchema.parse(operation)).toBe(operation);
+  });
+
+  it('rejects an unknown operation', () => {
+    expect(passkeyManagementOperationSchema.safeParse('delete').success).toBe(false);
   });
 });
 

@@ -1,3 +1,11 @@
+import { PRODUCTION_APP_URL } from '@kilocode/uts-contracts';
+
+export {
+  ORGANIZATION_ID_HEADER,
+  PRODUCTION_APP_HOST,
+  PRODUCTION_APP_URL,
+} from '@kilocode/uts-contracts';
+
 export const FIRST_TOPUP_BONUS_AMOUNT: number = 0;
 
 export const REFERRAL_BONUS_AMOUNT = 10;
@@ -13,7 +21,6 @@ export const allow_fake_login =
 
 export const MINIMUM_TOP_UP_AMOUNT = 10;
 export const MAXIMUM_TOP_UP_AMOUNT = 10_000;
-export { ORGANIZATION_ID_HEADER } from '@kilocode/uts-contracts';
 
 // LANDING_URL and APP_URL (below) name different sites: LANDING_URL is the
 // marketing site, APP_URL the app. The marketing site has a single production
@@ -36,7 +43,7 @@ export function resolveAppUrl({ appUrlOverride, nodeEnv, port }: AppUrlEnvironme
     return new URL(appUrlOverride).origin;
   }
   if (nodeEnv === 'production') {
-    return 'https://app.kilo.ai';
+    return PRODUCTION_APP_URL;
   }
   return `http://localhost:${port || '3000'}`;
 }

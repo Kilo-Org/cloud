@@ -15,6 +15,8 @@ import {
 import { decodeClientDataJSON, isoBase64URL } from '@simplewebauthn/server/helpers';
 import {
   PASSKEY_REGISTRATION_ALGORITHMS,
+  PASSKEY_RP_NAME,
+  UTS_PASSKEY_CHALLENGE_LIFETIME_SECONDS,
   describePasskeyAuthenticator,
 } from '@kilocode/uts-contracts';
 import {
@@ -150,11 +152,6 @@ export function getWebRelyingParty(): { rpId: string; expectedOrigin: string } {
   const { rpId, origin } = nextAuthRelyingParty();
   return { rpId, expectedOrigin: origin };
 }
-
-const rpName = 'Kilo Code';
-
-/** Challenges are single-use and short-lived: the user completes the ceremony now. */
-const CHALLENGE_TTL_MS = 5 * 60 * 1000;
 
 /** Sign-in tickets are single-use and short-lived: they are redeemed immediately. */
 const SIGN_IN_TICKET_TTL_MS = 2 * 60 * 1000;
@@ -321,7 +318,7 @@ async function storeChallenge(
     challenge,
     kind: ceremony,
     kilo_user_id: kiloUserId,
-    expires_at: new Date(Date.now() + CHALLENGE_TTL_MS).toISOString(),
+    expires_at: new Date(Date.now() + UTS_PASSKEY_CHALLENGE_LIFETIME_SECONDS * 1000).toISOString(),
   });
   return challengeId;
 }
@@ -351,7 +348,7 @@ export async function createRegistrationOptions(
 
   const options = await generateRegistrationOptions({
     supportedAlgorithmIDs: PASSKEY_REGISTRATION_ALGORITHMS,
-    rpName,
+    rpName: PASSKEY_RP_NAME,
     rpID: rpId,
     userName: email,
     userID: new Uint8Array(createHash('sha256').update(kiloUserId).digest()),

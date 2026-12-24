@@ -6,13 +6,26 @@ import {
   ADMIN_SIGN_IN_CALLBACK_PATHS,
   ADMIN_SIGNING_KEYS_PATH,
   ADMIN_STEP_UP_PATHS,
+  PASSKEY_RP_NAME,
+  PRODUCTION_APP_HOST,
+  PRODUCTION_APP_URL,
   PRODUCTION_SECRETS_REAUTH_PATH,
   REAUTH_REQUIRED_PARAM,
   REAUTH_REQUIRED_VALUE,
+  UTS_PASSKEY_CHALLENGE_LIFETIME_SECONDS,
   markReauthRequired,
   reauthRequiredFromSearch,
   scrubbedReauthUrl,
 } from './signin';
+
+describe('the passkey relying-party contract', () => {
+  it('pins the display name, challenge lifetime, and production app origin', () => {
+    expect(PASSKEY_RP_NAME).toBe('Kilo');
+    expect(UTS_PASSKEY_CHALLENGE_LIFETIME_SECONDS).toBe(300);
+    expect(PRODUCTION_APP_URL).toBe('https://app.kilo.ai');
+    expect(new URL(PRODUCTION_APP_URL).host).toBe(PRODUCTION_APP_HOST);
+  });
+});
 
 describe('the admin return-path and re-auth contract', () => {
   it('pins the exact admin sign-in callback destinations', () => {

@@ -103,3 +103,10 @@ export function parsePendingLinkFailureReason(value: unknown): PendingLinkFailur
     PENDING_LINK_FAILURE_REASONS.find(reason => reason === value) ?? PENDING_LINK_FAILURE_FALLBACK
   );
 }
+
+/** Passkey-management operations a grant can authorize, in their wire spelling. */
+export const PASSKEY_MANAGEMENT_OPERATIONS = ['enroll', 'rename', 'remove'] as const;
+
+export const passkeyManagementOperationSchema = z.enum(PASSKEY_MANAGEMENT_OPERATIONS);
+
+export type PasskeyManagementOperation = z.infer<typeof passkeyManagementOperationSchema>;

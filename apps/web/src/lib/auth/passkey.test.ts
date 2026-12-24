@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { createHash, randomBytes, randomUUID } from 'crypto';
 import { and, eq, sql } from 'drizzle-orm';
 import { isoBase64URL } from '@simplewebauthn/server/helpers';
+import { PASSKEY_RP_NAME } from '@kilocode/uts-contracts';
 import {
   buildAuthenticationResponse,
   buildRegistrationResponse,
@@ -178,7 +179,7 @@ describe('passkey', () => {
       const { challengeId, options } = await createRegistrationOptions(userId, userEmail);
 
       expect(options.challenge).toHaveLength(43);
-      expect(options.rp).toEqual({ id: rpId, name: 'Kilo Code' });
+      expect(options.rp).toEqual({ id: rpId, name: PASSKEY_RP_NAME });
       expect(options.user.name).toBe(userEmail);
       expect(options.pubKeyCredParams).toEqual([
         { type: 'public-key', alg: -35 },

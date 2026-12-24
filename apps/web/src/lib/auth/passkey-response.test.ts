@@ -64,6 +64,13 @@ describe('native passkey response boundaries', () => {
     });
   });
 
+  it.each(['registration', 'assertion'])('falls back to id for a null %s rawId', kind => {
+    const schema =
+      kind === 'registration' ? registrationResponseSchema : authenticationResponseSchema;
+    const body = { ...(kind === 'registration' ? attestation : assertion), rawId: null };
+    expect(schema.parse(body).rawId).toBe('credential');
+  });
+
   it.each(['clientDataJSON', 'attestationObject'])('rejects null registration %s', field => {
     expect(
       registrationResponseSchema.safeParse({

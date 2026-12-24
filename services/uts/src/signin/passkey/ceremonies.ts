@@ -2,6 +2,8 @@ import type * as WebAuthn from '@simplewebauthn/server';
 import type { RegistrationResponseJSON } from '@simplewebauthn/server';
 import {
   PASSKEY_REGISTRATION_ALGORITHMS,
+  PASSKEY_RP_NAME,
+  RegistrationResponseSchema,
   UTS_PASSKEY_STEP_UP_CONTEXT_HEADER,
   aaguidOrNull,
   describePasskeyAuthenticator,
@@ -23,18 +25,17 @@ import type { SignInMethods } from '../flows';
 import type { PasskeyDescriptor, SignInStore, StepUpPurpose } from '../store';
 import {
   AuthenticationResponseSchema,
-  AuthenticatorAttachmentSchema,
-  ClientExtensionResultsSchema,
   PASSKEY_CEREMONY_TIMEOUT_MS,
   type ResponseChallenge,
   challengeHashOf,
   newChallenge,
-  optionalNativeField,
   sessionHashOf,
   signInWithPasskeyAssertion,
   verifyStepUpAssertion,
 } from './assertion';
 import { isStaffStepUpPurpose } from './step-up-purpose';
+
+export { RegistrationResponseSchema };
 
 /**
  * `@simplewebauthn/server` and its ASN.1 parsers load on an isolate's first ceremony, not at its
@@ -59,7 +60,7 @@ const webauthn = () => (library ??= import('@simplewebauthn/server'));
  * party comes from configuration (`WEBAUTHN_RP_ID`, `WEBAUTHN_ORIGINS`), never from the request.
  */
 
-const RP_NAME = 'Kilo';
+const RP_NAME = PASSKEY_RP_NAME;
 /**
  * The step-up context: `device` marks the device approval's step-up, whose refusal may offer the
  * SSO recovery; `staff` marks the staff step-up page (src/signin/passkey-step-up.ts), the one
@@ -76,29 +77,6 @@ function stepUpPurposeOf(request: Request): StepUpPurpose {
 
 /** A passkey request body holds one authenticator response; a larger body is refused unread. */
 const MAX_BODY_BYTES = 16 * 1024;
-
-const Base64Url = z
-  .string()
-  .regex(/^[A-Za-z0-9_-]+$/)
-  .max(8192);
-const TRANSPORTS = ['ble', 'hybrid', 'internal', 'nfc', 'usb', 'smart-card', 'cable'] as const;
-
-/** The authenticator's attestation, as the platform's WebAuthn API or a native bridge returns it. */
-export const RegistrationResponseSchema = z.strictObject({
-  id: Base64Url,
-  rawId: Base64Url,
-  type: z.literal('public-key'),
-  authenticatorAttachment: AuthenticatorAttachmentSchema,
-  clientExtensionResults: ClientExtensionResultsSchema,
-  response: z.strictObject({
-    clientDataJSON: Base64Url,
-    attestationObject: Base64Url,
-    authenticatorData: optionalNativeField(Base64Url),
-    transports: optionalNativeField(z.array(z.enum(TRANSPORTS)).max(8)),
-    publicKeyAlgorithm: optionalNativeField(z.number().int()),
-    publicKey: optionalNativeField(Base64Url),
-  }),
-});
 
 /** A passkey's name as the user's list shows it. */
 const PasskeyNameSchema = z

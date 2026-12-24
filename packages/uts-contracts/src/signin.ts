@@ -130,6 +130,138 @@ export const PASSKEY_REGISTRATION_ALGORITHMS = [-35, -7];
 /** A passkey ceremony's challenge lifetime; the browser timeout matches it but grants nothing. */
 export const UTS_PASSKEY_CHALLENGE_LIFETIME_SECONDS = 300;
 
+/** The relying party name every passkey ceremony displays for this deployment. */
+export const PASSKEY_RP_NAME = 'Kilo';
+
+/** The production web app origin, the relying-party host for production passkeys. */
+export const PRODUCTION_APP_URL = 'https://app.kilo.ai';
+
+/** The production web app host (`new URL(PRODUCTION_APP_URL).host`). */
+export const PRODUCTION_APP_HOST = 'app.kilo.ai';
+
+/**
+ * WebAuthn transports a registration response may report. Kept here with the response contracts
+ * so web, the issuer service, and mobile accept the same set.
+ */
+export const WEBAUTHN_TRANSPORTS = [
+  'ble',
+  'hybrid',
+  'internal',
+  'nfc',
+  'usb',
+  'smart-card',
+  'cable',
+] as const;
+
+/** A base64url member: non-empty text, bounded so a bad body cannot force large work. */
+const WebAuthnBase64Url = z
+  .string()
+  .regex(/^[A-Za-z0-9_-]+$/)
+  .max(8192);
+
+/** A field a native bridge (iOS `react-native-passkeys`) reports as null when absent. */
+export function optionalNativeField<T extends z.ZodType>(schema: T) {
+  return schema.nullish().transform(value => value ?? undefined);
+}
+
+export const AuthenticatorAttachmentSchema = optionalNativeField(
+  z.enum(['platform', 'cross-platform'])
+);
+
+/** Extension outputs stay opaque; a native bridge's null means none. */
+export const ClientExtensionResultsSchema = z
+  .looseObject({})
+  .nullish()
+  .transform(value => value ?? {});
+
+/**
+ * The authenticator's attestation, as the platform's WebAuthn API or a native bridge returns it.
+ * A null or missing `rawId` reads as the `id`, absent optional members are omitted from the
+ * output, and any unknown member fails the parse.
+ */
+export const RegistrationResponseSchema = z
+  .strictObject({
+    id: WebAuthnBase64Url,
+    rawId: WebAuthnBase64Url.nullish(),
+    type: z.literal('public-key'),
+    authenticatorAttachment: AuthenticatorAttachmentSchema,
+    clientExtensionResults: ClientExtensionResultsSchema,
+    response: z.strictObject({
+      clientDataJSON: WebAuthnBase64Url,
+      attestationObject: WebAuthnBase64Url,
+      authenticatorData: optionalNativeField(WebAuthnBase64Url),
+      transports: optionalNativeField(z.array(z.enum(WEBAUTHN_TRANSPORTS)).max(8)),
+      publicKeyAlgorithm: optionalNativeField(z.number().int()),
+      publicKey: optionalNativeField(WebAuthnBase64Url),
+    }),
+  })
+  .transform(credential => ({
+    id: credential.id,
+    rawId: credential.rawId ?? credential.id,
+    type: credential.type,
+    ...(credential.authenticatorAttachment === undefined
+      ? {}
+      : { authenticatorAttachment: credential.authenticatorAttachment }),
+    clientExtensionResults: credential.clientExtensionResults,
+    response: {
+      clientDataJSON: credential.response.clientDataJSON,
+      attestationObject: credential.response.attestationObject,
+      ...(credential.response.authenticatorData === undefined
+        ? {}
+        : { authenticatorData: credential.response.authenticatorData }),
+      ...(credential.response.transports === undefined
+        ? {}
+        : { transports: credential.response.transports }),
+      ...(credential.response.publicKeyAlgorithm === undefined
+        ? {}
+        : { publicKeyAlgorithm: credential.response.publicKeyAlgorithm }),
+      ...(credential.response.publicKey === undefined
+        ? {}
+        : { publicKey: credential.response.publicKey }),
+    },
+  }));
+
+/**
+ * The authenticator's assertion, as the platform's WebAuthn API or a native bridge returns it.
+ * `rawId` null or missing reads as the `id`; a null `attestationObject` is stripped; an empty or
+ * null `userHandle` means none; absent optional members are omitted from the output. Any other
+ * unknown member fails the parse.
+ */
+export const AuthenticationResponseSchema = z
+  .strictObject({
+    id: WebAuthnBase64Url,
+    rawId: WebAuthnBase64Url.nullish(),
+    type: z.literal('public-key'),
+    authenticatorAttachment: AuthenticatorAttachmentSchema,
+    clientExtensionResults: ClientExtensionResultsSchema,
+    response: z.strictObject({
+      clientDataJSON: WebAuthnBase64Url,
+      authenticatorData: WebAuthnBase64Url,
+      signature: WebAuthnBase64Url,
+      userHandle: WebAuthnBase64Url.or(z.literal(''))
+        .nullish()
+        .transform(value => (value === '' || value === null ? undefined : value)),
+      attestationObject: z.null().optional(),
+    }),
+  })
+  .transform(credential => ({
+    id: credential.id,
+    rawId: credential.rawId ?? credential.id,
+    type: credential.type,
+    ...(credential.authenticatorAttachment === undefined
+      ? {}
+      : { authenticatorAttachment: credential.authenticatorAttachment }),
+    clientExtensionResults: credential.clientExtensionResults,
+    response: {
+      clientDataJSON: credential.response.clientDataJSON,
+      authenticatorData: credential.response.authenticatorData,
+      signature: credential.response.signature,
+      ...(credential.response.userHandle === undefined
+        ? {}
+        : { userHandle: credential.response.userHandle }),
+    },
+  }));
+
 /**
  * The header a step-up ceremony names its context (`staff` or `device`) on. Header names are
  * case-insensitive; this spelling is the one the sign-in pages' script has always sent.

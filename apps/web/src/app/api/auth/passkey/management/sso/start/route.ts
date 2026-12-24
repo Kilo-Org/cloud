@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import * as z from 'zod';
 
+import { passkeyManagementOperationSchema } from '@kilocode/app-shared/auth';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
@@ -22,7 +23,7 @@ const START_PATH = '/api/auth/passkey/management/sso/start';
 const MAX_START_BODY_BYTES = 64 * 1024;
 
 const requestSchema = z.object({
-  operation: z.enum(['enroll', 'rename', 'remove']),
+  operation: passkeyManagementOperationSchema,
   admission: z.unknown().optional(),
 });
 

@@ -3,9 +3,12 @@ import type {
   AuthenticationResponseJSON,
   PublicKeyCredentialRequestOptionsJSON,
 } from '@simplewebauthn/server';
-import { UTS_PASSKEY_CHALLENGE_LIFETIME_SECONDS } from '@kilocode/uts-contracts';
+import {
+  type AuthenticationResponseSchema,
+  UTS_PASSKEY_CHALLENGE_LIFETIME_SECONDS,
+} from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
-import { z } from 'zod';
+import type { z } from 'zod';
 import { base64url, sha256 } from '../../token/credentials';
 import type { SignInDeps } from '../deps';
 import { type ReplacedSession, sessionCookieValue } from '../session';
@@ -28,62 +31,12 @@ const webauthnHelpers = () => (helpers ??= import('@simplewebauthn/server/helper
 /** The browser's and the app's timeout for a passkey ceremony; its challenge lives 5 minutes. */
 export const PASSKEY_CEREMONY_TIMEOUT_MS = UTS_PASSKEY_CHALLENGE_LIFETIME_SECONDS * 1000;
 
-const Base64Url = z
-  .string()
-  .regex(/^[A-Za-z0-9_-]+$/)
-  .max(8192);
-
-/** A field a native bridge (iOS `react-native-passkeys`) reports as null when absent. */
-export function optionalNativeField<T extends z.ZodType>(schema: T) {
-  return schema.nullish().transform(value => value ?? undefined);
-}
-
-export const AuthenticatorAttachmentSchema = optionalNativeField(
-  z.enum(['cross-platform', 'platform'])
-);
-
-/** Extension outputs stay opaque; a native bridge's null means none. */
-export const ClientExtensionResultsSchema = z
-  .looseObject({})
-  .nullish()
-  .transform(value => value ?? {});
-
-/**
- * The authenticator's assertion, as the platform's WebAuthn API or a native bridge returns it.
- * `react-native-passkeys` (`PasskeyResponses.swift`) may send `rawId: null`, which reads as the
- * `id`, and an `attestationObject: null` in the response, which is dropped; an empty user handle
- * means none. Any other unknown member fails the parse.
- */
-export const AuthenticationResponseSchema = z
-  .strictObject({
-    id: Base64Url,
-    rawId: Base64Url.nullish(),
-    type: z.literal('public-key'),
-    authenticatorAttachment: AuthenticatorAttachmentSchema,
-    clientExtensionResults: ClientExtensionResultsSchema,
-    response: z.strictObject({
-      clientDataJSON: Base64Url,
-      authenticatorData: Base64Url,
-      signature: Base64Url,
-      userHandle: Base64Url.or(z.literal(''))
-        .nullish()
-        .transform(value => (value === '' || value === null ? undefined : value)),
-      attestationObject: z.null().optional(),
-    }),
-  })
-  .transform(credential => ({
-    id: credential.id,
-    rawId: credential.rawId ?? credential.id,
-    type: credential.type,
-    authenticatorAttachment: credential.authenticatorAttachment,
-    clientExtensionResults: credential.clientExtensionResults,
-    response: {
-      clientDataJSON: credential.response.clientDataJSON,
-      authenticatorData: credential.response.authenticatorData,
-      signature: credential.response.signature,
-      userHandle: credential.response.userHandle,
-    },
-  }));
+export {
+  AuthenticationResponseSchema,
+  AuthenticatorAttachmentSchema,
+  ClientExtensionResultsSchema,
+  optionalNativeField,
+} from '@kilocode/uts-contracts';
 export type AuthenticationResponse = z.output<typeof AuthenticationResponseSchema>;
 
 /** A response's challenge and the SHA-256 the identity store keeps of it. */

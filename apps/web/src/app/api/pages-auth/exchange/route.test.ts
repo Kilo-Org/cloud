@@ -51,6 +51,9 @@ jest.mock('@kilocode/web-shared/lib/organizations/organizations', () => ({
 }));
 
 jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
+  browserSsoFromProvenance: jest.requireActual<Record<string, unknown>>(
+    '@kilocode/web-shared/lib/organizations/organization-sso-policy'
+  ).browserSsoFromProvenance,
   resolveEffectiveOrganizationSsoPolicies: jest.fn(),
 }));
 

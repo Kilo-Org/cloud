@@ -13,7 +13,10 @@ import { TRPCError } from '@trpc/server';
 import { captureException } from '@sentry/nextjs';
 import * as z from 'zod';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
-import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  assertOrganizationSso,
+  browserSsoFromProvenance,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
   CLOUD_AGENT_STREAM_TICKET_PATH,
   streamTicketRequestSchema,
@@ -144,14 +147,7 @@ async function postStreamTicketHandler(request: Request) {
             ? auth
             : {
                 ...auth,
-                browserSso: {
-                  ...(auth.ssoSourceOrganizationId === undefined
-                    ? {}
-                    : { ssoOrganizationId: auth.ssoSourceOrganizationId }),
-                  ...(auth.browserSessionSsoOrganization === undefined
-                    ? {}
-                    : { workosOrganizationId: auth.browserSessionSsoOrganization }),
-                },
+                browserSso: browserSsoFromProvenance(auth),
               },
           organizationId
         );

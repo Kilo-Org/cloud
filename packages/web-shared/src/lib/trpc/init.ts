@@ -76,6 +76,7 @@ import {
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { isAdminStepUpEnabled } from '@kilocode/web-shared/lib/config.server';
 import { isOperationStepUpClass } from '@kilocode/web-shared/lib/admin/step-up-policy';
+import { browserSsoFromProvenance } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 
 import {
   freshUtsSessionStepUpState,
@@ -575,14 +576,10 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     ...(utsInteractiveSso !== undefined && { utsInteractiveSso }),
     ...(webSessionId !== undefined &&
       userBearerFamily !== 'uts' && {
-        browserSso: {
-          ...(ssoSourceOrganizationId !== undefined && {
-            ssoOrganizationId: ssoSourceOrganizationId,
-          }),
-          ...(browserSessionSsoOrganization !== undefined && {
-            workosOrganizationId: browserSessionSsoOrganization,
-          }),
-        },
+        browserSso: browserSsoFromProvenance({
+          ssoSourceOrganizationId,
+          browserSessionSsoOrganization,
+        }),
       }),
     ...(userBearerSid !== undefined && { userBearerSid }),
     ...(userBearerClientId !== undefined && { userBearerClientId }),

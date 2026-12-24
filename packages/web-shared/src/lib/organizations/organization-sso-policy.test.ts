@@ -11,6 +11,8 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { admitsSsoPolicy, browserSsoProof } from '@kilocode/app-shared/organizations/sso-policy';
 import {
   assertOrganizationSso,
+  browserSsoFromProvenance,
+  type BrowserSsoProvenanceSource,
   type EffectiveOrganizationSsoPolicy,
   resolveEffectiveOrganizationSsoPolicy,
   resolveEffectiveOrganizationSsoPolicies,
@@ -1045,3 +1047,42 @@ type EffectivePolicyExpectation = {
   organizationId: string;
   policy: EffectiveOrganizationSsoPolicy;
 };
+
+describe('browserSsoFromProvenance', () => {
+  const both: BrowserSsoProvenanceSource = {
+    ssoSourceOrganizationId: '00000000-0000-4000-8000-000000000061',
+    browserSessionSsoOrganization: 'org_browser_sso_fixture',
+  };
+
+  test('maps both verified provenance fields into browserSso', () => {
+    expect(browserSsoFromProvenance(both)).toEqual({
+      ssoOrganizationId: both.ssoSourceOrganizationId,
+      workosOrganizationId: both.browserSessionSsoOrganization,
+    });
+  });
+
+  test('maps only the provided provenance field and omits the other key', () => {
+    expect(
+      browserSsoFromProvenance({ ssoSourceOrganizationId: both.ssoSourceOrganizationId })
+    ).toEqual({ ssoOrganizationId: both.ssoSourceOrganizationId });
+    expect(
+      browserSsoFromProvenance({
+        browserSessionSsoOrganization: both.browserSessionSsoOrganization,
+      })
+    ).toEqual({ workosOrganizationId: both.browserSessionSsoOrganization });
+  });
+
+  test('returns an empty object when no provenance is present', () => {
+    expect(browserSsoFromProvenance({})).toEqual({});
+    expect(Object.keys(browserSsoFromProvenance({}))).toHaveLength(0);
+  });
+
+  test('treats explicit undefined provenance the same as absent provenance', () => {
+    expect(
+      browserSsoFromProvenance({
+        ssoSourceOrganizationId: undefined,
+        browserSessionSsoOrganization: undefined,
+      })
+    ).toEqual({});
+  });
+});

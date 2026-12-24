@@ -7,6 +7,7 @@ import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getUserFromAuth, type GetAuthResponse } from '@kilocode/web-shared/lib/user/server';
 import {
   assertOrganizationSso,
+  browserSsoFromProvenance,
   type InteractiveOrganizationSsoContext,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
@@ -479,14 +480,7 @@ export function buildInteractiveOrganizationSsoContext(
       signedOrganizationId: auth.signedOrganizationId,
     }),
     ...(auth.userBearerFamily !== 'uts' && {
-      browserSso: {
-        ...(auth.ssoSourceOrganizationId !== undefined && {
-          ssoOrganizationId: auth.ssoSourceOrganizationId,
-        }),
-        ...(auth.browserSessionSsoOrganization !== undefined && {
-          workosOrganizationId: auth.browserSessionSsoOrganization,
-        }),
-      },
+      browserSso: browserSsoFromProvenance(auth),
     }),
   };
 }

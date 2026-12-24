@@ -8,6 +8,7 @@ import {
   assertOrganizationSso,
   ensureMemberOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
+import { browserSsoFromProvenance } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { createAppShellHandoff } from '@/lib/app-shell/handoff-token';
 import { appShellRedirect } from '@/lib/app-shell/redirect';
 import {
@@ -82,16 +83,7 @@ export async function GET(request: NextRequest) {
         if (organizationId) {
           await ensureMemberOrganizationAccess(browser.user, organizationId);
           await assertOrganizationSso(
-            {
-              browserSso: {
-                ...(browser.ssoSourceOrganizationId === undefined
-                  ? {}
-                  : { ssoOrganizationId: browser.ssoSourceOrganizationId }),
-                ...(browser.browserSessionSsoOrganization === undefined
-                  ? {}
-                  : { workosOrganizationId: browser.browserSessionSsoOrganization }),
-              },
-            },
+            { browserSso: browserSsoFromProvenance(browser) },
             organizationId.toLowerCase()
           );
         }

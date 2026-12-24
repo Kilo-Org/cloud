@@ -10,6 +10,9 @@ jest.mock('@/lib/claude-billing/access', () => ({
   canManageClaudeBillingOrganization: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
+  browserSsoFromProvenance: jest.requireActual<Record<string, unknown>>(
+    '@kilocode/web-shared/lib/organizations/organization-sso-policy'
+  ).browserSsoFromProvenance,
   assertOrganizationSso: jest.fn(),
 }));
 jest.mock('@/lib/claude-billing/delete', () => ({

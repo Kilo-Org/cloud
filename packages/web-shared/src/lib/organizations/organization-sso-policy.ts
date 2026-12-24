@@ -652,6 +652,34 @@ export type InteractiveOrganizationSsoContext = {
   browserSso?: { ssoOrganizationId?: string; workosOrganizationId?: string };
 };
 
+/** The browser-session SSO provenance fields a verified session carries. */
+export type BrowserSsoProvenanceSource = {
+  ssoSourceOrganizationId?: string;
+  browserSessionSsoOrganization?: string;
+};
+
+/** The canonical interactive `browserSso` context shape. */
+export type BrowserSsoContext = NonNullable<InteractiveOrganizationSsoContext['browserSso']>;
+
+/**
+ * The sole mapping from verified browser-session SSO provenance to the
+ * interactive `browserSso` context. Always returns an object (possibly empty)
+ * so SSO-required organizations fail closed when no provenance is present,
+ * while omitting undefined keys to preserve object-equality semantics.
+ */
+export function browserSsoFromProvenance(
+  provenance: BrowserSsoProvenanceSource
+): BrowserSsoContext {
+  return {
+    ...(provenance.ssoSourceOrganizationId !== undefined && {
+      ssoOrganizationId: provenance.ssoSourceOrganizationId,
+    }),
+    ...(provenance.browserSessionSsoOrganization !== undefined && {
+      workosOrganizationId: provenance.browserSessionSsoOrganization,
+    }),
+  };
+}
+
 /**
  * The SSO context of a personal UTS user bearer (no signed organization) that names an
  * organization in its input. It answers to that organization's live SSO policy with the

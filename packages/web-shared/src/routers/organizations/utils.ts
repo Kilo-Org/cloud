@@ -65,6 +65,7 @@ import {
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import {
   assertOrganizationSso,
+  browserSsoFromProvenance,
   resolveEffectiveOrganizationSsoPolicies,
   type EffectiveOrganizationSsoPolicy,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
@@ -221,14 +222,7 @@ export function organizationRestAccessContext(
     }),
     ...(hasBrowserSession &&
       auth.userBearerFamily !== 'uts' && {
-        browserSso: {
-          ...(auth.ssoSourceOrganizationId !== undefined && {
-            ssoOrganizationId: auth.ssoSourceOrganizationId,
-          }),
-          ...(auth.browserSessionSsoOrganization !== undefined && {
-            workosOrganizationId: auth.browserSessionSsoOrganization,
-          }),
-        },
+        browserSso: browserSsoFromProvenance(auth),
       }),
     headersList: request.headers,
     restAuth: auth,

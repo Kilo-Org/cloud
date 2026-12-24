@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
 import { and, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import {
+  cloud_agent_webhook_triggers,
   kilocode_users,
   magic_link_tokens,
   passkey_credentials,
@@ -11,7 +12,7 @@ import {
 import { getDeliveredEmailAddress, normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import { isGmailEmailDomain } from '@kilocode/uts-contracts';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
-import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
 import { newPepperRotation } from '@kilocode/web-shared/lib/auth/pepper-rotation';
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
@@ -33,6 +34,10 @@ import {
   runHeldWebAuthorityMutation,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import { evictBotInferenceTokens } from '@/lib/bot/inference-token-cache';
+import {
+  deleteWorkerTrigger,
+  isWebhookAgentConfigured,
+} from '@/lib/webhook-agent/webhook-agent-client';
 
 export type MagicLinkRecoveryResult = {
   removedProviders: AuthProviderId[];
@@ -55,6 +60,50 @@ export class SuperadminRecoveryForbiddenError extends Error {
   constructor() {
     super('Only a superadmin can reset login credentials for a superadmin account');
     this.name = 'SuperadminRecoveryForbiddenError';
+  }
+}
+
+async function removeRecoveredPersonalWebhookTriggers(
+  kiloUserId: string,
+  triggers: Array<{ id: string; triggerId: string }>
+): Promise<void> {
+  if (triggers.length === 0 || !isWebhookAgentConfigured()) return;
+  const removedIds: string[] = [];
+  for (const trigger of triggers) {
+    try {
+      const result = await deleteWorkerTrigger(kiloUserId, undefined, trigger.triggerId);
+      if (result.success) {
+        removedIds.push(trigger.id);
+      } else {
+        console.error('[account-recovery] failed to delete personal webhook trigger from worker', {
+          triggerId: trigger.triggerId,
+          error: result.error,
+        });
+      }
+    } catch (error) {
+      console.error('[account-recovery] failed to delete personal webhook trigger from worker', {
+        triggerId: trigger.triggerId,
+        error,
+      });
+    }
+  }
+  if (removedIds.length === 0) return;
+  try {
+    await db
+      .delete(cloud_agent_webhook_triggers)
+      .where(
+        and(
+          inArray(cloud_agent_webhook_triggers.id, removedIds),
+          eq(cloud_agent_webhook_triggers.user_id, kiloUserId),
+          isNull(cloud_agent_webhook_triggers.organization_id)
+        )
+      );
+  } catch (error) {
+    // The rows are already deactivated in PostgreSQL, so a transient delete
+    // failure must not discard the committed recovery result.
+    console.error('[account-recovery] failed to delete recovered personal webhook triggers', {
+      error,
+    });
   }
 }
 
@@ -163,6 +212,22 @@ export async function resetAccountToMagicLink(
       .update(kilocode_users)
       .set({ discord_server_membership_verified_at: null })
       .where(eq(kilocode_users.id, kiloUserId));
+    // Personal triggers can mint fresh tokens with the rotated pepper or deliver
+    // from the worker, so deactivate every one atomically with the credential
+    // reset. Worker cleanup happens after commit.
+    const personalWebhookTriggers = await tx
+      .update(cloud_agent_webhook_triggers)
+      .set({ is_active: false })
+      .where(
+        and(
+          eq(cloud_agent_webhook_triggers.user_id, kiloUserId),
+          isNull(cloud_agent_webhook_triggers.organization_id)
+        )
+      )
+      .returning({
+        id: cloud_agent_webhook_triggers.id,
+        triggerId: cloud_agent_webhook_triggers.trigger_id,
+      });
     // Tokens are stored under the delivered address at issuance, so a lookup
     // by the account's exact or normalized spelling misses mixed-case and
     // `+tag`/Gmail-dot spellings of the same mailbox. Scan the account's
@@ -257,6 +322,7 @@ export async function resetAccountToMagicLink(
       removedPasskeyCount,
       revokedSessionIds,
       reset,
+      personalWebhookTriggers,
     };
   };
   // The hold plans once to prepare UTS and again inside the commit. Only the first plan may
@@ -319,6 +385,9 @@ export async function resetAccountToMagicLink(
 
   if (!outcome) return null;
 
+  // Revoke local in-memory and realtime session state before external worker
+  // cleanup so slow or failing worker calls cannot delay disconnecting the
+  // compromised account.
   evictBotInferenceTokens({ subject: kiloUserId });
 
   for (const sessionId of outcome.revokedSessionIds) {
@@ -326,6 +395,8 @@ export async function resetAccountToMagicLink(
   }
 
   await scheduleDeviceSessionRealtimeClose({ kiloUserId });
+
+  await removeRecoveredPersonalWebhookTriggers(kiloUserId, outcome.personalWebhookTriggers);
 
   return {
     removedProviders: outcome.removedProviders,

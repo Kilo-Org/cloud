@@ -229,6 +229,7 @@ const ORGANIZATION_READS: readonly ReadEntry[] = [
   ['organizations.subscription.getLatestSeatPurchaseStatus'],
   ['organizations.subscription.getBillingHistory', 'billing'],
   ['organizations.settings.listAvailableModels'],
+  ['organizations.settings.getProvidersAndModelsSummary'],
   ['organizations.auditLogs.list', 'billing'],
   ['organizations.auditLogs.getActionTypes', 'billing'],
   ['organizations.auditLogs.getSummary', 'billing'],

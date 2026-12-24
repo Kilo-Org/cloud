@@ -31,11 +31,15 @@ the recorded exclusions.
 
 ## Identity
 
-- `distinct_id` is the user's email, matching the existing cross-platform
-  convention: mobile `identifyUser(email)` and the web provider identify by
-  email, so one person is not double-counted across platforms.
 - `distinct_id` is the identity channel, **not** an event property. The DEC-05
-  property deny-list does not apply to it.
+  property deny-list does not apply to it. Mobile `identifyUser(email)` keeps
+  the existing mobile convention; the authenticated browser provider identifies
+  by the resolved opaque account id and never sends raw email or display name
+  as person properties. Browser identification waits for the resolved account
+  id instead of falling back to email.
+- PostHog event sanitization also drops raw identity keys (`email`, `$email`,
+  `name`, `$name`) from event properties, `$set`, `$set_once`, and nested
+  person-property objects as a defense-in-depth guard.
 - The deterministic outbox `event_uuid` (Wave 2) is event identity for
   at-least-once delivery and deduplication, not content. It is allowed because
   the resource-ID rule matches only keys ending in `_id`.
@@ -86,7 +90,7 @@ not a terminal outcome.
   non-terminal ledger rows as `failed` (`expired_unsettled`, no outbox event).
 - User deletion: `softDeleteUser` in `apps/web/src/lib/user/index.ts` deletes
   `operation_ledgers` rows by `kilo_user_id` and `analytics_event_outbox`
-  rows by `distinct_id` **before** email anonymization (the outbox
+  rows by `distinct_id` **before** email anonymization (the server outbox
   `distinct_id` is the email).
 - Events delivered directly by client SDKs (accepted-phase) follow the
   PostHog project retention policy; they carry no PII by schema.

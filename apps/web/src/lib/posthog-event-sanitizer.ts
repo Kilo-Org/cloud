@@ -34,6 +34,8 @@ const BARE_ELEMENT_URL_ATTRIBUTE_KEYS = new Set(['href', 'src', 'action']);
 
 const INITIAL_PERSON_INFO_URL_KEYS = new Set(['r', 'u']);
 
+const IDENTITY_PROPERTY_KEYS = new Set(['email', '$email', 'name', '$name']);
+
 const URL_STOP_CHAR = /[\s"'<>`]/;
 const URL_WHITESPACE_CHAR = /[ \t\r\n]/;
 const URL_CONTROL_WHITESPACE_CHAR = /[\t\n\r]/;
@@ -854,20 +856,44 @@ function sanitizeInitialPersonInfo(value: unknown): unknown {
   return sanitizeMaybeEncodedUrl(value);
 }
 
+function isIdentityPropertyKey(key: string): boolean {
+  return IDENTITY_PROPERTY_KEYS.has(key.toLowerCase());
+}
+
+function sanitizePersonPropertyArray(values: unknown[]): unknown {
+  let changed = false;
+  const sanitized = values.map(value => {
+    const next = Array.isArray(value)
+      ? sanitizePersonPropertyArray(value)
+      : isRecord(value)
+        ? sanitizePersonProperties(value)
+        : value;
+    if (next !== value) changed = true;
+    return next;
+  });
+  return changed ? sanitized : values;
+}
+
 function sanitizePersonProperties(properties: Properties): Properties;
 function sanitizePersonProperties(value: unknown): unknown;
 function sanitizePersonProperties(value: unknown): unknown {
   if (!isRecord(value)) return value;
 
   let changed = false;
-  const sanitized: Properties = { ...value };
+  const sanitized: Properties = {};
 
   for (const [key, propertyValue] of Object.entries(value)) {
-    const next = sanitizeProperty(key, propertyValue);
+    if (isIdentityPropertyKey(key)) {
+      changed = true;
+      continue;
+    }
+    let next = sanitizeProperty(key, propertyValue);
+    if (isRecord(next)) next = sanitizePersonProperties(next);
+    else if (Array.isArray(next)) next = sanitizePersonPropertyArray(next);
     if (next !== propertyValue) {
-      sanitized[key] = next;
       changed = true;
     }
+    sanitized[key] = next;
   }
 
   return changed ? sanitized : value;
@@ -900,14 +926,18 @@ function sanitizeProperty(key: string, value: unknown): unknown {
 
 function sanitizeProperties(properties: Properties): Properties {
   let changed = false;
-  const sanitized: Properties = { ...properties };
+  const sanitized: Properties = {};
 
   for (const [key, value] of Object.entries(properties)) {
+    if (isIdentityPropertyKey(key)) {
+      changed = true;
+      continue;
+    }
     const next = sanitizeProperty(key, value);
     if (next !== value) {
-      sanitized[key] = next;
       changed = true;
     }
+    sanitized[key] = next;
   }
 
   return changed ? sanitized : properties;

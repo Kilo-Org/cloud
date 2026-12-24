@@ -22,7 +22,7 @@ import {
   shareDeliveryShareId,
   takePendingShareNavigation,
 } from './share-navigation';
-import { flushDraft, saveDraft, SHARE_NAV_DRAFT_KEY } from '@/lib/persist/drafts';
+import { draftScope, flushDraft, saveDraft, SHARE_NAV_DRAFT_KEY } from '@/lib/persist/drafts';
 
 // share-navigation imports SHARE_PAYLOAD_MAX_ENTRIES from share-payload, which
 // pulls expo modules that transitively load react-native Flow sources.
@@ -212,6 +212,68 @@ describe('share navigation durable persistence', () => {
       href: `/(app)/agent-chat/new?shareId=${shareId}`,
       shareId,
     });
+  });
+
+  it('taking from an empty queue leaves the durable draft untouched', async () => {
+    setSharePersistUserId('u1');
+    saveDraft('u1', SHARE_NAV_DRAFT_KEY, [
+      { href: '/(app)/agent-chat/new?shareId=kept', shareId: 'kept' },
+    ]);
+    await flushDraft('u1', SHARE_NAV_DRAFT_KEY);
+    vi.clearAllMocks();
+
+    expect(takePendingShareNavigation()).toBeNull();
+    // Let any fire-and-forget persistence scheduled by the take settle.
+    await new Promise<void>(resolve => {
+      setTimeout(resolve, 0);
+    });
+
+    expect(kvMock.setItem).not.toHaveBeenCalled();
+    expect(kvMock.listEntries).not.toHaveBeenCalled();
+    expect(kvStore.get(storageKey(draftScope('u1'), SHARE_NAV_DRAFT_KEY))?.v).toContain('kept');
+  });
+
+  it('taking a signed-out staged entry does not rewrite the account draft', async () => {
+    setSharePersistUserId('u1');
+    saveDraft('u1', SHARE_NAV_DRAFT_KEY, [
+      { href: '/(app)/agent-chat/new?shareId=kept', shareId: 'kept' },
+    ]);
+    await flushDraft('u1', SHARE_NAV_DRAFT_KEY);
+
+    setSharePersistUserId(null);
+    const stagedOut = stageDestination('captured-out');
+    setSharePersistUserId('u1');
+    vi.clearAllMocks();
+
+    expect(takePendingShareNavigation()).toEqual({
+      href: `/(app)/agent-chat/new?shareId=${stagedOut}`,
+      shareId: stagedOut,
+    });
+    // Let any fire-and-forget persistence scheduled by the take settle.
+    await new Promise<void>(resolve => {
+      setTimeout(resolve, 0);
+    });
+
+    expect(kvMock.setItem).not.toHaveBeenCalled();
+    expect(kvMock.listEntries).not.toHaveBeenCalled();
+    expect(kvStore.get(storageKey(draftScope('u1'), SHARE_NAV_DRAFT_KEY))?.v).toContain('kept');
+  });
+
+  it('taking an account-owned entry still persists the remaining queue', async () => {
+    setSharePersistUserId('u1');
+    const owned = stageDestination('owned');
+    await persistShareNavigationNow();
+    vi.clearAllMocks();
+
+    expect(takePendingShareNavigation()).toEqual({
+      href: `/(app)/agent-chat/new?shareId=${owned}`,
+      shareId: owned,
+    });
+
+    await vi.waitFor(() => {
+      expect(kvMock.setItem).toHaveBeenCalled();
+    });
+    expect(kvStore.get(storageKey(draftScope('u1'), SHARE_NAV_DRAFT_KEY))?.v).toBe('[]');
   });
 
   it('take then restore returns null', async () => {

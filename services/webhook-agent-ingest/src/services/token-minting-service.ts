@@ -1,3 +1,4 @@
+import { isBlockedAccount } from '@kilocode/worker-utils/account-access';
 import { signModernKiloToken } from '@kilocode/worker-utils/kilo-token-policy';
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
@@ -83,7 +84,7 @@ export class TokenMintingService {
       if (!user) {
         throw new CreatorExecutionAuthorizationError('Creator execution user not found');
       }
-      if (user.blocked_at || user.blocked_reason) {
+      if (isBlockedAccount(user)) {
         throw new CreatorExecutionAuthorizationError(
           'Creator execution user is blocked or deleted'
         );
@@ -111,7 +112,7 @@ export class TokenMintingService {
         throw new PersonalExecutionAuthorizationError(`User not found: ${params.userId}`);
       }
 
-      if (user.blocked_at || user.blocked_reason) {
+      if (isBlockedAccount(user)) {
         throw new PersonalExecutionAuthorizationError('User is blocked');
       }
 
@@ -141,7 +142,7 @@ export class TokenMintingService {
 
       logger.info('Token minting: ensuring bot user', { orgId: params.orgId });
       const botUser = await ensureBotUserForOrg(db, params.orgId);
-      if (botUser.blocked_at || botUser.blocked_reason) {
+      if (isBlockedAccount(botUser)) {
         throw new Error('Webhook bot user is blocked');
       }
 

@@ -6,6 +6,7 @@ import { device_refresh_tokens, device_sessions, kilocode_users } from '@kilocod
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { loadEffectiveMembershipRows } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { kiloApiBearerFamily } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
 import { liveDeviceSessionCondition } from '@kilocode/db/device-session-condition';
@@ -90,8 +91,7 @@ function assertActivePrincipal(
 ): asserts principal is WidgetPrincipalRow {
   if (
     !principal ||
-    principal.blocked_at ||
-    principal.blocked_reason ||
+    isBlockedAccount(principal) ||
     principal.api_token_pepper !== claims.apiTokenPepper
   ) {
     unauthorized();

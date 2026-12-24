@@ -29,6 +29,24 @@ import {
 
 type AccountDb = Pick<WorkerDb, 'select'>;
 
+/**
+ * Account columns or projections that can mark an account unavailable. Callers pass either a
+ * snake_case database row or a camelCase projection; the rule is the same for both.
+ */
+export type AccountBlockFields = {
+  blocked_at?: string | Date | null;
+  blocked_reason?: string | null;
+  blockedAt?: string | Date | null;
+  blockedReason?: string | null;
+};
+
+/** Account availability: a block recorded in either column makes the account blocked. */
+export function isBlockedAccount(account: AccountBlockFields): boolean {
+  const blockedAt = account.blocked_at ?? account.blockedAt;
+  const blockedReason = account.blocked_reason ?? account.blockedReason;
+  return Boolean(blockedAt || blockedReason);
+}
+
 // A token-bound organization is signed; the request header is mutable. Legacy and personal
 // tokens select their organization context with the header.
 export function requestOrganizationId(

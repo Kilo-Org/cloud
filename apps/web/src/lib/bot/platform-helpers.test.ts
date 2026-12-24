@@ -13,6 +13,7 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   },
 }));
 jest.mock('@kilocode/worker-utils/account-access', () => ({
+  ...jest.requireActual('@kilocode/worker-utils/account-access'),
   findOrganizationMemberRole: (...args: unknown[]) => mockFindOrganizationMemberRole(...args),
 }));
 

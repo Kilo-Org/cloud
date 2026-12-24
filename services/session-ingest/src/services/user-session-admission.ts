@@ -1,5 +1,6 @@
 import type { WorkerDb } from '@kilocode/db/client';
 import { kilocode_users } from '@kilocode/db/schema';
+import { isBlockedAccount } from '@kilocode/worker-utils/account-access';
 import { eq } from 'drizzle-orm';
 
 type UserSessionAdmissionDb = Pick<WorkerDb, 'select'>;
@@ -19,7 +20,7 @@ export async function canCreateCliSessionForUser(
     .limit(1)
     .for('share');
 
-  return user !== undefined && user.blocked_at === null && user.blocked_reason === null;
+  return user !== undefined && !isBlockedAccount(user);
 }
 
 export const USER_SESSION_ADMISSION_ERROR = 'User session creation is not allowed';

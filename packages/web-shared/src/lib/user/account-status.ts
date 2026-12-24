@@ -1,10 +1,9 @@
 import type { User } from '@kilocode/db/schema';
 import { UserDeletionRequestStatus } from '@kilocode/db/schema-types';
+import { isBlockedAccount, type AccountBlockFields } from '@kilocode/worker-utils/account-access';
 
-/** Account availability: a block recorded in either column makes the account blocked. */
-export function isBlockedAccount(user: Pick<User, 'blocked_at' | 'blocked_reason'>): boolean {
-  return Boolean(user.blocked_at || user.blocked_reason);
-}
+export { isBlockedAccount };
+export type { AccountBlockFields };
 
 /**
  * Request statuses that hold the "one active deletion per identity" invariant enforced by the

@@ -4,6 +4,7 @@ import { device_sessions, kilocode_users } from '@kilocode/db/schema';
 import { eq, sql } from 'drizzle-orm';
 import { decodeJwt } from 'jose';
 
+import { isBlockedAccount } from './account-access';
 import { getCachedSecret } from './cached-secret';
 import {
   DeviceSessionLookupError,
@@ -87,7 +88,7 @@ export async function findKiloUserPepper(
   if (!row) return undefined;
   return {
     pepper: row.api_token_pepper ?? null,
-    blocked: Boolean(row.blocked_at || row.blocked_reason),
+    blocked: isBlockedAccount(row),
   };
 }
 
@@ -124,7 +125,7 @@ export async function queryKiloUserPepperWithDeviceSession(
   if (!row) return undefined;
   return {
     pepper: row.api_token_pepper ?? null,
-    blocked: Boolean(row.blocked_at || row.blocked_reason),
+    blocked: isBlockedAccount(row),
     deviceSessionActive:
       typeof row.device_session_active === 'boolean'
         ? row.device_session_active

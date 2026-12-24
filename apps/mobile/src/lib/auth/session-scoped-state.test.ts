@@ -111,6 +111,16 @@ import {
   setSessionGoalCollapsed,
 } from '@/components/agents/session-goal-collapse';
 import {
+  getSessionPreviewSnapshot,
+  openSessionPreviewStore,
+} from '@/components/agents/session-preview-state';
+import {
+  consumeMergePartialSuccess,
+  setMergePartialSuccess,
+} from '@/lib/pr-review/merge/merge-result-banner-store';
+import { prLinkDraft } from '@/lib/pr-review/pr-link-draft';
+import { getViewedFiles, toggleViewedFile } from '@/lib/pr-review/viewed-files';
+import {
   getCodeReviewerAnalyticsSelection,
   setCodeReviewerAnalyticsPeriod,
   setCodeReviewerAnalyticsPlatform,
@@ -371,26 +381,75 @@ beforeEach(async () => {
 
 describe('clearSessionScopedState', () => {
   it('clears the OS search index exactly once per call', () => {
-    clearSessionScopedState();
+    void clearSessionScopedState();
     expect(nativeSearchMock.clearSystemSearchIndex).toHaveBeenCalledTimes(1);
 
-    clearSessionScopedState();
+    void clearSessionScopedState();
     expect(nativeSearchMock.clearSystemSearchIndex).toHaveBeenCalledTimes(2);
   });
 
   it('drops the stored PR recents the index folds into every document set', () => {
-    clearSessionScopedState();
+    void clearSessionScopedState();
     expect(recentPrsMock.clearRecentPrs).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops the open preview, the typed PR link and the merge results', () => {
+    const ref = { owner: 'octocat', repo: 'hello', number: 1 };
+    openSessionPreviewStore({
+      sessionId: 'ses_1',
+      title: 'Private title',
+      initialRenameValue: '',
+      live: false,
+      statusKind: null,
+      needsInput: false,
+      totalCostMicrodollars: null,
+      onOpen: () => undefined,
+    });
+    prLinkDraft.text = 'https://github.com/octocat/hello/pull/1';
+    setMergePartialSuccess(ref, { reason: 'branch protected' });
+
+    void clearSessionScopedState();
+
+    expect(getSessionPreviewSnapshot().target).toBeNull();
+    expect(prLinkDraft.text).toBe('');
+    expect(consumeMergePartialSuccess(ref)).toBeNull();
+  });
+
+  it('drops the viewed files of the previous account from memory and disk', async () => {
+    const ref = { owner: 'octocat', repo: 'hello', number: 1 };
+    await toggleViewedFile({ ...ref, headSha: 'sha', path: 'secret.ts' });
+    await expect(getViewedFiles(ref, 'sha')).resolves.toEqual(['secret.ts']);
+
+    await clearSessionScopedState();
+
+    await expect(getViewedFiles(ref, 'sha')).resolves.toEqual([]);
+    expect([...secureStoreMock.items.values()].join('')).not.toContain('secret.ts');
+  });
+
+  it('settles only after the device-wide clears settle', async () => {
+    const index = Promise.withResolvers<undefined>();
+    nativeSearchMock.clearSystemSearchIndex.mockReturnValueOnce(index.promise);
+    let settled = false;
+    const clearing = (async () => {
+      await clearSessionScopedState();
+      settled = true;
+    })();
+    await flushMicrotasks(200);
+    expect(settled).toBe(false);
+
+    index.resolve(undefined);
+    await clearing;
+    expect(settled).toBe(true);
   });
 
   it('drops the staged share deliveries at the account boundary', () => {
     // Both boundaries (sign-out and a direct account switch) run this clear,
     // so staged share state belongs to one account session.
-    clearSessionScopedState();
+    void clearSessionScopedState();
     expect(shareMock.clearAccountStagedSharePayloads).toHaveBeenCalledTimes(1);
     expect(shareMock.clearAccountStagedShareNavigation).toHaveBeenCalledTimes(1);
 
-    clearSessionScopedState();
+    void clearSessionScopedState();
     expect(shareMock.clearAccountStagedSharePayloads).toHaveBeenCalledTimes(2);
     expect(shareMock.clearAccountStagedShareNavigation).toHaveBeenCalledTimes(2);
   });
@@ -401,7 +460,7 @@ describe('clearSessionScopedState', () => {
     });
 
     expect(() => {
-      clearSessionScopedState();
+      void clearSessionScopedState();
     }).not.toThrow();
 
     expect(shareMock.clearAccountStagedShareNavigation).toHaveBeenCalledTimes(1);
@@ -409,10 +468,10 @@ describe('clearSessionScopedState', () => {
   });
 
   it('drops the App Intents catalog that names the previous account’s sessions', () => {
-    clearSessionScopedState();
+    void clearSessionScopedState();
     expect(sessionCatalogMock.clearNativeSessionCatalog).toHaveBeenCalledTimes(1);
 
-    clearSessionScopedState();
+    void clearSessionScopedState();
     expect(sessionCatalogMock.clearNativeSessionCatalog).toHaveBeenCalledTimes(2);
   });
 
@@ -421,7 +480,7 @@ describe('clearSessionScopedState', () => {
     sessionCatalogMock.clearNativeSessionCatalog.mockRejectedValue(failure);
 
     expect(() => {
-      clearSessionScopedState();
+      void clearSessionScopedState();
     }).not.toThrow();
 
     await vi.waitFor(() => {
@@ -438,13 +497,13 @@ describe('clearSessionScopedState', () => {
     // The shortcuts/tile labels and the two records belong to the account that
     // wrote them, and both boundaries drop them with the other account-scoped
     // members.
-    clearSessionScopedState();
+    void clearSessionScopedState();
 
     expect(mocks.clearLauncherSurfaces).toHaveBeenCalledTimes(1);
     expect(mocks.clearLastOpenedSession).toHaveBeenCalledTimes(1);
     expect(mocks.clearLastRoute).toHaveBeenCalledTimes(1);
 
-    clearSessionScopedState();
+    void clearSessionScopedState();
 
     expect(mocks.clearLauncherSurfaces).toHaveBeenCalledTimes(2);
     expect(mocks.clearLastOpenedSession).toHaveBeenCalledTimes(2);
@@ -469,7 +528,7 @@ describe('clearSessionScopedState', () => {
     publisher.apply(launcherTargets, translate);
     expect(publish).toHaveBeenCalledTimes(1);
 
-    clearSessionScopedState();
+    void clearSessionScopedState();
 
     publisher.apply(launcherTargets, translate);
     expect(publish).toHaveBeenCalledTimes(2);
@@ -492,7 +551,7 @@ describe('clearSessionScopedState', () => {
       )
     ).toEqual({ comments: [comment], truncated: true });
 
-    clearSessionScopedState();
+    void clearSessionScopedState();
 
     expect(retainConversationAcrossMounts(retentionKey, [{ conversation: [] }], false)).toEqual({
       comments: [],
@@ -505,7 +564,7 @@ describe('clearSessionScopedState', () => {
     recentPrsMock.clearRecentPrs.mockRejectedValue(failure);
 
     expect(() => {
-      clearSessionScopedState();
+      void clearSessionScopedState();
     }).not.toThrow();
 
     await vi.waitFor(() => {
@@ -522,7 +581,7 @@ describe('clearSessionScopedState', () => {
     nativeSearchMock.clearSystemSearchIndex.mockRejectedValue(failure);
 
     expect(() => {
-      clearSessionScopedState();
+      void clearSessionScopedState();
     }).not.toThrow();
     expect(nativeSearchMock.clearSystemSearchIndex).toHaveBeenCalledTimes(1);
 
@@ -711,7 +770,7 @@ describe('clearSystemSearchIndexOnSignedOutLaunch', () => {
 // The mirror and goal-disclosure stores stay real, so the wiring is under test.
 describe('clearSessionScopedState', () => {
   it('deletes the browsable mirror root', () => {
-    clearSessionScopedState();
+    void clearSessionScopedState();
 
     expect(fakeFs.deleted).toEqual([MIRROR_ROOT_URI]);
     expect(fakeFs.state.rootExists).toBe(false);
@@ -723,14 +782,14 @@ describe('clearSessionScopedState', () => {
       mirrorWasGone = !fakeFs.state.rootExists;
     });
 
-    clearSessionScopedState();
+    void clearSessionScopedState();
 
     expect(mocks.notifyArtifactsChanged).toHaveBeenCalledTimes(1);
     expect(mirrorWasGone).toBe(true);
   });
 
   it('resets the sync engine, clears every member, and reaps all temp copies', () => {
-    clearSessionScopedState();
+    void clearSessionScopedState();
 
     expect(mocks.resetArtifactMirrorSyncState).toHaveBeenCalledTimes(1);
     expect(mocks.reapTempFiles).toHaveBeenCalledWith({ all: true });
@@ -745,7 +804,7 @@ describe('clearSessionScopedState', () => {
     });
 
     expect(() => {
-      clearSessionScopedState();
+      void clearSessionScopedState();
     }).not.toThrow();
 
     expect(fakeFs.deleted).toEqual([MIRROR_ROOT_URI]);
@@ -760,7 +819,7 @@ describe('clearSessionScopedState', () => {
     });
 
     expect(() => {
-      clearSessionScopedState();
+      void clearSessionScopedState();
     }).not.toThrow();
 
     expect(fakeFs.deleted).toEqual([MIRROR_ROOT_URI]);
@@ -775,7 +834,7 @@ describe('clearSessionScopedState', () => {
     });
 
     expect(() => {
-      clearSessionScopedState();
+      void clearSessionScopedState();
     }).not.toThrow();
 
     expect(recentPrsMock.clearRecentPrs).toHaveBeenCalledTimes(1);
@@ -788,7 +847,7 @@ describe('clearSessionScopedState', () => {
     setSessionGoalCollapsed('session-scoped-goal', true);
     expect(isSessionGoalCollapsed('session-scoped-goal')).toBe(true);
 
-    clearSessionScopedState();
+    void clearSessionScopedState();
 
     expect(isSessionGoalCollapsed('session-scoped-goal')).toBe(false);
   });
@@ -803,7 +862,7 @@ describe('clearSessionScopedState', () => {
       period: 90,
     });
 
-    clearSessionScopedState();
+    void clearSessionScopedState();
 
     expect(getCodeReviewerAnalyticsSelection('session-scoped-analytics-org')).toEqual({
       platform: 'github',
@@ -812,13 +871,13 @@ describe('clearSessionScopedState', () => {
   });
 
   it('drops the typed profile form drafts, including their secrets', () => {
-    clearSessionScopedState();
+    void clearSessionScopedState();
 
     expect(formDraftMock.clearFormDrafts).toHaveBeenCalled();
   });
 
   it('drops the retained merge intent keys, so no merge replays across accounts', () => {
-    clearSessionScopedState();
+    void clearSessionScopedState();
 
     expect(mergeOperationKeyMock.clearMergeOperationKeys).toHaveBeenCalled();
   });
@@ -939,7 +998,7 @@ describe('clearSessionScopedState', () => {
         },
       ]);
 
-      clearSessionScopedState();
+      void clearSessionScopedState();
 
       // Synchronous JS teardown completes before returning.
       expect(live.size).toBe(0);
@@ -1077,7 +1136,7 @@ describe('clearSessionScopedState', () => {
     ]);
 
     expect(() => {
-      clearSessionScopedState();
+      void clearSessionScopedState();
     }).not.toThrow();
 
     await waitForSshClear();
@@ -1099,7 +1158,7 @@ describe('clearSessionScopedState', () => {
     openingNativeSessionIds.set('opening-hop-1', { appSessionId: 'app-1', authEpoch: priorEpoch });
     openingNativeSessionIds.set('opening-hop-2', { appSessionId: 'app-1', authEpoch: priorEpoch });
 
-    clearSessionScopedState();
+    void clearSessionScopedState();
 
     expect(openingNativeSessionIds.size).toBe(0);
     await waitForSshClear();
@@ -1116,7 +1175,7 @@ describe('clearSessionScopedState', () => {
       return Promise.resolve([]);
     });
     try {
-      clearSessionScopedState();
+      void clearSessionScopedState();
       await flushMicrotasks(50);
       expect(vi.getTimerCount()).toBe(1);
       expect(sweepStarted).toBe(false);

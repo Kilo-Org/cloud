@@ -691,6 +691,23 @@ describe('mobile UTS grant ownership', () => {
     });
   });
 
+  it('reports the local retirement once, before it asks the server to revoke', async () => {
+    const epoch = currentAuthEpoch();
+    publishMobileGrant(newSession(), epoch);
+    const order: string[] = [];
+    deps.revokeMobileGrant.mockImplementationOnce(async () => {
+      order.push('revoke');
+      await Promise.resolve();
+      throw new Error('offline');
+    });
+
+    await retireMobileGrant(() => {
+      order.push('retired');
+    });
+
+    expect(order).toEqual(['retired', 'revoke']);
+  });
+
   it('keeps a durable revoking record when the held grant cannot be revoked offline', async () => {
     const epoch = currentAuthEpoch();
     publishMobileGrant(newSession(), epoch);

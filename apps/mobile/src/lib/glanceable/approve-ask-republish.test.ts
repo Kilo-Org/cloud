@@ -1,4 +1,5 @@
 /* eslint-disable require-await -- the fake tray fetch settles without await */
+import { buildGlanceableSnapshot } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -58,7 +59,9 @@ vi.mock('expo-secure-store', () => ({
 
 const { refreshGlanceableSnapshot } = await import('./approve-ask');
 const { _resetAskBindingForTests, _setAskBindingForTests } = await import('./ask-binding');
-const { _resetGlanceablePersistForTests } = await import('./persist');
+const { writeSignedOutSnapshotAndEnd } = await import('./cleanup');
+const { _resetGlanceablePersistForTests, _setLastGlanceableSnapshotForTests } =
+  await import('./persist');
 const { _resetWaitingAskForTests, getWaitingAsk, recordWaitingAsk } = await import('./waiting-ask');
 
 const WAITING_ROW = {
@@ -162,6 +165,30 @@ describe('the republish after an answered ask', () => {
     );
 
     expect(getWaitingAsk()).toMatchObject({ kiloSessionId: 'ses_1' });
+  });
+
+  it('leaves the surfaces blank when the account ended while the answer was in flight', async () => {
+    writeSignedOutSnapshotAndEnd();
+    _setLastGlanceableSnapshotForTests({
+      ...buildGlanceableSnapshot({
+        sessions: [],
+        userId: 'u1',
+        organizationId: null,
+        now: Date.now(),
+        previousRevision: 0,
+      }),
+      scopeKey: 'terminal:signed_out',
+      status: 'signed_out',
+    });
+    const fetchRows = vi.fn(async () => [{ ...WAITING_ROW, id: 'ses_2' }]);
+
+    await refreshGlanceableSnapshot(
+      { userId: 'u1', organizationId: null, answeredKiloSessionId: 'ses_1', askEnded: true },
+      { fetchRows, ...oneTick }
+    );
+
+    expect(fetchRows).not.toHaveBeenCalled();
+    expect(getWaitingAsk()).toBeNull();
   });
 
   it('names the next waiting session once the answered ask ended', async () => {

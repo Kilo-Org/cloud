@@ -7,7 +7,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthProvider, useAuth } from './auth-context';
 import { isSignOutActive, setSignOutActive } from '@/lib/auth/sign-out-state';
 import { writeOrganizationSelection } from '@/lib/organization-selection-storage';
-import { ORGANIZATION_PERSONAL_STORAGE_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
+import {
+  ACTIVE_USER_ID_KEY,
+  LIVE_SESSION_FILTERS_KEY,
+  ORGANIZATION_PERSONAL_STORAGE_KEY,
+  ORGANIZATION_STORAGE_KEY,
+  SESSION_FILTERS_KEY,
+} from '@/lib/storage-keys';
 
 const hoisted = vi.hoisted(() => {
   class ProtectedDataUnavailableError extends Error {}
@@ -18,7 +24,10 @@ const hoisted = vi.hoisted(() => {
     restoreMobileGrant: vi.fn(),
     persistMobileGrant: vi.fn(),
     publishMobileGrant: vi.fn(),
-    retireMobileGrant: vi.fn(),
+    retireMobileGrant: vi.fn<(onLocallyRetired?: () => void) => Promise<void>>(),
+    writeSignedOutSnapshotAndEnd: vi.fn<() => void>(),
+    clearSessionScopedState: vi.fn<() => Promise<void>>(),
+    clearToolSummaryTranslationPreference: vi.fn<() => void>(),
     setMobileGrantRefusedHandler: vi.fn(() => () => undefined),
     clearSshSessions: vi.fn(() => Promise.resolve(undefined)),
     setActiveSshAccountUserId: vi.fn(),
@@ -81,7 +90,9 @@ vi.mock('@/lib/deep-link-launch', () => ({
 vi.mock('@kilocode/app-shared/universal-links', () => ({
   resolveIncomingUrl: () => null,
 }));
-vi.mock('@/lib/glanceable/cleanup', () => ({ writeSignedOutSnapshotAndEnd: vi.fn() }));
+vi.mock('@/lib/glanceable/cleanup', () => ({
+  writeSignedOutSnapshotAndEnd: hoisted.writeSignedOutSnapshotAndEnd,
+}));
 vi.mock('@/lib/auth/legacy-upgrade-retire', () => ({
   tombstoneLegacyUpgradePushRegistration: vi.fn(() => Promise.resolve(undefined)),
 }));
@@ -132,7 +143,7 @@ vi.mock('@/lib/hooks/use-hide-thinking-preference', () => ({
   clearHideThinkingPreference: vi.fn(),
 }));
 vi.mock('@/lib/auth/session-scoped-state', () => ({
-  clearSessionScopedState: vi.fn(),
+  clearSessionScopedState: hoisted.clearSessionScopedState,
   clearSystemSearchIndexOnSignedOutLaunch: vi.fn(),
 }));
 vi.mock('@/lib/native-launcher-surfaces', () => ({
@@ -154,14 +165,11 @@ vi.mock('@/lib/persist/tool-summary-translation-cache', () => ({
 vi.mock('@/lib/tool-summary-translation/tool-summary-translation-runtime', () => ({
   clearToolSummaryTranslationMemoryForSignOut: vi.fn(() => Promise.resolve(undefined)),
 }));
+vi.mock('@/lib/tool-summary-translation/tool-summary-translation-preference', () => ({
+  clearToolSummaryTranslationPreference: hoisted.clearToolSummaryTranslationPreference,
+}));
 vi.mock('@/lib/session-attention', () => ({
   clearSessionAttentionForSignOut: vi.fn(() => Promise.resolve(undefined)),
-}));
-vi.mock('@/lib/pr-review/recent-prs', () => ({
-  clearRecentPrs: vi.fn(() => Promise.resolve(undefined)),
-}));
-vi.mock('@/lib/pr-review/viewed-files', () => ({
-  clearViewedFiles: vi.fn(() => Promise.resolve(undefined)),
 }));
 vi.mock('@/lib/ssh/session/teardown', () => ({
   clearSshSessions: hoisted.clearSshSessions,
@@ -221,7 +229,11 @@ beforeEach(() => {
       await prepare?.();
     }
   );
-  hoisted.retireMobileGrant.mockResolvedValue(undefined);
+  hoisted.retireMobileGrant.mockImplementation(async onLocallyRetired => {
+    onLocallyRetired?.();
+    await Promise.resolve();
+  });
+  hoisted.clearSessionScopedState.mockResolvedValue(undefined);
   hoisted.flushLastPostHogEvent.mockResolvedValue(undefined);
 });
 
@@ -378,5 +390,83 @@ describe('AuthProvider organization-selection cleanup', () => {
     expect(oldSaveScheduled).toBe(true);
     expect(hoisted.metadata.has(ORGANIZATION_STORAGE_KEY)).toBe(false);
     expect(hoisted.metadata.has(ORGANIZATION_PERSONAL_STORAGE_KEY)).toBe(false);
+  });
+});
+
+describe('AuthProvider account boundary', () => {
+  it('drops the previous account’s session filters and preferences on a direct switch', async () => {
+    const auth = await mount();
+    hoisted.metadata.set(SESSION_FILTERS_KEY, 'previous');
+    hoisted.metadata.set(LIVE_SESSION_FILTERS_KEY, 'previous');
+
+    await act(async () => {
+      await auth.signInWithUtsSession(session, new AbortController().signal);
+    });
+
+    expect(hoisted.metadata.has(SESSION_FILTERS_KEY)).toBe(false);
+    expect(hoisted.metadata.has(LIVE_SESSION_FILTERS_KEY)).toBe(false);
+    expect(hoisted.clearToolSummaryTranslationPreference).toHaveBeenCalledTimes(1);
+  });
+
+  it('publishes the next account only after the device-wide clears settle', async () => {
+    const auth = await mount();
+    const clearing = Promise.withResolvers<undefined>();
+    const started = Promise.withResolvers<undefined>();
+    hoisted.clearSessionScopedState.mockImplementationOnce(async () => {
+      started.resolve(undefined);
+      await clearing.promise;
+    });
+
+    const signingIn = auth.signInWithUtsSession(session, new AbortController().signal);
+    await started.promise;
+    expect(hoisted.publishMobileGrant).not.toHaveBeenCalled();
+
+    await act(async () => {
+      clearing.resolve(undefined);
+      await signingIn;
+    });
+    expect(hoisted.publishMobileGrant).toHaveBeenCalledTimes(1);
+  });
+
+  it('blanks the glanceable surface while the leaving account can still be named', async () => {
+    const auth = await mount();
+    hoisted.metadata.set(ACTIVE_USER_ID_KEY, 'user-previous');
+    const namedAtBlank: (string | undefined)[] = [];
+    hoisted.writeSignedOutSnapshotAndEnd.mockReset();
+    hoisted.writeSignedOutSnapshotAndEnd.mockImplementation(() => {
+      namedAtBlank.push(hoisted.metadata.get(ACTIVE_USER_ID_KEY));
+    });
+
+    await act(async () => {
+      await auth.signInWithUtsSession(session, new AbortController().signal);
+    });
+
+    expect(namedAtBlank).toEqual(['user-previous']);
+  });
+
+  it('blanks the glanceable surface at sign-out before the remote revocation answers', async () => {
+    const auth = await mount();
+    hoisted.writeSignedOutSnapshotAndEnd.mockClear();
+    const revocation = Promise.withResolvers<undefined>();
+    const retired = Promise.withResolvers<undefined>();
+    hoisted.retireMobileGrant.mockImplementationOnce(async onLocallyRetired => {
+      onLocallyRetired?.();
+      retired.resolve(undefined);
+      await revocation.promise;
+    });
+
+    const signingOut = auth.signOut();
+    await retired.promise;
+    expect(hoisted.writeSignedOutSnapshotAndEnd).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      revocation.resolve(undefined);
+      await signingOut;
+    });
+  });
+
+  it('blanks the glanceable surface again when the app starts signed out', async () => {
+    await mount();
+    expect(hoisted.writeSignedOutSnapshotAndEnd).toHaveBeenCalledTimes(1);
   });
 });

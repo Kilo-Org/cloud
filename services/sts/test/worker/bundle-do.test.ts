@@ -3491,6 +3491,70 @@ describe('bundle delivered key index (B2-M01)', () => {
     expect(results.outOfOrderLastEvent.rowsRead).toBeLessThanOrEqual(4);
   });
 
+  it('reads the watermark and newest sequence once on fallback and cold indexed tails', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    const cutoff = Date.now();
+    await seedDeliveries(
+      stub,
+      [cutoff + 10, cutoff + 20, cutoff + 30].map(createdAt => ({
+        attributes: { secrets: ['TAIL_KEY:1'], sources: ['own'] },
+        createdAt,
+      }))
+    );
+    await seedWatermark(stub, 3);
+    const results = await runInDurableObject(stub, (_instance, state) => {
+      const backfilled = new AuditLog(state.storage, env.AUDIT_QUEUE);
+      expect(backfilled.backfillDeliveredKeys(1_000, 10_000).done).toBe(true);
+
+      const countHeadReads = <T>(
+        fn: (log: AuditLog) => T
+      ): { value: T; watermark: number; newest: number } => {
+        const log = new AuditLog(state.storage, env.AUDIT_QUEUE);
+        let watermarkReads = 0;
+        let newestReads = 0;
+        const origExec = state.storage.sql.exec.bind(state.storage.sql);
+        const execSpy = vi.spyOn(state.storage.sql, 'exec').mockImplementation(((
+          query: string,
+          ...bindings: unknown[]
+        ) => {
+          if (/audit_watermark/i.test(query)) watermarkReads += 1;
+          if (
+            /audit_event/i.test(query) &&
+            /order by .*seq.*desc/i.test(query) &&
+            /limit/i.test(query)
+          ) {
+            newestReads += 1;
+          }
+          return origExec(query, ...bindings);
+        }) as typeof state.storage.sql.exec);
+        try {
+          return { value: fn(log), watermark: watermarkReads, newest: newestReads };
+        } finally {
+          execSpy.mockRestore();
+        }
+      };
+
+      const indexed = countHeadReads(log => log.deliveryTailIndexed('TAIL_KEY', cutoff));
+      state.storage.kv.put(CHECKPOINT_KEY, 0);
+      const fallback = countHeadReads(log => log.deliveryTailIndexed('TAIL_KEY', cutoff));
+      return { indexed, fallback };
+    });
+    const expected = {
+      deliveriesNamingKey: 3,
+      unrelayedCount: 0,
+      scannedAll: true,
+      producerHighSeq: 3,
+      scannedFromSeq: 1,
+      scannedMaxSeq: 3,
+    };
+    expect(results.indexed.value).toEqual(expected);
+    expect(results.indexed.watermark).toBe(1);
+    expect(results.indexed.newest).toBe(1);
+    expect(results.fallback.value).toEqual(expected);
+    expect(results.fallback.watermark).toBe(1);
+    expect(results.fallback.newest).toBe(1);
+  });
+
   it('keeps clock-regression holes and unrelayed-only tails bounded to the active window', async () => {
     const stub = getBundleStub(env, config, 'o11y');
     const cutoff = Date.now();

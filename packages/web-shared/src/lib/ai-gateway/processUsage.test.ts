@@ -765,18 +765,15 @@ describe('parseMicrodollarUsageFromStream approval tests', () => {
 
       expect(console.warn).not.toHaveBeenCalled();
       expect(captureException).toHaveBeenCalledTimes(1);
-      expect(captureException).toHaveBeenCalledWith(
-        new Error(`OpenRouter error: ${error.code}`),
-        {
-          tags: { source: 'sse_processing' },
-          extra: {
-            kiloUserId: 'fake-user-id',
-            provider: 'openrouter',
-            messageId: null,
-            model: null,
-          },
-        }
-      );
+      expect(captureException).toHaveBeenCalledWith(new Error(`OpenRouter error: ${error.code}`), {
+        tags: { source: 'sse_processing' },
+        extra: {
+          kiloUserId: 'fake-user-id',
+          provider: 'openrouter',
+          messageId: null,
+          model: null,
+        },
+      });
     });
 
     test('drops an upstream error code that is not a short identifier', async () => {

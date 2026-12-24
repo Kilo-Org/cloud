@@ -66,8 +66,8 @@ describe('bounded request reads', () => {
   });
 
   it.each(['{', ''])('reports %j as unreadable JSON', async body => {
-    await expect(readRequestJson(new Request(url, { method: 'POST', body }), 1024)).resolves.toEqual(
-      { ok: false, reason: 'unreadable' }
-    );
+    await expect(
+      readRequestJson(new Request(url, { method: 'POST', body }), 1024)
+    ).resolves.toEqual({ ok: false, reason: 'unreadable' });
   });
 });

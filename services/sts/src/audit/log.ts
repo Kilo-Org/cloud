@@ -609,15 +609,26 @@ export class AuditLog {
    * scan reports `scannedAll: false` so the caller fails closed.
    */
   deliveryTail(key: string, sinceMs: number, ownFolderOnly = false): DeliveryTail {
+    return this.#deliveryTailScan(key, sinceMs, ownFolderOnly, this.#deliveryTailHead());
+  }
+
+  /**
+   * Reads the relay watermark and newest retained sequence once, so callers that need both
+   * (the capped scan and the indexed form) never duplicate SQLite lookups.
+   */
+  #deliveryTailHead(): { watermark: number; newestSeq: number; producerHighSeq: number } {
     const watermark = this.watermark();
-    const newest = this.db
-      .select({ seq: auditEvent.seq })
-      .from(auditEvent)
-      .orderBy(desc(auditEvent.seq))
-      .limit(1)
-      .get();
-    const newestSeq = newest?.seq ?? 0;
-    const producerHighSeq = Math.max(watermark, newestSeq);
+    const newestSeq = selectLatestAuditSeq(this.storage) ?? 0;
+    return { watermark, newestSeq, producerHighSeq: Math.max(watermark, newestSeq) };
+  }
+
+  #deliveryTailScan(
+    key: string,
+    sinceMs: number,
+    ownFolderOnly: boolean,
+    head: { watermark: number; newestSeq: number; producerHighSeq: number }
+  ): DeliveryTail {
+    const { watermark, newestSeq, producerHighSeq } = head;
     const range = this.#deliveryTailRange(watermark, sinceMs, newestSeq);
     const rows =
       range === undefined
@@ -749,23 +760,18 @@ export class AuditLog {
    */
   deliveryTailIndexed(key: string, sinceMs: number, ownFolderOnly = false): DeliveryTail {
     const kv = this.storage.kv;
-    const watermark = this.watermark();
-    const newest = this.db
-      .select({ seq: auditEvent.seq })
-      .from(auditEvent)
-      .orderBy(desc(auditEvent.seq))
-      .limit(1)
-      .get();
-    const producerHighSeq = Math.max(watermark, newest?.seq ?? 0);
+    const head = this.#deliveryTailHead();
+    const { watermark, newestSeq, producerHighSeq } = head;
     const checkpoint = kv.get<number>(BUNDLE_DELIVERED_KEY_CHECKPOINT) ?? 0;
     if (checkpoint !== producerHighSeq) {
-      return this.deliveryTail(key, sinceMs, ownFolderOnly);
+      return this.#deliveryTailScan(key, sinceMs, ownFolderOnly, head);
     }
-    const range = this.#deliveryTailRange(watermark, sinceMs, newest?.seq ?? 0);
+    const unrelayedCount = Math.max(0, producerHighSeq - watermark);
+    const range = this.#deliveryTailRange(watermark, sinceMs, newestSeq);
     if (range === undefined) {
       return {
         deliveriesNamingKey: 0,
-        unrelayedCount: this.unrelayedCount(),
+        unrelayedCount,
         scannedAll: true,
         producerHighSeq,
         scannedFromSeq: watermark + 1,
@@ -805,7 +811,7 @@ export class AuditLog {
             .get();
     return {
       deliveriesNamingKey: counted?.n ?? 0,
-      unrelayedCount: this.unrelayedCount(),
+      unrelayedCount,
       scannedAll: holeRow === undefined,
       producerHighSeq,
       scannedFromSeq,

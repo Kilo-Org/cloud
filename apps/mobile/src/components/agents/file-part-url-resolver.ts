@@ -20,6 +20,7 @@ import {
   useFilePartCache,
 } from './file-part-cache';
 import { type CloudAgentAttachmentRef, parseCloudAgentAttachmentUrl } from './file-part-preview';
+import { useIsUntrustedTranscript } from './untrusted-transcript-context';
 
 /** Start a renew when the presigned lifetime drops under two minutes. */
 const RENEW_THRESHOLD_MS = 120_000;
@@ -221,20 +222,28 @@ function stopRenewTimer(): void {
  * presign instead of a stuck `resolving`.
  */
 export function useResolvedFilePartUrl(part: FilePart): ResolvedFilePartUrl {
-  const cached = useFilePartCache(part.id);
+  const untrusted = useIsUntrustedTranscript();
+  // A public transcript may reuse viewer part ids: never subscribe to or read
+  // the viewer's attachment cache, and never expose a cached attachment ref.
+  const cached = useFilePartCache(part.id, !untrusted);
 
   // A `data:` body still being written has no URL yet: report `resolving` and
   // never fall back to the part's own inline base64 payload, which the media
   // surface would decode a second time while the file write is in flight.
-  const writePending = cached?.writePending === true;
+  const writePending = !untrusted && cached?.writePending === true;
   const url =
     cached?.url ?? (!writePending && isUsableFilePartUrl(part.url) ? part.url : undefined);
-  const ref = cached?.attachmentRef ?? parseCloudAgentAttachmentUrl(part.url);
+  const ref = untrusted
+    ? undefined
+    : (cached?.attachmentRef ?? parseCloudAgentAttachmentUrl(part.url));
   const failed = cached?.resolveFailed === true;
   const renewing = cached?.renewing === true;
 
-  // Start the shared sweeper with the first subscriber, stop with the last.
+  // Start the shared sweeper with the first trusted subscriber, stop with the last.
   useEffect(() => {
+    if (untrusted) {
+      return undefined;
+    }
     renewSubscribers += 1;
     startRenewTimer();
     return () => {
@@ -243,9 +252,12 @@ export function useResolvedFilePartUrl(part: FilePart): ResolvedFilePartUrl {
         stopRenewTimer();
       }
     };
-  }, []);
+  }, [untrusted]);
 
   useEffect(() => {
+    if (untrusted) {
+      return;
+    }
     const entry = getFilePartCacheEntry(part.id);
     if (entry?.resolveFailed) {
       return;
@@ -264,13 +276,16 @@ export function useResolvedFilePartUrl(part: FilePart): ResolvedFilePartUrl {
       mime: part.mime,
       filename: part.filename,
     });
-  }, [part.id, part.url, part.mime, part.filename, cached]);
+  }, [part.id, part.url, part.mime, part.filename, cached, untrusted]);
 
   // Renew-on-read: kick a due re-presign when this subscriber first mounts.
   // Deps are deliberately scoped to the part id so a failed renew (which only
   // clears `renewing`) never re-triggers a tight retry loop; the next sweep or
   // a fresh mount retries instead.
   useEffect(() => {
+    if (untrusted) {
+      return;
+    }
     const entry = getFilePartCacheEntry(part.id);
     const attachmentRef = entry?.attachmentRef;
     if (!entry || !attachmentRef || entry.url === undefined) {
@@ -280,7 +295,7 @@ export function useResolvedFilePartUrl(part: FilePart): ResolvedFilePartUrl {
       return;
     }
     void presignAttachment(part.id, { ...entry, attachmentRef }, true);
-  }, [part.id]);
+  }, [part.id, untrusted]);
 
   if (url !== undefined) {
     return {

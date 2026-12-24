@@ -12,6 +12,7 @@ import { assertSurfaceFailureHandled } from '@/lib/surface-feedback';
 
 import { getToolFileAttachments } from './tool-card-attachments';
 import { isToolCardImagePending, useToolCardImageUri } from './tool-card-image-cache';
+import { useIsUntrustedTranscript } from './untrusted-transcript-context';
 
 /**
  * The share control's own box: 28 dp clears the platform minimum target, and
@@ -41,8 +42,9 @@ function FileChip({
 }>) {
   const colors = useThemeColors();
   const { t } = useTranslation();
-  const uri = useToolCardImageUri(partId);
-  const pending = uri === undefined && isToolCardImagePending(partId);
+  const untrusted = useIsUntrustedTranscript();
+  const uri = useToolCardImageUri(partId, !untrusted);
+  const pending = !untrusted && uri === undefined && isToolCardImagePending(partId);
 
   // One row body for every cache state: the filename keeps its line, and the
   // subtitle names either the mime type or why the bytes are missing.

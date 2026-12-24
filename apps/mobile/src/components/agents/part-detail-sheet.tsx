@@ -24,6 +24,7 @@ import {
 import { isPartStreaming, isReasoningPart, isToolPart } from './part-types';
 import { useToolCardImageUri } from './tool-card-image-cache';
 import { ToolPartDetailBody } from './tool-part-detail-body';
+import { useIsUntrustedTranscript } from './untrusted-transcript-context';
 import { usePartDetailAutoScroll } from './use-part-detail-auto-scroll';
 import { VanishedPartState } from './vanished-part-state';
 
@@ -84,10 +85,11 @@ export function PartDetailSheet({
 }: Readonly<PartDetailSheetProps>) {
   const insets = useSafeAreaInsets();
   const { t } = useTranslation();
+  const untrusted = useIsUntrustedTranscript();
   const detailTitle = part ? getPartDetailTitle(part) : null;
   const shownText = useTranslatedToolSummary(
     detailTitle?.text ?? t('common.details'),
-    detailTitle?.translatable ?? false,
+    (detailTitle?.translatable ?? false) && !untrusted,
     part?.id
   );
   // The translated summary is the row's own text, so the header opens on the
@@ -116,7 +118,7 @@ export function PartDetailSheet({
     enabled: visible && shouldAutoFollowPartDetail(part),
     resetKey: visible ? 'open' : 'closed',
   });
-  const attachmentUri = useToolCardImageUri(part?.id ?? '');
+  const attachmentUri = useToolCardImageUri(part?.id ?? '', !untrusted);
   const imageFailed =
     failedImage !== null && failedImage.partId === part?.id && failedImage.uri === attachmentUri;
   const centered =

@@ -642,31 +642,33 @@ function isAsciiEmailLocalStartCharCode(code: number): boolean {
     (code >= 48 && code <= 57) ||
     (code >= 65 && code <= 90) ||
     (code >= 97 && code <= 122) ||
-    code === 33 ||
-    code === 35 ||
-    code === 36 ||
     code === 37 ||
-    code === 38 ||
-    code === 39 ||
-    code === 42 ||
     code === 43 ||
     code === 45 ||
     code === 46 ||
+    code === 95
+  );
+}
+
+function isAsciiEmailLocalCharCode(code: number): boolean {
+  return (
+    isAsciiEmailLocalStartCharCode(code) ||
+    code === 33 ||
+    code === 35 ||
+    code === 36 ||
+    code === 38 ||
+    code === 39 ||
+    code === 42 ||
     code === 47 ||
     code === 61 ||
     code === 63 ||
     code === 94 ||
-    code === 95 ||
     code === 96 ||
     code === 123 ||
     code === 124 ||
     code === 125 ||
     code === 126
   );
-}
-
-function isAsciiEmailLocalCharCode(code: number): boolean {
-  return isAsciiEmailLocalStartCharCode(code);
 }
 
 function isAsciiEmailDomainLabelCharCode(code: number): boolean {
@@ -749,9 +751,14 @@ function findEscapedQuotedEmailEnd(
       let runEnd = index + 1;
       while (runEnd < value.length && value.charCodeAt(runEnd) === 92) runEnd++;
       if (runEnd < value.length && value.charCodeAt(runEnd) === 34) {
-        if ((runEnd - index) % 2 === 1 && value.charCodeAt(runEnd + 1) === 64) {
-          const matchEnd = matchEmailDomainEnd(value, runEnd + 2);
-          if (matchEnd !== null) return { end: matchEnd, scannedUntil: matchEnd };
+        if ((runEnd - index) % 2 === 1) {
+          if (value.charCodeAt(runEnd + 1) === 64) {
+            const matchEnd = matchEmailDomainEnd(value, runEnd + 2);
+            if (matchEnd !== null) return { end: matchEnd, scannedUntil: matchEnd };
+          }
+          if (runEnd - index === 1) return { end: null, scannedUntil: runEnd };
+          index = runEnd + 1;
+          continue;
         }
         return { end: null, scannedUntil: runEnd };
       }

@@ -1393,8 +1393,11 @@ process.stdout.write(JSON.stringify(event));`;
       ['user@example.com-', '[redacted-email]-'],
       ['user@example.co.test-', '[redacted-email]-'],
       ['user@sub.example.test-', '[redacted-email]-'],
+      ['https://app.kilo.ai/profile?recipient=user@example.com', 'https://[redacted-email]'],
+      ['GET /users/user@example.com', 'GET /[redacted-email]'],
       ['He said "contact "john.doe"@example.com', 'He said "contact [redacted-email]'],
       ['{"email":"\\"jane.doe\\"@example.com"}', '{"email":"[redacted-email]"}'],
+      [String.raw`{"email":"\"jane\\\"doe\"@example.com"}`, '{"email":"[redacted-email]"}'],
       [
         '{"note":"He said \\"hi\\" to \\"jane.doe\\"@example.com"}',
         '{"note":"He said \\"hi\\" to [redacted-email]"}',

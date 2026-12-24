@@ -46,10 +46,7 @@ import {
 import type {
   ControlPlanePrepareInput,
   ControlPlaneRouteSpec,
-  ControlPlaneRouteView,
   FakeProvider,
-  GrantBrokerCalls,
-  GrantBrokerService,
   GrantDiagnosticSnapshot,
   RouteContext,
   SandboxControlV2,
@@ -615,89 +612,6 @@ describe('SandboxControlV2 credentials (B3)', () => {
     expect(next.spec.sessionId).toBe(SESSION_NEXT);
   });
 });
-
-const SUPER_SECRET_TOKEN = 'SUPER_SECRET_TOKEN';
-const USER_SECRET = 'user_secret_991';
-const SECRET_REPO_URL = 'https://secret.example/acme/widgets.git';
-const REPO_SECRET = 'repo_secret_442';
-const CONTENT_SECRET = 'content_secret_773';
-const GITHUB_INTEGRATION_ID = '11111111-1111-4111-8111-111111111111';
-
-type GrantBrokerCalls = { github: number; gitlab: number; authorize: number };
-
-/**
- * The broker seam: the object bound to `GIT_TOKEN_SERVICE` carries only service
- * methods, so a method failure is never confused with a binding failure. Call
- * counters live on the sibling test object.
- */
-type GrantBrokerService = {
-  issueGitHubSessionCapability: () => Promise<unknown>;
-  issueGitLabSessionCapability: () => Promise<unknown>;
-  authorizeCloudAgentGitHubRepo: () => Promise<unknown>;
-  /** Present only in the cold-grant GitHub resolution cases below. */
-  getCloudAgentAuthForRepo?: (params: Record<string, unknown>) => Promise<unknown>;
-};
-
-function createGrantBroker(): { calls: GrantBrokerCalls; service: GrantBrokerService } {
-  const calls: GrantBrokerCalls = { github: 0, gitlab: 0, authorize: 0 };
-  const service: GrantBrokerService = {
-    async issueGitHubSessionCapability() {
-      calls.github += 1;
-      return {
-        success: true,
-        capability: `kgh2.${calls.github}`,
-        installationId: 1,
-        accountLogin: 'acme',
-        appType: 'standard',
-        source: 'managed',
-      };
-    },
-    async issueGitLabSessionCapability() {
-      calls.gitlab += 1;
-      return { success: false, reason: 'no_token' };
-    },
-    async authorizeCloudAgentGitHubRepo() {
-      calls.authorize += 1;
-      return { success: true };
-    },
-  };
-  return { calls, service };
-}
-
-async function installGrantBroker(
-  stub: DurableObjectStub<SandboxControlV2>,
-  service: GrantBrokerService,
-  mutate?: (env: Record<string, unknown>) => void
-): Promise<void> {
-  await runInDurableObject(stub, instance => {
-    const mutableEnv = instance.env as Record<string, unknown>;
-    mutableEnv.GIT_TOKEN_SERVICE = service;
-    mutate?.(mutableEnv);
-  });
-}
-
-function captureRouteFailed(): {
-  events: Record<string, unknown>[];
-  restore: () => void;
-  forAttempt: (attemptId: string) => Record<string, unknown>[];
-} {
-  const events: Record<string, unknown>[] = [];
-  const spy = vi.spyOn(logger, 'withFields').mockImplementation(fields => {
-    const bounded = fields as unknown as Record<string, unknown>;
-    if (bounded.diagnosticEvent === 'route_failed') events.push(bounded);
-    return logger;
-  });
-  return {
-    events,
-    restore: () => spy.mockRestore(),
-    forAttempt: (attemptId: string) => events.filter(event => event.attemptId === attemptId),
-  };
-}
-
-function failedAttemptId(view: ControlPlaneRouteView): string {
-  if (view.state !== 'failed') throw new Error(`expected a failed route, got ${view.state}`);
-  return view.attemptId;
-}
 
 describe('SandboxControlV2 cold grant rejection diagnostics', () => {
   it('rechecks provenance at the final log picker and does not attach it to another decision', () => {

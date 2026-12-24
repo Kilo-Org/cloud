@@ -1,4 +1,3 @@
-import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
 import type { InternalRouteContract } from '@kilocode/worker-utils/internal-service-receiver';
 import {
@@ -37,6 +36,7 @@ import { getSessionSyncDOStub } from './dos/SessionSyncDO';
 import { getTenantStub } from './dos/SessionSyncTenantDO';
 import type { Env } from './env';
 import { liveOrganizationAccess } from './postgres';
+import { readRequestJson } from './request-body';
 
 export { liveOrganizationAccess };
 
@@ -73,20 +73,7 @@ function failure(error: SyncError): Response {
 
 /** Reads a bounded JSON body; an unreadable or oversized body is a typed refusal. */
 async function readJson(request: Request): Promise<Result<unknown>> {
-  if (!request.body) return fail('invalid_request', 'A JSON body is required');
-  const read = await readBoundedStream(
-    request.body as ReadableStream<Uint8Array>,
-    SESSION_SYNC_INTERNAL_BODY_BYTES
-  );
-  if (!read.ok)
-    return fail('request_too_large', `The body exceeds ${SESSION_SYNC_INTERNAL_BODY_BYTES} bytes`);
-  try {
-    return ok(
-      JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(read.bytes))
-    );
-  } catch {
-    return fail('invalid_request', 'The body is not valid JSON');
-  }
+  return readRequestJson(request, SESSION_SYNC_INTERNAL_BODY_BYTES);
 }
 
 function sessionParam(id: string | undefined): Result<string> {

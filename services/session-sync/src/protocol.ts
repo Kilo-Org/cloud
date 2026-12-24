@@ -15,6 +15,8 @@ export const LIMITS = {
   batchBytes: 512 * 1024,
   /** Bytes of one registration or exchange request body. */
   controlBytes: 4 * 1024,
+  /** Maximum time an HTTP request body may take to arrive. */
+  bodyReadMs: 10_000,
   /** Changes in one batch. */
   changes: 64,
   /** UTF-8 bytes of one serialized inline value. */
@@ -447,6 +449,7 @@ export const ERROR_STATUS = {
   blob_missing: 409,
   revision_changed: 409,
   upload_timeout: 408,
+  request_timeout: 408,
   upload_in_progress: 409,
   session_deleted: 410,
   length_required: 411,

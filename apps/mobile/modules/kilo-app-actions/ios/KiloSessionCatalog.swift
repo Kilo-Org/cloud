@@ -64,6 +64,21 @@ public enum KiloSessionCatalogStore {
   /// a locked launch from answering.
   private static let visibility = SessionCatalogVisibility()
 
+  /// Whether the app lock currently withholds its App Intents answers.
+  ///
+  /// Uses the same queue-synchronized predicate as the entity queries, so cold
+  /// launches, expired background windows, and clock rollbacks all report the
+  /// same locked state the catalog itself enforces.
+  public static func isLocked() -> Bool {
+    isLocked(defaults: .standard, now: Date())
+  }
+
+  static func isLocked(defaults: UserDefaults, now: Date = Date()) -> Bool {
+    queue.sync {
+      isWithheld(defaults: defaults, now: now)
+    }
+  }
+
   /// The stored entries, oldest write first, capped and clean — or nothing
   /// while the app lock keeps them from the person holding the device.
   ///

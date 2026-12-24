@@ -1,10 +1,12 @@
 import { expect, it, vi } from 'vitest';
+import { isAppUnlocked } from '@/lib/app-lock-state';
 
 // The recovery fixtures share the mounted provider environment (mocks, state
 // hooks, transitions) with app-unlock-context.mounted.test.tsx, which sits at
 // its max-lines budget.
 import {
   action,
+  appState,
   expectState,
   finish,
   flush,
@@ -97,4 +99,14 @@ it('clears a setting outcome but keeps a locked-scene outcome', async () => {
   });
   expect(state().purpose).toBe('unlock');
   expect(state().outcome).toEqual({ status: 'lockout' });
+});
+
+it('publishes the locked status synchronously when a background grace window expires', async () => {
+  await mount('enabled');
+  expect(isAppUnlocked()).toBe(true);
+  await transition('background');
+  vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 300_000);
+  appState.currentState = 'active';
+  appState.listener?.('active');
+  expect(isAppUnlocked()).toBe(false);
 });

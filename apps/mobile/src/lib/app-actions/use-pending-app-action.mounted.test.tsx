@@ -4,6 +4,7 @@ import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
+import { setAppLockStatus } from '@/lib/app-lock-state';
 
 import type * as AppActionDispatchModule from '@/lib/app-actions/app-action-dispatch';
 import {
@@ -134,6 +135,7 @@ describe('usePendingAppAction', () => {
     // effects (same setup as use-pending-deep-link-restore.mounted.test.tsx).
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     vi.resetAllMocks();
+    setAppLockStatus('unlocked');
     mocks.confirmStart.mockResolvedValue(true);
     mocks.resolveRepository.mockImplementation(({ repository }: { repository?: string }) =>
       Promise.resolve({

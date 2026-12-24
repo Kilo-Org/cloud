@@ -3,6 +3,7 @@ import { CLOUD_AGENT_PROMPT_MAX_LENGTH } from '@kilocode/cloud-agent-sdk/limits'
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
+import { setAppLockStatus } from '@/lib/app-lock-state';
 import { REPO_PLATFORM_LABEL_KEYS } from '@/lib/picker-bridge';
 
 import { type AppActionRequest, type AppActionResult } from './app-action-contract';
@@ -47,6 +48,7 @@ const CONFIRMED = Promise.resolve(true);
 
 beforeEach(() => {
   vi.resetAllMocks();
+  setAppLockStatus('unlocked');
   mocks.confirmStart.mockReturnValue(CONFIRMED);
   mocks.resolveRepository.mockImplementation(({ repository }: { repository?: string }) =>
     Promise.resolve({
@@ -78,6 +80,53 @@ describe('dispatchAppActionRequest', () => {
       repository: 'o/r',
     });
     expect(takePendingAppAction()).toEqual({ action: 'OpenSession', sessionId: 'ses_7' });
+  });
+
+  it('refuses StartAgent without resolving a repository or starting while locked', async () => {
+    vi.useFakeTimers();
+    setAppLockStatus('locked');
+    const resolveRepository = vi.fn();
+    const confirmStart = vi.fn();
+    const startAgent = vi.fn();
+    const pending = dispatchAppActionRequest(
+      { action: 'StartAgent', prompt: 'fix the build', repository: 'o/r' },
+      { resolveRepository, confirmStart, startAgent }
+    );
+    await vi.advanceTimersByTimeAsync(30_000);
+    await expect(pending).resolves.toEqual({
+      ok: false,
+      action: 'StartAgent',
+      retryable: false,
+      code: 'start-cancelled',
+      message: i18n.t('common.cancelled'),
+    });
+    expect(resolveRepository).not.toHaveBeenCalled();
+    expect(confirmStart).not.toHaveBeenCalled();
+    expect(startAgent).not.toHaveBeenCalled();
+    vi.useRealTimers();
+  });
+
+  it('refuses StartAgent when App Lock engages after confirmation', async () => {
+    const resolveRepository = vi.fn(() =>
+      Promise.resolve({
+        ok: true as const,
+        repository: { platform: 'github' as const, fullName: 'o/r', isPrivate: true },
+      })
+    );
+    const startAgent = vi.fn();
+    const result = await dispatchAppActionRequest(
+      { action: 'StartAgent', prompt: 'fix the build', repository: 'o/r' },
+      {
+        resolveRepository,
+        confirmStart: () => {
+          setAppLockStatus('locked');
+          return Promise.resolve(true);
+        },
+        startAgent,
+      }
+    );
+    expect(result).toMatchObject({ ok: false, code: 'start-cancelled' });
+    expect(startAgent).not.toHaveBeenCalled();
   });
 
   it('asks for confirmation of the StartAgent it is about to run', async () => {

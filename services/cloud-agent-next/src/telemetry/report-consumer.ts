@@ -302,5 +302,14 @@ export async function consumeCloudAgentReportBatch(
 
 export async function removeExpiredCloudAgentReportData(env: Env): Promise<void> {
   const reportStore = createCloudAgentReportStore(getPgDb(env));
-  await reportStore.removeExpiredData();
+  const summary = await reportStore.removeExpiredData();
+  if (summary.budgetExhausted) {
+    console.warn('Cloud Agent report retention cleanup stopped at budget', {
+      queriesExecuted: summary.queriesExecuted,
+      sessionsCleaned: summary.sessionsCleaned,
+      runsCleaned: summary.runsCleaned,
+      runsDeleted: summary.runsDeleted,
+      sessionsDeleted: summary.sessionsDeleted,
+    });
+  }
 }

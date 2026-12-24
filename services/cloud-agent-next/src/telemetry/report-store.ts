@@ -17,6 +17,17 @@ import { SESSION_ID_RE } from '../shared/protocol.js';
 
 export const CLOUD_AGENT_REPORT_RETENTION_DAYS = 90;
 export const CLOUD_AGENT_RETENTION_BATCH_SIZE = 500;
+export const CLOUD_AGENT_RETENTION_MAX_QUERIES = 50;
+export const CLOUD_AGENT_RETENTION_MAX_DURATION_MS = 20_000;
+
+export type RetentionCleanupSummary = {
+  queriesExecuted: number;
+  sessionsCleaned: number;
+  runsCleaned: number;
+  runsDeleted: number;
+  sessionsDeleted: number;
+  budgetExhausted: boolean;
+};
 const DIAGNOSTIC_RETENTION_DAYS = DIAGNOSTIC_RETENTION_MS / (24 * 60 * 60 * 1000);
 
 const isoTimestampSchema = z.string().datetime({ offset: true });
@@ -568,14 +579,51 @@ export function createCloudAgentReportStore(db: WorkerDb) {
 
     async removeExpiredData(
       now = new Date().toISOString(),
-      options?: { batchSize?: number }
-    ): Promise<void> {
+      options?: { batchSize?: number; maxQueries?: number; maxDurationMs?: number }
+    ): Promise<RetentionCleanupSummary> {
       const batchSize = options?.batchSize ?? CLOUD_AGENT_RETENTION_BATCH_SIZE;
       if (!Number.isInteger(batchSize) || batchSize <= 0) {
         throw new RangeError('batchSize must be a positive integer');
       }
+      const maxQueries = options?.maxQueries ?? CLOUD_AGENT_RETENTION_MAX_QUERIES;
+      if (!Number.isInteger(maxQueries) || maxQueries <= 0) {
+        throw new RangeError('maxQueries must be a positive integer');
+      }
+      const maxDurationMs = options?.maxDurationMs ?? CLOUD_AGENT_RETENTION_MAX_DURATION_MS;
+      if (!Number.isFinite(maxDurationMs) || maxDurationMs <= 0) {
+        throw new RangeError('maxDurationMs must be a positive finite number');
+      }
 
+      const deadline = Date.now() + maxDurationMs;
+      let queriesExecuted = 0;
+      let sessionsCleaned = 0;
+      let runsCleaned = 0;
+      let sessionsDeleted = 0;
+      let runsDeleted = 0;
+      let budgetExhausted = false;
+
+      const createPhaseBudget = (remainingPhases: number) => {
+        const remainingQueries = maxQueries - queriesExecuted;
+        const remainingMs = Math.max(0, deadline - Date.now());
+        let queriesRemaining =
+          remainingQueries <= 0 ? 0 : Math.max(1, Math.floor(remainingQueries / remainingPhases));
+        const phaseDeadline = Date.now() + remainingMs / remainingPhases;
+        return {
+          takeQuery(): boolean {
+            if (queriesRemaining <= 0 || Date.now() >= phaseDeadline) {
+              budgetExhausted = true;
+              return false;
+            }
+            queriesRemaining -= 1;
+            queriesExecuted += 1;
+            return true;
+          },
+        };
+      };
+
+      const sessionDiagnosticsPhase = createPhaseBudget(3);
       while (true) {
+        if (!sessionDiagnosticsPhase.takeQuery()) break;
         const result = await db.execute(sql`
           WITH batch AS (
             SELECT "cloud_agent_session_id"
@@ -593,10 +641,14 @@ export function createCloudAgentReportStore(db: WorkerDb) {
           )
           RETURNING "cloud_agent_session_id"
         `);
-        if (executeRows(result).length < batchSize) break;
+        const rows = executeRows(result);
+        sessionsCleaned += rows.length;
+        if (rows.length < batchSize) break;
       }
 
+      const runDiagnosticsPhase = createPhaseBudget(2);
       while (true) {
+        if (!runDiagnosticsPhase.takeQuery()) break;
         const result = await db.execute(sql`
           WITH batch AS (
             SELECT "cloud_agent_session_id", "message_id"
@@ -614,12 +666,16 @@ export function createCloudAgentReportStore(db: WorkerDb) {
           )
           RETURNING "cloud_agent_session_id", "message_id"
         `);
-        if (executeRows(result).length < batchSize) break;
+        const rows = executeRows(result);
+        runsCleaned += rows.length;
+        if (rows.length < batchSize) break;
       }
 
+      const retentionPhase = createPhaseBudget(1);
       const cutoff = retentionCutoff(now);
       let cursor: { createdAt: string; cloudAgentSessionId: string } | null = null;
-      while (true) {
+      retentionLoop: while (true) {
+        if (!retentionPhase.takeQuery()) break;
         const cursorCondition =
           cursor === null
             ? sql``
@@ -642,6 +698,7 @@ export function createCloudAgentReportStore(db: WorkerDb) {
         );
 
         while (true) {
+          if (!retentionPhase.takeQuery()) break retentionLoop;
           const childResult = await db.execute(sql`
             WITH batch AS (
               SELECT "cloud_agent_session_id", "message_id"
@@ -657,10 +714,13 @@ export function createCloudAgentReportStore(db: WorkerDb) {
             )
             RETURNING "cloud_agent_session_id", "message_id"
           `);
-          if (executeRows(childResult).length < batchSize) break;
+          const childRows = executeRows(childResult);
+          runsDeleted += childRows.length;
+          if (childRows.length < batchSize) break;
         }
 
-        await db.execute(sql`
+        if (!retentionPhase.takeQuery()) break;
+        const parentResult = await db.execute(sql`
           WITH batch AS (
             SELECT "cloud_agent_session_id"
             FROM "cloud_agent_sessions"
@@ -675,6 +735,7 @@ export function createCloudAgentReportStore(db: WorkerDb) {
           )
           RETURNING "cloud_agent_session_id"
         `);
+        sessionsDeleted += executeRows(parentResult).length;
 
         const last = rows.at(-1);
         if (!last) break;
@@ -684,6 +745,15 @@ export function createCloudAgentReportStore(db: WorkerDb) {
         };
         if (rows.length < batchSize) break;
       }
+
+      return {
+        queriesExecuted,
+        sessionsCleaned,
+        runsCleaned,
+        runsDeleted,
+        sessionsDeleted,
+        budgetExhausted,
+      };
     },
 
     async createSessionReport(rawInput: z.input<typeof createSessionReportSchema>): Promise<void> {

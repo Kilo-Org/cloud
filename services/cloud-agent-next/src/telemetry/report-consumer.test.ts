@@ -16,6 +16,7 @@ import {
   CLOUD_AGENT_REPORT_QUEUE_NAMES,
   GLANCEABLE_REFRESH_TIMEOUT_MS,
   consumeCloudAgentReportBatch,
+  removeExpiredCloudAgentReportData,
 } from './report-consumer.js';
 
 const report = {
@@ -70,6 +71,51 @@ describe('Cloud Agent report consumer', () => {
 
   it('routes isolated development reporting queue messages', () => {
     expect(CLOUD_AGENT_REPORT_QUEUE_NAMES.has('cloud-agent-next-report-queue-dev')).toBe(true);
+  });
+
+  it('warns with counts when retention cleanup stops at its budget', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const removeExpiredData = vi.fn(async () => ({
+      queriesExecuted: 50,
+      sessionsCleaned: 2,
+      runsCleaned: 1,
+      runsDeleted: 3,
+      sessionsDeleted: 0,
+      budgetExhausted: true,
+    }));
+    vi.mocked(createCloudAgentReportStore).mockReturnValue({ removeExpiredData } as never);
+
+    await removeExpiredCloudAgentReportData(env);
+
+    expect(removeExpiredData).toHaveBeenCalledWith();
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      'Cloud Agent report retention cleanup stopped at budget',
+      {
+        queriesExecuted: 50,
+        sessionsCleaned: 2,
+        runsCleaned: 1,
+        runsDeleted: 3,
+        sessionsDeleted: 0,
+      }
+    );
+  });
+
+  it('does not warn when retention cleanup drains within budget', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const removeExpiredData = vi.fn(async () => ({
+      queriesExecuted: 3,
+      sessionsCleaned: 0,
+      runsCleaned: 0,
+      runsDeleted: 0,
+      sessionsDeleted: 0,
+      budgetExhausted: false,
+    }));
+    vi.mocked(createCloudAgentReportStore).mockReturnValue({ removeExpiredData } as never);
+
+    await removeExpiredCloudAgentReportData(env);
+
+    expect(removeExpiredData).toHaveBeenCalledWith();
+    expect(warn).not.toHaveBeenCalled();
   });
 
   it('acks a valid saved report after its essential write completes', async () => {

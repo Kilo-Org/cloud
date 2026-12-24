@@ -502,13 +502,29 @@ describe('redirectSystemPath', () => {
   });
 
   describe('try/catch', () => {
-    it('returns path unchanged when resolveIncomingUrl throws', () => {
+    it.each([true, false])('fails closed when resolveIncomingUrl throws on initial=%s', initial => {
       mocks.shouldThrow = true;
       const path = 'https://app.kilo.ai/profile';
-      const result = redirectSystemPath({ path, initial: true });
-      expect(result).toBe(path);
+      const result = redirectSystemPath({ path, initial });
+      expect(result).toBeNull();
       expect(getPendingDeepLink()).toBeNull();
+      expect(getPendingDeepLinkSnapshot()).toBeNull();
       expect(mocks.navigate).not.toHaveBeenCalled();
+    });
+
+    it('fails closed for internal app routes in production builds', () => {
+      vi.stubGlobal('__DEV__', false);
+      try {
+        mocks.shouldThrow = true;
+        const path = 'kiloapp:///(app)/agent-chat/new?mode=code';
+        for (const initial of [true, false]) {
+          expect(redirectSystemPath({ path, initial })).toBeNull();
+          expect(getPendingDeepLinkSnapshot()).toBeNull();
+        }
+        expect(mocks.navigate).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllGlobals();
+      }
     });
   });
 

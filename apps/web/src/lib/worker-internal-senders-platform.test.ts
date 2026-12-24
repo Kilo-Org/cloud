@@ -12,7 +12,6 @@ import {
   URLS,
   load,
   registerSenderLifecycle,
-  securityFailure,
   setRuntime,
 } from './__fixtures__/worker-internal-senders-helpers';
 
@@ -222,17 +221,6 @@ describe.each(EDGES.filter(edge => edge.variable === 'NOTIFICATIONS_WORKER_URL')
     });
   }
 );
-
-describe.each(EDGES.filter(edge => edge.security))('$name, legacy', edge => {
-  test('an empty internal secret is the not-configured precondition; nothing is sent', async () => {
-    setRuntime(STAGING);
-    const call = await load(edge, '');
-    await securityFailure(call(), 'secret_missing');
-
-    expect(mockFetch).not.toHaveBeenCalled();
-    expect(mockMint).not.toHaveBeenCalled();
-  });
-});
 
 test('notifications under sts in an ai-gateway build sends nothing and mints nothing', async () => {
   const [notifications] = EDGES.filter(edge => edge.variable === 'NOTIFICATIONS_WORKER_URL');

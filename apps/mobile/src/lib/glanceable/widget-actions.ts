@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one headless approve action: the shared auth/scope fence and its async boundaries stay beside the bounded tray scan and republish contract. */
 import {
   buildGlanceableSnapshot,
   type GlanceableAgentsSnapshot,
@@ -7,7 +8,9 @@ import { CryptoDigestAlgorithm, digestStringAsync } from 'expo-crypto';
 
 import { isDeviceLocked } from '@/glanceable-android/live-update';
 import { buildActiveSessionsTrayInput, isAttentionStatus } from '@/lib/active-sessions-live';
+import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { readStoredValue } from '@/lib/auth/secure-store-value';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { MobileUtsError } from '@/lib/auth/uts-error';
 import { isUnauthorizedTrpcError } from '@/lib/auth/trpc-unauthorized';
 import { dismissNeedsInputNotification } from '@/lib/needs-input-notification';
@@ -110,6 +113,32 @@ type WidgetScope = {
   organizationId: string | null;
   userId: string | null;
 };
+
+/**
+ * The auth and glanceable-scope state an approve attempt started under. Every
+ * await rechecks it so a sign-out, account switch, terminal blank, or
+ * confirmed lost org cancels the attempt before it can answer or write into
+ * the account that took over.
+ */
+type ApproveFence = {
+  authEpoch: number;
+  blankEpoch: number;
+};
+
+function captureApproveFence(): ApproveFence {
+  return { authEpoch: currentAuthEpoch(), blankEpoch: getTerminalBlankEpoch() };
+}
+
+function isApproveFenceBroken(fence: ApproveFence): boolean {
+  return (
+    isSignOutActive() ||
+    !isCurrentAuthEpoch(fence.authEpoch) ||
+    getTerminalBlankEpoch() !== fence.blankEpoch ||
+    isGlanceableOrgLost()
+  );
+}
+
+const STALE_APPROVAL: ApproveOutcome = { kind: 'stale', answeredSessionId: null };
 
 /**
  * The current wait, as the tray carries it: `statusUpdatedAt` first (when the
@@ -272,11 +301,18 @@ async function readPendingInteractions(
  */
 async function approveVisiblePermission(
   organizationId: string | null,
-  expectedApprovalKey: string | null
+  expectedApprovalKey: string | null,
+  fence: ApproveFence
 ): Promise<ApproveOutcome> {
+  if (isApproveFenceBroken(fence)) {
+    return STALE_APPROVAL;
+  }
   const { sessions } = await trpcClient.activeSessions.list.query(
     buildActiveSessionsTrayInput(organizationId)
   );
+  if (isApproveFenceBroken(fence)) {
+    return STALE_APPROVAL;
+  }
   // The server binds the displayed key to the front of this same ranking, so
   // the bounded scan always reaches the displayed request first.
   const candidates = rankApprovableSessions(sessions).slice(0, MAX_APPROVAL_CANDIDATES);
@@ -288,23 +324,29 @@ async function approveVisiblePermission(
   }
 
   if (expectedApprovalKey === null) {
-    return { kind: 'stale', answeredSessionId: null };
+    return STALE_APPROVAL;
   }
   for (const row of candidates) {
     // Sequential and bounded: each read can stop the search once it matches.
     // eslint-disable-next-line no-await-in-loop -- see above
     const session = await trpcClient.cliSessionsV2.get.query({ session_id: row.id });
+    if (isApproveFenceBroken(fence)) {
+      return STALE_APPROVAL;
+    }
     const cloudAgentSessionId = session.cloud_agent_session_id;
     if (cloudAgentSessionId !== null) {
       // The personal read refuses an organization session, so an organization
       // scope uses its own twin for both the read and the answer.
       // eslint-disable-next-line no-await-in-loop -- see above
       const read = await readPendingInteractions(organizationId, cloudAgentSessionId);
+      if (isApproveFenceBroken(fence)) {
+        return STALE_APPROVAL;
+      }
       if (read.kind === 'open-app') {
         return { kind: 'no-permission', answeredSessionId: null };
       }
       if (read.kind === 'stale') {
-        return { kind: 'stale', answeredSessionId: null };
+        return STALE_APPROVAL;
       }
       const pending = read.pending;
       // eslint-disable-next-line no-await-in-loop -- see above
@@ -313,6 +355,9 @@ async function approveVisiblePermission(
         pending.permissions,
         expectedApprovalKey
       );
+      if (isApproveFenceBroken(fence)) {
+        return STALE_APPROVAL;
+      }
       if (permissionId !== null) {
         const answer = { sessionId: cloudAgentSessionId, permissionId, response: 'once' as const };
         // eslint-disable-next-line no-await-in-loop -- the matching request is answered once
@@ -322,12 +367,18 @@ async function approveVisiblePermission(
               organizationId,
             })
           : trpcClient.cloudAgentNext.answerPermission.mutate(answer));
+        // The answer landed for the starting scope. If a blank or account
+        // switch arrived while it was in flight, do not record the ack or
+        // report the session as answered in the scope that took over.
+        if (isApproveFenceBroken(fence)) {
+          return { kind: 'approved', answeredSessionId: null };
+        }
         ackSessionAttention(row.id, row.status, row.statusUpdatedAt);
         return { kind: 'approved', answeredSessionId: row.id };
       }
     }
   }
-  return { kind: 'stale', answeredSessionId: null };
+  return STALE_APPROVAL;
 }
 
 /**
@@ -346,8 +397,11 @@ async function approveVisiblePermission(
  * press runs in a fresh headless process, so before hydrating the store reads
  * every raise the person answered in an earlier launch as unanswered.
  */
-async function republishTray(scope: WidgetScope, blankEpochAtStart: number): Promise<void> {
-  if (scope.userId === null) {
+async function republishTray(scope: WidgetScope, fence: ApproveFence): Promise<void> {
+  if (scope.userId === null || scope.userId.length === 0) {
+    return;
+  }
+  if (isApproveFenceBroken(fence)) {
     return;
   }
   // The press runs in a fresh headless process, so the ack store has not read
@@ -359,8 +413,9 @@ async function republishTray(scope: WidgetScope, blankEpochAtStart: number): Pro
     whenGlanceableAckHydrationSettled(),
   ]);
   // Checked after the read, not before: the tray fetch is another window in
-  // which a blank can land, and it owns the surface over this republish.
-  if (isGlanceableOrgLost() || getTerminalBlankEpoch() !== blankEpochAtStart) {
+  // which a blank, account switch, or lost org can land, and it owns the
+  // surface over this republish.
+  if (isApproveFenceBroken(fence)) {
     return;
   }
   setHomeWidgetDetails(buildHomeWidgetDetails(resolveAnsweredRaises(sessions)));
@@ -394,19 +449,26 @@ async function republishTray(scope: WidgetScope, blankEpochAtStart: number): Pro
 export async function runWidgetApprove(
   expectedApprovalKey: string | null
 ): Promise<WidgetApproveResult> {
-  // Read the publication gate as the action starts; `republishTray` compares it
-  // after the action, so a blank that lands while it runs wins the surface.
-  const blankEpochAtStart = getTerminalBlankEpoch();
+  // Capture the auth and publication fences as the action starts; every await
+  // reruns them so a sign-out, account switch, terminal blank, or confirmed
+  // lost org cancels the attempt before it can answer or write elsewhere.
+  const fence = captureApproveFence();
   try {
     // A lock-screen press runs headlessly; the keyguard must win before any
     // storage read or tRPC call, and `isDeviceLocked` already fails closed.
     if (isDeviceLocked()) {
       return { kind: 'locked' };
     }
+    if (isApproveFenceBroken(fence)) {
+      return { kind: 'stale' };
+    }
     // Biometric App Lock runs outside the mounted tree on the widget's headless
     // path, so approve must refuse in place and hand the press to the app. A
     // failed preference read fails closed rather than approving blind.
     const appUnlock = await readStoredValueReported(APP_UNLOCK_ENABLED_KEY);
+    if (isApproveFenceBroken(fence)) {
+      return { kind: 'stale' };
+    }
     if (appUnlock === 'enabled') {
       return { kind: 'locked' };
     }
@@ -414,18 +476,28 @@ export async function runWidgetApprove(
     // rejection must settle the widget on its failure line instead of leaving
     // the progress line up with nothing driving it.
     const scope = await readStoredScope();
-    const outcome = await approveVisiblePermission(scope.organizationId, expectedApprovalKey);
-    if (outcome.kind === 'approved' || outcome.kind === 'stale') {
+    if (isApproveFenceBroken(fence)) {
+      return { kind: 'stale' };
+    }
+    if (scope.userId === null || scope.userId.length === 0) {
+      return { kind: 'stale' };
+    }
+    const outcome = await approveVisiblePermission(
+      scope.organizationId,
+      expectedApprovalKey,
+      fence
+    );
+    if ((outcome.kind === 'approved' || outcome.kind === 'stale') && !isApproveFenceBroken(fence)) {
       // A republish that fails must not turn a completed approve into `failed`:
       // the approve landed, the failure is reported by the sink guard, and the
       // next tray event redraws the counts.
       try {
-        await republishTray(scope, blankEpochAtStart);
+        await republishTray(scope, fence);
       } catch {
         // Contained: the approve's own result stands.
       }
     }
-    if (outcome.answeredSessionId !== null) {
+    if (outcome.answeredSessionId !== null && !isApproveFenceBroken(fence)) {
       // Retire the raise's app-owned notification. The mount that re-plans the
       // posted set is not mounted on this headless path, and a widget press
       // posts no result notification the way the notification's own Approve

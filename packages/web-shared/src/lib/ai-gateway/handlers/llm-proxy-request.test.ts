@@ -532,3 +532,49 @@ describe('createFailoverRequestCloner', () => {
     expect(cloneRequest().body).toEqual(expected);
   });
 });
+
+describe('readLlmProxyHeaders session id fallback', () => {
+  function sessionId(values: Record<string, string>) {
+    return readLlmProxyHeaders({
+      headers: {
+        get: (name: string) => values[name] ?? null,
+      },
+    } as Parameters<typeof readLlmProxyHeaders>[0]).sessionId;
+  }
+
+  test.each<[string, Record<string, string>, string]>([
+    [
+      'x-kilocode-taskid over all fallback headers',
+      {
+        'x-kilocode-taskid': 'task-1',
+        'x-kilo-session': 'kilo-1',
+        'x-session-id': 'sess-1',
+        'x-session-affinity': 'aff-1',
+        'x-claude-code-session-id': 'cc-1',
+      },
+      'task-1',
+    ],
+    [
+      'x-kilo-session over x-session-id',
+      { 'x-kilo-session': 'kilo-1', 'x-session-id': 'sess-1' },
+      'kilo-1',
+    ],
+    [
+      'x-session-id over x-session-affinity',
+      { 'x-session-id': 'sess-1', 'x-session-affinity': 'aff-1' },
+      'sess-1',
+    ],
+    [
+      'x-session-affinity over x-claude-code-session-id',
+      { 'x-session-affinity': 'aff-1', 'x-claude-code-session-id': 'cc-1' },
+      'aff-1',
+    ],
+    ['x-claude-code-session-id alone', { 'x-claude-code-session-id': 'cc-1' }, 'cc-1'],
+  ])('prefers %s', (_desc, values, expected) => {
+    expect(sessionId(values)).toBe(expected);
+  });
+
+  test('returns null when no session header is present', () => {
+    expect(sessionId({})).toBeNull();
+  });
+});

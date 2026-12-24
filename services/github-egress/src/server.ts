@@ -19,8 +19,9 @@ function webHeaders(incoming: IncomingHttpHeaders): Headers {
 
 /**
  * The Node HTTP adapter: it passes the request body as a stream to the handler and streams the
- * handler's response back. It terminates no TLS: the load balancer does, and this listens on the
- * private instance address only.
+ * handler's response back. It terminates no TLS (the load balancer does) and does not bind a
+ * socket itself; `main.ts` binds all interfaces on a private-subnet instance behind the load
+ * balancer.
  */
 export function createEgressServer(
   handle: (request: EgressRequest) => Promise<EgressResponse>,

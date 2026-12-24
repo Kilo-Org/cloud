@@ -1,5 +1,6 @@
 import {
   cli_session_retirements,
+  cli_sessions_v2,
   cloud_agent_worktrees,
   kilocode_users,
   shared_cloud_agent_sessions,
@@ -3158,9 +3159,11 @@ describe('api routes', () => {
     // The store still holds sessions minted before `ses_` + 26 became the only
     // issued shape. Its row and its transcript are addressed by that id, and
     // the access check — not the id shape — decides who may read it.
-    const { db, fns } = makeDbFakes();
-    vi.mocked(getWorkerDb).mockReturnValue(db);
-    fns.selectResult.mockResolvedValueOnce([{ session_id: 'xmw2l780h18' }]);
+    vi.mocked(resolveAccessibleKiloSession).mockResolvedValueOnce({
+      kiloSessionId: 'xmw2l780h18',
+      organizationId: null,
+      cloudAgentSessionScopeId: null,
+    });
     const readKiloSdkMessages = vi.fn(async () => ({
       messages: [],
       nextCursor: null,
@@ -3248,27 +3251,27 @@ describe('api routes', () => {
   });
 
   it('GET /session/:sessionId/messages returns 404 when the user does not own the session', async () => {
-    const { db, fns } = makeDbFakes();
-    vi.mocked(getWorkerDb).mockReturnValue(db);
-    fns.selectResult.mockResolvedValueOnce([]);
+    const sessionId = 'ses_12345678901234567890123456';
+    vi.mocked(resolveAccessibleKiloSession).mockResolvedValueOnce(null);
+    const env = makeTestEnv();
 
     const app = makeApiApp();
     const res = await app.fetch(
-      new Request('http://local/session/ses_12345678901234567890123456/messages?limit=50', {
+      new Request(`http://local/session/${sessionId}/messages?limit=50`, {
         method: 'GET',
       }),
-      makeTestEnv()
+      env
     );
     expect(res.status).toBe(404);
     expect(await res.json()).toMatchObject({ success: false, error: 'session_not_found' });
+    expect(resolveAccessibleKiloSession).toHaveBeenCalledWith(env, {
+      kiloUserId: 'usr_test',
+      kiloSessionId: sessionId,
+    });
     expect(getSessionIngestDO).not.toHaveBeenCalled();
   });
 
   it('GET /session/:sessionId/messages returns the bounded page for an owned session', async () => {
-    const { db, fns } = makeDbFakes();
-    vi.mocked(getWorkerDb).mockReturnValue(db);
-    fns.selectResult.mockResolvedValueOnce([{ session_id: 'ses_12345678901234567890123456' }]);
-
     const sdkStoredMessage = {
       info: {
         id: 'msg_user_01',
@@ -3322,10 +3325,6 @@ describe('api routes', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
-      const { db, fns } = makeDbFakes();
-      vi.mocked(getWorkerDb).mockReturnValue(db);
-      fns.selectResult.mockResolvedValueOnce([{ session_id: 'ses_12345678901234567890123456' }]);
-
       const history = { messages: [], nextCursor: null, omittedItemCount: 0 };
       const snapshotStarted = Promise.withResolvers<void>();
       vi.mocked(getSessionIngestDO).mockReturnValue({
@@ -3367,36 +3366,130 @@ describe('api routes', () => {
     }
   });
 
-  it('requires a live organization when authorizing message reads', async () => {
+  it('GET /session/:sessionId/messages serves a legacy bearer from the session access cache without a Postgres access query', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
     const { db, fns } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db);
-    fns.selectResult.mockResolvedValueOnce([{ session_id: 'ses_12345678901234567890123456' }]);
-    vi.mocked(getSessionIngestDO).mockReturnValue({
-      readKiloSdkMessages: vi.fn(async () => null),
-    } as never);
+    const actualSessionAccess = await vi.importActual<typeof SessionAccessModule>(
+      '../services/session-access'
+    );
+    vi.mocked(resolveAccessibleKiloSession).mockImplementation(
+      actualSessionAccess.resolveAccessibleKiloSession
+    );
+    const sessionCache = {
+      getAccessWithEpoch: vi.fn(async () => ({
+        access: { sessionId, organizationId: null, cloudAgentSessionScopeId: null },
+        epoch: 3,
+      })),
+      putValidated: vi.fn(async () => undefined),
+    };
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue(sessionCache as never);
+    const readKiloSdkMessages = vi.fn(async () => ({
+      messages: [],
+      nextCursor: null,
+      omittedItemCount: 0,
+    }));
+    vi.mocked(getSessionIngestDO).mockReturnValue({ readKiloSdkMessages } as never);
+    const env = makeTestEnv();
 
     const res = await makeApiApp().fetch(
-      new Request('http://local/session/ses_12345678901234567890123456/messages?limit=50', {
-        method: 'GET',
-      }),
-      makeTestEnv()
+      new Request(`http://local/session/${sessionId}/messages?limit=50`, { method: 'GET' }),
+      env
     );
 
     expect(res.status).toBe(200);
-    const condition = fns.selectWhere.mock.calls[0]?.[0];
+    expect(getSessionAccessCacheDO).toHaveBeenCalledWith(env, { kiloUserId: 'usr_test' });
+    expect(sessionCache.getAccessWithEpoch).toHaveBeenCalledWith(sessionId);
+    expect(sessionCache.putValidated).not.toHaveBeenCalled();
+    // Only the committed-retirement fence reads Postgres; ownership came from the cache.
+    expect(fns.selectTables).toEqual([cli_session_retirements]);
+    expect(readKiloSdkMessages).toHaveBeenCalledTimes(1);
+  });
+
+  it('GET /session/:sessionId/messages returns 404 when a cached session admission was retired', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    const actualSessionAccess = await vi.importActual<typeof SessionAccessModule>(
+      '../services/session-access'
+    );
+    vi.mocked(resolveAccessibleKiloSession).mockImplementation(
+      actualSessionAccess.resolveAccessibleKiloSession
+    );
+    const sessionCache = {
+      getAccessWithEpoch: vi.fn(async () => ({
+        access: { sessionId, organizationId: null, cloudAgentSessionScopeId: null },
+        epoch: 3,
+      })),
+      putValidated: vi.fn(async () => undefined),
+    };
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue(sessionCache as never);
+    fns.retirementResult.mockResolvedValueOnce([{ session_id: sessionId }]);
+
+    const res = await makeApiApp().fetch(
+      new Request(`http://local/session/${sessionId}/messages?limit=50`, { method: 'GET' }),
+      makeTestEnv()
+    );
+
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ success: false, error: 'session_not_found' });
+    expect(sessionCache.getAccessWithEpoch).toHaveBeenCalledWith(sessionId);
+    expect(fns.selectTables).toEqual([cli_session_retirements]);
+    expect(getSessionIngestDO).not.toHaveBeenCalled();
+  });
+
+  it('GET /session/:sessionId/messages sends a UTS bearer to the authoritative personal-only lookup instead of the cache', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    const actualSessionAccess = await vi.importActual<typeof SessionAccessModule>(
+      '../services/session-access'
+    );
+    vi.mocked(resolveAccessibleKiloSession).mockImplementation(
+      actualSessionAccess.resolveAccessibleKiloSession
+    );
+    // The manifest lookup misses, then the legacy personal row matches.
+    fns.selectResult.mockResolvedValueOnce([]).mockResolvedValueOnce([
+      {
+        kiloSessionId: sessionId,
+        organizationId: null,
+        cloudAgentSessionScopeId: null,
+        cloudAgentWorktreeId: null,
+      },
+    ]);
+    const readKiloSdkMessages = vi.fn(async () => ({
+      messages: [],
+      nextCursor: null,
+      omittedItemCount: 0,
+    }));
+    vi.mocked(getSessionIngestDO).mockReturnValue({ readKiloSdkMessages } as never);
+    const env = makeTestEnv();
+
+    const res = await makeApiApp({ userBearer: 'uts' }).fetch(
+      new Request(`http://local/session/${sessionId}/messages?limit=50`, { method: 'GET' }),
+      env
+    );
+
+    expect(res.status).toBe(200);
+    expect(resolveAccessibleKiloSession).toHaveBeenCalledWith(env, {
+      kiloUserId: 'usr_test',
+      kiloSessionId: sessionId,
+      personalOnly: true,
+    });
+    expect(getSessionAccessCacheDO).not.toHaveBeenCalled();
+    expect(fns.retirementResult).not.toHaveBeenCalled();
+    expect(fns.selectTables).toEqual([cloud_agent_worktrees, cli_sessions_v2]);
+    const condition = fns.selectWhere.mock.calls[1]?.[0];
     if (!(condition instanceof SQL)) {
       throw new Error('Expected where condition');
     }
-    const generated = new PgDialect().sqlToQuery(condition);
-    expect(generated.sql).toMatch(/"organizations"\."deleted_at" is null/i);
-    expect(generated.sql).toMatch(/"organization_memberships"\."id" is not null/i);
+    expect(new PgDialect().sqlToQuery(condition).sql).toMatch(
+      /"cli_sessions_v2"\."organization_id" is null/i
+    );
+    expect(readKiloSdkMessages).toHaveBeenCalledTimes(1);
   });
 
   it('GET /session/:sessionId/messages forwards the ingest snapshot metadata alongside the page', async () => {
-    const { db, fns } = makeDbFakes();
-    vi.mocked(getWorkerDb).mockReturnValue(db);
-    fns.selectResult.mockResolvedValueOnce([{ session_id: 'ses_12345678901234567890123456' }]);
-
     const sessionMetadata = { 'kilo.goal': { text: 'Ship p7 objective', status: 'paused' } };
     const readKiloSdkMessages = vi.fn(async () => ({
       messages: [],
@@ -3430,10 +3523,6 @@ describe('api routes', () => {
   });
 
   it('GET /session/:sessionId/messages degrades to null metadata when the snapshot read fails', async () => {
-    const { db, fns } = makeDbFakes();
-    vi.mocked(getWorkerDb).mockReturnValue(db);
-    fns.selectResult.mockResolvedValueOnce([{ session_id: 'ses_12345678901234567890123456' }]);
-
     const readKiloSdkMessages = vi.fn(async () => ({
       messages: [],
       nextCursor: null,
@@ -3464,10 +3553,6 @@ describe('api routes', () => {
   });
 
   it('GET /session/:sessionId/messages defaults an omitted limit to the shared page size', async () => {
-    const { db, fns } = makeDbFakes();
-    vi.mocked(getWorkerDb).mockReturnValue(db);
-    fns.selectResult.mockResolvedValueOnce([{ session_id: 'ses_12345678901234567890123456' }]);
-
     const readKiloSdkMessages = vi.fn(async () => ({
       messages: [],
       nextCursor: null,
@@ -3490,10 +3575,6 @@ describe('api routes', () => {
   });
 
   it('GET /session/:sessionId/messages preserves durable retryable / too_large / invalid_data outcomes', async () => {
-    const { db, fns } = makeDbFakes();
-    vi.mocked(getWorkerDb).mockReturnValue(db);
-    fns.selectResult.mockResolvedValue([{ session_id: 'ses_12345678901234567890123456' }]);
-
     const app = makeApiApp();
 
     for (const history of [
@@ -3521,10 +3602,6 @@ describe('api routes', () => {
   });
 
   it('answers a transient Durable Object read failure as retryable rather than as a defect', async () => {
-    const { db, fns } = makeDbFakes();
-    vi.mocked(getWorkerDb).mockReturnValue(db);
-    fns.selectResult.mockResolvedValue([{ session_id: 'ses_12345678901234567890123456' }]);
-
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const reset = Object.assign(
       new Error("Durable Object's isolate exceeded its memory limit and was reset."),
@@ -3561,10 +3638,6 @@ describe('api routes', () => {
   });
 
   it('answers a Durable Object storage startup reset as the retryable read failure', async () => {
-    const { db, fns } = makeDbFakes();
-    vi.mocked(getWorkerDb).mockReturnValue(db);
-    fns.selectResult.mockResolvedValue([{ session_id: 'ses_12345678901234567890123456' }]);
-
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     try {
       // The platform raises this when the object's storage fails to start. It is
@@ -3604,10 +3677,6 @@ describe('api routes', () => {
   });
 
   it('answers an unreadable read outcome as retryable instead of claiming the history is gone', async () => {
-    const { db, fns } = makeDbFakes();
-    vi.mocked(getWorkerDb).mockReturnValue(db);
-    fns.selectResult.mockResolvedValue([{ session_id: 'ses_12345678901234567890123456' }]);
-
     // An outcome this worker does not know (a newer version's failure kind, a
     // lost body) is not a page and says nothing about the stored history.
     const readKiloSdkMessages = vi.fn(async () => ({ kind: 'future_failure_kind' }));
@@ -3629,10 +3698,6 @@ describe('api routes', () => {
   });
 
   it('answers a messages-only body as retryable instead of claiming the history is gone', async () => {
-    const { db, fns } = makeDbFakes();
-    vi.mocked(getWorkerDb).mockReturnValue(db);
-    fns.selectResult.mockResolvedValue([{ session_id: 'ses_12345678901234567890123456' }]);
-
     // No `nextCursor`: this is not a page the contract rejected, so nothing
     // here is evidence the stored page is unreadable.
     const readKiloSdkMessages = vi.fn(async () => ({ messages: [] }));
@@ -3654,10 +3719,6 @@ describe('api routes', () => {
   });
 
   it('keeps invalid_data for a page the contract rejects on both reads', async () => {
-    const { db, fns } = makeDbFakes();
-    vi.mocked(getWorkerDb).mockReturnValue(db);
-    fns.selectResult.mockResolvedValue([{ session_id: 'ses_12345678901234567890123456' }]);
-
     // Page-shaped but unreadable: the stored page itself, which a retry cannot
     // fix, so the terminal kind survives.
     const readKiloSdkMessages = vi.fn(async () => ({ messages: [], nextCursor: 42 }));
@@ -3685,10 +3746,6 @@ describe('api routes', () => {
   });
 
   it('logs structural contractIssues for a bad field inside messages, without leaking values', async () => {
-    const { db, fns } = makeDbFakes();
-    vi.mocked(getWorkerDb).mockReturnValue(db);
-    fns.selectResult.mockResolvedValue([{ session_id: 'ses_12345678901234567890123456' }]);
-
     const readKiloSdkMessages = vi.fn(async () => ({
       messages: [
         {
@@ -3743,10 +3800,6 @@ describe('api routes', () => {
   });
 
   it('masks a dynamic record key under info.tools in contractIssues', async () => {
-    const { db, fns } = makeDbFakes();
-    vi.mocked(getWorkerDb).mockReturnValue(db);
-    fns.selectResult.mockResolvedValue([{ session_id: 'ses_12345678901234567890123456' }]);
-
     const readKiloSdkMessages = vi.fn(async () => ({
       messages: [
         {
@@ -3885,10 +3938,6 @@ describe('api routes', () => {
   });
 
   it('serves the page when the same read answers it on the confirming read', async () => {
-    const { db, fns } = makeDbFakes();
-    vi.mocked(getWorkerDb).mockReturnValue(db);
-    fns.selectResult.mockResolvedValue([{ session_id: 'ses_12345678901234567890123456' }]);
-
     // Ingest rewrote the rows between the reads: the first read saw identities
     // that did not line up, the second read answers the page.
     const readKiloSdkMessages = vi
@@ -3913,10 +3962,6 @@ describe('api routes', () => {
 
   describe('GET /session/:sessionId/messages read-outcome logging', () => {
     it('logs outcome ok for a page and invalid_data for a page the contract rejects, without changing the response', async () => {
-      const { db, fns } = makeDbFakes();
-      vi.mocked(getWorkerDb).mockReturnValue(db);
-      fns.selectResult.mockResolvedValue([{ session_id: 'ses_12345678901234567890123456' }]);
-
       const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
       const app = makeApiApp();
 
@@ -4001,10 +4046,6 @@ describe('api routes', () => {
     });
 
     it('attributes a rejected DO read without logging its raw error or hiding the failure', async () => {
-      const { db, fns } = makeDbFakes();
-      vi.mocked(getWorkerDb).mockReturnValue(db);
-      fns.selectResult.mockResolvedValue([{ session_id: 'ses_12345678901234567890123456' }]);
-
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
       const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
       vi.mocked(getSessionIngestDO).mockReturnValue({
@@ -4034,9 +4075,6 @@ describe('api routes', () => {
     });
 
     it('identifies the history DO deadline without turning it into terminal invalid data', async () => {
-      const { db, fns } = makeDbFakes();
-      vi.mocked(getWorkerDb).mockReturnValue(db);
-      fns.selectResult.mockResolvedValue([{ session_id: 'ses_12345678901234567890123456' }]);
       vi.mocked(getSessionIngestDO).mockReturnValue({
         readKiloSdkMessages: vi.fn(() => new Promise<never>(() => {})),
         readKiloSdkSessionSnapshot: vi.fn(async () => null),
@@ -4074,10 +4112,6 @@ describe('api routes', () => {
     // schema rejected it, this endpoint answered `history: {kind:
     // 'invalid_data'}`, and the agent chat screen showed "Couldn't load this
     // session" instead of the transcript.
-    const { db, fns } = makeDbFakes();
-    vi.mocked(getWorkerDb).mockReturnValue(db);
-    fns.selectResult.mockResolvedValueOnce([{ session_id: 'ses_12345678901234567890123456' }]);
-
     const assistantInfo = {
       id: 'msg_asst_01',
       sessionID: 'ses_12345678901234567890123456',
@@ -4185,9 +4219,6 @@ describe('api routes', () => {
     // `invalid_data`: the app would keep its older transcript (its context %
     // stuck with it) while the separately projected session cost kept updating.
     const sessionId = 'ses_12345678901234567890123456';
-    const { db, fns } = makeDbFakes();
-    vi.mocked(getWorkerDb).mockReturnValue(db);
-    fns.selectResult.mockResolvedValue([{ session_id: sessionId }]);
 
     const userInfo = {
       id: 'msg_user_01',
@@ -4314,9 +4345,6 @@ describe('api routes', () => {
     // declares `sessionID`). It must be dropped and counted, not pushed back
     // through to degrade the whole page to `invalid_data`.
     const sessionId = 'ses_12345678901234567890123456';
-    const { db, fns } = makeDbFakes();
-    vi.mocked(getWorkerDb).mockReturnValue(db);
-    fns.selectResult.mockResolvedValue([{ session_id: sessionId }]);
 
     const userInfo = {
       id: 'msg_user_01',
@@ -4401,9 +4429,6 @@ describe('api routes', () => {
     // such a part is corrupt rather than merely unreadable by this build: the
     // page keeps surfacing it as `invalid_data` instead of dropping it.
     const sessionId = 'ses_12345678901234567890123456';
-    const { db, fns } = makeDbFakes();
-    vi.mocked(getWorkerDb).mockReturnValue(db);
-    fns.selectResult.mockResolvedValue([{ session_id: sessionId }]);
 
     const userInfo = {
       id: 'msg_user_01',

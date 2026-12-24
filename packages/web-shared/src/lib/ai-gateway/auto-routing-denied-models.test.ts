@@ -886,6 +886,12 @@ describe('collectDataCollectionRequiredAutoRoutingModelIds', () => {
         requestProvider: { ignore: ['fireworks/turbo'] },
       })
     ).resolves.toEqual([]);
+    // An empty only list imposes no restriction.
+    await expect(
+      dataCollectionRequiredAutoRoutingCandidates(['vendor/mixed'], {
+        requestProvider: { only: [] },
+      })
+    ).resolves.toEqual([]);
   });
 
   it('matches Vercel provider spellings in request provider.only and provider.ignore against OpenRouter snapshot slugs', async () => {

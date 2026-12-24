@@ -1,7 +1,9 @@
+import { EMAIL_CODE_POLICY_DEFAULTS } from '@kilocode/web-shared/lib/auth/email-code-policy';
+
 /** The number of digits in the code emailed before a sign-in method change. */
 export const SIGN_IN_METHOD_CHANGE_CODE_LENGTH = 6;
 /** How long an account stays locked after too many wrong codes. */
-export const SIGN_IN_METHOD_CHANGE_CODE_LOCKOUT_MINUTES = 15;
+export const SIGN_IN_METHOD_CHANGE_CODE_LOCKOUT_MINUTES = EMAIL_CODE_POLICY_DEFAULTS.lockoutMinutes;
 
 /**
  * The `upstreamCode` values with which `user.requestSignInMethodChangeCode`,

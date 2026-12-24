@@ -8,6 +8,7 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
 }));
 
 import {
+  allowedInferenceProviders,
   inferenceProvidersNotAllowedResponse,
   unknownModelResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
@@ -35,6 +36,30 @@ describe('unknownModelResponse', () => {
     expect(mockedWarnExceptInTest).toHaveBeenCalledTimes(1);
     expect(mockedWarnExceptInTest).toHaveBeenCalledWith(`[unknownModelResponse] ${error}`);
     expect(mockedErrorExceptInTest).not.toHaveBeenCalled();
+  });
+});
+
+describe('allowedInferenceProviders', () => {
+  it('treats empty only lists as unrestricted and intersects non-empty lists across configs', () => {
+    expect(
+      allowedInferenceProviders(['openai', 'Amazon-Bedrock', 'azure'], { only: [] }, undefined)
+    ).toEqual(['openai', 'Amazon-Bedrock', 'azure']);
+    expect(
+      allowedInferenceProviders(
+        ['openai', 'Amazon-Bedrock', 'azure'],
+        { only: ['bedrock', 'openai'] },
+        { only: ['amazon-bedrock', 'azure'], ignore: ['azure'] }
+      )
+    ).toEqual(['Amazon-Bedrock']);
+  });
+
+  it('matches aliases and case canonically and lets endpoint ignores leave providers eligible', () => {
+    expect(
+      allowedInferenceProviders(['together', 'togetherai', 'openai'], {
+        only: [' Togetherai ', 'openai'],
+        ignore: ['openai/turbo'],
+      })
+    ).toEqual(['together', 'togetherai', 'openai']);
   });
 });
 

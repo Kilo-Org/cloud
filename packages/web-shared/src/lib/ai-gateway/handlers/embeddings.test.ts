@@ -929,7 +929,7 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
 
     expect(response.status).toBe(200);
     expect(getUpstreamBody().provider).toEqual({
-      only: ['openai', 'azure'],
+      only: ['openai'],
       ignore: ['azure'],
       order: ['openai', 'azure'],
       data_collection: 'deny',

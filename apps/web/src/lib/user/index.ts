@@ -275,6 +275,7 @@ import {
   getLowerDomainFromEmail,
   normalizeEmail,
 } from '@kilocode/web-shared/lib/email-address';
+import { NORMALIZED_EMAIL_CODE_PURPOSES } from '@kilocode/web-shared/lib/auth/email-code-policy';
 import {
   bouncerEnabledForDeployment,
   normalizeJa4,
@@ -2689,7 +2690,7 @@ export async function anonymizeCloudUserData(
     .where(
       and(
         eq(magic_link_tokens.email, normalizeEmail(originalEmail)),
-        inArray(magic_link_tokens.purpose, ['sign_in_method_change', 'data_export_download'])
+        inArray(magic_link_tokens.purpose, [...NORMALIZED_EMAIL_CODE_PURPOSES])
       )
     );
   // Passkey credentials are PII: the credential id, public key and user-facing

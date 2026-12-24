@@ -489,6 +489,7 @@ async function resolveUtsBrowserSession(
     if (sso.decision === 'refuse') {
       const auth = authError(403, `Access denied (${sso.reason})`, '?', {
         authorizationRefused: true,
+        refusedAccount: { id: user.id, email: user.google_user_email ?? null },
       });
       return browserAdmissionFailure(
         utsRefusal(
@@ -1010,6 +1011,12 @@ export type GetAuthResponse =
        * option, not this value.
        */
       refusalReason?: AccountBlockedRefusalReason;
+      /**
+       * The authenticated account that authorization refused (for example R0 domain blacklist, R1
+       * blocked account, or legacy SSO policy refusal). Never grants access (`user` stays `null`);
+       * lets auth routes attribute refusal audit entries to the known subject.
+       */
+      refusedAccount?: { id: string; email: string | null };
       rejectionReason?: 'empty_organization_context';
       /** Set when the admin network allowlist refused an admin. */
       adminNetworkDenial?: AdminNetworkDenialReason;
@@ -1080,6 +1087,7 @@ export type GetAuthResponse =
       credentialsRejected?: undefined;
       authorizationRefused?: undefined;
       refusalReason?: undefined;
+      refusedAccount?: undefined;
       rejectionReason?: undefined;
       adminNetworkDenial?: undefined;
       stepUp?: undefined;
@@ -1766,8 +1774,9 @@ export async function getUserFromBearerForCredentialExchange(
       isNewUser: false,
     });
     if (!result.user) return result;
+    const refusedAccount = { id: user.id, email: user.google_user_email ?? null };
     if (!isKiloCredentialExchangeEligible(auth, policy)) {
-      return authError(401, 'Unauthorized', auth.userId);
+      return authError(401, 'Unauthorized', auth.userId, { refusedAccount });
     }
     // A credential exchange mints a fresh credential, so its device-session
     // check reads the primary like `getUserFromAccountBearer`: a session
@@ -1782,6 +1791,7 @@ export async function getUserFromBearerForCredentialExchange(
       if (!session.accepted) {
         return authError(401, DEVICE_SESSION_INACTIVE_MESSAGE, auth.userId, {
           credentialsRejected: session.credentialsRejected,
+          refusedAccount,
         });
       }
       return { ...result, deviceSessionId };
@@ -2805,6 +2815,7 @@ function authError(
     credentialsRejected?: boolean;
     authorizationRefused?: boolean;
     refusalReason?: AccountBlockedRefusalReason;
+    refusedAccount?: { id: string; email: string | null };
     rejectionReason?: 'empty_organization_context';
     internalApiUse?: boolean;
     tokenSource?: string;
@@ -2830,6 +2841,7 @@ function authError(
     credentialsRejected: options?.credentialsRejected ?? false,
     authorizationRefused: options?.authorizationRefused ?? false,
     refusalReason: options?.refusalReason,
+    ...(options?.refusedAccount && { refusedAccount: options.refusedAccount }),
     internalApiUse: options?.internalApiUse,
     tokenSource: options?.tokenSource,
     cloudAgentAuthority: options?.cloudAgentAuthority,
@@ -2936,6 +2948,7 @@ async function validateUserAuthorization({
       cloudAgentAuthority,
     });
   }
+  const refusedAccount = { id: user.id, email: user.google_user_email ?? null };
 
   // The self-cleanup admission covers only the account refusals below, so every
   // other gate — including `adminOnly` — still runs for a cleanup request.
@@ -2949,6 +2962,7 @@ async function validateUserAuthorization({
       return authError(403, 'Access denied (R0)', loggedUserId, {
         authorizationRefused: true,
         refusalReason: 'email_domain_blocked',
+        refusedAccount,
         internalApiUse,
         tokenSource,
         cloudAgentAuthority,
@@ -2959,6 +2973,7 @@ async function validateUserAuthorization({
       return authError(403, 'Access denied (R1)', loggedUserId, {
         authorizationRefused: true,
         refusalReason: 'account_blocked',
+        refusedAccount,
         internalApiUse,
         tokenSource,
         cloudAgentAuthority,
@@ -2981,6 +2996,7 @@ async function validateUserAuthorization({
       } catch {
         return authError(503, 'Access denied (sso_policy_unavailable)', loggedUserId, {
           authorizationRefused: true,
+          refusedAccount,
           sessionCheckUnavailable: { retryAfterSeconds: null },
           internalApiUse,
           tokenSource,
@@ -2994,6 +3010,7 @@ async function validateUserAuthorization({
       ) {
         return authError(403, 'Access denied (sso_required)', loggedUserId, {
           authorizationRefused: true,
+          refusedAccount,
           internalApiUse,
           tokenSource,
           cloudAgentAuthority,
@@ -3005,6 +3022,7 @@ async function validateUserAuthorization({
   if (opts.adminOnly && !user.is_admin) {
     return authError(403, 'Access denied (nonadmin)', loggedUserId, {
       authorizationRefused: true,
+      refusedAccount,
       internalApiUse,
       tokenSource,
       cloudAgentAuthority,
@@ -3027,6 +3045,7 @@ async function validateUserAuthorization({
     if (!session.accepted) {
       return authError(401, DEVICE_SESSION_INACTIVE_MESSAGE, loggedUserId, {
         credentialsRejected: session.credentialsRejected,
+        refusedAccount,
         internalApiUse,
         tokenSource,
         cloudAgentAuthority,
@@ -3038,6 +3057,7 @@ async function validateUserAuthorization({
     if (!user.is_bot) {
       return authError(403, 'Access denied (service_account_suspended)', loggedUserId, {
         authorizationRefused: true,
+        refusedAccount,
         internalApiUse,
         tokenSource,
         cloudAgentAuthority,
@@ -3047,6 +3067,7 @@ async function validateUserAuthorization({
     if (targetOrganizationId === undefined) {
       return authError(403, 'Access denied (service_account_org_required)', loggedUserId, {
         authorizationRefused: true,
+        refusedAccount,
         internalApiUse,
         tokenSource,
         cloudAgentAuthority,
@@ -3055,6 +3076,7 @@ async function validateUserAuthorization({
     const uuidResult = uuid.safeParse(targetOrganizationId);
     if (!uuidResult.success) {
       return authError(400, 'Invalid organization ID format', loggedUserId, {
+        refusedAccount,
         internalApiUse,
         tokenSource,
         cloudAgentAuthority,
@@ -3068,6 +3090,7 @@ async function validateUserAuthorization({
     if (saAccess.membershipId === null) {
       return authError(403, 'Access denied (not a member of the organization)', loggedUserId, {
         authorizationRefused: true,
+        refusedAccount,
         internalApiUse,
         tokenSource,
         cloudAgentAuthority,
@@ -3076,6 +3099,7 @@ async function validateUserAuthorization({
     if (saAccess.status !== 'active') {
       return authError(403, 'Access denied (service_account_suspended)', loggedUserId, {
         authorizationRefused: true,
+        refusedAccount,
         internalApiUse,
         tokenSource,
         cloudAgentAuthority,
@@ -3085,6 +3109,7 @@ async function validateUserAuthorization({
     const uuidResult = uuid.safeParse(organizationId);
     if (!uuidResult.success) {
       return authError(400, 'Invalid organization ID format', loggedUserId, {
+        refusedAccount,
         internalApiUse,
         tokenSource,
         cloudAgentAuthority,
@@ -3103,6 +3128,7 @@ async function validateUserAuthorization({
     if (!hasAccess) {
       return authError(403, 'Access denied (not a member of the organization)', loggedUserId, {
         authorizationRefused: true,
+        refusedAccount,
         internalApiUse,
         tokenSource,
         cloudAgentAuthority,

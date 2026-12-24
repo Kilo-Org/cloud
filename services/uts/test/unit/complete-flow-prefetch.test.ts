@@ -360,7 +360,7 @@ describe('completeFlow pre-transaction prefetch', () => {
       email: 'user@acme.example',
       importedAt: '2024-01-01T00:00:00.000Z',
     };
-    const admission = vi.fn(async () => 'member' as const);
+    const admission = vi.fn(async () => ({ kind: 'member' as const, authorityVersion: 42 }));
     const orgs = vi.fn(async () => ({ outcome: 'ok' as const, organizations: [] }));
     const sso = vi.fn<SsoAuthority>(async request =>
       request.kind === 'connection' && request.workosConnectionId === 'conn_identity'
@@ -392,7 +392,7 @@ describe('completeFlow pre-transaction prefetch', () => {
   it('does not consult Web membership for a non-imported account', async () => {
     const queries: QueryKind[] = [];
     const method: MethodRow = { id: 'acc-1', email: 'user@acme.example', importedAt: null };
-    const admission = vi.fn(async () => 'denied' as const);
+    const admission = vi.fn(async () => ({ kind: 'denied' as const }));
     const orgs = vi.fn(async () => ({ outcome: 'ok' as const, organizations: [] }));
     const sso = vi.fn<SsoAuthority>(async request =>
       request.kind === 'connection' && request.workosConnectionId === 'conn_identity'
@@ -470,7 +470,7 @@ describe('completeFlow pre-transaction prefetch', () => {
     const events: string[] = [];
     const admission = vi.fn(async () => {
       events.push('admission');
-      return 'member' as const;
+      return { kind: 'member' as const };
     });
     const sso = vi.fn<SsoAuthority>(request => {
       if (request.kind === 'connection') {
@@ -654,5 +654,128 @@ describe('completeFlow pre-transaction prefetch', () => {
     expect(result).toEqual({ outcome: 'invalid_state' });
     expect(queries).toEqual(['browser_sessions']);
     expect(orgs).toHaveBeenCalledTimes(1);
+  });
+
+  it('forwards authorityVersion from orgs and signInOrgAdmission into the WorkOS membership fence', async () => {
+    const method: MethodRow = {
+      id: 'acc-1',
+      email: 'user@acme.example',
+      importedAt: '2024-01-01T00:00:00.000Z',
+    };
+    const sso = vi.fn<SsoAuthority>(async request =>
+      request.kind === 'connection' && request.workosConnectionId === 'conn_identity'
+        ? okAuthority()
+        : request.kind === 'domain' && request.domain === 'acme.example'
+          ? okAuthority()
+          : { outcome: 'not_found' as const }
+    );
+    const makeTx = () => {
+      const executed: string[] = [];
+      const selectQuery = {
+        from: () => selectQuery,
+        innerJoin: () => selectQuery,
+        where: () => selectQuery,
+        for: async () => [
+          {
+            id: 'method-1',
+            accountId: 'acc-1',
+            status: 'active',
+            email: 'user@acme.example',
+            workosConnectionId: 'conn_identity',
+            verifiedEmail: 'user@acme.example',
+            importedAt: '2024-01-01T00:00:00.000Z',
+            recoveryAllowed: true,
+            touchLastUsedAt: false,
+          },
+        ],
+      };
+      const updateQuery = {
+        set: () => updateQuery,
+        where: () => updateQuery,
+        returning: async () => [
+          {
+            workosConnectionId: 'conn_identity',
+            workosOrganizationId: 'org_identity',
+            appOrganizationId: ORG_ID,
+            returnTo: '/signin/done',
+            intent: 'sign_in',
+            linkSessionId: null,
+            gatePassId: null,
+            activation: null,
+            createdAt: '2026-01-01T00:00:00.000Z',
+          },
+        ],
+      };
+      const tx = {
+        select: () => selectQuery,
+        update: () => updateQuery,
+        execute: async (query: { queryChunks?: unknown[] }) => {
+          const rendered = JSON.stringify(query);
+          executed.push(rendered);
+          if (rendered.includes('pg_try_advisory_xact_lock_shared')) {
+            return { rows: [{ locked: true }] };
+          }
+          if (rendered.includes('uts.subject_operations')) {
+            return { rows: [{ fenced: true }] };
+          }
+          return { rows: [] };
+        },
+      };
+      return { tx, executed };
+    };
+
+    // Path 1: orgs directory supplies authority_version
+    const orgsTx = makeTx();
+    const orgs = vi.fn(async () => ({
+      outcome: 'ok' as const,
+      authority_version: 41,
+      organizations: [
+        { id: ORG_ID, name: 'Acme', role: 'member' as const, ssoEnforcement: 'required' as const },
+      ],
+    }));
+    const orgsProvider = identityStoreProviderSignIn(
+      fakeStore(
+        fakeDb([], kind => (kind === 'method' ? [method] : [])),
+        { tx: orgsTx.tx }
+      ).store,
+      null,
+      { freshSso: sso, orgs }
+    );
+    await expect(
+      orgsProvider.completeFlow(
+        input({ provider: 'workos', identity: WORKOS_IDENTITY, sessionSso: null })
+      )
+    ).rejects.toMatchObject({
+      name: 'IdentityStoreError',
+      failure: 'retryable',
+      sqlState: '40001',
+    });
+    expect(
+      orgsTx.executed.some(q => q.includes('uts.subject_operations') && q.includes('"41"'))
+    ).toBe(true);
+
+    // Path 2: signInOrgAdmission supplies authorityVersion
+    const admissionTx = makeTx();
+    const admission = vi.fn(async () => ({ kind: 'member' as const, authorityVersion: 99 }));
+    const admissionProvider = identityStoreProviderSignIn(
+      fakeStore(
+        fakeDb([], kind => (kind === 'method' ? [method] : [])),
+        { tx: admissionTx.tx }
+      ).store,
+      null,
+      { freshSso: sso, signInOrgAdmission: admission }
+    );
+    await expect(
+      admissionProvider.completeFlow(
+        input({ provider: 'workos', identity: WORKOS_IDENTITY, sessionSso: null })
+      )
+    ).rejects.toMatchObject({
+      name: 'IdentityStoreError',
+      failure: 'retryable',
+      sqlState: '40001',
+    });
+    expect(
+      admissionTx.executed.some(q => q.includes('uts.subject_operations') && q.includes('"99"'))
+    ).toBe(true);
   });
 });

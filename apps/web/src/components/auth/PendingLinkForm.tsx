@@ -7,6 +7,7 @@ import { useBrowserSignOut } from '@/lib/auth/browser-sign-out';
 import * as z from 'zod';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
 import { PENDING_LINK_FAILURES } from '@kilocode/app-shared/auth';
+import { AUTH_REFUSAL_CODES } from '@/lib/auth/refusal-codes';
 import { AuthProviderIdSchema, getProviderById } from '@/lib/auth/provider-metadata';
 import { SignInButton } from '@/components/auth/SigninButton';
 import { PasskeySignInButton } from '@/components/auth/sign-in/PasskeySignInButton';
@@ -95,7 +96,7 @@ export function pendingLinkErrorMessage(error: string): string {
       return 'Too many incorrect codes. Request a new code.';
     case 'TOO_MANY_CODES':
       return 'No more codes can be sent for this request. Sign in with an existing method, or start again.';
-    case 'RATE_LIMITED':
+    case AUTH_REFUSAL_CODES.rateLimited:
       return 'Too many codes requested. Wait a few minutes and try again.';
     case 'EMAIL_CODE_NOT_ALLOWED':
       return 'A code cannot be sent for this account. Sign in with an existing method.';

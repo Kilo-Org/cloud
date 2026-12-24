@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 
-import { DEPENDENCY_INPUTS } from '../affected-workspaces.mjs';
+import { DEPENDENCY_INPUTS, relativeReferences, workspaceDirs } from '../affected-workspaces.mjs';
 
 import {
+  CAN_DISJOINT_PREFIXES,
+  WEB_DISJOINT_PREFIXES,
   WEB_SOURCE_GUARD_TESTS,
   evaluateFilters,
   loadFilters,
@@ -385,4 +387,153 @@ test('PR touching both web source and another workspace falls back to full 24-sh
     eventName: 'pull_request',
   });
   assert.equal(withDocs.web_test_mode, 'related');
+});
+
+test('multi-PR merge_group batch with disjoint workspace edits preserves scoped web-test and cloud-agent-next modes', () => {
+  const manyMobileFiles = Array.from(
+    { length: 35 },
+    (_, index) => `apps/mobile/src/lib/file-${index}.ts`
+  );
+  const webPlusMobile = evaluateFilters({
+    changedFiles: ['apps/web/src/routers/user-router.ts', ...manyMobileFiles],
+    baseValid: true,
+    eventName: 'merge_group',
+  });
+  assert.equal(webPlusMobile.web_test_mode, 'related');
+  assert.equal(webPlusMobile.web_test_shards, '[1]');
+
+  const canTestPlusMobile = evaluateFilters({
+    changedFiles: [
+      'services/cloud-agent-next/src/uts-local-credentials.test.ts',
+      ...manyMobileFiles,
+      'services/sts/src/index.ts',
+    ],
+    baseValid: true,
+    eventName: 'merge_group',
+  });
+  assert.equal(canTestPlusMobile.cloud_agent_next_targeted_parts, '["unit-targeted"]');
+
+  // Dependency manifests inside disjoint workspaces still fail closed.
+  const webPlusMobileManifest = evaluateFilters({
+    changedFiles: ['apps/web/src/routers/user-router.ts', 'apps/mobile/package.json'],
+    baseValid: true,
+    eventName: 'merge_group',
+  });
+  assert.equal(webPlusMobileManifest.web_test_mode, 'full');
+
+  const canTestPlusMobileManifest = evaluateFilters({
+    changedFiles: [
+      'services/cloud-agent-next/src/uts-local-credentials.test.ts',
+      'apps/mobile/package.json',
+    ],
+    baseValid: true,
+    eventName: 'merge_group',
+  });
+  assert.equal(canTestPlusMobileManifest.cloud_agent_next_targeted_parts, '[]');
+
+  // Non-disjoint workspaces (e.g. apps/web for cloud-agent-next, services/git-token-service for web) fail closed.
+  const webPlusGitToken = evaluateFilters({
+    changedFiles: [
+      'apps/web/src/routers/user-router.ts',
+      'services/git-token-service/src/index.ts',
+    ],
+    baseValid: true,
+    eventName: 'merge_group',
+  });
+  assert.equal(webPlusGitToken.web_test_mode, 'full');
+
+  const canTestPlusWeb = evaluateFilters({
+    changedFiles: [
+      'services/cloud-agent-next/src/uts-local-credentials.test.ts',
+      'apps/web/src/routers/user-router.ts',
+    ],
+    baseValid: true,
+    eventName: 'merge_group',
+  });
+  assert.equal(canTestPlusWeb.cloud_agent_next_targeted_parts, '[]');
+});
+
+test('WEB_DISJOINT_PREFIXES and CAN_DISJOINT_PREFIXES have zero workspace or relativeReferences edges from their target suites', () => {
+  const dirs = workspaceDirs();
+  const refs = relativeReferences(dirs);
+  const webJestReaders = ['apps/web/src/', 'packages/web-shared/src/', 'apps/ai-gateway/src/'];
+
+  const webRefViolations = [];
+  const canRefViolations = [];
+  for (const [file, target] of refs) {
+    if (
+      webJestReaders.some(reader => file.startsWith(reader)) &&
+      WEB_DISJOINT_PREFIXES.some(
+        prefix => target === prefix.slice(0, -1) || target.startsWith(prefix)
+      )
+    ) {
+      webRefViolations.push(`${file} -> ${target}`);
+    }
+    if (
+      file.startsWith('services/cloud-agent-next/') &&
+      CAN_DISJOINT_PREFIXES.some(
+        prefix => target === prefix.slice(0, -1) || target.startsWith(prefix)
+      )
+    ) {
+      canRefViolations.push(`${file} -> ${target}`);
+    }
+  }
+  assert.deepEqual(
+    webRefViolations,
+    [],
+    'WEB_DISJOINT_PREFIXES must not be read by web Jest suites'
+  );
+  assert.deepEqual(
+    canRefViolations,
+    [],
+    'CAN_DISJOINT_PREFIXES must not be read by cloud-agent-next'
+  );
+
+  // Also verify package.json workspace:* dependencies do not point into disjoint prefixes.
+  const dirByPkg = new Map();
+  for (const dir of dirs) {
+    const manifest = JSON.parse(readFileSync(`${dir}/package.json`, 'utf8'));
+    if (manifest.name) dirByPkg.set(manifest.name, `${dir}/`);
+  }
+  const depFields = [
+    'dependencies',
+    'devDependencies',
+    'peerDependencies',
+    'optionalDependencies',
+  ];
+  const checkManifestDeps = (ownerDirs, disjointPrefixes, label) => {
+    const violations = [];
+    for (const dir of ownerDirs) {
+      const manifest = JSON.parse(readFileSync(`${dir}/package.json`, 'utf8'));
+      for (const field of depFields) {
+        for (const [dep, ver] of Object.entries(manifest[field] ?? {})) {
+          if (!String(ver).startsWith('workspace:')) continue;
+          const targetDir = dirByPkg.get(dep);
+          if (
+            targetDir &&
+            disjointPrefixes.some(
+              prefix => targetDir.startsWith(prefix) || prefix.startsWith(targetDir)
+            )
+          ) {
+            violations.push(`${dir} (${field}) -> ${dep} (${targetDir})`);
+          }
+        }
+      }
+    }
+    assert.deepEqual(
+      violations,
+      [],
+      `${label} workspace:* dependencies must not point to disjoint prefixes`
+    );
+  };
+  checkManifestDeps(
+    ['apps/web', 'packages/web-shared', 'apps/ai-gateway'],
+    WEB_DISJOINT_PREFIXES,
+    'web'
+  );
+  checkManifestDeps(
+    ['services/cloud-agent-next', 'services/cloud-agent-next/wrapper'],
+    CAN_DISJOINT_PREFIXES,
+    'cloud-agent-next'
+  );
 });

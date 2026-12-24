@@ -84,6 +84,98 @@ const CAN_TARGETED_TEST_PATTERNS = [
   CAN_POSTGRES_TEST_RE,
 ];
 
+// Workspaces proven disjoint from Jest `web-test` (apps/web/src, packages/web-shared/src,
+// apps/ai-gateway/src). Enforced against the live workspace + relativeReferences graph
+// by scripts/ci/match-path-filters.test.mjs so any new cross-workspace import fails CI.
+export const WEB_DISJOINT_PREFIXES = [
+  'apps/mobile/',
+  'apps/extension/',
+  'apps/storybook/',
+  'apps/ai-gateway-secure-proxy/',
+  'services/audit-relay/',
+  'services/auto-routing/',
+  'services/auto-routing-benchmark/',
+  'services/code-review-infra/',
+  'services/container-usage-meter/',
+  'services/event-service/',
+  'services/github-app-relay/',
+  'services/github-egress/',
+  'services/gmail-push/',
+  'services/internal-read-proxy/',
+  'services/kilo-chat/',
+  'services/kilo-mcp/',
+  'services/kiloclaw/src/',
+  'services/kiloclaw/plugins/',
+  'services/kiloclaw-inbound-email/',
+  'services/latency-ingest/',
+  'services/model-eval-ingest/',
+  'services/models-health-check/',
+  'services/notifications/',
+  'services/o11y/',
+  'services/pages/',
+  'services/pages-output/',
+  'services/pages-prod/',
+  'services/sandbox-egress/',
+  'services/scim-sync/',
+  'services/security-auto-analysis/',
+  'services/security-sync/',
+  'services/session-ingest/',
+  'services/session-sync/',
+  'services/sts/',
+  'services/user-data-export/',
+  'services/uts/',
+  'services/web-health-check/',
+  'services/webhook-agent-ingest/',
+];
+
+// Workspaces proven disjoint from services/cloud-agent-next tests (excludes apps/web,
+// services/uts-feed, and all packages/*). Enforced by match-path-filters.test.mjs.
+export const CAN_DISJOINT_PREFIXES = [
+  'apps/mobile/',
+  'apps/extension/',
+  'apps/storybook/',
+  'apps/ai-gateway/',
+  'apps/ai-gateway-secure-proxy/',
+  'services/audit-relay/',
+  'services/auto-routing/',
+  'services/auto-routing-benchmark/',
+  'services/code-review-infra/',
+  'services/container-usage-meter/',
+  'services/event-service/',
+  'services/github-app-relay/',
+  'services/github-egress/',
+  'services/gmail-push/',
+  'services/internal-read-proxy/',
+  'services/kilo-chat/',
+  'services/kilo-mcp/',
+  'services/kiloclaw/',
+  'services/kiloclaw-billing/',
+  'services/kiloclaw-inbound-email/',
+  'services/latency-ingest/',
+  'services/model-eval-ingest/',
+  'services/models-health-check/',
+  'services/notifications/',
+  'services/o11y/',
+  'services/pages/',
+  'services/pages-output/',
+  'services/pages-prod/',
+  'services/sandbox-egress/',
+  'services/scim-sync/',
+  'services/security-auto-analysis/',
+  'services/security-sync/',
+  'services/session-ingest/',
+  'services/session-sync/',
+  'services/sts/',
+  'services/usage-ingest/',
+  'services/user-data-export/',
+  'services/uts/',
+  'services/web-health-check/',
+  'services/webhook-agent-ingest/',
+];
+
+const isDisjointFor = (file, prefixes) =>
+  !isDependencyInput(file) && prefixes.some(prefix => file.startsWith(prefix));
+
 // dorny/paths-filter matched with picomatch `{ dot: true }`; path.matchesGlob
 // has no dot option, so rewrite leading dots on both sides before matching.
 const undot = value => value.replace(/(^|\/)\./g, '$1\uE000');
@@ -140,27 +232,31 @@ export function evaluateFilters({
   outputs.manifests = changedFiles.some(isDependencyInput) ? 'true' : 'false';
 
   // PRs and merge-queue entries with a valid base may narrow to related tests when every
-  // non-neutral change is a web/web-shared/ai-gateway source file and no shared input changed.
-  // Every other event and condition fails closed to all 24 full shards.
+  // web-relevant changed file is a web/web-shared/ai-gateway source file and no shared input
+  // changed. Files in graph-verified disjoint workspaces (e.g. apps/mobile in a multi-PR
+  // merge_group batch) do not force a 24-shard full web-test fallback.
   const canRunRelated = eventName === 'pull_request' || eventName === 'merge_group';
+  const webSourceFiles = changedFiles.filter(file =>
+    RELATED_WEB_ROOTS.some(pattern => pattern.test(file))
+  );
   const forceFullWeb =
     !canRunRelated ||
     changedFiles.length === 0 ||
-    changedFiles.length > MAX_RELATED_FILES ||
+    webSourceFiles.length > MAX_RELATED_FILES ||
     changedFiles.some(file =>
       FULL_WEB_TEST_PATTERNS.some(pattern => matchesFilterPattern(file, pattern))
     );
 
-  const webSourceFiles = changedFiles.filter(file =>
-    RELATED_WEB_ROOTS.some(pattern => pattern.test(file))
-  );
-  // Only narrow web-test to --findRelatedTests when every non-neutral changed
-  // file is a web/web-shared/ai-gateway source file (prevents skipping tests
+  // Only narrow web-test to --findRelatedTests when every non-neutral, non-disjoint
+  // changed file is a web/web-shared/ai-gateway source file (prevents skipping tests
   // that read @cloud-agent-shared/*, other workspace packages, or data files).
   const onlyWebSourcesChanged =
     webSourceFiles.length > 0 &&
     changedFiles.every(
-      file => RELATED_WEB_ROOTS.some(pattern => pattern.test(file)) || isNeutral(file)
+      file =>
+        RELATED_WEB_ROOTS.some(pattern => pattern.test(file)) ||
+        isNeutral(file) ||
+        isDisjointFor(file, WEB_DISJOINT_PREFIXES)
     );
 
   if (!forceFullWeb && onlyWebSourcesChanged) {
@@ -180,18 +276,23 @@ export function evaluateFilters({
     outputs.web_test_files = '[]';
   }
 
-  // On PRs and merge-queue entries where every changed file is a leaf
-  // cloud-agent-next test file, run only those exact test files instead of
-  // fanning out all 39 shards. push: main and any other file (including
-  // workflow/dev/script files that suites read) fail closed to all 39 shards.
+  // On PRs and merge-queue entries where every cloud-agent-next-relevant changed
+  // file is a leaf cloud-agent-next test file (with any sibling files strictly in
+  // graph-verified disjoint workspaces), run only those exact test files instead
+  // of fanning out all 39 shards. push: main, dependency inputs, and any other
+  // file (including workflow/dev/script/apps/web/packages files) fail closed to all 39 shards.
   const canTestFiles = changedFiles.filter(file =>
     CAN_TARGETED_TEST_PATTERNS.some(pattern => pattern.test(file))
   );
   const onlyCanTestFiles =
     canRunRelated &&
-    changedFiles.length > 0 &&
-    changedFiles.length <= MAX_RELATED_FILES &&
-    canTestFiles.length === changedFiles.length;
+    canTestFiles.length > 0 &&
+    canTestFiles.length <= MAX_RELATED_FILES &&
+    changedFiles.every(
+      file =>
+        CAN_TARGETED_TEST_PATTERNS.some(pattern => pattern.test(file)) ||
+        isDisjointFor(file, CAN_DISJOINT_PREFIXES)
+    );
   if (onlyCanTestFiles) {
     const parts = [];
     if (canTestFiles.some(file => CAN_UNIT_TEST_RE.test(file))) parts.push('unit-targeted');

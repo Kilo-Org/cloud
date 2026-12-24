@@ -34,6 +34,7 @@ import type { PgTransaction } from 'drizzle-orm/pg-core';
 
 import type * as schema from './schema';
 import {
+  cloud_agent_webhook_triggers,
   external_side_effect_outbox,
   organization_invitations,
   type BotIdentityLinkPurgeOutboxPayload,
@@ -499,6 +500,45 @@ export async function enqueueWebhookTriggerErasure(
       payload,
     })
     .onConflictDoNothing({ target: external_side_effect_outbox.invitation_id });
+}
+
+export type WebhookTriggerRegistryOwner = { userId: string } | { organizationId: string };
+
+/** The registry row ID currently holding this owner's trigger ID, if any. */
+export async function getWebhookTriggerRegistryId(
+  database: SideEffectOutboxDatabase,
+  owner: WebhookTriggerRegistryOwner,
+  triggerId: string
+): Promise<string | null> {
+  const ownerCondition =
+    'userId' in owner
+      ? and(
+          eq(cloud_agent_webhook_triggers.user_id, owner.userId),
+          isNull(cloud_agent_webhook_triggers.organization_id)
+        )
+      : and(
+          eq(cloud_agent_webhook_triggers.organization_id, owner.organizationId),
+          isNull(cloud_agent_webhook_triggers.user_id)
+        );
+  const [row] = await database
+    .select({ id: cloud_agent_webhook_triggers.id })
+    .from(cloud_agent_webhook_triggers)
+    .where(and(ownerCondition, eq(cloud_agent_webhook_triggers.trigger_id, triggerId)))
+    .limit(1);
+  return row?.id ?? null;
+}
+
+/**
+ * Whether a trigger with this ID is still registered to its owner. Durable
+ * cleanup checks this before touching worker state so a trigger recreated
+ * with the same ID is not removed.
+ */
+export async function isWebhookTriggerRegistered(
+  database: SideEffectOutboxDatabase,
+  owner: WebhookTriggerRegistryOwner,
+  triggerId: string
+): Promise<boolean> {
+  return (await getWebhookTriggerRegistryId(database, owner, triggerId)) !== null;
 }
 
 export async function getWebhookTriggerErasure(

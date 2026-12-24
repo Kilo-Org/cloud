@@ -445,14 +445,24 @@ const EXECUTION_IDENTITY_CHUNK_CONCURRENCY = 4;
 
 const executionIdentitiesResponseSchema = z.object({
   executionUserIds: z.record(z.string(), z.string().nullable()),
+  failedTriggerIds: z.array(z.string()).optional(),
 });
 
 export type OrgWorkerTriggerExecutionUserIdsResult =
-  | { supported: true; executionUserIds: Map<string, string | null> }
+  | {
+      supported: true;
+      executionUserIds: Map<string, string | null>;
+      /** Trigger objects whose identity could not be read; present only when non-empty. */
+      failedTriggerIds?: string[];
+    }
   | { supported: false };
 
 type ExecutionIdentityChunkOutcome =
-  | { kind: 'supported'; entries: Record<string, string | null> }
+  | {
+      kind: 'supported';
+      entries: Record<string, string | null>;
+      failedTriggerIds: string[];
+    }
   | { kind: 'unsupported' }
   | { kind: 'failed'; error: unknown }
   | { kind: 'skipped' };
@@ -536,7 +546,11 @@ export async function getOrgWorkerTriggerExecutionUserIds(
               stopRemainingChunks('failed', error);
               return { kind: 'failed', error };
             }
-            return { kind: 'supported', entries: parsed.data.executionUserIds };
+            return {
+              kind: 'supported',
+              entries: parsed.data.executionUserIds,
+              failedTriggerIds: parsed.data.failedTriggerIds ?? [],
+            };
           } catch (error) {
             // In-flight chunks aborted because another chunk already decided
             // the outcome are skipped rather than reported as a second failure.
@@ -566,13 +580,19 @@ export async function getOrgWorkerTriggerExecutionUserIds(
       return { supported: false };
     }
 
+    const failedTriggerIds: string[] = [];
     for (const result of chunkResults) {
       if (result.kind !== 'supported') continue;
       for (const [triggerId, executionUserId] of Object.entries(result.entries)) {
         executionUserIds.set(triggerId, executionUserId);
       }
+      failedTriggerIds.push(...result.failedTriggerIds);
     }
-    return { supported: true, executionUserIds };
+    return {
+      supported: true,
+      executionUserIds,
+      ...(failedTriggerIds.length > 0 ? { failedTriggerIds } : {}),
+    };
   } finally {
     callerSignal?.removeEventListener('abort', onCallerAbort);
   }

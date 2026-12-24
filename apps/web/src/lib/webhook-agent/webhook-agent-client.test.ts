@@ -797,6 +797,32 @@ describe('webhook agent client execution identity batches', () => {
     }
   });
 
+  it('reports trigger IDs whose execution identity could not be read', async () => {
+    jest.spyOn(global, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          success: true,
+          data: {
+            executionUserIds: { 'trigger-a': 'user-1', 'trigger-b': null },
+            failedTriggerIds: ['trigger-b'],
+          },
+        }),
+        { status: 200 }
+      )
+    );
+
+    await expect(
+      getOrgWorkerTriggerExecutionUserIds('org-1', ['trigger-a', 'trigger-b'])
+    ).resolves.toEqual({
+      supported: true,
+      executionUserIds: new Map([
+        ['trigger-a', 'user-1'],
+        ['trigger-b', null],
+      ]),
+      failedTriggerIds: ['trigger-b'],
+    });
+  });
+
   it('reports the batch lookup as unsupported when the worker returns 404', async () => {
     jest.spyOn(global, 'fetch').mockResolvedValue(new Response('404 Not Found', { status: 404 }));
 

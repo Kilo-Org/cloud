@@ -929,7 +929,7 @@ describe('organization trigger execution identity batch route', () => {
     });
   });
 
-  it('isolates a failing trigger object and still answers for the rest', async () => {
+  it('isolates a failing trigger object and reports its ID without failing the rest', async () => {
     const logSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const { env } = createRouteHarness(null, {
       'trigger-a': 'user-1',
@@ -948,6 +948,7 @@ describe('organization trigger execution identity batch route', () => {
           'trigger-b': null,
           'trigger-c': null,
         },
+        failedTriggerIds: ['trigger-b'],
       },
     });
     logSpy.mockRestore();

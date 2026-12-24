@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { webhookBodySchema } from '@kilocode/worker-utils/webhook-body-validation';
 import {
@@ -42,9 +43,14 @@ import * as z from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { isUniqueViolation } from '@/lib/db-errors';
 import {
+  enqueueWebhookTriggerErasure,
+  getWebhookTriggerRegistryId,
+} from '@kilocode/db/external-side-effect-outbox';
+import {
   cloud_agent_webhook_triggers,
   cli_sessions_v2,
   cloud_agent_worktrees,
+  kilocode_users,
   organization_memberships,
   agent_environment_profiles,
   kiloclaw_instances,
@@ -97,6 +103,127 @@ const TRIGGER_WRITE_ROLES: readonly OrganizationRole[] = ORGANIZATION_SESSION_AC
 // execution-identity endpoint. The cap keeps that fallback from turning one
 // query into an unbounded burst.
 const TRIGGER_EDITABILITY_CONCURRENCY = 4;
+
+/**
+ * Re-reads the account row under a row lock and checks that the credential
+ * this request authenticated with is still current. Account recovery rotates
+ * both peppers and takes the same row lock, so a trigger creation that started
+ * before a reset either waits here and refuses, or completes before the reset
+ * can remove what it created.
+ */
+async function isAccountCredentialCurrent(ctx: TRPCContext): Promise<boolean> {
+  const [current] = await db
+    .select({
+      webSessionPepper: kilocode_users.web_session_pepper,
+      apiTokenPepper: kilocode_users.api_token_pepper,
+    })
+    .from(kilocode_users)
+    .where(eq(kilocode_users.id, ctx.user.id))
+    .for('update')
+    .limit(1);
+  const expectedWebSessionPepper = ctx.webSessionPepper ?? ctx.user.web_session_pepper ?? null;
+  const expectedApiTokenPepper = ctx.user.api_token_pepper ?? null;
+  return (
+    current !== undefined &&
+    current.webSessionPepper === expectedWebSessionPepper &&
+    current.apiTokenPepper === expectedApiTokenPepper
+  );
+}
+
+/**
+ * Removes worker and registry state from a trigger creation that completed
+ * after the requesting credential was reset. If the worker cleanup fails, a
+ * durable marker retries it.
+ */
+async function discardTriggerCreatedForReset(params: {
+  userId: string;
+  organizationId: string | undefined;
+  triggerId: string;
+  dbRecordId: string;
+}): Promise<void> {
+  console.warn('Trigger creation completed after its credential was reset', {
+    triggerId: params.triggerId,
+  });
+  const owner = params.organizationId
+    ? { organizationId: params.organizationId }
+    : { userId: params.userId };
+  const queueCleanup = async () => {
+    try {
+      await enqueueWebhookTriggerErasure(
+        db,
+        {
+          userId: params.userId,
+          personalTriggerIds: params.organizationId ? [] : [params.triggerId],
+          organizationTriggers: [],
+          ...(params.organizationId
+            ? {
+                deleteOrganizationTriggers: [
+                  { triggerId: params.triggerId, organizationId: params.organizationId },
+                ],
+              }
+            : {}),
+        },
+        randomUUID()
+      );
+    } catch (error) {
+      console.error('Failed to queue late trigger cleanup', {
+        triggerId: params.triggerId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
+  const removeRegistryRow = async (): Promise<boolean> => {
+    try {
+      await db
+        .delete(cloud_agent_webhook_triggers)
+        .where(eq(cloud_agent_webhook_triggers.id, params.dbRecordId));
+      return true;
+    } catch (error) {
+      console.error('Failed to remove late trigger registry row', {
+        triggerId: params.triggerId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return false;
+    }
+  };
+  let rowRemoved = await removeRegistryRow();
+  let registeredId: string | null;
+  try {
+    registeredId = await getWebhookTriggerRegistryId(db, owner, params.triggerId);
+  } catch (error) {
+    console.error('Failed to recheck late trigger registry row', {
+      triggerId: params.triggerId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    // Without a fresh registry read, deleting worker state could remove a
+    // trigger recreated under the same ID. Defer so retry rechecks the row.
+    if (rowRemoved) await queueCleanup();
+    return;
+  }
+  if (registeredId !== null && registeredId !== params.dbRecordId) {
+    return;
+  }
+  if (!rowRemoved && registeredId === params.dbRecordId) {
+    rowRemoved = await removeRegistryRow();
+  }
+  let workerCleaned = false;
+  try {
+    const result = await deleteWorkerTrigger(
+      params.organizationId ? undefined : params.userId,
+      params.organizationId,
+      params.triggerId
+    );
+    workerCleaned = result.success;
+  } catch (error) {
+    console.error('Failed to remove late trigger worker state', {
+      triggerId: params.triggerId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+  if (!workerCleaned && (rowRemoved || registeredId === null)) {
+    await queueCleanup();
+  }
+}
 
 export const WebhookTriggerCreateInput = z
   .object({
@@ -1274,6 +1401,13 @@ export const webhookTriggersRouter = createTRPCRouter({
       // Without a worker the insert below could only be rolled back, so nothing is written.
       if (!isWebhookAgentConfigured()) throw webhookTriggersUnavailable();
 
+      if (!(await isAccountCredentialCurrent(ctx))) {
+        throw new TRPCError({
+          code: 'UNAUTHORIZED',
+          message: 'Session is no longer current',
+        });
+      }
+
       // Insert into PostgreSQL first - unique constraint is source of truth
       let dbRecord: typeof cloud_agent_webhook_triggers.$inferSelect;
       try {
@@ -1371,6 +1505,19 @@ export const webhookTriggersRouter = createTRPCRouter({
         throw new TRPCError({
           code: 'INTERNAL_SERVER_ERROR',
           message: 'Failed to create trigger',
+        });
+      }
+
+      if (!(await isAccountCredentialCurrent(ctx))) {
+        await discardTriggerCreatedForReset({
+          userId,
+          organizationId: input.organizationId,
+          triggerId: input.triggerId,
+          dbRecordId: dbRecord.id,
+        });
+        throw new TRPCError({
+          code: 'UNAUTHORIZED',
+          message: 'Session is no longer current',
         });
       }
 

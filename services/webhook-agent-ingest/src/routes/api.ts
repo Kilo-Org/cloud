@@ -172,6 +172,7 @@ api.post('/org/:orgId/triggers/execution-identities', async c => {
 
   const triggerIds = [...new Set(parsed.data.triggerIds)];
   const entries: Array<readonly [string, string | null]> = [];
+  const failedTriggerIds: string[] = [];
   for (let i = 0; i < triggerIds.length; i += EXECUTION_IDENTITY_CONCURRENCY) {
     const chunk = triggerIds.slice(i, i + EXECUTION_IDENTITY_CONCURRENCY);
     const results = await Promise.all(
@@ -186,6 +187,7 @@ api.post('/org/:orgId/triggers/execution-identities', async c => {
             triggerId,
             error: error instanceof Error ? error.message : String(error),
           });
+          failedTriggerIds.push(triggerId);
           return [triggerId, null] as const;
         }
       })
@@ -193,7 +195,12 @@ api.post('/org/:orgId/triggers/execution-identities', async c => {
     entries.push(...results);
   }
 
-  return c.json(resSuccess({ executionUserIds: Object.fromEntries(entries) }));
+  return c.json(
+    resSuccess({
+      executionUserIds: Object.fromEntries(entries),
+      ...(failedTriggerIds.length > 0 ? { failedTriggerIds: failedTriggerIds.sort() } : {}),
+    })
+  );
 });
 
 type RouteContext = Context<HonoContext>;

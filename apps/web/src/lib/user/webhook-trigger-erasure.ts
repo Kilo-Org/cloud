@@ -2,6 +2,7 @@ import {
   claimDueWebhookTriggerErasures,
   deleteWebhookTriggerErasure,
   getWebhookTriggerErasure,
+  isWebhookTriggerRegistered,
   markInviteEmailFailed,
   markInviteEmailRetry,
   reclaimStaleWebhookTriggerErasures,
@@ -51,17 +52,10 @@ function workerCallOptions(
   };
 }
 
-function isWebhookTriggerErasurePayload(
-  value: unknown
-): value is WebhookTriggerErasureOutboxPayload {
-  if (typeof value !== 'object' || value === null) return false;
-  const candidate = value as Record<string, unknown>;
+function isOrganizationTriggerList(value: unknown): boolean {
   return (
-    typeof candidate.userId === 'string' &&
-    Array.isArray(candidate.personalTriggerIds) &&
-    candidate.personalTriggerIds.every(item => typeof item === 'string') &&
-    Array.isArray(candidate.organizationTriggers) &&
-    candidate.organizationTriggers.every(
+    Array.isArray(value) &&
+    value.every(
       item =>
         typeof item === 'object' &&
         item !== null &&
@@ -71,50 +65,181 @@ function isWebhookTriggerErasurePayload(
   );
 }
 
+function isWebhookTriggerErasurePayload(
+  value: unknown
+): value is WebhookTriggerErasureOutboxPayload {
+  if (typeof value !== 'object' || value === null) return false;
+  const candidate = value as Record<string, unknown>;
+  return (
+    typeof candidate.userId === 'string' &&
+    Array.isArray(candidate.personalTriggerIds) &&
+    candidate.personalTriggerIds.every(item => typeof item === 'string') &&
+    isOrganizationTriggerList(candidate.organizationTriggers) &&
+    (candidate.deleteOrganizationTriggers === undefined ||
+      isOrganizationTriggerList(candidate.deleteOrganizationTriggers))
+  );
+}
+
+/**
+ * Resolves which organization triggers in one organization execute as the
+ * given user. Fails when the worker cannot answer for any candidate so a
+ * partial answer is never mistaken for "no matching trigger".
+ *
+ * The batched endpoint is used where available; older workers fall back to
+ * bounded per-trigger reads.
+ */
+export async function findOrganizationTriggersExecutingAsUser(
+  organizationId: string,
+  triggerIds: readonly string[],
+  executionUserId: string,
+  options: WebhookTriggerErasureOptions = {}
+): Promise<{ triggerId: string; organizationId: string }[]> {
+  const uniqueTriggerIds = [...new Set(triggerIds)];
+  if (uniqueTriggerIds.length === 0) return [];
+
+  const { getOrgWorkerTriggerExecutionUserIds, getWorkerTrigger } =
+    await import('@/lib/webhook-agent/webhook-agent-client');
+  const batch = await getOrgWorkerTriggerExecutionUserIds(
+    organizationId,
+    uniqueTriggerIds,
+    workerCallOptions(options.deadlineMs, options.signal)
+  );
+  if (batch.supported) {
+    if (batch.failedTriggerIds && batch.failedTriggerIds.length > 0) {
+      throw new Error(
+        `Failed to read trigger execution identity for ${batch.failedTriggerIds[0]} in organization ${organizationId}`
+      );
+    }
+    return uniqueTriggerIds
+      .filter(triggerId => batch.executionUserIds.get(triggerId) === executionUserId)
+      .map(triggerId => ({ triggerId, organizationId }));
+  }
+
+  const matches: { triggerId: string; organizationId: string }[] = [];
+  const concurrency = 4;
+  for (let index = 0; index < uniqueTriggerIds.length; index += concurrency) {
+    const chunk = uniqueTriggerIds.slice(index, index + concurrency);
+    const results = await Promise.all(
+      chunk.map(async triggerId => {
+        const result = await getWorkerTrigger(
+          undefined,
+          organizationId,
+          triggerId,
+          workerCallOptions(options.deadlineMs, options.signal)
+        );
+        if (result.found === 'error') {
+          throw new Error(
+            `Failed to read trigger execution identity for ${triggerId} in organization ${organizationId}: ${result.error}`
+          );
+        }
+        return result.found && (result.config.executionUserId ?? null) === executionUserId
+          ? triggerId
+          : null;
+      })
+    );
+    for (const triggerId of results) {
+      if (triggerId) matches.push({ triggerId, organizationId });
+    }
+  }
+  return matches;
+}
+
 /**
  * Deletes the personal Trigger DOs captured for an erased account and clears
  * the deleted creator's profile from organization triggers that outlive it.
+ * Organization triggers executing as an erased user are deleted outright.
  * Calls are idempotent so both the post-commit attempt and cron retries can
- * safely rerun after a partial failure.
+ * safely rerun after a partial failure. A trigger recreated in the registry
+ * after the erasure is skipped, and one failing trigger does not stop the
+ * remaining cleanup items.
  */
 export async function purgeWebhookTriggersForErasure(
   payload: WebhookTriggerErasureOutboxPayload,
   options: WebhookTriggerErasureOptions = {}
 ): Promise<void> {
-  if (payload.personalTriggerIds.length === 0 && payload.organizationTriggers.length === 0) {
+  const deleteOrganizationTriggers = payload.deleteOrganizationTriggers ?? [];
+  if (
+    payload.personalTriggerIds.length === 0 &&
+    payload.organizationTriggers.length === 0 &&
+    deleteOrganizationTriggers.length === 0
+  ) {
     return;
   }
 
   const { deleteWorkerTrigger, updateWorkerTrigger } =
     await import('@/lib/webhook-agent/webhook-agent-client');
+  const failures: string[] = [];
+  const attempt = async (work: () => Promise<void>) => {
+    try {
+      await work();
+    } catch (error) {
+      failures.push(error instanceof Error ? error.message : String(error));
+    }
+  };
 
   for (const triggerId of payload.personalTriggerIds) {
-    const purge = await deleteWorkerTrigger(
-      payload.userId,
-      undefined,
-      triggerId,
-      workerCallOptions(options.deadlineMs, options.signal)
-    );
-    if (!purge.success) {
-      throw new Error(
-        `Failed to purge webhook trigger ${triggerId} before account deletion: ${purge.error ?? 'unknown error'}`
+    await attempt(async () => {
+      if (await isWebhookTriggerRegistered(db, { userId: payload.userId }, triggerId)) {
+        return;
+      }
+      const purge = await deleteWorkerTrigger(
+        payload.userId,
+        undefined,
+        triggerId,
+        workerCallOptions(options.deadlineMs, options.signal)
       );
-    }
+      if (!purge.success) {
+        throw new Error(
+          `Failed to purge webhook trigger ${triggerId} before account deletion: ${purge.error ?? 'unknown error'}`
+        );
+      }
+    });
   }
 
   for (const trigger of payload.organizationTriggers) {
-    const detached = await updateWorkerTrigger(
-      undefined,
-      trigger.organizationId,
-      trigger.triggerId,
-      { profileId: null },
-      workerCallOptions(options.deadlineMs, options.signal)
-    );
-    if (!detached.success && !detached.isNotFound) {
-      throw new Error(
-        `Failed to clear deleted profile from webhook trigger ${trigger.triggerId} before account deletion: ${detached.error ?? 'unknown error'}`
+    await attempt(async () => {
+      const detached = await updateWorkerTrigger(
+        undefined,
+        trigger.organizationId,
+        trigger.triggerId,
+        { profileId: null },
+        workerCallOptions(options.deadlineMs, options.signal)
       );
-    }
+      if (!detached.success && !detached.isNotFound) {
+        throw new Error(
+          `Failed to clear deleted profile from webhook trigger ${trigger.triggerId} before account deletion: ${detached.error ?? 'unknown error'}`
+        );
+      }
+    });
+  }
+
+  for (const trigger of deleteOrganizationTriggers) {
+    await attempt(async () => {
+      if (
+        await isWebhookTriggerRegistered(
+          db,
+          { organizationId: trigger.organizationId },
+          trigger.triggerId
+        )
+      ) {
+        return;
+      }
+      const purge = await deleteWorkerTrigger(
+        undefined,
+        trigger.organizationId,
+        trigger.triggerId,
+        workerCallOptions(options.deadlineMs, options.signal)
+      );
+      if (!purge.success) {
+        throw new Error(
+          `Failed to purge organization webhook trigger ${trigger.triggerId} before account deletion: ${purge.error ?? 'unknown error'}`
+        );
+      }
+    });
+  }
+
+  if (failures.length > 0) {
+    throw new Error(failures.join('; '));
   }
 }
 

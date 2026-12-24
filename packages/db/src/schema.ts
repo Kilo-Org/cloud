@@ -14505,6 +14505,13 @@ export type WebhookTriggerErasureOutboxPayload = {
   userId: string;
   personalTriggerIds: string[];
   organizationTriggers: { triggerId: string; organizationId: string }[];
+  /**
+   * Organization triggers whose execution identity was the erased user. These
+   * are removed from the worker; `organizationTriggers` are kept and have only
+   * their profile reference cleared. Optional for markers written before this
+   * field existed.
+   */
+  deleteOrganizationTriggers?: { triggerId: string; organizationId: string }[];
 };
 
 export type ExternalSideEffectOutboxPayload =

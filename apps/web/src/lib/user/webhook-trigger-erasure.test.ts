@@ -12,6 +12,7 @@ jest.mock('@kilocode/db/external-side-effect-outbox', () => ({
   claimDueWebhookTriggerErasures: jest.fn(),
   deleteWebhookTriggerErasure: jest.fn(),
   getWebhookTriggerErasure: jest.fn(),
+  isWebhookTriggerRegistered: jest.fn(),
   markInviteEmailFailed: jest.fn(),
   markInviteEmailRetry: jest.fn(),
   reclaimStaleWebhookTriggerErasures: jest.fn(),
@@ -20,6 +21,8 @@ jest.mock('@kilocode/db/external-side-effect-outbox', () => ({
 }));
 jest.mock('@/lib/webhook-agent/webhook-agent-client', () => ({
   deleteWorkerTrigger: jest.fn(),
+  getOrgWorkerTriggerExecutionUserIds: jest.fn(),
+  getWorkerTrigger: jest.fn(),
   updateWorkerTrigger: jest.fn(),
 }));
 
@@ -27,21 +30,29 @@ const {
   claimDueWebhookTriggerErasures,
   deleteWebhookTriggerErasure,
   getWebhookTriggerErasure,
+  isWebhookTriggerRegistered,
   markInviteEmailFailed,
   markInviteEmailRetry,
   reclaimStaleWebhookTriggerErasures,
   rearmFailedWebhookTriggerErasures,
   releaseWebhookTriggerErasureClaim,
 } = jest.requireMock<typeof OutboxModule>('@kilocode/db/external-side-effect-outbox');
-const { deleteWorkerTrigger, updateWorkerTrigger } = jest.requireMock<
-  typeof WebhookAgentClientModule
->('@/lib/webhook-agent/webhook-agent-client');
-const { dispatchQueuedWebhookTriggerErasures, flushWebhookTriggerErasureForUser } =
-  jest.requireActual<typeof DispatcherModule>('./webhook-trigger-erasure');
+const {
+  deleteWorkerTrigger,
+  getOrgWorkerTriggerExecutionUserIds,
+  getWorkerTrigger,
+  updateWorkerTrigger,
+} = jest.requireMock<typeof WebhookAgentClientModule>('@/lib/webhook-agent/webhook-agent-client');
+const {
+  dispatchQueuedWebhookTriggerErasures,
+  findOrganizationTriggersExecutingAsUser,
+  flushWebhookTriggerErasureForUser,
+} = jest.requireActual<typeof DispatcherModule>('./webhook-trigger-erasure');
 
 const claim = jest.mocked(claimDueWebhookTriggerErasures);
 const deleteMarker = jest.mocked(deleteWebhookTriggerErasure);
 const getMarker = jest.mocked(getWebhookTriggerErasure);
+const registered = jest.mocked(isWebhookTriggerRegistered);
 const markFailed = jest.mocked(markInviteEmailFailed);
 const markRetry = jest.mocked(markInviteEmailRetry);
 const reclaim = jest.mocked(reclaimStaleWebhookTriggerErasures);
@@ -49,6 +60,8 @@ const rearm = jest.mocked(rearmFailedWebhookTriggerErasures);
 const releaseClaim = jest.mocked(releaseWebhookTriggerErasureClaim);
 const deleteWorker = jest.mocked(deleteWorkerTrigger);
 const updateWorker = jest.mocked(updateWorkerTrigger);
+const getOrgExecutionUserIds = jest.mocked(getOrgWorkerTriggerExecutionUserIds);
+const getWorker = jest.mocked(getWorkerTrigger);
 
 const payload: WebhookTriggerErasureOutboxPayload = {
   userId: 'synthetic-user-1',
@@ -81,6 +94,7 @@ describe('dispatchQueuedWebhookTriggerErasures', () => {
     rearm.mockResolvedValue([]);
     claim.mockResolvedValue([]);
     deleteMarker.mockResolvedValue(undefined);
+    registered.mockResolvedValue(false);
     markFailed.mockResolvedValue(null);
     markRetry.mockResolvedValue({ outcome: 'retried', row: makeRow(1) });
     releaseClaim.mockResolvedValue(null);
@@ -204,6 +218,7 @@ describe('flushWebhookTriggerErasureForUser', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     deleteMarker.mockResolvedValue(undefined);
+    registered.mockResolvedValue(false);
     deleteWorker.mockResolvedValue({ success: true });
     updateWorker.mockResolvedValue({ success: true });
   });
@@ -239,5 +254,147 @@ describe('flushWebhookTriggerErasureForUser', () => {
     ).rejects.toThrow('Failed to purge webhook trigger personal-trigger-1');
 
     expect(deleteMarker).not.toHaveBeenCalled();
+  });
+
+  test('skips worker state that belongs to a trigger recreated after the erasure', async () => {
+    const recreatedPayload: WebhookTriggerErasureOutboxPayload = {
+      userId: 'synthetic-user-1',
+      personalTriggerIds: ['recreated-trigger'],
+      organizationTriggers: [],
+    };
+    getMarker.mockResolvedValueOnce(makeRow(1, recreatedPayload));
+    registered.mockResolvedValueOnce(true);
+
+    await flushWebhookTriggerErasureForUser('synthetic-user-1');
+
+    expect(registered).toHaveBeenCalledWith(
+      expect.anything(),
+      { userId: 'synthetic-user-1' },
+      'recreated-trigger'
+    );
+    expect(deleteWorker).not.toHaveBeenCalled();
+    expect(deleteMarker).toHaveBeenCalledWith(expect.anything(), 'synthetic-user-1');
+  });
+
+  test('continues past a failing trigger and still purges the remaining triggers', async () => {
+    const multiPayload: WebhookTriggerErasureOutboxPayload = {
+      userId: 'synthetic-user-1',
+      personalTriggerIds: ['personal-trigger-1', 'personal-trigger-2'],
+      organizationTriggers: [],
+    };
+    getMarker.mockResolvedValueOnce(makeRow(1, multiPayload));
+    deleteWorker
+      .mockResolvedValueOnce({ success: false, error: 'worker unavailable' })
+      .mockResolvedValueOnce({ success: true });
+
+    await expect(flushWebhookTriggerErasureForUser('synthetic-user-1')).rejects.toThrow(
+      'Failed to purge webhook trigger personal-trigger-1'
+    );
+
+    expect(deleteWorker).toHaveBeenCalledTimes(2);
+    expect(deleteWorker).toHaveBeenLastCalledWith(
+      'synthetic-user-1',
+      undefined,
+      'personal-trigger-2',
+      expect.any(Object)
+    );
+    expect(deleteMarker).not.toHaveBeenCalled();
+  });
+
+  test('purges organization triggers removed with their creator and skips recreated ones', async () => {
+    const organizationPayload: WebhookTriggerErasureOutboxPayload = {
+      userId: 'synthetic-user-1',
+      personalTriggerIds: [],
+      organizationTriggers: [],
+      deleteOrganizationTriggers: [
+        { triggerId: 'organization-trigger-1', organizationId: 'synthetic-organization-1' },
+        { triggerId: 'recreated-organization-trigger', organizationId: 'synthetic-organization-1' },
+      ],
+    };
+    getMarker.mockResolvedValueOnce(makeRow(1, organizationPayload));
+    registered.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+
+    await flushWebhookTriggerErasureForUser('synthetic-user-1');
+
+    expect(deleteWorker).toHaveBeenCalledTimes(1);
+    expect(deleteWorker).toHaveBeenCalledWith(
+      undefined,
+      'synthetic-organization-1',
+      'organization-trigger-1',
+      expect.any(Object)
+    );
+    expect(updateWorker).not.toHaveBeenCalled();
+    expect(deleteMarker).toHaveBeenCalled();
+  });
+});
+
+describe('findOrganizationTriggersExecutingAsUser', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    getOrgExecutionUserIds.mockResolvedValue({ supported: true, executionUserIds: new Map() });
+    getWorker.mockResolvedValue({ found: false });
+  });
+
+  test('returns only triggers the worker reports as executing as the user', async () => {
+    getOrgExecutionUserIds.mockResolvedValueOnce({
+      supported: true,
+      executionUserIds: new Map([
+        ['trigger-a', 'user-1'],
+        ['trigger-b', 'user-2'],
+        ['trigger-c', null],
+      ]),
+    });
+
+    await expect(
+      findOrganizationTriggersExecutingAsUser(
+        'org-1',
+        ['trigger-a', 'trigger-a', 'trigger-b', 'trigger-c'],
+        'user-1'
+      )
+    ).resolves.toEqual([{ triggerId: 'trigger-a', organizationId: 'org-1' }]);
+    expect(getOrgExecutionUserIds).toHaveBeenCalledWith(
+      'org-1',
+      ['trigger-a', 'trigger-b', 'trigger-c'],
+      expect.any(Object)
+    );
+  });
+
+  test('fails instead of treating an unreadable identity as no match', async () => {
+    getOrgExecutionUserIds.mockResolvedValueOnce({
+      supported: true,
+      executionUserIds: new Map([['trigger-a', null]]),
+      failedTriggerIds: ['trigger-a'],
+    });
+
+    await expect(
+      findOrganizationTriggersExecutingAsUser('org-1', ['trigger-a'], 'user-1')
+    ).rejects.toThrow('Failed to read trigger execution identity for trigger-a');
+  });
+
+  test('falls back to per-trigger reads when the worker lacks the batch endpoint', async () => {
+    getOrgExecutionUserIds.mockResolvedValueOnce({ supported: false });
+    getWorker
+      .mockResolvedValueOnce({
+        found: true,
+        config: { triggerId: 'trigger-a', executionUserId: 'user-1' } as never,
+      })
+      .mockResolvedValueOnce({
+        found: true,
+        config: { triggerId: 'trigger-b', executionUserId: null } as never,
+      });
+
+    await expect(
+      findOrganizationTriggersExecutingAsUser('org-1', ['trigger-a', 'trigger-b'], 'user-1')
+    ).resolves.toEqual([{ triggerId: 'trigger-a', organizationId: 'org-1' }]);
+    expect(getWorker).toHaveBeenCalledWith(undefined, 'org-1', 'trigger-a', expect.any(Object));
+  });
+
+  test('fails when a fallback read cannot confirm the execution identity', async () => {
+    getOrgExecutionUserIds.mockResolvedValueOnce({ supported: false });
+    getWorker.mockResolvedValueOnce({ found: 'error', error: 'Unavailable', status: 503 });
+
+    await expect(
+      findOrganizationTriggersExecutingAsUser('org-1', ['trigger-a'], 'user-1')
+    ).rejects.toThrow('Failed to read trigger execution identity for trigger-a');
   });
 });

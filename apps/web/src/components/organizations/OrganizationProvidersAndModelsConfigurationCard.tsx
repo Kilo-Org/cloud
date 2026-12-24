@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { LoadingCard } from '@/components/LoadingCard';
 import { ErrorCard } from '@/components/ErrorCard';
+import { Button } from '@/components/ui/button';
 import { Settings } from 'lucide-react';
 import { CardLinkFooter } from '@/components/ui/card.client';
 import { ChevronRight } from 'lucide-react';
@@ -63,15 +64,39 @@ export function OrganizationProvidersAndModelsConfigurationCard({
       <CardDescription className="mb-6 px-6">
         {modelCount === undefined ? (
           summary.isError ? (
-            'Could not load available models'
+            <span className="inline-flex flex-wrap items-center gap-2">
+              <span>Could not load available models</span>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={summary.isFetching}
+                onClick={() => void summary.refetch()}
+              >
+                {summary.isFetching ? 'Retrying…' : 'Retry'}
+              </Button>
+            </span>
           ) : (
             'Loading available models…'
           )
         ) : (
           <>
-            {summary.isError || providersUnavailable
-              ? 'Could not load providers. '
-              : `${providerCount} ${providerCount === 1 ? 'provider' : 'providers'} and `}
+            {summary.isError || providersUnavailable ? (
+              <span className="mr-2 inline-flex flex-wrap items-center gap-2">
+                <span>Could not load providers.</span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={summary.isFetching}
+                  onClick={() => void summary.refetch()}
+                >
+                  {summary.isFetching ? 'Retrying…' : 'Retry'}
+                </Button>
+              </span>
+            ) : (
+              `${providerCount} ${providerCount === 1 ? 'provider' : 'providers'} and `
+            )}
             <button
               onClick={() => setIsAvailableModelsDialogOpen(true)}
               className="cursor-pointer text-primary underline hover:text-primary-hover"

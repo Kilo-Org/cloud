@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one suite covers auth-boundary decisions across session operations. */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
@@ -13,7 +14,6 @@ import {
   submitPassword,
   submitPrompts,
 } from './manager';
-import { createLiveSession } from './attempt.test-helpers';
 import { clearSshSessionOwner, setActiveSshAccountUserId } from './owner';
 import { handleDisconnect } from './server-requests';
 import { clearSessions, patchSession, sessionById, writeSession } from './session-store';
@@ -103,24 +103,6 @@ function sessionEntry(): LiveSession {
   return entry;
 }
 
-const hostKey = (requestId: string): NonNullable<LiveSession['hostKey']> => ({
-  requestId,
-  connectAttemptId: 'attempt-1',
-  hostPattern: 'fixture',
-  algorithm: 'ssh-ed25519',
-  publicKeyBase64: 'AAAAC3NzaC1lZDI1NTE5',
-  fingerprintSha256: 'SHA256:test',
-  knownAlgorithm: null,
-  knownFingerprintSha256: null,
-});
-
-const prompts = (requestId: string): NonNullable<LiveSession['prompts']> => ({
-  requestId,
-  name: '',
-  instructions: '',
-  prompts: [{ text: 'Token:', echo: false }],
-});
-
 beforeEach(async () => {
   vi.clearAllMocks();
   setSignOutActive(false);
@@ -140,12 +122,22 @@ beforeEach(async () => {
   state.disconnect.mockResolvedValue(undefined);
   state.closeShell.mockImplementation(() => undefined);
   state.live.set('session', {
-    ...createLiveSession(HOST),
     id: 'session',
     authEpoch: 0,
+    host: HOST,
     nativeSessionId: 'native',
     jumpSessionIds: [],
     attempt: 1,
+    reconnecting: false,
+    timer: null,
+    hostKey: null,
+    prompts: null,
+    passwords: new Map(),
+    authHostId: null,
+    passphrase: null,
+    connecting: false,
+    attemptAbort: null,
+    connectAttemptId: null,
   });
   writeSession({
     id: 'session',
@@ -217,8 +209,22 @@ describe('account boundary guards in SSH session manager', () => {
     entry.passwords.set('host', 'pw');
     entry.passphrase = 'secret';
     entry.attemptAbort = abortController;
-    entry.hostKey = hostKey('close-hk-1');
-    entry.prompts = prompts('close-prompt-1');
+    entry.hostKey = {
+      requestId: 'close-hk-1',
+      connectAttemptId: 'attempt-1',
+      hostPattern: 'fixture',
+      algorithm: 'ssh-ed25519',
+      publicKeyBase64: 'AAAAC3NzaC1lZDI1NTE5',
+      fingerprintSha256: 'SHA256:test',
+      knownAlgorithm: null,
+      knownFingerprintSha256: null,
+    };
+    entry.prompts = {
+      requestId: 'close-prompt-1',
+      name: '',
+      instructions: '',
+      prompts: [{ text: 'Token:', echo: false }],
+    };
     state.answerHostKey.mockImplementationOnce(() => {
       throw new Error('request expired');
     });
@@ -260,7 +266,16 @@ describe('account boundary guards in SSH session manager', () => {
   it('cancels a host-key decision during sign-out even while the session is still open', async () => {
     const entry = sessionEntry();
     entry.connectAttemptId = 'attempt-1';
-    entry.hostKey = hostKey('decision-hk');
+    entry.hostKey = {
+      requestId: 'decision-hk',
+      connectAttemptId: 'attempt-1',
+      hostPattern: 'fixture',
+      algorithm: 'ssh-ed25519',
+      publicKeyBase64: 'AAAAC3NzaC1lZDI1NTE5',
+      fingerprintSha256: 'SHA256:test',
+      knownAlgorithm: null,
+      knownFingerprintSha256: null,
+    };
     setSignOutActive(true);
     state.signOutActive = true;
 
@@ -276,7 +291,12 @@ describe('account boundary guards in SSH session manager', () => {
 
   it('cancels keyboard-interactive answers during sign-out even while the session is still open', async () => {
     const entry = sessionEntry();
-    entry.prompts = prompts('decision-prompts');
+    entry.prompts = {
+      requestId: 'decision-prompts',
+      name: '',
+      instructions: '',
+      prompts: [{ text: 'Token:', echo: false }],
+    };
     setSignOutActive(true);
     state.signOutActive = true;
 

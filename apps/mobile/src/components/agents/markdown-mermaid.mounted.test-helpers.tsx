@@ -157,7 +157,7 @@ export async function deliver(renderer: TestRenderer.ReactTestRenderer, data: un
   });
 }
 
-/** Ask the WebView's navigation guard whether a URL may load. */
+/** Ask the WebView's navigation check whether a URL may load. */
 export function navigationAllowed(renderer: TestRenderer.ReactTestRenderer, url: string): boolean {
   const { onShouldStartLoadWithRequest } = webViewProps(renderer.root);
   if (!onShouldStartLoadWithRequest) {

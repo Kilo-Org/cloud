@@ -184,8 +184,7 @@ function isAllowedMermaidNavigation(requestUrl: string, pageUri: string): boolea
   }
   return (
     Platform.OS === 'ios' &&
-    (withoutPrivatePrefix(request.pathname) === page.pathname ||
-      withoutPrivatePrefix(page.pathname) === request.pathname)
+    withoutPrivatePrefix(request.pathname) === withoutPrivatePrefix(page.pathname)
   );
 }
 

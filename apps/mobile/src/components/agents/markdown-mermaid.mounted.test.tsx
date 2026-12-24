@@ -45,14 +45,15 @@ const hostMock = vi.hoisted(() => {
   const downloadAsync = vi.fn(async () => {
     await Promise.resolve();
   });
+  const roots = { cache: 'file:///cache' };
   const Directory = vi.fn(function DirectoryMock(_cache: unknown, name: string) {
-    return { uri: `file:///cache/${name}`, create: vi.fn() };
+    return { uri: `${roots.cache}/${name}`, create: vi.fn() };
   });
   const File = vi.fn(function FileMock(parent: unknown, name: string) {
     const base =
       typeof parent === 'string'
         ? parent
-        : ((parent as { uri?: string } | null)?.uri ?? 'file:///cache');
+        : ((parent as { uri?: string } | null)?.uri ?? roots.cache);
     return {
       uri: `${base}/${name}`,
       exists: false,
@@ -62,7 +63,7 @@ const hostMock = vi.hoisted(() => {
       }),
     };
   });
-  return { downloadAsync, Directory, File };
+  return { downloadAsync, Directory, File, roots };
 });
 
 // The imperative surface the component draws a diagram through. Every call is
@@ -108,6 +109,7 @@ beforeEach(() => {
   webViewMock.injectJavaScript.mockReset();
   rnStub.scheme.current = 'light';
   rnStub.Platform.OS = 'android';
+  hostMock.roots.cache = 'file:///cache';
 });
 
 describe('MarkdownMermaid page rendering', () => {
@@ -246,11 +248,11 @@ describe('MarkdownMermaid page rendering', () => {
     const rejected = [
       `${page}?/diagram-11.12.0.html`,
       `${page}#/diagram-11.12.0.html`,
-      'file:///data/data/com.kilo/shared_prefs/secret.xml?/diagram-11.12.0.html',
-      'file:///data/data/com.kilo/shared_prefs/secret.xml#/diagram-11.12.0.html',
+      'file:///data/data/com.kilo/shared_prefs/other.xml?/diagram-11.12.0.html',
+      'file:///data/data/com.kilo/shared_prefs/other.xml#/diagram-11.12.0.html',
       'file:///cache/other/diagram-11.12.0.html',
       'file:///cache/mermaid-host/../diagram-11.12.0.html',
-      'file://evil/cache/mermaid-host/diagram-11.12.0.html',
+      'file://elsewhere/cache/mermaid-host/diagram-11.12.0.html',
       'https://cache/mermaid-host/diagram-11.12.0.html',
       'not a url',
     ];
@@ -269,12 +271,29 @@ describe('MarkdownMermaid page rendering', () => {
     const allowed = 'file:///private/cache/mermaid-host/diagram-11.12.0.html';
     const rejected = [
       'file:///private/cache/mermaid-host/../diagram-11.12.0.html',
-      'file:///private/data/data/com.kilo/shared_prefs/secret.xml?/diagram-11.12.0.html',
+      'file:///private/data/data/com.kilo/shared_prefs/other.xml?/diagram-11.12.0.html',
     ];
     expect(navigationAllowed(renderer, allowed)).toBe(true);
     for (const url of rejected) {
       expect(navigationAllowed(renderer, url)).toBe(false);
     }
+    unmount(renderer);
+  });
+
+  it('allows one /private segment difference in either direction', async () => {
+    rnStub.Platform.OS = 'ios';
+    hostMock.roots.cache = 'file:///private/cache';
+    const renderer = await mount(FLOW_A);
+
+    expect(
+      navigationAllowed(renderer, 'file:///private/cache/mermaid-host/diagram-11.12.0.html')
+    ).toBe(true);
+    expect(navigationAllowed(renderer, 'file:///cache/mermaid-host/diagram-11.12.0.html')).toBe(
+      true
+    );
+    expect(
+      navigationAllowed(renderer, 'file:///private/private/cache/mermaid-host/diagram-11.12.0.html')
+    ).toBe(false);
     unmount(renderer);
   });
 

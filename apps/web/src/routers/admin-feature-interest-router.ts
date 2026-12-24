@@ -35,10 +35,15 @@ const TimelineInputSchema = z.object({
 
 export const FEATURE_INTEREST_DETAIL_DEFAULT_LIMIT = 100;
 export const FEATURE_INTEREST_DETAIL_MAX_LIMIT = 1000;
+// Preserve the full-download cap the detail query used before pagination was enforced.
+export const FEATURE_INTEREST_EXPORT_MAX_LIMIT = 10000;
 
-const DetailInputSchema = z.object({
+const DetailScopeSchema = z.object({
   slug: z.string(),
   name: z.string().nullish(),
+});
+
+const DetailInputSchema = DetailScopeSchema.extend({
   limit: z
     .number()
     .int()
@@ -163,6 +168,106 @@ function cachedFeatureInterest<T>(key: string, fn: () => Promise<T>): Promise<T>
 const escapeHogQLStringLiteral = (value: string) =>
   value.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/%/g, '\\%').replace(/_/g, '\\_');
 
+type FeatureInterestDetailQueryInput = {
+  slug: string;
+  nameParam?: string | null;
+  limit: number;
+  offset: number;
+};
+
+function buildFeatureInterestDetailQueries({
+  slug,
+  nameParam,
+  limit,
+  offset,
+}: FeatureInterestDetailQueryInput) {
+  // When 'name' is provided (from Feature Interest Leaderboard), search by features array
+  // When only slug is provided (from Signups by Feature Page), search by feature_slug property
+  const featureName = nameParam ?? slug;
+
+  const escapedValue = escapeHogQLStringLiteral(featureName);
+  const escapedSlug = escapeHogQLStringLiteral(slug);
+
+  // Use LIKE for partial matching to capture all variations of feature names
+  const whereCondition = nameParam
+    ? `properties.features LIKE '%${escapedValue}%'`
+    : `(properties.feature_slug = '${escapedSlug}' OR properties.features LIKE '%${escapedValue}%')`;
+
+  // Aggregate per email so one page row maps to one count(DISTINCT email) entry.
+  // The email tiebreaker keeps equal-timestamp rows stable across OFFSET pages.
+  const usersQuery = `
+        SELECT
+          properties.email as email,
+          argMax(properties.name, timestamp) as name,
+          argMax(properties.company, timestamp) as company,
+          argMax(properties.role, timestamp) as role,
+          max(timestamp) as signed_up_at
+        FROM events
+        WHERE ${FEATURE_INTEREST_EVENT_FILTER}
+          AND timestamp >= now() - INTERVAL ${FEATURE_INTEREST_LOOKBACK_DAYS} DAY
+          AND properties.email IS NOT NULL
+          AND ${whereCondition}
+        GROUP BY properties.email
+        ORDER BY signed_up_at DESC, email ASC
+        LIMIT ${limit}
+        OFFSET ${offset}
+      `;
+
+  const countQuery = `
+        SELECT count(DISTINCT properties.email) as total
+        FROM events
+        WHERE ${FEATURE_INTEREST_EVENT_FILTER}
+          AND timestamp >= now() - INTERVAL ${FEATURE_INTEREST_LOOKBACK_DAYS} DAY
+          AND properties.email IS NOT NULL
+          AND ${whereCondition}
+      `;
+
+  return { featureName, usersQuery, countQuery };
+}
+
+async function fetchFeatureInterestDetail(input: FeatureInterestDetailQueryInput) {
+  const { featureName, usersQuery, countQuery } = buildFeatureInterestDetailQueries(input);
+
+  const [usersResult, countResult] = await Promise.all([
+    posthogQuery('feature_interest_users', usersQuery),
+    posthogQuery('feature_interest_count', countQuery),
+  ]);
+
+  if (usersResult.status === 'error') {
+    console.error('PostHog users query error:', usersResult.error);
+    throw new TRPCError({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'Failed to fetch feature interest users',
+    });
+  }
+
+  if (countResult.status === 'error') {
+    console.error('PostHog count query error:', countResult.error);
+    throw new TRPCError({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'Failed to fetch feature interest count',
+    });
+  }
+
+  const users: FeatureSignupUser[] = (usersResult.body.results ?? []).map((row: unknown[]) => ({
+    email: String(row[0] ?? ''),
+    name: String(row[1] ?? ''),
+    company: row[2] ? String(row[2]) : null,
+    role: row[3] ? String(row[3]) : null,
+    signed_up_at: String(row[4] ?? ''),
+  }));
+
+  const total_count = Number((countResult.body.results?.[0] as unknown[])?.[0] ?? 0);
+
+  return {
+    feature: featureName,
+    users,
+    total_count,
+    usersQuery,
+    countQuery,
+  };
+}
+
 export const adminFeatureInterestRouter = createTRPCRouter({
   list: adminProcedure.query(() =>
     cachedFeatureInterest('list', async () => {
@@ -275,81 +380,23 @@ export const adminFeatureInterestRouter = createTRPCRouter({
 
     const cacheKey = `detail:${JSON.stringify([slug, nameParam ?? null, limit, offset])}`;
 
-    return cachedFeatureInterest(cacheKey, async () => {
-      // When 'name' is provided (from Feature Interest Leaderboard), search by features array
-      // When only slug is provided (from Signups by Feature Page), search by feature_slug property
-      const featureName = nameParam ?? slug;
+    return cachedFeatureInterest(cacheKey, () =>
+      fetchFeatureInterestDetail({ slug, nameParam, limit, offset })
+    );
+  }),
 
-      const escapedValue = escapeHogQLStringLiteral(featureName);
-      const escapedSlug = escapeHogQLStringLiteral(slug);
+  exportDetail: adminProcedure.input(DetailScopeSchema).query(({ input }) => {
+    const { slug, name: nameParam } = input;
 
-      // Use LIKE for partial matching to capture all variations of feature names
-      const whereCondition = nameParam
-        ? `properties.features LIKE '%${escapedValue}%'`
-        : `(properties.feature_slug = '${escapedSlug}' OR properties.features LIKE '%${escapedValue}%')`;
+    const cacheKey = `export:${JSON.stringify([slug, nameParam ?? null])}`;
 
-      const usersQuery = `
-        SELECT
-          properties.email as email,
-          properties.name as name,
-          properties.company as company,
-          properties.role as role,
-          timestamp as signed_up_at
-        FROM events
-        WHERE ${FEATURE_INTEREST_EVENT_FILTER}
-          AND timestamp >= now() - INTERVAL ${FEATURE_INTEREST_LOOKBACK_DAYS} DAY
-          AND ${whereCondition}
-        ORDER BY timestamp DESC
-        LIMIT ${limit}
-        OFFSET ${offset}
-      `;
-
-      const countQuery = `
-        SELECT count(DISTINCT properties.email) as total
-        FROM events
-        WHERE ${FEATURE_INTEREST_EVENT_FILTER}
-          AND timestamp >= now() - INTERVAL ${FEATURE_INTEREST_LOOKBACK_DAYS} DAY
-          AND ${whereCondition}
-      `;
-
-      const [usersResult, countResult] = await Promise.all([
-        posthogQuery('feature_interest_users', usersQuery),
-        posthogQuery('feature_interest_count', countQuery),
-      ]);
-
-      if (usersResult.status === 'error') {
-        console.error('PostHog users query error:', usersResult.error);
-        throw new TRPCError({
-          code: 'INTERNAL_SERVER_ERROR',
-          message: 'Failed to fetch feature interest users',
-        });
-      }
-
-      if (countResult.status === 'error') {
-        console.error('PostHog count query error:', countResult.error);
-        throw new TRPCError({
-          code: 'INTERNAL_SERVER_ERROR',
-          message: 'Failed to fetch feature interest count',
-        });
-      }
-
-      const users: FeatureSignupUser[] = (usersResult.body.results ?? []).map((row: unknown[]) => ({
-        email: String(row[0] ?? ''),
-        name: String(row[1] ?? ''),
-        company: row[2] ? String(row[2]) : null,
-        role: row[3] ? String(row[3]) : null,
-        signed_up_at: String(row[4] ?? ''),
-      }));
-
-      const total_count = Number((countResult.body.results?.[0] as unknown[])?.[0] ?? 0);
-
-      return {
-        feature: featureName,
-        users,
-        total_count,
-        usersQuery,
-        countQuery,
-      };
-    });
+    return cachedFeatureInterest(cacheKey, () =>
+      fetchFeatureInterestDetail({
+        slug,
+        nameParam,
+        limit: FEATURE_INTEREST_EXPORT_MAX_LIMIT,
+        offset: 0,
+      })
+    );
   }),
 });

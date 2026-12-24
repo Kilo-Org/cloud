@@ -1,8 +1,9 @@
 'use client';
 
-import { use, useState } from 'react';
+import { use, useCallback, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
+import { useRawTRPCClient } from '@/lib/trpc/utils';
 import AdminPage from '@/app/admin/components/AdminPage';
 import {
   BreadcrumbItem,
@@ -25,6 +26,7 @@ export default function FeatureInterestDetailPage({
   const searchParams = useSearchParams();
   // Get the feature name from the query parameter if available
   const featureName = searchParams.get('name');
+  const trpcClient = useRawTRPCClient();
   const [offset, setOffset] = useState(0);
   const { data, isLoading, error } = useFeatureInterestDetail(
     slug,
@@ -32,6 +34,14 @@ export default function FeatureInterestDetailPage({
     FEATURE_INTEREST_DETAIL_PAGE_SIZE,
     offset
   );
+
+  const exportAllUsers = useCallback(async () => {
+    const result = await trpcClient.admin.featureInterest.exportDetail.query({
+      slug,
+      name: featureName,
+    });
+    return result.users;
+  }, [trpcClient, slug, featureName]);
 
   const breadcrumbs = (
     <>
@@ -100,6 +110,7 @@ export default function FeatureInterestDetailPage({
           limit={FEATURE_INTEREST_DETAIL_PAGE_SIZE}
           offset={offset}
           onOffsetChange={setOffset}
+          onExportUsers={exportAllUsers}
         />
       </div>
     </AdminPage>

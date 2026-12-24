@@ -26,6 +26,7 @@ const {
   FEATURE_INTEREST_DETAIL_DEFAULT_LIMIT,
   FEATURE_INTEREST_DETAIL_MAX_LIMIT,
   FEATURE_INTEREST_EVENTS,
+  FEATURE_INTEREST_EXPORT_MAX_LIMIT,
   FEATURE_INTEREST_LOOKBACK_DAYS,
   invalidateFeatureInterestCache,
 } = jest.requireActual<typeof AdminFeatureInterestRouterModule>('./admin-feature-interest-router');
@@ -44,6 +45,13 @@ type FeatureInterestCaller = {
     limit?: number;
     offset?: number;
   }) => Promise<{
+    feature: string;
+    users: unknown[];
+    total_count: number;
+    usersQuery: string;
+    countQuery: string;
+  }>;
+  exportDetail: (input: { slug: string; name?: string | null }) => Promise<{
     feature: string;
     users: unknown[];
     total_count: number;
@@ -115,6 +123,7 @@ describe('adminFeatureInterestRouter', () => {
     const listResult = await caller.list();
     const timelineResult = await caller.timeline({ weeks: 8 });
     const detailResult = await caller.detail({ slug: 'feature-one', name: 'Feature One' });
+    const exportResult = await caller.exportDetail({ slug: 'feature-one', name: 'Feature One' });
 
     const queries = [
       listResult.leaderboardQuery,
@@ -122,6 +131,8 @@ describe('adminFeatureInterestRouter', () => {
       timelineResult.query,
       detailResult.usersQuery,
       detailResult.countQuery,
+      exportResult.usersQuery,
+      exportResult.countQuery,
     ];
 
     expect(FEATURE_INTEREST_EVENTS.length).toBeGreaterThan(0);
@@ -163,6 +174,64 @@ describe('adminFeatureInterestRouter', () => {
       limit: FEATURE_INTEREST_DETAIL_MAX_LIMIT,
     });
     expect(maxResult.usersQuery).toContain(`LIMIT ${FEATURE_INTEREST_DETAIL_MAX_LIMIT}`);
+  });
+
+  it('aggregates detail rows per email with a deterministic pagination order', async () => {
+    mockPosthogQuery.mockImplementation((name: string) =>
+      Promise.resolve(
+        name === 'feature_interest_count'
+          ? ok([[2]])
+          : ok([
+              ['b@example.test', 'B', null, null, '2026-01-02T00:00:00Z'],
+              ['a@example.test', 'A', null, null, '2026-01-02T00:00:00Z'],
+            ])
+      )
+    );
+
+    const result = await caller.detail({
+      slug: 'feature-one',
+      name: 'Feature One',
+      limit: 50,
+      offset: 100,
+    });
+
+    expect(result.users).toHaveLength(2);
+    expect(result.total_count).toBe(2);
+    for (const query of [result.usersQuery, result.countQuery]) {
+      expect(query).toContain('properties.email IS NOT NULL');
+    }
+    expect(result.usersQuery).toContain('GROUP BY properties.email');
+    expect(result.usersQuery).toContain('argMax(properties.name, timestamp) as name');
+    expect(result.usersQuery).toContain('argMax(properties.company, timestamp) as company');
+    expect(result.usersQuery).toContain('argMax(properties.role, timestamp) as role');
+    expect(result.usersQuery).toContain('max(timestamp) as signed_up_at');
+    expect(result.usersQuery).toContain('ORDER BY signed_up_at DESC, email ASC');
+    expect(result.usersQuery).toContain('LIMIT 50');
+    expect(result.usersQuery).toContain('OFFSET 100');
+  });
+
+  it('exports all matching unique signups through a separate query', async () => {
+    mockPosthogQuery.mockResolvedValue(ok());
+
+    const result = await caller.exportDetail({ slug: 'feature-one', name: 'Feature One' });
+
+    expect(result.usersQuery).toContain('GROUP BY properties.email');
+    expect(result.usersQuery).toContain('ORDER BY signed_up_at DESC, email ASC');
+    expect(result.usersQuery).toContain(`LIMIT ${FEATURE_INTEREST_EXPORT_MAX_LIMIT}`);
+    expect(result.usersQuery).toContain('OFFSET 0');
+    expect(result.countQuery).toContain('count(DISTINCT properties.email)');
+  });
+
+  it('caches export results and clears them on explicit invalidation', async () => {
+    mockPosthogQuery.mockResolvedValue(ok());
+
+    await caller.exportDetail({ slug: 'export-feature' });
+    await caller.exportDetail({ slug: 'export-feature' });
+    expect(mockPosthogQuery).toHaveBeenCalledTimes(2);
+
+    invalidateFeatureInterestCache();
+    await caller.exportDetail({ slug: 'export-feature' });
+    expect(mockPosthogQuery).toHaveBeenCalledTimes(4);
   });
 
   it('serves repeated list, timeline, and detail calls from cache', async () => {

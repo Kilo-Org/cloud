@@ -16,6 +16,7 @@ type FeatureInterestUserListProps = {
   limit?: number;
   offset?: number;
   onOffsetChange?: (offset: number) => void;
+  onExportUsers?: () => Promise<FeatureSignupUser[]>;
 };
 
 export function FeatureInterestUserList({
@@ -27,15 +28,32 @@ export function FeatureInterestUserList({
   limit = 100,
   offset = 0,
   onOffsetChange,
+  onExportUsers,
 }: FeatureInterestUserListProps) {
   const [showQueries, setShowQueries] = useState(false);
+  const [isExporting, setIsExporting] = useState(false);
   const hasPreviousPage = offset > 0;
   const hasNextPage = offset + limit < totalCount;
 
-  const downloadCSV = useCallback(() => {
+  const downloadCSV = useCallback(async () => {
+    if (isExporting) return;
+
+    let exportUsers = users;
+    if (onExportUsers) {
+      setIsExporting(true);
+      try {
+        exportUsers = await onExportUsers();
+      } catch (error) {
+        console.error('Failed to export feature signups:', error);
+        return;
+      } finally {
+        setIsExporting(false);
+      }
+    }
+
     const header = ['Email', 'Name', 'Company', 'Role', 'Signed Up'];
 
-    const rows = users.map(user => [
+    const rows = exportUsers.map(user => [
       user.email,
       user.name || '',
       user.company || '',
@@ -48,7 +66,7 @@ export function FeatureInterestUserList({
       .join('\n');
 
     downloadCsv(csvContent, `${feature.toLowerCase().replace(/\s+/g, '-')}-signups.csv`);
-  }, [users, feature]);
+  }, [users, feature, onExportUsers, isExporting]);
 
   return (
     <Card>
@@ -61,14 +79,15 @@ export function FeatureInterestUserList({
             </p>
           </div>
           <div className="flex items-center gap-2">
-            {users.length > 0 && (
+            {(users.length > 0 || totalCount > 0) && (
               <button
-                onClick={downloadCSV}
-                className="hover:bg-muted flex items-center gap-1 rounded-md px-3 py-1.5 text-sm transition-colors"
-                title="Download as CSV"
+                onClick={() => void downloadCSV()}
+                disabled={isExporting}
+                className="hover:bg-muted flex items-center gap-1 rounded-md px-3 py-1.5 text-sm transition-colors disabled:cursor-not-allowed disabled:opacity-50"
+                title={onExportUsers ? 'Download all matching signups as CSV' : 'Download as CSV'}
               >
                 <Download className="h-4 w-4" />
-                <span>CSV</span>
+                <span>{isExporting ? 'Exporting...' : 'CSV'}</span>
               </button>
             )}
             {(usersQuery || countQuery) && (

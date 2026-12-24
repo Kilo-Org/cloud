@@ -375,6 +375,33 @@ describe('Device Auth', () => {
         }
       });
 
+      test('SSO enforced by a legacy Unicode domain row after approval leaves redemption denied', async () => {
+        const domain = 'münchen-device-test.de';
+        const created = await initiate();
+        await db
+          .update(kilocode_users)
+          .set({ google_user_email: `redeem@${domain}` })
+          .where(eq(kilocode_users.id, testUserId));
+        await approveDeviceAuthRequest(created.userCode, testUserId);
+        const [organization] = await db
+          .insert(organizations)
+          .values({ name: 'Legacy Unicode SSO redemption' })
+          .returning({ id: organizations.id });
+        await db.insert(organization_sso_domains).values({
+          organization_id: organization.id,
+          domain,
+          created_at: new Date(Date.now() + 60_000).toISOString(),
+        });
+        try {
+          await expect(pollDeviceAuthRequest(created.code)).resolves.toMatchObject({
+            status: 'denied',
+            userId: testUserId,
+          });
+        } finally {
+          await db.delete(organizations).where(eq(organizations.id, organization.id));
+        }
+      });
+
       test('stores only the poll digest and lets the same client poll through approval', async () => {
         const request = await initiate();
         const digest = crypto.createHash('sha256').update(request.code).digest('hex');

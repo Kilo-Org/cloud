@@ -18,7 +18,12 @@ function splitAtLastAt(email: string): { local: string; domain: string } | null 
  */
 export function getLowerDomainFromEmail(email: string): string | null {
   const split = splitAtLastAt(email);
-  return split?.domain.toLowerCase() || null;
+  return (
+    split?.domain
+      .split(/[.\u3002\uFF0E\uFF61]/u)
+      .map(label => label.toLowerCase())
+      .join('.') || null
+  );
 }
 
 /**

@@ -7,6 +7,8 @@ import {
   isValidDomain,
   normalizeSsoDomain,
   ssoDomainLookupSpellings,
+  ssoDomainLookupTerms,
+  ssoDomainNormalizedMatchForms,
 } from './sso-domain';
 
 describe('normalizeSsoDomain', () => {
@@ -25,6 +27,30 @@ describe('normalizeSsoDomain', () => {
 
     for (const input of ['example.рф', 'EXAMPLE.РФ', 'example.xn--p1ai', 'EXAMPLE.XN--P1AI']) {
       expect(normalizeSsoDomain(input), input).toBe('example.xn--p1ai');
+    }
+  });
+
+  it('keeps Greek final-sigma and medial-sigma spellings distinct while folding case', () => {
+    for (const input of ['example.οΣ', 'example.ος', 'example.ΟΣ', 'example.xn--0xag']) {
+      expect(normalizeSsoDomain(input), input).toBe('example.xn--0xag');
+    }
+    for (const input of ['example.οσ', 'example.xn--0xai']) {
+      expect(normalizeSsoDomain(input), input).toBe('example.xn--0xai');
+    }
+    for (const input of ['ΑΣ.gr', 'ας.gr']) {
+      expect(normalizeSsoDomain(input), input).toBe('xn--mxa8a.gr');
+    }
+    expect(normalizeSsoDomain('ασ.gr')).toBe('xn--mxa0b.gr');
+
+    for (const input of ['σοφός.gr', 'ΣΟΦΌΣ.gr', 'xn--0xagbn4a.gr']) {
+      expect(normalizeSsoDomain(input), input).toBe('xn--0xagbn4a.gr');
+    }
+    expect(normalizeSsoDomain('σοφόσ.gr')).toBe('xn--0xahbl4a.gr');
+  });
+
+  it('canonicalizes decomposed A-labels to their composed A-label', () => {
+    for (const input of ['xn--acme-vvc.com', 'a\u0301cme.com', 'ácme.com']) {
+      expect(normalizeSsoDomain(input), input).toBe('xn--cme-dla.com');
     }
   });
 
@@ -96,15 +122,72 @@ describe('normalizeSsoDomain', () => {
       'xn--mnchen-3ya.de',
       'XN--MNCHEN-3YA.DE',
     ]) {
-      expect(ssoDomainLookupSpellings(input).sort(), input).toEqual(
-        ['münchen.de', 'xn--mnchen-3ya.de'].sort()
+      expect(ssoDomainLookupSpellings(input), input).toEqual(
+        expect.arrayContaining([
+          'münchen.de',
+          'mu\u0308nchen.de',
+          'xn--mnchen-3ya.de',
+          'xn--munchen-gie.de',
+        ])
       );
     }
     expect(ssoDomainLookupSpellings('example.рф').sort()).toEqual(
       ['example.рф', 'example.xn--p1ai'].sort()
     );
+    expect(ssoDomainLookupSpellings('example.οσ')).toEqual(
+      expect.arrayContaining(['example.οσ', 'example.xn--0xai'])
+    );
+    expect(ssoDomainLookupSpellings('example.xn--0xai')).toEqual(
+      expect.arrayContaining(['example.οσ', 'example.xn--0xai'])
+    );
+    expect(ssoDomainLookupSpellings('example.xn--0xag')).toEqual(
+      expect.arrayContaining(['example.ος', 'example.xn--0xag'])
+    );
+    expect(ssoDomainLookupSpellings('σοφός.gr')).toEqual(
+      expect.arrayContaining(['σοφός.gr', 'xn--0xagbn4a.gr', 'σοφόσ.gr', 'xn--0xahbl4a.gr'])
+    );
+    expect(ssoDomainLookupSpellings('xn--cme-dla.com')).toEqual(
+      expect.arrayContaining(['xn--cme-dla.com', 'xn--acme-vvc.com', 'a\u0301cme.com', 'ácme.com'])
+    );
     expect(ssoDomainLookupSpellings('example.com')).toEqual(['example.com']);
     expect(canonicalStoredSsoDomainKey('münchen.de')).toBe('xn--mnchen-3ya.de');
+  });
+
+  it('derives normalized match forms for legacy compatibility and decomposed rows', () => {
+    expect(ssoDomainNormalizedMatchForms('acme.com')).toEqual(['acme.com']);
+    expect(ssoDomainNormalizedMatchForms('münchen.de')).toEqual(
+      expect.arrayContaining(['münchen.de', 'xn--mnchen-3ya.de'])
+    );
+    expect(ssoDomainNormalizedMatchForms('example.xn--0xag')).toEqual(
+      expect.arrayContaining(['example.ος', 'example.xn--0xag'])
+    );
+  });
+
+  it('builds lookup terms that cover legacy compatibility and decomposed spellings', () => {
+    const ascii = ssoDomainLookupTerms(['acme.com']);
+    expect(ascii).toEqual({
+      spellings: ['acme.com'],
+      normalizedForms: ['acme.com'],
+    });
+
+    const compatibility = ssoDomainLookupTerms(['ａｃｍｅ.com']);
+    expect(compatibility.spellings).toEqual(expect.arrayContaining(['acme.com', 'ａｃｍｅ.com']));
+    expect(compatibility.normalizedForms).toEqual(['acme.com']);
+
+    const internationalized = ssoDomainLookupTerms(['münchen.de']);
+    expect(internationalized.spellings).toEqual(
+      expect.arrayContaining(['xn--mnchen-3ya.de', 'münchen.de', 'mu\u0308nchen.de'])
+    );
+    expect(internationalized.normalizedForms).toEqual(
+      expect.arrayContaining(['xn--mnchen-3ya.de', 'münchen.de'])
+    );
+
+    // An A-label whose decoded label carries combining marks fails the legacy
+    // Unicode pattern, yet its composed spelling is still a possible stored row.
+    const marked = ssoDomainLookupSpellings('xn--acme-vvc.com');
+    expect(marked).toEqual(
+      expect.arrayContaining(['xn--acme-vvc.com', 'a\u0301cme.com', 'ácme.com', 'xn--cme-dla.com'])
+    );
   });
 
   it('canonicalizes through OrganizationSSODomainSchema', () => {

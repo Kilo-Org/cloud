@@ -6,7 +6,10 @@ import {
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import { TRPCError } from '@trpc/server';
-import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
+import {
+  admitsInteractiveOrganizationCredential,
+  ssoDomainStoredMatchKey,
+} from '@kilocode/worker-utils/organization-sso';
 import { and, eq, inArray, isNull, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 
@@ -24,7 +27,7 @@ import {
 } from '@kilocode/app-shared/organizations/sso-policy';
 import {
   normalizeSsoDomain,
-  ssoDomainLookupSpellings,
+  ssoDomainLookupTerms,
 } from '@kilocode/app-shared/organizations/sso-domain';
 import {
   db,
@@ -33,6 +36,7 @@ import {
 } from '@kilocode/web-shared/lib/drizzle';
 
 export * from '@kilocode/app-shared/organizations/sso-policy';
+export { ssoDomainStoredMatchKey };
 
 /** ASCII-only normalized domains whose PostgreSQL `lower()` matches JavaScript `toLowerCase()`. */
 export const ASCII_SSO_DOMAIN = /^[a-z0-9.-]+$/;
@@ -77,20 +81,31 @@ function domainClaimProjection() {
   };
 }
 
-function liveDomainClaimPredicate(domains: readonly string[]) {
-  const spellings = new Set<string>();
-  for (const domain of domains) {
-    const forms = ssoDomainLookupSpellings(domain);
-    if (forms.length === 0) spellings.add(domain);
-    for (const form of forms) spellings.add(form);
+/**
+ * Matches live claim rows for any spelling of the requested domains: the
+ * canonical and legacy spellings directly, and stored rows whose indexed match
+ * key equals an equivalent textual form (compatibility letters, ligatures,
+ * decomposed input, and legacy non-ASCII case). Both branches are backed by
+ * indexes so ordinary domain lookups stay index scans.
+ */
+export function ssoDomainClaimPredicate(domains: readonly string[]): SQL | undefined {
+  const { spellings, normalizedForms } = ssoDomainLookupTerms(domains);
+  const conditions: SQL[] = [];
+  if (spellings.length > 0) {
+    conditions.push(inArray(organization_sso_domains.domain, spellings));
   }
-  return and(
-    inArray(organization_sso_domains.domain, [...spellings]),
-    isNull(organizations.deleted_at)
-  );
+  if (normalizedForms.length > 0) {
+    conditions.push(
+      inArray(ssoDomainStoredMatchKey(organization_sso_domains.domain), normalizedForms)
+    );
+  }
+  const match = conditions.length === 0 ? sql`false` : or(...conditions);
+  return and(match, isNull(organizations.deleted_at));
 }
 
-function claimDomainKey(claim: Pick<SsoAuthorityRow, 'domain' | 'matchedDomain'>): string {
+const liveDomainClaimPredicate = ssoDomainClaimPredicate;
+
+export function claimDomainKey(claim: Pick<SsoAuthorityRow, 'domain' | 'matchedDomain'>): string {
   return normalizeSsoDomain(claim.domain) ?? claim.matchedDomain;
 }
 
@@ -303,14 +318,13 @@ function organizationDomains(organizationId: SQLWrapper) {
 
 /**
  * The live authorities of every domain claimed by the organization or its direct
- * parent, aggregated in the same query as the organization row. The requested
- * domains drive the read and are matched against the stored unique `domain`
- * values directly (the table's normalized check guarantees they are already
- * lowercased), so the authority lookup uses `UQ_organization_sso_domains_domain`
- * and skips the authority table when the organization has no domains.
- * `loadOrganizationSsoInput` buckets on each authority's database-lowercased
- * domain and falls back to `loadLiveDomainAuthorities` when normalization changes
- * the stored value.
+ * parent, aggregated in the same query as the organization row. Requested
+ * domains match stored rows by value or by their indexed match key, so legacy
+ * compatibility spellings join the same authority set while the organization
+ * keeps its single-query read and skips the authority table when it has no
+ * domains. `loadOrganizationSsoInput` buckets on each authority's canonical
+ * spelling and falls back to `loadLiveDomainAuthorities` when a stored spelling
+ * needs the canonical multi-spelling lookup.
  */
 function organizationAuthorityRows(organizationId: SQLWrapper) {
   return sql<SsoAuthorityRow[]>`COALESCE((
@@ -331,7 +345,10 @@ function organizationAuthorityRows(organizationId: SQLWrapper) {
           WHERE requested_org.id = ${organizationId}
         )
     ) requested
-    INNER JOIN ${organization_sso_domains} claimed ON claimed.domain = requested.domain
+    INNER JOIN ${organization_sso_domains} claimed
+      ON claimed.domain = requested.domain
+      OR ${ssoDomainStoredMatchKey(sql.raw('claimed.domain'))}
+         = ${ssoDomainStoredMatchKey(sql.raw('requested.domain'))}
     INNER JOIN ${organizations} authority_org ON authority_org.id = claimed.organization_id
     WHERE authority_org.deleted_at IS NULL
   ), '[]'::jsonb)`;
@@ -349,10 +366,11 @@ function organizeOrganizationDomains(rows: readonly OrganizationDomainSource[]) 
       const domain = normalizeSsoDomain(rawDomain);
       if (!domain) continue;
       normalizedDomains.add(domain);
-      // The inline authority read matches stored domains exactly, while a stored
-      // value whose normalization changes it or an internationalized domain with
-      // legacy Unicode spellings needs the canonical multi-spelling lookup.
-      if (domain !== rawDomain || ssoDomainLookupSpellings(domain).length > 1) {
+      // The inline authority read matches stored domains by value or their
+      // indexed match key. A stored value whose canonical form differs from
+      // the raw row, or an A-label whose decoded U-label rows may carry legacy
+      // spellings, needs the canonical multi-spelling lookup.
+      if (domain !== rawDomain || domain.includes('xn--')) {
         edgeNormalizedDomains.add(domain);
       }
     }

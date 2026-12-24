@@ -39,6 +39,7 @@ import {
   CHILD_ORGANIZATION_ACCEPT_REQUIRES_PARENT_MEMBER,
   getOrganizationMembers,
   acceptOrganizationInvite,
+  hasPendingWorkosRestorationInvite,
   lockOrganizationMembershipMutation,
   ORGANIZATION_INVITATION_SSO_AUTHENTICATION_REQUIRED,
   mutateOrganizationSettings,
@@ -2659,6 +2660,49 @@ describe('Organizations', () => {
       );
       expect(invitation.authentication_requirement).toBe('workos');
       expect(invitation.sso_source_organization_id).toBe(organization.id);
+    });
+
+    test('requires direct SSO authentication for an internationalized domain invitation', async () => {
+      const owner = await insertTestUser();
+      const invitee = await insertTestUser({
+        google_user_email: 'member@münchen-invite-test.de',
+      });
+      const organization = await createOrganization('IDN SSO Org', owner.id);
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization.id,
+        domain: 'xn--mnchen-invite-test-m6b.de',
+      });
+
+      const invitation = await inviteUserToOrganization(
+        organization.id,
+        owner.id,
+        invitee.google_user_email,
+        'member'
+      );
+      expect(invitation.authentication_requirement).toBe('workos');
+      expect(invitation.sso_source_organization_id).toBe(organization.id);
+
+      await db.insert(organization_membership_removals).values({
+        organization_id: organization.id,
+        kilo_user_id: invitee.id,
+        removed_by: owner.id,
+        previous_role: 'member',
+        removed_at: new Date(Date.now() - 10000).toISOString(),
+      });
+      await expect(
+        hasPendingWorkosRestorationInvite(organization.id, {
+          id: invitee.id,
+          email: invitee.google_user_email,
+          normalizedEmail: invitee.normalized_email,
+        })
+      ).resolves.toBe(true);
+
+      const result = await acceptOrganizationInvite(invitee.id, invitation.token, {
+        provider: 'workos',
+        ssoSourceOrganizationId: organization.id,
+      });
+      expect(result.success).toBe(true);
+      expect(await isOrganizationMember(db, organization.id, invitee.id)).toBe(true);
     });
 
     test('a fresh direct SSO invitation restores a removed member', async () => {

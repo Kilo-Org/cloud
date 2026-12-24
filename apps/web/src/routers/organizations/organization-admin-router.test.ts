@@ -4,8 +4,10 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   admin_action_audit_logs,
   organization_audit_logs,
+  organization_sso_domains,
   organizations,
   credit_transactions,
+  user_auth_provider,
   organization_seats_purchases,
   organization_membership_removals,
   organization_memberships,
@@ -3906,6 +3908,84 @@ describe('organization admin router', () => {
           )
         );
       expect(tombstone).toBeUndefined();
+    });
+
+    it('allows adding a multi-domain SSO member when the WorkOS provider names another claimed domain', async () => {
+      const suffix = crypto.randomUUID();
+      const org = await createTestOrganization(`Admin Add Multi SSO ${suffix}`, adminUser.id, 0);
+      const userDomain = `member-${suffix}.first-sso.example.com`;
+      const providerDomain = `provider-${suffix}.second-sso.example.com`;
+      const member = await insertTestUser({
+        google_user_email: `person-${suffix}@${userDomain}`,
+      });
+      await db.insert(user_auth_provider).values({
+        kilo_user_id: member.id,
+        provider: 'workos',
+        provider_account_id: `workos-${suffix}`,
+        email: member.google_user_email,
+        avatar_url: '',
+        hosted_domain: providerDomain,
+      });
+      await db.insert(organization_sso_domains).values([
+        { organization_id: org.id, domain: userDomain },
+        { organization_id: org.id, domain: providerDomain },
+      ]);
+      const caller = await createSessionCallerForUser(adminUser.id);
+
+      await caller.organizations.admin.addMember({
+        organizationId: org.id,
+        userId: member.id,
+        role: 'member',
+      });
+
+      const [membership] = await db
+        .select({ role: organization_memberships.role })
+        .from(organization_memberships)
+        .where(
+          and(
+            eq(organization_memberships.organization_id, org.id),
+            eq(organization_memberships.kilo_user_id, member.id)
+          )
+        );
+      expect(membership?.role).toBe('member');
+    });
+
+    it('allows adding an internationalized-domain member when WorkOS reports the A-label', async () => {
+      const suffix = crypto.randomUUID();
+      const org = await createTestOrganization(`Admin Add IDN SSO ${suffix}`, adminUser.id, 0);
+      await db.insert(organization_sso_domains).values({
+        organization_id: org.id,
+        domain: 'xn--mnchen-addmember-test-8hc.de',
+      });
+      const member = await insertTestUser({
+        google_user_email: `member-${suffix}@münchen-addmember-test.de`,
+      });
+      await db.insert(user_auth_provider).values({
+        kilo_user_id: member.id,
+        provider: 'workos',
+        provider_account_id: `workos-idn-${suffix}`,
+        email: member.google_user_email,
+        avatar_url: '',
+        hosted_domain: 'xn--mnchen-addmember-test-8hc.de',
+      });
+      const caller = await createSessionCallerForUser(adminUser.id);
+
+      await caller.organizations.admin.addMember({
+        organizationId: org.id,
+        userId: member.id,
+        role: 'member',
+      });
+
+      const [membership] = await db
+        .select({ role: organization_memberships.role })
+        .from(organization_memberships)
+        .where(
+          and(
+            eq(organization_memberships.organization_id, org.id),
+            eq(organization_memberships.kilo_user_id, member.id)
+          )
+        );
+      expect(membership?.role).toBe('member');
     });
 
     it('rejects adding a parent member after the parent organization is deleted', async () => {

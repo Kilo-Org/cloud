@@ -16,7 +16,7 @@ import { GenerateLinkIntent } from '@workos-inc/node';
 import * as z from 'zod';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { organization_sso_domains, organizations } from '@kilocode/db/schema';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, inArray, isNull } from 'drizzle-orm';
 import {
   OrganizationSSODomainSchema,
   normalizeSsoDomain,
@@ -479,6 +479,11 @@ export const organizationSsoRouter = createTRPCRouter({
         const claimedDomainKeys = new Set(
           claimedDomains.map(claimed => normalizeSsoDomain(claimed) ?? claimed)
         );
+        const verifiedDomainKeys = new Set(
+          (provider?.verifiedDomains ?? []).map(
+            verified => normalizeSsoDomain(verified) ?? verified
+          )
+        );
         if (
           claimedDomains.length >= MAX_SSO_DOMAINS_PER_ORGANIZATION &&
           !claimedDomainKeys.has(domain)
@@ -493,8 +498,8 @@ export const organizationSsoRouter = createTRPCRouter({
         // organization's sign-in is one WorkOS must have verified.
         if (
           provider &&
-          ![...new Set([...claimedDomains, domain])].every(claimed =>
-            provider.verifiedDomains.includes(claimed)
+          ![...new Set([...claimedDomainKeys, domain])].every(claimed =>
+            verifiedDomainKeys.has(claimed)
           )
         ) {
           throw new TRPCError({
@@ -595,13 +600,18 @@ export const organizationSsoRouter = createTRPCRouter({
         await lockSsoDomainAuthorities(tx, [domain]);
         const claimedDomains = await readSsoDomains(tx, organizationId);
         const requestedDomainKey = normalizeSsoDomain(domain);
-        const storedDomain = claimedDomains.find(
-          claimed =>
-            claimed === domain ||
-            (requestedDomainKey !== null && normalizeSsoDomain(claimed) === requestedDomainKey)
-        );
-        const remainingDomains = claimedDomains.filter(claimed => claimed !== storedDomain);
-        if (storedDomain !== undefined && remainingDomains.length > 0) {
+        const matchesRequested = (claimed: string) =>
+          claimed === domain ||
+          (requestedDomainKey !== null && normalizeSsoDomain(claimed) === requestedDomainKey);
+        const storedDomains = claimedDomains.filter(matchesRequested);
+        const remainingDomains = [
+          ...new Set(
+            claimedDomains
+              .filter(claimed => !matchesRequested(claimed))
+              .map(claimed => normalizeSsoDomain(claimed) ?? claimed)
+          ),
+        ];
+        if (storedDomains.length > 0 && remainingDomains.length > 0) {
           const ineligible = await findIneligibleHumanMembersForSsoDomains(tx, {
             organizationId,
             allowedDomains: remainingDomains,
@@ -614,28 +624,33 @@ export const organizationSsoRouter = createTRPCRouter({
             });
           }
         }
-        const removed = await tx
-          .delete(organization_sso_domains)
-          .where(
-            and(
-              eq(organization_sso_domains.organization_id, organizationId),
-              eq(organization_sso_domains.domain, storedDomain ?? domain)
-            )
-          )
-          .returning({ domain: organization_sso_domains.domain });
+        const removed =
+          storedDomains.length === 0
+            ? []
+            : await tx
+                .delete(organization_sso_domains)
+                .where(
+                  and(
+                    eq(organization_sso_domains.organization_id, organizationId),
+                    inArray(organization_sso_domains.domain, storedDomains)
+                  )
+                )
+                .returning({ domain: organization_sso_domains.domain });
         if (removed.length === 0) return;
 
         await advanceOrganizationAuthorityVersion(tx, organizationId);
-        await createAuditLog({
-          action: 'organization.sso.remove_domain',
-          actor_email: opts.ctx.user.google_user_email,
-          actor_id: opts.ctx.user.id,
-          actor_name: opts.ctx.user.google_user_name,
-          details: { id: 'sso.domainRemoved', domain },
-          message: `Removed SSO domain ${domain}`,
-          organization_id: organizationId,
-          tx,
-        });
+        for (const stored of removed) {
+          await createAuditLog({
+            action: 'organization.sso.remove_domain',
+            actor_email: opts.ctx.user.google_user_email,
+            actor_id: opts.ctx.user.id,
+            actor_name: opts.ctx.user.google_user_name,
+            details: { id: 'sso.domainRemoved', domain: stored.domain },
+            message: `Removed SSO domain ${stored.domain}`,
+            organization_id: organizationId,
+            tx,
+          });
+        }
       };
 
       await withWebAuthorityWriter(apply);

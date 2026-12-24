@@ -3942,6 +3942,13 @@
       "when": 1798126205006,
       "tag": "0562_usage_v2_organization_index",
       "breakpoints": true
+    },
+    {
+      "idx": 563,
+      "version": "7",
+      "when": 1798137062528,
+      "tag": "0563_organization_sso_domains_match_key_index",
+      "breakpoints": true
     }
   ]
 }

@@ -124,4 +124,32 @@ describe('Worker SSO status parity with the web policy read', () => {
     const policy = await expectParity(organization.id);
     expect(policy.status).toBe('misconfigured');
   });
+
+  test('agrees on a legacy compatibility spelling', async () => {
+    const organization = await createOrganization({ name: 'Parity Compatibility Domain' }, [
+      'ｐａｒｉｔｙ-ｌｅｇａｃｙ.com',
+    ]);
+    const policy = await expectParity(organization.id);
+    expect(policy).toEqual({
+      status: 'required',
+      organizationId: organization.id,
+      source: 'self',
+      sourceOrganizationId: organization.id,
+      domains: ['parity-legacy.com'],
+    });
+  });
+
+  test('agrees on a decomposed internationalized spelling', async () => {
+    const organization = await createOrganization({ name: 'Parity Decomposed Domain' }, [
+      'mu\u0308nchen-parity.de',
+    ]);
+    const policy = await expectParity(organization.id);
+    expect(policy).toEqual({
+      status: 'required',
+      organizationId: organization.id,
+      source: 'self',
+      sourceOrganizationId: organization.id,
+      domains: ['xn--mnchen-parity-wob.de'],
+    });
+  });
 });

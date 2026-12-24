@@ -22,6 +22,7 @@ import {
   ASCII_SSO_DOMAIN,
   domainAuthorityFromClaims,
   resolveSsoAuthorityForDomain,
+  ssoDomainStoredMatchKey,
   type SsoAuthorityRow,
   type SsoDomainAuthority,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
@@ -158,7 +159,10 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
           FROM ${organization_sso_domains}
           INNER JOIN ${organizations}
             ON ${organizations.id} = ${organization_sso_domains.organization_id}
-          WHERE ${organization_sso_domains.domain} = (${ownerDomainSql})
+          WHERE (
+            ${organization_sso_domains.domain} = (${ownerDomainSql})
+            OR ${ssoDomainStoredMatchKey(organization_sso_domains.domain)} = (${ownerDomainSql})
+          )
             AND (${ownerDomainSql}) ~ '^[a-z0-9.-]+$'
             AND ${organizations.deleted_at} IS NULL
         ) AS ssoClaims ON true`
@@ -185,7 +189,10 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
         ssoDomainLookupSpellings(normalizedDomain).length === 1
           ? domainAuthorityFromClaims(
               normalizedDomain,
-              (owner.sso_claims ?? []).filter(claim => claim.matchedDomain === normalizedDomain)
+              (owner.sso_claims ?? []).filter(
+                claim =>
+                  (normalizeSsoDomain(claim.domain) ?? claim.matchedDomain) === normalizedDomain
+              )
             ).status === 'required'
           : await ssoRequiredForEmail(owner.google_user_email);
       if (ssoRequired) return { outcome: 'sso_required' };
@@ -261,6 +268,7 @@ export async function deliverSnapshot(
     normalizedDomain !== null &&
     normalizedDomain === domain &&
     ASCII_SSO_DOMAIN.test(normalizedDomain) &&
+    !normalizedDomain.includes('xn--') &&
     ssoDomainLookupSpellings(normalizedDomain).length === 1
       ? normalizedDomain
       : null;
@@ -329,7 +337,10 @@ export async function deliverSnapshot(
                 FROM ${organization_sso_domains}
                 INNER JOIN ${organizations}
                   ON ${organizations.id} = ${organization_sso_domains.organization_id}
-                WHERE ${organization_sso_domains.domain} = ${inlineSsoDomain}
+                WHERE (
+                  ${organization_sso_domains.domain} = ${inlineSsoDomain}
+                  OR ${ssoDomainStoredMatchKey(organization_sso_domains.domain)} = ${inlineSsoDomain}
+                )
                   AND ${organizations.deleted_at} IS NULL
               )`
         } AS sso_claims
@@ -366,7 +377,9 @@ export async function deliverSnapshot(
       inlineSsoDomain !== null
         ? domainAuthorityFromClaims(
             inlineSsoDomain,
-            (row.sso_claims ?? []).filter(claim => claim.matchedDomain === inlineSsoDomain)
+            (row.sso_claims ?? []).filter(
+              claim => (normalizeSsoDomain(claim.domain) ?? claim.matchedDomain) === inlineSsoDomain
+            )
           )
         : await resolveSsoAuthorityForDomain(domain, txForFallback);
     if (snapshot.sso_authority === null)

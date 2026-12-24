@@ -13,6 +13,7 @@ describe('getLowerDomainFromEmail', () => {
     ['A@Example.COM', 'example.com'],
     ['a@b@c.com', 'c.com'],
     ['user@gmail.com', 'gmail.com'],
+    ['user@ΑΣ.gr', 'ας.gr'],
   ])('%j -> %j', (email, expected) => {
     expect(getLowerDomainFromEmail(email)).toBe(expected);
   });

@@ -1699,6 +1699,42 @@ describe('upsertDirectoryUser', () => {
     expect(verifiedDomains.listVerifiedDomains).toHaveBeenCalledWith(workOSOrganizationId);
   });
 
+  test('creates a user at an internationalized SSO domain', async () => {
+    const domain = 'münchen-scim-test.de';
+    await seedOrganizationWithDomain(domain);
+    const internationalEmail = `scim-${suffix}@${domain}`;
+
+    const created = await upsertDirectoryUser(externalId, {
+      directoryId,
+      email: internationalEmail,
+      firstName: 'Bob',
+      lastName: 'Bobert',
+    });
+    createdUserIds.push(created.id);
+
+    const [row] = await db.select().from(kilocode_users).where(eq(kilocode_users.id, created.id));
+    expect(row.external_id).toBe(externalId);
+    expect(row.google_user_email).toBe(internationalEmail);
+  });
+
+  test('creates a user at an internationalized verified domain', async () => {
+    await seedOrganizationWithDomain(`primary-${suffix}.test`);
+    verifiedDomains.listVerifiedDomains.mockResolvedValueOnce(['xn--mnchen-scim-verified-pec.de']);
+    const internationalEmail = `scim-${suffix}@münchen-scim-verified.de`;
+
+    const created = await upsertDirectoryUser(externalId, {
+      directoryId,
+      email: internationalEmail,
+      firstName: 'Bob',
+      lastName: 'Bobert',
+    });
+    createdUserIds.push(created.id);
+
+    const [row] = await db.select().from(kilocode_users).where(eq(kilocode_users.id, created.id));
+    expect(row.external_id).toBe(externalId);
+    expect(row.google_user_email).toBe(internationalEmail);
+  });
+
   test('creates a user at a verified domain when the organization has no SSO domain', async () => {
     // No SSO domains, so the Effective SSO policy is `not_required`.
     // Verification is itself the proof of ownership and does not depend on

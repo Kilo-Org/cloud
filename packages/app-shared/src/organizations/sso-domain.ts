@@ -19,6 +19,9 @@ const CANONICAL_SSO_DOMAIN_REGEX =
 // whitespace, controls) is rejected before conversion.
 const RAW_SSO_DOMAIN_CHARACTERS = /^[\p{L}\p{M}\p{N}.\-\u3002\uFF0E\uFF61]+$/u;
 
+const SSO_LABEL_SEPARATOR = /[.\u3002\uFF0E\uFF61]/u;
+const TRAILING_SSO_LABEL_SEPARATOR = /[.\u3002\uFF0E\uFF61]$/u;
+
 /**
  * Validates that a string looks like a valid domain.
  * Accepts ASCII, unicode (IDN), and punycode domains.
@@ -27,6 +30,19 @@ export function isValidDomain(domain: string): boolean {
   if (domain.length > 253) return false;
   if (!DOMAIN_REGEX.test(domain)) return false;
   return domain.split('.').every(label => label.length <= 63);
+}
+
+/**
+ * Lowercases each domain label independently. Lowercasing the whole string
+ * lets characters after a label separator change the casing of a letter at
+ * the end of an earlier label (Greek final sigma), which makes a domain's
+ * casing depend on the rest of the address.
+ */
+export function lowercaseSsoDomainLabels(domain: string): string {
+  return domain
+    .split(SSO_LABEL_SEPARATOR)
+    .map(label => label.toLowerCase())
+    .join('.');
 }
 
 /**
@@ -48,18 +64,38 @@ export function normalizeSsoDomain(domain: string): string | null {
   if (!RAW_SSO_DOMAIN_CHARACTERS.test(trimmed)) return null;
   // Reject a trailing label separator (including after IDNA mapping); a bare
   // domain never ends with a dot.
-  if (/[.\u3002\uFF0E\uFF61]$/.test(trimmed)) return null;
+  if (TRAILING_SSO_LABEL_SEPARATOR.test(trimmed)) return null;
 
+  // Lowercase each label before UTS #46 conversion so case variants share one
+  // canonical A-label while valid Greek final-sigma spellings stay distinct
+  // from medial sigma, matching IDNA2008 non-transitional processing.
+  const lowered = lowercaseSsoDomainLabels(trimmed);
   let hostname: string;
   try {
-    hostname = new URL(`http://${trimmed}`).hostname;
+    hostname = new URL(`http://${lowered}`).hostname;
   } catch {
     return null;
   }
 
-  const normalized = hostname.toLowerCase();
+  let normalized = hostname.toLowerCase();
   if (normalized.length > 253) return null;
   if (!CANONICAL_SSO_DOMAIN_REGEX.test(normalized)) return null;
+  if (normalized.includes('xn--')) {
+    const decoded = decodePunycodeDomain(normalized);
+    if (decoded !== null) {
+      try {
+        const canonical = new URL(
+          `http://${lowercaseSsoDomainLabels(decoded.normalize('NFD'))}`
+        ).hostname.toLowerCase();
+        if (canonical.length <= 253 && CANONICAL_SSO_DOMAIN_REGEX.test(canonical)) {
+          normalized = canonical;
+        }
+      } catch {
+        // Keep a syntactically valid A-label whose decoded form is not a
+        // valid hostname (for example a syntax-only punycode label).
+      }
+    }
+  }
   return normalized;
 }
 
@@ -77,6 +113,10 @@ function decodePunycodeDigit(code: number): number | null {
   if (code >= 0x41 && code <= 0x5a) return code - 65;
   if (code >= 0x61 && code <= 0x7a) return code - 97;
   return null;
+}
+
+function encodePunycodeDigit(digit: number): string {
+  return digit < 26 ? String.fromCharCode(0x61 + digit) : String.fromCharCode(0x30 + digit - 26);
 }
 
 function adaptPunycodeBias(delta: number, numPoints: number, firstTime: boolean): number {
@@ -139,6 +179,60 @@ function decodePunycodeLabel(label: string): string | null {
   }
 }
 
+function encodePunycodeLabel(label: string): string | null {
+  const codepoints: number[] = [];
+  for (const character of label) {
+    const codepoint = character.codePointAt(0);
+    if (codepoint === undefined) return null;
+    codepoints.push(codepoint);
+  }
+  if (codepoints.every(codepoint => codepoint < 0x80)) return label;
+
+  const basic = codepoints.filter(codepoint => codepoint < 0x80);
+  let output = basic.map(codepoint => String.fromCharCode(codepoint)).join('');
+  if (basic.length > 0) output += '-';
+
+  let handled = basic.length;
+  let n = PUNYCODE_INITIAL_N;
+  let delta = 0;
+  let bias = PUNYCODE_INITIAL_BIAS;
+  while (handled < codepoints.length) {
+    let next = Number.MAX_SAFE_INTEGER;
+    for (const codepoint of codepoints) {
+      if (codepoint >= n && codepoint < next) next = codepoint;
+    }
+    if (next === Number.MAX_SAFE_INTEGER) return null;
+    if (next - n > Math.floor((PUNYCODE_MAX_INT - delta) / (handled + 1))) return null;
+    delta += (next - n) * (handled + 1);
+    n = next;
+
+    for (const codepoint of codepoints) {
+      if (codepoint < n) {
+        delta += 1;
+        if (delta > PUNYCODE_MAX_INT) return null;
+        continue;
+      }
+      if (codepoint !== n) continue;
+      let q = delta;
+      for (let k = PUNYCODE_BASE; ; k += PUNYCODE_BASE) {
+        const t = k <= bias ? PUNYCODE_TMIN : k >= bias + PUNYCODE_TMAX ? PUNYCODE_TMAX : k - bias;
+        if (q < t) break;
+        output += encodePunycodeDigit(t + ((q - t) % (PUNYCODE_BASE - t)));
+        q = Math.floor((q - t) / (PUNYCODE_BASE - t));
+      }
+      output += encodePunycodeDigit(q);
+      bias = adaptPunycodeBias(delta, handled + 1, handled === basic.length);
+      delta = 0;
+      handled += 1;
+    }
+    delta += 1;
+    n += 1;
+  }
+
+  const encoded = `xn--${output}`;
+  return encoded.length <= 63 ? encoded : null;
+}
+
 function decodePunycodeDomain(domain: string): string | null {
   const labels: string[] = [];
   for (const label of domain.split('.')) {
@@ -163,24 +257,157 @@ function legacyNormalizeSsoDomain(domain: string): string | null {
   return isValidDomain(normalized) ? normalized : null;
 }
 
+function rawAsciiHostname(value: string): string | null {
+  try {
+    return new URL(`http://${value}`).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+function addLegacySpellingForms(forms: Set<string>, value: string): void {
+  const lowered = value.trim().toLowerCase();
+  if (lowered.length === 0) return;
+  for (const base of new Set([lowered, lowercaseSsoDomainLabels(lowered)])) {
+    forms.add(base);
+    const ascii = rawAsciiHostname(base);
+    if (ascii !== null) forms.add(ascii);
+
+    const decomposed = base.normalize('NFD');
+    if (decomposed !== base) {
+      forms.add(decomposed);
+      const decomposedAscii = rawAsciiHostname(decomposed);
+      if (decomposedAscii !== null) forms.add(decomposedAscii);
+    }
+    const composed = base.normalize('NFC');
+    if (composed !== base) {
+      forms.add(composed);
+      const composedAscii = rawAsciiHostname(composed);
+      if (composedAscii !== null) forms.add(composedAscii);
+    }
+
+    // The legacy whole-domain lowercasing mapped uppercase Greek sigma to
+    // medial sigma in labels followed by a separator; keep those rows
+    // reachable from the canonical final-sigma spelling.
+    const labels = base.split('.');
+    if (labels.length > 1 && labels.some(label => label.includes('\u03c2'))) {
+      const medial = labels
+        .map((label, index) =>
+          index === labels.length - 1 ? label : label.replaceAll('\u03c2', '\u03c3')
+        )
+        .join('.');
+      if (medial !== base) {
+        forms.add(medial);
+        const medialAscii = rawAsciiHostname(medial);
+        if (medialAscii !== null) forms.add(medialAscii);
+      }
+    }
+  }
+}
+
+/**
+ * Adds A-label spellings that encode decomposed (NFD) labels. Before canonical
+ * Punycode normalization a stored row could carry such an A-label, while the
+ * canonical A-label encodes the composed labels.
+ */
+function addDecomposedALabelSpellings(forms: Set<string>, canonical: string): void {
+  const labelChoices = canonical.split('.').map(label => {
+    if (!label.startsWith('xn--')) return [label];
+    const decoded = decodePunycodeLabel(label);
+    if (decoded === null) return [label];
+    const decomposed = decoded.normalize('NFD');
+    if (decomposed === decoded) return [label];
+    const alternative = encodePunycodeLabel(decomposed);
+    return alternative !== null && alternative !== label ? [label, alternative] : [label];
+  });
+  const varyingLabels = labelChoices.filter(choices => choices.length > 1).length;
+  if (varyingLabels === 0) return;
+  if (varyingLabels > 8) {
+    for (const [index, choices] of labelChoices.entries()) {
+      if (choices.length < 2 || choices[1] === undefined) continue;
+      const variant = [...labelChoices.map(choice => choice[0])];
+      variant[index] = choices[1];
+      forms.add(variant.join('.'));
+    }
+    return;
+  }
+  let combinations = [''];
+  for (const choices of labelChoices) {
+    const next: string[] = [];
+    for (const prefix of combinations) {
+      for (const choice of choices) {
+        next.push(prefix.length === 0 ? choice : `${prefix}.${choice}`);
+      }
+    }
+    combinations = next;
+  }
+  for (const combination of combinations) forms.add(combination);
+}
+
 /**
  * Every stored spelling that can represent `domain`: the canonical A-label,
  * the legacy lowercased input form, and the legacy lowercased U-label decoded
- * from the canonical A-label. Authority reads query and bucket all of them so
- * rows stored before Punycode canonicalization keep enforcing their domain.
+ * from the canonical A-label (including its composed/decomposed, legacy case
+ * and Greek sigma variants, and decomposed A-label spellings). Authority
+ * reads query and bucket all of them so rows stored before Punycode
+ * canonicalization keep enforcing their domain.
  */
 export function ssoDomainLookupSpellings(domain: string): string[] {
   const canonical = normalizeSsoDomain(domain);
   if (canonical === null) return [];
   const spellings = new Set<string>([canonical]);
+  addLegacySpellingForms(spellings, domain);
   const legacy = legacyNormalizeSsoDomain(domain);
   if (legacy !== null) spellings.add(legacy);
+  addDecomposedALabelSpellings(spellings, canonical);
   const decoded = decodePunycodeDomain(canonical);
   if (decoded !== null) {
+    addLegacySpellingForms(spellings, decoded);
     const legacyDecoded = legacyNormalizeSsoDomain(decoded);
     if (legacyDecoded !== null) spellings.add(legacyDecoded);
   }
   return [...spellings];
+}
+
+/**
+ * Text forms compared against the stored-domain match key used by authority
+ * queries. Compatibility spellings (fullwidth letters, ligatures, ...) and
+ * decomposed input are normalized to NFKC; non-ASCII stored rows are also
+ * lowercased with Unicode rules, while purely ASCII stored rows keep their
+ * case so the unique index can answer them directly.
+ */
+export function ssoDomainNormalizedMatchForms(domain: string): string[] {
+  const forms = new Set<string>();
+  for (const spelling of ssoDomainLookupSpellings(domain)) {
+    const normalized = spelling.normalize('NFKC').toLowerCase();
+    if (normalized.length > 0) forms.add(normalized);
+  }
+  return [...forms];
+}
+
+/** Query terms shared by the Web and Worker authority reads for one domain set. */
+export type SsoDomainLookupTerms = {
+  /** Exact stored spellings for equality lookups. */
+  spellings: string[];
+  /** Forms compared against the stored-domain match key expression. */
+  normalizedForms: string[];
+};
+
+export function ssoDomainLookupTerms(domains: readonly string[]): SsoDomainLookupTerms {
+  const spellings = new Set<string>();
+  const normalizedForms = new Set<string>();
+  for (const domain of domains) {
+    const forms = ssoDomainLookupSpellings(domain);
+    if (forms.length === 0) spellings.add(domain);
+    for (const form of forms) spellings.add(form);
+    for (const form of ssoDomainNormalizedMatchForms(domain)) {
+      normalizedForms.add(form);
+    }
+  }
+  return {
+    spellings: [...spellings],
+    normalizedForms: [...normalizedForms],
+  };
 }
 
 /** Canonical key for a stored domain, falling back to the stored value when invalid. */

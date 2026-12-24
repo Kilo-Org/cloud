@@ -12,6 +12,7 @@ import {
   type UtsSsoResolveRequest,
   type UtsSsoResolveResponse,
 } from '@kilocode/uts-contracts';
+import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   resolveOrganizationSsoSnapshot,
@@ -141,8 +142,16 @@ async function answerSnapshot(
     if (live.status === 'too_many_connections') return misconfigured('multiple_connections');
     // A policy domain the provider has not verified would route its sign-ins to a connection that
     // does not serve them.
-    if (!snapshot.policyDomains.every(domain => live.authority.verifiedDomains.includes(domain)))
+    const verifiedDomainKeys = new Set(
+      live.authority.verifiedDomains.map(domain => normalizeSsoDomain(domain) ?? domain)
+    );
+    if (
+      !snapshot.policyDomains.every(domain =>
+        verifiedDomainKeys.has(normalizeSsoDomain(domain) ?? domain)
+      )
+    ) {
       return misconfigured('domain_not_workos_verified');
+    }
     return authority({
       appOrganizationId: snapshot.sourceOrganizationId,
       orgName: snapshot.orgName,

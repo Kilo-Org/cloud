@@ -107,7 +107,7 @@ export async function verifyWorkOsSignInAuthority(
     !connectionAuthority ||
     connectionAuthority.id !== workOSOrg.id ||
     !connectionAuthority.connectionIds.includes(args.connection_id) ||
-    !connectionAuthority.verifiedDomains.includes(userDomain)
+    !connectionAuthority.verifiedDomains.some(domain => normalizeSsoDomain(domain) === userDomain)
   ) {
     throw new Error('SSO sign-in connection does not belong to the domain organization');
   }

@@ -49,6 +49,7 @@ import {
   ASCII_SSO_DOMAIN,
   domainAuthorityFromClaims,
   resolveSsoAuthoritiesForDomains,
+  ssoDomainStoredMatchKey,
   type SsoAuthorityRow,
   type SsoDomainAuthority,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
@@ -701,7 +702,10 @@ async function readSnapshotRows(
         FROM ${organization_sso_domains}
         INNER JOIN ${organizations}
           ON ${organizations.id} = ${organization_sso_domains.organization_id}
-        WHERE ${organization_sso_domains.domain} = (${domainSql})
+        WHERE (
+          ${organization_sso_domains.domain} = (${domainSql})
+          OR ${ssoDomainStoredMatchKey(organization_sso_domains.domain)} = (${domainSql})
+        )
           AND (${domainSql}) ~ '^[a-z0-9.-]+$'
           AND ${organizations.deleted_at} IS NULL
       ) AS ssoClaims ON true
@@ -713,7 +717,10 @@ async function readSnapshotRows(
         INNER JOIN ${organization_memberships}
           ON ${organization_memberships.organization_id} = ${organizations.id}
           AND ${organization_memberships.kilo_user_id} = owner.user_id
-        WHERE ${organization_sso_domains.domain} = (${domainSql})
+        WHERE (
+          ${organization_sso_domains.domain} = (${domainSql})
+          OR ${ssoDomainStoredMatchKey(organization_sso_domains.domain)} = (${domainSql})
+        )
           AND (${domainSql}) ~ '^[a-z0-9.-]+$'
           AND ${organizations.deleted_at} IS NULL
         LIMIT 1
@@ -856,7 +863,9 @@ async function readSnapshotRows(
     ) {
       const authority = domainAuthorityFromClaims(
         domain,
-        (claimsByUser.get(userId) ?? []).filter(claim => claim.matchedDomain === domain)
+        (claimsByUser.get(userId) ?? []).filter(
+          claim => (normalizeSsoDomain(claim.domain) ?? claim.matchedDomain) === domain
+        )
       );
       const entry = rowsFor(rows, userId);
       entry.sso = authority;

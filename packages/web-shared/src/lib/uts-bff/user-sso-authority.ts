@@ -14,6 +14,7 @@ import { isGmailDomain } from '@kilocode/web-shared/lib/auth/constants';
 import {
   ASCII_SSO_DOMAIN,
   domainAuthorityFromClaims,
+  ssoDomainStoredMatchKey,
   type SsoAuthorityRow,
   type SsoDomainAuthority,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
@@ -63,7 +64,9 @@ export function ssoAuthorityForUser(
     return undefined;
   return domainAuthorityFromClaims(
     normalized,
-    (claims ?? []).filter(claim => claim.matchedDomain === normalized)
+    (claims ?? []).filter(
+      claim => (normalizeSsoDomain(claim.domain) ?? claim.matchedDomain) === normalized
+    )
   );
 }
 
@@ -93,7 +96,7 @@ export function ssoClaimsLateral(connection: DrizzleConnection = db) {
     .innerJoin(organizations, eq(organizations.id, organization_sso_domains.organization_id))
     .where(
       and(
-        eq(organization_sso_domains.domain, userEmailDomain),
+        sql`${ssoDomainStoredMatchKey(organization_sso_domains.domain)} = ${userEmailDomain}`,
         isNull(organizations.deleted_at),
         sql`${kilocode_users.google_user_email} is not null`,
         sql`${userEmailDomain} <> 'gmail.com'`

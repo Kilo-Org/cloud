@@ -1141,9 +1141,57 @@ describe('organization SSO router', () => {
 
       await expect(readSsoDomains(target.id)).resolves.toEqual([domain]);
     });
+
+    test('accepts a canonical add when WorkOS reports the U-label verified domain', async () => {
+      const canonical = 'xn--mnchen-add-test-zvb.de';
+      const { target, owner } = await bindWorkosDomain('münchen-add-test.de', 'verified');
+      const caller = await createSessionCallerForUser(owner.id);
+
+      await caller.organizations.sso.addSsoDomain({ organizationId: target.id, domain: canonical });
+
+      await expect(readSsoDomains(target.id)).resolves.toEqual([canonical]);
+    });
+
+    test('accepts a canonical add when a legacy U-label row already exists and WorkOS lists the A-label', async () => {
+      const canonical = 'xn--mnchen-add-ulabel-22b.de';
+      const { target, owner } = await bindWorkosDomain(canonical, 'verified');
+      await db.insert(organization_sso_domains).values({
+        organization_id: target.id,
+        domain: 'münchen-add-ulabel.de',
+      });
+      const caller = await createSessionCallerForUser(owner.id);
+
+      await caller.organizations.sso.addSsoDomain({ organizationId: target.id, domain: canonical });
+
+      await expect(readSsoDomains(target.id)).resolves.toEqual(['münchen-add-ulabel.de']);
+    });
   });
 
   describe('removeSsoDomain', () => {
+    test('removes every stored spelling of a legacy internationalized domain', async () => {
+      const canonical = 'xn--mnchen-sso-test-zvb.de';
+      const caller = await createSessionCallerForUser(admin.id);
+      const target = await createSsoOrganization('Legacy Duplicate Removal Organization', null);
+      await db.insert(organization_sso_domains).values([
+        { organization_id: target.id, domain: 'münchen-sso-test.de' },
+        { organization_id: target.id, domain: canonical },
+      ]);
+
+      await caller.organizations.sso.removeSsoDomain({
+        organizationId: target.id,
+        domain: canonical,
+      });
+
+      await expect(readSsoDomains(target.id)).resolves.toEqual([]);
+      const audits = await readDomainAudits(target.id);
+      expect(audits.map(audit => audit.message).sort()).toEqual(
+        [
+          'Removed SSO domain münchen-sso-test.de',
+          'Removed SSO domain xn--mnchen-sso-test-zvb.de',
+        ].sort()
+      );
+    });
+
     test('advances the organization authority version on a domain add and again on remove', async () => {
       const owner = await createEligibleDomainAdmin('authority-bump.test');
       const target = await createSsoOrganization('Authority Version Organization', null, false);

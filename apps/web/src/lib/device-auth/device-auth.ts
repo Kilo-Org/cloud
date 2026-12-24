@@ -18,7 +18,11 @@ import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { hashOpaqueSecret } from '@/lib/auth/secret-hash';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
-import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
+import {
+  canonicalStoredSsoDomainKey,
+  normalizeSsoDomain,
+} from '@kilocode/app-shared/organizations/sso-domain';
+import { ssoDomainClaimPredicate } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
 import {
   requestingClientColumns,
@@ -697,19 +701,17 @@ async function ssoEnforcedSinceApproval(
 ): Promise<boolean> {
   const domain = normalizeSsoDomain(getLowerDomainFromEmail(email) ?? '');
   if (!domain) return false;
-  const [claim] = await tx
-    .select({ id: organization_sso_domains.id })
+  const claims = await tx
+    .select({ domain: organization_sso_domains.domain })
     .from(organization_sso_domains)
     .innerJoin(organizations, eq(organizations.id, organization_sso_domains.organization_id))
     .where(
       and(
-        eq(organization_sso_domains.domain, domain),
-        isNull(organizations.deleted_at),
+        ssoDomainClaimPredicate([domain]),
         approvedAt === null ? undefined : gte(organization_sso_domains.created_at, approvedAt)
       )
-    )
-    .limit(1);
-  return claim !== undefined;
+    );
+  return claims.some(claim => canonicalStoredSsoDomainKey(claim.domain) === domain);
 }
 
 /**

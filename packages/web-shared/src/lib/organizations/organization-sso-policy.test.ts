@@ -67,8 +67,8 @@ function edgeSnapshotRow() {
 
 const edgeAuthorityRow = {
   id: EDGE_SNAPSHOT_ORGANIZATION_ID,
-  domain: 'example.xn--0xai',
-  matchedDomain: 'example.xn--0xai',
+  domain: 'example.xn--0xag',
+  matchedDomain: 'example.xn--0xag',
   parentOrganizationId: null,
   workosOrganizationId: EDGE_SNAPSHOT_WORKOS_ORGANIZATION_ID,
 };
@@ -78,7 +78,7 @@ const expectedEdgeSnapshot = {
   organizationId: EDGE_SNAPSHOT_ORGANIZATION_ID,
   source: 'self',
   sourceOrganizationId: EDGE_SNAPSHOT_ORGANIZATION_ID,
-  domains: ['example.xn--0xai'],
+  domains: ['example.xn--0xag'],
   workosOrganizationId: EDGE_SNAPSHOT_WORKOS_ORGANIZATION_ID,
   orgName: 'Mixed Case Snapshot',
   organizationAuthorityVersion: 777,
@@ -698,15 +698,82 @@ describe('organization SSO policy', () => {
     });
   });
 
+  test('resolves legacy compatibility and decomposed stored spellings to the canonical domain', async () => {
+    const fullwidth = await createOrganization({ name: 'Fullwidth Claim Organization' }, [
+      'ａｃｍｅ-ｌｅｇａｃｙ.com',
+    ]);
+    await expect(resolveSsoAuthorityForDomain('acme-legacy.com')).resolves.toEqual({
+      status: 'required',
+      domain: 'acme-legacy.com',
+      sourceOrganizationId: fullwidth.id,
+      workosOrganizationId: null,
+    });
+    await expect(resolveEffectiveOrganizationSsoPolicy(fullwidth.id)).resolves.toEqual({
+      status: 'required',
+      organizationId: fullwidth.id,
+      source: 'self',
+      sourceOrganizationId: fullwidth.id,
+      domains: ['acme-legacy.com'],
+    });
+
+    const ligature = await createOrganization({ name: 'Ligature Claim Organization' }, [
+      'ﬁrm-legacy.example.com',
+    ]);
+    await expect(resolveSsoAuthorityForDomain('firm-legacy.example.com')).resolves.toEqual({
+      status: 'required',
+      domain: 'firm-legacy.example.com',
+      sourceOrganizationId: ligature.id,
+      workosOrganizationId: null,
+    });
+
+    const decomposed = await createOrganization({ name: 'Decomposed Claim Organization' }, [
+      'mu\u0308nchen-legacy.de',
+    ]);
+    const canonicalDecomposed = 'xn--mnchen-legacy-wob.de';
+    await expect(resolveSsoAuthorityForDomain(canonicalDecomposed)).resolves.toEqual({
+      status: 'required',
+      domain: canonicalDecomposed,
+      sourceOrganizationId: decomposed.id,
+      workosOrganizationId: null,
+    });
+    await expect(resolveEffectiveOrganizationSsoPolicy(decomposed.id)).resolves.toEqual({
+      status: 'required',
+      organizationId: decomposed.id,
+      source: 'self',
+      sourceOrganizationId: decomposed.id,
+      domains: [canonicalDecomposed],
+    });
+  });
+
+  test('reports canonical and legacy compatibility claims on one ASCII domain as ambiguous', async () => {
+    const canonical = await createOrganization({ name: 'Canonical Compatibility Organization' }, [
+      'firm-ambiguous.example.com',
+    ]);
+    await createOrganization({ name: 'Legacy Compatibility Organization' }, [
+      'ﬁrm-ambiguous.example.com',
+    ]);
+
+    await expect(resolveSsoAuthorityForDomain('firm-ambiguous.example.com')).resolves.toEqual({
+      status: 'misconfigured',
+      domain: 'firm-ambiguous.example.com',
+      reason: 'ambiguous_domain',
+    });
+    await expect(resolveEffectiveOrganizationSsoPolicy(canonical.id)).resolves.toEqual({
+      status: 'misconfigured',
+      organizationId: canonical.id,
+      reason: 'ambiguous_domain',
+    });
+  });
+
   test('resolves a fallback authority when normalization changes the stored domain', async () => {
     const organizationId = '00000000-0000-0000-0000-000000000001';
     // The stored row still carries a Unicode spelling ('example.οΣ'), while normalization
-    // produces the canonical A-label 'example.xn--0xai'. The inline read cannot answer for the
-    // canonical domain, so the fallback looks up 'example.xn--0xai' directly.
+    // produces the canonical A-label 'example.xn--0xag'. The inline read cannot answer for the
+    // canonical domain, so the fallback looks up 'example.xn--0xag' directly.
     const authorityRow = {
       id: organizationId,
-      domain: 'example.xn--0xai',
-      matchedDomain: 'example.xn--0xai',
+      domain: 'example.xn--0xag',
+      matchedDomain: 'example.xn--0xag',
       parentOrganizationId: null,
       workosOrganizationId: 'org_sso_policy_mixed_case',
     };
@@ -752,7 +819,7 @@ describe('organization SSO policy', () => {
         organizationId,
         source: 'self',
         sourceOrganizationId: organizationId,
-        domains: ['example.xn--0xai'],
+        domains: ['example.xn--0xag'],
         workosOrganizationId: 'org_sso_policy_mixed_case',
       });
       expect(select).toHaveBeenCalledTimes(2);
@@ -760,6 +827,49 @@ describe('organization SSO policy', () => {
     } finally {
       primarySelect.mockRestore();
     }
+  });
+
+  test('resolves a backfilled mixed-case Unicode claim from legacy storage', async () => {
+    const organizationId = '00000000-0000-0000-0000-000000000011';
+
+    // Temporary tables on the transaction's connection let the fixture insert a
+    // mixed-case non-ASCII spelling that the production table's normalized-domain check
+    // rejects under a Unicode-aware collation while older backfills could store it.
+    const policy = await db.transaction(async tx => {
+      await tx.execute(sql`
+        CREATE TEMP TABLE organizations (
+          id uuid PRIMARY KEY,
+          deleted_at timestamptz,
+          parent_organization_id uuid,
+          external_org_id text
+        ) ON COMMIT DROP
+      `);
+      await tx.execute(sql`
+        CREATE TEMP TABLE organization_sso_domains (
+          id uuid PRIMARY KEY DEFAULT pg_catalog.gen_random_uuid(),
+          organization_id uuid NOT NULL,
+          domain text NOT NULL
+        ) ON COMMIT DROP
+      `);
+      await tx.execute(sql`
+        INSERT INTO organizations (id, deleted_at, parent_organization_id, external_org_id)
+        VALUES (${organizationId}, NULL, NULL, NULL)
+      `);
+      await tx.execute(sql`
+        INSERT INTO organization_sso_domains (organization_id, domain)
+        VALUES (${organizationId}, 'mÜnchen-legacy-two.de')
+      `);
+
+      return resolveEffectiveOrganizationSsoPolicy(organizationId, tx);
+    });
+
+    expect(policy).toEqual({
+      status: 'required',
+      organizationId,
+      source: 'self',
+      sourceOrganizationId: organizationId,
+      domains: ['xn--mnchen-legacy-two-22b.de'],
+    });
   });
 
   test('matches live claims by stored domain so the unique index stays usable', async () => {

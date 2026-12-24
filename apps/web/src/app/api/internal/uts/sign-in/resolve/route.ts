@@ -72,6 +72,7 @@ import {
   ASCII_SSO_DOMAIN,
   domainAuthorityFromClaims,
   resolveSsoAuthorityForDomain,
+  ssoDomainStoredMatchKey,
   type SsoAuthorityRow,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { lockSsoDomainAuthorities } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
@@ -149,6 +150,13 @@ function primaryMailboxIndex(email: string) {
     eq(sql`lower(${users.google_user_email})`, email),
     eq(users.normalized_email, normalizeEmail(email))
   );
+}
+
+function sameSsoDomain(left: string | null, right: string): boolean {
+  if (left === null) return false;
+  const normalizedLeft = normalizeSsoDomain(left);
+  const normalizedRight = normalizeSsoDomain(right);
+  return normalizedLeft !== null && normalizedLeft === normalizedRight;
 }
 
 function mailboxOwnerRefusal(owner: {
@@ -567,8 +575,14 @@ type ExistingAccount = {
 
 /** The proof of the WorkOS identity UTS authenticated, when WorkOS still ties it to this org. */
 async function workosProof(input: WorkosSignIn, environment: WebStsDeployment['environment']) {
-  if (getLowerDomainFromEmail(getDeliveredEmailAddress(input.email)) !== input.domain) return null;
-  const policy = await resolveSsoAuthorityForDomain(input.domain);
+  if (
+    !sameSsoDomain(getLowerDomainFromEmail(getDeliveredEmailAddress(input.email)), input.domain)
+  ) {
+    return null;
+  }
+  const canonicalDomain = normalizeSsoDomain(input.domain);
+  if (canonicalDomain === null) return null;
+  const policy = await resolveSsoAuthorityForDomain(canonicalDomain);
   if (policy.status !== 'required' || policy.sourceOrganizationId !== input.appOrganizationId)
     return null;
   const workos = await lookupWorkosConnection(input.appOrganizationId, input.connection);
@@ -576,7 +590,7 @@ async function workosProof(input: WorkosSignIn, environment: WebStsDeployment['e
     !workos ||
     workos.id !== input.organization ||
     !workos.connectionIds.includes(input.connection) ||
-    !workos.verifiedDomains.includes(input.domain)
+    !workos.verifiedDomains.some(domain => normalizeSsoDomain(domain) === canonicalDomain)
   )
     return null;
   return utsAuthMethodProofSchema.parse({
@@ -687,7 +701,9 @@ function workosIdentityRefusal(account: ExistingAccount, input: WorkosSignIn) {
   if (isGoneOrDeletingBlockedReason(account.blocked_reason)) return 'account_deleted';
   if (isBlockedAccount(account)) return 'account_blocked';
   if (hasPendingDeletionRequest(account)) return 'account_deletion_requested';
-  if (getLowerDomainFromEmail(account.google_user_email) !== input.domain) return 'domain_mismatch';
+  if (!sameSsoDomain(getLowerDomainFromEmail(account.google_user_email), input.domain)) {
+    return 'domain_mismatch';
+  }
   return null;
 }
 
@@ -784,6 +800,7 @@ async function reconcileWorkosSignIn(
           normalizedInputDomain !== null &&
           normalizedInputDomain === input.domain &&
           ASCII_SSO_DOMAIN.test(normalizedInputDomain) &&
+          !normalizedInputDomain.includes('xn--') &&
           ssoDomainLookupSpellings(normalizedInputDomain).length === 1
             ? normalizedInputDomain
             : null;
@@ -876,7 +893,10 @@ async function reconcileWorkosSignIn(
                   FROM ${organization_sso_domains}
                   INNER JOIN ${organizations}
                     ON ${organizations.id} = ${organization_sso_domains.organization_id}
-                  WHERE ${organization_sso_domains.domain} = ${inlineSsoDomain}
+                  WHERE (
+                    ${organization_sso_domains.domain} = ${inlineSsoDomain}
+                    OR ${ssoDomainStoredMatchKey(organization_sso_domains.domain)} = ${inlineSsoDomain}
+                  )
                     AND ${organizations.deleted_at} IS NULL
                 )`
           } AS sso_claims
@@ -887,7 +907,10 @@ async function reconcileWorkosSignIn(
           inlineSsoDomain !== null
             ? domainAuthorityFromClaims(
                 inlineSsoDomain,
-                (check.sso_claims ?? []).filter(claim => claim.matchedDomain === inlineSsoDomain)
+                (check.sso_claims ?? []).filter(
+                  claim =>
+                    (normalizeSsoDomain(claim.domain) ?? claim.matchedDomain) === inlineSsoDomain
+                )
               )
             : await resolveSsoAuthorityForDomain(input.domain, tx);
         if (
@@ -1371,7 +1394,7 @@ async function resolve(
           sso.app_organization_id !== input.appOrganizationId ||
           sso.workos_connection_id !== input.connection ||
           sso.workos_organization_id !== input.organization ||
-          getLowerDomainFromEmail(snapshot.primary_email) !== input.domain
+          !sameSsoDomain(getLowerDomainFromEmail(snapshot.primary_email), input.domain)
         )
           return refuse('sso_authority_mismatch');
       } else if (sso !== null) return ssoRequired;

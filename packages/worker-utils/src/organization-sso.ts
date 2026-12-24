@@ -15,9 +15,9 @@ import {
 } from '@kilocode/app-shared/organizations/sso-policy';
 import {
   normalizeSsoDomain,
-  ssoDomainLookupSpellings,
+  ssoDomainLookupTerms,
 } from '@kilocode/app-shared/organizations/sso-domain';
-import { and, eq, inArray, isNull, sql, type SQLWrapper } from 'drizzle-orm';
+import { and, eq, inArray, isNull, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import {
   organizationMembershipJoinCondition,
@@ -32,6 +32,17 @@ type OrganizationSsoDb = Pick<WorkerDb, 'select'>;
 const parentOrganizations = alias(organizations, 'worker_sso_policy_parent_organizations');
 
 /**
+ * The indexed match key for a stored SSO domain. Compatibility and decomposed
+ * spellings normalize to NFKC; non-ASCII rows also use Unicode lowercase so a
+ * legacy row whose case the database collation did not fold still matches.
+ * Purely ASCII rows keep their case, so exact lowercase lookups use the
+ * unique domain index without matching unrelated case variants.
+ */
+export function ssoDomainStoredMatchKey(column: SQLWrapper): SQL<string> {
+  return sql<string>`CASE WHEN octet_length(${column}) <> length(${column}) THEN lower(normalize(${column}, NFKC) COLLATE "und-x-icu") ELSE normalize(${column}, NFKC) END`;
+}
+
+/**
  * The live organization claims for each of the given normalized domains, as the shared policy
  * decision reads them. A soft-deleted organization claims nothing.
  */
@@ -40,12 +51,17 @@ async function loadLiveDomainAuthorities(
   domains: readonly string[]
 ): Promise<SsoAuthorityRow[]> {
   if (domains.length === 0) return [];
-  const spellings = new Set<string>();
-  for (const domain of domains) {
-    const forms = ssoDomainLookupSpellings(domain);
-    if (forms.length === 0) spellings.add(domain);
-    for (const form of forms) spellings.add(form);
+  const { spellings, normalizedForms } = ssoDomainLookupTerms(domains);
+  const conditions: SQL[] = [];
+  if (spellings.length > 0) {
+    conditions.push(inArray(organization_sso_domains.domain, spellings));
   }
+  if (normalizedForms.length > 0) {
+    conditions.push(
+      inArray(ssoDomainStoredMatchKey(organization_sso_domains.domain), normalizedForms)
+    );
+  }
+  const domainMatch = conditions.length === 0 ? sql`false` : or(...conditions);
 
   return db
     .select({
@@ -57,12 +73,7 @@ async function loadLiveDomainAuthorities(
     })
     .from(organization_sso_domains)
     .innerJoin(organizations, eq(organizations.id, organization_sso_domains.organization_id))
-    .where(
-      and(
-        inArray(organization_sso_domains.domain, [...spellings]),
-        isNull(organizations.deleted_at)
-      )
-    );
+    .where(and(domainMatch, isNull(organizations.deleted_at)));
 }
 
 export function organizationSsoDomainsSql(organizationId: SQLWrapper) {
@@ -73,10 +84,9 @@ export function organizationSsoDomainsSql(organizationId: SQLWrapper) {
 
 /**
  * The live authorities of every domain claimed by the organization or its direct
- * parent, aggregated in the same query as the organization row. The requested
- * domains are matched against the stored unique `domain` values directly, so the
- * lookup uses the domain unique index and skips the authority scan when the
- * organization has no claimed domains.
+ * parent, aggregated in the same query as the organization row. Requested
+ * domains match stored rows by value or by their indexed match key, so legacy
+ * compatibility spellings join the same authority set.
  */
 function organizationAuthorityRows(organizationId: SQLWrapper) {
   return sql<SsoAuthorityRow[]>`COALESCE((
@@ -97,7 +107,10 @@ function organizationAuthorityRows(organizationId: SQLWrapper) {
           WHERE requested_org.id = ${organizationId}
         )
     ) requested
-    INNER JOIN ${organization_sso_domains} claimed ON claimed.domain = requested.domain
+    INNER JOIN ${organization_sso_domains} claimed
+      ON claimed.domain = requested.domain
+      OR ${ssoDomainStoredMatchKey(sql.raw('claimed.domain'))}
+         = ${ssoDomainStoredMatchKey(sql.raw('requested.domain'))}
     INNER JOIN ${organizations} authority_org ON authority_org.id = claimed.organization_id
     WHERE authority_org.deleted_at IS NULL
   ), '[]'::jsonb)`;
@@ -149,10 +162,11 @@ async function effectivePolicyForRows(
       const domain = normalizeSsoDomain(rawDomain);
       if (!domain) continue;
       normalizedDomains.add(domain);
-      // The inline authority read matches stored domains exactly, while a stored
-      // value whose normalization changes it or an internationalized domain with
-      // legacy Unicode spellings needs the canonical multi-spelling lookup.
-      if (domain !== rawDomain || ssoDomainLookupSpellings(domain).length > 1) {
+      // The inline authority read matches stored domains by value or their
+      // indexed match key. A stored value whose canonical form differs from
+      // the raw row, or an A-label whose decoded U-label rows may carry legacy
+      // spellings, needs the canonical multi-spelling lookup.
+      if (domain !== rawDomain || domain.includes('xn--')) {
         edgeNormalizedDomains.add(domain);
       }
     }

@@ -1,3 +1,5 @@
+import { getOpenRouterModelsMetadataFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
+import { GatewayRoutingConfigUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-config';
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { byok_api_keys, type User } from '@kilocode/db/schema';
 import type { CustomLlmDefinition, ModelPricing, ReasoningEffort } from '@kilocode/db/schema-types';
@@ -74,6 +76,13 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', 
   resolveOpenRouterModelAlias: jest.fn(async (model: string) =>
     model === '~moonshotai/kimi-latest' ? 'moonshotai/kimi-k2.6' : model
   ),
+  getOpenRouterModelsMetadataFromDatabase: jest.fn(async () => ({
+    'moonshotai/kimi-k2.6': {
+      id: 'moonshotai/kimi-k2.6',
+      name: 'Kimi',
+      endpoints: [{ tag: 'moonshotai/int4' }],
+    },
+  })),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/vercel', () => ({
   canRouteToVercel: jest.fn(),
@@ -551,9 +560,98 @@ describe('getProvider skips the partner', () => {
     ]);
   });
 
-  test('for an organization that disables OpenRouter', async () => {
-    await insertPartner();
+  test('for an organization that disables OpenRouter when the partner upstream is OpenRouter', async () => {
+    await insertPartner({ base_url: 'https://eu.openrouter.ai/api/v1' });
+    await expectKiloRouteOnly({ openRouterDisabled: true }, 'openrouter-disabled');
+  });
 
+  test('for an organization with an inference region, whatever the partner upstream', async () => {
+    await insertPartner();
+    await expectKiloRouteOnly(
+      { openRouterDisabled: true, dataRegion: 'eu' },
+      'openrouter-disabled'
+    );
+  });
+
+  test('not for an organization that disables OpenRouter when the partner upstream is elsewhere', async () => {
+    await insertPartner();
+    const { result } = await routeAndRecord({ openRouterDisabled: true });
+    expect((await result.routes[0]()).provider.type).toBe('partner');
+  });
+
+  test('after a recent upstream error only while a gateway fallback can serve', async () => {
+    await insertPartner();
+    jest.mocked(hasRecentPartnerUpstreamError).mockResolvedValue(true);
+    const input = { openRouterDisabled: true, taskId: 'task-1' };
+    await expectKiloRouteOnly(input, 'recent-upstream-error');
+
+    jest.mocked(shouldRouteToVercel).mockResolvedValue(false);
+    const { result } = await routeAndRecord(input);
+    expect((await result.routes[0]()).provider.type).toBe('partner');
+
+    jest
+      .mocked(shouldRouteToVercel)
+      .mockRejectedValue(new GatewayRoutingConfigUnavailableError('gatewayModels[vercel]'));
+    const { result: coldResult } = await routeAndRecord(input);
+    expect((await coldResult.routes[0]()).provider.type).toBe('partner');
+  });
+
+  test('not after a recent upstream error for an API kind no gateway serves', async () => {
+    await insertPartner({ api_kinds: ['chat_completions', 'generate_content'] });
+    jest.mocked(hasRecentPartnerUpstreamError).mockResolvedValue(true);
+    const { result } = await routeAndRecord({
+      request: { kind: 'generate_content', body: { model: MODEL, contents: [] } },
+      taskId: 'task-1',
+    });
+    expect((await result.routes[0]()).provider.type).toBe('partner');
+  });
+
+  test.each<[string, OpenRouterProviderConfig]>([
+    ['denies data collection', { data_collection: 'deny' }],
+    ['allows only its provider order', { order: [PARTNER_PROVIDER], allow_fallbacks: false }],
+  ])('not after a recent upstream error when the request %s', async (_name, provider) => {
+    await insertPartner({ may_train_on_prompts: false });
+    jest.mocked(hasRecentPartnerUpstreamError).mockResolvedValue(true);
+    jest.mocked(shouldRouteToVercel).mockResolvedValue(false);
+    const { result } = await routeAndRecord({ request: chatRequest(provider), taskId: 'task-1' });
+    expect((await result.routes[0]()).provider.type).toBe('partner');
+  });
+
+  test('not after a recent upstream error for a model gone from a loaded OpenRouter catalog', async () => {
+    await insertPartner();
+    jest.mocked(hasRecentPartnerUpstreamError).mockResolvedValue(true);
+    jest.mocked(shouldRouteToVercel).mockResolvedValue(false);
+    const providerType = async () => {
+      const { result } = await routeAndRecord({ taskId: 'task-1' });
+      return (await result.routes[0]()).provider.type;
+    };
+    jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValueOnce({
+      'other/model': { id: 'other/model', name: 'Other', endpoints: [] },
+    });
+    await expect(providerType()).resolves.toBe('partner');
+    jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValueOnce({});
+    await expect(providerType()).resolves.toBe('openrouter');
+  });
+
+  test('not after a recent upstream error when OpenRouter serves none of the allowed providers', async () => {
+    await insertPartner();
+    jest.mocked(hasRecentPartnerUpstreamError).mockResolvedValue(true);
+    jest.mocked(shouldRouteToVercel).mockResolvedValue(false);
+    const recordedProviderType = async (only: string[]) => {
+      const { result } = await routeAndRecord({ request: chatRequest({ only }), taskId: 'task-1' });
+      return (await result.routes[0]()).provider.type;
+    };
+    await expect(recordedProviderType([PARTNER_PROVIDER])).resolves.toBe('partner');
+    await expect(recordedProviderType([PARTNER_PROVIDER, 'moonshotai'])).resolves.toBe(
+      'openrouter'
+    );
+  });
+
+  test('for an organization that disables OpenRouter when a secure proxy forwards to OpenRouter', async () => {
+    await insertPartner(
+      {},
+      JSON.stringify({ type: 'secure_proxy', config: { url: 'https://openrouter.ai/api/v1' } })
+    );
     await expectKiloRouteOnly({ openRouterDisabled: true }, 'openrouter-disabled');
   });
 

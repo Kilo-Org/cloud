@@ -215,6 +215,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog', (
     ),
     getCustomLlmsById,
     requireCustomLlmsById: jest.fn(async () => new Map()),
+    getPartnerCustomLlmsById: jest.fn(async () => new Map()),
     findCustomLlm: jest.fn(
       async (modelId: string) =>
         (await getCustomLlmsById()).get(modelId.trim().toLowerCase()) ?? null

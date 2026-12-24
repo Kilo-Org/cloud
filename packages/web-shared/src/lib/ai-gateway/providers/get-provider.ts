@@ -79,7 +79,10 @@ import type {
 import { checkOpenAiChatGptByok } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing';
 import { checkClaudeBilling } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/routing';
 import { isKiloCatalogModelId } from '@kilocode/web-shared/lib/ai-gateway/byok/servable-catalog-model';
-import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
+import {
+  getOpenRouterModelsMetadataFromDatabase,
+  resolveOpenRouterModelAlias,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import * as z from 'zod';
 import {
   getChatReasoningEffort,
@@ -95,6 +98,7 @@ import {
   ReasoningEffortSchema,
   type CustomLlmCredentials,
   type ModelPricing,
+  type OrganizationDataRegion,
 } from '@kilocode/db/schema-types';
 import {
   findPartnerCustomLlm,
@@ -113,9 +117,11 @@ import { isEligibleForCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/cust
 import { isCustomLlmServedInCountry } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/country-deny-list';
 import { readCustomLlmCredentials } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/credentials-encryption';
 import {
-  customLlmMayTrainOnPrompts,
-  isFreeModel,
-} from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
+  gatewaySettingsAllowCustomLlm,
+  providerSettingsAllowPartner,
+} from '@kilocode/web-shared/lib/ai-gateway/custom-llm/eligibility';
+import { getGatewaySettingsRefusal } from '@kilocode/web-shared/lib/ai-gateway/providers/organization-gateway-settings';
+import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import {
   resolveEmbeddingOrDecisionRoute,
   resolveTranscriptionRoute,
@@ -493,37 +499,6 @@ async function resolveCustomLlmProvider(
   });
 }
 
-/** Whether the provider settings let the partner's provider serve the request. */
-function providerSettingsAllowPartner(
-  partner: PartnerCustomLlm,
-  provider: OpenRouterProviderConfig | undefined,
-  allowedProviders: ReadonlySet<string> | undefined,
-  isFree: boolean
-): boolean {
-  // The slug schema keeps partner slugs lowercase; callers may send provider ids in any case.
-  const slug = partner.definition.partner.inference_provider;
-  const partnerMatcher = compileProviderPreferences({ only: [slug] });
-  const names = (providerIds: Iterable<string>) =>
-    [...providerIds].some(providerId => partnerMatcher.allows(providerId));
-  if (allowedProviders && !names(allowedProviders)) return false;
-  if (!provider) return true;
-  if (!compileProviderPreferences(provider).allows(slug)) return false;
-  if (provider.allow_fallbacks === false && provider.order && !names(provider.order)) {
-    return false;
-  }
-  // The partner bills its own pricing, which a price ceiling does not cover.
-  if (provider.max_price) return false;
-  // Kilo does not vouch for zero data retention on any custom LLM, partners included.
-  if (provider.zdr === true) return false;
-  if (
-    provider.data_collection === 'deny' &&
-    customLlmMayTrainOnPrompts(partner.definition, isFree)
-  ) {
-    return false;
-  }
-  return true;
-}
-
 /**
  * The reasoning effort the upstream receives, following the partner's reasoning transform: an
  * explicit disable is `none`, otherwise the effort the request carries for its API kind. The
@@ -574,7 +549,11 @@ function requestsUnsupportedReasoningEffort(
 async function resolvePartnerRoute(
   partner: PartnerCustomLlm,
   input: GetProviderInput,
-  isFree: boolean
+  isFree: boolean,
+  hasGatewayFallback: (
+    partner: PartnerCustomLlm,
+    providerConfig: OpenRouterProviderConfig | undefined
+  ) => Promise<boolean>
 ): Promise<ProviderRoute | PartnerSkipReason> {
   const { definition } = partner;
   if (!getCustomLlmApiKinds(definition).includes(input.request.kind)) {
@@ -589,8 +568,12 @@ async function resolvePartnerRoute(
     return 'server-features';
   }
   if (input.boundedSpending) return 'bounded-spending';
-  // Implied by an inference region, which admits only Kilo's Vercel AI Gateway route.
-  if (input.openRouterDisabled) return 'openrouter-disabled';
+  const gatewaySettings = {
+    openRouterDisabled: input.openRouterDisabled ?? false,
+    dataRegion: input.dataRegion ?? null,
+  };
+  if (!gatewaySettingsAllowCustomLlm(partner.definition, gatewaySettings))
+    return 'openrouter-disabled';
   const session = getPartnerSession(input.request, input.taskId, input.user.id, partner.public_id);
   // Started now so the Redis read overlaps the provider settings lookups. It never rejects.
   const recentUpstreamError = session ? hasRecentPartnerUpstreamError(session) : null;
@@ -613,8 +596,10 @@ async function resolvePartnerRoute(
     return 'unsupported-reasoning-effort';
   }
   // Once the session's prompt cache sits with Kilo's route, returning to the partner would
-  // discard it, and the partner may still be failing.
-  if (await recentUpstreamError) return 'recent-upstream-error';
+  // discard it, and the partner may still be failing. Without a fallback, retry the partner.
+  if ((await recentUpstreamError) && (await hasGatewayFallback(partner, providerConfig))) {
+    return 'recent-upstream-error';
+  }
   // Unlike a custom LLM that owns its id, a partner has a fallback, so unusable
   // credentials skip it instead of failing the request.
   let auth: DirectUpstreamAuth;
@@ -629,11 +614,18 @@ async function resolvePartnerRoute(
     });
     return 'invalid-credentials';
   }
+  const provider = buildDirectProvider(
+    'partner',
+    getCustomLlmApiKinds(definition),
+    definition,
+    auth
+  );
+  // Secure proxy credentials name the real upstream, which `base_url` does not reveal.
+  if (getGatewaySettingsRefusal(gatewaySettings, { provider, userByok: null })) {
+    return 'openrouter-disabled';
+  }
   return {
-    provider: {
-      ...buildDirectProvider('partner', getCustomLlmApiKinds(definition), definition, auth),
-      inferenceProviderId: definition.partner.inference_provider,
-    },
+    provider: { ...provider, inferenceProviderId: definition.partner.inference_provider },
     userByok: null,
     isFree,
     bypassAccessCheck: false,
@@ -683,6 +675,8 @@ export type GetProviderInput = {
   kiloIgnoredProviders?: string[];
   /** The organization's gateway settings disable OpenRouter; see `VercelRoutingInput`. */
   openRouterDisabled?: boolean;
+  /** The organization's inference region, which only Kilo's Vercel AI Gateway route can honor. */
+  dataRegion?: OrganizationDataRegion | null;
   /** The request carries a spend ceiling. Only a provider that can cap the
    * price of the route it serves may take it. */
   boundedSpending?: boolean;
@@ -1125,6 +1119,31 @@ async function selectProvider(
       reason: keySteps.length === 0 ? 'no-candidates' : 'none-served',
     });
 
+  /** Whether Kilo's gateway is known to serve the request if a partner does not. */
+  const hasGatewayFallback = async (
+    partner: PartnerCustomLlm,
+    providerConfig: OpenRouterProviderConfig | undefined
+  ): Promise<boolean> => {
+    if (!KILO_GATEWAY_CHAT_APIS.includes(request.kind)) return false;
+    if (providerConfig?.allow_fallbacks === false && providerConfig.order) return false;
+    try {
+      if ((await kiloGatewayOf()) === 'vercel') return true;
+    } catch (error) {
+      if (error instanceof GatewayRoutingConfigUnavailableError) return false;
+      throw error;
+    }
+    if (input.openRouterDisabled) return false;
+    // OpenRouter's stored endpoints do not say which of them train on prompts.
+    if (providerConfig?.data_collection === 'deny') return false;
+    const models = await getOpenRouterModelsMetadataFromDatabase();
+    const modelId = partner.public_id.toLowerCase();
+    // An empty catalog says nothing; a loaded one without the model makes the gateway refuse it.
+    if (!Object.hasOwn(models, modelId)) return Object.keys(models).length === 0;
+    const preferences = compileProviderPreferences(providerConfig);
+    // An endpoint without a tag could belong to any provider.
+    return models[modelId].endpoints.some(({ tag }) => !tag || preferences.allows(tag));
+  };
+
   /** Kilo's own route, which the owner's setting may refuse when a BYOK route could not serve. */
   const takeKiloRoute = async (): Promise<GetProviderResult> => {
     recordNoKeyServed();
@@ -1135,7 +1154,7 @@ async function selectProvider(
     const partner = await findPartnerCustomLlm(await resolveOpenRouterModelAlias(requestedModel));
     if (partner) {
       const inferenceProvider = partner.definition.partner.inference_provider;
-      const partnerRoute = await resolvePartnerRoute(partner, input, isFree);
+      const partnerRoute = await resolvePartnerRoute(partner, input, isFree, hasGatewayFallback);
       if (typeof partnerRoute !== 'string') {
         let gateway: 'vercel' | 'openrouter' = 'openrouter';
         try {

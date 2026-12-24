@@ -3558,7 +3558,8 @@ export const OpenRouterEndpoint = z.object({
    * inference for it there.
    */
   vercel_inference_regions: z.array(OrganizationDataRegionSchema).optional().catch(undefined),
-  /** Only OpenRouter serves this model at this provider. Older snapshots omit the flag. */
+  /** Unavailable at this provider when an organization disables OpenRouter: only OpenRouter serves
+   * the model here, or a custom LLM whose `base_url` is on OpenRouter's domain does. Older snapshots omit the flag. */
   openrouter_required: z.literal(true).optional().catch(undefined),
 });
 
@@ -4739,7 +4740,8 @@ export const CustomLlmPublicIdSchema = GatewayModelIdSchema.refine(
 
 export const CustomLlmInferenceProviderSlugSchema = z
   .string()
-  .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, 'must be a lowercase provider slug such as "acme-ai"');
+  .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, 'must be a lowercase provider slug such as "acme-ai"')
+  .refine(slug => slug !== 'virtual', 'virtual is reserved for models without a provider');
 
 /**
  * Makes a custom LLM available to every user, including anonymous ones when it
@@ -4773,7 +4775,9 @@ export type CustomLlmPublic = z.infer<typeof CustomLlmPublicSchema>;
  * outside them, after `reasoning_effort_map` applies, skips the partner up front.
  */
 export const CustomLlmPartnerSchema = z.object({
-  /** The provider slug the partner serves the model as. Organization provider allow
+  /** The provider slug the partner serves the model as. When some provider already lists the
+   * model, the models-by-provider snapshot also lists it under this one, synthesizing the provider
+   * when it does not exist. Organization provider allow
    * lists and request provider settings decide whether the partner may serve. */
   inference_provider: CustomLlmInferenceProviderSlugSchema,
 });

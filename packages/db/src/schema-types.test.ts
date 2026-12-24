@@ -1641,6 +1641,9 @@ describe('CustomLlmDefinitionSchema partner', () => {
   });
 
   it('rejects an inference provider that is not a lowercase slug', () => {
+    expect(issuePaths({ partner: { inference_provider: 'virtual' }, pricing })).toEqual([
+      'partner.inference_provider',
+    ]);
     expect(issuePaths({ partner: { inference_provider: 'Acme AI' }, pricing })).toEqual([
       'partner.inference_provider',
     ]);

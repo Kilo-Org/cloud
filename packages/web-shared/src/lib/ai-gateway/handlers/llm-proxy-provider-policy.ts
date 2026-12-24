@@ -274,6 +274,7 @@ export async function resolveProviderAndPolicy(
         isDirectByokProviderAllowed: isDirectByokServingAllowed,
         kiloIgnoredProviders,
         openRouterDisabled: organizationGatewaySettings.openRouterDisabled,
+        dataRegion: organizationGatewaySettings.dataRegion,
         managedRoutesOnly: input.managedRoutesOnly,
         onDecision: decision => input.providerMetadataCapture?.captureRoutingDecision(decision),
         loadStoredByokKeys: input.loadStoredByokKeys,

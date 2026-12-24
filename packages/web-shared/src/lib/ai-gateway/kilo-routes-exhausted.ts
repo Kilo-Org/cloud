@@ -91,8 +91,8 @@ export async function isBlockedByByokOnlyRules(
 }
 
 /**
- * Whether BYOK-only rules block every known eligible provider. Catalog and Auto checks deliberately
- * ignore partner routes outside that set. `isNonTrialEnterprise` runs only if it changes the answer.
+ * Whether BYOK-only rules block every known eligible provider. A partner counts once
+ * the provider snapshot lists it. `isNonTrialEnterprise` runs only if it changes the answer.
  */
 export function kiloRoutesExhaustedFor(
   isNonTrialEnterprise: () => Promise<boolean>,

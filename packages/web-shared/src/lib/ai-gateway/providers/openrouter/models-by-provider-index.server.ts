@@ -4,6 +4,7 @@ import {
   type GatewayModelMap,
   type GatewayModelWithEndpoints,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
+import { getPartnerCustomLlmsById } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import {
   getSnapshotModelVariantId,
@@ -51,6 +52,7 @@ export type ProviderIndexLoaderOptions = {
   fetchOpenRouterModels: () => Promise<GatewayModelMap>;
   fetchVercelModels: () => Promise<GatewayModelMap>;
   fetchVercelModelIdOverrides?: () => Promise<VercelModelIdOverrides>;
+  fetchPartners?: typeof getPartnerCustomLlmsById;
   ttlMs: number;
   nowMs: () => number;
 };
@@ -236,12 +238,16 @@ export function createModelsByProviderIndexLoader(options: ProviderIndexLoaderOp
   ): Promise<ReadonlyMap<string, ReadonlySet<string>>> {
     const fetchVercelModelIdOverrides =
       options.fetchVercelModelIdOverrides ?? getVercelModelIdOverrides;
-    const [index, storedModels, vercelModels, vercelModelIdOverrides] = await Promise.all([
-      loadIndex(),
-      options.fetchOpenRouterModels(),
-      options.fetchVercelModels(),
-      fetchVercelModelIdOverrides(),
-    ]);
+    const fetchPartners = options.fetchPartners ?? getPartnerCustomLlmsById;
+    const [index, storedModels, vercelModels, vercelModelIdOverrides, partners] = await Promise.all(
+      [
+        loadIndex(),
+        options.fetchOpenRouterModels(),
+        options.fetchVercelModels(),
+        fetchVercelModelIdOverrides(),
+        fetchPartners(),
+      ]
+    );
     const providersByModel = new Map<string, ReadonlySet<string>>();
     for (const modelId of modelIds) {
       if (providersByModel.has(modelId)) continue;
@@ -252,13 +258,14 @@ export function createModelsByProviderIndexLoader(options: ProviderIndexLoaderOp
       }
       // Alias rows may have no endpoint tags. Narrow the family using the exact pinned variant.
       const aliasTargetId = getOpenRouterAliasTarget(storedModels, modelId);
-      const vercelModelId = mapResolvedModelIdToVercel(
-        aliasTargetId ?? modelId,
-        vercelModelIdOverrides
-      );
+      const servedModelId = aliasTargetId ?? modelId;
+      const vercelModelId = mapResolvedModelIdToVercel(servedModelId, vercelModelIdOverrides);
+      // Gateway endpoint metadata never names a partner, which Kilo calls directly.
+      const partnerProviderSlug = partners.get(servedModelId.toLowerCase())?.definition.partner
+        .inference_provider;
       const openRouterProviderSlugs = narrowProviderSlugsToVariant(
         snapshotProviderSlugs,
-        storedModels[aliasTargetId ?? modelId]
+        storedModels[servedModelId]
       );
       const vercelModel = vercelModels[vercelModelId];
       const vercelProviders = new Set(
@@ -271,6 +278,7 @@ export function createModelsByProviderIndexLoader(options: ProviderIndexLoaderOp
         new Set(
           [...snapshotProviderSlugs].filter(
             slug =>
+              slug === partnerProviderSlug ||
               openRouterProviderSlugs.has(slug) ||
               vercelProviders.has(openRouterToVercelInferenceProviderId(slug))
           )

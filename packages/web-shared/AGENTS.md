@@ -157,8 +157,8 @@ treat a bare entry as a wildcard.
 
 `disable_openrouter` and `data_region` govern Kilo-paid answer routes for
 enterprise organizations. BYOK, ChatGPT and Claude billing are exempt. Disabling
-OpenRouter also skips partners and lifts the Vercel opt-out list, but permits
-non-OpenRouter custom endpoints. A region implies OpenRouter off and admits only
+OpenRouter also lifts the Vercel opt-out list, but permits partners and other custom
+endpoints whose `base_url` is not on OpenRouter's registrable domain. A region implies OpenRouter off and admits only
 Kilo's Vercel route pinned to that region.
 
 The Auto classifier is a separate Kilo-paid request that sees the start of the prompt, and
@@ -219,10 +219,10 @@ Deliberate limitations:
   can leave a saved entry unusable. We do not revalidate the saved pool against the catalog on
   every decision. The owner can remove or replace the entry. Existing policy, unavailable-model
   and inference checks still apply.
-- Model lists, validation and built-in Auto count only providers in the catalog or policy. If
-  every listed provider is BYOK-only, an unlisted partner alone does not keep a model visible,
-  even if a direct request could use that partner. Keep a listed provider eligible for Kilo
-  credits when configuring such models.
+- Model lists, validation and built-in Auto count only providers in the catalog or policy. The
+  provider sync lists a partner under its `inference_provider`, so a new partner keeps a model
+  visible only after the next sync. A listed partner counts as a provider even for requests it
+  skips, such as those with an unsupported API kind.
 
 ## Client-facing error statuses
 

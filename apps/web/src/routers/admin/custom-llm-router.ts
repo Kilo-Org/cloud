@@ -1,5 +1,5 @@
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { custom_llm2 } from '@kilocode/db/schema';
 import {
   BYOK_PRIVATE_PROVIDER_ID_PREFIX,
@@ -13,7 +13,17 @@ import { and, asc, eq, ne, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import { encryptCustomLlmCredentials } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/credentials-encryption';
-import { DirectUserByokInferenceProviderIdSchema } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
+import {
+  DirectUserByokInferenceProviderIdSchema,
+  normalizeInferenceProviderIds,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
+import {
+  fetchLatestModelsByProviderSnapshotFromDb,
+  getKiloRouteProviders,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
+import { fromStoredModelsByProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/stored-catalog';
+import { readStoredMetadata } from '@kilocode/web-shared/lib/ai-gateway/metadata-cache';
+import { openRouterProvidersSource } from '@/lib/providers/openrouter/sync-providers';
 import { getOpenRouterModelsMetadataFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import { isUpstreamUrlPolicyEnforced } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-url-policy';
@@ -143,6 +153,24 @@ export const adminCustomLlmRouter = createTRPCRouter({
       .from(custom_llm2)
       .orderBy(asc(custom_llm2.public_id));
     return { items: rows };
+  }),
+
+  /**
+   * The provider slugs the next provider sync finds without creating them, or null before the first
+   * sync. OpenRouter's own list adds the providers the snapshot omits because they serve no model.
+   */
+  listProviderSlugs: adminProcedure.query(async () => {
+    const [snapshot, openRouterProviders] = await Promise.all([
+      fetchLatestModelsByProviderSnapshotFromDb(),
+      readStoredMetadata(openRouterProvidersSource, readDb),
+    ]);
+    if (!snapshot) return null;
+    return normalizeInferenceProviderIds(
+      [
+        ...getKiloRouteProviders(fromStoredModelsByProvider(snapshot)),
+        ...(openRouterProviders ?? []),
+      ].map(provider => provider.slug)
+    );
   }),
 
   upsert: adminProcedure

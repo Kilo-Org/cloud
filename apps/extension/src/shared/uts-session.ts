@@ -103,6 +103,12 @@ function subscribeSessionChanges(environment: UtsTarget['environment']): void {
   sessionChanges(environment).addEventListener('message', () => {
     clearAccessTokens(environment);
   });
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- a service worker has no document to observe visibility.
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      clearVerifiedSession(environment);
+    });
+  }
 }
 
 function clearVerifiedSession(environment: UtsTarget['environment'], expected?: UtsAccount): void {
@@ -274,10 +280,10 @@ async function readStoredSession(target: UtsTarget): Promise<StoredSessionRead> 
       (cacheEpochs.get(environment) ?? 0) === environmentEpoch
     );
     if (record !== undefined && record.kind === 'active') {
-      const epoch = cacheEpoch(target.environment, record.account);
+      const epoch = cacheEpoch(environment, record.account);
       // Register the epoch holder before the locked read returns so a clear cannot prune the
       // Incremented epoch before this snapshot is compared or committed.
-      const release = holdGrantEpoch(grantCacheEpochKey(target.environment, record.account));
+      const release = holdGrantEpoch(grantCacheEpochKey(environment, record.account));
       return { epoch, ok: true, record, release };
     }
     return { epoch: '', ok: true, record };
@@ -665,6 +671,30 @@ async function readClaimSession(target: UtsTarget): Promise<StoredUtsSession | u
   }
 }
 
+async function readClaimCredentials(
+  target: UtsTarget,
+  batch: PendingBatch
+): Promise<Pick<VerifiedSession, 'keys' | 'refreshToken'> | undefined> {
+  const { expected } = batch;
+  const current = await readClaimSession(target);
+  if (
+    current === undefined ||
+    current.kind !== 'active' ||
+    current.keys === undefined ||
+    current.account.grantId !== expected.grantId ||
+    current.account.subject !== expected.subject
+  ) {
+    clearGrantAccessTokens(target.environment, expected);
+    const expired = new UtsAuthError('expired');
+    for (const waiter of batch.waiters) {
+      waiter.reject(expired);
+    }
+    return undefined;
+  }
+  const { keys, refreshToken } = current;
+  return { keys, refreshToken };
+}
+
 async function claimBatch(batch: PendingBatch): Promise<BatchPlan | undefined> {
   const { expected, target } = batch;
   batch.claimed = true;
@@ -672,30 +702,11 @@ async function claimBatch(batch: PendingBatch): Promise<BatchPlan | undefined> {
     pendingBatches.delete(batch.key);
   }
   const verified = liveVerifiedSession(target.environment, expected);
-  let keys: CryptoKeyPair;
-  let refreshToken: string;
-  if (verified !== undefined) {
-    keys = verified.keys;
-    refreshToken = verified.refreshToken;
-  } else {
-    const current = await readClaimSession(target);
-    if (
-      current === undefined ||
-      current.kind !== 'active' ||
-      current.keys === undefined ||
-      current.account.grantId !== expected.grantId ||
-      current.account.subject !== expected.subject
-    ) {
-      clearGrantAccessTokens(target.environment, expected);
-      const expired = new UtsAuthError('expired');
-      for (const waiter of batch.waiters) {
-        waiter.reject(expired);
-      }
-      return undefined;
-    }
-    keys = current.keys;
-    refreshToken = current.refreshToken;
+  const credentials = verified ?? (await readClaimCredentials(target, batch));
+  if (credentials === undefined) {
+    return undefined;
   }
+  const { keys, refreshToken } = credentials;
   const epoch = cacheEpoch(target.environment, expected);
   const epochKey = grantCacheEpochKey(target.environment, expected);
   const missing: ScopeMint[] = [];

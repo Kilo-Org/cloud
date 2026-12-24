@@ -301,6 +301,71 @@ describe('Pylon HTML-to-text projection', () => {
     expect(text).toBe('[email]');
   });
 
+  it('keeps boundary tokens complete before truncating to the projection cap', () => {
+    const max = 300;
+    const prefix = 'z'.repeat(max - 20);
+    const tokens = [
+      'jane.doe@customer.example.com',
+      '4242 4242 4242 4242',
+      'DE89 3704 0044 0532 0130 00',
+      `Authorization: Bearer ${'a'.repeat(10)}.${'b'.repeat(10)}.${'c'.repeat(10)}`,
+    ];
+    for (const token of tokens) {
+      const out = projectPylonHtml(`${prefix} ${token} ${'tail '.repeat(400)}`, max);
+      expect(out.length).toBeLessThanOrEqual(max);
+      expect(out).not.toContain('jane.doe');
+      expect(out).not.toContain('4242');
+      expect(out).not.toContain('DE89');
+      expect(out).not.toContain('a'.repeat(10));
+    }
+  });
+
+  it('skips heavy leading style, comment, and format-character prefixes without truncating visible text', () => {
+    const visible = 'Visible support reply stays intact';
+    const html = [
+      '<style>' + 'body{color:red}'.repeat(5_000) + '</style>',
+      '<!--' + 'hidden '.repeat(4_000) + '-->',
+      '&#8203;'.repeat(2_000),
+      '\u2060'.repeat(2_000),
+      `<p>${visible}</p>`,
+      '<p>' + 'tail '.repeat(12_000) + '</p>',
+    ].join('');
+    expect(projectPylonHtml(html, visible.length)).toBe(visible);
+    expect(projectPylonHtml(`<SCRIPT>alert(1)</SCRIPT>${visible}`, 100)).toBe(visible);
+  });
+
+  it('fills the projection after large redacted prefixes shrink below the cap', () => {
+    const secret = `api_key=${'A'.repeat(5_000)}`;
+    const visible = Array.from({ length: 120 }, (_, index) => `visible${index}`).join(' ');
+    const input = `${secret}\n${visible}`;
+    const expected = scrubPylonText(input).slice(0, 300);
+    const out = projectPylonHtml(input, 300);
+    expect(out).toBe(expected);
+    expect(out.length).toBe(300);
+    expect(out).toContain('visible0');
+    expect(out).not.toContain('A'.repeat(20));
+  });
+
+  it('handles spaceless long inputs and zero or small projection caps', () => {
+    expect(projectPylonHtml('a'.repeat(20_000), 4_000)).toBe('a'.repeat(4_000));
+    expect(projectPylonHtml('hello world', 0)).toBe('');
+    expect(projectPylonHtml('hello world', 1)).toBe('h');
+    expect(projectPylonHtml('hello world', 5)).toBe('hello');
+    expect(projectPylonHtml('<div> </div><!-- hidden -->', 100)).toBe('');
+  });
+
+  it('bounds structural conversion and scrubbing work to the projection cap', () => {
+    const long = 'customer message with ordinary words and numbers 12345 '.repeat(2_000);
+    let work: { scannedHtmlChars: number; scrubbedChars: number } | undefined;
+    const out = projectPylonHtml(long, 300, observed => {
+      work = observed;
+    });
+    expect(out.length).toBe(300);
+    expect(work).toBeDefined();
+    expect(work?.scannedHtmlChars).toBeLessThan(300 + 2_048);
+    expect(work?.scrubbedChars).toBeLessThan(300 + 2_048);
+  });
+
   it('stays linear on adversarial tag and entity runs', () => {
     const started = Date.now();
     htmlToText('<'.repeat(200_000));

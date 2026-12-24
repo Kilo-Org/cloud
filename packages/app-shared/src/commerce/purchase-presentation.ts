@@ -74,6 +74,22 @@ export function isKiloPassSubscriptionEndedStatus(
 }
 
 /**
+ * Stripe subscription statuses that mean a Kilo Pass is still live. Derived as
+ * the complement of the ended statuses so the two sets partition the canonical
+ * subscription status catalog.
+ */
+export const KILO_PASS_LIVE_SUBSCRIPTION_STATUSES = KILO_PASS_SUBSCRIPTION_STATUSES.filter(
+  status => !isKiloPassSubscriptionEndedStatus(status)
+) as readonly Exclude<KiloPassSubscriptionStatus, KiloPassEndedSubscriptionStatus>[];
+export type KiloPassLiveSubscriptionStatus = (typeof KILO_PASS_LIVE_SUBSCRIPTION_STATUSES)[number];
+
+export function isKiloPassSubscriptionLiveStatus(
+  status: string
+): status is KiloPassLiveSubscriptionStatus {
+  return (KILO_PASS_LIVE_SUBSCRIPTION_STATUSES as readonly string[]).includes(status);
+}
+
+/**
  * A CTA result is a pure value: a `none` CTA carries no web target, and an
  * `open_web` CTA always carries a relative web path.
  */

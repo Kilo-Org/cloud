@@ -115,8 +115,6 @@ export async function findOrganizationMembers(
   organizationId: string,
   lookup: OrganizationMemberLookup
 ): Promise<OrganizationMemberMatch[] | null> {
-  if (!(await isDirectOrganizationMember(searcherId, organizationId))) return null;
-
   const matches =
     'query' in lookup
       ? nameHasWordStartingWith(lookup.query)
@@ -127,24 +125,31 @@ export async function findOrganizationMembers(
           )
         : eq(kilocode_users.id, lookup.memberId);
 
-  const rows = await db
-    .select({
-      id: kilocode_users.id,
-      name: kilocode_users.google_user_name,
-      image_url: kilocode_users.google_user_image_url,
-    })
-    .from(organization_memberships)
-    .innerJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
-    .where(
-      and(
-        eq(organization_memberships.organization_id, organizationId),
-        isActivePerson,
-        hasSearchableName,
-        matches
+  const [membership, rows] = await Promise.allSettled([
+    isDirectOrganizationMember(searcherId, organizationId),
+    db
+      .select({
+        id: kilocode_users.id,
+        name: kilocode_users.google_user_name,
+        image_url: kilocode_users.google_user_image_url,
+      })
+      .from(organization_memberships)
+      .innerJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
+      .where(
+        and(
+          eq(organization_memberships.organization_id, organizationId),
+          isActivePerson,
+          hasSearchableName,
+          matches
+        )
       )
-    )
-    .orderBy(asc(kilocode_users.google_user_name), asc(kilocode_users.id))
-    .limit(ORGANIZATION_MEMBER_SEARCH_LIMIT);
+      .orderBy(asc(kilocode_users.google_user_name), asc(kilocode_users.id))
+      .limit(ORGANIZATION_MEMBER_SEARCH_LIMIT),
+  ]);
 
-  return rows.map(row => ({ ...row, image_url: validHttpsImageUrl(row.image_url) }));
+  if (membership.status === 'rejected') throw membership.reason;
+  if (!membership.value) return null;
+  if (rows.status === 'rejected') throw rows.reason;
+
+  return rows.value.map(row => ({ ...row, image_url: validHttpsImageUrl(row.image_url) }));
 }

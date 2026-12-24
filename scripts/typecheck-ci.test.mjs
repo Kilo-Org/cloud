@@ -1037,18 +1037,16 @@ test('the required mobile test check passes skips and rejects failures', t => {
 
 test('the required test result denies a missing repo-guards (ACL + PQC + plugin contract) check or invalid dependency results', () => {
   const step = ciJobs.test.steps.find(step => step.name === 'Check test results');
-  const aggregate = (guards, results, mainReused = 'false') =>
+  const aggregate = (guards, results) =>
     spawnSync('bash', ['-c', step.run], {
       env: {
         ...process.env,
-        MAIN_REUSED: mainReused,
         REPO_GUARDS_RESULT: guards,
         RESULTS: results,
       },
     }).status;
 
   assert.equal(aggregate('success', '["success","skipped"]'), 0);
-  assert.equal(aggregate('skipped', '["skipped"]', 'true'), 0);
   for (const guards of ['skipped', 'failure', 'cancelled', '']) {
     assert.notEqual(aggregate(guards, '["success","skipped"]'), 0, `repo-guards result ${guards}`);
   }
@@ -1059,10 +1057,17 @@ test('the required test result denies a missing repo-guards (ACL + PQC + plugin 
 
 test('path-gated jobs run only when their changed inputs need them', () => {
   const guards = ciJobs['repo-guards'];
-  assert.equal(guards.needs, 'changes');
-  assert.equal(guards.if, "needs.changes.outputs.main_reused != 'true'");
-  const aclStep = guards.steps.find(step => step.name === 'Check browser table privileges');
-  assert.equal(aclStep?.if, "needs.changes.outputs.browser_acl == 'true'");
+  assert.equal(guards.needs, undefined, 'plugin and inventory guards start beside path detection');
+  assert.equal(guards.if, undefined);
+  const acl = ciJobs['browser-acl'];
+  assert.equal(acl.needs, 'changes');
+  assert.equal(
+    acl.if,
+    "needs.changes.outputs.main_reused != 'true' && needs.changes.outputs.browser_acl == 'true'"
+  );
+  const aclStep = acl.steps.find(step => step.name === 'Check browser table privileges');
+  assert.equal(aclStep?.run, 'bash services/sts/sql/browser-acl/check-browser-acl.sh');
+  assert.ok(ciJobs.test.needs.includes('browser-acl'), 'a failed browser ACL check blocks test');
   const firewall = ciJobs['vercel-firewall-rules'];
   assert.equal(firewall.needs, 'changes');
   assert.match(
@@ -1871,8 +1876,10 @@ test('the web-test shards install the closure their Jest suite reads', () => {
     'web-test shards come from changes outputs'
   );
   assert.match(job.name, /web-test \(\{0\}\/24\)/);
+  assert.match(job.name, /web-test \(related \{0\}\/8\)/);
   const run = job.steps.find(step => step.name === 'Run web tests');
   assert.match(run.run, /--findRelatedTests/);
+  assert.match(run.run, /--shard="\$SHARD\/8"/);
   assert.match(run.run, /pnpm --filter web test "\$\{cache_args\[@\]\}" --shard="\$SHARD\/24"/);
 });
 

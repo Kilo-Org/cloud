@@ -15,13 +15,15 @@ import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlit
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { z } from 'zod';
 import migrations from '../../drizzle.bundle/migrations';
-import { bundleDeliveredEvent } from '../audit/events';
+import {
+  bundleDeliveredEvent,
+  encodeBundleDeliveredSecretAttributes,
+  type BundleDeliveredSecretAttributes,
+} from '../audit/events';
 import {
   AlarmTracker,
   AuditLog,
   BUNDLE_DELIVERED_KEY_CHECKPOINT,
-  bundleDeliveredKeyValuesJson,
-  projectBundleDeliveredSecrets,
   type DeliveryTail,
 } from '../audit/log';
 import { computeBundleEtagWithKey, importEtagKey } from '../bundle/etag';
@@ -81,14 +83,6 @@ type BundleKeys = {
   etagCryptoKey: CryptoKey;
 };
 
-/** One secret as the delivery audit row names it: name and version, never the value. */
-type AuditSecret = {
-  name: string;
-  version: number;
-  source?: 'own' | 'shared' | 'group';
-  sharedTarget?: string;
-};
-
 /**
  * A decrypted bundle with everything a delivery needs precomputed, so a repeat read returns the
  * delivered copy and audit projection without decrypting or re-deriving them.
@@ -100,25 +94,26 @@ type CachedOpened = {
   secrets: BundleSecrets;
   missing: string[];
   delivered: Readonly<Record<string, BundleSecret>>;
-  auditSecrets: AuditSecret[];
   /**
-   * `bundleDeliveredKeyValuesJson(projectBundleDeliveredSecrets(auditSecrets))`, serialized once
-   * beside the opened bundle and reused by every delivery of it. The cache key
-   * (`iv`/`etag`/`policyHash`, cleared on every content-changing write) is its invalidation: a
-   * new row generation, ETag or policy hash opens a fresh copy. Event id, time, stale flag and
-   * run stay dynamic per delivery.
+   * The canonical delivery audit secret attributes, encoded once beside the opened bundle and
+   * reused by every delivery of it (the `bundle_delivered_key` projection is cached by identity).
+   * The cache key (`iv`/`etag`/`policyHash`, cleared on every content-changing write) is its
+   * invalidation: a new row generation, ETag or policy hash opens a fresh copy. Event id, time,
+   * stale flag and run stay dynamic per delivery.
    */
-  deliveredKeyValuesJson: string;
+  encodedAuditSecrets: BundleDeliveredSecretAttributes;
 };
 
-/** The audit naming of `secrets`, in bundle order. */
-function auditSecretsOf(secrets: BundleSecrets): AuditSecret[] {
-  return Object.entries(secrets).map(([name, secret]) => ({
-    name,
-    version: secret.version,
-    source: secret.source,
-    sharedTarget: secret.sharedTarget,
-  }));
+/** The canonical audit naming of `secrets`, encoded in bundle order. */
+function encodedAuditSecretsOf(secrets: BundleSecrets): BundleDeliveredSecretAttributes {
+  return encodeBundleDeliveredSecretAttributes(
+    Object.entries(secrets).map(([name, secret]) => ({
+      name,
+      version: secret.version,
+      source: secret.source,
+      sharedTarget: secret.sharedTarget,
+    }))
+  );
 }
 
 /** The caller-facing copy of `secrets`: values and versions only. */
@@ -602,8 +597,7 @@ export class BundleDO extends DurableObject<Env> {
       return { status: 'not_modified', etag, stale, fetchedAt: row.fetchedAt };
     }
 
-    let auditSecrets: AuditSecret[];
-    let deliveredKeyValuesJson: string | undefined;
+    let encodedAuditSecrets: BundleDeliveredSecretAttributes;
     let missing: string[];
     let delivered: Readonly<Record<string, BundleSecret>>;
     if (served.kind === 'stored') {
@@ -615,12 +609,11 @@ export class BundleDO extends DurableObject<Env> {
           retryAfterSeconds: MANAGER_RETRY_AFTER_SECONDS,
         };
       }
-      auditSecrets = opened.auditSecrets;
-      deliveredKeyValuesJson = opened.deliveredKeyValuesJson;
+      encodedAuditSecrets = opened.encodedAuditSecrets;
       missing = opened.missing;
       delivered = opened.delivered;
     } else {
-      auditSecrets = auditSecretsOf(served.secrets);
+      encodedAuditSecrets = encodedAuditSecretsOf(served.secrets);
       missing = served.missing;
       delivered = deliveredOf(served.secrets);
     }
@@ -670,12 +663,11 @@ export class BundleDO extends DurableObject<Env> {
           workload: target.workload,
           etag,
           stale,
-          secrets: auditSecrets,
+          encodedSecrets: encodedAuditSecrets,
           missing,
           run: parsedRun,
         }),
         {
-          precomputedKeyValuesJson: deliveredKeyValuesJson,
           onCommit: (_seq, now) => {
             kv.put('producer_last_event_at', now);
             committedAt = now;
@@ -1318,7 +1310,6 @@ export class BundleDO extends DurableObject<Env> {
     try {
       const { sealCryptoKey } = await this.#bundleKeys();
       const secrets = BundleSecretsSchema.parse(await openJsonWithKey(sealCryptoKey, row));
-      const auditSecrets = auditSecretsOf(secrets);
       const opened: CachedOpened = {
         iv: row.iv,
         etag: row.etag,
@@ -1326,10 +1317,7 @@ export class BundleDO extends DurableObject<Env> {
         secrets,
         missing: row.missing,
         delivered: deliveredOf(secrets),
-        auditSecrets,
-        deliveredKeyValuesJson: bundleDeliveredKeyValuesJson(
-          projectBundleDeliveredSecrets(auditSecrets)
-        ),
+        encodedAuditSecrets: encodedAuditSecretsOf(secrets),
       };
       // A write committed while the decrypt was in flight holds newer content: serve this
       // row's copy to this caller, but never let it replace the newer cache.
@@ -1393,17 +1381,15 @@ export class BundleDO extends DurableObject<Env> {
     const existing = this.#pendingRevalidation.get(etag);
     if (existing !== undefined) return await existing;
     const pending = (async (): Promise<'recorded' | 'throttled' | 'failed'> => {
-      let auditSecrets: AuditSecret[];
-      let deliveredKeyValuesJson: string | undefined;
+      let encodedAuditSecrets: BundleDeliveredSecretAttributes;
       let missing: string[];
       if (served.kind === 'stored') {
         const opened = await this.#open(row);
         if (opened === null) return 'failed';
-        auditSecrets = opened.auditSecrets;
-        deliveredKeyValuesJson = opened.deliveredKeyValuesJson;
+        encodedAuditSecrets = opened.encodedAuditSecrets;
         missing = opened.missing;
       } else {
-        auditSecrets = auditSecretsOf(served.secrets);
+        encodedAuditSecrets = encodedAuditSecretsOf(served.secrets);
         missing = served.missing;
       }
       if (Date.now() - this.#lastRevalidationAuditedAt(etag) < REVALIDATION_AUDIT_INTERVAL_MS) {
@@ -1418,12 +1404,11 @@ export class BundleDO extends DurableObject<Env> {
             workload,
             etag,
             stale,
-            secrets: auditSecrets,
+            encodedSecrets: encodedAuditSecrets,
             missing,
             run,
           }),
           {
-            precomputedKeyValuesJson: deliveredKeyValuesJson,
             onCommit: (_seq, commitNow) => {
               kv.put(key, commitNow);
               kv.put('producer_last_event_at', commitNow);

@@ -3,14 +3,17 @@ import { describe, expect, expectTypeOf, it } from 'vitest';
 import { STRIPE_SUBSCRIPTION_STATUSES as CANONICAL_STRIPE_SUBSCRIPTION_STATUSES } from '@kilocode/organization-entitlement';
 import {
   KILO_PASS_ENDED_SUBSCRIPTION_STATUSES,
+  KILO_PASS_LIVE_SUBSCRIPTION_STATUSES,
   KILO_PASS_SUBSCRIPTION_STATUSES,
   KILO_PASS_TIERS,
   KiloPassTier,
   PURCHASE_CTA_ACTIONS,
   PURCHASE_PRESENTATION_REASONS,
   isKiloPassSubscriptionEndedStatus,
+  isKiloPassSubscriptionLiveStatus,
   mapKiloPassStatusToClass,
   resolvePurchasePresentation,
+  type KiloPassLiveSubscriptionStatus,
   type PurchasePresentationCta,
 } from './purchase-presentation';
 import {
@@ -183,6 +186,36 @@ describe('canonical commerce literals', () => {
   it('derives Kilo Pass statuses from the canonical Stripe catalog', () => {
     expect(KILO_PASS_SUBSCRIPTION_STATUSES).toEqual(CANONICAL_STRIPE_SUBSCRIPTION_STATUSES);
     expect(COMMERCE_STRIPE_SUBSCRIPTION_STATUSES).toEqual(CANONICAL_STRIPE_SUBSCRIPTION_STATUSES);
+  });
+
+  it('derives live statuses as the complement of ended statuses', () => {
+    expect(KILO_PASS_LIVE_SUBSCRIPTION_STATUSES).toEqual(
+      KILO_PASS_SUBSCRIPTION_STATUSES.filter(status => !isKiloPassSubscriptionEndedStatus(status))
+    );
+    expect(
+      [...KILO_PASS_LIVE_SUBSCRIPTION_STATUSES, ...KILO_PASS_ENDED_SUBSCRIPTION_STATUSES].sort()
+    ).toEqual([...KILO_PASS_SUBSCRIPTION_STATUSES].sort());
+    expect(KILO_PASS_LIVE_SUBSCRIPTION_STATUSES).toEqual([
+      'active',
+      'past_due',
+      'incomplete',
+      'trialing',
+      'paused',
+    ]);
+    expect(KILO_PASS_LIVE_SUBSCRIPTION_STATUSES).not.toContain('unpaid');
+    expect(KILO_PASS_LIVE_SUBSCRIPTION_STATUSES).not.toContain('canceled');
+    expect(KILO_PASS_LIVE_SUBSCRIPTION_STATUSES).not.toContain('incomplete_expired');
+    expect(isKiloPassSubscriptionLiveStatus('active')).toBe(true);
+    expect(isKiloPassSubscriptionLiveStatus('paused')).toBe(true);
+    expect(isKiloPassSubscriptionLiveStatus('unpaid')).toBe(false);
+    expect(isKiloPassSubscriptionLiveStatus('canceled')).toBe(false);
+    expect(isKiloPassSubscriptionLiveStatus('unknown-status')).toBe(false);
+    expectTypeOf<KiloPassLiveSubscriptionStatus>().toEqualTypeOf<
+      Exclude<
+        (typeof KILO_PASS_SUBSCRIPTION_STATUSES)[number],
+        (typeof KILO_PASS_ENDED_SUBSCRIPTION_STATUSES)[number]
+      >
+    >();
   });
 
   it('keeps the ended statuses exactly canceled, unpaid, and incomplete_expired', () => {

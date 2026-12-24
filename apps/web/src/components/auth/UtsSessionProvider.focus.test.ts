@@ -583,6 +583,13 @@ describe('UtsSessionProvider revalidation', () => {
     dom.window.dispatchEvent(event);
   }
 
+  function dispatchPageShow(persisted: boolean) {
+    if (!dom) throw new Error('Install the DOM before dispatching');
+    const event = new dom.window.Event('pageshow');
+    Object.assign(event, { persisted });
+    dom.window.dispatchEvent(event);
+  }
+
   test("a peer tab's sign-out checks at once inside freshness and signs the page out", async () => {
     jest.useFakeTimers({ now: START });
     dom = installDom();
@@ -616,6 +623,8 @@ describe('UtsSessionProvider revalidation', () => {
     for (const key of keys) {
       client?.setQueryData(key, { enabled: true, email: 'person@example.com' });
     }
+    const deviceKey = ['uts-signed-in-devices', 'session-reference'] as const;
+    client?.setQueryData(deviceKey, { status: 'empty' });
 
     await act(async () => {
       dispatchStorage('nextauth.message', PEER_SIGN_OUT);
@@ -637,6 +646,139 @@ describe('UtsSessionProvider revalidation', () => {
     for (const key of keys) {
       expect(client?.getQueryState(key)?.isInvalidated).toBe(true);
     }
+    expect(client?.getQueryData(deviceKey)).toBeUndefined();
+  });
+
+  test('a back-forward cache restore drops cached device lists while no card is mounted', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    answerInOrder(signedInAnswer);
+    await mount();
+    const deviceKey = ['uts-signed-in-devices', 'session-reference'] as const;
+    client?.setQueryData(deviceKey, { status: 'empty' });
+
+    await act(async () => {
+      dispatchPageShow(false);
+    });
+    expect(client?.getQueryData(deviceKey)).toEqual({ status: 'empty' });
+
+    await act(async () => {
+      dispatchPageShow(true);
+    });
+    expect(client?.getQueryData(deviceKey)).toBeUndefined();
+    expect(requested).toEqual([SESSION_PATH]);
+  });
+
+  test('ending the session drops cached device lists without a storage event', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    answerInOrder(signedInAnswer, endedAnswer);
+    await mount();
+    const deviceKey = ['uts-signed-in-devices', 'session-reference'] as const;
+    client?.setQueryData(deviceKey, { status: 'empty' });
+
+    await act(async () => {
+      jest.advanceTimersByTime(61_000);
+    });
+    await act(async () => {
+      focusManager.setFocused(false);
+    });
+    await act(async () => {
+      focusManager.setFocused(true);
+    });
+    await settle(() => probe().status === 'unauthenticated', 'the ended session answer');
+    expect(client?.getQueryData(deviceKey)).toBeUndefined();
+  });
+
+  test('initial session resolution preserves a hydrated device list', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    const firstCheck = Promise.withResolvers<Response>();
+    answerInOrder(() => firstCheck.promise);
+    await render();
+    const deviceKey = ['uts-signed-in-devices', 'session-reference'] as const;
+    client?.setQueryData(deviceKey, { status: 'empty' });
+
+    await act(async () => {
+      firstCheck.resolve(signedInAnswer());
+      await jest.advanceTimersByTimeAsync(25);
+    });
+    await settle(() => probe().status === 'authenticated', 'the first session answer');
+    await settle(() => probe().text === 'person@example.com', 'the first viewer answer');
+
+    expect(client?.getQueryData(deviceKey)).toEqual({ status: 'empty' });
+  });
+
+  test('a transient unavailable session check preserves a cached device list until it recovers', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    environmentManager.setIsServer(() => false);
+    answerInOrder(signedInAnswer, unavailableAnswer, signedInAnswer);
+    await mount();
+    const deviceKey = ['uts-signed-in-devices', 'session-reference'] as const;
+    client?.setQueryData(deviceKey, { status: 'empty' });
+
+    await act(async () => {
+      jest.advanceTimersByTime(61_000);
+    });
+    await act(async () => {
+      focusManager.setFocused(false);
+    });
+    await act(async () => {
+      focusManager.setFocused(true);
+    });
+    await settle(() => requested.length === 2, 'the stale focus refetch');
+    await settle(
+      () =>
+        (client?.getQueryData(['browser-session']) as { check?: { kind?: string } } | undefined)
+          ?.check?.kind === 'unavailable',
+      'the unavailable session answer'
+    );
+    await flush();
+    expect(client?.getQueryData(deviceKey)).toEqual({ status: 'empty' });
+
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(5_100);
+    });
+    await settle(() => requested.length === 3, 'the recovered session check');
+    await settle(() => probe().text === 'person@example.com', 'the recovered viewer answer');
+    await flush();
+    expect(client?.getQueryData(deviceKey)).toEqual({ status: 'empty' });
+  });
+
+  test('replacing an established signed-in session drops cached device lists', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    answerInOrder(
+      () => signedInAnswer('2026-12-27T00:00:00.000Z'),
+      () => signedInAnswer('2026-12-28T00:00:00.000Z')
+    );
+    await mount();
+    const deviceKey = ['uts-signed-in-devices', 'session-reference'] as const;
+    client?.setQueryData(deviceKey, { status: 'empty' });
+
+    await act(async () => {
+      jest.advanceTimersByTime(61_000);
+    });
+    await act(async () => {
+      focusManager.setFocused(false);
+    });
+    await act(async () => {
+      focusManager.setFocused(true);
+    });
+    await settle(
+      () =>
+        (
+          client?.getQueryData(['browser-session']) as
+            | { check?: { kind?: string; signedIn?: { expires?: string } } }
+            | undefined
+        )?.check?.signedIn?.expires === '2026-12-28T00:00:00.000Z',
+      'the replaced session answer'
+    );
+    await settle(() => probe().text === 'person@example.com', 'the replaced viewer answer');
+    await flush();
+
+    expect(client?.getQueryData(deviceKey)).toBeUndefined();
   });
 
   test('a peer sign-out checks at once even before the first answer', async () => {

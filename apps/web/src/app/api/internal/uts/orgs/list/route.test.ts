@@ -5,19 +5,24 @@ import {
   organization_invitations,
   organization_membership_removals,
   organization_memberships,
+  organization_service_accounts,
   organization_sso_domains,
   organizations,
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { Client, db } from '@kilocode/web-shared/lib/drizzle';
 import { defineTestUserInsert } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   UTS_AUTHORITY_VERSION_HEADER,
+  UTS_ORG_SERVICE_ACCOUNTS_MAX,
   UTS_ORGS_LIST_MAX,
+  UTS_SERVICE_ACCOUNTS_HEADER,
   UtsOrgsListResponseSchema,
+  serviceAccountUserId,
 } from '@kilocode/uts-contracts';
 import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
 import type { loadEffectiveMembershipNames } from '@kilocode/web-shared/lib/organizations/effective-membership';
+import type { resolveEffectiveOrganizationSsoPolicies } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { POST } from './route';
 
 jest.mock('@/lib/internal-api-auth', () => ({
@@ -31,8 +36,21 @@ jest.mock('@kilocode/web-shared/lib/organizations/effective-membership', () => {
     loadEffectiveMembershipNames: (...args: unknown[]) => mockEffectiveMemberships(...args),
   };
 });
+const mockSsoPolicies = jest.fn();
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => {
+  const actual = jest.requireActual(
+    '@kilocode/web-shared/lib/organizations/organization-sso-policy'
+  );
+  return {
+    ...actual,
+    resolveEffectiveOrganizationSsoPolicies: (...args: unknown[]) => mockSsoPolicies(...args),
+  };
+});
 
 type MembershipLoader = { loadEffectiveMembershipNames: typeof loadEffectiveMembershipNames };
+type SsoPolicyLoader = {
+  resolveEffectiveOrganizationSsoPolicies: typeof resolveEffectiveOrganizationSsoPolicies;
+};
 
 const userIds: string[] = [];
 const organizationIds: string[] = [];
@@ -78,6 +96,15 @@ beforeEach(() => {
     .mockImplementation((...args: Parameters<typeof actual.loadEffectiveMembershipNames>) =>
       actual.loadEffectiveMembershipNames(...args)
     );
+  const actualSso = jest.requireActual<SsoPolicyLoader>(
+    '@kilocode/web-shared/lib/organizations/organization-sso-policy'
+  );
+  mockSsoPolicies
+    .mockReset()
+    .mockImplementation(
+      (...args: Parameters<typeof actualSso.resolveEffectiveOrganizationSsoPolicies>) =>
+        actualSso.resolveEffectiveOrganizationSsoPolicies(...args)
+    );
 });
 
 afterEach(async () => {
@@ -90,6 +117,9 @@ afterEach(async () => {
           inArray(uts_web_authority_versions.subject, userIds)
         )
       );
+    await db
+      .delete(organization_service_accounts)
+      .where(inArray(organization_service_accounts.kilo_user_id, userIds));
     await db
       .delete(organization_memberships)
       .where(inArray(organization_memberships.kilo_user_id, userIds));
@@ -157,6 +187,87 @@ async function seedMembership(
   await db
     .insert(organization_memberships)
     .values({ organization_id: organizationId, kilo_user_id: userId, role });
+}
+
+async function seedServiceAccount(input: {
+  organizationId: string;
+  name: string;
+  status?: 'active' | 'suspended';
+  deleted?: boolean;
+}) {
+  const id = randomUUID();
+  const userId = serviceAccountUserId(id);
+  userIds.push(userId);
+  await db.insert(kilocode_users).values(
+    defineTestUserInsert({
+      id: userId,
+      is_bot: true,
+      google_user_email: `sa-${id}@kilocode.internal`,
+    })
+  );
+  await db.insert(organization_service_accounts).values({
+    id,
+    organization_id: input.organizationId,
+    kilo_user_id: userId,
+    name: input.name,
+    ...(input.status === undefined ? {} : { status: input.status }),
+    ...(input.deleted ? { deleted_at: new Date().toISOString() } : {}),
+  });
+  return userId;
+}
+
+async function seedServiceAccountsBulk(
+  organizationIds: readonly string[],
+  names: readonly string[]
+) {
+  const rows = names.map((name, index) => {
+    const id = randomUUID();
+    const userId = serviceAccountUserId(id);
+    userIds.push(userId);
+    return { id, userId, name, organizationId: organizationIds[index % organizationIds.length]! };
+  });
+  await db.insert(kilocode_users).values(
+    rows.map(({ id, userId }) =>
+      defineTestUserInsert({
+        id: userId,
+        is_bot: true,
+        google_user_email: `sa-${id}@kilocode.internal`,
+      })
+    )
+  );
+  await db.insert(organization_service_accounts).values(
+    rows.map(({ id, organizationId, userId, name }) => ({
+      id,
+      organization_id: organizationId,
+      kilo_user_id: userId,
+      name,
+    }))
+  );
+}
+
+async function captureStatements(run: () => Promise<unknown>): Promise<string[]> {
+  const statements: string[] = [];
+  const original = Client.prototype.query as unknown as (
+    this: InstanceType<typeof Client>,
+    ...args: unknown[]
+  ) => unknown;
+  const spy = jest.spyOn(Client.prototype, 'query').mockImplementation(function (
+    this: InstanceType<typeof Client>,
+    ...args: unknown[]
+  ) {
+    const [config] = args;
+    if (typeof config === 'string') statements.push(config);
+    else if (config && typeof config === 'object' && 'text' in config) {
+      if (typeof config.text === 'string') statements.push(config.text);
+    }
+    return original.apply(this, args);
+  } as unknown as typeof Client.prototype.query);
+  try {
+    await run();
+  } finally {
+    spy.mockRestore();
+  }
+  return statements;
 }
 
 describe('the organizations list answer', () => {
@@ -577,6 +688,119 @@ describe('the account the list is about', () => {
 
     expect(body).toEqual({ outcome: 'not_found' });
     expect(mockEffectiveMemberships).not.toHaveBeenCalled();
+  });
+});
+
+describe('service accounts on owner and admin organizations', () => {
+  it('bounds each organization to its first names and returns them in name order', async () => {
+    const userId = await seedUser();
+    const organizationId = await seedOrganization({ name: 'Capped' });
+    await seedMembership(organizationId, userId, 'admin');
+    const names = Array.from(
+      { length: UTS_ORG_SERVICE_ACCOUNTS_MAX + 5 },
+      (_, index) => `sa-${String(UTS_ORG_SERVICE_ACCOUNTS_MAX + 4 - index).padStart(3, '0')}`
+    );
+    await seedServiceAccountsBulk([organizationId], names);
+
+    const response = await call({ appUserId: userId }, { [UTS_SERVICE_ACCOUNTS_HEADER]: '1' });
+    expect(response.status).toBe(200);
+    const body = UtsOrgsListResponseSchema.parse(await response.json());
+    expect(body.outcome).toBe('ok');
+    if (body.outcome !== 'ok') throw new Error('expected organizations');
+    expect(body.organizations[0]?.serviceAccounts?.map(account => account.name)).toEqual(
+      [...names].sort().slice(0, UTS_ORG_SERVICE_ACCOUNTS_MAX)
+    );
+  });
+
+  it('caps the combined service accounts across organizations at 500 in name order', async () => {
+    const userId = await seedUser();
+    const organizationIds = await Promise.all(
+      Array.from({ length: 6 }, (_, index) => seedOrganization({ name: `Org ${index}` }))
+    );
+    for (const organizationId of organizationIds) {
+      await seedMembership(organizationId, userId, 'owner');
+    }
+    const names = Array.from({ length: 510 }, (_, index) => `sa-${String(index).padStart(3, '0')}`);
+    await seedServiceAccountsBulk(organizationIds, names);
+
+    const response = await call({ appUserId: userId }, { [UTS_SERVICE_ACCOUNTS_HEADER]: '1' });
+    const body = UtsOrgsListResponseSchema.parse(await response.json());
+    expect(body.outcome).toBe('ok');
+    if (body.outcome !== 'ok') throw new Error('expected organizations');
+    const returnedNames = body.organizations
+      .flatMap(organization => organization.serviceAccounts ?? [])
+      .map(account => account.name)
+      .sort();
+    expect(returnedNames).toEqual(names.slice(0, 500));
+  });
+
+  it('reads the user, authority version and service-account status in one snapshot query and bounds service accounts in SQL', async () => {
+    const userId = await seedUser();
+    const organizationId = await seedOrganization({ name: 'Structural' });
+    await seedServiceAccount({ organizationId, name: 'Bot' });
+    mockEffectiveMemberships.mockResolvedValueOnce([
+      { organizationId, name: 'Structural', role: 'admin' },
+    ]);
+    mockSsoPolicies.mockResolvedValueOnce(
+      new Map([[organizationId, { status: 'not_required' as const }]])
+    );
+
+    let response: Response | undefined;
+    const statements = await captureStatements(async () => {
+      response = await call({ appUserId: userId }, { [UTS_SERVICE_ACCOUNTS_HEADER]: '1' });
+    });
+
+    expect(response?.status).toBe(200);
+    const dataStatements = statements
+      .map(statement => statement.trim().toLowerCase())
+      .filter(statement => !/^(begin|commit|rollback|set)\b/.test(statement));
+    expect(dataStatements).toHaveLength(2);
+    const [userStatement, serviceAccountStatement] = dataStatements;
+    expect(userStatement).toContain('from "kilocode_users"');
+    expect(userStatement.match(/left join/g)).toHaveLength(2);
+    expect(userStatement).toContain('organization_service_accounts');
+    expect(userStatement).toContain('uts_web_authority_versions');
+    expect(serviceAccountStatement).toContain('row_number()');
+    expect(serviceAccountStatement).toMatch(/partition by/i);
+    expect(serviceAccountStatement).toMatch(/"org_rank"\s*<=\s*\$\d+/);
+    expect(serviceAccountStatement).toMatch(/limit \$\d+/);
+  });
+});
+
+describe('service-account callers', () => {
+  it('admits an active service account and refuses suspended or soft-deleted ones', async () => {
+    const organizationId = await seedOrganization({ name: 'Service Account Org' });
+    const serviceAccount = await seedServiceAccount({ organizationId, name: 'Active Bot' });
+    await seedMembership(organizationId, serviceAccount, 'member');
+    await db.insert(uts_web_authority_versions).values({
+      stream: 'user',
+      subject: serviceAccount,
+      source_version: 42,
+    });
+
+    const active = await callJson({ appUserId: serviceAccount });
+    expect(active.body).toEqual({
+      outcome: 'ok',
+      organizations: [
+        { id: organizationId, name: 'Service Account Org', role: 'member', ssoEnforcement: 'off' },
+      ],
+      authority_version: 42,
+    });
+    expect(mockEffectiveMemberships).toHaveBeenCalledTimes(1);
+
+    await db
+      .update(organization_service_accounts)
+      .set({ status: 'suspended' })
+      .where(eq(organization_service_accounts.kilo_user_id, serviceAccount));
+    expect((await callJson({ appUserId: serviceAccount })).body).toEqual({ outcome: 'not_found' });
+    expect(mockEffectiveMemberships).toHaveBeenCalledTimes(1);
+
+    await db
+      .update(organization_service_accounts)
+      .set({ status: 'active', deleted_at: new Date().toISOString() })
+      .where(eq(organization_service_accounts.kilo_user_id, serviceAccount));
+    expect((await callJson({ appUserId: serviceAccount })).body).toEqual({ outcome: 'not_found' });
+    expect(mockEffectiveMemberships).toHaveBeenCalledTimes(1);
   });
 });
 

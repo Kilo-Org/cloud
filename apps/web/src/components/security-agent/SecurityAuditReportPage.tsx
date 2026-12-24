@@ -1,7 +1,7 @@
 'use client';
 
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
-import React, { type FormEvent, type ReactNode, useEffect, useReducer } from 'react';
+import React, { type FormEvent, type ReactNode, useEffect, useReducer, useRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { isTRPCClientError } from '@trpc/client';
 import { differenceInCalendarDays, format as formatCalendarDateLabel } from 'date-fns';
@@ -61,6 +61,7 @@ import { SeverityBadge } from './SeverityBadge';
 import type {
   SecurityAgentAuditReport,
   SecurityAgentAuditReportEvent,
+  SecurityAgentAuditReportInput,
   SecurityFindingAuditSection,
 } from '@/lib/security-agent/db/security-audit-report';
 
@@ -116,6 +117,10 @@ type AuditReportControlsAction =
     }
   | {
       type: 'clear-filters';
+    }
+  | {
+      type: 'clear-stale-repository';
+      repository: string;
     };
 
 const SEVERITY_ORDER = SECURITY_SEVERITIES;
@@ -283,6 +288,16 @@ export function auditReportControlsReducer(
         draftFilters: ALL_AUDIT_REPORT_FILTERS,
         submittedFilters: ALL_AUDIT_REPORT_FILTERS,
       };
+    case 'clear-stale-repository':
+      if (state.submittedFilters.repository !== action.repository) return state;
+      return {
+        ...state,
+        draftFilters:
+          state.draftFilters.repository === action.repository
+            ? { ...state.draftFilters, repository: null }
+            : state.draftFilters,
+        submittedFilters: { ...state.submittedFilters, repository: null },
+      };
   }
 }
 
@@ -291,6 +306,7 @@ export function SecurityAuditReportPage() {
   const pathname = usePathname();
   const router = useRouter();
   const searchParams = useSearchParams();
+  const currentSearchParams = searchParams.toString();
   const { isOrg, organizationId, canViewAuditReport } = useSecurityAgent();
   const requestedRange = {
     startDate: searchParams.get('startDate') ?? '',
@@ -319,8 +335,14 @@ export function SecurityAuditReportPage() {
     isRangePickerOpen,
     isSelectingRangeEnd,
   } = controlsState;
+  const pendingUrlReplacementRef = useRef<string | null>(null);
 
   useEffect(() => {
+    if (pendingUrlReplacementRef.current !== null) {
+      const isSelfReplacement = pendingUrlReplacementRef.current === currentSearchParams;
+      pendingUrlReplacementRef.current = null;
+      if (isSelfReplacement) return;
+    }
     dispatchControlsState({
       type: 'sync-from-url',
       range: { startDate: initialStartDate, endDate: initialEndDate },
@@ -330,19 +352,27 @@ export function SecurityAuditReportPage() {
         repository: initialRepository,
       },
     });
-  }, [initialStartDate, initialEndDate, initialSeverity, initialState, initialRepository]);
+  }, [
+    initialStartDate,
+    initialEndDate,
+    initialSeverity,
+    initialState,
+    initialRepository,
+    currentSearchParams,
+  ]);
 
   const completeDraftRange = toAuditReportDateRange(draftRange);
   const latestSelectableDate = utcDateAsLocalCalendarDate(new Date());
   const hasOwnerContext = hasSecurityAgentAuditReportOwnerContext(isOrg, organizationId);
   const canLoadReport = hasOwnerContext && canViewAuditReport;
 
+  const queryInput = buildAuditReportQueryInput(submittedRange, submittedFilters);
   const queryOptions = isOrg
     ? trpc.organizations.securityAgent.getAuditReport.queryOptions({
         organizationId: organizationId ?? '',
-        ...submittedRange,
+        ...queryInput,
       })
-    : trpc.securityAgent.getAuditReport.queryOptions(submittedRange);
+    : trpc.securityAgent.getAuditReport.queryOptions(queryInput);
 
   const {
     data: reportQueryData,
@@ -355,33 +385,68 @@ export function SecurityAuditReportPage() {
     ...queryOptions,
     enabled: canLoadReport,
     retry: shouldRetryAuditReportQuery,
+    staleTime: 0,
   });
   const isPermissionError = isReportError && isAuditReportPermissionError(reportError);
   const showPermissionNotice = !canViewAuditReport || isPermissionError;
 
   const unfilteredReport = reportQueryData?.status === 'ok' ? reportQueryData.report : null;
-  const repositoryOptions = getAuditReportRepositoryOptions(unfilteredReport?.findings ?? []);
+  const repositoryOptions = unfilteredReport?.availableRepositories ?? [];
   const effectiveDraftFilters = unfilteredReport
     ? normalizeAuditReportRepositoryFilter(draftFilters, repositoryOptions)
     : draftFilters;
   const effectiveSubmittedFilters = unfilteredReport
     ? normalizeAuditReportRepositoryFilter(submittedFilters, repositoryOptions)
     : submittedFilters;
-  const report = unfilteredReport
-    ? filterSecurityAgentAuditReport(unfilteredReport, effectiveSubmittedFilters)
-    : null;
+  const staleSubmittedRepository =
+    unfilteredReport &&
+    submittedFilters.repository !== null &&
+    !repositoryOptions.includes(submittedFilters.repository)
+      ? submittedFilters.repository
+      : null;
+  const report = staleSubmittedRepository ? null : unfilteredReport;
 
   function replaceReportUrl(range: DateRange, filters: AuditReportFilters) {
     const queryString = buildAuditReportSearchParams(searchParams.toString(), range, filters);
     router.replace(`${pathname}?${queryString}`, { scroll: false });
   }
 
+  useEffect(() => {
+    if (staleSubmittedRepository === null) return;
+    const cleanup = getStaleRepositoryCleanupDecision({
+      staleRepository: staleSubmittedRepository,
+      submittedRepository: submittedFilters.repository,
+      urlRepository: initialRepository,
+    });
+    if (!cleanup.clearSubmitted) return;
+    dispatchControlsState({
+      type: 'clear-stale-repository',
+      repository: staleSubmittedRepository,
+    });
+    if (!cleanup.rewriteUrl) return;
+    const queryString = buildAuditReportSearchParams(
+      currentSearchParams,
+      { startDate: initialStartDate, endDate: initialEndDate },
+      { severity: initialSeverity, state: initialState, repository: null }
+    );
+    pendingUrlReplacementRef.current = queryString;
+    router.replace(`${pathname}?${queryString}`, { scroll: false });
+  }, [
+    staleSubmittedRepository,
+    submittedFilters.repository,
+    initialStartDate,
+    initialEndDate,
+    initialSeverity,
+    initialState,
+    initialRepository,
+    currentSearchParams,
+    pathname,
+    router,
+  ]);
+
   function handleGenerateReport(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!completeDraftRange) return;
-    const isSameRange =
-      completeDraftRange.startDate === submittedRange.startDate &&
-      completeDraftRange.endDate === submittedRange.endDate;
 
     dispatchControlsState({
       type: 'submit-report',
@@ -389,7 +454,16 @@ export function SecurityAuditReportPage() {
       filters: effectiveDraftFilters,
     });
     replaceReportUrl(completeDraftRange, effectiveDraftFilters);
-    if (isSameRange) void refetchReport();
+    if (
+      shouldRefetchAuditReportOnSubmit({
+        previousRange: submittedRange,
+        nextRange: completeDraftRange,
+        previousFilters: submittedFilters,
+        nextFilters: effectiveDraftFilters,
+      })
+    ) {
+      void refetchReport();
+    }
   }
 
   function handleDateRangeSelect(_nextRange: DayPickerDateRange | undefined, selectedDate: Date) {
@@ -625,7 +699,7 @@ export function SecurityAuditReportPage() {
       {canLoadReport && !showPermissionNotice && report && unfilteredReport && (
         <AuditReportView
           report={report}
-          totalFindingCount={unfilteredReport.summary.findingCount}
+          totalFindingCount={report.totalFindingCount}
           hasActiveFilters={hasActiveAuditReportFilters(effectiveSubmittedFilters)}
           onClearFilters={handleClearFilters}
         />
@@ -1338,6 +1412,40 @@ export function parseAuditReportFilters(searchParams: SearchParamsReader): Audit
   };
 }
 
+export function buildAuditReportQueryInput(
+  range: DateRange,
+  filters: AuditReportFilters
+): SecurityAgentAuditReportInput {
+  const input: SecurityAgentAuditReportInput = {
+    startDate: range.startDate,
+    endDate: range.endDate,
+  };
+  if (filters.severity !== 'all') input.severity = filters.severity;
+  if (filters.state !== 'all') input.state = filters.state;
+  if (filters.repository !== null) input.repoFullName = filters.repository;
+  return input;
+}
+
+function areAuditReportFiltersEqual(left: AuditReportFilters, right: AuditReportFilters): boolean {
+  return (
+    left.severity === right.severity &&
+    left.state === right.state &&
+    left.repository === right.repository
+  );
+}
+
+export function shouldRefetchAuditReportOnSubmit(params: {
+  previousRange: DateRange;
+  nextRange: DateRange;
+  previousFilters: AuditReportFilters;
+  nextFilters: AuditReportFilters;
+}): boolean {
+  const isSameRange =
+    params.previousRange.startDate === params.nextRange.startDate &&
+    params.previousRange.endDate === params.nextRange.endDate;
+  return isSameRange && areAuditReportFiltersEqual(params.previousFilters, params.nextFilters);
+}
+
 function parseAuditReportSeverityFilter(value: string | null): AuditReportSeverityFilter {
   if (value !== null && isSecuritySeverity(value)) return value;
   return 'all';
@@ -1376,6 +1484,19 @@ export function normalizeAuditReportRepositoryFilter(
 ): AuditReportFilters {
   if (filters.repository === null || repositoryOptions.includes(filters.repository)) return filters;
   return { ...filters, repository: null };
+}
+
+export function getStaleRepositoryCleanupDecision(params: {
+  staleRepository: string | null;
+  submittedRepository: string | null;
+  urlRepository: string | null;
+}): { clearSubmitted: boolean; rewriteUrl: boolean } {
+  const clearSubmitted =
+    params.staleRepository !== null && params.submittedRepository === params.staleRepository;
+  return {
+    clearSubmitted,
+    rewriteUrl: clearSubmitted && params.urlRepository === params.staleRepository,
+  };
 }
 
 export function filterSecurityAgentAuditReport(

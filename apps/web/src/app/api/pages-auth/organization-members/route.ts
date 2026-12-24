@@ -17,7 +17,6 @@ import {
 } from '@/lib/auth/firewall-rate-limit';
 import {
   findOrganizationMembers,
-  isDirectOrganizationMember,
   OrganizationMemberSearchEmailSchema,
   OrganizationMemberSearchQuerySchema,
 } from '@/lib/organizations/organization-member-search';
@@ -152,16 +151,7 @@ export const POST = withRestTiming(
     );
     if (deploymentRefusal) return deploymentRefusal;
 
-    const searcher = await findUserById(searcherId);
-    if (!searcher || isBlockedAccount(searcher) || (await isUserBlacklistedByDomain(searcher))) {
-      return refuse(403, 'account_unavailable');
-    }
-
     const organizationId = input.organization_id.toLowerCase();
-    if (!(await isDirectOrganizationMember(searcherId, organizationId))) {
-      return refuse(403, 'not_a_member');
-    }
-
     const browserSso = verifiedProof.browserSso;
     const ssoContext: InteractiveOrganizationSsoContext =
       browserSso.amr === undefined
@@ -175,18 +165,13 @@ export const POST = withRestTiming(
                 : { ssoOrganizationId: browserSso.workosOrganizationId }),
             },
           };
-    try {
-      await assertOrganizationSso(ssoContext, organizationId);
-    } catch (error) {
-      if (!(error instanceof TRPCError)) throw error;
-      if (error.code === 'FORBIDDEN') return refuse(403, 'sso_required');
-      if (error.code === 'SERVICE_UNAVAILABLE') {
-        return refuse(503, 'temporarily_unavailable');
-      }
-      throw error;
-    }
 
-    const members = await findOrganizationMembers(
+    const searcherUnavailable = (async () => {
+      const searcher = await findUserById(searcherId);
+      if (!searcher || isBlockedAccount(searcher)) return true;
+      return isUserBlacklistedByDomain(searcher);
+    })();
+    const memberLookup = findOrganizationMembers(
       searcherId,
       organizationId,
       'query' in input
@@ -195,8 +180,33 @@ export const POST = withRestTiming(
           ? { email: input.email }
           : { memberId: input.member_id }
     );
-    if (!members) return refuse(403, 'not_a_member');
+    const ssoLookup = assertOrganizationSso(ssoContext, organizationId);
 
-    return NextResponse.json({ members }, { headers: { 'Cache-Control': 'no-store' } });
+    const [searcherResult, membersResult, ssoResult] = await Promise.allSettled([
+      searcherUnavailable,
+      memberLookup,
+      ssoLookup,
+    ]);
+
+    if (searcherResult.status === 'rejected') throw searcherResult.reason;
+    if (searcherResult.value) return refuse(403, 'account_unavailable');
+
+    if (membersResult.status === 'rejected') throw membersResult.reason;
+    if (membersResult.value === null) return refuse(403, 'not_a_member');
+
+    if (ssoResult.status === 'rejected') {
+      const error = ssoResult.reason;
+      if (!(error instanceof TRPCError)) throw error;
+      if (error.code === 'FORBIDDEN') return refuse(403, 'sso_required');
+      if (error.code === 'SERVICE_UNAVAILABLE') {
+        return refuse(503, 'temporarily_unavailable');
+      }
+      throw error;
+    }
+
+    return NextResponse.json(
+      { members: membersResult.value },
+      { headers: { 'Cache-Control': 'no-store' } }
+    );
   }
 );

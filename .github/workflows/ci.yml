@@ -594,17 +594,14 @@ jobs:
   # carry an exact exception (scripts/verifier-inventory.test.mjs). All of them
   # read product files rather than the workflows, so a path filter that gates
   # them would have to name those product paths. This job therefore runs
-  # alongside path detection, except on a main push whose tree already passed
-  # the merge queue. It installs nothing, and the required `test` job needs it,
-  # so a drift still blocks the merge.
+  # alongside path detection from the start of the run. It installs nothing,
+  # and the required `test` job needs it, so a drift still blocks the merge.
   # Consolidated dependency-free repository guard checks (plugin contracts,
-  # firewall rule inventory, browser ACL privileges, and PQC crypto guard).
-  # Running all 8-13s no-install guards in one 2 vCPU job avoids paying the
-  # 1-minute per-job billing minimum three separate times on every PR/merge_group.
+  # firewall rule inventory, and PQC crypto guard). Running all 8-13s
+  # no-install guards in one 2 vCPU job avoids paying the 1-minute per-job
+  # billing minimum three separate times on every PR/merge_group.
   repo-guards:
-    needs: changes
-    if: needs.changes.outputs.main_reused != 'true'
-    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && needs.changes.outputs.browser_acl != 'true' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)))) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && needs.changes.outputs.browser_acl != 'true' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_WARM_RUNNER_LABEL))))) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)))) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_WARM_RUNNER_LABEL))))) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     steps:
       # The checks read product files at this commit only (no pnpm install or store).
@@ -686,8 +683,19 @@ jobs:
             scripts/vercel-firewall-rules.test.mjs \
             scripts/pqc-crypto-guard.test.mjs
 
+  # Browser ACL privileges use a Docker-driven Postgres proof, so this check
+  # stays on a Blacksmith runner and runs only when the ACL inputs changed.
+  browser-acl:
+    needs: changes
+    if: needs.changes.outputs.main_reused != 'true' && needs.changes.outputs.browser_acl == 'true'
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 15
+    steps:
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
       - name: Check browser table privileges
-        if: needs.changes.outputs.browser_acl == 'true'
         run: bash services/sts/sql/browser-acl/check-browser-acl.sh
 
   # Live Vercel Firewall check on canonical PRs, merge_group, and main: verifies
@@ -1167,7 +1175,7 @@ jobs:
   typecheck:
     needs: [changes, typecheck-groups, trpc-checks]
     if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)))) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_WARM_RUNNER_LABEL))))) || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       - name: Check typecheck results
@@ -1329,7 +1337,7 @@ jobs:
   lint:
     needs: [changes, lint-groups, trpc-checks]
     if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)))) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_WARM_RUNNER_LABEL))))) || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       - name: Check lint results
@@ -1552,7 +1560,7 @@ jobs:
           POSTGRES_URL: postgresql://unused:unused@localhost:5432/unused
 
   # On scoped PRs and merge-group entries affecting only web/web-shared/
-  # ai-gateway sources, runs `--findRelatedTests` (1 shard for narrow edits, 4
+  # ai-gateway sources, runs `--findRelatedTests` (1 shard for narrow edits, 8
   # shards plus source-guard suites for shared lib/web-shared edits); on main
   # push, core hubs, or shared-input changes, fans out across 24 parallel shards.
   web-test:
@@ -1564,7 +1572,7 @@ jobs:
         contains(fromJSON(needs.changes.outputs.affected).test_only_packages, 'web')
       ) &&
       !(github.event_name == 'pull_request' && contains(fromJSON(needs.changes.outputs.kwf_verified_scopes), 'apps/web/package.json#test'))
-    name: ${{ needs.changes.outputs.web_test_mode == 'related' && 'web-test (related)' || (needs.changes.outputs.web_test_mode == 'related-sharded' && format('web-test (related {0}/4)', matrix.shard) || format('web-test ({0}/24)', matrix.shard)) }}
+    name: ${{ needs.changes.outputs.web_test_mode == 'related' && 'web-test (related)' || (needs.changes.outputs.web_test_mode == 'related-sharded' && format('web-test (related {0}/8)', matrix.shard) || format('web-test ({0}/24)', matrix.shard)) }}
     strategy:
       fail-fast: false
       matrix:
@@ -1725,7 +1733,7 @@ jobs:
             if [ ${#related_files[@]} -gt 0 ]; then
               shard_args=()
               if [ "$WEB_TEST_MODE" = "related-sharded" ]; then
-                shard_args=(--shard="$SHARD/4")
+                shard_args=(--shard="$SHARD/8")
               fi
               node scripts/ci/run-with-flake-telemetry.mjs --runner jest --root apps/web -- pnpm --filter web test "${cache_args[@]}" "${shard_args[@]}" --findRelatedTests "${related_files[@]}" --passWithNoTests
               exit 0
@@ -2106,6 +2114,7 @@ jobs:
     needs:
       - changes
       - ci-wiring
+      - browser-acl
       - repo-guards
       - vercel-firewall-rules
       - web-test
@@ -2126,17 +2135,16 @@ jobs:
       - build-ai-gateway
       - build-ai-gateway-secure-proxy
     if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)))) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_WARM_RUNNER_LABEL))))) || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       - name: Check test results
         env:
           RESULTS: ${{ toJSON(needs.*.result) }}
-          MAIN_REUSED: ${{ needs.changes.outputs.main_reused }}
           REPO_GUARDS_RESULT: ${{ needs.repo-guards.result }}
         run: |
           echo "$RESULTS"
-          [[ "$REPO_GUARDS_RESULT" == success || ( "$MAIN_REUSED" == true && "$REPO_GUARDS_RESULT" == skipped ) ]] &&
+          [[ "$REPO_GUARDS_RESULT" == success ]] &&
             jq -e 'type == "array" and length > 0 and all(.[]; . == "success" or . == "skipped")' <<< "$RESULTS" >/dev/null
 
   build:

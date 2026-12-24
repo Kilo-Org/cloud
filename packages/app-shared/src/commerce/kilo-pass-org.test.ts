@@ -2,10 +2,13 @@ import { describe, expect, expectTypeOf, it } from 'vitest';
 
 import {
   KILO_PASS_ORG_AGREEMENT_STATES,
+  KILO_PASS_ORG_LIVE_AGREEMENT_STATES,
   KILO_PASS_ORG_PROCESSING_CONDITIONS,
   KiloPassOrgAgreementState,
   KiloPassOrgProcessingCondition,
+  isKiloPassOrgLiveAgreementState,
   type KiloPassOrgAgreementState as KiloPassOrgAgreementStateValue,
+  type KiloPassOrgLiveAgreementState,
   type KiloPassOrgProcessingCondition as KiloPassOrgProcessingConditionValue,
 } from './kilo-pass-org';
 
@@ -20,6 +23,25 @@ describe('Organization Kilo Pass contract', () => {
     expect(Object.values(KiloPassOrgAgreementState)).toEqual([...KILO_PASS_ORG_AGREEMENT_STATES]);
     expectTypeOf<KiloPassOrgAgreementStateValue>().toEqualTypeOf<
       (typeof KILO_PASS_ORG_AGREEMENT_STATES)[number]
+    >();
+  });
+
+  it('derives live agreement states from the canonical states', () => {
+    expect(KILO_PASS_ORG_LIVE_AGREEMENT_STATES).toEqual([
+      KiloPassOrgAgreementState.Active,
+      KiloPassOrgAgreementState.CancelAtPeriodEnd,
+    ]);
+    expect(KILO_PASS_ORG_LIVE_AGREEMENT_STATES).not.toContain(
+      KiloPassOrgAgreementState.PendingPayment
+    );
+    expect(KILO_PASS_ORG_LIVE_AGREEMENT_STATES).not.toContain(KiloPassOrgAgreementState.Ended);
+    expect(isKiloPassOrgLiveAgreementState('active')).toBe(true);
+    expect(isKiloPassOrgLiveAgreementState('cancel_at_period_end')).toBe(true);
+    expect(isKiloPassOrgLiveAgreementState('pending_payment')).toBe(false);
+    expect(isKiloPassOrgLiveAgreementState('ended')).toBe(false);
+    expect(isKiloPassOrgLiveAgreementState('unknown-state')).toBe(false);
+    expectTypeOf<KiloPassOrgLiveAgreementState>().toEqualTypeOf<
+      typeof KiloPassOrgAgreementState.Active | typeof KiloPassOrgAgreementState.CancelAtPeriodEnd
     >();
   });
 

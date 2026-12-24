@@ -32,8 +32,9 @@ import { auditEvent } from '../db/audit-tables';
 import { bundleDeliveredKey } from '../db/bundle-schema';
 import {
   BUNDLE_DELIVERED_EVENT_TYPE,
-  bundleDeliveredSource,
+  bundleDeliveredSecretAttributesOf,
   isValidatedAuditEvent,
+  type BundleDeliveredSecretAttributes,
 } from './events';
 
 /** KV key: every audit row at or below this sequence is indexed in `bundle_delivered_key`. */
@@ -80,19 +81,6 @@ export function bundleDeliveredKeyValuesJson(
   return JSON.stringify(values);
 }
 
-/** Projects structured delivered secrets exactly like `bundleDeliveredEvent` encodes them. */
-export function projectBundleDeliveredSecrets(
-  secrets: readonly {
-    name: string;
-    source?: 'own' | 'shared' | 'group';
-    sharedTarget?: string;
-  }[]
-): Array<BundleDeliveredKeyProjection> {
-  return mergeBundleDeliveredKeys(
-    secrets.map(secret => ({ key: secret.name, source: bundleDeliveredSource(secret) }))
-  );
-}
-
 /**
  * Merges delivered keys: `shared`/`group` keys and `ref:/shared/<key>` targets are non-own,
  * duplicates OR with own-folder winning, and empty keys throw.
@@ -113,12 +101,13 @@ function mergeBundleDeliveredKeys(
 }
 
 /**
- * Projects one delivery event via `mergeBundleDeliveredKeys`; malformed attributes throw so
- * backfill fails closed, and non-delivery events project to nothing.
+ * Projects one delivery's secret attributes via `mergeBundleDeliveredKeys`; accepts both the
+ * pre-encoded triple from `encodeBundleDeliveredSecretAttributes` and parsed audit attributes.
+ * Malformed attributes throw so live writes, backfill and delete-gate scans all fail closed.
  */
-export function projectBundleDeliveredKeys(event: AuditEvent): Array<BundleDeliveredKeyProjection> {
-  if (event.type !== BUNDLE_DELIVERED_EVENT_TYPE) return [];
-  const attributes: unknown = event.data?.attributes;
+export function projectBundleDeliveredAttributes(
+  attributes: unknown
+): Array<BundleDeliveredKeyProjection> {
   if (typeof attributes !== 'object' || attributes === null || Array.isArray(attributes)) {
     throw new Error('malformed bundle.delivered audit attributes');
   }
@@ -151,6 +140,29 @@ export function projectBundleDeliveredKeys(event: AuditEvent): Array<BundleDeliv
     if (index >= secrets.length) entries.push({ source });
   }
   return mergeBundleDeliveredKeys(entries);
+}
+
+const deliveredKeyValuesJsonByAttributes = new WeakMap<BundleDeliveredSecretAttributes, string>();
+
+/**
+ * Serialized `json_each` payload for one encoded attribute set, computed once and reused across
+ * repeat deliveries of a cached bundle; parse/encode is the only place a malformed event throws.
+ */
+function cachedBundleDeliveredKeyValuesJson(attributes: BundleDeliveredSecretAttributes): string {
+  const cached = deliveredKeyValuesJsonByAttributes.get(attributes);
+  if (cached !== undefined) return cached;
+  const valuesJson = bundleDeliveredKeyValuesJson(projectBundleDeliveredAttributes(attributes));
+  deliveredKeyValuesJsonByAttributes.set(attributes, valuesJson);
+  return valuesJson;
+}
+
+/**
+ * Projects one delivery event via `projectBundleDeliveredAttributes`; malformed attributes throw so
+ * backfill fails closed, and non-delivery events project to nothing.
+ */
+export function projectBundleDeliveredKeys(event: AuditEvent): Array<BundleDeliveredKeyProjection> {
+  if (event.type !== BUNDLE_DELIVERED_EVENT_TYPE) return [];
+  return projectBundleDeliveredAttributes(event.data?.attributes);
 }
 
 /** How long relayed rows stay, and how often the log prunes them. */
@@ -346,8 +358,6 @@ export class AuditLog {
     stream: string,
     event: AuditEvent,
     options?: {
-      /** `bundleDeliveredKeyValuesJson(...)`, cached by the caller beside its bundle. */
-      precomputedKeyValuesJson?: string;
       onCommit?: (seq: number, now: number) => void;
     }
   ): Promise<number> {
@@ -359,9 +369,11 @@ export class AuditLog {
       const eventJson = await assertRelayableSerialized(stream, event, {
         prevalidated: isValidatedAuditEvent(event),
       });
+      const encodedAttributes = bundleDeliveredSecretAttributesOf(event);
       const valuesJson =
-        options?.precomputedKeyValuesJson ??
-        bundleDeliveredKeyValuesJson(projectBundleDeliveredKeys(event));
+        encodedAttributes !== undefined
+          ? cachedBundleDeliveredKeyValuesJson(encodedAttributes)
+          : bundleDeliveredKeyValuesJson(projectBundleDeliveredKeys(event));
       insertedSeq = this.storage.transactionSync(() => {
         const now = Date.now();
         const checkpoint = this.#checkpoint ?? kv.get<number>(BUNDLE_DELIVERED_KEY_CHECKPOINT) ?? 0;

@@ -156,32 +156,48 @@ function writerEndpoints(env: Env): WriterEndpoints | null {
 function recordQueuedUsage(
   usage: Exclude<QueuedUsage, { kind: 'invalid' }>,
   env: Env,
-  writer: WriterEndpoints,
-  credential: Exclude<WriterCredential, { unavailable: unknown }>
+  writer: BatchWriter,
+  credential: Exclude<WriterCredential, { unavailable: unknown }>,
+  lastLaunchAtMs: number,
+  isBatchOverloaded: () => boolean
 ): Promise<
   | LlmUsageWriteOutcome
   | EnkryptUsageWriteOutcome
-  | EnkryptUsageBatchWriteOutcome
+  | EnkryptUsageBatchWithFallbackOutcome
   | ExaUsageWriteOutcome
 > {
+  const endpoints = writer.endpoints;
   const config = {
     ...credential,
     protectionBypass: env.USAGE_WRITER_PROTECTION_BYPASS,
     source: 'queue' as const,
   };
   if (usage.kind === 'llm') {
-    return recordLlmUsage(usage.usage, { url: writer.llm, ...config });
+    return recordLlmUsage(usage.usage, { url: endpoints.llm, ...config });
   }
   if (usage.kind === 'exa_usage') {
-    return recordExaUsage(usage.record, { url: writer.exa, ...config });
+    return recordExaUsage(usage.record, { url: endpoints.exa, ...config });
   }
   if (usage.kind === 'enkrypt_usage_batch') {
-    return recordEnkryptUsageBatchWithFallback(usage.records, { url: writer.enkrypt, ...config });
+    return recordEnkryptUsageBatchWithFallback(
+      usage.records,
+      env,
+      writer,
+      credential,
+      lastLaunchAtMs,
+      isBatchOverloaded
+    );
   }
-  return recordEnkryptUsage(usage.record, { url: writer.enkrypt, ...config });
+  return recordEnkryptUsage(usage.record, { url: endpoints.enkrypt, ...config });
 }
 
 type UnavailableUsageWrite = Extract<EnkryptUsageWriteOutcome, { kind: 'unavailable' }>;
+
+type FallbackStopReason = 'invocation_budget' | 'writer_token_unavailable' | 'batch_overloaded';
+
+type EnkryptUsageBatchWithFallbackOutcome =
+  | EnkryptUsageBatchWriteOutcome
+  | { kind: 'unavailable'; reason: FallbackStopReason };
 
 /**
  * Ranks a single-write failure so a later stronger overload or admission signal is not hidden by
@@ -202,16 +218,48 @@ function unavailableUsagePriority(outcome: UnavailableUsageWrite): number {
  */
 async function recordEnkryptUsageBatchWithFallback(
   records: EnkryptUsageWrite[],
-  config: UsageWriterConfig
-): Promise<EnkryptUsageBatchWriteOutcome> {
+  env: Env,
+  writer: BatchWriter,
+  credential: Exclude<WriterCredential, { unavailable: unknown }>,
+  lastLaunchAtMs: number,
+  isBatchOverloaded: () => boolean
+): Promise<EnkryptUsageBatchWithFallbackOutcome> {
+  const config: UsageWriterConfig = {
+    ...credential,
+    url: writer.endpoints.enkrypt,
+    protectionBypass: env.USAGE_WRITER_PROTECTION_BYPASS,
+    source: 'queue',
+  };
   const outcome = await recordEnkryptUsageBatch(records, config);
   if (outcome.kind !== 'unavailable' || outcome.reason !== 'http_error' || outcome.status !== 400) {
     return outcome;
   }
   const responses: EnkryptUsageWriteResponse[] = [];
   let failure: UnavailableUsageWrite | undefined;
+  let stopReason: FallbackStopReason | undefined;
   for (const record of records) {
-    const result = await recordEnkryptUsage(record, config);
+    if (isBatchOverloaded()) {
+      stopReason = 'batch_overloaded';
+    } else if (performance.now() > lastLaunchAtMs) {
+      stopReason = 'invocation_budget';
+    }
+    let credential: Exclude<WriterCredential, { unavailable: unknown }> | undefined;
+    if (stopReason === undefined) {
+      const read = await writer.credential();
+      if ('unavailable' in read) stopReason = read.unavailable;
+      else credential = read;
+    }
+    if (stopReason === undefined && isBatchOverloaded()) stopReason = 'batch_overloaded';
+    if (stopReason === undefined && performance.now() > lastLaunchAtMs) {
+      stopReason = 'invocation_budget';
+    }
+    if (stopReason !== undefined || credential === undefined) break;
+    const result = await recordEnkryptUsage(record, {
+      url: writer.endpoints.enkrypt,
+      ...credential,
+      protectionBypass: env.USAGE_WRITER_PROTECTION_BYPASS,
+      source: 'queue',
+    });
     if (result.kind === 'unavailable') {
       if (!failure || unavailableUsagePriority(result) > unavailableUsagePriority(failure)) {
         failure = result;
@@ -221,6 +269,7 @@ async function recordEnkryptUsageBatchWithFallback(
     responses.push(result.result);
   }
   if (failure) return failure;
+  if (stopReason !== undefined) return { kind: 'unavailable', reason: stopReason };
   return {
     kind: responses.every(response => response.status === 'duplicate') ? 'duplicate' : 'recorded',
     result: { results: responses },
@@ -311,7 +360,14 @@ async function processMessage(
       if (writerStartedAt > lastLaunchAtMs) {
         outcome = { kind: 'unavailable', reason: 'invocation_budget' };
       } else {
-        outcome = await recordQueuedUsage(parsed, env, writer.endpoints, credential);
+        outcome = await recordQueuedUsage(
+          parsed,
+          env,
+          writer,
+          credential,
+          lastLaunchAtMs,
+          isBatchOverloaded
+        );
         if (outcome.kind !== 'unavailable' || outcome.reason !== 'missing_config') {
           writerDurationMs = Math.round(performance.now() - writerStartedAt);
         }

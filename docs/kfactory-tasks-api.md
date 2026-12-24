@@ -439,11 +439,14 @@ invalid limit returns `400 invalid_request`.
 
 Actions are `create_task` and `revise_task`; document writes append `create_document`,
 `revise_document` and `retire_document` entries with `documentId` and `documentRevisionId` as
-documented in [kfactory-documents-api.md](kfactory-documents-api.md). Entries contain who changed
-which task/revision at which version, action, target, outcome and timestamps only. They never
-contain prompt, milestone, unit, checklist, document or other user text, content IDs, object keys
-or provider URLs. Previews, stale edits, rejected requests and idempotent replays add no journal
-entries.
+documented in [kfactory-documents-api.md](kfactory-documents-api.md); message writes append
+`create_message` entries with `target: "message:<messageId>"` and optional `documentId` /
+`documentRevisionId` attribution as documented in
+[kfactory-messages-api.md](kfactory-messages-api.md). Entries contain who changed which
+task/revision/message at which version, action, target, outcome and timestamps only. They never
+contain prompt, milestone, unit, checklist, document, message or other user text, content IDs,
+object keys or provider URLs. Previews, stale edits, rejected requests and idempotent replays add
+no journal entries.
 
 ## Graph validation and references
 

@@ -569,6 +569,12 @@ export const kfactoryMessages = kfactory.table(
     unique('factory_messages_sequence_unique').on(table.sequence),
     unique('factory_messages_task_identity_unique').on(table.taskId, table.id),
     index('factory_messages_owner_task_cursor_idx').on(table.ownerId, table.taskId, table.sequence),
+    index('factory_messages_owner_task_kind_seq_idx').on(
+      table.ownerId,
+      table.taskId,
+      table.kind,
+      table.sequence
+    ),
     index('factory_messages_task_thread_seq_idx').on(table.taskId, table.threadId, table.sequence),
     index('factory_messages_task_target_seq_idx')
       .on(table.taskId, table.targetUnitId, table.sequence)
@@ -580,6 +586,12 @@ export const kfactoryMessages = kfactory.table(
       .on(table.taskId, table.replyToMessageId, table.sequence)
       .where(sql`${table.replyToMessageId} is not null`),
     index('factory_messages_body_content_idx').on(table.bodyContentId),
+    index('factory_messages_document_idx')
+      .on(table.taskId, table.documentId)
+      .where(sql`${table.documentId} is not null`),
+    index('factory_messages_document_revision_idx')
+      .on(table.documentId, table.documentRevisionId)
+      .where(sql`${table.documentId} is not null`),
     foreignKey({
       name: 'factory_messages_task_fk',
       columns: [table.taskId],

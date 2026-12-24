@@ -36,8 +36,11 @@ ALTER TABLE "factory"."messages" ADD CONSTRAINT "factory_messages_document_fk" F
 ALTER TABLE "factory"."messages" ADD CONSTRAINT "factory_messages_document_revision_fk" FOREIGN KEY ("document_id","document_revision_id") REFERENCES "factory"."document_revisions"("document_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "factory"."messages" ADD CONSTRAINT "factory_messages_body_content_fk" FOREIGN KEY ("body_content_id") REFERENCES "factory"."content_versions"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 CREATE INDEX "factory_messages_owner_task_cursor_idx" ON "factory"."messages" USING btree ("owner_id","task_id","sequence");--> statement-breakpoint
+CREATE INDEX "factory_messages_owner_task_kind_seq_idx" ON "factory"."messages" USING btree ("owner_id","task_id","kind","sequence");--> statement-breakpoint
 CREATE INDEX "factory_messages_task_thread_seq_idx" ON "factory"."messages" USING btree ("task_id","thread_id","sequence");--> statement-breakpoint
 CREATE INDEX "factory_messages_task_target_seq_idx" ON "factory"."messages" USING btree ("task_id","target_unit_id","sequence") WHERE "factory"."messages"."target_unit_id" is not null;--> statement-breakpoint
 CREATE INDEX "factory_messages_task_source_seq_idx" ON "factory"."messages" USING btree ("task_id","source_unit_id","sequence") WHERE "factory"."messages"."source_unit_id" is not null;--> statement-breakpoint
 CREATE INDEX "factory_messages_task_reply_seq_idx" ON "factory"."messages" USING btree ("task_id","reply_to_message_id","sequence") WHERE "factory"."messages"."reply_to_message_id" is not null;--> statement-breakpoint
-CREATE INDEX "factory_messages_body_content_idx" ON "factory"."messages" USING btree ("body_content_id");
+CREATE INDEX "factory_messages_body_content_idx" ON "factory"."messages" USING btree ("body_content_id");--> statement-breakpoint
+CREATE INDEX "factory_messages_document_idx" ON "factory"."messages" USING btree ("task_id","document_id") WHERE "factory"."messages"."document_id" is not null;--> statement-breakpoint
+CREATE INDEX "factory_messages_document_revision_idx" ON "factory"."messages" USING btree ("document_id","document_revision_id") WHERE "factory"."messages"."document_id" is not null;

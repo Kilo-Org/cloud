@@ -1,5 +1,5 @@
 {
-  "id": "561f613e-51cf-44ea-b692-34580b6d9700",
+  "id": "c586b76d-38f7-4f48-9217-6b81b873faea",
   "prevId": "da0a6d6b-d21f-4a4c-9e25-ad636ec4b6df",
   "version": "7",
   "dialect": "postgresql",
@@ -1635,6 +1635,39 @@
           "method": "btree",
           "with": {}
         },
+        "factory_messages_owner_task_kind_seq_idx": {
+          "name": "factory_messages_owner_task_kind_seq_idx",
+          "columns": [
+            {
+              "expression": "owner_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "task_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "kind",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "sequence",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
         "factory_messages_task_thread_seq_idx": {
           "name": "factory_messages_task_thread_seq_idx",
           "columns": [
@@ -1757,6 +1790,50 @@
             }
           ],
           "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "factory_messages_document_idx": {
+          "name": "factory_messages_document_idx",
+          "columns": [
+            {
+              "expression": "task_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "document_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"factory\".\"messages\".\"document_id\" is not null",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "factory_messages_document_revision_idx": {
+          "name": "factory_messages_document_revision_idx",
+          "columns": [
+            {
+              "expression": "document_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "document_revision_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"factory\".\"messages\".\"document_id\" is not null",
           "concurrently": false,
           "method": "btree",
           "with": {}

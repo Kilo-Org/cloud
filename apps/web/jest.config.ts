@@ -130,6 +130,7 @@ export default useBlacksmithTestSelection
             '.kilo/skills/kilo-mcp/SKILL.md',
             'config/env/local.yaml',
             'docs/kfactory-operations.md',
+            'docs/kfactory-messages-api.md',
             'packages/usage-contracts/routing-metadata.md',
             'packages/web-shared/src/emails/**',
             'services/*/wrangler.jsonc',

@@ -269,7 +269,10 @@ describe('KFactory task messages with real PostgreSQL', () => {
     );
     expect(indexes.rows.map(row => row.indexname)).toEqual([
       'factory_messages_body_content_idx',
+      'factory_messages_document_idx',
+      'factory_messages_document_revision_idx',
       'factory_messages_owner_task_cursor_idx',
+      'factory_messages_owner_task_kind_seq_idx',
       'factory_messages_sequence_unique',
       'factory_messages_task_identity_unique',
       'factory_messages_task_reply_seq_idx',
@@ -874,12 +877,14 @@ describe('KFactory task messages with real PostgreSQL', () => {
 
   it('replays and deduplicates idempotency keys, rejects conflicts and cleans failed uploads', async () => {
     const failText = 'Message whose upload fails.';
+    const failedUploadKeys: string[] = [];
     const base = memoryStore();
     const objects = base.objects;
     const store: KFactoryBlobStore = {
       ...base.store,
       put: async (key, text) => {
         if (text === failText) {
+          failedUploadKeys.push(key);
           objects.set(key, text);
           throw new Error('Blob write confirmation failed');
         }
@@ -985,6 +990,9 @@ describe('KFactory task messages with real PostgreSQL', () => {
         input: { kind: 'update', body: failText },
       })
     ).rejects.toThrow('Blob write confirmation failed');
+    expect(failedUploadKeys).toHaveLength(1);
+    expect(objects.has(failedUploadKeys[0]!)).toBe(false);
+    expect([...objects.values()]).not.toContain(failText);
     expect(await countOwnedRows(client!, 'factory.messages', ownerId)).toBe(2);
     const contentsAfterFailure = await client!.query<{ state: string }>(
       'select state from factory.content_versions where owner_id = $1 order by created_at',

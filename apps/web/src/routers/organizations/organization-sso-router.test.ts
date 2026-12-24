@@ -508,6 +508,44 @@ describe('organization SSO router', () => {
       });
       expect(createWorkOSOrganization).not.toHaveBeenCalled();
     });
+
+    test('invalidates a cached SSO status when provider cleanup fails after a link error', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      const target = await createSsoOrganization('Cleanup SSO Organization', null);
+      const holder = await createSsoOrganization('Cleanup SSO Holder', null);
+      const workosOrganizationId = `workos-cleanup-${crypto.randomUUID()}`;
+      await db
+        .update(organizations)
+        .set({ external_org_id: workosOrganizationId })
+        .where(eq(organizations.id, holder.id));
+      createWorkOSOrganization.mockResolvedValue({
+        object: 'organization',
+        id: workosOrganizationId,
+        name: 'Cleanup SSO Organization',
+        allowProfilesOutsideOrganization: false,
+        domains: [],
+        externalId: target.id,
+        metadata: {},
+        createdAt: new Date('2026-11-05T17:34:30.901Z'),
+        updatedAt: new Date('2026-11-05T17:34:30.901Z'),
+      });
+      deleteOrganization.mockReset();
+      deleteOrganization.mockRejectedValueOnce(new Error('WorkOS is unavailable'));
+      listConnections.mockReset();
+      listConnections.mockResolvedValue({ data: [] });
+      getOrganizationByExternalId.mockResolvedValue(null);
+
+      await expect(readOrganizationSsoStatus(target.id)).resolves.toBe(false);
+      expect(getOrganizationByExternalId).toHaveBeenCalledTimes(1);
+
+      await expect(
+        caller.organizations.sso.createConfig({ organizationId: target.id })
+      ).rejects.toMatchObject({ code: 'CONFLICT' });
+      expect(deleteOrganization).toHaveBeenCalledWith(workosOrganizationId);
+
+      await expect(readOrganizationSsoStatus(target.id)).resolves.toBe(false);
+      expect(getOrganizationByExternalId).toHaveBeenCalledTimes(3);
+    });
   });
 
   describe('linkWorkOsOrganization', () => {

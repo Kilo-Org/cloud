@@ -10,6 +10,7 @@ import { cleanupDbForTest, db, pool } from '@kilocode/web-shared/lib/drizzle';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { linkWorkos } from './link-workos';
+import { invalidateAllOrganizationSsoStatusCache, readOrganizationSsoStatus } from './sso-status';
 import { linkWorkOsOrganization } from './workos-organization-link';
 
 const mockGetWorkOsClient = jest.fn<Promise<unknown>, [unknown]>();
@@ -184,6 +185,40 @@ describe('linkWorkos', () => {
       organization: 'org_workos',
       externalId: target.id,
     });
+  });
+
+  it('invalidates cached SSO status when a provider write may have applied before failing', async () => {
+    invalidateAllOrganizationSsoStatusCache();
+    const workosOrgId = `org_workos_${crypto.randomUUID()}`;
+    const target = await seedOrganization(`Link failed cache ${crypto.randomUUID()}`);
+    const previous = await seedOrganization(`Link failed cache previous ${crypto.randomUUID()}`);
+    const getOrganizationByExternalId = jest
+      .fn<Promise<{ id: string; externalId: string; domains: unknown[] }>, [string]>()
+      .mockResolvedValue({ id: workosOrgId, externalId: target.id, domains: [] });
+    const listConnections = jest
+      .fn<Promise<{ data: unknown[] }>, [unknown]>()
+      .mockResolvedValue({ data: [] });
+    mockGetWorkOsClient.mockResolvedValue({
+      organizations: {
+        getOrganization: (id: string) => mockGetOrganization(id),
+        updateOrganization: (input: unknown) => mockUpdateOrganization(input),
+        getOrganizationByExternalId,
+      },
+      sso: { listConnections },
+    });
+    mockGetOrganization.mockResolvedValue({ id: workosOrgId, externalId: previous.id });
+    mockUpdateOrganization.mockRejectedValueOnce(new Error('WorkOS timed out after applying'));
+
+    await readOrganizationSsoStatus(target.id);
+    expect(getOrganizationByExternalId).toHaveBeenCalledTimes(1);
+
+    await expect(linkWorkos(target.id, workosOrgId)).rejects.toThrow(
+      'WorkOS timed out after applying'
+    );
+    await readOrganizationSsoStatus(target.id);
+
+    // The provider may name the target now even though the local transaction rolled back.
+    expect(getOrganizationByExternalId).toHaveBeenCalledTimes(2);
   });
 
   it('gives up waiting for a contested row lock instead of pinning the move', async () => {

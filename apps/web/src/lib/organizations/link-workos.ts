@@ -131,6 +131,7 @@ export async function linkWorkos(organizationId: string, workosOrgId: string) {
   const targetId = target.id.toLowerCase();
   const workos = await getWorkOsClient(WORKOS_LINK_BUDGET);
 
+  let providerWriteMayHaveApplied = false;
   const previousExternalId = await withWebAuthorityWriter(async tx => {
     await lockOrganizationWorkosLink(tx, workosOrgId);
     const observed = (await workos.organizations.getOrganization(workosOrgId)).externalId;
@@ -225,13 +226,24 @@ export async function linkWorkos(organizationId: string, workosOrgId: string) {
       await advanceOrganizationAuthorityVersion(tx, id);
 
     // Exact equality: an uppercase externalId is repaired to the canonical id.
-    if (observed !== targetId)
+    if (observed !== targetId) {
+      // WorkOS may apply the move before the SDK answers or this transaction commits.
+      providerWriteMayHaveApplied = true;
       await workos.organizations.updateOrganization({
         organization: workosOrgId,
         externalId: targetId,
       });
+    }
 
     return observedId === targetId ? null : observedId;
+  }).catch((error: unknown) => {
+    // A provider write that timed out after WorkOS applied it, or a failed local commit after it,
+    // still changed provider state and must drop cached status.
+    if (providerWriteMayHaveApplied) {
+      invalidateAllSsoDiscoveryWorkosFallback();
+      invalidateAllOrganizationSsoStatusCache();
+    }
+    throw error;
   });
   invalidateAllSsoDiscoveryWorkosFallback();
   invalidateAllOrganizationSsoStatusCache();

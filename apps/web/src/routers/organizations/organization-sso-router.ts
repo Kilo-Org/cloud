@@ -213,6 +213,10 @@ export const organizationSsoRouter = createTRPCRouter({
             throw new TRPCError({ code: 'CONFLICT', message: error.message });
           }
           throw error;
+        } finally {
+          // The provider organization exists from creation onward, and the cleanup delete above is
+          // best-effort, so a status cached before or during this attempt can be stale.
+          invalidateOrganizationSsoStatusCache(organizationId);
         }
         await recordAdminAction(opts.ctx, {
           action: 'organization.sso.config.create',
@@ -223,7 +227,6 @@ export const organizationSsoRouter = createTRPCRouter({
         return created;
       };
       const createdOrg = await createProvider();
-      invalidateOrganizationSsoStatusCache(organizationId);
       // Only the identifier, never the WorkOS object. Its timestamps are `Date`
       // instances, which plain tRPC JSON carries as ISO strings, so returning it
       // would hand the client a type the wire does not match. The caller

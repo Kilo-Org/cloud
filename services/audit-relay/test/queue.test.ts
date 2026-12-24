@@ -1168,7 +1168,7 @@ describe('audit-relay direct hot path', () => {
         get: () => {
           throw new Error('do down');
         },
-      },
+      } as unknown as Env['AUDIT_STREAM'],
     };
     const lost = await runDelivery(
       'kilo-audit-dlq',

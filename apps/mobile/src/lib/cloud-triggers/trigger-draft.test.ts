@@ -310,17 +310,12 @@ describe('defaultPrompt', () => {
   });
 
   it('reads the prompt in the language the app is showing', async () => {
-    try {
-      await i18n.changeLanguage('pt-BR');
-      // An untranslated key resolves to English, so the expectation follows
-      // i18next's own fallback instead of a value the catalog lacks.
-      expect(defaultPrompt('webhook')).toBe(
-        catalogPrompt(CATALOG_LOADERS['pt-BR'], 'defaultPromptWebhook') ??
-          catalogPrompt(CATALOG_LOADERS.en, 'defaultPromptWebhook')
-      );
-    } finally {
-      await i18n.changeLanguage('en');
-    }
+    await i18n.changeLanguage('pt-BR');
+    const pt = catalogPrompt(CATALOG_LOADERS['pt-BR'], 'defaultPromptWebhook');
+    const en = catalogPrompt(CATALOG_LOADERS.en, 'defaultPromptWebhook');
+    const actual = defaultPrompt('webhook');
+    await i18n.changeLanguage('en');
+    expect(actual).toBe(pt ?? en);
   });
 
   it('keeps both placeholders in every catalog', async () => {

@@ -185,6 +185,8 @@ describe('container usage PostgreSQL application', () => {
       .set({ metadata: { origin: 'sandbox-v1' } })
       .where(eq(container_usage_interval.id, id));
     await expect(heartbeat(2, 'worktree-a')).resolves.toMatchObject({ kind: 'applied' });
+
+    await client.db.delete(container_usage_interval).where(eq(container_usage_interval.id, id));
   });
 
   it('applies start, unique segments, and stop without advisory locks', async () => {

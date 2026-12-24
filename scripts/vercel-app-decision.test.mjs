@@ -352,6 +352,49 @@ vars:
     assert.equal(gwDecision.deploy, false, gwDecision.reason);
   }));
 
+test('a pure CI-only global diff skips staging both Vercel apps', () =>
+  withFixture(({ write, commit, base, decide }) => {
+    write('.github/workflows/ci.yml', 'name: CI\n');
+    write('.github/actions/pnpm-store/action.yml', 'name: pnpm store\n');
+    commit('CI-only global change');
+    for (const role of ['app', 'ai_gateway']) {
+      const decision = decide(role, base);
+      assert.equal(decision.deploy, false, decision.reason);
+      assert.match(decision.reason, /CI-only global paths/, role);
+    }
+  }));
+
+test('a mixed CI-only and app diff stages both Vercel apps', () =>
+  withFixture(({ write, commit, base, decide }) => {
+    write('.github/workflows/ci.yml', 'name: CI\n');
+    write('apps/web/src/page.ts', 'export const page = 4;\n');
+    commit('CI-only global change next to web source');
+    for (const role of ['app', 'ai_gateway']) {
+      const decision = decide(role, base);
+      assert.equal(decision.deploy, true, role);
+      assert.match(decision.reason, /widened/, role);
+    }
+  }));
+
+test('a non-allowlisted global action or root build input stages both Vercel apps', () =>
+  withFixture(({ write, commit, base, decide }) => {
+    write('.github/actions/vercel-oidc-token/action.yml', 'name: Vercel OIDC token\n');
+    commit('Vercel OIDC action');
+    for (const role of ['app', 'ai_gateway']) {
+      const decision = decide(role, base);
+      assert.equal(decision.deploy, true, role);
+      assert.match(decision.reason, /widened/, role);
+    }
+    write('.github/actions/pnpm-store/action.yml', 'name: pnpm store\n');
+    write('package.json', '{"name":"root"}\n');
+    commit('root build input next to CI-only action');
+    for (const role of ['app', 'ai_gateway']) {
+      const decision = decide(role, base);
+      assert.equal(decision.deploy, true, role);
+      assert.match(decision.reason, /widened/, role);
+    }
+  }));
+
 test('a GitHub-only manifest change without Vercel targets stages neither Vercel app', () =>
   withFixture(({ write, commit, decide }) => {
     write(

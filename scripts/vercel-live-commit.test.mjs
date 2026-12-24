@@ -487,23 +487,55 @@ test('a Vercel-side change after the live build stages the app', async () => {
       reason: 'project-changed-after-live',
     }
   );
+});
 
-  // A promotion that moves the project's `updatedAt` is not discounted: the
-  // next release stages again, and the summary names the reason.
-  const promoted = productionRoutes({
-    projectBody: project({
-      targets: { production: target({ id: 'dpl_serving' }) },
-      updatedAt: 5_000,
-      lastAliasRequest: { type: 'promote', toDeploymentId: 'dpl_serving', requestedAt: 5_000 },
-    }),
+test('a promotion timestamp bump is discounted only for its own settled production promote', async () => {
+  const promoted = (lastAliasRequest, updatedAt = 5_000) =>
+    productionRoutes({
+      projectBody: project({
+        targets: { production: target({ id: 'dpl_serving' }) },
+        updatedAt,
+        lastAliasRequest,
+      }),
+    });
+  const request = (overrides = {}) => ({
+    type: 'promote',
+    toDeploymentId: 'dpl_serving',
+    requestedAt: 5_000,
+    ...overrides,
   });
-  assert.deepEqual(
-    await liveCommit({ project: 'prj_app', environment: 'production', get: api(promoted).get }),
-    {
-      sha: '',
-      reason: 'project-changed-after-live',
-    }
-  );
+
+  // A matching promote (status omitted or succeeded) within the completion
+  // window explains the project's update timestamp.
+  for (const jobStatus of [undefined, 'succeeded']) {
+    const body = promoted(request(jobStatus ? { jobStatus } : {}));
+    assert.deepEqual(
+      await liveCommit({ project: 'prj_app', environment: 'production', get: api(body).get }),
+      { sha: SHA, reason: 'production-deployment' },
+      String(jobStatus)
+    );
+  }
+
+  // Fail closed when the observed update is not explained by the promotion:
+  // settings edited before the promote, a late edit past the completion window,
+  // a rollback or another deployment, an unsettled/failed job, or a promote
+  // requested before the deployment existed.
+  for (const [name, alias, updatedAt] of [
+    ['pre-promote settings edit', request(), 4_000],
+    ['late post-promote edit', request(), 65_001],
+    ['rollback', request({ type: 'rollback' }), 5_000],
+    ['different deployment', request({ toDeploymentId: 'dpl_other' }), 5_000],
+    ['failed job', request({ jobStatus: 'failed' }), 5_000],
+    ['pending job', request({ jobStatus: 'pending' }), 5_000],
+    ['promote before deployment creation', request({ requestedAt: 1_000 }), 5_000],
+  ]) {
+    const body = promoted(alias, updatedAt);
+    assert.deepEqual(
+      await liveCommit({ project: 'prj_app', environment: 'production', get: api(body).get }),
+      { sha: '', reason: 'project-changed-after-live' },
+      name
+    );
+  }
 });
 
 test('staging is proved by its custom environment domains and project', async () => {
@@ -695,6 +727,33 @@ test('staging stages an environment without a domain or with a newer change', as
   );
   assert.deepEqual(
     await liveCommit({ project: 'prj_app', environment: 'staging', get: api(settings).get }),
+    {
+      sha: '',
+      reason: 'project-changed-after-live',
+    }
+  );
+
+  // A custom environment never discounts a promote timestamp bump, even when
+  // the alias request names the serving deployment.
+  const promotedCustom = withDomain(
+    [domain('staging.kilocode.ai')],
+    envs([]),
+    project({
+      updatedAt: 5_000,
+      lastAliasRequest: {
+        type: 'promote',
+        toDeploymentId: 'dpl_staging',
+        requestedAt: 5_000,
+        jobStatus: 'succeeded',
+      },
+    })
+  );
+  assert.deepEqual(
+    await liveCommit({
+      project: 'prj_app',
+      environment: 'staging',
+      get: api(promotedCustom).get,
+    }),
     {
       sha: '',
       reason: 'project-changed-after-live',

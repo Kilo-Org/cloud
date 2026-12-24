@@ -102,7 +102,8 @@ describe('evaluateAlerts infrastructure isolation', () => {
       const kv = makeKv();
       const slackMessages: unknown[] = [];
       const fetchFn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = String(input);
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
         if (url.includes('/containers/applications/native-id/instances-v2')) {
           return Response.json({
             success: true,
@@ -136,7 +137,7 @@ describe('evaluateAlerts infrastructure isolation', () => {
         const deadLetterQueue = deadLetterQueueResponse(url);
         if (deadLetterQueue) return deadLetterQueue;
         if (url === 'https://hooks.slack.com/page') {
-          slackMessages.push(JSON.parse(String(init?.body)));
+          slackMessages.push(JSON.parse(typeof init?.body === 'string' ? init.body : ''));
           return new Response(null, { status: 200 });
         }
         return new Response(null, { status: 404 });
@@ -182,7 +183,8 @@ describe('evaluateAlerts dead-letter queue', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = String(input);
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
         if (url.includes(`/queues/${MONITORED_QUEUE_ID}/metrics`)) {
           return Response.json({
             success: true,
@@ -199,7 +201,10 @@ describe('evaluateAlerts dead-letter queue', () => {
         );
         if (response) return response;
         if (url.startsWith('https://hooks.slack.com/')) {
-          slackMessages.push({ webhook: url, body: JSON.parse(String(init?.body)) });
+          slackMessages.push({
+            webhook: url,
+            body: JSON.parse(typeof init?.body === 'string' ? init.body : ''),
+          });
           return new Response(null, { status: 200 });
         }
         return new Response(null, { status: 404 });

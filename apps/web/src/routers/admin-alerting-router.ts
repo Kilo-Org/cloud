@@ -4,27 +4,18 @@ import { fetchO11yJson, O11yRequestError } from '@/lib/o11y-client';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import { TRPCError } from '@trpc/server';
 import { inputFieldTarget } from '@kilocode/web-shared/lib/admin/admin-action-audit';
+import {
+  AlertingConfigInputSchema,
+  AlertingConfigDeleteResponseSchema,
+  AlertingConfigResponseSchema,
+  AlertingConfigsResponseSchema,
+  AlertingModelIdSchema,
+  TtfbAlertingConfigInputSchema,
+  TtfbAlertingConfigResponseSchema,
+  TtfbAlertingConfigsResponseSchema,
+} from '@kilocode/app-shared/observability';
 
-const AlertingConfigSchema = z.object({
-  model: z.string().min(1),
-  enabled: z.boolean(),
-  errorRateSlo: z.number().gt(0).lt(1),
-  minRequestsPerWindow: z.number().int().positive(),
-});
-
-const AlertingConfigsResponseSchema = z.object({
-  success: z.boolean(),
-  configs: z.array(AlertingConfigSchema),
-});
-
-const AlertingConfigResponseSchema = z.object({
-  success: z.boolean(),
-  config: AlertingConfigSchema.extend({ updatedAt: z.string().min(1) }),
-});
-
-const AlertingConfigDeleteResponseSchema = z.object({
-  success: z.boolean(),
-});
+const ModelInputSchema = z.object({ model: AlertingModelIdSchema });
 
 const AlertingBaselineSchema = z.object({
   model: z.string(),
@@ -39,24 +30,6 @@ const AlertingBaselineSchema = z.object({
 const AlertingBaselineResponseSchema = z.object({
   success: z.boolean(),
   baseline: AlertingBaselineSchema.nullable(),
-});
-
-const TtfbAlertingConfigSchema = z.object({
-  model: z.string().min(1),
-  enabled: z.boolean(),
-  ttfbThresholdMs: z.number().int().positive(),
-  ttfbSlo: z.number().gt(0).lt(1),
-  minRequestsPerWindow: z.number().int().positive(),
-});
-
-const TtfbAlertingConfigsResponseSchema = z.object({
-  success: z.boolean(),
-  configs: z.array(TtfbAlertingConfigSchema),
-});
-
-const TtfbAlertingConfigResponseSchema = z.object({
-  success: z.boolean(),
-  config: TtfbAlertingConfigSchema.extend({ updatedAt: z.string().min(1) }),
 });
 
 const TtfbBaselineSchema = z.object({
@@ -103,7 +76,7 @@ export const adminAlertingRouter = createTRPCRouter({
         target: inputFieldTarget('model', 'model'),
       },
     })
-    .input(AlertingConfigSchema)
+    .input(AlertingConfigInputSchema)
     .mutation(async ({ input }) => {
       const normalized = { ...input, model: normalizeModelId(input.model) };
       try {
@@ -127,7 +100,7 @@ export const adminAlertingRouter = createTRPCRouter({
         target: inputFieldTarget('model', 'model'),
       },
     })
-    .input(z.object({ model: z.string().min(1) }))
+    .input(ModelInputSchema)
     .mutation(async ({ input }) => {
       const model = normalizeModelId(input.model);
       try {
@@ -150,7 +123,7 @@ export const adminAlertingRouter = createTRPCRouter({
         reason: 'mutation-typed read: GETs the alert baseline from the o11y service',
       },
     })
-    .input(z.object({ model: z.string().min(1) }))
+    .input(ModelInputSchema)
     .mutation(async ({ input }) => {
       try {
         return await fetchO11yJson({
@@ -185,7 +158,7 @@ export const adminAlertingRouter = createTRPCRouter({
         target: inputFieldTarget('model', 'model'),
       },
     })
-    .input(TtfbAlertingConfigSchema)
+    .input(TtfbAlertingConfigInputSchema)
     .mutation(async ({ input }) => {
       const normalized = { ...input, model: normalizeModelId(input.model) };
       try {
@@ -209,7 +182,7 @@ export const adminAlertingRouter = createTRPCRouter({
         target: inputFieldTarget('model', 'model'),
       },
     })
-    .input(z.object({ model: z.string().min(1) }))
+    .input(ModelInputSchema)
     .mutation(async ({ input }) => {
       const model = normalizeModelId(input.model);
       try {
@@ -232,7 +205,7 @@ export const adminAlertingRouter = createTRPCRouter({
         reason: 'mutation-typed read: GETs the TTFB alert baseline from the o11y service',
       },
     })
-    .input(z.object({ model: z.string().min(1) }))
+    .input(ModelInputSchema)
     .mutation(async ({ input }) => {
       try {
         return await fetchO11yJson({

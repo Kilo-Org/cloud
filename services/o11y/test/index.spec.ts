@@ -222,7 +222,7 @@ describe('o11y worker', () => {
         ttfb_ms: 45,
         complete_request_ms: 123,
         status_code: 200,
-        created_at: expect.any(Number),
+        created_at: expect.any(Number) as number,
       },
     ]);
   });
@@ -253,7 +253,7 @@ describe('o11y worker', () => {
     expect(JSON.parse(errorLog.mock.calls[0][0] as string)).toMatchObject({
       event: 'o11y_metrics_export_failed',
       stream: 'api_metrics',
-      durationMs: expect.any(Number),
+      durationMs: expect.any(Number) as number,
       errorClass: 'Error',
     });
   });
@@ -480,7 +480,7 @@ describe('session metrics RPC', () => {
     expect(JSON.parse(errorLog.mock.calls[0][0] as string)).toMatchObject({
       event: 'o11y_metrics_export_failed',
       stream: 'session_metrics',
-      durationMs: expect.any(Number),
+      durationMs: expect.any(Number) as number,
       errorClass: 'TypeError',
     });
     const logged = errorLog.mock.calls.map(([line]) => String(line)).join('\n');
@@ -631,7 +631,7 @@ describe('session metrics RPC', () => {
         stuck_tool_call_count: 0,
         auto_compaction_count: 1,
         ingest_version: 1,
-        created_at: expect.any(Number),
+        created_at: expect.any(Number) as number,
       },
     ]);
   });

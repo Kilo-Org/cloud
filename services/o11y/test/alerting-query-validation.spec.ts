@@ -249,10 +249,23 @@ describe('model-filtered alert queries', () => {
       queryTtfbExceedRatesByThresholds(5, 1, [[0, ['gpt-4']]], makeAeEnv())
     ).rejects.toThrow('Invalid TTFB threshold');
     await expect(
+      queryTtfbExceedRatesByThresholds(5, 1, [[Number.POSITIVE_INFINITY, ['gpt-4']]], makeAeEnv())
+    ).rejects.toThrow('Invalid TTFB threshold');
+    await expect(
       queryTtfbExceedRatesByThresholds(5, 1, [[1000, ['bad model']]], makeAeEnv())
     ).rejects.toThrow('Invalid model id');
     await expect(queryTtfbExceedRatesByThresholds(5, 1, [], makeAeEnv())).resolves.toEqual([]);
     expect(fetchSpy).not.toHaveBeenCalled();
+    fetchSpy.mockRestore();
+  });
+
+  it('queryTtfbExceedRatesByThresholds accepts positive fractional thresholds', async () => {
+    const fetchSpy = mockAeResponse([]);
+
+    await queryTtfbExceedRatesByThresholds(5, 1, [[1000.5, ['gpt-4']]], makeAeEnv());
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(lastSqlBody).toContain("(blob2 = 'gpt-4' AND double1 > 1000.5)");
     fetchSpy.mockRestore();
   });
 });

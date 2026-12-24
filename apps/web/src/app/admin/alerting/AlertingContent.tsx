@@ -17,6 +17,10 @@ import { useAlertingModelDrafts } from '@/app/admin/alerting/use-alerting-model-
 import { useBaselineState } from '@/app/admin/alerting/use-baseline-state';
 import { useAddModelSearch } from '@/app/admin/alerting/use-add-model-search';
 import {
+  AlertingMinRequestsPerWindowSchema,
+  AlertingSloSchema,
+} from '@kilocode/app-shared/observability';
+import {
   DEFAULT_ERROR_RATE_PERCENT,
   DEFAULT_MIN_REQUESTS,
   toErrorRateSlo,
@@ -60,16 +64,15 @@ export function AlertingContent() {
 
         const errorRatePercent = Number(draft.errorRatePercent);
         const minRequests = Number(draft.minRequestsPerWindow);
+        const errorRateSlo = toErrorRateSlo(errorRatePercent);
 
-        if (Number.isNaN(errorRatePercent) || errorRatePercent <= 0 || errorRatePercent >= 100) {
+        if (!AlertingSloSchema.safeParse(errorRateSlo).success) {
           throw new Error(`Invalid error rate for ${modelId}`);
         }
 
-        if (!Number.isInteger(minRequests) || minRequests <= 0) {
+        if (!AlertingMinRequestsPerWindowSchema.safeParse(minRequests).success) {
           throw new Error(`Invalid min requests for ${modelId}`);
         }
-
-        const errorRateSlo = toErrorRateSlo(errorRatePercent);
 
         await updateConfig.mutateAsync({
           model: modelId,

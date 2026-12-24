@@ -26,6 +26,8 @@ import type {
   GitLabCredentialStore,
 } from './gitlab-credential-service.js';
 
+const providerPlatform = 'gitlab';
+
 function liveUserCondition(db: WorkerDb, userId: string) {
   return exists(
     db
@@ -63,7 +65,7 @@ function gitLabProjectSelectedSql(projectId: string) {
     : sql`FALSE`;
 }
 
-function gitLabForgeGrantState(metadata: unknown): 'absent' | 'tombstone' | 'live' | 'invalid' {
+function forgeGrantState(metadata: unknown): 'absent' | 'tombstone' | 'live' | 'invalid' {
   if (!hasGitLabForgeGrantKey(metadata)) return 'absent';
   if (readGitLabForgeGrantBinding(metadata) !== null) return 'live';
   if (typeof metadata === 'object' && metadata !== null && !Array.isArray(metadata)) {
@@ -259,7 +261,7 @@ export function buildGitLabAccessTokenFenceConditions(db: WorkerDb, fence: GitLa
           .where(
             and(
               eq(platform_integrations.id, fence.integrationId),
-              eq(platform_integrations.platform, 'gitlab'),
+              eq(platform_integrations.platform, providerPlatform),
               eq(platform_integrations.integration_status, 'active'),
               isNull(platform_integrations.suspended_at),
               isNull(platform_integrations.auth_invalid_at),
@@ -286,7 +288,7 @@ export function buildGitLabAccessTokenFenceConditions(db: WorkerDb, fence: GitLa
           .where(
             and(
               eq(agent_configs.agent_type, 'code_review'),
-              eq(agent_configs.platform, 'gitlab'),
+              eq(agent_configs.platform, providerPlatform),
               eq(agent_configs.is_enabled, true),
               enrollment.ownerOrgId === null
                 ? eq(agent_configs.owned_by_user_id, enrollment.ownerUserId ?? '')
@@ -423,7 +425,7 @@ export class DrizzleGitLabCredentialStore implements GitLabCredentialStore {
         providerSubjectLogin: integration.accountLogin,
         ...(input.selector.credential === 'project-exact' && {
           forgeGrant: readGitLabForgeGrantBinding(integration.metadata),
-          forgeGrantState: gitLabForgeGrantState(integration.metadata),
+          forgeGrantState: forgeGrantState(integration.metadata),
         }),
         hasForgeGrantKey: hasGitLabForgeGrantKey(integration.metadata),
         ...(projectSelected === undefined ? {} : { projectSelected }),

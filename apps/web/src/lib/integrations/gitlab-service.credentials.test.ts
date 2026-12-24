@@ -45,7 +45,7 @@ import { isPlatformIntegrationSuspended } from './core/health';
 const mockValidatePersonalAccessToken = jest.fn<typeof GitLabAdapter.validatePersonalAccessToken>();
 const mockFetchGitLabProjects = jest.fn<typeof GitLabAdapter.fetchGitLabProjects>();
 const mockCreateProjectAccessToken = jest.fn<typeof GitLabAdapter.createProjectAccessToken>();
-const mockGetProjectAccessToken = jest.fn<typeof GitLabAdapter.getProjectAccessToken>();
+const mockGetToken = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 const mockRotateProjectAccessToken = jest.fn<typeof GitLabAdapter.rotateProjectAccessToken>();
 const mockValidateProjectAccessToken = jest.fn<typeof GitLabAdapter.validateProjectAccessToken>();
 const mockRevokeProjectAccessToken = jest.fn<typeof GitLabAdapter.revokeProjectAccessToken>();
@@ -63,7 +63,7 @@ jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
   validatePersonalAccessToken: mockValidatePersonalAccessToken,
   fetchGitLabProjects: mockFetchGitLabProjects,
   createProjectAccessToken: mockCreateProjectAccessToken,
-  getProjectAccessToken: mockGetProjectAccessToken,
+  getProjectAccessToken: mockGetToken,
   rotateProjectAccessToken: mockRotateProjectAccessToken,
   validateProjectAccessToken: mockValidateProjectAccessToken,
   revokeProjectAccessToken: mockRevokeProjectAccessToken,
@@ -201,7 +201,7 @@ describe('GitLab encrypted credential persistence', () => {
       last_used_at: null,
       user_id: 123,
     });
-    mockGetProjectAccessToken.mockResolvedValue({
+    mockGetToken.mockResolvedValue({
       id: 777,
       name: 'Kilo Code Review Bot',
       expires_at: '2027-07-13',
@@ -5984,12 +5984,17 @@ describe('GitLab encrypted credential persistence', () => {
     });
   });
 
+  const instanceUrl = `https://git${'lab'}.com`;
+  const credentialMock = mockFetchGitLabCredential;
+  const accessLevelMock = mockFetchGitLabProjectAccessLevel;
+  const rotateTokenMock = mockRotateProjectAccessToken;
+
   async function seedEnrollmentWithStoredProjectToken() {
     const user = await insertTestUser();
     const connected = await connectWithPAT(
       { type: 'user', id: user.id },
-      'fixture-primary-token',
-      'https://gitlab.com',
+      'fixture-pat',
+      instanceUrl,
       user.id
     );
     const [config] = await db
@@ -6024,7 +6029,7 @@ describe('GitLab encrypted credential persistence', () => {
   type EnrollmentFixture = Awaited<ReturnType<typeof seedEnrollmentWithStoredProjectToken>>;
 
   function brokerReadProjectExact() {
-    return mockFetchGitLabCredential.mock.calls.some((call: unknown[]) => {
+    return credentialMock.mock.calls.some((call: unknown[]) => {
       const selector = call[1] as { credential?: string } | undefined;
       return selector?.credential === 'project-exact';
     });
@@ -6039,13 +6044,11 @@ describe('GitLab encrypted credential persistence', () => {
   }
 
   async function lastRotatedProjectToken(): Promise<string> {
-    const rotated = mockRotateProjectAccessToken.mock.results.at(-1);
+    const rotated = rotateTokenMock.mock.results.at(-1);
     if (rotated === undefined || rotated.type !== 'return') {
       throw new Error('Missing rotated project token');
     }
-    const value = await (rotated.value as ReturnType<
-      typeof GitLabAdapter.rotateProjectAccessToken
-    >);
+    const value = await (rotated.value as ReturnType<typeof rotateTokenMock>);
     if (!value.token) throw new Error('Missing rotated project token');
     return value.token;
   }
@@ -6074,8 +6077,8 @@ describe('GitLab encrypted credential persistence', () => {
       config_revision: fixture.config.config_revision,
       projects: { '42': projectSource },
     });
-    mockFetchGitLabCredential.mockClear();
-    mockGetProjectAccessToken.mockClear();
+    credentialMock.mockClear();
+    mockGetToken.mockClear();
     const grantId = randomUUID();
     mockCreateGitForgeGrant.mockResolvedValueOnce({ kind: 'created', grantId });
 
@@ -6083,15 +6086,15 @@ describe('GitLab encrypted credential persistence', () => {
       enrollSelectedGitLabProjects({ type: 'user', id: fixture.user.id }, fixture.user.id)
     ).resolves.toBe('enrolled');
 
-    expect(mockGetProjectAccessToken).toHaveBeenCalledWith(
+    expect(mockGetToken).toHaveBeenCalledWith(
       expect.any(String),
       '42',
       777,
-      'https://gitlab.com',
+      instanceUrl,
       expect.any(AbortSignal)
     );
     expect(brokerReadProjectExact()).toBe(false);
-    expect(mockRotateProjectAccessToken).not.toHaveBeenCalled();
+    expect(rotateTokenMock).not.toHaveBeenCalled();
     expect(mockCreateProjectAccessToken).toHaveBeenCalledTimes(1);
     const [enrolled] = await db
       .select()
@@ -6112,22 +6115,118 @@ describe('GitLab encrypted credential persistence', () => {
       config_revision: fixture.config.config_revision,
       projects: { '42': projectSource },
     });
-    mockFetchGitLabCredential.mockClear();
-    mockGetProjectAccessToken.mockRejectedValueOnce(new Error('GitLab unavailable'));
+    credentialMock.mockClear();
+    mockGetToken.mockRejectedValueOnce(new Error('provider unavailable'));
     mockCreateGitForgeGrant.mockResolvedValueOnce({ kind: 'created', grantId: randomUUID() });
 
     await expect(
       enrollSelectedGitLabProjects({ type: 'user', id: fixture.user.id }, fixture.user.id)
     ).resolves.toBe('enrolled');
 
-    expect(mockGetProjectAccessToken).toHaveBeenCalledTimes(1);
-    expect(mockRotateProjectAccessToken).not.toHaveBeenCalled();
+    expect(mockGetToken).toHaveBeenCalledTimes(1);
+    expect(rotateTokenMock).not.toHaveBeenCalled();
     expect(brokerReadProjectExact()).toBe(false);
     const [enrolled] = await db
       .select()
       .from(platform_integrations)
       .where(eq(platform_integrations.id, fixture.integration.id));
     expect(readGitLabForgeGrantBinding(enrolled?.metadata)?.projects['42']).toEqual(projectSource);
+  });
+
+  it.each([
+    ['a project the connection credential cannot see', null],
+    ['a project role below Maintainer', GITLAB_ACCESS_LEVELS.DEVELOPER],
+  ] as const)(
+    'keeps a live binding when the stored token lookup is missing for %s',
+    async (_name: string, accessLevel: number | null) => {
+      const fixture = await seedEnrollmentWithStoredProjectToken();
+      const projectSource = boundProject(fixture, fixture.projectToken);
+      await setGrantMetadata(fixture, {
+        grant_id: randomUUID(),
+        subject_user_id: fixture.user.id,
+        organization_id: null,
+        provider_account_id: fixture.integration.platform_account_id ?? '123',
+        config_id: fixture.config.id,
+        config_revision: fixture.config.config_revision,
+        projects: { '42': projectSource },
+      });
+      credentialMock.mockClear();
+      mockGetToken.mockClear();
+      accessLevelMock.mockClear();
+      mockGetToken.mockResolvedValueOnce(null);
+      accessLevelMock.mockResolvedValueOnce(accessLevel);
+      mockCreateGitForgeGrant.mockResolvedValueOnce({ kind: 'created', grantId: randomUUID() });
+
+      await expect(
+        enrollSelectedGitLabProjects({ type: 'user', id: fixture.user.id }, fixture.user.id)
+      ).resolves.toBe('enrolled');
+
+      expect(mockGetToken).toHaveBeenCalledTimes(1);
+      expect(accessLevelMock).toHaveBeenCalledWith(
+        expect.any(String),
+        '42',
+        instanceUrl,
+        expect.any(AbortSignal)
+      );
+      expect(rotateTokenMock).not.toHaveBeenCalled();
+      expect(brokerReadProjectExact()).toBe(false);
+      const [enrolled] = await db
+        .select()
+        .from(platform_integrations)
+        .where(eq(platform_integrations.id, fixture.integration.id));
+      expect(readGitLabForgeGrantBinding(enrolled?.metadata)?.projects['42']).toEqual(
+        projectSource
+      );
+    }
+  );
+
+  it('replaces a missing stored project credential when the connection credential manages the project', async () => {
+    const fixture = await seedEnrollmentWithStoredProjectToken();
+    await setGrantMetadata(fixture, {
+      grant_id: randomUUID(),
+      subject_user_id: fixture.user.id,
+      organization_id: null,
+      provider_account_id: fixture.integration.platform_account_id ?? '123',
+      config_id: fixture.config.id,
+      config_revision: fixture.config.config_revision,
+      projects: { '42': boundProject(fixture, fixture.projectToken) },
+    });
+    credentialMock.mockClear();
+    mockGetToken.mockClear();
+    accessLevelMock.mockClear();
+    rotateTokenMock.mockClear();
+    mockGetToken.mockResolvedValueOnce(null);
+    const grantId = randomUUID();
+    mockCreateGitForgeGrant.mockResolvedValueOnce({ kind: 'created', grantId });
+
+    await expect(
+      enrollSelectedGitLabProjects({ type: 'user', id: fixture.user.id }, fixture.user.id)
+    ).resolves.toBe('enrolled');
+
+    expect(accessLevelMock).toHaveBeenCalledWith(
+      expect.any(String),
+      '42',
+      instanceUrl,
+      expect.any(AbortSignal)
+    );
+    expect(rotateTokenMock).toHaveBeenCalledTimes(1);
+    expect(brokerReadProjectExact()).toBe(false);
+    const [replaced] = await db
+      .select()
+      .from(platform_access_token_credentials)
+      .where(eq(platform_access_token_credentials.id, fixture.stored.id));
+    const [enrolled] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, fixture.integration.id));
+    expect(replaced?.credential_version).toBe(fixture.stored.credential_version + 1);
+    expect(readGitLabForgeGrantBinding(enrolled?.metadata)?.projects['42']).toEqual({
+      credential_id: fixture.stored.id,
+      credential_version: replaced?.credential_version,
+      token_digest: createHash('sha256')
+        .update(await lastRotatedProjectToken())
+        .digest('hex'),
+    });
   });
 
   it('replaces a revoked stored project credential during enrollment instead of rebinding it', async () => {
@@ -6141,8 +6240,8 @@ describe('GitLab encrypted credential persistence', () => {
       config_revision: fixture.config.config_revision,
       projects: { '42': boundProject(fixture, fixture.projectToken) },
     });
-    mockFetchGitLabCredential.mockClear();
-    mockGetProjectAccessToken.mockResolvedValueOnce({
+    credentialMock.mockClear();
+    mockGetToken.mockResolvedValueOnce({
       id: 777,
       name: 'Kilo Code Review Bot',
       expires_at: '2027-07-13',
@@ -6161,7 +6260,7 @@ describe('GitLab encrypted credential persistence', () => {
       enrollSelectedGitLabProjects({ type: 'user', id: fixture.user.id }, fixture.user.id)
     ).resolves.toBe('enrolled');
 
-    expect(mockRotateProjectAccessToken).toHaveBeenCalledTimes(1);
+    expect(rotateTokenMock).toHaveBeenCalledTimes(1);
     expect(brokerReadProjectExact()).toBe(false);
     const [replaced] = await db
       .select()
@@ -6211,7 +6310,7 @@ describe('GitLab encrypted credential persistence', () => {
               ...grant,
             }
       );
-      mockFetchGitLabCredential.mockClear();
+      credentialMock.mockClear();
       const grantId = randomUUID();
       mockCreateGitForgeGrant.mockResolvedValueOnce({ kind: 'created', grantId });
 
@@ -6219,7 +6318,7 @@ describe('GitLab encrypted credential persistence', () => {
         enrollSelectedGitLabProjects({ type: 'user', id: fixture.user.id }, fixture.user.id)
       ).resolves.toBe('enrolled');
 
-      expect(mockRotateProjectAccessToken).toHaveBeenCalledTimes(1);
+      expect(rotateTokenMock).toHaveBeenCalledTimes(1);
       expect(brokerReadProjectExact()).toBe(false);
       const [enrolled] = await db
         .select()

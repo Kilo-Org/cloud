@@ -1360,8 +1360,29 @@ async function storedProjectTokenRemainsActive(
       instanceUrl,
       signal
     );
-    if (token === null) return false;
-    return token.active !== false && token.revoked !== true;
+    if (token !== null) {
+      return token.active !== false && token.revoked !== true;
+    }
+    // GitLab also answers 404 when the connection credential cannot see the project or lacks
+    // the role to read its tokens, so a missing token response is only a verdict when the
+    // connection credential can manage the project.
+    const accessLevel = await fetchGitLabProjectAccessLevelWithRetry(
+      userToken,
+      projectIdStr,
+      instanceUrl,
+      signal
+    );
+    signal?.throwIfAborted();
+    if (accessLevel === null || accessLevel < GITLAB_ACCESS_LEVELS.MAINTAINER) {
+      logExceptInTest('[storedProjectTokenRemainsActive] Project access unconfirmed', {
+        integrationId: integration.id,
+        projectId: projectIdStr,
+        tokenId: storedCredential.tokenId,
+        accessLevel,
+      });
+      return true;
+    }
+    return false;
   } catch (error) {
     signal?.throwIfAborted();
     logExceptInTest('[storedProjectTokenRemainsActive] Probe failed', {

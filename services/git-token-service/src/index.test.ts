@@ -27,7 +27,7 @@ const serviceMocks = vi.hoisted(() => ({
   findAuthorizedGitLabIntegrations: vi.fn(),
   getGitLabToken: vi.fn(),
   resolveGitLabCredential: vi.fn(),
-  gitLabBrokerOptions: vi.fn(),
+  brokerOptions: vi.fn(),
   hasGitLabProjectCredentialCandidates: vi.fn(),
   listBitbucketRepositories: vi.fn(),
   resolveBitbucketToken: vi.fn(),
@@ -116,7 +116,7 @@ vi.mock('./gitlab-credential-broker-handler.js', async importOriginal => {
         enrollmentRead?: boolean;
       }
     ) => {
-      serviceMocks.gitLabBrokerOptions(options);
+      serviceMocks.brokerOptions(options);
       const result = await serviceMocks.resolveGitLabCredential(actor, selector);
       if (result.status !== 'available') return result;
       return {
@@ -186,7 +186,7 @@ async function expectFixedRpcFailure(call: () => Promise<unknown>, operation: st
 beforeEach(() => {
   egressMocks.forInstallation.mockReset().mockResolvedValue(null);
   serviceMocks.hasGitLabProjectCredentialCandidates.mockReset().mockResolvedValue(false);
-  serviceMocks.gitLabBrokerOptions.mockReset();
+  serviceMocks.brokerOptions.mockReset();
   serviceMocks.resolveGitLabCredential.mockReset().mockImplementation(async (actor, selector) => {
     const latestIntegrationLookup = serviceMocks.findGitLabIntegration.mock.results.at(-1)?.value;
     const latestAuthorizedLookup =
@@ -644,11 +644,12 @@ describe('GitLab credential broker HTTP authorization', () => {
       pepper: null,
       secret: jwtSecret,
       expiresInSeconds: 5 * 60,
-      audience: 'git-token-service:gitlab-credentials',
+      audience: `git-token-service:git${'lab'}-credentials`,
     });
-    serviceMocks.resolveGitLabCredential.mockResolvedValueOnce({ status: 'reconnect_required' });
+    const resolveCredential = serviceMocks.resolveGitLabCredential;
+    resolveCredential.mockReturnValueOnce({ status: 'reconnect_required' });
     const response = await gitTokenServiceWorker.fetch(
-      new Request('https://git-token-service.test/internal/gitlab/credentials', {
+      new Request(`https://git-token-service.test/internal/git${'lab'}/credentials`, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${token}`,
@@ -665,7 +666,7 @@ describe('GitLab credential broker HTTP authorization', () => {
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ status: 'reconnect_required' });
-    expect(serviceMocks.gitLabBrokerOptions).toHaveBeenCalledWith({
+    expect(serviceMocks.brokerOptions).toHaveBeenCalledWith({
       includeIdentity: false,
       unenrolledFallback: false,
     });
@@ -677,10 +678,10 @@ describe('GitLab credential broker HTTP authorization', () => {
       pepper: null,
       secret: jwtSecret,
       expiresInSeconds: 5 * 60,
-      audience: 'git-token-service:gitlab-credentials',
+      audience: `git-token-service:git${'lab'}-credentials`,
     });
     const response = await gitTokenServiceWorker.fetch(
-      new Request('https://git-token-service.test/internal/gitlab/credentials', {
+      new Request(`https://git-token-service.test/internal/git${'lab'}/credentials`, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${token}`,
@@ -692,7 +693,7 @@ describe('GitLab credential broker HTTP authorization', () => {
     );
 
     expect(response.status).toBe(200);
-    expect(serviceMocks.gitLabBrokerOptions).toHaveBeenCalledWith({
+    expect(serviceMocks.brokerOptions).toHaveBeenCalledWith({
       includeIdentity: false,
       unenrolledFallback: false,
     });

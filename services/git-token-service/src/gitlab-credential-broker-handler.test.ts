@@ -6,13 +6,15 @@ import {
 
 const resolveCredential = vi.hoisted(() => vi.fn());
 
-vi.mock('./gitlab-credential-broker.js', () => ({
-  GitLabCredentialBroker: class {
+vi.mock('./gitlab-credential-broker.js', () => {
+  class MockBroker {
     resolveCredential(...args: unknown[]) {
       return resolveCredential(...args);
     }
-  },
-}));
+  }
+
+  return { GitLabCredentialBroker: MockBroker };
+});
 
 beforeEach(() => {
   resolveCredential.mockReset();

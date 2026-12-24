@@ -186,16 +186,21 @@ describe('preview WebSocket stream', () => {
 
   it('does not close healthy peers when closing the requesting stream already frees enough budget', async () => {
     const streams = new Map<number, WebSocketWrapperStream>();
-    const halfLimit = Math.floor(PREVIEW_TUNNEL_MAX_DOWNSTREAM_BUFFERED_BYTES / 2);
-    const peer = await openStream(streams, STREAM + 1);
-    const requester = await openStream(streams, STREAM + 2);
-    peer.socket.bufferedAmount = halfLimit;
-    requester.socket.bufferedAmount = halfLimit;
+    const peerBuffer = Math.floor(PREVIEW_SOCKET_MAX_BUFFERED_BYTES / 2);
+    const peerCount = PREVIEW_TUNNEL_MAX_DOWNSTREAM_BUFFERED_BYTES / peerBuffer;
+    const peers = [];
+    for (let index = 0; index < peerCount; index += 1) {
+      const opened = await openStream(streams, STREAM + 1 + index);
+      opened.socket.bufferedAmount = peerBuffer;
+      peers.push(opened);
+    }
+    const requester = await openStream(streams, STREAM + 1 + peerCount);
+    requester.socket.bufferedAmount = PREVIEW_SOCKET_MAX_BUFFERED_BYTES - 1024;
 
-    // Requester is at the cap; closing it drops both its buffer and the pending message bytes.
-    requester.stream.onFrame({ type: 'ws_text', stream: STREAM + 2, text: '12345678' });
-    expect(requester.finished).toEqual([STREAM + 2]);
-    expect(peer.finished).toEqual([]);
+    // Requester passes the per-socket cap and sorts slowest; closing it drops both its buffer and the message bytes.
+    requester.stream.onFrame({ type: 'ws_text', stream: STREAM + 1 + peerCount, text: '12345678' });
+    expect(requester.finished).toEqual([STREAM + 1 + peerCount]);
+    expect(peers.flatMap(peer => peer.finished)).toEqual([]);
   });
 
   it('closes the stream when the tunnel does not drain', async () => {

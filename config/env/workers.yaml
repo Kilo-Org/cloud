@@ -810,6 +810,11 @@ vars:
     production: https://claw.kilosessions.ai,https://kilo.ai,https://www.kilo.ai
     targets:
       - worker:kiloclaw
+  OPENROUTER_ORG_ID:
+    description: Cloudflare Worker Wrangler non-secret variable `OPENROUTER_ORG_ID`.
+    production: org_2uwFc1szZKyZweUX7pX97kXQf2O
+    targets:
+      - worker:webhook-agent-ingest
   PAGES_ACCOUNT_LINKS:
     description: Structured non-string Wrangler variable `PAGES_ACCOUNT_LINKS`.
     production: '[{"label":"Profile","href":"https://app.kilo.ai/profile"}]'

@@ -57,6 +57,7 @@
     "KILOCODE_BACKEND_BASE_URL": "https://api.kilo.ai",
     "WEBHOOK_AGENT_URL": "https://hooks.kilosessions.ai",
     "KILOCLAW_API_URL": "https://claw.kilosessions.ai",
+    "OPENROUTER_ORG_ID": "org_2uwFc1szZKyZweUX7pX97kXQf2O",
   },
   // `/inbound` limits, per Cloudflare location: one sender address, and one address on one trigger.
   // Large senders deliver for many customers from few addresses, so the first is generous.

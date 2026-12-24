@@ -415,3 +415,30 @@ export {
   validateFeatureHeader,
 } from '@kilocode/app-shared/platforms';
 export type { FeatureValue } from '@kilocode/app-shared/platforms';
+
+export {
+  generateOpenRouterDownstreamSafetyIdentifier,
+  generateOpenRouterUpstreamSafetyIdentifier,
+  generateProviderSpecificHash,
+  generateProviderSpecificSessionHash,
+  generateVercelDownstreamSafetyIdentifier,
+} from './safety-identifiers.js';
+export type { ProviderHashDescriptor } from './safety-identifiers.js';
+
+export {
+  assertBotUserNotBlocked,
+  buildBotUserInsertValues,
+  ensureBotApiTokenPepper,
+  ensureBotIsOrgMember,
+  findBotUserById,
+  findOrCreateBotUser,
+  generateBotApiTokenPepper,
+  insertBotUser,
+} from './bot-user-provisioning.js';
+export type {
+  BotProvisioningDb,
+  BotProvisioningExecutor,
+  BotProvisioningOptions,
+  BotUserIdentity,
+  BotUserRow,
+} from './bot-user-provisioning.js';

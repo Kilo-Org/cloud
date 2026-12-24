@@ -18,6 +18,7 @@ export type TokenMintingEnv = WebhookSecretsSelection & {
   HYPERDRIVE: { connectionString: string };
   NEXTAUTH_SECRET?: SecretsStoreSecret | string; // Same secret used by kilocode-backend
   ENVIRONMENT: string;
+  OPENROUTER_ORG_ID?: string;
 };
 
 type MintTokenParams = {
@@ -146,7 +147,7 @@ export class TokenMintingService {
       }
 
       logger.info('Token minting: ensuring bot user', { orgId: params.orgId });
-      const botUser = await ensureBotUserForOrg(db, params.orgId);
+      const botUser = await ensureBotUserForOrg(db, params.orgId, this.env.OPENROUTER_ORG_ID);
       if (isBlockedAccount(botUser)) {
         throw new Error('Webhook bot user is blocked');
       }

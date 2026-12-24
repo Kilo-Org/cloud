@@ -1084,6 +1084,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `OPENAI_CLIENT_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `oaiapp_Abz1xcqSQAvvIwtxyemZbXBJ` | Production OpenAI OAuth client identifier. |
 | `OPENCLAW_ALLOWED_ORIGINS` | `worker:kiloclaw` | — | `https://claw.kilosessions.ai,https://kilo.ai,https://www.kilo.ai` | Cloudflare Worker Wrangler non-secret variable `OPENCLAW_ALLOWED_ORIGINS`. |
 | `OPENROUTER_ORG_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `org_2uwFc1szZKyZweUX7pX97kXQf2O` | Production non-secret Vercel config for OPENROUTER_ORG_ID. |
+| `OPENROUTER_ORG_ID` | `worker:webhook-agent-ingest` | — | `org_2uwFc1szZKyZweUX7pX97kXQf2O` | Cloudflare Worker Wrangler non-secret variable `OPENROUTER_ORG_ID`. |
 | `PAGES_ACCOUNT_LINKS` | `worker:pages`, `worker:pages-prod` | — | `[{"label":"Profile","href":"https://app.kilo.ai/profile"}]` | Structured non-string Wrangler variable `PAGES_ACCOUNT_LINKS`. |
 | `PAGES_CATALOG_INDEX` | `worker:pages`, `worker:pages-prod` | — | `1` | Cloudflare Worker Wrangler non-secret variable `PAGES_CATALOG_INDEX`. |
 | `PAGES_COMMENT_INBOX` | `worker:pages`, `worker:pages-prod` | — | `true` | Cloudflare Worker Wrangler non-secret variable `PAGES_COMMENT_INBOX`. |

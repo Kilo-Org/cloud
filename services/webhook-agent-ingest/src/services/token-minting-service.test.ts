@@ -37,7 +37,7 @@ function decodeJwt(token: string): Record<string, unknown> {
 }
 
 /** Production signs with the STS bundle value; its Secrets Store binding stays bound but unread. */
-function service() {
+function service(openRouterOrgId?: string) {
   const getBundle = vi.fn<BundleBinding['getBundle']>(async () => ({
     status: 'ok',
     workload: 'cloudflare-webhook-agent-ingest',
@@ -57,6 +57,7 @@ function service() {
       },
     },
     ENVIRONMENT: 'production',
+    OPENROUTER_ORG_ID: openRouterOrgId,
     STS: { getBundle },
   });
 }
@@ -123,6 +124,20 @@ describe('webhook token minting', () => {
     expect(claims).not.toMatchObject({
       organizationId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
     });
+  });
+
+  it('passes OPENROUTER_ORG_ID when provisioning the organization bot', async () => {
+    const organizationId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    await service('synthetic-openrouter-org').mintToken({
+      orgId: organizationId,
+      triggerId: 'trigger-1',
+    });
+
+    expect(ensureBotUserForOrg).toHaveBeenCalledWith(
+      expect.anything(),
+      organizationId,
+      'synthetic-openrouter-org'
+    );
   });
 
   it('mints creator assertions with org billing and no bot', async () => {

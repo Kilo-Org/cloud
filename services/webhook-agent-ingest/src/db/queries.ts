@@ -12,6 +12,12 @@ import {
   productBotUserEmail,
   productBotUserId,
 } from '@kilocode/uts-contracts';
+import {
+  assertBotUserNotBlocked,
+  ensureBotApiTokenPepper,
+  ensureBotIsOrgMember,
+  findOrCreateBotUser,
+} from '@kilocode/worker-utils';
 import { eq, and, isNull } from 'drizzle-orm';
 
 export { getWorkerDb, type WorkerDb };
@@ -28,31 +34,12 @@ export type BotUserForToken = {
   blocked_reason: string | null;
 };
 
-const BOT_AVATAR_PLACEHOLDER =
-  'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iNDgiIGhlaWdodD0iNDgiIHZpZXdCb3g9IjAgMCA0OCA0OCIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48Y2lyY2xlIGN4PSIyNCIgY3k9IjI0IiByPSIyNCIgZmlsbD0iIzY2NjY2NiIvPjwvc3ZnPg==';
-
 export function generateBotUserId(organizationId: string): string {
   return productBotUserId(organizationId, WEBHOOK_BOT_TYPE);
 }
 
 export function generateBotUserEmail(organizationId: string): string {
   return productBotUserEmail(organizationId, WEBHOOK_BOT_TYPE);
-}
-
-function generateApiTokenPepper(): string {
-  const bytes = new Uint8Array(32);
-  crypto.getRandomValues(bytes);
-  return Array.from(bytes)
-    .map(b => b.toString(16).padStart(2, '0'))
-    .join('');
-}
-
-function generateBotStripeCustomerId(): string {
-  const bytes = new Uint8Array(8);
-  crypto.getRandomValues(bytes);
-  return `bot_stripe_${Array.from(bytes)
-    .map(b => b.toString(16).padStart(2, '0'))
-    .join('')}`;
 }
 
 /**
@@ -180,87 +167,34 @@ export async function isDirectOrgMember(
   return rows.length > 0;
 }
 
-export async function ensureBotUserForOrg(db: WorkerDb, orgId: string): Promise<BotUserForToken> {
+export async function ensureBotUserForOrg(
+  db: WorkerDb,
+  orgId: string,
+  openRouterOrgId?: string | null
+): Promise<BotUserForToken> {
   const botId = generateBotUserId(orgId);
-  const botEmail = generateBotUserEmail(orgId);
+  const { user: botUser } = await findOrCreateBotUser(
+    db,
+    {
+      id: botId,
+      email: generateBotUserEmail(orgId),
+      displayName: productBotDisplayName(WEBHOOK_BOT_TYPE),
+      emailDomain: BOT_EMAIL_DOMAIN,
+    },
+    { openRouterOrgId }
+  );
 
-  const existingRows = await db
-    .select({
-      id: kilocode_users.id,
-      api_token_pepper: kilocode_users.api_token_pepper,
-      blocked_at: kilocode_users.blocked_at,
-      blocked_reason: kilocode_users.blocked_reason,
-    })
-    .from(kilocode_users)
-    .where(and(eq(kilocode_users.id, botId), eq(kilocode_users.is_bot, true)))
-    .limit(1);
+  // Reject a blocked bot before writing a membership or backfilling its pepper.
+  assertBotUserNotBlocked(botUser);
 
-  if (existingRows.length > 0) {
-    const existing = existingRows[0];
+  await ensureBotIsOrgMember(db, botUser.id, orgId);
+  const apiTokenPepper =
+    botUser.api_token_pepper ?? (await ensureBotApiTokenPepper(db, botUser.id));
 
-    await ensureBotIsOrgMember(db, existing.id, orgId);
-
-    if (existing.api_token_pepper) {
-      return {
-        id: existing.id,
-        api_token_pepper: existing.api_token_pepper,
-        blocked_at: existing.blocked_at,
-        blocked_reason: existing.blocked_reason,
-      };
-    }
-
-    const newPepper = generateApiTokenPepper();
-    await db
-      .update(kilocode_users)
-      .set({ api_token_pepper: newPepper })
-      .where(eq(kilocode_users.id, existing.id));
-
-    return {
-      id: existing.id,
-      api_token_pepper: newPepper,
-      blocked_at: existing.blocked_at,
-      blocked_reason: existing.blocked_reason,
-    };
-  }
-
-  const apiTokenPepper = generateApiTokenPepper();
-  const stripeCustomerId = generateBotStripeCustomerId();
-
-  await db.insert(kilocode_users).values({
-    id: botId,
-    google_user_email: botEmail,
-    normalized_email: botEmail.toLowerCase(),
-    email_domain: BOT_EMAIL_DOMAIN,
-    google_user_name: productBotDisplayName(WEBHOOK_BOT_TYPE),
-    google_user_image_url: BOT_AVATAR_PLACEHOLDER,
-    stripe_customer_id: stripeCustomerId,
-    is_bot: true,
+  return {
+    id: botUser.id,
     api_token_pepper: apiTokenPepper,
-  });
-
-  await ensureBotIsOrgMember(db, botId, orgId);
-
-  return { id: botId, api_token_pepper: apiTokenPepper, blocked_at: null, blocked_reason: null };
-}
-
-async function ensureBotIsOrgMember(db: WorkerDb, botUserId: string, orgId: string) {
-  const existingRows = await db
-    .select({ id: organization_memberships.id })
-    .from(organization_memberships)
-    .where(
-      and(
-        eq(organization_memberships.organization_id, orgId),
-        eq(organization_memberships.kilo_user_id, botUserId)
-      )
-    )
-    .limit(1);
-
-  if (existingRows.length > 0) return;
-
-  await db.insert(organization_memberships).values({
-    id: crypto.randomUUID(),
-    organization_id: orgId,
-    kilo_user_id: botUserId,
-    role: 'member',
-  });
+    blocked_at: botUser.blocked_at,
+    blocked_reason: botUser.blocked_reason,
+  };
 }

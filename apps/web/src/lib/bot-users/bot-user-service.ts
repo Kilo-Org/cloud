@@ -7,8 +7,12 @@ import { kilocode_users, organization_memberships, type User } from '@kilocode/d
 import { eq, and, isNull, inArray, like } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
 import { logExceptInTest, errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
-import crypto from 'crypto';
-import { isUniqueViolation } from '@/lib/db-errors';
+import {
+  assertBotUserNotBlocked,
+  ensureBotIsOrgMember as ensureBotIsOrgMemberShared,
+  findBotUserById,
+  findOrCreateBotUser,
+} from '@kilocode/worker-utils';
 import type { BotType } from './types';
 import { internalBotAccountIssue, type InternalBotAccountIssue } from './eligibility';
 import {
@@ -21,23 +25,14 @@ import {
   internalBotUserEmail,
   internalBotUserId,
 } from './types';
-import {
-  generateOpenRouterDownstreamSafetyIdentifier,
-  generateOpenRouterUpstreamSafetyIdentifier,
-  generateVercelDownstreamSafetyIdentifier,
-} from '@kilocode/web-shared/lib/ai-gateway/providerHash';
+import { generateOpenRouterUpstreamSafetyIdentifier } from '@kilocode/web-shared/lib/ai-gateway/providerHash';
 
 /**
  * Read a bot user by id. The `is_bot` filter is part of the identity: a row
  * that holds the generated id without being a bot is not the bot user.
  */
 async function selectBotUserById(id: string): Promise<User | undefined> {
-  const [bot] = await db
-    .select()
-    .from(kilocode_users)
-    .where(and(eq(kilocode_users.id, id), eq(kilocode_users.is_bot, true)))
-    .limit(1);
-  return bot;
+  return findBotUserById(db, id);
 }
 
 /**
@@ -147,70 +142,6 @@ export async function getBotUserStatusesForOrgs(
   return statuses;
 }
 
-type BotUserIdentity = { id: string; email: string; displayName: string };
-
-/**
- * Insert a bot user row. Shared by per-org product bots and internal bots so
- * every bot gets the same pepper, safety identifiers and billing defaults.
- */
-async function insertBotUser({ id, email, displayName }: BotUserIdentity): Promise<User> {
-  logExceptInTest('[insertBotUser] Creating bot user', { botId: id });
-
-  const [botUser] = await db
-    .insert(kilocode_users)
-    .values({
-      id,
-      google_user_email: email,
-      normalized_email: normalizeEmail(email),
-      email_domain: BOT_EMAIL_DOMAIN,
-      google_user_name: displayName,
-      google_user_image_url:
-        'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iNDgiIGhlaWdodD0iNDgiIHZpZXdCb3g9IjAgMCA0OCA0OCIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48Y2lyY2xlIGN4PSIyNCIgY3k9IjI0IiByPSIyNCIgZmlsbD0iIzY2NjY2NiIvPjwvc3ZnPg==', // Gray circle placeholder
-      stripe_customer_id: `bot_stripe_${crypto.randomBytes(8).toString('hex')}`,
-      is_bot: true,
-      api_token_pepper: crypto.randomBytes(32).toString('hex'), // For JWT signing
-      is_admin: false,
-      auto_top_up_enabled: false,
-      openrouter_upstream_safety_identifier: generateOpenRouterUpstreamSafetyIdentifier(id),
-      openrouter_downstream_safety_identifier: generateOpenRouterDownstreamSafetyIdentifier(id),
-      vercel_downstream_safety_identifier: generateVercelDownstreamSafetyIdentifier(id),
-    })
-    .returning();
-
-  if (!botUser) {
-    throw new Error(`Failed to create bot user ${id}`);
-  }
-
-  logExceptInTest('[insertBotUser] Bot user created successfully', { botId: id });
-  return botUser;
-}
-
-/**
- * Read the bot user for `identity`, creating the row when it is absent. A
- * concurrent create is recovered by re-reading the row the winner inserted.
- * `select` is the caller's by-id read, so a caller that must not filter on
- * `is_bot` keeps its unfiltered read.
- */
-async function findOrCreateBotUser(
-  identity: BotUserIdentity,
-  select: (id: string) => Promise<User | undefined>
-): Promise<{ user: User; created: boolean }> {
-  const existing = await select(identity.id);
-  if (existing) {
-    return { user: existing, created: false };
-  }
-
-  try {
-    return { user: await insertBotUser(identity), created: true };
-  } catch (error) {
-    // A concurrent create won the insert; reuse its row.
-    if (!isUniqueViolation(error)) throw error;
-    const recovered = await select(identity.id);
-    if (!recovered) throw error;
-    return { user: recovered, created: false };
-  }
-}
-
 /**
  * Ensure bot user is a member of the organization
  * Adds membership if it doesn't exist
@@ -221,47 +152,11 @@ async function ensureBotIsOrgMember(
   requireMemberRole = false,
   executor: Pick<typeof db, 'select' | 'insert'> = db
 ): Promise<void> {
-  const membershipQuery = executor
-    .select({ role: organization_memberships.role })
-    .from(organization_memberships)
-    .where(
-      and(
-        eq(organization_memberships.organization_id, organizationId),
-        eq(organization_memberships.kilo_user_id, botUserId)
-      )
-    )
-    .limit(1);
-  const [existing] = await membershipQuery;
-
-  if (existing) {
-    if (requireMemberRole && existing.role !== 'member') {
-      throw new InternalBotUnusableError('Bot does not have a direct member role');
-    }
-    logExceptInTest('[ensureBotIsOrgMember] Bot is already an org member', {
-      botUserId,
-      organizationId,
-    });
-    return;
-  }
-
-  // Add bot as organization member; a concurrent insert of the same pair is a no-op.
-  const [inserted] = await executor
-    .insert(organization_memberships)
-    .values({
-      organization_id: organizationId,
-      kilo_user_id: botUserId,
-      role: 'member',
-    })
-    .onConflictDoNothing({
-      target: [organization_memberships.organization_id, organization_memberships.kilo_user_id],
-    })
-    .returning({ id: organization_memberships.id });
-  if (requireMemberRole && !inserted) {
-    const [concurrent] = await membershipQuery;
-    if (concurrent?.role !== 'member') {
-      throw new InternalBotUnusableError('Bot does not have a direct member role');
-    }
-  }
+  const { inserted } = await ensureBotIsOrgMemberShared(executor, botUserId, organizationId, {
+    requireMemberRole,
+    createRoleMismatchError: () =>
+      new InternalBotUnusableError('Bot does not have a direct member role'),
+  });
 
   logExceptInTest(
     inserted
@@ -278,18 +173,23 @@ async function ensureBotIsOrgMember(
 export async function ensureBotUserForOrg(organizationId: string, botType: BotType): Promise<User> {
   try {
     const botId = generateBotUserId(organizationId, botType);
+    const email = generateBotUserEmail(organizationId, botType);
     const { user: botUser } = await findOrCreateBotUser(
+      db,
       {
         id: botId,
-        email: generateBotUserEmail(organizationId, botType),
+        email,
+        normalizedEmail: normalizeEmail(email),
         displayName: getBotDisplayName(botType),
+        emailDomain: BOT_EMAIL_DOMAIN,
       },
-      selectBotUserById
+      {
+        select: selectBotUserById,
+        resolveOpenRouterUpstreamSafetyIdentifier: generateOpenRouterUpstreamSafetyIdentifier,
+      }
     );
 
-    if (isBlockedAccount(botUser)) {
-      throw new Error(`Cannot use blocked bot user ${botId}`);
-    }
+    assertBotUserNotBlocked(botUser);
 
     await ensureBotIsOrgMember(botUser.id, organizationId);
 
@@ -345,9 +245,20 @@ export async function ensureInternalBotUser(input: {
     throw new Error('Invalid internal bot slug');
   }
   const id = internalBotUserId(input.slug);
+  const email = internalBotUserEmail(input.slug);
   const { created } = await findOrCreateBotUser(
-    { id, email: internalBotUserEmail(input.slug), displayName: input.displayName },
-    selectUserById
+    db,
+    {
+      id,
+      email,
+      normalizedEmail: normalizeEmail(email),
+      displayName: input.displayName,
+      emailDomain: BOT_EMAIL_DOMAIN,
+    },
+    {
+      select: selectUserById,
+      resolveOpenRouterUpstreamSafetyIdentifier: generateOpenRouterUpstreamSafetyIdentifier,
+    }
   );
 
   // Lock the bot row and write the membership in one transaction so a concurrent

@@ -40,6 +40,7 @@ describe('webhook-agent-ingest wrangler.jsonc secrets', () => {
       KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
       WEBHOOK_AGENT_URL: 'https://hooks.kilosessions.ai',
       KILOCLAW_API_URL: 'https://claw.kilosessions.ai',
+      OPENROUTER_ORG_ID: 'org_2uwFc1szZKyZweUX7pX97kXQf2O',
     });
     expect(production.services).toEqual([
       { binding: 'CLOUD_AGENT', service: 'cloud-agent-next' },

@@ -572,6 +572,169 @@ describe('Worker GitHub auth-invalid sync', () => {
     });
   });
 
+  it('does not double-count alreadyProcessedSourceIds against MAX_DEPENDABOT_ALERTS_PER_REPO on no-cursor resume', async () => {
+    const processedSourceIds = Array.from(
+      { length: MAX_DEPENDABOT_ALERTS_PER_REPO - 1 },
+      (_, index) => String(index + 1)
+    );
+    const { db } = createFakeDb({
+      repositories: ['acme/widgets'],
+      runtimeState: {
+        sync_run: {
+          runId: 'run-no-cursor-resume',
+          completedRepos: [],
+          staleRepos: [],
+          authInvalidRepos: [],
+          synced: processedSourceIds.length,
+          errors: 0,
+          skipped: 0,
+          authInvalid: 0,
+          reauthRequired: false,
+          noProgressChunks: 0,
+          partialRepo: {
+            repoFullName: 'acme/widgets',
+            processedSourceIds,
+            errors: 0,
+          },
+        },
+      },
+    });
+    installFindingUpsertMocks(db, { firstSourceId: MAX_DEPENDABOT_ALERTS_PER_REPO });
+    const service = createGitTokenService();
+    const gitTokenService = gitTokenServiceWithAuth({ GIT_TOKEN_SERVICE: service as never });
+    const alerts = [MAX_DEPENDABOT_ALERTS_PER_REPO, MAX_DEPENDABOT_ALERTS_PER_REPO + 1].map(
+      number =>
+        createDependabotAlert({
+          number,
+          html_url: `https://github.com/acme/widgets/security/dependabot/${number}`,
+          url: `https://api.github.com/repos/acme/widgets/dependabot/alerts/${number}`,
+        })
+    );
+    stubFetch(new Response(JSON.stringify(alerts), { status: 200 }));
+
+    const result = await syncOwner({
+      db: db as never,
+      gitTokenService,
+      owner: { userId: 'user-1' },
+      runId: 'run-no-cursor-resume',
+      budgetMs: 60_000,
+    });
+
+    expect(result).toMatchObject({
+      synced: processedSourceIds.length + 2,
+      errors: 0,
+      exhaustedBudget: false,
+      remainingRepoCount: 0,
+    });
+  });
+
+  it('persists advanced cursor and counts progress when an empty page hits budget_exhausted', async () => {
+    const page2Url =
+      'https://api.github.com/repositories/1/dependabot/alerts?per_page=100&after=empty-cursor2';
+    const { db, sets } = createFakeDb({
+      repositories: ['acme/widgets'],
+      runtimeState: {
+        sync_run: {
+          runId: 'run-empty-page-cursor',
+          completedRepos: [],
+          staleRepos: [],
+          authInvalidRepos: [],
+          synced: 0,
+          errors: 0,
+          skipped: 0,
+          authInvalid: 0,
+          reauthRequired: false,
+          noProgressChunks: 1,
+        },
+      },
+    });
+    const service = createGitTokenService();
+    const gitTokenService = gitTokenServiceWithAuth({ GIT_TOKEN_SERVICE: service as never });
+    let now = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    stubFetch(() => {
+      now += 2_000;
+      return new Response(JSON.stringify([]), {
+        status: 200,
+        headers: { link: `<${page2Url}>; rel="next"` },
+      });
+    });
+
+    const result = await syncOwner({
+      db: db as never,
+      gitTokenService,
+      owner: { userId: 'user-1' },
+      runId: 'run-empty-page-cursor',
+      budgetMs: 1_500,
+    });
+
+    expect(result).toMatchObject({
+      synced: 0,
+      errors: 0,
+      exhaustedBudget: true,
+      remainingRepoCount: 1,
+    });
+    expect(result.noProgress).toBeUndefined();
+    const writeSql = sets.map(runtimeStateSqlText).find(text => text.includes('nextPageUrl'));
+    expect(writeSql).toContain(`"nextPageUrl":"${page2Url}"`);
+    expect(writeSql).toContain('"pagesFetched":1');
+    expect(writeSql).toContain('"noProgressChunks":0');
+  });
+
+  it('bounds finding processing after pagination pauses and preserves cursor when stopped mid-batch', async () => {
+    const page2Url =
+      'https://api.github.com/repositories/1/dependabot/alerts?per_page=100&after=mid-batch-p2';
+    const { db, sets } = createFakeDb({ repositories: ['acme/widgets'] });
+    installFindingUpsertMocks(db, { firstSourceId: 1 });
+    const service = createGitTokenService();
+    const gitTokenService = gitTokenServiceWithAuth({ GIT_TOKEN_SERVICE: service as never });
+    const alerts = [1, 2, 3].map(number =>
+      createDependabotAlert({
+        number,
+        html_url: `https://github.com/acme/widgets/security/dependabot/${number}`,
+        url: `https://api.github.com/repos/acme/widgets/dependabot/alerts/${number}`,
+      })
+    );
+    let now = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    stubFetch(() => {
+      now += 2_000;
+      return new Response(JSON.stringify(alerts), {
+        status: 200,
+        headers: { link: `<${page2Url}>; rel="next"` },
+      });
+    });
+    const originalTransaction = db.transaction;
+    const clockedDb = {
+      ...db,
+      transaction: async (callback: (transaction: unknown) => Promise<unknown>) => {
+        now += 40_000;
+        return originalTransaction(callback);
+      },
+    };
+
+    const result = await syncOwner({
+      db: clockedDb as never,
+      gitTokenService,
+      owner: { userId: 'user-1' },
+      runId: 'run-mid-batch-bound',
+      budgetMs: 1_500,
+    });
+
+    expect(result).toMatchObject({
+      synced: 1,
+      errors: 0,
+      exhaustedBudget: true,
+      remainingRepoCount: 1,
+    });
+    const writeSql = sets
+      .map(runtimeStateSqlText)
+      .find(text => text.includes('processedSourceIds'));
+    expect(writeSql).toContain('"processedSourceIds":["1"]');
+    // Must NOT advance cursor past page 1 because alerts 2 and 3 were not processed yet.
+    expect(writeSql).not.toContain(page2Url);
+  });
+
   it('returns alert_limit_exceeded when pagination exceeds maxPages or maxAlerts', async () => {
     expect(MAX_DEPENDABOT_ALERT_PAGES).toBeGreaterThan(0);
     expect(MAX_DEPENDABOT_ALERTS_PER_REPO).toBeGreaterThan(0);

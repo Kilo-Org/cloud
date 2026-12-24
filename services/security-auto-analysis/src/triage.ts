@@ -38,6 +38,76 @@ const TriageResponseSchema = z.object({
 export const MAX_TRIAGE_ERROR_LOG_CHARS = 200;
 const MAX_TRIAGE_ERROR_READ_BYTES = 2048;
 const TRIAGE_ERROR_DECODER = new TextDecoder();
+const STRUCTURED_SECRET_START_PATTERN =
+  /(\\?["']?)([A-Za-z0-9._-]*(?:tokens?|secrets?|passw(?:or)?ds?|api[_-]?keys?|access[_-]?keys?|private[_-]?keys?|authorization|credentials?|cookies?|session[_-]?ids?)[A-Za-z0-9._-]*)\1\s*[:=]\s*([[{])/gi;
+
+/**
+ * Redact JSON/JS object or array values assigned to sensitive keys using a
+ * quote-aware balanced brace/bracket scanner (consuming to end-of-input if truncated).
+ */
+function redactStructuredSecretValues(text: string): string {
+  let out = '';
+  let cursor = 0;
+  for (;;) {
+    STRUCTURED_SECRET_START_PATTERN.lastIndex = cursor;
+    const match = STRUCTURED_SECRET_START_PATTERN.exec(text);
+    if (!match) {
+      out += text.slice(cursor);
+      break;
+    }
+    const matchStart = match.index;
+    const keyName = match[2] ?? '';
+    const openIndex = STRUCTURED_SECRET_START_PATTERN.lastIndex - 1;
+    out += text.slice(cursor, matchStart);
+    out += `${keyName}=[REDACTED]`;
+
+    let depth = 0;
+    let quote: '"' | "'" | null = null;
+    let escapedQuote = false;
+    let i = openIndex;
+    for (; i < text.length; i += 1) {
+      const ch = text.charAt(i);
+      if (quote !== null) {
+        if (ch === '\\') {
+          if (escapedQuote && text[i + 1] === quote) {
+            quote = null;
+            escapedQuote = false;
+            i += 1;
+          } else {
+            i += 1;
+          }
+          continue;
+        }
+        if (!escapedQuote && ch === quote) {
+          quote = null;
+        }
+        continue;
+      }
+      if (ch === '\\' && (text[i + 1] === '"' || text[i + 1] === "'")) {
+        quote = text[i + 1] as '"' | "'";
+        escapedQuote = true;
+        i += 1;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        quote = ch;
+        escapedQuote = false;
+        continue;
+      }
+      if (ch === '{' || ch === '[') {
+        depth += 1;
+      } else if (ch === '}' || ch === ']') {
+        depth -= 1;
+        if (depth === 0) {
+          i += 1;
+          break;
+        }
+      }
+    }
+    cursor = i;
+  }
+  return out;
+}
 
 /**
  * Redact credentials/tokens/query parameters and bound length so upstream error
@@ -55,7 +125,8 @@ export function redactAndBoundErrorText(
     .replace(/[\r\n\t]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  const redacted = normalized
+  const structuredRedacted = redactStructuredSecretValues(normalized);
+  const redacted = structuredRedacted
     .replace(
       /\b((?:proxy[-_])?authorization)\s*:\s*(?:[A-Za-z][A-Za-z0-9._-]{0,31}\s+)?(?:[A-Za-z0-9._-]+=(?:"(?:\\.|[^"])*"?|'(?:\\.|[^'])*'?|[^\s"',}]+)(?:\s*,\s*[A-Za-z0-9._-]+=(?:"(?:\\.|[^"])*"?|'(?:\\.|[^'])*'?|[^\s"',}]+))*|[^\s"',;}]+)/gi,
       '$1=[REDACTED]'
@@ -74,7 +145,7 @@ export function redactAndBoundErrorText(
       '$1=[REDACTED]'
     )
     .replace(
-      /(\\?["']?)([A-Za-z0-9._-]*(?:tokens?|secrets?|passw(?:or)?ds?|api[_-]?keys?|access[_-]?keys?|private[_-]?keys?|authorization|credentials?|cookies?|session[_-]?ids?)[A-Za-z0-9._-]*)\1\s*[:=]\s*(?:\[[^\]]*\]?|\{[^}]*\}?|\\"(?:\\\\(?:\\.|[^\\])|[^"\\])*(?:\\"|\\)?|"(?:\\.|[^"])*"?|'(?:\\.|[^'])*'?|(?:(?:Bearer|Basic|Digest|Token|OAuth|AWS4-HMAC-SHA256|Negotiate|SSWS)\s+)?[^\s"',;}\\)]+)/gi,
+      /(\\?["']?)([A-Za-z0-9._-]*(?:tokens?|secrets?|passw(?:or)?ds?|api[_-]?keys?|access[_-]?keys?|private[_-]?keys?|authorization|credentials?|cookies?|session[_-]?ids?)[A-Za-z0-9._-]*)\1\s*[:=]\s*(?:\\"(?:\\\\(?:\\.|[^\\])|[^"\\])*(?:\\"|\\)?|"(?:\\.|[^"])*"?|'(?:\\.|[^'])*'?|(?:(?:Bearer|Basic|Digest|Token|OAuth|AWS4-HMAC-SHA256|Negotiate|SSWS)\s+)?[^\s"',;}\\)]+)/gi,
       '$2=[REDACTED]'
     )
     .replace(/([a-z][a-z0-9+.-]*:\/\/)[^/\s@]+@/gi, '$1[REDACTED]@')

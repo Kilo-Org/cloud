@@ -563,6 +563,28 @@ describe('triageSecurityFinding', () => {
       expect(pemRedacted).toBe('key err [REDACTED_PRIVATE_KEY] tail');
       const truncatedPem = redactAndBoundErrorText(`key err ${pemHeader}\nMIIE_SYN_TRUNCATED_KEY`);
       expect(truncatedPem).toBe('key err [REDACTED_PRIVATE_KEY]');
+
+      const nestedObj = redactAndBoundErrorText(
+        '{"credentials":{"aws":{"id":"x"},"note":"SYN_NESTED_OBJ"},"ok":true}'
+      );
+      expect(nestedObj).not.toContain('SYN_NESTED_OBJ');
+      expect(nestedObj).toBe('{credentials=[REDACTED],"ok":true}');
+
+      const quotedBrace = redactAndBoundErrorText(
+        'credentials: {"a":"}","b":"SYN_QUOTED_BRACE"} tail'
+      );
+      expect(quotedBrace).not.toContain('SYN_QUOTED_BRACE');
+      expect(quotedBrace).toBe('credentials=[REDACTED] tail');
+
+      const nestedArr = redactAndBoundErrorText('tokens: [[1],"SYN_NESTED_ARR"] tail');
+      expect(nestedArr).not.toContain('SYN_NESTED_ARR');
+      expect(nestedArr).toBe('tokens=[REDACTED] tail');
+
+      const truncatedObj = redactAndBoundErrorText(
+        '{"credentials":{"a":{"x":1},"b":"SYN_TRUNC_OBJ'
+      );
+      expect(truncatedObj).not.toContain('SYN_TRUNC_OBJ');
+      expect(truncatedObj).toBe('{credentials=[REDACTED]');
     } finally {
       errorSpy.mockRestore();
     }

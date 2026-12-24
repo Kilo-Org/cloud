@@ -1,12 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
+
 import { type KeyboardInteractiveRequest } from '../../../../modules/kilo-ssh/src';
 import { type LiveSession } from './live';
 import { handlePrompts } from './server-requests';
 
 type ConnectingSession = Pick<
   LiveSession,
-  'attempt' | 'connecting' | 'connectAttemptId' | 'prompts' | 'id' | 'nativeSessionId'
+  'attempt' | 'authEpoch' | 'connecting' | 'connectAttemptId' | 'prompts' | 'id' | 'nativeSessionId'
 >;
 
 const state = vi.hoisted(() => ({
@@ -27,17 +30,21 @@ vi.mock('../known-hosts', () => ({ findKnownHosts: () => [], trustHostKey: vi.fn
 vi.mock('./fail', () => ({ fail: vi.fn() }));
 vi.mock('./connection', () => ({ forgetSession: vi.fn() }));
 vi.mock('./session-store', () => ({ patchSession: vi.fn(), sessionById: vi.fn() }));
-vi.mock('./live', () => ({
-  live: state.live,
-  setPhase: state.setPhase,
-  stillOpen: () => true,
-  canProceedWithSessionWork: () => true,
-}));
+vi.mock('./live', async importOriginal => {
+  const actual = (await importOriginal()) as { live: typeof state.live };
+  state.live = actual.live;
+  return {
+    ...actual,
+    live: state.live,
+    setPhase: state.setPhase,
+  };
+});
 
-function connect(attemptId: string): ConnectingSession {
+function connect(attemptId: string, authEpoch = currentAuthEpoch()): ConnectingSession {
   const entry: ConnectingSession = {
     id: attemptId,
     attempt: 1,
+    authEpoch,
     connecting: true,
     connectAttemptId: attemptId,
     prompts: null,
@@ -61,6 +68,7 @@ const request = (
 
 beforeEach(() => {
   vi.clearAllMocks();
+  setSignOutActive(false);
   state.live.clear();
 });
 
@@ -148,6 +156,39 @@ describe('keyboard-interactive rounds', () => {
     for (let i = 1; i <= badRounds.length; i += 1) {
       expect(state.answerPrompts).toHaveBeenNthCalledWith(i, 'prompts-attempt-1', null);
     }
+    expect(entry.prompts).toBeNull();
+    expect(state.setPhase).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['non-empty', [{ text: 'Password', echo: false }]],
+    ['empty PAM', []],
+  ] as const)('cancels a %s round during sign-out', async (_label, prompts) => {
+    const entry = connect('attempt-1');
+    setSignOutActive(true);
+
+    handlePrompts(request([...prompts]));
+
+    await vi.waitFor(() => {
+      expect(state.answerPrompts).toHaveBeenCalledWith('prompts-attempt-1', null);
+    });
+    expect(state.answerPrompts).toHaveBeenCalledTimes(1);
+    expect(entry.prompts).toBeNull();
+    expect(state.setPhase).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['non-empty', [{ text: 'Password', echo: false }]],
+    ['empty PAM', []],
+  ] as const)('cancels a %s round from a stale auth epoch', async (_label, prompts) => {
+    const entry = connect('attempt-1', currentAuthEpoch() - 1);
+
+    handlePrompts(request([...prompts]));
+
+    await vi.waitFor(() => {
+      expect(state.answerPrompts).toHaveBeenCalledWith('prompts-attempt-1', null);
+    });
+    expect(state.answerPrompts).toHaveBeenCalledTimes(1);
     expect(entry.prompts).toBeNull();
     expect(state.setPhase).not.toHaveBeenCalled();
   });

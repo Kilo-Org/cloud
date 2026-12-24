@@ -43,6 +43,13 @@ export const READ_CACHE_MAX_BYTES = 2 * 1024 * 1024;
 
 const READ_CACHE_KEY = 'read-cache';
 
+/**
+ * The longest the cold-start identity-hint lookup waits for SecureStore before
+ * ownership is treated as unresolved. A keychain read that never settles must
+ * not hold the cleanup chain or translation hydration and persistence forever.
+ */
+export const COLD_START_HINT_TIMEOUT_MS = 2000;
+
 // Test-only: resets the cold-start restore state and the shared sign-out flag
 // so a test can drive each lifecycle from a clean module (the same pattern as
 // `resetEncryptedKvOpenForTests` in encrypted-kv.ts).
@@ -453,12 +460,21 @@ export async function restorePersistedCacheOnColdStart(queryClient: QueryClient)
     clearedUsers: new Set<string>(),
   };
   const hintPromise = (async (): Promise<string | null> => {
+    const { promise: timeout, resolve: resolveTimeout } = Promise.withResolvers<null>();
+    const timeoutId = setTimeout(() => {
+      resolveTimeout(null);
+    }, COLD_START_HINT_TIMEOUT_MS);
     try {
       // The identity hint read is retried on a transient keychain rejection: a
       // rejected read must not abandon the restore, or the profile's cached
       // identity is never hydrated and the first foreground refetch has nothing
-      // to render.
-      const resolvedHintUserId = await readStoredValueWithRetry(ACTIVE_USER_ID_KEY);
+      // to render. The wait is also bounded: a keychain read that never settles
+      // resolves as unresolved ownership instead of holding startup, hydration,
+      // or the account-switch cleanup chain indefinitely.
+      const resolvedHintUserId = await Promise.race([
+        readStoredValueWithRetry(ACTIVE_USER_ID_KEY),
+        timeout,
+      ]);
       if (
         !resolvedHintUserId ||
         !isCurrentAuthEpoch(epoch) ||
@@ -481,17 +497,22 @@ export async function restorePersistedCacheOnColdStart(queryClient: QueryClient)
         coldStartHint = { kind: 'none' };
       }
       return null;
+    } finally {
+      clearTimeout(timeoutId);
     }
   })();
   coldStartHint = { kind: 'pending', promise: hintPromise, control: pendingControl };
+  let hintUserId: string | null = null;
+  let completed = false;
   try {
-    const hintUserId = await hintPromise;
-    if (generation !== coldStartGeneration || !hintUserId || !isCurrentAuthEpoch(epoch)) {
+    const resolvedHintUserId = await hintPromise;
+    hintUserId = resolvedHintUserId;
+    if (generation !== coldStartGeneration || !resolvedHintUserId || !isCurrentAuthEpoch(epoch)) {
       return;
     }
     const persister = createReadCachePersister({
       queryClient,
-      userId: hintUserId,
+      userId: resolvedHintUserId,
       epoch,
     });
     if (generation !== coldStartGeneration || !isCurrentAuthEpoch(epoch)) {
@@ -534,16 +555,20 @@ export async function restorePersistedCacheOnColdStart(queryClient: QueryClient)
       queryClient.removeQueries({
         predicate: query => restoredAt.get(query.queryHash) === query.state.dataUpdatedAt,
       });
-      if (generation === coldStartGeneration) {
-        // The auth transition itself owns the departing account's cleanup; a
-        // stale hint must not make the next mount clear the new account's data.
-        clearResolvedColdStartHint(hintUserId);
-      }
       return;
     }
-    coldStartRestoredScope = readCacheScope(hintUserId);
+    coldStartRestoredScope = readCacheScope(resolvedHintUserId);
+    completed = true;
   } catch {
     // Best effort: a failed or interrupted restore never blocks startup.
+  } finally {
+    if (!completed && generation === coldStartGeneration && hintUserId !== null) {
+      // Every abandonment after the hint resolved (auth-epoch move, takeover,
+      // or a failed restore) drops it; the auth transition owns the departing
+      // account's cleanup, and a stale hint must not make the next mount clear
+      // the new account's data.
+      clearResolvedColdStartHint(hintUserId);
+    }
   }
 }
 

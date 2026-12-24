@@ -73,6 +73,7 @@ vi.mock('expo-secure-store', () => ({
 import {
   clearCacheScopeForAccount,
   clearCacheScopeForSignOut,
+  COLD_START_HINT_TIMEOUT_MS,
   createReadCachePersister,
   isReadCacheAllowedKey,
   READ_CACHE_MAX_AGE_MS,
@@ -1116,6 +1117,35 @@ describe('cold-start restore and takeover', () => {
     await expect(hint.promise).resolves.toBeNull();
     await restorePromise;
     expect(takeOverColdStartHint()).toEqual({ kind: 'none' });
+  });
+
+  it('regression: treats a hung identity-hint read as unresolved after the timeout bound', async () => {
+    vi.useFakeTimers();
+    try {
+      createFakeKv();
+      const hintRead = Promise.withResolvers<string | null>();
+      vi.mocked(SecureStore.getItemAsync).mockImplementationOnce(() => hintRead.promise);
+      const queryClient = new QueryClient();
+
+      const restore = restorePersistedCacheOnColdStart(queryClient);
+      expect(SecureStore.getItemAsync).toHaveBeenCalledWith(ACTIVE_USER_ID_KEY);
+      await vi.advanceTimersByTimeAsync(COLD_START_HINT_TIMEOUT_MS + 1);
+      await expect(restore).resolves.toBeUndefined();
+
+      expect(kvMock.getItem).not.toHaveBeenCalled();
+      expect(takeOverColdStartRestore()).toBeNull();
+      expect(takeOverColdStartHint()).toEqual({ kind: 'none' });
+
+      // A late resolution after the bound is ignored: ownership already
+      // settled as unresolved and the restore must not start hydrating.
+      hintRead.resolve('u1');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(kvMock.getItem).not.toHaveBeenCalled();
+      expect(takeOverColdStartRestore()).toBeNull();
+      expect(takeOverColdStartHint()).toEqual({ kind: 'none' });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('never hydrates when the auth epoch changes while the restore read is in flight', async () => {

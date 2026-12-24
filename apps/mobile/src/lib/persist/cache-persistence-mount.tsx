@@ -8,6 +8,7 @@ import { awaitSaveChain, chainSave } from '@/lib/hooks/save-chain';
 import { clearScope } from '@/lib/persist/encrypted-kv';
 import {
   clearCacheScopeForAccount,
+  COLD_START_HINT_TIMEOUT_MS,
   createReadCachePersister,
   readCacheScope,
   recordActiveReadCacheUser,
@@ -25,6 +26,26 @@ import { ACTIVE_USER_ID_KEY } from '@/lib/storage-keys';
 
 /** FIFO queue serializing account-switch cleanup before a new subscription. */
 const CACHE_CLEANUP_CHAIN_KEY = 'cache-persistence-account-cleanup';
+
+/**
+ * Waits for a pending cold-start hint lookup no longer than
+ * {@link COLD_START_HINT_TIMEOUT_MS}. A lookup that never settles resolves as
+ * unresolved ownership so the cleanup chain slot and translation barrier always
+ * release instead of blocking hydration and persistence indefinitely.
+ */
+async function resolvePendingHintLookup(
+  pendingHintLookup: Promise<string | null>
+): Promise<string | null> {
+  const { promise: timeout, resolve: resolveTimeout } = Promise.withResolvers<null>();
+  const timeoutId = setTimeout(() => {
+    resolveTimeout(null);
+  }, COLD_START_HINT_TIMEOUT_MS);
+  try {
+    return await Promise.race([pendingHintLookup, timeout]);
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
 
 /**
  * Owner of the encrypted read cache for the authenticated identity. Renders
@@ -121,7 +142,7 @@ export function CachePersistenceMount() {
           await chainSave(CACHE_CLEANUP_CHAIN_KEY, async () => {
             try {
               if (pendingHintLookup !== null) {
-                const resolvedHintUserId = await pendingHintLookup;
+                const resolvedHintUserId = await resolvePendingHintLookup(pendingHintLookup);
                 if (resolvedHintUserId !== null && resolvedHintUserId !== activeUserId) {
                   accountsToClear.add(resolvedHintUserId);
                 }

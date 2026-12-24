@@ -873,6 +873,16 @@ describe('device grant endpoints', () => {
     });
   });
 
+  it('does not send a device list request once its caller signal is aborted', async () => {
+    const fetchImpl = jest.fn();
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      clientWith('production', fetchImpl).listDevices(HANDLE, controller.signal)
+    ).resolves.toEqual({ kind: 'retryable', reason: 'timeout', retryAfterSeconds: null });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
   it('revokes one device grant by sid', async () => {
     const sid = '22222222-2222-4222-8222-222222222222';
     const fetchImpl = jest.fn(async (url: string | URL | Request, init?: RequestInit) => {

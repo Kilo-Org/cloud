@@ -311,6 +311,7 @@ describe('ProfilePage', () => {
       auth,
       sessionRef: 'render-session-reference',
       cookieHeader: null,
+      signal: expect.any(AbortSignal),
     });
     const hydratedClients = collectPropsByType(page, HydrationBoundary).map(boundary => {
       const client = new QueryClient();
@@ -374,6 +375,7 @@ describe('ProfilePage', () => {
       auth,
       sessionRef: 'render-session-reference',
       cookieHeader: null,
+      signal: expect.any(AbortSignal),
     });
   });
 
@@ -395,6 +397,10 @@ describe('ProfilePage', () => {
       await jest.advanceTimersByTimeAsync(1500);
       const page = await pagePromise;
 
+      const prefetchOptions = mockListSignedInDevicesForRender.mock.calls[0]?.[0] as
+        | { signal?: AbortSignal }
+        | undefined;
+      expect(prefetchOptions?.signal?.aborted).toBe(true);
       expect(collectPropsByType(page, mockSignedInDevicesCard)).toHaveLength(1);
       const clients = collectPropsByType(page, HydrationBoundary).map(boundary => {
         const client = new QueryClient();

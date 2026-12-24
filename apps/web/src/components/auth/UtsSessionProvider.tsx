@@ -323,12 +323,21 @@ export function UtsSessionProvider({
   }, [enabled, check, queryClient, clearSignedInDevices]);
 
   const previousViewerSessionRef = useRef<string | null | undefined>(undefined);
+  const lastSignedInViewerSessionRef = useRef<string | null>(null);
   useEffect(() => {
     const previous = previousViewerSessionRef.current;
     previousViewerSessionRef.current = viewerSession;
+    // Only an established signed-in session can be replaced: the initial resolution and a
+    // transient unavailable check both read as null, and must not evict a prefetched list.
+    if (viewerSession !== null) {
+      const lastSignedIn = lastSignedInViewerSessionRef.current;
+      lastSignedInViewerSessionRef.current = viewerSession;
+      if (lastSignedIn !== null && lastSignedIn !== viewerSession) {
+        clearSignedInDevices();
+      }
+    }
     if (previous !== undefined && previous !== viewerSession) {
       invalidateSidebarAccessQueries(queryClient, { refetchType: 'none' });
-      clearSignedInDevices();
     }
   }, [viewerSession, queryClient, clearSignedInDevices]);
 

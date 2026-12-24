@@ -632,12 +632,15 @@ export async function listSignedInDevicesForRender({
   auth,
   sessionRef,
   cookieHeader,
+  signal,
 }: {
   userId: string;
   auth: CredentialIssuanceAuth;
   sessionRef: string | null;
   cookieHeader: string | null;
+  signal?: AbortSignal;
 }): Promise<SignedInDeviceListForRender | null> {
+  if (signal?.aborted) return null;
   if (sessionRef === null) return null;
   const setup = existingBrowserSessionSetup();
   if (setup === null) return null;
@@ -661,10 +664,15 @@ export async function listSignedInDevicesForRender({
     selectedGeneration: session.generation,
   };
   if ((await stillCurrent(verified)) !== null) return null;
+  if (signal?.aborted) return null;
 
-  const listed = await setup.client.listDevices(session.handle);
-  if (listed.kind !== 'ok') return null;
+  const listed =
+    signal === undefined
+      ? await setup.client.listDevices(session.handle)
+      : await setup.client.listDevices(session.handle, signal);
+  if (signal?.aborted || listed.kind !== 'ok') return null;
   if ((await stillCurrent(verified)) !== null) return null;
+  if (signal?.aborted) return null;
 
   return listed.value.length === 0
     ? { status: 'empty' }

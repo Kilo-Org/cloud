@@ -1067,6 +1067,58 @@ describe('listSignedInDevicesForRender', () => {
     expect(await listDevicesForRender(params())).toBeNull();
     expect(mockBrowserAuthority).toHaveBeenCalledTimes(2);
   });
+
+  it('stops without reading authority or listing devices when the signal is already aborted', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      listDevicesForRender({ ...params(), signal: controller.signal })
+    ).resolves.toBeNull();
+    expect(mockBrowserAuthority).not.toHaveBeenCalled();
+    expect(mockListDevices).not.toHaveBeenCalled();
+  });
+
+  it('stops before listing when the signal aborts during the pre-check', async () => {
+    const controller = new AbortController();
+    mockBrowserAuthority.mockImplementationOnce(async () => {
+      controller.abort();
+      return fixtureGeneration;
+    });
+    await expect(
+      listDevicesForRender({ ...params(), signal: controller.signal })
+    ).resolves.toBeNull();
+    expect(mockListDevices).not.toHaveBeenCalled();
+  });
+
+  it('passes the signal to the device list and discards its result when aborted mid-flight', async () => {
+    const controller = new AbortController();
+    mockListDevices.mockImplementationOnce(async (_handle: string, signal?: AbortSignal) => {
+      expect(signal).toBe(controller.signal);
+      controller.abort();
+      return { kind: 'ok', value: [DEVICE] };
+    });
+    await expect(
+      listDevicesForRender({ ...params(), signal: controller.signal })
+    ).resolves.toBeNull();
+    expect(mockListDevices).toHaveBeenCalledWith(HANDLE, controller.signal);
+    expect(mockBrowserAuthority).toHaveBeenCalledTimes(1);
+  });
+
+  it('discards the listed devices when the signal aborts during the post-check', async () => {
+    const controller = new AbortController();
+    mockListDevices.mockResolvedValue({ kind: 'ok', value: [DEVICE] });
+    mockBrowserAuthority
+      .mockResolvedValueOnce(fixtureGeneration)
+      .mockImplementationOnce(async () => {
+        controller.abort();
+        return fixtureGeneration;
+      });
+    await expect(
+      listDevicesForRender({ ...params(), signal: controller.signal })
+    ).resolves.toBeNull();
+    expect(mockListDevices).toHaveBeenCalledWith(HANDLE, controller.signal);
+    expect(mockBrowserAuthority).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('manageDeviceGrants', () => {

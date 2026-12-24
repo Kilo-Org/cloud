@@ -29,19 +29,26 @@ export async function prefetchSignedInDevices(
   }
 ): Promise<void> {
   if (sessionRef === null) return;
-  let timedOut = false;
+  const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const prefetch = (async () => {
-      const data = await listSignedInDevicesForRender({ userId, auth, sessionRef, cookieHeader });
-      if (timedOut || data === null) return;
+      const data = await listSignedInDevicesForRender({
+        userId,
+        auth,
+        sessionRef,
+        cookieHeader,
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted || data === null) return;
       queryClient.setQueryData(signedInDevicesQueryKey(sessionRef), data);
     })();
     await Promise.race([
       prefetch,
       new Promise<void>(resolve => {
         timer = setTimeout(() => {
-          timedOut = true;
+          // Signal the losing prefetch so its in-flight reads stop instead of retaining state.
+          controller.abort();
           resolve();
         }, timeoutMs);
       }),

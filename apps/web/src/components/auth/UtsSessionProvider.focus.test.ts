@@ -690,6 +690,97 @@ describe('UtsSessionProvider revalidation', () => {
     expect(client?.getQueryData(deviceKey)).toBeUndefined();
   });
 
+  test('initial session resolution preserves a hydrated device list', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    const firstCheck = Promise.withResolvers<Response>();
+    answerInOrder(() => firstCheck.promise);
+    await render();
+    const deviceKey = ['uts-signed-in-devices', 'session-reference'] as const;
+    client?.setQueryData(deviceKey, { status: 'empty' });
+
+    await act(async () => {
+      firstCheck.resolve(signedInAnswer());
+      await jest.advanceTimersByTimeAsync(25);
+    });
+    await settle(() => probe().status === 'authenticated', 'the first session answer');
+    await settle(() => probe().text === 'person@example.com', 'the first viewer answer');
+
+    expect(client?.getQueryData(deviceKey)).toEqual({ status: 'empty' });
+  });
+
+  test('a transient unavailable session check preserves a cached device list until it recovers', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    environmentManager.setIsServer(() => false);
+    answerInOrder(signedInAnswer, unavailableAnswer, signedInAnswer);
+    await mount();
+    const deviceKey = ['uts-signed-in-devices', 'session-reference'] as const;
+    client?.setQueryData(deviceKey, { status: 'empty' });
+
+    await act(async () => {
+      jest.advanceTimersByTime(61_000);
+    });
+    await act(async () => {
+      focusManager.setFocused(false);
+    });
+    await act(async () => {
+      focusManager.setFocused(true);
+    });
+    await settle(() => requested.length === 2, 'the stale focus refetch');
+    await settle(
+      () =>
+        (client?.getQueryData(['browser-session']) as { check?: { kind?: string } } | undefined)
+          ?.check?.kind === 'unavailable',
+      'the unavailable session answer'
+    );
+    await flush();
+    expect(client?.getQueryData(deviceKey)).toEqual({ status: 'empty' });
+
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(5_100);
+    });
+    await settle(() => requested.length === 3, 'the recovered session check');
+    await settle(() => probe().text === 'person@example.com', 'the recovered viewer answer');
+    await flush();
+    expect(client?.getQueryData(deviceKey)).toEqual({ status: 'empty' });
+  });
+
+  test('replacing an established signed-in session drops cached device lists', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    answerInOrder(
+      () => signedInAnswer('2026-12-27T00:00:00.000Z'),
+      () => signedInAnswer('2026-12-28T00:00:00.000Z')
+    );
+    await mount();
+    const deviceKey = ['uts-signed-in-devices', 'session-reference'] as const;
+    client?.setQueryData(deviceKey, { status: 'empty' });
+
+    await act(async () => {
+      jest.advanceTimersByTime(61_000);
+    });
+    await act(async () => {
+      focusManager.setFocused(false);
+    });
+    await act(async () => {
+      focusManager.setFocused(true);
+    });
+    await settle(
+      () =>
+        (
+          client?.getQueryData(['browser-session']) as
+            | { check?: { kind?: string; signedIn?: { expires?: string } } }
+            | undefined
+        )?.check?.signedIn?.expires === '2026-12-28T00:00:00.000Z',
+      'the replaced session answer'
+    );
+    await settle(() => probe().text === 'person@example.com', 'the replaced viewer answer');
+    await flush();
+
+    expect(client?.getQueryData(deviceKey)).toBeUndefined();
+  });
+
   test('a peer sign-out checks at once even before the first answer', async () => {
     jest.useFakeTimers({ now: START });
     dom = installDom();

@@ -15,6 +15,7 @@ const mockListSignedInDevicesForRender =
       auth: { user: { id: string } };
       sessionRef: string | null;
       cookieHeader: string | null;
+      signal?: AbortSignal;
     }) => Promise<unknown>
   >();
 const mockDevices = jest.fn(() => null);
@@ -167,6 +168,7 @@ describe('SessionsPage', () => {
       auth: { user: { id: 'user-1' } },
       sessionRef: 'browser-ref',
       cookieHeader: null,
+      signal: expect.any(AbortSignal),
     });
     const boundary = elements.find(element => element.type === HydrationBoundary);
     expect(boundary).toBeDefined();

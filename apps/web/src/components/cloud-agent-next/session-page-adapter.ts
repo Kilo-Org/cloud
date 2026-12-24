@@ -1,8 +1,5 @@
-import * as Sentry from '@sentry/nextjs';
-import { isSessionMessagesPageTimeout } from '@kilocode/web-shared/lib/trpc/session-messages-page-retryable';
 import type { CloudSessionMessagesWirePage } from '@kilocode/cloud-agent-sdk/schemas';
 import {
-  RETAINED_MESSAGE_WINDOW,
   type KiloSdkMessageHistory,
   type KiloSdkMessageHistoryPage,
   type KiloSessionId,
@@ -13,11 +10,9 @@ import {
 } from '@kilocode/cloud-agent-sdk';
 import { cloudSessionMessagesPageWireSchema } from '@kilocode/cloud-agent-sdk/schemas';
 import {
-  isSessionSnapshotFailure,
   sessionSnapshotFailureMessage,
   type SessionSnapshotFailure,
 } from '@kilocode/cloud-agent-sdk/snapshot-page';
-import { z } from 'zod';
 
 type SessionReadOptions = { context: { skipBatch: boolean }; signal?: AbortSignal };
 const SESSION_READ_OPTIONS: SessionReadOptions = { context: { skipBatch: true } };
@@ -27,82 +22,6 @@ function sessionReadOptions(signal: AbortSignal | undefined): SessionReadOptions
 }
 const INITIAL_WEB_HISTORY_PAGE_SIZE = 100;
 const INITIAL_CLI_HISTORY_PAGE_SIZE = 20;
-const INITIAL_HISTORY_USER_TURNS = 2;
-const MAX_INITIAL_HISTORY_PAGES = 5;
-const MAX_INITIAL_HISTORY_BYTES = 4 * 1024 * 1024;
-
-const historyUserMessageSchema = z.union([
-  z
-    .object({ info: z.object({ id: z.string(), role: z.literal('user') }) })
-    .transform(m => m.info.id),
-  z
-    .object({ message: z.object({ id: z.string(), type: z.enum(['user', 'synthetic']) }) })
-    .transform(m => m.message.id),
-]);
-
-const textEncoder = new TextEncoder();
-
-function pageByteLength(page: unknown): number {
-  return textEncoder.encode(JSON.stringify(page)).byteLength;
-}
-
-async function loadRecentUserTurns<
-  Page extends { messages: unknown[]; nextCursor: string | null; omittedItemCount: number },
->(
-  first: Page,
-  load: (cursor: string) => Promise<Page | null>,
-  signal?: AbortSignal
-): Promise<Page> {
-  if (signal?.aborted || !first.nextCursor) return first;
-  const users = new Set<string>();
-  const cursors = new Set<string>();
-  const countUsers = (messages: unknown[]) => {
-    for (let index = 0; index < messages.length; index++) {
-      if (users.size >= INITIAL_HISTORY_USER_TURNS) break;
-      const user = historyUserMessageSchema.safeParse(messages[index]);
-      if (user.success) users.add(user.data);
-    }
-  };
-  countUsers(first.messages);
-  if (users.size >= INITIAL_HISTORY_USER_TURNS) return first;
-
-  let page = first;
-  let bytes = pageByteLength(first);
-  if (bytes >= MAX_INITIAL_HISTORY_BYTES) return first;
-
-  for (let count = 1; count < MAX_INITIAL_HISTORY_PAGES; count++) {
-    if (signal?.aborted) break;
-    const cursor = page.nextCursor;
-    if (users.size >= INITIAL_HISTORY_USER_TURNS || !cursor || cursors.has(cursor)) break;
-    if (bytes >= MAX_INITIAL_HISTORY_BYTES) break;
-    cursors.add(cursor);
-    let older: Page | null;
-    try {
-      older = await load(cursor);
-    } catch (error) {
-      if (signal?.aborted) break;
-      if (!isSessionMessagesPageTimeout(error)) {
-        Sentry.captureException(error, { tags: { source: 'initial-history-continuation' } });
-      }
-      break;
-    }
-    if (signal?.aborted) break;
-    if (!older || (older.nextCursor && cursors.has(older.nextCursor))) break;
-    // The SDK never trims the initial page, so it must fit the retained window.
-    if (page.messages.length + older.messages.length > RETAINED_MESSAGE_WINDOW) break;
-    const olderBytes = pageByteLength(older);
-    if (bytes + olderBytes > MAX_INITIAL_HISTORY_BYTES) break;
-    bytes += olderBytes;
-    countUsers(older.messages);
-    page = {
-      ...page,
-      messages: [...older.messages, ...page.messages],
-      nextCursor: older.nextCursor,
-      omittedItemCount: page.omittedItemCount + older.omittedItemCount,
-    };
-  }
-  return page;
-}
 
 type SessionMessagesPageResult = {
   kiloSessionId: string;
@@ -186,23 +105,7 @@ export async function fetchWebCloudSessionSnapshotPage(
     const parsed = cloudSessionMessagesPageWireSchema.safeParse(result);
     return parsed.success ? parsed.data : sessionSnapshotFailureMessage('invalid_data');
   };
-  const first = await read(input);
-  if (first === null || isSessionSnapshotFailure(first)) return first;
-  if (options.cursor || limit !== undefined) return first;
-  if (signal?.aborted) return first;
-  return loadRecentUserTurns(
-    first,
-    async cursor => {
-      if (signal?.aborted) return null;
-      const older = await read({ ...input, cursor, limit: undefined });
-      if (older === null || isSessionSnapshotFailure(older)) return null;
-      if (older.info.id !== first.info.id || older.source?.version !== first.source?.version) {
-        return null;
-      }
-      return older;
-    },
-    signal
-  );
+  return read(input);
 }
 
 function isHistoryPage(history: KiloSdkMessageHistory): history is KiloSdkMessageHistoryPage {
@@ -214,21 +117,7 @@ export async function fetchWebSessionSnapshotPage(
   kiloSessionId: KiloSessionId,
   options: { cursor?: string; signal?: AbortSignal }
 ): Promise<SessionSnapshotPageOutcome> {
-  const first = await readWebSessionSnapshotPage(trpcClient, kiloSessionId, options);
-  if (first.kind !== 'success' || options.cursor) return first;
-  if (options.signal?.aborted) return first;
-  return loadRecentUserTurns(
-    first,
-    async cursor => {
-      if (options.signal?.aborted) return null;
-      const older = await readWebSessionSnapshotPage(trpcClient, kiloSessionId, {
-        cursor,
-        signal: options.signal,
-      });
-      return older.kind === 'success' && older.info.id === first.info.id ? older : null;
-    },
-    options.signal
-  );
+  return readWebSessionSnapshotPage(trpcClient, kiloSessionId, options);
 }
 
 async function readWebSessionSnapshotPage(

@@ -1352,34 +1352,126 @@ describe('translation failure exhaustion', () => {
     expect(mod.isTranslationFailed('part-1', 'hello', 'de', MODEL.id)).toBe(true);
   });
 
-  it('keeps the failure state across a reconnect retry until a batch resolves', async () => {
+  it('keeps the failure state across a reconnect retry until the surface releases', async () => {
     const mod = await loadRuntime();
     requestMock.mockRejectedValue(new Error('gateway down'));
 
-    // The gateway is unreachable: the mounted row re-asks while the runtime
-    // still remembers the summary, so the budget accumulates to exhaustion
-    // even though every re-ask is also re-queued for the reconnect edge.
+    // The gateway is unreachable: the mounted row keeps its interest while the
+    // reconnect retry re-queues the remembered summary, so the budget
+    // accumulates to exhaustion.
+    mod.ensureTranslation({ itemId: 'part-1', text: 'hello', language: 'de', model: MODEL });
     for (let attempt = 1; attempt <= 3; attempt += 1) {
-      mod.ensureTranslation({ itemId: 'part-1', text: 'hello', language: 'de', model: MODEL });
       // eslint-disable-next-line no-await-in-loop -- each batch depends on the previous round's outcome.
       await flushBatch();
-      mod.retryUnresolvedTranslations();
-      // eslint-disable-next-line no-await-in-loop -- each batch depends on the previous round's outcome.
-      await flushBatch();
+      if (attempt < 3) {
+        mod.retryUnresolvedTranslations();
+      }
     }
     expect(mod.isTranslationFailed('part-1', 'hello', 'de', MODEL.id)).toBe(true);
 
-    // The reconnect retry keeps the exhausted state: the re-queue itself is
-    // not a reset. Only a resolution clears the failure state.
-    requestMock.mockRejectedValueOnce(new Error('gateway down'));
+    // The reconnect retry keeps the exhausted state and does not dispatch a
+    // fourth request: the budget is a hard cap until the surface releases.
     mod.retryUnresolvedTranslations();
     await flushBatch();
+    expect(requestMock).toHaveBeenCalledTimes(3);
     expect(mod.isTranslationFailed('part-1', 'hello', 'de', MODEL.id)).toBe(true);
 
+    // Only releasing the surface (remount) re-arms the budget, and the release
+    // itself clears the failure state before any recovery batch resolves.
+    mod.releaseTranslationInterest({
+      itemId: 'part-1',
+      text: 'hello',
+      language: 'de',
+      model: MODEL,
+    });
+    expect(mod.isTranslationFailed('part-1', 'hello', 'de', MODEL.id)).toBe(false);
     echoBatch();
     mod.ensureTranslation({ itemId: 'part-1', text: 'hello', language: 'de', model: MODEL });
     await waitForTranslations(mod, [{ itemId: 'part-1', text: 'hello' }]);
     expect(mod.isTranslationFailed('part-1', 'hello', 'de', MODEL.id)).toBe(false);
+  });
+
+  it('rejects an oversized summary before queueing', async () => {
+    const mod = await loadRuntime();
+    echoBatch();
+
+    mod.ensureTranslation({
+      itemId: 'part-big',
+      text: 'a'.repeat(501),
+      language: 'de',
+      model: MODEL,
+    });
+    await flushBatch();
+
+    expect(requestMock).not.toHaveBeenCalled();
+    expect(mod.getQueueSize()).toBe(0);
+    expect(mod.isTranslationFailed('part-big', 'a'.repeat(501), 'de', MODEL.id)).toBe(false);
+  });
+
+  it('splits a batch when the total character budget is exceeded', async () => {
+    const mod = await loadRuntime();
+    echoBatch();
+    const texts = Array.from({ length: 9 }, (_unused, index) => `${index}`.padEnd(500, 'a'));
+
+    for (const [index, text] of texts.entries()) {
+      mod.ensureTranslation({
+        itemId: `part-${index}`,
+        text,
+        language: 'de',
+        model: MODEL,
+      });
+    }
+    await waitForTranslations(
+      mod,
+      texts.map((text, index) => ({ itemId: `part-${index}`, text }))
+    );
+
+    expect(requestMock).toHaveBeenCalledTimes(2);
+    expect(requestCalls()[0]?.texts).toHaveLength(8);
+    expect(requestCalls()[1]?.texts).toEqual([texts[8]]);
+  });
+
+  it('does not re-queue or dispatch an exhausted summary on ensure or retry', async () => {
+    const mod = await loadRuntime();
+    requestMock.mockRejectedValue(new Error('gateway down'));
+
+    mod.ensureTranslation({ itemId: 'part-1', text: 'hello', language: 'de', model: MODEL });
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      // eslint-disable-next-line no-await-in-loop -- each batch depends on the previous round's outcome.
+      await flushBatch();
+      if (attempt < 3) {
+        mod.retryUnresolvedTranslations();
+      }
+    }
+    expect(mod.isTranslationFailed('part-1', 'hello', 'de', MODEL.id)).toBe(true);
+    expect(requestMock).toHaveBeenCalledTimes(3);
+
+    mod.ensureTranslation({ itemId: 'part-1', text: 'hello', language: 'de', model: MODEL });
+    expect(mod.getQueueSize()).toBe(0);
+    mod.retryUnresolvedTranslations();
+    expect(mod.getQueueSize()).toBe(0);
+    await flushBatch();
+    expect(requestMock).toHaveBeenCalledTimes(3);
+    // Each ensure call pairs with a release, like the hook effect's cleanup.
+    mod.releaseTranslationInterest({
+      itemId: 'part-1',
+      text: 'hello',
+      language: 'de',
+      model: MODEL,
+    });
+
+    // Releasing the last surface (remount) starts a fresh budget and dispatches again.
+    mod.releaseTranslationInterest({
+      itemId: 'part-1',
+      text: 'hello',
+      language: 'de',
+      model: MODEL,
+    });
+    echoBatch();
+    mod.ensureTranslation({ itemId: 'part-1', text: 'hello', language: 'de', model: MODEL });
+    await flushBatch();
+    expect(requestMock).toHaveBeenCalledTimes(4);
+    await waitForTranslations(mod, [{ itemId: 'part-1', text: 'hello' }]);
   });
 
   it('does not count stale-generation outcomes toward the budget', async () => {

@@ -173,6 +173,24 @@ describe('tool summary translation cache', () => {
     await expect(readToolSummaryTranslations()).resolves.toEqual([]);
   });
 
+  it('rejects oversized text and translation on write and read', async () => {
+    await writeToolSummaryTranslation({ ...makeEntry(), text: 'a'.repeat(501) });
+    await writeToolSummaryTranslation({ ...makeEntry(), translation: 'a'.repeat(2001) });
+    expect(kvMock.setItem).not.toHaveBeenCalled();
+
+    seed([
+      [
+        'tt:de:kilo-auto/small:item-big-text:big',
+        JSON.stringify({ ...makeEntry(), text: 'a'.repeat(501) }),
+      ],
+      [
+        'tt:de:kilo-auto/small:item-big-translation:big',
+        JSON.stringify({ ...makeEntry(), translation: 'a'.repeat(2001) }),
+      ],
+    ]);
+    await expect(readToolSummaryTranslations()).resolves.toEqual([]);
+  });
+
   it('evicts the oldest entries beyond the cap and keeps the newest', async () => {
     const total = TOOL_SUMMARY_TRANSLATION_CACHE_CAP + 2;
     for (let index = 0; index < total; index += 1) {

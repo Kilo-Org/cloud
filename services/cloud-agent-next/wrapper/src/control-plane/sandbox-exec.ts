@@ -233,6 +233,26 @@ function assertProgramExists(program: string, cwd: string, searchPath: string | 
   if (!found) throw Object.assign(new Error('Command not found'), { code: 'ENOENT' });
 }
 
+/**
+ * The command the gate shell runs, so that a placed process starts as an
+ * unmanaged one does. The gate is a socket on stdin: without caller input the
+ * command gets `/dev/null` instead, because tools such as `rg` read a socket.
+ * `dash` drops environment names that are not shell identifiers, so `env` sets
+ * those again.
+ */
+function placedCommand(argv: string[], env: Record<string, string>, hasStdin: boolean): string[] {
+  const program = argv[0] ?? '';
+  const assignments = Object.entries(env)
+    .filter(([name]) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && /^[^=]/.test(name))
+    .map(([name, value]) => `${name}=${value}`);
+  // `exec` and `env` would read such a name as an option or an assignment.
+  if (program.startsWith('-') || (assignments.length > 0 && program.includes('='))) {
+    throw new Error('The program name is not supported');
+  }
+  const command = assignments.length > 0 ? ['/usr/bin/env', '--', ...assignments, ...argv] : argv;
+  return hasStdin ? command : ['/bin/sh', '-c', 'exec "$@" </dev/null', 'kilo-exec', ...command];
+}
+
 function webStream(readable: Readable): ReadableStream<Uint8Array> {
   const chunks: AsyncIterator<Uint8Array> = readable[Symbol.asyncIterator]();
   return new ReadableStream<Uint8Array>({
@@ -484,9 +504,9 @@ export class SandboxExec {
         stderr: child.stderr,
       };
     }
-    const [program = '', ...args] = frame.argv;
-    assertProgramExists(program, cwd, env.PATH);
-    const child = spawnGated(program, args, {
+    assertProgramExists(frame.argv[0] ?? '', cwd, env.PATH);
+    const [command = '', ...args] = placedCommand(frame.argv, env, frame.stdin !== undefined);
+    const child = spawnGated(command, args, {
       cwd,
       env,
       stdio: 'pipe',

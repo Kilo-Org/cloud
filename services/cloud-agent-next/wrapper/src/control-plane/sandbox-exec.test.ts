@@ -410,6 +410,47 @@ describe('workload cgroup placement', () => {
     }
   });
 
+  it('gives a placed command /dev/null as stdin unless the caller supplies input', async () => {
+    const leaf = fakeLeaf();
+    const script = 'if [ /dev/stdin -ef /dev/null ]; then echo null; else cat; fi';
+    try {
+      for (const [stdin, expected] of [
+        [undefined, 'null\n'],
+        ['typed input', 'typed input'],
+        ['', ''],
+      ] as const) {
+        const test = harness({ workloadCgroup: () => leaf });
+        expect(start(test, ['sh', '-c', script], { stdin }).ok).toBe(true);
+        await waitFor(() => test.exits.length === 1);
+        expect(test.exits[0]?.exit.exitCode).toBe(0);
+        expect(test.text()).toBe(expected);
+        await test.exec.abortAll();
+      }
+    } finally {
+      fsSync.closeSync(leaf.procs);
+    }
+  });
+
+  it.each([undefined, 'typed input'])(
+    'keeps caller environment names that are not shell identifiers with stdin %p',
+    async stdin => {
+      const leaf = fakeLeaf();
+      const test = harness({ workloadCgroup: () => leaf });
+      const env = { PLAIN: 'one', 'dotted.name': 'two words', '-dash-name': 'a=b' };
+      try {
+        expect(start(test, ['env'], { env, stdin }).ok).toBe(true);
+        await waitFor(() => test.exits.length === 1);
+        expect(test.exits[0]?.exit.exitCode).toBe(0);
+        expect(test.text().split('\n')).toEqual(
+          expect.arrayContaining(['PLAIN=one', 'dotted.name=two words', '-dash-name=a=b'])
+        );
+      } finally {
+        await test.exec.abortAll();
+        fsSync.closeSync(leaf.procs);
+      }
+    }
+  );
+
   it('reports the signal that ended a placed command', async () => {
     const leaf = fakeLeaf();
     const test = harness({ workloadCgroup: () => leaf });

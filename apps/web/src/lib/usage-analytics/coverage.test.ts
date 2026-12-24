@@ -11,6 +11,7 @@ import {
   getAutoRoutingUsageCoverage,
   getUsageCoverage,
 } from '@/lib/usage-analytics/coverage';
+import { withUsageReadScope } from '@/lib/usage-analytics/read-scope';
 import { USAGE_HOURLY_START } from '@/lib/usage-hourly-rollup';
 import { recordUsageHours } from '@/tests/helpers/usage-hourly.helper';
 
@@ -129,6 +130,20 @@ describe('getUsageCoverage', () => {
 
     await expect(getUsageCoverage()).resolves.toBeNull();
     expect(loggedQueryLabels()).toEqual(['coverage']);
+  });
+
+  test('loads coverage even under an elapsed read-scope deadline', async () => {
+    await recordUsageHours('2026-11-01T00:00:00.000Z', '2026-12-15T12:00:00.000Z');
+
+    await expect(
+      withUsageReadScope(() => getUsageCoverage(), {
+        now: () => 1000,
+        deadlineAt: 1000,
+      })
+    ).resolves.toEqual({
+      startDate: '2026-11-01T00:00:00.000Z',
+      endDate: '2026-12-15T12:00:00.000Z',
+    });
   });
 });
 

@@ -8,6 +8,7 @@ import {
   purgeKiloUserLinks,
   purgeKiloUserLinksForUsers,
   resolveKiloUserId,
+  unlinkKiloUser,
   verifyLinkToken,
 } from './bot-identity';
 
@@ -145,6 +146,44 @@ test('renews the TTL when resolving an existing link', async () => {
   await expect(resolveKiloUserId(state as never, identity)).resolves.toBe(targetKiloUserId);
   expect(expire).toHaveBeenCalledWith(`chat-sdk:cache:${key}`, 90 * 24 * 60 * 60);
   expect(state.set).not.toHaveBeenCalled();
+});
+
+test('does not renew the TTL when resolving a Linear link', async () => {
+  const linearIdentity = {
+    platform: 'linear' as const,
+    teamId: 'workspace-fixture',
+    userId: 'viewer-fixture',
+  };
+  const key = botIdentityRedisKey('linear', linearIdentity.teamId, linearIdentity.userId);
+  const expire = jest.fn(async () => true);
+  const set = jest.fn(async () => {});
+  const state = {
+    get: jest.fn(async () => targetKiloUserId),
+    set,
+    getClient: jest.fn(async () => ({ expire })),
+  };
+
+  await expect(resolveKiloUserId(state as never, linearIdentity)).resolves.toBe(targetKiloUserId);
+  expect(state.get).toHaveBeenCalledWith(key);
+  expect(state.getClient).not.toHaveBeenCalled();
+  expect(expire).not.toHaveBeenCalled();
+  expect(set).not.toHaveBeenCalled();
+});
+
+test('only unlinks an identity link that still points at the expected user', async () => {
+  const linearIdentity = {
+    platform: 'linear' as const,
+    teamId: 'team-fixture',
+    userId: 'viewer-fixture',
+  };
+  const key = botIdentityRedisKey('linear', linearIdentity.teamId, linearIdentity.userId);
+  const { rawKeys, state } = createPurgeState([[key, otherKiloUserId]]);
+
+  await unlinkKiloUser(state as never, linearIdentity, targetKiloUserId);
+  expect(rawKeys.has(`chat-sdk:cache:${key}`)).toBe(true);
+
+  await unlinkKiloUser(state as never, linearIdentity, otherKiloUserId);
+  expect(rawKeys.has(`chat-sdk:cache:${key}`)).toBe(false);
 });
 
 test('throttles repeated TTL renewal for the same link', async () => {

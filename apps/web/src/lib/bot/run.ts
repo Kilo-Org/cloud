@@ -55,6 +55,7 @@ export async function processLinkedMessage({
         platform: thread.adapter.name,
         platformThreadId: thread.id,
         platformMessageId: message.id,
+        platformUserId: message.author.userId,
         userMessage: message.text,
         modelUsed: undefined,
       });

@@ -18,6 +18,7 @@ type CreateBotRequestParams = {
   platform: string;
   platformThreadId: string;
   platformMessageId: string;
+  platformUserId: string;
   userMessage: string;
   modelUsed: string | undefined;
 };
@@ -38,6 +39,7 @@ export async function createBotRequest(params: CreateBotRequestParams): Promise<
       platform: params.platform,
       platform_thread_id: params.platformThreadId,
       platform_message_id: params.platformMessageId,
+      platform_user_id: params.platformUserId,
       user_message: params.userMessage,
       model_used: params.modelUsed ?? null,
       status: 'pending',

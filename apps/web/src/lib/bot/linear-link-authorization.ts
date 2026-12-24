@@ -1,13 +1,23 @@
 import 'server-only';
 import { z } from 'zod';
 import type { StateAdapter } from 'chat';
-import { admitsSsoPolicy, browserSsoProof } from '@kilocode/app-shared/organizations/sso-policy';
-import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import { botIdentityRedisKey } from '@kilocode/web-shared/lib/redis-keys';
+import {
+  admitsSsoPolicy,
+  browserSsoProof,
+  type EffectiveOrganizationSsoPolicy,
+  type SsoDomainAuthority,
+} from '@kilocode/app-shared/organizations/sso-policy';
+import {
+  resolveEffectiveOrganizationSsoPolicy,
+  resolveSsoAuthorityForDomain,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { isGmailDomain } from '@kilocode/web-shared/lib/auth/constants';
+import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
 import {
   browserSessionPepperBinding,
   isBrowserSessionBindingCurrent,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { unlinkKiloUser } from '@/lib/bot-identity';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 
 /**
@@ -17,6 +27,16 @@ import { PLATFORM } from '@/lib/integrations/core/constants';
 export const LINEAR_LINK_AUTHORIZATION_TTL_MS = 90 * 24 * 60 * 60 * 1000;
 
 const LINEAR_LINK_AUTHORIZATION_KEY_PREFIX = 'linear-link-authorization:v1:';
+const CHAT_SDK_CACHE_KEY_PREFIX = 'chat-sdk:cache:';
+const COMPARE_AND_DELETE_SCRIPT = `
+local deleted = 0
+for i = 1, #KEYS do
+  if redis.call('GET', KEYS[i]) == ARGV[i] then
+    deleted = deleted + redis.call('DEL', KEYS[i])
+  end
+end
+return deleted
+`;
 
 const browserSsoSchema = z.object({
   ssoOrganizationId: z.string().min(1).optional(),
@@ -40,6 +60,22 @@ export type LinearBotLinkAuthorizationKeyInput = {
   organizationId: string;
   providerAccountId: string;
 };
+
+type RawStateClient = {
+  get?(key: string): Promise<string | null>;
+  mGet?(keys: string[]): Promise<(string | null)[]>;
+  eval?(script: string, options: { keys: string[]; arguments: string[] }): Promise<unknown>;
+  del?(keys: string[]): Promise<unknown>;
+};
+
+type StateWithClient = StateAdapter & {
+  getClient?: () => RawStateClient | Promise<RawStateClient | undefined>;
+};
+
+type RawSnapshot =
+  | { mode: 'raw'; client: RawStateClient; raw: string | null }
+  | { mode: 'raw-unavailable' }
+  | { mode: 'logical' };
 
 export function linearLinkAuthorizationKey(input: LinearBotLinkAuthorizationKeyInput): string {
   return (
@@ -70,26 +106,116 @@ export type LinearBotLinkIdentity = {
   userId: string;
 };
 
-async function clearAuthorizationRecord(state: StateAdapter, key: string): Promise<void> {
+function rawStateKey(key: string): string {
+  return `${CHAT_SDK_CACHE_KEY_PREFIX}${key}`;
+}
+
+async function readRawStateValue(client: RawStateClient, key: string): Promise<string | null> {
+  const rawKey = rawStateKey(key);
+  if (typeof client.get === 'function') return (await client.get(rawKey)) ?? null;
+  if (typeof client.mGet === 'function') {
+    const [value] = await client.mGet([rawKey]);
+    return value ?? null;
+  }
+  throw new Error('Raw state read is unsupported');
+}
+
+async function snapshotStoredValue(state: StateAdapter, key: string): Promise<RawSnapshot> {
+  const reader = state as StateWithClient;
+  if (typeof reader.getClient !== 'function') return { mode: 'logical' };
+  let client: RawStateClient | undefined;
   try {
+    client = await reader.getClient();
+  } catch {
+    return { mode: 'raw-unavailable' };
+  }
+  if (!client) return { mode: 'logical' };
+  if (typeof client.get !== 'function' && typeof client.mGet !== 'function') {
+    return { mode: 'raw-unavailable' };
+  }
+  try {
+    return { mode: 'raw', client, raw: await readRawStateValue(client, key) };
+  } catch {
+    return { mode: 'raw-unavailable' };
+  }
+}
+
+async function deleteRawStateValueIfUnchanged(
+  client: RawStateClient,
+  key: string,
+  expectedRaw: string
+): Promise<boolean> {
+  const rawKey = rawStateKey(key);
+  if (typeof client.eval === 'function') {
+    const deleted = await client.eval(COMPARE_AND_DELETE_SCRIPT, {
+      keys: [rawKey],
+      arguments: [expectedRaw],
+    });
+    return (typeof deleted === 'number' ? deleted : Number(deleted) || 0) > 0;
+  }
+  const del = client.del;
+  if (typeof del !== 'function') return false;
+  if (typeof client.get !== 'function' && typeof client.mGet !== 'function') return false;
+  if ((await readRawStateValue(client, key)) !== expectedRaw) return false;
+  await del.call(client, [rawKey]);
+  return true;
+}
+
+function storedValuesEqual(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (typeof left === 'object' && left !== null && typeof right === 'object' && right !== null) {
+    try {
+      return JSON.stringify(left) === JSON.stringify(right);
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+async function clearAuthorizationRecord(
+  state: StateAdapter,
+  key: string,
+  rejectedValue: unknown,
+  snapshot: RawSnapshot
+): Promise<boolean> {
+  try {
+    if (snapshot.mode === 'raw') {
+      if (snapshot.raw === null) {
+        if (rejectedValue !== null) return false;
+        return (await readRawStateValue(snapshot.client, key)) === null;
+      }
+      if (rejectedValue === null) return false;
+      return await deleteRawStateValueIfUnchanged(snapshot.client, key, snapshot.raw);
+    }
+    if (snapshot.mode !== 'logical') return false;
+    if (rejectedValue === null) return (await state.get<unknown>(key)) === null;
+    const current = await state.get<unknown>(key);
+    if (!storedValuesEqual(current, rejectedValue)) return false;
     await state.delete(key);
+    return true;
   } catch {
     // Clearing a rejected record is best effort; the refusal still stands.
+    return false;
   }
 }
 
 async function clearStaleLinearLink(
   state: StateAdapter,
-  key: string,
+  authorizationKey: string,
   organizationId: string,
-  providerAccountId: string
+  providerAccountId: string,
+  subject: string,
+  rejectedValue: unknown,
+  snapshot: RawSnapshot
 ): Promise<void> {
-  await clearAuthorizationRecord(state, key);
-  try {
-    await state.delete(botIdentityRedisKey(PLATFORM.LINEAR, organizationId, providerAccountId));
-  } catch {
-    // Clearing the stale identity mapping is best effort; the refusal still stands.
-  }
+  const cleared = await clearAuthorizationRecord(state, authorizationKey, rejectedValue, snapshot);
+  if (!cleared) return;
+  await unlinkKiloUser(
+    state,
+    { platform: PLATFORM.LINEAR, teamId: organizationId, userId: providerAccountId },
+    subject
+  );
 }
 
 export async function recordLinearBotLinkAuthorization(params: {
@@ -155,15 +281,28 @@ export type AssertLinearBotLinkAuthorizedInput = {
   user: {
     web_session_pepper?: string | null;
     api_token_pepper?: string | null;
+    google_user_email?: string | null;
   };
   now?: number;
 };
 
+async function resolveLinearLinkSsoPolicy(
+  ownerOrganizationId: string | null | undefined,
+  googleUserEmail: string | null | undefined
+): Promise<EffectiveOrganizationSsoPolicy | SsoDomainAuthority | null> {
+  if (ownerOrganizationId) {
+    return await resolveEffectiveOrganizationSsoPolicy(ownerOrganizationId.toLowerCase());
+  }
+  const domain = googleUserEmail ? getLowerDomainFromEmail(googleUserEmail) : null;
+  if (!domain || isGmailDomain(domain)) return null;
+  return await resolveSsoAuthorityForDomain(domain);
+}
+
 /**
  * Verify a Linear bot link against its recorded authorization: matching
  * platform/adapter/integration/workspace/user bindings, current session and
- * credential pepper bindings, the absolute expiry, and the owner
- * organization's live SSO policy. Never renews the record.
+ * credential pepper bindings, the absolute expiry, and the live SSO policy.
+ * Never renews the record.
  */
 export async function assertLinearBotLinkAuthorized(
   input: AssertLinearBotLinkAuthorizedInput
@@ -184,41 +323,45 @@ export async function assertLinearBotLinkAuthorized(
     platform !== PLATFORM.LINEAR ||
     adapter !== PLATFORM.LINEAR ||
     !integrationId ||
-    !organizationId ||
-    !providerAccountId ||
-    !subject
+    !organizationId
   ) {
-    if (integrationId && organizationId && providerAccountId) {
-      await clearStaleLinearLink(
-        state,
-        linearLinkAuthorizationKey({ integrationId, organizationId, providerAccountId }),
-        organizationId,
-        providerAccountId
-      );
-    }
     throw new LinearBotLinkReconnectRequired();
+  }
+  if (!providerAccountId || !subject) {
+    throw new LinearBotLinkAuthorizationUnavailableError();
   }
 
   const key = linearLinkAuthorizationKey({ integrationId, organizationId, providerAccountId });
-  const reject = async (): Promise<never> => {
-    await clearStaleLinearLink(state, key, organizationId, providerAccountId);
-    throw new LinearBotLinkReconnectRequired();
-  };
-
+  const snapshot = await snapshotStoredValue(state, key);
   let raw: unknown;
   try {
     raw = await state.get<unknown>(key);
   } catch {
     throw new LinearBotLinkAuthorizationUnavailableError();
   }
+  const reject = async (): Promise<never> => {
+    await clearStaleLinearLink(
+      state,
+      key,
+      organizationId,
+      providerAccountId,
+      subject,
+      raw,
+      snapshot
+    );
+    throw new LinearBotLinkReconnectRequired();
+  };
   if (!raw) return await reject();
 
   const parsed = linearLinkAuthorizationSchema.safeParse(raw);
   if (!parsed.success) return await reject();
   const record = parsed.data;
 
+  if (record.userId !== subject) {
+    // The record belongs to another Kilo account; leave it intact for that account.
+    throw new LinearBotLinkReconnectRequired();
+  }
   if (
-    record.userId !== subject ||
     record.integrationId !== integrationId ||
     record.organizationId !== organizationId ||
     !isBrowserSessionBindingCurrent(
@@ -233,24 +376,23 @@ export async function assertLinearBotLinkAuthorized(
   const now = input.now ?? Date.now();
   if (!(record.expiresAt > now)) return await reject();
 
-  if (ownerOrganizationId) {
-    let policy: Awaited<ReturnType<typeof resolveEffectiveOrganizationSsoPolicy>>;
-    try {
-      policy = await resolveEffectiveOrganizationSsoPolicy(ownerOrganizationId.toLowerCase());
-    } catch {
-      throw new LinearBotLinkAuthorizationUnavailableError();
-    }
-    if (
-      !admitsSsoPolicy(
-        policy,
-        browserSsoProof({
-          kiloSourceOrganizationId: record.browserSso.ssoOrganizationId,
-          workosOrganizationId: record.browserSso.workosOrganizationId,
-        })
-      )
-    ) {
-      return await reject();
-    }
+  let policy: EffectiveOrganizationSsoPolicy | SsoDomainAuthority | null = null;
+  try {
+    policy = await resolveLinearLinkSsoPolicy(ownerOrganizationId, user.google_user_email);
+  } catch {
+    throw new LinearBotLinkAuthorizationUnavailableError();
+  }
+  if (
+    policy &&
+    !admitsSsoPolicy(
+      policy,
+      browserSsoProof({
+        kiloSourceOrganizationId: record.browserSso.ssoOrganizationId,
+        workosOrganizationId: record.browserSso.workosOrganizationId,
+      })
+    )
+  ) {
+    return await reject();
   }
 
   return record;

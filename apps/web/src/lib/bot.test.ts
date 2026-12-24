@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type { Adapter, SerializedThread, StateAdapter } from 'chat';
 
 let slackMentionHandler: ((thread: unknown, message: unknown) => Promise<void> | void) | undefined;
+let linearMentionHandler: ((thread: unknown, message: unknown) => Promise<void> | void) | undefined;
 
 function getMockState() {
   return { kind: 'state' };
@@ -33,6 +34,25 @@ function getMockGithubAdapter(): MockGithubAdapter {
     handleWebhook: jest.fn(async () => new Response('github-ok', { status: 200 })),
   };
 }
+
+const mockLinearBotPlatform = {
+  platform: 'linear',
+  documentationUrl: 'https://kilo.ai/docs/code-with-ai/platforms/linear',
+  usesGenericLinkAccountRoute: false,
+  postsLinkPromptToThread: true,
+  getIdentity: jest.fn(),
+  isEnabledForBot: jest.fn(() => true),
+  canHandleMessage: jest.fn(() => true),
+  authorizeBotActions: jest.fn(
+    async (): Promise<{ allowed: true } | { allowed: false; markdown: string }> => ({
+      allowed: true,
+    })
+  ),
+  promptLinkAccount: jest.fn(async () => undefined),
+  withAuthContext: jest.fn(async ({ fn }: { fn: () => Promise<unknown> }) => await fn()),
+  getConversationContext: jest.fn(async () => ''),
+  getRequesterInfo: jest.fn(),
+};
 
 const mockSlackBotPlatform = {
   platform: 'slack',
@@ -103,6 +123,7 @@ jest.mock(
             onMemberJoinedChannel: jest.fn(),
             onNewMention: jest.fn(handler => {
               if ('slack' in adapters) slackMentionHandler = handler;
+              if ('linear' in adapters) linearMentionHandler = handler;
             }),
             registerSingleton: mockRegisterSingleton,
           };
@@ -193,6 +214,11 @@ jest.mock('@/lib/bot/linear-link-authorization', () => ({
       super('Reconnect your Kilo account for this integration, then mention Kilo again.');
     }
   },
+  LinearBotLinkAuthorizationUnavailableError: class UnavailableError extends Error {
+    constructor() {
+      super('Linear bot authorization is unavailable. Please try again.');
+    }
+  },
 }));
 
 jest.mock('@/lib/bot/platform-helpers', () => ({
@@ -208,7 +234,7 @@ jest.mock('@/lib/bot/platforms/github', () => ({
 }));
 
 jest.mock('@/lib/bot/platforms/linear', () => ({
-  createLinearBotPlatform: jest.fn(() => ({ platform: 'linear' })),
+  createLinearBotPlatform: jest.fn(() => mockLinearBotPlatform),
 }));
 
 jest.mock('@/lib/bot/platforms/slack', () => ({
@@ -253,6 +279,11 @@ jest.mock('@sentry/nextjs', () => ({
 import { captureException } from '@sentry/nextjs';
 import { resolveKiloUserId, unlinkKiloUser } from '@/lib/bot-identity';
 import { retireBotActorLink } from '@/lib/bot-grants';
+import {
+  assertLinearBotLinkAuthorized,
+  LinearBotLinkAuthorizationUnavailableError,
+  LinearBotLinkReconnectRequired,
+} from '@/lib/bot/linear-link-authorization';
 import { evictBotInferenceTokens } from '@/lib/bot/inference-authorization';
 import { createGitHubAdapter } from '@chat-adapter/github';
 import { createLinearAdapter } from '@chat-adapter/linear';
@@ -273,6 +304,7 @@ import { getBot, restoreBotThread } from './bot';
 
 const mockedResolveKiloUserId = jest.mocked(resolveKiloUserId);
 const mockedUnlinkKiloUser = jest.mocked(unlinkKiloUser);
+const mockedAssertLinearBotLinkAuthorized = jest.mocked(assertLinearBotLinkAuthorized);
 const mockedCanKiloUserAccessPlatformIntegration = jest.mocked(
   canKiloUserAccessPlatformIntegration
 );
@@ -326,6 +358,11 @@ function makeMessage() {
 function getMentionHandler() {
   if (!slackMentionHandler) throw new Error('mention handler not registered');
   return slackMentionHandler;
+}
+
+function getLinearMentionHandler() {
+  if (!linearMentionHandler) throw new Error('linear mention handler not registered');
+  return linearMentionHandler;
 }
 
 function makeSignedLinearRequest(
@@ -716,6 +753,107 @@ describe('bot mention authorization', () => {
       roleLookup.promise
     );
     expect(mockedProcessLinkedMessage).toHaveBeenCalledWith(expect.objectContaining({ user }));
+  });
+});
+
+describe('bot linear mention authorization', () => {
+  const linearIdentity = {
+    platform: 'linear',
+    teamId: 'linear-org-1',
+    userId: 'linear-user-1',
+  };
+  const linearIntegration = {
+    id: '00000000-0000-4000-8000-000000000001',
+    platform: 'linear',
+    platform_installation_id: 'linear-org-1',
+    owned_by_organization_id: 'org-1',
+  };
+  const linearUser = {
+    id: 'kilo-user-1',
+    web_session_pepper: 'web-pepper',
+    api_token_pepper: 'api-pepper',
+  };
+  const linearThread = { id: 'linear-thread-1', adapter: { name: 'linear' } };
+  const linearMessage = { id: 'linear-comment-1', author: { userId: 'linear-user-1' } };
+
+  beforeEach(async () => {
+    jest.clearAllMocks();
+    await getBot('linear');
+    mockLinearBotPlatform.getIdentity.mockReset().mockResolvedValue(linearIdentity as never);
+    mockLinearBotPlatform.isEnabledForBot.mockReset().mockReturnValue(true);
+    mockLinearBotPlatform.canHandleMessage.mockReset().mockReturnValue(true);
+    mockLinearBotPlatform.authorizeBotActions.mockReset().mockResolvedValue({ allowed: true });
+    mockLinearBotPlatform.promptLinkAccount.mockReset().mockResolvedValue(undefined as never);
+    mockedGetPlatformIntegration.mockResolvedValue(linearIntegration as never);
+    mockedResolveKiloUserId.mockResolvedValue('kilo-user-1');
+    mockedFindUserById.mockResolvedValue(linearUser as never);
+    mockedCanKiloUserAccessPlatformIntegration.mockResolvedValue(true);
+    mockedIsBotUserAccountAvailable.mockReturnValue(true);
+    mockedAssertLinearBotLinkAuthorized.mockReset().mockResolvedValue({} as never);
+  });
+
+  it('processes an authorized Linear mention after checking the recorded link', async () => {
+    await getLinearMentionHandler()(linearThread, linearMessage);
+
+    expect(mockedAssertLinearBotLinkAuthorized).toHaveBeenCalledWith({
+      state: mockState,
+      platform: 'linear',
+      adapter: 'linear',
+      integrationId: linearIntegration.id,
+      organizationId: 'linear-org-1',
+      ownerOrganizationId: 'org-1',
+      providerAccountId: 'linear-user-1',
+      subject: 'kilo-user-1',
+      user: linearUser,
+    });
+    expect(mockedProcessLinkedMessage).toHaveBeenCalledWith({
+      thread: linearThread,
+      message: linearMessage,
+      platformIntegration: linearIntegration,
+      user: linearUser,
+    });
+    expect(mockedUnlinkKiloUser).not.toHaveBeenCalled();
+  });
+
+  it('prompts to relink when Linear link authorization requires reconnect', async () => {
+    mockedAssertLinearBotLinkAuthorized.mockRejectedValueOnce(new LinearBotLinkReconnectRequired());
+
+    await getLinearMentionHandler()(linearThread, linearMessage);
+
+    expect(mockedUnlinkKiloUser).not.toHaveBeenCalled();
+    expect(mockLinearBotPlatform.authorizeBotActions).toHaveBeenCalledWith({
+      thread: linearThread,
+      message: linearMessage,
+      platformIntegration: linearIntegration,
+      requireActorWriteAccess: true,
+    });
+    expect(mockLinearBotPlatform.promptLinkAccount).toHaveBeenCalledWith({
+      thread: linearThread,
+      message: linearMessage,
+      identity: linearIdentity,
+      platformIntegration: linearIntegration,
+      state: mockState,
+    });
+    expect(mockedProcessLinkedMessage).not.toHaveBeenCalled();
+  });
+
+  it('replies with the normal error message when the link check is unavailable', async () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const post = jest.fn(async () => undefined);
+    const thread = { ...linearThread, post };
+    mockedAssertLinearBotLinkAuthorized.mockRejectedValueOnce(
+      new LinearBotLinkAuthorizationUnavailableError()
+    );
+
+    await expect(getLinearMentionHandler()(thread, linearMessage)).resolves.toBeUndefined();
+
+    expect(post).toHaveBeenCalledWith({
+      markdown: 'Sorry, something went wrong while processing your message.',
+    });
+    expect(errorSpy).toHaveBeenCalled();
+    expect(mockedUnlinkKiloUser).not.toHaveBeenCalled();
+    expect(mockLinearBotPlatform.promptLinkAccount).not.toHaveBeenCalled();
+    expect(mockedProcessLinkedMessage).not.toHaveBeenCalled();
   });
 });
 

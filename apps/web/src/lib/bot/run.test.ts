@@ -124,6 +124,9 @@ test('an allowed repository authorization runs the agent with the triggering log
     message,
     platformIntegration: integration,
   });
+  expect(mockCreateBotRequestFn).toHaveBeenCalledWith(
+    expect.objectContaining({ platformUserId: '42' })
+  );
   expect(mockRunBotAgentFn).toHaveBeenCalledWith(
     expect.objectContaining({ actorLogin: 'rso-dev', botRequestId: 'bot-request-1' })
   );

@@ -134,43 +134,42 @@ function createKiloBot<A extends Record<string, Adapter>>(adapters: A, botPlatfo
       return;
     }
 
-    if (identity.platform === PLATFORM.LINEAR) {
-      try {
-        await assertLinearBotLinkAuthorized({
-          state: chatBot.getState(),
-          platform: platformIntegration.platform,
-          adapter: thread.adapter.name,
-          integrationId: platformIntegration.id,
-          organizationId: platformIntegration.platform_installation_id ?? '',
-          ownerOrganizationId: platformIntegration.owned_by_organization_id ?? null,
-          providerAccountId: identity.userId,
-          subject: user.id,
-          user,
-        });
-      } catch (error) {
-        if (!(error instanceof LinearBotLinkReconnectRequired)) throw error;
-        await unlinkKiloUser(chatBot.getState(), identity);
-        const authorization = await botPlatform.authorizeBotActions?.({
-          thread,
-          message,
-          platformIntegration,
-          requireActorWriteAccess: true,
-        });
-        if (authorization && !authorization.allowed) {
+    try {
+      if (identity.platform === PLATFORM.LINEAR) {
+        try {
+          await assertLinearBotLinkAuthorized({
+            state: chatBot.getState(),
+            platform: platformIntegration.platform,
+            adapter: thread.adapter.name,
+            integrationId: platformIntegration.id,
+            organizationId: platformIntegration.platform_installation_id ?? '',
+            ownerOrganizationId: platformIntegration.owned_by_organization_id ?? null,
+            providerAccountId: identity.userId,
+            subject: user.id,
+            user,
+          });
+        } catch (error) {
+          if (!(error instanceof LinearBotLinkReconnectRequired)) throw error;
+          const authorization = await botPlatform.authorizeBotActions?.({
+            thread,
+            message,
+            platformIntegration,
+            requireActorWriteAccess: true,
+          });
+          if (authorization && !authorization.allowed) {
+            return;
+          }
+          await botPlatform.promptLinkAccount({
+            thread,
+            message,
+            identity,
+            platformIntegration,
+            state: chatBot.getState(),
+          });
           return;
         }
-        await botPlatform.promptLinkAccount({
-          thread,
-          message,
-          identity,
-          platformIntegration,
-          state: chatBot.getState(),
-        });
-        return;
       }
-    }
 
-    try {
       await processLinkedMessage({ thread, message, platformIntegration, user });
     } catch (error) {
       console.error('[Bot] Unhandled error in message handler:', error);

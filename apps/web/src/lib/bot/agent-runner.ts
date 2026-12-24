@@ -19,6 +19,7 @@ import { getBotState } from '@/lib/bot/state';
 import { isBotUserAccountAvailable } from '@/lib/bot/platform-helpers';
 import {
   assertLinearBotLinkAuthorized,
+  LinearBotLinkAuthorizationUnavailableError,
   LinearBotLinkReconnectRequired,
 } from '@/lib/bot/linear-link-authorization';
 import { PLATFORM } from '@/lib/integrations/core/constants';
@@ -28,6 +29,7 @@ import spawnCloudAgentSession, {
 } from '@/lib/bot/tools/spawn-cloud-agent-session';
 import { buildSessionUrl } from '@/lib/cloud-agent-next/session-url';
 import { prepareCloudAgentWorkflowUser } from '@/lib/auth/cloud-agent-workflow-user';
+import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { FEATURE_HEADER, type FeatureValue } from '@kilocode/web-shared/lib/feature-detection';
 import { ownerFromIntegration } from '@/lib/integrations/core/owner';
@@ -76,6 +78,8 @@ type RunBotAgentParams = {
   rawMessage?: Message;
   /** A callback's synthetic author is not a provider identity. */
   callbackSourceMessage?: Message;
+  /** Provider-side actor id persisted with the bot request for callback continuations. */
+  providerAccountId?: string;
   platformIntegration: PlatformIntegration;
   user: User;
   botRequestId: string;
@@ -220,6 +224,7 @@ export async function runBotAgent(params: RunBotAgentParams): Promise<BotAgentCo
     };
   }
   const sourceMessage = params.rawMessage ?? params.callbackSourceMessage;
+  const providerAccountId = params.providerAccountId ?? sourceMessage?.author.userId;
   const chatPlatform = params.thread.adapter.name;
   const botPlatform = await getBotPlatform(params.thread.adapter);
   let reconnectPromptPromise: Promise<boolean> | undefined;
@@ -282,7 +287,7 @@ export async function runBotAgent(params: RunBotAgentParams): Promise<BotAgentCo
     platform: params.platformIntegration.platform,
     adapter: chatPlatform,
     integrationId: params.platformIntegration.id,
-    providerAccountId: sourceMessage?.author.userId,
+    providerAccountId,
     subject: params.user.id,
     organizationId: params.platformIntegration.owned_by_organization_id,
   }).then(
@@ -298,7 +303,7 @@ export async function runBotAgent(params: RunBotAgentParams): Promise<BotAgentCo
           integrationId: params.platformIntegration.id,
           organizationId: params.platformIntegration.platform_installation_id ?? '',
           ownerOrganizationId: params.platformIntegration.owned_by_organization_id ?? null,
-          providerAccountId: sourceMessage?.author.userId,
+          providerAccountId,
           subject: params.user.id,
           user: params.user,
         }).then(
@@ -460,21 +465,42 @@ This tool returns an acknowledgement immediately. The final Cloud Agent result w
           let cloudAgentToken: string;
           try {
             if (linearAuthorizationResultPromise) {
-              const linearAuthorizationResult = await linearAuthorizationResultPromise;
-              if (!linearAuthorizationResult.ok) {
-                if (linearAuthorizationResult.error instanceof LinearBotLinkReconnectRequired) {
-                  postedReconnectPromptToThread =
-                    (await promptReconnect()) || postedReconnectPromptToThread;
-                  return { response: linearAuthorizationResult.error.message };
-                }
-                throw linearAuthorizationResult.error;
+              let freshUser: User | null | undefined;
+              try {
+                freshUser = await findUserById(params.user.id);
+              } catch {
+                throw new LinearBotLinkAuthorizationUnavailableError();
+              }
+              if (!freshUser) {
+                const reconnectError = new LinearBotLinkReconnectRequired();
+                postedReconnectPromptToThread =
+                  (await promptReconnect()) || postedReconnectPromptToThread;
+                return { response: reconnectError.message };
+              }
+              try {
+                await assertLinearBotLinkAuthorized({
+                  state: getBotState(),
+                  platform: params.platformIntegration.platform,
+                  adapter: chatPlatform,
+                  integrationId: params.platformIntegration.id,
+                  organizationId: params.platformIntegration.platform_installation_id ?? '',
+                  ownerOrganizationId: params.platformIntegration.owned_by_organization_id ?? null,
+                  providerAccountId,
+                  subject: freshUser.id,
+                  user: freshUser,
+                });
+              } catch (error) {
+                if (!(error instanceof LinearBotLinkReconnectRequired)) throw error;
+                postedReconnectPromptToThread =
+                  (await promptReconnect()) || postedReconnectPromptToThread;
+                return { response: error.message };
               }
             }
             cloudAgentToken =
               (await botCloudAgentToken({
                 platform: params.platformIntegration.platform,
                 integrationId: params.platformIntegration.id,
-                providerAccountId: sourceMessage?.author.userId,
+                providerAccountId,
                 subject: params.user.id,
                 organizationId: params.platformIntegration.owned_by_organization_id,
                 operation: 'launch',

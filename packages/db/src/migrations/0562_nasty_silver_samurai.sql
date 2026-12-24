@@ -1,0 +1,1 @@
+ALTER TABLE "bot_requests" ADD COLUMN "platform_user_id" text;

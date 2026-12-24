@@ -12928,6 +12928,7 @@ export const bot_requests = pgTable(
     platform: text().notNull(),
     platform_thread_id: text().notNull(),
     platform_message_id: text().notNull(),
+    platform_user_id: text(),
 
     user_message: text().notNull(),
 

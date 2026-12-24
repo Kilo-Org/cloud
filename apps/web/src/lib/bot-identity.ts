@@ -421,14 +421,58 @@ export async function backfillKiloUserLinkTtls(
 }
 
 /**
- * Remove a previously stored link.
+ * Remove a previously stored link. With `expectedKiloUserId`, the link is only
+ * removed while it still points at that user, so a concurrent re-link is kept.
  */
 export async function unlinkKiloUser(
   state: StateAdapter,
-  identity: PlatformIdentity
+  identity: PlatformIdentity,
+  expectedKiloUserId?: string
 ): Promise<void> {
   const { platform, teamId, userId } = identity;
-  await state.delete(botIdentityRedisKey(platform, teamId, userId));
+  const key = botIdentityRedisKey(platform, teamId, userId);
+  if (expectedKiloUserId === undefined) {
+    await state.delete(key);
+    return;
+  }
+  try {
+    if (hasRedisClient(state)) {
+      const client = await state.getClient();
+      if (client) {
+        const rawKey = rawBotIdentityCacheKey(key);
+        const mGet = client.mGet;
+        const get = client.get;
+        const del = client.del;
+        const readRaw = async (): Promise<string | null | undefined> => {
+          if (typeof mGet === 'function') {
+            const [value] = await mGet.call(client, [rawKey]);
+            return value ?? null;
+          }
+          if (typeof get === 'function') return await get.call(client, rawKey);
+          return undefined;
+        };
+        const rawSnapshot = await readRaw();
+        if (rawSnapshot === undefined || rawSnapshot === null) return;
+        const current = await state.get<string>(key);
+        if (current !== expectedKiloUserId) return;
+        if (typeof client.eval === 'function') {
+          await client.eval(COMPARE_AND_DELETE_SCRIPT, {
+            keys: [rawKey],
+            arguments: [rawSnapshot],
+          });
+          return;
+        }
+        if (typeof del === 'function' && (await readRaw()) === rawSnapshot) {
+          await del.call(client, [rawKey]);
+        }
+        return;
+      }
+    }
+    const current = await state.get<string>(key);
+    if (current === expectedKiloUserId) await state.delete(key);
+  } catch {
+    // Conditional unlink is best effort; the caller still refuses the link.
+  }
 }
 
 export async function unlinkTeamKiloUsers(

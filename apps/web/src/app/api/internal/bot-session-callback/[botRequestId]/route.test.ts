@@ -49,6 +49,7 @@ const mockThreadStartTyping = jest.fn(async () => {});
 let platformIntegrationId: string | null = '00000000-0000-4000-8000-000000000002';
 let requestUserMessage = 'Fix the flaky test';
 let requestCreatedAt: string | Date = '2026-09-07T00:00:00.000Z';
+let requestPlatformUserId: string | null = null;
 
 jest.mock('next/server', () => ({
   ...jest.requireActual('next/server'),
@@ -72,6 +73,7 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
               platform_integration_id: platformIntegrationId,
               platform_thread_id: 'github:thread',
               platform_message_id: 'message-1',
+              platform_user_id: requestPlatformUserId,
               platform: 'github',
               created_by: 'user-1',
               user_message: requestUserMessage,
@@ -132,6 +134,13 @@ jest.mock('@/lib/bot/platforms', () => ({
   }),
 }));
 jest.mock('@/lib/bot/agent-runner', () => ({ runBotAgent: jest.fn() }));
+jest.mock('@/lib/bot/linear-link-authorization', () => ({
+  LinearBotLinkAuthorizationUnavailableError: class UnavailableError extends Error {
+    constructor() {
+      super('Linear bot authorization is unavailable. Please try again.');
+    }
+  },
+}));
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({ findUserById: jest.fn() }));
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 
@@ -143,6 +152,7 @@ import {
 } from '@/lib/bot/cloud-agent-session-groups';
 import type * as RequestLogging from '@/lib/bot/request-logging';
 import { runBotAgent } from '@/lib/bot/agent-runner';
+import { LinearBotLinkAuthorizationUnavailableError } from '@/lib/bot/linear-link-authorization';
 import {
   PlatformIntegrationUnavailableError,
   canKiloUserAccessPlatformIntegration,
@@ -225,6 +235,7 @@ describe('completed callback continuation', () => {
     claimed = false;
     mockStsAdmission.enabled = false;
     requestUserMessage = 'Fix the flaky test';
+    requestPlatformUserId = null;
     mockPost.mockClear();
     mockBotInitialize.mockClear();
     mockGetPlatformIntegration.mockClear();
@@ -446,6 +457,41 @@ describe('completed callback continuation', () => {
     expect(mockPost).toHaveBeenCalledWith({
       markdown: expect.not.stringMatching(/blocked|disabled/i),
     });
+  });
+
+  test('passes the stored platform user id to a continuation without the source message', async () => {
+    addSession();
+    requestPlatformUserId = 'linear-user-1';
+    mockGetPlatformIntegration.mockResolvedValueOnce({
+      id: platformIntegrationId,
+      platform: 'linear',
+    });
+
+    await deliver({ lastAssistantMessageText: 'genuine final summary' });
+
+    expect(runBotAgent).toHaveBeenCalledWith(
+      expect.objectContaining({ providerAccountId: 'linear-user-1' })
+    );
+  });
+
+  test('fails the request with a retry message when link verification cannot be read', async () => {
+    addSession();
+    jest
+      .mocked(runBotAgent)
+      .mockRejectedValueOnce(new LinearBotLinkAuthorizationUnavailableError());
+
+    await deliver({ lastAssistantMessageText: 'genuine final summary' });
+
+    expect(mockUpdateValues).toContainEqual(
+      expect.objectContaining({
+        status: 'error',
+        error_message: 'Kilo is temporarily unavailable. Please try again in a moment.',
+      })
+    );
+    expect(mockPost).toHaveBeenCalledWith({
+      markdown: 'Kilo is temporarily unavailable. Please try again in a moment.',
+    });
+    expect(captureException).not.toHaveBeenCalled();
   });
 
   test('does not publish Cloud Agent results at MAX_ITERATIONS when access is revoked', async () => {

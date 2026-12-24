@@ -358,6 +358,7 @@ describe('bot request logging', () => {
         platform: 'slack',
         platformThreadId: `slack:T123:C456:${randomUUID()}`,
         platformMessageId: `message-${randomUUID()}`,
+        platformUserId: 'U123',
         userMessage: 'Please make a change',
         modelUsed: undefined,
       })

@@ -37,6 +37,7 @@ import {
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import type { Thread } from 'chat';
 import { GitHubRuntimeAuthorizationError } from '@/lib/integrations/github/runtime-authorization';
+import { LinearBotLinkAuthorizationUnavailableError } from '@/lib/bot/linear-link-authorization';
 import { ExecutionCallbackPayloadSchema as SharedExecutionCallbackPayloadSchema } from '@kilocode/worker-utils/cloud-agent-failure';
 
 const MAX_CALLBACK_TEXT_LENGTH = 12_000;
@@ -204,6 +205,9 @@ async function continueBotAgentAfterCallback(params: {
         return null;
       });
 
+      const providerAccountId =
+        originalMessage?.author.userId ?? params.requestRow.platform_user_id ?? undefined;
+
       const callbackMessage: BotAgentMessageLike = {
         author: originalMessage?.author ?? {
           fullName: 'Cloud Agent Callback',
@@ -220,6 +224,7 @@ async function continueBotAgentAfterCallback(params: {
         thread: params.thread,
         message: callbackMessage,
         callbackSourceMessage: originalMessage ?? undefined,
+        providerAccountId,
         platformIntegration: params.platformIntegration,
         user: params.user,
         botRequestId: params.botRequestId,
@@ -974,6 +979,19 @@ export async function POST(
             botRequestId,
             status: payload.status,
           });
+        } catch (error) {
+          if (error instanceof LinearBotLinkAuthorizationUnavailableError) {
+            workComplete = await failBotRequestForCallbackProcessingError({
+              botRequestId,
+              platformIntegration,
+              thread,
+              startedAt,
+              errorMessage: 'Kilo is temporarily unavailable. Please try again in a moment.',
+              logMessage: 'Failed callback because bot authorization was unavailable',
+            });
+            return;
+          }
+          throw error;
         } finally {
           await stopIndicator({ handedOff: !workComplete });
         }

@@ -8,15 +8,27 @@ import {
   linearLinkAuthorizationKey,
   recordLinearBotLinkAuthorization,
 } from './linear-link-authorization';
-import type { EffectiveOrganizationSsoPolicy } from '@kilocode/app-shared/organizations/sso-policy';
+import type {
+  EffectiveOrganizationSsoPolicy,
+  SsoDomainAuthority,
+} from '@kilocode/app-shared/organizations/sso-policy';
+import { botIdentityRedisKey } from '@kilocode/web-shared/lib/redis-keys';
+import type * as AuthConstants from '@kilocode/web-shared/lib/auth/constants';
 
 const mockResolveEffectiveOrganizationSsoPolicy = jest.fn<
   Promise<EffectiveOrganizationSsoPolicy>,
   [string]
 >();
+const mockResolveSsoAuthorityForDomain = jest.fn<Promise<SsoDomainAuthority>, [string]>();
+const mockIsGmailDomain = jest.fn((domain: string | null | undefined) => domain === null);
 jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
   resolveEffectiveOrganizationSsoPolicy: (organizationId: string) =>
     mockResolveEffectiveOrganizationSsoPolicy(organizationId),
+  resolveSsoAuthorityForDomain: (domain: string) => mockResolveSsoAuthorityForDomain(domain),
+}));
+jest.mock('@kilocode/web-shared/lib/auth/constants', () => ({
+  ...jest.requireActual<typeof AuthConstants>('@kilocode/web-shared/lib/auth/constants'),
+  isGmailDomain: (domain: string | null | undefined) => mockIsGmailDomain(domain),
 }));
 
 const USER_ID = 'kilo-user-1';
@@ -97,6 +109,13 @@ beforeEach(() => {
     status: 'not_required',
     organizationId: KILO_ORGANIZATION_ID,
   });
+  mockResolveSsoAuthorityForDomain.mockReset();
+  mockResolveSsoAuthorityForDomain.mockResolvedValue({
+    status: 'not_required',
+    domain: 'example.com',
+  });
+  mockIsGmailDomain.mockReset();
+  mockIsGmailDomain.mockReturnValue(false);
 });
 
 describe('Linear bot link authorization', () => {
@@ -173,9 +192,102 @@ describe('Linear bot link authorization', () => {
     await expect(assertAuthorized(state, { adapter: 'slack' })).rejects.toBeInstanceOf(
       LinearBotLinkReconnectRequired
     );
+    const identityKey = botIdentityRedisKey('linear', LINEAR_ORGANIZATION_ID, LINEAR_USER_ID);
+    state.values.set(identityKey, USER_ID);
     await expect(assertAuthorized(state, { providerAccountId: undefined })).rejects.toBeInstanceOf(
+      LinearBotLinkAuthorizationUnavailableError
+    );
+    expect(state.values.size).toBe(2);
+  });
+
+  test('does not clear a link owned by another Kilo account', async () => {
+    const state = createMemoryState();
+    await record(state);
+    const identityKey = botIdentityRedisKey('linear', LINEAR_ORGANIZATION_ID, LINEAR_USER_ID);
+    state.values.set(identityKey, USER_ID);
+
+    await expect(assertAuthorized(state, { subject: 'other-user' })).rejects.toBeInstanceOf(
       LinearBotLinkReconnectRequired
     );
+    expect(state.values.size).toBe(2);
+  });
+
+  test('keeps a concurrent re-link when clearing a rejected record', async () => {
+    const state = createMemoryState();
+    const stored = await record(state);
+    const key = linearLinkAuthorizationKey({
+      integrationId: INTEGRATION_ID,
+      organizationId: LINEAR_ORGANIZATION_ID,
+      providerAccountId: LINEAR_USER_ID,
+    });
+    const rawKey = `chat-sdk:cache:${key}`;
+    const expectedRaw = JSON.stringify(stored);
+    let currentRaw = expectedRaw;
+    const evalCalls: { keys: string[]; arguments: string[] }[] = [];
+    const stateWithClient = {
+      ...state,
+      getClient: async () => ({
+        get: async () => currentRaw,
+        eval: async (_script: string, input: { keys: string[]; arguments: string[] }) => {
+          evalCalls.push(input);
+          currentRaw = JSON.stringify({ ...stored, userId: 'relinked-user' });
+          state.values.set(key, { ...stored, userId: 'relinked-user' });
+          if (input.keys[0] !== rawKey || currentRaw !== input.arguments[0]) return 0;
+          state.values.delete(key);
+          return 1;
+        },
+      }),
+    };
+
+    await expect(
+      assertAuthorized(stateWithClient, {
+        now: 1_000 + LINEAR_LINK_AUTHORIZATION_TTL_MS,
+      })
+    ).rejects.toBeInstanceOf(LinearBotLinkReconnectRequired);
+    expect(evalCalls).toEqual([{ keys: [rawKey], arguments: [expectedRaw] }]);
+    expect(state.values.size).toBe(1);
+  });
+
+  test('leaves an identity mapping that points to another Kilo user', async () => {
+    const state = createMemoryState();
+    await record(state, { now: 1_000 });
+    const identityKey = botIdentityRedisKey('linear', LINEAR_ORGANIZATION_ID, LINEAR_USER_ID);
+    state.values.set(identityKey, 'another-user');
+
+    await expect(
+      assertAuthorized(state, { now: 1_000 + LINEAR_LINK_AUTHORIZATION_TTL_MS })
+    ).rejects.toBeInstanceOf(LinearBotLinkReconnectRequired);
+    expect(state.values.get(identityKey)).toBe('another-user');
+  });
+
+  test('clears only a still-matching rejected record', async () => {
+    const state = createMemoryState();
+    const stored = await record(state);
+    const key = linearLinkAuthorizationKey({
+      integrationId: INTEGRATION_ID,
+      organizationId: LINEAR_ORGANIZATION_ID,
+      providerAccountId: LINEAR_USER_ID,
+    });
+    const rawKey = `chat-sdk:cache:${key}`;
+    const expectedRaw = JSON.stringify(stored);
+    const stateWithClient = {
+      ...state,
+      getClient: async () => ({
+        get: async () => expectedRaw,
+        eval: async (_script: string, input: { keys: string[]; arguments: string[] }) => {
+          if (input.keys[0] !== rawKey || input.arguments[0] !== expectedRaw) return 0;
+          state.values.delete(key);
+          return 1;
+        },
+      }),
+    };
+
+    await expect(
+      assertAuthorized(stateWithClient, {
+        now: 1_000 + LINEAR_LINK_AUTHORIZATION_TTL_MS,
+      })
+    ).rejects.toBeInstanceOf(LinearBotLinkReconnectRequired);
+    expect(state.values.size).toBe(0);
   });
 
   test('evaluates the live organization SSO policy against recorded browser provenance', async () => {
@@ -235,13 +347,87 @@ describe('Linear bot link authorization', () => {
     );
   });
 
-  test('does not require organization SSO for a personal integration', async () => {
+  test('evaluates the account domain policy for a personal integration', async () => {
+    const state = createMemoryState();
+    await record(state, { browserSso: { ssoOrganizationId: 'sso-org-1' } });
+    mockResolveSsoAuthorityForDomain.mockResolvedValueOnce({
+      status: 'required',
+      domain: 'example.com',
+      sourceOrganizationId: 'sso-org-1',
+      workosOrganizationId: null,
+    });
+
+    await expect(
+      assertAuthorized(state, {
+        ownerOrganizationId: null,
+        user: {
+          web_session_pepper: 'web-pepper',
+          api_token_pepper: 'api-pepper',
+          google_user_email: 'user@example.com',
+        },
+      })
+    ).resolves.toMatchObject({ userId: USER_ID });
+    expect(mockResolveEffectiveOrganizationSsoPolicy).not.toHaveBeenCalled();
+    expect(mockResolveSsoAuthorityForDomain).toHaveBeenCalledWith('example.com');
+  });
+
+  test('rejects a personal link that no longer satisfies the account domain policy', async () => {
     const state = createMemoryState();
     await record(state, { browserSso: {} });
-
-    await expect(assertAuthorized(state, { ownerOrganizationId: null })).resolves.toMatchObject({
-      userId: USER_ID,
+    mockResolveSsoAuthorityForDomain.mockResolvedValueOnce({
+      status: 'required',
+      domain: 'example.com',
+      sourceOrganizationId: 'sso-org-1',
+      workosOrganizationId: null,
     });
-    expect(mockResolveEffectiveOrganizationSsoPolicy).not.toHaveBeenCalled();
+
+    await expect(
+      assertAuthorized(state, {
+        ownerOrganizationId: null,
+        user: {
+          web_session_pepper: 'web-pepper',
+          api_token_pepper: 'api-pepper',
+          google_user_email: 'user@example.com',
+        },
+      })
+    ).rejects.toBeInstanceOf(LinearBotLinkReconnectRequired);
+    expect(state.values.size).toBe(0);
+  });
+
+  test('fails closed when the personal account domain policy cannot be read', async () => {
+    const state = createMemoryState();
+    await record(state, { browserSso: {} });
+    mockResolveSsoAuthorityForDomain.mockRejectedValueOnce(new Error('db down'));
+
+    await expect(
+      assertAuthorized(state, {
+        ownerOrganizationId: null,
+        user: {
+          web_session_pepper: 'web-pepper',
+          api_token_pepper: 'api-pepper',
+          google_user_email: 'user@example.com',
+        },
+      })
+    ).rejects.toBeInstanceOf(LinearBotLinkAuthorizationUnavailableError);
+    expect(state.values.size).toBe(1);
+  });
+
+  test('leaves exempt consumer domains outside the personal account domain policy', async () => {
+    const state = createMemoryState();
+    await record(state, { browserSso: {} });
+    mockIsGmailDomain.mockReturnValueOnce(true);
+
+    await expect(
+      assertAuthorized(state, {
+        ownerOrganizationId: null,
+        user: {
+          web_session_pepper: 'web-pepper',
+          api_token_pepper: 'api-pepper',
+          google_user_email: 'user@consumer.example.test',
+        },
+      })
+    ).resolves.toMatchObject({ userId: USER_ID });
+    expect(mockIsGmailDomain).toHaveBeenCalledWith('consumer.example.test');
+    expect(mockResolveSsoAuthorityForDomain).not.toHaveBeenCalled();
   });
 });

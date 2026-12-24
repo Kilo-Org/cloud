@@ -306,7 +306,7 @@ describe('microdollar usage partitions', () => {
     return { execute, transaction, tx };
   }
 
-  test('attaches new UTC months with the bootstrap vacuum settings, inherited indexes, and standalone organization index', async () => {
+  test('attaches new UTC months with the bootstrap vacuum settings and only inherited indexes', async () => {
     const rollback = new Error('rollback future partitions');
     await expect(
       db.transaction(async tx => {
@@ -325,10 +325,9 @@ describe('microdollar usage partitions', () => {
            WHERE i.indrelid = child.oid AND i.indisvalid) AS attached_indexes,
           (SELECT count(*)::int FROM pg_index i WHERE i.indrelid = child.oid) AS total_indexes,
           (SELECT pg_get_indexdef(i.indexrelid) FROM pg_index i
-           JOIN pg_class c ON c.oid = i.indexrelid
-           WHERE i.indrelid = child.oid AND i.indisvalid AND i.indisready AND i.indislive
-             AND NOT c.relispartition
-             AND c.relname = child.relname::text || '_org_numeric_created_at_idx')
+           JOIN pg_inherits h ON h.inhrelid = i.indexrelid
+           WHERE i.indrelid = child.oid AND i.indisvalid
+             AND h.inhparent = 'public."IDX_microdollar_usage_v2_org_numeric_created_at"'::regclass)
            AS organization_index
         FROM pg_inherits p JOIN pg_class child ON child.oid = p.inhrelid
         CROSS JOIN pg_class bootstrap
@@ -343,7 +342,7 @@ describe('microdollar usage partitions', () => {
           expect(row).toMatchObject({
             relname,
             tuned: true,
-            attached_indexes: 4,
+            attached_indexes: 5,
             total_indexes: 5,
           });
           expect(row.organization_index).toContain(

@@ -268,6 +268,7 @@ describe('KFactory task messages with real PostgreSQL', () => {
        order by indexname`
     );
     expect(indexes.rows.map(row => row.indexname)).toEqual([
+      'factory_messages_body_content_idx',
       'factory_messages_owner_task_cursor_idx',
       'factory_messages_sequence_unique',
       'factory_messages_task_identity_unique',
@@ -284,6 +285,15 @@ describe('KFactory task messages with real PostgreSQL', () => {
     );
     const block = docs.match(/```sql\n([\s\S]*?)```/);
     if (!block?.[1]) throw new Error('KFactory messages grant SQL block is missing');
+    const { store: grantStore } = memoryStore();
+    const grantOwnerId = `message-owner-${randomUUID()}`;
+    const { task: grantTask } = await createTask(db, grantStore, grantOwnerId, ['A']);
+    const grantContent = await client!.query<{ id: string }>(
+      'select id from factory.content_versions where owner_id = $1 limit 1',
+      [grantOwnerId]
+    );
+    const grantContentId = grantContent.rows[0]?.id;
+    if (!grantContentId) throw new Error('Expected staged task content for grant test');
     const role = `kfactory_messages_app_test_${randomUUID().replaceAll('-', '')}`;
     const statements = block[1]
       .split(';')
@@ -297,6 +307,17 @@ describe('KFactory task messages with real PostgreSQL', () => {
       await client!.query(`set role ${role}`);
       try {
         await client!.query('select id from factory.messages limit 1');
+        const insertResult = await client!.query(
+          `insert into factory.messages
+            (id, owner_id, task_id, kind, actor_kind, actor_id, thread_id, body_content_id)
+           values ($1, $2, $3, 'update', 'user', $2, $1, $4)`,
+          [randomUUID(), grantOwnerId, grantTask.id, grantContentId]
+        );
+        expect(insertResult.rowCount).toBe(1);
+        const sequenceState = await client!.query<{ is_called: boolean }>(
+          'select is_called from factory.messages_sequence_seq'
+        );
+        expect(sequenceState.rows[0]?.is_called).toBe(true);
         await expect(client!.query('update factory.messages set kind = kind')).rejects.toThrow(
           /permission denied/
         );
@@ -828,6 +849,18 @@ describe('KFactory task messages with real PostgreSQL', () => {
       createKFactoryMessageInputSchema.safeParse({
         kind: 'update',
         body: 'x'.repeat(100_001),
+      }).success
+    ).toBe(false);
+    expect(
+      createKFactoryMessageInputSchema.safeParse({
+        kind: 'update',
+        body: '😀'.repeat(100_000),
+      }).success
+    ).toBe(true);
+    expect(
+      createKFactoryMessageInputSchema.safeParse({
+        kind: 'update',
+        body: '😀'.repeat(100_001),
       }).success
     ).toBe(false);
     expect(

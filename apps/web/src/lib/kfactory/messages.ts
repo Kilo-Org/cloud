@@ -15,8 +15,7 @@ import {
   type KFactoryIdempotentWriteResult,
 } from './idempotency';
 import { appendKFactoryJournalEntry } from './journal';
-import { documentRevisions, documents, taskRevisionUnits, tasks } from './schema';
-import { kfactoryMessages } from './messages-schema';
+import { documentRevisions, documents, kfactoryMessages, taskRevisionUnits, tasks } from './schema';
 
 export const MAX_KFACTORY_MESSAGE_REQUEST_BYTES = 1024 * 1024;
 export const MAX_KFACTORY_MESSAGE_BODY_CHARS = 100_000;
@@ -62,7 +61,10 @@ export const kfactoryMessageUnitIdSchema = z
 const messageBodySchema = z
   .string()
   .min(1)
-  .max(MAX_KFACTORY_MESSAGE_BODY_CHARS)
+  .refine(
+    value => [...value].length <= MAX_KFACTORY_MESSAGE_BODY_CHARS,
+    'Message bodies exceed the maximum Unicode character count'
+  )
   .refine(isSupportedMessageBody, 'Message bodies must be UTF-8 text without NUL bytes');
 
 export const createKFactoryMessageInputSchema = z

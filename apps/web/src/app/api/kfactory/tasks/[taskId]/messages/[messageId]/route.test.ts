@@ -4,7 +4,7 @@ const mockGetKFactoryMessageForOwner = jest.fn();
 jest.mock('@/lib/kfactory/api-access', () => ({
   admitKFactoryApiRequest: (...args: unknown[]) => mockAdmitKFactoryApiRequest(...args),
 }));
-jest.mock('@/lib/kfactory/messages-runtime', () => ({
+jest.mock('@/lib/kfactory/runtime', () => ({
   getKFactoryMessageForOwner: (...args: unknown[]) => mockGetKFactoryMessageForOwner(...args),
 }));
 

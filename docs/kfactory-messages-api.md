@@ -7,7 +7,7 @@ A message is informational only. Posting an `update`, `question`, `reply`, `bloc
 ## Authentication and transport
 
 - Use the normal owner-scoped personal admission: browser sessions or personal device-session bearer tokens that pass the current `can_access_factory` permission check. Identity is derived from authentication only; never send `actor`, `ownerId`, `userId`, `status`, `accepted`, `hold` or `authorize` fields.
-- Every response is JSON with `Cache-Control: private, no-store`, `Content-Type: application/json` and `X-Content-Type-Options: nosniff`.
+- Message JSON responses use `Cache-Control: private, no-store`, `Content-Type: application/json` and `X-Content-Type-Options: nosniff`. `HEAD` returns `405` with an `Allow` header, and admission or authentication refusals can be non-JSON empty responses. An applied `POST` create returns `201`; an idempotent replay returns `200`.
 - Personal bearer writes are allowed without browser origin headers. Browser-credential writes must come from an allowed app origin and use `Content-Type: application/json`; cross-origin browser writes return `403 cross_origin_request` and other media types return `415 unsupported_media_type`.
 - `POST` requires a non-empty ASCII `Idempotency-Key` header (1-200 visible characters). Replaying the same key and normalized payload returns the original summary with status `200`; reusing the key with a different payload returns `409 idempotency_conflict`.
 
@@ -28,7 +28,7 @@ A message is informational only. Posting an `update`, `question`, `reply`, `bloc
 Required body fields:
 
 - `kind`: `update`, `question`, `reply`, `blocker` or `result`.
-- `body`: 1-100,000 UTF-8 characters without NUL bytes. Body text is stored only in private versioned content storage and returned only by the single-message read endpoint.
+- `body`: 1-100,000 Unicode characters (code points) without NUL bytes. Body text is stored only in private versioned content storage and returned only by the single-message read endpoint.
 
 Optional fields:
 
@@ -92,7 +92,7 @@ The response is `{ "messages": [...], "nextCursor": "..." | null }` in stable cr
 | Limit | Value |
 |:---|:---|
 | Request JSON body | 1 MiB (larger returns `413 payload_too_large`) |
-| Message body | 1-100,000 UTF-8 characters, no NUL bytes |
+| Message body | 1-100,000 Unicode characters (code points), no NUL bytes |
 | Unit id | 1-100 characters, `^[A-Za-z0-9][A-Za-z0-9._-]*$` |
 | List limit | 1-100, default 20 |
 | Idempotency key | 1-200 visible ASCII characters |
@@ -125,6 +125,7 @@ The additive migration `apps/web/src/lib/kfactory/migrations/0008_task_messages_
 
 ```sql
 GRANT SELECT, INSERT ON factory.messages TO factory_app;
+GRANT USAGE, SELECT ON SEQUENCE factory.messages_sequence_seq TO factory_app;
 ```
 
-The runtime role must not receive `UPDATE`, `DELETE`, `TRUNCATE` or ownership on `factory.messages`; messages and their journal attribution are append-only.
+The sequence grant is required so `INSERT` can allocate the stable creation sequence; the runtime role must not receive `UPDATE`, `DELETE`, `TRUNCATE` or ownership on `factory.messages`. Messages and their journal attribution are append-only.

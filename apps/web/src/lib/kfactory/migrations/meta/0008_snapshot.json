@@ -1,409 +1,9 @@
 {
-  "id": "4906448b-7e65-4356-ad65-a3825cfdc8fd",
+  "id": "561f613e-51cf-44ea-b692-34580b6d9700",
   "prevId": "da0a6d6b-d21f-4a4c-9e25-ad636ec4b6df",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
-    "factory.messages": {
-      "name": "messages",
-      "schema": "factory",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "sequence": {
-          "name": "sequence",
-          "type": "bigserial",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "owner_id": {
-          "name": "owner_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "task_id": {
-          "name": "task_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "kind": {
-          "name": "kind",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "actor_kind": {
-          "name": "actor_kind",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "actor_id": {
-          "name": "actor_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "source_unit_id": {
-          "name": "source_unit_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "target_unit_id": {
-          "name": "target_unit_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "reply_to_message_id": {
-          "name": "reply_to_message_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "thread_id": {
-          "name": "thread_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "document_id": {
-          "name": "document_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "document_revision_id": {
-          "name": "document_revision_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "body_content_id": {
-          "name": "body_content_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "version": {
-          "name": "version",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 1
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {
-        "factory_messages_owner_task_cursor_idx": {
-          "name": "factory_messages_owner_task_cursor_idx",
-          "columns": [
-            {
-              "expression": "owner_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "task_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "sequence",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "factory_messages_task_thread_seq_idx": {
-          "name": "factory_messages_task_thread_seq_idx",
-          "columns": [
-            {
-              "expression": "task_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "thread_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "sequence",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "factory_messages_task_target_seq_idx": {
-          "name": "factory_messages_task_target_seq_idx",
-          "columns": [
-            {
-              "expression": "task_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "target_unit_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "sequence",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"factory\".\"messages\".\"target_unit_id\" is not null",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "factory_messages_task_source_seq_idx": {
-          "name": "factory_messages_task_source_seq_idx",
-          "columns": [
-            {
-              "expression": "task_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "source_unit_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "sequence",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"factory\".\"messages\".\"source_unit_id\" is not null",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "factory_messages_task_reply_seq_idx": {
-          "name": "factory_messages_task_reply_seq_idx",
-          "columns": [
-            {
-              "expression": "task_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "reply_to_message_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "sequence",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"factory\".\"messages\".\"reply_to_message_id\" is not null",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "factory_messages_task_fk": {
-          "name": "factory_messages_task_fk",
-          "tableFrom": "messages",
-          "tableTo": "tasks",
-          "schemaTo": "factory",
-          "columnsFrom": [
-            "task_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "factory_messages_thread_fk": {
-          "name": "factory_messages_thread_fk",
-          "tableFrom": "messages",
-          "tableTo": "messages",
-          "schemaTo": "factory",
-          "columnsFrom": [
-            "task_id",
-            "thread_id"
-          ],
-          "columnsTo": [
-            "task_id",
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "factory_messages_reply_fk": {
-          "name": "factory_messages_reply_fk",
-          "tableFrom": "messages",
-          "tableTo": "messages",
-          "schemaTo": "factory",
-          "columnsFrom": [
-            "task_id",
-            "reply_to_message_id"
-          ],
-          "columnsTo": [
-            "task_id",
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "factory_messages_document_fk": {
-          "name": "factory_messages_document_fk",
-          "tableFrom": "messages",
-          "tableTo": "documents",
-          "schemaTo": "factory",
-          "columnsFrom": [
-            "task_id",
-            "document_id"
-          ],
-          "columnsTo": [
-            "task_id",
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "factory_messages_document_revision_fk": {
-          "name": "factory_messages_document_revision_fk",
-          "tableFrom": "messages",
-          "tableTo": "document_revisions",
-          "schemaTo": "factory",
-          "columnsFrom": [
-            "document_id",
-            "document_revision_id"
-          ],
-          "columnsTo": [
-            "document_id",
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "factory_messages_body_content_fk": {
-          "name": "factory_messages_body_content_fk",
-          "tableFrom": "messages",
-          "tableTo": "content_versions",
-          "schemaTo": "factory",
-          "columnsFrom": [
-            "body_content_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "factory_messages_sequence_unique": {
-          "name": "factory_messages_sequence_unique",
-          "nullsNotDistinct": false,
-          "columns": [
-            "sequence"
-          ]
-        },
-        "factory_messages_task_identity_unique": {
-          "name": "factory_messages_task_identity_unique",
-          "nullsNotDistinct": false,
-          "columns": [
-            "task_id",
-            "id"
-          ]
-        }
-      },
-      "policies": {},
-      "checkConstraints": {
-        "factory_messages_owner": {
-          "name": "factory_messages_owner",
-          "value": "length(\"factory\".\"messages\".\"owner_id\") > 0"
-        },
-        "factory_messages_actor_id": {
-          "name": "factory_messages_actor_id",
-          "value": "length(\"factory\".\"messages\".\"actor_id\") > 0"
-        },
-        "factory_messages_actor_kind": {
-          "name": "factory_messages_actor_kind",
-          "value": "\"factory\".\"messages\".\"actor_kind\" in ('user', 'factory')"
-        },
-        "factory_messages_kind": {
-          "name": "factory_messages_kind",
-          "value": "\"factory\".\"messages\".\"kind\" in ('update', 'question', 'reply', 'blocker', 'result')"
-        },
-        "factory_messages_source_unit": {
-          "name": "factory_messages_source_unit",
-          "value": "\"factory\".\"messages\".\"source_unit_id\" is null or length(\"factory\".\"messages\".\"source_unit_id\") between 1 and 100"
-        },
-        "factory_messages_target_unit": {
-          "name": "factory_messages_target_unit",
-          "value": "\"factory\".\"messages\".\"target_unit_id\" is null or length(\"factory\".\"messages\".\"target_unit_id\") between 1 and 100"
-        },
-        "factory_messages_version": {
-          "name": "factory_messages_version",
-          "value": "\"factory\".\"messages\".\"version\" > 0"
-        },
-        "factory_messages_reply_kind": {
-          "name": "factory_messages_reply_kind",
-          "value": "(\"factory\".\"messages\".\"kind\" = 'reply' and \"factory\".\"messages\".\"reply_to_message_id\" is not null) or (\"factory\".\"messages\".\"kind\" <> 'reply' and \"factory\".\"messages\".\"reply_to_message_id\" is null)"
-        },
-        "factory_messages_thread_root": {
-          "name": "factory_messages_thread_root",
-          "value": "(\"factory\".\"messages\".\"reply_to_message_id\" is null and \"factory\".\"messages\".\"thread_id\" = \"factory\".\"messages\".\"id\") or (\"factory\".\"messages\".\"reply_to_message_id\" is not null)"
-        },
-        "factory_messages_document_pair": {
-          "name": "factory_messages_document_pair",
-          "value": "(\"factory\".\"messages\".\"document_id\" is null and \"factory\".\"messages\".\"document_revision_id\" is null) or (\"factory\".\"messages\".\"document_id\" is not null and \"factory\".\"messages\".\"document_revision_id\" is not null)"
-        }
-      },
-      "isRLSEnabled": false
-    },
     "factory.attempt_instructions": {
       "name": "attempt_instructions",
       "schema": "factory",
@@ -1518,6 +1118,145 @@
       },
       "isRLSEnabled": false
     },
+    "factory.idempotency_records": {
+      "name": "idempotency_records",
+      "schema": "factory",
+      "columns": {
+        "owner_id": {
+          "name": "owner_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "scope": {
+          "name": "scope",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "key": {
+          "name": "key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "request_hash": {
+          "name": "request_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "response": {
+          "name": "response",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {
+        "idempotency_records_owner_id_scope_key_pk": {
+          "name": "idempotency_records_owner_id_scope_key_pk",
+          "columns": [
+            "owner_id",
+            "scope",
+            "key"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "factory_idempotency_owner": {
+          "name": "factory_idempotency_owner",
+          "value": "length(\"factory\".\"idempotency_records\".\"owner_id\") > 0"
+        },
+        "factory_idempotency_scope": {
+          "name": "factory_idempotency_scope",
+          "value": "length(\"factory\".\"idempotency_records\".\"scope\") > 0"
+        },
+        "factory_idempotency_key": {
+          "name": "factory_idempotency_key",
+          "value": "length(\"factory\".\"idempotency_records\".\"key\") > 0"
+        },
+        "factory_idempotency_hash": {
+          "name": "factory_idempotency_hash",
+          "value": "length(\"factory\".\"idempotency_records\".\"request_hash\") = 64"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "factory.instruction_versions": {
+      "name": "instruction_versions",
+      "schema": "factory",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "owner_id": {
+          "name": "owner_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "object_key": {
+          "name": "object_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "state": {
+          "name": "state",
+          "type": "instruction_state",
+          "typeSchema": "factory",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'pending'"
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "instruction_versions_object_key_unique": {
+          "name": "instruction_versions_object_key_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "object_key"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "factory_instruction_key": {
+          "name": "factory_instruction_key",
+          "value": "\"factory\".\"instruction_versions\".\"object_key\" = 'instructions/' || \"factory\".\"instruction_versions\".\"id\"::text"
+        },
+        "factory_instruction_owner": {
+          "name": "factory_instruction_owner",
+          "value": "\"factory\".\"instruction_versions\".\"owner_id\" is null or length(\"factory\".\"instruction_versions\".\"owner_id\") > 0"
+        }
+      },
+      "isRLSEnabled": false
+    },
     "factory.access_grants": {
       "name": "access_grants",
       "schema": "factory",
@@ -1765,84 +1504,8 @@
       },
       "isRLSEnabled": false
     },
-    "factory.idempotency_records": {
-      "name": "idempotency_records",
-      "schema": "factory",
-      "columns": {
-        "owner_id": {
-          "name": "owner_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "scope": {
-          "name": "scope",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "key": {
-          "name": "key",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "request_hash": {
-          "name": "request_hash",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "response": {
-          "name": "response",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {
-        "idempotency_records_owner_id_scope_key_pk": {
-          "name": "idempotency_records_owner_id_scope_key_pk",
-          "columns": [
-            "owner_id",
-            "scope",
-            "key"
-          ]
-        }
-      },
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {
-        "factory_idempotency_owner": {
-          "name": "factory_idempotency_owner",
-          "value": "length(\"factory\".\"idempotency_records\".\"owner_id\") > 0"
-        },
-        "factory_idempotency_scope": {
-          "name": "factory_idempotency_scope",
-          "value": "length(\"factory\".\"idempotency_records\".\"scope\") > 0"
-        },
-        "factory_idempotency_key": {
-          "name": "factory_idempotency_key",
-          "value": "length(\"factory\".\"idempotency_records\".\"key\") > 0"
-        },
-        "factory_idempotency_hash": {
-          "name": "factory_idempotency_hash",
-          "value": "length(\"factory\".\"idempotency_records\".\"request_hash\") = 64"
-        }
-      },
-      "isRLSEnabled": false
-    },
-    "factory.instruction_versions": {
-      "name": "instruction_versions",
+    "factory.messages": {
+      "name": "messages",
       "schema": "factory",
       "columns": {
         "id": {
@@ -1851,25 +1514,90 @@
           "primaryKey": true,
           "notNull": true
         },
+        "sequence": {
+          "name": "sequence",
+          "type": "bigserial",
+          "primaryKey": false,
+          "notNull": true
+        },
         "owner_id": {
           "name": "owner_id",
           "type": "text",
           "primaryKey": false,
-          "notNull": false
+          "notNull": true
         },
-        "object_key": {
-          "name": "object_key",
+        "task_id": {
+          "name": "task_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "kind": {
+          "name": "kind",
           "type": "text",
           "primaryKey": false,
           "notNull": true
         },
-        "state": {
-          "name": "state",
-          "type": "instruction_state",
-          "typeSchema": "factory",
+        "actor_kind": {
+          "name": "actor_kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "actor_id": {
+          "name": "actor_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "source_unit_id": {
+          "name": "source_unit_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "target_unit_id": {
+          "name": "target_unit_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "reply_to_message_id": {
+          "name": "reply_to_message_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "thread_id": {
+          "name": "thread_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "document_id": {
+          "name": "document_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "document_revision_id": {
+          "name": "document_revision_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "body_content_id": {
+          "name": "body_content_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "version": {
+          "name": "version",
+          "type": "integer",
           "primaryKey": false,
           "notNull": true,
-          "default": "'pending'"
+          "default": 1
         },
         "created_at": {
           "name": "created_at",
@@ -1879,27 +1607,314 @@
           "default": "now()"
         }
       },
-      "indexes": {},
-      "foreignKeys": {},
+      "indexes": {
+        "factory_messages_owner_task_cursor_idx": {
+          "name": "factory_messages_owner_task_cursor_idx",
+          "columns": [
+            {
+              "expression": "owner_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "task_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "sequence",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "factory_messages_task_thread_seq_idx": {
+          "name": "factory_messages_task_thread_seq_idx",
+          "columns": [
+            {
+              "expression": "task_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "thread_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "sequence",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "factory_messages_task_target_seq_idx": {
+          "name": "factory_messages_task_target_seq_idx",
+          "columns": [
+            {
+              "expression": "task_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "target_unit_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "sequence",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"factory\".\"messages\".\"target_unit_id\" is not null",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "factory_messages_task_source_seq_idx": {
+          "name": "factory_messages_task_source_seq_idx",
+          "columns": [
+            {
+              "expression": "task_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "source_unit_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "sequence",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"factory\".\"messages\".\"source_unit_id\" is not null",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "factory_messages_task_reply_seq_idx": {
+          "name": "factory_messages_task_reply_seq_idx",
+          "columns": [
+            {
+              "expression": "task_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "reply_to_message_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "sequence",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"factory\".\"messages\".\"reply_to_message_id\" is not null",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "factory_messages_body_content_idx": {
+          "name": "factory_messages_body_content_idx",
+          "columns": [
+            {
+              "expression": "body_content_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "factory_messages_task_fk": {
+          "name": "factory_messages_task_fk",
+          "tableFrom": "messages",
+          "tableTo": "tasks",
+          "schemaTo": "factory",
+          "columnsFrom": [
+            "task_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "factory_messages_thread_fk": {
+          "name": "factory_messages_thread_fk",
+          "tableFrom": "messages",
+          "tableTo": "messages",
+          "schemaTo": "factory",
+          "columnsFrom": [
+            "task_id",
+            "thread_id"
+          ],
+          "columnsTo": [
+            "task_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "factory_messages_reply_fk": {
+          "name": "factory_messages_reply_fk",
+          "tableFrom": "messages",
+          "tableTo": "messages",
+          "schemaTo": "factory",
+          "columnsFrom": [
+            "task_id",
+            "reply_to_message_id"
+          ],
+          "columnsTo": [
+            "task_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "factory_messages_document_fk": {
+          "name": "factory_messages_document_fk",
+          "tableFrom": "messages",
+          "tableTo": "documents",
+          "schemaTo": "factory",
+          "columnsFrom": [
+            "task_id",
+            "document_id"
+          ],
+          "columnsTo": [
+            "task_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "factory_messages_document_revision_fk": {
+          "name": "factory_messages_document_revision_fk",
+          "tableFrom": "messages",
+          "tableTo": "document_revisions",
+          "schemaTo": "factory",
+          "columnsFrom": [
+            "document_id",
+            "document_revision_id"
+          ],
+          "columnsTo": [
+            "document_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "factory_messages_body_content_fk": {
+          "name": "factory_messages_body_content_fk",
+          "tableFrom": "messages",
+          "tableTo": "content_versions",
+          "schemaTo": "factory",
+          "columnsFrom": [
+            "body_content_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
-        "instruction_versions_object_key_unique": {
-          "name": "instruction_versions_object_key_unique",
+        "factory_messages_sequence_unique": {
+          "name": "factory_messages_sequence_unique",
           "nullsNotDistinct": false,
           "columns": [
-            "object_key"
+            "sequence"
+          ]
+        },
+        "factory_messages_task_identity_unique": {
+          "name": "factory_messages_task_identity_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "task_id",
+            "id"
           ]
         }
       },
       "policies": {},
       "checkConstraints": {
-        "factory_instruction_key": {
-          "name": "factory_instruction_key",
-          "value": "\"factory\".\"instruction_versions\".\"object_key\" = 'instructions/' || \"factory\".\"instruction_versions\".\"id\"::text"
+        "factory_messages_owner": {
+          "name": "factory_messages_owner",
+          "value": "length(\"factory\".\"messages\".\"owner_id\") > 0"
         },
-        "factory_instruction_owner": {
-          "name": "factory_instruction_owner",
-          "value": "\"factory\".\"instruction_versions\".\"owner_id\" is null or length(\"factory\".\"instruction_versions\".\"owner_id\") > 0"
+        "factory_messages_actor_id": {
+          "name": "factory_messages_actor_id",
+          "value": "length(\"factory\".\"messages\".\"actor_id\") > 0"
+        },
+        "factory_messages_actor_kind": {
+          "name": "factory_messages_actor_kind",
+          "value": "\"factory\".\"messages\".\"actor_kind\" in ('user', 'factory')"
+        },
+        "factory_messages_kind": {
+          "name": "factory_messages_kind",
+          "value": "\"factory\".\"messages\".\"kind\" in ('update', 'question', 'reply', 'blocker', 'result')"
+        },
+        "factory_messages_source_unit": {
+          "name": "factory_messages_source_unit",
+          "value": "\"factory\".\"messages\".\"source_unit_id\" is null or length(\"factory\".\"messages\".\"source_unit_id\") between 1 and 100"
+        },
+        "factory_messages_target_unit": {
+          "name": "factory_messages_target_unit",
+          "value": "\"factory\".\"messages\".\"target_unit_id\" is null or length(\"factory\".\"messages\".\"target_unit_id\") between 1 and 100"
+        },
+        "factory_messages_version": {
+          "name": "factory_messages_version",
+          "value": "\"factory\".\"messages\".\"version\" > 0"
+        },
+        "factory_messages_reply_kind": {
+          "name": "factory_messages_reply_kind",
+          "value": "(\"factory\".\"messages\".\"kind\" = 'reply' and \"factory\".\"messages\".\"reply_to_message_id\" is not null) or (\"factory\".\"messages\".\"kind\" <> 'reply' and \"factory\".\"messages\".\"reply_to_message_id\" is null)"
+        },
+        "factory_messages_thread_root": {
+          "name": "factory_messages_thread_root",
+          "value": "(\"factory\".\"messages\".\"reply_to_message_id\" is null and \"factory\".\"messages\".\"thread_id\" = \"factory\".\"messages\".\"id\") or (\"factory\".\"messages\".\"reply_to_message_id\" is not null)"
+        },
+        "factory_messages_document_pair": {
+          "name": "factory_messages_document_pair",
+          "value": "(\"factory\".\"messages\".\"document_id\" is null and \"factory\".\"messages\".\"document_revision_id\" is null) or (\"factory\".\"messages\".\"document_id\" is not null and \"factory\".\"messages\".\"document_revision_id\" is not null)"
         }
       },
       "isRLSEnabled": false
@@ -2714,13 +2729,6 @@
         "abandoned"
       ]
     },
-    "factory.role": {
-      "name": "role",
-      "schema": "factory",
-      "values": [
-        "factory_user"
-      ]
-    },
     "factory.instruction_state": {
       "name": "instruction_state",
       "schema": "factory",
@@ -2728,6 +2736,13 @@
         "pending",
         "ready",
         "abandoned"
+      ]
+    },
+    "factory.role": {
+      "name": "role",
+      "schema": "factory",
+      "values": [
+        "factory_user"
       ]
     },
     "factory.profile_binding_status": {

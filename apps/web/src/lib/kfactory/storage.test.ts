@@ -5566,6 +5566,7 @@ describe('KFactory storage with real PostgreSQL', () => {
       }
     } finally {
       await client!.query(`REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA factory FROM ${role}`);
+      await client!.query(`REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA factory FROM ${role}`);
       await client!.query(`REVOKE ALL PRIVILEGES ON SCHEMA factory FROM ${role}`);
       await client!.query(`DROP ROLE ${role}`);
     }

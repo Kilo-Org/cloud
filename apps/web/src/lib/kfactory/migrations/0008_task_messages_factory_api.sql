@@ -39,4 +39,5 @@ CREATE INDEX "factory_messages_owner_task_cursor_idx" ON "factory"."messages" US
 CREATE INDEX "factory_messages_task_thread_seq_idx" ON "factory"."messages" USING btree ("task_id","thread_id","sequence");--> statement-breakpoint
 CREATE INDEX "factory_messages_task_target_seq_idx" ON "factory"."messages" USING btree ("task_id","target_unit_id","sequence") WHERE "factory"."messages"."target_unit_id" is not null;--> statement-breakpoint
 CREATE INDEX "factory_messages_task_source_seq_idx" ON "factory"."messages" USING btree ("task_id","source_unit_id","sequence") WHERE "factory"."messages"."source_unit_id" is not null;--> statement-breakpoint
-CREATE INDEX "factory_messages_task_reply_seq_idx" ON "factory"."messages" USING btree ("task_id","reply_to_message_id","sequence") WHERE "factory"."messages"."reply_to_message_id" is not null;
+CREATE INDEX "factory_messages_task_reply_seq_idx" ON "factory"."messages" USING btree ("task_id","reply_to_message_id","sequence") WHERE "factory"."messages"."reply_to_message_id" is not null;--> statement-breakpoint
+CREATE INDEX "factory_messages_body_content_idx" ON "factory"."messages" USING btree ("body_content_id");

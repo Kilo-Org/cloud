@@ -21,7 +21,7 @@ import {
 import {
   createKFactoryMessageForOwner,
   listKFactoryMessagesForOwner,
-} from '@/lib/kfactory/messages-runtime';
+} from '@/lib/kfactory/runtime';
 
 const TaskId = z.uuid();
 const ListLimit = z.coerce.number().int().min(1).max(MAX_KFACTORY_MESSAGE_LIST_LIMIT);

@@ -47,7 +47,8 @@ configuration's or task's version, current revision and `updated_at`. Task docum
 same split: `documents` may update only its version, current revision, retirement timestamp and
 `updated_at`, while `document_revisions` is append-only; the runtime role may not delete document
 rows or revisions. Task messages are append-only communication records: the runtime role may
-select and insert `messages` rows and may not update or delete them. Configuration workflow
+select and insert `messages` rows (including `USAGE, SELECT` on `factory.messages_sequence_seq`
+for its default creation sequence) and may not update or delete them. Configuration workflow
 defaults are stored in the nullable `configuration_revisions.workflow` JSONB column; the existing
 table-level `SELECT, INSERT` grant covers that column, and no new grant is required for the
 additive migration. Profile bindings and publications are separate mutable projection state: the
@@ -85,6 +86,7 @@ GRANT SELECT, INSERT ON factory.documents TO factory_app;
 GRANT UPDATE (version, current_revision_id, retired_at, updated_at) ON factory.documents TO factory_app;
 GRANT SELECT, INSERT ON factory.document_revisions TO factory_app;
 GRANT SELECT, INSERT ON factory.messages TO factory_app;
+GRANT USAGE, SELECT ON SEQUENCE factory.messages_sequence_seq TO factory_app;
 GRANT SELECT, INSERT, DELETE ON factory.configuration_profile_bindings TO factory_app;
 GRANT UPDATE (status, pending_profile_name, updated_at) ON factory.configuration_profile_bindings TO factory_app;
 GRANT SELECT, INSERT, DELETE ON factory.configuration_profile_managed_items TO factory_app;

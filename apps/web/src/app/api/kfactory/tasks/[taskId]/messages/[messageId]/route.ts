@@ -6,7 +6,7 @@ import {
   kfactoryJsonResponse,
 } from '@/lib/kfactory/http';
 import { kfactoryMessageSchema } from '@/lib/kfactory/messages';
-import { getKFactoryMessageForOwner } from '@/lib/kfactory/messages-runtime';
+import { getKFactoryMessageForOwner } from '@/lib/kfactory/runtime';
 
 const TaskId = z.uuid();
 const MessageId = z.uuid();

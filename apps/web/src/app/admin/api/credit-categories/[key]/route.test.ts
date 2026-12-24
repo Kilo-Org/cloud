@@ -169,6 +169,32 @@ describe('GET /admin/api/credit-categories/[key]', () => {
     }
   });
 
+  it('excludes orphaned transactions from out-of-range page totals', async () => {
+    await insertUserWithPaidCredits();
+
+    const baselineResponse = await GET(createRequest('?page=1&limit=10'), {
+      params: categoryParams,
+    });
+    expect(baselineResponse.status).toBe(200);
+    const baselineTotal = (await baselineResponse.json()).pagination.total;
+
+    await db.insert(credit_transactions).values({
+      kilo_user_id: `system-orphan-${crypto.randomUUID()}`,
+      credit_category: null,
+      amount_microdollars: 1_000_000,
+      is_free: false,
+    });
+
+    const response = await GET(createRequest('?page=10000&limit=10'), {
+      params: categoryParams,
+    });
+
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body.users).toEqual([]);
+    expect(body.pagination.total).toBe(baselineTotal);
+  });
+
   it('treats whitespace-only search as no search filter', async () => {
     const user = await insertUserWithPaidCredits();
 

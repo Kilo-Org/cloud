@@ -127,18 +127,12 @@ export async function GET(
     total = users[0].total_count;
   } else if (offset === 0) {
     total = 0;
-  } else if (search) {
+  } else {
     const [totalResult] = await db
       .select({ count: count() })
       .from(kilocode_users)
       .innerJoin(credit_transactions, eq(kilocode_users.id, credit_transactions.kilo_user_id))
       .where(completeFilter);
-    total = totalResult.count;
-  } else {
-    const [totalResult] = await db
-      .select({ count: count() })
-      .from(credit_transactions)
-      .where(creditCategoryFilter);
     total = totalResult.count;
   }
 

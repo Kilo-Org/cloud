@@ -4137,7 +4137,22 @@ export const BYOK_PRIVATE_PROVIDER_ID_PREFIX = 'private-';
 
 export type ByokPrivateProviderId = `${typeof BYOK_PRIVATE_PROVIDER_ID_PREFIX}${string}`;
 
-export const BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE = '[a-z0-9]{10}';
+function expandCharacterClass(characterClass: string): string {
+  return characterClass.replace(/(.)-(.)/g, (_match, start: string, end: string) => {
+    let expanded = '';
+    for (let code = start.charCodeAt(0); code <= end.charCodeAt(0); code++) {
+      expanded += String.fromCharCode(code);
+    }
+    return expanded;
+  });
+}
+
+export const BYOK_PRIVATE_PROVIDER_ID_SUFFIX_CHARACTER_CLASS = 'a-z0-9';
+export const BYOK_PRIVATE_PROVIDER_ID_SUFFIX_LENGTH = 10;
+export const BYOK_PRIVATE_PROVIDER_ID_SUFFIX_ALPHABET = expandCharacterClass(
+  BYOK_PRIVATE_PROVIDER_ID_SUFFIX_CHARACTER_CLASS
+);
+export const BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE = `[${BYOK_PRIVATE_PROVIDER_ID_SUFFIX_CHARACTER_CLASS}]{${BYOK_PRIVATE_PROVIDER_ID_SUFFIX_LENGTH}}`;
 const BYOK_PRIVATE_PROVIDER_ID_SUFFIX_PATTERN = new RegExp(
   `^${BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE}$`
 );

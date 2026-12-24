@@ -151,8 +151,8 @@ treat a bare entry as a wildcard.
 
 `disable_openrouter` and `data_region` govern Kilo-paid answer routes for
 enterprise organizations. BYOK, ChatGPT and Claude billing are exempt. Disabling
-OpenRouter also skips partners and lifts the Vercel opt-out list, but permits
-non-OpenRouter custom endpoints. A region implies OpenRouter off and admits only
+OpenRouter also lifts the Vercel opt-out list, but permits partners and other custom
+endpoints whose `base_url` is not on OpenRouter's registrable domain. A region implies OpenRouter off and admits only
 Kilo's Vercel route pinned to that region.
 
 The Auto classifier is a separate Kilo-paid request that sees the start of the prompt, and

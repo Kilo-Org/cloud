@@ -3559,7 +3559,7 @@ export const OpenRouterEndpoint = z.object({
    */
   vercel_inference_regions: z.array(OrganizationDataRegionSchema).optional().catch(undefined),
   /** Unavailable at this provider when an organization disables OpenRouter: only OpenRouter serves
-   * the model here, or a partner does. Older snapshots omit the flag. */
+   * the model here, or a custom LLM whose `base_url` is on OpenRouter's domain does. Older snapshots omit the flag. */
   openrouter_required: z.literal(true).optional().catch(undefined),
 });
 

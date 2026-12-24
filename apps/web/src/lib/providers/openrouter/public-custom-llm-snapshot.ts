@@ -8,6 +8,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import { formatPricePerToken } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing.constants';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
+import { getManagedGatewayFromUrl } from '@kilocode/web-shared/lib/ai-gateway/providers/organization-gateway-settings';
 import type { OpenRouterModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
 import { normalizePublicInferenceProvider } from '@/lib/public-inference-provider';
 
@@ -55,6 +56,9 @@ export async function buildPublicCustomLlmSnapshotModels(
               }
             : { prompt: '0', completion: '0' },
           data_policy: { noTraining, zdr: false },
+          ...(getManagedGatewayFromUrl(definition.base_url) === 'openrouter' && {
+            openrouter_required: true as const,
+          }),
         },
       };
       return [...new Set(definition.public.inference_providers)].map(slug => ({

@@ -551,10 +551,34 @@ describe('getProvider skips the partner', () => {
     ]);
   });
 
-  test('for an organization that disables OpenRouter', async () => {
-    await insertPartner();
-
+  test('for an organization that disables OpenRouter when the partner upstream is OpenRouter', async () => {
+    await insertPartner({ base_url: 'https://eu.openrouter.ai/api/v1' });
     await expectKiloRouteOnly({ openRouterDisabled: true }, 'openrouter-disabled');
+  });
+
+  test('for an organization with an inference region, whatever the partner upstream', async () => {
+    await insertPartner();
+    await expectKiloRouteOnly(
+      { openRouterDisabled: true, dataRegion: 'eu' },
+      'openrouter-disabled'
+    );
+  });
+
+  test('not for an organization that disables OpenRouter when the partner upstream is elsewhere', async () => {
+    await insertPartner();
+    const { result } = await routeAndRecord({ openRouterDisabled: true });
+    expect((await result.routes[0]()).provider.type).toBe('partner');
+  });
+
+  test('after a recent upstream error only while a gateway fallback can serve', async () => {
+    await insertPartner();
+    jest.mocked(hasRecentPartnerUpstreamError).mockResolvedValue(true);
+    const input = { openRouterDisabled: true, taskId: 'task-1' };
+    await expectKiloRouteOnly(input, 'recent-upstream-error');
+
+    jest.mocked(shouldRouteToVercel).mockResolvedValue(false);
+    const { result } = await routeAndRecord(input);
+    expect((await result.routes[0]()).provider.type).toBe('partner');
   });
 
   test.each<[string, OpenRouterProviderConfig]>([

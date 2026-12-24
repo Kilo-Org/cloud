@@ -113,10 +113,38 @@ test('lists the catalog model and its alias under an existing provider with the 
       is_free: false,
       pricing: { prompt: '0.000001000000', completion: '0.000002000000' },
       data_policy: { training: false, retainsPrompts: true },
-      openrouter_required: true,
     },
   });
 });
+
+test.each([
+  ['https://openrouter.ai/api/v1', true],
+  ['https://eu.openrouter.ai/api/v1', true],
+  ['https://notopenrouter.ai/v1', undefined],
+  ['https://upstream.example.com/v1', undefined],
+])(
+  'marks a partner and a public custom LLM at %s as requiring OpenRouter: %s',
+  async (base_url, required) => {
+    const providers = await render([
+      partner('acme-ai', { base_url }),
+      {
+        public_id: 'acme/public',
+        encrypted_api_key: null,
+        definition: publicCustomLlmDefinition(['acme-ai'], { base_url }),
+      },
+    ]);
+    const flags = providers
+      .get('acme-ai')
+      ?.models.map(model => [model.slug, model.endpoint?.openrouter_required]);
+    expect(new Map(flags as [string, boolean | undefined][])).toEqual(
+      new Map([
+        [id, required],
+        [alias, required],
+        ['acme/public', required],
+      ])
+    );
+  }
+);
 
 test('keeps the partner training policy under a provider that trains by default', async () => {
   const providers = await render([partner('trains', { may_train_on_prompts: false })]);

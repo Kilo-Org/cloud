@@ -32,6 +32,7 @@ import {
   healthReceipt,
   healthReceiptLine,
   integrityFindings,
+  isEphemeralStsDeployToken,
   isStale,
   ledgerEntries,
   routeInterceptsHostname,
@@ -1748,6 +1749,31 @@ test('health failure pages when no verified receipt holds', async () => {
 
 const TOKEN_ENV = { ...ENV, STS_WATCH_ALLOWED_TOKEN_IDS: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' };
 const futureExpiry = '2027-01-01T00:00:00Z';
+const ephemeralNotBefore = '2026-11-27T11:55:00Z';
+const ephemeralExpiry = '2026-11-27T12:55:00Z';
+const validCloudDeployPolicies = [
+  {
+    effect: 'allow',
+    permission_groups: [
+      { id: '7e79ec33834341f28dd431ab73884400', name: 'Individual Workers Editor' },
+    ],
+    resources: {
+      'com.cloudflare.api.account.e115e769bcdd4c3d66af59d3332cb394': {
+        'com.cloudflare.edge.worker.script.8c6033e858144f09ae5de7b12bab0b3c': '*',
+      },
+    },
+  },
+  {
+    effect: 'allow',
+    permission_groups: [
+      { id: '28f4b596e7d643029c524985477ae49a', name: 'Workers Routes Write' },
+      { id: 'c8fed203ed3043cba015a93ad1616f1f', name: 'Zone Read' },
+    ],
+    resources: {
+      'com.cloudflare.api.account.zone.9f7103cbcadbe93a052c120f231e8507': '*',
+    },
+  },
+];
 
 test('a route that can intercept sts.kilo-sts.dev is a finding, an unrelated route is not', () => {
   for (const pattern of [
@@ -1842,9 +1868,11 @@ test('an unallowlisted active account token pages; allowlisted and ephemeral STS
       { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', name: 'watch-token', status: 'active' },
       {
         id: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
-        name: 'sts-production-deploy-kilo-123-1',
+        name: 'sts-production-ci-deploy-cloud-123-1',
         status: 'active',
-        expires_on: futureExpiry,
+        not_before: ephemeralNotBefore,
+        expires_on: ephemeralExpiry,
+        policies: validCloudDeployPolicies,
       },
       { id: 'cccccccccccccccccccccccccccccccc', name: 'rogue-token', status: 'active' },
       { id: 'dddddddddddddddddddddddddddddddd', name: 'old-token', status: 'disabled' },
@@ -1854,6 +1882,166 @@ test('an unallowlisted active account token pages; allowlisted and ephemeral STS
   assert.equal(outputs.integrity, '1');
   assert.match(outputs.payload, /rogue-token/);
   assert.doesNotMatch(outputs.payload, /watch-token \(id/);
+  assert.doesNotMatch(outputs.payload, /sts-production-ci-deploy-cloud-123-1/);
+});
+
+test('attacker-named tokens posing as ephemeral STS deploy tokens still raise integrity findings', async () => {
+  const baseValid = {
+    id: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+    name: 'sts-production-ci-deploy-cloud-123-1',
+    status: 'active',
+    not_before: ephemeralNotBefore,
+    expires_on: ephemeralExpiry,
+    policies: validCloudDeployPolicies,
+  };
+  assert.equal(isEphemeralStsDeployToken(baseValid, NOW), true);
+
+  // Multi-script allowAllScripts workload (ci-deploy-bouncer) is valid within its 900s TTL.
+  assert.equal(
+    isEphemeralStsDeployToken(
+      {
+        id: '11111111111111111111111111111111',
+        name: 'sts-production-ci-deploy-bouncer-999-0',
+        status: 'active',
+        not_before: '2026-11-27T11:55:00Z',
+        expires_on: '2026-11-27T12:10:00Z',
+        policies: [
+          {
+            effect: 'allow',
+            permission_groups: [{ id: '7e79ec33834341f28dd431ab73884400' }],
+            resources: {
+              'com.cloudflare.api.account.e115e769bcdd4c3d66af59d3332cb394': {
+                'com.cloudflare.edge.worker.script.a542c210332645b7bad8e8424ef5cedb': '*',
+                'com.cloudflare.edge.worker.script.d844de0c3b4b4606bf2bc5ce8f3c381b': '*',
+              },
+            },
+          },
+        ],
+      },
+      NOW
+    ),
+    true
+  );
+
+  const spoofedCases = [
+    [
+      'unknown workload name',
+      {
+        ...baseValid,
+        id: 'e1000000000000000000000000000001',
+        name: 'sts-production-attacker-123-1',
+      },
+    ],
+    [
+      'retired sts-staging prefix',
+      {
+        ...baseValid,
+        id: 'e1000000000000000000000000000002',
+        name: 'sts-staging-ci-deploy-cloud-123-1',
+      },
+    ],
+    [
+      'missing runId/slot suffix',
+      {
+        ...baseValid,
+        id: 'e1000000000000000000000000000003',
+        name: 'sts-production-ci-deploy-cloud',
+      },
+    ],
+    [
+      'long expiry exceeding workload TTL',
+      { ...baseValid, id: 'e1000000000000000000000000000004', expires_on: futureExpiry },
+    ],
+    [
+      'missing not_before',
+      { ...baseValid, id: 'e1000000000000000000000000000005', not_before: undefined },
+    ],
+    [
+      'post-dated not_before in the future',
+      {
+        ...baseValid,
+        id: 'e1000000000000000000000000000006',
+        not_before: '2026-12-01T00:00:00Z',
+        expires_on: '2026-12-01T01:00:00Z',
+      },
+    ],
+    [
+      'missing policies',
+      { ...baseValid, id: 'e1000000000000000000000000000007', policies: undefined },
+    ],
+    [
+      'over-privileged account-wide Workers Scripts Write on script-tagged workload',
+      {
+        ...baseValid,
+        id: 'e1000000000000000000000000000008',
+        policies: [
+          {
+            effect: 'allow',
+            permission_groups: [{ id: 'e086da7e2179491d91ee5f35b3ca210a' }],
+            resources: { 'com.cloudflare.api.account.e115e769bcdd4c3d66af59d3332cb394': '*' },
+          },
+        ],
+      },
+    ],
+    [
+      'unauthorized STS script tag under ci-deploy-cloud',
+      {
+        ...baseValid,
+        id: 'e1000000000000000000000000000009',
+        policies: [
+          {
+            effect: 'allow',
+            permission_groups: [{ id: '7e79ec33834341f28dd431ab73884400' }],
+            resources: {
+              'com.cloudflare.api.account.e115e769bcdd4c3d66af59d3332cb394': {
+                'com.cloudflare.edge.worker.script.1c85818c62ee49379f27b2592db9330a': '*',
+              },
+            },
+          },
+        ],
+      },
+    ],
+    [
+      'unauthorized Account API Tokens Write permission group',
+      {
+        ...baseValid,
+        id: 'e1000000000000000000000000000010',
+        policies: [
+          {
+            effect: 'allow',
+            permission_groups: [{ id: '0cc3a61731504c89b99ec1be78b77aa0' }],
+            resources: { 'com.cloudflare.api.account.e115e769bcdd4c3d66af59d3332cb394': '*' },
+          },
+        ],
+      },
+    ],
+    [
+      'unauthorized zone resource',
+      {
+        ...baseValid,
+        id: 'e1000000000000000000000000000011',
+        policies: [
+          {
+            effect: 'allow',
+            permission_groups: [{ id: '28f4b596e7d643029c524985477ae49a' }],
+            resources: { 'com.cloudflare.api.account.zone.9015982a6cbafaed20fc9ed84b5fdaca': '*' },
+          },
+        ],
+      },
+    ],
+    [
+      'malformed expires_on fails closed instead of skipping',
+      { ...baseValid, id: 'e1000000000000000000000000000012', expires_on: 'not-a-timestamp' },
+    ],
+  ];
+
+  for (const [label, token] of spoofedCases) {
+    assert.equal(isEphemeralStsDeployToken(token, NOW), false, label);
+    const stub = stubFetch({ tokens: [token] });
+    const outputs = await watch({ env: TOKEN_ENV, fetch: stub.fetchImpl, now: NOW });
+    assert.equal(outputs.integrity, '1', `${label} must page`);
+    assert.match(outputs.payload, new RegExp(token.id), `${label} must name the token id`);
+  }
 });
 
 test('clean integrity state stays quiet, and the token check is off without an allowlist', async () => {

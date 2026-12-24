@@ -37,6 +37,9 @@ const KEY_PREFIX = 'ci-check-v1';
 // computation itself. A change here can move any check kind's result.
 const SHARED_ROOT_FILES = [
   '.nvmrc',
+  '.npmrc',
+  '.pnpmfile.cjs',
+  '.pnpmfile.mjs',
   'pnpm-lock.yaml',
   'package.json',
   'pnpm-workspace.yaml',

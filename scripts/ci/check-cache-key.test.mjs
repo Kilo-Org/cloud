@@ -631,7 +631,13 @@ test('batch workspaces reports the same key as one target at a time', t => {
 
 test('every required ROOT_FILES_BY_KIND entry exists in the live repository', () => {
   const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
-  const optional = new Set(['tsconfig.json', 'tsconfig.base.json']);
+  const optional = new Set([
+    'tsconfig.json',
+    'tsconfig.base.json',
+    '.npmrc',
+    '.pnpmfile.cjs',
+    '.pnpmfile.mjs',
+  ]);
   const entries = new Set(Object.values(ROOT_FILES_BY_KIND).flat());
   for (const entry of entries) {
     if (optional.has(entry)) continue;
@@ -695,4 +701,45 @@ test('storybook typecheck target hashes apps/storybook independently of web and 
     storybookAfterStory,
     'storybook key excludes dev'
   );
+});
+
+test('root pnpm configuration and hook files invalidate every check kind', t => {
+  const repo = createRepo(t);
+  seedFixture(repo);
+  repo.commit('initial');
+
+  const kinds = ['test', 'typecheck', 'lint', 'build'];
+  const baseline = Object.fromEntries(
+    kinds.map(kind => [kind, run(repo.root, argsFor('@t/b', kind)).key])
+  );
+
+  for (const [file, v1, v2] of [
+    ['.npmrc', 'shamefully-hoist=true\n', 'shamefully-hoist=false\n'],
+    [
+      '.pnpmfile.cjs',
+      'module.exports = { hooks: { readPackage(pkg) { return pkg; } } };\n',
+      'module.exports = { hooks: { readPackage(pkg) { pkg.dependencies = {}; return pkg; } } };\n',
+    ],
+    [
+      '.pnpmfile.mjs',
+      'export const hooks = { readPackage(pkg) { return pkg; } };\n',
+      'export const hooks = { readPackage(pkg) { pkg.dependencies = {}; return pkg; } };\n',
+    ],
+  ]) {
+    repo.write(file, v1);
+    repo.commit(`add ${file}`);
+    const afterAdd = {};
+    for (const kind of kinds) {
+      afterAdd[kind] = run(repo.root, argsFor('@t/b', kind)).key;
+      assert.notEqual(afterAdd[kind], baseline[kind], `adding ${file} invalidates ${kind}`);
+    }
+
+    repo.write(file, v2);
+    repo.commit(`edit ${file}`);
+    for (const kind of kinds) {
+      const afterEdit = run(repo.root, argsFor('@t/b', kind)).key;
+      assert.notEqual(afterEdit, afterAdd[kind], `editing ${file} invalidates ${kind}`);
+      baseline[kind] = afterEdit;
+    }
+  }
 });

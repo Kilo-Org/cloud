@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 
 import { SshBackupOutcome } from '@/components/ssh/backup-summary';
 import { type SshBackupPlan } from '@/lib/ssh/backup-merge';
-import { act, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
+import { act, type ReactTestInstance, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('react-native', () => ({ View: 'View' }));
@@ -17,7 +17,7 @@ function plan(): SshBackupPlan {
     hosts: [
       {
         id: 'incoming-host',
-        label: 'target',
+        label: 'target-host',
         hostname: 'target.test',
         port: 2222,
         username: 'test',
@@ -47,8 +47,8 @@ function plan(): SshBackupPlan {
     snippets: [
       {
         id: 'incoming-local-snippet',
-        label: 'local',
-        command: 'ls',
+        label: 'local-snippet-label',
+        command: 'local-command',
         appendNewline: true,
         hostId: 'incoming-host',
         sortOrder: 0,
@@ -57,8 +57,8 @@ function plan(): SshBackupPlan {
       },
       {
         id: 'incoming-global-snippet',
-        label: 'everywhere',
-        command: 'pwd',
+        label: 'global-snippet-label',
+        command: 'global-command',
         appendNewline: true,
         hostId: null,
         sortOrder: 0,
@@ -76,7 +76,7 @@ function plan(): SshBackupPlan {
         destinationHost: 'localhost',
         destinationPort: 80,
         autoStart: true,
-        label: 'web',
+        label: 'forward-label',
       },
     ],
   };
@@ -101,25 +101,37 @@ function renderOutcome() {
   return mounted;
 }
 
+function textContent(node: ReactTestInstance): string {
+  return node.children
+    .map(child => (typeof child === 'string' ? child : textContent(child)))
+    .join('');
+}
+
+function renderedTexts(renderer: ReactTestRenderer): string[] {
+  return renderer.root.findAllByType('Text').map(node => textContent(node));
+}
+
 it('previews the exact added known hosts, forwards and snippets before import', () => {
   const renderer = renderOutcome();
-  const rendered = JSON.stringify(renderer.toJSON());
-  for (const expected of [
+  expect(renderedTexts(renderer)).toEqual([
+    'ssh.backup.outcomeTitle',
+    'profiles.importConfigAdded',
+    '5',
+    'ssh.backup.toSkip',
+    '0',
     'ssh.knownHosts.title',
     'target.test:2222',
-    'ssh-ed25519',
     'SHA256:backup-fingerprint',
+    'ssh-ed25519',
     'ssh.forwards.title',
-    'web',
-    'ssh.forwards.localLine',
-    'ssh.forwards.autoStartShort',
+    'forward-label',
+    'target-host · ssh.forwards.localLine · ssh.forwards.autoStartShort',
     'ssh.backup.counts.snippets',
-    'local',
-    'everywhere',
+    'local-snippet-label',
+    'target-host',
+    'local-command',
+    'global-snippet-label',
     'ssh.snippets.everyHost',
-    'ls',
-    'pwd',
-  ]) {
-    expect(rendered).toContain(expected);
-  }
+    'global-command',
+  ]);
 });

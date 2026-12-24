@@ -82,27 +82,41 @@ export function planSshBackupMerge(incoming: SshBackup, existing: SshBackup): Ss
   };
   const addedHostIds = new Set(additions.hosts.map(host => host.id));
   const addedHostPatterns = new Set(
-    additions.hosts.map(host => hostPattern(host.hostname, host.port))
+    additions.hosts.map(host => hostPattern(host.hostname, host.port).toLowerCase())
   );
   const existingHostPatterns = new Set(
     existing.hosts.map(host => hostPattern(host.hostname, host.port).toLowerCase())
   );
+  const existingKnownHostPatterns = new Set(
+    existing.knownHosts.map(row => row.hostPattern.toLowerCase())
+  );
+  const rejectedKnownHostPatterns = new Set<string>();
+  const rejectKnownHost = (row: SshBackup['knownHosts'][number]) => {
+    const pattern = row.hostPattern.toLowerCase();
+    if (rejectedKnownHostPatterns.has(pattern)) {
+      return;
+    }
+    rejectedKnownHostPatterns.add(pattern);
+    conflicts.push({ collection: 'knownHosts', label: row.hostPattern });
+  };
   const forwardLabel = (row: SshBackup['forwards'][number]) =>
     row.label ?? `${row.bindHost}:${row.bindPort}`;
   additions.knownHosts = unique({
     collection: 'knownHosts',
     rows: incoming.knownHosts.filter(row => {
+      const pattern = row.hostPattern.toLowerCase();
       if (
-        !addedHostPatterns.has(row.hostPattern) ||
-        existingHostPatterns.has(row.hostPattern.toLowerCase())
+        !addedHostPatterns.has(pattern) ||
+        existingHostPatterns.has(pattern) ||
+        existingKnownHostPatterns.has(pattern)
       ) {
-        conflicts.push({ collection: 'knownHosts', label: row.hostPattern });
+        rejectKnownHost(row);
         return false;
       }
       return true;
     }),
     known: existing.knownHosts,
-    identity: row => row.hostPattern.toLowerCase(),
+    identity: row => JSON.stringify([row.hostPattern.toLowerCase(), row.keyAlgorithm]),
     label: row => row.hostPattern,
   });
   additions.snippets = unique({

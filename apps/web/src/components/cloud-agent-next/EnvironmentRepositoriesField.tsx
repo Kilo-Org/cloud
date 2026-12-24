@@ -141,14 +141,12 @@ function AddRepositoryPicker({
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>{children}</PopoverTrigger>
       <PopoverContent className="w-[320px] max-w-[calc(100vw-2rem)] p-0" align="end">
-        {open && (
-          <AddRepositoryPickerContent
-            organizationId={organizationId}
-            repositories={repositories}
-            onChange={onChange}
-            onClose={() => setOpen(false)}
-          />
-        )}
+        <AddRepositoryPickerContent
+          organizationId={organizationId}
+          repositories={repositories}
+          onChange={onChange}
+          onClose={() => setOpen(false)}
+        />
       </PopoverContent>
     </Popover>
   );

@@ -14,6 +14,7 @@ Object.assign(globalThis, { React });
 let mockChoices: EnvironmentRepositoryChoice[] = [];
 let mockChoicesLoading = false;
 let mockChoicesError = false;
+const mockPopoverContentWhileClosed = jest.fn((_children: ReactNode) => undefined);
 const mockUseEnvironmentRepositoryChoicesState = jest.fn((_organizationId: string | undefined) => ({
   choices: mockChoices,
   isLoading: mockChoicesLoading,
@@ -52,8 +53,14 @@ jest.mock('@/components/ui/popover', () => {
     });
   };
 
-  const PopoverContent = ({ children }: { children?: ReactNode }) =>
-    children ? react.createElement('div', { 'data-testid': 'popover-content' }, children) : null;
+  const PopoverContent = ({ children }: { children?: ReactNode }) => {
+    const context = react.useContext(PopoverContext);
+    if (!context.open) {
+      mockPopoverContentWhileClosed(children ?? null);
+      return null;
+    }
+    return react.createElement('div', { 'data-testid': 'popover-content' }, children);
+  };
 
   return { Popover, PopoverTrigger, PopoverContent };
 });
@@ -236,6 +243,7 @@ beforeEach(() => {
   mockChoicesLoading = false;
   mockChoicesError = false;
   mockUseEnvironmentRepositoryChoicesState.mockClear();
+  mockPopoverContentWhileClosed.mockClear();
 });
 
 afterEach(() => {
@@ -256,6 +264,10 @@ describe('AddRepositoryPicker', () => {
     expect(mockUseEnvironmentRepositoryChoicesState).not.toHaveBeenCalled();
     expect(mounted.container.querySelector('[data-testid="popover-content"]')).toBeNull();
     expect(findButton(mounted.container, 'group/tool')).toBeUndefined();
+    // Keep the picker as popover content while closed so Radix Presence can run the
+    // exit animation instead of emptying the popover shell on close.
+    expect(mockPopoverContentWhileClosed).toHaveBeenCalled();
+    expect(React.isValidElement(mockPopoverContentWhileClosed.mock.calls.at(-1)?.[0])).toBe(true);
 
     mounted.rerender(
       React.createElement(EnvironmentRepositoriesField, {
@@ -292,6 +304,9 @@ describe('AddRepositoryPicker', () => {
     click(gitlabButton);
     expect(onChange).toHaveBeenCalledWith([...repositories, gitlabChoiceRepository]);
     expect(mounted.container.querySelector('[data-testid="popover-content"]')).toBeNull();
+    // Closing after a selection still hands the picker to popover content for the
+    // exit animation rather than emptying the shell synchronously.
+    expect(React.isValidElement(mockPopoverContentWhileClosed.mock.calls.at(-1)?.[0])).toBe(true);
   });
 
   test('chips variant also waits for open before querying choices', () => {

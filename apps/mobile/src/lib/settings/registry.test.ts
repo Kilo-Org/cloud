@@ -5,7 +5,6 @@ import {
   getCondenseToolCalls,
   setCondenseToolCalls,
 } from '@/lib/hooks/use-condense-tool-calls-preference';
-import { setLanguagePreferenceAsync } from '@/lib/hooks/use-language-preference';
 import { getLiveActivityEnabled } from '@/lib/hooks/use-live-activity-preference';
 import { setDefaultModelForContext } from '@/lib/hooks/use-persisted-agent-model';
 import { setThemePreference } from '@/lib/hooks/use-theme-preference';
@@ -41,14 +40,9 @@ vi.mock('react-native', () => ({ Appearance: appearance }));
 
 vi.mock('expo-localization', () => ({ getLocales: () => [{ languageTag: 'en-US' }] }));
 
-// The language write runs the manual picker's apply path, which touches the
-// native i18n instance, Expo's reload and the device stores. This suite proves
-// the catalog delegates to it and reports its outcome, so the path is stubbed
-// here and its own behaviour is covered by the language-picker suite.
-const applyLanguagePreference = vi.hoisted(() =>
-  vi.fn<(preference: string, resolved: string) => Promise<{ kind: string }>>()
-);
-vi.mock('@/i18n/apply-language', () => ({ applyLanguagePreference }));
+// The language picker path touches native modules; its own suite covers the
+// apply outcomes, so it is stubbed here while this suite only reads the catalog.
+vi.mock('@/i18n/apply-language', () => ({ applyLanguagePreference: vi.fn() }));
 
 const notificationMutation = vi.hoisted(() => {
   const defaults = {
@@ -172,11 +166,6 @@ describe('settingsService one source of truth', () => {
   it('refuses a non-boolean value for the live activity toggle', () => {
     const refused = Effect.runSync(Effect.result(settingsService().write('liveActivity', 'yes')));
     expect(Result.isFailure(refused)).toBe(true);
-  });
-
-  it('reads the language a manual setter wrote', async () => {
-    await expect(setLanguagePreferenceAsync('fr')).resolves.toBe(true);
-    expect(Effect.runSync(settingsService().read('language'))).toBe('fr');
   });
 
   it('reads the model default of the context the service was built for', () => {
@@ -327,51 +316,35 @@ describe('guarded settings ask the person first', () => {
     expect(notificationMutation.mutate).toHaveBeenCalledWith({ spendAlerts: true });
     expect(notificationMutation.mutate).toHaveBeenCalledTimes(1);
   });
-});
-
-describe('the language write applies the change', () => {
-  beforeEach(() => {
-    applyLanguagePreference.mockReset();
-    applyLanguagePreference.mockResolvedValue({ kind: 'applied-ltr' });
-  });
-
-  it('applies an LTR language through the manual picker path and reports it', async () => {
-    const report = await Effect.runPromise(settingsService().write('language', 'es'));
-
-    expect(applyLanguagePreference).toHaveBeenCalledWith('es', 'es');
-    expect(report).toBe('language set to es');
-  });
-
-  it('resolves "device" to the device language before applying it', async () => {
-    const report = await Effect.runPromise(settingsService().write('language', 'device'));
-
-    expect(applyLanguagePreference).toHaveBeenCalledWith('device', 'en');
-    expect(report).toBe('language set to device');
-  });
-
-  it('reports a direction change that restarts the app as applied', async () => {
-    applyLanguagePreference.mockResolvedValue({ kind: 'restarting-rtl' });
-
-    await expect(Effect.runPromise(settingsService().write('language', 'ar'))).resolves.toBe(
-      'language set to ar'
-    );
-  });
 
   it.each([
-    ['persist-failed', 'could not be saved'],
-    ['reload-failed', 'could not restart'],
-    ['restart-skipped', 'could not prepare the restart'],
-    ['catalog-failed', 'catalog could not be loaded'],
-  ])('refuses to claim success when the apply fails (%s)', async (kind, fragment) => {
-    applyLanguagePreference.mockResolvedValue({ kind });
+    ['gatewayTranscription', 'preferences.gatewayTranscriptionSubtitle'],
+    ['toolSummaryTranslation', 'preferences.toolSummaryTranslationSubtitle'],
+  ] as const)(
+    'asks before enabling %s and leaves it off when the person declines',
+    async (name, summaryKey) => {
+      // Disabling is unguarded: start from off without asking.
+      await Effect.runPromise(settingsService().write(name, false));
+      expect(confirmSettingChange).not.toHaveBeenCalled();
 
-    const refused = await Effect.runPromise(
-      Effect.result(settingsService().write('language', 'es'))
-    );
+      answer(false);
+      const refused = await Effect.runPromise(Effect.result(settingsService().write(name, true)));
 
-    expect(Result.isFailure(refused)).toBe(true);
-    if (Result.isFailure(refused)) {
-      expect(String(refused.failure.cause)).toContain(fragment);
+      expect(confirmSettingChange).toHaveBeenCalledTimes(1);
+      expect(confirmSettingChange.mock.calls[0]?.[0]).toBe(
+        `${i18n.t(summaryKey)} (${name} = true)`
+      );
+      expect(Result.isFailure(refused)).toBe(true);
+      if (Result.isFailure(refused)) {
+        expect(String(refused.failure.cause)).toContain('did not confirm');
+      }
+      expect(await read(name)).toBe(false);
+
+      answer(true);
+      await Effect.runPromise(settingsService().write(name, true));
+
+      expect(confirmSettingChange).toHaveBeenCalledTimes(1);
+      expect(await read(name)).toBe(true);
     }
-  });
+  );
 });

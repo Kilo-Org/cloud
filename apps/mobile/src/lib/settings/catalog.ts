@@ -73,9 +73,10 @@ import { type AppSettingEntry } from './types';
  * second copy, so a manual change and an agent change are the same change.
  *
  * Some settings ask the person before one direction of the change: hiding the
- * balances and turning off the alert channels named in `guardedChangeSummary`.
- * The guarded direction shows the confirm dialog and writes nothing on Cancel;
- * the other direction writes at once.
+ * balances, enabling gateway transcription or tool-summary translation, and
+ * turning off the alert channels named in `guardedChangeSummary`. The guarded
+ * direction shows the confirm dialog and writes nothing on Cancel; the other
+ * direction writes at once.
  *
  * Excluded on purpose: biometric unlock (it needs a device-auth gesture an agent
  * cannot perform), feature flags (`__DEV__` only), and the account-lifecycle
@@ -90,8 +91,6 @@ type BooleanToggle = Readonly<{
   description: string;
   read: () => boolean;
   write: (next: boolean) => void;
-  /** The dialog body for a value that asks the person first. */
-  confirmWhen?: (value: boolean) => string | undefined;
 }>;
 
 const BOOLEAN_TOGGLES: readonly BooleanToggle[] = [
@@ -143,7 +142,6 @@ const BOOLEAN_TOGGLES: readonly BooleanToggle[] = [
     description: 'Hide credit balances on the profile screens and the organization hub.',
     read: getHideBalance,
     write: setHideBalance,
-    confirmWhen: value => guardedChangeSummary('hideBalance', value),
   },
   {
     name: 'gatewayTranscription',
@@ -164,7 +162,9 @@ const toggleEntries: readonly AppSettingEntry[] = BOOLEAN_TOGGLES.map(toggle => 
   description: toggle.description,
   kind: 'boolean',
   bind: () =>
-    booleanSetting(toggle.name, toggle.read, toggle.write, { confirmWhen: toggle.confirmWhen }),
+    booleanSetting(toggle.name, toggle.read, toggle.write, {
+      confirmWhen: value => guardedChangeSummary(toggle.name, value),
+    }),
 }));
 
 export const ENTRIES: readonly AppSettingEntry[] = [

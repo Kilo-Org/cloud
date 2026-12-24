@@ -12,7 +12,7 @@ import type { KiloPassSubscription } from '@/components/profile/kilo-pass/kiloPa
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
 type QueryOptions = {
-  fixture: 'state' | 'scheduled' | 'billing' | 'credits';
+  fixture: 'state' | 'billing' | 'credits';
   enabled?: boolean;
 };
 
@@ -47,7 +47,6 @@ jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
     kiloPass: {
       getState: { queryOptions: () => ({ fixture: 'state' }) },
-      getScheduledChange: { queryOptions: () => ({ fixture: 'scheduled' }) },
       getBillingHistory: { queryOptions: () => ({ fixture: 'billing' }) },
       getCreditHistory: { queryOptions: () => ({ fixture: 'credits' }) },
       cancelScheduledChange: { mutate: jest.fn() },
@@ -182,19 +181,17 @@ describe('KiloPassDetail', () => {
     [KiloPassPaymentProvider.AppStore, false],
     [KiloPassPaymentProvider.GooglePlay, false],
   ])(
-    'uses initialPaymentProvider=%s while state is loading (scheduled/billing enabled: %s)',
+    'uses initialPaymentProvider=%s while state is loading (billing enabled: %s)',
     (initialPaymentProvider, enabled) => {
       renderDetail(initialPaymentProvider);
 
-      expect(queryOptionsFor('scheduled').enabled).toBe(enabled);
       expect(queryOptionsFor('billing').enabled).toBe(enabled);
     }
   );
 
-  it('keeps scheduled-change and billing queries disabled when the provider is omitted while loading', () => {
+  it('keeps billing query disabled when the provider is omitted while loading', () => {
     renderDetail();
 
-    expect(queryOptionsFor('scheduled').enabled).toBe(false);
     expect(queryOptionsFor('billing').enabled).toBe(false);
   });
 
@@ -209,7 +206,6 @@ describe('KiloPassDetail', () => {
 
     renderDetail(KiloPassPaymentProvider.AppStore);
 
-    expect(queryOptionsFor('scheduled').enabled).toBe(true);
     expect(queryOptionsFor('billing').enabled).toBe(true);
   });
 
@@ -224,7 +220,6 @@ describe('KiloPassDetail', () => {
 
     renderDetail(KiloPassPaymentProvider.Stripe);
 
-    expect(queryOptionsFor('scheduled').enabled).toBe(false);
     expect(queryOptionsFor('billing').enabled).toBe(false);
   });
 });

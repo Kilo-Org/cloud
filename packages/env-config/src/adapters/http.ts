@@ -80,26 +80,41 @@ function isRetryableResponse(response: Response, method: string): boolean {
   return false;
 }
 
+function bodyTooLarge(response: Response): RemoteApiError {
+  return new RemoteApiError(
+    `Provider response exceeded ${String(MAX_JSON_BODY_BYTES)} bytes`,
+    response.status,
+    false
+  );
+}
+
 /** Reads a provider's JSON body, and stops the download when it exceeds the size limit. */
 export async function readJsonBody(response: Response): Promise<unknown> {
+  if (response.body === null) {
+    const whole = await response.text();
+    if (new TextEncoder().encode(whole).byteLength > MAX_JSON_BODY_BYTES) {
+      throw bodyTooLarge(response);
+    }
+    return JSON.parse(whole);
+  }
+  const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let text = '';
   let received = 0;
-  const reader = response.body?.getReader();
-  while (reader !== undefined) {
-    const chunk = await reader.read();
-    if (chunk.done) break;
-    const bytes = chunk.value instanceof Uint8Array ? chunk.value : new Uint8Array(chunk.value);
-    received += bytes.byteLength;
-    if (received > MAX_JSON_BODY_BYTES) {
-      await reader.cancel().catch(() => undefined);
-      throw new RemoteApiError(
-        `Provider response exceeded ${String(MAX_JSON_BODY_BYTES)} bytes`,
-        response.status,
-        false
-      );
+  try {
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      const bytes = chunk.value instanceof Uint8Array ? chunk.value : new Uint8Array(chunk.value);
+      received += bytes.byteLength;
+      if (received > MAX_JSON_BODY_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        throw bodyTooLarge(response);
+      }
+      text += decoder.decode(bytes, { stream: true });
     }
-    text += decoder.decode(bytes, { stream: true });
+  } finally {
+    reader.releaseLock();
   }
   return JSON.parse(text + decoder.decode());
 }

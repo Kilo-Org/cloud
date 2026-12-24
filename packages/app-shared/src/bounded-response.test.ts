@@ -34,6 +34,16 @@ describe('readBoundedResponseText', () => {
     expect(canceled).toBe(true);
   });
 
+  it('counts UTF-8 bytes when the runtime exposes no body stream', async () => {
+    const withoutStream = () => {
+      const response = new Response('€€');
+      Object.defineProperty(response, 'body', { value: null });
+      return response;
+    };
+    await expect(readBoundedResponseText(withoutStream(), 6)).resolves.toBe('€€');
+    await expect(readBoundedResponseText(withoutStream(), 5)).resolves.toBeNull();
+  });
+
   it('refuses a declared length above the limit without reading', async () => {
     const response = new Response('small', { headers: { 'content-length': '1000' } });
     await expect(readBoundedResponseText(response, 100)).resolves.toBeNull();

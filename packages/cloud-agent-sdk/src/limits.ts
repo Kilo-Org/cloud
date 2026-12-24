@@ -55,7 +55,10 @@ export const NATIVE_SYNC_ERROR_MAX_BYTES = 64 * 1024;
 /** Retained memory of the published live-event ring, in UTF-16 bytes of the raw frames. */
 export const NATIVE_SYNC_EVENT_RING_BYTES = 4 * 1024 * 1024;
 
-/** Commands whose status a native session keeps; the oldest settled one leaves first. */
+/**
+ * Commands whose status a native session keeps. Past this the oldest settled ones leave; a
+ * command still in flight never does.
+ */
 export const NATIVE_SYNC_TRACKED_COMMANDS = 256;
 
 /**

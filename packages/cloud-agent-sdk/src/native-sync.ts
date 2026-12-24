@@ -1160,8 +1160,11 @@ export class NativeSyncClient {
       }
       ring.push({ frame, bytes });
       ringBytes += bytes;
-      // The newest frame always stays: one frame is far smaller than the budget.
-      while (ring.length > EVENT_RING_LIMIT || ringBytes > NATIVE_SYNC_EVENT_RING_BYTES)
+      // The newest frame always stays, whatever its size.
+      while (
+        ring.length > 1 &&
+        (ring.length > EVENT_RING_LIMIT || ringBytes > NATIVE_SYNC_EVENT_RING_BYTES)
+      )
         ringBytes -= ring.shift()?.bytes ?? 0;
     };
     const publish = (patch: Partial<NativeSessionState>) => {
@@ -1177,20 +1180,22 @@ export class NativeSyncClient {
     const trackCommand = (commandID: string) => {
       trackedCommands.add(commandID);
       if (trackedCommands.size <= NATIVE_SYNC_TRACKED_COMMANDS) return;
-      let evicted: string | undefined;
-      for (const id of trackedCommands) {
-        evicted ??= id;
-        const status = state.commands[id];
-        if (status === undefined || status === 'queued') continue;
-        evicted = id;
-        break;
-      }
-      if (evicted === undefined) return;
-      trackedCommands.delete(evicted);
-      if (state.commands[evicted] === undefined) return;
+      // Only a settled command leaves: dropping one in flight would lose its outcome.
       const commands = { ...state.commands };
-      delete commands[evicted];
-      publish({ commands });
+      let evicted = false;
+      for (const id of trackedCommands) {
+        if (trackedCommands.size <= NATIVE_SYNC_TRACKED_COMMANDS) break;
+        const status = commands[id];
+        if (id === commandID || status === undefined || status === 'queued') continue;
+        trackedCommands.delete(id);
+        delete commands[id];
+        evicted = true;
+      }
+      if (evicted) publish({ commands });
+    };
+    /** A command whose request failed has no status to wait for, so it must not hold a place. */
+    const untrackFailedCommand = (commandID: string) => {
+      if (state.commands[commandID] === undefined) trackedCommands.delete(commandID);
     };
     /** An acknowledgement of another command says nothing about the one that was asked. */
     const readCommandAck = (value: unknown, commandID: string) => {
@@ -1722,19 +1727,24 @@ export class NativeSyncClient {
         throw new NativeSyncError('runner_offline');
       const commandID = cloudAgentSdkRuntime.randomUUID();
       trackCommand(commandID);
-      const result = readCommandAck(
-        await this.request(
-          `${path}/commands`,
-          {
-            method: 'POST',
-            body: JSON.stringify({ channel: 'commands', commandID, type, body, ...options }),
-          },
-          organizationID
-        ),
-        commandID
-      );
-      recordCommandStatus(result.commandID, result.status);
-      return result.commandID;
+      try {
+        const result = readCommandAck(
+          await this.request(
+            `${path}/commands`,
+            {
+              method: 'POST',
+              body: JSON.stringify({ channel: 'commands', commandID, type, body, ...options }),
+            },
+            organizationID
+          ),
+          commandID
+        );
+        recordCommandStatus(result.commandID, result.status);
+        return result.commandID;
+      } catch (error) {
+        untrackFailedCommand(commandID);
+        throw error;
+      }
     };
     const live = (type: string, body: Record<string, unknown> = {}) => {
       if (!identity?.runID)
@@ -1782,15 +1792,20 @@ export class NativeSyncClient {
       },
       getCommandStatus: async (commandID: string) => {
         trackCommand(commandID);
-        const result = readCommandAck(
-          await this.request(
-            `${path}/commands/${encodeURIComponent(commandID)}`,
-            undefined,
-            organizationID
-          ),
-          commandID
-        );
-        return recordCommandStatus(result.commandID, result.status);
+        try {
+          const result = readCommandAck(
+            await this.request(
+              `${path}/commands/${encodeURIComponent(commandID)}`,
+              undefined,
+              organizationID
+            ),
+            commandID
+          );
+          return recordCommandStatus(result.commandID, result.status);
+        } catch (error) {
+          untrackFailedCommand(commandID);
+          throw error;
+        }
       },
       requestRecovery: async () => {
         if (closed) return;

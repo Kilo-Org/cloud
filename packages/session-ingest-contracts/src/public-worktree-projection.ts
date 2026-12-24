@@ -34,6 +34,9 @@ const WORKTREE_MARKER_PATTERN = new RegExp(
 const WORKTREE_NAME_PATTERN = /worktree_/i;
 const NON_CANONICAL_SEPARATOR_PATTERN = /\/\.{0,2}\//;
 const PATH_TOKEN_PATTERN = /\/[^\s"'`<>]*/g;
+const ENCODED_PATH_PATTERN = /%2[ef]/i;
+// Ends at a URI delimiter too, so one query parameter is one token.
+const ENCODED_PATH_TOKEN_PATTERN = /(?:\/|%2F)[^\s"'`<>&?#]*/gi;
 
 /** Resolves `//`, `/./` and `/../` in one path. Leading slashes stay: they may end a URI scheme. */
 function canonicalPath(path: string): string {
@@ -231,13 +234,24 @@ function createTextProjector(
     if (text.length < minimumLength || !WORKTREE_NAME_PATTERN.test(text)) return text;
     let projected = WORKTREE_MARKER_PATTERN.test(text) ? replace(text) : text;
     if (projected.includes('%')) projected = replaceEncoded(projected);
-    if (!WORKTREE_NAME_PATTERN.test(projected) || !NON_CANONICAL_SEPARATOR_PATTERN.test(projected))
-      return projected;
-    return projected.replace(PATH_TOKEN_PATTERN, token => {
-      if (!WORKTREE_NAME_PATTERN.test(token)) return token;
-      const canonical = canonicalPath(token);
+    if (!WORKTREE_NAME_PATTERN.test(projected)) return projected;
+    if (NON_CANONICAL_SEPARATOR_PATTERN.test(projected)) {
+      projected = projected.replace(PATH_TOKEN_PATTERN, token => {
+        if (!WORKTREE_NAME_PATTERN.test(token)) return token;
+        const canonical = canonicalPath(token);
+        const replaced = replace(canonical);
+        return replaced === canonical ? token : replaced;
+      });
+    }
+    if (!ENCODED_PATH_PATTERN.test(projected)) return projected;
+    return projected.replace(ENCODED_PATH_TOKEN_PATTERN, token => {
+      if (!WORKTREE_NAME_PATTERN.test(token) || !ENCODED_PATH_PATTERN.test(token)) return token;
+      // Only separators and dots are decoded: they decide the path, and no other escape changes.
+      const canonical = canonicalPath(token.replace(/%2F/gi, '/').replace(/%2E/gi, '.'));
       const replaced = replace(canonical);
-      return replaced === canonical ? token : replaced;
+      if (replaced === canonical) return token;
+      // A token that mixes both spellings is a plain path, not one URI component.
+      return token.includes('/') ? replaced : replaced.replaceAll('/', '%2F');
     });
   };
 }

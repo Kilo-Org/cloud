@@ -280,6 +280,36 @@ describe('projectPrivateWorktreePaths', () => {
     ).toEqual({ text: `?path=${encodeURIComponent(`${publicDirectory}/file.txt`)}` });
   });
 
+  it.each([
+    ['a repeated separator', '%2F%2Fprivate%2F'],
+    ['a dot segment', '%2F.%2Fprivate%2F'],
+    ['a parent segment', '%2Fother%2F..%2Fprivate%2F'],
+    ['encoded dots', '%2Fother%2F%2E%2E%2Fprivate%2F'],
+    ['lower-case escapes', '%2fother%2f%2e%2e%2fprivate%2f'],
+  ])('projects a URI-encoded directory spelled with %s', (_name, spelled) => {
+    const encoded = encodeURIComponent(`${privateDirectory}/a b.txt`);
+    const text = `?path=${encoded.replace('%2Fprivate%2F', spelled)}&next=/x//y`;
+    expect(
+      projectPrivateWorktreePaths({ text }, [{ directory: privateDirectory }], publicDirectory)
+    ).toEqual({ text: `?path=${encodeURIComponent(`${publicDirectory}/a b.txt`)}&next=/x//y` });
+  });
+
+  it('projects a directory that mixes plain and URI-encoded separators', () => {
+    const text = `Read ${privateDirectory.replace('/private/', '%2F..%2Fworkspace/private%2F')}/a.ts`;
+    expect(
+      projectPrivateWorktreePaths({ text }, [{ directory: privateDirectory }], publicDirectory)
+    ).toEqual({ text: `Read ${publicDirectory}/a.ts` });
+  });
+
+  it('leaves another URI-encoded worktree unchanged', () => {
+    const value = {
+      text: `?path=%2Fworkspace%2F%2Fother%2Fworktrees%2Fworktree_${generatedUuid(9)}%2Fa.ts`,
+    };
+    expect(
+      projectPrivateWorktreePaths(value, [{ directory: privateDirectory }], publicDirectory)
+    ).toEqual(value);
+  });
+
   it('projects object keys in order and keeps every value when names collide', () => {
     const projected = projectPrivateWorktreePaths(
       {

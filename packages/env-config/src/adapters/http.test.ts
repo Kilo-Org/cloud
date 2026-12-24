@@ -15,6 +15,27 @@ describe('readJsonBody', () => {
     await expect(readJsonBody(new Response(body))).resolves.toEqual({ name: 'žao' });
   });
 
+  it('reads and bounds the text of a response without a body stream', async () => {
+    const withoutStream = (text: string) => {
+      const response = new Response(text);
+      Object.defineProperty(response, 'body', { value: null });
+      return response;
+    };
+    await expect(readJsonBody(withoutStream('{"name":"žao"}'))).resolves.toEqual({ name: 'žao' });
+    // Fewer than 32 Mi characters, but more than 32 MiB of UTF-8.
+    const oversized = JSON.stringify('€'.repeat(12 * 1024 * 1024));
+    await expect(readJsonBody(withoutStream(oversized))).rejects.toMatchObject({
+      name: 'RemoteApiError',
+      retryable: false,
+    });
+  });
+
+  it('releases the body after reading it', async () => {
+    const response = new Response('{}');
+    await readJsonBody(response);
+    expect(response.body?.locked).toBe(false);
+  });
+
   it('cancels a body that never ends', async () => {
     const cancel = vi.fn();
     const body = new ReadableStream<Uint8Array<ArrayBuffer>>({

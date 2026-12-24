@@ -498,19 +498,32 @@ test('ignores the status of commands this client never issued', async () => {
   connection.close();
 });
 
-test('keeps the newest command statuses once too many were issued', async () => {
+test('evicts only settled commands once too many were issued', async () => {
   const { client } = fixture();
   let state: NativeSessionState | undefined;
   const connection = client.connectSession('ses_a', value => {
     state = value;
   });
   await flush();
-  connectedSocket().frame('hello', hello());
+  const socket = connectedSocket();
+  socket.frame('hello', hello());
   await flush();
   const issued: string[] = [];
-  for (let index = 0; index < 260; index += 1)
-    issued.push(await connection.sendMessage('go', { queueIfOffline: true }));
-  expect(Object.keys(state?.commands ?? {})).toEqual(issued.slice(-256));
+  const issue = async (count: number) => {
+    for (let index = 0; index < count; index += 1)
+      issued.push(await connection.sendMessage('go', { queueIfOffline: true }));
+  };
+  await issue(258);
+  // Every command is still in flight, so none leaves, even past the limit.
+  expect(Object.keys(state?.commands ?? {})).toEqual(issued);
+
+  const settled = issued.slice(1, 5);
+  for (const commandID of settled)
+    socket.frame('command_status', { commandID, status: 'delivered' });
+  await flush();
+  await issue(1);
+  // 259 are tracked: the three oldest settled ones leave, and the unsettled first one stays.
+  expect(Object.keys(state?.commands ?? {})).toEqual([issued[0], ...issued.slice(4)]);
   connection.close();
 });
 
@@ -550,6 +563,24 @@ test('bounds the published live events by retained bytes', async () => {
   expect(state?.events.map(event => event.seq)).toEqual(
     Array.from({ length: 10 }, (_, index) => index + 22)
   );
+  connection.close();
+});
+
+test('refuses a live frame over the ring budget and keeps the events before it', async () => {
+  const { client } = fixture();
+  let state: NativeSessionState | undefined;
+  const connection = client.connectSession('ses_a', value => {
+    state = value;
+  });
+  await flush();
+  const socket = connectedSocket();
+  socket.frame('hello', hello(), 1);
+  await flush();
+  socket.frame('session.status', { padding: 'x' }, 2, 'events');
+  await flush();
+  socket.frame('session.status', { padding: 'x'.repeat(2 * 1024 * 1024) }, 3, 'events');
+  await flush();
+  expect(state?.events.map(event => event.seq)).toEqual([2]);
   connection.close();
 });
 

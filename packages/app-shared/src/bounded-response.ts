@@ -3,7 +3,7 @@
  * canceled as soon as the limit is known to be exceeded. A read failure rejects.
  *
  * A runtime that exposes no body stream has already buffered the reply, so there only the
- * length of the text can be checked.
+ * encoded size of the text can be checked.
  */
 export async function readBoundedResponseText(
   response: Response,
@@ -12,7 +12,7 @@ export async function readBoundedResponseText(
   const { body } = response;
   if (!body) {
     const text = await response.text();
-    return text.length > maxBytes ? null : text;
+    return new TextEncoder().encode(text).byteLength > maxBytes ? null : text;
   }
   if (Number(response.headers.get('content-length')) > maxBytes) {
     void body.cancel().catch(() => undefined);

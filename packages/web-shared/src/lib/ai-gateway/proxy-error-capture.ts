@@ -1,6 +1,6 @@
 import { after } from 'next/server';
 import { captureMessage } from '@sentry/nextjs';
-import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { errorExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 import { parseJson } from '@kilocode/web-shared/lib/ai-gateway/processUsage.shared';
 
@@ -151,6 +151,12 @@ export async function captureProxyError(params: {
         ...(organizationId && { organizationId }),
         ...describeRequestFields(request),
       };
+
+      const isErrorLevel = response.status >= 500 || trackInSentry;
+      if (!isErrorLevel) {
+        warnExceptInTest(errorMessage, extraErrorData);
+        return;
+      }
 
       // Only the length of the body and allowlisted error fields are logged or sent to
       // Sentry. An upstream body can echo the prompt or a credential.

@@ -14,6 +14,7 @@
  * endpoint is empty.
  */
 
+import { REQUEST_ID_HEADER } from '@kilocode/app-shared/app-version';
 import {
   type LatencyBatch,
   type LatencySample,
@@ -30,7 +31,7 @@ export {
 } from '@kilocode/app-shared/observability';
 
 /** Request header carrying the per-call id the server logs on its timing line. */
-export const LATENCY_REQUEST_ID_HEADER = 'x-kilo-request-id';
+export const LATENCY_REQUEST_ID_HEADER = REQUEST_ID_HEADER;
 
 /** Flush a batch this long after its first pending sample. */
 export const FLUSH_INTERVAL_MS = 5000;

@@ -17,10 +17,13 @@ export {
   APP_VERSION_PATTERN,
   KNOWN_PLATFORMS,
   MOBILE_CLIENT,
+  REQUEST_ID_HEADER,
+  REQUEST_ID_PATTERN,
   appPlatformForOs,
   isAppVersion,
   isKnownPlatform,
   isMobileClient,
+  isRequestId,
   type KnownPlatform,
 } from '@kilocode/app-shared/app-version';
 

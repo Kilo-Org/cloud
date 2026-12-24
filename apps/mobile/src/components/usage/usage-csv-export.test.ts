@@ -17,6 +17,7 @@ const fsState = vi.hoisted(() => ({
     delete: ReturnType<typeof vi.fn>;
   }[],
   failWrite: false,
+  failDelete: false,
 }));
 
 vi.mock('expo-file-system', () => {
@@ -32,7 +33,11 @@ vi.mock('expo-file-system', () => {
       }
       return Promise.resolve();
     });
-    delete = vi.fn(() => undefined);
+    delete = vi.fn(() => {
+      if (fsState.failDelete) {
+        throw new Error('delete failed');
+      }
+    });
 
     constructor(_directory: unknown, name: string) {
       this.uri = `file:///cache/${name}`;
@@ -89,6 +94,7 @@ const labelForDimensionValue = (_dimension: string, value: string) => value;
 beforeEach(() => {
   fsState.files = [];
   fsState.failWrite = false;
+  fsState.failDelete = false;
   shareState.shareLocalFile.mockReset();
   shareState.shareLocalFile.mockResolvedValue(undefined);
   tempState.registerTempFile.mockReset();
@@ -237,5 +243,40 @@ describe('exportUsageTableCsv', () => {
     ).rejects.toThrow('write failed');
     expect(fsState.files[0]?.delete).toHaveBeenCalledTimes(1);
     expect(shareState.shareLocalFile).not.toHaveBeenCalled();
+  });
+
+  it('still rethrows the share error when cleanup file deletion also throws', async () => {
+    shareState.shareLocalFile.mockRejectedValueOnce(new Error('share failed'));
+    fsState.failDelete = true;
+    await expect(
+      exportUsageTableCsv({
+        rows: ROWS,
+        groupBy: [],
+        granularity: 'day',
+        range: '7d',
+        filename: 'usage-share-cleanup-fail.csv',
+        labelForDimensionValue,
+      })
+    ).rejects.toThrow('share failed');
+    expect(fsState.files[0]?.delete).toHaveBeenCalledTimes(1);
+    expect(tempState.registerTempFile).not.toHaveBeenCalled();
+  });
+
+  it('still rethrows the write error when cleanup file deletion also throws', async () => {
+    fsState.failWrite = true;
+    fsState.failDelete = true;
+    await expect(
+      exportUsageTableCsv({
+        rows: ROWS,
+        groupBy: [],
+        granularity: 'day',
+        range: '7d',
+        filename: 'usage-write-cleanup-fail.csv',
+        labelForDimensionValue,
+      })
+    ).rejects.toThrow('write failed');
+    expect(fsState.files[0]?.delete).toHaveBeenCalledTimes(1);
+    expect(shareState.shareLocalFile).not.toHaveBeenCalled();
+    expect(tempState.registerTempFile).not.toHaveBeenCalled();
   });
 });

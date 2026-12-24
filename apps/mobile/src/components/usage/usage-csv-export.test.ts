@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import { type UsageTableRow } from '@/lib/hooks/use-usage-analytics';
 
@@ -106,6 +107,12 @@ function exportCsv(overrides: Partial<Parameters<typeof exportUsageTableCsv>[0]>
     labelForDimensionValue,
     ...overrides,
   });
+}
+
+async function expectCancelledAfterCleanup(filename: string): Promise<void> {
+  await expect(exportCsv({ filename })).resolves.toBe('cancelled');
+  expect(fsState.files[0]?.delete).toHaveBeenCalledTimes(1);
+  expect(tempState.registerTempFile).not.toHaveBeenCalled();
 }
 
 beforeEach(() => {
@@ -270,11 +277,7 @@ describe('exportUsageTableCsv', () => {
   it('suppresses cleanup delete errors and resolves cancelled when sharing is cancelled', async () => {
     shareState.shareLocalFile.mockResolvedValueOnce('cancelled');
     fsState.failDelete = true;
-    await expect(exportCsv({ filename: 'usage-cancel-delete-fail.csv' })).resolves.toBe(
-      'cancelled'
-    );
-    expect(fsState.files[0]?.delete).toHaveBeenCalledTimes(1);
-    expect(tempState.registerTempFile).not.toHaveBeenCalled();
+    await expectCancelledAfterCleanup('usage-cancel-delete-fail.csv');
   });
 
   it('suppresses delete errors and resolves cancelled on sign-out during write', async () => {
@@ -282,12 +285,33 @@ describe('exportUsageTableCsv', () => {
     fsState.onWrite = () => {
       setSignOutActive(true);
     };
-    await expect(exportCsv({ filename: 'usage-signout-write-delete-fail.csv' })).resolves.toBe(
-      'cancelled'
-    );
-    expect(fsState.files[0]?.delete).toHaveBeenCalledTimes(1);
+    await expectCancelledAfterCleanup('usage-signout-write-delete-fail.csv');
     expect(shareState.shareLocalFile).not.toHaveBeenCalled();
-    expect(tempState.registerTempFile).not.toHaveBeenCalled();
+  });
+
+  it('suppresses cleanup delete errors and resolves cancelled when a share failure coincides with sign-out', async () => {
+    fsState.failDelete = true;
+    shareState.shareLocalFile.mockImplementationOnce(() => {
+      setSignOutActive(true);
+      return Promise.reject(new Error('share failed'));
+    });
+    await expectCancelledAfterCleanup('usage-share-signout-delete-fail.csv');
+  });
+
+  it('suppresses delete errors and resolves cancelled when the auth epoch bumps during write', async () => {
+    fsState.failDelete = true;
+    fsState.onWrite = bumpAuthEpoch;
+    await expectCancelledAfterCleanup('usage-epoch-write.csv');
+    expect(shareState.shareLocalFile).not.toHaveBeenCalled();
+  });
+
+  it('suppresses delete errors and resolves cancelled when a share failure coincides with an auth epoch bump', async () => {
+    fsState.failDelete = true;
+    shareState.shareLocalFile.mockImplementationOnce(() => {
+      bumpAuthEpoch();
+      return Promise.reject(new Error('share failed'));
+    });
+    await expectCancelledAfterCleanup('usage-epoch-share.csv');
   });
 
   it('stops before writing when a sign-out is already pending', async () => {

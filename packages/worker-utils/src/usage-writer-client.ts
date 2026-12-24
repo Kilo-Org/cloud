@@ -1,14 +1,18 @@
 import {
   EnkryptUsageBatchWriteResponseSchema,
   EnkryptUsageWriteResponseSchema,
+  ExaUsageBatchWriteResponseSchema,
   ExaUsageWriteResponseSchema,
+  UsageRecordBatchResponseSchema,
   UsageRecordResponseSchema,
   USAGE_CLASS_LIMIT_HEADER,
   UsageWriterAdmissionRejectionSchema,
+  toUsageRecordBatchWireBody,
   toUsageRecordWireBody,
   type EnkryptUsageBatchWriteResponse,
   type EnkryptUsageWrite,
   type EnkryptUsageWriteResponse,
+  type ExaUsageBatchWriteResponse,
   type ExaUsageRecord,
   type ExaUsageWriteResponse,
   type UsageRecordRequest,
@@ -48,6 +52,10 @@ export type LlmUsageWriteOutcome =
   | AcknowledgedWrite<NonNullable<UsageRecordResponse['result']>>
   | UnavailableWrite;
 
+export type LlmUsageBatchWriteOutcome =
+  | WriteSettlement<UsageRecordResponse[], 'recorded' | 'duplicate'>
+  | UnavailableWrite;
+
 export type EnkryptUsageWriteOutcome =
   | AcknowledgedWrite<EnkryptUsageWriteResponse>
   | UnavailableWrite;
@@ -62,6 +70,10 @@ export type EnkryptUsageBatchWriteOutcome =
  */
 export type ExaUsageWriteOutcome =
   | WriteSettlement<ExaUsageWriteResponse, 'recorded' | 'duplicate' | 'rejected'>
+  | UnavailableWrite;
+
+export type ExaUsageBatchWriteOutcome =
+  | WriteSettlement<ExaUsageBatchWriteResponse, 'recorded' | 'duplicate' | 'rejected'>
   | UnavailableWrite;
 
 type WriterRequest<Result, Status extends WriterStatus> = {
@@ -229,6 +241,37 @@ export function recordLlmUsage(
   );
 }
 
+/** Posts a bounded LLM usage batch and requires one matching echo per settled record. */
+export function recordLlmUsageBatch(
+  payloads: UsageRecordRequest[],
+  config: UsageWriterConfig,
+  fetchWriter: typeof fetch = fetch
+): Promise<LlmUsageBatchWriteOutcome> {
+  return sendUsageWrite(
+    {
+      usageId: payloads[0].core.id,
+      body: toUsageRecordBatchWireBody(payloads),
+      acknowledge(value) {
+        const parsed = UsageRecordBatchResponseSchema.safeParse(value);
+        if (!parsed.success || parsed.data.results.length !== payloads.length) return 'invalid';
+        for (let index = 0; index < payloads.length; index++) {
+          const result = parsed.data.results[index];
+          if (result.status !== 'not_recorded' && result.result.usageId !== payloads[index].core.id)
+            return 'invalid';
+        }
+        if (parsed.data.results.every(result => result.status === 'not_recorded'))
+          return 'not_recorded';
+        const kind = parsed.data.results.every(result => result.status === 'duplicate')
+          ? 'duplicate'
+          : 'recorded';
+        return { kind, result: parsed.data.results };
+      },
+    },
+    config,
+    fetchWriter
+  );
+}
+
 /**
  * The echo is optional in the contract for writers deployed before it, but a queued delivery is
  * acknowledged only by an echo of this record's id.
@@ -297,6 +340,36 @@ export function recordExaUsage(
         const parsed = ExaUsageWriteResponseSchema.safeParse(value);
         if (!parsed.success || parsed.data.usageId !== record.id) return 'invalid';
         return { kind: parsed.data.status, result: parsed.data };
+      },
+    },
+    config,
+    fetchWriter
+  );
+}
+
+/** Posts a bounded Exa usage batch and requires one matching echo per record. */
+export function recordExaUsageBatch(
+  records: ExaUsageRecord[],
+  config: UsageWriterConfig,
+  fetchWriter: typeof fetch = fetch
+): Promise<ExaUsageBatchWriteOutcome> {
+  return sendUsageWrite(
+    {
+      usageId: records[0].id,
+      usageKind: 'exa_usage',
+      body: { records },
+      acknowledge(value) {
+        const parsed = ExaUsageBatchWriteResponseSchema.safeParse(value);
+        if (!parsed.success || parsed.data.results.length !== records.length) return 'invalid';
+        for (let index = 0; index < records.length; index++) {
+          if (parsed.data.results[index].usageId !== records[index].id) return 'invalid';
+        }
+        const kind = parsed.data.results.every(result => result.status === 'duplicate')
+          ? 'duplicate'
+          : parsed.data.results.every(result => result.status === 'rejected')
+            ? 'rejected'
+            : 'recorded';
+        return { kind, result: parsed.data };
       },
     },
     config,

@@ -82,6 +82,31 @@ export async function enqueueBouncerUsageEvent(
     .onConflictDoNothing({ target: bouncer_usage_event_outbox.request_id });
 }
 
+/**
+ * Enqueues several usage events in one statement, idempotently on `request_id`. Duplicate
+ * request ids within the same batch are deduplicated before the insert.
+ */
+export async function enqueueBouncerUsageEvents(
+  database: BouncerUsageEventOutboxDatabase,
+  inputs: { requestId: string; userId: string; payload: BouncerUsageEventOutboxPayload }[]
+): Promise<void> {
+  if (inputs.length === 0) return;
+  const unique = [...new Map(inputs.map(input => [input.requestId, input])).values()].sort(
+    (left, right) =>
+      left.requestId < right.requestId ? -1 : left.requestId > right.requestId ? 1 : 0
+  );
+  await database
+    .insert(bouncer_usage_event_outbox)
+    .values(
+      unique.map(input => ({
+        request_id: input.requestId,
+        user_id: input.userId,
+        payload: input.payload,
+      }))
+    )
+    .onConflictDoNothing({ target: bouncer_usage_event_outbox.request_id });
+}
+
 // ----- claim ------------------------------------------------------------------
 
 /**

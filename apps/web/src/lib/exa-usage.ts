@@ -98,10 +98,33 @@ const WRITE_IDLE_TIMEOUT_MS = 60_000;
  * A record whose named payer cannot be resolved resolves to `rejected` and writes
  * nothing; low-balance notification scheduling happens only after a commit.
  */
-export async function recordExaUsage(
-  record: ExaUsageRecord,
-  options: ExaUsageWriteOptions = {}
-): Promise<ExaUsageWriteResponse['status']> {
+type ExaUsageTransactionOutcome = {
+  record: ExaUsageRecord;
+  status: ExaUsageWriteResponse['status'];
+  organizationUsage: OrganizationUsageMutationResult | null;
+  rejectionReason?: 'user_not_found' | 'organization_membership_missing';
+};
+
+async function setExaWriteTimeouts(
+  tx: DrizzleTransaction,
+  deadlineMs: number | undefined
+): Promise<void> {
+  if (deadlineMs === undefined) return;
+  const budgetMs = Math.max(1_000, Math.floor(deadlineMs));
+  const activeTimeoutMs = Math.min(budgetMs, WRITE_ACTIVE_TIMEOUT_MS);
+  const idleTimeoutMs = Math.min(budgetMs, WRITE_IDLE_TIMEOUT_MS);
+  // PostgreSQL rejects a parameterized SET; Math.floor above proves these are integers.
+  await tx.execute(
+    sql.raw(
+      `SET LOCAL lock_timeout = '${activeTimeoutMs}'; SET LOCAL statement_timeout = '${activeTimeoutMs}'; SET LOCAL idle_in_transaction_session_timeout = '${idleTimeoutMs}'`
+    )
+  );
+}
+
+async function recordExaUsageInTransaction(
+  tx: DrizzleTransaction,
+  record: ExaUsageRecord
+): Promise<ExaUsageTransactionOutcome> {
   const {
     id,
     occurredAt,
@@ -116,97 +139,128 @@ export async function recordExaUsage(
   const organizationId = record.organizationId ?? undefined;
   const chargedAmount = chargedToBalance ? costMicrodollars : 0;
 
-  const outcome = await (options.fromDb ?? db).transaction(async tx => {
-    if (options.deadlineMs !== undefined) {
-      const budgetMs = Math.max(1_000, Math.floor(options.deadlineMs));
-      const activeTimeoutMs = Math.min(budgetMs, WRITE_ACTIVE_TIMEOUT_MS);
-      const idleTimeoutMs = Math.min(budgetMs, WRITE_IDLE_TIMEOUT_MS);
-      // PostgreSQL rejects a parameterized SET; Math.floor above proves these are integers.
-      await tx.execute(
-        sql.raw(
-          `SET LOCAL lock_timeout = '${activeTimeoutMs}'; SET LOCAL statement_timeout = '${activeTimeoutMs}'; SET LOCAL idle_in_transaction_session_timeout = '${idleTimeoutMs}'`
-        )
-      );
+  const rejectionReason = await unresolvablePayer(tx, {
+    userId,
+    organizationId: organizationId ?? null,
+  });
+  if (rejectionReason) {
+    const [committed] = await tx
+      .select({ id: exa_usage_log.id })
+      .from(exa_usage_log)
+      .where(and(eq(exa_usage_log.id, id), eq(exa_usage_log.created_at, occurredAt)))
+      .limit(1);
+    if (committed) {
+      return { record, status: 'duplicate', organizationUsage: null };
     }
+    return { record, status: 'rejected', organizationUsage: null, rejectionReason };
+  }
 
-    const rejectionReason = await unresolvablePayer(tx, {
-      userId,
-      organizationId: organizationId ?? null,
-    });
-    if (rejectionReason) {
-      const [committed] = await tx
-        .select({ id: exa_usage_log.id })
-        .from(exa_usage_log)
-        .where(and(eq(exa_usage_log.id, id), eq(exa_usage_log.created_at, occurredAt)))
-        .limit(1);
-      if (committed) {
-        return { status: 'duplicate' as const, organizationUsage: null };
-      }
-      return { status: 'rejected' as const, organizationUsage: null, rejectionReason };
-    }
+  const [inserted] = await tx
+    .insert(exa_usage_log)
+    .values({
+      id,
+      kilo_user_id: userId,
+      organization_id: organizationId ?? null,
+      path,
+      cost_microdollars: costMicrodollars,
+      charged_to_balance: chargedToBalance,
+      feature_id: featureId ?? null,
+      type: type ?? null,
+      created_at: occurredAt,
+    })
+    .onConflictDoNothing({
+      target: [exa_usage_log.id, exa_usage_log.created_at],
+    })
+    .returning({ id: exa_usage_log.id });
 
-    const [inserted] = await tx
-      .insert(exa_usage_log)
-      .values({
-        id,
-        kilo_user_id: userId,
-        organization_id: organizationId ?? null,
-        path,
-        cost_microdollars: costMicrodollars,
-        charged_to_balance: chargedToBalance,
-        feature_id: featureId ?? null,
-        type: type ?? null,
-        created_at: occurredAt,
-      })
-      .onConflictDoNothing({
-        target: [exa_usage_log.id, exa_usage_log.created_at],
-      })
-      .returning({ id: exa_usage_log.id });
+  if (!inserted) {
+    return { record, status: 'duplicate', organizationUsage: null };
+  }
 
-    if (!inserted) {
-      return { status: 'duplicate' as const, organizationUsage: null };
-    }
-
-    await upsertMonthlyCounter(tx, {
-      userId,
-      organizationId,
-      occurredAt,
-      costMicrodollars,
-      chargedAmount,
-      freeAllowanceMicrodollars,
-    });
-
-    if (!chargedToBalance || costMicrodollars <= 0) {
-      return { status: 'recorded' as const, organizationUsage: null };
-    }
-
-    const organizationUsage = await deductFromBalance(tx, {
-      userId,
-      organizationId,
-      occurredAt,
-      costMicrodollars,
-      sourceId: id,
-    });
-
-    return { status: 'recorded' as const, organizationUsage };
+  await upsertMonthlyCounter(tx, {
+    userId,
+    organizationId,
+    occurredAt,
+    costMicrodollars,
+    chargedAmount,
+    freeAllowanceMicrodollars,
   });
 
+  if (!chargedToBalance || costMicrodollars <= 0) {
+    return { record, status: 'recorded', organizationUsage: null };
+  }
+
+  const organizationUsage = await deductFromBalance(tx, {
+    userId,
+    organizationId,
+    occurredAt,
+    costMicrodollars,
+    sourceId: id,
+  });
+
+  return { record, status: 'recorded', organizationUsage };
+}
+
+function reportExaTransactionOutcome(outcome: ExaUsageTransactionOutcome): void {
   if (outcome.status === 'rejected') {
     // Warning level plus a Sentry capture: a step change in rejected volume must be visible in
     // alerting, not only as log noise. The reason distinguishes an unknown payer from a
     // membership the record no longer names.
     sentryLogger('exa-usage', 'warning')('usage record rejected: payer could not be resolved', {
-      usage_id: id,
+      usage_id: outcome.record.id,
       reason: outcome.rejectionReason,
     });
-    return 'rejected';
+    return;
   }
-
+  const organizationId = outcome.record.organizationId;
   if (organizationId && outcome.organizationUsage) {
     scheduleOrganizationLowBalanceAlert(organizationId, outcome.organizationUsage);
   }
+}
 
+export async function recordExaUsage(
+  record: ExaUsageRecord,
+  options: ExaUsageWriteOptions = {}
+): Promise<ExaUsageWriteResponse['status']> {
+  const outcome = await (options.fromDb ?? db).transaction(async tx => {
+    await setExaWriteTimeouts(tx, options.deadlineMs);
+    return recordExaUsageInTransaction(tx, record);
+  });
+  reportExaTransactionOutcome(outcome);
   return outcome.status;
+}
+
+/**
+ * Records a bounded batch of Exa records in one transaction, with one balance/ledger commit for
+ * the batch. Records are applied in deterministic payer order so concurrent batches cannot
+ * deadlock, while each record keeps its own idempotent ledger row and status.
+ */
+export async function recordExaUsageBatch(
+  records: ExaUsageRecord[],
+  options: ExaUsageWriteOptions = {}
+): Promise<ExaUsageWriteResponse['status'][]> {
+  if (records.length === 0) return [];
+  const ordered = records
+    .map((record, index) => ({ record, index }))
+    .sort((left, right) => {
+      const leftKey = `${left.record.organizationId ?? ''}\u0000${left.record.userId}\u0000${left.record.id}`;
+      const rightKey = `${right.record.organizationId ?? ''}\u0000${right.record.userId}\u0000${right.record.id}`;
+      return leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0;
+    });
+  const outcomes = await (options.fromDb ?? db).transaction(async tx => {
+    await setExaWriteTimeouts(tx, options.deadlineMs);
+    const results: ExaUsageTransactionOutcome[] = [];
+    for (const { record } of ordered) {
+      results.push(await recordExaUsageInTransaction(tx, record));
+    }
+    return results;
+  });
+  for (const outcome of outcomes) reportExaTransactionOutcome(outcome);
+  const statuses: ExaUsageWriteResponse['status'][] = [];
+  ordered.forEach(({ index }, position) => {
+    statuses[index] = outcomes[position].status;
+  });
+  return statuses;
 }
 
 /**

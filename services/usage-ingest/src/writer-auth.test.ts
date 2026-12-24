@@ -59,12 +59,24 @@ function denied(request: MintRequest): MintResult {
 }
 
 function setup(overrides: Partial<Env>) {
-  const fetch = vi.fn<typeof globalThis.fetch>(async () =>
-    Response.json({
+  const fetch = vi.fn<typeof globalThis.fetch>(async (_url, init) => {
+    const body = typeof init?.body === 'string' ? JSON.parse(init.body) : {};
+    if (Array.isArray(body.records))
+      return Response.json({
+        results: body.records.map((record: { core: { id: string; created_at: string } }) => ({
+          status: 'recorded',
+          result: {
+            usageId: record.core.id,
+            createdAt: record.core.created_at,
+            newMicrodollarsUsed: 1,
+          },
+        })),
+      });
+    return Response.json({
       status: 'recorded',
       result: { usageId: usage.core.id, createdAt: usage.core.created_at, newMicrodollarsUsed: 1 },
-    })
-  );
+    });
+  });
   vi.stubGlobal('fetch', fetch);
   const logs = [vi.spyOn(console, 'info'), vi.spyOn(console, 'warn')];
   logs.forEach(log => log.mockImplementation(() => {}));
@@ -117,7 +129,7 @@ describe('usage writer credential', () => {
     const delivered = [message(), message('queue-2')];
     await worker.queue(batch(delivered), env, context());
     for (const each of delivered) expect(each.ack).toHaveBeenCalledOnce();
-    expect(sentHeaders()).toHaveLength(2);
+    expect(sentHeaders()).toHaveLength(1);
     for (const headers of sentHeaders()) {
       expect(headers).not.toHaveProperty('x-internal-api-key');
       expect(headers).toMatchObject({

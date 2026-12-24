@@ -3,11 +3,58 @@ import { z } from 'zod';
 
 import { ABUSE_CLASSIFICATION, type KiloOrganizationId } from './schema-types';
 import {
+  MAX_LLM_USAGE_BATCH_SIZE,
   RoutingUsageMetadataSchema,
+  UsageRecordBatchRequestSchema,
+  UsageRecordBatchResponseSchema,
   UsageRecordRequestSchema,
   UsageRecordResponseSchema,
+  toUsageRecordBatchWireBody,
   toUsageRecordWireBody,
 } from './index';
+
+describe('UsageRecordBatchRequestSchema', () => {
+  test('accepts bounded batches and applies the retired-key wire body to every record', () => {
+    const record = UsageRecordRequestSchema.parse(validRequest());
+    const batch = { records: [record, record] };
+    expect(UsageRecordBatchRequestSchema.parse(batch)).toEqual(batch);
+    const wire = toUsageRecordBatchWireBody(batch.records);
+    expect(wire.records).toHaveLength(2);
+    for (const wireRecord of wire.records)
+      expect(wireRecord).toEqual(toUsageRecordWireBody(record));
+  });
+
+  test('rejects an empty batch and one over the maximum', () => {
+    expect(UsageRecordBatchRequestSchema.safeParse({ records: [] }).success).toBe(false);
+    expect(
+      UsageRecordBatchRequestSchema.safeParse({
+        records: Array.from({ length: MAX_LLM_USAGE_BATCH_SIZE + 1 }, validRequest),
+      }).success
+    ).toBe(false);
+  });
+
+  test('rejects a bare single record as a batch', () => {
+    expect(UsageRecordBatchRequestSchema.safeParse(validRequest()).success).toBe(false);
+  });
+});
+
+describe('UsageRecordBatchResponseSchema', () => {
+  test('accepts one result per record including not_recorded', () => {
+    const response = {
+      results: [validResponse(), { status: 'not_recorded', result: null }],
+    };
+    expect(UsageRecordBatchResponseSchema.parse(response)).toEqual(response);
+  });
+
+  test('rejects an empty or oversized result list', () => {
+    expect(UsageRecordBatchResponseSchema.safeParse({ results: [] }).success).toBe(false);
+    expect(
+      UsageRecordBatchResponseSchema.safeParse({
+        results: Array.from({ length: MAX_LLM_USAGE_BATCH_SIZE + 1 }, validResponse),
+      }).success
+    ).toBe(false);
+  });
+});
 
 const RETIRED_METADATA_KEYS = [
   'user_prompt_prefix',

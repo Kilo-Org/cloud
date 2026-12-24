@@ -6,9 +6,11 @@ import { exaRecord } from './exa-usage.test-fixture';
 import {
   MAX_WRITER_RESPONSE_BYTES,
   recordLlmUsage,
+  recordLlmUsageBatch,
   USAGE_WRITER_TIMEOUT_MS,
   recordEnkryptUsage,
   recordExaUsage,
+  recordExaUsageBatch,
 } from '@kilocode/worker-utils/usage-writer-client';
 
 const config = {
@@ -712,4 +714,96 @@ describe('unread response release', () => {
       );
     }
   );
+});
+
+describe('batch usage writer clients', () => {
+  const secondUsage = {
+    ...usage,
+    core: { ...usage.core, id: '00000000-0000-4000-8000-000000000002' },
+  };
+  const secondExa = { ...exaRecord, id: '00000000-0000-4000-8000-000000000006' };
+
+  it('posts an LLM batch wire body and returns per-record results including not_recorded', async () => {
+    fetchMock.mockResolvedValue(
+      Response.json({
+        results: [
+          {
+            status: 'recorded',
+            result: { ...result, usageId: usage.core.id },
+          },
+          { status: 'not_recorded', result: null },
+        ],
+      })
+    );
+    expect(await recordLlmUsageBatch([usage, secondUsage], config)).toEqual({
+      kind: 'recorded',
+      result: [
+        { status: 'recorded', result: { ...result, usageId: usage.core.id } },
+        { status: 'not_recorded', result: null },
+      ],
+    });
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(config.url, {
+      method: 'POST',
+      redirect: 'manual',
+      headers: {
+        'content-type': 'application/json',
+        'x-internal-api-key': config.secret,
+        'x-vercel-protection-bypass': config.protectionBypass,
+      },
+      body: JSON.stringify({
+        records: [wireUsage, toUsageRecordWireBody(secondUsage)],
+      }),
+      signal: expect.any(AbortSignal),
+    });
+  });
+
+  it('rejects an LLM batch response whose record ids do not echo in order', async () => {
+    fetchMock.mockResolvedValue(
+      Response.json({
+        results: [
+          { status: 'recorded', result: { ...result, usageId: secondUsage.core.id } },
+          { status: 'recorded', result: { ...result, usageId: usage.core.id } },
+        ],
+      })
+    );
+    expect(await recordLlmUsageBatch([usage, secondUsage], config)).toEqual({
+      kind: 'unavailable',
+      reason: 'invalid_response',
+    });
+  });
+
+  it('posts an Exa batch and rejects a missing echo', async () => {
+    const exaConfig = {
+      url: 'https://writer.example.test/api/internal/exa-usage/record',
+      secret: config.secret,
+      source: 'queue' as const,
+    };
+    fetchMock.mockResolvedValueOnce(
+      Response.json({
+        results: [
+          { status: 'recorded', usageId: exaRecord.id },
+          { status: 'duplicate', usageId: secondExa.id },
+        ],
+      })
+    );
+    expect(await recordExaUsageBatch([exaRecord, secondExa], exaConfig)).toEqual({
+      kind: 'recorded',
+      result: {
+        results: [
+          { status: 'recorded', usageId: exaRecord.id },
+          { status: 'duplicate', usageId: secondExa.id },
+        ],
+      },
+    });
+    expect(JSON.parse(fetchMock.mock.calls[0][1]?.body as string)).toEqual({
+      records: [exaRecord, secondExa],
+    });
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ results: [{ status: 'recorded', usageId: exaRecord.id }] })
+    );
+    expect(await recordExaUsageBatch([exaRecord, secondExa], exaConfig)).toEqual({
+      kind: 'unavailable',
+      reason: 'invalid_response',
+    });
+  });
 });

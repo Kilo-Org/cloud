@@ -5,12 +5,15 @@ import {
   EXA_USAGE_WRITE_PATH,
   USAGE_CLASS_LIMIT_HEADER,
   USAGE_WRITER_OVERLOADED_ERROR,
+  ExaUsageBatchWriteResponseSchema,
+  ExaUsageBatchWriteSchema,
   ExaUsageRecordSchema,
   ExaUsageWriteResponseSchema,
-  type ExaUsageWriteResponse,
+  type ExaUsageBatchWriteResponse,
+  type ExaUsageRecord,
 } from '@kilocode/usage-contracts';
 import { authorizeUsageRecordRequest } from '@/lib/usage-record-auth';
-import { recordExaUsage } from '@/lib/exa-usage';
+import { recordExaUsage, recordExaUsageBatch } from '@/lib/exa-usage';
 import { describeDatabaseError } from '@kilocode/web-shared/lib/ai-gateway/usage-record-diagnostics';
 import { taggedWriterAdmission } from '@kilocode/web-shared/lib/ai-gateway/usage-writer-admission';
 
@@ -44,14 +47,28 @@ export async function POST(request: NextRequest): Promise<Response> {
     return NextResponse.json({ error: 'Invalid body' }, { status: 400 });
   }
 
-  const parsed = ExaUsageRecordSchema.safeParse(body);
-  if (!parsed.success) {
+  const logValidationFailure = (issues: readonly { path: PropertyKey[]; code: string }[]) =>
     console.error('[exa-usage] usage record request failed validation', {
-      issues: parsed.error.issues.map(issue => ({ path: issue.path.join('.'), code: issue.code })),
+      issues: issues.map(issue => ({ path: issue.path.join('.'), code: issue.code })),
     });
-    return NextResponse.json({ error: 'Invalid body' }, { status: 400 });
+  const isBatch = typeof body === 'object' && body !== null && Object.hasOwn(body, 'records');
+  let records: ExaUsageRecord[];
+  if (isBatch) {
+    const parsed = ExaUsageBatchWriteSchema.safeParse(body);
+    if (!parsed.success) {
+      logValidationFailure(parsed.error.issues);
+      return NextResponse.json({ error: 'Invalid body' }, { status: 400 });
+    }
+    records = parsed.data.records;
+  } else {
+    const parsed = ExaUsageRecordSchema.safeParse(body);
+    if (!parsed.success) {
+      logValidationFailure(parsed.error.issues);
+      return NextResponse.json({ error: 'Invalid body' }, { status: 400 });
+    }
+    records = [parsed.data];
   }
-  const record = parsed.data;
+  const record = records[0];
 
   const admission =
     request.headers.get('x-usage-write-source') === 'queue'
@@ -70,18 +87,29 @@ export async function POST(request: NextRequest): Promise<Response> {
     );
   }
 
-  let status: ExaUsageWriteResponse['status'];
   try {
-    status = await recordExaUsage(record, admission ? { fromDb: taggedWriterDb } : undefined);
+    const options = admission ? { fromDb: taggedWriterDb } : undefined;
+    if (isBatch) {
+      const statuses = await recordExaUsageBatch(records, options);
+      return NextResponse.json(
+        ExaUsageBatchWriteResponseSchema.parse({
+          results: records.map((each, index) => ({
+            status: statuses[index],
+            usageId: each.id,
+          })),
+        }) satisfies ExaUsageBatchWriteResponse
+      );
+    }
+    const status = await recordExaUsage(record, options);
+    return NextResponse.json(ExaUsageWriteResponseSchema.parse({ status, usageId: record.id }));
   } catch (error) {
     console.error('[exa-usage] failed to record usage in the primary region', {
       usage_id: record.id,
+      ...(isBatch ? { record_count: records.length } : {}),
       error: describeDatabaseError(error),
     });
     return NextResponse.json({ error: 'Usage write failed' }, { status: 500 });
   } finally {
     admission?.release();
   }
-
-  return NextResponse.json(ExaUsageWriteResponseSchema.parse({ status, usageId: record.id }));
 }

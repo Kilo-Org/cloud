@@ -8,6 +8,9 @@ import {
 
 export const EXA_USAGE_WRITE_PATH = '/api/internal/exa-usage/record';
 
+/** Most Exa usage records one batch write may carry. */
+export const MAX_EXA_USAGE_BATCH_SIZE = 32;
+
 export const EXA_ALLOWED_PATHS = [
   '/search',
   '/contents',
@@ -85,6 +88,20 @@ export const ExaUsageWriteResponseSchema = z.strictObject({
 });
 
 export type ExaUsageWriteResponse = z.infer<typeof ExaUsageWriteResponseSchema>;
+
+/** Wire contract for a batch of Exa usage records written together. */
+export const ExaUsageBatchWriteSchema = z.strictObject({
+  records: z.array(ExaUsageRecordSchema).min(1).max(MAX_EXA_USAGE_BATCH_SIZE),
+});
+
+export type ExaUsageBatchWrite = z.infer<typeof ExaUsageBatchWriteSchema>;
+
+/** One status per batch record, in the request's record order. */
+export const ExaUsageBatchWriteResponseSchema = z.strictObject({
+  results: z.array(ExaUsageWriteResponseSchema).min(1).max(MAX_EXA_USAGE_BATCH_SIZE),
+});
+
+export type ExaUsageBatchWriteResponse = z.infer<typeof ExaUsageBatchWriteResponseSchema>;
 
 /** Envelope carrying an `ExaUsageRecordSchema` record on the shared usage queue. */
 export const ExaUsageQueueMessageSchema = taggedQueueMessageSchema(

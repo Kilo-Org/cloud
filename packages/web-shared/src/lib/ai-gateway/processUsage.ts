@@ -145,7 +145,10 @@ import {
   type UsageEvent,
 } from '@kilocode/web-shared/lib/bouncer/client';
 import { deliverBouncerUsageEventNow } from '@kilocode/web-shared/lib/bouncer/dispatch-usage-event-outbox';
-import { enqueueBouncerUsageEvent } from '@kilocode/db/bouncer-usage-event-outbox';
+import {
+  enqueueBouncerUsageEvent,
+  enqueueBouncerUsageEvents,
+} from '@kilocode/db/bouncer-usage-event-outbox';
 import type { BouncerUsageEventEnqueue, LlmUsageQueueMessage } from '@kilocode/usage-contracts';
 import type { AiProviderMetadataCapture } from '@kilocode/web-shared/lib/r2/kilo-routing-decision';
 import { classifySystemPrompt } from '@kilocode/web-shared/lib/ai-gateway/system-prompt-kind';
@@ -796,6 +799,39 @@ ${metaDataKindName}_cte AS (
   UNION ALL
   SELECT ${metaDataKindName}_id FROM ${metaDataKindName}_ins
 )`;
+
+/** Multi-row counterpart to `createUpsertCTE`, reading distinct non-null values from `inserted`. */
+const createBatchUpsertCTE = (metaDataKindName: SQL, source: SQL, previousCte?: SQL): SQL => sql`
+${metaDataKindName}_values AS (
+  SELECT DISTINCT ${source} AS value
+  FROM inserted i
+  WHERE ${source} IS NOT NULL
+  ${previousCte ? sql`AND (SELECT count(*) FROM ${previousCte}_cte) >= 0` : sql``}
+),
+${metaDataKindName}_existing AS (
+  SELECT ${metaDataKindName}_id AS id, ${metaDataKindName} AS value
+  FROM ${metaDataKindName}
+  JOIN ${metaDataKindName}_values v ON ${metaDataKindName}.${metaDataKindName} = v.value
+),
+${metaDataKindName}_ins AS (
+  INSERT INTO ${metaDataKindName} (${metaDataKindName})
+  SELECT value FROM ${metaDataKindName}_values v
+  WHERE NOT EXISTS (SELECT 1 FROM ${metaDataKindName}_existing e WHERE e.value = v.value)
+  ORDER BY value COLLATE "C"
+  ON CONFLICT (${metaDataKindName}) DO UPDATE SET ${metaDataKindName} = EXCLUDED.${metaDataKindName}
+  RETURNING ${metaDataKindName}_id AS id, ${metaDataKindName} AS value
+),
+${metaDataKindName}_cte AS (
+  SELECT id, value FROM ${metaDataKindName}_existing
+  UNION ALL
+  SELECT id, value FROM ${metaDataKindName}_ins
+)`;
+
+const batchLookupColumnId = (name: SQL, column: SQL): SQL =>
+  sql`(SELECT id FROM ${name}_cte WHERE value = ${column}::text)`;
+
+const batchArray = (values: readonly unknown[], cast: string): SQL =>
+  sql`${sql.param(values)}::${sql.raw(cast)}`;
 
 type UsageStatementExecutor = Pick<DrizzleConnection, 'execute'>;
 
@@ -1451,6 +1487,828 @@ async function insertUsageAndMetadataWithBalanceUpdate(
   };
 }
 
+export type UsageBatchWriteInput = {
+  core: CoreUsage;
+  metadata: UsageMetaData;
+  prior_microdollar_usage: number;
+  posthog_distinct_id: string | null;
+  bouncer_usage_event?: BouncerUsageEventEnqueue | null;
+};
+
+type BatchUsageRow = {
+  ord: string | number;
+  usage_id: string;
+  usage_created_at: string;
+  new_microdollars_used: string | number | null;
+  kilo_pass_threshold: string | number | null;
+  auto_top_up_user: UserForBalance | null;
+  is_first_usage: boolean;
+};
+
+type BatchInsertState = {
+  inserted: Map<number, UsageStatementResult>;
+  duplicates: Map<number, UsageRecordWriteOutcome>;
+  notRecorded: Set<number>;
+};
+
+function batchStatementResult(
+  request: UsageBatchWriteInput,
+  row: BatchUsageRow
+): UsageStatementResult {
+  return {
+    usageId: request.core.id,
+    createdAt: request.core.created_at,
+    newMicrodollarsUsed:
+      row.new_microdollars_used === null ? null : Number(row.new_microdollars_used),
+    isFirstUsage: row.is_first_usage,
+    kiloPassThreshold: row.kilo_pass_threshold === null ? null : Number(row.kilo_pass_threshold),
+    autoTopUpUser: row.auto_top_up_user ?? null,
+  };
+}
+
+async function runBatchPostCommitSideEffects(
+  requests: UsageBatchWriteInput[],
+  state: BatchInsertState
+): Promise<void> {
+  for (const [ord, result] of state.inserted) {
+    const request = requests[ord];
+    if (!request) continue;
+    const bouncerEvent = request.bouncer_usage_event ?? null;
+    await runPostCommitUsageWork(request.core, result, bouncerEvent);
+    scheduleKiloPassBonusIfNeeded(request.core, result);
+  }
+}
+
+async function emitBatchPostHogEvents(
+  requests: UsageBatchWriteInput[],
+  state: BatchInsertState
+): Promise<void> {
+  for (const ord of state.inserted.keys()) {
+    const request = requests[ord];
+    if (!request || !request.posthog_distinct_id) continue;
+    const result = state.inserted.get(ord);
+    if (!result) continue;
+    let paymentMethodPromise: Promise<boolean> | undefined;
+    const userHasPaymentMethod = () => {
+      paymentMethodPromise ??= hasPaymentMethod(request.core.kilo_user_id);
+      return paymentMethodPromise;
+    };
+    if (result.isFirstUsage)
+      await sendFirstUsageEvent(request.core, request.posthog_distinct_id, userHasPaymentMethod);
+    await sendFirstMicrodollarUsageEventIfNeeded(
+      result.newMicrodollarsUsed === null
+        ? null
+        : { newMicrodollarsUsed: result.newMicrodollarsUsed },
+      request.core,
+      request.posthog_distinct_id,
+      result.isFirstUsage,
+      userHasPaymentMethod
+    );
+  }
+}
+
+/**
+ * Writes a bounded batch of LLM usage records in one statement and one transaction.
+ * Newly inserted rows dual-write metadata and `microdollar_usage_v2`, lock personal balances in
+ * deterministic user order and apply one aggregated update per user, and keep already-committed
+ * rows as per-record duplicates without rolling back siblings.
+ */
+export async function saveUsageRelatedDataBatchLocally(
+  requests: UsageBatchWriteInput[],
+  _observationContext: UsageRecordObservationContext = {
+    entrypoint: 'unknown',
+    writer_caller: 'unknown',
+  }
+): Promise<(UsageRecordWriteOutcome | null)[]> {
+  if (requests.length === 0) return [];
+  const requiresTransaction = requests.some(
+    request =>
+      request.bouncer_usage_event != null ||
+      (request.core.organization_id != null && request.core.cost !== 0)
+  );
+  const execute = async (): Promise<BatchInsertState> => {
+    const run = async (
+      executor: UsageStatementExecutor,
+      inTransaction: boolean
+    ): Promise<BatchInsertState> => {
+      const cores = requests.map(request => request.core);
+      const metas = requests.map(request => request.metadata);
+      const routingKeys = metas.map(metadata => routingLookupFields(metadata));
+      const candidates = metas.map(metadata =>
+        RoutingUsageMetadataSchema.shape.routing_candidates.parse(metadata.routing_candidates)
+      );
+      const bouncerEvents = requests.map(request => request.bouncer_usage_event ?? null);
+      const values = (pick: (metadata: UsageMetaData) => unknown) =>
+        metas.map(metadata => pick(metadata));
+
+      const result = await executor.execute<BatchUsageRow>(sql`
+        WITH input AS (
+          SELECT * FROM unnest(
+            ${batchArray(
+              cores.map(core => core.id),
+              'uuid[]'
+            )},
+            ${batchArray(
+              cores.map(core => core.kilo_user_id),
+              'text[]'
+            )},
+            ${batchArray(
+              cores.map(core => core.organization_id),
+              'uuid[]'
+            )},
+            ${batchArray(
+              cores.map(core => core.provider),
+              'text[]'
+            )},
+            ${batchArray(
+              cores.map(core => core.cost),
+              'bigint[]'
+            )},
+            ${batchArray(
+              cores.map(core => core.input_tokens),
+              'bigint[]'
+            )},
+            ${batchArray(
+              cores.map(core => core.output_tokens),
+              'bigint[]'
+            )},
+            ${batchArray(
+              cores.map(core => core.cache_write_tokens),
+              'bigint[]'
+            )},
+            ${batchArray(
+              cores.map(core => core.cache_hit_tokens),
+              'bigint[]'
+            )},
+            ${batchArray(
+              cores.map(core => core.created_at),
+              'timestamptz[]'
+            )},
+            ${batchArray(
+              cores.map(core => core.model),
+              'text[]'
+            )},
+            ${batchArray(
+              cores.map(core => core.requested_model),
+              'text[]'
+            )},
+            ${batchArray(
+              cores.map(core => core.has_error),
+              'boolean[]'
+            )},
+            ${batchArray(
+              cores.map(core => core.inference_provider),
+              'text[]'
+            )},
+            ${batchArray(
+              cores.map(core => core.project_id),
+              'text[]'
+            )},
+            ${batchArray(
+              metas.map(metadata => metadata.id),
+              'uuid[]'
+            )},
+            ${batchArray(
+              values(metadata => metadata.created_at),
+              'timestamptz[]'
+            )},
+            ${batchArray(
+              values(metadata => metadata.status_code),
+              'integer[]'
+            )},
+            ${batchArray(
+              values(metadata => metadata.latency),
+              'double precision[]'
+            )},
+            ${batchArray(
+              values(metadata => metadata.generation_time),
+              'double precision[]'
+            )},
+            ${batchArray(
+              values(metadata => metadata.is_byok),
+              'boolean[]'
+            )},
+            ${batchArray(
+              values(metadata => metadata.is_user_byok),
+              'boolean[]'
+            )},
+            ${batchArray(
+              values(metadata => metadata.streamed),
+              'boolean[]'
+            )},
+            ${batchArray(
+              values(metadata => metadata.cancelled),
+              'boolean[]'
+            )},
+            ${batchArray(
+              values(metadata => metadata.has_tools),
+              'boolean[]'
+            )},
+            ${batchArray(
+              values(metadata => metadata.machine_id),
+              'text[]'
+            )},
+            ${batchArray(
+              values(metadata => metadata.session_id),
+              'text[]'
+            )},
+            ${batchArray(
+              values(metadata => metadata.client_request_id),
+              'text[]'
+            )},
+            ${batchArray(
+              values(metadata => metadata.market_cost),
+              'bigint[]'
+            )},
+            ${batchArray(
+              values(metadata => metadata.non_inference_cost),
+              'bigint[]'
+            )},
+            ${batchArray(
+              values(metadata => metadata.is_free),
+              'boolean[]'
+            )},
+            ${batchArray(
+              values(metadata => metadata.fresh_pick_mode),
+              'integer[]'
+            )},
+            ${batchArray(
+              values(metadata => metadata.routing_mode_setting),
+              'integer[]'
+            )},
+            ${batchArray(
+              values(metadata => metadata.routing_mode_source),
+              'integer[]'
+            )},
+            ${batchArray(
+              values(metadata => metadata.routing_mode_override),
+              'integer[]'
+            )},
+            ${batchArray(
+              values(metadata => metadata.fresh_pick_model),
+              'text[]'
+            )},
+            ${batchArray(
+              values(metadata => metadata.fresh_pick_variant),
+              'text[]'
+            )},
+            ${batchArray(
+              candidates.map(candidate => (candidate === null ? null : JSON.stringify(candidate))),
+              'text[]'
+            )},
+            ${batchArray(
+              values(metadata => metadata.routing_candidate_count),
+              'integer[]'
+            )},
+            ${batchArray(
+              values(metadata => metadata.task_type),
+              'integer[]'
+            )},
+            ${batchArray(
+              values(metadata => metadata.subtask_type),
+              'integer[]'
+            )},
+            ${batchArray(
+              values(metadata => metadata.context_complexity),
+              'integer[]'
+            )},
+            ${batchArray(
+              values(metadata => metadata.reasoning_complexity),
+              'integer[]'
+            )},
+            ${batchArray(
+              values(metadata => metadata.risk_level),
+              'integer[]'
+            )},
+            ${batchArray(
+              values(metadata => metadata.execution_mode),
+              'integer[]'
+            )},
+            ${batchArray(
+              values(metadata => metadata.routing_outcome),
+              'integer[]'
+            )},
+            ${batchArray(
+              values(metadata => metadata.classification_source),
+              'integer[]'
+            )},
+            ${batchArray(
+              values(metadata => metadata.switch_reason),
+              'integer[]'
+            )},
+            ${batchArray(
+              values(metadata => metadata.model_switched),
+              'boolean[]'
+            )},
+            ${batchArray(
+              values(metadata => metadata.requires_tools),
+              'boolean[]'
+            )},
+            ${batchArray(
+              values(metadata => metadata.picked_model),
+              'text[]'
+            )},
+            ${batchArray(
+              values(metadata => metadata.picked_variant),
+              'text[]'
+            )},
+            ${batchArray(
+              values(metadata => metadata.routing_table_version),
+              'text[]'
+            )},
+            ${batchArray(
+              values(metadata => metadata.parent_session_id),
+              'text[]'
+            )},
+            ${batchArray(
+              values(metadata => metadata.http_user_agent),
+              'text[]'
+            )},
+            ${batchArray(
+              values(metadata => metadata.http_x_forwarded_for),
+              'text[]'
+            )},
+            ${batchArray(
+              values(metadata => metadata.http_x_vercel_ip_city),
+              'text[]'
+            )},
+            ${batchArray(
+              values(metadata => metadata.http_x_vercel_ip_country),
+              'text[]'
+            )},
+            ${batchArray(
+              values(metadata => metadata.http_x_vercel_ja4_digest),
+              'text[]'
+            )},
+            ${batchArray(
+              values(metadata => metadata.finish_reason),
+              'text[]'
+            )},
+            ${batchArray(
+              values(metadata => metadata.editor_name),
+              'text[]'
+            )},
+            ${batchArray(
+              values(metadata => metadata.api_kind),
+              'text[]'
+            )},
+            ${batchArray(
+              values(metadata => metadata.feature),
+              'text[]'
+            )},
+            ${batchArray(
+              values(metadata => metadata.mode),
+              'text[]'
+            )},
+            ${batchArray(
+              values(metadata => metadata.auto_model),
+              'text[]'
+            )},
+            ${batchArray(
+              values(metadata => metadata.reasoning_setting),
+              'text[]'
+            )},
+            ${batchArray(
+              values(metadata => metadata.inference_region),
+              'text[]'
+            )},
+            ${batchArray(
+              values(metadata => metadata.system_prompt_kind),
+              'text[]'
+            )},
+            ${batchArray(
+              requests.map(request => request.prior_microdollar_usage),
+              'bigint[]'
+            )},
+            ${batchArray(
+              requests.map(request => request.posthog_distinct_id),
+              'text[]'
+            )},
+            ${batchArray(
+              bouncerEvents.map(event => event?.request_id ?? null),
+              'text[]'
+            )},
+            ${batchArray(
+              bouncerEvents.map(event => (event == null ? null : JSON.stringify(event.payload))),
+              'text[]'
+            )}
+          ) WITH ORDINALITY AS t(
+            id, kilo_user_id, organization_id, provider, cost, input_tokens, output_tokens,
+            cache_write_tokens, cache_hit_tokens, created_at, model, requested_model, has_error,
+            inference_provider, project_id,
+            metadata_id, metadata_created_at, status_code, latency, generation_time, is_byok,
+            is_user_byok, streamed, cancelled, has_tools, machine_id, session_id, client_request_id,
+            market_cost, non_inference_cost, is_free, fresh_pick_mode, routing_mode_setting,
+            routing_mode_source, routing_mode_override, fresh_pick_model, fresh_pick_variant,
+            routing_candidates, routing_candidate_count, task_type, subtask_type,
+            context_complexity, reasoning_complexity, risk_level, execution_mode, routing_outcome,
+            classification_source, switch_reason, model_switched, requires_tools, picked_model,
+            picked_variant, routing_table_version, parent_session_id, http_user_agent,
+            http_x_forwarded_for, http_x_vercel_ip_city, http_x_vercel_ip_country,
+            http_x_vercel_ja4_digest, finish_reason, editor_name, api_kind, feature, mode,
+            auto_model, reasoning_setting, inference_region, system_prompt_kind,
+            prior_microdollar_usage, posthog_distinct_id, bouncer_request_id, bouncer_payload, ord
+          )
+        ),
+        microdollar_usage_ins AS (
+          INSERT INTO microdollar_usage (
+            id, kilo_user_id, organization_id, provider, cost,
+            input_tokens, output_tokens, cache_write_tokens, cache_hit_tokens,
+            created_at, model, requested_model, has_error, inference_provider, project_id
+          )
+          SELECT
+            id, kilo_user_id, organization_id, provider, cost,
+            input_tokens, output_tokens, cache_write_tokens, cache_hit_tokens,
+            created_at, model, requested_model, has_error, inference_provider, project_id
+          FROM input
+          ORDER BY ord
+          ON CONFLICT (id) DO NOTHING
+          RETURNING *
+        ),
+        late_arrival AS (
+          INSERT INTO usage_hourly_late_arrivals (hour)
+          SELECT date_trunc('hour', created_at, 'UTC')
+          FROM microdollar_usage_ins
+          WHERE created_at >= ${USAGE_HOURLY_START}::timestamptz
+            AND created_at < date_trunc('hour', clock_timestamp(), 'UTC')
+        ),
+        inserted AS (
+          SELECT DISTINCT ON (i.id) i.*
+          FROM input i
+          JOIN microdollar_usage_ins m ON m.id = i.id
+          ORDER BY i.id, i.ord
+        ),
+        ${createBatchUpsertCTE(sql`http_user_agent`, sql`i.http_user_agent`)},
+        ${createBatchUpsertCTE(sql`http_ip`, sql`i.http_x_forwarded_for`, sql`http_user_agent`)},
+        ${createBatchUpsertCTE(sql`vercel_ip_country`, sql`i.http_x_vercel_ip_country`, sql`http_ip`)},
+        ${createBatchUpsertCTE(sql`vercel_ip_city`, sql`i.http_x_vercel_ip_city`, sql`vercel_ip_country`)},
+        ${createBatchUpsertCTE(sql`ja4_digest`, sql`i.http_x_vercel_ja4_digest`, sql`vercel_ip_city`)},
+        ${createBatchUpsertCTE(sql`finish_reason`, sql`i.finish_reason`, sql`ja4_digest`)},
+        ${createBatchUpsertCTE(sql`editor_name`, sql`i.editor_name`, sql`finish_reason`)},
+        ${createBatchUpsertCTE(sql`api_kind`, sql`i.api_kind`, sql`editor_name`)},
+        ${createBatchUpsertCTE(sql`feature`, sql`i.feature`, sql`api_kind`)},
+        ${createBatchUpsertCTE(sql`mode`, sql`i.mode`, sql`feature`)},
+        ${createBatchUpsertCTE(sql`auto_model`, sql`i.auto_model`, sql`mode`)},
+        ${createBatchUpsertCTE(sql`reasoning_setting`, sql`i.reasoning_setting`, sql`auto_model`)},
+        ${createBatchUpsertCTE(sql`inference_region`, sql`i.inference_region`, sql`reasoning_setting`)},
+        ${createBatchUpsertCTE(sql`system_prompt_kind`, sql`i.system_prompt_kind`, sql`inference_region`)},
+        ${routingLookupCTEs(
+          sql`routing_model`,
+          routingKeys.flatMap(keys => [keys.picked_model, keys.fresh_pick_model]),
+          [sql`system_prompt_kind`]
+        )},
+        ${routingLookupCTEs(
+          sql`routing_variant`,
+          routingKeys.flatMap(keys => [keys.picked_variant, keys.fresh_pick_variant]),
+          [sql`routing_model`]
+        )},
+        ${routingLookupCTEs(
+          sql`routing_table_version`,
+          routingKeys.map(keys => keys.routing_table_version),
+          [sql`routing_model`, sql`routing_variant`]
+        )},
+        metadata_ins AS (
+          INSERT INTO microdollar_usage_metadata (
+            id, created_at, status_code, latency, generation_time, is_byok, is_user_byok,
+            streamed, cancelled, has_tools, machine_id, session_id, client_request_id,
+            market_cost, non_inference_cost, is_free,
+            http_user_agent_id, http_ip_id, vercel_ip_country_id, vercel_ip_city_id,
+            ja4_digest_id, finish_reason_id, editor_name_id, api_kind_id, feature_id, mode_id,
+            auto_model_id, reasoning_setting_id, inference_region_id, system_prompt_kind_id,
+            fresh_pick_mode, routing_mode_setting, routing_mode_source, routing_mode_override,
+            fresh_pick_model_id, fresh_pick_variant_id, routing_candidates, routing_candidate_count,
+            task_type, subtask_type, context_complexity, reasoning_complexity, risk_level,
+            execution_mode, routing_outcome, classification_source, switch_reason, model_switched,
+            requires_tools, picked_model_id, picked_variant_id, routing_table_version_id,
+            parent_session_id
+          )
+          SELECT
+            i.metadata_id, i.metadata_created_at, i.status_code, i.latency, i.generation_time,
+            i.is_byok, i.is_user_byok, i.streamed, i.cancelled, i.has_tools, i.machine_id,
+            i.session_id, i.client_request_id, i.market_cost, i.non_inference_cost, i.is_free,
+            (SELECT id FROM http_user_agent_cte c WHERE c.value = i.http_user_agent),
+            (SELECT id FROM http_ip_cte c WHERE c.value = i.http_x_forwarded_for),
+            (SELECT id FROM vercel_ip_country_cte c WHERE c.value = i.http_x_vercel_ip_country),
+            (SELECT id FROM vercel_ip_city_cte c WHERE c.value = i.http_x_vercel_ip_city),
+            (SELECT id FROM ja4_digest_cte c WHERE c.value = i.http_x_vercel_ja4_digest),
+            (SELECT id FROM finish_reason_cte c WHERE c.value = i.finish_reason),
+            (SELECT id FROM editor_name_cte c WHERE c.value = i.editor_name),
+            (SELECT id FROM api_kind_cte c WHERE c.value = i.api_kind),
+            (SELECT id FROM feature_cte c WHERE c.value = i.feature),
+            (SELECT id FROM mode_cte c WHERE c.value = i.mode),
+            (SELECT id FROM auto_model_cte c WHERE c.value = i.auto_model),
+            (SELECT id FROM reasoning_setting_cte c WHERE c.value = i.reasoning_setting),
+            (SELECT id FROM inference_region_cte c WHERE c.value = i.inference_region),
+            (SELECT id FROM system_prompt_kind_cte c WHERE c.value = i.system_prompt_kind),
+            i.fresh_pick_mode, i.routing_mode_setting, i.routing_mode_source,
+            i.routing_mode_override,
+            ${batchLookupColumnId(sql`routing_model`, sql`i.fresh_pick_model`)},
+            ${batchLookupColumnId(sql`routing_variant`, sql`i.fresh_pick_variant`)},
+            i.routing_candidates::jsonb,
+            i.routing_candidate_count, i.task_type, i.subtask_type, i.context_complexity,
+            i.reasoning_complexity, i.risk_level, i.execution_mode, i.routing_outcome,
+            i.classification_source, i.switch_reason, i.model_switched, i.requires_tools,
+            ${batchLookupColumnId(sql`routing_model`, sql`i.picked_model`)},
+            ${batchLookupColumnId(sql`routing_variant`, sql`i.picked_variant`)},
+            ${batchLookupColumnId(sql`routing_table_version`, sql`i.routing_table_version`)},
+            i.parent_session_id
+          FROM inserted i
+          RETURNING ${usageMetadataReturning}
+        ),
+        ${microdollarUsageV2CTEs},
+        personal_totals AS (
+          SELECT
+            kilo_user_id,
+            SUM(CASE WHEN cost > 0 THEN cost ELSE 0 END)::bigint AS charge,
+            BOOL_OR(prior_microdollar_usage = 0) AS has_zero_prior
+          FROM inserted
+          WHERE organization_id IS NULL
+          GROUP BY kilo_user_id
+        ),
+        locked_users AS MATERIALIZED (
+          SELECT
+            u.id, u.has_usage, u.kilo_pass_threshold, u.auto_top_up_enabled,
+            u.total_microdollars_acquired, u.next_credit_expiration_at, u.updated_at
+          FROM kilocode_users u
+          WHERE u.id IN (SELECT kilo_user_id FROM personal_totals)
+          ORDER BY u.id COLLATE "C"
+          FOR UPDATE
+        ),
+        balance_update AS (
+          UPDATE kilocode_users u
+          SET microdollars_used = u.microdollars_used
+                + CASE WHEN t.charge > 0 THEN t.charge ELSE 0 END,
+              has_usage = true
+          FROM personal_totals t
+          JOIN locked_users l ON l.id = t.kilo_user_id
+          WHERE u.id = t.kilo_user_id
+            AND (t.charge > 0 OR (t.has_zero_prior AND NOT l.has_usage))
+          RETURNING
+            u.id AS user_id,
+            CASE WHEN t.charge > 0 THEN u.microdollars_used END AS new_microdollars_used,
+            CASE WHEN t.charge > 0 THEN u.kilo_pass_threshold END AS kilo_pass_threshold,
+            CASE WHEN t.charge > 0 AND u.auto_top_up_enabled THEN jsonb_build_object(
+              'id', u.id,
+              'total_microdollars_acquired', u.total_microdollars_acquired,
+              'microdollars_used', u.microdollars_used,
+              'next_credit_expiration_at', u.next_credit_expiration_at,
+              'updated_at', u.updated_at,
+              'auto_top_up_enabled', u.auto_top_up_enabled
+            ) END AS auto_top_up_user
+        ),
+        inserted_ordered AS (
+          SELECT
+            i.*,
+            CASE WHEN i.organization_id IS NULL AND i.cost > 0 THEN
+              SUM(CASE WHEN i.cost > 0 THEN i.cost ELSE 0 END) OVER (
+                PARTITION BY i.kilo_user_id ORDER BY i.ord
+                ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+              )
+            END AS personal_cost_through
+          FROM inserted i
+        ),
+        first_usage AS (
+          SELECT
+            i.id,
+            (
+              ROW_NUMBER() OVER (PARTITION BY i.kilo_user_id, i.organization_id ORDER BY i.ord) = 1
+              AND i.organization_id IS NULL
+              AND i.prior_microdollar_usage = 0
+              AND COALESCE(NOT l.has_usage, false)
+            ) AS is_first_usage
+          FROM inserted i
+          LEFT JOIN locked_users l ON l.id = i.kilo_user_id
+        )
+        SELECT
+          o.ord,
+          o.id AS usage_id,
+          o.created_at AS usage_created_at,
+          CASE WHEN o.organization_id IS NULL AND o.cost > 0
+                  AND bu.new_microdollars_used IS NOT NULL
+               THEN bu.new_microdollars_used - (t.charge - o.personal_cost_through)
+               ELSE NULL END AS new_microdollars_used,
+          CASE WHEN o.organization_id IS NULL AND o.cost > 0
+               THEN bu.kilo_pass_threshold
+               ELSE NULL END AS kilo_pass_threshold,
+          CASE WHEN o.organization_id IS NULL AND o.cost > 0
+               THEN bu.auto_top_up_user
+               ELSE NULL END AS auto_top_up_user,
+          COALESCE(f.is_first_usage, false) AS is_first_usage
+        FROM inserted_ordered o
+        LEFT JOIN personal_totals t ON t.kilo_user_id = o.kilo_user_id
+        LEFT JOIN balance_update bu ON bu.user_id = o.kilo_user_id
+        LEFT JOIN first_usage f ON f.id = o.id
+        ${inTransaction ? sql`, ${usageTransactionIdleTimeoutExpression()} AS transaction_idle_timeout` : sql``}
+      `);
+
+      const inserted = new Map<number, UsageStatementResult>();
+      for (const row of result.rows) {
+        const ord = Number(row.ord) - 1;
+        const request = requests[ord];
+        if (!request) continue;
+        inserted.set(ord, batchStatementResult(request, row));
+      }
+
+      const missingIds = [
+        ...new Set(
+          requests.filter((_, index) => !inserted.has(index)).map(request => request.core.id)
+        ),
+      ];
+      const committed = new Map<string, string>();
+      if (missingIds.length > 0) {
+        const existing = await executor.execute<{ id: string; kilo_user_id: string }>(sql`
+          SELECT id, kilo_user_id FROM microdollar_usage
+          WHERE id = ANY(${sql.param(missingIds)}::uuid[])
+        `);
+        for (const row of existing.rows) committed.set(row.id, row.kilo_user_id);
+      }
+
+      const duplicates = new Map<number, UsageRecordWriteOutcome>();
+      const notRecorded = new Set<number>();
+      for (let index = 0; index < requests.length; index++) {
+        if (inserted.has(index)) continue;
+        const request = requests[index];
+        if (committed.get(request.core.id) === request.core.kilo_user_id) {
+          duplicates.set(index, {
+            usageId: request.core.id,
+            createdAt: request.core.created_at,
+            newMicrodollarsUsed: null,
+            wasRedelivery: true,
+            isFirstUsage: false,
+          });
+        } else {
+          notRecorded.add(index);
+        }
+      }
+
+      if (requiresTransaction) {
+        const bouncerInputs = requests.flatMap((request, index) =>
+          inserted.has(index) && request.bouncer_usage_event
+            ? [
+                {
+                  requestId: request.bouncer_usage_event.request_id,
+                  userId: request.core.kilo_user_id,
+                  payload: request.bouncer_usage_event.payload,
+                },
+              ]
+            : []
+        );
+        if (bouncerInputs.length > 0)
+          await enqueueBouncerUsageEvents(
+            executor as unknown as Parameters<typeof enqueueBouncerUsageEvents>[0],
+            bouncerInputs
+          );
+
+        const orgGroups = new Map<
+          string,
+          {
+            organizationId: string;
+            userId: string;
+            date: string;
+            ids: string[];
+            amount: number;
+            ords: number[];
+          }
+        >();
+        const refunds: number[] = [];
+        for (const ord of inserted.keys()) {
+          const core = requests[ord].core;
+          if (!core.organization_id || core.cost === 0) continue;
+          if (core.cost < 0) {
+            refunds.push(ord);
+            continue;
+          }
+          const date = core.created_at.slice(0, 10);
+          const key = `${core.organization_id}\u0000${core.kilo_user_id}\u0000${date}`;
+          const group = orgGroups.get(key) ?? {
+            organizationId: core.organization_id,
+            userId: core.kilo_user_id,
+            date,
+            ids: [],
+            amount: 0,
+            ords: [],
+          };
+          group.ids.push(core.id);
+          group.amount += core.cost;
+          group.ords.push(ord);
+          orgGroups.set(key, group);
+        }
+        const sortedKeys = [...orgGroups.keys()].sort((left, right) =>
+          left < right ? -1 : left > right ? 1 : 0
+        );
+        for (const key of sortedKeys) {
+          const group = orgGroups.get(key);
+          if (!group) continue;
+          const firstOrd = [...group.ords].sort((left, right) =>
+            requests[left].core.id < requests[right].core.id
+              ? -1
+              : requests[left].core.id > requests[right].core.id
+                ? 1
+                : 0
+          )[0];
+          const occurrence = requests[firstOrd].core.created_at;
+          const consumption = await recordOrganizationConsumption(
+            executor as unknown as Parameters<typeof recordOrganizationConsumption>[0],
+            {
+              organizationId: group.organizationId,
+              kiloUserId: group.userId,
+              amountMicrodollars: group.amount,
+              occurredAt: occurrence,
+              source: 'ai-gateway',
+              sourceId: [...group.ids].sort().join(','),
+            }
+          );
+          const representative = inserted.get(group.ords[0]);
+          if (representative) representative.organizationUsage = consumption.organizationUsage;
+        }
+        for (const ord of refunds.sort((left, right) =>
+          requests[left].core.id < requests[right].core.id
+            ? -1
+            : requests[left].core.id > requests[right].core.id
+              ? 1
+              : 0
+        )) {
+          const request = requests[ord];
+          const result = inserted.get(ord);
+          if (result)
+            result.organizationUsage = await mutateOrganizationUsage(
+              executor as unknown as Parameters<typeof mutateOrganizationUsage>[0],
+              request.core
+            );
+        }
+      }
+
+      return { inserted, duplicates, notRecorded };
+    };
+
+    if (!requiresTransaction) return run(db, false);
+    return db.transaction(async tx => run(tx as UsageStatementExecutor, true));
+  };
+
+  try {
+    const state = await startSpan(
+      { name: 'db.insert_microdollar_usage_batch_and_update_balance', op: 'db.query' },
+      async () => {
+        let attempt = 0;
+        while (true) {
+          try {
+            return await execute();
+          } catch (error) {
+            if (attempt >= 2 || isUsageRowConflict(error) || isDependencyUnavailableError(error)) {
+              throw error;
+            }
+            warnExceptInTest('insertUsageRecord batch concurrency failure', {
+              source: 'insertUsageRecordBatch',
+              usageId: requests[0].core.id,
+              recordCount: requests.length,
+              attempt,
+              error: describeDatabaseError(error),
+            });
+            await new Promise(resolve => setTimeout(resolve, Math.random() * 100));
+            attempt++;
+          }
+        }
+      }
+    );
+    await runBatchPostCommitSideEffects(requests, state);
+    await emitBatchPostHogEvents(requests, state);
+
+    return requests.map((request, index) => {
+      const inserted = state.inserted.get(index);
+      if (inserted)
+        return {
+          usageId: inserted.usageId,
+          createdAt: inserted.createdAt,
+          newMicrodollarsUsed: inserted.newMicrodollarsUsed,
+          wasRedelivery: false,
+          isFirstUsage: inserted.isFirstUsage,
+        };
+      const duplicate = state.duplicates.get(index);
+      if (duplicate) return duplicate;
+      return null;
+    });
+  } catch (error) {
+    const described = describeDatabaseError(error);
+    console.error('insertUsageRecord batch failed', {
+      usageId: requests[0]?.core.id,
+      recordCount: requests.length,
+      error: described,
+    });
+    const summary = `insertUsageRecord batch failed (code=${described.code ?? 'unknown'} constraint=${described.constraint ?? 'none'})`;
+    const redacted = new Error(summary);
+    redacted.stack = stackFramesUnderHeader(error, `Error: ${summary}`);
+    captureException(redacted, {
+      tags: {
+        source: 'insertUsageRecordBatch',
+        spendCategory: 'variable',
+        spendSource: 'ai-gateway',
+      },
+      extra: { sourceRecordId: requests[0]?.core.id, databaseError: described },
+    });
+    if (isDependencyUnavailableError(error)) throw error;
+    return requests.map(() => null);
+  }
+}
 export function countAndStoreUsage(
   clonedReponse: Response,
   usageContext: MicrodollarUsageContext,

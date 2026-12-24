@@ -426,4 +426,42 @@ describe(`POST ${EXA_USAGE_WRITE_PATH}`, () => {
       expect(await logRows(record.userId)).toHaveLength(1);
     }
   );
+
+  test('records a batch in one write and reports each record as a duplicate on replay', async () => {
+    const first = await personalRecord();
+    const second = {
+      ...first,
+      id: '00000000-0000-4000-8000-000000000032',
+      costMicrodollars: 3000,
+    };
+
+    const response = await post({ records: [first, second] });
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      results: [
+        { status: 'recorded', usageId: first.id },
+        { status: 'recorded', usageId: second.id },
+      ],
+    });
+    expect(await logRows(first.userId)).toHaveLength(2);
+    expect(await monthlyRows(first.userId)).toEqual([
+      expect.objectContaining({
+        total_cost_microdollars: 10_000,
+        total_charged_microdollars: 10_000,
+        request_count: 2,
+      }),
+    ]);
+    expect(await debitedMicrodollars(first)).toBe(10_000);
+
+    const replay = await post({ records: [first, second] });
+    expect(replay.status).toBe(200);
+    await expect(replay.json()).resolves.toEqual({
+      results: [
+        { status: 'duplicate', usageId: first.id },
+        { status: 'duplicate', usageId: second.id },
+      ],
+    });
+    expect(await debitedMicrodollars(first)).toBe(10_000);
+  });
 });

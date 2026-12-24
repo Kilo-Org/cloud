@@ -7,12 +7,57 @@ import {
   EXA_USAGE_TYPE_MAX_LENGTH,
   EXA_USAGE_WRITE_PATH,
   EnkryptUsageQueueMessageSchema,
+  ExaUsageBatchWriteResponseSchema,
+  ExaUsageBatchWriteSchema,
   ExaUsageQueueMessageSchema,
   ExaUsageRecordSchema,
   ExaUsageWriteResponseSchema,
+  MAX_EXA_USAGE_BATCH_SIZE,
   isExaAllowedPath,
   UsageRecordRequestSchema,
 } from './index';
+
+describe('ExaUsageBatchWriteSchema', () => {
+  test('accepts a bounded batch of records and rejects empty or oversized batches', () => {
+    expect(ExaUsageBatchWriteSchema.parse({ records: [validRecord()] })).toEqual({
+      records: [validRecord()],
+    });
+    expect(ExaUsageBatchWriteSchema.safeParse({ records: [] }).success).toBe(false);
+    expect(
+      ExaUsageBatchWriteSchema.safeParse({
+        records: Array.from({ length: MAX_EXA_USAGE_BATCH_SIZE + 1 }, () => validRecord()),
+      }).success
+    ).toBe(false);
+  });
+
+  test('rejects a bare record as a batch', () => {
+    expect(ExaUsageBatchWriteSchema.safeParse(validRecord()).success).toBe(false);
+  });
+});
+
+describe('ExaUsageBatchWriteResponseSchema', () => {
+  const usageId = '00000000-0000-4000-8000-000000000001';
+
+  test('accepts one status per record and rejects mismatched sizes', () => {
+    const response = {
+      results: [
+        { status: 'recorded', usageId },
+        { status: 'duplicate', usageId },
+        { status: 'rejected', usageId },
+      ],
+    };
+    expect(ExaUsageBatchWriteResponseSchema.parse(response)).toEqual(response);
+    expect(ExaUsageBatchWriteResponseSchema.safeParse({ results: [] }).success).toBe(false);
+    expect(
+      ExaUsageBatchWriteResponseSchema.safeParse({
+        results: Array.from({ length: MAX_EXA_USAGE_BATCH_SIZE + 1 }, () => ({
+          status: 'recorded',
+          usageId,
+        })),
+      }).success
+    ).toBe(false);
+  });
+});
 
 function validRecord(): Record<string, unknown> {
   return {

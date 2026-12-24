@@ -2,10 +2,16 @@ import { authorizeUsageRecordRequest } from '@/lib/usage-record-auth';
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 
-import { saveUsageRelatedDataLocally } from '@kilocode/web-shared/lib/ai-gateway/processUsage';
+import {
+  saveUsageRelatedDataBatchLocally,
+  saveUsageRelatedDataLocally,
+} from '@kilocode/web-shared/lib/ai-gateway/processUsage';
 import {
   USAGE_WRITER_OVERLOADED_ERROR,
+  UsageRecordBatchRequestSchema,
   UsageRecordRequestSchema,
+  type UsageRecordBatchResponse,
+  type UsageRecordRequest,
   type UsageRecordResponse,
 } from '@kilocode/usage-contracts';
 import { queueWriterAdmission } from '@kilocode/web-shared/lib/ai-gateway/usage-writer-admission';
@@ -95,19 +101,35 @@ export async function POST(request: NextRequest): Promise<Response> {
     return NextResponse.json({ error: 'Invalid body' }, { status: 400 });
   }
 
-  const parsed = UsageRecordRequestSchema.safeParse(rawBody);
-  timer.mark('validate');
-  if (!parsed.success) {
-    // Deliberately a 400: the client must not retry a payload we cannot accept,
-    // and a schema failure here means a lost billing row that needs a human.
+  const logValidationFailure = (issues: readonly { path: PropertyKey[]; code: string }[]) =>
     console.error('usage record request failed validation', {
-      issues: parsed.error.issues.map(issue => ({ path: issue.path.join('.'), code: issue.code })),
+      issues: issues.map(issue => ({ path: issue.path.join('.'), code: issue.code })),
     });
-    return NextResponse.json({ error: 'Invalid body' }, { status: 400 });
+  const isBatch =
+    typeof rawBody === 'object' && rawBody !== null && Object.hasOwn(rawBody, 'records');
+  let requests: UsageRecordRequest[];
+  if (isBatch) {
+    const parsed = UsageRecordBatchRequestSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      timer.mark('validate');
+      logValidationFailure(parsed.error.issues);
+      return NextResponse.json({ error: 'Invalid body' }, { status: 400 });
+    }
+    requests = parsed.data.records;
+  } else {
+    const parsed = UsageRecordRequestSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      timer.mark('validate');
+      // Deliberately a 400: the client must not retry a payload we cannot accept,
+      // and a schema failure here means a lost billing row that needs a human.
+      logValidationFailure(parsed.error.issues);
+      return NextResponse.json({ error: 'Invalid body' }, { status: 400 });
+    }
+    requests = [parsed.data];
   }
+  timer.mark('validate');
 
-  const { core, metadata, prior_microdollar_usage, posthog_distinct_id, bouncer_usage_event } =
-    parsed.data;
+  const core = requests[0].core;
   const source = request.headers.get('x-usage-write-source');
   const admission =
     source === 'queue'
@@ -127,19 +149,35 @@ export async function POST(request: NextRequest): Promise<Response> {
   // Redelivery is handled inside the write, not by a lookup here.
   // Sample on an interval: waiting peaks during the write, not at its endpoints.
   const poolSampler = setInterval(samplePool, POOL_WAITING_SAMPLE_INTERVAL_MS);
-  let result: Awaited<ReturnType<typeof saveUsageRelatedDataLocally>>;
+  const observationContext = {
+    entrypoint: 'writer_endpoint' as const,
+    writer_caller:
+      source === 'queue' || source === 'region_handoff'
+        ? (source as 'queue' | 'region_handoff')
+        : ('unknown' as const),
+  };
+  let result: Awaited<ReturnType<typeof saveUsageRelatedDataLocally>> | undefined;
+  let batchOutcomes: Awaited<ReturnType<typeof saveUsageRelatedDataBatchLocally>> | undefined;
   try {
-    result = await saveUsageRelatedDataLocally(
-      core,
-      metadata,
-      prior_microdollar_usage,
-      posthog_distinct_id,
-      bouncer_usage_event ?? null,
-      {
-        entrypoint: 'writer_endpoint',
-        writer_caller: source === 'queue' || source === 'region_handoff' ? source : 'unknown',
-      }
-    );
+    if (isBatch) {
+      batchOutcomes = await saveUsageRelatedDataBatchLocally(
+        requests.map(each => ({
+          ...each,
+          bouncer_usage_event: each.bouncer_usage_event ?? null,
+        })),
+        observationContext
+      );
+    } else {
+      const single = requests[0];
+      result = await saveUsageRelatedDataLocally(
+        single.core,
+        single.metadata,
+        single.prior_microdollar_usage,
+        single.posthog_distinct_id,
+        single.bouncer_usage_event ?? null,
+        observationContext
+      );
+    }
   } catch (error) {
     if (isDependencyUnavailableError(error)) {
       timer.mark('write');
@@ -166,6 +204,40 @@ export async function POST(request: NextRequest): Promise<Response> {
     admission?.release();
   }
   timer.mark('write');
+
+  if (batchOutcomes) {
+    const response: UsageRecordBatchResponse = {
+      results: batchOutcomes.map((outcome, index): UsageRecordResponse => {
+        if (!outcome) return { status: 'not_recorded', result: null };
+        if (outcome.wasRedelivery)
+          return {
+            status: 'duplicate',
+            result: {
+              usageId: outcome.usageId,
+              createdAt: requests[index].core.created_at,
+              newMicrodollarsUsed: outcome.newMicrodollarsUsed,
+            },
+          };
+        return {
+          status: 'recorded',
+          result: {
+            usageId: outcome.usageId,
+            createdAt: requests[index].core.created_at,
+            newMicrodollarsUsed: outcome.newMicrodollarsUsed,
+          },
+        };
+      }),
+    };
+    reportTiming(
+      core.id,
+      response.results.some(item => item.status === 'recorded')
+        ? 'recorded'
+        : response.results.every(item => item.status === 'duplicate')
+          ? 'duplicate'
+          : 'not_recorded'
+    );
+    return NextResponse.json(response);
+  }
 
   // `saveUsageRelatedDataLocally` swallows database errors and returns null,
   // matching the pre-existing local behaviour. Report it as a successful HTTP

@@ -34,14 +34,19 @@ export {
   EXA_USAGE_FEATURE_ID_MAX_LENGTH,
   EXA_USAGE_TYPE_MAX_LENGTH,
   EXA_USAGE_WRITE_PATH,
+  ExaUsageBatchWriteResponseSchema,
+  ExaUsageBatchWriteSchema,
   ExaUsageQueueMessageSchema,
   ExaUsageRecordSchema,
   ExaUsageWriteResponseSchema,
+  MAX_EXA_USAGE_BATCH_SIZE,
   createExaUsageQueueMessage,
   isExaAllowedPath,
 } from './exa';
 export type {
   ExaAllowedPath,
+  ExaUsageBatchWrite,
+  ExaUsageBatchWriteResponse,
   ExaUsageQueueMessage,
   ExaUsageRecord,
   ExaUsageWriteResponse,
@@ -287,3 +292,25 @@ export const UsageRecordResponseSchema = z.discriminatedUnion('status', [
 ]);
 
 export type UsageRecordResponse = z.infer<typeof UsageRecordResponseSchema>;
+
+/** Most LLM usage records one batch write may carry. */
+export const MAX_LLM_USAGE_BATCH_SIZE = 16;
+
+/** Wire contract for a batch of LLM usage records written together. */
+export const UsageRecordBatchRequestSchema = z.strictObject({
+  records: z.array(UsageRecordRequestSchema).min(1).max(MAX_LLM_USAGE_BATCH_SIZE),
+});
+
+export type UsageRecordBatchRequest = z.infer<typeof UsageRecordBatchRequestSchema>;
+
+/** The batch body to put on the wire, applying the same retired-key compatibility as singles. */
+export function toUsageRecordBatchWireBody(requests: UsageRecordRequest[]) {
+  return { records: requests.map(toUsageRecordWireBody) };
+}
+
+/** One result per batch record, in the request's record order. */
+export const UsageRecordBatchResponseSchema = z.strictObject({
+  results: z.array(UsageRecordResponseSchema).min(1).max(MAX_LLM_USAGE_BATCH_SIZE),
+});
+
+export type UsageRecordBatchResponse = z.infer<typeof UsageRecordBatchResponseSchema>;

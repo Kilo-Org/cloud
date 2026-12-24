@@ -1,9 +1,9 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:http';
+import { createServer, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { expect, it, vi } from 'vitest';
+import { expect, it } from 'vitest';
 import { unstable_readConfig, unstable_startWorker } from 'wrangler';
 import { toUsageRecordWireBody } from '@kilocode/usage-contracts';
 import {
@@ -15,53 +15,52 @@ import {
 } from './sts-stand-in.test-fixture';
 import { usage } from './usage.test-fixture';
 
-// The worker consumes messages in parallel, so compare recorded writes as a set keyed by usage id.
-const sortById = (list: { core: { id: string } }[]) =>
-  list.toSorted((a, b) => a.core.id.localeCompare(b.core.id));
+type PlannedStatus = number | 'recorded' | 'duplicate' | 'admission';
+
+function sendJson(response: ServerResponse, payload: unknown, status = 200) {
+  response.writeHead(status, { 'content-type': 'application/json' });
+  response.end(JSON.stringify(payload));
+}
 
 async function testQueueRetryDelay(randomValue: number) {
-  const calls: ReturnType<typeof toUsageRecordWireBody>[] = [];
-  let statuses: (number | 'recorded' | 'duplicate' | 'admission')[] = [];
-  let statusById: Map<string, number | 'recorded' | 'duplicate' | 'admission'> | undefined;
-  let mixedStatus: number | 'admission' | undefined;
-  let heldFirst: ReturnType<typeof Promise.withResolvers<void>> | undefined;
-  let heldSecond: ReturnType<typeof Promise.withResolvers<void>> | undefined;
-  let active = 0;
-  let peak = 0;
+  const calls: Array<Record<string, unknown>> = [];
+  const planned: PlannedStatus[] = [];
   const writer = createServer(async (request, response) => {
-    let body = '';
-    for await (const chunk of request) body += chunk;
-    const event = JSON.parse(body);
-    calls.push(event);
-    peak = Math.max(peak, ++active);
-    response.once('finish', () => active--);
-    const status =
-      mixedStatus === undefined
-        ? (statusById?.get(event.core.id) ?? statuses.shift())
-        : event.core.id.endsWith('3300')
-          ? 'recorded'
-          : mixedStatus;
-    if (heldFirst && event.core.id.endsWith('3300')) await heldFirst.promise;
-    if (heldSecond && event.core.id.endsWith('3301')) await heldSecond.promise;
+    let raw = '';
+    for await (const chunk of request) raw += chunk;
+    const body = JSON.parse(raw) as Record<string, unknown>;
+    calls.push(body);
+    const status = planned.shift() ?? 'recorded';
+    const records = Array.isArray(body.records)
+      ? (body.records as Array<{ core: { id: string; created_at: string } }>)
+      : null;
     if (status === 'admission') {
-      response.writeHead(429, { 'content-type': 'application/json' });
-      response.end(JSON.stringify({ error: 'Usage writer overloaded', reason: 'queue_limit' }));
-    } else if (typeof status === 'number') {
+      sendJson(response, { error: 'Usage writer overloaded', reason: 'queue_limit' }, 429);
+      return;
+    }
+    if (typeof status === 'number') {
       response.writeHead(status, { 'x-sensitive-header': 'synthetic-private-header' });
       response.end('synthetic-private-body');
-    } else {
-      response.setHeader('content-type', 'application/json');
-      response.end(
-        JSON.stringify({
+      return;
+    }
+    if (records) {
+      sendJson(response, {
+        results: records.map(record => ({
           status,
           result: {
-            usageId: event.core.id,
-            createdAt: event.core.created_at,
+            usageId: record.core.id,
+            createdAt: record.core.created_at,
             newMicrodollarsUsed: 1234,
           },
-        })
-      );
+        })),
+      });
+      return;
     }
+    const core = body.core as { id: string; created_at: string };
+    sendJson(response, {
+      status,
+      result: { usageId: core.id, createdAt: core.created_at, newMicrodollarsUsed: 1234 },
+    });
   });
   const directory = await mkdtemp(join(tmpdir(), 'usage-overload-'));
   const registry = join(directory, 'registry');
@@ -136,26 +135,11 @@ async function testQueueRetryDelay(randomValue: number) {
       attempts: 2,
       body,
     }));
-    // Hold both writer slots: the other four items must wait inside this full batch.
-    statuses = ['recorded', 'duplicate', 'recorded', 'duplicate', 'recorded', 'duplicate'];
-    heldFirst = Promise.withResolvers<void>();
-    heldSecond = Promise.withResolvers<void>();
-    let succeeded = false;
-    const successfulBatch = entrypoint.queue('local-usage', messages).then(result => {
-      succeeded = true;
-      return result;
-    });
-    await vi.waitFor(() => expect(calls).toHaveLength(2));
-    expect(active).toBe(2);
-    expect(peak).toBe(2);
-    expect(succeeded).toBe(false);
-    heldFirst.resolve();
-    heldSecond.resolve();
-    heldFirst = undefined;
-    heldSecond = undefined;
-    const successfulResult = await successfulBatch;
-    expect(successfulResult.outcome).toBe('ok');
-    expect(successfulResult.explicitAcks.toSorted()).toEqual([
+
+    planned.push('recorded');
+    const successful = await entrypoint.queue('local-usage', messages);
+    expect(successful.outcome).toBe('ok');
+    expect(successful.explicitAcks.toSorted()).toEqual([
       'queue-0',
       'queue-1',
       'queue-2',
@@ -163,106 +147,61 @@ async function testQueueRetryDelay(randomValue: number) {
       'queue-4',
       'queue-5',
     ]);
-    expect(successfulResult.retryMessages).toEqual([]);
-    expect(sortById(calls)).toEqual(sortById(events.map(toUsageRecordWireBody)));
-    expect(peak).toBe(2);
-    expect(statuses).toEqual([]);
-    for (const status of [400, 429, 503, 'admission'] as const) {
-      mixedStatus = status;
-      heldFirst = Promise.withResolvers<void>();
-      const priorCalls = calls.length;
-      let finished = false;
-      const work = entrypoint.queue('local-usage', messages.slice(0, 2)).then(result => {
-        finished = true;
-        return result;
-      });
-      await vi.waitFor(() => expect(calls).toHaveLength(priorCalls + 2));
-      expect(finished).toBe(false);
-      expect(peak).toBe(2);
-      heldFirst.resolve();
-      heldFirst = undefined;
-      const result = await work;
-      expect(result.outcome).toBe(status === 400 ? 'ok' : 'exception');
-      expect(result.ackAll).toBe(false);
-      expect(result.explicitAcks).toEqual(['queue-0']);
-      expect(result.retryMessages.map(message => message.msgId)).toEqual(['queue-1']);
-      const delay = result.retryMessages[0].delaySeconds;
-      expect(delay).toBeGreaterThanOrEqual(status === 'admission' ? 2 : 60);
-      expect(delay).toBeLessThanOrEqual(status === 'admission' ? 4 : 120);
-      expect(sortById(calls.slice(-2))).toEqual(
-        sortById(events.slice(0, 2).map(toUsageRecordWireBody))
-      );
-    }
-    mixedStatus = undefined;
+    expect(successful.retryMessages).toEqual([]);
+    expect(calls).toEqual([{ records: events.map(event => toUsageRecordWireBody(event)) }]);
+    expect(processingRecords().filter(record => record.outcome === 'recorded')).toHaveLength(6);
+
+    planned.push('duplicate');
+    const replay = await entrypoint.queue('local-usage', messages);
+    expect(replay.outcome).toBe('ok');
+    expect(replay.retryMessages).toEqual([]);
+    expect(processingRecords().filter(record => record.outcome === 'duplicate')).toHaveLength(6);
+
     for (const status of [429, 503, 'admission'] as const) {
-      // Outcomes are fixed per message id: parallel consumption makes arrival order unstable.
-      const outcomes = ['recorded', status, 400, 'duplicate', 'recorded', 'duplicate'] as const;
-      statusById = new Map(events.map((event, index) => [event.core.id, outcomes[index]]));
-      heldFirst = Promise.withResolvers<void>();
-      const priorCalls = calls.length;
-      const priorOverloaded = processingRecords().filter(
-        record => record.reason === 'batch_overloaded'
-      ).length;
-      let finished = false;
-      const work = entrypoint.queue('local-usage', messages).then(result => {
-        finished = true;
-        return result;
-      });
-      // Once queue-1 reports overload, the remaining queued messages short-circuit without a
-      // writer call while queue-0 stays in flight.
-      await vi.waitFor(() => expect(calls).toHaveLength(priorCalls + 2));
-      await vi.waitFor(() =>
-        expect(
-          processingRecords().filter(record => record.reason === 'batch_overloaded').length
-        ).toBe(priorOverloaded + 4)
-      );
-      expect(finished).toBe(false);
-      expect(peak).toBe(2);
-      heldFirst.resolve();
-      heldFirst = undefined;
-      const result = await work;
+      planned.push(status);
+      const before = calls.length;
+      const result = await entrypoint.queue('local-usage', messages.slice(0, 2));
       expect(result.outcome).toBe('exception');
-      expect(result.ackAll).toBe(false);
-      expect(result.explicitAcks.toSorted()).toEqual(['queue-0']);
-      expect(result.retryMessages.map(message => message.msgId)).toEqual([
-        'queue-1',
-        'queue-2',
-        'queue-3',
-        'queue-4',
-        'queue-5',
+      expect(result.explicitAcks).toEqual([]);
+      expect(result.retryMessages.map(message => message.msgId)).toEqual(['queue-0', 'queue-1']);
+      const delay = status === 'admission' ? result.retryMessages[0].delaySeconds : undefined;
+      if (status === 'admission') {
+        expect(delay).toBeGreaterThanOrEqual(2 + Math.floor(randomValue * 3));
+        expect(delay).toBeLessThanOrEqual(4);
+      } else {
+        for (const message of result.retryMessages) {
+          expect(message.delaySeconds).toBeGreaterThanOrEqual(60);
+          expect(message.delaySeconds).toBeLessThanOrEqual(120);
+        }
+      }
+      expect(calls.slice(before)).toEqual([
+        { records: events.slice(0, 2).map(event => toUsageRecordWireBody(event)) },
       ]);
-      const overloadDelay =
-        status === 'admission'
-          ? 2 + Math.floor(randomValue * 3)
-          : 60 + Math.floor(randomValue * 61);
-      const batchOverloadDelay = 60 + Math.floor(randomValue * 61);
-      expect(result.retryMessages.map(message => message.delaySeconds)).toEqual([
-        overloadDelay,
-        ...Array<number>(4).fill(batchOverloadDelay),
-      ]);
-      expect(sortById(calls.slice(-2))).toEqual(
-        sortById(events.slice(0, 2).map(toUsageRecordWireBody))
-      );
-      // A later delivery retains the usage identity and can settle as a duplicate.
-      statusById = undefined;
-      statuses = ['duplicate'];
-      const replay = await entrypoint.queue('local-usage', [{ ...messages[1], attempts: 3 }]);
-      expect(replay.outcome).toBe('ok');
-      expect(replay.explicitAcks).toEqual(['queue-1']);
-      expect(replay.retryMessages).toEqual([]);
-      expect(calls.at(-1)).toEqual(toUsageRecordWireBody(events[1]));
     }
+
+    // A pre-batch writer rejecting the batch body with 400 is replayed as single writes.
+    planned.push(400);
+    const beforeFallback = calls.length;
+    const fallback = await entrypoint.queue('local-usage', messages.slice(0, 2));
+    expect(fallback.outcome).toBe('ok');
+    expect(fallback.explicitAcks).toEqual(['queue-0', 'queue-1']);
+    expect(fallback.retryMessages).toEqual([]);
+    expect(calls.slice(beforeFallback)).toEqual([
+      { records: events.slice(0, 2).map(event => toUsageRecordWireBody(event)) },
+      ...events.slice(0, 2).map(event => toUsageRecordWireBody(event)),
+    ]);
+
     for (const status of [400, 401, 403, 500, 502, 504]) {
-      statuses = [status];
+      planned.push(status);
       const result = await entrypoint.queue('local-usage', [messages[0]]);
       expect(result.outcome).toBe('ok');
       expect(result.explicitAcks).toEqual([]);
       expect(result.retryMessages.map(message => message.msgId)).toEqual(['queue-0']);
     }
-    for (const status of ['admission', 429, 503, 400] as const) {
-      statuses = [status];
+    for (const status of ['admission', 429, 503] as const) {
+      planned.push(status);
       const result = await entrypoint.queue('local-usage', [{ ...messages[0], attempts: 1 }]);
-      expect(result.outcome).toBe(status === 400 ? 'ok' : 'exception');
+      expect(result.outcome).toBe('exception');
       expect(result.explicitAcks).toEqual([]);
       expect(result.retryMessages).toEqual([
         {
@@ -274,7 +213,6 @@ async function testQueueRetryDelay(randomValue: number) {
         },
       ]);
     }
-    expect(calls).toHaveLength(33);
     const serialized = JSON.stringify(logs);
     expect(serialized).toContain('usage_ingest_handler_entry');
     expect(serialized).toContain('batch_id');
@@ -290,8 +228,6 @@ async function testQueueRetryDelay(randomValue: number) {
       expect(serialized).not.toContain(sensitive);
     }
   } finally {
-    heldFirst?.resolve();
-    heldSecond?.resolve();
     try {
       await worker?.dispose();
     } finally {

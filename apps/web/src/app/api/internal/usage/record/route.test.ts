@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { beforeEach, afterEach, describe, expect, test } from '@jest/globals';
 import { alias } from 'drizzle-orm/pg-core';
-import { eq, sql } from 'drizzle-orm';
+import { eq, inArray, sql } from 'drizzle-orm';
 import { NextRequest } from 'next/server';
 
 import { POST } from './route';
@@ -16,12 +16,14 @@ import {
   kilocode_users,
   microdollar_usage,
   microdollar_usage_metadata,
+  microdollar_usage_v2,
   routing_model,
   routing_variant,
   routing_table_version,
 } from '@kilocode/db/schema';
 import {
   UsageRecordRequestSchema,
+  toUsageRecordBatchWireBody,
   toUsageRecordWireBody,
   type UsageRecordRequest,
 } from '@kilocode/usage-contracts';
@@ -286,5 +288,101 @@ describe('usage writer post-commit Bouncer delivery', () => {
     expect(await write(payload)).toMatchObject({ status: 'recorded' });
     expect(deliver).not.toHaveBeenCalled();
     await expectOneCharge(payload);
+  });
+});
+
+describe('usage writer batch', () => {
+  test('writes a batch once with aggregated balance and per-record duplicates', async () => {
+    const user = await insertTestUser({ microdollars_used: 0 });
+    const firstUsage = await defineMicrodollarUsage();
+    const secondUsage = await defineMicrodollarUsage();
+    const firstRequestId = '00000000-0000-4000-8000-000000000001';
+    const secondRequestId = '00000000-0000-4000-8000-000000000002';
+
+    const request = (
+      usage: Awaited<ReturnType<typeof defineMicrodollarUsage>>,
+      cost: number,
+      requestId: string
+    ): UsageRecordRequest =>
+      UsageRecordRequestSchema.parse({
+        ...usage,
+        core: { ...usage.core, kilo_user_id: user.id, cost },
+        metadata: { ...usage.metadata, created_at: usage.core.created_at },
+        prior_microdollar_usage: 0,
+        posthog_distinct_id: null,
+        bouncer_usage_event: {
+          request_id: requestId,
+          payload: {
+            requestId,
+            accountId: `user:${user.id}`,
+            costMicrodollars: cost,
+          },
+        },
+      });
+
+    const first = request(firstUsage, 700, firstRequestId);
+    const second = request(secondUsage, 300, secondRequestId);
+    const writeBatch = (records: UsageRecordRequest[]) =>
+      POST(
+        new NextRequest('https://example.test/api/internal/usage/record', {
+          method: 'POST',
+          headers: { 'x-internal-api-key': internalApiSecret },
+          body: JSON.stringify(toUsageRecordBatchWireBody(records)),
+        })
+      );
+
+    const response = await writeBatch([first, second]);
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      results: [
+        {
+          status: 'recorded',
+          result: {
+            usageId: first.core.id,
+            createdAt: first.core.created_at,
+            newMicrodollarsUsed: 700,
+          },
+        },
+        {
+          status: 'recorded',
+          result: {
+            usageId: second.core.id,
+            createdAt: second.core.created_at,
+            newMicrodollarsUsed: 1000,
+          },
+        },
+      ],
+    });
+
+    const usageIds = [first.core.id, second.core.id];
+    expect(
+      await db.select().from(microdollar_usage).where(inArray(microdollar_usage.id, usageIds))
+    ).toHaveLength(2);
+    expect(
+      await db
+        .select()
+        .from(microdollar_usage_metadata)
+        .where(inArray(microdollar_usage_metadata.id, usageIds))
+    ).toHaveLength(2);
+    expect(
+      await db.select().from(microdollar_usage_v2).where(inArray(microdollar_usage_v2.id, usageIds))
+    ).toHaveLength(2);
+    const [storedUser] = await db
+      .select()
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, user.id));
+    expect(storedUser).toMatchObject({ microdollars_used: 1000, has_usage: true });
+    expect(await outboxRow(first)).toMatchObject({ status: 'pending' });
+    expect(await outboxRow(second)).toMatchObject({ status: 'pending' });
+
+    const replay = await writeBatch([first, second]);
+    expect(replay.status).toBe(200);
+    await expect(replay.json()).resolves.toEqual({
+      results: [
+        { status: 'duplicate', result: expect.objectContaining({ usageId: first.core.id }) },
+        { status: 'duplicate', result: expect.objectContaining({ usageId: second.core.id }) },
+      ],
+    });
   });
 });

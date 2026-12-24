@@ -197,19 +197,20 @@ function useArtifactMirrorSync(): void {
 }
 
 /**
- * Mirrors Biometric App Lock to the Android DocumentsProvider. The provider can
- * be queried by DocumentsUI while no JavaScript is running, so native keeps the
- * background window; this mount only reports whether the launch is unlocked
- * and, once the preference has settled, the lock's switch and interval.
+ * Mirrors Biometric App Lock to the platform provider (Android DocumentsProvider
+ * and iOS File Provider extension). Both can be queried while no JavaScript is
+ * running, so native keeps the background window; this mount only reports
+ * whether the launch is unlocked and, once the preference has settled, the
+ * lock's switch and interval.
  *
  * Lock terms are not pushed while the preference is still loading: the default
  * `enabled` is false there, and sending it would overwrite a persisted enabled
  * lock before its read completes.
  *
  * Visibility is pushed on every status edge and again on every foreground
- * regain. Native closes its background window when the activity returns to the
- * foreground without deciding visibility itself, so re-pushing refreshes
- * DocumentsUI even when the status stays `unlocked`.
+ * regain. Native reconciles its background window when the app returns to the
+ * foreground without deciding visibility itself, so re-pushing refreshes the
+ * file browser even when the status stays `unlocked`.
  */
 function useArtifactProviderLock(): void {
   const { status, enabled } = useAppUnlock();

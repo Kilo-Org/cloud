@@ -461,6 +461,50 @@ final class ArtifactsEnumerator: NSObject, NSFileProviderEnumerator {
 }
 
 /**
+ Biometric App Lock terms for the Files-app location.
+
+ The app process (`modules/artifacts-provider/ios/ArtifactsProviderModule.swift`)
+ writes these keys into the shared app group defaults; this extension checks
+ them before touching the mirror. Visibility is shared through the same suite
+ because the Files app can query the extension process while the app is locked,
+ terminated, or backgrounded past the lock interval.
+
+ Fails closed: an unavailable suite or a lock switch the app has not yet
+ written withholds the mirror, so an install that has never reported its
+ settled terms cannot expose session titles or artifact bytes.
+ */
+enum ArtifactLockState {
+  static let lockEnabledKey = "artifactsLockEnabled"
+  static let lockIntervalMsKey = "artifactsLockIntervalMs"
+  static let backgroundedAtMsKey = "artifactsBackgroundedAtMs"
+  static let visibleKey = "artifactsVisible"
+
+  static func isWithheld(now: Date = Date()) -> Bool {
+    guard let defaults = UserDefaults(suiteName: ArtifactMirror.appGroupIdentifier) else {
+      return true
+    }
+    // An absent switch is unsettled, not disabled: withhold until the app has
+    // pushed its settled terms.
+    guard defaults.object(forKey: lockEnabledKey) != nil else {
+      return true
+    }
+    guard defaults.bool(forKey: lockEnabledKey) else {
+      return false
+    }
+    guard defaults.bool(forKey: visibleKey) else {
+      return true
+    }
+    guard defaults.object(forKey: backgroundedAtMsKey) != nil else {
+      return false
+    }
+    let backgroundedAt = defaults.double(forKey: backgroundedAtMsKey)
+    let intervalMs = max(0, defaults.double(forKey: lockIntervalMsKey))
+    let elapsed = now.timeIntervalSince1970 * 1000 - backgroundedAt
+    return elapsed < 0 || elapsed >= intervalMs
+  }
+}
+
+/**
  The mirror the app writes, read through the shared app group.
 
  Layout and keys mirror `src/lib/artifacts/artifact-mirror.ts` and
@@ -519,6 +563,11 @@ final class ArtifactMirror: @unchecked Sendable {
   func manifest() -> ArtifactManifest? {
     lock.lock()
     defer { lock.unlock() }
+    if ArtifactLockState.isWithheld() {
+      cachedManifest = nil
+      cachedStamp = nil
+      return nil
+    }
     guard let url = Self.manifestURL() else {
       cachedManifest = nil
       cachedStamp = nil

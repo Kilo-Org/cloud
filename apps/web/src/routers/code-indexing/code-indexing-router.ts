@@ -106,11 +106,16 @@ const CodebaseIndexingSearchResponseSchema = z.array(
   })
 );
 
+/** Largest per-file delete an organization member may request on one branch. */
+const MAX_MEMBER_DELETE_FILE_PATHS = 20;
+/** Hard cap on the delete filter list sent to Milvus and PostgreSQL. */
+const MAX_DELETE_FILE_PATHS = 1000;
+
 export const CodebaseIndexingDeleteRequestSchema = z.object({
   organizationId: z.uuid().nullable().optional(),
   projectId: z.string(),
   gitBranch: z.string().optional(),
-  filePaths: z.array(z.string()).optional(),
+  filePaths: z.array(z.string().min(1)).max(MAX_DELETE_FILE_PATHS).optional(),
 });
 
 const CodebaseIndexingDeleteBeforeDateRequestSchema = z.object({
@@ -353,7 +358,9 @@ export async function deleteCodeIndexFiles(
   let resolution: CodeIndexAccessResolution | undefined;
   const bulkOrganizationDelete =
     !!requestedCodeIndexOrganizationId(ctx, input) &&
-    (!input.gitBranch || !input.filePaths?.length);
+    (!input.gitBranch?.trim() ||
+      !input.filePaths?.length ||
+      input.filePaths.length > MAX_MEMBER_DELETE_FILE_PATHS);
   const auditMetadata = {
     projectId: input.projectId,
     gitBranch: input.gitBranch,

@@ -1165,6 +1165,45 @@ describe('stack proxy link', () => {
     }
   });
 
+  it('aborts the buffered upload stream and frees its slot when upstream rejects after pulling a chunk', async () => {
+    const readers: Array<ReadableStreamDefaultReader<Uint8Array>> = [];
+    const f = link({
+      upstream: vi.fn(async (request: Request) => {
+        const reader = request.body?.getReader();
+        if (!reader) throw new Error('Expected streamed request body');
+        const first = await reader.read();
+        expect(first.done).toBe(false);
+        readers.push(reader);
+        throw new Error('upstream failed mid-upload');
+      }),
+    });
+    const [socket] = f.sockets;
+    await handshake(socket);
+    authorizeScm(socket, { kind: 'forward', headers: [] });
+    const lease = await f.stack.grants.acquire(
+      '10.0.1.20',
+      'api.github.com',
+      () => {},
+      new AbortController().signal
+    );
+    const call = (signal: AbortSignal) => lease.forwardScm(graphqlRequest(), signal);
+    try {
+      for (let index = 0; index < MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX + 1; index += 1) {
+        await expect(call(new AbortController().signal)).rejects.toThrow(
+          'upstream failed mid-upload'
+        );
+      }
+      for (const reader of readers) {
+        await expect(reader.read()).resolves.toEqual({ done: true, value: undefined });
+        await expect(reader.closed).resolves.toBeUndefined();
+      }
+    } finally {
+      await Promise.allSettled(readers.map(reader => reader.cancel()));
+      lease.release();
+      await f.stop();
+    }
+  });
+
   it('frees the body-carrying slot when an early 200 upstream closes before the upload finishes', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'stack-link-early-200-'));
     const certificates = await createHostCertificates(
@@ -1172,12 +1211,20 @@ describe('stack proxy link', () => {
       await createProxyAuthority(directory)
     );
     const material = await certificates.certificate('api.github.com');
+    const receivedBytesPerRequest: number[] = [];
     const server = createHttpsServer(
       { key: material.privateKey, cert: material.certificate },
       (incoming, response) => {
+        let received = 0;
+        incoming.on('data', (chunk: Buffer) => {
+          received += chunk.length;
+        });
         incoming.once('data', () => {
           response.writeHead(200, { 'content-type': 'application/json', connection: 'close' });
-          response.end('{"data":{}}', () => incoming.socket.end());
+          response.end('{"data":{}}', () => {
+            receivedBytesPerRequest.push(received);
+            incoming.socket.end();
+          });
         });
       }
     );
@@ -1186,7 +1233,7 @@ describe('stack proxy link', () => {
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('Missing server address');
     const largePayload = JSON.stringify({
-      query: `query { viewer { login } } # ${'x'.repeat(200_000)}`,
+      query: `query { viewer { login } } # ${'x'.repeat(512_000)}`,
     });
     const f = link({
       upstream: request =>
@@ -1222,6 +1269,12 @@ describe('stack proxy link', () => {
         );
         expect(response.status).toBe(200);
         await expect(response.text()).resolves.toBe('{"data":{}}');
+      }
+      // Confirm the upstream closed before receiving the full multi-chunk payload on every request,
+      // so succeeding past MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX proves eager stream cancellation.
+      expect(receivedBytesPerRequest).toHaveLength(MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX + 1);
+      for (const bytes of receivedBytesPerRequest) {
+        expect(bytes).toBeLessThan(Buffer.byteLength(largePayload));
       }
     } finally {
       lease.release();

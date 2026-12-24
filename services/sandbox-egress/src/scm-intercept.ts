@@ -99,6 +99,9 @@ export function acceptAuthorizedTls(
   const inner = createHttpServer(
     { maxHeaderSize: 32_768, insecureHTTPParser: false },
     (request, response) => {
+      const hasBody =
+        request.headers['transfer-encoding'] !== undefined ||
+        Number(request.headers['content-length']) > 0;
       void (async () => {
         const admitted = await admit(request);
         if (!admitted) {
@@ -118,8 +121,14 @@ export function acceptAuthorizedTls(
         sendHttpResponse(upstream, response, signal);
       })().catch(error => {
         recordForwardFailure(error);
-        if (!response.headersSent) response.writeHead(503, { Connection: 'close' }).end();
-        else response.destroy();
+        if (!response.headersSent) {
+          if (hasBody && !request.readableEnded) {
+            closeAfterResponseWithUnreadBody(request, response);
+          }
+          response.writeHead(503, { Connection: 'close' }).end();
+        } else {
+          response.destroy();
+        }
       });
       response.once('finish', () => {
         busy = false;

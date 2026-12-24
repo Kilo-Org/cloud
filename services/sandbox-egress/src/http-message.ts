@@ -32,6 +32,7 @@ export function sendHttpResponse(
 
 const forbiddenMethods = new Set(['TRACE', 'TRACK', 'CONNECT']);
 const UNREAD_SOCKET_CLOSE_GRACE_MS = 2_000;
+const UNREAD_SOCKET_MAX_DRAIN_BYTES = 256 * 1024;
 const incomingMessageBodies = new WeakSet<ReadableStream<Uint8Array>>();
 
 export function markIncomingMessageBody(body: ReadableStream<Uint8Array> | null): void {
@@ -45,31 +46,57 @@ export function isIncomingMessageBody(body: ReadableStream<Uint8Array> | null): 
 /**
  * Gracefully half-closes a client socket that still has unread request body bytes after the
  * response finishes flushing, so the peer can finish reading an early error response without a TCP
- * RST, while bounding how long an unread upload socket can remain open.
+ * RST, while bounding both how many unread bytes are drained and how long the socket can stay open.
  */
 export function closeAfterResponseWithUnreadBody(
   request: IncomingMessage,
   response: ServerResponse
 ): void {
   response.shouldKeepAlive = false;
+  const socket = request.socket;
+  if (socket && !socket.destroyed) {
+    // Node's internal `onResponseFinish` invokes `socket.destroySoon()` before our `finish`
+    // listener runs, destroying the socket immediately on write finish without waiting for peer
+    // EOF. Half-close cleanly here and let the bounded grace window below destroy the socket.
+    socket.destroySoon = () => {
+      if (!socket.destroyed && !socket.writableEnded) socket.end();
+    };
+  }
   response.once('finish', () => {
-    const socket = request.socket;
-    if (!socket || socket.destroyed) return;
-    request.pause();
+    const active = request.socket ?? socket;
+    if (!active || active.destroyed) return;
+    let drained = 0;
+    const onData = (chunk: Buffer | string) => {
+      drained += Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(chunk);
+      if (drained > UNREAD_SOCKET_MAX_DRAIN_BYTES) forceDestroy();
+    };
     const cleanup = () => {
       clearTimeout(timer);
-      socket.removeListener('end', forceDestroy);
-      socket.removeListener('close', cleanup);
+      active.removeListener('data', onData);
+      active.removeListener('end', forceDestroy);
+      active.removeListener('finish', forceDestroy);
+      active.removeListener('close', cleanup);
     };
     const forceDestroy = () => {
       cleanup();
-      if (!socket.destroyed) socket.destroy();
+      if (!active.destroyed) active.destroy();
     };
     const timer = setTimeout(forceDestroy, UNREAD_SOCKET_CLOSE_GRACE_MS);
     timer.unref?.();
-    socket.once('end', forceDestroy);
-    socket.once('close', cleanup);
-    socket.end();
+    active.once('close', cleanup);
+    if (active.readableEnded) {
+      if (active.writableFinished) {
+        forceDestroy();
+      } else {
+        active.once('finish', forceDestroy);
+        if (!active.writableEnded) active.end();
+      }
+      return;
+    }
+    active.on('data', onData);
+    active.once('end', forceDestroy);
+    if (!active.writableEnded) active.end();
+    active.resume();
   });
 }
 

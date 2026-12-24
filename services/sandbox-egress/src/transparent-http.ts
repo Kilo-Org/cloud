@@ -110,6 +110,9 @@ export function createTransparentHttpServer(input: {
       const current = lease.policy();
       if (signal.aborted) return;
       if (!allowed || !permitted(current, url.hostname) || intercepted(current, url.hostname)) {
+        if (outbound.body !== null && !request.readableEnded) {
+          closeAfterResponseWithUnreadBody(request, response);
+        }
         close(403);
         return;
       }
@@ -127,8 +130,14 @@ export function createTransparentHttpServer(input: {
       sendHttpResponse(upstream, response, signal);
     })().catch(error => {
       recordLeaseFailure(error, signal, diagnostics, url.hostname, 'http');
-      if (!response.headersSent && !response.destroyed) close(503);
-      else response.destroy();
+      if (!response.headersSent && !response.destroyed) {
+        if (outbound.body !== null && !request.readableEnded) {
+          closeAfterResponseWithUnreadBody(request, response);
+        }
+        close(503);
+      } else {
+        response.destroy();
+      }
     });
   });
   server.maxConnections = maxConnections;

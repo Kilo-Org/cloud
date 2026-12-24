@@ -161,6 +161,12 @@ export function buildGitLabAccessTokenFenceConditions(db: WorkerDb, fence: GitLa
     if (orgId !== null) {
       conditions.push(liveOrganizationMembershipCondition(db, orgId, binding.subject_user_id));
     }
+    if (fence.actor.userId !== binding.subject_user_id) {
+      conditions.push(liveUserCondition(db, fence.actor.userId));
+      if (orgId !== null) {
+        conditions.push(liveOrganizationMembershipCondition(db, orgId, fence.actor.userId));
+      }
+    }
   }
   const unenrolled = fence.unenrolledFallback;
   if (unenrolled) {
@@ -343,9 +349,7 @@ export class DrizzleGitLabCredentialStore implements GitLabCredentialStore {
         providerBaseUrl,
         providerSubjectId: integration.accountId,
         providerSubjectLogin: integration.accountLogin,
-        ...(input.workflowGrantId !== undefined && {
-          forgeGrant: readGitLabForgeGrantBinding(integration.metadata),
-        }),
+        forgeGrant: readGitLabForgeGrantBinding(integration.metadata),
         hasForgeGrantKey: hasGitLabForgeGrantKey(integration.metadata),
         ...(projectSelected === undefined ? {} : { projectSelected }),
       },

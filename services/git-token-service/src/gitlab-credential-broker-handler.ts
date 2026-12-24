@@ -40,14 +40,14 @@ export async function handleGitLabCredentialBrokerRequest(
   selector: GitLabCredentialBrokerRequest,
   ctx?: SecretsExecutionContext,
   workflowGrantId?: string,
-  options: { includeIdentity?: boolean; unenrolledFallback?: boolean } = {}
+  options: { includeIdentity?: boolean; unenrolledFallback?: boolean; enrollment?: boolean } = {}
 ) {
-  const { includeIdentity = false, unenrolledFallback = false } = options;
+  const { includeIdentity = false, unenrolledFallback = false, enrollment = false } = options;
   const result = await createGitLabCredentialBroker(env, ctx).resolveCredential(
     actor,
     selector,
     workflowGrantId,
-    { unenrolledFallback }
+    { unenrolledFallback, enrollment }
   );
   if (result.status !== 'available') return result;
   return {

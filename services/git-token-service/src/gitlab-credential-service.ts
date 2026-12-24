@@ -180,7 +180,7 @@ export class GitLabCredentialService {
     actor: GitLabCredentialActor,
     selector: GitLabCredentialSelector,
     workflowGrantId?: string,
-    options: { unenrolledFallback?: boolean } = {}
+    options: { unenrolledFallback?: boolean; enrollment?: boolean } = {}
   ): Promise<GitLabCredentialResult> {
     let loaded: Awaited<ReturnType<GitLabCredentialStore['findCredential']>>;
     try {
@@ -202,30 +202,59 @@ export class GitLabCredentialService {
     ) {
       return { status: 'reconnect_required' };
     }
-    const grant = workflowGrantId === undefined ? null : parent.forgeGrant;
-    if (workflowGrantId === undefined && selector.credential === 'project-exact') {
-      // The pre-enrolment fallback releases a project credential only for a project the enabled
-      // reviewer still allows; a deselected project is final even before the credential is read.
-      if (parent.projectSelected === false) return { status: 'reconnect_required' };
-      // The claimed unenrolled fallback is only valid while the integration carries no grant key.
-      // An enrollment, tombstone or malformed binding that landed between the Web read and this
-      // dispatch refuses here instead of releasing a credential the binding no longer covers.
-      if (options.unenrolledFallback === true && parent.hasForgeGrantKey !== false) {
-        return { status: 'reconnect_required' };
-      }
+    const grant = parent.forgeGrant ?? null;
+    const isWorkflow = workflowGrantId !== undefined;
+    const isProjectExact = selector.credential === 'project-exact';
+    const isEnrollment = options.enrollment === true;
+    const enforcesForgeGrantState = !isWorkflow && !isEnrollment && isProjectExact;
+    if (!isWorkflow && isProjectExact && parent.projectSelected === false) {
+      // A project credential is only released for a project the enabled reviewer still allows;
+      // a deselected project is final even before the credential is read.
+      return { status: 'reconnect_required' };
     }
     if (
-      workflowGrantId !== undefined &&
-      (selector.credential !== 'project-exact' ||
+      !isWorkflow &&
+      isProjectExact &&
+      options.unenrolledFallback === true &&
+      parent.hasForgeGrantKey !== false
+    ) {
+      // The claimed unenrolled fallback is only valid while the integration carries no grant key.
+      // An enrollment, tombstone, or malformed binding landing between the Web read and this
+      // dispatch refuses here instead of releasing a credential the binding no longer covers.
+      return { status: 'reconnect_required' };
+    }
+    if (isWorkflow) {
+      if (
+        !isProjectExact ||
         !grant ||
         grant.grant_id !== workflowGrantId ||
         grant.subject_user_id !== actor.userId ||
         grant.organization_id !== (actor.orgId ?? null) ||
         grant.provider_account_id !== parent.providerSubjectId ||
-        !Object.hasOwn(grant.projects, selector.projectId))
-    ) {
-      return { status: 'reconnect_required' };
+        !Object.hasOwn(grant.projects, selector.projectId)
+      ) {
+        return { status: 'reconnect_required' };
+      }
+    } else if (enforcesForgeGrantState) {
+      if (parent.hasForgeGrantKey === false) {
+        // A never-enrolled integration cannot carry a binding, and its credential is only
+        // released while the reviewer still selects the project.
+        if (grant || parent.projectSelected === false) {
+          return { status: 'reconnect_required' };
+        }
+      } else if (
+        !grant ||
+        grant.organization_id !== (actor.orgId ?? null) ||
+        (actor.orgId === undefined && grant.subject_user_id !== actor.userId) ||
+        grant.provider_account_id !== parent.providerSubjectId ||
+        !Object.hasOwn(grant.projects, selector.projectId)
+      ) {
+        // A present grant key is either a live binding, a null tombstone, or a malformed value.
+        // Only a live binding matching the actor, tenant, account, and project may release.
+        return { status: 'reconnect_required' };
+      }
     }
+    const fenceGrant = isWorkflow || enforcesForgeGrantState ? grant : null;
     if (loaded.credential === null || loaded.credential === undefined) {
       return { status: 'credential_absent' };
     }
@@ -250,14 +279,11 @@ export class GitLabCredentialService {
       ) {
         return { status: 'reconnect_required' };
       }
-      if (
-        options.unenrolledFallback === true &&
-        credential.provider_metadata.expiresOn <= new Date().toISOString().slice(0, 10)
-      ) {
-        // Direct fallback reads must never release an already-expired credential.
+      if (credential.provider_metadata.expiresOn <= new Date().toISOString().slice(0, 10)) {
+        // No read path may release an already-expired project credential.
         return { status: 'reconnect_required' };
       }
-      const source = grant?.projects[selector.projectId];
+      const source = fenceGrant?.projects[selector.projectId];
       if (
         source &&
         (source.credential_id !== credential.id ||
@@ -293,8 +319,10 @@ export class GitLabCredentialService {
         credentialId: credential.id,
         credentialVersion: credential.credential_version,
         actor,
-        ...(grant && { workflow: { binding: grant, ciphertext: credential.token_encrypted } }),
-        ...(workflowGrantId === undefined && options.unenrolledFallback === true
+        ...(fenceGrant && {
+          workflow: { binding: fenceGrant, ciphertext: credential.token_encrypted },
+        }),
+        ...(enforcesForgeGrantState && parent.hasForgeGrantKey === false
           ? {
               unenrolledFallback: {
                 projectId: selector.projectId,

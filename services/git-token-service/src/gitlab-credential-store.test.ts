@@ -57,6 +57,40 @@ describe('GitLab credential fence SQL guards', () => {
     expect(orgQuery.params).toContain(orgId);
   });
 
+  it('fences a workflow grant for both the binding subject and a different org member actor', () => {
+    const query = db
+      .select({ id: platform_access_token_credentials.id })
+      .from(platform_access_token_credentials)
+      .where(
+        and(
+          ...buildGitLabAccessTokenFenceConditions(db, {
+            credentialTable: 'access-token',
+            integrationId,
+            credentialId,
+            credentialVersion: 1,
+            actor: { userId: 'member-1', orgId },
+            workflow: {
+              ciphertext: 'enc',
+              binding: {
+                grant_id: grantId,
+                subject_user_id: 'bot-user',
+                organization_id: orgId,
+                provider_account_id: '77',
+                config_id: configId,
+                config_revision: 1,
+                projects: {},
+              },
+            },
+          })
+        )
+      )
+      .toSQL();
+
+    expect(query.params).toContain('bot-user');
+    expect(query.params).toContain('member-1');
+    expect(query.sql).toContain('"organization_memberships"');
+  });
+
   it('fences non-workflow PAT and unenrolled fallback credentials against blocked users, deleted orgs, and dual-owned rows', () => {
     const patQuery = db
       .select({ id: platform_access_token_credentials.id })

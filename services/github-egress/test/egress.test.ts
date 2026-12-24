@@ -1,6 +1,6 @@
 import { once } from 'node:events';
 import { createServer, request as httpRequest, type IncomingMessage } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { createServer as createTcpServer, type AddressInfo, type Socket } from 'node:net';
 import { PassThrough, Readable } from 'node:stream';
 import {
   GITHUB_EGRESS_AUTHORIZATION_HEADER,
@@ -849,12 +849,23 @@ describe('request body size limit', () => {
   });
 
   it('refuses a streamed upload when actual bytes exceed declared Content-Length below maxRequestBytes', async () => {
-    const upstreamChunks: Buffer[] = [];
-    const server = createServer((incoming, response) => {
-      incoming.on('data', chunk => upstreamChunks.push(Buffer.from(chunk)));
-      incoming.on('end', () => {
-        response.writeHead(200);
-        response.end('ok');
+    const rawChunks: Buffer[] = [];
+    const sockets = new Set<Socket>();
+    const prefixReceived = Promise.withResolvers<void>();
+    const connectionClosed = Promise.withResolvers<void>();
+    const server = createTcpServer(socket => {
+      sockets.add(socket);
+      socket.on('data', chunk => {
+        rawChunks.push(Buffer.from(chunk));
+        const raw = Buffer.concat(rawChunks).toString('utf8');
+        const sep = raw.indexOf('\r\n\r\n');
+        if (sep !== -1 && raw.slice(sep + 4).includes('123')) {
+          prefixReceived.resolve();
+        }
+      });
+      socket.on('close', () => {
+        sockets.delete(socket);
+        connectionClosed.resolve();
       });
     });
     server.listen(0, '127.0.0.1');
@@ -877,19 +888,25 @@ describe('request body size limit', () => {
         })
       );
       body.write('123');
+      // Wait for the valid 3-byte prefix to reach the raw TCP upstream before sending overflow bytes.
+      await prefixReceived.promise;
       body.write('4567890');
 
       const response = await pending;
+      await connectionClosed.promise;
       expect(response.status).toBe(400);
       expect(response.headers.get(GITHUB_EGRESS_REFUSAL_HEADER)).toBe('egress_invalid_request');
       await expect(readJson(response)).resolves.toEqual({ error: 'content_length_mismatch' });
       expect(lines.at(-1)).toMatchObject({ code: 'content_length_mismatch' });
-      // Excess bytes beyond the declared Content-Length must never reach the upstream connection.
-      expect(Buffer.concat(upstreamChunks).length).toBeLessThanOrEqual(5);
+      // Raw TCP wire capture proves the overflowing chunk never reached the upstream socket.
+      const raw = Buffer.concat(rawChunks).toString('utf8');
+      const sep = raw.indexOf('\r\n\r\n');
+      expect(sep).toBeGreaterThan(0);
+      expect(raw.slice(sep + 4)).toBe('123');
       expect(body.destroyed).toBe(false);
     } finally {
       body.destroy();
-      server.closeAllConnections();
+      for (const socket of sockets) socket.destroy();
       await new Promise<void>(resolve => server.close(() => resolve()));
     }
   });

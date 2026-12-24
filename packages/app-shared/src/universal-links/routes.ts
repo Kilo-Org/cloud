@@ -47,6 +47,10 @@ export type UniversalLinkRoute = {
   readonly omitAndroidPathPattern?: boolean;
 };
 
+export const KILO_WEB_HOST = 'app.kilo.ai';
+export const KILO_WEB_ORIGIN = `https://${KILO_WEB_HOST}`;
+export const SESSION_DETAIL_WEB_PATH = '/cloud/sessions/*';
+
 export const UNIVERSAL_LINK_ROUTES: readonly UniversalLinkRoute[] = [
   { webPath: '/home', appPath: '/(app)/(tabs)/(0_home)' },
   { webPath: '/profile', appPath: '/(app)/(tabs)/(3_profile)' },
@@ -66,7 +70,7 @@ export const UNIVERSAL_LINK_ROUTES: readonly UniversalLinkRoute[] = [
   // not a tab.
   { webPath: '/subscriptions/kilo-pass', appPath: '/(app)/kilo-pass' },
   { webPath: '/cloud/sessions', appPath: '/(app)/(tabs)/(2_agents)' },
-  { webPath: '/cloud/sessions/*', appPath: '/(app)/agent-chat/<1>' },
+  { webPath: SESSION_DETAIL_WEB_PATH, appPath: '/(app)/agent-chat/<1>' },
   {
     webPath: '/security-agent',
     appPath: '/(app)/security-agent/personal',
@@ -172,8 +176,6 @@ export const UNIVERSAL_LINK_ROUTES: readonly UniversalLinkRoute[] = [
   // app shows it read-only. Appended last so no earlier row's capture changes.
   { webPath: '/s/*', appPath: '/(app)/shared/<1>' },
 ] as const;
-
-const KILO_WEB_HOST = 'app.kilo.ai';
 
 type ParsedKiloWebUrl = {
   /** Normalised web pathname; same result as `parseKiloWebPath`. */

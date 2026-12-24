@@ -12,16 +12,13 @@
  * identical on iOS, Android and web.
  */
 
-import { parseKiloWebUrl, resolveIncomingUrlFromParsed } from './routes';
+import * as routes from './routes';
+
+/** Prefix of the canonical session-detail route in `routes.ts`. */
+const SESSION_PATH = routes.SESSION_DETAIL_WEB_PATH.slice(0, -1);
 
 /** Query parameter that carries the anchor message id. */
 export const SESSION_RESUME_ANCHOR_PARAM = 'at';
-
-/** Web path prefix of the session-detail row in `UNIVERSAL_LINK_ROUTES`. */
-const SESSION_PATH_PREFIX = '/cloud/sessions/';
-
-/** Host is the associated domain; see `apps/mobile/app.config.ts` applinks. */
-const WEB_ORIGIN = 'https://app.kilo.ai';
 
 export type SessionResumeTarget = {
   readonly sessionId: string;
@@ -38,7 +35,7 @@ export type IncomingResume = {
  * Build the universal link another device opens to resume this session.
  */
 export function sessionResumeUrl({ sessionId, anchorMessageId }: SessionResumeTarget): string {
-  const base = `${WEB_ORIGIN}${SESSION_PATH_PREFIX}${encodeURIComponent(sessionId)}`;
+  const base = `${routes.KILO_WEB_ORIGIN}${SESSION_PATH}${encodeURIComponent(sessionId)}`;
 
   if (typeof anchorMessageId !== 'string' || anchorMessageId.length === 0) {
     return base;
@@ -53,8 +50,8 @@ export function sessionResumeUrl({ sessionId, anchorMessageId }: SessionResumeTa
  * `resolveIncomingUrl`.
  */
 export function resolveIncomingResume(raw: string): IncomingResume | null {
-  const parsed = parseKiloWebUrl(raw);
-  const href = resolveIncomingUrlFromParsed(parsed);
+  const parsed = routes.parseKiloWebUrl(raw);
+  const href = routes.resolveIncomingUrlFromParsed(parsed);
   if (href === null) {
     return null;
   }

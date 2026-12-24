@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import * as universalLinks from './index';
+import { KILO_WEB_ORIGIN, SESSION_DETAIL_WEB_PATH, UNIVERSAL_LINK_ROUTES } from './routes';
 import {
   SESSION_RESUME_ANCHOR_PARAM,
   anchorPosition,
@@ -42,6 +43,23 @@ describe('sessionResumeUrl', () => {
     expect(sessionResumeUrl({ sessionId: SESSION_ID, anchorMessageId: ANCHOR_ID })).toContain(
       `?${SESSION_RESUME_ANCHOR_PARAM}=`
     );
+  });
+});
+
+describe('drift prevention', () => {
+  it('derives resume links from the universal-link origin and session route pattern', () => {
+    const route = UNIVERSAL_LINK_ROUTES.find(row => row.webPath === SESSION_DETAIL_WEB_PATH);
+    expect(route?.appPath).toBe('/(app)/agent-chat/<1>');
+    expect(KILO_WEB_ORIGIN).toBe(WEB);
+
+    const url = sessionResumeUrl({ sessionId: SESSION_ID, anchorMessageId: ANCHOR_ID });
+    expect(url).toBe(
+      `${KILO_WEB_ORIGIN}${SESSION_DETAIL_WEB_PATH.slice(0, -1)}${SESSION_ID}?at=${ANCHOR_ID}`
+    );
+    expect(resolveIncomingResume(url)).toEqual({
+      href: '/(app)/agent-chat/ses_1',
+      anchorMessageId: ANCHOR_ID,
+    });
   });
 });
 

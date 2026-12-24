@@ -40,7 +40,7 @@ export function clearMergePartialSuccess(ref: ProviderPrTriple): void {
   store.delete(key(ref));
 }
 
-/** Test-only: drop every entry. Never call from production code. */
-export function __resetMergePartialSuccessStoreForTests(): void {
+/** Drop every entry at the account boundary: a result belongs to the account that merged. */
+export function clearAllMergePartialSuccess(): void {
   store.clear();
 }

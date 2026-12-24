@@ -7,12 +7,10 @@ import { ScreenHeader } from '@/components/screen-header';
 import { TabScreenScrollView } from '@/components/tab-screen';
 import { useRefetchBeforeRemount } from '@/lib/hooks/use-refetch-before-remount';
 import { captureTelemetry } from '@/lib/telemetry/error-sink';
+import { errorFingerprintParts } from '@/lib/telemetry/sentry-scrub';
 
 /** Cap the React component stack before it rides in `extra`. */
 const MAX_COMPONENT_STACK_LENGTH = 2000;
-
-/** Fallback fingerprint part for a throw that carries no name or message. */
-const UNKNOWN_FINGERPRINT_PART = 'unknown';
 
 type TabStackBoundaryProps = {
   titleKey: string;
@@ -47,20 +45,6 @@ function truncateComponentStack(componentStack: string): string {
     return componentStack;
   }
   return `${componentStack.slice(0, MAX_COMPONENT_STACK_LENGTH)}…`;
-}
-
-/**
- * Fingerprint parts for whatever the child threw: React hands
- * `componentDidCatch` the raw thrown value, which is not necessarily an
- * `Error`. A non-Error throw groups under one stable signature; the raw value
- * still rides on the event.
- */
-function fingerprintPart(error: unknown, part: 'name' | 'message'): string {
-  if (!(error instanceof Error)) {
-    return UNKNOWN_FINGERPRINT_PART;
-  }
-  const value = error[part];
-  return value.length > 0 ? value : UNKNOWN_FINGERPRINT_PART;
 }
 
 /**
@@ -127,8 +111,7 @@ class TabStackRenderBoundary extends Component<TabStackBoundaryProps, BoundarySt
         fingerprint: [
           this.props.subsystem,
           'render_stack',
-          fingerprintPart(error, 'name'),
-          fingerprintPart(error, 'message'),
+          ...errorFingerprintParts(error),
         ],
       });
     } catch {

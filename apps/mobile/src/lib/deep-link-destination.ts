@@ -17,6 +17,7 @@ import {
   APP_SCHEME,
   canonicalSystemSearchId,
   deeplinkPathFromHref,
+  hasAppScheme,
   INDEXED_LINK_PREFIXES,
   SESSION_HREF_PREFIX,
 } from './system-search-families';
@@ -144,7 +145,7 @@ function appHref(path: string): string | null {
   if (path.startsWith('/')) {
     return path;
   }
-  if (!path.startsWith(APP_SCHEME)) {
+  if (!hasAppScheme(path)) {
     return null;
   }
   const rest = path.slice(APP_SCHEME.length);

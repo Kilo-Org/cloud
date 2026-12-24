@@ -14,7 +14,11 @@
  * therefore accept and return opaque values. */
 
 import { scrubRequest } from '@/lib/telemetry/sentry-scrub-request';
-import { redactSharePaths, scrubUrl } from '@/lib/telemetry/sentry-url-policy';
+import {
+  redactSharePaths,
+  scrubUrl,
+  stripEmbeddedQueries,
+} from '@/lib/telemetry/sentry-url-policy';
 
 /**
  * The URL form telemetry carries: {@link scrubUrl}, with a long opaque run
@@ -71,6 +75,16 @@ function stripVolatileValues(message: string): string {
     .replace(HOST_PORT_PATTERN, '$1<host>')
     .replace(QUERY_FRAGMENT_PATTERN, '');
 }
+
+/**
+ * The bound parameters Drizzle appends to a failed statement
+ * (`Failed query: …\nparams: …`). They run to the end of the message, because a
+ * parameter can hold any text, line breaks included.
+ */
+const SQL_PARAMS_PATTERN = /(^|\n)params:[\s\S]*$/u;
+
+/** A credential after its scheme name, anywhere in a text. */
+const BEARER_PATTERN = /\bBearer\s+[\w.~+/=-]{8,}/giu;
 
 /** One run of 20+ consecutive base64url characters (A-Z a-z 0-9 - _). */
 const TOKEN_RUN_PATTERN = /[A-Za-z0-9_-]{20,}/g;
@@ -151,16 +165,33 @@ function isIdentifierPath(path: readonly (string | number)[]): boolean {
  * they are the only copy of the diagnostic the app sends. A random token or a
  * JWT is not a word chain, so it is redacted at an identifier path too.
  * Everywhere else a run is redacted on shape alone. A `Bearer ` prefix names
- * the whole value a credential, so it redacts whole. A share-link credential
- * ({@link redactSharePaths}) is redacted at every path.
+ * the whole value a credential, so it redacts whole, and one inside a longer
+ * text redacts its credential. A share-link credential
+ * ({@link redactSharePaths}) and the bound parameters of a failed SQL statement
+ * are removed at every path. The query and userinfo of an embedded URL are
+ * removed outside an identifier path, where a component stack needs the bundle
+ * position that follows its query.
  */
 function redactString(value: string, keepIdentifiers: boolean): string {
   if (value.startsWith('Bearer ')) {
     return '[redacted]';
   }
-  return redactSharePaths(value).replace(TOKEN_RUN_PATTERN, run =>
-    keepIdentifiers && isIdentifierRun(run) ? run : '[redacted]'
+  const text = value
+    .replace(SQL_PARAMS_PATTERN, '$1params: [redacted]')
+    .replace(BEARER_PATTERN, 'Bearer [redacted]');
+  return redactSharePaths(keepIdentifiers ? text : stripEmbeddedQueries(text)).replace(
+    TOKEN_RUN_PATTERN,
+    run => (keepIdentifiers && isIdentifierRun(run) ? run : '[redacted]')
   );
+}
+
+/**
+ * {@link redactString} for a text that names app code, such as a span
+ * description or a transaction name: a word chain stays readable, and an
+ * embedded URL is reduced to its origin and path.
+ */
+export function redactNamedText(text: string): string {
+  return redactString(stripEmbeddedQueries(text), true);
 }
 
 /**
@@ -373,6 +404,27 @@ export function fingerprintMessage(message: string): string {
   return redactString(stripVolatileValues(message.slice(0, FINGERPRINT_MESSAGE_LIMIT)), false);
 }
 
+/** Fallback fingerprint part for a throw that carries no name or message. */
+const UNKNOWN_FINGERPRINT_PART = 'unknown';
+
+/**
+ * The name and message parts of an app-set fingerprint, redacted and
+ * length-bounded. {@link scrubEvent} keeps an app-set fingerprint as it is, so
+ * every render boundary must build its parts here and never from the raw error.
+ *
+ * React hands `componentDidCatch` the raw thrown value, which is not
+ * necessarily an `Error`: a non-Error throw groups under one stable signature.
+ */
+export function errorFingerprintParts(error: unknown): [name: string, message: string] {
+  if (!(error instanceof Error)) {
+    return [UNKNOWN_FINGERPRINT_PART, UNKNOWN_FINGERPRINT_PART];
+  }
+  return [
+    redactString(error.name.slice(0, FINGERPRINT_MESSAGE_LIMIT), true) || UNKNOWN_FINGERPRINT_PART,
+    fingerprintMessage(error.message) || UNKNOWN_FINGERPRINT_PART,
+  ];
+}
+
 /**
  * The fallback fingerprint for an event that sets none: the exception class
  * plus its message with the volatile values removed and token-shaped runs
@@ -512,8 +564,9 @@ export function scrubEvent<T>(event: T): T | null {
  * Scrub a Sentry breadcrumb before it is attached.
  *
  * - Returns `null` for `console` breadcrumbs (they carry prompt/response text).
- * - Reduces `breadcrumb.data.url` with {@link scrubUrl}, and redacts share-link
- *   credentials in the message and every other string `data` field.
+ * - Reduces `breadcrumb.data.url` with {@link scrubUrl}, and redacts tokens,
+ *   share-link credentials and embedded queries in the message and every other
+ *   string `data` field.
  * - Leaves navigation and fetch breadcrumbs otherwise intact.
  */
 export function scrubBreadcrumb<T>(breadcrumb: T): T | null {
@@ -529,7 +582,7 @@ export function scrubBreadcrumb<T>(breadcrumb: T): T | null {
     }
 
     if (typeof b.message === 'string') {
-      b.message = redactSharePaths(b.message);
+      b.message = redactString(b.message, false);
     }
     if (b.data != null && typeof b.data === 'object') {
       const data = b.data as Record<string, unknown>;
@@ -537,7 +590,7 @@ export function scrubBreadcrumb<T>(breadcrumb: T): T | null {
         if (key === 'url') {
           data.url = scrubUrl(value);
         } else if (typeof value === 'string') {
-          data[key] = redactSharePaths(value);
+          data[key] = redactString(value, false);
         }
       }
     }

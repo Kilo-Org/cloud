@@ -4,6 +4,8 @@ import { toast } from 'sonner-native';
 
 import { i18n } from '@/i18n';
 import { appShellHandoffUrl } from '@/lib/app-shell-handoff';
+import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { isExpectedAuthFailure } from '@/lib/auth/trpc-unauthorized';
 import {
   openAuthorizationAndWaitForReturn,
@@ -59,6 +61,7 @@ export function useGitHubReposRefresh({
   // Rejects on failure; each caller decides how to report it.
   const performForceFresh = useCallback(
     async (isReturnTriggered: boolean) => {
+      const epoch = currentAuthEpoch();
       setIsRefreshingRepos(true);
       try {
         const fresh = await queryClient.query({
@@ -72,6 +75,11 @@ export function useGitHubReposRefresh({
               })),
           staleTime: 0,
         });
+        if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
+          // The account changed while the refresh ran: its repositories must not
+          // land in the cache the next account reads.
+          return;
+        }
         queryClient.setQueryData(
           organizationId
             ? trpc.organizations.cloudAgentNext.listGitHubRepositories.queryKey({

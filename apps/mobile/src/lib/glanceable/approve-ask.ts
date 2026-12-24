@@ -1,4 +1,7 @@
-import { type GlanceableSessionRow } from '@kilocode/app-shared/glanceable-agents-snapshot';
+import {
+  buildOpaqueScopeKey,
+  type GlanceableSessionRow,
+} from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { isNeedsInputAttentionKind } from '@kilocode/notifications';
 
 import { buildActiveSessionsTrayInput } from '@/lib/active-sessions-live';
@@ -17,6 +20,7 @@ import {
   readPendingPermissionIds,
   resolvePendingPermissionId,
 } from './pending-permission';
+import { getLocalScopeKey } from './persist';
 import { readWaitingAsk, recordWaitingAsk } from './waiting-ask';
 
 /**
@@ -430,6 +434,15 @@ export async function refreshGlanceableSnapshot(
 ): Promise<void> {
   const fetchRows = deps?.fetchRows ?? defaultFetchTrayRows;
   const ctx = { userId: input.userId, organizationId: input.organizationId };
+  // The answer above took a round trip, and the scope can end meanwhile: a
+  // terminal blank or another scope's frame then owns the surfaces. A publisher
+  // built now would capture that blank's epoch and draw over it, so an ask of a
+  // scope this process no longer publishes redraws nothing. A blank after this
+  // check gates the publisher itself.
+  const localScopeKey = getLocalScopeKey();
+  if (localScopeKey !== null && localScopeKey !== buildOpaqueScopeKey(ctx)) {
+    return;
+  }
   const createPublisher: () => GlanceableSnapshotPublisher =
     deps?.createPublisher ??
     (() =>

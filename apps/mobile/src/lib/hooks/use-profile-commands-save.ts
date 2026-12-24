@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner-native';
 
 import { nonBlankCommands, sameCommands } from '@/components/profiles/profile-commands-model';
+import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { useAgentProfileMutations } from '@/lib/hooks/use-agent-profiles';
 import { chainSave } from '@/lib/hooks/save-chain';
 
@@ -41,8 +42,14 @@ export function useProfileCommandsSave({
   const chainKey = `profile-commands:${organizationId ?? 'personal'}:${profileId}`;
 
   // eslint-disable-next-line typescript-eslint/promise-function-async -- chainSave already returns the promise; async would add nothing
-  const write = (payload: string[]): Promise<boolean> =>
-    chainSave(chainKey, async () => {
+  const write = (payload: string[]): Promise<boolean> => {
+    const epoch = currentAuthEpoch();
+    return chainSave(chainKey, async () => {
+      // The queue outlives an account switch, and a waiting list must not be
+      // sent under the next account's credentials.
+      if (!isCurrentAuthEpoch(epoch)) {
+        return false;
+      }
       // An unchanged payload — a reverted edit, or a moved draft row with no
       // text — has nothing to send.
       if (sameCommands(payload, persistedRef.current)) {
@@ -61,6 +68,7 @@ export function useProfileCommandsSave({
         return false;
       }
     });
+  };
 
   const save = async (commands: readonly string[]): Promise<boolean> => {
     const saved = write(nonBlankCommands(commands));

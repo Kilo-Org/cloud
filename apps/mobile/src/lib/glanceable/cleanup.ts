@@ -9,6 +9,7 @@ import { clearHomeWidgetData } from './home-widget-data';
 import { getGlanceableSnapshotForSignedInScope, getLastGlanceableSnapshot } from './persist';
 import { withStatus } from './publisher';
 import { forEachSink, getGlanceableDelivery, guardSink } from './sink-registry';
+import { resetSurfaceExtras } from './surface-extras';
 import { recordWaitingAsk } from './waiting-ask';
 
 // Monotonic epoch bumped on every terminal blank (signed-out or privacy). The
@@ -122,6 +123,8 @@ function writeTerminalAndEnd(status: 'signed_out' | 'privacy'): void {
   // scope's session to whoever picks up the device next.
   recordWaitingAsk(null);
   clearHomeWidgetData();
+  // The newest session's title belongs to the ending scope too.
+  resetSurfaceExtras();
   // The scope cleanup also deletes the followed session card tokens.
   getGlanceableDelivery().cleanupTokens('scope');
   const snapshot = buildTerminalSnapshot(status);

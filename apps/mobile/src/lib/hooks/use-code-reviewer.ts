@@ -25,7 +25,7 @@ import {
   type ReviewerBillingRefusal,
   useReviewerBillingRefusal,
 } from '@/lib/hooks/reviewer-refusal';
-import { chainSave } from '@/lib/hooks/save-chain';
+import { AccountChangedError, chainAccountSave } from '@/lib/hooks/account-save-chain';
 import { settleReviewerWrite } from '@/lib/hooks/reviewer-settled-refresh';
 import { isTrialExpiredRefusal } from '@/lib/server-error-copy';
 import { trpcClient, useTRPC } from '@/lib/trpc';
@@ -47,6 +47,9 @@ export function announceReviewerSaveFailure(
   genericMessage: string,
   refusal: ReviewerBillingRefusal
 ) {
+  if (error instanceof AccountChangedError) {
+    return;
+  }
   const message = reviewerSaveFailure(error, genericMessage, refusal.canManageBilling).message;
   if (!isTrialExpiredRefusal(error) || refusal.action === undefined) {
     announcingToast.error(message);
@@ -57,7 +60,7 @@ export function announceReviewerSaveFailure(
   });
 }
 
-// chainSave keys in-flight saves by "scope:platform", so config saves for
+// chainAccountSave keys in-flight saves by "scope:platform", so config saves for
 // the same reviewer config are never in flight concurrently — each waits
 // for the previous one on the same key to settle before running (see
 // save-chain.ts). It's module-level there (not per-hook-instance) so it
@@ -213,7 +216,7 @@ export function useToggleReviewer(scope: string, platform: ReviewerPlatform) {
     mutationFn: (vars: { isEnabled: boolean }) =>
       // The toggle joins the same chain key the config save uses, so a toggle
       // and a save for the same scope+platform serialize their network calls.
-      chainSave(toggleChainKey, async () => {
+      chainAccountSave(toggleChainKey, async () => {
         const result = isPersonal(scope)
           ? await trpcClient.personalReviewAgent.toggleReviewAgent.mutate({
               platform: toPersonalPlatform(platform),
@@ -313,7 +316,7 @@ export function useSaveReviewConfig(scope: string, platform: ReviewerPlatform) {
       // stomp the later one's optimistic state. Chaining onto the prior
       // in-flight save for this key keeps them in order — simple FIFO, no
       // dedupe/coalescing.
-      chainSave(saveChainKey, async () => {
+      chainAccountSave(saveChainKey, async () => {
         // The PATCH only carries edited fields. Server-side field-merge
         // preserves every key absent from the patch, so the mobile client
         // does not need to read back the full config (or any of the

@@ -2,6 +2,7 @@ import * as ImageManipulator from 'expo-image-manipulator';
 import * as Sentry from '@sentry/react-native';
 import { z } from 'zod';
 
+import { reportableError } from '@/lib/telemetry/reportable-error';
 import { AGENT_ATTACHMENT_IMAGE_MAX_EDGE, type AgentAttachmentExtension } from './constants';
 
 /**
@@ -105,14 +106,16 @@ async function renderBounded(uri: string): Promise<ImageManipulator.ImageRef> {
  * platform's encoder supports); JPEG-family inputs (jpg, jpeg, gif, heic, heif)
  * already encode to JPEG and keep their single attempt. Only a total failure
  * says so in the result. The report names the encoder failure in its
- * fingerprint, so distinct causes stay in separate issues.
+ * fingerprint, so distinct causes stay in separate issues, and its cause keeps
+ * the failure's name and code without its text, which can carry the picked URI.
  */
 export async function stripImageMetadata(
   uri: string,
   extension: AgentAttachmentExtension
 ): Promise<StripImageMetadataResult> {
   let lastError: Error = new Error('Attachment image metadata strip failed');
-  const report = (cause: Error, causeParts: string[]): void => {
+  const report = (caught: Error, causeParts: string[]): void => {
+    const cause = reportableError(caught);
     Sentry.captureException(new Error('Attachment image metadata strip failed', { cause }), {
       tags: {
         'error.subsystem': 'agent-attachments',

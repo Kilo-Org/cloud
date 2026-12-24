@@ -231,6 +231,24 @@ describe('POST /api/auth/pending-link/email-code', () => {
     expect(mockBudget).not.toHaveBeenCalled();
   });
 
+  it('returns a mailbox refusal without waiting for the domain check to settle', async () => {
+    let resolveDomain!: (value: { ok: true; existingUser: boolean }) => void;
+    mockMailbox.mockResolvedValueOnce({ quarantined: false, verified: false } as never);
+    mockDomain.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveDomain = resolve;
+        }) as never
+    );
+
+    const response = await POST(codeRequest());
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'EMAIL_CODE_NOT_ALLOWED' });
+    expect(mockBudget).not.toHaveBeenCalled();
+    resolveDomain({ ok: true, existingUser: true });
+  });
+
   it('refuses a spent send budget before a domain eligibility refusal', async () => {
     mockDomain.mockResolvedValueOnce({
       ok: false,
@@ -244,6 +262,41 @@ describe('POST /api/auth/pending-link/email-code', () => {
     expect(response.status).toBe(429);
     expect(await response.json()).toMatchObject({ error: AUTH_REFUSAL_CODES.rateLimited });
     expect(mockCreateCode).not.toHaveBeenCalled();
+  });
+
+  it('returns a budget refusal without waiting for a pending domain check', async () => {
+    let resolveDomain!: (value: { ok: true; existingUser: boolean }) => void;
+    mockDomain.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveDomain = resolve;
+        }) as never
+    );
+    mockBudget.mockResolvedValueOnce(true);
+
+    const response = await POST(codeRequest());
+
+    expect(response.status).toBe(429);
+    expect(await response.json()).toMatchObject({ error: AUTH_REFUSAL_CODES.rateLimited });
+    expect(mockCreateCode).not.toHaveBeenCalled();
+    resolveDomain({ ok: true, existingUser: true });
+  });
+
+  it('handles a domain check rejection on a refused path without an unhandled rejection', async () => {
+    let rejectDomain!: (reason: unknown) => void;
+    mockMailbox.mockResolvedValueOnce({ quarantined: false, verified: false } as never);
+    mockDomain.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectDomain = reject;
+        }) as never
+    );
+
+    const response = await POST(codeRequest());
+
+    expect(response.status).toBe(403);
+    rejectDomain(new Error('domain eligibility unavailable'));
+    await new Promise(resolve => setTimeout(resolve, 0));
   });
 
   it('returns the domain eligibility refusal when the budget allows a send', async () => {

@@ -48,12 +48,17 @@ export const POST = withRestTiming(
     if (isBlockedAccount(user)) {
       return NextResponse.json({ error: 'BLOCKED' }, { status: 403 });
     }
-    const [mailboxResult, domainResult] = await Promise.allSettled([
-      accountMailboxProofStanding(db, user),
-      checkDomainSignInEligibility(user.google_user_email, { knownExistingUser: user }),
-    ] as const);
-    if (mailboxResult.status === 'rejected') throw mailboxResult.reason;
-    if (!mailboxResult.value.verified) {
+    const mailboxResult = accountMailboxProofStanding(db, user);
+    // Start the domain check alongside the mailbox gate, but settle its outcome
+    // so refusal paths can return without waiting on a check they do not need
+    // and a late rejection cannot go unhandled.
+    const domainResult = checkDomainSignInEligibility(user.google_user_email, {
+      knownExistingUser: user,
+    }).then(
+      value => ({ status: 'fulfilled' as const, value }),
+      reason => ({ status: 'rejected' as const, reason })
+    );
+    if (!(await mailboxResult).verified) {
       return NextResponse.json({ error: 'EMAIL_CODE_NOT_ALLOWED' }, { status: 403 });
     }
 
@@ -67,11 +72,12 @@ export const POST = withRestTiming(
       );
     }
 
-    if (domainResult.status === 'rejected') throw domainResult.reason;
-    if (!domainResult.value.ok) {
+    const settledDomain = await domainResult;
+    if (settledDomain.status === 'rejected') throw settledDomain.reason;
+    if (!settledDomain.value.ok) {
       return NextResponse.json(
-        { error: domainResult.value.errorCode },
-        { status: domainResult.value.status }
+        { error: settledDomain.value.errorCode },
+        { status: settledDomain.value.status }
       );
     }
 

@@ -2743,6 +2743,13 @@ describe('applyProviderSpecificLogic cold-default fail-closed', () => {
   });
 
   test('forwards hashed x-session-affinity header to Vercel when sessionId is set', async () => {
+    jest.mocked(applyVercelSettings).mockImplementationOnce(async (_model, req) => {
+      if (req.kind !== 'generate_content' && req.kind !== 'messages') {
+        req.body.providerOptions = {
+          gateway: { sessionId: req.body.prompt_cache_key, sessionAffinity: true },
+        };
+      }
+    });
     const request: GatewayRequest = {
       kind: 'chat_completions',
       body: {

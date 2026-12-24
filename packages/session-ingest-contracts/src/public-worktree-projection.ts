@@ -39,26 +39,7 @@ const ENCODED_PATH_PATTERN = /%[0-9a-f]{2}/i;
 // Ends at a URI delimiter too, so one query parameter is one token.
 const ENCODED_PATH_TOKEN_PATTERN = /(?:\/|%2F)[^\s"'`<>&?#]*/gi;
 
-function isUnreservedOrSlashByte(byte: number): boolean {
-  return (
-    byte === 0x2d || // -
-    byte === 0x2e || // .
-    byte === 0x2f || // /
-    (byte >= 0x30 && byte <= 0x39) || // 0-9
-    (byte >= 0x41 && byte <= 0x5a) || // A-Z
-    byte === 0x5f || // _
-    (byte >= 0x61 && byte <= 0x7a) || // a-z
-    byte === 0x7e // ~
-  );
-}
-
-function safeDecodePercent(token: string, preserveNonPathEscapes: boolean): string {
-  if (preserveNonPathEscapes) {
-    return token.replace(/%([0-9a-f]{2})/gi, (escape, hex: string) => {
-      const byte = Number.parseInt(hex, 16);
-      return isUnreservedOrSlashByte(byte) ? String.fromCharCode(byte) : escape;
-    });
-  }
+function safeDecodePercent(token: string): string {
   return token.replace(/(?:%[0-9a-f]{2})+/gi, sequence => {
     try {
       return decodeURIComponent(sequence);
@@ -300,13 +281,27 @@ function createTextProjector(
     return projected.replace(ENCODED_PATH_TOKEN_PATTERN, token => {
       if (!WORKTREE_NAME_PATTERN.test(token) || !ENCODED_PATH_PATTERN.test(token)) return token;
       const isMixed = token.includes('/');
-      const decoded = safeDecodePercent(token, isMixed);
+      const decoded = safeDecodePercent(token);
       const canonical = canonicalPath(decoded);
       const replaced = replace(canonical);
       if (replaced === canonical) return token;
-      // A token that mixes both spellings is a plain path, not one URI component.
+      if (isMixed) {
+        // Preserve original percent-encoding on a clean suffix after the matched worktree segment.
+        const rawMatch = /worktree_[0-9a-f-]+((?:\/[^/]*)*)$/i.exec(token);
+        const rawSuffix = rawMatch?.[1];
+        if (
+          rawSuffix &&
+          !/(?:^|\/)(?:\.\.?)(?:\/|$)|%2e|%2f/i.test(rawSuffix) &&
+          replaced.endsWith(safeDecodePercent(rawSuffix))
+        ) {
+          return (
+            replaced.slice(0, replaced.length - safeDecodePercent(rawSuffix).length) + rawSuffix
+          );
+        }
+        return replaced;
+      }
       // Encode only well-formed runs so an unpaired UTF-16 surrogate never throws URIError.
-      return isMixed ? replaced : replaced.replace(/[^\p{Cs}]+/gu, run => encodeURIComponent(run));
+      return replaced.replace(/[^\p{Cs}]+/gu, run => encodeURIComponent(run));
     });
   };
 }

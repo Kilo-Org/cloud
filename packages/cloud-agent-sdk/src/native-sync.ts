@@ -1212,7 +1212,7 @@ export class NativeSyncClient {
         return remaining;
       }
       inFlightCommands.delete(commandID);
-      pruneTrackedCommands();
+      pruneTrackedCommands(commandID);
       return 0;
     };
     /** A command whose request failed has no status to wait for, so it must not hold a place. */
@@ -1233,8 +1233,10 @@ export class NativeSyncClient {
     ): z.infer<typeof commandStatusSchema> => {
       if (!trackedCommands.has(commandID)) return status;
       const current = state.commands[commandID];
-      if (current !== undefined && commandStatusRank[current] >= commandStatusRank[status])
+      if (current !== undefined && commandStatusRank[current] >= commandStatusRank[status]) {
+        if (current !== 'queued') pruneTrackedCommands();
         return current;
+      }
       publish({ commands: { ...state.commands, [commandID]: status } });
       if (status !== 'queued') pruneTrackedCommands(commandID);
       return status;

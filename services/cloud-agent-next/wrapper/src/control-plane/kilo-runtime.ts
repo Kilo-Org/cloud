@@ -36,7 +36,7 @@ import {
   type KiloFeedEvent,
 } from './kilo-event-feed.js';
 import { logToFile, withTimeoutAndAbort } from '../utils.js';
-import { redactSecrets } from '../redact-output.js';
+import { createSecretRedactor } from '../redact-output.js';
 import {
   createKiloMemoryHold,
   workloadMemorySampler,
@@ -387,6 +387,7 @@ export async function defaultSpawnKiloProcess(
   }
   if (preparedEnv.env.BASH_ENV !== undefined) postGateEnv.BASH_ENV = preparedEnv.env.BASH_ENV;
   if (preparedEnv.env.ENV !== undefined) postGateEnv.ENV = preparedEnv.env.ENV;
+  const redact = createSecretRedactor(input.env, [preparedEnv.env, credential.env]);
   // Own process group via the owned-process scope's detached spawn.
   let proc: ReturnType<typeof processes.spawn>;
   try {
@@ -410,6 +411,7 @@ export async function defaultSpawnKiloProcess(
     const url = await new Promise<string>((resolve, reject) => {
       let output = '';
       let stderr = '';
+      let stderrTruncated = false;
       const onAbort = (): void => fail(new Error('Kilo server startup aborted'));
       const onData = (chunk: Buffer): void => {
         output = (output + chunk.toString()).slice(-KILO_STARTUP_OUTPUT_LIMIT);
@@ -420,11 +422,22 @@ export async function defaultSpawnKiloProcess(
         }
       };
       const onStderr = (chunk: Buffer): void => {
-        stderr = (stderr + chunk.toString()).slice(-KILO_STARTUP_OUTPUT_LIMIT);
+        const next = stderr + chunk.toString();
+        if (next.length > KILO_STARTUP_OUTPUT_LIMIT) {
+          stderrTruncated = true;
+          stderr = next.slice(-KILO_STARTUP_OUTPUT_LIMIT);
+        } else {
+          stderr = next;
+        }
       };
       const withStderrTail = (message: string): string => {
-        const tail = redactSecrets(stderr).trim();
-        return tail.length === 0 ? message : `${message}\nKilo server stderr:\n${tail}`;
+        let tail = stderr;
+        if (stderrTruncated) {
+          const newline = tail.indexOf('\n');
+          tail = newline === -1 ? '' : tail.slice(newline + 1);
+        }
+        const redacted = redact(tail).trim();
+        return redacted.length === 0 ? message : `${message}\nKilo server stderr:\n${redacted}`;
       };
       const onExit = (code: number | null, signal: NodeJS.Signals | null): void => {
         fail(

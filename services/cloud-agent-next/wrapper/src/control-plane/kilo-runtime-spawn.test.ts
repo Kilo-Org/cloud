@@ -361,6 +361,34 @@ describe('defaultSpawnKiloProcess listener recording', () => {
     await waitFor(() => readdirSync(runtimeDirectory).length === 0);
   }, 15_000);
 
+  it('redacts raw spawned env secret values in the startup stderr tail', async () => {
+    const { directory, runtimeDirectory, env } = tempEnvironment();
+    const rawSecret = 'raw-env-secret-value-9f3c7a';
+    const spawning = defaultSpawnKiloProcess(
+      { directory, env: { ...env, OPENAI_API_KEY: rawSecret } },
+      deps
+    );
+    const outcome = spawning.then(
+      () => {
+        throw new Error('expected spawn to reject');
+      },
+      (error: unknown) => error
+    );
+    await waitFor(() => spawnedChildren.length === 1);
+    const child = spawnedChildren[0];
+    if (child === undefined) throw new Error('expected spawned child');
+    child.stderr.emit('data', Buffer.from(`upstream rejected credential ${rawSecret}\n`));
+    child.emit('exit', 1, null);
+
+    const caught = await outcome;
+    expect(caught).toBeInstanceOf(Error);
+    const message = (caught as Error).message;
+    expect(message).toContain('upstream rejected credential [REDACTED]');
+    expect(message).not.toContain(rawSecret);
+    await waitFor(() => stopDeadlines.length === 1);
+    await waitFor(() => readdirSync(runtimeDirectory).length === 0);
+  }, 15_000);
+
   it('keeps only the bounded tail of startup stderr', async () => {
     const { directory, runtimeDirectory, env } = tempEnvironment();
     const spawning = defaultSpawnKiloProcess({ directory, env }, deps);
@@ -373,7 +401,7 @@ describe('defaultSpawnKiloProcess listener recording', () => {
     await waitFor(() => spawnedChildren.length === 1);
     const child = spawnedChildren[0];
     if (child === undefined) throw new Error('expected spawned child');
-    child.stderr.emit('data', Buffer.from(`HEAD_SENTINEL${'x'.repeat(80_000)}TAIL_SENTINEL`));
+    child.stderr.emit('data', Buffer.from(`HEAD_SENTINEL${'x'.repeat(80_000)}\nTAIL_SENTINEL\n`));
     child.emit('exit', 1, null);
 
     const caught = await outcome;
@@ -386,6 +414,36 @@ describe('defaultSpawnKiloProcess listener recording', () => {
     expect(tail.length).toBeLessThanOrEqual(65_536);
     expect(tail).toContain('TAIL_SENTINEL');
     expect(message).not.toContain('HEAD_SENTINEL');
+    await waitFor(() => stopDeadlines.length === 1);
+    await waitFor(() => readdirSync(runtimeDirectory).length === 0);
+  }, 15_000);
+
+  it('drops a partial first stderr line cut across the output limit', async () => {
+    const { directory, runtimeDirectory, env } = tempEnvironment();
+    const secretTail = 'TAIL_SECRET_SENTINEL';
+    const secret = `${'s'.repeat(70_000)}${secretTail}`;
+    const spawning = defaultSpawnKiloProcess({ directory, env }, deps);
+    const outcome = spawning.then(
+      () => {
+        throw new Error('expected spawn to reject');
+      },
+      (error: unknown) => error
+    );
+    await waitFor(() => spawnedChildren.length === 1);
+    const child = spawnedChildren[0];
+    if (child === undefined) throw new Error('expected spawned child');
+    child.stderr.emit(
+      'data',
+      Buffer.from(`Authorization: Bearer ${secret}\nstartup failed after credential parse\n`)
+    );
+    child.emit('exit', 1, null);
+
+    const caught = await outcome;
+    expect(caught).toBeInstanceOf(Error);
+    const message = (caught as Error).message;
+    expect(message).toContain('startup failed after credential parse');
+    expect(message).not.toContain(secretTail);
+    expect(message).not.toContain('Authorization: Bearer');
     await waitFor(() => stopDeadlines.length === 1);
     await waitFor(() => readdirSync(runtimeDirectory).length === 0);
   }, 15_000);

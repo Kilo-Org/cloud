@@ -3,7 +3,10 @@ import 'server-only';
 import { PutObjectCommand } from '@aws-sdk/client-s3';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { createR2ClientReader } from '@kilocode/web-shared/lib/r2/create-client-reader';
-import { readServerSecrets } from '@kilocode/web-shared/lib/server-secret';
+import {
+  getSecretUnavailableReason,
+  readServerSecrets,
+} from '@kilocode/web-shared/lib/server-secret';
 
 /** Bounds an upload so it cannot hold the function open after the response. */
 const REQUEST_TIMEOUT_MS = 10_000;
@@ -41,14 +44,9 @@ export class WebhookEventsCredentialsNotConfiguredError extends Error {
   override name = 'WebhookEventsCredentialsNotConfiguredError';
 }
 
-/** Read structurally, so the secrets client stays out of this bundle. */
 function isUnconfiguredSecret(error: unknown): boolean {
-  return (
-    error instanceof Error &&
-    error.name === 'SecretUnavailableError' &&
-    'reason' in error &&
-    (error.reason === 'missing' || error.reason === 'not_granted')
-  );
+  const reason = getSecretUnavailableReason(error);
+  return reason === 'missing' || reason === 'not_granted';
 }
 
 async function webhookEventsCredentials() {

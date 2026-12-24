@@ -1,5 +1,8 @@
 import 'server-only';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import {
+  getSecretUnavailableReason,
+  readServerSecret,
+} from '@kilocode/web-shared/lib/server-secret';
 import { createHash, createHmac } from 'node:crypto';
 import { z } from 'zod';
 import { buildGitLabPlatformRepositoryId } from './instance-url';
@@ -31,13 +34,7 @@ export async function selectGitLabProjectWebhookSigningKey(token: string) {
   if (current.version === version) return current;
   const previous = await readServerSecret('GITLAB_PROJECT_WEBHOOK_PREVIOUS_SIGNING_KEY').catch(
     (error: unknown) => {
-      if (
-        error instanceof Error &&
-        error.name === 'SecretUnavailableError' &&
-        'reason' in error &&
-        error.reason === 'missing'
-      )
-        return '';
+      if (getSecretUnavailableReason(error) === 'missing') return '';
       throw error;
     }
   );

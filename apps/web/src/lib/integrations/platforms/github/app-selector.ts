@@ -1,5 +1,8 @@
 import { getOrganizationById } from '@kilocode/web-shared/lib/organizations/organizations';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import {
+  getSecretUnavailableReason,
+  readServerSecret,
+} from '@kilocode/web-shared/lib/server-secret';
 
 import type { GitHubAppType } from './github-app-type';
 
@@ -76,13 +79,7 @@ export function getGitHubAppPreviousWebhookSecret(appType: GitHubAppType): Promi
       ? 'GITHUB_LITE_APP_WEBHOOK_SECRET_PREVIOUS'
       : 'GITHUB_APP_WEBHOOK_SECRET_PREVIOUS'
   ).catch((error: unknown) => {
-    if (
-      error instanceof Error &&
-      error.name === 'SecretUnavailableError' &&
-      'reason' in error &&
-      error.reason === 'missing'
-    )
-      return '';
+    if (getSecretUnavailableReason(error) === 'missing') return '';
     throw error;
   });
 }

@@ -69,6 +69,7 @@ import {
   isValidOpenRouterModelId,
   resolveOpenRouterModelAlias,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
+import { getVercelModelIdOverrides } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import { emitApiMetricsForResponse } from '@kilocode/web-shared/lib/ai-gateway/o11y/api-metrics.server';
 import { INVALID_TOKEN_CODE } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
 import { RESOLVED_MODEL_HEADER } from '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers';
@@ -9143,7 +9144,16 @@ describe('auto routing with organization gateway settings', () => {
           coldDefault: false,
         }));
 
-      await handleLlmProxyRequest(makeRequest(makeBody(model)));
+      const readOverrides = getVercelModelIdOverrides.getWithSource;
+      getVercelModelIdOverrides.getWithSource = async () => ({
+        value: new Map(),
+        coldDefault: false,
+      });
+      try {
+        await handleLlmProxyRequest(makeRequest(makeBody(model)));
+      } finally {
+        getVercelModelIdOverrides.getWithSource = readOverrides;
+      }
 
       expect(mockedFetchEfficientAutoDecision.mock.calls[0]?.[0]).toMatchObject({
         allowedClassifiers: {},

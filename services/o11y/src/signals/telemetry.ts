@@ -56,6 +56,11 @@ export const MAX_TELEMETRY_ROWS = 20_000;
 /** Vercel deployment ids are `dpl_` plus base62; anything else is never interpolated into APL. */
 const DeploymentIdSchema = z.string().regex(/^[A-Za-z0-9_]{1,128}$/);
 
+/** Procedures one batched tRPC request adds; real clients batch far fewer. */
+const MAX_TRPC_BATCH_ROUTES = 50;
+/** A longer route is caller-chosen path text, never a route the apps serve. */
+const MAX_ROUTE_CHARS = 256;
+
 function aplString(value: string): string {
   return `'${value.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
 }
@@ -91,14 +96,20 @@ export function requestPrelude(startMs: number, endMs: number): string {
     "| extend isTrpc = trpcAt >= 0 and (template endswith '/trpc/[trpc]' or isempty(template))",
     "| extend trpcPrefix = iff(isTrpc, substring(path, 0, trpcAt + 6), '')",
     "| extend routeParts = iff(isTrpc, split(substring(path, trpcAt + 6), ','), pack_array(template))",
-    '| mv-expand routeParts to typeof(string)',
+    `| mv-expand routeParts to typeof(string) limit ${MAX_TRPC_BATCH_ROUTES}`,
     '| where isnotempty(routeParts) and isnotempty(method)',
     '| extend route = strcat(trpcPrefix, routeParts)',
+    `| where strlen(route) <= ${MAX_ROUTE_CHARS}`,
     "| extend surface = case(project == 'kilocode-ai-gateway' or route startswith '/api/gateway/' or route startswith '/api/openrouter/', 'gateway', route startswith '/api/', 'api', 'web')",
   ].join('\n');
 }
 
-const OUTCOME_FILTER = '| where (status >= 200 and status < 300) or status >= 400';
+/**
+ * A tRPC batch answers 207 when its procedures differ, so the status says nothing about any one of
+ * them: such a request is neither a success nor a failure.
+ */
+const OUTCOME_FILTER =
+  '| where (status >= 200 and status < 300 and status != 207) or status >= 400';
 const ROW_CAP = `| take ${MAX_TELEMETRY_ROWS + 1}`;
 
 const count = z.number().int().nonnegative();

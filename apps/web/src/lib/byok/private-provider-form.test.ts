@@ -521,7 +521,7 @@ describe('request options', () => {
     expect(result).toEqual({
       success: false,
       errors: [
-        'Model 1 (my-model), Reasoning options: select an effort or the on/off option, or follow the guess from the model ID',
+        'Model 1 (my-model), Reasoning options: select an effort or the on/off option, or clear "Set reasoning effort levels"',
       ],
     });
   });

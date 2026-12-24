@@ -477,29 +477,50 @@ export function ensureMobileGrantRestored(): Promise<boolean> {
   if (headlessRestore !== undefined) {
     return headlessRestore;
   }
+  type HeadlessRestoreResult = { restored: boolean; refusedEpoch?: number };
   const restore: Promise<boolean> = (async () => {
+    let result: HeadlessRestoreResult = { restored: false };
     try {
       // The restore writes the grant id it learns, so it holds the auth-transition queue like the
       // provider's restore and every sign-in, renewal and sign-out: a sign-out queued behind it
       // cannot be undone by that write, and one ordered before it wins.
-      return await chainSave('auth-transition', async () => {
+      result = await chainSave('auth-transition', async () => {
         if (active !== undefined) {
-          return true;
+          return { restored: true } satisfies HeadlessRestoreResult;
         }
         if (isSignOutActive() || !isProtectedDataAvailable()) {
-          return false;
+          return { restored: false } satisfies HeadlessRestoreResult;
         }
         const epoch = currentAuthEpoch();
-        const session = await restoreMobileGrant(epoch, () => isCurrentAuthEpoch(epoch));
+        let session: MobileUtsSession | null = null;
+        try {
+          session = await restoreMobileGrant(epoch, () => isCurrentAuthEpoch(epoch));
+        } catch (error) {
+          if (isScopeRefusal(error)) {
+            return { restored: false, refusedEpoch: epoch } satisfies HeadlessRestoreResult;
+          }
+          throw error;
+        }
         if (session === null) {
-          return false;
+          return { restored: false } satisfies HeadlessRestoreResult;
         }
         publishMobileGrant(session, epoch);
-        return hasActiveMobileGrant();
+        return { restored: hasActiveMobileGrant() } satisfies HeadlessRestoreResult;
       });
     } catch {
       return false;
     }
+    const refusedEpoch = result.refusedEpoch;
+    // Notify only after the auth-transition queue settles: the provider's sign-out joins that
+    // queue and would deadlock if awaited from inside it.
+    if (refusedEpoch !== undefined && isCurrentAuthEpoch(refusedEpoch) && !isSignOutActive()) {
+      try {
+        await onGrantRefused?.(refusedEpoch);
+      } catch {
+        /* A refused handler must not turn a failed restore into a rejection. */
+      }
+    }
+    return result.restored;
   })();
   headlessRestore = restore;
   // Identity-guarded: a lock invalidates `headlessRestore`, so a settling stale restore must not

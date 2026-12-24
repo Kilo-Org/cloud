@@ -223,6 +223,7 @@ const ORGANIZATION_READS: readonly ReadEntry[] = [
   ['organizations.creditTransactions'],
   ['organizations.creditTransactionsPage', 'billing'],
   ['organizations.getCreditBlocks'],
+  ['organizations.getExpiringCredits'],
   ['organizations.seats'],
   ['organizations.subscription.get', 'billing'],
   ['organizations.subscription.getLatestSeatPurchaseStatus'],

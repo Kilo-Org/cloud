@@ -70,8 +70,8 @@ export async function applyFreeEndpointDataPolicy({
       }
 
       model.endpoint.data_policy = {
-        training: true,
-        retainsPrompts: true,
+        noTraining: false,
+        zdr: false,
       };
     }
   }

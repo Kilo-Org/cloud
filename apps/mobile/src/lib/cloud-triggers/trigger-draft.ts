@@ -21,7 +21,7 @@ import {
 } from '@kilocode/trpc/mobile';
 import {
   isValidWebhookTriggerMode,
-  meetsCreatorWebhookSecretStrength,
+  meetsWebhookSecretStrength,
   triggerNameProblem,
   type TriggerNameProblem,
 } from '@kilocode/app-shared/utils';
@@ -243,11 +243,7 @@ export function triggerDraftProblems(
     const secret = draft.authSecret.trim();
     if (!context.authConfigured && secret.length === 0) {
       problems.authSecret = 'authSecretRequired';
-    } else if (
-      draft.runAsCreator &&
-      secret.length > 0 &&
-      !meetsCreatorWebhookSecretStrength(secret)
-    ) {
+    } else if (secret.length > 0 && !meetsWebhookSecretStrength(secret)) {
       problems.authSecret = 'authSecretTooShort';
     }
   }

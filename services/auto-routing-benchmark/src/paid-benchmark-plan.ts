@@ -265,9 +265,13 @@ export function planSlotKey(
 
 // --- measured costs ------------------------------------------------------------------
 
+function isMeasuredCost(costUsd: number): boolean {
+  return Number.isFinite(costUsd) && costUsd >= 0;
+}
+
 /** Microdollars for a USD cost, rounded up so a cheap case never prices as free. */
 export function usdToMicrodollars(costUsd: number): number {
-  if (!Number.isFinite(costUsd) || costUsd < 0) return 0;
+  if (!isMeasuredCost(costUsd)) throw new RangeError('A benchmark cost must be finite and >= 0');
   return Math.max(1, Math.ceil(costUsd * 1_000_000));
 }
 
@@ -316,7 +320,8 @@ export function summariseCostHistory(
 ): PairCostHistory {
   const sums = new Map<string, { total: number; count: number }>();
   for (const row of rows) {
-    if (row.cost_usd === null) continue;
+    // An impossible stored cost is no measurement; the case prices from its other evidence.
+    if (row.cost_usd === null || !isMeasuredCost(row.cost_usd)) continue;
     const entry = sums.get(row.case_id) ?? { total: 0, count: 0 };
     entry.total += row.cost_usd;
     entry.count += 1;

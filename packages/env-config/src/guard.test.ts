@@ -91,6 +91,33 @@ vars:
     );
   });
 
+  it.each(['canonical key', 'target alias'])(
+    'blocks a credential used as a %s without repeating it',
+    position => {
+      const credential = `AK${'IA'}${'ABCD2345'.repeat(2)}`;
+      const isKey = position === 'canonical key';
+      const dir = writeFiles({
+        'env.yaml': `
+targets:
+  vercel:app:
+    kind: vercel
+    projectName: kilocode-app
+    projectId: prj_123
+vars:
+  ${isKey ? credential : 'HARMLESS'}:
+    description: An ordinary description.
+    production: value
+    targets:
+      - target: vercel:app
+        as: ${isKey ? 'HARMLESS' : credential}
+`,
+      });
+      const violations = runSecretGuard(loadManifest(path.join(dir, 'env.yaml')));
+      expect(new Set(violations.map(v => v.kind))).toEqual(new Set(['secret_value_pattern']));
+      expect(JSON.stringify(violations)).not.toContain(credential);
+    }
+  );
+
   it('blocks hard-secret suffixes even with NEXT_PUBLIC_ prefix and requires allowPublicName on ambiguous suffixes', () => {
     const dir = writeFiles({
       'env.yaml': `

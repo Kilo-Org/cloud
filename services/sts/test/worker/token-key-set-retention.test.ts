@@ -143,6 +143,38 @@ it('does not write back a list a newer read pushed out while a read waited on it
   expect(await storedLists()).toEqual([second, third].sort());
 });
 
+it('rebuilds a list invalidated during an alarm run whose own alarm joined that run', async () => {
+  await keySet().read([unusedKid()]);
+  await keySet().read([unusedKid()]);
+
+  // Hold the first list's rebuild, so the invalidation replaces the second one before its turn.
+  const getJwks = TokenSignerDO.prototype.getJwks;
+  let started = false;
+  let released = false;
+  vi.spyOn(TokenSignerDO.prototype, 'getJwks').mockImplementation(async function (
+    this: TokenSignerDO
+  ) {
+    started = true;
+    while (!released) await scheduler.wait(5);
+    return await getJwks.call(this);
+  });
+  const stale = await runInDurableObject(keySet(), async (instance, state) => {
+    await instance.invalidate(0);
+    const running = instance.alarm();
+    while (!started) await scheduler.wait(5);
+    await instance.invalidate(0);
+    // The joined call below stands for this alarm firing; nothing else is left to wake the object.
+    await state.storage.deleteAlarm();
+    const joined = instance.alarm();
+    released = true;
+    await Promise.all([running, joined]);
+    const documents = await state.storage.list<{ stale: boolean }>({ prefix: DOCUMENT_PREFIX });
+    return [...documents.values()].map(document => document.stale);
+  });
+
+  expect(stale).toEqual([false, false]);
+});
+
 it('keeps a due alarm that has not run yet when a read of another list asks for a later one', async () => {
   const [first, second] = [unusedKid(), unusedKid()];
   await keySet().read([first]);

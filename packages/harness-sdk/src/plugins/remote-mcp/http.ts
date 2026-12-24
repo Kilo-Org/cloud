@@ -25,9 +25,31 @@ interface StreamReader {
   cancel(reason?: unknown): Promise<void>;
 }
 
+/** The most one reply may hold. The client library reads a reply whole. */
+const maxReplyBytes = 16 * 1024 * 1024;
+
+const tooLarge = (): Error => new Error(`remote MCP reply exceeded ${String(maxReplyBytes)} bytes`);
+
+/** The same reader, failing once the body has held more than one reply may. */
+const boundedReader = (reader: StreamReader): StreamReader => {
+  let received = 0;
+  return {
+    read: async () => {
+      const chunk = await reader.read();
+      received += chunk.done ? 0 : chunk.value.byteLength;
+      if (received > maxReplyBytes) {
+        await reader.cancel();
+        throw tooLarge();
+      }
+      return chunk;
+    },
+    cancel: reason => reader.cancel(reason),
+  };
+};
+
 /**
- * Releases a reply's body wrapper once it ends, cancelling or failing, and
- * releases a request deadline whose response carried no body.
+ * Bounds a reply's body, releases a request deadline once the body ends,
+ * cancelling or failing, and releases one whose response carried no body.
  */
 const releaseAfterBody = (response: Response, release: () => void): Response => {
   const { body } = response;
@@ -40,7 +62,7 @@ const releaseAfterBody = (response: Response, release: () => void): Response => 
     release();
     return response;
   }
-  const reader: StreamReader = body.getReader();
+  const reader = boundedReader(body.getReader());
   let released = false;
   const finish = (): void => {
     if (released) {
@@ -74,6 +96,15 @@ const releaseAfterBody = (response: Response, release: () => void): Response => 
     statusText: response.statusText,
     headers: response.headers,
   });
+};
+
+/** Refuses a reply that declares too large a body, and bounds every other. */
+const boundedReply = (response: Response, release: () => void): Response => {
+  if (Number(response.headers.get('content-length')) > maxReplyBytes) {
+    discard(response);
+    throw tooLarge();
+  }
+  return releaseAfterBody(response, release);
 };
 
 /** A per-request child deadline, when the caller signal can be linked. */
@@ -114,7 +145,7 @@ const requestContextFor = (
     signal,
     policy: child === undefined ? policy : { ...policy, signal },
     release,
-    wrap: response => (child === undefined ? response : releaseAfterBody(response, release)),
+    wrap: response => boundedReply(response, release),
   };
 };
 

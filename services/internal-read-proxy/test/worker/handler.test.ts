@@ -1325,6 +1325,88 @@ describe('internal-read-proxy HTTP handler', () => {
     expect(await limited.json()).toEqual({ status: 'unavailable', retryAfterSeconds: 10 });
   });
 
+  it('keys the request limiter by edge IP and never by a service-binding header', async () => {
+    const limit = vi.fn(async (_options: { key: string }) => ({ success: false }));
+    const send = async (ip: string, cf?: RequestInit['cf']) => {
+      const ctx = createExecutionContext();
+      await handleRequest(
+        new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.dbQuery}`, {
+          method: 'POST',
+          headers: { 'cf-connecting-ip': ip },
+          ...(cf === undefined ? {} : { cf }),
+        }),
+        { ...env, REQUEST_RATE_LIMITER: { limit } },
+        ctx,
+        { authDeps: () => fakeAuthDeps() }
+      );
+      await waitOnExecutionContext(ctx);
+    };
+    await send('203.0.113.10');
+    await send('203.0.113.11');
+    await send('203.0.113.10', { colo: 'FRA' });
+    expect(limit.mock.calls.map(([{ key }]) => key)).toEqual([
+      'irp:internal',
+      'irp:internal',
+      'irp:203.0.113.10',
+    ]);
+  });
+
+  it('withholds a finished result when admin permission is withdrawn while the query runs', async () => {
+    const subject = 'admin-midflight-demotion';
+    let permissionGeneration = 1;
+    const authDeps = fakeAuthDeps(
+      {
+        checkWebEligibility: vi.fn(async () => ({
+          ok: true as const,
+          response: { status: 'eligible' as const, permissionGeneration },
+        })),
+      },
+      subject
+    );
+    const minted = await tokenLedgerStub(env, readConfig(env), 'db').mint({
+      subject,
+      service: 'db',
+      name: 'Midflight demotion',
+      ttlDays: 1,
+      permissionGeneration: 1,
+    });
+    if (minted.status !== 'minted') throw new Error('expected minted token');
+    const executeQuery = vi.fn(async () => {
+      permissionGeneration = 2;
+      return {
+        status: 'ok' as const,
+        columns: [{ name: 'n', dataTypeId: 23 }],
+        rows: [['private-row']],
+        rowCount: 1,
+        truncated: false,
+        durationMs: 1,
+      };
+    });
+    const ctx = createExecutionContext();
+    const response = await handleRequest(
+      new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.dbQuery}`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${minted.token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ sql: 'SELECT 1 AS n' }),
+      }),
+      {
+        ...env,
+        DB_REPLICA: {
+          connectionString: 'postgresql://fake:fake@127.0.0.1:5432/postgres',
+        } as Hyperdrive,
+      },
+      ctx,
+      { authDeps: () => authDeps, executeQuery }
+    );
+    await waitOnExecutionContext(ctx);
+    expect(executeQuery).toHaveBeenCalledTimes(1);
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({
+      status: 'forbidden',
+      reason: 'stale_permission_generation',
+    });
+  });
+
   it('aborts query dispatch when token is revoked between admission and execution', async () => {
     const authDeps = fakeAuthDeps({}, 'admin-dispatch-revoke');
     const testEnv = {

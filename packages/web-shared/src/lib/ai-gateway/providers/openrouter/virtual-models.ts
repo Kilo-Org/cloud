@@ -20,7 +20,7 @@ export const VIRTUAL_PROVIDER = {
   slug: 'virtual',
   // A placeholder, not a claim: routers pick a provider per request. Screens show the policy as
   // unknown (`getOfferingDataPolicy`), and dispatch enforces privacy settings.
-  dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
+  dataPolicy: { noTraining: true, zdr: true, canPublish: false },
   icon: {
     url: 'https://placehold.co/100?text=VI&font=roboto',
     className: 'rounded-sm',
@@ -65,7 +65,7 @@ function toVirtualSnapshotModel(model: OpenRouterCatalogModel): SnapshotModel {
       ...(variant && { variant }),
       is_free: isFree,
       pricing: { prompt, completion },
-      ...(isFree && { data_policy: { training: true, retainsPrompts: true } }),
+      ...(isFree && { data_policy: { noTraining: false, zdr: false } }),
     },
   };
 }

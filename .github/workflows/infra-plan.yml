@@ -55,7 +55,7 @@ jobs:
       - name: Validate configuration (all roots)
         run: |
           set -euo pipefail
-          for dir in infra infra/gcp infra/supabase infra/github; do
+          for dir in infra infra/gcp infra/vercel infra/supabase infra/github; do
             echo "=== Validating $dir ==="
             (cd "$dir" && tofu init -backend=false -input=false -lockfile=readonly && tofu validate)
           done

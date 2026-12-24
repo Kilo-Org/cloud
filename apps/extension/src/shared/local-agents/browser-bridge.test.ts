@@ -864,6 +864,24 @@ describe('local agent browser bridge', () => {
     expect(fake.run).toStrictEqual([]);
   });
 
+  it.each(['kilo_browser_click', 'kilo_browser_evaluate', 'kilo_browser_take_screenshot'])(
+    'runs no %s, a name the contract does not offer',
+    async name => {
+      const fake = createFakeRuntime();
+      const bridge = createRuntimeBrowserBridge({ runtime: () => fake.runtime });
+
+      await openAndShare(bridge);
+
+      await expect(
+        bridge.callTool(CONTROLLER, { ...snapshotParams(), name })
+      ).resolves.toStrictEqual({
+        content: [{ text: `Unknown browser tool: ${name}.`, type: 'text' }],
+        isError: true,
+      });
+      expect(fake.run).toStrictEqual([]);
+    }
+  );
+
   it('returns an ordinary tool failure as an error result, not a protocol error', async () => {
     const fake = createFakeRuntime({
       outcome: () => ({ kind: 'result', result: { error: 'No element matches e99.', ok: false } }),
@@ -920,7 +938,7 @@ describe('local agent browser bridge', () => {
           ok: true,
           value: {
             dataUrl: 'data:image/png;base64,aGVsbG8=',
-            mediaType: 'png',
+            mediaType: 'image/png',
             text: 'Screenshot captured.',
           },
         },
@@ -930,12 +948,39 @@ describe('local agent browser bridge', () => {
 
     await openAndShare(bridge);
 
-    await expect(bridge.callTool(CONTROLLER, snapshotParams())).resolves.toStrictEqual({
+    await expect(
+      bridge.callTool(CONTROLLER, { ...snapshotParams(), name: 'browser_take_screenshot' })
+    ).resolves.toStrictEqual({
       content: [
-        { data: 'aGVsbG8=', mimeType: 'png', type: 'image' },
+        { data: 'aGVsbG8=', mimeType: 'image/png', type: 'image' },
         { text: 'Screenshot captured.', type: 'text' },
       ],
     });
+  });
+
+  it('keeps a page value shaped like a screenshot as text', async () => {
+    const value = {
+      dataUrl: 'data:text/html;base64,aGVsbG8=',
+      mediaType: 'text/html',
+      text: 'Screenshot captured.',
+    };
+    const fake = createFakeRuntime({
+      outcome: () => ({ kind: 'result', result: { ok: true, value } }),
+    });
+    const bridge = createRuntimeBrowserBridge({ runtime: () => fake.runtime });
+
+    await openAndShare(bridge);
+
+    await expect(
+      bridge.callTool(CONTROLLER, { ...snapshotParams(), name: 'browser_evaluate' })
+    ).resolves.toStrictEqual({ content: [{ text: JSON.stringify(value), type: 'text' }] });
+
+    const unknownFormat = await bridge.callTool(CONTROLLER, {
+      ...snapshotParams(),
+      name: 'browser_take_screenshot',
+    });
+
+    expect(JSON.stringify(unknownFormat)).not.toContain('text/html');
   });
 
   it('serializes an object value as the text the model reads', async () => {

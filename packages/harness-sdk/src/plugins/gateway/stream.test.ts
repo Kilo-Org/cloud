@@ -215,6 +215,19 @@ it('fails the stream when the provider reports an error part way through it', as
   expect(outcome).toMatchObject({ failure: { reason: 'stream' } });
 });
 
+it('repeats nothing of a failed or malformed frame in the failure', async () => {
+  const [failed, malformed] = await Promise.all([
+    collectResult(sse({ type: 'error', error: { message: 'SYN_ECHO' } })),
+    collectResult(['data: SYN_ECHO\n\n']),
+  ]);
+  expect(failed).toMatchObject({
+    failure: { reason: 'stream', cause: 'The provider failed during the answer' },
+  });
+  expect(malformed).toMatchObject({
+    failure: { reason: 'body', cause: 'A frame of the answer could not be read' },
+  });
+});
+
 /** The responses shape puts its failure one level down, inside `response`. */
 const responsesEnding = async (ending: unknown) => {
   const { outcome } = await collectOutcome(

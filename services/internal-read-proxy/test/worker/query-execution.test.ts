@@ -191,6 +191,37 @@ describe('runAdmittedQuery outcome audit', () => {
     expect(await response.json()).toEqual({ status: 'unauthorized' });
   });
 
+  it.each([200, 403])('answers %i by the authority re-check after execution', async status => {
+    const order: string[] = [];
+    const response = await runAdmittedQuery({
+      config,
+      service: 'sentry',
+      operation: 'release.get',
+      actor: { kind: 'user', id: 'admin-audit-test' },
+      auditTokenId: TOKEN_ID,
+      lease: { expiresAtMs: Date.now() + 45_000, admittedRecorded: true },
+      dispatch: {
+        kind: 'ready',
+        executor: async () => {
+          order.push('execute');
+          return encodeRouteOutput(payload);
+        },
+        requestAttributes: REQUEST_ATTRIBUTES,
+      },
+      recordAudit: async () => undefined,
+      releaseLease: async () => ({ outcomeRecorded: true, live: true }),
+      reverifyAuthority: async () => {
+        order.push('reverify');
+        return status === 200
+          ? { ok: true }
+          : { ok: false, refuse: async () => Response.json({ status: 'forbidden' }, { status }) };
+      },
+    });
+    expect(order).toEqual(['execute', 'reverify']);
+    expect(response.status).toBe(status);
+    expect(await response.json()).toEqual(status === 200 ? payload : { status: 'forbidden' });
+  });
+
   it('refuses output when liveness is uncertain on the fallback audit path', async () => {
     const executor = vi.fn(async () => encodeRouteOutput(payload));
     let calls = 0;

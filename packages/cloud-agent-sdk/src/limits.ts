@@ -46,6 +46,43 @@ export const NATIVE_SYNC_RETAINED_WORK_FRAMES = 1024;
  */
 export const NATIVE_SNAPSHOT_BLOB_CACHE_BYTES = 32 * 1024 * 1024;
 
+/** Largest JSON body one native sync exchange accepts. The service caps one blob at 8 MiB. */
+export const NATIVE_SYNC_JSON_MAX_BYTES = 16 * 1024 * 1024;
+
+/** Largest error body one native sync exchange reads for its error code. */
+export const NATIVE_SYNC_ERROR_MAX_BYTES = 64 * 1024;
+
+/** Retained memory of the published live-event ring, in UTF-16 bytes of the raw frames. */
+export const NATIVE_SYNC_EVENT_RING_BYTES = 4 * 1024 * 1024;
+
+/**
+ * Commands whose status a native session keeps. Past this the oldest settled ones leave; a
+ * command still in flight never does.
+ */
+export const NATIVE_SYNC_TRACKED_COMMANDS = 256;
+
+/**
+ * Distinct attachment bodies one native snapshot downloads, by count and raw size. The newest
+ * attachments are kept, and the rest are reported unavailable.
+ */
+export const NATIVE_SNAPSHOT_ASSET_MAX_COUNT = 1024;
+export const NATIVE_SNAPSHOT_ASSET_MAX_BYTES = 64 * 1024 * 1024;
+
+/**
+ * Bounds on what live frames may accumulate, in characters: one content part, one message, and
+ * the whole transcript, which drops its oldest messages first. The last two count what live
+ * frames added, not what a snapshot loaded.
+ */
+export const NATIVE_PART_TEXT_MAX_LENGTH = 2 * 1024 * 1024;
+export const NATIVE_MESSAGE_CONTENT_MAX_LENGTH = 16 * 1024 * 1024;
+export const NATIVE_TRANSCRIPT_MAX_LENGTH = 64 * 1024 * 1024;
+
+/** Content parts one message may gain from live events. */
+export const NATIVE_MESSAGE_MAX_PARTS = 4096;
+
+/** Largest inbound WebSocket text frame, in characters, that is parsed. */
+export const INBOUND_FRAME_MAX_LENGTH = 16 * 1024 * 1024;
+
 /**
  * Longest the CLI live transport waits for one snapshot page read before it
  * stops gating live delivery on it. Matches the per-request deadline the native

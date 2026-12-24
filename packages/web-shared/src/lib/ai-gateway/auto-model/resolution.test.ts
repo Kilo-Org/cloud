@@ -1,12 +1,40 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import type * as GatewayModelsCache from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
+import type { GatewayModelMap } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import type * as AutoFreeConfigModule from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-config';
 import type * as AutoFreeStickinessModule from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness';
+
+const claudeReasoning: GatewayModelMap[string]['reasoning'] = {
+  mandatory: false,
+  supported_efforts: ['max', 'xhigh', 'high', 'medium', 'low'],
+};
+
+const openRouterModels: GatewayModelMap = {
+  'anthropic/claude-haiku-4.5': {
+    id: 'anthropic/claude-haiku-4.5',
+    name: 'Claude Haiku 4.5',
+    endpoints: [],
+    reasoning: claudeReasoning,
+  },
+  'anthropic/claude-sonnet-5': {
+    id: 'anthropic/claude-sonnet-5',
+    name: 'Claude Sonnet 5',
+    endpoints: [],
+    reasoning: claudeReasoning,
+  },
+  'mistralai/mistral-medium-3-5': {
+    id: 'mistralai/mistral-medium-3-5',
+    name: 'Mistral Medium 3.5',
+    endpoints: [],
+    reasoning: { mandatory: false },
+  },
+};
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
   ...jest.requireActual<typeof GatewayModelsCache>(
     '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache'
   ),
+  getOpenRouterModelsMetadataFromDatabase: async () => openRouterModels,
   getOpenRouterChatModelIdsFromDatabase: jest.fn(),
   resolveOpenRouterModelAlias: jest.fn(),
 }));
@@ -586,7 +614,7 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
   });
 
   it('applies exact thinking and instant variant settings', async () => {
-    // Mistral uses REASONING_VARIANTS_BINARY: instant + thinking
+    // Optional reasoning without effort levels: instant + thinking
     const binaryModel = 'mistralai/mistral-medium-3-5';
     const thinkingResult = await resolveAutoModel(
       {

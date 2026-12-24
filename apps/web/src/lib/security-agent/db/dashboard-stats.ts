@@ -10,7 +10,7 @@ import {
   isSecurityFindingDbStatus,
   isSecuritySeverity,
 } from '@kilocode/app-shared/security-agent';
-import { getSecuritySeverityRankSql } from '@kilocode/worker-utils';
+import { getSecuritySeverityRankSql } from '@kilocode/worker-utils/security-severity-sql';
 
 export type DashboardStats = {
   sla: {

@@ -62,16 +62,21 @@ const read = (state: StreamState, event: unknown): void => {
   }
 };
 
-/** A malformed body or provider failure mid-answer both end the call. */
+/**
+ * A malformed body or provider failure mid-answer both end the call. Neither
+ * cause carries the frame: a provider can echo the prompt or a credential in it.
+ */
 const appendFrame = (state: StreamState, data: string): void => {
   try {
     const event: unknown = JSON.parse(data);
     if (state.wire.isFailure?.(event) ?? isFailure(event)) {
-      throw new ModelError({ reason: 'stream', cause: event });
+      throw new ModelError({ reason: 'stream', cause: 'The provider failed during the answer' });
     }
     read(state, event);
   } catch (error) {
-    throw error instanceof ModelError ? error : new ModelError({ reason: 'body', cause: error });
+    throw error instanceof ModelError
+      ? error
+      : new ModelError({ reason: 'body', cause: 'A frame of the answer could not be read' });
   }
 };
 

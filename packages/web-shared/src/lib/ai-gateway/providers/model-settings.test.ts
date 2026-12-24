@@ -138,7 +138,7 @@ describe('getGatewayOpenCodeSettings', () => {
     async model => {
       const { getGatewayOpenCodeSettings } = await loadModelSettings();
 
-      expect(await getGatewayOpenCodeSettings(model, false)).toMatchObject({
+      expect(await getGatewayOpenCodeSettings(model)).toMatchObject({
         ai_sdk_provider: 'openai',
       });
     }
@@ -147,9 +147,7 @@ describe('getGatewayOpenCodeSettings', () => {
   test('derives legacy variants from the reasoning options', async () => {
     const { getGatewayOpenCodeSettings } = await loadModelSettings();
 
-    expect(
-      JSON.stringify(await getGatewayOpenCodeSettings('anthropic/claude-sonnet-4.6', true))
-    ).toBe(
+    expect(JSON.stringify(await getGatewayOpenCodeSettings('anthropic/claude-sonnet-4.6'))).toBe(
       JSON.stringify({
         ai_sdk_provider: 'anthropic',
         variants: {
@@ -167,24 +165,21 @@ describe('getGatewayOpenCodeSettings', () => {
   test('keeps the legacy variant names for binary and always-on reasoning', async () => {
     const { getGatewayOpenCodeSettings } = await loadModelSettings();
 
-    expect((await getGatewayOpenCodeSettings('vendor/binary', true))?.variants).toEqual({
+    expect((await getGatewayOpenCodeSettings('vendor/binary'))?.variants).toEqual({
       instant: { reasoning: { enabled: false, effort: 'none' } },
       thinking: { reasoning: { enabled: true, effort: 'high' } },
     });
-    expect((await getGatewayOpenCodeSettings('vendor/always-on', true))?.variants).toEqual({
+    expect((await getGatewayOpenCodeSettings('vendor/always-on'))?.variants).toEqual({
       thinking: { reasoning: { enabled: true, effort: 'high' } },
     });
   });
 
-  test('only uses the model-name fallback when allowed', async () => {
+  test('offers no reasoning choice for a model without metadata', async () => {
     const { getGatewayOpenCodeSettings } = await loadModelSettings();
 
-    expect(await getGatewayOpenCodeSettings('openai/gpt-5.9', false)).toEqual({
+    expect(await getGatewayOpenCodeSettings('openai/gpt-5.9')).toEqual({
       ai_sdk_provider: 'openai',
     });
-    expect((await getGatewayOpenCodeSettings('openai/gpt-5.9', true))?.reasoning_options).toEqual([
-      { type: 'effort', values: ['none', 'low', 'medium', 'high', 'xhigh', 'max'] },
-    ]);
   });
 });
 
@@ -192,12 +187,12 @@ describe('getModelVariants for models only Vercel serves', () => {
   test('resolves the variants the catalog lists from Vercel reasoning options', async () => {
     const { getModelVariants, getGatewayOpenCodeSettings } = await loadModelSettings();
 
-    expect(await getModelVariants('interfaze/interfaze-beta', true)).toEqual({
+    expect(await getModelVariants('interfaze/interfaze-beta')).toEqual({
       low: { reasoning: { enabled: true, effort: 'low' } },
       medium: { reasoning: { enabled: true, effort: 'medium' } },
       high: { reasoning: { enabled: true, effort: 'high' } },
     });
-    expect(await getGatewayOpenCodeSettings('qwen/qwen3.5-flash', false)).toEqual({
+    expect(await getGatewayOpenCodeSettings('qwen/qwen3.5-flash')).toEqual({
       ai_sdk_provider: undefined,
       reasoning_options: [{ type: 'toggle' }, { type: 'effort', values: ['low', 'high'] }],
       variants: {
@@ -214,10 +209,10 @@ describe('getModelVariants for models only Vercel serves', () => {
       overrides: new Map([['openai/gpt-5-priority', 'openai/gpt-5-fast']]),
     });
 
-    expect(await getModelReasoningOptions('openai/gpt-5-priority', false)).toEqual([
+    expect(await getModelReasoningOptions('openai/gpt-5-priority')).toEqual([
       { type: 'effort', values: ['low', 'medium', 'high'] },
     ]);
-    expect(await getModelReasoningOptions('openai/gpt-5-fast', false)).toBeUndefined();
+    expect(await getModelReasoningOptions('openai/gpt-5-fast')).toBeUndefined();
   });
 
   test('ignores a Vercel model an OpenRouter model routes to through an override', async () => {
@@ -225,30 +220,27 @@ describe('getModelVariants for models only Vercel serves', () => {
       overrides: new Map([['vendor/model', 'interfaze/interfaze-beta']]),
     });
 
-    expect(await getModelReasoningOptions('interfaze/interfaze-beta', true)).toBeUndefined();
+    expect(await getModelReasoningOptions('interfaze/interfaze-beta')).toBeUndefined();
   });
 
-  test('keeps OpenRouter reasoning metadata and the fallback for models OpenRouter lists', async () => {
+  test('uses only OpenRouter reasoning metadata for models OpenRouter lists', async () => {
     const { getModelReasoningOptions } = await loadModelSettings();
 
-    expect(await getModelReasoningOptions('vendor/model', true)).toEqual([
+    expect(await getModelReasoningOptions('vendor/model')).toEqual([
       { type: 'effort', values: ['none', 'minimal', 'low', 'medium', 'high', 'max'] },
     ]);
-    expect(await getModelReasoningOptions('vendor/no-reasoning', true)).toBeUndefined();
+    expect(await getModelReasoningOptions('vendor/no-reasoning')).toBeUndefined();
   });
 
-  test('falls back by model name when no Vercel reasoning option translates', async () => {
+  test('offers no reasoning choice when no Vercel reasoning option translates', async () => {
     const { getModelReasoningOptions } = await loadModelSettings();
 
-    expect(await getModelReasoningOptions('openai/gpt-5.9-vercel', false)).toBeUndefined();
-    expect(await getModelReasoningOptions('openai/gpt-5.9-vercel', true)).toEqual([
-      { type: 'effort', values: ['none', 'low', 'medium', 'high', 'xhigh', 'max'] },
-    ]);
+    expect(await getModelReasoningOptions('openai/gpt-5.9-vercel')).toBeUndefined();
   });
 
   test('ignores Vercel reasoning options without OpenRouter models to compare against', async () => {
     const { getModelReasoningOptions } = await loadModelSettings({ openRouterModels: {} });
 
-    expect(await getModelReasoningOptions('interfaze/interfaze-beta', true)).toBeUndefined();
+    expect(await getModelReasoningOptions('interfaze/interfaze-beta')).toBeUndefined();
   });
 });

@@ -1311,6 +1311,33 @@ describe('mint', () => {
     ).toMatchObject({ status: 'minted' });
   });
 
+  it('mints nothing when the caller holds a narrower grant than this object', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const narrowed: CloudflareDeployGrant = {
+      ...bouncerGrant(),
+      permissionGroups: bouncerGrant().permissionGroups.filter(group => group.id !== D1_GROUP),
+    };
+    const mintWith = (grant: CloudflareDeployGrant) =>
+      getDeployTokenStub(env, config).mint({
+        environment: 'development',
+        caller: CALLER,
+        grant,
+        requestedAt: Date.now(),
+      });
+    expect(await mintWith(narrowed)).toEqual({
+      status: 'unavailable',
+      retryAfterSeconds: DEPLOY_TOKEN_RETRY_AFTER_SECONDS,
+    });
+    expect(cloudflare.calls).toEqual([]);
+    // List order is not coverage: the same grant in another order still mints.
+    const reordered = {
+      ...bouncerGrant(),
+      permissionGroups: [...bouncerGrant().permissionGroups].reverse(),
+    };
+    expect(await mintWith(reordered)).toMatchObject({ status: 'minted' });
+  });
+
   it('the object itself refuses a scripted grant that names no script', async () => {
     const cloudflare = installFakes(github);
     vi.spyOn(console, 'error').mockImplementation(() => {});

@@ -12,7 +12,8 @@ import {
 import { customRouterDecisionScope, decisionCacheObjectName } from './decision-cache-scope';
 import { MirrorPayloadSchema } from '@kilocode/auto-routing-contracts';
 import { toUsageRecordWireBody } from '@kilocode/usage-contracts';
-import { buildClassifierUsage } from './classifier-usage';
+import { buildClassifierUsage, recordClassifierUsage } from './classifier-usage';
+import type { DoCapabilityEnv } from './do-capability';
 import { readAutoRoutingSecret } from './secrets';
 import { stsBinding } from './test-support/sts-bundle';
 
@@ -32,29 +33,31 @@ function putBatchSize(arg: string | Record<string, unknown>): number {
   return typeof arg === 'string' ? 1 : Object.keys(arg).length;
 }
 
+const usagePayload = {
+  userId: 'user-1',
+  organizationId: null,
+  sessionId: 'session-1',
+  machineId: null,
+  clientRequestId: null,
+  mode: null,
+  userAgent: null,
+  bodyBytes: 10,
+  input: {
+    apiKind: 'chat_completions',
+    requestedModel: 'kilo-auto/efficient',
+    systemPromptPrefix: null,
+    userPromptPrefix: 'Test request',
+    latestUserPromptPrefix: null,
+    messageCount: 1,
+    hasTools: false,
+    stream: false,
+    providerHints: { provider: null, providerOptions: null },
+  },
+};
+
 async function classifierUsage(index = 0) {
   return buildClassifierUsage(
-    MirrorPayloadSchema.parse({
-      userId: 'user-1',
-      organizationId: null,
-      sessionId: 'session-1',
-      machineId: null,
-      clientRequestId: null,
-      mode: null,
-      userAgent: null,
-      bodyBytes: 10,
-      input: {
-        apiKind: 'chat_completions',
-        requestedModel: 'kilo-auto/efficient',
-        systemPromptPrefix: null,
-        userPromptPrefix: 'Test request',
-        latestUserPromptPrefix: null,
-        messageCount: 1,
-        hasTools: false,
-        stream: false,
-        providerHints: { provider: null, providerOptions: null },
-      },
-    }),
+    MirrorPayloadSchema.parse(usagePayload),
     {
       scope: 'efficient',
       conversationKey: 'conversation-1',
@@ -133,12 +136,12 @@ function createFakeStorage() {
   };
 }
 
-function createCacheDO() {
+function createCacheDO(capabilityEnv?: DoCapabilityEnv) {
   const storage = createFakeStorage();
   const cacheDO = new AutoRoutingDecisionCacheDO(
-    { storage } as unknown as DurableObjectState,
+    { storage, id: 'efficient:conversation-1' } as unknown as DurableObjectState,
     // The fixture supplies only the writer bindings this Durable Object uses.
-    writerEnv as unknown as Env
+    (capabilityEnv ? { ...writerEnv, ...capabilityEnv } : writerEnv) as unknown as Env
   );
   const runAlarm = cacheDO.alarm.bind(cacheDO);
   // Match the Workers runtime, which clears the firing alarm before invoking alarm().
@@ -405,6 +408,61 @@ describe('AutoRoutingDecisionCacheDO', () => {
     expect(storage.entries.has(usageKey)).toBe(true);
     expect(storage.entries.has('zz-unrecognized')).toBe(true);
     await expect(storage.getAlarm()).resolves.toBe(now + 30 * 60 * 1000);
+  });
+});
+
+describe('AutoRoutingDecisionCacheDO caller proof', () => {
+  const keyed = { AUTO_ROUTING_DO_CAPABILITY_SECRET: 'synthetic-do-capability-key-current-01' };
+  const sticky = { model: 'mid/chat', variant: null, routeKey: 'implementation/code_generation' };
+
+  it('refuses every RPC that carries no proof and writes nothing', async () => {
+    const { cacheDO, storage } = createCacheDO(keyed);
+    const refused = 'capability refused';
+
+    await expect(cacheDO.readConversationState('key')).rejects.toThrow(refused);
+    await expect(cacheDO.putEntry('key', classification)).rejects.toThrow(refused);
+    await expect(cacheDO.putStickyDecision(sticky, 1)).rejects.toThrow(refused);
+    await expect(
+      cacheDO.putConversationState('key', classification, sticky, 1, 'A'.repeat(43))
+    ).rejects.toThrow(refused);
+    await expect(
+      cacheDO.recordClassifierUsage(toUsageRecordWireBody(await classifierUsage()))
+    ).rejects.toThrow(refused);
+
+    expect(storage.put).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('admits the reads, writes and usage records this Worker makes', async () => {
+    const { cacheDO, storage } = createCacheDO(keyed);
+    const env = {
+      ...keyed,
+      AUTO_ROUTING_DECISION_CACHE: { idFromName: (name: string) => name, get: () => cacheDO },
+    } as unknown as Pick<Env, 'AUTO_ROUTING_DECISION_CACHE' | 'KILO_WEB_API_BASE_URL'>;
+
+    await putConversationState(env, 'conversation-1', 'hash', 'model', classification, sticky, 1);
+    await expect(readConversationState(env, 'conversation-1', 'hash', 'model')).resolves.toEqual({
+      classification,
+      sticky,
+    });
+
+    fetchMock.mockResolvedValue(new Response(null, { status: 503 }));
+    await recordClassifierUsage(
+      env,
+      MirrorPayloadSchema.parse(usagePayload),
+      {
+        scope: 'efficient',
+        conversationKey: 'conversation-1',
+        classifierModel: 'test/classifier',
+        contentHash: 'hash',
+        kind: 'sync',
+        requestStart: '1767225600123:10',
+        requestedModel: 'kilo-auto/efficient',
+      },
+      0.000013,
+      new Date().toISOString()
+    );
+    expect([...storage.entries.keys()].filter(key => key.startsWith('usage:'))).toHaveLength(1);
   });
 });
 

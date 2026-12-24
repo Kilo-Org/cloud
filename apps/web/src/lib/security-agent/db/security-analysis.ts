@@ -21,7 +21,7 @@ import {
   toSecurityFindingAuditOwner,
   type SecurityFindingAuditEventFinding,
 } from '@kilocode/worker-utils/security-finding-audit';
-import { getSecuritySeverityRankSql } from '@kilocode/worker-utils';
+import { getSecuritySeverityRankSql } from '@kilocode/worker-utils/security-severity-sql';
 import {
   getSecuritySeverityThresholdRank,
   LOWEST_SECURITY_SEVERITY_RANK,

@@ -76,6 +76,7 @@ import { callWithDeadline } from '../rpc';
 import {
   consumeGithubOidcJti,
   ensureSchemaVersion,
+  AlarmRuns,
   GithubAppTokenCallerSchema,
   errorName,
   retryAfterSeconds,
@@ -1350,7 +1351,13 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     return nextCheck;
   }
 
-  async alarm(): Promise<void> {
+  readonly #alarmRuns = new AlarmRuns();
+
+  alarm(): Promise<void> {
+    return this.#alarmRuns.run(() => this.#runAlarm());
+  }
+
+  async #runAlarm(): Promise<void> {
     this.#alarm.clear();
     this.#servicingAlarm = true;
     try {

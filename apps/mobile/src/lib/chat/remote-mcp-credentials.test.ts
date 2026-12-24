@@ -81,4 +81,36 @@ describe('the credential one discovery carries', () => {
   it('carries nothing for a server that wants no credential', () => {
     expect(credentialDeps(server({ auth: { type: 'none' } }))).toEqual({});
   });
+
+  it('refuses a disabled server’s stored token', async () => {
+    const disabled = server({ enabled: false });
+    world.servers = [disabled];
+
+    const error = await Effect.runPromise(Effect.flip(readToken({ enabled: false })));
+
+    expect(error).toBeInstanceOf(RemoteMcpError);
+    expect(error.kind).toBe('unauthorized');
+  });
+
+  it('refuses the stored token once the server changed auth type', async () => {
+    world.servers = [server({ auth: { type: 'oauth' } })];
+
+    const error = await Effect.runPromise(Effect.flip(readToken()));
+
+    expect(error).toBeInstanceOf(RemoteMcpError);
+    expect(error.kind).toBe('unauthorized');
+  });
+
+  it('refuses the token when the caller says the server is no longer active', async () => {
+    world.servers = [server()];
+    const { token } = credentialDeps(server(), () => false);
+    if (token === undefined) {
+      throw new Error('the bearer server handed over no token accessor');
+    }
+
+    const error = await Effect.runPromise(Effect.flip(token()));
+
+    expect(error).toBeInstanceOf(RemoteMcpError);
+    expect(error.kind).toBe('unauthorized');
+  });
 });

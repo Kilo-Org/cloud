@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { RemoteMcpError } from '@kilocode/harness-sdk/plugins/remote-mcp';
+
 import { authorizationCodeOf, signInRemoteMcpServer } from './remote-mcp-oauth';
 import { remoteMcpOAuthProvider } from './remote-mcp-oauth-provider';
 import { type StoredRemoteMcpServer } from './remote-mcp-store';
@@ -184,5 +186,48 @@ describe('the provider a sign-in runs with', () => {
     expect(await remoteMcpOAuthProvider(SERVER).clientInformation()).toEqual({
       client_id: 'stored',
     });
+  });
+});
+
+describe('the provider of a server that is no longer active', () => {
+  it('refuses to read or write OAuth state without touching the store', async () => {
+    const authorize = vi.fn();
+    const provider = remoteMcpOAuthProvider(SERVER, { state: 'state-1', authorize }, () => false);
+
+    await expect(provider.tokens()).rejects.toBeInstanceOf(RemoteMcpError);
+    await expect(provider.clientInformation()).rejects.toBeInstanceOf(RemoteMcpError);
+    await expect(
+      provider.saveTokens({ access_token: 'a', token_type: 'Bearer' })
+    ).rejects.toBeInstanceOf(RemoteMcpError);
+    await expect(provider.invalidateCredentials?.('all')).rejects.toBeInstanceOf(RemoteMcpError);
+    await expect(
+      provider.redirectToAuthorization(new URL('https://auth.example/authorize'))
+    ).rejects.toBeInstanceOf(RemoteMcpError);
+
+    expect(readRemoteMcpOAuth).not.toHaveBeenCalled();
+    expect(writeRemoteMcpOAuth).not.toHaveBeenCalled();
+    expect(authorize).not.toHaveBeenCalled();
+  });
+
+  it('refuses a token read that became inactive while the store was answering', async () => {
+    let active = true;
+    readRemoteMcpOAuth.mockImplementation(() => {
+      active = false;
+      return Promise.resolve({
+        url: SERVER.url,
+        tokens: { access_token: 'access', token_type: 'Bearer' },
+      });
+    });
+    const provider = remoteMcpOAuthProvider(SERVER, undefined, () => active);
+
+    let failure: unknown = undefined;
+    try {
+      await provider.tokens();
+    } catch (error) {
+      failure = error;
+    }
+
+    expect(failure).toBeInstanceOf(RemoteMcpError);
+    expect(failure).toMatchObject({ kind: 'unauthorized' });
   });
 });

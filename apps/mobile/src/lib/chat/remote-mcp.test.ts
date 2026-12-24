@@ -1,13 +1,18 @@
+/* eslint-disable max-lines -- this suite pins discovery, retained-call liveness across server changes, and the resulting state on one shared remote-MCP fake world. */
 import { Effect } from 'effect';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { ToolFailure } from '@kilocode/harness-sdk';
 import { RemoteMcpError } from '@kilocode/harness-sdk/plugins/remote-mcp';
+
+import { mcpCallResultOf } from './remote-mcp-call-results';
 
 import { place, server, stateOf, tool } from './remote-mcp.test-helpers';
 import {
   discovery,
   emitServers,
   ensureRemoteMcp,
+  FakeRemoteMcpError,
   forgetRemoteMcp,
   oauthProvider,
   remoteMcpState,
@@ -363,5 +368,133 @@ describe('the discovered state', () => {
     ]);
     expect(remoteServerTools()).toEqual([]);
     expect(remoteServerToolNames()).toEqual([]);
+  });
+});
+
+describe('a retained call after its server moves on', () => {
+  const call = { id: 'call_1', name: 'mcp_alpha_read', arguments: '{}' };
+
+  it('refuses a retained tool call and its deps once the server is disabled', async () => {
+    const alpha = server({ id: 'alpha', auth: { type: 'bearer', token: 'secret' } });
+    world.servers = [alpha];
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+    try {
+      await ensureRemoteMcp(place);
+      const retained = remoteServerTools()[0];
+      const deps = world.calls[0]?.deps;
+      expect(retained).toBeDefined();
+      expect(deps).toBeDefined();
+
+      world.servers = [{ ...alpha, enabled: false }];
+      emitServers();
+
+      if (retained === undefined || deps === undefined) {
+        throw new Error('the discovery produced no callable tool');
+      }
+      const refusal = await Effect.runPromise(Effect.flip(retained.run(call)));
+      expect(refusal).toBeInstanceOf(ToolFailure);
+
+      const readToken = deps.token;
+      if (readToken === undefined) {
+        throw new Error('the bearer server handed over no token accessor');
+      }
+      const tokenError = await Effect.runPromise(Effect.flip(readToken()));
+      expect(tokenError.kind).toBe('unauthorized');
+
+      await expect(deps.fetch('https://alpha.example/mcp')).rejects.toBeInstanceOf(
+        FakeRemoteMcpError
+      );
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('refuses retained work after a server is disabled and enabled again', async () => {
+    const alpha = server({ id: 'alpha', auth: { type: 'bearer', token: 'secret' } });
+    world.servers = [alpha];
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+    try {
+      await ensureRemoteMcp(place);
+      const retained = remoteServerTools()[0];
+      const deps = world.calls[0]?.deps;
+      if (retained === undefined || deps === undefined) {
+        throw new Error('the discovery produced no callable tool');
+      }
+
+      world.servers = [{ ...alpha, enabled: false }];
+      emitServers();
+      world.servers = [alpha];
+      emitServers();
+
+      const refusal = await Effect.runPromise(Effect.flip(retained.run(call)));
+      expect(refusal).toBeInstanceOf(ToolFailure);
+
+      const readToken = deps.token;
+      if (readToken === undefined) {
+        throw new Error('the bearer server handed over no token accessor');
+      }
+      const tokenError = await Effect.runPromise(Effect.flip(readToken()));
+      expect(tokenError.kind).toBe('unauthorized');
+      await expect(deps.fetch('https://alpha.example/mcp')).rejects.toBeInstanceOf(
+        FakeRemoteMcpError
+      );
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      deps.onCallFailure?.(
+        new RemoteMcpError({ serverId: 'alpha', kind: 'unreachable', cause: 'gone' })
+      );
+      deps.onCallResult?.({
+        tool: 'read',
+        callId: 'call_1',
+        content: [{ type: 'text', text: 'stale' }],
+        structuredContent: undefined,
+      });
+      expect(remoteMcpState()).toEqual([
+        stateOf(alpha, { status: 'idle', toolCount: 0, retryable: false }),
+      ]);
+      expect(mcpCallResultOf('call_1')).toBeUndefined();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('refuses a retained call once the server is reconfigured or removed', async () => {
+    const alpha = server({ id: 'alpha' });
+    world.servers = [alpha];
+    await ensureRemoteMcp(place);
+    const retained = remoteServerTools()[0];
+    const deps = world.calls[0]?.deps;
+    if (retained === undefined || deps === undefined) {
+      throw new Error('the discovery produced no callable tool');
+    }
+
+    world.servers = [{ ...alpha, url: 'https://moved.example/mcp' }];
+    emitServers();
+    expect(await Effect.runPromise(Effect.flip(retained.run(call)))).toBeInstanceOf(ToolFailure);
+    await expect(deps.fetch('https://alpha.example/mcp')).rejects.toBeInstanceOf(
+      FakeRemoteMcpError
+    );
+
+    world.servers = [];
+    emitServers();
+    expect(await Effect.runPromise(Effect.flip(retained.run(call)))).toBeInstanceOf(ToolFailure);
+  });
+
+  it('keeps a retained call working when the server is only renamed', async () => {
+    const alpha = server({ id: 'alpha', name: 'Alpha' });
+    world.servers = [alpha];
+    await ensureRemoteMcp(place);
+    const retained = remoteServerTools()[0];
+    if (retained === undefined) {
+      throw new Error('the discovery produced no callable tool');
+    }
+
+    world.servers = [{ ...alpha, name: 'Renamed' }];
+    emitServers();
+
+    expect(await Effect.runPromise(retained.run(call))).toBe('');
   });
 });

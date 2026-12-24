@@ -1,5 +1,6 @@
+/* eslint-disable max-lines -- one module joins the stored server list, per-server discovery cache, call-time liveness checks, and view/bridge lifecycle around a single generated discovery state. */
 import { Effect } from 'effect';
-import { type Tool } from '@kilocode/harness-sdk';
+import { type Tool, ToolFailure } from '@kilocode/harness-sdk';
 import {
   type RemoteMcpApp,
   type RemoteMcpAppContext,
@@ -21,6 +22,7 @@ import {
   forgetCache,
   observedConfigs,
   reconcile,
+  revisionOf,
 } from './remote-mcp-cache';
 import { credentialDeps, serverValue } from './remote-mcp-credentials';
 import {
@@ -125,18 +127,76 @@ function keyFor(place: ChatPlace): string {
   return `${scopeOf(place)}\u0000${configs.join('\u001E')}`;
 }
 
-/** The deps one discovery runs with. */
+/** The refusal of an operation whose server is no longer active. */
+function inactiveError(server: StoredRemoteMcpServer): RemoteMcpError {
+  return new RemoteMcpError({
+    serverId: server.id,
+    kind: 'unauthorized',
+    cause: 'the remote MCP server is no longer active',
+  });
+}
+
+/**
+ * Whether an operation started for one server may still reach it: the server is
+ * still stored and enabled, its config and reconcile revision are the ones the
+ * operation was started for, and neither the generation nor the account has
+ * moved on. Checked at call time, because a retained tool or an open view
+ * outlives the discovery that produced it.
+ */
+function isServerActive(server: StoredRemoteMcpServer, attempt: DiscoveryAttempt): boolean {
+  if (attempt.generation !== generation || attempt.epoch !== currentAuthEpoch()) {
+    return false;
+  }
+  const held = listRemoteMcpServers().find(entry => entry.id === server.id);
+  if (held === undefined || !held.enabled) {
+    return false;
+  }
+  const config = configOf(held);
+  return (
+    config === attempt.config &&
+    observedConfigs.get(held.id) === attempt.config &&
+    revisionOf(held.id) === attempt.revision
+  );
+}
+
+/** The deps one discovery runs with, guarded against the server moving on before each use. */
 function depsFor(
   server: StoredRemoteMcpServer,
   timeoutMs: number,
   attempt: DiscoveryAttempt
 ): RemoteMcpClientDeps {
+  const active = () => isServerActive(server, attempt);
+  const markedFetch: RemoteMcpClientDeps['fetch'] = withRemoteMcpFetchMarking(fetch, server.url);
   return {
-    fetch: withRemoteMcpFetchMarking(fetch, server.url),
+    fetch: (url, init) => {
+      if (!active()) {
+        return Promise.reject(inactiveError(server));
+      }
+      return markedFetch(url, init);
+    },
     discoverTimeoutMs: timeoutMs,
     onCallFailure: lostConnection(server, attempt),
-    onCallResult: rememberCallResult,
-    ...credentialDeps(server),
+    onCallResult: answered => {
+      if (active()) {
+        rememberCallResult(answered);
+      }
+    },
+    ...credentialDeps(server, active),
+  };
+}
+
+/** A discovered tool that refuses to run once its server is no longer active. */
+function guardTool(
+  server: StoredRemoteMcpServer,
+  attempt: DiscoveryAttempt,
+  offered: RemoteMcpOfferedTool
+): RemoteMcpOfferedTool {
+  return {
+    ...offered,
+    run: call =>
+      isServerActive(server, attempt)
+        ? offered.run(call)
+        : Effect.fail(new ToolFailure({ cause: inactiveError(server) })),
   };
 }
 
@@ -162,7 +222,7 @@ function lostConnection(
   attempt: DiscoveryAttempt
 ): (error: RemoteMcpError) => void {
   return error => {
-    if (attempt.generation !== generation || observedConfigs.get(server.id) !== attempt.config) {
+    if (!isServerActive(server, attempt)) {
       return;
     }
     discovered.set(server.id, failureOf(server, error));
@@ -199,7 +259,12 @@ async function discover(
   attempts.delete(server.id);
   discovered.set(
     server.id,
-    outcome.ok ? discoveryOf(server.id, outcome.tools) : failureOf(server, outcome.error)
+    outcome.ok
+      ? discoveryOf(
+          server.id,
+          outcome.tools.map(offered => guardTool(server, attempt, offered))
+        )
+      : failureOf(server, outcome.error)
   );
   publish();
 }
@@ -299,7 +364,12 @@ async function ensurePass(
   }
   const started = generation;
   const planned = missing.map(server => {
-    const attempt = { generation: started, config: configOf(server) };
+    const attempt: DiscoveryAttempt = {
+      generation: started,
+      epoch: currentAuthEpoch(),
+      config: configOf(server),
+      revision: revisionOf(server.id) ?? 0,
+    };
     discovered.delete(server.id);
     attempts.set(server.id, attempt);
     return { server, attempt };
@@ -393,10 +463,21 @@ function viewSourceOf(view: RemoteMcpToolView): RemoteMcpViewSource | undefined 
   if (server === undefined || found === undefined || found.failed === true) {
     return undefined;
   }
-  const deps = depsFor(server, AUTOMATIC_TIMEOUT_MS, {
+  const config = configOf(server);
+  const revision = revisionOf(server.id);
+  if (revision === undefined || observedConfigs.get(server.id) !== config) {
+    return undefined;
+  }
+  const attempt: DiscoveryAttempt = {
     generation,
-    config: configOf(server),
-  });
+    epoch: currentAuthEpoch(),
+    config,
+    revision,
+  };
+  if (!isServerActive(server, attempt)) {
+    return undefined;
+  }
+  const deps = depsFor(server, AUTOMATIC_TIMEOUT_MS, attempt);
   return { server: serverValue(server), deps, tools: found.serverTools };
 }
 

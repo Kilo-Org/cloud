@@ -69,8 +69,8 @@ const discovery: { answer: DiscoveryAnswer } = {
   answer: () => Effect.succeed([tool('mcp_alpha_read')]),
 };
 
-vi.mock('@kilocode/harness-sdk/plugins/remote-mcp', () => ({
-  RemoteMcpError: class FakeRemoteMcpError extends Error {
+const { FakeRemoteMcpError } = vi.hoisted(() => ({
+  FakeRemoteMcpError: class extends Error {
     readonly kind: string;
     constructor(fields: {
       readonly serverId: string;
@@ -82,6 +82,11 @@ vi.mock('@kilocode/harness-sdk/plugins/remote-mcp', () => ({
       this.kind = fields.kind;
     }
   },
+}));
+export { FakeRemoteMcpError };
+
+vi.mock('@kilocode/harness-sdk/plugins/remote-mcp', () => ({
+  RemoteMcpError: FakeRemoteMcpError,
   remoteMcpTools: (target: RemoteMcpServer, deps: RemoteMcpClientDeps) => {
     world.calls.push({ server: target, deps });
     return discovery.answer(target);

@@ -32,12 +32,29 @@ export function serverValue(server: StoredRemoteMcpServer): RemoteMcpServer {
  * and so is one whose saved endpoint no longer matches the endpoint this
  * discovery was started for.
  */
-function tokenOf(serverId: string, url: string): Effect.Effect<string, RemoteMcpError> {
+function tokenOf(
+  serverId: string,
+  url: string,
+  isActive: () => boolean
+): Effect.Effect<string, RemoteMcpError> {
+  if (!isActive()) {
+    return Effect.fail(
+      new RemoteMcpError({
+        serverId,
+        kind: 'unauthorized',
+        cause: 'the remote MCP server is no longer active',
+      })
+    );
+  }
   const stored = listRemoteMcpServers().find(
-    entry => entry.id === serverId && sameRemoteMcpEndpoint(entry.url, url)
+    entry =>
+      entry.id === serverId &&
+      entry.enabled &&
+      entry.auth.type === 'bearer' &&
+      sameRemoteMcpEndpoint(entry.url, url)
   );
   const token = stored?.auth.type === 'bearer' ? stored.auth.token : undefined;
-  if (token === undefined) {
+  if (token === undefined || !isActive()) {
     return Effect.fail(
       new RemoteMcpError({ serverId, kind: 'unauthorized', cause: 'the stored token is gone' })
     );
@@ -46,15 +63,16 @@ function tokenOf(serverId: string, url: string): Effect.Effect<string, RemoteMcp
 }
 
 export function credentialDeps(
-  server: StoredRemoteMcpServer
+  server: StoredRemoteMcpServer,
+  isActive: () => boolean = () => true
 ): Pick<RemoteMcpClientDeps, 'token' | 'authProvider'> {
   if (server.auth.type === 'oauth') {
-    return { authProvider: remoteMcpOAuthProvider(server) };
+    return { authProvider: remoteMcpOAuthProvider(server, undefined, isActive) };
   }
   if (server.auth.type === 'bearer') {
     const { id } = server;
     const { url } = server;
-    return { token: () => tokenOf(id, url) };
+    return { token: () => tokenOf(id, url, isActive) };
   }
   return {};
 }

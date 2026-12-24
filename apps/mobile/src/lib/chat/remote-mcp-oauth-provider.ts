@@ -1,4 +1,5 @@
 import {
+  RemoteMcpError,
   type RemoteMcpOAuthClientMetadata,
   type RemoteMcpSignInProvider,
 } from '@kilocode/harness-sdk/plugins/remote-mcp';
@@ -61,48 +62,69 @@ const CLEARED = {
 
 export function remoteMcpOAuthProvider(
   server: OAuthServer,
-  signIn?: RemoteMcpSignIn
+  signIn?: RemoteMcpSignIn,
+  isActive?: () => boolean
 ): RemoteMcpOAuthProvider {
   const epoch = currentAuthEpoch();
   let code: string | undefined = undefined;
   let turnedBack = false;
+  const ensureActive = () => {
+    if (isActive === undefined || isActive()) {
+      return;
+    }
+    throw new RemoteMcpError({
+      serverId: server.id,
+      kind: 'unauthorized',
+      cause: 'the remote MCP server is no longer active',
+    });
+  };
   /* A sign-in registers its own client (RFC 7591) rather than reusing the
      stored one: a server that lost its registrations answers an unknown
      client on the authorize page without redirecting, and the person could
      then never sign in again. */
   let registered: RemoteMcpOAuthState['client'] = undefined;
   const save = async (patch: OAuthPatch) => {
+    ensureActive();
     await writeRemoteMcpOAuth({ id: server.id, url: server.url, epoch }, patch);
+    ensureActive();
   };
   return {
     redirectUrl: REMOTE_MCP_REDIRECT_URL,
     clientMetadata,
     ...(signIn === undefined ? {} : { state: () => signIn.state }),
     clientInformation: async () => {
+      ensureActive();
       if (signIn !== undefined) {
         return registered;
       }
       const stored = await readRemoteMcpOAuth(server.id, server.url);
+      ensureActive();
       return stored?.client;
     },
     saveClientInformation: async client => {
+      ensureActive();
       registered = client;
       await save({ client });
     },
     tokens: async () => {
+      ensureActive();
       const stored = await readRemoteMcpOAuth(server.id, server.url);
+      ensureActive();
       return stored?.tokens;
     },
     saveTokens: async tokens => {
       await save({ tokens });
     },
     saveCodeVerifier: async verifier => {
+      ensureActive();
       if (signIn !== undefined) {
         await save({ verifier });
       }
     },
     codeVerifier: async () => {
+      ensureActive();
       const stored = await readRemoteMcpOAuth(server.id, server.url);
+      ensureActive();
       if (stored?.verifier === undefined) {
         throw new Error('No PKCE verifier is saved for this server.');
       }
@@ -112,10 +134,12 @@ export function remoteMcpOAuthProvider(
       await save(CLEARED[scope]);
     },
     redirectToAuthorization: async url => {
+      ensureActive();
       if (signIn === undefined) {
         return;
       }
       const answered = await signIn.authorize(url);
+      ensureActive();
       turnedBack = answered === null;
       code = answered ?? undefined;
     },

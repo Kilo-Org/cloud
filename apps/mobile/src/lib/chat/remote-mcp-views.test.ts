@@ -260,6 +260,25 @@ describe('the document a view is drawn from', () => {
     expect(read.kind).toBe('ready');
     expect(read.kind === 'ready' ? read.html : '').toContain('Content-Security-Policy');
   });
+
+  it('is unavailable when the live server config moved on before reconciliation', async () => {
+    const view = await discoveredWithChart();
+    world.servers = [server({ id: 'alpha', url: 'https://moved.example/mcp' })];
+
+    expect(openRemoteMcpApp(view, {})).toBeUndefined();
+    expect(await readRemoteMcpView(view)).toEqual({ kind: 'unavailable' });
+  });
+
+  it('is unavailable once the server offering it is disabled', async () => {
+    const view = await discoveredWithChart();
+    world.servers = [server({ id: 'alpha', enabled: false })];
+    for (const listener of world.listeners) {
+      listener();
+    }
+
+    expect(openRemoteMcpApp(view, {})).toBeUndefined();
+    expect(await readRemoteMcpView(view)).toEqual({ kind: 'unavailable' });
+  });
 });
 
 describe('the bridge a view calls back through', () => {
@@ -276,6 +295,40 @@ describe('the bridge a view calls back through', () => {
     world.servers = [];
 
     expect(openRemoteMcpApp(view, {})).toBeUndefined();
+  });
+
+  it('cannot reach the server through its deps after the server is disabled and re-enabled', async () => {
+    const alpha = server({ id: 'alpha' });
+    world.servers = [alpha];
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+    try {
+      answers.tools = () => Effect.succeed([chart]);
+      await ensureRemoteMcp(place);
+      const view = remoteServerView('mcp_alpha_chart');
+      if (view === undefined) {
+        throw new Error('the tool carries no view');
+      }
+      expect(openRemoteMcpApp(view, {})).toEqual({ marker: 'the bridge' });
+      const deps = world.apps.at(-1)?.deps;
+      if (deps === undefined) {
+        throw new Error('the bridge was opened without deps');
+      }
+
+      world.servers = [{ ...alpha, enabled: false }];
+      for (const listener of world.listeners) {
+        listener();
+      }
+      world.servers = [alpha];
+      for (const listener of world.listeners) {
+        listener();
+      }
+
+      await expect(deps.fetch('https://alpha.example/mcp')).rejects.toBeInstanceOf(RemoteMcpError);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

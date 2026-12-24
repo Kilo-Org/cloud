@@ -4,6 +4,7 @@ import {
   type WorkGrantExchangeRule,
 } from '@kilocode/uts-contracts';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { SHARED_OPERATION_DEADLINE_MS } from '../../src/db/client';
 import type * as DbClient from '../../src/db/client';
 import type { AuthorityPorts, OrgsDirectory, SsoAuthority } from '../../src/sso-authority/ports';
 import { exchangeWorkSource } from '../../src/workflow-grants/work-source';
@@ -43,6 +44,9 @@ const mocks = vi.hoisted(() => ({
   workSourceExchangeCandidate: vi.fn(),
   workSourceChain: vi.fn(),
   liveHandleAuthorityTarget: vi.fn(),
+  admitWorkflowAuthorizer: vi.fn(),
+  insertWorkflowGrant: vi.fn(),
+  revokeWorkflowGrant: vi.fn(),
 }));
 
 vi.mock('../../src/db/client', async importOriginal => {
@@ -54,6 +58,12 @@ vi.mock('../../src/sso-authority/prefetch', () => ({
   liveHandleAuthorityTarget: mocks.liveHandleAuthorityTarget,
   workSourceChain: mocks.workSourceChain,
   workSourceExchangeCandidate: mocks.workSourceExchangeCandidate,
+}));
+
+vi.mock('../../src/workflow-grants/store', () => ({
+  admitWorkflowAuthorizer: mocks.admitWorkflowAuthorizer,
+  insertWorkflowGrant: mocks.insertWorkflowGrant,
+  revokeWorkflowGrant: mocks.revokeWorkflowGrant,
 }));
 
 function candidate(
@@ -134,6 +144,7 @@ function parentRow(overrides: Record<string, unknown> = {}) {
 }
 
 let connections: string[] = [];
+let deadlines: (number | undefined)[] = [];
 let txCalls = 0;
 let lockRows: unknown[] = [];
 let eligibleRows: unknown[] = [];
@@ -292,6 +303,7 @@ function workStore(
 
 beforeEach(() => {
   connections = [];
+  deadlines = [];
   txCalls = 0;
   lockRows = [];
   eligibleRows = [{ id: RESOLVED_ID }];
@@ -301,9 +313,11 @@ beforeEach(() => {
     async (
       connectionString: string,
       _context: unknown,
-      work: (store: unknown) => Promise<unknown>
+      work: (store: unknown) => Promise<unknown>,
+      options?: { operationDeadlineMillis?: number }
     ) => {
       connections.push(connectionString);
+      deadlines.push(options?.operationDeadlineMillis);
       return await work({
         drizzle: async (operation: (db: unknown) => Promise<unknown>) => await operation({}),
         transaction: async (operation: (tx: unknown) => Promise<unknown>) => {
@@ -338,15 +352,17 @@ describe('work source exchange optimization', () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ access_token: 'signed.token', scope });
     expect(connections).toEqual(['postgres://exchange']);
+    expect(deadlines).toEqual([SHARED_OPERATION_DEADLINE_MS]);
     expect(txCalls).toBe(1);
     expect(exchangeCalls()).toBe(1);
     expect(mocks.workSourceExchangeCandidate).toHaveBeenCalledTimes(1);
     expect(lockIndex).toBe(2);
     expect(order).toEqual(['validateLink', 'resolvePrincipal']);
-    // Two chain entries share one binding, so the authorizer's authority is read once; the
-    // resolved membership is a separate account lookup.
-    expect(orgs).toHaveBeenCalledTimes(2);
-    expect(sso).toHaveBeenCalledTimes(1);
+    // Two chain entries share one binding, so each authority read is one organization call and
+    // one session-connection call. The callbacks run between the initial check and the refresh,
+    // which repeats the deduped authority read and re-reads the resolved membership.
+    expect(orgs).toHaveBeenCalledTimes(3);
+    expect(sso).toHaveBeenCalledTimes(2);
   });
 
   it('returns invalid_grant for a missing or revoked candidate before callbacks, RPCs or a transaction', async () => {
@@ -491,6 +507,135 @@ describe('work source exchange optimization', () => {
     });
     expect(txCalls).toBe(1);
     expect(lockIndex).toBe(2);
+  });
+
+  it('refreshes authority after validation callbacks and refuses an organization that changed during them', async () => {
+    mocks.workSourceExchangeCandidate.mockResolvedValue(candidate());
+    lockRows = [parentRow(), childRow()];
+    let required = false;
+    const orgs = vi.fn<OrgsDirectory>(async () => ({
+      outcome: 'ok' as const,
+      organizations: [
+        {
+          id: ORG_ID,
+          name: 'Acme',
+          role: 'owner' as const,
+          ssoEnforcement: required ? ('required' as const) : ('off' as const),
+        },
+      ],
+    }));
+    const sso = vi.fn<SsoAuthority>(async input =>
+      input.kind === 'organization'
+        ? {
+            outcome: 'ok' as const,
+            appOrganizationId: ORG_ID,
+            orgName: 'Acme',
+            workosOrganizationId: WORKOS_ORG,
+            workosConnectionIds: ['conn_rotated'],
+            workosConnectionId: 'conn_rotated',
+            verifiedDomains: ['acme.example'],
+            enforcement: 'required' as const,
+          }
+        : okSso()
+    );
+    const validateLink = vi.fn(async () => {
+      required = true;
+      return 'valid' as const;
+    });
+    const resolvePrincipal = vi.fn(async () => ({
+      status: 'resolved' as const,
+      subject: RESOLVED_ID,
+    }));
+    const { store } = workStore({ orgs, sso });
+
+    const response = await exchangeWorkSource(
+      exchangeRequestInput({ store, validateLink, resolvePrincipal })
+    );
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: 'invalid_grant' });
+    expect(validateLink).toHaveBeenCalledTimes(1);
+    expect(resolvePrincipal).toHaveBeenCalledTimes(1);
+    expect(txCalls).toBe(0);
+  });
+
+  it('refreshes membership after principal resolution before issuing', async () => {
+    mocks.workSourceExchangeCandidate.mockResolvedValue(candidate());
+    lockRows = [parentRow(), childRow()];
+    let resolved = false;
+    const orgs = vi.fn<OrgsDirectory>(async input =>
+      input.appUserId === RESOLVED_ID && resolved
+        ? { outcome: 'not_found' as const }
+        : okOrgs('owner')
+    );
+    const sso = vi.fn<SsoAuthority>(async () => okSso());
+    const validateLink = vi.fn(async () => 'valid' as const);
+    const resolvePrincipal = vi.fn(async () => {
+      resolved = true;
+      return { status: 'resolved' as const, subject: RESOLVED_ID };
+    });
+    const { store } = workStore({ orgs, sso });
+
+    const response = await exchangeWorkSource(
+      exchangeRequestInput({ store, validateLink, resolvePrincipal })
+    );
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: 'invalid_grant' });
+    expect(resolvePrincipal).toHaveBeenCalledTimes(1);
+    expect(txCalls).toBe(0);
+  });
+
+  it('re-resolves personal-domain SSO policy after link validation under enforce', async () => {
+    mocks.workSourceExchangeCandidate.mockResolvedValue(
+      candidate({
+        source: {
+          orgId: null,
+          principal: 'session',
+          ssoConnectionId: null,
+          ssoOrganizationId: null,
+          parentGrantId: PARENT_ID,
+          root,
+        },
+        parent: {
+          orgId: null,
+          principal: 'session',
+          ssoConnectionId: null,
+          ssoOrganizationId: null,
+        },
+      })
+    );
+    let required = false;
+    const sso = vi.fn<SsoAuthority>(async input =>
+      input.kind === 'domain'
+        ? {
+            outcome: 'ok' as const,
+            appOrganizationId: ORG_ID,
+            orgName: 'Acme',
+            workosOrganizationId: WORKOS_ORG,
+            workosConnectionIds: required ? ['conn_rotated'] : [],
+            workosConnectionId: required ? 'conn_rotated' : null,
+            verifiedDomains: ['acme.example'],
+            enforcement: required ? ('required' as const) : ('optional' as const),
+          }
+        : okSso()
+    );
+    const orgs = vi.fn<OrgsDirectory>(async () => okOrgs('owner'));
+    const validateLink = vi.fn(async () => {
+      required = true;
+      return 'valid' as const;
+    });
+    const { store } = workStore({ orgs, sso }, { personalDomainSsoMode: 'enforce' });
+
+    const response = await exchangeWorkSource(
+      exchangeRequestInput({ store, validateLink, resolvePrincipal: vi.fn() })
+    );
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: 'invalid_grant' });
+    expect(validateLink).toHaveBeenCalledTimes(1);
+    expect(orgs).not.toHaveBeenCalled();
+    expect(txCalls).toBe(0);
   });
 
   it('evaluates personal-domain SSO telemetry once per grant per exchange', async () => {

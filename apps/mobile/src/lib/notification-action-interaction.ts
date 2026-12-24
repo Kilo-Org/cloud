@@ -198,6 +198,17 @@ export async function runNeedsInputInteraction({
   text,
   deps,
 }: NeedsInputInteractionInput): Promise<NeedsInputActionOutcome> {
+  const replyText = text ?? '';
+  // A reply with no answer text has nothing to send. Nothing is created and
+  // the raise is untouched: the notification keeps its actions so the user can
+  // tap Reply again with text. The same predicate the composer sends on decides
+  // this, so a reply of only invisible characters is no answer here either.
+  // This check inspects only the input, so it runs ahead of the lock check to
+  // keep the existing empty-reply presentation without an unlock read.
+  if (action === 'reply' && !hasVisibleComposerText(replyText)) {
+    return 'empty';
+  }
+
   // Headless actions must honor Biometric App Lock: never approve a permission
   // or send a reply while the preference is enabled, and fail closed when the
   // preference cannot be read instead of treating an unreadable key as off.
@@ -211,15 +222,6 @@ export async function runNeedsInputInteraction({
   }
   if (appUnlockEnabled) {
     return 'locked';
-  }
-
-  const replyText = text ?? '';
-  // A reply with no answer text has nothing to send. Nothing is created and
-  // the raise is untouched: the notification keeps its actions so the user can
-  // tap Reply again with text. The same predicate the composer sends on decides
-  // this, so a reply of only invisible characters is no answer here either.
-  if (action === 'reply' && !hasVisibleComposerText(replyText)) {
-    return 'empty';
   }
 
   const now = deps?.now ?? Date.now;

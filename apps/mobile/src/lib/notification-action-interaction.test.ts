@@ -1026,6 +1026,22 @@ describe('runNeedsInputInteraction', () => {
       expect(outcome).toBe('empty');
       expect(createManager).not.toHaveBeenCalled();
     });
+
+    it('returns empty for a blank reply even when App Lock is enabled, without reading the preference', async () => {
+      const getAppUnlockEnabled = vi.fn(async () => true);
+      const createManager = vi.fn();
+
+      const outcome = await runNeedsInputInteraction({
+        kiloSessionId: SESSION_ID,
+        action: 'reply',
+        text: '',
+        deps: { createManager, getAppUnlockEnabled },
+      });
+
+      expect(outcome).toBe('empty');
+      expect(getAppUnlockEnabled).not.toHaveBeenCalled();
+      expect(createManager).not.toHaveBeenCalled();
+    });
   });
 
   describe('the raise a notification presents', () => {

@@ -380,6 +380,7 @@ describe('createModelsByProviderIndexLoader', () => {
   it('keeps a listed partner that no gateway endpoint names, only for the model it serves', async () => {
     const alias = '~vendor/latest';
     const snapshot = makeSnapshot();
+    snapshot.providers[0].models.push(snapshotModel(alias, 'standard'));
     snapshot.providers.push({
       ...snapshot.providers[0],
       slug: 'acme',
@@ -407,11 +408,13 @@ describe('createModelsByProviderIndexLoader', () => {
     await expect(lookup(new Map([[MODEL, partner]]))).resolves.toEqual(
       new Map([
         [MODEL, new Set(['deepinfra', 'coreweave', 'acme'])],
-        [alias, new Set(['acme'])],
+        [alias, new Set(['deepinfra', 'acme'])],
         [FREE_MODEL, new Set(['nvidia'])],
       ])
     );
-    expect((await lookup(new Map())).get(MODEL)).toEqual(new Set(['deepinfra', 'coreweave']));
+    const withoutPartners = await lookup(new Map());
+    expect(withoutPartners.get(MODEL)).toEqual(new Set(['deepinfra', 'coreweave']));
+    expect(withoutPartners.get(alias)).toEqual(new Set(['deepinfra']));
   });
 
   it('keeps the collapsed providers when no endpoint metadata is stored', async () => {

@@ -292,6 +292,11 @@ function addExtraModels(
     );
     if (existing) {
       existing.models.unshift(...models);
+      // Kilo calls these upstreams directly, so the provider's own training policy does not apply.
+      existing.mixedTrainingModelIds = new Set([
+        ...(existing.mixedTrainingModelIds ?? []),
+        ...models.map(getSnapshotModelVariantId),
+      ]);
       continue;
     }
     const { name } = extras[0].provider;

@@ -61,6 +61,13 @@ async function render(customLlms: CustomLlm[]) {
       { provider: provider('mistral'), models: [card] },
       { provider: provider('deepinfra'), models: [otherCard] },
       { provider: provider('idle'), models: [] },
+      {
+        provider: {
+          ...provider('trains'),
+          dataPolicy: { training: true, retainsPrompts: true, canPublish: false },
+        },
+        models: [otherCard],
+      },
     ],
     openRouterModels: {
       [id]: { id, name: 'Nano', endpoints: [{ tag: 'mistral' }] },
@@ -106,8 +113,25 @@ test('lists the catalog model and its alias under an existing provider with the 
       is_free: false,
       pricing: { prompt: '0.000001000000', completion: '0.000002000000' },
       data_policy: { training: false, retainsPrompts: true },
+      openrouter_required: true,
     },
   });
+});
+
+test('keeps the partner training policy under a provider that trains by default', async () => {
+  const providers = await render([partner('trains', { may_train_on_prompts: false })]);
+  const training = new Map(
+    providers
+      .get('trains')
+      ?.models.map(model => [model.slug, model.endpoint?.data_policy?.training])
+  );
+  expect(training).toEqual(
+    new Map([
+      [id, false],
+      [alias, false],
+      ['other/model', true],
+    ])
+  );
 });
 
 test('synthesizes an unknown provider and keeps the policy of each of its models', async () => {

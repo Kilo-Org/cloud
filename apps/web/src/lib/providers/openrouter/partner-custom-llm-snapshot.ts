@@ -53,6 +53,8 @@ export async function buildPartnerSnapshotModels(
             completion: formatPricePerToken(shortRequestPricing.output),
           },
           data_policy: { training, retainsPrompts: true },
+          // Routing skips partners for organizations that disable OpenRouter.
+          openrouter_required: true,
         },
       },
       provider: { slug, name, training, retainsPrompts: true },

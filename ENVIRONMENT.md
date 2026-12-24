@@ -968,8 +968,10 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `KILO_SESSION_INGEST_URL_CLOUD_AGENT_NEXT` | `worker:cloud-agent-next` (`KILO_SESSION_INGEST_URL`) | — | `https://ingest.kilosessions.ai` | Cloudflare Worker Wrangler non-secret variable `KILO_SESSION_INGEST_URL`. |
 | `KILO_WEB_API_BASE_URL` | `worker:auto-routing`, `worker:auto-routing-benchmark`, `worker:notifications` | — | `https://app.kilo.ai` | Cloudflare Worker Wrangler non-secret variable `KILO_WEB_API_BASE_URL`. |
 | `KILO_WEB_CLIENT_JWKS` | `worker:uts` | — | `{"keys":[{"kty":"OKP","crv":"Ed25519","alg":"EdDSA","use":"si…` | Cloudflare Worker Wrangler non-secret variable `KILO_WEB_CLIENT_JWKS`. |
+| `KWF_FAST_RUNNER_LABEL` | `github:repo` | — | `disabled` | Dedicated fast-lane slot-0 runner label for sidecar-free merge_group/main gate and aggregator jobs ('disabled' falls back to KWF_WARM_RUNNER_LABEL). |
 | `KWF_IOS_UPLOAD_SERVICE_ACCOUNT` | `github:repo` | — | `kwf-explorer-ios-upload@kilocode.iam.gserviceaccount.com` | Google service account used by the KWF iOS upload workflow. |
 | `KWF_IOS_WORKLOAD_IDENTITY_PROVIDER` | `github:repo` | — | `projects/1000529458754/locations/global/workloadIdentityPools…` | Workload Identity Provider resource for KWF iOS uploads. |
+| `KWF_PR_FAST_RUNNER_LABEL` | `github:repo` | — | `disabled` | Dedicated fast-lane slot-0 runner label for sidecar-free same-repo PR gate and aggregator jobs ('disabled' falls back to KWF_PR_WARM_RUNNER_LABEL). |
 | `KWF_PR_WARM_RUNNER_LABEL` | `github:repo` | — | `kwf-gcp-pr-warm-16vcpu` | Warm GCE Spot 16-vCPU runner label for same-repo PR CI jobs ('disabled' falls back to Blacksmith). |
 | `KWF_WARM_RUNNER_LABEL` | `github:repo` | — | `kwf-gcp-warm-16vcpu` | Warm GCE Spot 16-vCPU runner label for merge_group and main CI jobs. |
 | `LINEAR_CLIENT_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `2862ce1d510393e7b853f24d11cc12ec` | Production non-secret Vercel config for LINEAR_CLIENT_ID. |

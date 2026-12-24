@@ -132,6 +132,7 @@ function element(
   overrides: {
     canEdit?: boolean;
     catalogUnavailable?: boolean;
+    catalogIsPending?: boolean;
     catalogIsFetching?: boolean;
     onRetryCatalog?: () => void;
     modelAllowList?: readonly string[];
@@ -148,6 +149,7 @@ function element(
     models: overrides.models ?? [],
     catalog: overrides.catalogUnavailable === true ? [] : (overrides.catalog ?? CATALOG),
     catalogUnavailable: overrides.catalogUnavailable === true,
+    catalogIsPending: overrides.catalogIsPending ?? false,
     catalogIsFetching: overrides.catalogIsFetching ?? false,
     onRetryCatalog: overrides.onRetryCatalog ?? (() => undefined),
     providerAllowList,
@@ -601,6 +603,78 @@ describe('ModelAccessForm without the catalog', () => {
     expect(saved.mutateAsync).toHaveBeenCalledWith({
       organizationId: 'org-1',
       model_changes: { enable: ['openai/gpt'], disable: [] },
+    });
+  });
+
+  it('suppresses the unavailable notice while the initial catalog request is pending', () => {
+    const root = render(['anthropic'], { catalog: [], catalogIsPending: true });
+
+    expect(root.findAllByType('Text' as never).map(node => node.props.children)).not.toContain(
+      i18n.t('organizationModelAccess.providersUnavailable')
+    );
+    expect(root.findAllByType('Text' as never).map(node => node.props.children)).not.toContain(
+      i18n.t('organizationModelAccess.catalogUnavailable')
+    );
+  });
+
+  it('keeps the providers read-only and omits the provider list while the catalog is pending', async () => {
+    const models = [
+      availableModel('anthropic/claude', ['anthropic']),
+      availableModel('openai/gpt', ['openai']),
+    ];
+    const root = render(['anthropic'], {
+      catalog: [],
+      catalogIsPending: true,
+      models,
+      modelAllowList: ['anthropic/claude', 'openai/gpt'],
+    });
+
+    selectTab(root, 'providers');
+    expect(list(root, 'ProviderAllowList').props.disabled).toBe(true);
+
+    selectTab(root, 'models');
+    changeDraft(root, toggleModel(modelDraft(root), 'openai/gpt', false));
+    await pressSave(root);
+
+    expect(saved.mutateAsync.mock.calls[0]?.[0]).toEqual({
+      organizationId: 'org-1',
+      model_changes: { enable: [], disable: ['openai/gpt'] },
+    });
+  });
+
+  it('rebases onto the full catalog once it arrives while keeping unsaved edits', async () => {
+    const models = [
+      availableModel('anthropic/claude', ['anthropic']),
+      availableModel('openai/gpt', ['openai']),
+    ];
+    const root = render(['anthropic'], {
+      catalog: [],
+      catalogIsPending: true,
+      models,
+      modelAllowList: ['anthropic/claude', 'openai/gpt'],
+    });
+    changeDraft(root, toggleModel(modelDraft(root), 'openai/gpt', false));
+
+    const loaded = renderWithCatalog(['anthropic'], {
+      catalog: WIDE_CATALOG,
+      models,
+      modelAllowList: ['anthropic/claude', 'openai/gpt'],
+    });
+
+    selectTab(loaded, 'providers');
+    expect(list(loaded, 'ProviderAllowList').props.providers).toEqual([
+      'anthropic',
+      'google',
+      'openai',
+    ]);
+    expect(list(loaded, 'ProviderAllowList').props.disabled).toBe(false);
+    selectTab(loaded, 'models');
+
+    await pressSave(loaded);
+    expect(saved.mutateAsync.mock.calls[0]?.[0]).toEqual({
+      organizationId: 'org-1',
+      provider_allow_list: ['anthropic'],
+      model_changes: { enable: [], disable: ['openai/gpt'] },
     });
   });
 

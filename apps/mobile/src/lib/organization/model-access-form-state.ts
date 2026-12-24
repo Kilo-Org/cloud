@@ -47,11 +47,16 @@ export function formEdits({
  * any provider.
  */
 export function providerDataNotice(params: {
+  /** Whether the initial catalog request is still pending. */
+  catalogPending: boolean;
   catalogUnavailable: boolean;
   /** Whether the gateway catalog named no provider, so the rows hold only saved slugs. */
   catalogProvidersEmpty: boolean;
   providersEmpty: boolean;
 }): string | null {
+  if (params.catalogPending) {
+    return null;
+  }
   if (params.catalogUnavailable) {
     return 'organizationModelAccess.catalogUnavailable';
   }

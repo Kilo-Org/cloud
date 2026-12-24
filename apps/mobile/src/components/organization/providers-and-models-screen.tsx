@@ -117,7 +117,7 @@ export function OrganizationProvidersAndModelsScreen() {
   // The names query is part of the guard so the Providers tab never paints slug
   // titles and then swaps them for display names. An error is not: the form
   // renders the slugs it already holds.
-  if (models.isPending || catalog.isPending || providerNameRows.isPending) {
+  if (models.isPending || providerNameRows.isPending) {
     return (
       <View className="flex-1 bg-background">
         <ScreenHeader title={t(TITLE_KEY)} />
@@ -163,6 +163,7 @@ export function OrganizationProvidersAndModelsScreen() {
         models={models.data.data}
         catalog={catalog.data ?? []}
         catalogUnavailable={catalog.data == null && catalog.isError}
+        catalogIsPending={catalog.isPending}
         catalogIsFetching={catalog.isFetching}
         onRetryCatalog={() => void catalog.refetch()}
         providerAllowList={membership.data.settings.provider_allow_list}

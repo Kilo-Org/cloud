@@ -64,6 +64,7 @@ export function ModelAccessForm({
   models,
   catalog,
   catalogUnavailable,
+  catalogIsPending,
   catalogIsFetching,
   onRetryCatalog,
   providerAllowList,
@@ -88,6 +89,8 @@ export function ModelAccessForm({
    * organization's models and offers a retry instead of a full-screen error.
    */
   catalogUnavailable: boolean;
+  /** The initial catalog request is still in flight, so provider data is provisional. */
+  catalogIsPending: boolean;
   catalogIsFetching: boolean;
   onRetryCatalog: () => void;
   providerAllowList: readonly string[] | undefined;
@@ -159,7 +162,7 @@ export function ModelAccessForm({
   // dropped. So the draft's provider list stays provisional and rebases on
   // arrival, and no save writes the rows as the organization's whole list.
   const catalogProvidersEmpty = catalogProviders.length === 0;
-  const providerRowsIncomplete = catalogUnavailable || catalogProvidersEmpty;
+  const providerRowsIncomplete = catalogIsPending || catalogUnavailable || catalogProvidersEmpty;
   const [form, setForm] = useState<FormState>(() => ({
     syncedKey: serverKey,
     baseline: serverDraft,
@@ -249,7 +252,12 @@ export function ModelAccessForm({
   // disabled for the same reason the two lists are; the rest of the reading —
   // a clean draft, a save in flight, a refused payload — holds either way.
   const cannotSave = !canEdit || !dirty || saving || savePayload.kind !== 'ready';
-  const noticeFacts = { catalogUnavailable, catalogProvidersEmpty, providersEmpty };
+  const noticeFacts = {
+    catalogPending: catalogIsPending,
+    catalogUnavailable,
+    catalogProvidersEmpty,
+    providersEmpty,
+  };
   const noticeKey = providerDataNotice(noticeFacts);
   const notice = noticeKey === null ? null : t(noticeKey);
   const onDraftChange = (next: ModelAccessDraft) => {

@@ -36,6 +36,14 @@ const FILE_PROVIDER_DOMAIN_IDENTIFIER = 'com.kilocode.kiloapp.artifacts';
 // Read-only: no write, delete or rename capability, and no write entry point.
 const REFUSED_ENTRY_POINTS = ['createItem(', 'modifyItem(', 'deleteItem('];
 const WRITE_CAPABILITIES = ['allowsWriting', 'allowsDeleting', 'allowsRenaming'];
+// Biometric App Lock state shared between the app process and the extension
+// through `UserDefaults(suiteName: "group.com.kilocode.kiloapp")`.
+const SHARED_LOCK_KEYS = [
+  'artifacts-provider-lock-enabled',
+  'artifacts-provider-lock-interval',
+  'artifacts-provider-lock-unlocked',
+  'artifacts-provider-backgrounded-at',
+];
 // The helpers expo-widgets' `ExpoWidgetsTarget` is composed from; the plugin
 // composes its target the same way instead of writing pbxproj by hand.
 const XCODE_HELPERS = [
@@ -322,6 +330,61 @@ describe('artifacts File Provider extension contract', () => {
     );
     for (const capability of WRITE_CAPABILITIES) {
       expect(extensionSource).not.toContain(capability);
+    }
+  });
+
+  it('shares Biometric App Lock state through the app group defaults', () => {
+    // The extension runs in its own process, so the app writes the lock's
+    // terms into the same app group defaults the extension reads. Both sides
+    // must spell every key identically or the extension would fail open.
+    expect(extensionSource).toContain('UserDefaults(suiteName: Self.appGroupIdentifier)');
+    expect(providerModuleSource).toContain(`appGroupIdentifier = "${APP_GROUP_IDENTIFIER}"`);
+    expect(providerModuleSource).toContain('UserDefaults(suiteName: Self.appGroupIdentifier)');
+    for (const key of SHARED_LOCK_KEYS) {
+      expect(extensionSource).toContain(`= "${key}"`);
+      expect(providerModuleSource).toContain(`= "${key}"`);
+    }
+    // The lock's algorithm: disabled is open, enabled with an unproven or
+    // loading launch is closed, and an elapsed (or backwards) background
+    // window closes it even before JavaScript runs.
+    expect(extensionSource).toContain('func isLocked(now: Date = Date()) -> Bool');
+    expect(extensionSource).toContain('guard let defaults = UserDefaults(suiteName:');
+    expect(extensionSource).toContain('return true');
+    expect(extensionSource).toContain('guard defaults.bool(forKey: Self.lockEnabledKey)');
+    expect(extensionSource).toContain('guard defaults.bool(forKey: Self.lockUnlockedKey)');
+    expect(extensionSource).toContain('let elapsed = now.timeIntervalSince1970 - backgroundedAt');
+    expect(extensionSource).toContain('return elapsed < 0 || elapsed >= interval');
+    // The app process pushes the lock's terms and visibility, and follows the
+    // three lifecycle edges that bound the background window.
+    expect(providerModuleSource).toContain('Function("setArtifactsProviderLock")');
+    expect(providerModuleSource).toContain('Function("setArtifactsProviderVisible")');
+    expect(providerModuleSource).toContain('UIApplication.didEnterBackgroundNotification');
+    expect(providerModuleSource).toContain('UIApplication.didBecomeActiveNotification');
+    expect(providerModuleSource).toContain('UIApplication.willTerminateNotification');
+    expect(providerModuleSource).toContain('defaults.set(false, forKey: lockUnlockedKey)');
+    expect(providerBridgeSource).toContain('setArtifactsProviderLock');
+    expect(providerBridgeSource).toContain('setArtifactsProviderVisible');
+  });
+
+  it('refuses every read entry point while Biometric App Lock is active', () => {
+    // Removing any of these guards would let the Files app read mirrored
+    // session titles or artifact bytes while the app lock is engaged.
+    const itemBody = swiftFunctionBody(
+      'func item(\n    for identifier: NSFileProviderItemIdentifier,'
+    );
+    const enumeratorBody = swiftFunctionBody(
+      'func enumerator(\n    for containerItemIdentifier: NSFileProviderItemIdentifier,'
+    );
+    const enumerateItemsBody = swiftFunctionBody(
+      'func enumerateItems(\n    for observer: NSFileProviderEnumerationObserver,'
+    );
+    expect(manifestBody).toContain('if isLocked()');
+    expect(manifestBody).toContain('cachedManifest = nil');
+    expect(manifestBody).toContain('cachedStamp = nil');
+    expect(manifestBody).toContain('return nil');
+    for (const body of [itemBody, fetchContentsBody, enumeratorBody, enumerateItemsBody]) {
+      expect(body).toContain('mirror.isLocked()');
+      expect(body).toContain('NSFileProviderError(.notAuthenticated)');
     }
   });
 });
@@ -649,8 +712,8 @@ describe('artifacts File Provider manifest memoization', () => {
     expect(manifestBody).toContain(
       'if let cached = cachedManifest, let stamp, cachedStamp == stamp'
     );
-    expect(manifestBody.match(/cachedManifest = nil/gu)).toHaveLength(2);
-    expect(manifestBody.match(/cachedStamp = nil/gu)).toHaveLength(2);
+    expect(manifestBody.match(/cachedManifest = nil/gu)).toHaveLength(3);
+    expect(manifestBody.match(/cachedStamp = nil/gu)).toHaveLength(3);
     expect(manifestBody).toMatch(
       /guard let url = Self\.manifestURL\(\) else \{[\s\S]*?cachedManifest = nil[\s\S]*?cachedStamp = nil/u
     );

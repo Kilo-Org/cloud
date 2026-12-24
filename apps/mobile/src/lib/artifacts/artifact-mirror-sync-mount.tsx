@@ -5,7 +5,12 @@ import {
   MIRROR_SYNC_MIN_INTERVAL_MS,
   syncArtifactMirror,
 } from '@/lib/artifacts/artifact-mirror-sync';
-import { registerArtifactsProviderDomain } from '@/lib/artifacts/artifact-provider-native';
+import {
+  registerArtifactsProviderDomain,
+  setArtifactsProviderLock,
+  setArtifactsProviderVisible,
+} from '@/lib/artifacts/artifact-provider-native';
+import { BACKGROUND_LOCK_MS, useAppUnlock } from '@/lib/app-unlock-context';
 import { useAuth } from '@/lib/auth/auth-context';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
@@ -101,6 +106,7 @@ export function shouldSyncOnForeground({
 
 function useArtifactMirrorSync(): void {
   const { hasSession, isLoading, isSigningOut, authEpoch } = useAuth();
+  const { status, enabled } = useAppUnlock();
   const { userId, isLoading: isUserIdLoading, isError: isUserIdError } = useCurrentUserId();
   const lastRunAt = useRef<number | null>(null);
   const signedIn =
@@ -127,6 +133,27 @@ function useArtifactMirrorSync(): void {
   // foreground listener is registered on the same settled edge, because it only
   // reacts to a later transition.
   const launchSettled = useAfterLaunchSettle();
+
+  // The Files app extension reads the shared App Group in another process, so
+  // it follows the same lock surface as the app: every status other than
+  // `unlocked` (including a launch still reading the preference) hides the
+  // mirror. Hiding, not wiping, lets the extension recover on unlock without
+  // depending on a sync that has not run yet.
+  useEffect(() => {
+    setArtifactsProviderVisible(status === 'unlocked');
+  }, [status]);
+
+  // The extension keeps the background interval itself while no JavaScript
+  // runs, so the lock's switch and interval reach it once the preference read
+  // settles. Pushing this process's not-yet-read `false` during
+  // `preference-loading` would overwrite a persisted enabled preference with
+  // disabled; until the read answers, the stored switch keeps deciding.
+  useEffect(() => {
+    if (status === 'preference-loading') {
+      return;
+    }
+    setArtifactsProviderLock(enabled, BACKGROUND_LOCK_MS);
+  }, [enabled, status]);
 
   useEffect(() => {
     if (!launchSettled) {

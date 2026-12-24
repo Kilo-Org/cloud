@@ -54,6 +54,10 @@ final class ArtifactsFileProviderExtension: NSObject, NSFileProviderReplicatedEx
     completionHandler: @escaping (NSFileProviderItem?, Error?) -> Void
   ) -> Progress {
     let progress = Progress(totalUnitCount: 1)
+    if mirror.isLocked() {
+      completionHandler(nil, NSFileProviderError(.notAuthenticated))
+      return progress
+    }
     switch ArtifactItemIdentifier(identifier) {
     case .root:
       completionHandler(ArtifactItem.root, nil)
@@ -92,6 +96,10 @@ final class ArtifactsFileProviderExtension: NSObject, NSFileProviderReplicatedEx
     completionHandler: @escaping (URL?, NSFileProviderItem?, Error?) -> Void
   ) -> Progress {
     let progress = Progress(totalUnitCount: 1)
+    if mirror.isLocked() {
+      completionHandler(nil, nil, NSFileProviderError(.notAuthenticated))
+      return progress
+    }
     guard case .file(let sessionId, let fileId) = ArtifactItemIdentifier(itemIdentifier),
       let file = mirror.file(sessionId: sessionId, fileId: fileId),
       let source = mirror.fileURL(sessionId: sessionId, fileId: fileId),
@@ -195,6 +203,9 @@ final class ArtifactsFileProviderExtension: NSObject, NSFileProviderReplicatedEx
     for containerItemIdentifier: NSFileProviderItemIdentifier,
     request: NSFileProviderRequest
   ) throws -> NSFileProviderEnumerator {
+    if mirror.isLocked() {
+      throw NSFileProviderError(.notAuthenticated)
+    }
     switch ArtifactItemIdentifier(containerItemIdentifier) {
     case .root:
       return ArtifactsEnumerator(container: .root)
@@ -445,6 +456,10 @@ final class ArtifactsEnumerator: NSObject, NSFileProviderEnumerator {
     for observer: NSFileProviderEnumerationObserver,
     startingAt page: NSFileProviderPage
   ) {
+    if mirror.isLocked() {
+      observer.finishEnumeratingWithError(NSFileProviderError(.notAuthenticated))
+      return
+    }
     observer.didEnumerate(mirror.items(in: container))
     observer.finishEnumerating(upTo: nil)
   }
@@ -489,6 +504,46 @@ final class ArtifactMirror: @unchecked Sendable {
   static let supportedManifestVersion = 1
 
   /**
+   Biometric App Lock state, shared with the app process through the same app
+   group defaults. `ArtifactsProviderModule` writes these exact keys; the
+   extension only reads them. `lockUnlockedKey` is written by the app's lock
+   surface on every status change and cleared on termination; the module
+   records `backgroundedAtKey` when the app leaves the foreground, so the
+   extension can engage the lock even while no JavaScript runs.
+   */
+  static let lockEnabledKey = "artifacts-provider-lock-enabled"
+  static let lockIntervalKey = "artifacts-provider-lock-interval"
+  static let lockUnlockedKey = "artifacts-provider-lock-unlocked"
+  static let backgroundedAtKey = "artifacts-provider-backgrounded-at"
+
+  /**
+   Whether the app lock keeps the mirror from the Files app right now.
+
+   Fails closed when the shared app group defaults cannot be read. With the
+   lock disabled nothing is withheld. With it enabled, only a launch the app
+   has told this process is visibly unlocked passes, and only until the
+   background window has elapsed — a backwards clock counts as elapsed, the
+   same way the app's own lock treats it.
+   */
+  func isLocked(now: Date = Date()) -> Bool {
+    guard let defaults = UserDefaults(suiteName: Self.appGroupIdentifier) else {
+      return true
+    }
+    guard defaults.bool(forKey: Self.lockEnabledKey) else {
+      return false
+    }
+    guard defaults.bool(forKey: Self.lockUnlockedKey) else {
+      return true
+    }
+    guard let backgroundedAt = defaults.object(forKey: Self.backgroundedAtKey) as? Double else {
+      return false
+    }
+    let interval = defaults.object(forKey: Self.lockIntervalKey) as? Double ?? 0
+    let elapsed = now.timeIntervalSince1970 - backgroundedAt
+    return elapsed < 0 || elapsed >= interval
+  }
+
+  /**
    The identity of the manifest file a cache entry was read from.
 
    The app rewrites the index wholesale (`.part` + rename), so the modification
@@ -519,6 +574,11 @@ final class ArtifactMirror: @unchecked Sendable {
   func manifest() -> ArtifactManifest? {
     lock.lock()
     defer { lock.unlock() }
+    if isLocked() {
+      cachedManifest = nil
+      cachedStamp = nil
+      return nil
+    }
     guard let url = Self.manifestURL() else {
       cachedManifest = nil
       cachedStamp = nil

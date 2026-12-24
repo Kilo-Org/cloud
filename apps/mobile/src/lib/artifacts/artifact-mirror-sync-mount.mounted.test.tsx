@@ -55,9 +55,19 @@ const user = vi.hoisted(() => ({
   },
 }));
 
+const unlock = vi.hoisted(() => ({
+  BACKGROUND_LOCK_MS: 300_000,
+  value: {
+    status: 'unlocked' as 'preference-loading' | 'locked' | 'unlocked',
+    enabled: false,
+  },
+}));
+
 const mocks = vi.hoisted(() => ({
   MIRROR_SYNC_MIN_INTERVAL_MS: 5 * 60 * 1000,
   registerArtifactsProviderDomain: vi.fn(),
+  setArtifactsProviderLock: vi.fn(),
+  setArtifactsProviderVisible: vi.fn(),
   syncArtifactMirror: vi.fn(),
 }));
 
@@ -68,6 +78,12 @@ vi.mock('@/lib/artifacts/artifact-mirror-sync', () => ({
 }));
 vi.mock('@/lib/artifacts/artifact-provider-native', () => ({
   registerArtifactsProviderDomain: mocks.registerArtifactsProviderDomain,
+  setArtifactsProviderLock: mocks.setArtifactsProviderLock,
+  setArtifactsProviderVisible: mocks.setArtifactsProviderVisible,
+}));
+vi.mock('@/lib/app-unlock-context', () => ({
+  BACKGROUND_LOCK_MS: unlock.BACKGROUND_LOCK_MS,
+  useAppUnlock: () => unlock.value,
 }));
 vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => auth.value }));
 vi.mock('@/lib/hooks/use-current-user-id', () => ({ useCurrentUserId: () => user.value }));
@@ -120,6 +136,7 @@ beforeEach(() => {
     token: 'token-1',
   };
   user.value = { isError: false, isLoading: false, userId: 'user-1' };
+  unlock.value = { status: 'unlocked', enabled: false };
 });
 
 afterEach(() => {
@@ -213,5 +230,45 @@ describe('ArtifactMirrorSyncMount', () => {
     unmountAll();
 
     expect(appState.count()).toBe(0);
+  });
+
+  it('pushes provider visibility on every status change and defers the lock switch until the preference loads', async () => {
+    unlock.value = { status: 'preference-loading', enabled: true };
+    await mount();
+    const renderer = mounted.at(-1);
+    if (!renderer) {
+      throw new Error('ArtifactMirrorSyncMount did not mount');
+    }
+
+    // Loading the preference hides the mirror, and the lock switch is not
+    // pushed yet: writing this process's not-yet-read `enabled` would replace a
+    // persisted lock preference with the wrong value.
+    expect(mocks.setArtifactsProviderVisible).toHaveBeenLastCalledWith(false);
+    expect(mocks.setArtifactsProviderLock).not.toHaveBeenCalled();
+
+    unlock.value = { status: 'locked', enabled: true };
+    await act(async () => {
+      renderer.update(createElement(ArtifactMirrorSyncMount));
+      await Promise.resolve();
+    });
+    expect(mocks.setArtifactsProviderVisible).toHaveBeenLastCalledWith(false);
+    expect(mocks.setArtifactsProviderLock).toHaveBeenLastCalledWith(
+      true,
+      unlock.BACKGROUND_LOCK_MS
+    );
+
+    unlock.value = { status: 'unlocked', enabled: true };
+    await act(async () => {
+      renderer.update(createElement(ArtifactMirrorSyncMount));
+      await Promise.resolve();
+    });
+    expect(mocks.setArtifactsProviderVisible).toHaveBeenLastCalledWith(true);
+
+    unlock.value = { status: 'locked', enabled: true };
+    await act(async () => {
+      renderer.update(createElement(ArtifactMirrorSyncMount));
+      await Promise.resolve();
+    });
+    expect(mocks.setArtifactsProviderVisible).toHaveBeenLastCalledWith(false);
   });
 });

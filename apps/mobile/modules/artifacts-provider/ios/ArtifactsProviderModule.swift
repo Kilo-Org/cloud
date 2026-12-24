@@ -1,5 +1,6 @@
 import ExpoModulesCore
 import FileProvider
+import UIKit
 
 /**
  JS bridge that owns the iOS File Provider domain serving the artifact mirror.
@@ -20,6 +21,21 @@ public final class ArtifactsProviderModule: Module {
   /** The location's name in the Files app. */
   private static let domainDisplayName = "Kilo"
 
+  /** Shared app group whose defaults carry Biometric App Lock's state. */
+  private static let appGroupIdentifier = "group.com.kilocode.kiloapp"
+
+  /**
+   The exact keys `ArtifactsFileProviderExtension.swift` reads from the app
+   group defaults. Both processes must spell every key the same.
+   */
+  private static let lockEnabledKey = "artifacts-provider-lock-enabled"
+  private static let lockIntervalKey = "artifacts-provider-lock-interval"
+  private static let lockUnlockedKey = "artifacts-provider-lock-unlocked"
+  private static let backgroundedAtKey = "artifacts-provider-backgrounded-at"
+
+  /** Serializes this process's mutations of the shared lock state. */
+  private static let lockQueue = DispatchQueue(label: "artifacts-provider-lock")
+
   public func definition() -> ModuleDefinition {
     Name("ArtifactsProvider")
 
@@ -33,7 +49,145 @@ public final class ArtifactsProviderModule: Module {
     Function("notifyArtifactsChanged") {
       self.notifyArtifactsChanged()
     }
+
+    // The app lock's switch and background interval, shared with the extension
+    // through the app group defaults. JavaScript counts milliseconds; the
+    // extension reads seconds.
+    Function("setArtifactsProviderLock") { (enabled: Bool, intervalMs: Double) in
+      self.setProviderLock(enabled: enabled, intervalMs: intervalMs)
+    }
+
+    // Whether this launch is showing unlocked content. Every status other than
+    // `unlocked`, including `preference-loading`, writes false so a cold start
+    // hides the mirror until the person passes the lock.
+    Function("setArtifactsProviderVisible") { (visible: Bool) in
+      self.setProviderVisible(visible)
+    }
   }
+
+  // MARK: - Biometric App Lock state
+
+  /** Writes the lock's switch and interval and starts lifecycle tracking. */
+  private func setProviderLock(enabled: Bool, intervalMs: Double) {
+    Self.lockQueue.sync {
+      guard let defaults = UserDefaults(suiteName: Self.appGroupIdentifier) else {
+        return
+      }
+      defaults.set(enabled, forKey: Self.lockEnabledKey)
+      defaults.set(intervalMs / 1000, forKey: Self.lockIntervalKey)
+      if !enabled {
+        defaults.removeObject(forKey: Self.backgroundedAtKey)
+      }
+    }
+    _ = Self.observeApplicationLifecycle
+    Self.notifyProviderRootChanged()
+  }
+
+  /**
+   Records whether this launch is visibly unlocked. While unlocked the app is
+   in use, so any running background window ends with it.
+   */
+  private func setProviderVisible(_ visible: Bool) {
+    var changed = false
+    Self.lockQueue.sync {
+      guard let defaults = UserDefaults(suiteName: Self.appGroupIdentifier) else {
+        return
+      }
+      changed = defaults.bool(forKey: Self.lockUnlockedKey) != visible
+      defaults.set(visible, forKey: Self.lockUnlockedKey)
+      if visible {
+        defaults.removeObject(forKey: Self.backgroundedAtKey)
+      }
+    }
+    _ = Self.observeApplicationLifecycle
+    if changed {
+      Self.notifyProviderRootChanged()
+    }
+  }
+
+  /** Records the instant the app left the foreground while the lock is on. */
+  private static func recordBackgroundedAt() {
+    lockQueue.sync {
+      guard let defaults = UserDefaults(suiteName: appGroupIdentifier),
+        defaults.bool(forKey: lockEnabledKey)
+      else {
+        return
+      }
+      defaults.set(Date().timeIntervalSince1970, forKey: backgroundedAtKey)
+    }
+  }
+
+  /**
+   On return to the foreground, lock before clearing the background stamp when
+   the interval has already elapsed (or the clock moved backwards). Doing both
+   inside one queued mutation closes the window before JavaScript can observe
+   the status and push the locked visibility itself.
+   */
+  private static func handleBecameActive() {
+    var lockedNow = false
+    lockQueue.sync {
+      guard let defaults = UserDefaults(suiteName: appGroupIdentifier) else {
+        return
+      }
+      defer { defaults.removeObject(forKey: backgroundedAtKey) }
+      guard defaults.bool(forKey: lockEnabledKey),
+        let backgroundedAt = defaults.object(forKey: backgroundedAtKey) as? Double
+      else {
+        return
+      }
+      let interval = defaults.object(forKey: lockIntervalKey) as? Double ?? 0
+      let elapsed = Date().timeIntervalSince1970 - backgroundedAt
+      if elapsed < 0 || elapsed >= interval {
+        defaults.set(false, forKey: lockUnlockedKey)
+        lockedNow = true
+      }
+    }
+    if lockedNow {
+      notifyProviderRootChanged()
+    }
+  }
+
+  /** A terminated app is never visibly unlocked on the next launch. */
+  private static func lockForTermination() {
+    lockQueue.sync {
+      guard let defaults = UserDefaults(suiteName: appGroupIdentifier) else {
+        return
+      }
+      defaults.set(false, forKey: lockUnlockedKey)
+      defaults.removeObject(forKey: backgroundedAtKey)
+    }
+    notifyProviderRootChanged()
+  }
+
+  /**
+   Follows the three edges that bound the background window, registered once on
+   the first lock update. The observers are never removed: the module outlives
+   every caller, and UIKit posts these notifications on the main thread.
+   */
+  private static let observeApplicationLifecycle: Void = {
+    let center = NotificationCenter.default
+    center.addObserver(
+      forName: UIApplication.didEnterBackgroundNotification,
+      object: nil,
+      queue: nil
+    ) { _ in
+      ArtifactsProviderModule.recordBackgroundedAt()
+    }
+    center.addObserver(
+      forName: UIApplication.didBecomeActiveNotification,
+      object: nil,
+      queue: nil
+    ) { _ in
+      ArtifactsProviderModule.handleBecameActive()
+    }
+    center.addObserver(
+      forName: UIApplication.willTerminateNotification,
+      object: nil,
+      queue: nil
+    ) { _ in
+      ArtifactsProviderModule.lockForTermination()
+    }
+  }()
 
   // MARK: - File Provider domain
 
@@ -83,7 +237,12 @@ public final class ArtifactsProviderModule: Module {
    mirror instead of showing a stale location.
    */
   private func notifyArtifactsChanged() {
-    let domain = Self.fileProviderDomain
+    Self.notifyProviderRootChanged()
+  }
+
+  /** Tells the extension the root changed, including lock visibility edges. */
+  private static func notifyProviderRootChanged() {
+    let domain = fileProviderDomain
     guard let manager = NSFileProviderManager(for: domain) else {
       return
     }

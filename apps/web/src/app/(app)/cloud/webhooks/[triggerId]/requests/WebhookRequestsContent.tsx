@@ -7,8 +7,15 @@ import Link from 'next/link';
 import { format, formatDistanceToNow } from 'date-fns';
 import { toast } from 'sonner';
 import { getWebhookRoutes } from '@/lib/webhook-routes';
-import type { EnrichedCapturedRequest } from '@/lib/webhook-agent/webhook-agent-client';
-import type { AdminWebhookRequestSummary } from '@/lib/webhook-agent/request-projection';
+import type {
+  EnrichedCapturedRequest,
+  EnrichedCapturedRequestSummary,
+} from '@/lib/webhook-agent/webhook-agent-client';
+import type {
+  AdminWebhookRequestListSummary,
+  AdminWebhookRequestSummary,
+  WebhookRequestDetails as WebhookRequestDetailsPayload,
+} from '@/lib/webhook-agent/request-projection';
 import { useAdminPermissions } from '@/app/admin/useAdminPermissions';
 import { WebhookRequestLogs } from './WebhookRequestLogs';
 
@@ -58,14 +65,26 @@ type WebhookRequestsContentProps = {
 
 type RequestStatus = 'captured' | 'inprogress' | 'success' | 'failed';
 
-const REQUESTS_POLL_INTERVAL_MS = 10_000;
-
-function getRequestsRefetchInterval(query: {
+type RequestsQuery = {
   state: {
     data?: readonly { processStatus: RequestStatus }[];
     error: unknown;
   };
-}): number | false {
+};
+
+type AdminScope =
+  | { scope: 'organization'; organizationId: string }
+  | { scope: 'user'; userId: string };
+
+type RequestDetailsSource =
+  | EnrichedCapturedRequest
+  | EnrichedCapturedRequestSummary
+  | AdminWebhookRequestSummary
+  | AdminWebhookRequestListSummary;
+
+const REQUESTS_POLL_INTERVAL_MS = 10_000;
+
+function getRequestsRefetchInterval(query: RequestsQuery): number | false {
   if (query.state.error) return false;
   const requests = query.state.data;
   if (!requests || requests.length === 0) return false;
@@ -73,6 +92,10 @@ function getRequestsRefetchInterval(query: {
     request => request.processStatus === 'captured' || request.processStatus === 'inprogress'
   );
   return hasActiveRequest ? REQUESTS_POLL_INTERVAL_MS : false;
+}
+
+function getRequestsRefetchOnMount(query: RequestsQuery): boolean | 'always' {
+  return getRequestsRefetchInterval(query) !== false ? 'always' : true;
 }
 
 /** Status badge configuration */
@@ -128,16 +151,16 @@ function formatTimestamp(isoString: string): { absolute: string; relative: strin
   };
 }
 
-function isAdminSummary(
-  request: EnrichedCapturedRequest | AdminWebhookRequestSummary
-): request is AdminWebhookRequestSummary {
-  return 'bodyByteLength' in request;
-}
-
-function headersForDisplay(request: EnrichedCapturedRequest | AdminWebhookRequestSummary) {
-  return isAdminSummary(request)
-    ? Object.fromEntries(request.headers.map(header => [header.name, header.valueMask]))
-    : request.headers;
+function getEmbeddedRequestDetails(
+  request: RequestDetailsSource
+): WebhookRequestDetailsPayload | null {
+  if ('bodyByteLength' in request) {
+    return { headers: request.headers, bodyByteLength: request.bodyByteLength };
+  }
+  if ('body' in request) {
+    return { headers: request.headers, body: request.body };
+  }
+  return null;
 }
 
 export function formatRequestBody(body: string): string {
@@ -149,23 +172,99 @@ export function formatRequestBody(body: string): string {
   }
 }
 
+function RequestDetailsBody({ details }: { details: WebhookRequestDetailsPayload }) {
+  const formattedHeaders = JSON.stringify(
+    'bodyByteLength' in details
+      ? Object.fromEntries(details.headers.map(header => [header.name, header.valueMask]))
+      : details.headers,
+    null,
+    2
+  );
+  const formattedBody = 'bodyByteLength' in details ? null : formatRequestBody(details.body);
+
+  return (
+    <>
+      {/* Headers */}
+      <div>
+        <p className="mb-2 text-sm font-medium">Headers</p>
+        <pre tabIndex={0} className="bg-muted max-h-48 overflow-auto rounded-md p-3 text-xs">
+          <code>{formattedHeaders}</code>
+        </pre>
+      </div>
+
+      {/* Body */}
+      <div>
+        <p className="mb-2 text-sm font-medium">Body</p>
+        {'bodyByteLength' in details ? (
+          <p className="text-muted-foreground text-xs">
+            Payload body length: {details.bodyByteLength} bytes
+          </p>
+        ) : (
+          <pre tabIndex={0} className="bg-muted max-h-64 overflow-auto rounded-md p-3 text-xs">
+            <code>{formattedBody}</code>
+          </pre>
+        )}
+      </div>
+    </>
+  );
+}
+
+function LazyRequestDetails({
+  triggerId,
+  requestId,
+  organizationId,
+  adminScope,
+}: {
+  triggerId: string;
+  requestId: string;
+  organizationId?: string;
+  adminScope?: AdminScope;
+}) {
+  const trpc = useTRPC();
+  const { data, isError, isPending } = useQuery({
+    ...(adminScope
+      ? trpc.admin.webhookTriggers.getRequestDetails.queryOptions({
+          ...adminScope,
+          triggerId,
+          requestId,
+        })
+      : trpc.webhookTriggers.getRequestDetails.queryOptions({
+          triggerId,
+          requestId,
+          organizationId,
+        })),
+    staleTime: Infinity,
+  });
+
+  if (data) return <RequestDetailsBody details={data} />;
+  if (isError) {
+    return <p className="text-muted-foreground text-sm">Failed to load request details.</p>;
+  }
+  if (!isPending) {
+    return <p className="text-muted-foreground text-sm">Request details are unavailable.</p>;
+  }
+  return <p className="text-muted-foreground text-sm">Loading request details...</p>;
+}
+
 export function WebhookRequestDetails({
   request,
   defaultOpen = false,
+  triggerId,
+  organizationId,
+  adminScope,
 }: {
-  request: EnrichedCapturedRequest | AdminWebhookRequestSummary;
+  request: RequestDetailsSource;
   defaultOpen?: boolean;
+  triggerId?: string;
+  organizationId?: string;
+  adminScope?: AdminScope;
 }) {
   const [isOpen, setIsOpen] = useState(defaultOpen);
   const isScheduled = request.triggerSource === 'scheduled';
-  const formattedHeaders = useMemo(
-    () => (isOpen && !isScheduled ? JSON.stringify(headersForDisplay(request), null, 2) : null),
+  const embeddedDetails = useMemo(
+    () => (isOpen && !isScheduled ? getEmbeddedRequestDetails(request) : null),
     [isOpen, isScheduled, request]
   );
-  const formattedBody = useMemo(() => {
-    if (!isOpen || isScheduled || isAdminSummary(request)) return null;
-    return formatRequestBody(request.body);
-  }, [isOpen, isScheduled, request]);
 
   return (
     <details
@@ -188,34 +287,16 @@ export function WebhookRequestDetails({
               The rendered prompt sent to the bot is not currently stored.
             </p>
           </div>
-        ) : (
-          <>
-            {/* Headers */}
-            <div>
-              <p className="mb-2 text-sm font-medium">Headers</p>
-              <pre tabIndex={0} className="bg-muted max-h-48 overflow-auto rounded-md p-3 text-xs">
-                <code>{formattedHeaders}</code>
-              </pre>
-            </div>
-
-            {/* Body */}
-            <div>
-              <p className="mb-2 text-sm font-medium">Body</p>
-              {isAdminSummary(request) ? (
-                <p className="text-muted-foreground text-xs">
-                  Payload body length: {request.bodyByteLength} bytes
-                </p>
-              ) : (
-                <pre
-                  tabIndex={0}
-                  className="bg-muted max-h-64 overflow-auto rounded-md p-3 text-xs"
-                >
-                  <code>{formattedBody}</code>
-                </pre>
-              )}
-            </div>
-          </>
-        )}
+        ) : embeddedDetails ? (
+          <RequestDetailsBody details={embeddedDetails} />
+        ) : isOpen && triggerId ? (
+          <LazyRequestDetails
+            triggerId={triggerId}
+            requestId={request.id}
+            organizationId={organizationId}
+            adminScope={adminScope}
+          />
+        ) : null}
       </div>
     </details>
   );
@@ -300,11 +381,11 @@ export function WebhookRequestsContent({
   } = useQuery({
     ...trpc.admin.webhookTriggers.listRequests.queryOptions(
       adminScope
-        ? { ...adminScope, triggerId, limit: 50 }
-        : { scope: 'user', userId: '', triggerId, limit: 50 },
+        ? { ...adminScope, triggerId, limit: 50, includePayload: false }
+        : { scope: 'user', userId: '', triggerId, limit: 50, includePayload: false },
       { enabled: !!adminScope }
     ),
-    refetchOnMount: 'always', // Always fetch fresh data on navigation
+    refetchOnMount: getRequestsRefetchOnMount,
     refetchInterval: getRequestsRefetchInterval,
   });
   const {
@@ -320,10 +401,11 @@ export function WebhookRequestsContent({
         organizationId: organizationId ?? undefined,
         limit: 50,
         includeLegacySessionIds: true,
+        includePayload: false,
       },
       { enabled: !adminScope }
     ),
-    refetchOnMount: 'always', // Always fetch fresh data on navigation
+    refetchOnMount: getRequestsRefetchOnMount,
     refetchInterval: getRequestsRefetchInterval,
   });
 
@@ -681,7 +763,12 @@ export function WebhookRequestsContent({
                               Session viewer access is required to view execution logs.
                             </p>
                           )}
-                          <WebhookRequestDetails request={request} />
+                          <WebhookRequestDetails
+                            request={request}
+                            triggerId={triggerId}
+                            organizationId={organizationId}
+                            adminScope={adminScope ?? undefined}
+                          />
                         </DialogContent>
                       </Dialog>
                     </TableCell>

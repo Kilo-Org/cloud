@@ -1,7 +1,13 @@
 const mockListWorkerRequests = jest.fn();
+const mockGetWebhookRequestDetails = jest.fn();
 
 jest.mock('@/lib/webhook-agent/webhook-agent-client', () => ({
   listWorkerRequests: (...args: unknown[]) => mockListWorkerRequests(...args),
+}));
+
+jest.mock('@/lib/webhook-request-logs', () => ({
+  getWebhookRequestLogs: jest.fn(),
+  getWebhookRequestDetails: (...args: unknown[]) => mockGetWebhookRequestDetails(...args),
 }));
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -125,6 +131,66 @@ describe('admin webhook request policy', () => {
       expect(serialized).not.toContain(bodySecret);
       expect(serialized).not.toContain(querySecret);
       expect(serialized).not.toContain(sourceIp);
+
+      mockListWorkerRequests.mockClear();
+      const listSummary = {
+        id: request.id,
+        timestamp: request.timestamp,
+        method: request.method,
+        path: request.path,
+        startedAt: null,
+        completedAt: null,
+        processStatus: request.processStatus,
+        cloudAgentSessionId,
+        errorMessage: null,
+        triggerSource: request.triggerSource,
+      };
+      mockListWorkerRequests.mockResolvedValue({ success: true, requests: [listSummary] });
+      const metadataResponse = await createCaller({
+        user: viewer,
+        credential: 'session',
+        webSessionId: 'webhook-session',
+      }).listRequests({ ...input, includePayload: false });
+
+      expect(mockListWorkerRequests).toHaveBeenCalledWith(
+        scope === 'user' ? owner.id : undefined,
+        scope === 'organization' ? organizationId : undefined,
+        triggerId,
+        50,
+        { includePayload: false }
+      );
+      expect(metadataResponse).toEqual([{ ...listSummary, kiloSessionId: sessionId }]);
+      const metadataSerialized = JSON.stringify(metadataResponse);
+      expect(metadataSerialized).not.toContain(headerSecret);
+      expect(metadataSerialized).not.toContain(bodySecret);
+      expect(metadataSerialized).not.toContain(querySecret);
+      expect(metadataSerialized).not.toContain(sourceIp);
+
+      mockGetWebhookRequestDetails.mockResolvedValue({
+        headers: [{ name: 'authorization', valueMask: maskHeaderValue(headerSecret) }],
+        bodyByteLength: new TextEncoder().encode(request.body).byteLength,
+      });
+      const detailsResponse = await createCaller({
+        user: viewer,
+        credential: 'session',
+        authViaToken: false,
+        webSessionId: 'webhook-session',
+        webSessionPepper: null,
+      }).getRequestDetails({ ...input, requestId: request.id });
+
+      expect(mockGetWebhookRequestDetails).toHaveBeenCalledWith(
+        scope === 'user' ? owner.id : undefined,
+        scope === 'organization' ? organizationId : undefined,
+        triggerId,
+        request.id,
+        { adminRequestDetails: true }
+      );
+      expect(detailsResponse).toEqual({
+        headers: [{ name: 'authorization', valueMask: maskHeaderValue(headerSecret) }],
+        bodyByteLength: new TextEncoder().encode(request.body).byteLength,
+      });
+      expect(JSON.stringify(detailsResponse)).not.toContain(headerSecret);
+      expect(JSON.stringify(detailsResponse)).not.toContain(bodySecret);
     }
   );
 });

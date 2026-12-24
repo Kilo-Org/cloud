@@ -121,6 +121,12 @@ export type CapturedRequest = {
   triggerSource: string;
 };
 
+/** Request-list metadata without body, headers, query, content type, or IP columns. */
+export type CapturedRequestSummary = Omit<
+  CapturedRequest,
+  'queryString' | 'headers' | 'body' | 'contentType' | 'sourceIp'
+>;
+
 /** One dispatch's claim on a captured request (`TriggerDO.claimDispatch`). */
 export type DispatchClaim = {
   cloudAgentSessionId: string;
@@ -210,6 +216,7 @@ export class TriggerDO extends DurableObject<Env> {
       this.prototype.getConfigForResponse,
       this.prototype.getAuthConfig,
       this.prototype.listRequests,
+      this.prototype.listRequestSummaries,
       this.prototype.getRequest,
       this.prototype.authorizeAutomationDispatch,
       this.prototype.hasLiveCallbackCapability
@@ -998,6 +1005,30 @@ export class TriggerDO extends DurableObject<Env> {
     const capturedRequests = rows.map(recordToCapturedRequest);
 
     return { requests: capturedRequests };
+  }
+
+  async listRequestSummaries(limit: number = 50): Promise<{ requests: CapturedRequestSummary[] }> {
+    await this.ensureSchema();
+    const clampedLimit = clampRequestLimit(limit);
+    const rows = this.db
+      .select({
+        id: requestsTable.id,
+        timestamp: requestsTable.timestamp,
+        method: requestsTable.method,
+        path: requestsTable.path,
+        startedAt: requestsTable.started_at,
+        completedAt: requestsTable.completed_at,
+        processStatus: requestsTable.process_status,
+        cloudAgentSessionId: requestsTable.cloud_agent_session_id,
+        errorMessage: requestsTable.error_message,
+        triggerSource: requestsTable.trigger_source,
+      })
+      .from(requestsTable)
+      .orderBy(desc(requestsTable.timestamp))
+      .limit(clampedLimit)
+      .all();
+
+    return { requests: rows };
   }
 
   async getRequest(requestId: string): Promise<CapturedRequest | null> {

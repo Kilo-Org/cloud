@@ -4,7 +4,7 @@ import { STS_ISSUERS, STS_WEBHOOK_AGENT_INGEST_INTERNAL_CALL } from '@kilocode/s
 import { serviceClaims, signToken, testSigner } from '@kilocode/sts-contracts/testing';
 
 import { api, TriggerConfigInput, TriggerConfigUpdateInput } from './api';
-import type { CapturedRequest } from '../dos/TriggerDO';
+import type { CapturedRequest, CapturedRequestSummary } from '../dos/TriggerDO';
 import type { SandboxAllocation } from '@kilocode/worker-utils/sandbox-allocation';
 
 describe('trigger variant validation', () => {
@@ -199,6 +199,11 @@ function createRouteHarness(initialConfig: StoredConfig | null) {
   const listRequests = vi.fn(async (_limit: number): Promise<{ requests: CapturedRequest[] }> => ({
     requests: [],
   }));
+  const listRequestSummaries = vi.fn(
+    async (_limit: number): Promise<{ requests: CapturedRequestSummary[] }> => ({
+      requests: [],
+    })
+  );
   const getRequest = vi.fn(async (_requestId: string): Promise<CapturedRequest | null> => null);
   const deleteTrigger = vi.fn(async () => ({ success: true }));
   const updateConfig = vi.fn(async (updates: { sandboxAllocation?: SandboxAllocation | null }) => {
@@ -223,6 +228,7 @@ function createRouteHarness(initialConfig: StoredConfig | null) {
     exists,
     isActive,
     listRequests,
+    listRequestSummaries,
     getRequest,
     deleteTrigger,
     updateConfig,
@@ -250,6 +256,7 @@ function createRouteHarness(initialConfig: StoredConfig | null) {
     invokeScheduled,
     isActive,
     listRequests,
+    listRequestSummaries,
     updateConfig,
   };
 }
@@ -720,6 +727,35 @@ describe('request routes for paused triggers', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('lists metadata-only request summaries when fields=summary is requested', async () => {
+    const pausedConfig = existingConfig('cloud_agent', 'webhook', undefined, false);
+    const { env, listRequests, listRequestSummaries } = createRouteHarness(pausedConfig);
+    const summary: CapturedRequestSummary = {
+      id: capturedRequest.id,
+      timestamp: capturedRequest.timestamp,
+      method: capturedRequest.method,
+      path: capturedRequest.path,
+      startedAt: capturedRequest.startedAt,
+      completedAt: capturedRequest.completedAt,
+      processStatus: capturedRequest.processStatus,
+      cloudAgentSessionId: capturedRequest.cloudAgentSessionId,
+      errorMessage: capturedRequest.errorMessage,
+      triggerSource: capturedRequest.triggerSource,
+    };
+    listRequestSummaries.mockResolvedValueOnce({ requests: [summary] });
+
+    const response = await apiRequest(`${requestsPath}?fields=summary`, {}, env);
+
+    expect(response.status).toBe(200);
+    expect(listRequests).not.toHaveBeenCalled();
+    expect(listRequestSummaries).toHaveBeenCalledOnce();
+    expect(listRequestSummaries).toHaveBeenCalledWith(50);
+    expect(await response.json()).toMatchObject({
+      success: true,
+      data: { requests: [summary] },
+    });
   });
 
   it('lists captured requests for a paused trigger', async () => {

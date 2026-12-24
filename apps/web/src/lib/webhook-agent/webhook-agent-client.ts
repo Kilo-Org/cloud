@@ -164,6 +164,12 @@ export type CapturedRequest = {
   triggerSource: 'webhook' | 'scheduled';
 };
 
+/** Captured request list metadata without body, headers, query, content type, or IP. */
+export type CapturedRequestSummary = Omit<
+  CapturedRequest,
+  'queryString' | 'headers' | 'body' | 'contentType' | 'sourceIp'
+>;
+
 /**
  * Captured request enriched with kiloSessionId from PostgreSQL lookup.
  * Used for UI display where we need the cli_sessions.id for navigation.
@@ -171,6 +177,16 @@ export type CapturedRequest = {
 export type EnrichedCapturedRequest = CapturedRequest & {
   kiloSessionId: string | null;
 };
+
+export type EnrichedCapturedRequestSummary = CapturedRequestSummary & {
+  kiloSessionId: string | null;
+};
+
+export type WorkerRequestData = Pick<
+  CapturedRequest,
+  'id' | 'processStatus' | 'cloudAgentSessionId'
+> &
+  Partial<Pick<CapturedRequest, 'headers' | 'body' | 'triggerSource'>>;
 
 type WorkerResponse<T> =
   | { success: true; data: T; status: number }
@@ -531,17 +547,23 @@ export async function listWorkerRequests(
   userId: string | undefined,
   organizationId: string | undefined,
   triggerId: string,
-  limit: number = 50
+  limit: number = 50,
+  options?: { includePayload?: boolean }
 ): Promise<
-  | { success: true; requests: CapturedRequest[] }
+  | { success: true; requests: (CapturedRequest | CapturedRequestSummary)[] }
   | { success: false; error: string; status: number; isNotFound: boolean }
 > {
   const namespace = buildNamespace(userId, organizationId);
-  const path = `${buildTriggerPath(namespace, triggerId)}/requests?limit=${limit}`;
+  const query = new URLSearchParams({ limit: String(limit) });
+  if (options?.includePayload === false) query.set('fields', 'summary');
+  const path = `${buildTriggerPath(namespace, triggerId)}/requests?${query.toString()}`;
 
-  const result = await workerFetch<{ requests: CapturedRequest[] }>(path, {
-    method: 'GET',
-  });
+  const result = await workerFetch<{ requests: (CapturedRequest | CapturedRequestSummary)[] }>(
+    path,
+    {
+      method: 'GET',
+    }
+  );
 
   if (!result.success) {
     return {
@@ -562,21 +584,28 @@ export async function getWorkerRequest(
   userId: string | undefined,
   organizationId: string | undefined,
   triggerId: string,
-  requestId: string
-): Promise<WorkerResponse<Pick<CapturedRequest, 'id' | 'processStatus' | 'cloudAgentSessionId'>>> {
+  requestId: string,
+  options?: { includeRequestDetails?: boolean }
+): Promise<WorkerResponse<WorkerRequestData>> {
   const namespace = buildNamespace(userId, organizationId);
   const result = await workerFetch<unknown>(
     `${buildTriggerPath(namespace, triggerId)}/requests/${encodeURIComponent(requestId)}`,
     { method: 'GET' }
   );
   if (!result.success) return result;
-  const parsed = z
-    .object({
-      id: z.string(),
-      processStatus: z.enum(['captured', 'inprogress', 'success', 'failed']),
-      cloudAgentSessionId: z.string().nullable(),
-    })
-    .safeParse(result.data);
+  const baseSchema = z.object({
+    id: z.string(),
+    processStatus: z.enum(['captured', 'inprogress', 'success', 'failed']),
+    cloudAgentSessionId: z.string().nullable(),
+  });
+  const schema = options?.includeRequestDetails
+    ? baseSchema.extend({
+        headers: z.record(z.string(), z.string()),
+        body: z.string(),
+        triggerSource: z.enum(['webhook', 'scheduled']),
+      })
+    : baseSchema;
+  const parsed = schema.safeParse(result.data);
   if (!parsed.success || parsed.data.id !== requestId) {
     return { success: false, error: 'Invalid request response', status: 502 };
   }

@@ -1,5 +1,6 @@
-import { getWebhookRequestLogs } from './webhook-request-logs';
+import { getWebhookRequestDetails, getWebhookRequestLogs } from './webhook-request-logs';
 import { getWorkerRequest } from '@/lib/webhook-agent/webhook-agent-client';
+import { maskHeaderValue } from '@/lib/webhook-agent/request-projection';
 import { fetchSessionMessagesPage, fetchSessionSnapshot } from '@/lib/session-ingest-client';
 import { fetchCloudAgentSessionHistory } from '@/lib/cloud-agent-session-history';
 import { getBlobContent } from '@/lib/r2/cli-sessions';
@@ -61,6 +62,75 @@ beforeEach(() => {
 it('looks up the request in the supplied trigger namespace', async () => {
   await readLogs();
   expect(getWorkerRequest).toHaveBeenCalledWith('oauth/owner', undefined, 'trigger', requestId);
+});
+
+it('lazy-loads full request details for owners without reading session logs', async () => {
+  jest.mocked(getWorkerRequest).mockResolvedValue({
+    success: true,
+    status: 200,
+    data: {
+      id: requestId,
+      processStatus: 'success',
+      cloudAgentSessionId: 'cloud-session',
+      headers: { 'x-test': 'value' },
+      body: '{"hello":"world"}',
+      triggerSource: 'webhook',
+    },
+  });
+
+  const details = await getWebhookRequestDetails('oauth/owner', undefined, 'trigger', requestId);
+
+  expect(getWorkerRequest).toHaveBeenCalledWith('oauth/owner', undefined, 'trigger', requestId, {
+    includeRequestDetails: true,
+  });
+  expect(details).toEqual({
+    headers: { 'x-test': 'value' },
+    body: '{"hello":"world"}',
+  });
+  expect(mockFrom).not.toHaveBeenCalled();
+  expect(getBlobContent).not.toHaveBeenCalled();
+  expect(fetchSessionMessagesPage).not.toHaveBeenCalled();
+  expect(fetchCloudAgentSessionHistory).not.toHaveBeenCalled();
+});
+
+it('masks request details for admin viewers', async () => {
+  const headerSecret = 'caller-credential-secret';
+  const bodySecret = '{"token":"body-secret"}';
+  jest.mocked(getWorkerRequest).mockResolvedValue({
+    success: true,
+    status: 200,
+    data: {
+      id: requestId,
+      processStatus: 'captured',
+      cloudAgentSessionId: 'cloud-session',
+      headers: { authorization: headerSecret },
+      body: bodySecret,
+      triggerSource: 'webhook',
+    },
+  });
+
+  const details = await getWebhookRequestDetails(undefined, 'org-id', 'trigger', requestId, {
+    adminRequestDetails: true,
+  });
+
+  expect(details).toEqual({
+    headers: [{ name: 'authorization', valueMask: maskHeaderValue(headerSecret) }],
+    bodyByteLength: new TextEncoder().encode(bodySecret).byteLength,
+  });
+  const serialized = JSON.stringify(details);
+  expect(serialized).not.toContain(headerSecret);
+  expect(serialized).not.toContain(bodySecret);
+  expect(mockFrom).not.toHaveBeenCalled();
+});
+
+it('maps worker failures when loading request details', async () => {
+  jest
+    .mocked(getWorkerRequest)
+    .mockResolvedValue({ success: false, status: 404, error: 'missing' });
+  await expect(
+    getWebhookRequestDetails('oauth/owner', undefined, 'trigger', requestId)
+  ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  expect(mockFrom).not.toHaveBeenCalled();
 });
 
 it('returns empty logs without a session lookup for an unstarted request', async () => {

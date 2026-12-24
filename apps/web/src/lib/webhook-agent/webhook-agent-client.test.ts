@@ -71,6 +71,62 @@ describe('webhook agent client variant forwarding', () => {
     );
   });
 
+  it('returns request details only when requested', async () => {
+    const data = {
+      id: 'request-id',
+      processStatus: 'success',
+      cloudAgentSessionId: 'cloud-id',
+      headers: { 'x-test': 'value' },
+      body: '{"hello":"world"}',
+      triggerSource: 'webhook',
+    };
+    jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValue(new Response(JSON.stringify({ data }), { status: 200 }));
+    await expect(
+      getWorkerRequest('owner', undefined, 'trigger', 'request-id', { includeRequestDetails: true })
+    ).resolves.toMatchObject({ success: true, data });
+  });
+
+  it('requests metadata-only request lists when body and headers are excluded', async () => {
+    const requests = [
+      {
+        id: 'request-id',
+        timestamp: '2026-01-01T00:00:00.000Z',
+        method: 'POST',
+        path: '/',
+        startedAt: null,
+        completedAt: null,
+        processStatus: 'success',
+        cloudAgentSessionId: null,
+        errorMessage: null,
+        triggerSource: 'webhook',
+      },
+    ];
+    const fetchSpy = jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValue(new Response(JSON.stringify({ data: { requests } }), { status: 200 }));
+    await expect(
+      listWorkerRequests('owner', undefined, 'trigger', 50, { includePayload: false })
+    ).resolves.toEqual({ success: true, requests });
+    expect(String(fetchSpy.mock.calls[0]?.[0])).toContain(
+      '/trigger/requests?limit=50&fields=summary'
+    );
+  });
+
+  it('keeps full request lists by default', async () => {
+    const fetchSpy = jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValue(new Response(JSON.stringify({ data: { requests: [] } }), { status: 200 }));
+    await expect(listWorkerRequests('owner', undefined, 'trigger', 50)).resolves.toEqual({
+      success: true,
+      requests: [],
+    });
+    const url = String(fetchSpy.mock.calls[0]?.[0]);
+    expect(url).toContain('/trigger/requests?limit=50');
+    expect(url).not.toContain('fields=summary');
+  });
+
   it('rejects a mismatched worker request ID', async () => {
     jest.spyOn(global, 'fetch').mockResolvedValue(
       new Response(

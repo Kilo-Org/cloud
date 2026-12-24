@@ -612,6 +612,7 @@ async function handleUpdateTrigger(c: RouteContext, namespace: string, triggerId
 
 async function handleListRequests(c: RouteContext, namespace: string, triggerId: string) {
   const limit = clampRequestLimit(c.req.query('limit'));
+  const summaryOnly = c.req.query('fields') === 'summary';
   const doKey = buildDOKey(namespace, triggerId);
 
   try {
@@ -621,7 +622,9 @@ async function handleListRequests(c: RouteContext, namespace: string, triggerId:
       return c.json(resError('Trigger not found'), 404);
     }
 
-    const result = await triggerStub(c, doKey).listRequests(limit);
+    const result = summaryOnly
+      ? await triggerStub(c, doKey).listRequestSummaries(limit)
+      : await triggerStub(c, doKey).listRequests(limit);
 
     return c.json(resSuccess(result));
   } catch (error) {

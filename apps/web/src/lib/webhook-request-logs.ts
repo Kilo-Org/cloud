@@ -3,7 +3,15 @@ import { and, eq, isNull } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import { cliSessions, cli_sessions_v2 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { getWorkerRequest, type CapturedRequest } from '@/lib/webhook-agent/webhook-agent-client';
+import {
+  getWorkerRequest,
+  type CapturedRequest,
+  type WorkerRequestData,
+} from '@/lib/webhook-agent/webhook-agent-client';
+import {
+  maskHeaderValue,
+  type WebhookRequestDetails,
+} from '@/lib/webhook-agent/request-projection';
 import { readSessionTranscriptForDisplay } from '@/lib/session-transcript';
 import { describeTranscriptFailure } from '@/lib/transcript-read-failure';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
@@ -32,6 +40,54 @@ export type WebhookRequestLogs = {
   processStatus: CapturedRequest['processStatus'];
   logsReady: boolean;
 };
+
+type WebhookRequestLogsOptions = {
+  executionUserId?: string;
+};
+
+type WebhookRequestDetailsOptions = {
+  adminRequestDetails?: boolean;
+};
+
+function extractRequestDetails(
+  data: WorkerRequestData,
+  adminRequestDetails: boolean
+): WebhookRequestDetails | undefined {
+  if (!data.headers || typeof data.body !== 'string') return undefined;
+  if (adminRequestDetails) {
+    return {
+      headers: Object.entries(data.headers).map(([name, value]) => ({
+        name,
+        valueMask: maskHeaderValue(value),
+      })),
+      bodyByteLength: new TextEncoder().encode(data.body).byteLength,
+    };
+  }
+  return { headers: data.headers, body: data.body };
+}
+
+export async function getWebhookRequestDetails(
+  userId: string | undefined,
+  organizationId: string | undefined,
+  triggerId: string,
+  requestId: string,
+  options?: WebhookRequestDetailsOptions
+): Promise<WebhookRequestDetails> {
+  const result = await getWorkerRequest(userId, organizationId, triggerId, requestId, {
+    includeRequestDetails: true,
+  });
+  if (!result.success) {
+    throw new TRPCError({
+      code: result.status === 404 ? 'NOT_FOUND' : 'INTERNAL_SERVER_ERROR',
+      message: result.status === 404 ? 'Request not found' : 'Failed to fetch request',
+    });
+  }
+  const details = extractRequestDetails(result.data, options?.adminRequestDetails === true);
+  if (!details) {
+    throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Failed to fetch request' });
+  }
+  return details;
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -312,7 +368,7 @@ export async function getWebhookRequestLogs(
   organizationId: string | undefined,
   triggerId: string,
   requestId: string,
-  options?: { executionUserId?: string }
+  options?: WebhookRequestLogsOptions
 ): Promise<WebhookRequestLogs> {
   const executionUserId = options?.executionUserId;
   const result = await getWorkerRequest(userId, organizationId, triggerId, requestId);

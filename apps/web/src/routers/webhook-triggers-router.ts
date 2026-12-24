@@ -62,7 +62,7 @@ import {
 import { createScopedOrganizationQuery } from '@/lib/cloud-agent-next/scoped-browser-read';
 import { resolveCloudAgentSessionIds } from '@/lib/webhook-session-resolution';
 import { agentVariantSchema } from '@/routers/cloud-agent-next-schemas';
-import { getWebhookRequestLogs } from '@/lib/webhook-request-logs';
+import { getWebhookRequestDetails, getWebhookRequestLogs } from '@/lib/webhook-request-logs';
 import {
   triggerIdSchema,
   triggerIdCreateSchema,
@@ -87,6 +87,7 @@ import {
   isWebhookAgentConfigured,
   webhookTriggersUnavailable,
   type EnrichedCapturedRequest,
+  type EnrichedCapturedRequestSummary,
   type TriggerConfigResponse,
 } from '@/lib/webhook-agent/webhook-agent-client';
 
@@ -1714,6 +1715,30 @@ export const webhookTriggersRouter = createTRPCRouter({
           );
     }),
 
+  getRequestDetails: baseProcedure
+    .input(
+      z
+        .object({
+          triggerId: triggerIdSchema,
+          requestId: z.string().uuid(),
+          organizationId: z.string().uuid().optional(),
+        })
+        .strict()
+    )
+    .query(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
+      if (input.organizationId) {
+        await ensureOrganizationAccess(ctx, input.organizationId);
+      }
+      await assertTriggerOwnership(ctx.user.id, input.triggerId, input.organizationId);
+      return getWebhookRequestDetails(
+        input.organizationId ? undefined : ctx.user.id,
+        input.organizationId,
+        input.triggerId,
+        input.requestId
+      );
+    }),
+
   listRequests: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.webhooksRead })
     .input(
@@ -1722,55 +1747,72 @@ export const webhookTriggersRouter = createTRPCRouter({
         organizationId: z.string().uuid().optional(),
         limit: z.number().min(1).max(100).default(50),
         includeLegacySessionIds: z.boolean().default(false),
+        includePayload: z.boolean().default(true),
       })
     )
-    .query(async ({ ctx, input }): Promise<EnrichedCapturedRequest[]> => {
-      assertSignedOrganizationScope(ctx, input.organizationId);
-      const userId = ctx.user.id;
+    .query(
+      async ({
+        ctx,
+        input,
+      }): Promise<EnrichedCapturedRequest[] | EnrichedCapturedRequestSummary[]> => {
+        assertSignedOrganizationScope(ctx, input.organizationId);
+        const userId = ctx.user.id;
 
-      // Verify org membership if organizationId provided
-      if (input.organizationId) {
-        await ensureOrganizationAccess(ctx, input.organizationId);
-      }
+        // Verify org membership if organizationId provided
+        if (input.organizationId) {
+          await ensureOrganizationAccess(ctx, input.organizationId);
+        }
 
-      // Verify ownership via PostgreSQL
-      await assertTriggerOwnership(userId, input.triggerId, input.organizationId);
+        // Verify ownership via PostgreSQL
+        await assertTriggerOwnership(userId, input.triggerId, input.organizationId);
 
-      const result = await listWorkerRequests(
-        input.organizationId ? undefined : userId,
-        input.organizationId,
-        input.triggerId,
-        input.limit
-      );
+        const result = input.includePayload
+          ? await listWorkerRequests(
+              input.organizationId ? undefined : userId,
+              input.organizationId,
+              input.triggerId,
+              input.limit
+            )
+          : await listWorkerRequests(
+              input.organizationId ? undefined : userId,
+              input.organizationId,
+              input.triggerId,
+              input.limit,
+              { includePayload: false }
+            );
 
-      if (!result.success) {
-        if (result.isNotFound) {
+        if (!result.success) {
+          if (result.isNotFound) {
+            throw new TRPCError({
+              code: 'NOT_FOUND',
+              message: 'Trigger not found',
+            });
+          }
           throw new TRPCError({
-            code: 'NOT_FOUND',
-            message: 'Trigger not found',
+            code: 'INTERNAL_SERVER_ERROR',
+            message: 'Failed to list requests',
           });
         }
-        throw new TRPCError({
-          code: 'INTERNAL_SERVER_ERROR',
-          message: 'Failed to list requests',
+
+        // The mobile app, which shares this procedure, can open only cli_sessions_v2
+        // sessions; a viewer that also opens legacy v1 sessions passes includeLegacySessionIds.
+        const cloudAgentSessionIds = result.requests
+          .map(r => r.cloudAgentSessionId)
+          .filter((id): id is string => id !== null);
+
+        const sessionIdMap = await resolveCloudAgentSessionIds(cloudAgentSessionIds, {
+          includeLegacyV1: input.includeLegacySessionIds,
         });
+
+        const requests = result.requests.map(request => ({
+          ...request,
+          kiloSessionId: request.cloudAgentSessionId
+            ? (sessionIdMap.get(request.cloudAgentSessionId) ?? null)
+            : null,
+        }));
+        return input.includePayload
+          ? (requests as EnrichedCapturedRequest[])
+          : (requests as EnrichedCapturedRequestSummary[]);
       }
-
-      // The mobile app, which shares this procedure, can open only cli_sessions_v2
-      // sessions; a viewer that also opens legacy v1 sessions passes includeLegacySessionIds.
-      const cloudAgentSessionIds = result.requests
-        .map(r => r.cloudAgentSessionId)
-        .filter((id): id is string => id !== null);
-
-      const sessionIdMap = await resolveCloudAgentSessionIds(cloudAgentSessionIds, {
-        includeLegacyV1: input.includeLegacySessionIds,
-      });
-
-      return result.requests.map(request => ({
-        ...request,
-        kiloSessionId: request.cloudAgentSessionId
-          ? (sessionIdMap.get(request.cloudAgentSessionId) ?? null)
-          : null,
-      }));
-    }),
+    ),
 });

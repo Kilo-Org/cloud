@@ -7,10 +7,12 @@ import {
 } from './WebhookRequestsContent';
 
 const mockUseQuery = jest.fn();
-const mockAdminGetOptions = jest.fn(() => ({ queryKey: ['trigger'] }));
-const mockOwnerGetOptions = jest.fn(() => ({ queryKey: ['trigger'] }));
-const mockAdminListOptions = jest.fn(() => ({ queryKey: ['admin-list'] }));
-const mockOwnerListOptions = jest.fn(() => ({ queryKey: ['owner-list'] }));
+const mockAdminGetOptions = jest.fn((_options?: unknown) => ({ queryKey: ['trigger'] }));
+const mockOwnerGetOptions = jest.fn((_options?: unknown) => ({ queryKey: ['trigger'] }));
+const mockAdminListOptions = jest.fn((_options?: unknown) => ({ queryKey: ['admin-list'] }));
+const mockOwnerListOptions = jest.fn((_options?: unknown) => ({ queryKey: ['owner-list'] }));
+const mockAdminDetailsOptions = jest.fn((_options?: unknown) => ({ queryKey: ['admin-details'] }));
+const mockOwnerDetailsOptions = jest.fn((_options?: unknown) => ({ queryKey: ['owner-details'] }));
 
 jest.mock('react', () => {
   const actual = jest.requireActual<typeof React>('react');
@@ -28,11 +30,13 @@ jest.mock('@/lib/trpc/utils', () => ({
     webhookTriggers: {
       get: { queryOptions: mockOwnerGetOptions },
       listRequests: { queryOptions: mockOwnerListOptions },
+      getRequestDetails: { queryOptions: mockOwnerDetailsOptions },
     },
     admin: {
       webhookTriggers: {
         get: { queryOptions: mockAdminGetOptions },
         listRequests: { queryOptions: mockAdminListOptions },
+        getRequestDetails: { queryOptions: mockAdminDetailsOptions },
       },
     },
   }),
@@ -104,7 +108,8 @@ it('polls both request queries while any request is still active', () => {
 
   for (const options of getListQueryOptions()) {
     expect(typeof options.refetchInterval).toBe('function');
-    expect(options.refetchOnMount).toBe('always');
+    expect(options.refetchOnMount).not.toBe('always');
+    expect(typeof options.refetchOnMount).toBe('function');
     const refetchInterval = options.refetchInterval as (
       query: RefetchIntervalQuery
     ) => number | false;
@@ -116,6 +121,43 @@ it('polls both request queries while any request is still active', () => {
     expect(interval(['captured'])).toBe(10_000);
     expect(interval(['inprogress'])).toBe(10_000);
     expect(interval(['success', 'inprogress'])).toBe(10_000);
+  }
+});
+
+it('requests metadata-only lists and only forces mount refetch while a request is active', () => {
+  render({ organizationId: 'org', adminPathBase: '/admin/webhooks' });
+
+  expect(mockAdminListOptions.mock.calls[0]?.[0]).toEqual(
+    expect.objectContaining({ triggerId: 'trigger', includePayload: false })
+  );
+  expect(mockOwnerListOptions.mock.calls[0]?.[0]).toEqual(
+    expect.objectContaining({
+      triggerId: 'trigger',
+      includeLegacySessionIds: true,
+      includePayload: false,
+    })
+  );
+
+  for (const options of getListQueryOptions()) {
+    const refetchOnMount = options.refetchOnMount as (query: RefetchIntervalQuery) => unknown;
+    expect(typeof refetchOnMount).toBe('function');
+    const queryWith = (
+      statuses?: Array<'captured' | 'inprogress' | 'success' | 'failed'>,
+      error: unknown = null
+    ): RefetchIntervalQuery => ({
+      state: {
+        data: statuses?.map(processStatus => ({ processStatus })),
+        error,
+      },
+    });
+
+    expect(refetchOnMount(queryWith(['captured']))).toBe('always');
+    expect(refetchOnMount(queryWith(['inprogress']))).toBe('always');
+    expect(refetchOnMount(queryWith(['success']))).toBe(true);
+    expect(refetchOnMount(queryWith(['failed']))).toBe(true);
+    expect(refetchOnMount(queryWith([]))).toBe(true);
+    expect(refetchOnMount(queryWith(undefined))).toBe(true);
+    expect(refetchOnMount(queryWith(['inprogress'], new Error('boom')))).toBe(true);
   }
 });
 
@@ -262,6 +304,151 @@ it('renders expanded details for JSON, admin summaries, and scheduled triggers',
   );
   expect(scheduledMarkup).toContain('Scheduled trigger fired at');
   expect(scheduledMarkup).not.toContain('Headers');
+});
+
+it('lazy-loads full request details for owners when the section is expanded', () => {
+  const summaryRequest = {
+    id: '00000000-0000-4000-8000-000000000001',
+    timestamp: '2026-01-01T12:00:00.000Z',
+    method: 'POST',
+    path: '/hook',
+    startedAt: null,
+    completedAt: null,
+    processStatus: 'success' as const,
+    cloudAgentSessionId: null,
+    errorMessage: null,
+    triggerSource: 'webhook' as const,
+    kiloSessionId: null,
+  };
+  mockUseQuery.mockImplementation((options: { queryKey: string[] }) => {
+    if (options.queryKey[0] === 'owner-details') {
+      return {
+        data: { headers: { 'x-test': 'value' }, body: '{"hello":"world"}' },
+        isLoading: false,
+        isError: false,
+        error: null,
+        refetch: jest.fn(),
+      };
+    }
+    return { data: undefined, isLoading: false, isError: false, error: null, refetch: jest.fn() };
+  });
+
+  const markup = renderToStaticMarkup(
+    React.createElement(WebhookRequestDetails, {
+      request: summaryRequest,
+      defaultOpen: true,
+      triggerId: 'trigger',
+      organizationId: 'org',
+    })
+  );
+
+  expect(mockOwnerDetailsOptions).toHaveBeenCalledWith(
+    expect.objectContaining({
+      triggerId: 'trigger',
+      requestId: summaryRequest.id,
+      organizationId: 'org',
+    })
+  );
+  expect(mockOwnerDetailsOptions.mock.calls[0]?.[0]).not.toHaveProperty('includeRequestDetails');
+  const detailsQuery = mockUseQuery.mock.calls
+    .map(call => call[0] as { queryKey: string[]; staleTime?: number })
+    .find(option => option.queryKey[0] === 'owner-details');
+  expect(detailsQuery?.staleTime).toBe(Infinity);
+  expect(markup).toContain('x-test');
+  expect(markup).toContain('hello');
+});
+
+it('lazy-loads masked request details for admin viewers', () => {
+  const summaryRequest = {
+    id: '00000000-0000-4000-8000-000000000001',
+    timestamp: '2026-01-01T12:00:00.000Z',
+    method: 'POST',
+    path: '/hook',
+    startedAt: null,
+    completedAt: null,
+    processStatus: 'success' as const,
+    cloudAgentSessionId: null,
+    errorMessage: null,
+    triggerSource: 'webhook' as const,
+    kiloSessionId: null,
+  };
+  mockUseQuery.mockImplementation((options: { queryKey: string[] }) => {
+    if (options.queryKey[0] === 'admin-details') {
+      return {
+        data: {
+          headers: [{ name: 'authorization', valueMask: '****' }],
+          bodyByteLength: 42,
+        },
+        isLoading: false,
+        isError: false,
+        error: null,
+        refetch: jest.fn(),
+      };
+    }
+    return { data: undefined, isLoading: false, isError: false, error: null, refetch: jest.fn() };
+  });
+
+  const markup = renderToStaticMarkup(
+    React.createElement(WebhookRequestDetails, {
+      request: summaryRequest,
+      defaultOpen: true,
+      triggerId: 'trigger',
+      adminScope: { scope: 'organization', organizationId: 'org' },
+    })
+  );
+
+  expect(mockAdminDetailsOptions).toHaveBeenCalledWith(
+    expect.objectContaining({
+      scope: 'organization',
+      organizationId: 'org',
+      triggerId: 'trigger',
+      requestId: summaryRequest.id,
+    })
+  );
+  expect(mockAdminDetailsOptions.mock.calls[0]?.[0]).not.toHaveProperty('includeRequestDetails');
+  expect(markup).toContain('authorization');
+  expect(markup).toContain('Payload body length: 42 bytes');
+});
+
+it('shows an unavailable state when request details resolve without data', () => {
+  const summaryRequest = {
+    id: '00000000-0000-4000-8000-000000000001',
+    timestamp: '2026-01-01T12:00:00.000Z',
+    method: 'POST',
+    path: '/hook',
+    startedAt: null,
+    completedAt: null,
+    processStatus: 'success' as const,
+    cloudAgentSessionId: 'cloud-session',
+    errorMessage: null,
+    triggerSource: 'webhook' as const,
+    kiloSessionId: null,
+  };
+  mockUseQuery.mockImplementation((options: { queryKey: string[] }) => {
+    if (options.queryKey[0] === 'owner-details') {
+      return {
+        data: undefined,
+        isLoading: false,
+        isPending: false,
+        isError: false,
+        error: null,
+        refetch: jest.fn(),
+      };
+    }
+    return { data: undefined, isLoading: false, isError: false, error: null, refetch: jest.fn() };
+  });
+
+  const markup = renderToStaticMarkup(
+    React.createElement(WebhookRequestDetails, {
+      request: summaryRequest,
+      defaultOpen: true,
+      triggerId: 'trigger',
+      organizationId: 'org',
+    })
+  );
+
+  expect(markup).toContain('Request details are unavailable.');
+  expect(markup).not.toContain('Loading request details...');
 });
 
 it('stops polling both request queries when no request is active or the query failed', () => {

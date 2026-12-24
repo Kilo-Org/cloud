@@ -1,4 +1,7 @@
-import type { EnrichedCapturedRequest } from './webhook-agent-client';
+import type {
+  EnrichedCapturedRequest,
+  EnrichedCapturedRequestSummary,
+} from './webhook-agent-client';
 
 /** One captured request header, reduced to its name and a mask of its value. */
 export type ProjectedRequestHeader = {
@@ -20,6 +23,17 @@ export type AdminWebhookRequestSummary = Omit<
   bodyByteLength: number;
 };
 
+/** Metadata-only admin list entry when headers and body were not requested. */
+export type AdminWebhookRequestListSummary = Omit<
+  AdminWebhookRequestSummary,
+  'headers' | 'bodyByteLength'
+>;
+
+/** Request details loaded on demand: full for owners, masked for admins. */
+export type WebhookRequestDetails =
+  | { headers: Record<string, string>; body: string }
+  | { headers: ProjectedRequestHeader[]; bodyByteLength: number };
+
 const MAX_MASK_LENGTH = 8;
 
 /**
@@ -30,6 +44,25 @@ export function maskHeaderValue(value: string): string {
   if (!value) return '';
   if (value.length <= 4) return '****';
   return '*'.repeat(Math.min(value.length, MAX_MASK_LENGTH));
+}
+
+/** Project captured request metadata into the admin-scope list response. */
+export function summarizeRequestMetadataForAdmin(
+  request: EnrichedCapturedRequestSummary
+): AdminWebhookRequestListSummary {
+  return {
+    id: request.id,
+    timestamp: request.timestamp,
+    method: request.method,
+    path: request.path,
+    startedAt: request.startedAt,
+    completedAt: request.completedAt,
+    processStatus: request.processStatus,
+    cloudAgentSessionId: request.cloudAgentSessionId,
+    kiloSessionId: request.kiloSessionId,
+    errorMessage: request.errorMessage,
+    triggerSource: request.triggerSource,
+  };
 }
 
 /**

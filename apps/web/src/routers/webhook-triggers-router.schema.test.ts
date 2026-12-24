@@ -7,7 +7,7 @@ import { organization_audit_logs, type User } from '@kilocode/db/schema';
 import type { CloudAgentNextClient } from '@/lib/cloud-agent-next/cloud-agent-client';
 import type * as OrganizationsUtilsModule from '@kilocode/web-shared/routers/organizations/utils';
 import type { adminWebhookTriggersRouter as AdminWebhookTriggersRouter } from './admin-webhook-triggers-router';
-import type { getWebhookRequestLogs } from '@/lib/webhook-request-logs';
+import type { getWebhookRequestDetails, getWebhookRequestLogs } from '@/lib/webhook-request-logs';
 import { webhookTriggerModeSchema } from '@/lib/webhook-trigger-validation';
 import type { generateCloudAgentWorkflowToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
@@ -37,8 +37,10 @@ import {
 const mockEnsureOrganizationAccess =
   jest.fn<typeof OrganizationsUtilsModule.ensureOrganizationAccess>();
 const mockGetWebhookRequestLogs = jest.fn<typeof getWebhookRequestLogs>();
+const mockGetWebhookRequestDetails = jest.fn<typeof getWebhookRequestDetails>();
 jest.mock('@/lib/webhook-request-logs', () => ({
   getWebhookRequestLogs: mockGetWebhookRequestLogs,
+  getWebhookRequestDetails: mockGetWebhookRequestDetails,
 }));
 const mockGetSandboxSelectionOptions =
   jest.fn<CloudAgentNextClient['getSandboxSelectionOptions']>();
@@ -406,6 +408,62 @@ describe('webhook trigger variant inputs', () => {
       undefined,
       'trigger-id',
       '00000000-0000-4000-8000-000000000005'
+    );
+  });
+
+  it('loads request details with the listRequests authorization boundary', async () => {
+    const organizationId = '00000000-0000-4000-8000-000000000001';
+    mockGetWorkerTrigger.mockResolvedValue({
+      found: true,
+      config: { ...triggerConfig, executionUserId: 'another-user' },
+    });
+    mockGetWebhookRequestDetails.mockResolvedValue({
+      headers: { 'x-test': 'value' },
+      body: '{"hello":"world"}',
+    });
+
+    await expect(
+      createCaller({ user: { ...user, can_view_sessions: false } as User }).getRequestDetails({
+        triggerId: 'trigger-id',
+        requestId: '00000000-0000-4000-8000-000000000005',
+        organizationId,
+      })
+    ).resolves.toEqual({ headers: { 'x-test': 'value' }, body: '{"hello":"world"}' });
+
+    expect(mockGetWebhookRequestDetails).toHaveBeenCalledWith(
+      undefined,
+      organizationId,
+      'trigger-id',
+      '00000000-0000-4000-8000-000000000005'
+    );
+    expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
+  });
+
+  it('loads admin request details with masked headers and body length', async () => {
+    const organizationId = '00000000-0000-4000-8000-000000000001';
+    mockGetWebhookRequestDetails.mockResolvedValue({
+      headers: [{ name: 'authorization', valueMask: '****' }],
+      bodyByteLength: 12,
+    });
+
+    await expect(
+      createAdminSessionCaller().getRequestDetails({
+        scope: 'organization',
+        organizationId,
+        triggerId: 'trigger-id',
+        requestId: '00000000-0000-4000-8000-000000000005',
+      })
+    ).resolves.toEqual({
+      headers: [{ name: 'authorization', valueMask: '****' }],
+      bodyByteLength: 12,
+    });
+
+    expect(mockGetWebhookRequestDetails).toHaveBeenCalledWith(
+      undefined,
+      organizationId,
+      'trigger-id',
+      '00000000-0000-4000-8000-000000000005',
+      { adminRequestDetails: true }
     );
   });
 
@@ -2511,6 +2569,32 @@ describe('webhook trigger request listing', () => {
     expect(mockSelectV1Sessions).not.toHaveBeenCalled();
   });
 
+  it('requests metadata-only lists when includePayload is false', async () => {
+    const summary = {
+      id: crypto.randomUUID(),
+      timestamp: '2026-01-01T00:00:00.000Z',
+      method: 'POST',
+      path: '/',
+      startedAt: null,
+      completedAt: null,
+      processStatus: 'success' as const,
+      cloudAgentSessionId: null,
+      errorMessage: null,
+      triggerSource: 'webhook' as const,
+    };
+    mockListWorkerRequests.mockResolvedValueOnce({ success: true, requests: [summary] });
+
+    const requests = await createCaller({ user }).listRequests({
+      triggerId: 'trigger-id',
+      includePayload: false,
+    });
+
+    expect(mockListWorkerRequests).toHaveBeenCalledWith('user-1', undefined, 'trigger-id', 50, {
+      includePayload: false,
+    });
+    expect(requests).toEqual([{ ...summary, kiloSessionId: null }]);
+  });
+
   it('resolves legacy v1 session ids when includeLegacySessionIds is set', async () => {
     const bothId = crypto.randomUUID();
     const v1OnlyId = crypto.randomUUID();
@@ -2886,6 +2970,11 @@ describe('webhookTriggersRouter signed organization scope', () => {
       organizationInput: { triggerId: 'trigger-id', requestId, organizationId },
     },
     {
+      name: 'getRequestDetails',
+      input: { triggerId: 'trigger-id', requestId },
+      organizationInput: { triggerId: 'trigger-id', requestId, organizationId },
+    },
+    {
       name: 'listRequests',
       input: { triggerId: 'trigger-id' },
       organizationInput: { triggerId: 'trigger-id', organizationId },
@@ -2929,6 +3018,7 @@ describe('webhookTriggersRouter signed organization scope', () => {
     expect(mockInvokeWorkerScheduledTrigger).not.toHaveBeenCalled();
     expect(mockListWorkerRequests).not.toHaveBeenCalled();
     expect(mockGetWebhookRequestLogs).not.toHaveBeenCalled();
+    expect(mockGetWebhookRequestDetails).not.toHaveBeenCalled();
     expect(mockDbInsert).not.toHaveBeenCalled();
     expect(mockDbUpdate).not.toHaveBeenCalled();
     expect(mockDbDelete).not.toHaveBeenCalled();

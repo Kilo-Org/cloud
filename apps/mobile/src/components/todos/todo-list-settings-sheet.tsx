@@ -1,6 +1,6 @@
 /* eslint-disable max-lines -- the sheet keeps its membership gate, pending states, and form contract together */
 import { useFocusEffect, useRouter } from 'expo-router';
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { BackHandler, Pressable, View } from 'react-native';
 
@@ -334,10 +334,12 @@ function ListSettingsContent({
 }
 
 /**
- * Resolves the route's organization id against the caller's settled
- * memberships before anything org-scoped mounts. While the list is unresolved
- * or failed it shows the pending state; a settled miss or malformed repeated
- * parameter is access-denied, never a silent personal fallback.
+ * Resolves the route's organization id against a memberships answer that
+ * settled after this mount before anything org-scoped mounts. A snapshot
+ * restored from the read cache names a previous run's memberships, so the gate
+ * asks for a fresh answer and keeps the pending state until it lands. While the
+ * list is unresolved or failed it shows the pending state; a settled miss or
+ * malformed route parameter is access-denied, never a silent personal fallback.
  */
 function OrganizationListSettingsGate({
   listId,
@@ -350,34 +352,49 @@ function OrganizationListSettingsGate({
 }>) {
   const router = useRouter();
   const { t } = useTranslation();
-  const memberships = useOrganizationsList();
+  const {
+    data: memberships,
+    isError,
+    isFetching,
+    isFetchedAfterMount,
+    refetch,
+  } = useOrganizationsList();
+  const confirmationAsked = useRef(false);
   const title = listId === null ? t('todos.lists.newList') : t('todos.listSettings.title');
-  const organization = memberships.data?.find(
-    candidate => candidate.organizationId === organizationId
-  );
+  // A restored list can be fresh enough that the query does not fetch on its
+  // own. Ask for the answer this mount still owes, once, so the gate settles.
+  useEffect(() => {
+    if (isFetchedAfterMount || isFetching || isError || confirmationAsked.current) {
+      return;
+    }
+    confirmationAsked.current = true;
+    void refetch();
+  }, [isFetchedAfterMount, isFetching, isError, refetch]);
+  const membershipsSettled = isFetchedAfterMount && !isFetching;
+  const organization = memberships?.find(candidate => candidate.organizationId === organizationId);
 
-  if (memberships.isError) {
+  if (isError) {
     return (
       <ListSettingsPendingSheet
         title={title}
         isError
-        isFetching={memberships.isFetching}
+        isFetching={isFetching}
         isSuccess={false}
-        onRetry={() => void memberships.refetch()}
+        onRetry={() => void refetch()}
         onDone={() => {
           router.back();
         }}
       />
     );
   }
-  if (memberships.data === undefined) {
+  if (!membershipsSettled || memberships === undefined) {
     return (
       <ListSettingsPendingSheet
         title={title}
         isError={false}
-        isFetching={memberships.isFetching}
+        isFetching={isFetching}
         isSuccess={false}
-        onRetry={() => void memberships.refetch()}
+        onRetry={() => void refetch()}
         onDone={() => {
           router.back();
         }}
@@ -390,9 +407,9 @@ function OrganizationListSettingsGate({
         title={title}
         denied
         isError={false}
-        isFetching={memberships.isFetching}
+        isFetching={isFetching}
         isSuccess={false}
-        onRetry={() => void memberships.refetch()}
+        onRetry={() => void refetch()}
         onDone={() => {
           router.back();
         }}
@@ -423,7 +440,7 @@ export function TodoListSettingsSheet({
 }: Readonly<{
   listId: string | null;
   organizationId: string | null;
-  /** True when the route received a malformed repeated organizationId param. */
+  /** True when the route received a malformed repeated or empty organizationId param. */
   organizationIdInvalid?: boolean;
   afterCreate?: 'open' | 'back';
 }>) {

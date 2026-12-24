@@ -9,10 +9,11 @@ export default function TodoListSettingsRoute() {
     organizationId?: string | string[];
     afterCreate?: string;
   }>();
-  // A repeated `organizationId` query param arrives as an array. parseParam
-  // returns null for it, which would silently create a personal list; keep the
-  // malformed signal so the sheet rejects the scope instead.
-  const organizationIdInvalid = Array.isArray(organizationId);
+  // A repeated `organizationId` query param arrives as an array, and a
+  // hand-built `?organizationId=` arrives as an empty string. parseParam
+  // returns null for both, which would silently create a personal list; keep
+  // the malformed signal so the sheet rejects the scope instead.
+  const organizationIdInvalid = Array.isArray(organizationId) || organizationId === '';
   return (
     <TodoListSettingsSheet
       listId={parseParam(listId)}

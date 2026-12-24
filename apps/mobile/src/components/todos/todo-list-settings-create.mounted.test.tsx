@@ -96,6 +96,7 @@ vi.mock('@/lib/hooks/use-organizations-list', () => ({
     data: [{ organizationId: 'test-organization', organizationName: 'Test Organization' }],
     isError: false,
     isFetching: false,
+    isFetchedAfterMount: true,
     refetch: vi.fn(),
   }),
 }));

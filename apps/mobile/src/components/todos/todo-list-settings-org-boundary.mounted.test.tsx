@@ -12,6 +12,7 @@ type MembershipState = {
   data: Membership[] | undefined;
   isError: boolean;
   isFetching: boolean;
+  isFetchedAfterMount: boolean;
   refetch: ReturnType<typeof vi.fn>;
 };
 
@@ -21,6 +22,7 @@ const state = vi.hoisted(() => {
     data: undefined,
     isError: false,
     isFetching: false,
+    isFetchedAfterMount: true,
     refetch: vi.fn(),
   };
   return {
@@ -187,6 +189,7 @@ beforeEach(async () => {
     data: undefined,
     isError: false,
     isFetching: false,
+    isFetchedAfterMount: true,
     refetch: vi.fn(),
   };
   state.todoListsCalls = [];
@@ -207,6 +210,7 @@ describe('To-do list settings organization boundary', () => {
     expect(header().eyebrow).toBe('Member Org');
     expect(state.todoListsCalls).toEqual([['org-member', false]]);
     expect(state.availableModelCalls).toEqual(['org-member']);
+    expect(state.repoCalls).toEqual([{ organizationId: 'org-member' }]);
     expect(renderedTree().findAllByType('TextInput').length).toBeGreaterThan(0);
   });
 
@@ -214,6 +218,9 @@ describe('To-do list settings organization boundary', () => {
     mount(createElement(TodoListSettingsSheet, { listId: null, organizationId: null }));
 
     expect(header().eyebrow).toBe(i18n.t('common.personal'));
+    expect(state.todoListsCalls).toEqual([[null, false]]);
+    expect(state.availableModelCalls).toEqual([undefined]);
+    expect(state.repoCalls).toEqual([{ organizationId: undefined }]);
   });
 
   it('refuses an organization outside the memberships without mounting the form', () => {
@@ -238,6 +245,33 @@ describe('To-do list settings organization boundary', () => {
     expect(state.repoCalls).toEqual([]);
   });
 
+  it('waits for a post-mount memberships answer before mounting a restored hit', () => {
+    state.memberships.data = [{ organizationId: 'org-member', organizationName: 'Member Org' }];
+    state.memberships.isFetchedAfterMount = false;
+    mount(createElement(TodoListSettingsSheet, { listId: null, organizationId: 'org-member' }));
+
+    expect(renderedTree().findAllByType('ActivityIndicator')).toHaveLength(1);
+    expect(renderedTree().findAllByType('TextInput')).toHaveLength(0);
+    expect(state.todoListsCalls).toEqual([]);
+    expect(state.availableModelCalls).toEqual([]);
+    expect(state.repoCalls).toEqual([]);
+    expect(state.memberships.refetch).toHaveBeenCalledOnce();
+  });
+
+  it('does not deny a restored miss while the fresh memberships answer is pending', () => {
+    state.memberships.data = [{ organizationId: 'org-other', organizationName: 'Other Org' }];
+    state.memberships.isFetchedAfterMount = false;
+    mount(createElement(TodoListSettingsSheet, { listId: null, organizationId: 'org-member' }));
+
+    expect(renderedTree().findAllByType('ActivityIndicator')).toHaveLength(1);
+    expect(renderedTree().findAllByType('QueryError')).toHaveLength(0);
+    expect(renderedTree().findAllByType('TextInput')).toHaveLength(0);
+    expect(state.todoListsCalls).toEqual([]);
+    expect(state.availableModelCalls).toEqual([]);
+    expect(state.repoCalls).toEqual([]);
+    expect(state.memberships.refetch).toHaveBeenCalledOnce();
+  });
+
   it('presents a retryable error when the membership fetch fails', () => {
     state.memberships.isError = true;
     mount(createElement(TodoListSettingsSheet, { listId: null, organizationId: 'org-member' }));
@@ -257,6 +291,16 @@ describe('To-do list settings organization boundary', () => {
 
   it('rejects a repeated organizationId route param instead of falling back to personal', () => {
     state.params = { organizationId: ['org-a', 'org-b'] };
+    mount(createElement(TodoListSettingsRoute));
+
+    expect(queryError().variant).toBe('permission');
+    expect(renderedTree().findAllByType('TextInput')).toHaveLength(0);
+    expect(state.todoListsCalls).toEqual([]);
+    expect(state.availableModelCalls).toEqual([]);
+  });
+
+  it('rejects an empty organizationId route param instead of falling back to personal', () => {
+    state.params = { organizationId: '' };
     mount(createElement(TodoListSettingsRoute));
 
     expect(queryError().variant).toBe('permission');

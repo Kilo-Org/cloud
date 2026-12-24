@@ -1136,6 +1136,7 @@ const WorkspaceChatsInputSchema = WorktreeInputSchema.extend({
     .optional(),
   tabState: z.enum(['open', 'closed']).optional(),
   sessionId: z.string().min(1).max(200).optional(),
+  includeSessionId: z.string().min(1).max(200).optional(),
 }).refine(({ tabState, cursor }) => !tabState || !cursor || cursor.tabOrderVersion !== undefined, {
   path: ['cursor', 'tabOrderVersion'],
   message: 'Tab pagination requires the tabOrderVersion from nextCursor',

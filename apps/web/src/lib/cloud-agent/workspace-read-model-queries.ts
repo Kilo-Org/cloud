@@ -16,7 +16,10 @@ import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { normalizeGitUrl } from '@/lib/integrations/platforms/github/normalize-git-url';
 import { MAX_STACK_ANCESTRY } from '@/components/cloud-agent-next/workspace-stacks';
-import type { SessionSummary } from '@kilocode/worker-utils/session-sync-internal-contract';
+import {
+  isSessionSyncSessionID,
+  type SessionSummary,
+} from '@kilocode/worker-utils/session-sync-internal-contract';
 import {
   isDefaultSessionTitle,
   latestRunFailureKindSchema,
@@ -63,6 +66,20 @@ export const workspaceChatSummarySchema = z.object({
 });
 
 export type WorkspaceChatSummary = z.infer<typeof workspaceChatSummarySchema>;
+
+const workspaceTabChatSchema = workspaceChatSummarySchema.extend({
+  tabClosed: z.boolean(),
+  tabPosition: z.number().nullable(),
+  closedPosition: z.number().nullable(),
+});
+
+export type WorkspaceTabChat = z.infer<typeof workspaceTabChatSchema>;
+
+type WorkspaceChatPage = {
+  chats: WorkspaceTabChat[];
+  nextCursor: { createdAt: string; sessionId: string; tabOrderVersion?: string } | null;
+  includedChat?: WorkspaceTabChat | null;
+};
 
 const activitySchema = workspaceChatSummarySchema.extend({
   latestRunFailureKind: latestRunFailureKindSchema.nullable(),
@@ -510,9 +527,10 @@ export async function readLegacyWorkspaceChatPage(
     cursor?: { createdAt: string; sessionId: string; tabOrderVersion?: string };
     tabState?: 'open' | 'closed';
     sessionId?: string;
+    includeSessionId?: string;
   }
-) {
-  const { cursor, tabState } = input;
+): Promise<WorkspaceChatPage> {
+  const { cursor, tabState, includeSessionId } = input;
   const tabPosition = (sessionId: SQL) =>
     tabState === 'closed'
       ? sql`coalesce(array_position(w.closed_session_ids, ${sessionId}), 0)`
@@ -521,15 +539,30 @@ export async function readLegacyWorkspaceChatPage(
         : sql`0`;
   const position = tabPosition(sql`s.session_id`);
   const tabOrderVersion = tabState ? legacyTabRevision(tabState) : sql`NULL::text`;
+  const includedChat = (sessionId: SQL) =>
+    sql`${chatJson} || jsonb_build_object(
+          'tabClosed', ${chatIsClosed},
+          'tabPosition', array_position(w.tab_order, ${sessionId}),
+          'closedPosition', array_position(w.closed_session_ids, ${sessionId})
+        )`;
+  const includedSelect =
+    includeSessionId === undefined ? sql`NULL::jsonb` : sql`to_jsonb(included.chat)`;
+  const includedJoin =
+    includeSessionId === undefined
+      ? sql``
+      : sql`LEFT JOIN LATERAL (
+          SELECT ${includedChat(sql`s.session_id`)} AS chat
+          FROM cli_sessions_v2 s
+          WHERE ${visibleWorkspaceChat}
+            AND s.session_id = ${includeSessionId}
+          LIMIT 1
+        ) included ON true`;
   const { rows } = await db.execute(sql`WITH scoped_workspaces AS (${scopedDirectory(scope, true)})
-    SELECT ${tabOrderVersion} AS "tabOrderVersion", to_jsonb(page) AS item
+    SELECT ${tabOrderVersion} AS "tabOrderVersion", to_jsonb(page) AS item,
+      ${includedSelect} AS "includedChat"
     FROM scoped_workspaces w
     LEFT JOIN LATERAL (
-      SELECT ${chatJson} || jsonb_build_object(
-          'tabClosed', ${chatIsClosed},
-          'tabPosition', array_position(w.tab_order, s.session_id),
-          'closedPosition', array_position(w.closed_session_ids, s.session_id)
-        ) AS chat,
+      SELECT ${includedChat(sql`s.session_id`)} AS chat,
         ${position} AS position, s.created_at, s.session_id,
         to_char(s.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorCreatedAt"
       FROM cli_sessions_v2 s
@@ -539,19 +572,17 @@ export async function readLegacyWorkspaceChatPage(
         AND ${cursor ? sql`(${position}, s.created_at, s.session_id) > (${tabPosition(sql`${cursor.sessionId}::text`)}, ${cursor.createdAt}::timestamptz, ${cursor.sessionId})` : sql`true`}
       ORDER BY position, s.created_at, s.session_id LIMIT ${input.limit + 1}
     ) page ON true
+    ${includedJoin}
     WHERE w.worktree_id = ${input.worktreeId}
     ORDER BY page.position, page.created_at, page.session_id`);
   const parsedRows = z
     .array(
       z.object({
         tabOrderVersion: z.string().nullable(),
+        includedChat: workspaceTabChatSchema.nullable(),
         item: z
           .object({
-            chat: workspaceChatSummarySchema.extend({
-              tabClosed: z.boolean(),
-              tabPosition: z.number().nullable(),
-              closedPosition: z.number().nullable(),
-            }),
+            chat: workspaceTabChatSchema,
             cursorCreatedAt: z.iso.datetime(),
           })
           .nullable(),
@@ -586,6 +617,9 @@ export async function readLegacyWorkspaceChatPage(
             ...(version ? { tabOrderVersion: version } : {}),
           }
         : null,
+    ...(includeSessionId === undefined
+      ? {}
+      : { includedChat: parsedRows[0]?.includedChat ?? null }),
   };
 }
 
@@ -1604,8 +1638,9 @@ async function manifestChatPage(
     cursor?: { createdAt: string; sessionId: string; tabOrderVersion?: string };
     tabState?: 'open' | 'closed';
     sessionId?: string;
+    includeSessionId?: string;
   }
-) {
+): Promise<WorkspaceChatPage> {
   const closedSessionIds = row.closedSessionIds;
   const tabOrder = row.tabOrder;
   const closedPositions = new Map<string, number>();
@@ -1717,26 +1752,40 @@ async function manifestChatPage(
   const hasMore = filtered.length > input.limit;
   const page = hasMore ? filtered.slice(0, input.limit) : filtered;
   const pageManifestSessionIds = page.flatMap(entry => (entry.isManifest ? [entry.sessionId] : []));
-  const [read, runs, pageLegacyByWorktree] = await Promise.all([
-    getHostedSessionSummaries(
-      scope,
-      page.map(entry => entry.sessionId)
-    ),
-    readLatestSessionRuns(
-      scopeDb(),
-      page.flatMap(entry => (entry.cloudAgentSessionId === null ? [] : [entry.cloudAgentSessionId]))
-    ),
-    readLegacyWorkspaceChatsBySessionIds(scope, [row.worktreeId], pageManifestSessionIds),
+  const includedSessionId = input.includeSessionId;
+  const includedManifestEntry =
+    includedSessionId === undefined
+      ? undefined
+      : row.manifest.find(entry => entry.sessionId === includedSessionId);
+  const summarySessionIds = [
+    ...new Set([
+      ...page.map(entry => entry.sessionId),
+      ...(includedSessionId !== undefined && isSessionSyncSessionID(includedSessionId)
+        ? [includedSessionId]
+        : []),
+    ]),
+  ];
+  const legacyManifestSessionIds = [
+    ...new Set([
+      ...pageManifestSessionIds,
+      ...(includedSessionId === undefined ? [] : [includedSessionId]),
+    ]),
+  ];
+  const [read, pageLegacyByWorktree] = await Promise.all([
+    getHostedSessionSummaries(scope, summarySessionIds),
+    readLegacyWorkspaceChatsBySessionIds(scope, [row.worktreeId], legacyManifestSessionIds),
   ]);
   if (!read.ok) logHostedSummaryFallback('worktree_details', scope);
   const summaries = new Map(read.ok ? read.value.map(summary => [summary.sessionID, summary]) : []);
   const legacyById = new Map(
     (pageLegacyByWorktree.get(row.worktreeId) ?? []).map(chat => [chat.sessionId, chat] as const)
   );
+  const includedLegacy =
+    includedSessionId === undefined || includedManifestEntry !== undefined
+      ? undefined
+      : legacyById.get(includedSessionId);
   const chats = page.flatMap(entry => {
     const summary = summaries.get(entry.sessionId);
-    const run =
-      entry.cloudAgentSessionId === null ? undefined : runs.get(entry.cloudAgentSessionId);
     if (entry.isManifest) {
       return [
         manifestEntryChat(
@@ -1747,26 +1796,27 @@ async function manifestChatPage(
           },
           summary,
           legacyById.get(entry.sessionId),
-          run
+          undefined
         ),
       ];
     }
     const legacy = entry.legacy;
-    return legacy === undefined ? [] : [legacyEntryChat(legacy, summary, run)];
+    return legacy === undefined ? [] : [legacyEntryChat(legacy, summary, undefined)];
   });
 
+  const wireTabChat = (chat: ManifestChat) => {
+    const tabIndex = tabPositions.get(chat.sessionId);
+    const closedIndex = closedPositions.get(chat.sessionId);
+    return {
+      ...toManifestWireChat(chat),
+      tabClosed: closedIndex !== undefined,
+      tabPosition: tabIndex ?? null,
+      closedPosition: closedIndex ?? null,
+    };
+  };
   const last = page.at(-1);
-  return {
-    chats: chats.map(chat => {
-      const tabIndex = tabPositions.get(chat.sessionId);
-      const closedIndex = closedPositions.get(chat.sessionId);
-      return {
-        ...toManifestWireChat(chat),
-        tabClosed: closedIndex !== undefined,
-        tabPosition: tabIndex ?? null,
-        closedPosition: closedIndex ?? null,
-      };
-    }),
+  const result: WorkspaceChatPage = {
+    chats: chats.map(wireTabChat),
     nextCursor:
       hasMore && last !== undefined
         ? {
@@ -1776,4 +1826,22 @@ async function manifestChatPage(
           }
         : null,
   };
+  if (includedSessionId === undefined) return result;
+  let included: ManifestChat | undefined;
+  if (includedManifestEntry !== undefined) {
+    included = manifestEntryChat(
+      {
+        sessionId: includedManifestEntry.sessionId,
+        cloudAgentSessionId: includedManifestEntry.cloudAgentSessionId,
+        createdAt: includedManifestEntry.createdAt,
+      },
+      summaries.get(includedManifestEntry.sessionId),
+      legacyById.get(includedManifestEntry.sessionId),
+      undefined
+    );
+  } else if (includedLegacy !== undefined) {
+    included = legacyEntryChat(includedLegacy, summaries.get(includedLegacy.sessionId), undefined);
+  }
+  result.includedChat = included === undefined ? null : wireTabChat(included);
+  return result;
 }

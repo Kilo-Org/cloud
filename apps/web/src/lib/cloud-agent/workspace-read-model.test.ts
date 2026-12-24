@@ -880,6 +880,116 @@ describe('manifest tab paging', () => {
     expect(closed.chats[0]?.tabClosed).toBe(true);
   });
 
+  it('includes an off-page closed session without changing the open page', async () => {
+    const page = await readWorkspaceChatPage(scope, {
+      worktreeId: WORKTREE,
+      limit: 1,
+      tabState: 'open',
+      includeSessionId: SESSION_3,
+    });
+    expect(page.chats.map(chat => chat.sessionId)).toEqual([SESSION_2]);
+    expect(page.nextCursor).not.toBeNull();
+    expect(page.includedChat).toMatchObject({
+      sessionId: SESSION_3,
+      title: 'Waiting chat',
+      tabClosed: true,
+      tabPosition: null,
+    });
+  });
+
+  it('hydrates an on-page included session without duplicating summary ids', async () => {
+    mockGetSummaries.mockClear();
+    const page = await readWorkspaceChatPage(scope, {
+      worktreeId: WORKTREE,
+      limit: 10,
+      tabState: 'open',
+      includeSessionId: SESSION_2,
+    });
+    expect(page.chats.map(chat => chat.sessionId)).toEqual([SESSION_2, SESSION_1]);
+    expect(page.includedChat).toMatchObject({ sessionId: SESSION_2, tabClosed: false });
+    expect(mockGetSummaries).toHaveBeenCalledTimes(1);
+    const requested = mockGetSummaries.mock.calls[0]?.[1] ?? [];
+    expect([...requested].sort()).toEqual([SESSION_1, SESSION_2].sort());
+    expect(new Set(requested).size).toBe(requested.length);
+  });
+
+  it('includes a pre-manifest legacy chat outside the manifest', async () => {
+    const oldSession = 'ses_eeeeeeeeeeeeeeeeeeeeeeeeee';
+    const oldCloud = 'workspace_44444444-4444-4444-8444-444444444444';
+    await db.insert(cli_sessions_v2).values({
+      session_id: oldSession,
+      kilo_user_id: USER_ID,
+      version: 2,
+      title: 'Older pre-manifest include chat',
+      cloud_agent_session_id: oldCloud,
+      cloud_agent_worktree_id: WORKTREE,
+      created_on_platform: 'cloud-agent-web',
+      created_at: at(5 * DAY),
+      updated_at: at(4 * DAY),
+    });
+    const page = await readWorkspaceChatPage(scope, {
+      worktreeId: WORKTREE,
+      limit: 1,
+      tabState: 'open',
+      includeSessionId: oldSession,
+    });
+    expect(page.chats.map(chat => chat.sessionId)).toEqual([SESSION_2]);
+    expect(page.includedChat).toMatchObject({
+      sessionId: oldSession,
+      title: 'Older pre-manifest include chat',
+      tabClosed: false,
+    });
+  });
+
+  it('returns a null included chat for missing, other-worktree, and child sessions', async () => {
+    const childSession = 'ses_child_include_000000000000';
+    await db.insert(cli_sessions_v2).values({
+      session_id: childSession,
+      kilo_user_id: USER_ID,
+      version: 2,
+      title: 'Child chat',
+      cloud_agent_session_id: 'workspace_66666666-6666-4666-8666-666666666666',
+      cloud_agent_worktree_id: WORKTREE,
+      parent_session_id: SESSION_LEGACY,
+      created_on_platform: 'cloud-agent-web',
+      created_at: at(DAY),
+      updated_at: at(DAY),
+    });
+    for (const includeSessionId of [
+      'ses_missing_include_0000000000',
+      SESSION_LEGACY,
+      childSession,
+    ]) {
+      const page = await readWorkspaceChatPage(scope, {
+        worktreeId: WORKTREE,
+        limit: 10,
+        includeSessionId,
+      });
+      expect(page.includedChat).toBeNull();
+    }
+  });
+
+  it('does not send a non-Session-Sync includeSessionId to the summary index', async () => {
+    const legacySessionId = 'legacy-include-session-id';
+    const page = await readWorkspaceChatPage(scope, {
+      worktreeId: WORKTREE,
+      limit: 10,
+      tabState: 'open',
+      includeSessionId: legacySessionId,
+    });
+    expect(page.includedChat).toBeNull();
+    const requestedIds = mockGetSummaries.mock.calls.flatMap(call => call[1]);
+    expect(requestedIds).not.toContain(legacySessionId);
+  });
+
+  it('returns no includedChat field when includeSessionId is omitted', async () => {
+    const page = await readWorkspaceChatPage(scope, {
+      worktreeId: WORKTREE,
+      limit: 10,
+    });
+    expect(page).not.toHaveProperty('includedChat');
+  });
+
   it('keeps pre-manifest closed chats when a cursor session is not in closed tabs', async () => {
     const extraSession = 'ses_eeeeeeeeeeeeeeeeeeeeeeeeee';
     await db.insert(cli_sessions_v2).values({
@@ -1060,6 +1170,27 @@ describe('manifest tab paging', () => {
       tabState: 'open',
     });
     expect(page.chats.map(chat => chat.sessionId)).toEqual([SESSION_LEGACY]);
+    expect(page).not.toHaveProperty('includedChat');
+  });
+
+  it('includes an off-page legacy session in the same SQL query without changing its chats', async () => {
+    await db
+      .update(cloud_agent_worktrees)
+      .set({ closed_session_ids: [SESSION_LEGACY] })
+      .where(eq(cloud_agent_worktrees.worktree_id, LEGACY_WORKTREE));
+
+    const page = await readWorkspaceChatPage(scope, {
+      worktreeId: LEGACY_WORKTREE,
+      limit: 10,
+      tabState: 'open',
+      includeSessionId: SESSION_LEGACY,
+    });
+    expect(page.chats).toEqual([]);
+    expect(page.includedChat).toMatchObject({
+      sessionId: SESSION_LEGACY,
+      title: 'Legacy chat',
+      tabClosed: true,
+    });
   });
 });
 

@@ -717,9 +717,8 @@ jobs:
           KILO_AFFECTED: ${{ needs.changes.outputs.affected }}
           RUN_TYPECHECK: ${{ steps.plan.outputs.typecheck }}
           RUN_LINT: ${{ steps.plan.outputs.lint }}
-          GOMEMLIMIT: ${{ startsWith(runner.name, 'kwf-spot-') && '10GiB' || 'off' }}
-          TSGO_CHECKERS: '8'
-          TSGO_WEB_GOMAXPROCS: ${{ startsWith(runner.name, 'kwf-spot-') && '12' || '8' }}
+          GOMEMLIMIT: ${{ startsWith(runner.name, 'kwf-spot-') && '6GiB' || 'off' }}
+          TSGO_CHECKERS: ${{ startsWith(runner.name, 'kwf-spot-') && '4' || '8' }}
         run: |
           set -uo pipefail
           tc_pid=""
@@ -877,9 +876,8 @@ jobs:
         env:
           KILO_AFFECTED: ${{ needs.changes.outputs.affected }}
           GROUP: ${{ matrix.group }}
-          GOMEMLIMIT: ${{ startsWith(runner.name, 'kwf-spot-') && '10GiB' || 'off' }}
-          TSGO_CHECKERS: '8'
-          TSGO_WEB_GOMAXPROCS: ${{ startsWith(runner.name, 'kwf-spot-') && '12' || '8' }}
+          GOMEMLIMIT: ${{ startsWith(runner.name, 'kwf-spot-') && '6GiB' || 'off' }}
+          TSGO_CHECKERS: ${{ startsWith(runner.name, 'kwf-spot-') && '4' || '8' }}
         run: scripts/typecheck-all.sh --group "$GROUP"
 
       - name: Write check cache marker
@@ -1096,7 +1094,7 @@ jobs:
 
   # On scoped PRs and merge-group entries affecting only web/web-shared/
   # ai-gateway sources, runs one fast `--findRelatedTests` shard; on main push
-  # or shared-input changes, fans out across 12 parallel shards.
+  # or shared-input changes, fans out across 24 parallel shards.
   web-test:
     needs: changes
     if: >-

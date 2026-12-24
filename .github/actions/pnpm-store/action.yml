@@ -31,7 +31,7 @@ runs:
           echo "available=true" >> "$GITHUB_OUTPUT"
           if [ -f /run/kwf-warm/pnpm-store/.ready ]; then
             used_pct=$(df -P /run/kwf-warm/pnpm-store | awk 'NR==2 {gsub(/%/, "", $5); print $5}')
-            if [ "${used_pct:-0}" -lt 90 ]; then
+            if [ "${used_pct:-0}" -lt 70 ]; then
               echo "populated=true" >> "$GITHUB_OUTPUT"
             fi
           fi
@@ -72,7 +72,7 @@ runs:
         USE_WARM_STORE=false
         if [ "$IS_WARM_SPOT" = "true" ] && [ "$MAIN_CACHE_REFRESH" != "true" ] && [ -d /run/kwf-warm/pnpm-store ] && [ -w /run/kwf-warm/pnpm-store ]; then
           used_pct=$(df -P /run/kwf-warm/pnpm-store | awk 'NR==2 {gsub(/%/, "", $5); print $5}')
-          if [ "${used_pct:-0}" -lt 90 ]; then
+          if [ "${used_pct:-0}" -lt 70 ]; then
             if [ ! -f /run/kwf-warm/pnpm-store/.ready ]; then
               (
                 flock -x 9

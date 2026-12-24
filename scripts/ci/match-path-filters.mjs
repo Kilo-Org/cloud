@@ -18,7 +18,7 @@ const FULL_WEB_TEST_PATTERNS = [
   'apps/web/.env*',
   'apps/web/src/tests/setup/**',
   // High-fanout shared web roots: --findRelatedTests can match 150-200 suites
-  // and run them all on a single shard (>550s); fan out across all 12 shards.
+  // and run them all on a single shard (>550s); fan out across all 24 shards.
   'apps/web/src/lib/**',
   'packages/web-shared/package.json',
   'packages/web-shared/src/**',

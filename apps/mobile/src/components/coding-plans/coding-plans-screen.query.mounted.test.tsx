@@ -128,6 +128,37 @@ describe('CodingPlansScreen mounted query wiring', () => {
     expect(view.renderer.root.findAllByType('QueryError')).toHaveLength(0);
   });
 
+  it('omits the Ended plans section when only live subscriptions exist', async () => {
+    state.list.mockResolvedValueOnce([
+      subscription({ id: 'sub-live-only', planName: 'Token Plan Live Only' }),
+    ]);
+    const view = await mountScreen();
+    await waitFor(() => view.renderer.root.findAllByType('RowFrame').length === 1);
+
+    expect(view.renderer.root.findAllByType('Section').map(node => node.props.label)).toEqual([
+      i18n.t('codingPlans.sectionLive'),
+    ]);
+    expect(texts(view.renderer)).not.toContain(i18n.t('codingPlans.sectionEnded'));
+  });
+
+  it('omits the Active plans section when only ended subscriptions exist', async () => {
+    state.list.mockResolvedValueOnce([
+      subscription({
+        id: 'sub-ended-only',
+        planName: 'Token Plan Ended Only',
+        status: 'canceled',
+        canceledAt: '2026-01-02T12:00:00.000Z',
+      }),
+    ]);
+    const view = await mountScreen();
+    await waitFor(() => view.renderer.root.findAllByType('RowFrame').length === 1);
+
+    expect(view.renderer.root.findAllByType('Section').map(node => node.props.label)).toEqual([
+      i18n.t('codingPlans.sectionEnded'),
+    ]);
+    expect(texts(view.renderer)).not.toContain(i18n.t('codingPlans.sectionLive'));
+  });
+
   async function expectPermanentInitialError(
     connectivity: 'online' | 'offline',
     code: string,
@@ -206,6 +237,25 @@ describe('CodingPlansScreen mounted query wiring', () => {
       expect(view.renderer.root.findAllByType('Button')).toHaveLength(0);
       expect(view.renderer.root.findAllByType('QueryError')).toHaveLength(0);
       expect(texts(view.renderer)).toContain('MiniMax Token Plan Stale');
+    }
+  );
+
+  it.each(['FORBIDDEN', 'NOT_FOUND'])(
+    'keeps a stale empty state without an inline Retry after a refresh fails with %s',
+    async code => {
+      state.list.mockResolvedValueOnce([]);
+      const view = await mountScreen();
+      await waitFor(() => view.renderer.root.findAllByType('EmptyState').length === 1);
+
+      state.list.mockRejectedValueOnce(trpcError(code));
+      await act(async () => {
+        await view.queryClient.refetchQueries({ queryKey: CODING_PLANS_KEY });
+      });
+      await waitFor(() => texts(view.renderer).includes(i18n.t('codingPlans.staleRefresh')));
+
+      expect(view.renderer.root.findAllByType('EmptyState')).toHaveLength(1);
+      expect(view.renderer.root.findAllByType('Button')).toHaveLength(0);
+      expect(view.renderer.root.findAllByType('QueryError')).toHaveLength(0);
     }
   );
 

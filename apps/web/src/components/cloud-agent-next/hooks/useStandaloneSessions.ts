@@ -19,6 +19,8 @@ import {
 
 export const PR_LINK_ATTEMPT_HISTORY_LIMIT = 1000;
 export const PR_LINK_VERIFICATION_BATCH_LIMIT = 20;
+// Matches the server's PR refresh attempt claim TTL (`PR_REFRESH_ATTEMPT_TTL_MS`).
+export const PR_LINK_RETRY_FALLBACK_DELAY_MS = 60_000;
 
 export function recordPrLinkVerificationAttempt(
   attempted: Map<string, string>,
@@ -57,12 +59,15 @@ export function shouldRetryPrLinkVerification(failureCount: number, error: unkno
 /**
  * Converts a server-provided retry deadline into a local timer delay so a
  * retryable verification is not sent again while the server's attempt claim is
- * still active. Missing or already-elapsed deadlines retry immediately.
+ * still active. When the deadline is missing or malformed (for example a
+ * transport failure where the server's response never arrived), fall back to
+ * the claim window instead of retrying immediately. Already-elapsed deadlines
+ * retry immediately.
  */
 export function getPrLinkRetryDelayMs(retryAt: string | undefined, now = Date.now()): number {
-  if (retryAt === undefined) return 0;
+  if (retryAt === undefined) return PR_LINK_RETRY_FALLBACK_DELAY_MS;
   const deadline = Date.parse(retryAt);
-  if (!Number.isFinite(deadline)) return 0;
+  if (!Number.isFinite(deadline)) return PR_LINK_RETRY_FALLBACK_DELAY_MS;
   return Math.max(0, deadline - now);
 }
 
@@ -244,6 +249,7 @@ export function useStandaloneSessions({
   const { mutate: verifyPrLinks, isPending } = useMutation({
     ...trpc.cliSessionsV2.refreshAssociatedPullRequests.mutationOptions(),
     retry: shouldRetryPrLinkVerification,
+    retryDelay: PR_LINK_RETRY_FALLBACK_DELAY_MS,
     onSuccess: result => {
       if (result.results.some(entry => entry.associatedPr)) onPrChanged();
       for (const entry of result.results) {

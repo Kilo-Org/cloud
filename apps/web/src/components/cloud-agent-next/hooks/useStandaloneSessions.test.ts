@@ -6,6 +6,7 @@ import {
   nextPrLinkVerification,
   nextPrLinkVerificationBatch,
   PR_LINK_ATTEMPT_HISTORY_LIMIT,
+  PR_LINK_RETRY_FALLBACK_DELAY_MS,
   PR_LINK_VERIFICATION_BATCH_LIMIT,
   recordPrLinkVerificationAttempt,
   recordPrLinkVerificationRetry,
@@ -132,8 +133,12 @@ describe('PR verification', () => {
     expect(getPrLinkRetryDelayMs(new Date(now + 60_000).toISOString(), now)).toBe(60_000);
     expect(getPrLinkRetryDelayMs(new Date(now).toISOString(), now)).toBe(0);
     expect(getPrLinkRetryDelayMs(new Date(now - 1).toISOString(), now)).toBe(0);
-    expect(getPrLinkRetryDelayMs(undefined, now)).toBe(0);
-    expect(getPrLinkRetryDelayMs('not-a-date', now)).toBe(0);
+  });
+  it('falls back to the server claim window when no retry deadline reached the client', () => {
+    const now = Date.parse('2026-11-10T12:00:00Z');
+    expect(PR_LINK_RETRY_FALLBACK_DELAY_MS).toBe(60_000);
+    expect(getPrLinkRetryDelayMs(undefined, now)).toBe(PR_LINK_RETRY_FALLBACK_DELAY_MS);
+    expect(getPrLinkRetryDelayMs('not-a-date', now)).toBe(PR_LINK_RETRY_FALLBACK_DELAY_MS);
   });
   it('does not release a stale retry after the verification key changes', () => {
     const attempted = new Map<string, string>([['ses_1', 'key-2']]);

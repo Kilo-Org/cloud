@@ -6,6 +6,7 @@ import * as z from 'zod';
 import { inArray } from 'drizzle-orm';
 import { grantBulkPersonalCreditsForCategoryConfig } from '@kilocode/web-shared/lib/promotionalCredits';
 import { getPromoCreditCategory } from '@kilocode/web-shared/lib/promoCreditCategories';
+import { invalidateCreditCategoryStatsCache } from '@/lib/admin/credit-category-stats';
 import type { PromoCreditCategoryConfig } from '@kilocode/web-shared/lib/PromoCreditCategoryConfig';
 import {
   adminAuditErrorCode,
@@ -250,6 +251,10 @@ export const bulkUserCreditsRouter = createTRPCRouter({
               message: error instanceof Error ? error.message : 'Unknown error',
               errorCode: adminAuditErrorCode(error),
             }));
+          }
+
+          if (creditResults.some(result => result.success)) {
+            invalidateCreditCategoryStatsCache(BULK_GRANT_CATEGORY);
           }
 
           for (const [position, { index, email, user }] of eligible.entries()) {

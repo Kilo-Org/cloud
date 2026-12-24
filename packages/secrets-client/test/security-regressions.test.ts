@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { BundleResult } from '@kilocode/sts-contracts';
+import { PendingIdentityDenialError, type BundleResult } from '@kilocode/sts-contracts';
 import { createSecrets, type BundleTransport } from '../src/client';
 import { createHttpSecrets } from '../src/http';
 
@@ -324,6 +324,118 @@ describe('identity rejection suspension', () => {
       secondHookCall.resolve();
       attempt2Done.resolve({ status: 'denied', reason: 'identity_rejected' });
       attempt3Answer.resolve(okBundle('"fedcba9876543210"', 'fresh-gen'));
+      await Promise.allSettled(attempt2Settled);
+    }
+  });
+
+  it('does not fence a concurrent fresh-generation attempt when the older retry answers a 503 pending denial', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-13T00:00:00Z'));
+    const attempt2Rejected = Promise.withResolvers<void>();
+    const attempt2Retry503 = Promise.withResolvers<void>();
+    const attempt3Started = Promise.withResolvers<void>();
+    const attempt3Answer = Promise.withResolvers<BundleResult>();
+    let calls = 0;
+
+    const transport: BundleTransport = async (_request, hooks) => {
+      calls += 1;
+      if (calls === 1) return okBundle('"0123456789abcdef"', 'one');
+      if (calls === 2) {
+        hooks?.getIdentityGeneration?.();
+        hooks?.onIdentityRejected?.();
+        attempt2Rejected.resolve();
+        await attempt2Retry503.promise;
+        throw new PendingIdentityDenialError(30);
+      }
+      attempt3Started.resolve();
+      return await attempt3Answer.promise;
+    };
+
+    const secrets = createSecrets(transport);
+    const attempt2Settled: Promise<unknown>[] = [];
+    let attempt3Read: Promise<unknown> | undefined;
+
+    try {
+      await expect(secrets.get('FOO')).resolves.toBe('one');
+      vi.setSystemTime(Date.now() + 241_000);
+      await expect(
+        secrets.get('FOO', { waitUntil: p => void attempt2Settled.push(p) })
+      ).resolves.toBe('one');
+      await attempt2Rejected.promise;
+      await expect(secrets.get('FOO')).rejects.toMatchObject({ reason: 'unavailable' });
+
+      // The pending-denial retry window ends while attempt 2's post-invalidation retry is
+      // still in flight: attempt 3 starts under the fresh identity generation.
+      vi.setSystemTime(Date.now() + 6_000);
+      attempt3Read = secrets.get('FOO');
+      await attempt3Started.promise;
+      expect(calls).toBe(3);
+
+      // Attempt 2's retry answers 503: it is attributed to the rejected generation, so it
+      // does not advance identityGeneration again or fence out attempt 3.
+      attempt2Retry503.resolve();
+      await attempt2Settled[0];
+
+      attempt3Answer.resolve(okBundle('"0011223344556677"', 'fresh-gen'));
+      await expect(attempt3Read).resolves.toBe('fresh-gen');
+      await expect(secrets.get('FOO')).resolves.toBe('fresh-gen');
+      expect(calls).toBe(3);
+    } finally {
+      attempt2Retry503.resolve();
+      attempt3Answer.resolve(okBundle('"0011223344556677"', 'fresh-gen'));
+      await Promise.allSettled([...(attempt3Read ? [attempt3Read] : []), ...attempt2Settled]);
+    }
+  });
+
+  it('drops an older retry 503 pending denial after a fresh-generation attempt restored the cache', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-13T00:00:00Z'));
+    const attempt2Rejected = Promise.withResolvers<void>();
+    const attempt2Retry503 = Promise.withResolvers<void>();
+    const attempt3Started = Promise.withResolvers<void>();
+    const attempt3Answer = Promise.withResolvers<BundleResult>();
+    let calls = 0;
+
+    const transport: BundleTransport = async (_request, hooks) => {
+      calls += 1;
+      if (calls === 1) return okBundle('"0123456789abcdef"', 'one');
+      if (calls === 2) {
+        hooks?.getIdentityGeneration?.();
+        hooks?.onIdentityRejected?.();
+        attempt2Rejected.resolve();
+        await attempt2Retry503.promise;
+        throw new PendingIdentityDenialError(30);
+      }
+      attempt3Started.resolve();
+      return await attempt3Answer.promise;
+    };
+
+    const secrets = createSecrets(transport);
+    const attempt2Settled: Promise<unknown>[] = [];
+
+    try {
+      await expect(secrets.get('FOO')).resolves.toBe('one');
+      vi.setSystemTime(Date.now() + 241_000);
+      await expect(
+        secrets.get('FOO', { waitUntil: p => void attempt2Settled.push(p) })
+      ).resolves.toBe('one');
+      await attempt2Rejected.promise;
+      await expect(secrets.get('FOO')).rejects.toMatchObject({ reason: 'unavailable' });
+
+      vi.setSystemTime(Date.now() + 6_000);
+      const attempt3Read = secrets.get('FOO');
+      await attempt3Started.promise;
+      attempt3Answer.resolve(okBundle('"0011223344556677"', 'fresh-gen'));
+      await expect(attempt3Read).resolves.toBe('fresh-gen');
+
+      // Attempt 2's late 503 must not overwrite the healthy bundle attempt 3 restored.
+      attempt2Retry503.resolve();
+      await attempt2Settled[0];
+      await expect(secrets.get('FOO')).resolves.toBe('fresh-gen');
+      expect(calls).toBe(3);
+    } finally {
+      attempt2Retry503.resolve();
+      attempt3Answer.resolve(okBundle('"0011223344556677"', 'fresh-gen'));
       await Promise.allSettled(attempt2Settled);
     }
   });
@@ -922,6 +1034,172 @@ describe('HTTP 401/403 handling', () => {
         fetchedAt: '2026-12-13T00:00:00.000Z',
       });
       await Promise.allSettled([...attempt2Settled, ...attempt3Settled]);
+    }
+  });
+
+  it('does not fence a concurrent fresh-generation HTTP attempt when an older retry answers 503', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-13T00:00:00Z'));
+    let token = 'old-identity';
+    const invalidate = vi.fn(async (_rejected: string) => {
+      token = 'fresh-identity';
+      return true;
+    });
+    const getIdentityToken = Object.assign(() => token, { invalidate });
+
+    const attempt2Started = Promise.withResolvers<void>();
+    const attempt2FirstAnswer = Promise.withResolvers<void>();
+    const attempt2RetryStarted = Promise.withResolvers<void>();
+    const attempt2Retry503 = Promise.withResolvers<void>();
+    const attempt3Started = Promise.withResolvers<void>();
+    const attempt3Answer = Promise.withResolvers<void>();
+    let fetchCalls = 0;
+
+    const fetchFn = vi.fn<typeof fetch>(async () => {
+      fetchCalls += 1;
+      if (fetchCalls === 1) return Response.json(okBundle('"0123456789abcdef"', 'one'));
+      if (fetchCalls === 2) {
+        attempt2Started.resolve();
+        await attempt2FirstAnswer.promise;
+        return Response.json({ status: 'denied', reason: 'identity_rejected' }, { status: 401 });
+      }
+      if (fetchCalls === 3) {
+        attempt2RetryStarted.resolve();
+        await attempt2Retry503.promise;
+        return Response.json(
+          { status: 'unavailable', reason: 'internal', retryAfterSeconds: 30 },
+          { status: 503 }
+        );
+      }
+      attempt3Started.resolve();
+      await attempt3Answer.promise;
+      return Response.json(okBundle('"0011223344556677"', 'fresh-gen'));
+    });
+
+    const secrets = createHttpSecrets({
+      stsUrl: 'https://sts.test',
+      getIdentityToken,
+      fetch: fetchFn,
+    });
+    const attempt2Settled: Promise<unknown>[] = [];
+    const attempt3Settled: Promise<unknown>[] = [];
+    let attempt3Observed: Promise<unknown> | undefined;
+
+    try {
+      await expect(secrets.get('FOO')).resolves.toBe('one');
+      vi.setSystemTime(Date.now() + 241_000);
+      await expect(
+        secrets.get('FOO', { waitUntil: p => void attempt2Settled.push(p) })
+      ).resolves.toBe('one');
+      await attempt2Started.promise;
+      attempt2FirstAnswer.resolve();
+      await attempt2RetryStarted.promise;
+      expect(invalidate).toHaveBeenCalledWith('old-identity');
+      expect(fetchCalls).toBe(3);
+
+      vi.setSystemTime(Date.now() + 6_000);
+      const attempt3Read = secrets.get('FOO', {
+        waitUntil: p => void attempt3Settled.push(p),
+      });
+      attempt3Observed = attempt3Read.catch((error: unknown) => error);
+      await attempt3Started.promise;
+      expect(fetchCalls).toBe(4);
+
+      // The older retry's valid 503 becomes a pending denial attributed to the rejected
+      // generation, so it does not advance identityGeneration again or fence out attempt 3.
+      attempt2Retry503.resolve();
+      await attempt2Settled[0];
+      await expect(attempt3Observed).resolves.toMatchObject({ reason: 'unavailable' });
+      expect(attempt3Settled).toHaveLength(1);
+
+      attempt3Answer.resolve();
+      await attempt3Settled[0];
+      await expect(secrets.get('FOO')).resolves.toBe('fresh-gen');
+      expect(fetchFn).toHaveBeenCalledTimes(4);
+    } finally {
+      attempt2FirstAnswer.resolve();
+      attempt2Retry503.resolve();
+      attempt3Answer.resolve();
+      await Promise.allSettled([
+        ...(attempt3Observed ? [attempt3Observed] : []),
+        ...attempt2Settled,
+        ...attempt3Settled,
+      ]);
+    }
+  });
+
+  it('drops an older HTTP retry 503 pending denial after a fresh-generation attempt restored the cache', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-13T00:00:00Z'));
+    let token = 'old-identity';
+    const invalidate = vi.fn(async (_rejected: string) => {
+      token = 'fresh-identity';
+      return true;
+    });
+    const getIdentityToken = Object.assign(() => token, { invalidate });
+
+    const attempt2Started = Promise.withResolvers<void>();
+    const attempt2FirstAnswer = Promise.withResolvers<void>();
+    const attempt2RetryStarted = Promise.withResolvers<void>();
+    const attempt2Retry503 = Promise.withResolvers<void>();
+    const attempt3Started = Promise.withResolvers<void>();
+    const attempt3Answer = Promise.withResolvers<void>();
+    let fetchCalls = 0;
+
+    const fetchFn = vi.fn<typeof fetch>(async () => {
+      fetchCalls += 1;
+      if (fetchCalls === 1) return Response.json(okBundle('"0123456789abcdef"', 'one'));
+      if (fetchCalls === 2) {
+        attempt2Started.resolve();
+        await attempt2FirstAnswer.promise;
+        return Response.json({ status: 'denied', reason: 'identity_rejected' }, { status: 401 });
+      }
+      if (fetchCalls === 3) {
+        attempt2RetryStarted.resolve();
+        await attempt2Retry503.promise;
+        return Response.json(
+          { status: 'unavailable', reason: 'internal', retryAfterSeconds: 30 },
+          { status: 503 }
+        );
+      }
+      attempt3Started.resolve();
+      await attempt3Answer.promise;
+      return Response.json(okBundle('"0011223344556677"', 'fresh-gen'));
+    });
+
+    const secrets = createHttpSecrets({
+      stsUrl: 'https://sts.test',
+      getIdentityToken,
+      fetch: fetchFn,
+    });
+    const attempt2Settled: Promise<unknown>[] = [];
+
+    try {
+      await expect(secrets.get('FOO')).resolves.toBe('one');
+      vi.setSystemTime(Date.now() + 241_000);
+      await expect(
+        secrets.get('FOO', { waitUntil: p => void attempt2Settled.push(p) })
+      ).resolves.toBe('one');
+      await attempt2Started.promise;
+      attempt2FirstAnswer.resolve();
+      await attempt2RetryStarted.promise;
+
+      vi.setSystemTime(Date.now() + 6_000);
+      const attempt3Read = secrets.get('FOO');
+      await attempt3Started.promise;
+      attempt3Answer.resolve();
+      await expect(attempt3Read).resolves.toBe('fresh-gen');
+
+      // Attempt 2's late 503 must not overwrite the healthy bundle attempt 3 restored.
+      attempt2Retry503.resolve();
+      await attempt2Settled[0];
+      await expect(secrets.get('FOO')).resolves.toBe('fresh-gen');
+      expect(fetchFn).toHaveBeenCalledTimes(4);
+    } finally {
+      attempt2FirstAnswer.resolve();
+      attempt2Retry503.resolve();
+      attempt3Answer.resolve();
+      await Promise.allSettled(attempt2Settled);
     }
   });
 });

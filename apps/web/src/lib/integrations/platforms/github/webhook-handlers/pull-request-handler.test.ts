@@ -90,6 +90,7 @@ jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
 
 import {
   getGitHubPullRequestCheckoutRef,
+  isGitHubForkPullRequest,
   resolvePullRequestCheckoutRef,
 } from '@/lib/integrations/platforms/github/webhook-handlers/pull-request-checkout-ref';
 import { handlePullRequest } from '@/lib/integrations/platforms/github/webhook-handlers/pull-request-handler';
@@ -230,6 +231,34 @@ describe('resolvePullRequestCheckoutRef', () => {
       isForkPr: true,
       headRepoFullName: null,
     });
+  });
+
+  it('treats repository names case-insensitively for same-repo PRs', () => {
+    const result = resolvePullRequestCheckoutRef({
+      pull_request: {
+        number: 790,
+        head: {
+          ref: 'feature/case',
+          repo: { full_name: 'Acme/Widgets' },
+        },
+      },
+      repository: {
+        full_name: 'acme/widgets',
+      },
+    });
+
+    expect(result).toEqual({
+      checkoutRef: 'refs/pull/790/head',
+      isForkPr: false,
+      headRepoFullName: 'Acme/Widgets',
+    });
+  });
+
+  it('classifies missing repository names as a fork', () => {
+    expect(isGitHubForkPullRequest('acme/widgets', '')).toBe(true);
+    expect(isGitHubForkPullRequest('', 'acme/widgets')).toBe(true);
+    expect(isGitHubForkPullRequest(null, 'acme/widgets')).toBe(true);
+    expect(isGitHubForkPullRequest('acme/widgets', null)).toBe(true);
   });
 });
 

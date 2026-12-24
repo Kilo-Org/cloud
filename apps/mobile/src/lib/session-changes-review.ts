@@ -121,6 +121,9 @@ export function sessionChangesStaleCommentIds({
 }): ReadonlySet<string> {
   const stale = new Set<string>();
   if (snapshot === null || cloudAgentSessionId === null || userId === undefined) {
+    for (const comment of draft.comments) {
+      stale.add(comment.id);
+    }
     return stale;
   }
   for (const comment of draft.comments) {

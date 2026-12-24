@@ -213,7 +213,10 @@ describe('sessionChangesStaleCommentIds', () => {
     return added.draft;
   };
 
-  const staleFor = (snapshotValue: SessionChangesSnapshot) =>
+  const staleFor = (
+    snapshotValue: SessionChangesSnapshot,
+    overrides: Partial<Parameters<typeof sessionChangesStaleCommentIds>[0]> = {}
+  ) =>
     sessionChangesStaleCommentIds({
       draft: draft(),
       snapshot: snapshotValue,
@@ -221,11 +224,10 @@ describe('sessionChangesStaleCommentIds', () => {
       organizationId: undefined,
       cloudAgentSessionId: 'workspace_00000000-0000-4000-8000-000000000000',
       worktreeId: 'worktree_11111111-1111-4111-8111-111111111111',
+      ...overrides,
     });
 
   it('keeps comments current when a refresh only moves the capture time', () => {
-    // A refresh that changes no file moves capturedAt alone; the web re-anchors
-    // such a comment onto the new capture instead of refusing it.
     const refreshed: SessionChangesSnapshot = {
       ...snapshot,
       capturedAt: '2026-11-12T11:30:00.000Z',
@@ -252,14 +254,32 @@ describe('sessionChangesStaleCommentIds', () => {
     expect([...staleFor(removed)]).toEqual(['comment-1']);
   });
 
-  it('leaves every comment current while the session is still loading', () => {
-    expect(
-      sessionChangesStaleCommentIds({
+  it('marks every comment stale while the snapshot is unavailable', () => {
+    expect([
+      ...sessionChangesStaleCommentIds({
         draft: draft(),
         snapshot: null,
         userId: 'user-one',
         organizationId: undefined,
         cloudAgentSessionId: 'workspace_00000000-0000-4000-8000-000000000000',
+        worktreeId: null,
+      }),
+    ]).toEqual(['comment-1']);
+  });
+
+  it('marks every comment stale when the session scope is unavailable', () => {
+    expect([...staleFor(snapshot, { cloudAgentSessionId: null })]).toEqual(['comment-1']);
+    expect([...staleFor(snapshot, { userId: undefined })]).toEqual(['comment-1']);
+  });
+
+  it('returns no stale ids for an empty draft with unavailable scope', () => {
+    expect(
+      sessionChangesStaleCommentIds({
+        draft: EMPTY_SESSION_CHANGES_DRAFT,
+        snapshot: null,
+        userId: undefined,
+        organizationId: undefined,
+        cloudAgentSessionId: null,
         worktreeId: null,
       }).size
     ).toBe(0);

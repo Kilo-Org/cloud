@@ -1,9 +1,6 @@
-// A session's changes, read from the session's saved worktree capture: the
-// changed-file list, one file's patch, and a review the reader builds by
-// commenting on diff lines and sends to the agent as one message. The capture
-// refreshes on demand, so the screen is no longer frozen at the moment it
-// opened. A session with no Cloud Agent (a remote or finished CLI session) has
-// no capture to refresh and keeps the read-only session diff.
+// A session's changes from its saved worktree capture: files, patch, and a
+// review the reader comments on and sends to the agent. The capture refreshes
+// on demand; a session with no Cloud Agent keeps the read-only session diff.
 
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -34,6 +31,10 @@ import {
 } from '@/lib/session-changes-review';
 
 export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string }>) {
+  return <SessionChangesScreenContent key={sessionId} sessionId={sessionId} />;
+}
+
+function SessionChangesScreenContent({ sessionId }: Readonly<{ sessionId: string }>) {
   const { t } = useTranslation();
   const colors = useThemeColors();
 
@@ -149,12 +150,8 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
     return undefined;
   }, [snapshot, diffHasCapture, legacyDiffQuery.dataUpdatedAt, t]);
 
-  // The eyebrow is the capture time above the title. Its line is reserved while
-  // a read is pending — with the placeholder bar, because the time is on its way
-  // — and after a read fails, where the same line stays blank so the title keeps
-  // its place without pulsing. It is dropped only when a read settled
-  // successfully without a capture time: the title then centres alone instead of
-  // keeping a line no label fills.
+  // The eyebrow holds the capture time. Reserve the line while loading and
+  // after failure; drop it only when a settled read has no capture time.
   const captureReadPending =
     cloudAgentSessionId === null ? readOnly && legacyDiffQuery.isPending : changesQuery.isPending;
   const captureReadFailed =
@@ -167,13 +164,11 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
   } else if (sessionFailed || captureReadFailed) {
     eyebrow = { kind: 'held' };
   }
-  const eyebrowProps = eyebrowHeaderProps(eyebrow);
-
   return (
     <View className="flex-1 bg-background" testID="session-changes-screen">
       <ScreenHeader
         title={openFile === null ? t('common.changes') : openFile.path}
-        {...eyebrowProps}
+        {...eyebrowHeaderProps(eyebrow)}
         titleNumberOfLines={1}
         onBack={
           openFile === null
@@ -221,12 +216,7 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
       )}
       <View className="flex-1">
         {data.cloudSessionQuery.isError ? (
-          <QueryError
-            variant="server"
-            onRetry={() => {
-              void data.cloudSessionQuery.refetch();
-            }}
-          />
+          <QueryError variant="server" onRetry={() => void data.cloudSessionQuery.refetch()} />
         ) : (
           <SessionChangesBody
             sessionPending={sessionPending}
@@ -251,9 +241,7 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
             }}
             changesPending={changesQuery.isPending}
             changesFailed={changesQuery.isError}
-            onRetryChanges={() => {
-              void changesQuery.refetch();
-            }}
+            onRetryChanges={() => void changesQuery.refetch()}
             files={snapshot?.files ?? []}
             truncated={snapshot?.truncated ?? false}
             refreshing={refreshing}

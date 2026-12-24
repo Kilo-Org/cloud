@@ -1,10 +1,5 @@
-// The session changes header draws the capture time on its eyebrow line. This
-// suite pins where that line comes from: reserved with a placeholder bar while
-// a read is pending, reserved and blank after a read fails — the label can only
-// return through a retry, so nothing pulses until one runs — the label once it
-// answers, and no line at all only when the session settles without a capture
-// and without a session diff — a reserved line there would leave the title above
-// a gap no label ever fills.
+// Pins the session changes header eyebrow line across read states, plus state
+// reset when the session id changes in place.
 
 import { type ComponentProps, createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
@@ -321,6 +316,26 @@ describe('session changes header eyebrow', () => {
     expect(header.eyebrow).toBeUndefined();
     expect(header.reserveEyebrow).toBe(false);
     expect(header.eyebrowPlaceholder).toBeUndefined();
+    renderer.unmount();
+  });
+});
+
+describe('session changes session switching', () => {
+  it('resets the open file when the session id changes in place', () => {
+    const renderer = renderScreen();
+    const body = renderer.root.findByType('SessionChangesBody');
+    act(() => {
+      (body.props.onOpenFile as (file: { path: string; scope: undefined }) => void)({
+        path: 'src/prior-session.ts',
+        scope: undefined,
+      });
+    });
+    expect(headerProps(renderer).title).toBe('src/prior-session.ts');
+
+    act(() => {
+      renderer.update(createElement(SessionChangesScreen, { sessionId: 'ses-2' }));
+    });
+    expect(headerProps(renderer).title).toBe('common.changes');
     renderer.unmount();
   });
 });

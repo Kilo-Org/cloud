@@ -495,10 +495,12 @@ vars:
       - vercel:kilocode-ai-gateway
       - vercel:kilocode-app
   KILO_AI_GATEWAY_SECURE_PROXY_ORIGIN:
-    description: Production non-secret Vercel config for KILO_AI_GATEWAY_SECURE_PROXY_ORIGIN.
+    description: Production canonical HTTPS origin of the secure-proxy relay, shared by the relay deployment and the AI gateway's expected-forward-origin check.
     production: https://kilocode-ai-gateway-secure-proxy.vercel.app
     targets:
       - vercel:kilocode-ai-gateway-secure-proxy
+      - target: vercel:kilocode-ai-gateway
+        as: SECURE_PROXY_EXPECTED_ORIGIN
   KILO_CHAT_INTERNAL_URL:
     description: Production non-secret Vercel config for KILO_CHAT_INTERNAL_URL.
     production: https://chat.kiloapps.io
@@ -742,11 +744,6 @@ vars:
     production: 9d278969-5453-4ae3-a51f-a8d2274a7b56
     targets:
       - vercel:kilocode-app
-  SECURE_PROXY_EXPECTED_ORIGIN:
-    description: Production non-secret Vercel config for SECURE_PROXY_EXPECTED_ORIGIN.
-    production: https://kilocode-ai-gateway-secure-proxy.vercel.app
-    targets:
-      - vercel:kilocode-ai-gateway
   SECURITY_AUTO_ANALYSIS_WORKER_URL:
     description: Production non-secret Vercel config for SECURITY_AUTO_ANALYSIS_WORKER_URL.
     production: https://security-auto-analysis.kilosessions.ai

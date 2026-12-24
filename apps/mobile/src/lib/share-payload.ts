@@ -3,6 +3,7 @@ import { CLOUD_AGENT_PROMPT_MAX_LENGTH } from '@kilocode/cloud-agent-sdk/limits'
 import * as Crypto from 'expo-crypto';
 import { File, Paths } from 'expo-file-system';
 import { type ShareIntent } from 'expo-share-intent';
+import { z } from 'zod';
 
 import { type AgentAttachmentCandidate } from '@/lib/agent-attachments/use-agent-attachment-upload';
 import type * as DraftsModule from '@/lib/persist/drafts';
@@ -543,7 +544,230 @@ export function composeShareText(shareIntent: ShareIntentLike): string {
   return base;
 }
 
+const SHARE_APP_ID = 'com.kilocode.kiloapp';
+const SHARE_APP_GROUP_ID = 'group.com.kilocode.kiloapp';
+const BLOCKED_SHARE_SYSTEM_ROOTS = ['/proc', '/sys', '/dev', '/etc'];
+const BLOCKED_SHARE_APP_GROUP_SUBDIRS = ['artifacts', 'Library'];
+
+const sharePathValueSchema = z.union([
+  z.string(),
+  z.object({ uri: z.string() }).transform(value => value.uri),
+]);
+
+const sharePathsSchema = z.object({
+  document: sharePathValueSchema.optional(),
+  cache: sharePathValueSchema.optional(),
+  bundle: sharePathValueSchema.optional(),
+  appleSharedContainers: z.record(z.string(), sharePathValueSchema).optional(),
+});
+
+function normalizeAbsoluteSharePath(path: string): string | null {
+  if (!path.startsWith('/')) {
+    return null;
+  }
+  const segments: string[] = [];
+  for (const segment of path.split('/')) {
+    if (segment !== '' && segment !== '.') {
+      if (segment === '..') {
+        return null;
+      }
+      segments.push(segment);
+    }
+  }
+  let normalized = `/${segments.join('/')}`;
+  const lower = normalized.toLowerCase();
+  if (lower === '/private') {
+    normalized = '/';
+  } else if (lower.startsWith('/private/')) {
+    normalized = normalized.slice('/private'.length);
+  }
+  return normalized;
+}
+
+function canonicalShareFilePath(raw: string): string | null {
+  if (
+    raw === '' ||
+    raw.includes('\0') ||
+    raw.includes('\\') ||
+    raw.includes('?') ||
+    raw.includes('#')
+  ) {
+    return null;
+  }
+  let rawPath = raw;
+  if (raw.toLowerCase().startsWith('file://')) {
+    const rest = raw.slice('file://'.length);
+    // A file URI share source must have an empty host, so its path starts at `/`.
+    if (!rest.startsWith('/')) {
+      return null;
+    }
+    rawPath = rest;
+  } else if (!raw.startsWith('/')) {
+    return null;
+  }
+  if (rawPath.split('/').includes('..')) {
+    return null;
+  }
+  let decoded = '';
+  try {
+    decoded = decodeURIComponent(rawPath);
+  } catch {
+    return null;
+  }
+  if (decoded.includes('\0') || decoded.includes('\\') || decoded.split('/').includes('..')) {
+    return null;
+  }
+  return normalizeAbsoluteSharePath(decoded);
+}
+
+function readConfiguredSharePath(name: 'document' | 'cache' | 'bundle'): string | null {
+  const parsed = sharePathsSchema.safeParse(Paths);
+  const uri = parsed.success ? parsed.data[name] : undefined;
+  return uri === undefined ? null : canonicalShareFilePath(uri);
+}
+
+function readShareAppGroupContainer(): string | null {
+  const parsed = sharePathsSchema.safeParse(Paths);
+  const uri = parsed.success ? parsed.data.appleSharedContainers?.[SHARE_APP_GROUP_ID] : undefined;
+  return uri === undefined ? null : canonicalShareFilePath(uri);
+}
+
+function parentSharePath(path: string): string | null {
+  if (path === '/') {
+    return null;
+  }
+  const index = path.lastIndexOf('/');
+  return index <= 0 ? '/' : path.slice(0, index);
+}
+
+function isSharePathWithin(path: string, root: string): boolean {
+  if (root === '/') {
+    return true;
+  }
+  const lowerPath = path.toLowerCase();
+  const lowerRoot = root.toLowerCase();
+  return lowerPath === lowerRoot || lowerPath.startsWith(`${lowerRoot}/`);
+}
+
+function isSharePathStrictlyWithin(path: string, root: string): boolean {
+  const lowerPath = path.toLowerCase();
+  const lowerRoot = root.toLowerCase();
+  if (lowerRoot === '/') {
+    return lowerPath !== '/' && lowerPath.startsWith('/');
+  }
+  return lowerPath !== lowerRoot && lowerPath.startsWith(`${lowerRoot}/`);
+}
+
+function joinSharePath(root: string, child: string): string {
+  return root === '/' ? `/${child}` : `${root}/${child}`;
+}
+
+function collectShareAppIds(): string[] {
+  const ids = new Set<string>([SHARE_APP_ID]);
+  for (const name of ['document', 'cache', 'bundle'] as const) {
+    const root = readConfiguredSharePath(name);
+    if (root !== null) {
+      const match = /^\/data\/(?:data|user\/\d+|user_de\/\d+)\/([^/]+)(?:\/|$)/i.exec(root);
+      if (match?.[1] && /^[A-Za-z0-9._-]+$/.test(match[1])) {
+        ids.add(match[1].toLowerCase());
+      }
+    }
+  }
+  return [...ids];
+}
+
+function isBlockedAndroidAppAlias(path: string): boolean {
+  return collectShareAppIds().some(appId => {
+    const escapedAppId = appId.replaceAll('.', String.raw`\.`);
+    const alias = new RegExp(
+      `^/data/(?:data/${escapedAppId}|user/\\d+/${escapedAppId}|user_de/\\d+/${escapedAppId})(?:/|$)`,
+      'i'
+    );
+    return alias.test(path);
+  });
+}
+
+function collectBlockedShareRoots(): string[] {
+  const roots = [...BLOCKED_SHARE_SYSTEM_ROOTS];
+  for (const name of ['document', 'cache', 'bundle'] as const) {
+    const root = readConfiguredSharePath(name);
+    if (root !== null && root !== '/') {
+      roots.push(root);
+      const parent = parentSharePath(root);
+      if (parent !== null && parent !== '/') {
+        roots.push(parent);
+      }
+    }
+  }
+  return roots;
+}
+
+function assertAllowedShareSource(raw: string): void {
+  if (raw.toLowerCase().startsWith('content://')) {
+    if (raw.includes('\0') || raw.includes('\\')) {
+      throw new Error('Unsupported share source path');
+    }
+    const rest = raw.slice('content://'.length);
+    const authorityEnd = rest.search(/[/?#]/);
+    const rawAuthority = authorityEnd === -1 ? rest : rest.slice(0, authorityEnd);
+    let authority = rawAuthority;
+    try {
+      authority = decodeURIComponent(rawAuthority);
+    } catch {
+      throw new Error('Unsupported share source path');
+    }
+    const userInfoEnd = authority.lastIndexOf('@');
+    if (userInfoEnd !== -1) {
+      // Android multi-user content authorities may carry a numeric user id
+      // prefix (`<userId>@<authority>`); only the authority after it identifies
+      // the provider, so strip the prefix before the ownership check.
+      if (!/^\d+$/.test(authority.slice(0, userInfoEnd))) {
+        throw new Error('Unsupported share source path');
+      }
+      authority = authority.slice(userInfoEnd + 1);
+    }
+    if (authority === '' || !/^[A-Za-z0-9._:-]+$/.test(authority)) {
+      throw new Error('Unsupported share source path');
+    }
+    const lowerAuthority = authority.toLowerCase();
+    if (collectShareAppIds().some(appId => lowerAuthority.startsWith(appId))) {
+      throw new Error('Share source belongs to this app');
+    }
+    if (readShareAppGroupContainer() !== null) {
+      throw new Error('Content URIs are not accepted on this platform');
+    }
+    return;
+  }
+
+  if (!raw.toLowerCase().startsWith('file://') && !raw.startsWith('/')) {
+    throw new Error('Unsupported share source path');
+  }
+  const canonical = canonicalShareFilePath(raw);
+  if (canonical === null) {
+    throw new Error('Unsupported share source path');
+  }
+  if (isBlockedAndroidAppAlias(canonical)) {
+    throw new Error('Share source targets app-private storage');
+  }
+  if (collectBlockedShareRoots().some(root => isSharePathWithin(canonical, root))) {
+    throw new Error('Share source targets app-private storage');
+  }
+
+  const appGroup = readShareAppGroupContainer();
+  if (appGroup !== null) {
+    if (!isSharePathStrictlyWithin(canonical, appGroup)) {
+      throw new Error('Share source is outside the app group container');
+    }
+    for (const child of BLOCKED_SHARE_APP_GROUP_SUBDIRS) {
+      if (isSharePathWithin(canonical, joinSharePath(appGroup, child))) {
+        throw new Error('Share source targets an app-private app group directory');
+      }
+    }
+  }
+}
+
 async function defaultCopyToCache(args: { from: string; fileName: string }): Promise<string> {
+  assertAllowedShareSource(args.from);
   const safeName = args.fileName.replaceAll(/[/\\]/g, '_') || 'shared-file';
   const destination = new File(Paths.cache, `share-${Crypto.randomUUID()}-${safeName}`);
   await new File(args.from).copy(destination);

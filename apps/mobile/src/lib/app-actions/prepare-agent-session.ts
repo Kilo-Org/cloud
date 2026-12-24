@@ -127,7 +127,8 @@ export type PrepareAgentSessionDeps = {
   /**
    * The auth epoch the caller captured before it started resolving this
    * intent. Omitted, the prepare captures the current epoch itself. A changed
-   * epoch or an active sign-out turns every further step into a silent abort.
+   * epoch or an active sign-out aborts the intent silently while preserving
+   * the operation key and safe-retry row a retry needs to dedupe.
    */
   authEpoch?: number;
 };
@@ -138,9 +139,13 @@ export type PrepareAgentSessionDeps = {
  * toasts its own "could not read pending sessions" and never offers the
  * server's message, while the action path reports a retryable start failure.
  * `aborted` is not a failure at all: the caller's `shouldAbort` predicate
- * cancelled the intent before any request was sent, so there is no rejection
- * to report and `message` is empty — the caller stays silent and keeps the
- * draft. Only a caller that supplied `shouldAbort` can receive it.
+ * cancelled the intent, or the auth epoch changed / sign-out became active
+ * for the intent's account. Any caller can receive it, with or without
+ * supplying `shouldAbort`, and it can arrive after `prepareSession` was
+ * dispatched or even accepted a session; the operation key and safe-retry
+ * row are left intact so a later retry dedupes against the same session.
+ * There is no rejection to report and `message` is empty — the caller stays
+ * silent and keeps the draft.
  *
  * `trialRefusal` says the organization subscription gate refused the create,
  * so a caller whose toast can carry the plan step offers it to the role that
@@ -286,24 +291,11 @@ export async function prepareAgentSession(
     }
 
     // The session exists from here on, so no post-success work may report the
-    // create as failed. Rotate before the cleanup so a cleanup failure cannot
-    // keep the successful key for a retry; the local outbox delete is
-    // best-effort like the invalidation below. A row left behind is harmless:
-    // a relaunch reuses its stored operation key, and the server dedupes that
-    // key to this same session.
-    try {
-      deps.rotateKey();
-      await deps.removeOutboxRow(fingerprint);
-    } catch {
-      // Cosmetic; the caller still signals success.
-    }
-    if (isStale()) {
-      return aborted();
-    }
-
-    // The cloud session already exists, so a post-success invalidation failure
-    // is cosmetic and must not report the create as failed or invite a
-    // duplicate retry.
+    // create as failed. Refresh the caller's caches first, while the intent's
+    // key and safe-retry row are still intact: if the account changes during
+    // the refresh, aborting here leaves the dedupe state for the next attempt.
+    // A post-success invalidation failure is cosmetic and must not report the
+    // create as failed or invite a duplicate retry.
     try {
       await deps.invalidate?.();
     } catch {
@@ -311,6 +303,19 @@ export async function prepareAgentSession(
     }
     if (isStale()) {
       return aborted();
+    }
+
+    // Rotate before the cleanup so a cleanup failure cannot keep the successful
+    // key for a retry; the local outbox delete is best-effort. A row left
+    // behind is harmless: a relaunch reuses its stored operation key, and the
+    // server dedupes that key to this same session. Cleanup runs only after the
+    // last staleness check, so an auth transition during it cannot turn the
+    // succeeded create into an abort whose dedupe state is already erased.
+    try {
+      deps.rotateKey();
+      await deps.removeOutboxRow(fingerprint);
+    } catch {
+      // Cosmetic; the caller still signals success.
     }
     return { ok: true, sessionId: result.kiloSessionId };
   } catch (error) {
@@ -331,9 +336,6 @@ export async function prepareAgentSession(
         await deps.removeOutboxRow(fingerprint);
       } catch {
         // The intent is already over; the rejection changes nothing it reports.
-      }
-      if (isStale()) {
-        return aborted();
       }
     }
     return {

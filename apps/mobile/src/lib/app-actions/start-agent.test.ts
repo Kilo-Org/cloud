@@ -108,6 +108,26 @@ function badRequestError(): Error {
   return Object.assign(new Error('session_creation_failed'), { data: { code: 'BAD_REQUEST' } });
 }
 
+/**
+ * A rejection that starts sign-out while the prepare handles it and clears it
+ * again before the action resumes, mirroring a sign-out that clears without an
+ * epoch change. The prepare observes sign-out active and aborts; the action's
+ * own post-prepare check then observes it cleared.
+ */
+function signOutClearingRejection(error: Error): Promise<never> {
+  setSignOutActive(true);
+  return new Promise((_resolve, reject) => {
+    queueMicrotask(() => {
+      reject(error);
+      // Queue the clear after the prepare's rejection handler has observed
+      // sign-out active.
+      queueMicrotask(() => {
+        setSignOutActive(false);
+      });
+    });
+  });
+}
+
 /** The organization subscription gate's rejection of a create. */
 function trialRefusalError(): Error {
   return Object.assign(new Error(ORGANIZATION_TRIAL_EXPIRED_MESSAGE), {
@@ -581,5 +601,19 @@ describe('startAgent auth fencing', () => {
       retryable: false,
     });
     expect(prepareSessionMutate).not.toHaveBeenCalled();
+  });
+
+  it('maps an aborted prepare to start-cancelled when sign-out clears before the action resumes', async () => {
+    prepareSessionMutate.mockImplementationOnce(() => signOutClearingRejection(badRequestError()));
+
+    await expect(
+      startAgent({ prompt: 'fix the failing build', repository: 'owner/repo' })
+    ).resolves.toMatchObject({
+      ok: false,
+      action: 'StartAgent',
+      code: 'start-cancelled',
+      retryable: false,
+    });
+    expect(removeOutboxRow).not.toHaveBeenCalled();
   });
 });

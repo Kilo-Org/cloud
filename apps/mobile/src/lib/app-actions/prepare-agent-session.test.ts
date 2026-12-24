@@ -288,12 +288,46 @@ describe('prepareAgentSession auth fencing', () => {
     expect(deps.removeOutboxRow).not.toHaveBeenCalled();
   });
 
-  it('returns aborted when sign-out starts during cache invalidation', async () => {
+  it('returns aborted without rotating or cleaning up when sign-out starts during cache invalidation', async () => {
     const deps = createDeps();
     deps.invalidate.mockImplementation(async () => {
       setSignOutActive(true);
     });
 
     await expect(prepareAgentSession(INTENT, deps)).resolves.toEqual(ABORTED);
+    expect(deps.rotateKey).not.toHaveBeenCalled();
+    expect(deps.removeOutboxRow).not.toHaveBeenCalled();
+  });
+
+  it('reports the created session when sign-out starts during post-create cleanup', async () => {
+    const deps = createDeps();
+    deps.removeOutboxRow.mockImplementation(async () => {
+      setSignOutActive(true);
+      return true;
+    });
+
+    await expect(prepareAgentSession(INTENT, deps)).resolves.toEqual({
+      ok: true,
+      sessionId: SESSION_ID,
+    });
+    expect(deps.rotateKey).toHaveBeenCalledOnce();
+    expect(deps.removeOutboxRow).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the terminal rejection when sign-out starts during its cleanup', async () => {
+    const deps = createDeps();
+    prepareSessionMutate.mockRejectedValue(terminalError());
+    deps.removeOutboxRow.mockImplementation(async () => {
+      setSignOutActive(true);
+      return true;
+    });
+
+    await expect(prepareAgentSession(INTENT, deps)).resolves.toMatchObject({
+      ok: false,
+      reason: 'prepare-failed',
+      retryable: false,
+    });
+    expect(deps.rotateKey).toHaveBeenCalledOnce();
+    expect(deps.removeOutboxRow).toHaveBeenCalledOnce();
   });
 });

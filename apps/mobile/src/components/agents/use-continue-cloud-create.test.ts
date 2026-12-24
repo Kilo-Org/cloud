@@ -160,6 +160,26 @@ function badRequestError(): Error {
   return Object.assign(new Error('session_creation_failed'), { data: { code: 'BAD_REQUEST' } });
 }
 
+/**
+ * A rejection that starts sign-out while the prepare handles it and clears it
+ * again before the hook resumes, mirroring a sign-out that clears without an
+ * epoch change. The prepare observes sign-out active and aborts; the hook's
+ * own post-prepare check then observes it cleared.
+ */
+function signOutClearingRejection(error: Error): Promise<never> {
+  setSignOutActive(true);
+  return new Promise((_resolve, reject) => {
+    queueMicrotask(() => {
+      reject(error);
+      // Queue the clear after the prepare's rejection handler has observed
+      // sign-out active.
+      queueMicrotask(() => {
+        setSignOutActive(false);
+      });
+    });
+  });
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   setSignOutActive(false);
@@ -391,6 +411,19 @@ describe('useContinueCloudCreate', () => {
       setSignOutActive(true);
       throw badRequestError();
     });
+    const run = mountContinue('org-1');
+
+    await act(async () => {
+      await expect(run(SOURCE_SESSION, DEST, 'code')).resolves.toBeUndefined();
+    });
+
+    expect(operationKeyMock.rotateKey).not.toHaveBeenCalled();
+    expect(outboxMock.remove).not.toHaveBeenCalled();
+    expect(routerReplace).not.toHaveBeenCalled();
+  });
+
+  it('stays silent when an aborted clone resumes after sign-out clears', async () => {
+    prepareSessionMutate.mockImplementationOnce(() => signOutClearingRejection(badRequestError()));
     const run = mountContinue('org-1');
 
     await act(async () => {

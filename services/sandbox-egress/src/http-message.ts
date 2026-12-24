@@ -64,6 +64,8 @@ export function closeAfterResponseWithUnreadBody(
   };
 
   let drained = 0;
+  let drainExceeded = false;
+  let responseFinished = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let cleanedUp = false;
 
@@ -89,39 +91,52 @@ export function closeAfterResponseWithUnreadBody(
     if (!socket.destroyed) socket.destroy();
   };
 
-  const onPeerEnd = () => {
+  const destroyWhenFlushed = () => {
     if (socket.writableFinished) {
       forceDestroy();
     } else {
       socket.once('finish', forceDestroy);
-      if (response.writableFinished && !socket.writableEnded) socket.end();
+      if (!socket.writableEnded && !socket.destroyed) socket.end();
     }
+  };
+
+  const onPeerEnd = () => {
+    if (!responseFinished) return;
+    destroyWhenFlushed();
   };
 
   const onData = (chunk: Buffer | string) => {
     drained += Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(chunk);
-    if (drained > UNREAD_SOCKET_MAX_DRAIN_BYTES) forceDestroy();
+    if (drained > UNREAD_SOCKET_MAX_DRAIN_BYTES) {
+      drainExceeded = true;
+      if (responseFinished) {
+        destroyWhenFlushed();
+      } else {
+        // Stop draining unread upload bytes without tearing down the socket while the response is
+        // still streaming to the client.
+        socket.pause();
+      }
+    }
   };
 
   const onResponseFinish = () => {
     if (cleanedUp || socket.destroyed) return;
+    responseFinished = true;
     armTimer();
-    if (socket.readableEnded) {
-      onPeerEnd();
-      if (!socket.writableEnded && !socket.destroyed) socket.end();
+    if (socket.readableEnded || drainExceeded) {
+      destroyWhenFlushed();
       return;
     }
     if (!socket.writableEnded) socket.end();
     socket.resume();
   };
 
-  // Start bounded unread-body draining and grace timeout immediately so a large early response
-  // cannot deadlock behind a backpressured client upload before `response` emits `finish`.
+  // Drain bounded unread upload bytes while the response streams so backpressured clients do not
+  // deadlock, but defer socket teardown and the 2 s post-finish grace timer until `response` ends.
   socket.once('close', cleanup);
   socket.on('data', onData);
   socket.once('end', onPeerEnd);
   response.once('finish', onResponseFinish);
-  armTimer();
   socket.resume();
 }
 

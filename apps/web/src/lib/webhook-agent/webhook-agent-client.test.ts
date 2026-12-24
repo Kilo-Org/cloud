@@ -355,6 +355,75 @@ describe('webhook agent client environment forwarding', () => {
   });
 });
 
+describe('trigger configuration response validation', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('omits config when an update response has no data payload', async () => {
+    jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValue(new Response(JSON.stringify({ success: true }), { status: 200 }));
+
+    await expect(
+      updateWorkerTrigger('user-1', undefined, 'trigger', { isActive: false })
+    ).resolves.toEqual({ success: true });
+  });
+
+  it('omits config when a create response carries a null config', async () => {
+    jest.spyOn(global, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          success: true,
+          data: { triggerId: 'trigger', inboundUrl: 'https://inbound', config: null },
+        }),
+        { status: 201 }
+      )
+    );
+
+    await expect(
+      createWorkerTrigger('user-1', undefined, 'trigger', { promptTemplate: 'Run task' })
+    ).resolves.toEqual({ success: true, inboundUrl: 'https://inbound' });
+  });
+
+  it('rejects an empty get payload as an invalid trigger configuration', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValue(
+        new Response(JSON.stringify({ success: true, data: null }), { status: 200 })
+      );
+
+    await expect(getWorkerTrigger('user-1', undefined, 'trigger')).resolves.toEqual({
+      found: 'error',
+      error: 'Invalid trigger configuration response',
+      status: 502,
+    });
+  });
+
+  it('cancels a trigger lookup when the caller signal aborts', async () => {
+    const controller = new AbortController();
+    const started = Promise.withResolvers<void>();
+    let requestSignal: AbortSignal | undefined;
+    jest.spyOn(global, 'fetch').mockImplementation((_url, init) => {
+      requestSignal = init?.signal ?? undefined;
+      started.resolve();
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+      });
+    });
+
+    const lookup = getWorkerTrigger('user-1', undefined, 'trigger', {
+      signal: controller.signal,
+    });
+    await started.promise;
+    controller.abort(new Error('admission deadline exceeded'));
+
+    await expect(lookup).rejects.toThrow('admission deadline exceeded');
+    expect(requestSignal?.aborted).toBe(true);
+  });
+});
+
 describe('scheduled trigger invocation', () => {
   afterEach(() => {
     jest.restoreAllMocks();
@@ -543,9 +612,27 @@ describe('webhook agent client credential in Vercel production', () => {
     process.env.INTERNAL_API_SECRET = 'test-secret';
     const { getWorkerTrigger: get } = await import('./webhook-agent-client');
     const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(
-      new Response(JSON.stringify({ success: true, data: { triggerId: 'trigger-1' } }), {
-        status: 200,
-      })
+      new Response(
+        JSON.stringify({
+          success: true,
+          data: {
+            triggerId: 'trigger-1',
+            namespace: 'org/org-id',
+            userId: null,
+            orgId: 'org-id',
+            createdAt: '2026-01-01T00:00:00.000Z',
+            isActive: true,
+            targetType: 'cloud_agent',
+            githubRepo: 'owner/repo',
+            mode: 'code',
+            model: 'model',
+            promptTemplate: 'Run task',
+            webhookAuthConfigured: false,
+            activationMode: 'webhook',
+          },
+        }),
+        { status: 200 }
+      )
     );
 
     await expect(get(undefined, 'org-id', 'trigger-1')).resolves.toMatchObject({ found: true });

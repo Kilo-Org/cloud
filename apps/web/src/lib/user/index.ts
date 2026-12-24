@@ -83,6 +83,7 @@ import { lockGitHubIdentityWrites } from '@kilocode/db/github-identity';
 import {
   deleteBotIdentityLinkPurge,
   enqueueBotIdentityLinkPurge,
+  enqueueWebhookTriggerErasure,
 } from '@kilocode/db/external-side-effect-outbox';
 import {
   insertWorkGrantRetirements,
@@ -238,6 +239,10 @@ import {
   web_session_signout_attempts,
 } from '@kilocode/db/schema';
 import { lockAccountErasure } from '@/lib/user/account-erasure-lock';
+import {
+  flushWebhookTriggerErasureForUser,
+  WEBHOOK_TRIGGER_ERASURE_CLEANUP_BUDGET_MS,
+} from '@/lib/user/webhook-trigger-erasure';
 import { eq, and, inArray, isNotNull, isNull, sql, or, ne, notExists } from 'drizzle-orm';
 import { allow_fake_login, IS_DEVELOPMENT } from '@kilocode/web-shared/lib/constants';
 import {
@@ -2748,7 +2753,43 @@ export async function anonymizeCloudUserData(
   await tx.delete(byoc_connections).where(eq(byoc_connections.user_id, userId));
 
   // cloud_agent_webhook_triggers has RESTRICT FK on agent_environment_profiles,
-  // so delete triggers before profiles
+  // so delete triggers before profiles. Capture the worker cleanup durably in
+  // this transaction: a rejected or rolled-back erasure leaves worker storage
+  // untouched, and a post-commit purge failure is retried from the outbox.
+  const personalWebhookTriggers = await tx
+    .select({ triggerId: cloud_agent_webhook_triggers.trigger_id })
+    .from(cloud_agent_webhook_triggers)
+    .where(eq(cloud_agent_webhook_triggers.user_id, userId));
+  const organizationWebhookTriggers = await tx
+    .select({
+      triggerId: cloud_agent_webhook_triggers.trigger_id,
+      organizationId: cloud_agent_webhook_triggers.organization_id,
+    })
+    .from(cloud_agent_webhook_triggers)
+    .where(
+      and(
+        isNotNull(cloud_agent_webhook_triggers.organization_id),
+        inArray(
+          cloud_agent_webhook_triggers.profile_id,
+          tx
+            .select({ id: agent_environment_profiles.id })
+            .from(agent_environment_profiles)
+            .where(eq(agent_environment_profiles.owned_by_user_id, userId))
+        )
+      )
+    );
+  const organizationTriggerErasures = organizationWebhookTriggers.flatMap(trigger =>
+    trigger.organizationId === null
+      ? []
+      : [{ triggerId: trigger.triggerId, organizationId: trigger.organizationId }]
+  );
+  if (personalWebhookTriggers.length > 0 || organizationTriggerErasures.length > 0) {
+    await enqueueWebhookTriggerErasure(tx, {
+      userId,
+      personalTriggerIds: personalWebhookTriggers.map(trigger => trigger.triggerId),
+      organizationTriggers: organizationTriggerErasures,
+    });
+  }
   await tx
     .delete(cloud_agent_webhook_triggers)
     .where(eq(cloud_agent_webhook_triggers.user_id, userId));
@@ -3616,6 +3657,18 @@ async function purgeDeletedUserBotLinks(userId: string): Promise<void> {
   }
 }
 
+async function flushWebhookTriggersAfterErasure(userId: string): Promise<void> {
+  try {
+    await flushWebhookTriggerErasureForUser(userId, {
+      deadlineMs: Date.now() + WEBHOOK_TRIGGER_ERASURE_CLEANUP_BUDGET_MS,
+    });
+  } catch (error) {
+    console.warn('Webhook trigger erasure deferred', {
+      errorName: error instanceof Error ? error.name : 'Unknown',
+    });
+  }
+}
+
 export async function softDeleteUser(userId: string) {
   const user = await findUserById(userId);
   if (!user) return;
@@ -3663,6 +3716,7 @@ export async function softDeleteUser(userId: string) {
     evictBotInferenceTokens({ subject: userId });
     await releaseErasedDeviceSessions(userId, erasedDeviceSessionIds);
     await purgeDeletedUserBotLinks(userId);
+    await flushWebhookTriggersAfterErasure(userId);
     return;
   }
 
@@ -3677,6 +3731,7 @@ export async function softDeleteUser(userId: string) {
   evictBotInferenceTokens({ subject: userId });
   await releaseErasedDeviceSessions(userId, erasedDeviceSessionIds);
   await purgeDeletedUserBotLinks(userId);
+  await flushWebhookTriggersAfterErasure(userId);
 }
 
 // We always stytch approve users who accept organization invites

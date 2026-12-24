@@ -311,7 +311,25 @@ const EDGES: Edge[] = [
     url: `${URLS.WEBHOOK_AGENT_URL}/api/triggers/org/${OWNER.organizationId}/trigger-1`,
     legacyHeader: 'x-internal-api-key',
     target: WEBHOOK_TARGET,
-    answer: () => Response.json({ success: true, data: { triggerId: 'trigger-1' } }),
+    answer: () =>
+      Response.json({
+        success: true,
+        data: {
+          triggerId: 'trigger-1',
+          namespace: `org/${OWNER.organizationId}`,
+          userId: null,
+          orgId: OWNER.organizationId,
+          createdAt: '2026-01-01T00:00:00.000Z',
+          isActive: true,
+          targetType: 'cloud_agent',
+          githubRepo: 'owner/repo',
+          mode: null,
+          model: null,
+          promptTemplate: 'Run task',
+          webhookAuthConfigured: false,
+          activationMode: 'webhook',
+        },
+      }),
     load: async () => {
       const { getWorkerTrigger } = await import('@/lib/webhook-agent/webhook-agent-client');
       return () => getWorkerTrigger(undefined, OWNER.organizationId, 'trigger-1');
@@ -627,6 +645,23 @@ describe.each(EDGES)('$name', edge => {
       expect(mockFetch).not.toHaveBeenCalled();
     });
   }
+});
+
+test('webhook-agent-ingest trigger read parses the worker trigger configuration', async () => {
+  const edge = EDGES.find(candidate => candidate.name === 'webhook-agent-ingest trigger read');
+  if (edge === undefined) throw new Error('webhook-agent-ingest trigger read edge missing');
+  mockFetch.mockImplementation(async () => edge.answer());
+  const call = await load(edge);
+
+  await expect(call()).resolves.toMatchObject({
+    found: true,
+    config: {
+      triggerId: 'trigger-1',
+      namespace: `org/${OWNER.organizationId}`,
+      orgId: OWNER.organizationId,
+    },
+  });
+  expect(consoleError).not.toHaveBeenCalled();
 });
 
 describe.each(EDGES.filter(edge => edge.variable === 'security sync sender'))(

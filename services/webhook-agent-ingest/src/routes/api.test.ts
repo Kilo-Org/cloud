@@ -576,6 +576,41 @@ describe('trigger environment selection routes', () => {
   });
 });
 
+describe('trigger configuration response enrichment', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it.each(['POST', 'PUT'] as const)(
+    'keeps a successful %s when reading the response config fails',
+    async method => {
+      const harness = createRouteHarness(method === 'POST' ? null : existingConfig('cloud_agent'));
+      harness.getConfigForResponse.mockRejectedValueOnce(new Error('rpc unavailable'));
+      const payload =
+        method === 'POST'
+          ? {
+              githubRepo: 'owner/repo',
+              mode: 'code',
+              model: 'openai/gpt-4.1',
+              promptTemplate: 'Process {{body}}',
+            }
+          : { promptTemplate: 'Changed' };
+
+      const response = await requestTrigger(harness.env, method, payload);
+
+      expect(response.status).toBe(method === 'POST' ? 201 : 200);
+      const body = (await response.json()) as {
+        success: boolean;
+        data?: { config?: unknown };
+      };
+      expect(body.success).toBe(true);
+      expect(body.data?.config).toBeUndefined();
+      if (method === 'POST') expect(harness.configure).toHaveBeenCalledOnce();
+      else expect(harness.updateConfig).toHaveBeenCalledOnce();
+    }
+  );
+});
+
 describe('scheduled trigger invocation routes', () => {
   it('uses the decoded OAuth namespace and invokes without accepting configuration', async () => {
     const oauthUserId = 'oauth/google:100000000000000000003';
@@ -713,12 +748,12 @@ describe('request routes for paused triggers', () => {
     );
 
     expect(response.status).toBe(200);
-    expect(exists).toHaveBeenCalledOnce();
+    expect(exists).not.toHaveBeenCalled();
     expect(isActive).not.toHaveBeenCalled();
     expect(deleteTrigger).toHaveBeenCalledOnce();
   });
 
-  it('still returns 404 for missing triggers without reading requests', async () => {
+  it('always wipes Durable Object storage on delete even when the config is absent', async () => {
     const { deleteTrigger, env, getRequest, listRequests } = createRouteHarness(null);
 
     const listResponse = await apiRequest(requestsPath, {}, env);
@@ -733,10 +768,10 @@ describe('request routes for paused triggers', () => {
 
     expect(listResponse.status).toBe(404);
     expect(getResponse.status).toBe(404);
-    expect(deleteResponse.status).toBe(404);
+    expect(deleteResponse.status).toBe(200);
     expect(listRequests).not.toHaveBeenCalled();
     expect(getRequest).not.toHaveBeenCalled();
-    expect(deleteTrigger).not.toHaveBeenCalled();
+    expect(deleteTrigger).toHaveBeenCalledOnce();
   });
 });
 

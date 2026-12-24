@@ -209,7 +209,8 @@ export async function readManifestWorkspacesForSessions(
           ])
         )
       )
-    );
+    )
+    .orderBy(asc(cloud_agent_worktrees.worktree_id));
 
   return rows.map(row => ({
     worktreeId: row.worktreeId,

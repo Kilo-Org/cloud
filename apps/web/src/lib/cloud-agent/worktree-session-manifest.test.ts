@@ -33,6 +33,7 @@ describe('readManifestWorkspacesForSessions', () => {
   it('probes the manifest index and projects only placement fields', async () => {
     let selected: Record<string, unknown> | undefined;
     let predicate: SQL | undefined;
+    let ordering: SQL | undefined;
     const manifest = [
       {
         sessionId: SESSION_ID,
@@ -45,16 +46,21 @@ describe('readManifestWorkspacesForSessions', () => {
         selected = fields;
         return {
           from: () => ({
-            where: async (where: SQL) => {
+            where: (where: SQL) => {
               predicate = where;
-              return [
-                {
-                  worktreeId: 'worktree_11111111-1111-4111-8111-111111111111',
-                  gitUrl: GIT_URL,
-                  gitBranch: GIT_BRANCH,
-                  sessionManifest: manifest,
+              return {
+                orderBy: async (by: SQL) => {
+                  ordering = by;
+                  return [
+                    {
+                      worktreeId: 'worktree_11111111-1111-4111-8111-111111111111',
+                      gitUrl: GIT_URL,
+                      gitBranch: GIT_BRANCH,
+                      sessionManifest: manifest,
+                    },
+                  ];
                 },
-              ];
+              };
             },
           }),
         };
@@ -86,6 +92,10 @@ describe('readManifestWorkspacesForSessions', () => {
     expect(query.params).toContain(JSON.stringify([{ cloudAgentSessionId: SESSION_ID }]));
     expect(query.params).toContain(JSON.stringify([{ sessionId: CLOUD_SESSION_ID }]));
     expect(query.params).toContain(JSON.stringify([{ cloudAgentSessionId: CLOUD_SESSION_ID }]));
+    if (ordering === undefined) throw new Error('expected a deterministic manifest ordering');
+    expect(new PgDialect().sqlToQuery(ordering).sql).toContain(
+      '"cloud_agent_worktrees"."worktree_id" asc'
+    );
     expect(rows).toEqual([
       {
         worktreeId: 'worktree_11111111-1111-4111-8111-111111111111',

@@ -1627,6 +1627,22 @@ describe('secret-crud serve flow', () => {
     amr: ['passkey'],
   });
 
+  /** Staff identity whose decision binding authorizes one exact blind write. */
+  async function executeWriteStaff(
+    sub: string,
+    requestId: string,
+    value: string
+  ): Promise<StaffIdentity> {
+    return {
+      ...staff(sub),
+      decisionBinding: {
+        action: SECRET_CRUD_EXECUTE_WRITE_ACTION,
+        request_id: requestId,
+        value_sha256: await sha256Hex(value),
+      },
+    };
+  }
+
   // The ledger is shared across this file; clearing it per test keeps the DO's
   // per-requester active-request cap from counting another test's leftovers.
   beforeEach(async () => {
@@ -1905,7 +1921,7 @@ describe('secret-crud serve flow', () => {
           value: 'shared-value',
           acknowledgeDuplicateOfShared: false,
         },
-        staff('requester-serve'),
+        await executeWriteStaff('requester-serve', requestId, 'shared-value'),
         d
       )
     ).resolves.toMatchObject({ status: 'refused', reason: 'duplicate_of_shared' });
@@ -1948,7 +1964,7 @@ describe('secret-crud serve flow', () => {
         value: 'brand-new-value',
         acknowledgeDuplicateOfShared: false,
       },
-      staff('requester-serve'),
+      await executeWriteStaff('requester-serve', requestId2, 'brand-new-value'),
       d
     );
     if (written.status !== 'ok') throw new Error(`write failed: ${JSON.stringify(written)}`);
@@ -1968,7 +1984,7 @@ describe('secret-crud serve flow', () => {
           value: 'again',
           acknowledgeDuplicateOfShared: false,
         },
-        staff('requester-serve'),
+        await executeWriteStaff('requester-serve', requestId2, 'again'),
         d
       )
     ).resolves.toEqual({ status: 'refused', reason: 'request_not_awaiting_write' });
@@ -2005,7 +2021,7 @@ describe('secret-crud serve flow', () => {
         value: 'direct-blind-value',
         acknowledgeDuplicateOfShared: false,
       },
-      staff('requester-serve'),
+      await executeWriteStaff('requester-serve', requestId, 'direct-blind-value'),
       d
     );
     if (written.status !== 'ok') throw new Error(`direct write failed: ${JSON.stringify(written)}`);
@@ -2058,14 +2074,11 @@ describe('secret-crud serve flow', () => {
     const requestIdB = submittedB.request.id;
     await approveVia(d, 'admin-1', requestIdB);
 
-    const boundStaff: StaffIdentity = {
-      ...staff('requester-serve'),
-      decisionBinding: {
-        action: SECRET_CRUD_EXECUTE_WRITE_ACTION,
-        request_id: requestIdA,
-        value_sha256: await sha256Hex('approved-secret-value'),
-      },
-    };
+    const boundStaff = await executeWriteStaff(
+      'requester-serve',
+      requestIdA,
+      'approved-secret-value'
+    );
 
     // Replaying the bound token with a different secret value refuses with 403 before claiming.
     const wrongValue = await serveSecretCrud(
@@ -2108,32 +2121,26 @@ describe('secret-crud serve flow', () => {
     expect(secretCrudResultHttpStatus(wrongRoute)).toBe(403);
 
     // Because mismatches failed pre-claim, presenting the matching value and request still succeeds.
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    try {
-      const written = await serveSecretCrud(
-        STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
-        {
-          requestId: requestIdA,
-          value: 'approved-secret-value',
-          acknowledgeDuplicateOfShared: false,
-        },
-        boundStaff,
-        d
-      );
-      if (written.status !== 'ok') {
-        throw new Error(`bound write failed: ${JSON.stringify(written)}`);
-      }
-      expect(written.request?.status).toBe('executed');
-      expect(
-        entries.some(e => e.name === 'APP_SECRET' && e.value === 'approved-secret-value')
-      ).toBe(true);
-      expect(warn).not.toHaveBeenCalled();
-    } finally {
-      warn.mockRestore();
+    const written = await serveSecretCrud(
+      STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
+      {
+        requestId: requestIdA,
+        value: 'approved-secret-value',
+        acknowledgeDuplicateOfShared: false,
+      },
+      boundStaff,
+      d
+    );
+    if (written.status !== 'ok') {
+      throw new Error(`bound write failed: ${JSON.stringify(written)}`);
     }
+    expect(written.request?.status).toBe('executed');
+    expect(entries.some(e => e.name === 'APP_SECRET' && e.value === 'approved-secret-value')).toBe(
+      true
+    );
   });
 
-  it('dual-accepts an unbound blind-write staff token during rollout and warns without logging the secret value', async () => {
+  it('refuses an unbound blind-write staff token without burning the approval slot', async () => {
     const entries: CrudEntry[] = [entry('/shared', 'SHARED_KEY', 'shared-value')];
     const d = deps(entries);
     const submitted = await serveSecretCrud(
@@ -2156,35 +2163,33 @@ describe('secret-crud serve flow', () => {
     await approveVia(d, 'admin-1', requestId);
 
     const secretValue = 'rollout-unbound-secret-value';
-    const digest = await sha256Hex(secretValue);
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    try {
-      const written = await serveSecretCrud(
-        STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
-        {
-          requestId,
-          value: secretValue,
-          acknowledgeDuplicateOfShared: false,
-        },
-        staff('requester-serve'),
-        d
-      );
-      if (written.status !== 'ok') {
-        throw new Error(`unbound write failed: ${JSON.stringify(written)}`);
-      }
-      expect(written.request?.status).toBe('executed');
-      expect(warn).toHaveBeenCalledTimes(1);
-      const logged = String(warn.mock.calls[0]?.[0] ?? '');
-      expect(JSON.parse(logged)).toMatchObject({
-        event: 'sts.secret_crud.execute_write.unbound_staff_token',
+    const refusedUnbound = await serveSecretCrud(
+      STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
+      {
         requestId,
-        staffSub: 'requester-serve',
-      });
-      expect(logged).not.toContain(secretValue);
-      expect(logged).not.toContain(digest);
-    } finally {
-      warn.mockRestore();
+        value: secretValue,
+        acknowledgeDuplicateOfShared: false,
+      },
+      staff('requester-serve'),
+      d
+    );
+    expect(refusedUnbound).toEqual({ status: 'refused', reason: 'decision_binding_mismatch' });
+
+    // Approval remains intact and succeeds once a properly bound token is presented.
+    const written = await serveSecretCrud(
+      STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
+      {
+        requestId,
+        value: secretValue,
+        acknowledgeDuplicateOfShared: false,
+      },
+      await executeWriteStaff('requester-serve', requestId, secretValue),
+      d
+    );
+    if (written.status !== 'ok') {
+      throw new Error(`bound write after unbound refusal failed: ${JSON.stringify(written)}`);
     }
+    expect(written.request?.status).toBe('executed');
   });
 
   it('refuses a direct blind write from anyone but the requester without burning the approval', async () => {
@@ -2216,7 +2221,7 @@ describe('secret-crud serve flow', () => {
           value: 'requester-value',
           acknowledgeDuplicateOfShared: false,
         },
-        staff('requester-delete'),
+        await executeWriteStaff('requester-delete', requestId, 'requester-value'),
         d
       )
     ).resolves.toEqual({ status: 'refused', reason: 'not_requester' });
@@ -2228,7 +2233,7 @@ describe('secret-crud serve flow', () => {
         value: 'requester-value',
         acknowledgeDuplicateOfShared: false,
       },
-      staff('requester-serve'),
+      await executeWriteStaff('requester-serve', requestId, 'requester-value'),
       d
     );
     if (written.status !== 'ok') throw new Error(`retry write failed: ${JSON.stringify(written)}`);
@@ -2273,7 +2278,7 @@ describe('secret-crud serve flow', () => {
         value: 'first-direct-value',
         acknowledgeDuplicateOfShared: false,
       },
-      staff('requester-serve'),
+      await executeWriteStaff('requester-serve', requestId, 'first-direct-value'),
       d
     );
     if (first.status !== 'ok')
@@ -2286,7 +2291,7 @@ describe('secret-crud serve flow', () => {
           value: 'second-direct-value',
           acknowledgeDuplicateOfShared: false,
         },
-        staff('requester-serve'),
+        await executeWriteStaff('requester-serve', requestId, 'second-direct-value'),
         d
       )
     ).resolves.toEqual({ status: 'refused', reason: 'request_not_awaiting_write' });
@@ -2323,7 +2328,7 @@ describe('secret-crud serve flow', () => {
           value: 'literal-${SHARED_KEY}',
           acknowledgeDuplicateOfShared: false,
         },
-        staff('requester-serve'),
+        await executeWriteStaff('requester-serve', requestId, 'literal-${SHARED_KEY}'),
         d
       )
     ).resolves.toEqual({ status: 'refused', reason: 'reference_not_allowed' });
@@ -2342,7 +2347,7 @@ describe('secret-crud serve flow', () => {
         value: 'literal-after-refusal',
         acknowledgeDuplicateOfShared: false,
       },
-      staff('requester-serve'),
+      await executeWriteStaff('requester-serve', requestId, 'literal-after-refusal'),
       d
     );
     if (written.status !== 'ok')
@@ -2394,7 +2399,7 @@ describe('secret-crud serve flow', () => {
         value: 'new-value',
         acknowledgeDuplicateOfShared: false,
       },
-      staff('requester-serve'),
+      await executeWriteStaff('requester-serve', requestId, 'new-value'),
       d
     );
     // The re-read proves the commit, so the caller still gets the token's success.
@@ -2469,7 +2474,7 @@ describe('secret-crud serve flow', () => {
         value: 'new-value',
         acknowledgeDuplicateOfShared: false,
       },
-      staff('requester-serve'),
+      await executeWriteStaff('requester-serve', requestId, 'new-value'),
       d
     );
     if (written.status !== 'ok') throw new Error('expected ok after the settlement retry');
@@ -2528,7 +2533,7 @@ describe('secret-crud serve flow', () => {
         value: 'new-value',
         acknowledgeDuplicateOfShared: false,
       },
-      staff('requester-serve'),
+      await executeWriteStaff('requester-serve', requestId, 'new-value'),
       d
     );
     if (written.status !== 'ok') throw new Error('expected ok after the fresh-stub settlement');
@@ -4521,7 +4526,7 @@ describe('secret-crud serve flow', () => {
           value: 'shared-value',
           acknowledgeDuplicateOfShared: false,
         },
-        staff('requester-serve'),
+        await executeWriteStaff('requester-serve', requestId, 'shared-value'),
         d
       )
     ).resolves.toEqual({ status: 'refused', reason: 'slot_invalid' });
@@ -5624,7 +5629,7 @@ describe('secret-crud serve flow', () => {
           value: 'shared-value',
           acknowledgeDuplicateOfShared: false,
         },
-        requester,
+        await executeWriteStaff('requester-serve', requestId, 'shared-value'),
         d
       )
     ).resolves.toEqual({ status: 'refused', reason: 'not_staff' });
@@ -5882,7 +5887,7 @@ describe('secret-crud serve flow', () => {
           value: 'new-value',
           acknowledgeDuplicateOfShared: false,
         },
-        staff('requester-serve'),
+        await executeWriteStaff('requester-serve', requestId, 'new-value'),
         d
       );
       SecretCrudDO.policyIndexOverride = policiesIndex;
@@ -6091,7 +6096,7 @@ describe('secret-crud serve flow', () => {
             value: 'new-value',
             acknowledgeDuplicateOfShared: false,
           },
-          requester,
+          await executeWriteStaff('requester-serve', requestId, 'new-value'),
           d
         )
       ).resolves.toEqual(
@@ -6369,10 +6374,20 @@ describe('secret-crud serve flow', () => {
       acknowledgeDuplicateOfShared: false,
     };
     await expect(
-      serveSecretCrud(STS_SECRET_CRUD_EXECUTE_WRITE_PATH, body, staff('removed-staff'), d)
+      serveSecretCrud(
+        STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
+        body,
+        await executeWriteStaff('removed-staff', requestId, body.value),
+        d
+      )
     ).resolves.toEqual({ status: 'refused', reason: 'not_staff' });
     await expect(
-      serveSecretCrud(STS_SECRET_CRUD_EXECUTE_WRITE_PATH, body, staff('requester-delete'), d)
+      serveSecretCrud(
+        STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
+        body,
+        await executeWriteStaff('requester-delete', requestId, body.value),
+        d
+      )
     ).resolves.toEqual({ status: 'refused', reason: 'operation_mismatch' });
   });
 
@@ -6746,7 +6761,7 @@ secrets: [AUDIT_MAIN_KEY, AUDIT_REJECT_KEY, AUDIT_SELF_KEY]
         value: secretValue,
         acknowledgeDuplicateOfShared: false,
       },
-      staff('requester-serve'),
+      await executeWriteStaff('requester-serve', requestId, secretValue),
       d
     );
     expect(written.status).toBe('ok');

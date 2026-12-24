@@ -1,27 +1,18 @@
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getSecurityAgentRepositorySyncState } from '@kilocode/db';
 import { security_findings, agent_configs } from '@kilocode/db/schema';
-import {
-  eq,
-  and,
-  desc,
-  count,
-  sql,
-  max,
-  or,
-  inArray,
-  getTableColumns,
-  type SQL,
-} from 'drizzle-orm';
+import { eq, and, desc, count, sql, max, inArray, getTableColumns, type SQL } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
 import type { SecurityFinding } from '@kilocode/db/schema';
 import type {
+  SECURITY_FINDING_STATUSES,
   SecurityFindingSortBy,
   SecurityOutcomeFilter,
 } from '@kilocode/app-shared/security-agent';
 import {
   SecurityAuditLogAction,
   SecurityFindingAuditSourceContext,
+  type TriageSuggestedAction,
 } from '@kilocode/db/schema-types';
 import { getSecuritySeverityRankSql } from '@kilocode/worker-utils/security-severity-sql';
 import {
@@ -32,16 +23,17 @@ import {
   toSecurityFindingAuditOwner,
   type SecurityFindingAuditHumanActor,
 } from '@kilocode/worker-utils/security-finding-audit';
-import type {
-  DependabotAlertRaw,
-  SecurityReviewOwner,
+import {
+  SecurityFindingAnalysisStatus,
   SecurityFindingStatus,
   SecuritySeverity,
-  ParsedSecurityFinding,
+  type DependabotAlertRaw,
+  type SecurityReviewOwner,
+  type ParsedSecurityFinding,
 } from '../core/types';
 import type { Owner } from '@/lib/owner';
 
-type SecurityFindingStatusFilter = SecurityFindingStatus | 'closed';
+type SecurityFindingStatusFilter = (typeof SECURITY_FINDING_STATUSES)[number];
 
 function toOwner(owner: SecurityReviewOwner): Owner {
   if ('organizationId' in owner && owner.organizationId) {
@@ -59,10 +51,85 @@ function ownerFindingPredicate(owner: Owner): SQL {
     : eq(security_findings.owned_by_user_id, owner.id);
 }
 
-function findingStatusPredicate(status: SecurityFindingStatusFilter): SQL {
-  return status === 'closed'
-    ? sql`${security_findings.status} IN ('fixed', 'ignored')`
-    : eq(security_findings.status, status);
+export function buildFindingStatusPredicate(status: SecurityFindingStatusFilter): SQL {
+  switch (status) {
+    case SecurityFindingStatus.OPEN:
+    case SecurityFindingStatus.FIXED:
+    case SecurityFindingStatus.IGNORED:
+      return eq(security_findings.status, status);
+    case 'closed':
+      return sql`${security_findings.status} IN (${SecurityFindingStatus.FIXED}, ${SecurityFindingStatus.IGNORED})`;
+    default: {
+      const exhaustive: never = status;
+      throw new Error(`Unrecognized security finding status filter: ${String(exhaustive)}`);
+    }
+  }
+}
+
+function triageSuggestedActionPredicate(action: TriageSuggestedAction): SQL {
+  return sql`(${security_findings.analysis}->'triage'->>'suggestedAction') = ${action}`;
+}
+
+function unknownSandboxPredicate(): SQL {
+  return sql`((${security_findings.analysis}->'sandboxAnalysis'->>'isExploitable') IS NULL OR (${security_findings.analysis}->'sandboxAnalysis'->>'isExploitable') = 'unknown')`;
+}
+
+type NonAllOutcomeFilter = Exclude<SecurityOutcomeFilter, 'all'>;
+
+const OUTCOME_FILTER_PREDICATES: Record<NonAllOutcomeFilter, () => SQL[]> = {
+  not_analyzed: () => [sql`${security_findings.analysis_status} IS NULL`],
+  analyzing: () => [
+    inArray(security_findings.analysis_status, [
+      SecurityFindingAnalysisStatus.PENDING,
+      SecurityFindingAnalysisStatus.RUNNING,
+    ]),
+  ],
+  failed: () => [eq(security_findings.analysis_status, SecurityFindingAnalysisStatus.FAILED)],
+  exploitable: () => [
+    eq(security_findings.status, SecurityFindingStatus.OPEN),
+    eq(security_findings.analysis_status, SecurityFindingAnalysisStatus.COMPLETED),
+    sql`(${security_findings.analysis}->'sandboxAnalysis'->>'isExploitable') = 'true'`,
+  ],
+  not_exploitable: () => [
+    eq(security_findings.status, SecurityFindingStatus.OPEN),
+    eq(security_findings.analysis_status, SecurityFindingAnalysisStatus.COMPLETED),
+    sql`(${security_findings.analysis}->'sandboxAnalysis'->>'isExploitable') = 'false'`,
+  ],
+  safe_to_dismiss: () => [
+    eq(security_findings.status, SecurityFindingStatus.OPEN),
+    eq(security_findings.analysis_status, SecurityFindingAnalysisStatus.COMPLETED),
+    triageSuggestedActionPredicate('dismiss'),
+    // Exclude findings where sandbox has a definitive result, since
+    // getOutcome() gives sandbox priority over triage. Without this a
+    // finding triaged as "dismiss" but sandbox-confirmed as exploitable
+    // would appear under "Safe to Dismiss" yet display as "Exploitable".
+    unknownSandboxPredicate(),
+  ],
+  needs_review: () => [
+    eq(security_findings.status, SecurityFindingStatus.OPEN),
+    eq(security_findings.analysis_status, SecurityFindingAnalysisStatus.COMPLETED),
+    triageSuggestedActionPredicate('manual_review'),
+    // Same as safe_to_dismiss: exclude findings where sandbox overrides triage.
+    unknownSandboxPredicate(),
+  ],
+  triage_complete: () => [
+    // Triage done but no sandbox analysis yet; matches TriageSuggestedActionSchema = 'analyze_codebase'.
+    // Coupled with OutcomeFilterSchema and getOutcome() in SecurityFindingRow.tsx.
+    eq(security_findings.status, SecurityFindingStatus.OPEN),
+    eq(security_findings.analysis_status, SecurityFindingAnalysisStatus.COMPLETED),
+    unknownSandboxPredicate(),
+    triageSuggestedActionPredicate('analyze_codebase'),
+  ],
+  fixed: () => [eq(security_findings.status, SecurityFindingStatus.FIXED)],
+  dismissed: () => [eq(security_findings.status, SecurityFindingStatus.IGNORED)],
+};
+
+export function buildOutcomeFilterPredicates(outcomeFilter: NonAllOutcomeFilter): SQL[] {
+  const buildPredicates = OUTCOME_FILTER_PREDICATES[outcomeFilter] as (() => SQL[]) | undefined;
+  if (!buildPredicates) {
+    throw new Error(`Unrecognized outcome filter: ${String(outcomeFilter)}`);
+  }
+  return buildPredicates();
 }
 
 function ownerConflictTarget(owner: Owner): SQL {
@@ -325,7 +392,7 @@ export async function listSecurityFindings(
     const conditions: Array<SQL | undefined> = [ownerFindingPredicate(ownerConverted)];
 
     if (status) {
-      conditions.push(findingStatusPredicate(status));
+      conditions.push(buildFindingStatusPredicate(status));
     }
     if (severity) {
       conditions.push(eq(security_findings.severity, severity));
@@ -342,79 +409,7 @@ export async function listSecurityFindings(
       );
     }
     if (outcomeFilter && outcomeFilter !== 'all') {
-      switch (outcomeFilter) {
-        case 'not_analyzed':
-          conditions.push(sql`${security_findings.analysis_status} IS NULL`);
-          break;
-        case 'analyzing':
-          conditions.push(
-            or(
-              eq(security_findings.analysis_status, 'pending'),
-              eq(security_findings.analysis_status, 'running')
-            )
-          );
-          break;
-        case 'failed':
-          conditions.push(eq(security_findings.analysis_status, 'failed'));
-          break;
-        case 'exploitable':
-          conditions.push(eq(security_findings.status, 'open'));
-          conditions.push(eq(security_findings.analysis_status, 'completed'));
-          conditions.push(
-            sql`(${security_findings.analysis}->'sandboxAnalysis'->>'isExploitable') = 'true'`
-          );
-          break;
-        case 'not_exploitable':
-          conditions.push(eq(security_findings.status, 'open'));
-          conditions.push(eq(security_findings.analysis_status, 'completed'));
-          conditions.push(
-            sql`(${security_findings.analysis}->'sandboxAnalysis'->>'isExploitable') = 'false'`
-          );
-          break;
-        case 'safe_to_dismiss':
-          conditions.push(eq(security_findings.status, 'open'));
-          conditions.push(eq(security_findings.analysis_status, 'completed'));
-          conditions.push(
-            sql`(${security_findings.analysis}->'triage'->>'suggestedAction') = 'dismiss'`
-          );
-          // Exclude findings where sandbox has a definitive result, since
-          // getOutcome() gives sandbox priority over triage. Without this a
-          // finding triaged as "dismiss" but sandbox-confirmed as exploitable
-          // would appear under "Safe to Dismiss" yet display as "Exploitable".
-          conditions.push(
-            sql`((${security_findings.analysis}->'sandboxAnalysis'->>'isExploitable') IS NULL OR (${security_findings.analysis}->'sandboxAnalysis'->>'isExploitable') = 'unknown')`
-          );
-          break;
-        case 'needs_review':
-          conditions.push(eq(security_findings.status, 'open'));
-          conditions.push(eq(security_findings.analysis_status, 'completed'));
-          conditions.push(
-            sql`(${security_findings.analysis}->'triage'->>'suggestedAction') = 'manual_review'`
-          );
-          // Same as safe_to_dismiss: exclude findings where sandbox overrides triage.
-          conditions.push(
-            sql`((${security_findings.analysis}->'sandboxAnalysis'->>'isExploitable') IS NULL OR (${security_findings.analysis}->'sandboxAnalysis'->>'isExploitable') = 'unknown')`
-          );
-          break;
-        case 'triage_complete':
-          // Triage done but no sandbox analysis yet; matches TriageSuggestedActionSchema = 'analyze_codebase'.
-          // Coupled with OutcomeFilterSchema and getOutcome() in SecurityFindingRow.tsx.
-          conditions.push(eq(security_findings.status, 'open'));
-          conditions.push(eq(security_findings.analysis_status, 'completed'));
-          conditions.push(
-            sql`((${security_findings.analysis}->'sandboxAnalysis'->>'isExploitable') IS NULL OR (${security_findings.analysis}->'sandboxAnalysis'->>'isExploitable') = 'unknown')`
-          );
-          conditions.push(
-            sql`(${security_findings.analysis}->'triage'->>'suggestedAction') = 'analyze_codebase'`
-          );
-          break;
-        case 'fixed':
-          conditions.push(eq(security_findings.status, 'fixed'));
-          break;
-        case 'dismissed':
-          conditions.push(eq(security_findings.status, 'ignored'));
-          break;
-      }
+      conditions.push(...buildOutcomeFilterPredicates(outcomeFilter));
     }
 
     const whereClause = and(...conditions);
@@ -528,6 +523,18 @@ export async function listSecurityFindings(
   }
 }
 
+function severityCountPredicate(severity: SecuritySeverity): SQL<number> {
+  return sql<number>`count(*) FILTER (WHERE ${security_findings.severity} = ${severity})`.mapWith(
+    Number
+  );
+}
+
+function statusCountPredicate(status: SecurityFindingStatus): SQL<number> {
+  return sql<number>`count(*) FILTER (WHERE ${security_findings.status} = ${status})`.mapWith(
+    Number
+  );
+}
+
 export async function getSecurityFindingsSummary(params: {
   owner: SecurityReviewOwner;
   repoFullName?: string;
@@ -553,35 +560,18 @@ export async function getSecurityFindingsSummary(params: {
     }
 
     if (status) {
-      baseConditions.push(findingStatusPredicate(status));
+      baseConditions.push(buildFindingStatusPredicate(status));
     }
 
     const [counts] = await db
       .select({
-        critical:
-          sql<number>`count(*) FILTER (WHERE ${security_findings.severity} = 'critical')`.mapWith(
-            Number
-          ),
-        high: sql<number>`count(*) FILTER (WHERE ${security_findings.severity} = 'high')`.mapWith(
-          Number
-        ),
-        medium:
-          sql<number>`count(*) FILTER (WHERE ${security_findings.severity} = 'medium')`.mapWith(
-            Number
-          ),
-        low: sql<number>`count(*) FILTER (WHERE ${security_findings.severity} = 'low')`.mapWith(
-          Number
-        ),
-        open: sql<number>`count(*) FILTER (WHERE ${security_findings.status} = 'open')`.mapWith(
-          Number
-        ),
-        fixed: sql<number>`count(*) FILTER (WHERE ${security_findings.status} = 'fixed')`.mapWith(
-          Number
-        ),
-        ignored:
-          sql<number>`count(*) FILTER (WHERE ${security_findings.status} = 'ignored')`.mapWith(
-            Number
-          ),
+        critical: severityCountPredicate(SecuritySeverity.CRITICAL),
+        high: severityCountPredicate(SecuritySeverity.HIGH),
+        medium: severityCountPredicate(SecuritySeverity.MEDIUM),
+        low: severityCountPredicate(SecuritySeverity.LOW),
+        open: statusCountPredicate(SecurityFindingStatus.OPEN),
+        fixed: statusCountPredicate(SecurityFindingStatus.FIXED),
+        ignored: statusCountPredicate(SecurityFindingStatus.IGNORED),
       })
       .from(security_findings)
       .where(and(...baseConditions));

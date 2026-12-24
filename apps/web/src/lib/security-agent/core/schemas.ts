@@ -1,5 +1,6 @@
 import * as z from 'zod';
 import { SlaDayCountSchema } from '@kilocode/app-shared/security-agent';
+import { SECURITY_FINDING_ANALYSIS_STATUSES } from './types';
 import {
   OUTCOME_FILTERS,
   SECURITY_DISMISSAL_REASONS,
@@ -141,7 +142,7 @@ export const SetEnabledInputSchema = z.object({
   selectedRepositoryIds: z.array(z.number().int()).optional(),
 });
 
-export const AnalysisStatusSchema = z.enum(['pending', 'running', 'completed', 'failed']);
+export const AnalysisStatusSchema = z.enum(SECURITY_FINDING_ANALYSIS_STATUSES);
 
 export const AnalysisResponseSchema = SecurityFindingAnalysisSchema;
 

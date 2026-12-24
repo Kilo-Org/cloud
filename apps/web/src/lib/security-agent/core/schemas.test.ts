@@ -2,6 +2,7 @@ import { parseSecurityAgentConfig } from './constants';
 import {
   AnalysisModeSchema,
   AnalysisResponseSchema,
+  AnalysisStatusSchema,
   AutoDismissConfidenceThresholdSchema,
   ListFindingsInputSchema,
   RepositorySelectionModeSchema,
@@ -26,6 +27,7 @@ import {
   TriageConfidenceSchema as CanonicalTriageConfidenceSchema,
   TriageSuggestedActionSchema as CanonicalTriageSuggestedActionSchema,
 } from '@kilocode/db/schema-types';
+import { SECURITY_FINDING_ANALYSIS_STATUSES } from './types';
 
 const SLA_FIELDS = ['slaCriticalDays', 'slaHighDays', 'slaMediumDays', 'slaLowDays'] as const;
 
@@ -54,6 +56,10 @@ describe('canonical security-agent schema identity', () => {
     expect(TriageConfidenceSchema).toBe(CanonicalTriageConfidenceSchema);
     expect(SandboxSuggestedActionSchema).toBe(CanonicalSandboxSuggestedActionSchema);
     expect(AnalysisResponseSchema).toBe(CanonicalSecurityFindingAnalysisSchema);
+  });
+
+  it('derives the analysis status schema from the canonical analysis statuses', () => {
+    expect(AnalysisStatusSchema.options).toEqual([...SECURITY_FINDING_ANALYSIS_STATUSES]);
   });
 
   it('preserves optional stored analysis fields when parsing responses', () => {

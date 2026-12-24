@@ -20,6 +20,7 @@ import {
   buildSecurityFindingAuditSnapshot,
   deriveSecurityFindingAuditEventKey,
 } from '@kilocode/worker-utils/security-finding-audit';
+import { SECURITY_FINDING_STATUSES, OUTCOME_FILTERS } from '@kilocode/app-shared/security-agent';
 import {
   upsertSecurityFinding,
   getLastSyncTime,
@@ -27,6 +28,8 @@ import {
   getSecurityFindingsSummary,
   deleteFindingsByRepository,
   DELETE_FINDINGS_CHUNK_SIZE,
+  buildFindingStatusPredicate,
+  buildOutcomeFilterPredicates,
 } from './security-findings';
 import type { DependabotAlertRaw, ParsedSecurityFinding, SecurityReviewOwner } from '../core/types';
 
@@ -143,6 +146,39 @@ async function insertGithubIntegration(userId: string): Promise<string> {
   });
   return id;
 }
+
+describe('buildOutcomeFilterPredicates', () => {
+  it.each(
+    OUTCOME_FILTERS.filter(
+      (filter): filter is Exclude<(typeof OUTCOME_FILTERS)[number], 'all'> => filter !== 'all'
+    )
+  )('builds at least one predicate for canonical outcome filter %s', outcomeFilter => {
+    const predicates = buildOutcomeFilterPredicates(outcomeFilter);
+
+    expect(predicates.length).toBeGreaterThan(0);
+  });
+
+  it('throws for an unrecognized runtime outcome filter', () => {
+    expect(() => buildOutcomeFilterPredicates('stale_filter' as never)).toThrow(
+      'Unrecognized outcome filter: stale_filter'
+    );
+  });
+
+  it.each(SECURITY_FINDING_STATUSES)(
+    'builds a predicate for canonical finding status filter %s',
+    status => {
+      const predicate = buildFindingStatusPredicate(status);
+
+      expect(predicate).toBeDefined();
+    }
+  );
+
+  it('throws for an unrecognized runtime finding status filter', () => {
+    expect(() => buildFindingStatusPredicate('stale_status' as never)).toThrow(
+      'Unrecognized security finding status filter: stale_status'
+    );
+  });
+});
 
 describe('upsertSecurityFinding', () => {
   it('inserts a new finding and returns wasInserted=true', async () => {

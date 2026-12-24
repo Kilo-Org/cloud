@@ -12,6 +12,7 @@ import { REVIEW_SUMMARY_MARKER } from '@kilocode/app-shared/code-review';
 import {
   COUNCIL_RESULT_MARKER_TAG,
   formatAggregationStrategy,
+  resolveCouncilSpecialistSelection,
 } from '@kilocode/worker-utils/code-review-council';
 
 /**
@@ -191,15 +192,18 @@ export function buildCouncilRuntimeAgents(params: {
 }): RuntimeAgentInput[] {
   const { specialists, defaultModel, defaultVariant } = params;
   return specialists.map(specialist => {
-    const usesDefaultModel = !specialist.model_slug;
-    const variant = specialist.thinking_effort ?? (usesDefaultModel ? defaultVariant : undefined);
+    const { model, thinkingEffort } = resolveCouncilSpecialistSelection({
+      specialist,
+      baseModel: defaultModel,
+      baseThinkingEffort: defaultVariant ?? null,
+    });
     return {
       slug: specialist.id,
       name: specialist.name,
       config: {
         mode: 'subagent',
-        model: specialist.model_slug ?? defaultModel,
-        ...(variant ? { variant } : {}),
+        model,
+        ...(thinkingEffort ? { variant: thinkingEffort } : {}),
         prompt: buildSpecialistAgentPrompt(specialist),
         description: specialist.lens,
       },

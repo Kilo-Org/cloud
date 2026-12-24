@@ -38,7 +38,11 @@ import {
   buildGitLabReviewProjectAccessTokenMaintainerRoleMessage,
   type CodeReviewSessionInput,
 } from '@kilocode/app-shared/code-review';
-import { enabledSpecialists, isCouncilActive } from '@kilocode/worker-utils/code-review-council';
+import {
+  enabledSpecialists,
+  isCouncilActive,
+  resolveCouncilSpecialistSelection,
+} from '@kilocode/worker-utils/code-review-council';
 import {
   CODE_REVIEW_SANDBOX_ALLOCATIONS,
   DEFAULT_COUNCIL_AGGREGATION_STRATEGY,
@@ -1004,8 +1008,11 @@ export async function prepareReviewPayload(
           aggregationStrategy,
           agents: councilMembers.map(specialist => ({
             role: specialist.role,
-            model: specialist.model_slug ?? standardModel,
-            thinkingEffort: specialist.thinking_effort ?? null,
+            ...resolveCouncilSpecialistSelection({
+              specialist,
+              baseModel: standardModel,
+              baseThinkingEffort: config.thinking_effort ?? null,
+            }),
           })),
         }
       : {

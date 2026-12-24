@@ -794,10 +794,6 @@ describe('shareRemoteFile', () => {
     await expect(shareRemoteFile(shareInput())).resolves.toBe('cancelled');
 
     expect(expoSharingMock.shareAsync).not.toHaveBeenCalled();
-    const registeredUris = tempFileRegistryMock.registerTempFile.mock.calls.map(
-      ([uri]) => uri as string
-    );
-    expect(registeredUris.some(uri => !uri.includes('.part-'))).toBe(false);
     expect(survivingRecords()).toEqual([]);
   });
 

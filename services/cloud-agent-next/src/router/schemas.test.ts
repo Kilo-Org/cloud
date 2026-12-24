@@ -20,6 +20,15 @@ import {
   SyncWorktreeBranchInput,
   TransientErrorResponse,
   branchNameSchema,
+  PtyIdSchema,
+  TerminalSizeSchema,
+  TerminalPtySchema,
+  CreateTerminalInput,
+  CreateTerminalOutput,
+  ResizeTerminalInput,
+  ResizeTerminalOutput,
+  CloseTerminalInput,
+  CloseTerminalOutput,
 } from './schemas.js';
 import { RETRYABLE_RESULT_CODES } from '../shared/retryable-result-codes.js';
 import { parseCanonicalBitbucketCloneUrl } from '../types.js';
@@ -1599,5 +1608,62 @@ describe('worktree branch operation additions', () => {
     ).toBe(false);
     expect(AdoptWorktreeBaseInput.safeParse({ ...valid, baseSha: 'abc' }).success).toBe(false);
     expect(AdoptWorktreeBaseInput.safeParse({ ...valid, baseBranch: '' }).success).toBe(false);
+  });
+});
+
+describe('terminal PTY schemas', () => {
+  it('validates PTY ids with the shared 1..128 character pattern', () => {
+    expect(PtyIdSchema.safeParse('pty-01_A').success).toBe(true);
+    expect(PtyIdSchema.safeParse('a'.repeat(128)).success).toBe(true);
+    expect(PtyIdSchema.safeParse('').success).toBe(false);
+    expect(PtyIdSchema.safeParse('a'.repeat(129)).success).toBe(false);
+    expect(PtyIdSchema.safeParse('bad id').success).toBe(false);
+    expect(PtyIdSchema.safeParse('bad/id').success).toBe(false);
+  });
+
+  it('enforces the shared terminal dimension bounds', () => {
+    expect(TerminalSizeSchema.safeParse({ cols: 2, rows: 2 }).success).toBe(true);
+    expect(TerminalSizeSchema.safeParse({ cols: 500, rows: 200 }).success).toBe(true);
+    for (const invalid of [
+      { cols: 1, rows: 2 },
+      { cols: 501, rows: 2 },
+      { cols: 2, rows: 1 },
+      { cols: 2, rows: 201 },
+      { cols: 80.5, rows: 24 },
+      { cols: 80, rows: 24.5 },
+    ]) {
+      expect(TerminalSizeSchema.safeParse(invalid).success).toBe(false);
+    }
+  });
+
+  it('requires cols and rows together on create and resize inputs', () => {
+    const base = { cloudAgentSessionId: validSessionId };
+    expect(CreateTerminalInput.safeParse(base).success).toBe(true);
+    expect(CreateTerminalInput.safeParse({ ...base, cols: 80, rows: 24 }).success).toBe(true);
+    const colsOnly = CreateTerminalInput.safeParse({ ...base, cols: 80 });
+    expect(colsOnly.success).toBe(false);
+    expect(colsOnly.error?.issues[0]?.message).toBe('cols and rows must be provided together');
+    expect(CreateTerminalInput.safeParse({ ...base, rows: 24 }).success).toBe(false);
+    expect(ResizeTerminalInput.safeParse({ ...base, ptyId: 'pty-1', cols: 80 }).success).toBe(
+      false
+    );
+    expect(CloseTerminalInput.safeParse({ ...base, ptyId: 'bad id' }).success).toBe(false);
+  });
+
+  it('validates PTY descriptors and non-strict terminal result outputs', () => {
+    const pty = {
+      id: 'pty-1',
+      title: 'Terminal',
+      command: 'bash',
+      args: [],
+      cwd: '/workspace',
+      status: 'running',
+      pid: 123,
+    };
+    expect(TerminalPtySchema.safeParse(pty).success).toBe(true);
+    expect(TerminalPtySchema.safeParse({ ...pty, status: 'paused' }).success).toBe(false);
+    expect(CreateTerminalOutput.safeParse({ pty, extra: true }).success).toBe(true);
+    expect(ResizeTerminalOutput.safeParse({ pty, extra: true }).success).toBe(true);
+    expect(CloseTerminalOutput.safeParse({ success: true, extra: true }).success).toBe(true);
   });
 });

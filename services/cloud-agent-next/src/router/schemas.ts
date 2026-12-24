@@ -19,6 +19,14 @@ import {
 import { worktreeFileQuerySchema } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import { cloudAgentPromptSchema } from '@kilocode/worker-utils/cloud-agent-authority';
 import { RETRYABLE_RESULT_CODES } from '../shared/retryable-result-codes.js';
+import {
+  terminalPtyIdSchema,
+  terminalSizeSchema,
+  terminalPtyResultSchema,
+  terminalCloseResultSchema,
+  TERMINAL_SIZE_PAIR_ERROR_MESSAGE,
+  hasCompleteTerminalSizePair,
+} from '../shared/sandbox-control-protocol.js';
 import { optionalReviewBaseBranchSchema } from '../shared/git-branch.js';
 import {
   sessionIdSchema,
@@ -387,60 +395,36 @@ export const SendMessageV2Input = z
 
 export type SendMessageV2InputPayload = z.infer<typeof SendMessageV2Payload>;
 
-export const PtyIdSchema = z
-  .string()
-  .min(1)
-  .max(128)
-  .regex(/^[a-zA-Z0-9_-]+$/, 'Invalid PTY ID format');
-
-export const TerminalSizeSchema = z.object({
-  cols: z.number().int().min(2).max(500),
-  rows: z.number().int().min(2).max(200),
-});
-
-export const TerminalPtySchema = z.object({
-  id: PtyIdSchema,
-  title: z.string(),
-  command: z.string(),
-  args: z.array(z.string()),
-  cwd: z.string(),
-  status: z.enum(['running', 'exited']),
-  pid: z.number().int(),
-});
+export {
+  terminalPtyIdSchema as PtyIdSchema,
+  terminalSizeSchema as TerminalSizeSchema,
+  terminalPtyResultSchema as CreateTerminalOutput,
+  terminalPtyResultSchema as ResizeTerminalOutput,
+  terminalCloseResultSchema as CloseTerminalOutput,
+};
+export { terminalPtySchema as TerminalPtySchema } from '../shared/sandbox-control-protocol.js';
 
 export const CreateTerminalInput = z
   .object({
     cloudAgentSessionId: sessionIdSchema.describe('Cloud-agent session ID to open a terminal for'),
   })
-  .extend(TerminalSizeSchema.partial().shape)
-  .refine(data => (data.cols === undefined) === (data.rows === undefined), {
-    message: 'cols and rows must be provided together',
+  .extend(terminalSizeSchema.partial().shape)
+  .refine(hasCompleteTerminalSizePair, {
+    message: TERMINAL_SIZE_PAIR_ERROR_MESSAGE,
   });
-
-export const CreateTerminalOutput = z.object({
-  pty: TerminalPtySchema,
-});
 
 export const ResizeTerminalInput = z
   .object({
     cloudAgentSessionId: sessionIdSchema.describe(
       'Cloud-agent session ID to resize a terminal for'
     ),
-    ptyId: PtyIdSchema,
+    ptyId: terminalPtyIdSchema,
   })
-  .extend(TerminalSizeSchema.shape);
-
-export const ResizeTerminalOutput = z.object({
-  pty: TerminalPtySchema,
-});
+  .extend(terminalSizeSchema.shape);
 
 export const CloseTerminalInput = z.object({
   cloudAgentSessionId: sessionIdSchema.describe('Cloud-agent session ID to close a terminal for'),
-  ptyId: PtyIdSchema,
-});
-
-export const CloseTerminalOutput = z.object({
-  success: z.boolean(),
+  ptyId: terminalPtyIdSchema,
 });
 
 /**

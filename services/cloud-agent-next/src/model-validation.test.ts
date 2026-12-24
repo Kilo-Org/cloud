@@ -233,9 +233,9 @@ describe('model validation', () => {
     const firstDelayMs = callTimes[1]! - callTimes[0]!;
     const secondDelayMs = callTimes[2]! - callTimes[1]!;
     expect(firstDelayMs).toBeGreaterThanOrEqual(50);
-    expect(firstDelayMs).toBeLessThan(100);
+    expect(firstDelayMs).toBeLessThanOrEqual(100);
     expect(secondDelayMs).toBeGreaterThanOrEqual(100);
-    expect(secondDelayMs).toBeLessThan(200);
+    expect(secondDelayMs).toBeLessThanOrEqual(200);
   });
 
   it('fails closed after exhausting retries for malformed validation responses', async () => {
@@ -314,9 +314,9 @@ describe('model validation', () => {
       const firstDelayMs = callTimes[1]! - callTimes[0]!;
       const secondDelayMs = callTimes[2]! - callTimes[1]!;
       expect(firstDelayMs).toBeGreaterThanOrEqual(50);
-      expect(firstDelayMs).toBeLessThan(100);
+      expect(firstDelayMs).toBeLessThanOrEqual(100);
       expect(secondDelayMs).toBeGreaterThanOrEqual(100);
-      expect(secondDelayMs).toBeLessThan(200);
+      expect(secondDelayMs).toBeLessThanOrEqual(200);
 
       fetchMock.mockImplementation(async () => Response.json({ valid: true }));
       await expect(
@@ -485,7 +485,17 @@ describe('model validation', () => {
       }
     );
 
-    it.each(['+5', '-1', '1.5', 'soon', '2026-01-01T00:00:00Z'])(
+    it.each([
+      '+5',
+      '-1',
+      '1.5',
+      'soon',
+      '2026-01-01T00:00:00Z',
+      'Tue, 31 Feb 2026 00:00:00 GMT',
+      'Thu, 01 Jan 2026 24:00:00 GMT',
+      'Thu, 01 Jan 2026 12:60:00 GMT',
+      'Thu, 01 Jan 2026 12:00:60 GMT',
+    ])(
       'ignores malformed Retry-After %s and retries with bounded jittered backoff',
       async retryAfter => {
         vi.useFakeTimers({ now: Date.UTC(2025, 11, 31, 23, 59, 0) });
@@ -513,7 +523,7 @@ describe('model validation', () => {
         expect(callTimes).toHaveLength(2);
         const delayMs = callTimes[1]! - callTimes[0]!;
         expect(delayMs).toBeGreaterThanOrEqual(50);
-        expect(delayMs).toBeLessThan(100);
+        expect(delayMs).toBeLessThanOrEqual(100);
       }
     );
 

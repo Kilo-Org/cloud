@@ -34,7 +34,21 @@ const MODEL_VALIDATION_UNAVAILABLE_MESSAGE = 'Model availability could not be ve
 const KNOWN_PLATFORM_LABELS: ReadonlySet<string> = new Set(KNOWN_PLATFORMS);
 const RETRY_AFTER_DELTA_SECONDS_RE = /^\d+$/;
 const RETRY_AFTER_HTTP_DATE_RE =
-  /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT$/;
+  /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), (\d{2}) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{4}) (\d{2}):(\d{2}):(\d{2}) GMT$/;
+const RETRY_AFTER_MONTH_INDEX: Readonly<Record<string, number | undefined>> = {
+  Jan: 0,
+  Feb: 1,
+  Mar: 2,
+  Apr: 3,
+  May: 4,
+  Jun: 5,
+  Jul: 6,
+  Aug: 7,
+  Sep: 8,
+  Oct: 9,
+  Nov: 10,
+  Dec: 11,
+};
 
 type ModelValidationEnv = Pick<
   PersistenceEnv,
@@ -227,18 +241,54 @@ function isTransientValidationStatus(status: number): boolean {
   return status === 429 || (status >= 500 && status <= 599);
 }
 
+function parseRetryAfterHttpDateMs(value: string): number | undefined {
+  const match = RETRY_AFTER_HTTP_DATE_RE.exec(value);
+  if (!match) return undefined;
+  const [, dayText, monthText, yearText, hourText, minuteText, secondText] = match;
+  if (
+    dayText === undefined ||
+    monthText === undefined ||
+    yearText === undefined ||
+    hourText === undefined ||
+    minuteText === undefined ||
+    secondText === undefined
+  ) {
+    return undefined;
+  }
+  const month = RETRY_AFTER_MONTH_INDEX[monthText];
+  if (month === undefined) return undefined;
+  const year = Number(yearText);
+  const day = Number(dayText);
+  const hour = Number(hourText);
+  const minute = Number(minuteText);
+  const second = Number(secondText);
+  if (day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) {
+    return undefined;
+  }
+  const retryAt = Date.UTC(year, month, day, hour, minute, second);
+  const parsed = new Date(retryAt);
+  if (
+    parsed.getUTCFullYear() !== year ||
+    parsed.getUTCMonth() !== month ||
+    parsed.getUTCDate() !== day ||
+    parsed.getUTCHours() !== hour ||
+    parsed.getUTCMinutes() !== minute ||
+    parsed.getUTCSeconds() !== second
+  ) {
+    return undefined;
+  }
+  return retryAt;
+}
+
 function parseRetryAfterMs(value: string | null, now: number): number | undefined {
   const trimmed = value?.trim();
   if (!trimmed) return undefined;
   if (RETRY_AFTER_DELTA_SECONDS_RE.test(trimmed)) {
     return Math.min(Number(trimmed) * 1_000, MODEL_VALIDATION_RETRY_AFTER_MAX_MS);
   }
-  if (RETRY_AFTER_HTTP_DATE_RE.test(trimmed)) {
-    const retryAt = Date.parse(trimmed);
-    if (Number.isNaN(retryAt)) return undefined;
-    return Math.min(Math.max(0, retryAt - now), MODEL_VALIDATION_RETRY_AFTER_MAX_MS);
-  }
-  return undefined;
+  const retryAt = parseRetryAfterHttpDateMs(trimmed);
+  if (retryAt === undefined) return undefined;
+  return Math.min(Math.max(0, retryAt - now), MODEL_VALIDATION_RETRY_AFTER_MAX_MS);
 }
 
 function boundedJitteredBackoffMs(attempt: number): number {

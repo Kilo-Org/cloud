@@ -4,6 +4,8 @@ import { fileURLToPath } from 'node:url';
 import {
   USAGE_INGEST_PRODUCER_BINDINGS,
   USAGE_INGEST_QUEUES,
+  USAGE_INGEST_SELECTED_PAIR,
+  USAGE_INGEST_SELECTED_QUEUES,
   USAGE_INGEST_WORKER_NAME,
 } from '@kilocode/worker-utils';
 import { describe, expect, it } from 'vitest';
@@ -47,11 +49,13 @@ describe('production dead-letter queue inventory', () => {
       { hideWarnings: true }
     );
     const bindings = USAGE_INGEST_PRODUCER_BINDINGS;
+    const selected = USAGE_INGEST_SELECTED_QUEUES;
+    const hedge = USAGE_INGEST_SELECTED_PAIR === 'eu' ? USAGE_INGEST_QUEUES.global : undefined;
     expect(config.name).toBe(USAGE_INGEST_WORKER_NAME);
     expect(config.queues?.producers).toEqual([
-      { binding: bindings.main, queue: USAGE_INGEST_QUEUES.eu.source },
-      { binding: bindings.mainDlq, queue: USAGE_INGEST_QUEUES.eu.dlq },
-      { binding: bindings.hedge, queue: USAGE_INGEST_QUEUES.global.source },
+      { binding: bindings.main, queue: selected.source },
+      { binding: bindings.mainDlq, queue: selected.dlq },
+      ...(hedge ? [{ binding: bindings.hedge, queue: hedge.source }] : []),
       { binding: bindings.enkrypt, queue: USAGE_INGEST_QUEUES.enkrypt.source },
       { binding: bindings.enkryptDlq, queue: USAGE_INGEST_QUEUES.enkrypt.dlq },
     ]);
@@ -61,21 +65,22 @@ describe('production dead-letter queue inventory', () => {
         dead_letter_queue,
       ])
     ).toEqual([
-      [USAGE_INGEST_QUEUES.eu.source, USAGE_INGEST_QUEUES.eu.dlq],
-      [USAGE_INGEST_QUEUES.global.source, USAGE_INGEST_QUEUES.global.dlq],
+      [selected.source, selected.dlq],
+      ...(hedge ? [[hedge.source, hedge.dlq]] : []),
       [USAGE_INGEST_QUEUES.enkrypt.source, USAGE_INGEST_QUEUES.enkrypt.dlq],
     ]);
   });
 
   it('derives o11y usage alert targets from the canonical topology', () => {
-    expect(USAGE_QUEUE_NAME).toBe(USAGE_INGEST_QUEUES.eu.source);
-    expect(DEAD_LETTER_QUEUE_NAME).toBe(USAGE_INGEST_QUEUES.eu.dlq);
+    const selected = USAGE_INGEST_SELECTED_QUEUES;
+    expect(USAGE_QUEUE_NAME).toBe(selected.source);
+    expect(DEAD_LETTER_QUEUE_NAME).toBe(selected.dlq);
     expect(ENKRYPT_DEAD_LETTER_QUEUE_NAME).toBe(USAGE_INGEST_QUEUES.enkrypt.dlq);
     expect(DEAD_LETTER_QUEUE_NAMES).toEqual(
       expect.arrayContaining([
-        USAGE_INGEST_QUEUES.eu.dlq,
-        USAGE_INGEST_QUEUES.global.dlq,
+        selected.dlq,
         USAGE_INGEST_QUEUES.enkrypt.dlq,
+        ...(USAGE_INGEST_SELECTED_PAIR === 'eu' ? [USAGE_INGEST_QUEUES.global.dlq] : []),
       ])
     );
   });

@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   USAGE_INGEST_PRODUCER_BINDINGS,
   USAGE_INGEST_QUEUES,
+  USAGE_INGEST_SELECTED_PAIR,
+  USAGE_INGEST_SELECTED_QUEUES,
   USAGE_INGEST_WORKER_NAME,
 } from './index';
 
@@ -19,5 +21,11 @@ describe('usage-ingest queue topology', () => {
     expect(USAGE_INGEST_QUEUES.eu).not.toEqual(USAGE_INGEST_QUEUES.global);
     expect(USAGE_INGEST_QUEUES.enkrypt).not.toEqual(USAGE_INGEST_QUEUES.eu);
     expect(USAGE_INGEST_QUEUES.enkrypt).not.toEqual(USAGE_INGEST_QUEUES.global);
+  });
+
+  it('tracks the selected shared pair independently from the pair identities', () => {
+    expect(['eu', 'global']).toContain(USAGE_INGEST_SELECTED_PAIR);
+    expect(USAGE_INGEST_SELECTED_QUEUES).toBe(USAGE_INGEST_QUEUES[USAGE_INGEST_SELECTED_PAIR]);
+    expect(USAGE_INGEST_SELECTED_QUEUES).not.toBe(USAGE_INGEST_QUEUES.enkrypt);
   });
 });

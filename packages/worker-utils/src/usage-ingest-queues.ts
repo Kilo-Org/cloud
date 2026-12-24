@@ -29,3 +29,13 @@ export const USAGE_INGEST_QUEUES = {
     dlq: 'usage-ingest-enkrypt-dlq-eu',
   },
 } as const;
+
+/**
+ * Shared pair selected by production wrangler.jsonc. For an EU-to-global routing rollback set
+ * this to 'global' alongside wrangler.jsonc; keep the pair identities above distinct so the
+ * obsolete pair remains identifiable for validation and consumer detachment.
+ */
+export const USAGE_INGEST_SELECTED_PAIR: 'eu' | 'global' = 'eu';
+
+/** The selected production shared pair's source and DLQ. */
+export const USAGE_INGEST_SELECTED_QUEUES = USAGE_INGEST_QUEUES[USAGE_INGEST_SELECTED_PAIR];

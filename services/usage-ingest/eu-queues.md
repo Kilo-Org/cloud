@@ -1,9 +1,10 @@
 # EU usage queues
 
-Queue identities, producer bindings, and the Worker name are defined once in
-`packages/worker-utils/src/usage-ingest-queues.ts` (re-exported from `@kilocode/worker-utils`)
-and consumed by `scripts/provision-queues.mjs`, o11y alerts, and the config validation tests.
-Update that module alongside `wrangler.jsonc` during cutover or routing rollback.
+Queue identities, producer bindings, the Worker name, and the selected production shared pair
+are defined once in `packages/worker-utils/src/usage-ingest-queues.ts` (re-exported from
+`@kilocode/worker-utils`) and consumed by `scripts/provision-queues.mjs`, o11y alerts, and the
+config validation tests. Keep the EU and global pair identities distinct and update
+`USAGE_INGEST_SELECTED_PAIR` alongside `wrangler.jsonc` during cutover or routing rollback.
 
 `wrangler.jsonc` selects one source and matching DLQ per environment:
 
@@ -158,9 +159,12 @@ To return to global, **retain the helper and deployment workflow** and update
 `packages/worker-utils/src/usage-ingest-queues.ts` together with the matching
 source/DLQ references in `wrangler.jsonc` for that environment:
 
-- Production: `USAGE_INGEST_QUEUES.eu` selects the global
+- Production: set `USAGE_INGEST_SELECTED_PAIR` to `'global'` so
+  `USAGE_INGEST_SELECTED_QUEUES` selects the global
   `usage-ingest-processing` / `usage-ingest-processing-dlq` pair at top-level, while
-  `USAGE_INGEST_QUEUES.enkrypt` keeps the dedicated EU tagged pair unchanged.
+  `USAGE_INGEST_QUEUES.enkrypt` keeps the dedicated EU tagged pair unchanged. Keep
+  `USAGE_INGEST_QUEUES.eu` as the EU identity; overwriting it would conflate the two
+  pairs and break preparation and alert-target selection.
 
 Redeploy with that environment paused/drained. Preparation requires the original
 global pair to exist, detaches the EU consumer, then Wrangler reconnects global. Keep the
@@ -175,8 +179,9 @@ mode/capacity and any later processing/drain ownership; receipt mode is not an
 accounting rollback once processing has been enabled separately.
 
 Update log queue-field filters and GraphQL/queue backlog/DLQ IDs for the selected
-pair; o11y's `USAGE_QUEUE_NAME` and `DEAD_LETTER_QUEUE_NAME` derive from the
-canonical topology module (see the [dead-letter alert](README.md#dead-letter-alert)).
+pair; o11y's `USAGE_QUEUE_NAME` and `DEAD_LETTER_QUEUE_NAME` derive from
+`USAGE_INGEST_SELECTED_QUEUES` in the canonical topology module (see the
+[dead-letter alert](README.md#dead-letter-alert)).
 Distinguish global/EU during transition and restore global targets on rollback.
 EU jurisdiction restricts queue data location, not Worker placement or measured
 latency. See [Cloudflare's jurisdiction contract](https://developers.cloudflare.com/queues/configuration/data-location/).

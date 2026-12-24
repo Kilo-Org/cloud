@@ -1,15 +1,19 @@
 import { realpathSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { experimental_readRawConfig } from 'wrangler';
 
 // Load the canonical topology from the package entrypoint resolved through node_modules, even
 // when this script runs from a standalone temporary directory. The canonical module is pure
-// erasable TypeScript so plain Node 24 can import it directly.
-const workerUtilsEntry = realpathSync(fileURLToPath(import.meta.resolve('@kilocode/worker-utils')));
-const { USAGE_INGEST_PRODUCER_BINDINGS, USAGE_INGEST_QUEUES, USAGE_INGEST_WORKER_NAME } =
-  await import(pathToFileURL(join(dirname(workerUtilsEntry), 'usage-ingest-queues.ts')).href);
+// erasable TypeScript so plain Node 24 can require it directly. Keep this module's import graph
+// free of top-level await: the deployment workflow synchronously require()s it to check support.
+const require = createRequire(import.meta.url);
+const workerUtilsEntry = realpathSync(require.resolve('@kilocode/worker-utils'));
+const { USAGE_INGEST_PRODUCER_BINDINGS, USAGE_INGEST_QUEUES, USAGE_INGEST_WORKER_NAME } = require(
+  join(dirname(workerUtilsEntry), 'usage-ingest-queues.ts')
+);
 
 export const supportedEnvironments = ['production'];
 
@@ -48,7 +52,8 @@ export async function prepareQueues(
   if (!Array.isArray(producers) || !Array.isArray(consumers)) throw configError();
 
   // The declared topology selects which pairs are expected; exact membership then rejects
-  // missing, extra, duplicate, malformed or mismatched entries in either list.
+  // missing, extra, duplicate, malformed or mismatched entries in either list. Compare against
+  // the distinct canonical pair identities so a global rollback config is not treated as EU.
   const source = producers.find(p => p?.binding === bindings.main)?.queue;
   const eu = source === euSource;
   const hedged =
@@ -192,13 +197,13 @@ export async function prepareQueues(
       names: [dlq, source],
       source,
       dlq,
-      createBody: name => createBody(name, dlq, 'eu'),
+      createBody: name => createBody(name, dlq, eu ? 'eu' : undefined),
       verifyExisting(queue, name) {
         if (queue && eu) verify(queue, name);
         if (!queue && !eu)
           throw new Error(`Rollback queue ${name} is missing; preserve resources.`);
       },
-      verifyCreated: verify,
+      verifyCreated: eu ? verify : verifyHedge,
     },
     ...(hedged
       ? [
@@ -268,7 +273,7 @@ export async function prepareQueues(
   };
   // Validate each selected slot before changing the old attachment.
   for (const group of queueGroups) await verifyConsumer(group.existing[1]);
-  const obsolete = hedged ? undefined : await find(eu ? globalSource : `${globalSource}-eu`);
+  const obsolete = hedged ? undefined : await find(eu ? globalSource : euSource);
   const consumer = await verifyConsumer(obsolete);
   // The API does not document whether PATCH keeps omitted settings, so resend them all.
   const retainDlqMessages = async (queue, name) => {

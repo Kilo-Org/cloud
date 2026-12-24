@@ -1,9 +1,9 @@
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-import { USAGE_INGEST_QUEUES } from '@kilocode/worker-utils';
+import { USAGE_INGEST_SELECTED_QUEUES } from '@kilocode/worker-utils';
 import { queryQueueBacklog } from './queue-backlog-query';
 import { resolveQueueId } from './queue-lookup';
 
-export const USAGE_QUEUE_NAME = USAGE_INGEST_QUEUES.eu.source;
+export const USAGE_QUEUE_NAME = USAGE_INGEST_SELECTED_QUEUES.source;
 export const USAGE_QUEUE_RUNBOOK =
   'https://github.com/Kilo-Org/cloud/blob/main/services/usage-ingest/README.md#main-queue-backlog-alert';
 

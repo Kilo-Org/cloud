@@ -1,6 +1,7 @@
 /* eslint-disable import/max-dependencies, max-lines, react/immutability -- one release panel composes its lifecycle, stores and signed-in surface; its ref mirrors each transition for async callbacks */
 import { browser, storage } from '#imports';
 import { useQueryClient } from '@tanstack/react-query';
+import { AlertTriangle, Loader2 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { JSX } from 'react';
 import { utsCredential } from '@/src/shared/account-credential';
@@ -74,8 +75,10 @@ function failureText(reason: string): string {
   }
 }
 
-const buttonClassName =
-  'h-9 rounded-md border border-border bg-surface-overlay px-3 type-label text-foreground-on-secondary transition hover:bg-surface-hover outline-none focus-visible:ring-2 focus-visible:ring-brand-primary-ring ring-offset-2 ring-offset-surface-background';
+const actionButtonBaseClassName =
+  'inline-flex min-h-11 items-center justify-center rounded-md border px-4 type-label transition outline-none focus-visible:ring-2 focus-visible:ring-brand-primary-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface-raised motion-reduce:transition-none';
+const primaryButtonClassName = `${actionButtonBaseClassName} w-full border-transparent bg-brand-primary font-semibold text-brand-primary-foreground hover:bg-brand-primary-hover`;
+const secondaryButtonClassName = `${actionButtonBaseClassName} border-border bg-surface-overlay text-foreground-on-secondary hover:bg-surface-hover`;
 const TRANSIENT_RECHECK_MS = 30_000;
 
 /* Sign-out is not an `operate` step: it runs through the barrier, never this request path. */
@@ -142,17 +145,43 @@ const signedInState = (status: Extract<UtsSessionStatus, { kind: 'signedIn' }>):
   recheckAt: status.recheckAt,
 });
 
+type PhaseTone = 'loading' | 'error' | 'resting';
+
 interface ActionButtonProps {
   children: string;
   onClick: () => void;
+  variant?: 'primary' | 'secondary';
 }
 
-function ActionButton({ children, onClick }: ActionButtonProps): JSX.Element {
+function ActionButton({
+  children,
+  onClick,
+  variant = 'secondary',
+}: ActionButtonProps): JSX.Element {
   return (
-    <button className={buttonClassName} onClick={onClick} type="button">
+    <button
+      className={variant === 'primary' ? primaryButtonClassName : secondaryButtonClassName}
+      onClick={onClick}
+      type="button"
+    >
       {children}
     </button>
   );
+}
+
+function PhaseIcon({ tone }: { readonly tone: PhaseTone }): JSX.Element | null {
+  if (tone === 'loading') {
+    return (
+      <Loader2
+        aria-hidden="true"
+        className="size-5 shrink-0 animate-spin text-foreground-muted motion-reduce:animate-none"
+      />
+    );
+  }
+  if (tone === 'error') {
+    return <AlertTriangle aria-hidden="true" className="size-5 shrink-0 text-status-red-300" />;
+  }
+  return null;
 }
 
 function signedOutDetail(reason: string | undefined): string | undefined {
@@ -176,6 +205,7 @@ interface Content {
   action?: JSX.Element;
   detail?: string | undefined;
   heading: string;
+  tone: PhaseTone;
 }
 
 function phaseContent({
@@ -197,13 +227,25 @@ function phaseContent({
 }): Content {
   switch (state.kind) {
     case 'checking': {
-      return { heading: 'Checking session...' };
+      return {
+        detail: 'Verifying your saved Kilo session.',
+        heading: 'Checking session...',
+        tone: 'loading',
+      };
     }
     case 'authorizing': {
-      return { detail: 'Continue in the browser sign-in window.', heading: 'Complete sign in' };
+      return {
+        detail: 'Continue in the browser sign-in window.',
+        heading: 'Complete sign in',
+        tone: 'loading',
+      };
     }
     case 'signingOut': {
-      return { heading: 'Signing out...' };
+      return {
+        detail: 'Finishing sign-out on this device.',
+        heading: 'Signing out...',
+        tone: 'loading',
+      };
     }
     case 'cleaning': {
       return {
@@ -211,21 +253,25 @@ function phaseContent({
         detail:
           "Kilo could not remove the previous account's data yet. Nothing is shown until it is removed.",
         heading: cleaningHeading(state.intent.reason),
+        tone: 'error',
       };
     }
     case 'signedOut': {
+      const failure = signedOutDetail(state.reason);
       return {
         action: (
           <ActionButton
             onClick={() => {
               run('authorizing');
             }}
+            variant="primary"
           >
             Sign in
           </ActionButton>
         ),
-        detail: signedOutDetail(state.reason),
+        detail: failure ?? 'Connect your Kilo account to use the browser agent.',
         heading: 'Sign in to Kilo',
+        tone: failure === undefined ? 'resting' : 'error',
       };
     }
     case 'revocationPending': {
@@ -242,13 +288,14 @@ function phaseContent({
         detail:
           'This extension is signed out locally. Retry to confirm that Kilo revoked the session.',
         heading: 'Sign-out not confirmed',
+        tone: 'error',
       };
     }
     case 'unavailable': {
       const { grant } = state;
       return {
         action: (
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <ActionButton
               onClick={() => {
                 if (state.action === 'resume') {
@@ -277,10 +324,11 @@ function phaseContent({
             ? 'Kilo could not read the saved sign-in. Retry, or reset the saved sign-in data.'
             : 'Kilo could not confirm your session.',
         heading: 'Session check failed',
+        tone: 'error',
       };
     }
     case 'signedIn': {
-      return { heading: 'Signed in to Kilo' };
+      return { heading: 'Signed in to Kilo', tone: 'resting' };
     }
   }
 }
@@ -888,7 +936,7 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
     );
   }
 
-  const { action, detail, heading } = phaseContent({
+  const { action, detail, heading, tone } = phaseContent({
     reset,
     resume,
     retryCleanup,
@@ -897,17 +945,37 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
     signOut,
     state,
   });
+  let feedbackRole: 'alert' | 'status' | undefined = undefined;
+  if (tone === 'loading') {
+    feedbackRole = 'status';
+  } else if (tone === 'error') {
+    feedbackRole = 'alert';
+  }
   return (
     <Shell>
       <ShellHeader>
         <SignedOutHeaderActions />
       </ShellHeader>
-      <div className="mx-auto flex w-full max-w-sm flex-1 flex-col justify-center gap-4 px-4 py-6">
-        <h1 className="type-heading text-foreground">{heading}</h1>
-        {detail === undefined ? null : (
-          <p className="type-body break-words text-foreground">{detail}</p>
-        )}
-        {action}
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-surface-background p-4">
+        <section
+          aria-labelledby="uts-onboarding-heading"
+          className="m-auto w-full max-w-sm rounded-xl border border-border bg-surface-raised p-6"
+        >
+          <div className="flex flex-col gap-4">
+            <div className="flex flex-col gap-2" role={feedbackRole}>
+              <div className="flex items-center gap-2.5">
+                <PhaseIcon tone={tone} />
+                <h1 className="type-heading text-foreground" id="uts-onboarding-heading">
+                  {heading}
+                </h1>
+              </div>
+              {detail === undefined ? null : (
+                <p className="type-body break-words text-foreground-muted">{detail}</p>
+              )}
+            </div>
+            {action}
+          </div>
+        </section>
       </div>
     </Shell>
   );

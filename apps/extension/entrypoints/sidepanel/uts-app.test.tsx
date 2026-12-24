@@ -696,4 +696,84 @@ describe('UTS panel account lifecycle', () => {
     expect(state.signOutUts.mock.calls).toStrictEqual([[null]]);
     expect(state.clearAccountScopedState).not.toHaveBeenCalled();
   });
+
+  it('frames the resting signed-out flow in a raised card with one primary sign-in action', async () => {
+    state.session = { kind: 'signedOut' };
+    state.stored = undefined;
+    renderApp();
+
+    const heading = await screen.findByRole('heading', { name: 'Sign in to Kilo' });
+    const card = screen.getByRole('region', { name: 'Sign in to Kilo' });
+    expect(heading).toBeTruthy();
+    expect(card.className).toContain('bg-surface-raised');
+    expect(card.className).toContain('border-border');
+    expect(card.className).toContain('rounded-xl');
+    expect(card.className).toContain('p-6');
+    expect(screen.getByText('Connect your Kilo account to use the browser agent.')).toBeTruthy();
+
+    const signIn = screen.getByRole('button', { name: 'Sign in' });
+    expect(signIn.className).toContain('bg-brand-primary');
+    expect(signIn.className).toContain('text-brand-primary-foreground');
+    expect(signIn.className).toContain('hover:bg-brand-primary-hover');
+    expect(signIn.className).toContain('min-h-11');
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('announces checking and authorizing states as status with a reduced-motion-safe spinner', async () => {
+    const pendingCheck = Promise.withResolvers<unknown>();
+    const pendingSignIn = Promise.withResolvers<unknown>();
+    state.nextChecks = [pendingCheck.promise];
+    state.session = pendingSignIn.promise;
+    state.stored = undefined;
+    renderApp();
+
+    const status = await screen.findByRole('status');
+    expect(status.textContent).toContain('Checking session...');
+    const spinner = status.querySelector('svg');
+    expect(spinner?.getAttribute('aria-hidden')).toBe('true');
+    expect(spinner?.getAttribute('class')).toContain('animate-spin');
+    expect(spinner?.getAttribute('class')).toContain('motion-reduce:animate-none');
+
+    pendingCheck.resolve({ kind: 'signedOut' });
+    const signIn = await screen.findByRole('button', { name: 'Sign in' });
+    fireEvent.click(signIn);
+
+    const authorizing = await screen.findByRole('status');
+    expect(authorizing.textContent).toContain('Complete sign in');
+    expect(authorizing.textContent).toContain('Continue in the browser sign-in window.');
+
+    pendingSignIn.resolve({ kind: 'signedOut' });
+    expect(await screen.findByRole('button', { name: 'Sign in' })).toBeTruthy();
+  });
+
+  it('announces retryable errors as alerts with a non-color icon cue and secondary recovery controls', async () => {
+    state.nextChecks = [{ canSignOut: false, kind: 'unavailable' }];
+    renderApp();
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('Session check failed');
+    expect(alert.textContent).toContain('Kilo could not confirm your session.');
+    const icon = alert.querySelector('svg');
+    expect(icon?.getAttribute('aria-hidden')).toBe('true');
+    expect(icon?.getAttribute('class')).toContain('text-status-red-300');
+
+    const retry = screen.getByRole('button', { name: 'Retry' });
+    expect(retry.className).toContain('bg-surface-overlay');
+    expect(retry.className).toContain('min-h-11');
+    expect(retry.className).not.toContain('bg-brand-primary');
+  });
+
+  it('announces a signed-out failure reason as an alert while keeping Sign in primary', async () => {
+    state.session = { kind: 'signedOut', reason: 'expired' };
+    state.stored = undefined;
+    renderApp();
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('Sign in to Kilo');
+    expect(alert.textContent).toContain('Your Kilo session ended. Sign in again.');
+    const signIn = screen.getByRole('button', { name: 'Sign in' });
+    expect(signIn.className).toContain('bg-brand-primary');
+    expect(signIn.className).toContain('min-h-11');
+  });
 });

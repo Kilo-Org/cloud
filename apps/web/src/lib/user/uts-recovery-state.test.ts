@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, it } from '@jest/globals';
 import { randomUUID } from 'node:crypto';
 import { inArray } from 'drizzle-orm';
-import { uts_account_import_outbox, uts_web_authority_outbox } from '@kilocode/db/schema';
+import {
+  uts_account_import_outbox,
+  uts_web_authority_intents,
+  uts_web_authority_outbox,
+} from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { keyUtsImportSubjects } from '@kilocode/web-shared/lib/uts-bff/account-import-key';
 import { insertTestUser as seedUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -26,6 +30,7 @@ afterEach(async () => {
   if (ids.length === 0) return;
   await db.delete(uts_account_import_outbox).where(inArray(uts_account_import_outbox.user_id, ids));
   await db.delete(uts_web_authority_outbox).where(inArray(uts_web_authority_outbox.subject, ids));
+  await db.delete(uts_web_authority_intents).where(inArray(uts_web_authority_intents.subject, ids));
 });
 
 async function insertDeadAuthorityEvent(userId: string) {
@@ -37,6 +42,23 @@ async function insertDeadAuthorityEvent(userId: string) {
     kind: 'credential-removal',
     body: {},
     dead_reason: 'credential_recovery_required',
+  });
+}
+
+async function insertHoldIntent(
+  userId: string,
+  phase: 'reserved' | 'prepared' | 'committed' | 'aborted',
+  recoveryRequired: boolean
+) {
+  await db.insert(uts_web_authority_intents).values({
+    subject: userId,
+    intent_id: randomUUID(),
+    phase,
+    request: {},
+    batch_digest: phase === 'prepared' || phase === 'committed' ? 'digest' : null,
+    lease_id: randomUUID(),
+    due_at: new Date().toISOString(),
+    recovery_required: recoveryRequired,
   });
 }
 
@@ -56,6 +78,32 @@ describe('utsRecoveryState', () => {
     await insertDeadAuthorityEvent(user.id);
 
     expect(await utsRecoveryState(user.id)).toBe('quarantined');
+  });
+
+  it('reports a committed recovery-required hold intent as quarantined', async () => {
+    const user = await insertTestUser();
+    await insertHoldIntent(user.id, 'committed', true);
+
+    expect(await utsRecoveryState(user.id)).toBe('quarantined');
+  });
+
+  it('ignores other hold intent phases and committed intents without recovery', async () => {
+    const user = await insertTestUser();
+    for (const [phase, recovery] of [
+      ['reserved', false],
+      ['prepared', true],
+      ['aborted', false],
+      ['committed', false],
+    ] as const) {
+      const other = await insertTestUser();
+      await insertHoldIntent(other.id, phase, recovery);
+      expect({ phase, recovery, state: await utsRecoveryState(other.id) }).toEqual({
+        phase,
+        recovery,
+        state: 'none',
+      });
+    }
+    expect(await utsRecoveryState(user.id)).toBe('none');
   });
 
   it('reports only a credential_recovery_required import conflict as import_refused', async () => {

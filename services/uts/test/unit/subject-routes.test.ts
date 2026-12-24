@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import {
+  type AuthorityHoldAnswer,
   AuthorityHoldCancelAnswerSchema,
   SubjectOperationAnswerSchema,
   UTS_ACCOUNT_IMPORT_CONTINUITY_PATH,
@@ -59,6 +60,7 @@ type Stub = {
   workosRelink?: SyncRow;
   membershipRemoval?: SyncRow | Error;
   mirror?: { outcome: 'imported'; feedEntries: FeedEntry[] };
+  authorityHold?: AuthorityHoldAnswer & { feedEntries?: FeedEntry[] };
 };
 
 function deps(stub: Stub = {}): InternalDeps & {
@@ -107,6 +109,7 @@ function deps(stub: Stub = {}): InternalDeps & {
       return stub.membershipRemoval ?? { outcome: 'applied', feedEntries: [entry] };
     },
     async authorityHold({ request }) {
+      if (stub.authorityHold) return stub.authorityHold;
       return {
         outcome: 'prepared',
         intent_id: request.intent_id,
@@ -231,6 +234,27 @@ describe('Web authority holds', () => {
       outcome: 'canceled',
       ...body,
     });
+  });
+
+  it('publishes a quarantine commit refusal’s revocations and strips them from the answer', async () => {
+    const body = { intent_id: randomUUID(), subject: 'user-1', batch_digest: 'a'.repeat(64) };
+    const routeDeps = deps({
+      authorityHold: {
+        outcome: 'refused',
+        error: 'credential_recovery_required',
+        feedEntries: [entry],
+      },
+    });
+    const answer = await call(
+      post('/internal/authority/hold/commit', body, 'web uts:authority.sync'),
+      routeDeps
+    );
+    expect(answer).toEqual({
+      status: 409,
+      retryAfter: null,
+      body: { outcome: 'refused', error: 'credential_recovery_required' },
+    });
+    expect(routeDeps.published).toEqual([[entry]]);
   });
 
   it('refuses a valid body padded past the internal cap without parsing it', async () => {

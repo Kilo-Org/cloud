@@ -154,6 +154,10 @@ export type AuthorityHoldInput = Caller &
     | { action: 'prepare'; request: AuthorityHoldPrepare }
     | { action: Exclude<AuthorityHoldAction, 'prepare'>; request: AuthorityHoldReference }
   );
+/** The hold answer plus any revocation entries a quarantine commit wrote for the feed. */
+export type AuthorityHoldStoreAnswer = AuthorityHoldAnswer & {
+  feedEntries?: readonly FeedEntry[];
+};
 
 export type SubjectStore = {
   applyOperation(input: OperationInput): Promise<OperationRow>;
@@ -168,7 +172,7 @@ export type SubjectStore = {
   syncCredentialReset(input: CredentialResetInput): Promise<SyncRow>;
   syncWorkosRelink(input: WorkosRelinkInput): Promise<SyncRow>;
   syncMembershipRemoval(input: MembershipRemovalInput): Promise<SyncRow>;
-  authorityHold(input: AuthorityHoldInput): Promise<AuthorityHoldAnswer>;
+  authorityHold(input: AuthorityHoldInput): Promise<AuthorityHoldStoreAnswer>;
   cancelHold(
     input: Caller & { request: AuthorityHoldCancelRequest }
   ): Promise<AuthorityHoldCancelAnswer>;

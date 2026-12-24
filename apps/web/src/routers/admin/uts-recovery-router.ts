@@ -123,11 +123,12 @@ async function readRecoveryPreconditions(tx: DrizzleTransaction, userId: string)
           .from(uts_web_authority_intents)
           .where(eq(uts_web_authority_intents.subject, userId))
       : [];
-  const committedRecoveryIntent =
-    holdIntent?.phase === 'committed' && holdIntent.recoveryRequired === true;
+  const unresolvedHoldIntent =
+    holdIntent !== undefined &&
+    !(holdIntent.phase === 'committed' && holdIntent.recoveryRequired === true);
   if (
     authority !== undefined &&
-    ((authority.holdRequired && !committedRecoveryIntent) ||
+    ((authority.holdRequired && unresolvedHoldIntent) ||
       authority.deleted ||
       authority.mailboxUnconfirmed)
   ) {

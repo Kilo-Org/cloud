@@ -25,7 +25,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { IdentityStoreError } from '../db/client';
 import type { FeedPublish } from '../revocation/publish';
-import type { SubjectAccess, SyncRow } from './store';
+import type { AuthorityHoldStoreAnswer, SubjectAccess, SyncRow } from './store';
 
 /**
  * The subject operations, the identity import and the authority syncs behind the HTTPS routes
@@ -325,6 +325,26 @@ export async function runAuthoritySync(
   };
 }
 
+async function settleAuthorityHoldAnswer(
+  deps: SubjectDeps,
+  answer: AuthorityHoldStoreAnswer
+): Promise<AuthorityHoldAnswer | { outcome: 'unavailable'; retryAfterSeconds: number }> {
+  if (answer.feedEntries && answer.feedEntries.length !== 0) {
+    if ((await deps.publish(answer.feedEntries)) === 'unpublished') {
+      return { outcome: 'unavailable', retryAfterSeconds: RETRY_AFTER_SECONDS };
+    }
+  }
+  if (answer.outcome === 'refused') {
+    return { outcome: 'refused', error: answer.error };
+  }
+  return {
+    outcome: answer.outcome,
+    intent_id: answer.intent_id,
+    batch_digest: answer.batch_digest,
+    applied_count: answer.applied_count,
+  };
+}
+
 export async function runAuthorityHold(
   deps: SubjectDeps,
   action: AuthorityHoldAction,
@@ -340,15 +360,17 @@ export async function runAuthorityHold(
     if (action === 'prepare') {
       const parsed = AuthorityHoldPrepareSchema.safeParse(body);
       if (!parsed.success) return { outcome: 'invalid_request' };
-      return await deps.subjects(store =>
+      const answer = await deps.subjects(store =>
         store.authorityHold({ ...caller, action, request: parsed.data })
       );
+      return await settleAuthorityHoldAnswer(deps, answer);
     }
     const parsed = AuthorityHoldReferenceSchema.safeParse(body);
     if (!parsed.success) return { outcome: 'invalid_request' };
-    return await deps.subjects(store =>
+    const answer = await deps.subjects(store =>
       store.authorityHold({ ...caller, action, request: parsed.data })
     );
+    return await settleAuthorityHoldAnswer(deps, answer);
   } catch (error) {
     const failure = storeFailure(error, 'authority.hold');
     return failure.kind === 'invalid_request'

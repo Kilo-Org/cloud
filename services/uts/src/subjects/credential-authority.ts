@@ -336,7 +336,8 @@ export async function containCredentialRecovery(
   subject: string,
   reason: 'credential_change' | 'scim_mailbox_move',
   environment: string,
-  feedMode: FeedMode = 'credential'
+  feedMode: FeedMode = 'credential',
+  options: { blockedAt?: 'preserve' | 'now' } = {}
 ) {
   await revokeEverything(
     tx,
@@ -350,7 +351,8 @@ export async function containCredentialRecovery(
     .update(accounts)
     .set({
       status: 'blocked',
-      blockedAt: sql`coalesce(${accounts.blockedAt}, now())`,
+      blockedAt:
+        options.blockedAt === 'now' ? sql`now()` : sql`coalesce(${accounts.blockedAt}, now())`,
       credentialRecoveryRequired: true,
       updatedAt: sql`now()`,
     })

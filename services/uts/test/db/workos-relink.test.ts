@@ -3,6 +3,7 @@ import type { WebMirrorImportRequest, WorkosRelinkRequest } from '@kilocode/uts-
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
+import { clearCredentialRecovery } from '../../src/recovery/store';
 import type { SsoAuthority } from '../../src/sso-authority/ports';
 import { identityStoreSubjects, type SubjectStore } from '../../src/subjects/store';
 import { insertBrowserSession, TestDatabase, waitForLockWaiters } from './harness';
@@ -1243,15 +1244,78 @@ describe('a held WorkOS relink', () => {
     return { subject, prepared };
   }
 
-  it('refuses to commit a hold whose relink left the account no way in', async () => {
+  it('quarantines the account and resolves the hold when commit requires recovery', async () => {
     const { subject, prepared } = await heldRelinkLeftEmpty();
+    const reference = {
+      subject,
+      intent_id: prepared.intent_id,
+      batch_digest: prepared.batch_digest,
+    };
+    const answer = await app.authorityHold({ ...caller, action: 'commit', request: reference });
+    expect(answer).toMatchObject({
+      outcome: 'refused',
+      error: 'credential_recovery_required',
+    });
+    if (answer.outcome !== 'refused') throw new Error('expected a recovery refusal');
+    const feedEntries = answer.feedEntries ?? [];
+    expect(feedEntries).toContainEqual(expect.objectContaining({ kind: 'subject', id: subject }));
+    expect(feedEntries).toContainEqual(
+      expect.objectContaining({ kind: 'blocked_account', id: subject })
+    );
+    expect(await signIn(subject)).toEqual({
+      methods: [],
+      passkeys: 0,
+      sessions: 0,
+      account: quarantined,
+    });
+    const hold = await owner.query<{ state: string; resolved_at: Date | null }>(
+      'SELECT state, resolved_at FROM uts.authority_holds WHERE intent_id = $1',
+      [prepared.intent_id]
+    );
+    expect(hold.rows).toMatchObject([{ state: 'committed' }]);
+    expect(hold.rows[0]?.resolved_at).not.toBeNull();
+    const settled = await owner.query<{ settled_result: Record<string, unknown> }>(
+      'SELECT settled_result FROM uts.authority_hold_effects WHERE intent_id = $1',
+      [prepared.intent_id]
+    );
+    expect(settled.rows[0]?.settled_result).not.toHaveProperty('feed_entries');
     expect(
-      await app.authorityHold({
-        ...caller,
-        action: 'commit',
-        request: { subject, intent_id: prepared.intent_id, batch_digest: prepared.batch_digest },
-      })
-    ).toMatchObject({ outcome: 'refused', error: 'credential_recovery_required' });
+      await auditAttributes(owner, subject, 'ai.kilo.uts.authority_hold.committed')
+    ).toContainEqual(expect.objectContaining({ recoveryRequired: true }));
+
+    await owner.query(
+      `UPDATE uts.accounts SET blocked_at = now() - interval '2 minutes' WHERE id = $1`,
+      [subject]
+    );
+    const version = await owner.query<{ version: number }>(
+      `SELECT greatest(
+         account.status_version,
+         account.email_version,
+         coalesce(account.credential_import_version, 0),
+         coalesce((SELECT max(fence.source_version) FROM uts.credential_removal_fences AS fence
+           WHERE fence.subject = account.id), 0),
+         coalesce((SELECT max(floor.source_version) FROM uts.web_invalidation_floors AS floor
+           WHERE floor.subject = account.id), 0)
+       )::int AS version
+       FROM uts.accounts AS account WHERE account.id = $1`,
+      [subject]
+    );
+    const operatorStore = new IdentityStore(await db.connect('uts_kid_revoker_a'));
+    const cleared = await clearCredentialRecovery(operatorStore, {
+      environment: 'development',
+      subject,
+      operationId: randomUUID(),
+      sourceVersion: version.rows[0]?.version ?? 0,
+      accountId: 'staff-operator-1',
+      sessionId: 'staff-session-1',
+    });
+    expect(cleared.status).toBe('cleared');
+    expect(await signIn(subject)).toEqual({
+      methods: [],
+      passkeys: 0,
+      sessions: 0,
+      account: active,
+    });
   });
 
   it('refuses a direct commit of that hold at the database', async () => {

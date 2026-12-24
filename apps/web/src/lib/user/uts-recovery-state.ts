@@ -1,5 +1,9 @@
 import { and, eq, sql } from 'drizzle-orm';
-import { uts_account_import_outbox, uts_web_authority_outbox } from '@kilocode/db/schema';
+import {
+  uts_account_import_outbox,
+  uts_web_authority_intents,
+  uts_web_authority_outbox,
+} from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 
 /**
@@ -24,6 +28,16 @@ export async function utsRecoveryState(userId: string): Promise<UtsRecoveryState
         eq(uts_web_authority_outbox.dead_reason, 'credential_recovery_required')
       )
     );
+  const committedRecoveryHold = db
+    .select({ one: sql`1` })
+    .from(uts_web_authority_intents)
+    .where(
+      and(
+        eq(uts_web_authority_intents.subject, userId),
+        eq(uts_web_authority_intents.phase, 'committed'),
+        eq(uts_web_authority_intents.recovery_required, true)
+      )
+    );
   const refusedImport = db
     .select({ one: sql`1` })
     .from(uts_account_import_outbox)
@@ -34,11 +48,17 @@ export async function utsRecoveryState(userId: string): Promise<UtsRecoveryState
         eq(uts_account_import_outbox.last_outcome, 'credential_recovery_required')
       )
     );
-  const { rows } = await db.execute<{ quarantined: boolean; import_refused: boolean }>(
-    sql`SELECT EXISTS (${deadAuthorityEvent}) AS quarantined, EXISTS (${refusedImport}) AS import_refused`
+  const { rows } = await db.execute<{
+    quarantined: boolean;
+    hold_committed: boolean;
+    import_refused: boolean;
+  }>(
+    sql`SELECT EXISTS (${deadAuthorityEvent}) AS quarantined,
+      EXISTS (${committedRecoveryHold}) AS hold_committed,
+      EXISTS (${refusedImport}) AS import_refused`
   );
   const [row] = rows;
-  if (row?.quarantined) return 'quarantined';
+  if (row?.quarantined || row?.hold_committed) return 'quarantined';
   if (row?.import_refused) return 'import_refused';
   return 'none';
 }

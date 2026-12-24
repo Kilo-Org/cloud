@@ -1,4 +1,11 @@
-import { FeedbackTooLargeError, MAX_FEEDBACK_BYTES, submitUserFeedback } from './submit';
+import {
+  FeedbackTooLargeError,
+  MAX_FEEDBACK_BYTES,
+  MAX_FEEDBACK_CONTEXT_BYTES,
+  MAX_FEEDBACK_LABEL_LENGTH,
+  MAX_FEEDBACK_TEXT_LENGTH,
+  submitUserFeedback,
+} from './submit';
 import { FeedbackRateLimitError } from './rate-limit';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
@@ -121,6 +128,18 @@ describe('feedback Slack notification', () => {
         }),
       })
     );
+  });
+
+  it.each([
+    { feedbackText: 'x'.repeat(MAX_FEEDBACK_TEXT_LENGTH + 1) },
+    { feedbackBatch: 'x'.repeat(MAX_FEEDBACK_LABEL_LENGTH + 1) },
+    { contextJson: { log: 'é'.repeat(MAX_FEEDBACK_CONTEXT_BYTES / 2) } },
+  ])('stores and posts nothing for an oversized submission', async oversized => {
+    await expect(
+      submitUserFeedback({ userId: 'oauth/feedback-user', ...oversized })
+    ).rejects.toMatchObject({ code: 'PAYLOAD_TOO_LARGE' });
+    expect(mockValues).not.toHaveBeenCalled();
+    expect(mockTasks).toHaveLength(0);
   });
 
   it('keeps defaults and an empty-feedback placeholder', async () => {

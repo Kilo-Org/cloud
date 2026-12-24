@@ -8,6 +8,10 @@ import {
 } from '@kilocode/sts-contracts';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { SESSION_INGEST_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
+import {
+  invalidateDeviceSession,
+  invalidateDeviceSessionsForUser,
+} from '@kilocode/web-shared/lib/auth/device-session-cache';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   resolveServiceSenderAuth,
@@ -484,12 +488,21 @@ export async function claimAndDispatchDeviceSessionRealtimeCloses(
   return summary;
 }
 
+/**
+ * Runs after a revocation commits: closes the revoked sessions' sockets, and
+ * drops their cached answers on this instance. A caller that revokes inside its
+ * own transaction has no other point after the commit to drop them.
+ */
 export async function scheduleDeviceSessionRealtimeClose(
   params: Revocation | Revocation[],
   options?: { persist?: boolean }
 ): Promise<void> {
   const requests = Array.isArray(params) ? params : [params];
   if (requests.length === 0) return;
+  for (const { kiloUserId, deviceSessionId } of requests) {
+    if (deviceSessionId === undefined) invalidateDeviceSessionsForUser(kiloUserId);
+    else invalidateDeviceSession(deviceSessionId);
+  }
   const onSchedulingFailure = () => {
     console.error(
       JSON.stringify({

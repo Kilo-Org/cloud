@@ -153,6 +153,8 @@ function isCandidateOrganizationPassItem(item: Stripe.SubscriptionItem): boolean
  * Order: persisted provider item id, known Kilo Pass Price id, then metadata.
  * Seat and service-fee items are never candidates. The fee must not change
  * which item, period, quantity, or capacity this returns.
+ * Subscription metadata outlives a removed pass item, so it picks the sole
+ * remaining add-on only while no concrete item was ever bound.
  */
 export function resolveOrganizationKiloPassSubscriptionItem(input: {
   subscription: Stripe.Subscription;
@@ -160,7 +162,8 @@ export function resolveOrganizationKiloPassSubscriptionItem(input: {
 }): Stripe.SubscriptionItem | undefined {
   const items = input.subscription.items.data;
   const boundId = input.boundProviderItemId;
-  if (boundId && !isPendingProviderItemId(boundId)) {
+  const hasConcreteBinding = Boolean(boundId) && !isPendingProviderItemId(boundId);
+  if (hasConcreteBinding) {
     const bound = items.find(item => item.id === boundId && isCandidateOrganizationPassItem(item));
     if (bound) return bound;
   }
@@ -177,6 +180,7 @@ export function resolveOrganizationKiloPassSubscriptionItem(input: {
       getOrganizationKiloPassMetadata(item.metadata) !== null
   );
   if (byItemMetadata) return byItemMetadata;
+  if (hasConcreteBinding) return undefined;
 
   if (!getOrganizationKiloPassMetadata(input.subscription.metadata)) return undefined;
   const metadataCandidates = items.filter(isCandidateOrganizationPassItem);

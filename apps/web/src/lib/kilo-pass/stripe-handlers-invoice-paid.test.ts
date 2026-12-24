@@ -498,6 +498,7 @@ function attachSettledKiloPassLines(
 }
 
 function makeInvoicesListMock(params: {
+  id?: string;
   yearlyPeriodStartSeconds: number;
   yearlyPeriodEndSeconds: number;
   tier?: KiloPassTier;
@@ -525,7 +526,7 @@ function makeInvoicesListMock(params: {
   return jest.fn(async () => ({
     data: [
       {
-        id: `in_mock_yearly_${Math.random()}`,
+        id: params.id ?? `in_mock_yearly_${Math.random()}`,
         lines: {
           has_more: params.hasMore ?? false,
           data: params.hasMore
@@ -2721,6 +2722,56 @@ describe('handleKiloPassInvoicePaid', () => {
     );
   });
 
+  test.each([
+    { label: 'grants no credits after a full refund', fullyRefunded: true, creditsUsd: 0 },
+    { label: 'grants base credits after a partial refund', fullyRefunded: false, creditsUsd: 19 },
+  ])('monthly: $label recorded first', async ({ fullyRefunded, creditsUsd }) => {
+    const { handleKiloPassInvoicePaid } =
+      await import('@/lib/kilo-pass/stripe-handlers-invoice-paid');
+    const user = await insertTestUser({ total_microdollars_acquired: 0, microdollars_used: 0 });
+    const stripeSubId = `sub_${Math.random()}`;
+    const meta = kiloPassMetadata({
+      kiloUserId: user.id,
+      tier: KiloPassTier.Tier19,
+      cadence: KiloPassCadence.Monthly,
+    });
+    const subscription = makeStripeSubscription({
+      id: stripeSubId,
+      start_date_seconds: 1_767_225_600,
+      metadata: meta,
+    });
+    const invoiceId = `inv_refunded_first_${Math.random()}`;
+    await db.insert(kilo_pass_audit_log).values({
+      action: KiloPassAuditLogAction.StripeWebhookReceived,
+      result: KiloPassAuditLogResult.Success,
+      kilo_user_id: user.id,
+      stripe_invoice_id: invoiceId,
+      payload_json: { type: 'charge.refunded', adverseEvent: 'refund', fullyRefunded },
+    });
+
+    await handleKiloPassInvoicePaid({
+      eventId: 'evt_refunded_first',
+      invoice: makeStripeInvoice({
+        id: invoiceId,
+        amount_paid_cents: 1900,
+        period_start_seconds: 1_767_225_600,
+        created_seconds: 1_767_225_600,
+        priceId: await getKiloPassPriceId({
+          tier: KiloPassTier.Tier19,
+          cadence: KiloPassCadence.Monthly,
+        }),
+        subscriptionIdOrExpanded: stripeSubId,
+        metadata: meta,
+      }),
+      stripe: { subscriptions: { retrieve: async () => subscription } } as unknown as Stripe,
+    });
+
+    const stored = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, user.id),
+    });
+    expect(stored?.total_microdollars_acquired).toBe(creditsUsd * 1_000_000);
+  });
+
   test('monthly: reused settled SEPA fingerprint records ineligible welcome promo decision', async () => {
     const { handleKiloPassInvoicePaid } =
       await import('@/lib/kilo-pass/stripe-handlers-invoice-paid');
@@ -4337,7 +4388,29 @@ describe('handleKiloPassInvoicePaid', () => {
     expect(remainingTx).toBeUndefined();
   });
 
-  test('yearly: upgrade at month 1 (just started yearly) issues 11 remaining months', async () => {
+  test.each([
+    {
+      label: 'issues 11 remaining months',
+      startedAt: '2025-01-01T00:00:00.000Z',
+      effectiveAt: '2025-02-01T00:00:00.000Z',
+      priorFullyRefunded: false,
+    },
+    {
+      label: 'issues 11 remaining months after a month-end start',
+      startedAt: '2025-01-31T00:00:00.000Z',
+      effectiveAt: '2025-02-28T00:00:00.000Z',
+      priorFullyRefunded: false,
+    },
+    {
+      label: 'issues no remaining months once the prior year was fully refunded',
+      startedAt: '2025-01-01T00:00:00.000Z',
+      effectiveAt: '2025-02-01T00:00:00.000Z',
+      priorFullyRefunded: true,
+    },
+  ])('yearly: upgrade at month 1 $label', async testCase => {
+    const { startedAt, effectiveAt, priorFullyRefunded } = testCase;
+    const startedSeconds = Date.parse(startedAt) / 1000;
+    const effectiveSeconds = Date.parse(effectiveAt) / 1000;
     const { handleKiloPassInvoicePaid } =
       await import('@/lib/kilo-pass/stripe-handlers-invoice-paid');
 
@@ -4346,9 +4419,6 @@ describe('handleKiloPassInvoicePaid', () => {
     const stripeSubId = `sub_${Math.random()}`;
     const stripeScheduleId = `sched_${Math.random()}`;
     const scheduledChangeId = randomUUID();
-
-    const startedAt = '2025-01-01T00:00:00.000Z';
-    const effectiveAt = '2025-02-01T00:00:00.000Z';
 
     const [sub] = await db
       .insert(kilo_pass_subscriptions)
@@ -4398,15 +4468,28 @@ describe('handleKiloPassInvoicePaid', () => {
 
     const subscription = makeStripeSubscription({
       id: stripeSubId,
-      start_date_seconds: 1_735_689_600, // 2025-01-01
+      start_date_seconds: startedSeconds,
       metadata: meta,
     });
 
     const retrieve = jest.fn(async () => subscription);
     const release = jest.fn(async (_scheduleId: string) => ({}));
+    const priorInvoiceId = `in_prior_year_${Math.random()}`;
+    await db.insert(kilo_pass_audit_log).values({
+      action: KiloPassAuditLogAction.StripeWebhookReceived,
+      result: KiloPassAuditLogResult.Success,
+      kilo_user_id: user.id,
+      stripe_invoice_id: priorInvoiceId,
+      payload_json: {
+        type: 'charge.refunded',
+        adverseEvent: 'refund',
+        fullyRefunded: priorFullyRefunded,
+      },
+    });
     const list = makeInvoicesListMock({
-      yearlyPeriodStartSeconds: 1_735_689_600, // 2025-01-01
-      yearlyPeriodEndSeconds: 1_767_225_600, // 2026-01-01
+      id: priorInvoiceId,
+      yearlyPeriodStartSeconds: startedSeconds,
+      yearlyPeriodEndSeconds: startedSeconds + 365 * 86_400,
     });
     const stripe = {
       subscriptions: { retrieve },
@@ -4423,9 +4506,9 @@ describe('handleKiloPassInvoicePaid', () => {
     const invoice = makeStripeInvoice({
       id: invoiceId,
       amount_paid_cents: 49_00 * 12,
-      period_start_seconds: 1_738_368_000, // 2025-02-01
-      created_seconds: 1_738_368_000,
-      paid_seconds: 1_738_368_000,
+      period_start_seconds: effectiveSeconds,
+      created_seconds: effectiveSeconds,
+      paid_seconds: effectiveSeconds,
       priceId,
       subscriptionIdOrExpanded: stripeSubId,
       metadata: meta,
@@ -4441,15 +4524,17 @@ describe('handleKiloPassInvoicePaid', () => {
     const remainingTx = await db.query.credit_transactions.findFirst({
       where: eq(credit_transactions.stripe_payment_id, syntheticInvoiceId),
     });
-    expect(remainingTx).toBeTruthy();
     // 1 month used, 11 remaining × $19 = $209
-    expect(remainingTx?.amount_microdollars).toBe(209_000_000);
+    expect(remainingTx?.amount_microdollars).toBe(priorFullyRefunded ? undefined : 209_000_000);
 
     const remainingAuditLog = await db.query.kilo_pass_audit_log.findFirst({
       where: eq(kilo_pass_audit_log.stripe_invoice_id, syntheticInvoiceId),
     });
     expect(remainingAuditLog?.payload_json).toEqual(
       expect.objectContaining({ remainingMonths: 11 })
+    );
+    expect(remainingAuditLog?.result).toBe(
+      priorFullyRefunded ? KiloPassAuditLogResult.SkippedIdempotent : KiloPassAuditLogResult.Success
     );
   });
 

@@ -1,4 +1,9 @@
 import type { ZodType } from 'zod';
+import { readBoundedBody } from '@kilocode/worker-utils/bounded-stream-reader';
+
+/** One page of 100 pull requests with full bodies stays well below this. */
+export const MAX_GITHUB_ADMIN_BODY_BYTES = 16 * 1024 * 1024;
+const BODY_TIMEOUT_MS = 15_000;
 
 const MAX_ERROR_BODY_BYTES = 512;
 const ERROR_BODY_TIMEOUT_MS = 500;
@@ -138,11 +143,25 @@ export async function readGitHubAdminJson<T>(
     throw new Error(`GitHub ${operation} failed: ${response.status}`);
   }
 
+  if (Number(response.headers.get('content-length')) > MAX_GITHUB_ADMIN_BODY_BYTES) {
+    void response.body?.cancel().catch(() => undefined);
+    throw new Error(`GitHub ${operation} returned an oversized response`);
+  }
   let body: unknown;
-  try {
-    body = await response.json();
-  } catch {
-    throw new Error(`GitHub ${operation} returned an invalid response`);
+  if (response.body) {
+    const read = await readBoundedBody(response.body, MAX_GITHUB_ADMIN_BODY_BYTES, {
+      deadlineMs: BODY_TIMEOUT_MS,
+    });
+    if (!read.ok && read.reason === 'too_large') {
+      throw new Error(`GitHub ${operation} returned an oversized response`);
+    }
+    if (read.ok) {
+      try {
+        body = JSON.parse(new TextDecoder().decode(read.bytes));
+      } catch {
+        // The schema refuses an undefined body below.
+      }
+    }
   }
 
   const parsed = schema.safeParse(body);

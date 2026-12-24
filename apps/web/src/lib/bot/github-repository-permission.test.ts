@@ -11,7 +11,7 @@ import {
 import {
   authorizeGitHubRepository,
   getGitHubRepositoryPermission,
-  GITHUB_REPOSITORY_PERMISSION_CACHE_TTL_MS,
+  GITHUB_REPOSITORY_DENIAL_CACHE_TTL_MS,
   MAX_CACHED_REPOSITORY_PERMISSIONS,
 } from './github-repository-permission';
 import {
@@ -470,10 +470,25 @@ describe('authorizeGitHubRepository', () => {
 });
 
 describe('getGitHubRepositoryPermission cache', () => {
-  test('reuses a cached permission and refreshes it after the TTL', async () => {
+  test('sees a revoked write permission with the next lookup', async () => {
+    const fetchPermission = createFetchPermission('write');
+    fetchPermission.mockResolvedValueOnce('write').mockResolvedValueOnce('none');
+    const input = {
+      installationId: '5007',
+      appType: 'standard' as const,
+      owner: 'acme',
+      repo: 'revoked',
+      username: 'octocat',
+    };
+
+    await expect(getGitHubRepositoryPermission(input, fetchPermission)).resolves.toBe('write');
+    await expect(getGitHubRepositoryPermission(input, fetchPermission)).resolves.toBe('none');
+  });
+
+  test('reuses a cached refusal and refreshes it after the TTL', async () => {
     jest.useFakeTimers({ now: new Date('2026-10-20T00:00:00Z') });
     try {
-      const fetchPermission = createFetchPermission('write');
+      const fetchPermission = createFetchPermission('read');
       const input = {
         installationId: '5001',
         appType: 'standard' as const,
@@ -489,7 +504,7 @@ describe('getGitHubRepositoryPermission cache', () => {
       );
       expect(fetchPermission).toHaveBeenCalledTimes(1);
 
-      jest.setSystemTime(Date.now() + GITHUB_REPOSITORY_PERMISSION_CACHE_TTL_MS + 1);
+      jest.setSystemTime(Date.now() + GITHUB_REPOSITORY_DENIAL_CACHE_TTL_MS + 1);
 
       await getGitHubRepositoryPermission(input, fetchPermission);
       expect(fetchPermission).toHaveBeenCalledTimes(2);
@@ -531,7 +546,7 @@ describe('getGitHubRepositoryPermission cache', () => {
       await getGitHubRepositoryPermission(input, fetchPermission);
       expect(fetchPermission).toHaveBeenCalledTimes(1);
 
-      jest.setSystemTime(Date.now() + GITHUB_REPOSITORY_PERMISSION_CACHE_TTL_MS + 1);
+      jest.setSystemTime(Date.now() + GITHUB_REPOSITORY_DENIAL_CACHE_TTL_MS + 1);
 
       await getGitHubRepositoryPermission(input, fetchPermission);
       expect(fetchPermission).toHaveBeenCalledTimes(2);
@@ -597,7 +612,7 @@ describe('getGitHubRepositoryPermission cache', () => {
   });
 
   test('evicts the oldest entry when the cache reaches its bound', async () => {
-    const fetchPermission = createFetchPermission('write');
+    const fetchPermission = createFetchPermission('read');
     const base = {
       installationId: '5004',
       appType: 'standard' as const,

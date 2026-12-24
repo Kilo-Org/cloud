@@ -12,7 +12,6 @@ import { eq, sql } from 'drizzle-orm';
 import type * as Stytch from 'stytch';
 import type { FraudFingerprintLookupResponse } from 'stytch';
 import { Client } from 'stytch';
-import { OPENCLAW_SECURITY_ADVISOR_BONUS_EXPIRY_HRS } from '@kilocode/web-shared/lib/constants';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { captureException } from '@sentry/nextjs';
 
@@ -380,32 +379,6 @@ describe('Stytch Fingerprint Functions', () => {
   });
 
   describe('handleSignupPromotion with signupSource', () => {
-    test('grants openclaw-security-advisor bonus when passed + source matches', async () => {
-      const user = await insertTestUser({
-        google_user_email: 'osa-bonus-pass@example.com',
-      });
-
-      await handleSignupPromotion(user, true, { kind: 'openclaw-security-advisor' });
-
-      const grants = await db.query.credit_transactions.findMany({
-        where: eq(credit_transactions.kilo_user_id, user.id),
-      });
-
-      const byCategory = new Map(grants.map(g => [g.credit_category, g]));
-      // The automatic welcome credit was removed; only the source-specific
-      // bonus should be granted.
-      expect(byCategory.has('automatic-welcome-credits')).toBe(false);
-
-      const bonus = byCategory.get('openclaw-security-advisor-signup-bonus');
-      expect(bonus?.amount_microdollars).toBe(7_130_000);
-
-      if (!bonus?.expiry_date) throw new Error('bonus.expiry_date should be set');
-      const expiryMs = new Date(bonus.expiry_date).getTime();
-      const expectedMs = Date.now() + OPENCLAW_SECURITY_ADVISOR_BONUS_EXPIRY_HRS * 60 * 60 * 1000;
-      // Loose ±2 minute window — test DB inserts + clock drift
-      expect(Math.abs(expiryMs - expectedMs)).toBeLessThan(2 * 60 * 1000);
-    });
-
     test('grants nothing when signupSource is null', async () => {
       const user = await insertTestUser({
         google_user_email: 'osa-bonus-nosource@example.com',
@@ -418,38 +391,6 @@ describe('Stytch Fingerprint Functions', () => {
       });
 
       expect(grants).toHaveLength(0);
-    });
-
-    test('grants nothing when Stytch validation fails even with source set', async () => {
-      const user = await insertTestUser({
-        google_user_email: 'osa-bonus-stytchfail@example.com',
-      });
-
-      await handleSignupPromotion(user, false, { kind: 'openclaw-security-advisor' });
-
-      const grants = await db.query.credit_transactions.findMany({
-        where: eq(credit_transactions.kilo_user_id, user.id),
-      });
-
-      expect(grants).toHaveLength(0);
-    });
-
-    test('bonus grant is idempotent: repeat call inserts no additional row', async () => {
-      const user = await insertTestUser({
-        google_user_email: 'osa-bonus-idempotent@example.com',
-      });
-
-      await handleSignupPromotion(user, true, { kind: 'openclaw-security-advisor' });
-      await handleSignupPromotion(user, true, { kind: 'openclaw-security-advisor' });
-
-      const bonusRows = await db.query.credit_transactions.findMany({
-        where: eq(credit_transactions.kilo_user_id, user.id),
-      });
-
-      const bonusOnly = bonusRows.filter(
-        g => g.credit_category === 'openclaw-security-advisor-signup-bonus'
-      );
-      expect(bonusOnly).toHaveLength(1);
     });
   });
 

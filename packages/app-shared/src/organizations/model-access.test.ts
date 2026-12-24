@@ -69,6 +69,9 @@ describe('organization model access forms', () => {
     expect(modelSelectionFromSettings({ model_allow_list: [] }, catalog)).toEqual({
       modelAllowList: [],
     });
+    expect(
+      modelSelectionFromSettings({ model_allow_list: [], model_deny_list: ['a/x'] }, catalog)
+    ).toEqual({ modelAllowList: [] });
     expect(modelSelectionFromSettings({}, catalog)).toEqual({ modelAllowList: ['a/x', 'b/y'] });
     expect(
       modelSelectionFromSettings({ model_deny_list: ['a/x:free', 'gone/id'] }, catalog)
@@ -95,7 +98,7 @@ describe('organization model access forms', () => {
 
   it('records a pending opt-out only for explicitly targeted models', () => {
     const initial = modelSelectionFromSettings(
-      { model_allow_list: [], model_deny_list: ['a/x:free'] },
+      { model_allow_list: ['c/z'], model_deny_list: ['a/x:free'] },
       [...catalog, 'hidden/id']
     );
     expect(modelAllowListChanges(initial, initial)).toBeUndefined();

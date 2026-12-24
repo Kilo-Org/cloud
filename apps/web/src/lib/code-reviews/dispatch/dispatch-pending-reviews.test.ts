@@ -676,6 +676,38 @@ describe('tryDispatchPendingReviews', () => {
     expect(mockDispatchReview).toHaveBeenCalledTimes(3);
   });
 
+  it('uses the default limit while a due credit expiration is unprocessed', async () => {
+    const recentTimestamp = minutesAgo(1);
+    const owner = { type: 'user', id: testUser.id } satisfies ReviewOwner;
+    await setTestUserBalance(FUNDED_BALANCE_MICRODOLLARS);
+    await db
+      .update(kilocode_users)
+      .set({ next_credit_expiration_at: minutesAgo(1) })
+      .where(eq(kilocode_users.id, testUser.id));
+    await db.insert(cloud_agent_code_reviews).values(
+      Array.from({ length: 5 }, () =>
+        reviewValues({
+          owner,
+          status: 'pending',
+          createdAt: recentTimestamp,
+          updatedAt: recentTimestamp,
+        })
+      )
+    );
+
+    const result = await tryDispatchPendingReviews({
+      type: 'user',
+      id: testUser.id,
+      userId: testUser.id,
+    });
+
+    await db
+      .update(kilocode_users)
+      .set({ next_credit_expiration_at: null })
+      .where(eq(kilocode_users.id, testUser.id));
+    expect(result.dispatched).toBeLessThan(3);
+  });
+
   it('dispatches one additional funded personal review when two are already active', async () => {
     const recentTimestamp = minutesAgo(1);
     const owner = { type: 'user', id: testUser.id } satisfies ReviewOwner;

@@ -4,6 +4,8 @@ import type { SlackAdapter } from '@chat-adapter/slack';
 import { getSlackBotToken } from '@/lib/integrations/slack-service';
 import { getSlackMessagePermalink } from '@/lib/slack-bot/slack-utils';
 import { PLATFORM } from '@/lib/integrations/core/constants';
+import { WebClient } from '@slack/web-api';
+import type * as SlackWebApi from '@slack/web-api';
 import { createSlackBotPlatform } from './slack';
 
 jest.mock('@/lib/integrations/slack-service', () => ({
@@ -36,6 +38,7 @@ jest.mock(
 );
 
 jest.mock('@slack/web-api', () => ({
+  ...jest.requireActual<typeof SlackWebApi>('@slack/web-api'),
   WebClient: jest.fn().mockImplementation((token: string) => ({ token })),
 }));
 
@@ -83,6 +86,11 @@ describe('createSlackBotPlatform.getRequesterInfo', () => {
 
     expect(getSlackBotToken).not.toHaveBeenCalled();
     expect(getInstallation).toHaveBeenCalledWith('T123');
+    const logger = jest.mocked(WebClient).mock.calls[0]?.[1]?.logger;
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    logger?.error('response metadata', { secret: 'raw provider value' });
+    expect(consoleError.mock.calls).toEqual([['Slack Web API: error']]);
+    consoleError.mockRestore();
     expect(getSlackMessagePermalink).toHaveBeenCalledWith(
       expect.objectContaining({ token: installationValue }),
       'C123',

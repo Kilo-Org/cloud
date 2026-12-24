@@ -331,6 +331,29 @@ describe('submitReview', () => {
     );
   });
 
+  it('approves only the head read before the review was written', async () => {
+    await submitReview({ ...TARGET, event: 'approve' });
+
+    expect(JSON.parse(String(lastRequest().init.body))).toEqual({ sha: 'sha-head' });
+  });
+
+  it('refuses a review of a head the reviewer did not see before any write', async () => {
+    const error = await captureRejection(
+      submitReview({
+        ...TARGET,
+        event: 'approve',
+        body: 'LGTM',
+        expectedHeadSha: 'sha-reviewed',
+        comments: [{ path: 'a.ts', side: 'RIGHT', line: 3, body: 'inline' }],
+      })
+    );
+
+    expect(error.kind).toBe('stale_head');
+    expect(error.message).toBe(GITLAB_STALE_HEAD_REASON);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mockCreateMRNote).not.toHaveBeenCalled();
+  });
+
   it('approve without a body posts no note', async () => {
     await submitReview({ ...TARGET, event: 'approve' });
 

@@ -19,7 +19,7 @@ import {
   ChatGptEnabledSwitch,
 } from '@/components/chatgpt/ChatGptEnabledSwitch';
 import { toast } from 'sonner';
-import { SIGN_IN_METHOD_CHANGE_ERROR_MESSAGES } from '@/lib/auth/sign-in-method-change-codes';
+import { signInMethodChangeErrorMessage } from '@/lib/auth/sign-in-method-change-codes';
 import {
   SignInMethodCodeDialog,
   type SignInMethodChallenge,
@@ -81,7 +81,7 @@ function openAiChatGptAuthErrorMessage(code: string): string {
   // A refused connect start (no browser session, or a missing or wrong emailed
   // code) or callback (single sign-on required) names what the person can do
   // about it.
-  const signInMethodChangeMessage = SIGN_IN_METHOD_CHANGE_ERROR_MESSAGES[code];
+  const signInMethodChangeMessage = signInMethodChangeErrorMessage(code);
   if (signInMethodChangeMessage) {
     return signInMethodChangeMessage;
   }

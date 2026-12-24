@@ -24,6 +24,10 @@ import { handleOrganizationKiloPassSubscriptionEvent } from './stripe-adapter';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { monthlyWindowFromOriginalAnchor } from './calculations';
 import {
+  assertOrganizationHierarchyChangeAllowed,
+  KILO_PASS_ORG_HIERARCHY_ALLOCATION_ERROR,
+} from './hierarchy-guard';
+import {
   activatePaidAgreement,
   createParentSupplement,
   createPendingAgreement,
@@ -165,6 +169,79 @@ describe('Kilo Pass organization agreement service', () => {
       expect(credits.every(credit => credit.paid_credit_policy === terms)).toBe(true);
     }
   );
+
+  it('issues no gap months when an older paid invoice arrives after a newer one', async () => {
+    const owner = await insertTestUser();
+    const parent = await createOrganization(`kpo-gap-${crypto.randomUUID()}`, owner.id);
+    organizationIds.push(parent.id);
+    const pending = await createPendingAgreement({
+      parentOrganizationId: parent.id,
+      actorUserId: owner.id,
+      tier: 'tier_19',
+      cadence: 'monthly',
+      paidSeatCount: 1,
+      issuanceAnchorAt: window.start,
+      providerSubscriptionId: `sub_${crypto.randomUUID()}`,
+      providerSeatAddOnItemId: `si_${crypto.randomUUID()}`,
+      initialAllocations: [],
+    });
+    const newer = {
+      start: new Date('2026-10-01T00:00:00.000Z'),
+      end: new Date('2026-11-01T00:00:00.000Z'),
+    };
+    for (const paid of [newer, window]) {
+      await activatePaidAgreement({
+        agreementId: pending.agreementId,
+        recipientUserId: owner.id,
+        paidFrom: paid.start,
+        paidUntil: paid.end,
+        paidSeatCount: 1,
+        firstWindow: paid,
+        isBridge: false,
+      });
+    }
+
+    await runOrganizationPassIssuanceCron(db, new Date('2026-10-15T00:00:00.000Z'));
+
+    const snapshots = await db
+      .select({ start: kilo_pass_org_issuance_snapshots.window_start })
+      .from(kilo_pass_org_issuance_snapshots)
+      .where(eq(kilo_pass_org_issuance_snapshots.agreement_id, pending.agreementId));
+    expect(snapshots.map(({ start }) => new Date(start).toISOString()).sort()).toEqual([
+      window.start.toISOString(),
+      newer.start.toISOString(),
+    ]);
+  });
+
+  it('refuses to give a parent to an organization that owns a live agreement', async () => {
+    const owner = await insertTestUser();
+    const root = await createOrganization(`kpo-root-${crypto.randomUUID()}`, owner.id);
+    const nextParent = await createOrganization(`kpo-next-parent-${crypto.randomUUID()}`, owner.id);
+    organizationIds.push(root.id, nextParent.id);
+    const pending = await createPendingAgreement({
+      parentOrganizationId: root.id,
+      actorUserId: owner.id,
+      tier: 'tier_19',
+      cadence: 'monthly',
+      paidSeatCount: 1,
+      issuanceAnchorAt: window.start,
+      providerSubscriptionId: `sub_${crypto.randomUUID()}`,
+      providerSeatAddOnItemId: `si_${crypto.randomUUID()}`,
+      initialAllocations: [],
+    });
+    const attach = () =>
+      db.transaction(tx =>
+        assertOrganizationHierarchyChangeAllowed(tx, root.id, null, nextParent.id)
+      );
+
+    await expect(attach()).rejects.toThrow(KILO_PASS_ORG_HIERARCHY_ALLOCATION_ERROR);
+
+    await db
+      .update(kilo_pass_org_agreements)
+      .set({ state: KiloPassOrgAgreementState.Ended })
+      .where(eq(kilo_pass_org_agreements.id, pending.agreementId));
+    await expect(attach()).resolves.toBeUndefined();
+  });
 
   it('keeps captured paid terms through a snapshotless manual activation and recovery', async () => {
     const owner = await insertTestUser();

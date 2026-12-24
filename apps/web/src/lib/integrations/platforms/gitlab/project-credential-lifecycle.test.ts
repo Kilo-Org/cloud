@@ -45,7 +45,7 @@ function createHarness({ metadata, deletedRows = [{ id: 'credential-1' }] }: Har
     select: () => ({
       from: () => ({
         where: () => ({
-          limit: async () => [{ metadata: store.metadata }],
+          limit: () => ({ for: async () => [{ metadata: store.metadata }] }),
         }),
       }),
     }),

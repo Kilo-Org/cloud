@@ -121,7 +121,9 @@ describe('rate-limited procedures', () => {
       callers[index % 2]!.admin.emailTesting.sendTest({ template: 'orgInvitation', recipient: to });
 
     for (let attempt = 0; attempt < 5; attempt++) await send(attempt, recipient);
-    await expect(send(0, recipient.toUpperCase())).rejects.toMatchObject(LIMITED);
+    for (const alias of [recipient.toUpperCase(), recipient.replace('@', '+alias@')]) {
+      await expect(send(0, alias)).rejects.toMatchObject(LIMITED);
+    }
     expect(sendViaMailgun).toHaveBeenCalledTimes(5);
     expect([...mockCounters.keys()].join()).not.toContain(recipient);
   });

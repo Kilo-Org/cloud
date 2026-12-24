@@ -182,13 +182,15 @@ describe('OSS sponsorship router', () => {
     }
   });
 
-  it('creates and funds one organization when two uploads name the same repository', async () => {
+  it('creates and funds one organization when two uploads name the same repository in different case', async () => {
     const caller = await createStaffCaller(true);
     const row = ossOrgRow();
     const name = extractRepoNameFromUrl(row.githubUrl)!;
+    const upperName = name.toUpperCase();
+    const upperRow = { ...row, githubUrl: `https://github.com/example/${upperName}` };
     try {
       const results = (
-        await Promise.all([caller.processOssCsv([row]), caller.processOssCsv([row])])
+        await Promise.all([caller.processOssCsv([row]), caller.processOssCsv([upperRow])])
       ).flat();
 
       expect(results.filter(result => result.success)).toHaveLength(1);
@@ -196,7 +198,7 @@ describe('OSS sponsorship router', () => {
       const created = await db
         .select({ id: organizations.id })
         .from(organizations)
-        .where(eq(organizations.name, name));
+        .where(inArray(organizations.name, [name, upperName]));
       expect(created).toHaveLength(1);
       expect(
         await db
@@ -208,7 +210,7 @@ describe('OSS sponsorship router', () => {
       const created = await db
         .select({ id: organizations.id })
         .from(organizations)
-        .where(eq(organizations.name, name));
+        .where(inArray(organizations.name, [name, upperName]));
       await cleanupOrganizations(created.map(org => org.id));
     }
   });

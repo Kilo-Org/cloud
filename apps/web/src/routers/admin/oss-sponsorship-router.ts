@@ -111,15 +111,17 @@ async function processOssRow(
 
     const result = await withWebAuthorityWriter(async (tx: DrizzleTransaction) => {
       // Two uploads naming the same repository must not both create and fund an organization.
+      // GitHub names ignore case, so the lock and the lookup do too.
+      const repositoryKey = orgName.toLowerCase();
       await tx.execute(
-        sql`SELECT pg_advisory_xact_lock(hashtextextended(${`oss-sponsorship:${orgName}`}, 0))`
+        sql`SELECT pg_advisory_xact_lock(hashtextextended(${`oss-sponsorship:${repositoryKey}`}, 0))`
       );
       const [existingOssOrg] = await tx
         .select({ id: organizations.id })
         .from(organizations)
         .where(
           and(
-            eq(organizations.name, orgName),
+            sql`lower(${organizations.name}) = ${repositoryKey}`,
             sql`${organizations.settings}->>'oss_sponsorship_tier' IS NOT NULL`,
             isNull(organizations.deleted_at)
           )

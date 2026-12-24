@@ -20,7 +20,7 @@ import {
 import { securityFindingTemplateVars } from '@/lib/security-notification-email-vars';
 import { USER_DELETION_COMPLETION_HTML } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import * as z from 'zod';
-import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
+import { getLowerDomainFromEmail, normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import { recordAdminAction } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { format } from 'date-fns';
 import { getPaidCreditTerms } from '@kilocode/web-shared/lib/paidCreditPolicy.server';
@@ -472,7 +472,7 @@ export const emailTestingRouter = createTRPCRouter({
       });
       await enforceProcedureRateLimit({
         operation: 'email-test-recipient',
-        subject: input.recipient.toLowerCase(),
+        subject: normalizeEmail(input.recipient),
         limit: 5,
         windowSeconds: 3600,
       });

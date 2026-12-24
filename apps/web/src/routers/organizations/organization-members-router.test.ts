@@ -1012,6 +1012,73 @@ describe('organizations members trpc router', () => {
       ).toEqual([]);
     });
 
+    it('refuses an organization admin setting the limit of a member promoted to owner meanwhile', async () => {
+      const target = await insertTestUser();
+      await addUserToOrganization(testOrganization.id, target.id, 'member');
+      const caller = await createCallerForUser(orgAdminUser.id);
+      const targetMembership = and(
+        eq(organization_memberships.organization_id, testOrganization.id),
+        eq(organization_memberships.kilo_user_id, target.id)
+      );
+      let pending: Promise<unknown> | undefined;
+      try {
+        await db.transaction(async tx => {
+          await tx.update(organization_memberships).set({ role: 'owner' }).where(targetMembership);
+          const {
+            rows: [{ pid }],
+          } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+          let complete = false;
+          pending = caller.organizations.members
+            .update({
+              organizationId: testOrganization.id,
+              memberId: target.id,
+              dailyUsageLimitUsd: 0,
+            })
+            .finally(() => {
+              complete = true;
+            });
+          void pending.catch(() => undefined);
+          let waiting = false;
+          for (let attempt = 0; attempt < 2000 && !waiting && !complete; attempt++) {
+            const result = await db.execute(
+              sql`SELECT 1 FROM pg_stat_activity WHERE ${pid} = ANY(pg_blocking_pids(pid))`
+            );
+            waiting = result.rows.length > 0;
+          }
+          expect(waiting).toBe(true);
+        });
+        await expect(pending).rejects.toMatchObject({ code: 'CONFLICT' });
+      } finally {
+        await pending?.catch(() => undefined);
+      }
+      expect(
+        await db
+          .select()
+          .from(organization_user_limits)
+          .where(eq(organization_user_limits.kilo_user_id, target.id))
+      ).toEqual([]);
+    });
+
+    it('writes the limit sent together with a role change', async () => {
+      const target = await insertTestUser();
+      await addUserToOrganization(testOrganization.id, target.id, 'member');
+      const caller = await createCallerForUser(orgAdminUser.id);
+
+      await caller.organizations.members.update({
+        organizationId: testOrganization.id,
+        memberId: target.id,
+        role: 'billing_manager',
+        dailyUsageLimitUsd: 12,
+      });
+
+      expect(
+        await db
+          .select({ limit: organization_user_limits.microdollar_limit })
+          .from(organization_user_limits)
+          .where(eq(organization_user_limits.kilo_user_id, target.id))
+      ).toEqual([{ limit: 12_000_000 }]);
+    });
+
     it('lets an organization admin update a member role, matching owner authority', async () => {
       const targetUser = await insertTestUser({
         google_user_email: `${crypto.randomUUID()}@org-admin-update.example.com`,

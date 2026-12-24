@@ -24,6 +24,7 @@ import {
   updateUserRoleInOrganization,
   addUserToOrganization,
   clearOrganizationMembershipRemovals,
+  lockOrganizationMembershipMutation,
   getOrganizationById,
   getPublicOrganizationMembers,
   assertInviteeAddressIsAvailable,
@@ -366,6 +367,46 @@ async function readOrgMemberRole(
   return member;
 }
 
+/**
+ * Writes the member's daily limit under the membership lock. The caller was cleared for
+ * `admittedRole` on an unlocked read, so a role that changed since then refuses the write.
+ */
+async function updateLockedMemberLimit(
+  organizationId: string,
+  memberId: string,
+  admittedRole: OrganizationRole,
+  dailyUsageLimitUsd: number | null
+): Promise<void> {
+  await db.transaction(async tx => {
+    await lockOrganizationMembershipMutation(tx, organizationId, memberId);
+    const [member] = await tx
+      .select({ role: organization_memberships.role })
+      .from(organization_memberships)
+      .where(
+        and(
+          eq(organization_memberships.organization_id, organizationId),
+          eq(organization_memberships.kilo_user_id, memberId)
+        )
+      )
+      .for('update');
+    if (!member) {
+      throw new TRPCError({
+        code: 'NOT_FOUND',
+        message: 'User is not a member of this organization',
+      });
+    }
+    if (member.role !== admittedRole) throw memberRoleChanged();
+    await updateOrganizationUserLimit(organizationId, memberId, dailyUsageLimitUsd, 'daily', tx);
+  });
+}
+
+function memberRoleChanged(): TRPCError {
+  return new TRPCError({
+    code: 'CONFLICT',
+    message: 'Member role changed; retry the operation',
+  });
+}
+
 /** The target membership plus the service-account flag used by the removal guard. */
 async function readOrgMemberWithBotFlag(
   organizationId: string,
@@ -462,7 +503,13 @@ export const organizationsMembersRouter = createTRPCRouter({
             'members.update',
             authority,
             { memberKiloUserId: memberId },
-            () => updateOrganizationUserLimit(organizationId, memberId, dailyUsageLimitUsd)
+            () =>
+              updateLockedMemberLimit(
+                organizationId,
+                memberId,
+                targetMember.role,
+                dailyUsageLimitUsd
+              )
           );
         }
         return successResult({ updated: 'limit' });
@@ -518,12 +565,7 @@ export const organizationsMembersRouter = createTRPCRouter({
               // target role aborts below, so this decision cannot miss a promotion.
               beforeLock: addsSeat ? tx => lockOrganizationInvites(tx, organizationId) : undefined,
               async check(lockedRole, actorRoles, tx) {
-                if (lockedRole !== targetMember.role) {
-                  throw new TRPCError({
-                    code: 'CONFLICT',
-                    message: 'Member role changed; retry the operation',
-                  });
-                }
+                if (lockedRole !== targetMember.role) throw memberRoleChanged();
                 const lockedAuthority = await requireOwnerAuthority(
                   ctx,
                   organizationId,
@@ -552,6 +594,16 @@ export const organizationsMembersRouter = createTRPCRouter({
               },
             },
             async afterUpdate(tx) {
+              // The limit shares the locked transaction, so no later promotion can precede it.
+              if (dailyUsageLimitUsd !== undefined) {
+                await updateOrganizationUserLimit(
+                  organizationId,
+                  memberId,
+                  dailyUsageLimitUsd,
+                  'daily',
+                  tx
+                );
+              }
               await createAuditLog({
                 action: 'organization.member.change_role',
                 actor_email: user.google_user_email,
@@ -596,10 +648,6 @@ export const organizationsMembersRouter = createTRPCRouter({
             await runAfterResponse(async () => {
               await cleanupRemovedClaudeProfilesForUser(memberId).catch(() => undefined);
             });
-          }
-
-          if (dailyUsageLimitUsd !== undefined) {
-            await updateOrganizationUserLimit(organizationId, memberId, dailyUsageLimitUsd);
           }
 
           return successResult({ updated: 'role and limit' });

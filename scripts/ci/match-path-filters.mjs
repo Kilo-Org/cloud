@@ -171,7 +171,8 @@ export const CAN_DISJOINT_PREFIXES = [
   'services/webhook-agent-ingest/',
 ];
 
-const NESTED_MANIFEST_RE = /(?:^|\/)(?:package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml)$/;
+const NESTED_MANIFEST_RE =
+  /(?:^|\/)(?:package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|wrangler(?:\.[^/]+)?\.jsonc?)$/;
 
 const isDisjointFor = (file, prefixes) =>
   !isDependencyInput(file) &&

@@ -431,6 +431,17 @@ test('multi-PR merge_group batch with disjoint workspace edits preserves scoped 
   });
   assert.equal(canTestPlusMobileManifest.cloud_agent_next_targeted_parts, '[]');
 
+  // Service wrangler configs are scanned by cloud-agent-next/scripts/e2e-worker-fence.test.ts.
+  const canTestPlusWrangler = evaluateFilters({
+    changedFiles: [
+      'services/cloud-agent-next/src/uts-local-credentials.test.ts',
+      'services/kiloclaw/wrangler.jsonc',
+    ],
+    baseValid: true,
+    eventName: 'merge_group',
+  });
+  assert.equal(canTestPlusWrangler.cloud_agent_next_targeted_parts, '[]');
+
   // Non-disjoint workspaces and runtime data files (e.g. services/kilo-mcp/catalog.json) fail closed.
   const webPlusGitToken = evaluateFilters({
     changedFiles: [

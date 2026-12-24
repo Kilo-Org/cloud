@@ -223,12 +223,16 @@ describe('usage breakdown query params', () => {
     const pctFilters = { ...clearUsageFilters(), models: ['100%'], excludedModels: ['50%20off'] };
     const filtersJson = JSON.stringify({ models: ['100%'], excludedModels: ['50%20off'] });
     expect(parseUsageBreakdownQuery({ filters: filtersJson }).filters).toEqual(pctFilters);
-    const search = Object.fromEntries(
-      new URLSearchParams(
-        serializeUsageBreakdownQuery({ range: '7d', dimension: 'model', filters: pctFilters })
-      )
+    const search = new URLSearchParams(
+      serializeUsageBreakdownQuery({ range: '7d', dimension: 'model', filters: pctFilters })
     );
-    expect(parseUsageBreakdownQuery(search)).toEqual({ ...params, filters: pctFilters });
+    expect(
+      parseUsageBreakdownQuery({
+        range: search.get('range') ?? undefined,
+        dimension: search.get('dimension') ?? undefined,
+        filters: search.get('filters') ?? undefined,
+      })
+    ).toEqual({ ...params, filters: pctFilters });
     for (const filters of ['%', '%E0%A4%A']) {
       expect(() => parseUsageBreakdownQuery({ filters })).not.toThrow();
       expect(parseUsageBreakdownQuery({ filters }).filters).toEqual(clearUsageFilters());

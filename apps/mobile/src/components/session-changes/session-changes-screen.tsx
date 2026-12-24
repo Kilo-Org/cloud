@@ -33,6 +33,10 @@ import {
 } from '@/lib/session-changes-review';
 
 export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string }>) {
+  return <SessionChangesScreenContent key={sessionId} sessionId={sessionId} />;
+}
+
+function SessionChangesScreenContent({ sessionId }: Readonly<{ sessionId: string }>) {
   const { t } = useTranslation();
   const colors = useThemeColors();
 

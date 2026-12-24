@@ -35,6 +35,8 @@ import {
   securityMutationCopyKey,
 } from '@/lib/security-agent-ledger';
 import { useSecurityDismissDraft } from '@/lib/hooks/use-security-dismiss-draft';
+import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
+import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import {
   useDismissSecurityFinding,
   useRetrySecurityFinding,
@@ -57,6 +59,17 @@ type DismissFindingScreenProps = {
 };
 
 export function DismissFindingScreen({ scope, findingId }: Readonly<DismissFindingScreenProps>) {
+  const { userId } = useCurrentUserId();
+  return (
+    <DismissFindingScreenContent
+      key={`${userId ?? ''}\u0000${scope}\u0000${findingId}`}
+      scope={scope}
+      findingId={findingId}
+    />
+  );
+}
+
+function DismissFindingScreenContent({ scope, findingId }: Readonly<DismissFindingScreenProps>) {
   const router = useRouter();
   const { t } = useTranslation();
   // The route is a formSheet pushed over the scope dashboard, so the sheet
@@ -82,6 +95,13 @@ export function DismissFindingScreen({ scope, findingId }: Readonly<DismissFindi
   // reopens the form with the user's last intent. The form renders only after
   // hydration, so the first render already carries the restored values.
   const prefillAppliedRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   useEffect(() => {
     if (!dismissDraft.hydrated || prefillAppliedRef.current) {
       return;
@@ -100,6 +120,7 @@ export function DismissFindingScreen({ scope, findingId }: Readonly<DismissFindi
     if (!reason) {
       return;
     }
+    const authEpoch = currentAuthEpoch();
     const comment = commentRef.current.trim();
     // Record the intent before the request so a pre-accept failure (no
     // command id) leaves a durable draft the retry card can restore.
@@ -110,12 +131,20 @@ export function DismissFindingScreen({ scope, findingId }: Readonly<DismissFindi
         // Pop only once the command is accepted — the scope command observer
         // reports the terminal (success/failure) toast once it resolves.
         onSuccess: () => {
+          if (!isCurrentAuthEpoch(authEpoch)) {
+            return;
+          }
           // Authoritative accept: the intent is recorded server-side, so the
           // durable draft is no longer needed.
           dismissDraft.clear();
-          router.back();
+          if (mountedRef.current) {
+            router.back();
+          }
         },
         onError: error => {
+          if (!isCurrentAuthEpoch(authEpoch)) {
+            return;
+          }
           dismissDraft.persist({
             reason,
             comment,

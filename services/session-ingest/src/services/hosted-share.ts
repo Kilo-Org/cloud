@@ -452,6 +452,7 @@ export type SessionSyncExportTranscript =
   | { kind: 'transcript'; body: string }
   | { kind: 'deleted' }
   | { kind: 'missing' }
+  | { kind: 'incomplete' }
   | { kind: 'unavailable' };
 
 function transcriptErrorCode(error: unknown): unknown {
@@ -502,6 +503,11 @@ export async function readSessionSyncExportTranscript(
         return { kind: 'missing' };
       }
       throw error;
+    }
+    if (projected.incompleteMessageIDs.length > 0) {
+      // The projection omits unreconstructed or unresolved messages; never present the
+      // remaining transcript as the complete session export.
+      return { kind: 'incomplete' };
     }
     return {
       kind: 'transcript',

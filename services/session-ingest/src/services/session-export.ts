@@ -94,8 +94,10 @@ async function readLegacySessionTranscript(
 /**
  * Read the full stored transcript for a user-data export. Ownership is checked against
  * `cli_sessions_v2`, optionally pinned to one organization for an organization export.
- * Native v2 and hosted sessions keep their transcript in Session Sync rather than the legacy
- * ingest object; an unreadable source fails the export source instead of recording an empty
+ * Native v2 (including native CLI rows whose runtime harness was never recorded) and hosted
+ * sessions keep their transcript in Session Sync rather than the legacy ingest object; a missing
+ * Session Sync record falls back to a legacy transcript that was never registered with Session
+ * Sync, and an unreadable source fails the export source instead of recording an empty
  * transcript. Retired or deleted sessions are absent rather than an error; a database, Session
  * Sync, or Durable Object failure propagates so the export records the source as failed.
  */
@@ -130,7 +132,10 @@ export async function getSessionExportForDataExport(
 
   const nativeV2 = owned.version === CLI_SESSION_VERSION_BY_RUNTIME_HARNESS.kilo2;
   const hosted = owned.cloudAgentSessionId !== null && owned.cloudAgentSessionId !== undefined;
-  if (nativeV2 || hosted) {
+  // Native CLI v2 rows are not Cloud Agent rows and keep the unknown `0` version, so a
+  // non-hosted row without a recorded harness may still keep its transcript in Session Sync.
+  const unknownNonHosted = owned.version === 0 && !hosted;
+  if (nativeV2 || hosted || unknownNonHosted) {
     const sync = await readSessionSyncExportTranscript(
       env,
       {
@@ -145,25 +150,40 @@ export async function getSessionExportForDataExport(
       return { status: 'ok', stream: encodedJsonStream(sync.body) };
     }
     if (sync.kind === 'deleted') return { status: 'not_found' };
-    if (nativeV2) {
-      // A native v2 transcript lives only in Session Sync; a missing personal transcript is
-      // absent, while any failed read (or a hosted session whose Cloud Agent history is not
-      // visible here) must fail the source rather than fall back to an empty legacy object.
-      if (sync.kind === 'missing' && !hosted) return { status: 'not_found' };
-      throw new Error(
-        sync.kind === 'missing'
-          ? 'hosted session transcript unavailable'
-          : 'session transcript unavailable'
-      );
+    // An incomplete projection omits messages; failing the source is the only complete answer.
+    if (sync.kind === 'incomplete') throw new Error('session transcript unavailable');
+    if (hosted) {
+      // A pre-cutover hosted session may still keep its transcript in the legacy ingest object.
+      const legacy = await readLegacySessionTranscript(env, input, { requireStoredItems: true });
+      if (legacy.kind === 'ok') return { status: 'ok', stream: legacy.stream };
+      if (legacy.kind === 'deleted') return { status: 'not_found' };
+      // Neither Session Sync nor the legacy object holds the hosted transcript; the Cloud Agent
+      // session owns it and this endpoint cannot read it, so fail the source instead of returning
+      // an empty transcript.
+      throw new Error('hosted session transcript unavailable');
     }
-    // A pre-cutover hosted session may still keep its transcript in the legacy ingest object.
-    const legacy = await readLegacySessionTranscript(env, input, { requireStoredItems: true });
+    if (nativeV2) {
+      // Older Kilo v2 sessions that were never registered with Session Sync keep their
+      // transcript in the legacy ingest object. A failed read still fails the source rather
+      // than falling back to an empty legacy object.
+      if (sync.kind === 'missing') {
+        const legacy = await readLegacySessionTranscript(env, input);
+        if (legacy.kind === 'ok') return { status: 'ok', stream: legacy.stream };
+        return { status: 'not_found' };
+      }
+      throw new Error('session transcript unavailable');
+    }
+    // A non-hosted row with an unknown version may be a legacy session or a native CLI v2
+    // session that never recorded its runtime harness. Prefer Session Sync and fall back to the
+    // legacy ingest object so a legacy transcript is never hidden by a missing sync record.
+    const legacy = await readLegacySessionTranscript(env, input);
     if (legacy.kind === 'ok') return { status: 'ok', stream: legacy.stream };
     if (legacy.kind === 'deleted') return { status: 'not_found' };
-    // Neither Session Sync nor the legacy object holds the hosted transcript; the Cloud Agent
-    // session owns it and this endpoint cannot read it, so fail the source instead of returning
-    // an empty transcript.
-    throw new Error('hosted session transcript unavailable');
+    if (sync.kind === 'unavailable' && env.SESSION_SYNC !== undefined) {
+      // With no legacy transcript, a failed native read cannot be reported as absent.
+      throw new Error('session transcript unavailable');
+    }
+    return { status: 'not_found' };
   }
 
   const legacy = await readLegacySessionTranscript(env, input);

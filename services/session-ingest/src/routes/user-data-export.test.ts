@@ -87,7 +87,9 @@ function installDoStub(
   return stub;
 }
 
-function nativeSessionSyncBinding(): Fetcher {
+function nativeSessionSyncBinding(
+  options: { missing?: boolean; incompleteMessage?: boolean } = {}
+): Fetcher {
   const entity = (kind: string, id: string, revision: number, value: unknown) => ({
     kind,
     id,
@@ -98,6 +100,12 @@ function nativeSessionSyncBinding(): Fetcher {
     fetch: async (input: RequestInfo | URL) => {
       const href = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
       const url = new URL(href);
+      if (options.missing) {
+        return Response.json(
+          { error: { code: 'session_not_found', message: 'not registered' } },
+          { status: 404 }
+        );
+      }
       if (url.pathname === `/v1/sessions/${fixture.sessionId}`) {
         return Response.json({
           version: 1,
@@ -135,6 +143,19 @@ function nativeSessionSyncBinding(): Fetcher {
               position: 1,
               part: { type: 'text', text: 'CANARY_TRANSCRIPT_PII' },
             }),
+            ...(options.incompleteMessage
+              ? [
+                  entity('message', 'msg_native_pending', 2, {
+                    seq: 1,
+                    message: {
+                      id: 'msg_native_pending',
+                      type: 'assistant',
+                      time: { created: 20 },
+                    },
+                    parts: { count: 1, through: 2 },
+                  }),
+                ]
+              : []),
           ],
         });
       }
@@ -143,12 +164,14 @@ function nativeSessionSyncBinding(): Fetcher {
   } as unknown as Fetcher;
 }
 
-function nativeSessionSyncEnv(): typeof routeEnv {
+function nativeSessionSyncEnv(
+  options: { missing?: boolean; incompleteMessage?: boolean } = {}
+): typeof routeEnv {
   return {
     ...routeEnv,
     STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     STS: testSts({ NEXTAUTH_SECRET: 'next-auth-secret-for-tests-32-bytes' }),
-    SESSION_SYNC: nativeSessionSyncBinding(),
+    SESSION_SYNC: nativeSessionSyncBinding(options),
   } as unknown as typeof routeEnv;
 }
 
@@ -245,6 +268,115 @@ describe('user data export session transcript read', () => {
     expect(body.info).toMatchObject({ id: fixture.sessionId });
     expect(body.sessionDiff).toEqual([]);
     expect(JSON.stringify(body.messages)).toContain('CANARY_TRANSCRIPT_PII');
+    expect(mocks.getSessionIngestDO).not.toHaveBeenCalled();
+  });
+
+  it('reads a native CLI v2 transcript from Session Sync for an unrecorded version', async () => {
+    dbRows = [
+      {
+        sessionId: fixture.sessionId,
+        version: 0,
+        cloudAgentSessionId: null,
+        organizationId: fixture.organizationId,
+      },
+    ];
+
+    const response = await readTranscript('user-data-export', fixture, nativeSessionSyncEnv());
+
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      info: unknown;
+      sessionDiff: unknown;
+      messages: unknown;
+    };
+    expect(body.info).toMatchObject({ id: fixture.sessionId });
+    expect(body.sessionDiff).toEqual([]);
+    expect(JSON.stringify(body.messages)).toContain('CANARY_TRANSCRIPT_PII');
+    expect(mocks.getSessionIngestDO).not.toHaveBeenCalled();
+  });
+
+  it('falls back to legacy transcript when an unrecorded row is missing from sync', async () => {
+    dbRows = [
+      {
+        sessionId: fixture.sessionId,
+        version: 0,
+        cloudAgentSessionId: null,
+        organizationId: null,
+      },
+    ];
+
+    const response = await readTranscript(
+      'user-data-export',
+      fixture,
+      nativeSessionSyncEnv({ missing: true })
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe('{"events":[{"text":"CANARY_TRANSCRIPT_PII"}]}');
+    expect(activeStub.getStoredExportStream).toHaveBeenCalledOnce();
+  });
+
+  it('falls back to the legacy transcript for a version 2 session missing from sync', async () => {
+    dbRows = [
+      {
+        sessionId: fixture.sessionId,
+        version: 2,
+        cloudAgentSessionId: null,
+        organizationId: null,
+      },
+    ];
+
+    const response = await readTranscript(
+      'user-data-export',
+      fixture,
+      nativeSessionSyncEnv({ missing: true })
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe('{"events":[{"text":"CANARY_TRANSCRIPT_PII"}]}');
+    expect(activeStub.getStoredExportStream).toHaveBeenCalledOnce();
+  });
+
+  it('returns not found when a version 2 session is missing from sync and legacy', async () => {
+    dbRows = [
+      {
+        sessionId: fixture.sessionId,
+        version: 2,
+        cloudAgentSessionId: null,
+        organizationId: null,
+      },
+    ];
+    activeStub = installDoStub({ stream: null });
+
+    const response = await readTranscript(
+      'user-data-export',
+      fixture,
+      nativeSessionSyncEnv({ missing: true })
+    );
+
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: 'session_transcript_not_found' });
+    expect(activeStub.getStoredExportStream).toHaveBeenCalledOnce();
+  });
+
+  it('fails the source when Session Sync omits an incomplete native message', async () => {
+    dbRows = [
+      {
+        sessionId: fixture.sessionId,
+        version: 2,
+        cloudAgentSessionId: null,
+        organizationId: null,
+      },
+    ];
+
+    const response = await readTranscript(
+      'user-data-export',
+      fixture,
+      nativeSessionSyncEnv({ incompleteMessage: true })
+    );
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: 'session_transcript_unavailable' });
     expect(mocks.getSessionIngestDO).not.toHaveBeenCalled();
   });
 

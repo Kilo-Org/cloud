@@ -58,11 +58,12 @@ jobs:
           URL="https://github.com/${REPO}.git"
           mkdir -p "$CACHE/objects/info"
           if [ ! -f "$CACHE/config" ]; then git init --bare -q "$CACHE"; fi
-          if [ -d "$MIRROR/objects" ]; then
+          if [ -d "$MIRROR/objects" ] && mhead="$(git -c safe.directory="$MIRROR" -C "$MIRROR" rev-parse --verify HEAD 2>/dev/null)"; then
             printf '%s/objects\n' "$MIRROR" > "$CACHE/objects/info/alternates"
-            if mhead="$(git -C "$MIRROR" rev-parse --verify HEAD 2>/dev/null)"; then
-              git -C "$CACHE" update-ref refs/heads/kwf-mirror "$mhead" 2>/dev/null || true
-            fi
+            git -C "$CACHE" update-ref refs/heads/kwf-mirror "$mhead" 2>/dev/null || true
+          else
+            MIRROR=""
+            rm -f "$CACHE/objects/info/alternates"
           fi
           have_depth2() {
             if [ -f "$CACHE/shallow" ] && grep -qxF "$SHA" "$CACHE/shallow"; then return 1; fi
@@ -75,8 +76,15 @@ jobs:
             export GIT_CONFIG_COUNT=1
             export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
             export GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
-            git -C "$CACHE" fetch -q --no-tags --depth=2 "$URL" "$SHA" 2>/dev/null || \
-              git -C "$CACHE" fetch -q --no-tags --depth=2 "$URL" "$REF" 2>/dev/null || true
+            if [ -n "$MIRROR" ] && [ ! -f "$MIRROR/shallow" ] && git -C "$CACHE" rev-parse --verify refs/heads/kwf-mirror >/dev/null 2>&1; then
+              git -C "$CACHE" update-ref -d refs/heads/kwf-cache 2>/dev/null || true
+              rm -f "$CACHE/shallow"
+              git -C "$CACHE" fetch -q --no-tags --negotiation-tip=refs/heads/kwf-mirror "$URL" "$SHA" 2>/dev/null || \
+                git -C "$CACHE" fetch -q --no-tags --negotiation-tip=refs/heads/kwf-mirror "$URL" "$REF" 2>/dev/null || true
+            else
+              git -C "$CACHE" fetch -q --no-tags --depth=2 "$URL" "$SHA" 2>/dev/null || \
+                git -C "$CACHE" fetch -q --no-tags --depth=2 "$URL" "$REF" 2>/dev/null || true
+            fi
             if ! have_depth2; then
               MIRROR=""
               find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +

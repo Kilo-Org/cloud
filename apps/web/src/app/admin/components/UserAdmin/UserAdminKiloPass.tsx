@@ -127,6 +127,9 @@ export function UserAdminKiloPass({ userId }: { userId: string }) {
         ? 'bg-red-900/20 text-red-400'
         : 'bg-yellow-900/20 text-yellow-400';
 
+  // Relies on admin.users.getKiloPassState returning issuances ordered by
+  // issue_month DESC (newest month first) with itemCreatedAt ASC within each
+  // month, both for this Map's insertion order and for the .find() calls below.
   const issuancesByMonth = new Map<string, typeof issuances>();
   for (const row of issuances) {
     const existing = issuancesByMonth.get(row.issueMonth) ?? [];

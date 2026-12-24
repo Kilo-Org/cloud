@@ -84,12 +84,17 @@ import {
   deleteWorkerTrigger,
   invokeWorkerScheduledTrigger,
   listWorkerRequests,
+  getWorkerRequestDetails,
   buildInboundUrl,
   isWebhookAgentConfigured,
   webhookTriggersUnavailable,
   type EnrichedCapturedRequest,
   type TriggerConfigResponse,
 } from '@/lib/webhook-agent/webhook-agent-client';
+import {
+  summarizeRequest,
+  type WebhookRequestSummary,
+} from '@/lib/webhook-agent/request-projection';
 
 const TRIGGER_WRITE_ROLES: readonly OrganizationRole[] = ORGANIZATION_SESSION_ACCESS_ROLES;
 
@@ -1832,5 +1837,133 @@ export const webhookTriggersRouter = createTRPCRouter({
           ? (sessionIdMap.get(request.cloudAgentSessionId) ?? null)
           : null,
       }));
+    }),
+
+  listRequestSummaries: baseProcedure
+    .input(
+      z.object({
+        triggerId: triggerIdSchema,
+        organizationId: z.string().uuid().optional(),
+        limit: z.number().min(1).max(100).default(50),
+        includeLegacySessionIds: z.boolean().default(false),
+      })
+    )
+    .query(async ({ ctx, input }): Promise<WebhookRequestSummary[]> => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
+      const userId = ctx.user.id;
+
+      if (input.organizationId) {
+        await ensureOrganizationAccess(ctx, input.organizationId);
+      }
+
+      const dbTrigger = await assertTriggerOwnership(userId, input.triggerId, input.organizationId);
+      if (input.organizationId) {
+        const executionUserId = await getOrganizationTriggerExecutionUserId(
+          input.organizationId,
+          input.triggerId,
+          dbTrigger.id,
+          { cleanupOnMissing: false }
+        );
+        assertCanViewExecutionUserLogs(executionUserId, userId);
+      }
+
+      const result = await listWorkerRequests(
+        input.organizationId ? undefined : userId,
+        input.organizationId,
+        input.triggerId,
+        input.limit
+      );
+
+      if (!result.success) {
+        if (result.isNotFound) {
+          throw new TRPCError({
+            code: 'NOT_FOUND',
+            message: 'Trigger not found',
+          });
+        }
+        throw new TRPCError({
+          code: 'INTERNAL_SERVER_ERROR',
+          message: 'Failed to list requests',
+        });
+      }
+
+      const cloudAgentSessionIds = result.requests
+        .map(r => r.cloudAgentSessionId)
+        .filter((id): id is string => id !== null);
+
+      const sessionIdMap = await resolveCloudAgentSessionIds(cloudAgentSessionIds, {
+        includeLegacyV1: input.includeLegacySessionIds,
+      });
+
+      return result.requests.map(request =>
+        summarizeRequest({
+          ...request,
+          kiloSessionId: request.cloudAgentSessionId
+            ? (sessionIdMap.get(request.cloudAgentSessionId) ?? null)
+            : null,
+        })
+      );
+    }),
+
+  getRequestDetails: baseProcedure
+    .input(
+      z
+        .object({
+          triggerId: triggerIdSchema,
+          requestId: z.string().uuid(),
+          organizationId: z.string().uuid().optional(),
+          includeLegacySessionIds: z.boolean().default(false),
+        })
+        .strict()
+    )
+    .query(async ({ ctx, input }): Promise<EnrichedCapturedRequest> => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
+      if (input.organizationId) {
+        await ensureOrganizationAccess(ctx, input.organizationId);
+      }
+      const dbTrigger = await assertTriggerOwnership(
+        ctx.user.id,
+        input.triggerId,
+        input.organizationId
+      );
+      if (input.organizationId) {
+        const executionUserId = await getOrganizationTriggerExecutionUserId(
+          input.organizationId,
+          input.triggerId,
+          dbTrigger.id,
+          { cleanupOnMissing: false }
+        );
+        assertCanViewExecutionUserLogs(executionUserId, ctx.user.id);
+      }
+
+      const result = await getWorkerRequestDetails(
+        input.organizationId ? undefined : ctx.user.id,
+        input.organizationId,
+        input.triggerId,
+        input.requestId
+      );
+
+      if (!result.success) {
+        if (result.status === 404) {
+          throw new TRPCError({ code: 'NOT_FOUND', message: 'Request not found' });
+        }
+        throw new TRPCError({
+          code: 'INTERNAL_SERVER_ERROR',
+          message: 'Failed to fetch request',
+        });
+      }
+
+      const sessionIdMap = result.data.cloudAgentSessionId
+        ? await resolveCloudAgentSessionIds([result.data.cloudAgentSessionId], {
+            includeLegacyV1: input.includeLegacySessionIds,
+          })
+        : new Map<string, string>();
+
+      return {
+        ...result.data,
+        kiloSessionId: result.data.cloudAgentSessionId
+          ? (sessionIdMap.get(result.data.cloudAgentSessionId) ?? null)
+          : null,
+      };
     }),
 });

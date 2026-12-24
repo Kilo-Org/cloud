@@ -7,15 +7,21 @@ export type ProjectedRequestHeader = {
 };
 
 /**
+ * Table-level view of a captured webhook request. Raw headers, body and request
+ * metadata stay on the server and are fetched only when a viewer expands details.
+ */
+export type WebhookRequestSummary = Omit<
+  EnrichedCapturedRequest,
+  'headers' | 'body' | 'queryString' | 'contentType' | 'sourceIp'
+>;
+
+/**
  * Admin-scope view of a captured webhook request.
  *
  * Raw header values, the body and request metadata the admin view does not show
  * stay on the server and never reach the admin client.
  */
-export type AdminWebhookRequestSummary = Omit<
-  EnrichedCapturedRequest,
-  'headers' | 'body' | 'queryString' | 'contentType' | 'sourceIp'
-> & {
+export type AdminWebhookRequestSummary = WebhookRequestSummary & {
   headers: ProjectedRequestHeader[];
   bodyByteLength: number;
 };
@@ -33,13 +39,11 @@ export function maskHeaderValue(value: string): string {
 }
 
 /**
- * Project a captured request into the admin-scope response. The returned object
- * lists every permitted field explicitly, so a new captured-request field stays
- * on the server until it is added here.
+ * Project a captured request into its table summary. The returned object lists
+ * every permitted field explicitly, so a new captured-request field stays on the
+ * server until it is added here.
  */
-export function summarizeRequestForAdmin(
-  request: EnrichedCapturedRequest
-): AdminWebhookRequestSummary {
+export function summarizeRequest(request: EnrichedCapturedRequest): WebhookRequestSummary {
   return {
     id: request.id,
     timestamp: request.timestamp,
@@ -52,6 +56,18 @@ export function summarizeRequestForAdmin(
     kiloSessionId: request.kiloSessionId,
     errorMessage: request.errorMessage,
     triggerSource: request.triggerSource,
+  };
+}
+
+/**
+ * Project a captured request into the admin-scope response. Header values are
+ * masked and the body is reduced to its byte length.
+ */
+export function summarizeRequestForAdmin(
+  request: EnrichedCapturedRequest
+): AdminWebhookRequestSummary {
+  return {
+    ...summarizeRequest(request),
     headers: Object.entries(request.headers).map(([name, value]) => ({
       name,
       valueMask: maskHeaderValue(value),

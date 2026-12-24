@@ -22,8 +22,10 @@ import type {
   deleteWorkerTrigger as deleteWorkerTriggerType,
   invokeWorkerScheduledTrigger as invokeWorkerScheduledTriggerType,
   listWorkerRequests as listWorkerRequestsType,
+  getWorkerRequestDetails as getWorkerRequestDetailsType,
   TriggerConfigResponse,
 } from '@/lib/webhook-agent/webhook-agent-client';
+import type { invalidateCloudAgentSessionIdCache as InvalidateCloudAgentSessionIdCacheType } from '@/lib/webhook-session-resolution';
 import type {
   WebhookTriggerCreateInput as WebhookTriggerCreateInputType,
   WebhookTriggerUpdateInput as WebhookTriggerUpdateInputType,
@@ -77,6 +79,7 @@ const mockUpdateWorkerTrigger = jest.fn<typeof updateWorkerTriggerType>();
 const mockDeleteWorkerTrigger = jest.fn<typeof deleteWorkerTriggerType>();
 const mockInvokeWorkerScheduledTrigger = jest.fn<typeof invokeWorkerScheduledTriggerType>();
 const mockListWorkerRequests = jest.fn<typeof listWorkerRequestsType>();
+const mockGetWorkerRequestDetails = jest.fn<typeof getWorkerRequestDetailsType>();
 const mockIsWebhookAgentConfigured = jest.fn(() => true);
 const mockDbInsert = jest.fn();
 const mockDbUpdate = jest.fn();
@@ -163,6 +166,7 @@ jest.mock('@/lib/webhook-agent/webhook-agent-client', () => ({
   deleteWorkerTrigger: mockDeleteWorkerTrigger,
   invokeWorkerScheduledTrigger: mockInvokeWorkerScheduledTrigger,
   listWorkerRequests: mockListWorkerRequests,
+  getWorkerRequestDetails: mockGetWorkerRequestDetails,
 }));
 
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => {
@@ -184,6 +188,7 @@ let webhookTriggersRouter: typeof webhookTriggersRouterType;
 let createAdminCaller: ReturnType<
   typeof createCallerFactory<typeof AdminWebhookTriggersRouter._def.record>
 >;
+let invalidateCloudAgentSessionIdCache: typeof InvalidateCloudAgentSessionIdCacheType;
 
 const user = { id: 'user-1', is_admin: false } as User;
 const creatorSecret = 'creator-secret-0123456789';
@@ -216,6 +221,7 @@ beforeAll(async () => {
   // hoisted. Loading tRPC init here, after them, makes the staff admission read
   // the current row through the mocked database rather than the real one.
   const { createCallerFactory } = await import('@kilocode/web-shared/lib/trpc/init');
+  ({ invalidateCloudAgentSessionIdCache } = await import('@/lib/webhook-session-resolution'));
   const router = await import('./webhook-triggers-router');
   webhookTriggersRouter = router.webhookTriggersRouter;
   createCaller = createCallerFactory(router.webhookTriggersRouter);
@@ -2434,6 +2440,7 @@ describe('webhook trigger deletion authorization', () => {
 describe('webhook trigger request listing', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    invalidateCloudAgentSessionIdCache();
     mockSelectV1Sessions.mockReset();
     mockSelectV1Sessions.mockResolvedValue([]);
     mockSelectV2Sessions.mockReset();
@@ -2561,6 +2568,100 @@ describe('webhook trigger request listing', () => {
     expect(requests.map(r => r.kiloSessionId)).toEqual([v1SessionIdForBoth, v1SessionIdOnly, null]);
     expect(mockSelectV1Sessions).toHaveBeenCalledTimes(1);
     expect(mockSelectV2Sessions).toHaveBeenCalledTimes(1);
+  });
+
+  it('projects request summaries without raw headers, body, or request metadata', async () => {
+    const cloudAgentSessionId = crypto.randomUUID();
+    const sessionId = 'ses_2f0aa1c1c1c1c1c1c1c1c1c1c1';
+    const request = {
+      ...capturedRequest(cloudAgentSessionId),
+      id: crypto.randomUUID(),
+      queryString: 'signature=query-secret',
+      headers: { authorization: 'header-secret', 'x-github-event': 'push' },
+      body: JSON.stringify({ token: 'body-secret' }),
+      contentType: 'application/json',
+      sourceIp: '198.51.100.7',
+    };
+    mockListWorkerRequests.mockResolvedValueOnce({ success: true, requests: [request] });
+    mockSelectV2Sessions.mockResolvedValueOnce([{ cloudAgentSessionId, sessionId }]);
+
+    const summaries = await createCaller({ user }).listRequestSummaries({
+      triggerId: 'trigger-id',
+    });
+
+    expect(summaries).toEqual([
+      {
+        id: request.id,
+        timestamp: request.timestamp,
+        method: request.method,
+        path: request.path,
+        startedAt: null,
+        completedAt: null,
+        processStatus: 'success',
+        cloudAgentSessionId,
+        kiloSessionId: sessionId,
+        errorMessage: null,
+        triggerSource: 'webhook',
+      },
+    ]);
+    const serialized = JSON.stringify(summaries);
+    expect(serialized).not.toContain('header-secret');
+    expect(serialized).not.toContain('body-secret');
+    expect(serialized).not.toContain('query-secret');
+    expect(serialized).not.toContain('198.51.100.7');
+  });
+
+  it('deduplicates and caches positive session resolutions without caching misses', async () => {
+    const resolvedId = crypto.randomUUID();
+    const pendingId = crypto.randomUUID();
+    const sessionId = 'ses_2f0aa1c1c1c1c1c1c1c1c1c1c1';
+    mockListWorkerRequests.mockResolvedValue({
+      success: true,
+      requests: [
+        capturedRequest(resolvedId),
+        capturedRequest(resolvedId),
+        capturedRequest(pendingId),
+      ],
+    });
+    mockSelectV2Sessions
+      .mockResolvedValueOnce([{ cloudAgentSessionId: resolvedId, sessionId }])
+      .mockResolvedValueOnce([{ cloudAgentSessionId: pendingId, sessionId: 'ses_pending' }]);
+
+    const first = await createCaller({ user }).listRequests({ triggerId: 'trigger-id' });
+    expect(first.map(r => r.kiloSessionId)).toEqual([sessionId, sessionId, null]);
+    expect(mockSelectV2Sessions).toHaveBeenCalledTimes(1);
+
+    const second = await createCaller({ user }).listRequests({ triggerId: 'trigger-id' });
+    expect(second.map(r => r.kiloSessionId)).toEqual([sessionId, sessionId, 'ses_pending']);
+    expect(mockSelectV2Sessions).toHaveBeenCalledTimes(2);
+  });
+
+  it('loads a single request with headers and body on demand', async () => {
+    const requestId = '00000000-0000-4000-8000-000000000009';
+    const workerRequest = {
+      ...capturedRequest(crypto.randomUUID()),
+      id: requestId,
+      headers: { authorization: 'header-secret' },
+      body: '{"token":"body-secret"}',
+    };
+    mockGetWorkerRequestDetails.mockResolvedValueOnce({
+      success: true,
+      data: workerRequest,
+      status: 200,
+    });
+
+    const details = await createCaller({ user }).getRequestDetails({
+      triggerId: 'trigger-id',
+      requestId,
+    });
+
+    expect(details).toEqual({ ...workerRequest, kiloSessionId: null });
+    expect(mockGetWorkerRequestDetails).toHaveBeenCalledWith(
+      'user-1',
+      undefined,
+      'trigger-id',
+      requestId
+    );
   });
 });
 
@@ -3022,6 +3123,16 @@ describe('webhookTriggersRouter signed organization scope', () => {
       name: 'listRequests',
       input: { triggerId: 'trigger-id' },
       organizationInput: { triggerId: 'trigger-id', organizationId },
+    },
+    {
+      name: 'listRequestSummaries',
+      input: { triggerId: 'trigger-id' },
+      organizationInput: { triggerId: 'trigger-id', organizationId },
+    },
+    {
+      name: 'getRequestDetails',
+      input: { triggerId: 'trigger-id', requestId },
+      organizationInput: { triggerId: 'trigger-id', requestId, organizationId },
     },
   ];
 

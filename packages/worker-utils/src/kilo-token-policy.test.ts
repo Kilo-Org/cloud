@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { decodeProtectedHeader, jwtVerify, SignJWT } from 'jose';
 import {
   LEGACY_API_TOKEN_LIFETIMES_SECONDS,
+  LEGACY_DEVICE_SESSION_LIFETIMES_SECONDS,
   buildModernKiloTokenPayload,
   isKiloCredentialExchangeEligible,
   isKiloResourceAudienceAllowed,
@@ -701,6 +702,14 @@ describe('isKiloCredentialExchangeEligible', () => {
 
   it('accepts exactly the five-year lifetimes and the 30-day lifetime', () => {
     expect([...LEGACY_API_TOKEN_LIFETIMES_SECONDS]).toEqual([...EXCHANGEABLE_LEGACY_LIFETIMES]);
+  });
+
+  it('accepts exactly the one-hour, 30-day, and legacy five-year device lifetimes', () => {
+    expect([...LEGACY_DEVICE_SESSION_LIFETIMES_SECONDS]).toEqual([
+      60 * 60,
+      THIRTY_DAYS,
+      157_680_000,
+    ]);
   });
 
   it.each(EXCHANGEABLE_LEGACY_LIFETIMES)(

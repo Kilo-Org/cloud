@@ -319,6 +319,10 @@ function internalBotUnusableMessage(id: string, issue: InternalBotAccountIssue):
       return `Bot user ${id} is blocked`;
     case 'missing-api-token-pepper':
       return `Bot user ${id} has no API token pepper`;
+    case 'staff':
+      return `Bot user ${id} is staff`;
+    case 'wrong-email':
+      return `Bot user ${id} has a different email`;
   }
 }
 
@@ -365,12 +369,6 @@ export async function ensureInternalBotUser(input: {
     const accountIssue = internalBotAccountIssue(user);
     if (accountIssue !== null) {
       throw new InternalBotUnusableError(internalBotUnusableMessage(id, accountIssue));
-    }
-    if (user.is_admin || user.is_super_admin) {
-      throw new InternalBotUnusableError(`Bot user ${id} is staff`);
-    }
-    if (user.google_user_email !== internalBotUserEmail(input.slug)) {
-      throw new InternalBotUnusableError(`Bot user ${id} has a different email`);
     }
 
     await ensureBotIsOrgMember(user.id, input.organizationId, true, tx);

@@ -10,12 +10,44 @@ import {
 } from './session-identity.js';
 import { sessionIdSchema } from './types.js';
 import { SESSION_ID_RE } from './shared/protocol.js';
+import {
+  WORKSPACE_SESSION_ID_PREFIX,
+  WORKTREE_ID_PREFIX,
+  cloudAgentSessionIdSchema,
+  cloudAgentWorktreeIdSchema,
+  workspaceAnchorSessionIdSchema,
+} from '@kilocode/session-ingest-contracts';
+import {
+  WORKSPACE_SESSION_ID_PREFIX as SHARED_WORKSPACE_SESSION_ID_PREFIX,
+  WORKTREE_ID_PREFIX as SHARED_WORKTREE_ID_PREFIX,
+  cloudAgentSessionIdSchema as sharedCloudAgentSessionIdSchema,
+  cloudAgentWorktreeIdSchema as sharedCloudAgentWorktreeIdSchema,
+} from './shared/kilo-session-id.js';
 import { getSandboxSessionStub } from './sandbox-session/session-stub.js';
 import type { SessionStubEnv } from './sandbox-session/session-stub.js';
 
-const sessionId = 'workspace_12345678-1234-1234-1234-123456789abc';
+const sessionId = 'workspace_00000000-0000-4000-8000-000000000001';
 
 describe('session identity', () => {
+  it('derives workspace and worktree ID contracts from one canonical module', () => {
+    expect(SHARED_WORKSPACE_SESSION_ID_PREFIX).toBe(WORKSPACE_SESSION_ID_PREFIX);
+    expect(SHARED_WORKTREE_ID_PREFIX).toBe(WORKTREE_ID_PREFIX);
+    expect(workspaceAnchorSessionIdSchema).toBe(cloudAgentSessionIdSchema);
+    expect(cloudAgentSessionIdSchema.safeParse(sessionId).success).toBe(true);
+    expect(sharedCloudAgentSessionIdSchema.safeParse(sessionId).success).toBe(true);
+    expect(cloudAgentSessionIdSchema.safeParse('workspace_not-a-uuid').success).toBe(false);
+    expect(
+      sharedCloudAgentWorktreeIdSchema.safeParse(
+        `${WORKTREE_ID_PREFIX}00000000-0000-4000-8000-000000000001`
+      ).success
+    ).toBe(true);
+    expect(
+      cloudAgentWorktreeIdSchema.safeParse('00000000-0000-4000-8000-000000000001').success
+    ).toBe(false);
+    expect(SESSION_ID_RE.test(sessionId)).toBe(true);
+    expect(SESSION_ID_RE.test(sessionId.replace(WORKSPACE_SESSION_ID_PREFIX, 'sess_'))).toBe(false);
+  });
+
   it('generates only workspace IDs accepted by the public and wrapper contracts', () => {
     const generated = generateSessionId();
     expect(generated).toMatch(/^workspace_/);

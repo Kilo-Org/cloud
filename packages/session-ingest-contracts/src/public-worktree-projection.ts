@@ -31,7 +31,11 @@ const WORKTREE_MARKER_PATTERN = new RegExp(
   'i'
 );
 
-const WORKTREE_NAME_PATTERN = /worktree_/i;
+const WORKTREE_NAME_PATTERN = new RegExp(WORKTREE_ID_PREFIX_PATTERN, 'i');
+const WORKTREE_SUFFIX_PATTERN = new RegExp(
+  String.raw`${WORKTREE_ID_PREFIX_PATTERN}${LOWERCASE_UUID_PATTERN}((?:\/[^/]*)*)$`,
+  'i'
+);
 const NON_CANONICAL_SEPARATOR_PATTERN = /\/\.{0,2}\//;
 // Ends at a URI delimiter too, so plain paths never swallow query or fragment suffixes.
 const PATH_TOKEN_PATTERN = /\/[^\s"'`<>&?#]*/g;
@@ -320,7 +324,7 @@ function createTextProjector(
       if (replaced === canonical) return token;
       if (isMixed) {
         // Preserve original percent-encoding on a clean suffix after the matched worktree segment.
-        const rawMatch = /worktree_[0-9a-f-]+((?:\/[^/]*)*)$/i.exec(token);
+        const rawMatch = WORKTREE_SUFFIX_PATTERN.exec(token);
         const rawSuffix = rawMatch?.[1];
         if (rawSuffix && !/(?:^|\/)(?:\.\.?)(?:\/|$)|%2e|%2f/i.test(rawSuffix)) {
           const decodedSuffix = safeDecodePercent(rawSuffix);

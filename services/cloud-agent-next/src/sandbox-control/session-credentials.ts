@@ -1,7 +1,10 @@
 import { ScmCapabilityIssueError } from '../scm-broker/failure.js';
 import { networkSecretProviderError } from '@kilocode/worker-utils/network-secrets';
 import { assertAwsScmRepositories } from '../scm-broker/aws-policy.js';
-import { containedKiloSessionIdSchema } from '@kilocode/session-ingest-contracts';
+import {
+  WORKSPACE_SESSION_ID_PREFIX,
+  containedKiloSessionIdSchema,
+} from '@kilocode/session-ingest-contracts';
 import { withTimeout } from '@kilocode/worker-utils';
 import jwt from 'jsonwebtoken';
 import {
@@ -119,7 +122,7 @@ const scopeIdSchema = z
 const organizationIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/);
 const memberSchema = z
   .object({
-    sessionId: sessionIdSchema.refine(id => id.startsWith('workspace_')),
+    sessionId: sessionIdSchema.refine(id => id.startsWith(WORKSPACE_SESSION_ID_PREFIX)),
     kiloSessionId: containedKiloSessionIdSchema,
   })
   .strict();

@@ -38,6 +38,7 @@ import {
 } from '@kilocode/db/operation-ledger';
 import { cli_sessions_v2, type OperationLedgerRow } from '@kilocode/db/schema';
 import {
+  WORKSPACE_SESSION_ID_PREFIX,
   cloudAgentWorktreeIdSchema,
   sessionIdSchema as kiloSessionIdSchema,
   type CloudAgentWorktreeId,
@@ -141,7 +142,7 @@ const ContinuationSourceOutput = z
   .object({
     sourceKiloSessionId: z.string(),
     kiloSessionId: z.string(),
-    cloudAgentSessionId: z.string().startsWith('workspace_'),
+    cloudAgentSessionId: z.string().startsWith(WORKSPACE_SESSION_ID_PREFIX),
     agent: ContinuationAgentOutput,
     modeFallback: z.boolean(),
   })

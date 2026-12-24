@@ -4,9 +4,20 @@ import {
   KILO_SESSION_ID_PREFIX,
   WORKSPACE_SESSION_ID_PREFIX,
   WORKTREE_ID_PREFIX,
+  cloudAgentSessionIdSchema,
+  cloudAgentWorktreeIdSchema,
+  type CloudAgentSessionId,
+  type CloudAgentWorktreeId,
 } from './kilo-session-id';
 
-export { KILO_SESSION_ID_PREFIX, WORKSPACE_SESSION_ID_PREFIX, WORKTREE_ID_PREFIX };
+export {
+  KILO_SESSION_ID_PREFIX,
+  WORKSPACE_SESSION_ID_PREFIX,
+  WORKTREE_ID_PREFIX,
+  cloudAgentSessionIdSchema,
+  cloudAgentWorktreeIdSchema,
+};
+export type { CloudAgentSessionId, CloudAgentWorktreeId };
 
 export const CONTROL_PLANE_SESSION_PREFIX = WORKSPACE_SESSION_ID_PREFIX;
 export const RETIRED_CLOUD_AGENT_SESSION_PREFIXES = ['sess_', 'agent_'] as const;
@@ -37,18 +48,6 @@ export const LOWERCASE_UUID_PATTERN =
 
 /** A canonical, lowercase workspace session id without regex anchors. */
 export const CLOUD_AGENT_SESSION_ID_PATTERN = `${WORKSPACE_SESSION_ID_PREFIX_PATTERN}${LOWERCASE_UUID_PATTERN}`;
-
-/**
- * The shape this system mints a Cloud Agent session id in. This is the issuing
- * contract, not the rule a reader of a stored id may apply: a row keeps the id
- * it was created with, including ids minted before this shape, so
- * `cloudAgentSessionScopeAssertionSchema` reads one loosely on purpose.
- */
-export const cloudAgentSessionIdSchema = z.templateLiteral([WORKSPACE_SESSION_ID_PREFIX, z.uuid()]);
-export type CloudAgentSessionId = z.infer<typeof cloudAgentSessionIdSchema>;
-
-export const cloudAgentWorktreeIdSchema = z.templateLiteral([WORKTREE_ID_PREFIX, z.uuid()]);
-export type CloudAgentWorktreeId = z.infer<typeof cloudAgentWorktreeIdSchema>;
 
 /**
  * Ids compared as text (JSONB fields, token `sid`s) must be one spelling: a

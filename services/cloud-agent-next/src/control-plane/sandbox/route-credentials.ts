@@ -3,6 +3,7 @@ import { networkSecretProviderError } from '@kilocode/worker-utils/network-secre
 import { canShareLegacyRepositoryCredentials, readRuntimeContract } from './runtime-contract.js';
 import { gitCommitSigningFacadeUrl } from '../../runtime-credential-proxy.js';
 import { snapshotRestorePending } from './workspace-snapshot.js';
+import { WORKTREE_ID_PREFIX } from '@kilocode/session-ingest-contracts';
 import { withTimeout } from '@kilocode/worker-utils';
 import { cloudAgentEnvelopeKeys } from '../../kms-envelope.js';
 import {
@@ -2014,7 +2015,7 @@ function workspaceMcpBinding(route: RouteRecord): WorkspaceMcpBinding | null {
   if (workspaceSessionId === undefined) return null;
   return {
     workspaceSessionId,
-    worktreeId: source.scopeId?.startsWith('worktree_') ? source.scopeId : null,
+    worktreeId: source.scopeId?.startsWith(WORKTREE_ID_PREFIX) ? source.scopeId : null,
     ownerId: source.userId,
     organizationId: source.orgId ?? null,
   };

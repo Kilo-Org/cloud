@@ -67,10 +67,19 @@ export function generateKiloSessionId(): string {
 export const WORKTREE_ID_PREFIX = 'worktree_';
 export const WORKSPACE_SESSION_ID_PREFIX = 'workspace_';
 
-export const workspaceAnchorSessionIdSchema = z.templateLiteral([
-  WORKSPACE_SESSION_ID_PREFIX,
-  z.uuid(),
-]);
+/**
+ * The shape this system mints a Cloud Agent session id in. This is the issuing
+ * contract, not the rule a reader of a stored id may apply: a row keeps the id
+ * it was created with, including ids minted before this shape, so
+ * `cloudAgentSessionScopeAssertionSchema` reads one loosely on purpose.
+ */
+export const cloudAgentSessionIdSchema = z.templateLiteral([WORKSPACE_SESSION_ID_PREFIX, z.uuid()]);
+export type CloudAgentSessionId = z.infer<typeof cloudAgentSessionIdSchema>;
+
+export const cloudAgentWorktreeIdSchema = z.templateLiteral([WORKTREE_ID_PREFIX, z.uuid()]);
+export type CloudAgentWorktreeId = z.infer<typeof cloudAgentWorktreeIdSchema>;
+
+export const workspaceAnchorSessionIdSchema = cloudAgentSessionIdSchema;
 
 /**
  * The canonical ID of the first chat attached to a workspace. A worktree is

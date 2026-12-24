@@ -267,7 +267,7 @@ jobs:
             fi
           fi
           cloud_agent_next_parts=$(jq -c --arg changed "$CLOUD_AGENT_NEXT_CHANGED" '
-            ["unit-1", "unit-2", "unit-3", "unit-4", "workers-1", "workers-2", "workers-3", "workers-4", "workers-5", "workers-6", "workers-7", "workers-8", "wrapper-process", "wrapper-other-1", "wrapper-other-2", "wrapper-other-3", "wrapper-other-4", "other"] as $all |
+            ["unit-1", "unit-2", "unit-3", "unit-4", "workers-1", "workers-2", "workers-3", "workers-4", "workers-5", "workers-6", "workers-7", "workers-8", "wrapper-process", "wrapper-other-1", "wrapper-other-2", "wrapper-other-3", "wrapper-other-4", "wrapper-other-5", "wrapper-other-6", "wrapper-other-7", "wrapper-other-8", "other"] as $all |
             if $changed == "true" or (.packages | index("cloud-agent-next")) then $all
             else [.test_only_files[] | select(startswith("services/cloud-agent-next/"))
               | if test("^services/cloud-agent-next/(src|scripts|test/unit)/.+\\.test\\.ts$") then "unit-1", "unit-2", "unit-3", "unit-4" else $all[] end
@@ -717,8 +717,9 @@ jobs:
           KILO_AFFECTED: ${{ needs.changes.outputs.affected }}
           RUN_TYPECHECK: ${{ steps.plan.outputs.typecheck }}
           RUN_LINT: ${{ steps.plan.outputs.lint }}
-          GOMEMLIMIT: ${{ startsWith(runner.name, 'kwf-spot-') && '6GiB' || 'off' }}
-          TSGO_CHECKERS: ${{ startsWith(runner.name, 'kwf-spot-') && '4' || '8' }}
+          GOMEMLIMIT: ${{ startsWith(runner.name, 'kwf-spot-') && '10GiB' || 'off' }}
+          TSGO_CHECKERS: '8'
+          TSGO_WEB_GOMAXPROCS: ${{ startsWith(runner.name, 'kwf-spot-') && '12' || '8' }}
         run: |
           set -uo pipefail
           tc_pid=""
@@ -876,8 +877,9 @@ jobs:
         env:
           KILO_AFFECTED: ${{ needs.changes.outputs.affected }}
           GROUP: ${{ matrix.group }}
-          GOMEMLIMIT: ${{ startsWith(runner.name, 'kwf-spot-') && '6GiB' || 'off' }}
-          TSGO_CHECKERS: ${{ startsWith(runner.name, 'kwf-spot-') && '4' || '8' }}
+          GOMEMLIMIT: ${{ startsWith(runner.name, 'kwf-spot-') && '10GiB' || 'off' }}
+          TSGO_CHECKERS: '8'
+          TSGO_WEB_GOMAXPROCS: ${{ startsWith(runner.name, 'kwf-spot-') && '12' || '8' }}
         run: scripts/typecheck-all.sh --group "$GROUP"
 
       - name: Write check cache marker
@@ -1104,7 +1106,7 @@ jobs:
         contains(fromJSON(needs.changes.outputs.affected).test_only_packages, 'web')
       ) &&
       !(github.event_name == 'pull_request' && contains(fromJSON(needs.changes.outputs.kwf_verified_scopes), 'apps/web/package.json#test'))
-    name: ${{ needs.changes.outputs.web_test_mode == 'related' && 'web-test (related)' || format('web-test ({0}/12)', matrix.shard) }}
+    name: ${{ needs.changes.outputs.web_test_mode == 'related' && 'web-test (related)' || format('web-test ({0}/24)', matrix.shard) }}
     strategy:
       fail-fast: false
       matrix:
@@ -1201,7 +1203,7 @@ jobs:
               exit 0
             fi
           fi
-          node scripts/ci/run-with-flake-telemetry.mjs --runner jest --root apps/web -- pnpm --filter web test --shard="$SHARD/12"
+          node scripts/ci/run-with-flake-telemetry.mjs --runner jest --root apps/web -- pnpm --filter web test --shard="$SHARD/24"
 
   # Containerless script-suite job: runs in parallel with test-scripts-db
   # without pulling or booting Postgres/Redis containers.
@@ -1797,7 +1799,7 @@ jobs:
         working-directory: services/cloud-agent-next/wrapper
         run: bun test ./src/control-plane/process.test.ts
 
-      # Partition the remaining wrapper test files across 4 parallel shards;
+      # Partition the remaining wrapper test files across 8 parallel shards;
       # process.test.ts alone runs as its own part above.
       - name: Run the other wrapper tests
         if: startsWith(matrix.part, 'wrapper-other-')
@@ -1807,7 +1809,7 @@ jobs:
         run: |
           set -euo pipefail
           SHARD="${PART#wrapper-other-}"
-          mapfile -t files < <(find src -name '*.test.ts' ! -name 'process.test.ts' | sort | awk -v shard="$SHARD" '(NR - 1) % 4 == shard - 1')
+          mapfile -t files < <(find src -name '*.test.ts' ! -name 'process.test.ts' | sort | awk -v shard="$SHARD" '(NR - 1) % 8 == shard - 1')
           if [ "${#files[@]}" -eq 0 ]; then
             echo "::error::no other wrapper tests found for shard $SHARD" >&2
             exit 1

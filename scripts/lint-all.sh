@@ -98,7 +98,40 @@ if [ ${#lint_dirs[@]} -gt 0 ]; then
   # The config loads the plugin, so the plugin source is linted by the same
   # pass; the config's ignorePatterns allow exactly this file through the
   # blanket **/*.js ignore.
-  oxlint --config .oxlintrc.json oxlint-plugin-drizzle.js "${lint_dirs[@]}"
+  if [ "$group" = "web" ] && [ "${#lint_dirs[@]}" -eq 1 ] && [ "${lint_dirs[0]}" = "apps/web/src" ]; then
+    web_half_a=()
+    web_half_b=(oxlint-plugin-drizzle.js)
+    shopt -s dotglob nullglob
+    for entry in apps/web/src/*; do
+      case "$entry" in
+        apps/web/src/app | apps/web/src/components | apps/web/src/routers)
+          web_half_a+=("$entry")
+          ;;
+        *)
+          web_half_b+=("$entry")
+          ;;
+      esac
+    done
+    shopt -u dotglob nullglob
+    rc_a=0
+    rc_b=0
+    pid_a=""
+    if [ "${#web_half_a[@]}" -gt 0 ]; then
+      oxlint --config .oxlintrc.json "${web_half_a[@]}" &
+      pid_a=$!
+    fi
+    oxlint --config .oxlintrc.json "${web_half_b[@]}" &
+    pid_b=$!
+    if [ -n "$pid_a" ]; then
+      wait "$pid_a" || rc_a=$?
+    fi
+    wait "$pid_b" || rc_b=$?
+    if [ "$rc_a" -ne 0 ] || [ "$rc_b" -ne 0 ]; then
+      exit 1
+    fi
+  else
+    oxlint --config .oxlintrc.json oxlint-plugin-drizzle.js "${lint_dirs[@]}"
+  fi
 fi
 
 if [ ${#mobile_lint_dirs[@]} -gt 0 ]; then

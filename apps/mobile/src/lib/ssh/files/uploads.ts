@@ -1,7 +1,7 @@
 import * as DocumentPicker from 'expo-document-picker';
 import * as ImagePicker from 'expo-image-picker';
 
-import { sanitizeRemoteFileName } from './paths';
+import { pickerFileName } from './paths';
 
 export type PickedFile = Readonly<{ uri: string; name: string }>;
 
@@ -29,6 +29,6 @@ export async function pickPhotos(): Promise<PickedFile[] | null> {
   }
   return result.assets.map((asset, index) => ({
     uri: asset.uri,
-    name: sanitizeRemoteFileName(asset.fileName ?? '') ?? `photo-${Date.now()}-${index}.jpg`,
+    name: pickerFileName(asset.fileName ?? '') ?? `photo-${Date.now()}-${index}.jpg`,
   }));
 }

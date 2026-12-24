@@ -78,9 +78,9 @@ afterEach(() => {
 it('reduces picker names to one file name before uploading', async () => {
   await mountProbe();
   vi.mocked(pickDocuments).mockResolvedValue([
-    { uri: 'file:///a', name: '../../.ssh/authorized_keys' },
-    { uri: 'file:///b', name: String.raw`..\..\.ssh\authorized_keys` },
-    { uri: 'file:///c', name: '/etc/cron.d/task' },
+    { uri: 'file:///a', name: '../../archive/notes.txt' },
+    { uri: 'file:///b', name: String.raw`..\..\archive\notes.txt` },
+    { uri: 'file:///c', name: '/srv/exports/summary.pdf' },
     { uri: 'file:///d', name: 'bad\nname\u0000.txt' },
     { uri: 'file:///e', name: '.env' },
     { uri: 'file:///f', name: 'v1..v2.tar.gz' },
@@ -93,9 +93,9 @@ it('reduces picker names to one file name before uploading', async () => {
     .mocked(startUpload)
     .mock.calls.map(([input]) => [input.name, input.remotePath]);
   expect(uploads).toEqual([
-    ['authorized_keys', '/home/user/authorized_keys'],
-    ['authorized_keys', '/home/user/authorized_keys'],
-    ['task', '/home/user/task'],
+    ['notes.txt', '/home/user/notes.txt'],
+    ['notes.txt', '/home/user/notes.txt'],
+    ['summary.pdf', '/home/user/summary.pdf'],
     ['badname.txt', '/home/user/badname.txt'],
     ['.env', '/home/user/.env'],
     ['v1..v2.tar.gz', '/home/user/v1..v2.tar.gz'],

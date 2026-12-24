@@ -8,9 +8,9 @@ import {
   MAX_IMAGE_PREVIEW_BYTES,
   MAX_PREVIEW_BYTES,
   parentRemotePath,
+  pickerFileName,
   previewKindOf,
   resolveHomeDirectory,
-  sanitizeRemoteFileName,
   sortEntries,
 } from './paths';
 
@@ -26,7 +26,7 @@ describe('remote paths', () => {
   it('joins a directory and a name, including the root', () => {
     expect(joinRemotePath('/home/user', 'notes.txt')).toBe('/home/user/notes.txt');
     expect(joinRemotePath('/home/user/', 'notes.txt')).toBe('/home/user/notes.txt');
-    expect(joinRemotePath('/', '.ssh')).toBe('/.ssh');
+    expect(joinRemotePath('/', '.config')).toBe('/.config');
   });
 
   it('walks to the parent, and the root is its own parent', () => {
@@ -52,35 +52,37 @@ describe('remote paths', () => {
 
 describe('picker file names', () => {
   it('keeps only the last segment for either separator and drops non-printing characters', () => {
-    expect(sanitizeRemoteFileName('../../.ssh/authorized_keys')).toBe('authorized_keys');
-    expect(sanitizeRemoteFileName(String.raw`..\..\.ssh\authorized_keys`)).toBe('authorized_keys');
-    expect(sanitizeRemoteFileName('/etc/cron.d/task')).toBe('task');
-    expect(sanitizeRemoteFileName('folder/sub/report.pdf')).toBe('report.pdf');
-    expect(sanitizeRemoteFileName('bad\nname\u0000.txt')).toBe('badname.txt');
-    expect(sanitizeRemoteFileName('bad\u007Fname.txt')).toBe('badname.txt');
-    expect(sanitizeRemoteFileName('bad\u0085name\u009F.txt')).toBe('badname.txt');
+    expect(pickerFileName('../../archive/notes.txt')).toBe('notes.txt');
+    expect(pickerFileName(String.raw`..\..\archive\notes.txt`)).toBe('notes.txt');
+    expect(pickerFileName('/srv/exports/summary.pdf')).toBe('summary.pdf');
+    expect(pickerFileName('folder/sub/report.pdf')).toBe('report.pdf');
+    expect(pickerFileName('bad\nname\u0000.txt')).toBe('badname.txt');
+    expect(pickerFileName('bad\u001Fname\u0080.txt')).toBe('badname.txt');
+    expect(pickerFileName('bad\u007Fname.txt')).toBe('badname.txt');
+    expect(pickerFileName('bad\u0085name\u009F.txt')).toBe('badname.txt');
+    expect(pickerFileName('bad\u00A0name.txt')).toBe('bad\u00A0name.txt');
   });
 
   it('refuses names that name no file', () => {
-    expect(sanitizeRemoteFileName('')).toBeNull();
-    expect(sanitizeRemoteFileName('   ')).toBeNull();
-    expect(sanitizeRemoteFileName('.')).toBeNull();
-    expect(sanitizeRemoteFileName('..')).toBeNull();
-    expect(sanitizeRemoteFileName('../..')).toBeNull();
-    expect(sanitizeRemoteFileName('/')).toBeNull();
-    expect(sanitizeRemoteFileName('\\')).toBeNull();
-    expect(sanitizeRemoteFileName('dir/')).toBeNull();
-    expect(sanitizeRemoteFileName('\n\u0000')).toBeNull();
-    expect(sanitizeRemoteFileName('. ')).toBeNull();
-    expect(sanitizeRemoteFileName('.. ')).toBeNull();
+    expect(pickerFileName('')).toBeNull();
+    expect(pickerFileName('   ')).toBeNull();
+    expect(pickerFileName('.')).toBeNull();
+    expect(pickerFileName('..')).toBeNull();
+    expect(pickerFileName('../..')).toBeNull();
+    expect(pickerFileName('/')).toBeNull();
+    expect(pickerFileName('\\')).toBeNull();
+    expect(pickerFileName('dir/')).toBeNull();
+    expect(pickerFileName('\n\u0000')).toBeNull();
+    expect(pickerFileName('. ')).toBeNull();
+    expect(pickerFileName('.. ')).toBeNull();
   });
 
   it('keeps valid single-segment names and returns the trimmed name', () => {
-    expect(sanitizeRemoteFileName('.env')).toBe('.env');
-    expect(sanitizeRemoteFileName('v1..v2.tar.gz')).toBe('v1..v2.tar.gz');
-    expect(sanitizeRemoteFileName('my report draft.pdf')).toBe('my report draft.pdf');
-    expect(sanitizeRemoteFileName('résumé 2026.pdf')).toBe('résumé 2026.pdf');
-    expect(sanitizeRemoteFileName(' notes.txt ')).toBe('notes.txt');
+    expect(pickerFileName('.env')).toBe('.env');
+    expect(pickerFileName('v1..v2.tar.gz')).toBe('v1..v2.tar.gz');
+    expect(pickerFileName('my report draft.pdf')).toBe('my report draft.pdf');
+    expect(pickerFileName('résumé 2026.pdf')).toBe('résumé 2026.pdf');
+    expect(pickerFileName(' notes.txt ')).toBe('notes.txt');
   });
 });
 

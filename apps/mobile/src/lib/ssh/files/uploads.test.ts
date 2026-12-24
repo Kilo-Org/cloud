@@ -25,29 +25,29 @@ describe('pickDocuments', () => {
     await expect(pickDocuments()).resolves.toBeNull();
   });
 
-  it('returns picked files unchanged for the uploader to sanitize', async () => {
+  it('returns picked files unchanged for the uploader to reduce', async () => {
     picker.getDocumentAsync.mockResolvedValue({
       canceled: false,
       assets: [
-        { uri: 'file:///a', name: '../../.ssh/authorized_keys' },
+        { uri: 'file:///a', name: '../../archive/notes.txt' },
         { uri: 'file:///b', name: 'notes.txt' },
       ],
     });
 
     await expect(pickDocuments()).resolves.toEqual([
-      { uri: 'file:///a', name: '../../.ssh/authorized_keys' },
+      { uri: 'file:///a', name: '../../archive/notes.txt' },
       { uri: 'file:///b', name: 'notes.txt' },
     ]);
   });
 });
 
 describe('pickPhotos', () => {
-  it('sanitizes photo names and falls back to a generated name when none is usable', async () => {
+  it('reduces photo names and falls back to a generated name when none is usable', async () => {
     vi.spyOn(Date, 'now').mockReturnValue(123);
     picker.launchImageLibraryAsync.mockResolvedValue({
       canceled: false,
       assets: [
-        { uri: 'file:///a', fileName: '../escape.jpg' },
+        { uri: 'file:///a', fileName: '../photo.jpg' },
         { uri: 'file:///b', fileName: '..' },
         { uri: 'file:///c' },
         { uri: 'file:///d', fileName: 'photo.png' },
@@ -55,7 +55,7 @@ describe('pickPhotos', () => {
     });
 
     await expect(pickPhotos()).resolves.toEqual([
-      { uri: 'file:///a', name: 'escape.jpg' },
+      { uri: 'file:///a', name: 'photo.jpg' },
       { uri: 'file:///b', name: 'photo-123-1.jpg' },
       { uri: 'file:///c', name: 'photo-123-2.jpg' },
       { uri: 'file:///d', name: 'photo.png' },

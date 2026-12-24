@@ -11,7 +11,7 @@ import { type FilePreview } from '@/components/ssh/files/file-preview-sheet';
 import { trackSshSftpTransfer } from '../analytics';
 import { nativeErrorCode, sshPackage } from '../native';
 import { PREVIEW_TOO_LARGE } from './error-copy';
-import { joinRemotePath, previewByteLimit, previewKindOf, sanitizeRemoteFileName } from './paths';
+import { joinRemotePath, pickerFileName, previewByteLimit, previewKindOf } from './paths';
 import { allocatePreviewCache, type PreviewCacheFile, sweepPreviewCache } from './preview-cache';
 import {
   downloadedFileUri,
@@ -221,7 +221,7 @@ export function useFileActions({
     if (sftpId === null) {
       return;
     }
-    const uploads = assets.map(asset => ({ asset, name: sanitizeRemoteFileName(asset.name) }));
+    const uploads = assets.map(asset => ({ asset, name: pickerFileName(asset.name) }));
     for (const { asset, name } of uploads) {
       if (name !== null) {
         startUpload({

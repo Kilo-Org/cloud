@@ -327,13 +327,13 @@ it('keeps a preview another mounted screen still shows', async () => {
   expect(fakeFs.files.has(uri)).toBe(true);
 });
 
-it('sanitizes picker names before joining them onto the remote directory', async () => {
+it('reduces picker names before joining them onto the remote directory', async () => {
   await mountProbe();
   vi.mocked(pickDocuments).mockResolvedValue([
-    { uri: 'file:///a', name: '../../.ssh/authorized_keys' },
+    { uri: 'file:///a', name: '../../archive/notes.txt' },
   ]);
   await act(() => actions.pick('files'));
   expect(startUpload).toHaveBeenCalledWith(
-    expect.objectContaining({ remotePath: '/authorized_keys', name: 'authorized_keys' })
+    expect.objectContaining({ remotePath: '/notes.txt', name: 'notes.txt' })
   );
 });

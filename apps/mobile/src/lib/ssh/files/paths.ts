@@ -13,12 +13,11 @@ export function joinRemotePath(directory: string, name: string): string {
 }
 
 /**
- * A picker display name reduced to one safe remote file name, or null when it
- * names no file at all. Non-printing characters are dropped before the last
- * path segment is taken, so neither separator style can address another
- * directory.
+ * A picker display name reduced to one remote file name, or null when it names
+ * no file at all. Non-printing characters are dropped before the last path
+ * segment is taken, so either separator style yields only the final segment.
  */
-export function sanitizeRemoteFileName(name: string): string | null {
+export function pickerFileName(name: string): string | null {
   let withoutNonPrinting = '';
   for (const char of name) {
     const code = char.codePointAt(0) ?? 0;

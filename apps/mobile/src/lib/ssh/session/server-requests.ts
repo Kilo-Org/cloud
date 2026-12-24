@@ -5,7 +5,7 @@ import {
 } from '../../../../modules/kilo-ssh/src';
 
 import { hostPattern } from '../known-host-pattern';
-import { findKnownHost, trustHostKey } from '../known-hosts';
+import { trustHostKey } from '../known-hosts';
 import { sshPackage } from '../native';
 import { sshDatabase } from '../store';
 import { forgetSession } from './connection';
@@ -178,6 +178,7 @@ async function recordDecision(
   const capturedAttemptId = pending.connectAttemptId;
   if (
     decision === 'cancel' ||
+    pending.knownFingerprintSha256 !== null ||
     entry.connectAttemptId !== capturedAttemptId ||
     !canProceedWithSessionWork(entry)
   ) {
@@ -191,7 +192,12 @@ async function recordDecision(
         await answerHostKey(pending.requestId, false);
         return;
       }
-      if (findKnownHost(db, pending.hostPattern, pending.algorithm) === null) {
+      const verdict = judgeHostKey(db, pending);
+      if (verdict.kind === 'mismatch') {
+        await answerHostKey(pending.requestId, false);
+        return;
+      }
+      if (verdict.kind === 'unknown') {
         trustHostKey(db, {
           hostPattern: pending.hostPattern,
           keyAlgorithm: pending.algorithm,

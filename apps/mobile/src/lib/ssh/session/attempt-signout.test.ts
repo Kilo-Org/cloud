@@ -46,7 +46,7 @@ const state = vi.hoisted(() => ({
 
 vi.mock('@/i18n', () => ({ i18n: { t: () => 'Unlock' } }));
 vi.mock('./idle-notify', () => ({ forgetIdleNotify: vi.fn() }));
-vi.mock('../known-hosts', () => ({ findKnownHost: vi.fn(), trustHostKey: vi.fn() }));
+vi.mock('../known-hosts', () => ({ findKnownHosts: vi.fn(), trustHostKey: vi.fn() }));
 vi.mock('../id', () => ({ newId: vi.fn(() => crypto.randomUUID()) }));
 vi.mock('../store', () => ({ sshDatabase: () => Promise.resolve({}) }));
 vi.mock('../hosts', () => ({ getHost: state.getHost, updateHost: vi.fn() }));

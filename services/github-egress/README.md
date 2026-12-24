@@ -52,10 +52,11 @@ limit key; it grants and denies nothing. A missing or malformed value is `400`.
   answer is refused before any connection.
 - The connection is pinned to the checked address, TLS verifies the original host name, and a
   redirect is returned as it came: never followed, never with `Location`.
-- Only `authorization`, `accept`, `content-type`, `x-github-api-version`, `if-none-match` and
-  `if-modified-since` are forwarded. The service sets its own `User-Agent` and replaces the caller's.
-  Only `content-type`, `etag`, `last-modified`, `link`, `retry-after`, `x-github-request-id` and
-  `x-ratelimit-*` come back.
+- Only `authorization`, `accept`, `content-encoding` (only `gzip` or `identity`), `content-type`,
+  `x-github-api-version`, `if-none-match` and `if-modified-since` are forwarded. `content-length`
+  is validated against the request-body limit and forwarded when present. The service sets its own
+  `User-Agent` and replaces the caller's. Only `content-type`, `etag`, `last-modified`, `link`,
+  `retry-after`, `x-github-request-id` and `x-ratelimit-*` come back.
 - Request and response bodies stream; neither is read to the end first.
 
 ## Limits

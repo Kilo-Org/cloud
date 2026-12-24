@@ -64,6 +64,28 @@ function trackableResponse(
   };
 }
 
+// A real Response body converts a synchronous throw from its stream source into a rejected cancel
+// promise, so only a Response-like body can exercise the synchronous-throw guard directly.
+function responseWithThrowingCancel(status: number): {
+  response: Response;
+  cancelled: () => boolean;
+} {
+  let cancelled = false;
+  return {
+    response: {
+      status,
+      ok: status >= 200 && status < 300,
+      body: {
+        cancel() {
+          cancelled = true;
+          throw new Error('cancel threw');
+        },
+      },
+    } as unknown as Response,
+    cancelled: () => cancelled,
+  };
+}
+
 beforeEach(() => {
   readStsToken.mockReset();
   readStsToken.mockImplementation(async binding =>
@@ -366,12 +388,6 @@ describe('workspace UTS grant transport', () => {
   it.each([
     ['stalled', () => new Promise<void>(() => {})],
     ['rejecting', () => Promise.reject(new Error('cancel failed'))],
-    [
-      'throwing synchronously',
-      () => {
-        throw new Error('cancel threw');
-      },
-    ],
   ] as const)('does not stall or alter failure for a %s body cancel', async (_name, cancel) => {
     readStsToken.mockResolvedValue({ kind: 'token', token: 'fixture-sts-token' });
     const { response } = trackableResponse(502, { cancel });
@@ -383,6 +399,20 @@ describe('workspace UTS grant transport', () => {
       code: 'SERVICE_UNAVAILABLE',
       message: 'Workspace authority is temporarily unavailable',
     });
+  });
+
+  it('does not alter failure when a body cancel throws synchronously', async () => {
+    readStsToken.mockResolvedValue({ kind: 'token', token: 'fixture-sts-token' });
+    const { response, cancelled } = responseWithThrowingCancel(502);
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(response);
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(
+      callWorkspaceUtsGrant(env, ctx, SIDEBAR_GRANT_PATH, { action: 'status' })
+    ).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Workspace authority is temporarily unavailable',
+    });
+    expect(cancelled()).toBe(true);
   });
 
   it('cancels discarded registration response bodies in accept and replay', async () => {
@@ -403,11 +433,8 @@ describe('workspace UTS grant transport', () => {
 
   it('still registers when discarding a response body throws synchronously', async () => {
     readStsToken.mockResolvedValue({ kind: 'token', token: 'fixture-sts-token' });
-    const cancel = () => {
-      throw new Error('cancel threw');
-    };
-    const accepted = trackableResponse(200, { body: '{}', cancel });
-    const replayed = trackableResponse(200, { body: '{}', cancel });
+    const accepted = responseWithThrowingCancel(200);
+    const replayed = responseWithThrowingCancel(200);
     const fetchMock = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(accepted.response)
@@ -418,5 +445,7 @@ describe('workspace UTS grant transport', () => {
     await expect(
       replaySidebarParent(env, ctx, admission, metadata(), authorization, parent)
     ).resolves.toBeUndefined();
+    expect(accepted.cancelled()).toBe(true);
+    expect(replayed.cancelled()).toBe(true);
   });
 });

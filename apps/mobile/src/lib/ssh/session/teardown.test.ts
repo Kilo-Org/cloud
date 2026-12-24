@@ -75,6 +75,8 @@ const state = vi.hoisted(() => ({
   listSessionsError: false,
   forwardsTeardownGates: [] as Promise<void>[],
   forwardsTeardownCalls: 0,
+  setItemGate: null as Promise<undefined> | null,
+  onSetItem: null as (() => void) | null,
   adoptForwards: vi.fn(),
   disconnect: vi.fn<(sessionId: string) => Promise<void>>(),
   listSessions: vi.fn<() => Promise<SessionInfo[]>>(),
@@ -88,9 +90,14 @@ vi.mock('../../../../modules/kilo-ssh/src', () => ({}));
 
 vi.mock('expo-secure-store', () => ({
   getItemAsync: vi.fn((key: string) => Promise.resolve(state.secureStore.get(key) ?? null)),
-  setItemAsync: vi.fn((key: string, value: string) => {
+  setItemAsync: vi.fn(async (key: string, value: string) => {
+    state.onSetItem?.();
+    if (state.setItemGate !== null) {
+      const gate = state.setItemGate;
+      state.setItemGate = null;
+      await gate;
+    }
     state.secureStore.set(key, value);
-    return Promise.resolve();
   }),
   deleteItemAsync: vi.fn((key: string) => {
     state.secureStore.delete(key);
@@ -166,6 +173,8 @@ beforeEach(() => {
   state.listSessionsError = false;
   state.forwardsTeardownGates = [];
   state.forwardsTeardownCalls = 0;
+  state.setItemGate = null;
+  state.onSetItem = null;
   state.adoptForwards.mockClear();
   state.disconnect.mockImplementation(sessionId => {
     state.sessions = state.sessions.filter(session => session.sessionId !== sessionId);
@@ -212,6 +221,96 @@ describe('SSH account-boundary teardown owner verification', () => {
     disconnectGate.resolve(undefined);
     await clearing;
 
+    expect(state.secureStore.get(SSH_SESSION_OWNER_KEY)).toBe('user-b');
+  });
+
+  it('keeps the previous owner when a clear starts while rehydration flushes ownership', async () => {
+    state.secureStore.set(SSH_SESSION_OWNER_KEY, 'user-a');
+    state.sessions = [nativeSession({ sessionId: 'user-a-native', appSessionId: 'user-a-app' })];
+    const { currentAuthEpoch } = await import('@/lib/auth/auth-epoch');
+    const { markPreRuntimeSshOwnerVerified, recordSshSessionOwner } = await import('./owner');
+    const { clearSshSessions } = await import('./teardown');
+    const { rehydrateSshSessions } = await import('./rehydrate');
+
+    // Verify the persisted owner first so the rehydration write suspends on the
+    // secure-store gate before any owner verification runs.
+    await markPreRuntimeSshOwnerVerified();
+    const setGate = Promise.withResolvers<undefined>();
+    const setStarted = Promise.withResolvers<undefined>();
+    state.setItemGate = setGate.promise;
+    state.onSetItem = () => {
+      setStarted.resolve(undefined);
+    };
+
+    const rehydrating = rehydrateSshSessions({
+      ownerUserId: 'user-a',
+      authEpoch: currentAuthEpoch(),
+    });
+    await setStarted.promise;
+
+    // A clear starts while rehydration awaits its deferred owner write; make
+    // native verification fail so the clear pass stays pending.
+    state.listSessionsError = true;
+    const clearing = clearSshSessions();
+    setGate.resolve(undefined);
+    await Promise.all([rehydrating, clearing]);
+
+    expect(state.secureStore.get(SSH_SESSION_OWNER_KEY)).toBe('user-a');
+    await recordSshSessionOwner('user-b');
+    expect(state.secureStore.get(SSH_SESSION_OWNER_KEY)).toBe('user-a');
+  });
+
+  it('keeps the previous owner when an empty-registry rehydration overlaps a pending clear', async () => {
+    state.secureStore.set(SSH_SESSION_OWNER_KEY, 'user-a');
+    const listStarted = Promise.withResolvers<undefined>();
+    const listGate = Promise.withResolvers<SessionInfo[]>();
+    state.listSessions.mockImplementationOnce(() => {
+      listStarted.resolve(undefined);
+      return listGate.promise;
+    });
+    const { currentAuthEpoch } = await import('@/lib/auth/auth-epoch');
+    const { recordSshSessionOwner } = await import('./owner');
+    const { clearSshSessions } = await import('./teardown');
+    const { rehydrateSshSessions } = await import('./rehydrate');
+
+    const rehydrating = rehydrateSshSessions({
+      ownerUserId: 'user-a',
+      authEpoch: currentAuthEpoch(),
+    });
+    await listStarted.promise;
+    state.listSessionsError = true;
+    const clearing = clearSshSessions();
+    listGate.resolve([]);
+    await Promise.all([rehydrating, clearing]);
+
+    expect(state.secureStore.get(SSH_SESSION_OWNER_KEY)).toBe('user-a');
+    await recordSshSessionOwner('user-b');
+    expect(state.secureStore.get(SSH_SESSION_OWNER_KEY)).toBe('user-a');
+  });
+
+  it('does not verify ownership while a clear pass is pending', async () => {
+    state.secureStore.set(SSH_SESSION_OWNER_KEY, 'user-a');
+    state.sessions = [nativeSession({ sessionId: 'user-a-native' })];
+    const disconnectGate = Promise.withResolvers<undefined>();
+    state.disconnect.mockImplementationOnce(async sessionId => {
+      await disconnectGate.promise;
+      state.sessions = state.sessions.filter(session => session.sessionId !== sessionId);
+    });
+    const { clearSshSessionOwner, markPreRuntimeSshOwnerVerified, recordSshSessionOwner } =
+      await import('./owner');
+    const { clearSshSessions } = await import('./teardown');
+
+    const clearing = clearSshSessions();
+    await vi.waitFor(() => {
+      expect(state.disconnect).toHaveBeenCalledWith('user-a-native');
+    });
+    await clearSshSessionOwner();
+    await markPreRuntimeSshOwnerVerified();
+    await recordSshSessionOwner('user-b');
+    expect(state.secureStore.get(SSH_SESSION_OWNER_KEY)).toBe('user-a');
+
+    disconnectGate.resolve(undefined);
+    await clearing;
     expect(state.secureStore.get(SSH_SESSION_OWNER_KEY)).toBe('user-b');
   });
 

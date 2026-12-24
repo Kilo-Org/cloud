@@ -1,4 +1,4 @@
-import { describe, expect, test } from '@jest/globals';
+import { describe, expect, jest, test } from '@jest/globals';
 import {
   ADMIN_EDGE_PATH_PATTERNS,
   ADMIN_ONLY_TRPC_NAMESPACES,
@@ -372,6 +372,23 @@ describe('isAdminEdgePrefix', () => {
 });
 
 describe('classifyAdminEdgePath', () => {
+  test('plain non-admin paths classify without running a regex', () => {
+    const regexTest = jest.spyOn(RegExp.prototype, 'test');
+    let plain: ReturnType<typeof classifyAdminEdgePath>;
+    let withQuery: ReturnType<typeof classifyAdminEdgePath>;
+    let regexCalls: number;
+    try {
+      plain = classifyAdminEdgePath('/users/profile');
+      withQuery = classifyAdminEdgePath('/api/users/profile?x=1');
+      regexCalls = regexTest.mock.calls.length;
+    } finally {
+      regexTest.mockRestore();
+    }
+    expect(regexCalls).toBe(0);
+    expect(plain).toEqual({ kind: 'other' });
+    expect(withQuery).toEqual({ kind: 'other' });
+  });
+
   test.each(['/admin', '/admin/users', '/ADMIN/api/users', '/api/trpc/admin.users.list'])(
     'matches %s as sent',
     raw => {

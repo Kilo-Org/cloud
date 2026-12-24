@@ -17,7 +17,9 @@ dynamic:
   - grant: cloudflare-deploy
     permissionSet: bouncer-infra-read
     permissionGroups:
-      - { id: 7ea222f6d5064cfa89ea366d7c1fee89, name: 'Access: Apps and Policies Read', scope: account }
+      - id: 7ea222f6d5064cfa89ea366d7c1fee89
+        name: 'Access: Apps and Policies Read'
+        scope: account
     zones: []
     intendedScripts: []
     intendedRoutes: []

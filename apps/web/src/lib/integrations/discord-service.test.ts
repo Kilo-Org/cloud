@@ -374,7 +374,12 @@ describe('discord-service persisted guild ID validation', () => {
   });
 
   it('does not test a connection when the stored guild ID is malformed', async () => {
-    mockLimit.mockResolvedValue([buildDiscordIntegration({ platform_account_id: 'guild/1' })]);
+    mockLimit.mockResolvedValue([
+      buildDiscordIntegration({
+        platform_installation_id: null,
+        platform_account_id: 'guild/1',
+      }),
+    ]);
     const fetchSpy = jest.spyOn(globalThis, 'fetch');
 
     await expect(testConnection(owner)).resolves.toEqual({
@@ -414,6 +419,42 @@ describe('discord-service persisted guild ID validation', () => {
         headers: { Authorization: 'Bot bot-token' },
         signal: expect.any(AbortSignal),
       })
+    );
+  });
+
+  it('tests the canonical installation guild ID instead of a stale account guild ID', async () => {
+    mockLimit.mockResolvedValue([
+      buildDiscordIntegration({
+        platform_installation_id: '123456789012345678',
+        platform_account_id: '999999999999999999',
+      }),
+    ]);
+    const fetchSpy = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response(null, { status: 200 }));
+
+    await expect(testConnection(owner)).resolves.toEqual({ success: true });
+    expect(fetchSpy).toHaveBeenCalledWith(
+      'https://discord.com/api/v10/guilds/123456789012345678',
+      expect.anything()
+    );
+  });
+
+  it('tests a single-column installation guild ID with no account guild ID', async () => {
+    mockLimit.mockResolvedValue([
+      buildDiscordIntegration({
+        platform_installation_id: '123456789012345678',
+        platform_account_id: null,
+      }),
+    ]);
+    const fetchSpy = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response(null, { status: 200 }));
+
+    await expect(testConnection(owner)).resolves.toEqual({ success: true });
+    expect(fetchSpy).toHaveBeenCalledWith(
+      'https://discord.com/api/v10/guilds/123456789012345678',
+      expect.anything()
     );
   });
 });
@@ -597,6 +638,42 @@ describe('discord-service rebind result', () => {
     const result = await upsertDiscordInstallation(owner, oauthResponse);
 
     expect(result.previousGuildId).toBeNull();
+  });
+
+  it('writes the guild ID only to the canonical installation column on update', async () => {
+    mockLimit
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        buildDiscordIntegration({
+          platform_installation_id: '111111111111111111',
+          platform_account_id: '111111111111111111',
+        }),
+      ]);
+
+    await upsertDiscordInstallation(owner, oauthResponse);
+
+    expect(mockUpdateSet).toHaveBeenCalledWith(
+      expect.objectContaining({
+        platform_installation_id: oauthResponse.guild.id,
+        platform_account_id: null,
+      })
+    );
+  });
+
+  it('writes the guild ID only to the canonical installation column on insert', async () => {
+    mockLimit.mockResolvedValue([]);
+    mockInsertValues.mockReturnValue({ returning: mockInsertReturning });
+    mockInsertReturning.mockResolvedValue([buildDiscordIntegration()]);
+
+    await upsertDiscordInstallation(owner, oauthResponse);
+
+    expect(mockInsertValues).toHaveBeenCalledWith(
+      expect.objectContaining({
+        platform_installation_id: oauthResponse.guild.id,
+        platform_account_id: null,
+      })
+    );
   });
 
   it('reports no previous server for a first connection', async () => {

@@ -671,7 +671,7 @@ export type PlatformPublishHold = {
 };
 
 function platformEntryHoldsPublish(entry: SubscriptionSnapshot[number]): boolean {
-  if (entry.servingPairs.length === 0) return false;
+  if (!entry.model.startsWith('~') || entry.servingPairs.length === 0) return false;
   if (entry.resolutionError !== null) return true;
   const targetKeys = new Set(entry.pairs.map(benchmarkPairKey));
   return entry.servingPairs.some(pair => !targetKeys.has(benchmarkPairKey(pair)));

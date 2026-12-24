@@ -19,8 +19,11 @@ export function getCodeReviewDisplayBehavior(
 ): CodeReviewDisplayBehavior {
   const isHistorical = snapshot.agentVersion !== 'v2';
   const isTerminal = isTerminalReviewStatus(snapshot.status);
-  const shouldPollStatus = !isHistorical && !isTerminal;
-  const shouldPollMessages = shouldPollStatus && !!snapshot.organizationId;
+  const isActiveV2 = !isHistorical && !isTerminal;
+  const shouldPollMessages = isActiveV2 && !!snapshot.organizationId;
+  // Organization transcripts carry the latest stream metadata on each poll,
+  // so active organization reviews do not need a second stream-info poll.
+  const shouldPollStatus = isActiveV2 && !snapshot.organizationId;
 
   return {
     isHistorical,

@@ -5,11 +5,18 @@ import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 
 const REVIEW_ID = '00000000-0000-0000-0000-000000000000';
 const QUERY_KEY = ['codeReviews', 'get', { reviewId: REVIEW_ID }];
+const STREAM_QUERY_KEY = ['codeReviews', 'getReviewStreamInfo', { reviewId: REVIEW_ID }];
 const REVIEW_DETAIL_DATA = {
   success: true,
   review: { id: REVIEW_ID },
   attempts: [],
   tokenUsage: { input: 0, output: 0, cached: 0 },
+};
+const STREAM_INFO_DATA = {
+  success: true,
+  cloudAgentSessionId: '00000000-0000-4000-8000-000000000001',
+  status: 'running',
+  agentVersion: 'v2',
 };
 
 const mockGetUserFromAuthOrRedirect =
@@ -26,11 +33,22 @@ const defaultGetQueryOptions = (_input: { reviewId: string }): MockQueryOptions 
   queryKey: QUERY_KEY,
   queryFn: () => Promise.resolve(REVIEW_DETAIL_DATA),
 });
+const defaultStreamInfoQueryOptions = (_input: {
+  reviewId: string;
+  attemptId?: string;
+}): MockQueryOptions => ({
+  queryKey: STREAM_QUERY_KEY,
+  queryFn: () => Promise.resolve(STREAM_INFO_DATA),
+});
 const mockGetQueryOptions = jest.fn(defaultGetQueryOptions);
+const mockGetStreamInfoQueryOptions = jest.fn(defaultStreamInfoQueryOptions);
 const mockCreateTRPCOptionsProxy = jest.fn((_args: unknown) => ({
   codeReviews: {
     get: {
       queryOptions: mockGetQueryOptions,
+    },
+    getReviewStreamInfo: {
+      queryOptions: mockGetStreamInfoQueryOptions,
     },
   },
 }));
@@ -93,6 +111,7 @@ describe('CodeReviewDetailPage prefetch', () => {
       signedOrganizationId: '00000000-0000-0000-0000-000000000000',
     });
     mockGetQueryOptions.mockImplementation(defaultGetQueryOptions);
+    mockGetStreamInfoQueryOptions.mockImplementation(defaultStreamInfoQueryOptions);
   });
 
   it('prefetches code review detail with the full request context and hydrates it', async () => {
@@ -113,7 +132,9 @@ describe('CodeReviewDetailPage prefetch', () => {
       })
     );
     expect(mockGetQueryOptions).toHaveBeenCalledWith({ reviewId: REVIEW_ID });
+    expect(mockGetStreamInfoQueryOptions).toHaveBeenCalledWith({ reviewId: REVIEW_ID });
     expect(hydratedQueryData(page, QUERY_KEY)).toEqual(REVIEW_DETAIL_DATA);
+    expect(hydratedQueryData(page, STREAM_QUERY_KEY)).toEqual(STREAM_INFO_DATA);
     const client = collectElements(page).find(
       element => element.type === mockCodeReviewDetailClient
     );
@@ -127,6 +148,7 @@ describe('CodeReviewDetailPage prefetch', () => {
 
     expect(mockCreateTRPCContext).not.toHaveBeenCalled();
     expect(mockGetQueryOptions).not.toHaveBeenCalled();
+    expect(mockGetStreamInfoQueryOptions).not.toHaveBeenCalled();
     expect(hydratedQueryData(page, QUERY_KEY)).toBeUndefined();
     expect(collectElements(page).some(element => element.type === mockCodeReviewDetailClient)).toBe(
       true

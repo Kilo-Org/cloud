@@ -596,17 +596,19 @@ describe('waitForText mutation-driven waiting', () => {
       document.querySelector('#root')?.append(p);
     }, 20);
 
-    const start = Date.now();
-    let elapsed = Number.POSITIVE_INFINITY;
+    let settled = false;
     let result: WorkflowScriptEnvelope | null = null;
     try {
-      const pending = runPageCode(
-        'await page.waitForText("loaded results", 800); return { done: true, result: "ok" };'
-      ).then(envelope => {
-        elapsed = Date.now() - start;
+      const pending = (async () => {
+        const envelope = await runPageCode(
+          'await page.waitForText("loaded results", 800); return { done: true, result: "ok" };'
+        );
+        settled = true;
         return envelope;
-      });
-      await vi.advanceTimersByTimeAsync(900);
+      })();
+      // 20ms for the mutation plus the observer's 100ms check is well before the 500ms fallback.
+      await vi.advanceTimersByTimeAsync(320);
+      expect(settled).toBe(true);
       result = await pending;
     } finally {
       clearTimeout(timer);
@@ -614,8 +616,6 @@ describe('waitForText mutation-driven waiting', () => {
     }
 
     expect(result?.ok).toBe(true);
-    // The observer's 100ms check resolves well before the 500ms periodic fallback.
-    expect(elapsed).toBeLessThan(350);
   });
 
   it('matches a multi-word target across block boundaries', async () => {
@@ -691,18 +691,20 @@ describe('waitForText mutation-driven waiting', () => {
     const timer = setTimeout(() => {
       ready = true;
     }, 20);
-    const start = Date.now();
 
-    let elapsed = Number.POSITIVE_INFINITY;
+    let settled = false;
     let result: WorkflowScriptEnvelope | null = null;
     try {
-      const pending = runPageCode(
-        'await page.waitForText("ready", 1500); return { done: true, result: "ok" };'
-      ).then(envelope => {
-        elapsed = Date.now() - start;
+      const pending = (async () => {
+        const envelope = await runPageCode(
+          'await page.waitForText("ready", 1500); return { done: true, result: "ok" };'
+        );
+        settled = true;
         return envelope;
-      });
-      await vi.advanceTimersByTimeAsync(1600);
+      })();
+      // Resolves via the 500ms periodic fallback, not the 1500ms timeout.
+      await vi.advanceTimersByTimeAsync(600);
+      expect(settled).toBe(true);
       result = await pending;
     } finally {
       clearTimeout(timer);
@@ -715,8 +717,6 @@ describe('waitForText mutation-driven waiting', () => {
     }
 
     expect(result?.ok).toBe(true);
-    // Resolves via the 500ms periodic fallback, not the 1500ms timeout.
-    expect(elapsed).toBeLessThan(1000);
   });
 
   it('ignores text inside script elements', async () => {

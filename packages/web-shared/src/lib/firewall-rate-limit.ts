@@ -75,9 +75,13 @@ export function firewallRateLimitHeadersFrom(
   'x-real-ip': string;
   'x-forwarded-for': string;
 } {
+  // Next.js request-scope headers and other Headers-compatible wrappers are
+  // not `instanceof Headers`, so match them by their accessor instead.
+  const accessor = headers as { get?: (name: string) => string | null };
+  const record = headers as Record<string, string | string[] | undefined>;
   const get = (name: string): string => {
-    if (headers instanceof Headers) return headers.get(name) ?? '';
-    for (const [key, value] of Object.entries(headers)) {
+    if (typeof accessor?.get === 'function') return accessor.get(name) ?? '';
+    for (const [key, value] of Object.entries(record)) {
       if (key.toLowerCase() === name) {
         return Array.isArray(value) ? (value[0] ?? '') : (value ?? '');
       }

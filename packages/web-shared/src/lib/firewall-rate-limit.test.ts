@@ -28,9 +28,9 @@ describe('firewallRateLimitHeaders', () => {
         host: 'custom.kilo.ai',
         'x-real-ip': '203.0.113.10',
         'x-forwarded-for': '203.0.113.10, 10.0.0.1',
-        authorization: 'Bearer secret-token',
-        cookie: 'session=secret-cookie',
-        'x-custom-secret': 'do-not-forward',
+        authorization: 'placeholder',
+        cookie: 'placeholder',
+        'x-custom-secret': 'placeholder',
       },
     });
 
@@ -47,8 +47,8 @@ describe('firewallRateLimitHeaders', () => {
   it('falls back to the request URL host and defaults missing address headers', () => {
     const request = new Request('https://app.kilo.ai:8443/api/auth/native/token', {
       headers: {
-        authorization: 'Bearer secret-token',
-        cookie: 'session=secret-cookie',
+        authorization: 'placeholder',
+        cookie: 'placeholder',
       },
     });
 
@@ -59,6 +59,26 @@ describe('firewallRateLimitHeaders', () => {
     });
   });
 
+  it('reads Headers-compatible wrapper objects through their get accessor', () => {
+    const wrappedHeaders = {
+      get: (name: string) => {
+        const values: Record<string, string> = {
+          host: 'wrapper.kilo.ai',
+          'x-real-ip': '203.0.113.12',
+          'x-forwarded-for': '203.0.113.12, 10.0.0.1',
+          authorization: 'placeholder',
+        };
+        return values[name] ?? null;
+      },
+    };
+
+    expect(firewallRateLimitHeadersFrom(wrappedHeaders as unknown as Headers)).toEqual({
+      host: 'wrapper.kilo.ai',
+      'x-real-ip': '203.0.113.12',
+      'x-forwarded-for': '203.0.113.12, 10.0.0.1',
+    });
+  });
+
   it('applies the allowlist to bare headers case-insensitively', () => {
     expect(
       firewallRateLimitHeadersFrom(
@@ -66,8 +86,8 @@ describe('firewallRateLimitHeaders', () => {
           Host: 'custom.kilo.ai',
           'X-Real-IP': '203.0.113.11',
           'X-Forwarded-For': ['203.0.113.11', '10.0.0.1'],
-          Authorization: 'Bearer secret-token',
-          Cookie: 'session=secret-cookie',
+          Authorization: 'placeholder',
+          Cookie: 'placeholder',
         },
         'fallback.kilo.ai'
       )
@@ -101,7 +121,7 @@ describe('checkFirewallRateLimit', () => {
     await checkFirewallRateLimit('device-auth-deny', {
       source: 'test_source',
       request: {
-        headers: new Headers({ authorization: 'Bearer secret-token' }),
+        headers: new Headers({ authorization: 'placeholder' }),
         url: 'https://app.kilo.ai/api/auth/native/token',
       },
       rateLimitKey: 'key-1',

@@ -15,6 +15,11 @@ import { buildPagesWorker, openPackage, sha256 } from './pinned.mjs';
 import { archiveOf, goodMembers } from './test-archive.mjs';
 
 const BUILD_ID = '0123456789ab';
+const BUILD_RECEIPT = JSON.stringify({
+  build_id: BUILD_ID,
+  source_sha: 'abcdef0123456789',
+  document_formats: ['nbformat', 'marimo'],
+});
 const receipt = JSON.stringify({ build_id: BUILD_ID });
 const members = goodMembers.map(([name, contents]) =>
   name === 'build-receipt.json' ? [name, receipt] : [name, contents]
@@ -136,19 +141,13 @@ test('buildPagesWorker reads the service pin and writes only its release files',
     document_formats: ['nbformat', 'marimo'],
   });
   assert.deepEqual(readdirSync(dist).sort(), ['build-receipt.json', 'public', 'worker']);
-  assert.deepEqual(readdirSync(path.join(dist, 'worker')).sort(), ['automerge.wasm', 'index.js']);
+  const workerFiles = readdirSync(path.join(dist, 'worker')).sort();
+  assert.deepEqual(workerFiles, ['automerge.wasm', 'index.js']);
   assert.equal(existsSync(path.join(dist, 'stale.txt')), false);
   assert.equal(existsSync(path.join(dist, 'worker', 'old.js')), false);
   assert.equal(existsSync(path.join(dist, 'output')), false);
   assert.equal(existsSync(path.join(dist, 'wrangler.json')), false);
-  assert.equal(
-    readFileSync(path.join(dist, 'build-receipt.json'), 'utf8'),
-    JSON.stringify({
-      build_id: BUILD_ID,
-      source_sha: 'abcdef0123456789',
-      document_formats: ['nbformat', 'marimo'],
-    })
-  );
+  assert.equal(readFileSync(path.join(dist, 'build-receipt.json'), 'utf8'), BUILD_RECEIPT);
   assert.equal(readFileSync(path.join(dist, 'worker', 'index.js'), 'utf8'), 'export default {}');
   assert.equal(readFileSync(path.join(dist, 'public', 'index.html'), 'utf8'), '<!doctype html>');
 });

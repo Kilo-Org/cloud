@@ -16,7 +16,7 @@ jest.mock('@/components/cloud-agent-next/server/read-sidebar-preferences', () =>
 }));
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/trpc/init', () => ({
-  createTRPCContext: (...args: unknown[]) => mockCreateTRPCContext(...args),
+  createTRPCContext: (opts?: unknown) => mockCreateTRPCContext(opts),
 }));
 jest.mock('@/routers/root-router', () => ({ rootRouter: {} }));
 jest.mock('@trpc/tanstack-react-query', () => ({

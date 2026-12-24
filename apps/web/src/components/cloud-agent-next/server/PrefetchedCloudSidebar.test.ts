@@ -10,7 +10,7 @@ const mockPreferences = jest.fn();
 const mockCreateTRPCContext = jest.fn<Promise<unknown>, [unknown?]>(async () => ({}));
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/trpc/init', () => ({
-  createTRPCContext: (...args: unknown[]) => mockCreateTRPCContext(...args),
+  createTRPCContext: (opts?: unknown) => mockCreateTRPCContext(opts),
 }));
 jest.mock('@/routers/root-router', () => ({ rootRouter: {} }));
 jest.mock('@trpc/tanstack-react-query', () => ({

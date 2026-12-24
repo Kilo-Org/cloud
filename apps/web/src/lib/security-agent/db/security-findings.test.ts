@@ -667,6 +667,56 @@ describe('listSecurityFindings', () => {
     }
   });
 
+  it('rejects unknown status and outcome filters at runtime instead of returning unfiltered rows', async () => {
+    const user = await insertTestUser();
+
+    await expect(
+      listSecurityFindings({
+        owner: { userId: user.id },
+        status: 'unknown' as never,
+      })
+    ).rejects.toThrow('Unknown security finding status filter');
+
+    await expect(
+      listSecurityFindings({
+        owner: { userId: user.id },
+        outcomeFilter: 'unknown' as never,
+      })
+    ).rejects.toThrow('Unknown security finding outcome filter');
+  });
+
+  it('maps the closed status filter to fixed and ignored findings', async () => {
+    const user = await insertTestUser();
+    const repoFullName = `test-org/closed-filter-${randomUUID()}`;
+    const open = await upsertSecurityFinding({
+      ...makeFinding({ source_id: 'closed-open', status: 'open' }),
+      owner: { userId: user.id },
+      repoFullName,
+    });
+    const fixed = await upsertSecurityFinding({
+      ...makeFinding({ source_id: 'closed-fixed', status: 'fixed' }),
+      owner: { userId: user.id },
+      repoFullName,
+    });
+    const ignored = await upsertSecurityFinding({
+      ...makeFinding({ source_id: 'closed-ignored', status: 'ignored' }),
+      owner: { userId: user.id },
+      repoFullName,
+    });
+
+    const result = await listSecurityFindings({
+      owner: { userId: user.id },
+      repoFullName,
+      status: 'closed',
+    });
+
+    expect(result.findings.map(finding => finding.id).sort()).toEqual(
+      [fixed.findingId, ignored.findingId].sort()
+    );
+    expect(result.findings.map(finding => finding.id)).not.toContain(open.findingId);
+    expect(result.totalCount).toBe(2);
+  });
+
   it('preserves totalCount, sorting, and null raw_data across edge cases', async () => {
     const user = await insertTestUser();
     const repoFullName = `test-org/list-edge-cases-${randomUUID()}`;

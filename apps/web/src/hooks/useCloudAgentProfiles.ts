@@ -1,7 +1,7 @@
 /** React Query hooks for managing cloud agent environment profiles. */
 'use client';
 
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import type {
   CombinedProfilesResult as CanonicalCombinedProfilesResult,
   ProfileAgentResponse,
@@ -19,7 +19,10 @@ import type {
 } from '@kilocode/cloud-agent-profile';
 import { useTRPC } from '@/lib/trpc/utils';
 import { CLOUD_AGENT_METADATA_STALE_TIME } from '@/lib/cloud-agent/constants';
-import { useInvalidateCloudAgentSettings } from './useCloudAgentSettings';
+import {
+  useInvalidateCloudAgentSettings,
+  type CloudAgentSettingsData,
+} from './useCloudAgentSettings';
 
 // Types from the tRPC router outputs
 export type { ProfileOwnerType, ProfileOverview, ProfileSummary, ProfileSummaryWithOwner };
@@ -45,6 +48,140 @@ export type CombinedProfilesResult = CanonicalCombinedProfilesResult & {
   /** Convenience: all profiles with org profiles first, then personal */
   allProfiles: ProfileSummaryWithOwner[];
 };
+
+type ProfileMetadataItem = Pick<ProfileSummary, 'id' | 'name' | 'description'>;
+
+type ProfileMetadataUpdate = {
+  profileId: string;
+  name?: string;
+  description?: string;
+};
+
+type ProfileRepoBinding = {
+  repoFullName: string;
+  platform: string;
+  profileId: string;
+  profileName: string;
+};
+
+function patchProfileMetadataItem<T extends ProfileMetadataItem>(
+  item: T,
+  update: ProfileMetadataUpdate
+): T | null {
+  if (item.id !== update.profileId) return null;
+  const name = update.name ?? item.name;
+  const description = update.description !== undefined ? update.description : item.description;
+  if (name === item.name && description === item.description) return null;
+  return { ...item, name, description } as T;
+}
+
+function patchProfileMetadataList<T extends ProfileMetadataItem>(
+  items: T[],
+  update: ProfileMetadataUpdate
+): T[] {
+  const index = items.findIndex(item => item.id === update.profileId);
+  if (index === -1) return items;
+  const patched = patchProfileMetadataItem(items[index], update);
+  if (!patched) return items;
+  const next = items.slice();
+  next[index] = patched;
+  if (update.name !== undefined) {
+    next.sort((left, right) => left.name.localeCompare(right.name));
+  }
+  return next;
+}
+
+function patchProfileMetadataCaches(
+  queryClient: QueryClient,
+  trpc: ReturnType<typeof useTRPC>,
+  update: ProfileMetadataUpdate & { organizationId?: string }
+) {
+  const metadataUpdate: ProfileMetadataUpdate = {
+    profileId: update.profileId,
+    name: update.name,
+    description: update.description,
+  };
+  const patchCached = <T>(queryKey: readonly unknown[], transform: (current: T) => T | null) => {
+    const current = queryClient.getQueryData<T>(queryKey);
+    if (current === undefined) return;
+    const next = transform(current);
+    if (next !== null && next !== current) {
+      queryClient.setQueryData<T>(queryKey, next);
+    }
+  };
+  const queryOrganizationId = update.organizationId;
+
+  patchCached<ProfileDetails>(
+    trpc.agentProfiles.get.queryKey({
+      profileId: update.profileId,
+      organizationId: queryOrganizationId,
+    }),
+    current => patchProfileMetadataItem(current, metadataUpdate)
+  );
+  patchCached<ProfileOverview>(
+    trpc.agentProfiles.overview.queryKey({
+      profileId: update.profileId,
+      organizationId: queryOrganizationId,
+    }),
+    current => patchProfileMetadataItem(current, metadataUpdate)
+  );
+  patchCached<ProfileSummary[]>(
+    trpc.agentProfiles.list.queryKey({ organizationId: queryOrganizationId }),
+    current => patchProfileMetadataList(current, metadataUpdate)
+  );
+
+  if (queryOrganizationId !== undefined) {
+    patchCached<CanonicalCombinedProfilesResult>(
+      trpc.agentProfiles.listCombined.queryKey({ organizationId: queryOrganizationId }),
+      current => {
+        const orgProfiles = patchProfileMetadataList(current.orgProfiles, metadataUpdate);
+        return orgProfiles === current.orgProfiles ? null : { ...current, orgProfiles };
+      }
+    );
+  } else {
+    const combinedQueries = queryClient.getQueryCache().findAll({
+      queryKey: trpc.agentProfiles.listCombined.queryKey(),
+    });
+    for (const query of combinedQueries) {
+      patchCached<CanonicalCombinedProfilesResult>(query.queryKey, current => {
+        const personalProfiles = patchProfileMetadataList(current.personalProfiles, metadataUpdate);
+        return personalProfiles === current.personalProfiles
+          ? null
+          : { ...current, personalProfiles };
+      });
+    }
+  }
+
+  const name = update.name;
+  if (name === undefined) return;
+
+  patchCached<CloudAgentSettingsData>(
+    trpc.cloudAgentSettings.get.queryKey({ organizationId: queryOrganizationId }),
+    current => {
+      let changed = false;
+      const repositories = current.repositories.map(row => {
+        if (row.profileId !== update.profileId || row.profileName === name) return row;
+        changed = true;
+        return { ...row, profileName: name };
+      });
+      return changed ? { ...current, repositories } : null;
+    }
+  );
+  patchCached<ProfileRepoBinding[]>(
+    trpc.agentProfiles.listRepoBindings.queryKey({ organizationId: queryOrganizationId }),
+    current => {
+      let changed = false;
+      const bindings = current.map(binding => {
+        if (binding.profileId !== update.profileId || binding.profileName === name) {
+          return binding;
+        }
+        changed = true;
+        return { ...binding, profileName: name };
+      });
+      return changed ? bindings : null;
+    }
+  );
+}
 
 type UseProfilesOptions = {
   organizationId?: string;
@@ -326,8 +463,11 @@ export function useProfileMutations(options: UseProfileMutationsOptions = {}) {
 
   const updateProfile = useMutation(
     trpc.agentProfiles.update.mutationOptions({
-      onSuccess: async (_data, variables) => {
-        await Promise.all([invalidateProfile(variables.profileId), invalidateSettings()]);
+      onSuccess: (_data, variables) => {
+        patchProfileMetadataCaches(queryClient, trpc, {
+          ...variables,
+          organizationId: variables.organizationId ?? organizationId,
+        });
       },
     })
   );
@@ -689,11 +829,8 @@ export function useCombinedProfileMutations(options: UseCombinedProfileMutations
 
   const updateProfile = useMutation(
     trpc.agentProfiles.update.mutationOptions({
-      onSuccess: async (_data, variables) => {
-        await Promise.all([
-          invalidateProfile(variables.profileId, variables.organizationId),
-          variables.organizationId ? invalidateOrgSettings() : invalidatePersonalSettings(),
-        ]);
+      onSuccess: (_data, variables) => {
+        patchProfileMetadataCaches(queryClient, trpc, variables);
       },
     })
   );

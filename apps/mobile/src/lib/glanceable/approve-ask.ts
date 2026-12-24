@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- cohesive cross-platform glanceable approval lifecycle (lock gate, answer, and snapshot republish) */
 import {
   buildOpaqueScopeKey,
   type GlanceableSessionRow,

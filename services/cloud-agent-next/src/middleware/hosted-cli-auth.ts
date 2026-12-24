@@ -370,6 +370,7 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
       sid: decision.caller.sessionId,
       issuedAt: decision.claims.iat,
       kid,
+      ...(org !== null ? { org } : {}),
     };
     observeUserAuth('cloud-agent-next', 'hosted_cli', 'uts');
     return {

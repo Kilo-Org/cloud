@@ -36,6 +36,17 @@ describe('UTS socket headers', () => {
     expect(utsSocketRecordFromHeaders(headers)).toEqual(record);
   });
 
+  it('round-trips optional org on headers and socket liveness state', () => {
+    const orgRecord: UtsSocketRecord = {
+      ...record,
+      org: '11111111-1111-4111-8111-111111111111',
+    };
+    const headers = new Headers();
+    setUtsSocketHeaders(headers, orgRecord);
+    expect(utsSocketHeaderState(headers)).toEqual({ kind: 'valid', record: orgRecord });
+    expect(utsSocketLiveness(orgRecord)).toMatchObject({ utsOrg: orgRecord.org });
+  });
+
   it('treats an upgrade without any UTS header as legacy', () => {
     expect(utsSocketHeaderState(new Headers())).toEqual({ kind: 'none' });
     expect(utsSocketRecordFromHeaders(new Headers())).toBeNull();

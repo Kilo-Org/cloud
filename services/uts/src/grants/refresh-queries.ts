@@ -280,6 +280,7 @@ export async function readFirstPartyRefresh(
        */
       accountHeld: preparedHoldAccountMaskSql(accounts.status, accounts.id),
       due: sql<boolean>`${refreshGrants.lastUsedAt} < now() - interval '1 hour'`,
+      at: sql<string>`now()::text`,
     })
     .from(refreshGrants)
     .innerJoin(deviceSessions, eq(deviceSessions.id, refreshGrants.deviceSessionId))

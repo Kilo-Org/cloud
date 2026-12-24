@@ -402,6 +402,7 @@ export async function refreshFirstParty(
     scopes: chosen.scopes,
     tokenIds,
     grantExpiresAt: new Date(grant.expiresAt),
+    ...(silentOrgId !== null && grant.at !== undefined ? { mintTime: new Date(grant.at) } : {}),
     ...(grant.parentId === null ? {} : { isChildGrant: true as const }),
     ...(grant.revision === null ? {} : { grantRevision: Number(grant.revision) }),
   };

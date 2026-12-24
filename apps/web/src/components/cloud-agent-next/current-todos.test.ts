@@ -75,17 +75,8 @@ function countingPart<T extends Part>(part: T, onAccess: () => void): T {
   });
 }
 
-function countingMessage<T extends StoredMessage>(value: T, onAccess: () => void): T {
+function countingValue<T extends object>(value: T, onAccess: () => void): T {
   return new Proxy(value, {
-    get(target, property, receiver) {
-      onAccess();
-      return Reflect.get(target, property, receiver);
-    },
-  });
-}
-
-function countingPartsArray(parts: Part[], onAccess: () => void): Part[] {
-  return new Proxy(parts, {
     get(target, property, receiver) {
       onAccess();
       return Reflect.get(target, property, receiver);
@@ -212,105 +203,64 @@ describe('getCurrentTodos', () => {
     ).toBeNull();
   });
 
-  it('does not rescan unchanged prefix messages or parts on streaming deltas', () => {
-    let messageAccesses = 0;
-    let partAccesses = 0;
-    let partSlotAccesses = 0;
-    let payloadAccesses = 0;
-    const todos = new Proxy([pending, active], {
-      get(target, property, receiver) {
-        payloadAccesses++;
-        return Reflect.get(target, property, receiver);
-      },
+  it('does not re-resolve unchanged prefix parts on streaming deltas', () => {
+    let textPartAccesses = 0;
+    let todoFieldAccesses = 0;
+    const trackedPending = countingValue(pending, () => {
+      todoFieldAccesses++;
     });
-    const todoPart = countingPart(completedPart('p1', todos), () => {
-      partAccesses++;
+    const trackedActive = countingValue(active, () => {
+      todoFieldAccesses++;
     });
-    const countPartSlots = () => {
-      partSlotAccesses++;
-    };
+    const todoPart = completedPart('p1', [trackedPending, trackedActive]);
     const prefix = [
-      countingMessage(message('m1', countingPartsArray([todoPart], countPartSlots)), () => {
-        messageAccesses++;
-      }),
+      message('m1', [todoPart]),
       ...Array.from({ length: 8 }, (_, index) =>
-        countingMessage(
-          message(
-            `m${index + 2}`,
-            countingPartsArray(
-              [
-                countingPart(textPart(`t${index}`), () => {
-                  partAccesses++;
-                }),
-              ],
-              countPartSlots
-            )
-          ),
-          () => {
-            messageAccesses++;
-          }
-        )
+        message(`m${index + 2}`, [
+          countingPart(textPart(`t${index}`), () => {
+            textPartAccesses++;
+          }),
+        ])
       ),
     ];
 
     const first = getCurrentTodos(prefix);
     expect(first).toMatchObject({ sourcePartId: 'p1', shown: [pending, active] });
-    messageAccesses = 0;
-    partAccesses = 0;
-    partSlotAccesses = 0;
-    payloadAccesses = 0;
+    textPartAccesses = 0;
+    todoFieldAccesses = 0;
 
     const updatedTail = message('m10', [textPart('streamed', 'more text')]);
     const second = getCurrentTodos([...prefix.slice(0, -1), updatedTail]);
 
     expect(second).toBe(first);
-    expect(messageAccesses).toBe(0);
-    expect(partAccesses).toBe(0);
-    expect(partSlotAccesses).toBe(0);
-    expect(payloadAccesses).toBe(0);
+    expect(textPartAccesses).toBe(0);
+    expect(todoFieldAccesses).toBe(0);
   });
 
-  it('reuses unchanged prefix messages and parts beyond cache capacity during streaming', () => {
-    let messageAccesses = 0;
-    let partAccesses = 0;
-    let partSlotAccesses = 0;
-    let payloadAccesses = 0;
-    const countPartSlots = () => {
-      partSlotAccesses++;
-    };
-    const todos = new Proxy([pending, active], {
-      get(target, property, receiver) {
-        payloadAccesses++;
-        return Reflect.get(target, property, receiver);
-      },
+  it('reuses unchanged prefix parts beyond cache capacity during streaming', () => {
+    let textPartAccesses = 0;
+    let todoFieldAccesses = 0;
+    const trackedPending = countingValue(pending, () => {
+      todoFieldAccesses++;
     });
-    const todoPart = countingPart(completedPart('p1', todos), () => {
-      partAccesses++;
+    const trackedActive = countingValue(active, () => {
+      todoFieldAccesses++;
     });
-    const prefix: StoredMessage[] = [
-      countingMessage(message('m0', countingPartsArray([todoPart], countPartSlots)), () => {
-        messageAccesses++;
-      }),
-    ];
+    const todoPart = completedPart('p1', [trackedPending, trackedActive]);
+    const prefix: StoredMessage[] = [message('m0', [todoPart])];
     for (let index = 1; index <= CURRENT_TODOS_CACHE_MAX_ENTRIES + 32; index++) {
       const parts = Array.from({ length: 3 }, (_, partIndex) =>
         countingPart(textPart(`t-${index}-${partIndex}`), () => {
-          partAccesses++;
+          textPartAccesses++;
         })
       );
-      prefix.push(
-        countingMessage(message(`m${index}`, countingPartsArray(parts, countPartSlots)), () => {
-          messageAccesses++;
-        })
-      );
+      prefix.push(message(`m${index}`, parts));
     }
 
     const first = getCurrentTodos(prefix);
     expect(first).toMatchObject({ sourcePartId: 'p1', shown: [pending, active] });
-    messageAccesses = 0;
-    partAccesses = 0;
-    partSlotAccesses = 0;
-    payloadAccesses = 0;
+    textPartAccesses = 0;
+    todoFieldAccesses = 0;
 
     const transcript = [...prefix];
     for (let delta = 0; delta < 5; delta++) {
@@ -319,19 +269,21 @@ describe('getCurrentTodos', () => {
       ]);
       const next = getCurrentTodos(transcript);
       expect(next).toBe(first);
-      expect(messageAccesses).toBe(0);
-      expect(partAccesses).toBe(0);
-      expect(partSlotAccesses).toBe(0);
-      expect(payloadAccesses).toBe(0);
+      expect(textPartAccesses).toBe(0);
+      expect(todoFieldAccesses).toBe(0);
     }
   });
 
   it('does not rescan unchanged parts in a long streaming message', () => {
-    let todoPartAccesses = 0;
     let textPartAccesses = 0;
-    const todoPart = countingPart(completedPart('p1', [pending, active]), () => {
-      todoPartAccesses++;
+    let todoFieldAccesses = 0;
+    const trackedPending = countingValue(pending, () => {
+      todoFieldAccesses++;
     });
+    const trackedActive = countingValue(active, () => {
+      todoFieldAccesses++;
+    });
+    const todoPart = completedPart('p1', [trackedPending, trackedActive]);
     const parts: Part[] = [todoPart];
     for (let index = 0; index < CURRENT_TODOS_CACHE_MAX_ENTRIES + 32; index++) {
       parts.push(
@@ -343,8 +295,8 @@ describe('getCurrentTodos', () => {
 
     const first = getCurrentTodos([message('m1', parts)]);
     expect(first).toMatchObject({ sourcePartId: 'p1', shown: [pending, active] });
-    todoPartAccesses = 0;
     textPartAccesses = 0;
+    todoFieldAccesses = 0;
 
     let currentParts = parts;
     for (let delta = 0; delta < 5; delta++) {
@@ -353,8 +305,8 @@ describe('getCurrentTodos', () => {
       expect(next).toBe(first);
     }
 
-    expect(todoPartAccesses).toBe(0);
     expect(textPartAccesses).toBe(0);
+    expect(todoFieldAccesses).toBe(0);
   });
 
   it('detects in-place interior part replacements and splices in a cached message', () => {
@@ -391,6 +343,227 @@ describe('getCurrentTodos', () => {
     });
   });
 
+  it('validates non-tail message snapshots when parts are replaced in place', () => {
+    const first = message('m1', [completedPart('p1', [pending])]);
+    const second = message('m2', [textPart('t2')]);
+    const messages = [first, second];
+
+    expect(getCurrentTodos(messages)).toMatchObject({ sourcePartId: 'p1', shown: [pending] });
+
+    first.parts[0] = completedPart('p2', [done]);
+    expect(getCurrentTodos(messages)).toMatchObject({ sourcePartId: 'p2', shown: [done] });
+    expect(getCurrentTodos([first, second])).toMatchObject({
+      sourcePartId: 'p2',
+      shown: [done],
+    });
+    expect(getCurrentTodos([first, message('m2', [textPart('t2', 'later')])])).toMatchObject({
+      sourcePartId: 'p2',
+      shown: [done],
+    });
+
+    const base = message('m0', [completedPart('p0', [active])]);
+    const middle = message('m1', [textPart('t1')]);
+    const tail = message('m2', [textPart('t2')]);
+    expect(getCurrentTodos([base, middle, tail])).toMatchObject({
+      sourcePartId: 'p0',
+      shown: [active],
+    });
+
+    middle.parts[0] = completedPart('p3', [done]);
+    expect(getCurrentTodos([base, middle, tail])).toMatchObject({
+      sourcePartId: 'p3',
+      shown: [done],
+    });
+  });
+
+  it('revalidates earlier messages when appending new rows', () => {
+    const root = message('root', [completedPart('p0', [pending])]);
+    const middle = message('m1', [textPart('t1')]);
+    const tail = message('m2', [textPart('t2')]);
+    const messages = [root, middle, tail];
+    expect(getCurrentTodos(messages)?.sourcePartId).toBe('p0');
+
+    middle.parts[0] = completedPart('p1', [done]);
+    messages.push(message('m3', [textPart('t3')]));
+    expect(getCurrentTodos(messages)).toMatchObject({ sourcePartId: 'p1', shown: [done] });
+
+    const secondRoot = message('second-root', [completedPart('p20', [pending])]);
+    const secondTail = message('second-tail', [textPart('t20')]);
+    expect(getCurrentTodos([secondRoot, secondTail])?.sourcePartId).toBe('p20');
+    expect(
+      getCurrentTodos([
+        secondRoot,
+        message('second-replaced', [completedPart('p21', [active])]),
+        message('second-appended', [textPart('t21')]),
+      ])
+    ).toMatchObject({ sourcePartId: 'p21', shown: [active] });
+
+    const thirdRoot = message('third-root', [completedPart('p30', [pending])]);
+    const thirdTail = message('third-tail', [textPart('t30')]);
+    expect(getCurrentTodos([thirdRoot, thirdTail])?.sourcePartId).toBe('p30');
+    expect(
+      getCurrentTodos([
+        thirdRoot,
+        message('third-inserted', [completedPart('p31', [active])]),
+        thirdTail,
+      ])
+    ).toMatchObject({ sourcePartId: 'p31', shown: [active] });
+
+    const plainFirst = message('plain-first', [textPart('ta')]);
+    const plainSecond = message('plain-second', [textPart('tb')]);
+    const plainMessages = [plainFirst, plainSecond];
+    expect(getCurrentTodos(plainMessages)).toBeNull();
+    plainFirst.parts[0] = completedPart('p40', [done]);
+    plainMessages.push(message('plain-appended', [textPart('tc')]));
+    expect(getCurrentTodos(plainMessages)).toMatchObject({ sourcePartId: 'p40', shown: [done] });
+
+    const running = runningPart('pr', [pending]);
+    const runningMessages = [message('running-root', [running])];
+    expect(getCurrentTodos(runningMessages)).toMatchObject({
+      sourcePartId: 'pr',
+      shown: [pending],
+    });
+    running.state = {
+      status: 'completed',
+      input: { todos: [active] },
+      output: '',
+      title: 'todowrite',
+      metadata: {},
+      time: { start: 1, end: 2 },
+    };
+    runningMessages.push(message('running-appended', [textPart('tr')]));
+    expect(getCurrentTodos(runningMessages)).toMatchObject({
+      sourcePartId: 'pr',
+      shown: [active],
+    });
+
+    const reassignRoot = message('reassign-root', [completedPart('p50', [pending])]);
+    const reassignMiddle = message('reassign-middle', [textPart('t50')]);
+    const reassignMessages = [
+      reassignRoot,
+      reassignMiddle,
+      message('reassign-tail', [textPart('t51')]),
+    ];
+    expect(getCurrentTodos(reassignMessages)?.sourcePartId).toBe('p50');
+    reassignMiddle.parts = [completedPart('p51', [done])];
+    reassignMessages.push(message('reassign-appended', [textPart('t52')]));
+    expect(getCurrentTodos(reassignMessages)).toMatchObject({
+      sourcePartId: 'p51',
+      shown: [done],
+    });
+  });
+
+  it('revalidates cached todowrite parts when state or payload changes in place', () => {
+    const running = runningPart('p1', [pending]);
+    expect(getCurrentTodos([message('m1', [running])])).toMatchObject({
+      sourcePartId: 'p1',
+      shown: [pending],
+    });
+
+    running.state = {
+      status: 'completed',
+      input: { todos: [active] },
+      output: '',
+      title: 'todowrite',
+      metadata: {},
+      time: { start: 1, end: 2 },
+    };
+    expect(getCurrentTodos([message('m1', [running])])).toMatchObject({
+      sourcePartId: 'p1',
+      shown: [active],
+    });
+
+    if (running.state.status === 'completed') {
+      (running.state.input.todos as unknown[])[0] = done;
+    }
+    expect(getCurrentTodos([message('m1', [running])])).toMatchObject({
+      sourcePartId: 'p1',
+      shown: [done],
+    });
+
+    const completed = completedPart('p2', [pending]);
+    expect(getCurrentTodos([message('m2', [completed])])).toMatchObject({
+      sourcePartId: 'p2',
+      shown: [pending],
+    });
+    completed.state = {
+      status: 'completed',
+      input: { todos: [pending] },
+      output: '',
+      title: 'todowrite',
+      metadata: {
+        todos: [done],
+        view: { mode: 'compact', todos: [done], hiddenBefore: 1, hiddenAfter: 0 },
+      },
+      time: { start: 1, end: 2 },
+    };
+    expect(getCurrentTodos([message('m2', [completed])])).toMatchObject({
+      sourcePartId: 'p2',
+      shown: [done],
+      hiddenBefore: 1,
+    });
+
+    running.state = {
+      status: 'error',
+      input: { todos: [active] },
+      error: 'boom',
+      time: { start: 1, end: 2 },
+    };
+    expect(getCurrentTodos([message('m1', [running])])).toBeNull();
+  });
+
+  it('revalidates a retained todo part after it recovers from an error in place', () => {
+    const part = runningPart('p1', [pending]);
+    const messages = [message('m1', [part])];
+    expect(getCurrentTodos(messages)).toMatchObject({ sourcePartId: 'p1', shown: [pending] });
+
+    part.state = {
+      status: 'error',
+      input: { todos: [pending] },
+      error: 'boom',
+      time: { start: 1, end: 2 },
+    };
+    expect(getCurrentTodos(messages)).toBeNull();
+
+    part.state = {
+      status: 'completed',
+      input: { todos: [done] },
+      output: '',
+      title: 'todowrite',
+      metadata: {},
+      time: { start: 1, end: 2 },
+    };
+    expect(getCurrentTodos(messages)).toMatchObject({
+      sourcePartId: 'p1',
+      shown: [done],
+    });
+  });
+
+  it('revalidates a newer todo part that changes in place after the cached source', () => {
+    const base = completedPart('p0', [pending]);
+    const trailing = runningPart('p1', [active]);
+    const messages = [message('m0', [base, trailing])];
+    expect(getCurrentTodos(messages)).toMatchObject({ sourcePartId: 'p1', shown: [active] });
+
+    trailing.state = {
+      status: 'error',
+      input: { todos: [active] },
+      error: 'boom',
+      time: { start: 1, end: 2 },
+    };
+    expect(getCurrentTodos(messages)).toMatchObject({ sourcePartId: 'p0', shown: [pending] });
+
+    trailing.state = {
+      status: 'completed',
+      input: { todos: [done] },
+      output: '',
+      title: 'todowrite',
+      metadata: {},
+      time: { start: 1, end: 2 },
+    };
+    expect(getCurrentTodos(messages)).toMatchObject({ sourcePartId: 'p1', shown: [done] });
+  });
+
   it('detects message.parts reassignment on a cached message', () => {
     const base = message('m1', [completedPart('p1', [pending])]);
     const target = message('m2', [textPart('t1')]);
@@ -420,20 +593,21 @@ describe('getCurrentTodos', () => {
   });
 
   it('reuses unchanged todo parts within an updated tail message', () => {
-    let todoPartAccesses = 0;
-    const todoPart = countingPart(completedPart('p1', [pending, active]), () => {
-      todoPartAccesses++;
+    let unchangedPartAccesses = 0;
+    const todoPart = completedPart('p1', [pending, active]);
+    const unchangedPart = countingPart(textPart('t1', 'first'), () => {
+      unchangedPartAccesses++;
     });
-    const messages = [message('m1', [todoPart, textPart('t1', 'first')])];
+    const messages = [message('m1', [todoPart, unchangedPart, textPart('t2', 'tail')])];
 
     const first = getCurrentTodos(messages);
-    todoPartAccesses = 0;
+    unchangedPartAccesses = 0;
 
-    const updated = [message('m1', [todoPart, textPart('t1', 'second')])];
+    const updated = [message('m1', [todoPart, unchangedPart, textPart('t2', 'tail updated')])];
     const second = getCurrentTodos(updated);
 
     expect(second).toBe(first);
-    expect(todoPartAccesses).toBe(0);
+    expect(unchangedPartAccesses).toBe(0);
   });
 
   it('falls back when the latest todowrite becomes an error or is removed', () => {
@@ -509,6 +683,33 @@ describe('getCurrentTodos', () => {
     expect(getCurrentTodos(streamed)?.sourcePartId).toBe('p1');
   });
 
+  it('only resolves newly appended messages when the cached suffix has no todo', () => {
+    let suffixPartAccesses = 0;
+    const count = () => {
+      suffixPartAccesses++;
+    };
+    const suffix = Array.from({ length: 8 }, (_, index) =>
+      message(`m${index}`, [countingPart(textPart(`t${index}`), count)])
+    );
+    const base = message('base', [completedPart('p0', [pending])]);
+    expect(getCurrentTodos([base, ...suffix])?.sourcePartId).toBe('p0');
+    suffixPartAccesses = 0;
+
+    const appended = [...suffix];
+    for (let index = 0; index < 4; index++) {
+      appended.push(message(`tail${index}`, [textPart(`tail-text-${index}`)]));
+      expect(getCurrentTodos([base, ...appended])?.sourcePartId).toBe('p0');
+    }
+    expect(suffixPartAccesses).toBe(0);
+
+    const emptyMessages = suffix.map(row => row);
+    expect(getCurrentTodos(emptyMessages)).toBeNull();
+    suffixPartAccesses = 0;
+    const grown = [...emptyMessages, message('next', [textPart('next-text')])];
+    expect(getCurrentTodos(grown)).toBeNull();
+    expect(suffixPartAccesses).toBe(0);
+  });
+
   it('finds older todos when a cached transcript shrinks past the previous source', () => {
     const base = message('m0', [completedPart('p0', [pending])]);
     const middle = message('m1', [textPart('t1')]);
@@ -544,7 +745,77 @@ describe('getCurrentTodos', () => {
     expect(fallbackNoTodos).toEqual(getCurrentTodos(staticMessages));
   });
 
-  it('bounds cache entries and evicts the oldest entry', () => {
+  it('reuses continuation state when streaming replaces the anchor message row', () => {
+    let unchangedPartAccesses = 0;
+    const info: AssistantMessage = {
+      id: 'stream-anchor',
+      sessionID: 'ses-1',
+      role: 'assistant',
+      time: { created: 1, completed: 2 },
+      parentID: 'user-1',
+      modelID: 'test-model',
+      providerID: 'test-provider',
+      mode: 'code',
+      agent: 'test-agent',
+      path: { cwd: '/', root: '/' },
+      cost: 0,
+      tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    };
+    const todoPart = completedPart('p1', [pending, active]);
+    const unchangedPart = countingPart(textPart('t1', 'unchanged'), () => {
+      unchangedPartAccesses++;
+    });
+    let parts: Part[] = [todoPart, unchangedPart, textPart('stream', 'first')];
+    const first = getCurrentTodos([{ info, parts }]);
+    expect(first).toMatchObject({ sourcePartId: 'p1', shown: [pending, active] });
+    unchangedPartAccesses = 0;
+
+    for (let delta = 0; delta < CURRENT_TODOS_CACHE_MAX_ENTRIES + 4; delta++) {
+      parts = [...parts.slice(0, -1), textPart('stream', `delta ${delta}`)];
+      const next = getCurrentTodos([{ info, parts }]);
+      expect(next).toBe(first);
+    }
+    expect(unchangedPartAccesses).toBe(0);
+  });
+
+  it('keeps continuation state isolated when replaced rows share a session and message id', () => {
+    const infoA: AssistantMessage = {
+      id: 'shared-anchor',
+      sessionID: 'ses-1',
+      role: 'assistant',
+      time: { created: 1, completed: 2 },
+      parentID: 'user-1',
+      modelID: 'test-model',
+      providerID: 'test-provider',
+      mode: 'code',
+      agent: 'test-agent',
+      path: { cwd: '/', root: '/' },
+      cost: 0,
+      tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    };
+    const infoB: AssistantMessage = {
+      ...infoA,
+      time: { created: 3, completed: 4 },
+      parentID: 'user-2',
+    };
+
+    const partA = completedPart('a1', [pending]);
+    const partB = completedPart('b1', [done]);
+    const firstA = getCurrentTodos([{ info: infoA, parts: [partA] }]);
+    const firstB = getCurrentTodos([{ info: infoB, parts: [partB] }]);
+    expect(firstA).toMatchObject({ sourcePartId: 'a1', shown: [pending] });
+    expect(firstB).toMatchObject({ sourcePartId: 'b1', shown: [done] });
+
+    const streamedA = getCurrentTodos([{ info: infoA, parts: [partA, textPart('ta', 'more')] }]);
+    const streamedB = getCurrentTodos([{ info: infoB, parts: [partB, textPart('tb', 'more')] }]);
+    expect(streamedA).toBe(firstA);
+    expect(streamedB).toBe(firstB);
+    expect(getCurrentTodos([{ info: infoA, parts: [partA, textPart('ta', 'final')] }])).toBe(
+      firstA
+    );
+  });
+
+  it('bounds cache entries, evicts the oldest entry, and refreshes LRU order on reads', () => {
     const messagesAndResults = [] as { messages: StoredMessage[]; result: unknown }[];
     for (let index = 0; index < CURRENT_TODOS_CACHE_MAX_ENTRIES + 1; index++) {
       const messages = [
@@ -555,10 +826,21 @@ describe('getCurrentTodos', () => {
 
     const first = messagesAndResults[0]!;
     const second = messagesAndResults[1]!;
+    const third = messagesAndResults[2]!;
+
     expect(getCurrentTodos(second.messages)).toBe(second.result);
-    const refreshedFirst = getCurrentTodos(first.messages);
-    expect(refreshedFirst).toEqual(first.result);
-    expect(refreshedFirst).not.toBe(first.result);
+    for (let index = 0; index < 2; index++) {
+      getCurrentTodos([message(`extra${index}`, [completedPart(`extra-part${index}`, [done])])]);
+    }
+
+    expect(getCurrentTodos(second.messages)).toBe(second.result);
+    const thirdAgain = getCurrentTodos(third.messages);
+    expect(thirdAgain).toEqual(third.result);
+    expect(thirdAgain).not.toBe(third.result);
+
+    const firstAgain = getCurrentTodos(first.messages);
+    expect(firstAgain).toEqual(first.result);
+    expect(firstAgain).not.toBe(first.result);
   });
 
   it('expires cached entries after the TTL', () => {

@@ -71,7 +71,7 @@ import { ComposerContextLine } from './ComposerContextLine';
 import { CurrentTaskList } from './CurrentTaskList';
 import { SessionBackgroundActivityStrip } from './BackgroundActivityStrip';
 import { SessionAgentBoard } from './AgentBoardDrawer';
-import { getCurrentTodos } from './current-todos';
+import { getCurrentTodos, invalidateCurrentTodosCache } from './current-todos';
 import { useCloudThreadScroll } from './assistant-ui/use-cloud-thread-scroll';
 import { ChildSessionDrawer } from './ChildSessionDrawer';
 import type { ChildSessionDrawerEntry } from './ChildSessionSection';
@@ -653,6 +653,10 @@ export default function CloudChatPage({
     });
     setTerminalStatuses({});
   }
+
+  useEffect(() => {
+    return () => invalidateCurrentTodosCache();
+  }, [sessionIdFromParams]);
 
   useEffect(() => {
     const previousSessionId = previousSessionIdRef.current;

@@ -3,6 +3,7 @@ import {
   CODE_REVIEW_ACTION_REQUIRED_REASONS,
   COUNCIL_AGGREGATION_STRATEGIES,
   COUNCIL_MAX_REQUIRED_LABELS,
+  COUNCIL_MAX_SPECIALISTS,
   COUNCIL_REQUIRED_LABEL_MAX_LENGTH,
   COUNCIL_SPECIALIST_ROLES,
   DEFAULT_COUNCIL_AGGREGATION_STRATEGY,
@@ -2855,6 +2856,7 @@ export type CodeReviewTriggerSource = z.infer<typeof CodeReviewTriggerSourceSche
 export {
   COUNCIL_AGGREGATION_STRATEGIES,
   COUNCIL_MAX_REQUIRED_LABELS,
+  COUNCIL_MAX_SPECIALISTS,
   COUNCIL_REQUIRED_LABEL_MAX_LENGTH,
   type CouncilAggregationStrategy,
   DEFAULT_COUNCIL_AGGREGATION_STRATEGY,
@@ -2945,7 +2947,7 @@ export const CodeReviewCouncilConfigSchema = z.object({
   // more than once, or vote aggregation could be skewed by a duplicate.
   specialists: z
     .array(CouncilSpecialistSchema)
-    .max(8)
+    .max(COUNCIL_MAX_SPECIALISTS)
     .superRefine((specialists, ctx) => {
       const seen = new Set<string>();
       for (const specialist of specialists) {
@@ -3016,7 +3018,7 @@ export const CodeReviewCouncilResultSchema = z.object({
   // there is no aggregate verdict, only the per-specialist votes/findings.
   decision: CouncilVoteSchema.nullable(),
   aggregationStrategy: CouncilAggregationStrategySchema,
-  specialists: z.array(CouncilResultSpecialistSchema).max(8),
+  specialists: z.array(CouncilResultSpecialistSchema).max(COUNCIL_MAX_SPECIALISTS),
 });
 export type CodeReviewCouncilResult = z.infer<typeof CodeReviewCouncilResultSchema>;
 

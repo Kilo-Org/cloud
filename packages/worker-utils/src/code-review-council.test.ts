@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  COUNCIL_MAX_SPECIALISTS,
   COUNCIL_MIN_SPECIALISTS,
   COUNCIL_RESULT_MARKER_TAG,
   COUNCIL_SPECIALIST_PRESETS,
   COUNCIL_VERDICT_BLOCK_END,
   COUNCIL_VERDICT_BLOCK_START,
+  CouncilResultManifestSchema,
   buildCouncilReviewSection,
   computeCouncilDecision,
   councilDecisionBlocksMerge,
@@ -112,6 +114,19 @@ describe('parseCouncilResultManifest', () => {
       { specialistId: 'performance', findings: [] },
     ],
   };
+
+  it('accepts COUNCIL_MAX_SPECIALISTS specialists and rejects one more', () => {
+    const specialists = Array.from({ length: COUNCIL_MAX_SPECIALISTS }, (_, index) => ({
+      specialistId: `s${index}`,
+      findings: [],
+    }));
+    expect(CouncilResultManifestSchema.safeParse({ specialists }).success).toBe(true);
+    expect(
+      CouncilResultManifestSchema.safeParse({
+        specialists: [...specialists, { specialistId: 'overflow', findings: [] }],
+      }).success
+    ).toBe(false);
+  });
 
   it('captures a well-formed combined manifest', () => {
     const text = `review done\n<!-- ${COUNCIL_RESULT_MARKER_TAG} ${JSON.stringify(manifest)} -->`;

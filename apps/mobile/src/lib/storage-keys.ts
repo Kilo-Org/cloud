@@ -213,6 +213,15 @@ export const LAST_ROUTE_KEY = 'last-route';
 export const REVIEWER_SCOPE_NAMES_KEY = 'reviewer-scope-names';
 
 /**
+ * Lock-accessible marker for a preference whose clear could not delete its key.
+ * It records that the remaining stored value belongs to the cleared account, so
+ * the next load removes it instead of exposing it to the next account.
+ */
+export function pendingClearMarkerKey(key: string): string {
+  return `pending-clear-${key}`;
+}
+
+/**
  * Injective hex-encoding of a per-user storage key: reversible, alphanumeric,
  * no collisions. Shared by the analytics, voice-network consent, and
  * tour-completion records.

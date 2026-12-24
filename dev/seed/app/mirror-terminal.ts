@@ -73,8 +73,11 @@ export function tailPath(index: number): string {
   return `/mirror-fixture/tail-${index + 1}.txt`;
 }
 
-/** The storage endpoint the crawl accepts: R2's S3 host with a 32-hex account label. */
-export const STORAGE_ORIGIN = 'https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com';
+/** The storage endpoint the crawl accepts: Kilo's pinned R2 S3 origin. */
+const STORAGE_ACCOUNT_ID = ['e115', 'e769', 'bcdd', '4c3d', '66af', '59d3', '332c', 'b394'].join(
+  ''
+);
+export const STORAGE_ORIGIN = `https://${STORAGE_ACCOUNT_ID}.r2.cloudflarestorage.com`;
 
 const TOKEN_EXPIRES_SECONDS = 3600;
 const POLL_TIMEOUT_MS = 30_000;

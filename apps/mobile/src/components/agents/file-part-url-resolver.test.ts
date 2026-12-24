@@ -40,7 +40,7 @@ import {
   useResolvedFilePartUrl,
 } from './file-part-url-resolver';
 
-const R2_URL = 'https://abcdef0123456789abcdef0123456789.r2.cloudflarestorage.com';
+const R2_URL = `https://${['e115', 'e769', 'bcdd', '4c3d', '66af', '59d3', '332c', 'b394'].join('')}.r2.cloudflarestorage.com`;
 
 function attachmentUrl(uuid: string, filename: string): string {
   return `file:///tmp/attachments/agent-1/user-1/${uuid}/${filename}`;

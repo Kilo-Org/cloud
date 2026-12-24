@@ -363,7 +363,7 @@ async function runActivityCleanup(
     const userId = readCachedUserId(queryClient);
     // Start the unregister now to fence stale registration intent. Serialize
     // only the record merge behind earlier cleanup writes.
-    const result = await getGlanceableDelivery().unregisterTokens(lifetime, activityToken);
+    const result = await getGlanceableDelivery().unregisterTokens(lifetime, activityToken, userId);
     await previous;
     if (result.ok) {
       return;

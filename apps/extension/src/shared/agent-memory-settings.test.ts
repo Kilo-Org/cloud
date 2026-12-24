@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { setAccountScope } from './account-scope';
 import {
   DEFAULT_MEMORY_SETTINGS,
   MEMORY_SETTINGS_STORAGE_KEY,
@@ -16,6 +17,10 @@ const createStorage = () => {
     values,
   };
 };
+
+afterEach(() => {
+  setAccountScope(null);
+});
 
 describe('memory settings storage', () => {
   it('defaults auto-approve of memory saves to off', () => {
@@ -45,5 +50,47 @@ describe('memory settings storage', () => {
 
     await saveMemorySettings(storage, { autoApproveMemorySaves: false });
     await expect(loadMemorySettings(storage)).resolves.toStrictEqual(DEFAULT_MEMORY_SETTINGS);
+  });
+
+  it('keeps each account’s auto-approve setting isolated', async () => {
+    const storage = createStorage();
+    setAccountScope('account-a');
+    await saveMemorySettings(storage, { autoApproveMemorySaves: true });
+    expect(storage.values.get('local:kiloMemorySettings:account-a')).toStrictEqual({
+      autoApproveMemorySaves: true,
+    });
+
+    setAccountScope('account-b');
+    await expect(loadMemorySettings(storage)).resolves.toStrictEqual(DEFAULT_MEMORY_SETTINGS);
+    await saveMemorySettings(storage, { autoApproveMemorySaves: false });
+
+    setAccountScope('account-a');
+    await expect(loadMemorySettings(storage)).resolves.toStrictEqual({
+      autoApproveMemorySaves: true,
+    });
+  });
+
+  it('returns the default when the account switches during a settings read', async () => {
+    const storage = createStorage();
+    setAccountScope('account-a');
+    storage.values.set('local:kiloMemorySettings:account-a', { autoApproveMemorySaves: true });
+
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const getItem = storage.getItem;
+    storage.getItem = async key => {
+      if (key === 'local:kiloMemorySettings:account-a') {
+        started.resolve();
+        await gate.promise;
+      }
+      return getItem(key);
+    };
+
+    const loaded = loadMemorySettings(storage);
+    await started.promise;
+    setAccountScope('account-b');
+    gate.resolve();
+
+    await expect(loaded).resolves.toStrictEqual(DEFAULT_MEMORY_SETTINGS);
   });
 });

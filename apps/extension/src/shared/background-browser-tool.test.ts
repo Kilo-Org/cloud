@@ -20,6 +20,8 @@ import type {
 import type { BrowserDownloadsApi } from '@/src/shared/browser-runtime';
 import type { BrowserTabGroupsApi } from '@/src/shared/browser-tab-groups';
 import { startDownloadHold } from '@/src/shared/browser-download-hold-host';
+import { storage } from '#imports';
+import { ACCOUNT_OWNER_KEY } from '@/src/shared/account-lifecycle';
 import { ADD_TO_MEMORY_MENU_ID } from '@/src/shared/side-panel';
 
 /*
@@ -810,6 +812,42 @@ describe('background extension global resolution', () => {
 
     expect(harness.sidePanelOpens).toContainEqual({ target: 'browser', windowId: 7 });
     expect(harness.sidePanelOpens).not.toContainEqual({ target: 'chrome', windowId: 7 });
+  });
+
+  it('stores an add-to-memory draft under the signed-in account owner', async () => {
+    const values = new Map<string, unknown>();
+    values.set(
+      ACCOUNT_OWNER_KEY,
+      JSON.stringify({
+        grantId: '00000000-0000-4000-8000-000000000001',
+        subject: 'account-1',
+      })
+    );
+    const getItemSpy = vi
+      .spyOn(storage, 'getItem')
+      .mockImplementation(async key => values.get(key));
+    const setItemSpy = vi.spyOn(storage, 'setItem').mockImplementation(async (key, value) => {
+      values.set(key, value);
+    });
+
+    try {
+      const listener = harness.menuClickListeners.at(-1);
+      listener?.(
+        {
+          menuItemId: ADD_TO_MEMORY_MENU_ID,
+          pageUrl: 'https://example.com/',
+          selectionText: 'selected text',
+        },
+        { windowId: 7 }
+      );
+
+      await vi.waitUntil(() => values.has('local:kiloPendingAgentMemoryDraft:account-1'));
+      expect(values.has('local:kiloPendingAgentMemoryDraft:account-1')).toBe(true);
+      expect(values.has('local:kiloPendingAgentMemoryDraft')).toBe(false);
+    } finally {
+      getItemSpy.mockRestore();
+      setItemSpy.mockRestore();
+    }
   });
 });
 

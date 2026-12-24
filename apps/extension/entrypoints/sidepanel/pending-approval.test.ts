@@ -492,6 +492,41 @@ describe(applyApprovalDecision, () => {
     expect(storage.values.has('local:kiloPendingWorkflowSave:account-a')).toBe(false);
   });
 
+  it('keeps a memory approval draft off the next account stores when the account switches during settings read', async () => {
+    const storage = createStorage();
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<unknown>();
+    const getItem = storage.getItem.bind(storage);
+    storage.getItem = async key => {
+      if (key === 'local:kiloMemorySettings:account-a') {
+        started.resolve();
+        return gate.promise;
+      }
+      return getItem(key);
+    };
+
+    setAccountScope('account-a');
+    const approval = requestApproval(
+      storage,
+      'memory',
+      memoryDraft(),
+      abortSignal(),
+      dangerousMode
+    );
+    await started.promise;
+    setAccountScope('account-b');
+    gate.resolve(autoApproveMemorySettings());
+
+    const atomStore = getDefaultStore();
+    const entry = await vi.waitUntil(() => atomStore.get(pendingApprovalAtom));
+    entry?.settle({ status: 'aborted' });
+    await expect(approval).resolves.toStrictEqual({ status: 'aborted' });
+    expect(storage.values.has('local:kiloPendingAgentMemoryDraft:account-b')).toBe(false);
+    expect(storage.values.has('local:kiloPendingAgentMemoryDraft:account-a')).toBe(false);
+    expect(storage.values.has('local:kiloAgentMemories:account-b')).toBe(false);
+    expect(storage.values.has('local:kiloAgentMemories:account-a')).toBe(false);
+  });
+
   it('reloaded clear-intent draft clears stored fields on approve', async () => {
     const storage = createStorage();
     const existing: Record<string, unknown> = {

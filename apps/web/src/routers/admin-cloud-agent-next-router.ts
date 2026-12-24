@@ -1,7 +1,19 @@
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { cloud_agent_session_runs, cloud_agent_sessions } from '@kilocode/db/schema';
-import { and, desc, eq, gte, isNotNull, lt, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
+import {
+  and,
+  desc,
+  eq,
+  gte,
+  inArray,
+  isNotNull,
+  lt,
+  or,
+  sql,
+  type SQL,
+  type SQLWrapper,
+} from 'drizzle-orm';
 import * as z from 'zod';
 import {
   CLOUD_AGENT_FAILURE_RESPONSIBILITIES,
@@ -452,6 +464,48 @@ export const adminCloudAgentNextRouter = createTRPCRouter({
         eqOrNullDefault(cloud_agent_session_runs.failure_reason, input.reason, 'unclassified'),
         ...terminalRunIntervalConditions(input)
       );
+      const pageTerminalAt = sql<string>`MAX(${cloud_agent_session_runs.terminal_at})`;
+      const [totalRows, pageRows] = await Promise.all([
+        db
+          .select({
+            total: sql<number>`COUNT(DISTINCT ${cloud_agent_session_runs.cloud_agent_session_id})`,
+          })
+          .from(cloud_agent_session_runs)
+          .innerJoin(
+            cloud_agent_sessions,
+            eq(
+              cloud_agent_session_runs.cloud_agent_session_id,
+              cloud_agent_sessions.cloud_agent_session_id
+            )
+          )
+          .where(where),
+        db
+          .select({
+            cloudAgentSessionId: cloud_agent_session_runs.cloud_agent_session_id,
+            occurredAt: pageTerminalAt.as('occurred_at'),
+            matchingEvents: sql<number>`COUNT(*)`.as('matching_events'),
+          })
+          .from(cloud_agent_session_runs)
+          .innerJoin(
+            cloud_agent_sessions,
+            eq(
+              cloud_agent_session_runs.cloud_agent_session_id,
+              cloud_agent_sessions.cloud_agent_session_id
+            )
+          )
+          .where(where)
+          .groupBy(cloud_agent_session_runs.cloud_agent_session_id)
+          .orderBy(desc(pageTerminalAt), desc(cloud_agent_session_runs.cloud_agent_session_id))
+          .limit(HEALTH_ERROR_SESSION_LIMIT),
+      ]);
+      const totalSessions = count(totalRows[0]?.total);
+      if (pageRows.length === 0) {
+        return { totalSessions, limit: HEALTH_ERROR_SESSION_LIMIT, rows: [] };
+      }
+      const pageSessionIds = pageRows.map(row => row.cloudAgentSessionId);
+      const matchingEventsBySession = new Map(
+        pageRows.map(row => [row.cloudAgentSessionId, count(row.matchingEvents)])
+      );
       const latestMatchingRuns = db
         .selectDistinctOn([cloud_agent_session_runs.cloud_agent_session_id], {
           cloudAgentSessionId: cloud_agent_session_runs.cloud_agent_session_id,
@@ -466,10 +520,6 @@ export const adminCloudAgentNextRouter = createTRPCRouter({
           ),
           diagnosticExpiresAt: cloud_agent_session_runs.error_expires_at,
           occurredAt: cloud_agent_session_runs.terminal_at,
-          matchingEvents:
-            sql<number>`COUNT(*) OVER (PARTITION BY ${cloud_agent_session_runs.cloud_agent_session_id})`.as(
-              'matching_events'
-            ),
         })
         .from(cloud_agent_session_runs)
         .innerJoin(
@@ -479,7 +529,7 @@ export const adminCloudAgentNextRouter = createTRPCRouter({
             cloud_agent_sessions.cloud_agent_session_id
           )
         )
-        .where(where)
+        .where(and(where, inArray(cloud_agent_session_runs.cloud_agent_session_id, pageSessionIds)))
         .orderBy(
           cloud_agent_session_runs.cloud_agent_session_id,
           desc(cloud_agent_session_runs.terminal_at),
@@ -496,14 +546,11 @@ export const adminCloudAgentNextRouter = createTRPCRouter({
           diagnostic: latestMatchingRuns.diagnostic,
           diagnosticExpiresAt: latestMatchingRuns.diagnosticExpiresAt,
           occurredAt: latestMatchingRuns.occurredAt,
-          matchingEvents: latestMatchingRuns.matchingEvents,
-          totalSessions: sql<number>`COUNT(*) OVER ()`,
         })
         .from(latestMatchingRuns)
-        .orderBy(desc(latestMatchingRuns.occurredAt), desc(latestMatchingRuns.cloudAgentSessionId))
-        .limit(HEALTH_ERROR_SESSION_LIMIT);
+        .orderBy(desc(latestMatchingRuns.occurredAt), desc(latestMatchingRuns.cloudAgentSessionId));
       return {
-        totalSessions: count(rows[0]?.totalSessions),
+        totalSessions,
         limit: HEALTH_ERROR_SESSION_LIMIT,
         rows: rows.map(row => ({
           cloudAgentSessionId: row.cloudAgentSessionId,
@@ -515,7 +562,7 @@ export const adminCloudAgentNextRouter = createTRPCRouter({
           diagnosticExpiresAt: nullableIso(row.diagnosticExpiresAt),
           occurredAt: nullableIso(row.occurredAt),
           lastSeen: nullableIso(row.occurredAt),
-          matchingEvents: count(row.matchingEvents),
+          matchingEvents: matchingEventsBySession.get(row.cloudAgentSessionId) ?? 1,
         })),
       };
     }),

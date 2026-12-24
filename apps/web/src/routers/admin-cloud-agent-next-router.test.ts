@@ -1162,7 +1162,7 @@ describe('adminCloudAgentNextRouter', () => {
     expect(JSON.stringify(health.topErrors)).not.toContain('Sandbox connection failed');
   });
 
-  it('defers diagnostic lookups and counts distinct sessions without a duplicate query', async () => {
+  it('defers diagnostic lookups and splits the run drilldown into bounded queries', async () => {
     const caller = await createSessionCallerForUser(adminUser.id);
 
     const overviewSelect = jest.spyOn(db, 'select');
@@ -1185,10 +1185,78 @@ describe('adminCloudAgentNextRouter', () => {
         ...matchingError,
       });
       expect(sessions.totalSessions).toBe(1);
-      // The distinct-session total rides along with the listing query.
-      expect(drilldownSelect).toHaveBeenCalledTimes(1);
+      // Separate distinct-session count, bounded page query, and payload hydration.
+      expect(drilldownSelect).toHaveBeenCalledTimes(3);
     } finally {
       drilldownSelect.mockRestore();
+    }
+  });
+
+  it('bounds payload hydration to the page session IDs without a window count', async () => {
+    const statements: string[] = [];
+    const actualSelect = db.select.bind(db) as unknown as (...args: unknown[]) => {
+      from: (...fromArgs: unknown[]) => {
+        then?: (...thenArgs: unknown[]) => unknown;
+        toSQL?: () => { sql: string };
+      };
+    };
+    const select = jest.spyOn(db, 'select').mockImplementation(((...args: unknown[]) => {
+      const builder = actualSelect(...args);
+      const originalFrom = builder.from.bind(builder);
+      builder.from = (...fromArgs: unknown[]) => {
+        const query = originalFrom(...fromArgs);
+        const originalThen = query.then?.bind(query);
+        if (originalThen) {
+          query.then = (...thenArgs: unknown[]) => {
+            if (typeof query.toSQL === 'function') statements.push(query.toSQL().sql);
+            return originalThen(...thenArgs);
+          };
+        }
+        return query;
+      };
+      return builder;
+    }) as unknown as typeof db.select);
+    const caller = await createSessionCallerForUser(adminUser.id);
+    try {
+      const sessions = await caller.admin.cloudAgentNext.listHealthErrorSessions({
+        ...interval(),
+        ...matchingError,
+      });
+      expect(sessions.totalSessions).toBe(1);
+      expect(statements).toHaveLength(3);
+
+      const hydrate = statements.find(
+        statement => /DISTINCT ON/i.test(statement) && /error_message_redacted/.test(statement)
+      );
+      expect(hydrate).toBeDefined();
+      expect(hydrate).toMatch(/\bin\s*\(/i);
+      expect(hydrate).not.toMatch(/COUNT\(\*\) OVER/i);
+
+      const page = statements.find(
+        statement => /MAX\(/i.test(statement) && /GROUP BY/i.test(statement)
+      );
+      expect(page).toBeDefined();
+      expect(page).not.toContain('error_message_redacted');
+      expect(page).toMatch(/LIMIT/i);
+    } finally {
+      select.mockRestore();
+    }
+  });
+
+  it('skips payload hydration when no run sessions match the filter', async () => {
+    const caller = await createSessionCallerForUser(adminUser.id);
+    const select = jest.spyOn(db, 'select');
+    try {
+      const sessions = await caller.admin.cloudAgentNext.listHealthErrorSessions({
+        ...interval(),
+        ...matchingError,
+        stage: 'never_matching_stage',
+        code: 'never_matching_code',
+      });
+      expect(sessions).toEqual({ totalSessions: 0, limit: 100, rows: [] });
+      expect(select).toHaveBeenCalledTimes(2);
+    } finally {
+      select.mockRestore();
     }
   });
 });

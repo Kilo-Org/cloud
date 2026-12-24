@@ -2514,6 +2514,44 @@ describe('organization credential binding', () => {
     ).resolves.toBeUndefined();
   });
 
+  test('refuses legacy bearers and personal non-interactive UTS bearers in a batch SSO check', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const ssoOrganization = await ownedOrganization(user.id);
+    const plainOrganization = await ownedOrganization(user.id);
+    await requireSso(ssoOrganization.id);
+
+    const legacyBearer = utsCtx(user, { userBearerFamily: undefined });
+    const personalNonInteractiveUts = utsCtx(user);
+
+    for (const ctx of [legacyBearer, personalNonInteractiveUts]) {
+      await expect(ensureOrganizationsAccess(ctx, [ssoOrganization.id])).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+      });
+      await expect(ensureOrganizationsAccess(ctx, [plainOrganization.id])).resolves.toBeUndefined();
+    }
+  });
+
+  test('admits org-bound non-interactive UTS and legacy non-human credentials in a batch SSO check', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+
+    const legacyCtx = (extra: Partial<TRPCContext> = {}) =>
+      utsCtx(user, { userBearerFamily: undefined, ...extra });
+    const contexts = [
+      utsCtx(user, { signedOrganizationId: organization.id }),
+      legacyCtx({ user: { ...user, is_bot: true } }),
+      legacyCtx({ credential: 'delegated_workload' }),
+      legacyCtx({ credential: 'service_assertion' }),
+      legacyCtx({ internalApiUse: true }),
+      legacyCtx({ tokenSource: 'cloud-agent' }),
+    ];
+
+    for (const ctx of contexts) {
+      await expect(ensureOrganizationsAccess(ctx, [organization.id])).resolves.toBeUndefined();
+    }
+  });
+
   test('the support-aware resolver binds the signed organization before the staff branch', async () => {
     const admin = await insertTestUser({ is_admin: true });
     const signed = await ownedOrganization(admin.id);

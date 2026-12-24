@@ -15,12 +15,19 @@ import {
   browserSsoProof,
   decideDomainAuthority,
   decideOrganizationSsoPolicy,
+  interactiveSsoProof,
+  NO_SSO_PROOF,
   type EffectiveOrganizationSsoPolicy,
   type OrganizationSsoInput,
   type OrganizationSsoRow,
   type SsoAuthorityRow,
   type SsoDomainAuthority,
+  type SsoProof,
 } from '@kilocode/app-shared/organizations/sso-policy';
+import {
+  deriveCredentialKind,
+  type PrivilegedCredentialKind,
+} from '@kilocode/web-shared/lib/admin/privileged-access';
 import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import {
   db,
@@ -399,7 +406,71 @@ export type InteractiveOrganizationSsoContext = {
    * WorkOS organization a UTS browser session attests.
    */
   browserSso?: { ssoOrganizationId?: string; workosOrganizationId?: string };
+  /** Non-interactive credential markers exempt from human SSO policy. */
+  user?: { is_bot?: boolean; id?: unknown };
+  botId?: string;
+  authViaToken?: boolean;
+  tokenSource?: string | null;
+  internalApiUse?: boolean;
+  cloudAgentAuthority?: unknown;
+  delegatedWorkload?: boolean;
+  credential?: PrivilegedCredentialKind;
 };
+
+function isNonInteractiveCredential(ctx: InteractiveOrganizationSsoContext): boolean {
+  if (ctx.user?.is_bot === true) return true;
+  if (typeof ctx.botId === 'string' && ctx.botId.length > 0) return true;
+  if (ctx.cloudAgentAuthority !== undefined) return true;
+  if (ctx.internalApiUse === true) return true;
+  if (ctx.delegatedWorkload === true) return true;
+  if (ctx.credential === 'delegated_workload' || ctx.credential === 'service_assertion') {
+    return true;
+  }
+  if (ctx.credential === undefined) {
+    const derived = deriveCredentialKind({
+      authViaToken: ctx.authViaToken ?? true,
+      tokenSource: ctx.tokenSource ?? null,
+      internalApiUse: ctx.internalApiUse,
+      delegatedWorkload: ctx.delegatedWorkload,
+      serviceAssertion: ctx.cloudAgentAuthority !== undefined,
+    });
+    return derived === 'delegated_workload' || derived === 'service_assertion';
+  }
+  return false;
+}
+
+/**
+ * The SSO proof a non-interactive-UTS credential presents to an organization's
+ * live policy, or `null` when the credential is exempt (an org-bound
+ * non-interactive UTS grant or a workload, service, or bot credential).
+ * Interactive UTS bearers use `admitsInteractiveOrganizationCredential` in the
+ * single-organization check and the interactive proof in the batched one.
+ */
+export function resolveOrganizationSsoProof(
+  ctx: InteractiveOrganizationSsoContext
+): SsoProof | null {
+  if (ctx.userBearerFamily === 'uts') {
+    if (ctx.utsInteractiveSso !== undefined) {
+      return interactiveSsoProof({
+        amr: ctx.utsInteractiveSso.amr,
+        tokenOrganizationId: ctx.signedOrganizationId,
+        workosOrganizationId: ctx.utsInteractiveSso.ssoOrganizationId,
+      });
+    }
+    if (typeof ctx.signedOrganizationId === 'string' && ctx.signedOrganizationId.length > 0) {
+      return null;
+    }
+    return NO_SSO_PROOF;
+  }
+  if (ctx.browserSso !== undefined) {
+    return browserSsoProof({
+      kiloSourceOrganizationId: ctx.browserSso.ssoOrganizationId,
+      workosOrganizationId: ctx.browserSso.workosOrganizationId,
+    });
+  }
+  if (isNonInteractiveCredential(ctx)) return null;
+  return NO_SSO_PROOF;
+}
 
 /**
  * The SSO context of a personal UTS user bearer (no signed organization) that names an
@@ -433,29 +504,24 @@ export async function assertOrganizationSso(
   fromDb: DrizzleConnection = db
 ): Promise<void> {
   const sso = ctx.utsInteractiveSso;
-  if (ctx.userBearerFamily !== 'uts' || sso === undefined) {
-    // Browser credentials carry verified SSO provenance instead of a bearer
-    // `amr`: enforce the target organization's live policy against it. A
-    // non-SSO organization admits every browser credential.
-    if (ctx.browserSso === undefined) return;
-    let policy: EffectiveOrganizationSsoPolicy;
+  if (ctx.userBearerFamily === 'uts' && sso !== undefined) {
+    let admitted: boolean;
     try {
-      policy = await resolveEffectiveOrganizationSsoPolicy(organizationId, fromDb);
+      admitted = await admitsInteractiveOrganizationCredential(fromDb, {
+        organizationId,
+        amr: sso.amr,
+        ...(ctx.signedOrganizationId !== undefined && {
+          tokenOrganizationId: ctx.signedOrganizationId,
+        }),
+        ...(sso.ssoOrganizationId !== undefined && { ssoOrganizationId: sso.ssoOrganizationId }),
+      });
     } catch {
       throw new TRPCError({
         code: 'SERVICE_UNAVAILABLE',
         message: 'Organization SSO policy is unavailable',
       });
     }
-    if (
-      !admitsSsoPolicy(
-        policy,
-        browserSsoProof({
-          kiloSourceOrganizationId: ctx.browserSso.ssoOrganizationId,
-          workosOrganizationId: ctx.browserSso.workosOrganizationId,
-        })
-      )
-    ) {
+    if (!admitted) {
       throw new TRPCError({
         code: 'FORBIDDEN',
         message: 'This organization requires SSO sign-in',
@@ -463,23 +529,19 @@ export async function assertOrganizationSso(
     }
     return;
   }
-  let admitted: boolean;
+  const proof = resolveOrganizationSsoProof(ctx);
+  if (proof === null) return;
+  const canonicalOrganizationId = organizationId.toLowerCase();
+  let policy: EffectiveOrganizationSsoPolicy;
   try {
-    admitted = await admitsInteractiveOrganizationCredential(fromDb, {
-      organizationId,
-      amr: sso.amr,
-      ...(ctx.signedOrganizationId !== undefined && {
-        tokenOrganizationId: ctx.signedOrganizationId,
-      }),
-      ...(sso.ssoOrganizationId !== undefined && { ssoOrganizationId: sso.ssoOrganizationId }),
-    });
+    policy = await resolveEffectiveOrganizationSsoPolicy(canonicalOrganizationId, fromDb);
   } catch {
     throw new TRPCError({
       code: 'SERVICE_UNAVAILABLE',
       message: 'Organization SSO policy is unavailable',
     });
   }
-  if (!admitted) {
+  if (!admitsSsoPolicy(policy, proof)) {
     throw new TRPCError({
       code: 'FORBIDDEN',
       message: 'This organization requires SSO sign-in',

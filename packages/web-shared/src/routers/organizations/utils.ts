@@ -66,14 +66,11 @@ import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import {
   assertOrganizationSso,
   resolveEffectiveOrganizationSsoPolicies,
+  resolveOrganizationSsoProof,
   type EffectiveOrganizationSsoPolicy,
+  type InteractiveOrganizationSsoContext,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import {
-  admitsSsoPolicy,
-  browserSsoProof,
-  interactiveSsoProof,
-  type SsoProof,
-} from '@kilocode/app-shared/organizations/sso-policy';
+import { admitsSsoPolicy } from '@kilocode/app-shared/organizations/sso-policy';
 
 const warnSupportLookupFailure = sentryLogger('support_access_lookup', 'error');
 
@@ -1020,30 +1017,12 @@ export { assertOrganizationSso };
  * instead of one read per organization, and the same admission rule per organization.
  */
 export async function assertOrganizationsSso(
-  ctx: Pick<
-    OrganizationAccessContext,
-    'userBearerFamily' | 'utsInteractiveSso' | 'signedOrganizationId' | 'browserSso'
-  >,
+  ctx: InteractiveOrganizationSsoContext,
   organizationIds: readonly string[]
 ): Promise<void> {
   if (organizationIds.length === 0) return;
-  const sso = ctx.utsInteractiveSso;
-  let proof: SsoProof;
-  if (ctx.userBearerFamily === 'uts' && sso !== undefined) {
-    proof = interactiveSsoProof({
-      amr: sso.amr,
-      tokenOrganizationId: ctx.signedOrganizationId,
-      workosOrganizationId: sso.ssoOrganizationId,
-    });
-  } else {
-    // Browser credentials: one live policy read for the batch, enforced
-    // against the session's verified SSO provenance per organization.
-    if (ctx.browserSso === undefined) return;
-    proof = browserSsoProof({
-      kiloSourceOrganizationId: ctx.browserSso.ssoOrganizationId,
-      workosOrganizationId: ctx.browserSso.workosOrganizationId,
-    });
-  }
+  const proof = resolveOrganizationSsoProof(ctx);
+  if (proof === null) return;
   const canonicalIds = organizationIds.map(organizationId => organizationId.toLowerCase());
   let policies: Map<string, EffectiveOrganizationSsoPolicy>;
   try {

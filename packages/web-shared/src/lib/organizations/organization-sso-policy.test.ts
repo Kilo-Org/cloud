@@ -738,6 +738,45 @@ describe('organization SSO policy', () => {
       admitsSsoPolicy(notRequired, browserSsoProof({ kiloSourceOrganizationId: 'any-org' }))
     ).toBe(true);
   });
+
+  test('enforces SSO for legacy Kilo API bearers and personal non-interactive UTS bearers', async () => {
+    const ssoOrganization = await createOrganization({ name: 'Legacy Bearer SSO Organization' }, [
+      'legacy-bearer.example.com',
+    ]);
+    const plainOrganization = await createOrganization({
+      name: 'Legacy Bearer Plain Organization',
+    });
+
+    const legacyBearer = { authViaToken: true, tokenSource: null };
+    const personalNonInteractiveUts = { userBearerFamily: 'uts', authViaToken: true };
+
+    for (const ctx of [legacyBearer, personalNonInteractiveUts]) {
+      await expect(assertOrganizationSso(ctx, ssoOrganization.id)).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+      });
+      await expect(assertOrganizationSso(ctx, plainOrganization.id)).resolves.toBeUndefined();
+    }
+  });
+
+  test('admits org-bound non-interactive UTS bearers and legacy non-human credentials', async () => {
+    const organization = await createOrganization({ name: 'Exempt Credential SSO Organization' }, [
+      'exempt-credential.example.com',
+    ]);
+
+    const admittedContexts = [
+      { userBearerFamily: 'uts', authViaToken: true, signedOrganizationId: organization.id },
+      { user: { is_bot: true } },
+      { botId: 'discord-bot' },
+      { credential: 'delegated_workload' as const },
+      { credential: 'service_assertion' as const },
+      { internalApiUse: true },
+      { authViaToken: true, tokenSource: 'cloud-agent' },
+    ];
+
+    for (const ctx of admittedContexts) {
+      await expect(assertOrganizationSso(ctx, organization.id)).resolves.toBeUndefined();
+    }
+  });
 });
 
 type EffectivePolicyExpectation = {

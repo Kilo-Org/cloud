@@ -172,6 +172,54 @@ export async function readWorkspaceRegistryRows(
   }));
 }
 
+export type ManifestWorkspaceRow = Pick<
+  WorkspaceRegistryRow,
+  'worktreeId' | 'gitUrl' | 'gitBranch' | 'manifest'
+>;
+
+/**
+ * Live workspaces of one scope whose manifest contains any of the given session or runtime ids.
+ * Probes JSONB containment so the partial manifest GIN index serves the lookup, and projects only
+ * the workspace placement fields.
+ */
+export async function readManifestWorkspacesForSessions(
+  database: Database,
+  scope: WorkspaceScope,
+  ids: readonly string[]
+): Promise<ManifestWorkspaceRow[]> {
+  const probes = [
+    ...new Set(ids.filter(id => id !== '' && id.isWellFormed() && !id.includes('\0'))),
+  ];
+  if (probes.length === 0) return [];
+  const rows = await database
+    .select({
+      worktreeId: cloud_agent_worktrees.worktree_id,
+      gitUrl: cloud_agent_worktrees.git_url,
+      gitBranch: cloud_agent_worktrees.git_branch,
+      sessionManifest: cloud_agent_worktrees.session_manifest,
+    })
+    .from(cloud_agent_worktrees)
+    .where(
+      and(
+        ...scopeConditions(scope),
+        or(
+          ...probes.flatMap(value => [
+            manifestContainsSessionValue('sessionId', value),
+            manifestContainsSessionValue('cloudAgentSessionId', value),
+          ])
+        )
+      )
+    )
+    .orderBy(asc(cloud_agent_worktrees.worktree_id));
+
+  return rows.map(row => ({
+    worktreeId: row.worktreeId,
+    gitUrl: row.gitUrl,
+    gitBranch: row.gitBranch,
+    manifest: readWorktreeSessionManifest(row.sessionManifest),
+  }));
+}
+
 export type WorkspacePullRequest = {
   gitUrl: string;
   gitBranch: string;
@@ -204,8 +252,22 @@ export async function readWorkspacePullRequests(
   scope: WorkspaceScope,
   pairs: readonly { gitUrl: string | null; gitBranch: string | null }[]
 ): Promise<Map<string, WorkspacePullRequest>> {
-  const urls = [...new Set(pairs.flatMap(pair => (pair.gitUrl ? [pair.gitUrl] : [])))];
-  if (urls.length === 0) return new Map();
+  const wantedPairs = new Map<string, { gitUrl: string; gitBranch: string }>();
+  for (const pair of pairs) {
+    if (!pair.gitUrl || !pair.gitBranch) continue;
+    const key = workspacePullRequestKey(pair.gitUrl, pair.gitBranch);
+    if (!wantedPairs.has(key)) {
+      wantedPairs.set(key, { gitUrl: pair.gitUrl, gitBranch: pair.gitBranch });
+    }
+  }
+  if (wantedPairs.size === 0) return new Map();
+  const branchFilters = [...wantedPairs.values()].flatMap(pair => {
+    const filter = and(
+      eq(github_branch_pull_requests.git_url, pair.gitUrl),
+      eq(github_branch_pull_requests.git_branch, pair.gitBranch)
+    );
+    return filter === undefined ? [] : [filter];
+  });
   const rows = await database
     .selectDistinctOn(
       [github_branch_pull_requests.git_url, github_branch_pull_requests.git_branch],
@@ -231,7 +293,7 @@ export async function readWorkspacePullRequests(
     .from(github_branch_pull_requests)
     .where(
       and(
-        inArray(github_branch_pull_requests.git_url, urls),
+        or(...branchFilters),
         displayablePullRequestCacheRowSql(),
         workspacePullRequestScopeSql(scope)
       )
@@ -242,11 +304,7 @@ export async function readWorkspacePullRequests(
       workspacePullRequestPriorityOrderSql()
     );
 
-  const wanted = new Set(
-    pairs.flatMap(pair =>
-      pair.gitUrl && pair.gitBranch ? [workspacePullRequestKey(pair.gitUrl, pair.gitBranch)] : []
-    )
-  );
+  const wanted = new Set(wantedPairs.keys());
   const byBranch = new Map<string, WorkspacePullRequest>();
   for (const row of rows) {
     const key = workspacePullRequestKey(row.gitUrl, row.gitBranch);

@@ -382,6 +382,9 @@ function mapHostedCandidate(candidate: HostedSessionCandidate): ActiveSession {
     organizationId: summary.tenant.type === 'organization' ? summary.tenant.id : null,
     ...(candidate.worktreeId === null ? {} : { worktreeId: candidate.worktreeId }),
   };
+  if (summary.cloudAgentSessionId !== null && summary.cloudAgentSessionId !== '') {
+    mapped.cloudAgentSessionId = summary.cloudAgentSessionId;
+  }
   if (summary.statusUpdatedAt !== null && status === summary.status) {
     mapped.statusUpdatedAt = new Date(summary.statusUpdatedAt).toISOString();
   }

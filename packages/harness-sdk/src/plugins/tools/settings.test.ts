@@ -118,6 +118,25 @@ it('changes nothing when the person declines', async () => {
   expect(written).toEqual([]);
 });
 
+it('changes nothing when the tools were turned off while the person was asked', async () => {
+  const group = { on: true };
+  const confirm = () =>
+    Effect.sync(() => {
+      group.on = false;
+      return true;
+    });
+  const { service, written } = serviceFor();
+  const tools = settingsTools(service, { confirm, enabled: () => group.on });
+
+  const message = await refused(
+    toolOf(tools, 'settings_set'),
+    call('settings_set', { setting: 'history', value: 'wiped' })
+  );
+
+  expect(message).toBe('The app-settings tools are turned off.');
+  expect(written).toEqual([]);
+});
+
 it('writes a destructive setting once the person confirms, and reports what changed', async () => {
   const asked: string[] = [];
   const confirm = (summary: string) => {

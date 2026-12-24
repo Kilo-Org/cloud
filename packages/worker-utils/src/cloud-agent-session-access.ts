@@ -202,6 +202,19 @@ async function readManifestWorkspaceForKiloSession(
   return row ?? null;
 }
 
+/**
+ * The retired row's workspace is not being deleted. The manifest lookups skip such a workspace,
+ * so without this a deleted chat would become accessible again through its retired row.
+ */
+function legacyWorkspaceIsLive(): SQL {
+  return sql`NOT EXISTS (
+    SELECT 1 FROM ${cloud_agent_worktrees}
+    WHERE ${cloud_agent_worktrees.worktree_id} = ${cli_sessions_v2.cloud_agent_worktree_id}
+      AND (${cloud_agent_worktrees.deletion_started_at} IS NOT NULL
+        OR ${cloud_agent_worktrees.deletion_completed_at} IS NOT NULL)
+  )`;
+}
+
 /** The retired-row lookup, kept only for sessions no manifest carries. */
 async function queryLegacyAccessibleSession(
   db: SessionAccessDb,
@@ -247,6 +260,7 @@ async function queryLegacyAccessibleSession(
         eq(cli_sessions_v2.kilo_user_id, query.kiloUserId),
         sessionCondition,
         scopeCondition,
+        legacyWorkspaceIsLive(),
         'expectedCloudAgentSessionScopeId' in query &&
           query.expectedCloudAgentSessionScopeId !== undefined
           ? eq(cli_sessions_v2.cloud_agent_session_scope_id, query.expectedCloudAgentSessionScopeId)
@@ -469,15 +483,14 @@ export async function queryAccessibleCloudAgentSessions(
       parentOrganizationMembershipJoinCondition(cli_sessions_v2.kilo_user_id)
     )
     .where(
-      assertSql(
+      and(
+        legacyWorkspaceIsLive(),
         or(
           ...legacyGroups.map(group =>
-            assertSql(
-              and(
-                eq(cli_sessions_v2.kilo_user_id, group.kiloUserId),
-                legacyOrganizationScope(group.expectedOrganizationId),
-                inArray(cli_sessions_v2.cloud_agent_session_id, [...group.sessionIds])
-              )
+            and(
+              eq(cli_sessions_v2.kilo_user_id, group.kiloUserId),
+              legacyOrganizationScope(group.expectedOrganizationId),
+              inArray(cli_sessions_v2.cloud_agent_session_id, [...group.sessionIds])
             )
           )
         )

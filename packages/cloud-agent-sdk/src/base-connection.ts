@@ -1,3 +1,5 @@
+import { INBOUND_FRAME_MAX_LENGTH } from './limits';
+
 export type WebSocketHeaders = Record<string, string>;
 
 type WebSocketConstructorWithHeaders = {
@@ -86,6 +88,8 @@ export const MAX_RECONNECT_ATTEMPTS = 8;
 const BACKOFF_BASE_MS = 1000;
 const BACKOFF_CAP_MS = 30000;
 export const DEFAULT_STALENESS_TIMEOUT_MS = 30_000;
+/** How long a socket must stay established before an auth close counts as a fresh one. */
+const AUTH_CLOSE_STABLE_MS = 30_000;
 /** How long a resume trigger joins an in-flight auth refresh before starting over. */
 const REFRESH_JOIN_DEADLINE_MS = 15_000;
 
@@ -101,6 +105,10 @@ export function createBaseConnection<T>(config: BaseConnectionConfig<T>): Connec
   let destroyed = false;
   let reconnectTimeoutId: ReturnType<typeof setTimeout> | null = null;
   let authRefreshAttempted = false;
+  // Auth closes since a socket last stayed up. An inbound event resets
+  // `authRefreshAttempted`, so a peer that sends one event before every auth close is
+  // bounded only by this count.
+  let authCloseStreak = 0;
   let connected = false;
   let reconnectAttempt = 0;
   let exhaustionReason: 'retry-limit' | 'auth-failure' | null = null;
@@ -497,6 +505,7 @@ export function createBaseConnection<T>(config: BaseConnectionConfig<T>): Connec
       : new WebSocket(url);
     ws = newWs;
     hasCreatedSocket = true;
+    let establishedAt: number | null = null;
 
     newWs.onopen = () => {
       config.onOpen?.(newWs);
@@ -513,7 +522,13 @@ export function createBaseConnection<T>(config: BaseConnectionConfig<T>): Connec
       clearStalenessTimeout();
       lastMessageTime = Date.now();
 
-      const parsed = config.parseMessage(messageEvent.data);
+      const data: unknown = messageEvent.data;
+      if (typeof data === 'string' && data.length > INBOUND_FRAME_MAX_LENGTH) {
+        config.onError?.('Inbound message exceeded the size limit');
+        return;
+      }
+
+      const parsed = config.parseMessage(data);
       if (parsed === null) {
         return;
       }
@@ -523,6 +538,7 @@ export function createBaseConnection<T>(config: BaseConnectionConfig<T>): Connec
         return;
       }
 
+      establishedAt ??= Date.now();
       authRefreshAttempted = false;
       reconnectAttempt = 0;
       mutationRecovery = 'idle';
@@ -574,8 +590,17 @@ export function createBaseConnection<T>(config: BaseConnectionConfig<T>): Connec
       const isAuthFailure = config.isAuthFailure?.(event) ?? false;
 
       if (isAuthFailure && !authRefreshAttempted && config.refreshAuth) {
+        if (establishedAt !== null && Date.now() - establishedAt >= AUTH_CLOSE_STABLE_MS) {
+          authCloseStreak = 0;
+        }
+        authCloseStreak += 1;
         notifyReplacingConnection();
         if (!isConnectionReplacementAllowed(expectedGeneration)) return;
+        if (authCloseStreak > 1) {
+          config.onUnexpectedDisconnect?.();
+          scheduleReconnect(authCloseStreak - 2, expectedGeneration);
+          return;
+        }
         void refreshAndConnect(expectedGeneration, 0, 'auth-close');
         return;
       }
@@ -718,6 +743,7 @@ export function createBaseConnection<T>(config: BaseConnectionConfig<T>): Connec
     hasCreatedSocket = false;
     initialAuthCompleted = false;
     authRefreshAttempted = false;
+    authCloseStreak = 0;
     preconnectRefreshes = 0;
     mutationRecovery = 'idle';
     connected = false;
@@ -773,6 +799,7 @@ export function createBaseConnection<T>(config: BaseConnectionConfig<T>): Connec
 
     clearReconnectTimer();
     reconnectAttempt = 0;
+    authCloseStreak = 0;
     clearExhausted();
     // An explicit retry is the escape from a refresh that never settled. It
     // starts a fresh attempt instead of joining the one it is escaping.

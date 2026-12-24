@@ -262,6 +262,52 @@ describe('projectPrivateWorktreePaths', () => {
     expect(value).toEqual(original);
   });
 
+  it.each([
+    ['a repeated separator', '/private/', '//private/', 'file.txt'],
+    ['a dot segment', '/private/', '/./private/', 'file.txt'],
+    ['a parent segment', '/private/', '/other/../private/', 'file.txt'],
+  ])('projects a directory spelled with %s', (_name, canonical, spelled, file) => {
+    const text = `Read file://${privateDirectory.replace(canonical, spelled)}/${file} now`;
+    expect(
+      projectPrivateWorktreePaths({ text }, [{ directory: privateDirectory }], publicDirectory)
+    ).toEqual({ text: `Read file://${publicDirectory}/${file} now` });
+  });
+
+  it('projects a URI-encoded directory', () => {
+    const text = `?path=${encodeURIComponent(`${privateDirectory}/file.txt`)}`;
+    expect(
+      projectPrivateWorktreePaths({ text }, [{ directory: privateDirectory }], publicDirectory)
+    ).toEqual({ text: `?path=${encodeURIComponent(`${publicDirectory}/file.txt`)}` });
+  });
+
+  it('projects object keys in order and keeps every value when names collide', () => {
+    const projected = projectPrivateWorktreePaths(
+      {
+        files: {
+          [`${privateDirectory}/a.ts`]: 1,
+          [`${publicDirectory}/a.ts`]: 2,
+          [`${privateDirectory.toUpperCase()}/a.ts`]: 3,
+          other: 4,
+        },
+      },
+      [{ directory: privateDirectory }],
+      publicDirectory
+    );
+    expect(Object.entries(projected.files)).toEqual([
+      [`${publicDirectory}/a.ts#2`, 1],
+      [`${publicDirectory}/a.ts`, 2],
+      [`${publicDirectory}/a.ts#3`, 3],
+      ['other', 4],
+    ]);
+  });
+
+  it('leaves another worktree spelled with extra separators unchanged', () => {
+    const value = { text: `Read /workspace//other/worktrees/worktree_${generatedUuid(9)}/a.ts` };
+    expect(
+      projectPrivateWorktreePaths(value, [{ directory: privateDirectory }], publicDirectory)
+    ).toEqual(value);
+  });
+
   it('projects string occurrences with different letter casing', () => {
     const mixedCase = privateDirectory
       .split('')

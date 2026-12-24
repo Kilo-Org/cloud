@@ -101,6 +101,64 @@ function startAnswer(messages: NativeSnapshotMessage[], seq: number) {
   return projection.messages;
 }
 
+test('stops growing one part at its text limit', () => {
+  let messages = startAnswer([], 1);
+  const delta = 'x'.repeat(1024 * 1024 - 1);
+  for (let seq = 2; seq < 7; seq += 1)
+    messages = applyNativeEvent(
+      messages,
+      frame('session.text.delta', { assistantMessageID: 'msg_answer', ordinal: 0, delta }, seq)
+    );
+  expect(messages[0]?.message.content?.[0]?.text).toHaveLength(2 * 1024 * 1024);
+  expect(messages[0]?.incomplete).toBeUndefined();
+});
+
+test('stops growing streamed tool input at its limit', () => {
+  let messages = startAnswer([], 1);
+  const ids = { assistantMessageID: 'msg_answer', id: 'call_1' };
+  messages = applyNativeEvent(
+    messages,
+    frame('session.tool.input.started', { ...ids, name: 'write' }, 2)
+  );
+  const delta = 'x'.repeat(1024 * 1024);
+  for (let seq = 3; seq < 7; seq += 1)
+    messages = applyNativeEvent(
+      messages,
+      frame('session.tool.input.delta', { ...ids, delta }, seq)
+    );
+  expect(messages[0]?.message.content?.[0]?.state?.input).toHaveLength(2 * 1024 * 1024);
+});
+
+test('drops content parts past the limit without reporting a gap', () => {
+  const started = startAnswer([], 1)[0];
+  if (!started) throw new Error('Expected an answer');
+  const full: NativeSnapshotMessage = {
+    ...started,
+    message: {
+      ...started.message,
+      content: Array.from({ length: 4096 }, () => ({ type: 'text' as const, text: 'x' })),
+    },
+  };
+  const ids = { assistantMessageID: 'msg_answer', id: 'call_1' };
+  for (const event of [
+    frame('session.text.started', { assistantMessageID: 'msg_answer', ordinal: 4096 }, 2),
+    frame('session.tool.input.started', { ...ids, name: 'write' }, 3),
+    frame('session.tool.input.ended', { ...ids, text: '{}' }, 4),
+  ])
+    expect(applyNativeEvent([full], event)).toEqual([full]);
+});
+
+test('keeps the newest messages when the transcript exceeds its budget', () => {
+  // One shared string: the budget counts it per message.
+  const text = 'x'.repeat(20 * 1024 * 1024);
+  const held = Array.from({ length: 4 }, (_, index) => ({
+    seq: index,
+    message: { id: `msg_${index}`, type: 'user' as const, text, time: { created: 1 } },
+  }));
+  const messages = applyNativeEvent(held, frame('session.synthetic', { text: 'newest' }, 9));
+  expect(messages.map(item => item.seq)).toEqual([1, 2, 3, 9]);
+});
+
 test('every delta entry equals the validated reference over a randomized text, reasoning and tool sequence', () => {
   const next = random(20261122);
   const chunks = ['a', 'b', ' ', 'word', '\n', '…', '].', ''];

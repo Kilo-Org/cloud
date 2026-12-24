@@ -31,6 +31,22 @@ const WORKTREE_MARKER_PATTERN = new RegExp(
   'i'
 );
 
+const WORKTREE_NAME_PATTERN = /worktree_/i;
+const NON_CANONICAL_SEPARATOR_PATTERN = /\/\.{0,2}\//;
+const PATH_TOKEN_PATTERN = /\/[^\s"'`<>]*/g;
+
+/** Resolves `//`, `/./` and `/../` in one path. Leading slashes stay: they may end a URI scheme. */
+function canonicalPath(path: string): string {
+  const leading = /^\/+/.exec(path)?.[0] ?? '';
+  const segments: string[] = [];
+  const parts = path.slice(leading.length).split('/');
+  for (const [index, part] of parts.entries()) {
+    if (part === '..') segments.pop();
+    else if (part !== '.' && (part !== '' || index === parts.length - 1)) segments.push(part);
+  }
+  return leading + segments.join('/');
+}
+
 function isPrivateWorktreeDirectory(directory: unknown): directory is string {
   return typeof directory === 'string' && PRIVATE_DIRECTORY_PATTERN.test(directory);
 }
@@ -195,37 +211,96 @@ function createPrivateWorktreeMatcher(
   };
 }
 
-function projectStrings(
-  target: object,
-  replace: (text: string) => string,
-  minimumLength: number
-): void {
+/** Projects one string: the path as written, then its URI-encoded and non-canonical spellings. */
+function createTextProjector(
+  directories: readonly string[],
+  publicDirectory: string
+): (text: string) => string {
+  const replace = createPrivateWorktreeMatcher(directories, publicDirectory);
+  const replaceEncoded = createPrivateWorktreeMatcher(
+    directories.map(directory => directory.replaceAll('/', '%2F')),
+    publicDirectory.replaceAll('/', '%2F')
+  );
+  let minimumLength = Number.POSITIVE_INFINITY;
+  for (const directory of directories) {
+    if (directory.length < minimumLength) minimumLength = directory.length;
+  }
+
+  return text => {
+    // Every spelling is at least as long as the directory and names its worktree.
+    if (text.length < minimumLength || !WORKTREE_NAME_PATTERN.test(text)) return text;
+    let projected = WORKTREE_MARKER_PATTERN.test(text) ? replace(text) : text;
+    if (projected.includes('%')) projected = replaceEncoded(projected);
+    if (!WORKTREE_NAME_PATTERN.test(projected) || !NON_CANONICAL_SEPARATOR_PATTERN.test(projected))
+      return projected;
+    return projected.replace(PATH_TOKEN_PATTERN, token => {
+      if (!WORKTREE_NAME_PATTERN.test(token)) return token;
+      const canonical = canonicalPath(token);
+      const replaced = replace(canonical);
+      return replaced === canonical ? token : replaced;
+    });
+  };
+}
+
+/** Renames own keys in place, keeping their order. A name that is already taken gets a suffix. */
+function renameKeys(target: object, keys: readonly string[], replace: (text: string) => string) {
+  const entries = keys.map(key => ({
+    key,
+    name: replace(key),
+    value: Reflect.get(target, key) as unknown,
+  }));
+  if (entries.every(entry => entry.name === entry.key)) return;
+  const taken = new Set<string>();
+  for (const { key, name } of entries) if (key === name) taken.add(key);
+  const suffixes = new Map<string, number>();
+  for (const key of keys) Reflect.deleteProperty(target, key);
+  for (const { key, name, value } of entries) {
+    let unique = name;
+    if (key !== name) {
+      let suffix = suffixes.get(name) ?? 1;
+      while (taken.has(unique)) {
+        suffix += 1;
+        unique = `${name}#${suffix}`;
+      }
+      suffixes.set(name, suffix);
+      taken.add(unique);
+    }
+    // Defined, not assigned: `__proto__` can be an own key.
+    Object.defineProperty(target, unique, {
+      value,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+  }
+}
+
+function projectStrings(target: object, replace: (text: string) => string): void {
   if (Array.isArray(target)) {
     const items: unknown[] = target;
     for (let index = 0; index < items.length; index += 1) {
       const current = items[index];
       if (typeof current === 'string') {
-        if (current.length < minimumLength || !WORKTREE_MARKER_PATTERN.test(current)) continue;
         const replaced = replace(current);
         if (replaced !== current) items[index] = replaced;
       } else if (typeof current === 'object' && current !== null) {
-        projectStrings(current, replace, minimumLength);
+        projectStrings(current, replace);
       }
     }
     return;
   }
 
-  for (const key in target) {
-    if (!Object.hasOwn(target, key)) continue;
+  const keys = Object.keys(target);
+  for (const key of keys) {
     const current = (target as Record<string, unknown>)[key];
     if (typeof current === 'string') {
-      if (current.length < minimumLength || !WORKTREE_MARKER_PATTERN.test(current)) continue;
       const replaced = replace(current);
       if (replaced !== current) (target as Record<string, unknown>)[key] = replaced;
     } else if (typeof current === 'object' && current !== null) {
-      projectStrings(current, replace, minimumLength);
+      projectStrings(current, replace);
     }
   }
+  renameKeys(target, keys, replace);
 }
 
 export function projectPrivateWorktreePaths<T extends object>(
@@ -258,16 +333,6 @@ export function projectPrivateWorktreePaths<T extends object>(
 
   // The directory set is complete before the walk: build the matcher once and
   // reuse it while projecting every candidate string.
-  const directories = [...privateDirectories];
-  let minimumLength = Number.POSITIVE_INFINITY;
-  for (const directory of directories) {
-    if (directory.length < minimumLength) minimumLength = directory.length;
-  }
-
-  projectStrings(
-    projected,
-    createPrivateWorktreeMatcher(directories, publicDirectory),
-    minimumLength
-  );
+  projectStrings(projected, createTextProjector([...privateDirectories], publicDirectory));
   return projected;
 }

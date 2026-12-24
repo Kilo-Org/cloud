@@ -10,7 +10,7 @@ type ErrorLogger = { error: (...args: unknown[]) => void };
  * tRPC adapter runs (auth, balance) must still return a tRPC error envelope on `/trpc/*`.
  */
 export function createWorkerErrorHandler(logger: ErrorLogger): ErrorHandler {
-  const fallback = createErrorHandler(logger, { includeMessage: false });
+  const fallback = createErrorHandler(logger);
   return (err, c) => {
     const pathname = new URL(c.req.url).pathname;
     if (!pathname.startsWith('/trpc/')) return fallback(err, c);

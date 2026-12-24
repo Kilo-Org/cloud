@@ -124,7 +124,10 @@ function fixture(respond?: (path: string) => Promise<Response> | undefined) {
       });
     const overridden = await respond?.(path);
     if (overridden) return overridden;
-    return Response.json({ commandID: body.commandID ?? 'known', status: 'queued' });
+    return Response.json({
+      commandID: body.commandID ?? path.slice(path.lastIndexOf('/') + 1),
+      status: 'queued',
+    });
   });
   const client = new NativeSyncClient({
     baseUrl: 'https://sync.test',
@@ -467,15 +470,113 @@ test('a late status poll answer does not regress a frame-reported expiry', async
   const socket = connectedSocket();
   socket.frame('hello', hello());
   await flush();
+  const status = connection.getCommandStatus('cmd_expired');
+  await flush();
   socket.frame('command_status', { commandID: 'cmd_expired', status: 'expired' });
   await flush();
   expect(state?.commands['cmd_expired']).toBe('expired');
-  const status = connection.getCommandStatus('cmd_expired');
-  await flush();
   answer(Response.json({ commandID: 'cmd_expired', status: 'queued' }));
   await expect(status).resolves.toBe('expired');
   expect(state?.commands['cmd_expired']).toBe('expired');
   connection.close();
+});
+
+test('ignores the status of commands this client never issued', async () => {
+  const { client } = fixture();
+  let state: NativeSessionState | undefined;
+  const connection = client.connectSession('ses_a', value => {
+    state = value;
+  });
+  await flush();
+  const socket = connectedSocket();
+  socket.frame('hello', hello());
+  await flush();
+  for (let index = 0; index < 50; index += 1)
+    socket.frame('command_status', { commandID: `cmd_foreign_${index}`, status: 'delivered' });
+  await flush();
+  expect(state?.commands).toEqual({});
+  connection.close();
+});
+
+test('keeps the newest command statuses once too many were issued', async () => {
+  const { client } = fixture();
+  let state: NativeSessionState | undefined;
+  const connection = client.connectSession('ses_a', value => {
+    state = value;
+  });
+  await flush();
+  connectedSocket().frame('hello', hello());
+  await flush();
+  const issued: string[] = [];
+  for (let index = 0; index < 260; index += 1)
+    issued.push(await connection.sendMessage('go', { queueIfOffline: true }));
+  expect(Object.keys(state?.commands ?? {})).toEqual(issued.slice(-256));
+  connection.close();
+});
+
+test('rejects an acknowledgement that names another command', async () => {
+  const { client } = fixture(path =>
+    path.endsWith('/commands')
+      ? Promise.resolve(Response.json({ commandID: 'cmd_other', status: 'queued' }))
+      : undefined
+  );
+  let state: NativeSessionState | undefined;
+  const connection = client.connectSession('ses_a', value => {
+    state = value;
+  });
+  await flush();
+  await expect(connection.sendMessage('go', { queueIfOffline: true })).rejects.toMatchObject({
+    code: 'invalid_command_ack',
+  });
+  expect(state?.commands).toEqual({});
+  connection.close();
+});
+
+test('bounds the published live events by retained bytes', async () => {
+  const { client } = fixture();
+  let state: NativeSessionState | undefined;
+  const connection = client.connectSession('ses_a', value => {
+    state = value;
+  });
+  await flush();
+  const socket = connectedSocket();
+  socket.frame('hello', hello(), 1);
+  await flush();
+  // Each frame is a little over 400,000 UTF-16 bytes, so ten fit in the 4 MiB budget.
+  for (let seq = 2; seq < 32; seq += 1) {
+    socket.frame('session.status', { padding: 'x'.repeat(200_000) }, seq, 'events');
+    await flush();
+  }
+  expect(state?.events.map(event => event.seq)).toEqual(
+    Array.from({ length: 10 }, (_, index) => index + 22)
+  );
+  connection.close();
+});
+
+test('cancels a JSON response that exceeds the size limit', async () => {
+  let pulls = 0;
+  const cancel = jest.fn();
+  const { client } = fixture(path =>
+    path === '/v1/sessions'
+      ? Promise.resolve(
+          new Response(
+            new ReadableStream<Uint8Array>(
+              {
+                pull(controller) {
+                  pulls += 1;
+                  controller.enqueue(new Uint8Array(4 * 1024 * 1024));
+                },
+                cancel,
+              },
+              { highWaterMark: 0 }
+            )
+          )
+        )
+      : undefined
+  );
+  await expect(client.listSessions()).rejects.toMatchObject({ code: 'response_too_large' });
+  expect(pulls).toBe(5);
+  expect(cancel).toHaveBeenCalledTimes(1);
 });
 
 test('approvals and abort carry the current incarnation/run and liveOnly', async () => {

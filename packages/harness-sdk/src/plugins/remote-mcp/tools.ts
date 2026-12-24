@@ -41,6 +41,37 @@ const isFields = (held: unknown): held is Readonly<Record<string, unknown>> =>
 const isNames = (held: unknown): held is readonly string[] =>
   Array.isArray(held) && held.every(name => typeof name === 'string');
 
+/** What one tool's schema may hold. It is sent with every request of a session. */
+const schemaBounds = { depth: 64, nodes: 10_000, chars: 256 * 1024 };
+
+/** Whether a schema the server chose is small enough to walk and to send. */
+const withinBounds = (schema: unknown): boolean => {
+  const pending: { readonly value: unknown; readonly depth: number }[] = [
+    { value: schema, depth: 0 },
+  ];
+  let nodes = 0;
+  let chars = 0;
+  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+    const { value, depth } = next;
+    nodes += 1;
+    chars += typeof value === 'string' ? value.length : 0;
+    if (typeof value === 'object' && value !== null) {
+      for (const [key, item] of Object.entries(value)) {
+        chars += key.length;
+        pending.push({ value: item, depth: depth + 1 });
+      }
+    }
+    if (
+      depth > schemaBounds.depth ||
+      nodes + pending.length > schemaBounds.nodes ||
+      chars > schemaBounds.chars
+    ) {
+      return false;
+    }
+  }
+  return true;
+};
+
 /**
  * The harness schema for a remote tool, built from the server's own.
  *
@@ -49,13 +80,14 @@ const isNames = (held: unknown): held is readonly string[] =>
  * refuses such a tool before this runs — it rejects the whole `tools/list`
  * answer, not the one entry — so the guard is reached only by a caller driving
  * the client another way, and it is here to keep the definition honest rather
- * than to catch a live case.
+ * than to catch a live case. A tool whose schema is too large is skipped too,
+ * so one server cannot fill the prompt of every request.
  *
  * Everything else is copied across as it stands: the properties, what is
  * required, and whether more is allowed.
  */
 const parametersOf = (schema: Readonly<Record<string, unknown>>): JsonSchema | undefined => {
-  if (schema['type'] !== 'object') {
+  if (schema['type'] !== 'object' || !withinBounds(schema)) {
     return undefined;
   }
   const { properties, required, additionalProperties } = schema;

@@ -4,6 +4,12 @@ import {
   kilo2EventSchema,
   kilo2MessageSchema,
 } from '@kilocode/session-ingest-contracts';
+import {
+  NATIVE_MESSAGE_CONTENT_MAX_LENGTH,
+  NATIVE_MESSAGE_MAX_PARTS,
+  NATIVE_PART_TEXT_MAX_LENGTH,
+  NATIVE_TRANSCRIPT_MAX_LENGTH,
+} from './limits';
 import type { NativeEvent } from './native-sync';
 import { messageIDFromEventID } from './message-id';
 import {
@@ -275,6 +281,62 @@ function readEventField(value: object, key: string): unknown {
   return key in value ? (value as Record<string, unknown>)[key] : undefined;
 }
 
+/** Characters a stored value holds in its strings and keys. */
+function valueLength(value: unknown): number {
+  if (typeof value === 'string') return value.length;
+  if (typeof value !== 'object' || value === null) return 0;
+  let length = 0;
+  for (const [key, item] of Object.entries(value)) length += key.length + valueLength(item);
+  return length;
+}
+
+// Stored messages are immutable, so each one is measured once.
+const messageLengths = new WeakMap<NativeSnapshotMessage['message'], number>();
+function messageLength(message: NativeSnapshotMessage['message']): number {
+  let length = messageLengths.get(message);
+  if (length === undefined) {
+    length = valueLength(message);
+    messageLengths.set(message, length);
+  }
+  return length;
+}
+
+/** Appends one entry, dropping the oldest entries that no longer fit the transcript budget. */
+function appendEntry(
+  messages: NativeSnapshotMessage[],
+  entry: NativeSnapshotMessage
+): NativeSnapshotMessage[] {
+  let total = messageLength(entry.message);
+  let start = messages.length;
+  while (start > 0) {
+    const previous = messages[start - 1];
+    if (!previous) break;
+    total += messageLength(previous.message);
+    if (total > NATIVE_TRANSCRIPT_MAX_LENGTH) break;
+    start--;
+  }
+  return [...messages.slice(start), entry];
+}
+
+/** Appends live text up to what the part and its message may still hold. */
+function appendPartText(
+  content: NonNullable<NativeSnapshotMessage['message']['content']>,
+  previous: string,
+  delta: string
+): string {
+  let held = 0;
+  for (const part of content) {
+    held += part.text?.length ?? 0;
+    if (typeof part.state?.input === 'string') held += part.state.input.length;
+  }
+  const room = Math.min(
+    NATIVE_PART_TEXT_MAX_LENGTH - previous.length,
+    NATIVE_MESSAGE_CONTENT_MAX_LENGTH - held
+  );
+  if (room >= delta.length) return previous + delta;
+  return room <= 0 ? previous : previous + delta.slice(0, room);
+}
+
 /** The entries one frame replaced, or `undefined` when it may have touched untracked ones. */
 export type NativeEventProjection = {
   messages: NativeSnapshotMessage[];
@@ -314,7 +376,7 @@ export function projectNativeEvent(
     const message = messageSchema.parse(value);
     if (messages.some(item => item.message.id === message.id))
       return { messages, changed: undefined };
-    return { messages: [...messages, { message, seq: frame.seq }], changed: undefined };
+    return { messages: appendEntry(messages, { message, seq: frame.seq }), changed: undefined };
   };
   if (event.type === 'session.inbox.enqueued') {
     const { data } = event;
@@ -333,7 +395,7 @@ export function projectNativeEvent(
         ),
         changed: undefined,
       };
-    return { messages: [...messages, { message, seq: frame.seq }], changed: undefined };
+    return { messages: appendEntry(messages, { message, seq: frame.seq }), changed: undefined };
   }
   if (event.type === 'session.inbox.cancelled') {
     const { data } = event;
@@ -478,7 +540,7 @@ export function projectNativeEvent(
       metadata: event.metadata,
       time: { created },
     });
-    return { messages: [...settled, { message, seq: frame.seq }], changed: undefined };
+    return { messages: appendEntry(settled, { message, seq: frame.seq }), changed: undefined };
   }
   if (event.type === 'session.synthetic') {
     const { data } = event;
@@ -580,22 +642,19 @@ export function projectNativeEvent(
     );
     const { data } = event;
     return {
-      messages: [
-        ...prior,
-        {
-          seq: frame.seq,
-          message: messageSchema.parse({
-            id: messageID,
-            type: 'assistant',
-            agent: data.agent,
-            model: data.model,
-            metadata: event.metadata,
-            time: { created: data.started },
-            content: [],
-            ...(data.snapshot ? { snapshot: { start: data.snapshot } } : {}),
-          }),
-        },
-      ],
+      messages: appendEntry(prior, {
+        seq: frame.seq,
+        message: messageSchema.parse({
+          id: messageID,
+          type: 'assistant',
+          agent: data.agent,
+          model: data.model,
+          metadata: event.metadata,
+          time: { created: data.started },
+          content: [],
+          ...(data.snapshot ? { snapshot: { start: data.snapshot } } : {}),
+        }),
+      }),
       changed: undefined,
     };
   }
@@ -691,6 +750,7 @@ export function projectNativeEvent(
           }
         }
         if (index === undefined) {
+          if (content.length >= NATIVE_MESSAGE_MAX_PARTS) return item;
           // A replay may start with an ephemeral delta at the durable snapshot frontier.
           // Missing preceding parts stay incomplete until native snapshot recovery succeeds.
           if (ordinal !== seen) return { ...item, incomplete: true };
@@ -713,7 +773,7 @@ export function projectNativeEvent(
           // to its text, so re-validating the accumulated part would cost what it grew to.
           content[index] = {
             ...previous,
-            text: `${previous.text ?? ''}${event.data.delta}`,
+            text: appendPartText(content, previous.text ?? '', event.data.delta),
           };
         } else if (
           event.type === 'session.text.started' ||
@@ -756,6 +816,12 @@ export function projectNativeEvent(
             break;
           }
         }
+        // A tool whose start was dropped at the part limit has no part to update.
+        if (
+          content.length >= NATIVE_MESSAGE_MAX_PARTS &&
+          (index === -1 || event.type === 'session.tool.input.started')
+        )
+          return item;
         if (event.type === 'session.tool.input.started') {
           const started = event.data;
           index = content.length;
@@ -775,7 +841,7 @@ export function projectNativeEvent(
         if (event.type === 'session.tool.input.delta' && state.status === 'streaming')
           part.state = {
             ...state,
-            input: `${z.string().parse(state.input)}${event.data.delta}`,
+            input: appendPartText(content, z.string().parse(state.input), event.data.delta),
           };
         else if (event.type === 'session.tool.input.ended' && state.status === 'streaming')
           part.state = { ...state, input: event.data.text };

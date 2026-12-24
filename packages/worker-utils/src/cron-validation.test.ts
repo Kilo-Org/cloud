@@ -47,6 +47,20 @@ describe('validateCronExpression', () => {
 });
 
 describe('enforcesMinimumInterval', () => {
+  it.each(['0,1 0 * * * *', '* * * * * *', '*/30 * * * * *', '0-5 0 0 * * *'])(
+    'rejects %s, which can run twice in one minute',
+    expression => {
+      expect(enforcesMinimumInterval(expression, 'UTC', fixedIntervalFactory(3_600_000))).toBe(
+        false
+      );
+    }
+  );
+
+  it('accepts one fixed second', () => {
+    expect(enforcesMinimumInterval('0 */5 * * * *', 'UTC', fixedIntervalFactory(300_000))).toBe(
+      true
+    );
+  });
   it('defaults to a 1-minute minimum', () => {
     expect(MIN_CRON_INTERVAL_MS).toBe(60_000);
   });

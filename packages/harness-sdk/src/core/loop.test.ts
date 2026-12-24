@@ -121,6 +121,42 @@ it('refuses a tool the session does not offer, and says so to the model', async 
   expect(result?.body).toContain('no tool named stocks');
 });
 
+it('bounds how many calls of one turn run, and answers the ones it refuses', async () => {
+  const seen = { running: 0, peak: 0, ran: 0 };
+  const counted = tool('weather', () =>
+    Effect.sync(() => {
+      seen.running += 1;
+      seen.ran += 1;
+      seen.peak = Math.max(seen.peak, seen.running);
+    }).pipe(
+      Effect.andThen(Effect.sleep(Duration.millis(5))),
+      Effect.andThen(
+        Effect.sync(() => {
+          seen.running -= 1;
+        })
+      ),
+      Effect.as('done')
+    )
+  );
+  const asked = Array.from({ length: 70 }, (_unused, index) =>
+    call(`tc_${String(index)}`, 'weather')
+  );
+  const { value } = await runWith({
+    options,
+    tools: registry(counted),
+    replies: [{ deltas: [], calls: asked, stop: 'tools' }, { deltas: ['done'] }],
+    use: session => Effect.map(Stream.runCollect(session.ask('go')), chunk => [...chunk]),
+  });
+
+  expect(seen).toEqual({ running: 0, peak: 16, ran: 64 });
+  const results = resultsIn(value);
+  /* Every call has a result: a call without one is refused by every shape. */
+  expect(results.map(result => result.callId)).toEqual(asked.map(one => one.id));
+  expect(results.filter(result => result.failed).map(result => result.callId)).toEqual(
+    asked.slice(64).map(one => one.id)
+  );
+});
+
 it('runs the calls of one turn at once, and leaves a tool to serialise itself', async () => {
   const order: string[] = [];
   const marking = (name: string) =>

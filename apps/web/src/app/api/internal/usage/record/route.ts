@@ -142,7 +142,8 @@ export async function POST(request: NextRequest): Promise<Response> {
       {
         entrypoint: 'writer_endpoint',
         writer_caller: isUsageWriteSource(source) ? source : 'unknown',
-      }
+      },
+      ...(admission ? ([{ onCommit: () => admission.release() }] as const) : ([] as const))
     );
   } catch (error) {
     if (isDependencyUnavailableError(error)) {
@@ -166,7 +167,8 @@ export async function POST(request: NextRequest): Promise<Response> {
     throw error;
   } finally {
     clearInterval(poolSampler);
-    // Keep the slot through actual completion, including awaited post-commit work.
+    // Idempotent fallback: covers redelivery, not_recorded, and error paths. The
+    // admitted queue caller already releases at commit via onCommit.
     admission?.release();
   }
   timer.mark('write');

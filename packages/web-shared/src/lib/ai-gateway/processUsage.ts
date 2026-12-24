@@ -653,7 +653,8 @@ export async function saveUsageRelatedDataLocally(
   observationContext: UsageRecordObservationContext = {
     entrypoint: 'unknown',
     writer_caller: 'unknown',
-  }
+  },
+  options: { onCommit?: () => void } = {}
 ): Promise<UsageRecordWriteOutcome | null> {
   return observeUsageRecordCompletion(
     coreUsageFields,
@@ -666,25 +667,23 @@ export async function saveUsageRelatedDataLocally(
         metadataFields,
         bouncer_usage_event,
         prior_microdollar_usage,
-        { throwOnDependencyUnavailable: true }
+        { throwOnDependencyUnavailable: true, onCommit: options.onCommit }
       );
       if (!inserted) return null;
-      if (posthog_distinct_id && !inserted.wasRedelivery) {
-        let paymentMethodPromise: Promise<boolean> | undefined;
-        const userHasPaymentMethod = () => {
-          paymentMethodPromise ??= hasPaymentMethod(coreUsageFields.kilo_user_id);
-          return paymentMethodPromise;
-        };
-        if (inserted.isFirstUsage)
-          await sendFirstUsageEvent(coreUsageFields, posthog_distinct_id, userHasPaymentMethod);
-        await sendFirstMicrodollarUsageEventIfNeeded(
-          inserted.newMicrodollarsUsed === null
-            ? null
-            : { newMicrodollarsUsed: inserted.newMicrodollarsUsed },
+      const hasFirstUsageEvent = inserted.isFirstUsage;
+      const hasFirstMicrodollarUsageEvent =
+        inserted.newMicrodollarsUsed !== null &&
+        Math.abs(inserted.newMicrodollarsUsed - coreUsageFields.cost) < 1;
+      if (
+        posthog_distinct_id &&
+        !inserted.wasRedelivery &&
+        (hasFirstUsageEvent || hasFirstMicrodollarUsageEvent)
+      ) {
+        await runOrDeferFirstUsageAnalytics(
           coreUsageFields,
           posthog_distinct_id,
           inserted.isFirstUsage,
-          userHasPaymentMethod
+          inserted.newMicrodollarsUsed
         );
       }
       return inserted;
@@ -692,6 +691,53 @@ export async function saveUsageRelatedDataLocally(
     observationContext,
     metadataFields
   );
+}
+
+async function runFirstUsageAnalytics(
+  usage: CoreUsage,
+  posthog_distinct_id: string,
+  isFirstUsage: boolean,
+  newMicrodollarsUsed: number | null
+): Promise<void> {
+  let paymentMethodPromise: Promise<boolean> | undefined;
+  const userHasPaymentMethod = () => {
+    paymentMethodPromise ??= hasPaymentMethod(usage.kilo_user_id);
+    return paymentMethodPromise;
+  };
+  if (isFirstUsage) await sendFirstUsageEvent(usage, posthog_distinct_id, userHasPaymentMethod);
+  await sendFirstMicrodollarUsageEventIfNeeded(
+    newMicrodollarsUsed === null ? null : { newMicrodollarsUsed },
+    usage,
+    posthog_distinct_id,
+    isFirstUsage,
+    userHasPaymentMethod
+  );
+}
+
+/**
+ * Best-effort first-usage analytics belong after the billing response when a
+ * request lifetime can track them. Outside a request scope there is no after()
+ * lifetime, so they run inline rather than being dropped.
+ */
+async function runOrDeferFirstUsageAnalytics(
+  usage: CoreUsage,
+  posthog_distinct_id: string,
+  isFirstUsage: boolean,
+  newMicrodollarsUsed: number | null
+): Promise<void> {
+  const start = Promise.withResolvers<boolean>();
+  const analytics = start.promise.then(() =>
+    runFirstUsageAnalytics(usage, posthog_distinct_id, isFirstUsage, newMicrodollarsUsed)
+  );
+  let registered = false;
+  try {
+    after(analytics);
+    registered = true;
+  } catch {
+    // No request scope or `waitUntil`: fall back to awaiting inline below.
+  }
+  start.resolve(registered);
+  if (!registered) await analytics;
 }
 
 async function sendFirstUsageEvent(
@@ -1079,7 +1125,7 @@ export async function insertUsageRecord(
   metadataFields: UsageMetaData,
   bouncerUsageEvent: BouncerUsageEventEnqueue | null = null,
   priorMicrodollarUsage: number | null = null,
-  options: { throwOnDependencyUnavailable?: boolean } = {}
+  options: { throwOnDependencyUnavailable?: boolean; onCommit?: () => void } = {}
 ): Promise<UsageRecordWriteOutcome | null> {
   try {
     const result = await startSpan(
@@ -1122,6 +1168,17 @@ export async function insertUsageRecord(
       }
     );
 
+    try {
+      options.onCommit?.();
+    } catch (error) {
+      // A committed write must stay committed; only the post-commit callback failed.
+      reportPostCommitFailure(
+        'post-commit onCommit callback failed',
+        error,
+        { source: 'postCommitOnCommit' },
+        coreUsageFields.id
+      );
+    }
     await runPostCommitUsageWork(coreUsageFields, result.inserted, bouncerUsageEvent);
     scheduleKiloPassBonusIfNeeded(coreUsageFields, result.inserted);
     return {

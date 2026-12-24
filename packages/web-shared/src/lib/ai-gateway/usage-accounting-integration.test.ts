@@ -36,7 +36,7 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   db: {
     transaction: jest.fn(),
     execute: jest.fn(),
-    select: () => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) }),
+    select: jest.fn(() => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) })),
     query: { microdollar_usage: { findFirst: jest.fn() } },
   },
 }));
@@ -108,6 +108,7 @@ const { workUnitAsyncStorage } = jest.requireActual<typeof NextUnit>(
 );
 const { after } = jest.requireActual<typeof NextServer>('next/server');
 const {
+  insertUsageRecord,
   logMicrodollarUsage,
   logMicrodollarUsageAndReportToBouncer,
   processTokenData,
@@ -124,6 +125,7 @@ const { db } = jest.requireMock<{
   db: {
     transaction: jest.Mock;
     execute: jest.Mock;
+    select: jest.Mock;
     query: { microdollar_usage: { findFirst: jest.Mock } };
   };
 }>('@kilocode/web-shared/lib/drizzle');
@@ -1965,6 +1967,148 @@ test('unexpected post-commit Bouncer failure preserves recorded accounting and c
   });
   expect(JSON.stringify(error.mock.calls)).not.toContain('sensitive-secret-prompt');
   expect(lifecycle.errors).toEqual([]);
+});
+
+describe('usage write commit callback', () => {
+  const bouncerEvent = { request_id: 'synthetic-request', payload: { synthetic: true } };
+
+  function usageFixture() {
+    const id = '00000000-0000-4000-8000-000000000001';
+    const createdAt = '2026-08-05T10:11:12.945Z';
+    return UsageRecordRequestSchema.parse({
+      core: {
+        ...Object.fromEntries(
+          Object.keys(UsageRecordRequestSchema.shape.core.shape).map(key => [key, null])
+        ),
+        id,
+        kilo_user_id: '00000000-0000-4000-8000-000000000002',
+        created_at: createdAt,
+        cost: 100,
+        input_tokens: 10,
+        output_tokens: 20,
+        cache_write_tokens: 0,
+        cache_hit_tokens: 0,
+        has_error: false,
+      },
+      metadata: {
+        ...Object.fromEntries(
+          Object.keys(UsageRecordRequestSchema.shape.metadata.shape).map(key => [key, null])
+        ),
+        id,
+        created_at: createdAt,
+        is_user_byok: false,
+      },
+      prior_microdollar_usage: 0,
+      posthog_distinct_id: null,
+    });
+  }
+
+  test('saveUsageRelatedDataLocally invokes onCommit after commit and before post-commit work', async () => {
+    const { core, metadata } = usageFixture();
+    const events: string[] = [];
+    let pendingDuringCommit = -1;
+    transactionExecute.mockImplementationOnce(async query => {
+      events.push('execute');
+      const compiled = new PgDialect().sqlToQuery(query as SQL);
+      return {
+        rows: [
+          {
+            usage_id: compiled.params[0],
+            usage_created_at: '2026-08-05 10:11:12.945+00',
+            new_microdollars_used: '1334',
+            kilo_pass_threshold: null,
+            auto_top_up_user: null,
+            is_first_usage: false,
+          },
+        ],
+      };
+    });
+    outbox.enqueueBouncerUsageEvent.mockImplementationOnce(async () => {
+      events.push('enqueue');
+    });
+    const lifecycle = requestLifetime();
+    const onCommit = jest.fn(() => {
+      events.push('onCommit');
+      pendingDuringCommit = lifecycle.pending.length;
+    });
+
+    const outcome = await lifecycle.run(() =>
+      saveUsageRelatedDataLocally(
+        core,
+        metadata,
+        0,
+        null,
+        bouncerEvent,
+        { entrypoint: 'writer_endpoint', writer_caller: 'queue' },
+        { onCommit }
+      )
+    );
+
+    expect(outcome).toMatchObject({ usageId: core.id, wasRedelivery: false });
+    expect(events).toEqual(['execute', 'enqueue', 'onCommit']);
+    expect(pendingDuringCommit).toBe(0);
+    expect(lifecycle.pending).toHaveLength(1);
+    expect(onCommit).toHaveBeenCalledTimes(1);
+
+    lifecycle.close();
+    await lifecycle.drain();
+    expect(bouncer.deliverBouncerUsageEventNow).toHaveBeenCalledTimes(1);
+    expect(lifecycle.errors).toEqual([]);
+  });
+
+  test('does not invoke onCommit for a redelivery or a failed write', async () => {
+    const { core, metadata } = usageFixture();
+    const onCommit = jest.fn();
+    const duplicate = Object.assign(new Error('synthetic duplicate'), {
+      code: '23505',
+      table: 'microdollar_usage',
+    });
+    transactionExecute.mockRejectedValue(duplicate);
+    db.select.mockReturnValueOnce({
+      from: () => ({ where: () => ({ limit: async () => [{ id: core.id }] }) }),
+    });
+
+    const redelivered = await insertUsageRecord(core, metadata, bouncerEvent, 0, { onCommit });
+    expect(redelivered).toMatchObject({ usageId: core.id, wasRedelivery: true });
+    expect(onCommit).not.toHaveBeenCalled();
+
+    const unavailable = Object.assign(new Error('synthetic unavailable'), { code: '57P01' });
+    transactionExecute.mockRejectedValue(unavailable);
+    const failed = await insertUsageRecord(core, metadata, bouncerEvent, 0, { onCommit });
+    expect(failed).toBeNull();
+    expect(onCommit).not.toHaveBeenCalled();
+  });
+
+  test('isolates a throwing onCommit callback and still runs post-commit work', async () => {
+    const { core, metadata } = usageFixture();
+    const lifecycle = requestLifetime();
+    const onCommit = jest.fn(() => {
+      throw new Error('synthetic onCommit failure');
+    });
+
+    const outcome = await lifecycle.run(() =>
+      insertUsageRecord(core, metadata, bouncerEvent, 0, { onCommit })
+    );
+
+    expect(outcome).toMatchObject({ usageId: core.id, wasRedelivery: false });
+    expect(onCommit).toHaveBeenCalledTimes(1);
+    expect(error).toHaveBeenCalledWith('post-commit onCommit callback failed', {
+      databaseErrorCode: null,
+    });
+    expect(sentry.captureException).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'post-commit onCommit callback failed' }),
+      expect.objectContaining({
+        tags: { source: 'postCommitOnCommit' },
+        extra: { usageId: core.id, databaseErrorCode: null },
+      })
+    );
+    expect(lifecycle.pending).toHaveLength(1);
+
+    lifecycle.close();
+    await lifecycle.drain();
+    expect(bouncer.deliverBouncerUsageEventNow).toHaveBeenCalledTimes(1);
+    expect(lifecycle.errors).toEqual([]);
+  });
 });
 
 describe('prompt ordinary Bouncer reports for the selected queue transport', () => {

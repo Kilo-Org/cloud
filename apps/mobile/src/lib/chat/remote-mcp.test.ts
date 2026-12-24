@@ -13,6 +13,7 @@ import {
   emitServers,
   ensureRemoteMcp,
   FakeRemoteMcpError,
+  flush,
   forgetRemoteMcp,
   oauthProvider,
   remoteMcpState,
@@ -353,6 +354,24 @@ describe('the discovered state', () => {
     expect(remoteServerToolNames()).toEqual(['mcp_alpha_read']);
   });
 
+  it('does not publish a discovery whose account moved on while it was out', async () => {
+    const alpha = server({ id: 'alpha' });
+    world.servers = [alpha];
+    const gate = Promise.withResolvers<undefined>();
+    discovery.answer = () => whenReleased(gate.promise, [tool('mcp_alpha_read')]);
+
+    const running = ensureRemoteMcp(place);
+    await flush();
+    world.epoch += 1;
+    gate.resolve(undefined);
+    await running;
+
+    expect(remoteMcpState()).toEqual([
+      stateOf(alpha, { status: 'idle', toolCount: 0, retryable: false }),
+    ]);
+    expect(remoteServerTools()).toEqual([]);
+  });
+
   it('forgetRemoteMcp empties the state', async () => {
     const alpha = server({ id: 'alpha' });
     world.servers = [alpha];
@@ -394,6 +413,7 @@ describe('a retained call after its server moves on', () => {
       }
       const refusal = await Effect.runPromise(Effect.flip(retained.run(call)));
       expect(refusal).toBeInstanceOf(ToolFailure);
+      expect(refusal.cause).toBe('The remote server refused this session’s credential.');
 
       const readToken = deps.token;
       if (readToken === undefined) {
@@ -431,6 +451,7 @@ describe('a retained call after its server moves on', () => {
 
       const refusal = await Effect.runPromise(Effect.flip(retained.run(call)));
       expect(refusal).toBeInstanceOf(ToolFailure);
+      expect(refusal.cause).toBe('The remote server refused this session’s credential.');
 
       const readToken = deps.token;
       if (readToken === undefined) {

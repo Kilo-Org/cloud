@@ -71,6 +71,7 @@ vi.mock('@kilocode/harness-sdk/plugins/remote-mcp', () => ({
   },
   clearRemoteMcpSessions: vi.fn(),
   invalidateRemoteMcpSessions: vi.fn(),
+  explain: () => 'The remote server is not available.',
   remoteMcpTools: () => Effect.succeed([tool]),
 }));
 

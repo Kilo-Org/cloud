@@ -2,6 +2,7 @@
 import { Effect } from 'effect';
 import { type Tool, ToolFailure } from '@kilocode/harness-sdk';
 import {
+  explain,
   type RemoteMcpApp,
   type RemoteMcpAppContext,
   type RemoteMcpClientDeps,
@@ -196,16 +197,20 @@ function guardTool(
     run: call =>
       isServerActive(server, attempt)
         ? offered.run(call)
-        : Effect.fail(new ToolFailure({ cause: inactiveError(server) })),
+        : Effect.fail(new ToolFailure({ cause: explain(inactiveError(server)) })),
   };
 }
 
 /** What a failed discovery or call leaves: an OAuth server that refused needs a person. */
-function failureOf(server: StoredRemoteMcpServer, error: RemoteMcpError): RemoteMcpDiscovery {
+function failureOf(
+  server: StoredRemoteMcpServer,
+  error: RemoteMcpError,
+  attempt: DiscoveryAttempt
+): RemoteMcpDiscovery {
   const nothing = { tools: [], views: new Map<string, RemoteMcpToolView>(), serverTools: [] };
   return server.auth.type === 'oauth' && error.kind === 'unauthorized'
-    ? { ...nothing, failed: true, signIn: true }
-    : { ...nothing, failed: true };
+    ? { ...nothing, failed: true, signIn: true, attempt }
+    : { ...nothing, failed: true, attempt };
 }
 
 /**
@@ -225,7 +230,7 @@ function lostConnection(
     if (!isServerActive(server, attempt)) {
       return;
     }
-    discovered.set(server.id, failureOf(server, error));
+    discovered.set(server.id, failureOf(server, error, attempt));
     publish();
   };
 }
@@ -257,14 +262,19 @@ async function discover(
     return;
   }
   attempts.delete(server.id);
+  if (!isServerActive(server, attempt)) {
+    publish();
+    return;
+  }
   discovered.set(
     server.id,
     outcome.ok
       ? discoveryOf(
           server.id,
-          outcome.tools.map(offered => guardTool(server, attempt, offered))
+          outcome.tools.map(offered => guardTool(server, attempt, offered)),
+          attempt
         )
-      : failureOf(server, outcome.error)
+      : failureOf(server, outcome.error, attempt)
   );
   publish();
 }
@@ -315,12 +325,19 @@ function reusable(found: RemoteMcpDiscovery | undefined): boolean {
  * connected to: the row offers a Retry, and the next open asks them again.
  */
 function failOffline(servers: readonly StoredRemoteMcpServer[]): readonly RemoteMcpServerState[] {
+  const epoch = currentAuthEpoch();
   for (const server of servers) {
     discovered.set(server.id, {
       tools: [],
       views: new Map(),
       serverTools: [],
       failed: true,
+      attempt: {
+        generation,
+        epoch,
+        config: configOf(server),
+        revision: revisionOf(server.id) ?? 0,
+      },
     });
   }
   publish();
@@ -463,18 +480,8 @@ function viewSourceOf(view: RemoteMcpToolView): RemoteMcpViewSource | undefined 
   if (server === undefined || found === undefined || found.failed === true) {
     return undefined;
   }
-  const config = configOf(server);
-  const revision = revisionOf(server.id);
-  if (revision === undefined || observedConfigs.get(server.id) !== config) {
-    return undefined;
-  }
-  const attempt: DiscoveryAttempt = {
-    generation,
-    epoch: currentAuthEpoch(),
-    config,
-    revision,
-  };
-  if (!isServerActive(server, attempt)) {
+  const attempt = found.attempt;
+  if (attempt === undefined || !isServerActive(server, attempt)) {
     return undefined;
   }
   const deps = depsFor(server, AUTOMATIC_TIMEOUT_MS, attempt);

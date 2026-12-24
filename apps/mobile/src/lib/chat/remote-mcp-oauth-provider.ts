@@ -68,8 +68,9 @@ export function remoteMcpOAuthProvider(
   const epoch = currentAuthEpoch();
   let code: string | undefined = undefined;
   let turnedBack = false;
+  const active = () => isActive === undefined || isActive();
   const ensureActive = () => {
-    if (isActive === undefined || isActive()) {
+    if (active()) {
       return;
     }
     throw new RemoteMcpError({
@@ -85,7 +86,7 @@ export function remoteMcpOAuthProvider(
   let registered: RemoteMcpOAuthState['client'] = undefined;
   const save = async (patch: OAuthPatch) => {
     ensureActive();
-    await writeRemoteMcpOAuth({ id: server.id, url: server.url, epoch }, patch);
+    await writeRemoteMcpOAuth({ id: server.id, url: server.url, epoch, isActive: active }, patch);
     ensureActive();
   };
   return {

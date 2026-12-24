@@ -57,7 +57,13 @@ vi.mock('@/lib/hooks/use-offline-banner-state', () => ({
 }));
 
 /** The provider an OAuth server is discovered with; its storage is its own module's. */
-const { oauthProvider } = vi.hoisted(() => ({ oauthProvider: { redirectUrl: 'kiloapp:///x' } }));
+const { oauthProvider, explain } = vi.hoisted(() => ({
+  oauthProvider: { redirectUrl: 'kiloapp:///x' },
+  explain: (error: { readonly kind: string }) =>
+    error.kind === 'unauthorized'
+      ? 'The remote server refused this session’s credential.'
+      : 'The remote server could not be reached.',
+}));
 export { oauthProvider };
 vi.mock('./remote-mcp-oauth-provider', () => ({ remoteMcpOAuthProvider: () => oauthProvider }));
 
@@ -87,6 +93,7 @@ export { FakeRemoteMcpError };
 
 vi.mock('@kilocode/harness-sdk/plugins/remote-mcp', () => ({
   RemoteMcpError: FakeRemoteMcpError,
+  explain,
   remoteMcpTools: (target: RemoteMcpServer, deps: RemoteMcpClientDeps) => {
     world.calls.push({ server: target, deps });
     return discovery.answer(target);

@@ -1,6 +1,7 @@
 import { type Tool } from '@kilocode/harness-sdk';
 import { type RemoteMcpOfferedTool } from '@kilocode/harness-sdk/plugins/remote-mcp';
 
+import { type DiscoveryAttempt } from './remote-mcp-cache';
 import { type StoredRemoteMcpServer } from './remote-mcp-store';
 
 /**
@@ -22,6 +23,8 @@ export type RemoteMcpDiscovery = {
   /** True when the discovery did not reach the server, so none of its tools are offered. */
   readonly failed?: boolean;
   readonly signIn?: boolean;
+  /** The discovery that produced this answer, which a retained view is checked against. */
+  readonly attempt?: DiscoveryAttempt;
 };
 
 /**
@@ -164,7 +167,8 @@ export function remoteServerToolsFor(
  */
 export function discoveryOf(
   serverId: string,
-  tools: readonly RemoteMcpOfferedTool[]
+  tools: readonly RemoteMcpOfferedTool[],
+  attempt?: DiscoveryAttempt
 ): RemoteMcpDiscovery {
   const views = new Map<string, RemoteMcpToolView>();
   for (const tool of tools) {
@@ -177,7 +181,12 @@ export function discoveryOf(
       });
     }
   }
-  return { tools, views, serverTools: tools.map(tool => tool.serverToolName) };
+  return {
+    tools,
+    views,
+    serverTools: tools.map(tool => tool.serverToolName),
+    ...(attempt === undefined ? {} : { attempt }),
+  };
 }
 
 /**

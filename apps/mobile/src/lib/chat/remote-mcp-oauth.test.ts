@@ -209,6 +209,21 @@ describe('the provider of a server that is no longer active', () => {
     expect(authorize).not.toHaveBeenCalled();
   });
 
+  it('fences a store write to the server that started it', async () => {
+    let active = true;
+    writeRemoteMcpOAuth.mockImplementation((owner, _patch) => {
+      active = false;
+      const check = (owner as { readonly isActive?: () => boolean }).isActive;
+      expect(check?.()).toBe(false);
+      return Promise.resolve();
+    });
+    const provider = remoteMcpOAuthProvider(SERVER, undefined, () => active);
+
+    await expect(
+      provider.saveTokens({ access_token: 'a', token_type: 'Bearer' })
+    ).rejects.toBeInstanceOf(RemoteMcpError);
+  });
+
   it('refuses a token read that became inactive while the store was answering', async () => {
     let active = true;
     readRemoteMcpOAuth.mockImplementation(() => {

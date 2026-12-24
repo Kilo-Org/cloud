@@ -86,16 +86,22 @@ export async function readRemoteMcpOAuth(
 
 /**
  * Merges fields into this server's state. State saved for another URL is
- * replaced. The epoch check, the read and the write run in one synchronous
- * step after the disk read, so neither a concurrent write nor a sign-out can
- * land between them.
+ * replaced. The epoch and activity checks, the read and the write run in one
+ * synchronous step after the disk read, so neither a concurrent write nor a
+ * sign-out can land between them, and a server that moved on while the read
+ * was pending receives nothing.
  */
 export async function writeRemoteMcpOAuth(
-  owner: { readonly id: string; readonly url: string; readonly epoch: number },
+  owner: {
+    readonly id: string;
+    readonly url: string;
+    readonly epoch: number;
+    readonly isActive?: () => boolean;
+  },
   patch: Omit<Partial<RemoteMcpOAuthState>, 'url'>
 ): Promise<void> {
   await store.whenLoaded();
-  if (!isCurrentAuthEpoch(owner.epoch)) {
+  if (!isCurrentAuthEpoch(owner.epoch) || owner.isActive?.() === false) {
     return;
   }
   const { id, url } = owner;

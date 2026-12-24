@@ -21,6 +21,7 @@ import { type StoredRemoteMcpServer } from './remote-mcp-store';
 
 const world = vi.hoisted(() => ({
   servers: [] as StoredRemoteMcpServer[],
+  epoch: 0,
   calls: [] as { readonly server: RemoteMcpServer; readonly deps: RemoteMcpClientDeps }[],
   clients: [] as { readonly server: RemoteMcpServer; readonly deps: RemoteMcpClientDeps }[],
   apps: [] as {
@@ -47,7 +48,7 @@ vi.mock('./remote-mcp-store', () => ({
   },
 }));
 
-vi.mock('@/lib/auth/auth-epoch', () => ({ currentAuthEpoch: () => 0 }));
+vi.mock('@/lib/auth/auth-epoch', () => ({ currentAuthEpoch: () => world.epoch }));
 vi.mock('@/lib/hooks/use-offline-banner-state', () => ({
   getCommittedConnectivityStatus: () => 'online',
   connectionRefusesWrites: () => false,
@@ -77,6 +78,10 @@ vi.mock('@kilocode/harness-sdk/plugins/remote-mcp', () => ({
       this.kind = fields.kind;
     }
   },
+  explain: (error: { readonly kind: string }) =>
+    error.kind === 'unauthorized'
+      ? 'The remote server refused this session’s credential.'
+      : 'The remote server could not be reached.',
   remoteMcpTools: (held: RemoteMcpServer, deps: RemoteMcpClientDeps) => {
     world.calls.push({ server: held, deps });
     return answers.tools(held);
@@ -137,6 +142,7 @@ function answering(text: string, meta: Readonly<Record<string, unknown>> | undef
 
 beforeEach(() => {
   world.servers = [];
+  world.epoch = 0;
   world.calls.length = 0;
   world.clients.length = 0;
   world.apps.length = 0;
@@ -275,6 +281,14 @@ describe('the document a view is drawn from', () => {
     for (const listener of world.listeners) {
       listener();
     }
+
+    expect(openRemoteMcpApp(view, {})).toBeUndefined();
+    expect(await readRemoteMcpView(view)).toEqual({ kind: 'unavailable' });
+  });
+
+  it('is unavailable once the account moved on before teardown', async () => {
+    const view = await discoveredWithChart();
+    world.epoch += 1;
 
     expect(openRemoteMcpApp(view, {})).toBeUndefined();
     expect(await readRemoteMcpView(view)).toEqual({ kind: 'unavailable' });

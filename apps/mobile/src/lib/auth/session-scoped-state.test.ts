@@ -86,6 +86,10 @@ vi.mock('@/lib/ssh/native', () => ({
   nativeErrorCode: () => null,
 }));
 
+// The transfer module imports safe cache naming, which reaches the
+// expo-sharing native module; this suite only exercises transfer retry metadata.
+vi.mock('@/lib/share-remote-file', () => ({ getSafeCacheFilename: () => 'file' }));
+
 vi.mock('@/lib/native-system-search', () => nativeSearchMock);
 
 // The staged share deliveries are the account-bound store this clear owns; its
@@ -143,11 +147,13 @@ import { setCreatedKeyId, takeCreatedKeyId } from '@/lib/ssh/created-key';
 import { livePreviewUris } from '@/lib/ssh/files/cache-cleanup';
 import {
   clearAllTransfers,
+  calls,
   jobs,
   publishTransfers,
   transfers,
   transfersSnapshot,
 } from '@/lib/ssh/files/transfers-state';
+import { retryTransfer } from '@/lib/ssh/files/transfers';
 import {
   adoptForwards,
   clearAllSessionForwards,
@@ -1058,6 +1064,38 @@ describe('clearSessionScopedState', () => {
     void clearSessionScopedState();
 
     expect(mergeOperationKeyMock.clearMergeOperationKeys).toHaveBeenCalled();
+  });
+
+  it('clears failed SFTP transfer retry metadata synchronously at sign-out', async () => {
+    transfers.set('transfer-failed', {
+      id: 'transfer-failed',
+      sessionId: 'ssh-app-1',
+      kind: 'upload',
+      name: 'file',
+      remotePath: '/tmp/file',
+      bytes: 0,
+      total: null,
+      status: 'failed',
+      code: null,
+    });
+    calls.set('transfer-failed', {
+      sessionId: 'ssh-app-1',
+      kind: 'upload',
+      name: 'file',
+      remotePath: '/tmp/file',
+      sftpId: 'sftp-old',
+      localUri: 'file://upload',
+    });
+    publishTransfers();
+
+    void clearSessionScopedState();
+
+    expect(transfersSnapshot()).toEqual([]);
+    retryTransfer('transfer-failed', 'sftp-new');
+    retryTransfer('transfer-failed');
+    await Promise.resolve();
+    expect(sshNativeMock.upload).not.toHaveBeenCalled();
+    expect(transfersSnapshot()).toEqual([]);
   });
 
   it('disconnects active native SSH sessions and clears all JS SSH session state', async () => {

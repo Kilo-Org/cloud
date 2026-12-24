@@ -5,14 +5,37 @@ import { type StoredRemoteMcpServer } from './remote-mcp-store';
  * say which of them a change to the stored list has made stale.
  */
 
-/** The discovery running for one server, and the config and generation it is for. */
-export type DiscoveryAttempt = { readonly generation: number; readonly config: string };
+/** The discovery running for one server, and the config, generation and revision it is for. */
+export type DiscoveryAttempt = {
+  readonly generation: number;
+  readonly config: string;
+  readonly revision: number;
+};
 
 /** The config each server's answer and attempt were made for, keyed by id. */
 export const observedConfigs = new Map<string, string>();
 
 /** The discoveries running now, which is what `connecting` means for a server. */
 export const attempts = new Map<string, DiscoveryAttempt>();
+
+/**
+ * A revision per server id, bumped whenever that id's stored config changes or
+ * the id is removed. A config that returns to an earlier value — a disable then
+ * re-enable, or a delete then re-add — still gets a new revision, so work
+ * started under the earlier value can tell it was superseded.
+ */
+const revisions = new Map<string, number>();
+let nextRevision = 0;
+
+function bumpRevision(id: string): void {
+  nextRevision += 1;
+  revisions.set(id, nextRevision);
+}
+
+/** The revision this server id is currently on. */
+export function revisionOf(id: string): number {
+  return revisions.get(id) ?? 0;
+}
 
 /**
  * What one server's answer is valid for: its endpoint, its auth type and whether
@@ -40,6 +63,7 @@ export function reconcile(servers: readonly StoredRemoteMcpServer[]): readonly s
     if (observedConfigs.get(server.id) !== config) {
       attempts.delete(server.id);
       observedConfigs.set(server.id, config);
+      bumpRevision(server.id);
       stale.push(server.id);
     }
   }
@@ -47,14 +71,40 @@ export function reconcile(servers: readonly StoredRemoteMcpServer[]): readonly s
     if (!stored.has(id)) {
       attempts.delete(id);
       observedConfigs.delete(id);
+      bumpRevision(id);
       stale.push(id);
     }
   }
   return stale;
 }
 
+/** Builds a discovery attempt token for a server in the given generation. */
+export function attemptFor(server: StoredRemoteMcpServer, generation: number): DiscoveryAttempt {
+  return { generation, config: configOf(server), revision: revisionOf(server.id) };
+}
+
+/** Whether work started for this server and attempt may still reach it. */
+export function isActiveAttempt(
+  server: StoredRemoteMcpServer,
+  attempt: DiscoveryAttempt,
+  live: { readonly generation: number; readonly servers: readonly StoredRemoteMcpServer[] }
+): boolean {
+  return (
+    attempt.generation === live.generation &&
+    attempt.revision === revisionOf(server.id) &&
+    configOf(server) === attempt.config &&
+    observedConfigs.get(server.id) === attempt.config &&
+    live.servers.some(
+      entry => entry.id === server.id && entry.enabled && configOf(entry) === attempt.config
+    )
+  );
+}
+
 /** Drops every recorded config and attempt, as a sign-out or a changed account does. */
 export function forgetCache(): void {
   observedConfigs.clear();
   attempts.clear();
+  for (const id of revisions.keys()) {
+    bumpRevision(id);
+  }
 }

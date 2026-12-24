@@ -3,14 +3,15 @@ import {
   type RemoteMcpSignInProvider,
 } from '@kilocode/harness-sdk/plugins/remote-mcp';
 
-import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 
 import {
   readRemoteMcpOAuth,
   type RemoteMcpOAuthState,
   writeRemoteMcpOAuth,
 } from './remote-mcp-oauth-store';
-import { type StoredRemoteMcpServer } from './remote-mcp-store';
+import { listRemoteMcpServers, type StoredRemoteMcpServer } from './remote-mcp-store';
+import { sameRemoteMcpEndpoint } from './remote-mcp-url';
 
 /**
  * The MCP SDK's OAuth provider for one server, kept on the secure store.
@@ -64,6 +65,15 @@ export function remoteMcpOAuthProvider(
   signIn?: RemoteMcpSignIn
 ): RemoteMcpOAuthProvider {
   const epoch = currentAuthEpoch();
+  const stillActive = (): boolean =>
+    isCurrentAuthEpoch(epoch) &&
+    listRemoteMcpServers().some(
+      entry =>
+        entry.id === server.id &&
+        entry.enabled &&
+        sameRemoteMcpEndpoint(entry.url, server.url) &&
+        entry.auth.type === 'oauth'
+    );
   let code: string | undefined = undefined;
   let turnedBack = false;
   /* A sign-in registers its own client (RFC 7591) rather than reusing the
@@ -82,18 +92,30 @@ export function remoteMcpOAuthProvider(
       if (signIn !== undefined) {
         return registered;
       }
+      if (!stillActive()) {
+        return undefined;
+      }
       const stored = await readRemoteMcpOAuth(server.id, server.url);
       return stored?.client;
     },
     saveClientInformation: async client => {
       registered = client;
+      if (signIn === undefined && !stillActive()) {
+        return;
+      }
       await save({ client });
     },
     tokens: async () => {
+      if (signIn === undefined && !stillActive()) {
+        return undefined;
+      }
       const stored = await readRemoteMcpOAuth(server.id, server.url);
       return stored?.tokens;
     },
     saveTokens: async tokens => {
+      if (signIn === undefined && !stillActive()) {
+        return;
+      }
       await save({ tokens });
     },
     saveCodeVerifier: async verifier => {
@@ -102,6 +124,9 @@ export function remoteMcpOAuthProvider(
       }
     },
     codeVerifier: async () => {
+      if (signIn === undefined && !stillActive()) {
+        throw new Error('No PKCE verifier is saved for this server.');
+      }
       const stored = await readRemoteMcpOAuth(server.id, server.url);
       if (stored?.verifier === undefined) {
         throw new Error('No PKCE verifier is saved for this server.');
@@ -109,6 +134,9 @@ export function remoteMcpOAuthProvider(
       return stored.verifier;
     },
     invalidateCredentials: async scope => {
+      if (signIn === undefined && !stillActive()) {
+        return;
+      }
       await save(CLEARED[scope]);
     },
     redirectToAuthorization: async url => {

@@ -27,6 +27,7 @@ const world = vi.hoisted(() => ({
     readonly server: RemoteMcpServer;
     readonly deps: RemoteMcpClientDeps;
     readonly options: { readonly tools: readonly string[] };
+    readonly app: { readonly marker: string; readonly close: ReturnType<typeof vi.fn> };
   }[],
   listeners: [] as (() => void)[],
   /** Never resolves: these tests answer the stored list as already read. */
@@ -90,8 +91,9 @@ vi.mock('@kilocode/harness-sdk/plugins/remote-mcp', () => ({
     deps: RemoteMcpClientDeps,
     options: { tools: readonly string[] }
   ) => {
-    world.apps.push({ server: held, deps, options });
-    return { marker: 'the bridge' };
+    const app = { marker: 'the bridge', close: vi.fn(() => Promise.resolve()) };
+    world.apps.push({ server: held, deps, options, app });
+    return app;
   },
 }));
 
@@ -111,16 +113,26 @@ const betaChart = viewTool('mcp_alpha_chart', 'chart', 'ui://beta/chart.html');
 const chartFrom = (held: RemoteMcpServer) =>
   Effect.succeed([held.id === 'alpha' ? chart : betaChart]);
 
-/** One enabled server whose tool carries the chart view. */
-async function discoveredWithChart() {
-  world.servers = [server({ id: 'alpha' })];
-  answers.tools = () => Effect.succeed([chart]);
-  await ensureRemoteMcp(place);
+function emitServers() {
+  for (const listener of world.listeners) {
+    listener();
+  }
+}
+
+function requireChartView() {
   const view = remoteServerView('mcp_alpha_chart');
   if (view === undefined) {
     throw new Error('the tool carries no view');
   }
   return view;
+}
+
+/** One enabled server whose tool carries the chart view. */
+async function discoveredWithChart() {
+  world.servers = [server({ id: 'alpha' })];
+  answers.tools = () => Effect.succeed([chart]);
+  await ensureRemoteMcp(place);
+  return requireChartView();
 }
 
 /** The document the resource answers with. */
@@ -266,7 +278,7 @@ describe('the bridge a view calls back through', () => {
   it('is opened with the names the server calls its tools by', async () => {
     const view = await discoveredWithChart();
 
-    expect(openRemoteMcpApp(view, {})).toEqual({ marker: 'the bridge' });
+    expect(openRemoteMcpApp(view, {})).toMatchObject({ marker: 'the bridge' });
     expect(world.apps[0]?.options.tools).toEqual(['chart']);
     expect(world.apps[0]?.deps.onCallFailure).toBeDefined();
   });
@@ -276,6 +288,52 @@ describe('the bridge a view calls back through', () => {
     world.servers = [];
 
     expect(openRemoteMcpApp(view, {})).toBeUndefined();
+  });
+
+  it('closes its bridges once the server is disabled, edited, or deleted', async () => {
+    const alpha = server({ id: 'alpha' });
+    const view = await discoveredWithChart();
+    openRemoteMcpApp(view, {});
+    expect(world.apps[0]?.app.close).not.toHaveBeenCalled();
+
+    world.servers = [{ ...alpha, enabled: false }];
+    emitServers();
+    expect(world.apps[0]?.app.close).toHaveBeenCalledTimes(1);
+
+    world.servers = [{ ...alpha, url: 'https://moved.example/mcp' }];
+    await ensureRemoteMcp(place, { retry: true });
+    openRemoteMcpApp(requireChartView(), {});
+    world.servers = [{ ...alpha, url: 'https://other.example/mcp' }];
+    emitServers();
+    expect(world.apps[1]?.app.close).toHaveBeenCalledTimes(1);
+
+    await ensureRemoteMcp(place, { retry: true });
+    openRemoteMcpApp(requireChartView(), {});
+    world.servers = [];
+    emitServers();
+    expect(world.apps[2]?.app.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes its bridges on forgetRemoteMcp, scope change, and untracks caller close', async () => {
+    const opened = openRemoteMcpApp(await discoveredWithChart(), {});
+    await opened?.close();
+    expect(world.apps[0]?.app.close).toHaveBeenCalledTimes(1);
+
+    forgetRemoteMcp();
+    expect(world.apps[0]?.app.close).toHaveBeenCalledTimes(1);
+
+    await ensureRemoteMcp(place);
+    openRemoteMcpApp(requireChartView(), {});
+    forgetRemoteMcp();
+    expect(world.apps[1]?.app.close).toHaveBeenCalledTimes(1);
+
+    await ensureRemoteMcp(place);
+    openRemoteMcpApp(requireChartView(), {});
+    await ensureRemoteMcp({
+      chatScope: 'org-1:team',
+      org: { kind: 'organization' as const, id: 'org-1' },
+    });
+    expect(world.apps[2]?.app.close).toHaveBeenCalledTimes(1);
   });
 });
 

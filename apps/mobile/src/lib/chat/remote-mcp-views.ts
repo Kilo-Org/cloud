@@ -23,6 +23,16 @@ import { type RemoteMcpToolView } from './remote-mcp-state';
  * stored list and never mints a credential.
  */
 
+/**
+ * A view's document is read while the row that draws it is on screen, so it is
+ * bounded like a discovery rather than like a tool call: a server that does not
+ * answer leaves the row with its Retry, not a minute of waiting.
+ */
+const VIEW_READ_TIMEOUT_MS = 15_000;
+
+/** The bridges a screen has opened, keyed by the server they call back to. */
+const openApps = new Map<string, Set<RemoteMcpApp>>();
+
 export type RemoteMcpViewSource = {
   readonly server: RemoteMcpServer;
   readonly deps: RemoteMcpClientDeps;
@@ -52,11 +62,18 @@ export type RemoteMcpViewDocument =
  */
 export async function readViewDocument(
   source: RemoteMcpViewSource,
-  view: RemoteMcpToolView
+  view: RemoteMcpToolView,
+  signal?: AbortSignal
 ): Promise<RemoteMcpViewDocument> {
+  const deps: RemoteMcpClientDeps = {
+    ...source.deps,
+    timeoutMs: VIEW_READ_TIMEOUT_MS,
+    signal,
+  };
+  delete deps.onCallFailure;
   try {
     const read = await Effect.runPromise(
-      remoteMcpClient(source.server, source.deps)
+      remoteMcpClient(source.server, deps)
         .resource(view.resourceUri)
         .pipe(
           Effect.match({
@@ -85,10 +102,60 @@ export async function readViewDocument(
   }
 }
 
+async function closeQuietly(app: RemoteMcpApp): Promise<void> {
+  try {
+    await app.close();
+  } catch {
+    // The bridge is already untracked; a close failure must not block the rest.
+  }
+}
+
+/** Closes every bridge a server still has open, once it may no longer call back. */
+export function closeViewBridges(id: string): void {
+  const apps = openApps.get(id);
+  if (apps === undefined) {
+    return;
+  }
+  openApps.delete(id);
+  for (const app of apps) {
+    void closeQuietly(app);
+  }
+}
+
+/** Closes every open bridge, as a sign-out or a changed account does. */
+export function closeAllViewBridges(): void {
+  for (const id of openApps.keys()) {
+    closeViewBridges(id);
+  }
+}
+
 /** The bridge for one view, over the client a model's calls use. */
 export function openViewBridge(
   source: RemoteMcpViewSource,
   options: { readonly context?: RemoteMcpAppContext; readonly openLink?: (uri: string) => void }
 ): RemoteMcpApp {
-  return remoteMcpApp(source.server, source.deps, { tools: source.tools, ...options });
+  const opened = remoteMcpApp(source.server, source.deps, { tools: source.tools, ...options });
+  const close = opened.close.bind(opened);
+  let tracked = true;
+  const app: RemoteMcpApp = {
+    ...opened,
+    close: async () => {
+      if (tracked) {
+        tracked = false;
+        const apps = openApps.get(source.server.id);
+        apps?.delete(app);
+        if (apps?.size === 0) {
+          openApps.delete(source.server.id);
+        }
+      }
+      await close();
+    },
+  };
+  let apps = openApps.get(source.server.id);
+  if (apps === undefined) {
+    apps = new Set();
+    openApps.set(source.server.id, apps);
+  }
+  apps.add(app);
+  return app;
 }

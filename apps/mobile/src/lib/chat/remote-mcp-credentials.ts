@@ -5,6 +5,8 @@ import {
   type RemoteMcpServer,
 } from '@kilocode/harness-sdk/plugins/remote-mcp';
 
+import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+
 import { remoteMcpOAuthProvider } from './remote-mcp-oauth-provider';
 import { listRemoteMcpServers, type StoredRemoteMcpServer } from './remote-mcp-store';
 import { sameRemoteMcpEndpoint } from './remote-mcp-url';
@@ -32,17 +34,29 @@ export function serverValue(server: StoredRemoteMcpServer): RemoteMcpServer {
  * and so is one whose saved endpoint no longer matches the endpoint this
  * discovery was started for.
  */
-function tokenOf(serverId: string, url: string): Effect.Effect<string, RemoteMcpError> {
-  const stored = listRemoteMcpServers().find(
-    entry => entry.id === serverId && sameRemoteMcpEndpoint(entry.url, url)
-  );
-  const token = stored?.auth.type === 'bearer' ? stored.auth.token : undefined;
-  if (token === undefined) {
-    return Effect.fail(
-      new RemoteMcpError({ serverId, kind: 'unauthorized', cause: 'the stored token is gone' })
-    );
-  }
-  return Effect.succeed(token);
+function tokenOf(
+  serverId: string,
+  url: string,
+  epoch: number
+): Effect.Effect<string, RemoteMcpError> {
+  return Effect.suspend(() => {
+    const stored = isCurrentAuthEpoch(epoch)
+      ? listRemoteMcpServers().find(
+          entry =>
+            entry.id === serverId &&
+            entry.enabled &&
+            sameRemoteMcpEndpoint(entry.url, url) &&
+            entry.auth.type === 'bearer'
+        )
+      : undefined;
+    const token = stored?.auth.type === 'bearer' ? stored.auth.token : undefined;
+    if (token === undefined) {
+      return Effect.fail(
+        new RemoteMcpError({ serverId, kind: 'unauthorized', cause: 'the stored token is gone' })
+      );
+    }
+    return Effect.succeed(token);
+  });
 }
 
 export function credentialDeps(
@@ -54,7 +68,8 @@ export function credentialDeps(
   if (server.auth.type === 'bearer') {
     const { id } = server;
     const { url } = server;
-    return { token: () => tokenOf(id, url) };
+    const epoch = currentAuthEpoch();
+    return { token: () => tokenOf(id, url, epoch) };
   }
   return {};
 }

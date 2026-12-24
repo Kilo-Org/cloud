@@ -1,6 +1,8 @@
 import { Effect } from 'effect';
 import { beforeEach, describe, expect, it } from 'vitest';
 
+import { RemoteMcpError } from '@kilocode/harness-sdk/plugins/remote-mcp';
+
 import { mcpCallResultOf } from './remote-mcp-call-results';
 import { place, server, stateOf, tool } from './remote-mcp.test-helpers';
 import {
@@ -202,5 +204,78 @@ describe('an account or place reset', () => {
 
     expect(world.calls).toHaveLength(2);
     expect(remoteServerToolNames()).toEqual(['mcp_alpha_read']);
+  });
+
+  it('reaches an active server and refuses calls from before a disable or delete cycle', async () => {
+    const alpha = server({ id: 'alpha' });
+    const originalFetch = globalThis.fetch;
+    let networkCalls = 0;
+    globalThis.fetch = (() => {
+      networkCalls += 1;
+      return Promise.resolve(new Response('{}'));
+    }) as typeof fetch;
+    try {
+      world.servers = [alpha];
+      await ensureRemoteMcp(place);
+      const firstDeps = world.calls[0]?.deps;
+      if (firstDeps === undefined) {
+        throw new Error('the server was not discovered');
+      }
+
+      await expect(firstDeps.fetch('https://alpha.example/mcp')).resolves.toBeInstanceOf(Response);
+      expect(networkCalls).toBe(1);
+
+      world.servers = [{ ...alpha, enabled: false }];
+      emitServers();
+      world.servers = [alpha];
+      emitServers();
+      await expect(firstDeps.fetch('https://alpha.example/mcp')).rejects.toThrow();
+      expect(networkCalls).toBe(1);
+
+      await ensureRemoteMcp(place);
+      const secondDeps = world.calls[1]?.deps;
+      if (secondDeps === undefined) {
+        throw new Error('the server was not rediscovered');
+      }
+
+      world.servers = [];
+      emitServers();
+      world.servers = [alpha];
+      emitServers();
+      await expect(secondDeps.fetch('https://alpha.example/mcp')).rejects.toThrow();
+      expect(networkCalls).toBe(1);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('does not publish a superseded call’s failure or keep its result', async () => {
+    const alpha = server({ id: 'alpha' });
+    world.servers = [alpha];
+    await ensureRemoteMcp(place);
+    const deps = world.calls[0]?.deps;
+    if (deps === undefined) {
+      throw new Error('the server was not discovered');
+    }
+
+    world.servers = [{ ...alpha, enabled: false }];
+    emitServers();
+    world.servers = [alpha];
+    emitServers();
+
+    deps.onCallFailure?.(
+      new RemoteMcpError({ serverId: 'alpha', kind: 'unreachable', cause: 'gone' })
+    );
+    deps.onCallResult?.({
+      tool: 'read',
+      callId: 'call_superseded',
+      content: [{ type: 'text' as const, text: 'stale answer' }],
+      structuredContent: undefined,
+    });
+
+    expect(remoteMcpState()).toEqual([
+      stateOf(alpha, { status: 'idle', toolCount: 0, retryable: false }),
+    ]);
+    expect(mcpCallResultOf('call_superseded')).toBeUndefined();
   });
 });

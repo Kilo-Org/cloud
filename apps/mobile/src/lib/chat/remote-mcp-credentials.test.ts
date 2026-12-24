@@ -11,9 +11,16 @@ import { type StoredRemoteMcpServer } from './remote-mcp-store';
  * without the device stores.
  */
 
-const world = vi.hoisted(() => ({ servers: [] as StoredRemoteMcpServer[] }));
+const world = vi.hoisted(() => ({
+  servers: [] as StoredRemoteMcpServer[],
+  epoch: 0,
+}));
 
 vi.mock('./remote-mcp-store', () => ({ listRemoteMcpServers: () => world.servers }));
+vi.mock('@/lib/auth/auth-epoch', () => ({
+  currentAuthEpoch: () => world.epoch,
+  isCurrentAuthEpoch: (epoch: number) => epoch === world.epoch,
+}));
 
 const { oauthProvider } = vi.hoisted(() => ({ oauthProvider: { redirectUrl: 'kiloapp:///x' } }));
 vi.mock('./remote-mcp-oauth-provider', () => ({ remoteMcpOAuthProvider: () => oauthProvider }));
@@ -42,6 +49,7 @@ function readToken(
 
 beforeEach(() => {
   world.servers = [];
+  world.epoch = 0;
 });
 
 describe('the credential one discovery carries', () => {
@@ -66,6 +74,44 @@ describe('the credential one discovery carries', () => {
     world.servers = [server({ auth: { type: 'bearer' } })];
 
     const error = await Effect.runPromise(Effect.flip(readToken()));
+
+    expect(error).toBeInstanceOf(RemoteMcpError);
+    expect(error.kind).toBe('unauthorized');
+  });
+
+  it('refuses the stored value once the server is disabled', async () => {
+    world.servers = [server({ enabled: false })];
+
+    const error = await Effect.runPromise(Effect.flip(readToken()));
+
+    expect(error).toBeInstanceOf(RemoteMcpError);
+    expect(error.kind).toBe('unauthorized');
+  });
+
+  it('refuses the stored value once the server is deleted', async () => {
+    world.servers = [];
+
+    const error = await Effect.runPromise(Effect.flip(readToken()));
+
+    expect(error).toBeInstanceOf(RemoteMcpError);
+    expect(error.kind).toBe('unauthorized');
+  });
+
+  it('refuses the stored value once the server no longer uses bearer auth', async () => {
+    world.servers = [server({ auth: { type: 'oauth' } })];
+
+    const error = await Effect.runPromise(Effect.flip(readToken()));
+
+    expect(error).toBeInstanceOf(RemoteMcpError);
+    expect(error.kind).toBe('unauthorized');
+  });
+
+  it('refuses the stored value once the auth epoch has moved on', async () => {
+    world.servers = [server()];
+    const read = readToken();
+    world.epoch += 1;
+
+    const error = await Effect.runPromise(Effect.flip(read));
 
     expect(error).toBeInstanceOf(RemoteMcpError);
     expect(error.kind).toBe('unauthorized');

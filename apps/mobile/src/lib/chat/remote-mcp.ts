@@ -15,11 +15,12 @@ import { withRemoteMcpFetchMarking } from '@/lib/telemetry/mcp-sse-probe';
 
 import { forgetCallResults, rememberCallResult } from './remote-mcp-call-results';
 import {
+  attemptFor,
   attempts,
   configOf,
   type DiscoveryAttempt,
   forgetCache,
-  observedConfigs,
+  isActiveAttempt,
   reconcile,
 } from './remote-mcp-cache';
 import { credentialDeps, serverValue } from './remote-mcp-credentials';
@@ -34,6 +35,8 @@ import {
   remoteServerViewsFor,
 } from './remote-mcp-state';
 import {
+  closeAllViewBridges,
+  closeViewBridges,
   openViewBridge,
   readViewDocument,
   type RemoteMcpViewDocument,
@@ -82,13 +85,6 @@ export type RemoteMcpRequest = {
 const AUTOMATIC_TIMEOUT_MS = 4000;
 const RETRY_TIMEOUT_MS = 15_000;
 
-/**
- * A view's document is read while the row that draws it is on screen, so it is
- * bounded like a discovery rather than like a tool call: a server that does not
- * answer leaves the row with its Retry, not a minute of waiting.
- */
-const VIEW_READ_TIMEOUT_MS = 15_000;
-
 /** The deadline one discovery gets: the Retry's is the caller's own ask. */
 const deadlineFor = (request: RemoteMcpRequest): number =>
   request.retry === true ? RETRY_TIMEOUT_MS : AUTOMATIC_TIMEOUT_MS;
@@ -125,17 +121,32 @@ function keyFor(place: ChatPlace): string {
   return `${scopeOf(place)}\u0000${configs.join('\u001E')}`;
 }
 
+/** Whether work started for this server and attempt may still reach it. */
+const isActive = (server: StoredRemoteMcpServer, attempt: DiscoveryAttempt): boolean =>
+  isActiveAttempt(server, attempt, { generation, servers: listRemoteMcpServers() });
+
 /** The deps one discovery runs with. */
 function depsFor(
   server: StoredRemoteMcpServer,
   timeoutMs: number,
   attempt: DiscoveryAttempt
 ): RemoteMcpClientDeps {
+  const markedFetch = withRemoteMcpFetchMarking(fetch, server.url);
+  const fencedFetch: RemoteMcpClientDeps['fetch'] = (url, init) =>
+    isActive(server, attempt)
+      ? markedFetch(url, init as RequestInit | undefined)
+      : Promise.reject(
+          new RemoteMcpError({ serverId: server.id, kind: 'unreachable', cause: 'inactive server' })
+        );
   return {
-    fetch: withRemoteMcpFetchMarking(fetch, server.url),
+    fetch: fencedFetch,
     discoverTimeoutMs: timeoutMs,
     onCallFailure: lostConnection(server, attempt),
-    onCallResult: rememberCallResult,
+    onCallResult: answered => {
+      if (isActive(server, attempt)) {
+        rememberCallResult(answered);
+      }
+    },
     ...credentialDeps(server),
   };
 }
@@ -162,7 +173,7 @@ function lostConnection(
   attempt: DiscoveryAttempt
 ): (error: RemoteMcpError) => void {
   return error => {
-    if (attempt.generation !== generation || observedConfigs.get(server.id) !== attempt.config) {
+    if (!isActive(server, attempt)) {
       return;
     }
     discovered.set(server.id, failureOf(server, error));
@@ -228,6 +239,7 @@ function publish(): void {
 function dropStaleAnswers(): void {
   for (const id of reconcile(listRemoteMcpServers())) {
     discovered.delete(id);
+    closeViewBridges(id);
   }
 }
 
@@ -251,12 +263,7 @@ function reusable(found: RemoteMcpDiscovery | undefined): boolean {
  */
 function failOffline(servers: readonly StoredRemoteMcpServer[]): readonly RemoteMcpServerState[] {
   for (const server of servers) {
-    discovered.set(server.id, {
-      tools: [],
-      views: new Map(),
-      serverTools: [],
-      failed: true,
-    });
+    discovered.set(server.id, { tools: [], views: new Map(), serverTools: [], failed: true });
   }
   publish();
   return snapshot;
@@ -299,7 +306,7 @@ async function ensurePass(
   }
   const started = generation;
   const planned = missing.map(server => {
-    const attempt = { generation: started, config: configOf(server) };
+    const attempt = attemptFor(server, started);
     discovered.delete(server.id);
     attempts.set(server.id, attempt);
     return { server, attempt };
@@ -364,6 +371,7 @@ export async function ensureRemoteMcp(
     forgetCache();
     discovered = new Map();
     forgetCallResults();
+    closeAllViewBridges();
     inFlight = undefined;
     publish();
   }
@@ -393,10 +401,7 @@ function viewSourceOf(view: RemoteMcpToolView): RemoteMcpViewSource | undefined 
   if (server === undefined || found === undefined || found.failed === true) {
     return undefined;
   }
-  const deps = depsFor(server, AUTOMATIC_TIMEOUT_MS, {
-    generation,
-    config: configOf(server),
-  });
+  const deps = depsFor(server, AUTOMATIC_TIMEOUT_MS, attemptFor(server, generation));
   return { server: serverValue(server), deps, tools: found.serverTools };
 }
 
@@ -404,26 +409,14 @@ function viewSourceOf(view: RemoteMcpToolView): RemoteMcpViewSource | undefined 
  * The document a tool's view is drawn from, held to the policy it declared.
  * `signal` ends the read with the row that asked for it.
  */
-export async function readRemoteMcpView(
+export function readRemoteMcpView(
   view: RemoteMcpToolView,
   signal?: AbortSignal
 ): Promise<RemoteMcpViewDocument> {
   const source = viewSourceOf(view);
-  if (source === undefined) {
-    return { kind: 'unavailable' };
-  }
-  /* A read is not a call: a row that scrolls away aborts it, and a read the
-     person's own row cancelled must not be published as that server failing —
-     which is what the deps' `onCallFailure` would do. The row's own Retry is
-     where a read that did not answer is reported. */
-  const deps: RemoteMcpClientDeps = {
-    ...source.deps,
-    timeoutMs: VIEW_READ_TIMEOUT_MS,
-    signal,
-  };
-  delete deps.onCallFailure;
-  const document = await readViewDocument({ ...source, deps }, view);
-  return document;
+  return source === undefined
+    ? Promise.resolve({ kind: 'unavailable' })
+    : readViewDocument(source, view, signal);
 }
 
 /** The bridge for one tool's view, over the same client a model's calls use. */
@@ -453,6 +446,7 @@ export function forgetRemoteMcp(): void {
   forgetCache();
   discovered = new Map();
   forgetCallResults();
+  closeAllViewBridges();
   inFlight = undefined;
   publish();
 }

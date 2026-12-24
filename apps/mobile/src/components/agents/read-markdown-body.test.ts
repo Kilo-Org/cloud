@@ -85,7 +85,9 @@ describe('ReadMarkdownBody', () => {
     const root = ReadMarkdownBody({
       body: { text: `\`\`\`\n${'x\n'.repeat(500_000)}`, footer: undefined },
     }) as unknown as React.ReactElement;
-    const value = (findByType(root, 'ChatMarkdownText')[0]?.props as { value: string }).value;
+    const first = findByType(root, 'ChatMarkdownText')[0];
+    expect(first).toBeDefined();
+    const value = String((first?.props as { value?: string } | undefined)?.value ?? '');
     expect(value.length).toBeLessThan(51_000);
     expect(value.endsWith('\n```')).toBe(true);
     const texts = findByType(root, 'Text');

@@ -108,11 +108,7 @@ class TabStackRenderBoundary extends Component<TabStackBoundaryProps, BoundarySt
         ...(componentStack.length > 0
           ? { extra: { componentStack: truncateComponentStack(componentStack) } }
           : {}),
-        fingerprint: [
-          this.props.subsystem,
-          'render_stack',
-          ...errorFingerprintParts(error),
-        ],
+        fingerprint: [this.props.subsystem, 'render_stack', ...errorFingerprintParts(error)],
       });
     } catch {
       // Telemetry must never throw into the render path.

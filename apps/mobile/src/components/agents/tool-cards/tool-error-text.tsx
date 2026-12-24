@@ -2,7 +2,10 @@ import { i18n } from '@/i18n';
 import { SelectableText } from '@/components/ui/selectable-text';
 import { Text } from '@/components/ui/text';
 
-import { DEFAULT_MONO_SCROLL_MAX_LENGTH, prepareMonoScrollContent } from '../mono-scroll-block-model';
+import {
+  DEFAULT_MONO_SCROLL_MAX_LENGTH,
+  prepareMonoScrollContent,
+} from '../mono-scroll-block-model';
 
 /**
  * The failure line of a tool card. The text comes from the tool and has no size

@@ -38,9 +38,10 @@ const HTML_IMAGE_TAG = /<img\b(?:[^>"']|"[^"]*"|'[^']*')*(?:>|$)/gi;
 const PLAIN_HTTPS_URL = /^https:\/\/[^\s()<>\\|]+$/;
 
 function htmlAttribute(tag: string, name: 'alt' | 'src'): string {
-  const match = new RegExp(String.raw`\s${name}\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))`, 'i').exec(
-    tag
-  );
+  const match = new RegExp(
+    String.raw`\s${name}\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))`,
+    'i'
+  ).exec(tag);
   return match?.[1] ?? match?.[2] ?? match?.[3] ?? '';
 }
 
@@ -72,7 +73,9 @@ export function htmlImagesToMarkdown(value: string): string {
   for (const tag of htmlImageTags(value)) {
     const alt = escapeMarkdownText(htmlAttribute(tag, 'alt'));
     const src = htmlAttribute(tag, 'src');
-    rewritten = rewritten.replaceAll(tag, () => (PLAIN_HTTPS_URL.test(src) ? `![${alt}](${src})` : alt));
+    rewritten = rewritten.replaceAll(tag, () =>
+      PLAIN_HTTPS_URL.test(src) ? `![${alt}](${src})` : alt
+    );
   }
   return htmlImageTags(rewritten).size === 0
     ? rewritten

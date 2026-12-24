@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { isAllowedArtifactUrl, isPublicHttpsUrl, resolveAllowedRedirectTarget } from './url-authority';
+import {
+  isAllowedArtifactUrl,
+  isPublicHttpsUrl,
+  resolveAllowedRedirectTarget,
+} from './url-authority';
 
 const R2_HOST = 'abcdef0123456789abcdef0123456789.r2.cloudflarestorage.com';
 const R2_URL = `https://${R2_HOST}`;

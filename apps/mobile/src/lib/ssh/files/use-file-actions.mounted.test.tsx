@@ -6,18 +6,17 @@ import { useFileActions } from './use-file-actions';
 import { type FilePreview } from '@/components/ssh/files/file-preview-sheet';
 
 const native = vi.hoisted(() => ({
-  download:
-    vi.fn<
-      (
-        channel: string,
-        remote: string,
-        local: string,
-        options?: {
-          signal?: AbortSignal;
-          onProgress?: (progress: { transferred: number; total: number | null }) => void;
-        }
-      ) => Promise<unknown>
-    >(),
+  download: vi.fn<
+    (
+      channel: string,
+      remote: string,
+      local: string,
+      options?: {
+        signal?: AbortSignal;
+        onProgress?: (progress: { transferred: number; total: number | null }) => void;
+      }
+    ) => Promise<unknown>
+  >(),
 }));
 vi.mock('../native', () => ({
   sshPackage: () => Promise.resolve(native),

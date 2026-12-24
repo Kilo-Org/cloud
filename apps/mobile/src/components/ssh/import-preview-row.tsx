@@ -73,9 +73,7 @@ export function ImportPreviewRow({ draft, checked, onToggle }: ImportPreviewRowP
               className="text-xs text-muted-foreground"
             >
               {t(
-                forward.direction === 'local'
-                  ? 'ssh.forwards.localLine'
-                  : 'ssh.forwards.remoteLine'
+                forward.direction === 'local' ? 'ssh.forwards.localLine' : 'ssh.forwards.remoteLine'
               )}{' '}
               {isolateLtrBidiText(displaySafeText(forwardRoute(forward)))}
             </Text>

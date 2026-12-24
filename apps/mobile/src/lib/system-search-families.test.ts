@@ -21,7 +21,9 @@ describe('isSystemSearchFamilyLink', () => {
   it('accepts the scheme in any case and a family at the route it moved from', () => {
     expect(isSystemSearchFamilyLink('KILOAPP://pr-review/Kilo-Org/cloud/6234')).toBe(true);
     expect(
-      isSystemSearchFamilyLink('kiloapp:///(app)/(tabs)/(3_profile)/security-agent/org-1/findings/f')
+      isSystemSearchFamilyLink(
+        'kiloapp:///(app)/(tabs)/(3_profile)/security-agent/org-1/findings/f'
+      )
     ).toBe(true);
   });
 

@@ -34,8 +34,6 @@ export function nextMutationGeneration(key: string): number {
 export function isLatestMutationGeneration(key: string, generation: number): boolean {
   const latest = generations.get(key);
   return (
-    latest?.generation === generation &&
-    isCurrentAuthEpoch(latest.epoch) &&
-    !isSignOutActive()
+    latest?.generation === generation && isCurrentAuthEpoch(latest.epoch) && !isSignOutActive()
   );
 }

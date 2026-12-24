@@ -115,8 +115,6 @@ it('leads with the import outcome and keeps the nothing-new outcome and action b
   );
   // What the import adds is readable before the button that applies it.
   expect(rendered.indexOf('SshBackupAdditions')).toBeGreaterThan(-1);
-  expect(rendered.indexOf('SshBackupAdditions')).toBeLessThan(
-    rendered.indexOf('ssh.backup.apply')
-  );
+  expect(rendered.indexOf('SshBackupAdditions')).toBeLessThan(rendered.indexOf('ssh.backup.apply'));
   expect(rendered.indexOf('ssh.backup.apply')).toBeLessThan(rendered.indexOf('SshBackupConflicts'));
 });

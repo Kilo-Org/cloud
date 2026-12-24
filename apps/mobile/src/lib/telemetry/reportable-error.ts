@@ -5,10 +5,7 @@ const identityTokenSchema = z.string().regex(/^[A-Za-z][\w.-]{0,63}$/u);
 
 const errorIdentitySchema = z.object({
   name: identityTokenSchema.optional().catch(undefined),
-  code: z
-    .union([identityTokenSchema, z.number().int()])
-    .optional()
-    .catch(undefined),
+  code: z.union([identityTokenSchema, z.number().int()]).optional().catch(undefined),
   cause: z.unknown().optional(),
 });
 

@@ -24,11 +24,7 @@ vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 
 function Screen() {
   const terminal = useTerminalPaste({ current: null });
-  return createElement(
-    'Screen',
-    { onPaste: terminal.pasteFromClipboard },
-    terminal.sheet
-  );
+  return createElement('Screen', { onPaste: terminal.pasteFromClipboard }, terminal.sheet);
 }
 
 async function pasteClipboard(text: string): Promise<TestRenderer.ReactTestRenderer> {

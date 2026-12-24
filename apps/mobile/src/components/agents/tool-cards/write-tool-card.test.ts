@@ -340,8 +340,7 @@ describe('WriteToolCardBody — smart render routing', () => {
     expect(
       findAll(
         root,
-        el =>
-          el.type === 'Text' && (el.props as { children?: unknown }).children === 'Truncated'
+        el => el.type === 'Text' && (el.props as { children?: unknown }).children === 'Truncated'
       )
     ).toHaveLength(1);
   });

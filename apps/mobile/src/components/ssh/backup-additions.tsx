@@ -55,9 +55,7 @@ function additionGroups(t: TFunction, { additions, incoming }: SshBackupPlan): A
         title: hostLabel(forward.hostId) ?? '',
         detail: forwardRoute(forward),
         note: [
-          t(
-            forward.direction === 'local' ? 'ssh.forwards.localLine' : 'ssh.forwards.remoteLine'
-          ),
+          t(forward.direction === 'local' ? 'ssh.forwards.localLine' : 'ssh.forwards.remoteLine'),
           ...(forward.autoStart ? [t('ssh.forwards.autoStartShort')] : []),
         ].join(' · '),
       })),

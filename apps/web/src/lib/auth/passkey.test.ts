@@ -1180,6 +1180,96 @@ describe('passkey', () => {
       expect(await consumeSignInTicket(ticket)).toBeNull();
     });
 
+    it('refuses a ticket that expires in wall-clock time inside an open transaction', async () => {
+      const ticket = await createSignInTicket(userId);
+      const ticketHash = sha256Hex(ticket);
+
+      const consumed = await db.transaction(async tx => {
+        await tx
+          .update(passkey_sign_in_tickets)
+          .set({ expires_at: sql`clock_timestamp() + interval '200 milliseconds'` })
+          .where(eq(passkey_sign_in_tickets.ticket_hash, ticketHash));
+        await tx.execute(sql`SELECT pg_sleep(0.3)`);
+        return consumeSignInTicket(ticket, tx);
+      });
+
+      expect(consumed).toBeNull();
+      const [row] = await db
+        .select({ consumed_at: passkey_sign_in_tickets.consumed_at })
+        .from(passkey_sign_in_tickets)
+        .where(eq(passkey_sign_in_tickets.ticket_hash, ticketHash));
+      expect(row?.consumed_at).toBeNull();
+    });
+
+    it('refuses a ticket that expires while redemption waits on the account lock', async () => {
+      const ticket = await createSignInTicket(userId);
+      const ticketHash = sha256Hex(ticket);
+      const blockerReady = Promise.withResolvers<void>();
+      const blockerGate = Promise.withResolvers<void>();
+      let blockerTx: Promise<void> | undefined;
+      let consumePromise: Promise<unknown> | undefined;
+
+      try {
+        let blockerPid = 0;
+        blockerTx = db.transaction(async tx => {
+          const pidResult = await tx.execute<{ pid: number | string }>(
+            sql`SELECT pg_backend_pid() AS pid`
+          );
+          blockerPid = Number(pidResult.rows[0]?.pid);
+          await tx
+            .update(kilocode_users)
+            .set({ web_session_pepper: 'blocked-redemption-pepper' })
+            .where(eq(kilocode_users.id, userId));
+          blockerReady.resolve();
+          await blockerGate.promise;
+          // Expire the ticket after the waiting redemption started (so its
+          // transaction-start NOW() still precedes expiry) but before release.
+          await tx
+            .update(passkey_sign_in_tickets)
+            .set({ expires_at: sql`clock_timestamp() + interval '500 milliseconds'` })
+            .where(eq(passkey_sign_in_tickets.ticket_hash, ticketHash));
+          await tx.execute(sql`SELECT pg_sleep(0.6)`);
+        });
+
+        await blockerReady.promise;
+        let consumeSettled = false;
+        consumePromise = consumeSignInTicket(ticket).finally(() => {
+          consumeSettled = true;
+        });
+
+        const deadline = Date.now() + 5_000;
+        let blockedByBlocker = false;
+        while (!consumeSettled && !blockedByBlocker && Date.now() < deadline) {
+          const waiters = await db.execute(
+            sql`SELECT 1 FROM pg_stat_activity WHERE ${blockerPid} = ANY(pg_blocking_pids(pid))`
+          );
+          blockedByBlocker = waiters.rows.length > 0;
+          if (!blockedByBlocker && !consumeSettled) {
+            const { promise: backoff, resolve: resume } = Promise.withResolvers<void>();
+            setTimeout(resume, 10);
+            await backoff;
+          }
+        }
+        expect(blockedByBlocker).toBe(true);
+        expect(consumeSettled).toBe(false);
+
+        blockerGate.resolve();
+        await blockerTx;
+        blockerTx = undefined;
+
+        expect(await consumePromise).toBeNull();
+        const [row] = await db
+          .select({ consumed_at: passkey_sign_in_tickets.consumed_at })
+          .from(passkey_sign_in_tickets)
+          .where(eq(passkey_sign_in_tickets.ticket_hash, ticketHash));
+        expect(row?.consumed_at).toBeNull();
+      } finally {
+        blockerGate.resolve();
+        await blockerTx?.catch(() => undefined);
+        await consumePromise?.catch(() => undefined);
+      }
+    });
+
     it('refuses an unknown ticket', async () => {
       expect(await consumeSignInTicket('a'.repeat(64))).toBeNull();
     });

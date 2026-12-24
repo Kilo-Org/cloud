@@ -7,6 +7,7 @@ import {
   computeCouncilResultForReview,
   deriveCouncilManifestNonce,
 } from './finalize-council-result';
+import { DEFAULT_CODE_REVIEW_MODEL } from '../core/constants';
 
 const council: CodeReviewCouncilConfig = {
   enabled: true,
@@ -328,6 +329,16 @@ describe('computeCouncilResultForReview — automated (webhook) council config s
     expect(result?.specialists).toHaveLength(2);
     expect(result?.specialists[0].model).toBe('anthropic/x'); // configured per-specialist model
     expect(result?.specialists[1].model).toBe('base/model'); // inherits the org base model
+  });
+
+  it('uses the default review model when the base config has no model_slug', () => {
+    const result = computeCouncilResultForReview({
+      review: webhookReview,
+      lastAssistantMessageText: manifest,
+      orgAgentConfig: { council } as unknown as CodeReviewAgentConfig,
+      callbackTokenSecret,
+    });
+    expect(result?.specialists[1].model).toBe(DEFAULT_CODE_REVIEW_MODEL);
   });
 
   it('returns null for a webhook council review when no org config is available (fail-safe)', () => {

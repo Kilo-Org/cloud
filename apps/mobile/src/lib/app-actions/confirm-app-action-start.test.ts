@@ -125,6 +125,22 @@ describe('confirmAppActionStart', () => {
     await expect(answer).resolves.toBe(true);
   });
 
+  it('resolves false when the app lock engages while the alert is open', async () => {
+    const answer = confirmAppActionStart({ prompt: 'fix the build', repository: 'owner/repo' });
+    await openedAlert();
+    setAppLockSnapshot({ status: 'locked', unlockOutcome: null });
+    await expect(answer).resolves.toBe(false);
+  });
+
+  it('resolves false when the background deadline passes while the alert is open', async () => {
+    const answer = confirmAppActionStart({ prompt: 'fix the build', repository: 'owner/repo' });
+    await openedAlert();
+    vi.useFakeTimers();
+    setAppLockSnapshot({ status: 'unlocked', backgroundLockDeadline: Date.now() + 1_000 });
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(answer).resolves.toBe(false);
+  });
+
   it('shows no alert until a backgrounded app reaches an activity', async () => {
     mocks.state = 'background';
     const listeners: ((state: string) => void)[] = [];

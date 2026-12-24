@@ -10,7 +10,7 @@
 import { Alert, AppState, type AppStateStatus } from 'react-native';
 
 import { i18n } from '@/i18n';
-import { isAppLockUnlocked } from '@/lib/app-lock-state';
+import { getAppLockSnapshot, isAppLockUnlocked, subscribeAppLock } from '@/lib/app-lock-state';
 
 /** How long a backgrounded request waits for the app to reach an activity. */
 const ACTIVATION_TIMEOUT_MS = 10_000;
@@ -98,6 +98,42 @@ export async function confirmAppActionStart(input: StartConfirmationInput): Prom
     return false;
   }
   const { promise, resolve } = Promise.withResolvers<boolean>();
+  let deadlineTimer: ReturnType<typeof setTimeout> | undefined = undefined;
+  let unsubscribe: (() => void) | undefined = undefined;
+  let settled = false;
+  const settle = (confirmed: boolean): void => {
+    if (settled) {
+      return;
+    }
+    settled = true;
+    if (deadlineTimer !== undefined) {
+      clearTimeout(deadlineTimer);
+      deadlineTimer = undefined;
+    }
+    unsubscribe?.();
+    unsubscribe = undefined;
+    resolve(confirmed);
+  };
+  // The confirmation's promise follows the lock for its whole lifetime: a lock
+  // that engages while the alert is open refuses the run, and an unlocked
+  // background deadline closes the answer at the deadline even before the
+  // foreground event re-locks the provider.
+  const checkLock = (): void => {
+    const now = Date.now();
+    if (!isAppLockUnlocked(now)) {
+      settle(false);
+      return;
+    }
+    if (deadlineTimer !== undefined) {
+      clearTimeout(deadlineTimer);
+      deadlineTimer = undefined;
+    }
+    const current = getAppLockSnapshot();
+    const deadline = current.status === 'unlocked' ? current.backgroundLockDeadline : null;
+    if (deadline !== null) {
+      deadlineTimer = setTimeout(checkLock, Math.max(0, deadline - now));
+    }
+  };
   const message = i18n.t('appActions.start.confirmMessage', {
     prompt: displayPrompt(input.prompt),
     repository: displayRepository(input.repository),
@@ -114,22 +150,24 @@ export async function confirmAppActionStart(input: StartConfirmationInput): Prom
         text: i18n.t('common.cancel'),
         style: 'cancel',
         onPress: () => {
-          resolve(false);
+          settle(false);
         },
       },
       {
         text: i18n.t('common.continue'),
         onPress: () => {
-          resolve(true);
+          settle(true);
         },
       },
     ],
     {
       cancelable: true,
       onDismiss: () => {
-        resolve(false);
+        settle(false);
       },
     }
   );
+  unsubscribe = subscribeAppLock(checkLock);
+  checkLock();
   return promise;
 }

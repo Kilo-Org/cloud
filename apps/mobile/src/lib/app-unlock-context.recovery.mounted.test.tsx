@@ -113,6 +113,32 @@ it('waits through a background-expired lock for unlock settlement', async () => 
   expect(await pending).toBe(true);
 });
 
+it('does not publish a setting outcome as a locked unlock failure', async () => {
+  const cold = Promise.withResolvers<unknown>();
+  native.authenticateAsync.mockReturnValueOnce(cold.promise);
+  await mount('enabled');
+  await finish(cold, SUCCESS);
+
+  storage.setItemAsync.mockRejectedValueOnce(new Error('save unavailable'));
+  native.authenticateAsync.mockResolvedValueOnce(SUCCESS);
+  await action(false);
+  expect(state().status).toBe('unlocked');
+  expect(state().purpose).toBe('setting');
+  expect(state().outcome).toEqual({ status: 'save-failed' });
+
+  await transition('background');
+  const auth = Promise.withResolvers<unknown>();
+  native.authenticateAsync.mockReturnValueOnce(auth.promise);
+  await transition('active', BACKGROUND_LOCK_MS);
+  expect(state().status).toBe('locked');
+  expect(getAppLockSnapshot()).toEqual({ status: 'locked', unlockOutcome: null });
+
+  const pending = waitForAppUnlock();
+  expect(await Promise.race([pending, Promise.resolve('pending')])).toBe('pending');
+  await finish(auth, SUCCESS);
+  expect(await pending).toBe(true);
+});
+
 it('does not re-read a deterministic invalid value on foreground recovery', async () => {
   // An invalid stored value cannot heal across foregrounds: a re-read would
   // return the same bytes, so the fail-open stands without spending reads.

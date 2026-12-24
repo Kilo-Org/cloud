@@ -10,6 +10,7 @@ import { useRouter } from 'expo-router';
 import { useEffect, useSyncExternalStore } from 'react';
 import { toast } from 'sonner-native';
 
+import { getAppLockSnapshot, isAppLockUnlocked, subscribeAppLock } from '@/lib/app-lock-state';
 import { useAppUnlock } from '@/lib/app-unlock-context';
 import { announceTrialRefusal } from '@/lib/refusal-toast';
 import { type SessionAttentionHydration } from '@/lib/session-attention';
@@ -24,6 +25,7 @@ import {
 import { dispatchAppActionRequest, unresolvedOpenActionRefusal } from './app-action-dispatch';
 import {
   getPendingAppAction,
+  setPendingAppAction,
   subscribePendingAppAction,
   takePendingAppAction,
 } from './pending-app-action';
@@ -71,9 +73,11 @@ export function usePendingAppAction({
   // trial refusal announces on this surface matches the step it offers.
   const canManageBilling = useCanManageBilling();
   const unlockStatus = useAppUnlock().status;
+  const lockSnapshot = useSyncExternalStore(subscribeAppLock, getAppLockSnapshot);
   const pendingAppAction = useSyncExternalStore(subscribePendingAppAction, getPendingAppAction);
   useEffect(() => {
-    if (pendingAppAction === null || unlockStatus !== 'unlocked') {
+    const lockOpen = lockSnapshot.status === 'unlocked' && isAppLockUnlocked();
+    if (pendingAppAction === null || unlockStatus !== 'unlocked' || !lockOpen) {
       return;
     }
     // Wait for the live list to settle before answering "the one waiting
@@ -105,7 +109,15 @@ export function usePendingAppAction({
     if (request.action === 'StartAgent') {
       void (async () => {
         const result = await dispatchAppActionRequest(request);
-        if (!result.ok && result.code !== 'start-cancelled' && result.code !== 'app-locked') {
+        if (!result.ok && result.code === 'app-locked') {
+          // The lock engaged mid-dispatch: keep the request parked so the
+          // unlock edge resumes it instead of silently dropping the run.
+          if (getPendingAppAction() === null) {
+            setPendingAppAction(request);
+          }
+          return;
+        }
+        if (!result.ok && result.code !== 'start-cancelled') {
           // The OS path maps the member sentence because it cannot read a
           // role, so a trial refusal's copy is re-derived at announce time
           // from the same role read that decides the step.
@@ -129,6 +141,7 @@ export function usePendingAppAction({
   }, [
     pendingAppAction,
     unlockStatus,
+    lockSnapshot,
     orgLoaded,
     isLoading,
     isError,

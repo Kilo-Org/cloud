@@ -156,11 +156,18 @@ export function AppUnlockProvider({
     }
     if (live.status === 'locked') {
       const outcome = live.outcome;
-      // Only a settled, unsuccessful attempt behind the lock closes waiting
-      // requests. A re-lock on foreground return can still carry the previous
-      // success outcome before the new prompt publishes its clearing update.
+      // Only a settled, unsuccessful unlock attempt behind the lock closes
+      // waiting requests. A re-lock on foreground return can still carry the
+      // previous success outcome before the new prompt publishes its clearing
+      // update, and a setting attempt's outcome belongs to the unlocked
+      // preference screen rather than the lock.
       let unlockOutcome: 'failed' | 'cancelled' | null = null;
-      if (live.phase === 'idle' && outcome !== null && outcome.status !== 'success') {
+      if (
+        live.purpose === 'unlock' &&
+        live.phase === 'idle' &&
+        outcome !== null &&
+        outcome.status !== 'success'
+      ) {
         unlockOutcome = outcome.status === 'cancelled' ? 'cancelled' : 'failed';
       }
       setAppLockSnapshot({ status: 'locked', unlockOutcome });

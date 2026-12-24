@@ -23,13 +23,13 @@
  */
 export type AppLockStatus = 'preference-loading' | 'locked' | 'unlocked';
 
-export type AppLockSnapshot =
+type AppLockSnapshot =
   | { status: 'preference-loading' }
   | { status: 'locked'; unlockOutcome: 'failed' | 'cancelled' | null }
   | { status: 'unlocked'; backgroundLockDeadline: number | null };
 
 /** How long a headless request waits for a pending unlock to settle. */
-export const APP_LOCK_WAIT_TIMEOUT_MS = 30_000;
+const APP_LOCK_WAIT_TIMEOUT_MS = 30_000;
 
 let snapshot: AppLockSnapshot = { status: 'preference-loading' };
 
@@ -59,11 +59,6 @@ export function getAppLockSnapshot(): AppLockSnapshot {
   return snapshot;
 }
 
-/** Current status, for callers that only need the lock/loading distinction. */
-export function getAppLockStatus(): AppLockStatus {
-  return snapshot.status;
-}
-
 /** Publish a new snapshot and wake any waiting headless request. */
 export function setAppLockSnapshot(next: AppLockSnapshot): void {
   if (snapshotsEqual(snapshot, next)) {
@@ -83,7 +78,7 @@ export function subscribeAppLock(listener: () => void): () => void {
 
 /** Whether the app is known to be unlocked, which is the only state that publishes. */
 export function isCatalogPublishAllowed(): boolean {
-  return snapshot.status === 'unlocked';
+  return isAppLockUnlocked();
 }
 
 /**

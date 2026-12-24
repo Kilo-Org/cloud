@@ -481,6 +481,43 @@ describe('useUsageTable', () => {
     await settle();
     expect(holder.current).toMatchObject({ truncated: true });
   });
+
+  it('does not flag a table one row below the server row cap as truncated', async () => {
+    state.tableRows = Array.from({ length: 9_999 }, (_, index) => ({ index }));
+    const holder = { current: undefined as unknown };
+    const { unmount } = await renderWithProviders(
+      createElement(TableProbe, {
+        scope: { kind: 'personal' },
+        range: '90d',
+        groupBy: 'model',
+        holder,
+      })
+    );
+    mountedRenderers.push({ unmount });
+    await settle();
+    expect(holder.current).toMatchObject({ truncated: false });
+  });
+
+  it('maps a non-org-wide scope to self view', async () => {
+    const holder = { current: undefined as unknown };
+    const { unmount } = await renderWithProviders(
+      createElement(TableProbe, {
+        scope: { kind: 'organization', organizationId: 'org-1', orgWide: false },
+        range: '7d',
+        groupBy: 'model',
+        holder,
+      })
+    );
+    mountedRenderers.push({ unmount });
+    await settle();
+
+    expect(state.inputs.table).toHaveLength(1);
+    expect(state.inputs.table[0]).toMatchObject({
+      organizationId: 'org-1',
+      viewAs: 'self',
+    });
+    expect(state.coverage.inputs).toEqual([{ organizationId: 'org-1' }]);
+  });
 });
 
 describe('useUsageFilterSuggestions', () => {

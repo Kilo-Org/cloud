@@ -111,6 +111,32 @@ describe('scrubEvent fingerprint fallback', () => {
     expect(fingerprint.join(' ')).not.toContain('eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9');
   });
 
+  it('redacts a token that crosses the fingerprint length limit', () => {
+    const token = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9';
+    const event: FallbackEvent = {
+      fingerprint: [`${'detail '.repeat(72)}${token}`],
+      exception: { values: [{ type: 'Error', value: 'failed' }] },
+    };
+
+    const [part] = scrubEvent(event).fingerprint ?? [];
+
+    expect(part).not.toContain('eyJhbGci');
+    expect(part).not.toContain(token.slice(8));
+    expect(part?.length).toBeLessThanOrEqual(FINGERPRINT_MESSAGE_LIMIT);
+  });
+
+  it('keeps a caller-supplied fingerprint at the length limit after redaction', () => {
+    const event: FallbackEvent = {
+      fingerprint: [`${'x'.repeat(FINGERPRINT_MESSAGE_LIMIT - 16)} Bearer abcdefgh`],
+      exception: { values: [{ type: 'Error', value: 'failed' }] },
+    };
+
+    const [part] = scrubEvent(event).fingerprint ?? [];
+
+    expect(part).not.toContain('abcdefgh');
+    expect(part?.length).toBeLessThanOrEqual(FINGERPRINT_MESSAGE_LIMIT);
+  });
+
   it('leaves an event with no exception unfingerprinted', () => {
     const event: FallbackEvent = {
       message: 'a message-only event',

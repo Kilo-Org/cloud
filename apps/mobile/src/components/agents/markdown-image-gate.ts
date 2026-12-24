@@ -31,6 +31,54 @@ export function findMarkdownImages(value: string): MarkdownImageRef[] {
   return value.includes('![') ? collectImages(lexMarkdown(value)) : [];
 }
 
+/** One whole HTML image tag, or an unfinished one that runs to the end. */
+const HTML_IMAGE_TAG = /<img\b(?:[^>"']|"[^"]*"|'[^']*')*(?:>|$)/gi;
+
+/** An HTTPS URL that a markdown destination holds with no escaping. */
+const PLAIN_HTTPS_URL = /^https:\/\/[^\s()<>\\|]+$/;
+
+function htmlAttribute(tag: string, name: 'alt' | 'src'): string {
+  const match = new RegExp(String.raw`\s${name}\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))`, 'i').exec(
+    tag
+  );
+  return match?.[1] ?? match?.[2] ?? match?.[3] ?? '';
+}
+
+/** Every distinct HTML image tag `marked` reads as HTML, so none that is code. */
+function htmlImageTags(value: string): Set<string> {
+  const tags = new Set<string>();
+  void marked.walkTokens(lexMarkdown(value), token => {
+    if (token.type === 'html') {
+      for (const [tag] of token.raw.matchAll(HTML_IMAGE_TAG)) {
+        tags.add(tag);
+      }
+    }
+  });
+  return tags;
+}
+
+/**
+ * Rewrites the HTML images left in a markdown run as markdown images, so the
+ * gate below sees them. A table or a plain list keeps its HTML on this path, and
+ * the native view gets no chance to fetch an image the reader never allowed. An
+ * image with no plain HTTPS source leaves its alt text, and a tag that cannot be
+ * located in the source is escaped.
+ */
+export function htmlImagesToMarkdown(value: string): string {
+  if (!/<img\b/i.test(value)) {
+    return value;
+  }
+  let rewritten = value;
+  for (const tag of htmlImageTags(value)) {
+    const alt = escapeMarkdownText(htmlAttribute(tag, 'alt'));
+    const src = htmlAttribute(tag, 'src');
+    rewritten = rewritten.replaceAll(tag, () => (PLAIN_HTTPS_URL.test(src) ? `![${alt}](${src})` : alt));
+  }
+  return htmlImageTags(rewritten).size === 0
+    ? rewritten
+    : rewritten.replaceAll(/<(?=img\b)/gi, '&lt;');
+}
+
 function collectImages(tokens: TokensList): MarkdownImageRef[] {
   const linked = new Set<Token>();
   const images: MarkdownImageRef[] = [];
@@ -292,6 +340,18 @@ function substituteImageLoadLinks(value: string, hrefs: readonly string[]): stri
 }
 
 /**
+ * The rewrite, once no blocked image is left in it. An image `marked` spells
+ * differently from the source (a decoded escape in its URL) survives a textual
+ * replacement, and then every image in the value is written out as text.
+ */
+function withoutBlockedImages(rewritten: string, blocked: readonly MarkdownImageRef[]): string {
+  const hrefs = new Set(blocked.map(image => image.href));
+  return collectImages(marked.lexer(rewritten, { gfm: true })).some(image => hrefs.has(image.href))
+    ? rewritten.replaceAll('![', String.raw`!\[`)
+    : rewritten;
+}
+
+/**
  * Rewrites every image in `blocked` so the native markdown view never fetches
  * it: HTTPS images become a "Load" link (see `parseImageLoadUrl`), http and
  * data images an "HTTPS images only" note. A copy of the image syntax that
@@ -367,7 +427,7 @@ export function gateMarkdownImages(
   if (hrefsRewriteIndependently(hrefs)) {
     const onePass = substituteImageLoadLinks(rewritten, hrefs);
     if (onePass !== null) {
-      return onePass;
+      return withoutBlockedImages(onePass, blocked);
     }
   }
   // The guarded path keeps one pass per report, duplicates included: an href
@@ -376,5 +436,5 @@ export function gateMarkdownImages(
   for (const href of unfoundHrefs) {
     rewritten = rewritten.replaceAll(href, IMAGE_LOAD_SCHEME);
   }
-  return rewritten;
+  return withoutBlockedImages(rewritten, blocked);
 }

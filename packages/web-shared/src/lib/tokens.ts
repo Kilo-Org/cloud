@@ -111,7 +111,10 @@ export type JWTTokenExtraPayload = Pick<
   | 'orgMemberships'
 >;
 
+const compactJwsShape = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+
 function tryJwtVerify(token: string, secret: string) {
+  if (!compactJwsShape.test(token)) return null;
   try {
     const verified = jwt.verify(token, secret, {
       algorithms: [jwtSigningAlgorithm],
@@ -123,7 +126,10 @@ function tryJwtVerify(token: string, secret: string) {
     }
     return parsed.data;
   } catch (error) {
-    warnExceptInTest('Token verification failed:', error);
+    warnExceptInTest(
+      'Token verification failed:',
+      error instanceof Error ? `${error.name}: ${error.message}` : String(error)
+    );
     return null;
   }
 }

@@ -509,7 +509,7 @@ export async function processManualAnalysisStart(params: {
       forceSandbox: isActiveRestart ? true : params.command.forceSandbox,
       retrySandboxOnly: isActiveRestart ? true : params.command.retrySandboxOnly,
       manualCommandId: params.command.commandId,
-      preReserved: isActiveRestart ? false : preReserved,
+      preReserved: isActiveRestart ? true : preReserved,
       lifecycleClaim: {
         source: 'manual',
         findingId: finding.id,

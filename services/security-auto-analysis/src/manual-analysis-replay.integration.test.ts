@@ -148,6 +148,12 @@ beforeAll(async () => {
       body += String(chunk);
     });
     request.on('end', async () => {
+      const pathname = new URL(request.url ?? '', 'https://example.test').pathname;
+      if (pathname === '/api/openrouter/models') {
+        response.writeHead(200, { 'Content-Type': 'application/json' });
+        response.end(JSON.stringify({ data: [] }));
+        return;
+      }
       const parsed = JSON.parse(body || '{}') as { model?: string };
       triageRequests.push({ model: parsed.model ?? '' });
       await beforeTriage?.();

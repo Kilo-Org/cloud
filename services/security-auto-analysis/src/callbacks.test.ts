@@ -76,6 +76,34 @@ describe('classifyAnalysisCallback', () => {
     ).toBe('already-terminal');
   });
 
+  it('classifies from canonical queue status over a lagging finding projection', () => {
+    expect(
+      classifyAnalysisCallback(
+        {
+          session_id: 'agent-123',
+          cli_session_id: null,
+          ignored_reason: null,
+          analysis_status: 'running',
+          queue_status: 'completed',
+        },
+        failedPayload,
+        { expected: ATTEMPT_TOKEN, active: null }
+      )
+    ).toBe('already-terminal');
+    expect(
+      classifyAnalysisCallback(
+        {
+          session_id: 'agent-123',
+          cli_session_id: null,
+          ignored_reason: null,
+          analysis_status: 'failed',
+          queue_status: 'running',
+        },
+        failedPayload
+      )
+    ).toBe('process');
+  });
+
   it('marks superseded callbacks for queue release', () => {
     expect(
       classifyAnalysisCallback(
@@ -279,7 +307,7 @@ describe('finalizeCompletedAnalysisCallback', () => {
     expect(analyticsCalls).toHaveLength(1);
   });
 
-  it('delegates already-terminal completed callback retries for queue healing', async () => {
+  it('treats duplicate completed callbacks as read-only no-ops', async () => {
     const db = {
       select: () => ({
         from: () => ({
@@ -316,16 +344,7 @@ describe('finalizeCompletedAnalysisCallback', () => {
     ).resolves.toEqual({ status: 'already-terminal' });
 
     expect(extractSandboxAnalysis).not.toHaveBeenCalled();
-    expect(transitionAnalysisCallbackLifecycle).toHaveBeenCalledWith(db, {
-      findingId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
-      attemptToken: ATTEMPT_TOKEN,
-      outcome: {
-        type: 'already-terminal',
-        findingStatus: 'completed',
-        failureCode: null,
-        errorMessage: null,
-      },
-    });
+    expect(transitionAnalysisCallbackLifecycle).not.toHaveBeenCalled();
   });
 
   it('delegates superseded completed callbacks to lifecycle settlement', async () => {
@@ -1342,7 +1361,7 @@ describe('classifyAnalysisCallbackError', () => {
 });
 
 describe('finalizeFailedAnalysisCallback', () => {
-  it('delegates already-terminal failed callback retries for queue healing', async () => {
+  it('treats duplicate failed callbacks as read-only no-ops', async () => {
     const db = {
       select: () => ({
         from: () => ({
@@ -1370,16 +1389,7 @@ describe('finalizeFailedAnalysisCallback', () => {
       })
     ).resolves.toEqual({ status: 'already-terminal' });
 
-    expect(transitionAnalysisCallbackLifecycle).toHaveBeenCalledWith(db, {
-      findingId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
-      attemptToken: ATTEMPT_TOKEN,
-      outcome: {
-        type: 'already-terminal',
-        findingStatus: 'failed',
-        failureCode: 'UPSTREAM_5XX',
-        errorMessage: 'upstream 503',
-      },
-    });
+    expect(transitionAnalysisCallbackLifecycle).not.toHaveBeenCalled();
   });
 
   it('delegates superseded failed callbacks to lifecycle settlement', async () => {
@@ -1652,11 +1662,6 @@ describe('resolveAnalysisCallbackPrelude', () => {
     owned_by_user_id: 'user-1',
     analysis: { triggeredByUserId: 'user-1' },
   };
-  const resolveAlreadyTerminal = () => ({
-    findingStatus: 'completed' as const,
-    failureCode: null,
-    errorMessage: null,
-  });
 
   it('returns missing when the finding cannot be loaded', async () => {
     const db = {
@@ -1674,7 +1679,6 @@ describe('resolveAnalysisCallbackPrelude', () => {
         db: db as never,
         findingId,
         payload: failedPayload,
-        resolveAlreadyTerminal,
       })
     ).resolves.toEqual({ status: 'missing' });
     expect(transitionAnalysisCallbackLifecycle).not.toHaveBeenCalled();
@@ -1691,7 +1695,6 @@ describe('resolveAnalysisCallbackPrelude', () => {
         finding: baseFinding as never,
         activeAttemptToken: ATTEMPT_TOKEN,
       },
-      resolveAlreadyTerminal,
     });
 
     expect(select).not.toHaveBeenCalled();
@@ -1712,19 +1715,12 @@ describe('resolveAnalysisCallbackPrelude', () => {
           finding: baseFinding as never,
           activeAttemptToken: null,
         },
-        resolveAlreadyTerminal,
       })
     ).resolves.toEqual({ status: 'stale-attempt' });
     expect(transitionAnalysisCallbackLifecycle).not.toHaveBeenCalled();
   });
 
-  it('settles already-terminal and superseded dispositions only when an attempt token exists', async () => {
-    const terminalMapper = vi.fn(() => ({
-      findingStatus: 'failed' as const,
-      failureCode: 'UPSTREAM_5XX' as const,
-      errorMessage: 'upstream 503',
-    }));
-
+  it('returns already-terminal from canonical queue state without any repair write', async () => {
     await expect(
       resolveAnalysisCallbackPrelude({
         db: { select: vi.fn() } as never,
@@ -1732,45 +1728,30 @@ describe('resolveAnalysisCallbackPrelude', () => {
         attemptToken: ATTEMPT_TOKEN,
         payload: failedPayload,
         preloaded: {
-          finding: { ...baseFinding, analysis_status: 'failed' } as never,
+          finding: { ...baseFinding, analysis_status: 'running' } as never,
           activeAttemptToken: ATTEMPT_TOKEN,
+          queueStatus: 'completed',
         },
-        resolveAlreadyTerminal: terminalMapper,
       })
     ).resolves.toEqual({ status: 'already-terminal' });
-    expect(terminalMapper).toHaveBeenCalledTimes(1);
-    expect(transitionAnalysisCallbackLifecycle).toHaveBeenCalledWith(expect.anything(), {
-      findingId,
-      attemptToken: ATTEMPT_TOKEN,
-      outcome: {
-        type: 'already-terminal',
-        findingStatus: 'failed',
-        failureCode: 'UPSTREAM_5XX',
-        errorMessage: 'upstream 503',
-      },
-    });
+    expect(transitionAnalysisCallbackLifecycle).not.toHaveBeenCalled();
 
-    const skippedMapper = vi.fn(() => ({
-      findingStatus: 'failed' as const,
-      failureCode: 'UPSTREAM_5XX' as const,
-      errorMessage: 'upstream 503',
-    }));
-    vi.mocked(transitionAnalysisCallbackLifecycle).mockClear();
     await expect(
       resolveAnalysisCallbackPrelude({
         db: { select: vi.fn() } as never,
         findingId,
         payload: failedPayload,
         preloaded: {
-          finding: { ...baseFinding, analysis_status: 'completed' } as never,
+          finding: { ...baseFinding, analysis_status: 'failed' } as never,
           activeAttemptToken: null,
+          queueStatus: 'failed',
         },
-        resolveAlreadyTerminal: skippedMapper,
       })
     ).resolves.toEqual({ status: 'already-terminal' });
     expect(transitionAnalysisCallbackLifecycle).not.toHaveBeenCalled();
-    expect(skippedMapper).not.toHaveBeenCalled();
+  });
 
+  it('settles superseded dispositions only when an attempt token exists', async () => {
     vi.mocked(transitionAnalysisCallbackLifecycle).mockClear();
     await expect(
       resolveAnalysisCallbackPrelude({
@@ -1781,8 +1762,8 @@ describe('resolveAnalysisCallbackPrelude', () => {
         preloaded: {
           finding: { ...baseFinding, ignored_reason: 'superseded:commit' } as never,
           activeAttemptToken: ATTEMPT_TOKEN,
+          queueStatus: 'running',
         },
-        resolveAlreadyTerminal,
       })
     ).resolves.toEqual({ status: 'superseded' });
     expect(transitionAnalysisCallbackLifecycle).toHaveBeenCalledWith(expect.anything(), {
@@ -1792,7 +1773,6 @@ describe('resolveAnalysisCallbackPrelude', () => {
     });
 
     vi.mocked(transitionAnalysisCallbackLifecycle).mockClear();
-    skippedMapper.mockClear();
     await expect(
       resolveAnalysisCallbackPrelude({
         db: { select: vi.fn() } as never,
@@ -1805,11 +1785,10 @@ describe('resolveAnalysisCallbackPrelude', () => {
             ignored_reason: 'superseded:commit',
           } as never,
           activeAttemptToken: null,
+          queueStatus: 'completed',
         },
-        resolveAlreadyTerminal: skippedMapper,
       })
     ).resolves.toEqual({ status: 'superseded' });
     expect(transitionAnalysisCallbackLifecycle).not.toHaveBeenCalled();
-    expect(skippedMapper).not.toHaveBeenCalled();
   });
 });

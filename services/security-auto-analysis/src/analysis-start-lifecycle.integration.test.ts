@@ -382,7 +382,7 @@ describe('analysis start lifecycle durable transitions', () => {
     expect(queueRows).toEqual([{ status: 'completed', failureCode: 'SKIPPED_NO_LONGER_ELIGIBLE' }]);
   });
 
-  it('heals stale running queue state on retried already-terminal completed callbacks', async () => {
+  it('leaves canonical queue state untouched on already-terminal callback retries', async () => {
     const findingId = await insertFinding('callback-partial-completion', 'running');
     await client.db
       .update(security_findings)
@@ -421,7 +421,36 @@ describe('analysis start lifecycle durable transitions', () => {
       })
       .from(security_analysis_queue)
       .where(eq(security_analysis_queue.finding_id, findingId));
-    expect(queueRows).toEqual([{ status: 'completed', failureCode: null }]);
+    expect(queueRows).toEqual([{ status: 'running', failureCode: null }]);
+  });
+
+  it('captures terminal audit state from canonical queue status despite finding drift', async () => {
+    const findingId = await insertFinding('canonical-audit-state', 'pending');
+    await insertQueueClaim({
+      findingId,
+      claimToken: 'canonical-audit-state-claim',
+      jobId: 'canonical-audit-state-job',
+      queueStatus: 'running',
+    });
+
+    await expect(
+      transitionAnalysisCallbackLifecycle(client.db as never, {
+        findingId,
+        attemptToken: 'canonical-audit-state-claim',
+        outcome: {
+          type: 'failed',
+          errorMessage: 'upstream 503',
+          failureCode: 'UPSTREAM_5XX',
+        },
+      })
+    ).resolves.toEqual({ status: 'failed' });
+
+    const auditRows = await getFindingAuditRows(findingId);
+    expect(auditRows).toHaveLength(1);
+    expect(auditRows[0]).toMatchObject({
+      before_state: { analysis_status: 'running' },
+      after_state: { analysis_status: 'failed' },
+    });
   });
 
   it('promotes scheduled sandbox starts to running without leaving the queue pending', async () => {

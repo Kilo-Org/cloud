@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { SQL } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import {
   SecurityAuditLogAction,
@@ -8,8 +8,10 @@ import {
 import type * as SecurityFindingAuditModule from '@kilocode/worker-utils/security-finding-audit';
 import { insertSecurityFindingAuditEvent } from '@kilocode/worker-utils/security-finding-audit';
 import {
+  settleSupersededAnalysisAttempt,
   transitionAnalysisCallbackLifecycle,
   transitionAnalysisStartLifecycle,
+  transitionPendingAnalysisClaim,
 } from './analysis-start-lifecycle.js';
 import type { SecurityFindingAnalysis } from './types.js';
 
@@ -125,13 +127,12 @@ function cteBody(sqlText: string, cteName: string) {
 
 function expectQueueLockBeforeFindingsLock(sqlText: string) {
   const queueHeader = /\b(active_queue|queue_lock)\s+AS MATERIALIZED\b/i.exec(sqlText);
-  const findingsHeader = /\bprevious_finding\s+AS MATERIALIZED\b/i.exec(sqlText);
   expect(queueHeader).not.toBeNull();
-  expect(findingsHeader).not.toBeNull();
-  const queueCteName = queueHeader![1]!;
-  expect(cteBody(sqlText, queueCteName)).toMatch(/\bFOR UPDATE\b/i);
-  expect(cteBody(sqlText, 'previous_finding')).toMatch(/\bFOR UPDATE\b/i);
-  expect(queueHeader!.index).toBeLessThan(findingsHeader!.index);
+  expect(cteBody(sqlText, queueHeader![1]!)).toMatch(/\bFOR UPDATE\b/i);
+  expect(sqlText).not.toMatch(/\bprevious_finding\b/i);
+  const findingsUpdate = sqlText.search(/\bUPDATE security_findings\b/i);
+  expect(findingsUpdate).toBeGreaterThan(queueHeader!.index);
+  expect((sqlText.match(/\bFOR UPDATE\b/gi) ?? []).length).toBe(1);
 }
 
 beforeEach(() => {
@@ -139,8 +140,8 @@ beforeEach(() => {
 });
 
 describe('analysis lifecycle transition query shape', () => {
-  it('settles already-terminal callbacks with one guarded UPDATE and no transaction', async () => {
-    const fake = createFakeDb([[{ id: 'queue-1' }]]);
+  it('treats already-terminal callbacks as a pure read-only no-op', async () => {
+    const fake = createFakeDb([]);
 
     await expect(
       transitionAnalysisCallbackLifecycle(fake.db, {
@@ -156,28 +157,8 @@ describe('analysis lifecycle transition query shape', () => {
     ).resolves.toEqual({ status: 'already-terminal' });
 
     expect(fake.transaction).not.toHaveBeenCalled();
-    expect(fake.execute).toHaveBeenCalledTimes(1);
-    expect(fake.statements[0]).toMatch(/^\s*UPDATE security_analysis_queue/);
-    expect(fake.statements[0]).not.toMatch(/SELECT/i);
-  });
-
-  it('reports stale attempts when the guarded queue UPDATE matches no row', async () => {
-    const fake = createFakeDb([[]]);
-
-    await expect(
-      transitionAnalysisCallbackLifecycle(fake.db, {
-        findingId: FINDING_ID,
-        attemptToken: 'stale-attempt',
-        outcome: {
-          type: 'already-terminal',
-          findingStatus: 'failed',
-          failureCode: 'UPSTREAM_5XX',
-          errorMessage: 'upstream failed',
-        },
-      })
-    ).resolves.toEqual({ status: 'stale-attempt' });
-
-    expect(fake.execute).toHaveBeenCalledTimes(1);
+    expect(fake.execute).not.toHaveBeenCalled();
+    expect(insertSecurityFindingAuditEvent).not.toHaveBeenCalled();
   });
 
   it('settles superseded callbacks with one CTE statement and no transaction', async () => {
@@ -222,6 +203,7 @@ describe('analysis lifecycle transition query shape', () => {
     expect(fake.execute).not.toHaveBeenCalled();
     expect(fake.transactionExecute).toHaveBeenCalledTimes(1);
     expectQueueLockBeforeFindingsLock(fake.transactionStatements[0]!);
+    expect(cteBody(fake.transactionStatements[0]!, 'active_queue')).toMatch(/\bqueue_status\b/i);
     expectNoJsonPayloadProjection(fake.transactionStatements[0]!);
 
     expect(insertSecurityFindingAuditEvent).toHaveBeenCalledTimes(1);
@@ -411,6 +393,7 @@ describe('analysis lifecycle transition query shape', () => {
     expect(fake.execute).not.toHaveBeenCalled();
     expect(fake.transactionExecute).toHaveBeenCalledTimes(1);
     expectQueueLockBeforeFindingsLock(fake.transactionStatements[0]!);
+    expect(cteBody(fake.transactionStatements[0]!, 'queue_lock')).toMatch(/\bqueue_status\b/i);
     expectNoJsonPayloadProjection(fake.transactionStatements[0]!);
     expect(insertSecurityFindingAuditEvent).toHaveBeenCalledTimes(1);
     const [auditDb, input] = vi.mocked(insertSecurityFindingAuditEvent).mock.calls[0]!;
@@ -420,5 +403,66 @@ describe('analysis lifecycle transition query shape', () => {
       beforeState: { analysis_status: 'pending' },
       afterState: { analysis_status: 'completed' },
     });
+  });
+});
+
+describe('canonical queue lifecycle helpers', () => {
+  it('projects pending finding state atomically when settling a pending claim', async () => {
+    const fake = createFakeDb([[{ attempt_count: 2, finding_id: FINDING_ID }]]);
+
+    await expect(
+      transitionPendingAnalysisClaim(fake.db, {
+        queueWhere: sql`id = ${'queue-1'}::uuid AND queue_status = 'pending'`,
+        queueSet: sql`queue_status = ${'queued'}, claim_token = NULL`,
+        targetQueueStatus: 'queued',
+      })
+    ).resolves.toEqual([{ attempt_count: 2, finding_id: FINDING_ID }]);
+
+    const sqlText = fake.statements[0]!;
+    expect(sqlText).toContain('UPDATE security_analysis_queue');
+    expect(sqlText).toContain('UPDATE security_findings');
+    expect(sqlText).toContain(
+      "analysis_status = CASE WHEN analysis_status = 'pending' THEN NULL ELSE analysis_status END"
+    );
+    expect(sqlText.indexOf('UPDATE security_analysis_queue')).toBeLessThan(
+      sqlText.indexOf('UPDATE security_findings')
+    );
+    expectNoJsonPayloadProjection(sqlText);
+  });
+
+  it('preserves active finding runs on skipped-already-in-progress outcomes', async () => {
+    const fake = createFakeDb([[{ attempt_count: 0, finding_id: FINDING_ID }]]);
+
+    await transitionPendingAnalysisClaim(fake.db, {
+      queueWhere: sql`id = ${'queue-1'}::uuid`,
+      queueSet: sql`queue_status = ${'completed'}`,
+      targetQueueStatus: 'completed',
+      preserveActiveAnalysisRun: true,
+    });
+
+    const sqlText = fake.statements[0]!;
+    expect(sqlText).toContain('analysis_status = analysis_status');
+    expect(sqlText).not.toContain("WHEN analysis_status = 'pending'");
+  });
+
+  it('settles superseded attempts and clears finding state in one queue-first statement', async () => {
+    const fake = createFakeDb([[{ updated_count: 1 }]]);
+
+    await expect(
+      settleSupersededAnalysisAttempt(fake.db, {
+        findingId: FINDING_ID,
+        claimToken: 'attempt-1',
+      })
+    ).resolves.toEqual({ updated: true });
+
+    const sqlText = fake.statements[0]!;
+    expect(sqlText).toContain('UPDATE security_analysis_queue');
+    expect(sqlText).toContain('UPDATE security_findings');
+    expect(sqlText).toContain("queue_status = 'completed'");
+    expect(sqlText).toContain("failure_code = 'SKIPPED_NO_LONGER_ELIGIBLE'");
+    expect(sqlText).toContain('analysis_status = NULL');
+    expect(sqlText.indexOf('UPDATE security_analysis_queue')).toBeLessThan(
+      sqlText.indexOf('UPDATE security_findings')
+    );
   });
 });

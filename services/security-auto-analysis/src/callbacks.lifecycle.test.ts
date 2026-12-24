@@ -2,8 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getWorkerDb } from '@kilocode/db/client';
 import { transitionAnalysisCallbackLifecycle } from './analysis-start-lifecycle.js';
 import {
-  getActiveAnalysisAttemptToken,
   getAnalysisActorById,
+  getAnalysisQueueLifecycleState,
   getSecurityFindingById,
 } from './db/queries.js';
 import { generateTriageToken } from './token.js';
@@ -26,6 +26,7 @@ vi.mock('./analysis-start-lifecycle.js', () => ({
 vi.mock('./db/queries.js', () => ({
   getSecurityFindingById: vi.fn(),
   getActiveAnalysisAttemptToken: vi.fn(),
+  getAnalysisQueueLifecycleState: vi.fn(),
   getAnalysisActorById: vi.fn(),
 }));
 
@@ -86,7 +87,10 @@ describe('analysis lifecycle push emit wiring', () => {
       analysis: { triggeredByUserId: 'user-1' },
       owned_by_organization_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
     } as never);
-    vi.mocked(getActiveAnalysisAttemptToken).mockResolvedValue(ATTEMPT_TOKEN);
+    vi.mocked(getAnalysisQueueLifecycleState).mockResolvedValue({
+      queueStatus: 'running',
+      claimToken: ATTEMPT_TOKEN,
+    });
     vi.mocked(getAnalysisActorById).mockResolvedValue({
       id: 'user-1',
       email: 'user@example.com',
@@ -155,7 +159,10 @@ describe('analysis lifecycle push emit wiring', () => {
       analysis: { triggeredByUserId: 'user-1' },
       owned_by_organization_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
     } as never);
-    vi.mocked(getActiveAnalysisAttemptToken).mockResolvedValue(ATTEMPT_TOKEN);
+    vi.mocked(getAnalysisQueueLifecycleState).mockResolvedValue({
+      queueStatus: 'running',
+      claimToken: ATTEMPT_TOKEN,
+    });
     vi.mocked(getAnalysisActorById).mockResolvedValue({
       id: 'user-1',
       email: 'user@example.com',
@@ -237,7 +244,10 @@ describe('analysis lifecycle push emit wiring', () => {
       ignored_reason: null,
       analysis_status: 'running',
     } as never);
-    vi.mocked(getActiveAnalysisAttemptToken).mockResolvedValue(ATTEMPT_TOKEN);
+    vi.mocked(getAnalysisQueueLifecycleState).mockResolvedValue({
+      queueStatus: 'running',
+      claimToken: ATTEMPT_TOKEN,
+    });
     vi.mocked(dispatchSecurityLifecycleEventForFinding).mockRejectedValue(new Error('push failed'));
     const waitUntil = vi.fn();
     const ctx = { waitUntil } as unknown as ExecutionContext;
@@ -278,7 +288,10 @@ describe('analysis lifecycle push emit wiring', () => {
       analysis_status: 'running',
       analysis: null,
     } as never);
-    vi.mocked(getActiveAnalysisAttemptToken).mockResolvedValue(ATTEMPT_TOKEN);
+    vi.mocked(getAnalysisQueueLifecycleState).mockResolvedValue({
+      queueStatus: 'running',
+      claimToken: ATTEMPT_TOKEN,
+    });
 
     await expect(
       finalizeCompletedAnalysisCallbackFromEnv({
@@ -310,7 +323,10 @@ describe('analysis lifecycle push emit wiring', () => {
       ignored_reason: null,
       analysis_status: 'running',
     } as never);
-    vi.mocked(getActiveAnalysisAttemptToken).mockResolvedValue(ATTEMPT_TOKEN);
+    vi.mocked(getAnalysisQueueLifecycleState).mockResolvedValue({
+      queueStatus: 'running',
+      claimToken: ATTEMPT_TOKEN,
+    });
 
     await expect(
       finalizeFailedAnalysisCallbackFromEnv({
@@ -343,7 +359,10 @@ describe('analysis lifecycle push emit wiring', () => {
       ignored_reason: null,
       analysis_status: 'failed',
     } as never);
-    vi.mocked(getActiveAnalysisAttemptToken).mockResolvedValue(null);
+    vi.mocked(getAnalysisQueueLifecycleState).mockResolvedValue({
+      queueStatus: 'failed',
+      claimToken: null,
+    });
 
     await expect(
       finalizeFailedAnalysisCallbackFromEnv({
@@ -371,7 +390,10 @@ describe('analysis lifecycle push emit wiring', () => {
       analysis_status: 'running',
       analysis: { triggeredByUserId: 'user-1' },
     } as never);
-    vi.mocked(getActiveAnalysisAttemptToken).mockResolvedValue(ATTEMPT_TOKEN);
+    vi.mocked(getAnalysisQueueLifecycleState).mockResolvedValue({
+      queueStatus: 'running',
+      claimToken: ATTEMPT_TOKEN,
+    });
     vi.mocked(getAnalysisActorById).mockResolvedValue({
       id: 'user-1',
       email: 'user@example.com',

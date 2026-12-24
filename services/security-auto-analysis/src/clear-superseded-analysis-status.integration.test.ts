@@ -51,6 +51,11 @@ describe('clearSupersededAnalysisStatus', () => {
     });
 
     await expect(readAnalysisStatus(findingId)).resolves.toBeNull();
+    await expect(readQueueState(findingId)).resolves.toEqual({
+      queueStatus: 'completed',
+      failureCode: 'SKIPPED_NO_LONGER_ELIGIBLE',
+      claimToken: 'clear-own-claim-token',
+    });
   });
 
   it('keeps analysis_status when a newer claim owns the queue row', async () => {
@@ -67,6 +72,11 @@ describe('clearSupersededAnalysisStatus', () => {
     });
 
     await expect(readAnalysisStatus(findingId)).resolves.toBe('running');
+    await expect(readQueueState(findingId)).resolves.toEqual({
+      queueStatus: 'running',
+      failureCode: null,
+      claimToken: 'clear-newer-claim-token',
+    });
   });
 });
 
@@ -76,6 +86,18 @@ async function readAnalysisStatus(findingId: string) {
     .from(security_findings)
     .where(eq(security_findings.id, findingId));
   return rows[0]?.analysisStatus ?? null;
+}
+
+async function readQueueState(findingId: string) {
+  const [row] = await client.db
+    .select({
+      queueStatus: security_analysis_queue.queue_status,
+      failureCode: security_analysis_queue.failure_code,
+      claimToken: security_analysis_queue.claim_token,
+    })
+    .from(security_analysis_queue)
+    .where(eq(security_analysis_queue.finding_id, findingId));
+  return row;
 }
 
 async function insertFinding(suffix: string): Promise<string> {

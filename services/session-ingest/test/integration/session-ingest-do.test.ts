@@ -33,6 +33,7 @@ import { finalizeCompletedAnalysisCallbackFromEnv } from '../../../security-auto
 const analysisCallbackFixture = vi.hoisted(() => ({
   getFinding: vi.fn(),
   getActiveClaim: vi.fn(),
+  getQueueState: vi.fn(),
   getActor: vi.fn(),
   settle: vi.fn(),
 }));
@@ -40,6 +41,7 @@ const analysisCallbackFixture = vi.hoisted(() => ({
 vi.mock('../../../security-auto-analysis/src/db/queries', () => ({
   getSecurityFindingById: analysisCallbackFixture.getFinding,
   getActiveAnalysisAttemptToken: analysisCallbackFixture.getActiveClaim,
+  getAnalysisQueueLifecycleState: analysisCallbackFixture.getQueueState,
   getAnalysisActorById: analysisCallbackFixture.getActor,
 }));
 vi.mock('../../../security-auto-analysis/src/analysis-start-lifecycle', () => ({
@@ -280,7 +282,10 @@ describe('SessionIngestDO integration', () => {
           analysis_status: 'running',
           analysis: { triggeredByUserId: kiloUserId, analyzedAt: new Date().toISOString() },
         });
-        analysisCallbackFixture.getActiveClaim.mockResolvedValue(claim);
+        analysisCallbackFixture.getQueueState.mockResolvedValue({
+          queueStatus: 'running',
+          claimToken: claim,
+        });
         analysisCallbackFixture.getActor.mockResolvedValue({
           id: kiloUserId,
           api_token_pepper: null,

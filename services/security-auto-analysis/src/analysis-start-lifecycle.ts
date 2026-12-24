@@ -142,6 +142,110 @@ const terminalAuditFindingColumns = sql`
 
 const ignoredReasonGuard = sql`(ignored_reason IS NULL OR ignored_reason NOT LIKE ${SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN})`;
 
+/**
+ * Projects `security_findings.analysis_status` from a canonical queue transition. Pending
+ * reservations are cleared to NULL when their queue claim is requeued, skipped, or aborted
+ * before launch; already-active runs are left untouched unless the transition is starting them.
+ */
+export function projectedFindingAnalysisStatus(
+  targetQueueStatus: 'queued' | 'running' | 'completed' | 'failed',
+  options: { preserveActiveAnalysisRun?: boolean } = {}
+): SQL {
+  if (options.preserveActiveAnalysisRun) return sql`analysis_status`;
+  if (targetQueueStatus === 'running') {
+    return sql`CASE
+      WHEN analysis_status IS NULL OR analysis_status IN ('pending', 'running') THEN 'running'
+      ELSE analysis_status
+    END`;
+  }
+  return sql`CASE WHEN analysis_status = 'pending' THEN NULL ELSE analysis_status END`;
+}
+
+/**
+ * Applies a fenced pending-claim queue transition and projects the matching finding read-model
+ * state in the same statement. The queue row is updated (and locked) before its finding row.
+ */
+export async function transitionPendingAnalysisClaim(
+  db: WorkerDb,
+  params: {
+    queueWhere: SQL;
+    queueSet: SQL;
+    targetQueueStatus: 'queued' | 'running' | 'completed' | 'failed';
+    preserveActiveAnalysisRun?: boolean;
+  }
+): Promise<Array<{ attempt_count: number; finding_id: string }>> {
+  const projected = projectedFindingAnalysisStatus(params.targetQueueStatus, {
+    preserveActiveAnalysisRun: params.preserveActiveAnalysisRun,
+  });
+  const result = await db.execute<{ attempt_count: number; finding_id: string }>(sql`
+    WITH queue_update AS (
+      UPDATE security_analysis_queue
+      SET ${params.queueSet},
+          updated_at = now()
+      WHERE ${params.queueWhere}
+      RETURNING id, finding_id, attempt_count
+    ),
+    finding_update AS (
+      UPDATE security_findings
+      SET analysis_status = ${projected},
+          updated_at = now()
+      WHERE id IN (SELECT finding_id FROM queue_update)
+      RETURNING id
+    )
+    SELECT attempt_count, finding_id
+    FROM queue_update
+  `);
+  return result.rows;
+}
+
+/**
+ * Settles a superseded active attempt as an eligibility skip and clears the projected finding
+ * status in one statement, locking the queue row before the finding row.
+ */
+export async function settleSupersededAnalysisAttempt(
+  db: WorkerDb,
+  params: {
+    findingId: string;
+    claimToken: string;
+    requireSupersededReason?: boolean;
+  }
+): Promise<{ updated: boolean }> {
+  const supersededReason = sql`ignored_reason LIKE ${SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN}`;
+  const queueGuard = params.requireSupersededReason
+    ? sql`EXISTS (
+        SELECT 1
+        FROM security_findings
+        WHERE id = ${params.findingId}::uuid
+          AND ${supersededReason}
+      )`
+    : sql`true`;
+  const findingGuard = params.requireSupersededReason ? supersededReason : sql`true`;
+  const result = await db.execute<{ updated_count: number }>(sql`
+    WITH queue_update AS (
+      UPDATE security_analysis_queue
+      SET queue_status = 'completed',
+          failure_code = 'SKIPPED_NO_LONGER_ELIGIBLE',
+          last_error_redacted = NULL,
+          updated_at = now()
+      WHERE finding_id = ${params.findingId}::uuid
+        AND claim_token = ${params.claimToken}
+        AND queue_status IN ('pending', 'running')
+        AND ${queueGuard}
+      RETURNING id, finding_id
+    ),
+    finding_update AS (
+      UPDATE security_findings
+      SET analysis_status = NULL,
+          updated_at = now()
+      WHERE id IN (SELECT finding_id FROM queue_update)
+        AND ${findingGuard}
+      RETURNING id
+    )
+    SELECT (SELECT count(*)::int FROM queue_update) AS updated_count
+  `);
+  return { updated: (result.rows[0]?.updated_count ?? 0) > 0 };
+}
+
 async function insertTerminalAnalysisAuditEvent(
   db: SecurityFindingAuditWriterDb,
   params: {
@@ -225,50 +329,16 @@ export async function transitionAnalysisCallbackLifecycle(
   status: 'completed' | 'failed' | 'superseded' | 'already-terminal' | 'stale-attempt';
 }> {
   if (params.outcome.type === 'already-terminal') {
-    const failureCode =
-      params.outcome.findingStatus === 'completed' ? null : params.outcome.failureCode;
-    const errorMessage =
-      params.outcome.findingStatus === 'completed' ? null : params.outcome.errorMessage;
-    const result = await db.execute<{ id: string }>(sql`
-      UPDATE security_analysis_queue
-      SET queue_status = ${params.outcome.findingStatus},
-          failure_code = ${failureCode},
-          last_error_redacted = ${errorMessage},
-          updated_at = now()
-      WHERE finding_id = ${params.findingId}::uuid
-        AND claim_token = ${params.attemptToken}
-        AND queue_status IN ('pending', 'running')
-      RETURNING id
-    `);
-    return result.rows.length > 0 ? { status: 'already-terminal' } : { status: 'stale-attempt' };
+    return { status: 'already-terminal' };
   }
 
   if (params.outcome.type === 'superseded') {
-    const result = await db.execute<{ updated_count: number }>(sql`
-      WITH queue_update AS (
-        UPDATE security_analysis_queue
-        SET queue_status = 'completed',
-            failure_code = 'SKIPPED_NO_LONGER_ELIGIBLE',
-            last_error_redacted = NULL,
-            updated_at = now()
-        WHERE finding_id = ${params.findingId}::uuid
-          AND claim_token = ${params.attemptToken}
-          AND queue_status IN ('pending', 'running')
-        RETURNING id
-      ),
-      finding_update AS (
-        UPDATE security_findings
-        SET analysis_status = NULL,
-            updated_at = now()
-        WHERE id = ${params.findingId}::uuid
-          AND EXISTS (SELECT 1 FROM queue_update)
-        RETURNING id
-      )
-      SELECT (SELECT count(*)::int FROM queue_update) AS updated_count
-    `);
-    return (result.rows[0]?.updated_count ?? 0) > 0
-      ? { status: 'superseded' }
-      : { status: 'stale-attempt' };
+    const result = await settleSupersededAnalysisAttempt(db, {
+      findingId: params.findingId,
+      claimToken: params.attemptToken,
+      requireSupersededReason: false,
+    });
+    return result.updated ? { status: 'superseded' } : { status: 'stale-attempt' };
   }
 
   const outcome = params.outcome;
@@ -300,25 +370,18 @@ export async function transitionAnalysisCallbackLifecycle(
       }
     >(sql`
       WITH active_queue AS MATERIALIZED (
-        SELECT id
+        SELECT id, queue_status
         FROM security_analysis_queue
         WHERE finding_id = ${params.findingId}::uuid
           AND claim_token = ${params.attemptToken}
           AND queue_status IN ('pending', 'running')
         FOR UPDATE
       ),
-      previous_finding AS MATERIALIZED (
-        SELECT analysis_status
-        FROM security_findings
-        WHERE id = ${params.findingId}::uuid
-          AND EXISTS (SELECT 1 FROM active_queue)
-        FOR UPDATE
-      ),
       eligible_update AS (
         UPDATE security_findings
         SET ${findingSet}
         WHERE id = ${params.findingId}::uuid
-          AND EXISTS (SELECT 1 FROM previous_finding)
+          AND EXISTS (SELECT 1 FROM active_queue)
           AND ${ignoredReasonGuard}
         RETURNING ${terminalAuditFindingColumns}
       ),
@@ -352,7 +415,7 @@ export async function transitionAnalysisCallbackLifecycle(
       SELECT
         (SELECT count(*)::int FROM active_queue) AS active_count,
         (SELECT count(*)::int FROM eligible_update) AS eligible_count,
-        (SELECT analysis_status FROM previous_finding) AS previous_analysis_status,
+        (SELECT queue_status FROM active_queue) AS previous_analysis_status,
         ef.*
       FROM (SELECT 1) AS anchor
       LEFT JOIN eligible_update ef ON true
@@ -491,18 +554,11 @@ export async function transitionAnalysisStartLifecycle(
         WHERE ${transitionGuard}
         FOR UPDATE
       ),
-      previous_finding AS MATERIALIZED (
-        SELECT analysis_status
-        FROM security_findings
-        WHERE id = ${claim.findingId}::uuid
-          AND EXISTS (SELECT 1 FROM queue_lock)
-        FOR UPDATE
-      ),
       finding_update AS (
         UPDATE security_findings
         SET ${findingSet}
         WHERE id = ${claim.findingId}::uuid
-          AND EXISTS (SELECT 1 FROM previous_finding)
+          AND EXISTS (SELECT 1 FROM queue_lock)
           AND ${ignoredReasonGuard}
         RETURNING ${terminalAuditFindingColumns}
       ),
@@ -517,7 +573,7 @@ export async function transitionAnalysisStartLifecycle(
         (SELECT queue_status FROM queue_lock) AS from_state,
         (SELECT attempt_count FROM queue_update) AS attempt_count,
         (SELECT count(*)::int FROM queue_update) AS updated_count,
-        (SELECT analysis_status FROM previous_finding) AS previous_analysis_status,
+        (SELECT queue_status FROM queue_lock) AS previous_analysis_status,
         ef.*
       FROM (SELECT 1) AS anchor
       LEFT JOIN finding_update ef ON true

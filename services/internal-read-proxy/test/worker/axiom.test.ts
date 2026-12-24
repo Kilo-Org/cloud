@@ -276,11 +276,22 @@ describe('Axiom APL query route', () => {
     ['summarize count() by c = session_id', 'c', true],
     ["union (['kilo-audit'] | project c = password)", 'c', true],
     ['parse password with * "=" c', 'c', true],
-    ['project tolower(password)', 'Column1', true],
+    ["extend ['x.y'] = password | summarize max(['x.y'])", 'max_x.y', true],
+    ['extend a.b = password | project z = a.b', 'z', true],
+    ["extend a.b = password | project z = ['a']['b']", 'z', true],
+    ['extend a.b = password | project a', 'a', true],
+    ['extend b = password | summarize max(b) | project c = max_b', 'c', true],
+    ['extend b = password | summarize make_set(b)', 'make_set_b', true],
+    ['extend b = password | summarize make_list(b) | project c = list_b[0]', 'c', true],
+    ["extend ['x.y'] = password | summarize max(['x.y']) | project c = ['max_x.y']", 'c', true],
+    ['serialize c = password | project c', 'c', true],
+    ['extend b = password | extend p = pack_all() | project c = p', 'c', true],
+    ['extend b = password | summarize dcount(b) | project c = dcount_b', 'c', false],
+    ['extend b = password | project c = blob, b', 'c', false],
     ['extend c = message | where password == "x"', 'c', false],
     ['summarize c = dcount(session_id)', 'c', false],
     ['summarize c = sum(toint(inputTokens))', 'c', false],
-    ['summarize arg_max(_time, session_id), count() by message', 'message', false],
+    ['summarize arg_max(_time, id), count() by message', 'message', false],
   ])('judges the output of %s by the column it derives from', async (stages, name, redacted) => {
     const fetchImpl = vi.fn<typeof fetch>(async () =>
       Response.json({
@@ -297,6 +308,24 @@ describe('Axiom APL query route', () => {
     );
     const { result } = await postApl({ ...BODY, apl: `['vercel'] | ${stages}` }, fetchImpl);
     expect(result).toMatchObject({ status: 'ok', rows: [[redacted ? '[secret]' : 'opaque']] });
+  });
+
+  it.each([
+    'project tolower(password) | where isnotempty(Column1)',
+    'project tolower(password) | project-rename c = Column1',
+    'summarize count() by tolower(password)',
+    'summarize arg_max(_time, session_id) by id',
+    'extend b = password | project strcat(b, message)',
+    'serialize tolower(password)',
+  ])('refuses %s, whose sensitive output has no explicit alias', async stages => {
+    const fetchImpl = vi.fn<typeof fetch>();
+    const { status, result } = await postApl({ ...BODY, apl: `['vercel'] | ${stages}` }, fetchImpl);
+    expect(status).toBe(400);
+    expect(result).toEqual({
+      status: 'invalid_request',
+      message: 'APL must give every expression over a sensitive field an explicit alias',
+    });
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 
   it.each([

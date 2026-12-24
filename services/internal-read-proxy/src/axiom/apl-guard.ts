@@ -4,7 +4,6 @@ import {
 } from '@kilocode/sts-contracts';
 import {
   UNNAMED_COLUMN,
-  isSensitiveOutputColumn,
   sensitiveDerivedNames,
   type DerivedColumn,
   type ExpressionToken,
@@ -19,8 +18,8 @@ type GuardedApl = {
   target: Dataset;
   datasets: Dataset[];
   preview: string;
-  /** Whether an output column is sensitive by name or derives from a sensitive source column. */
-  isSensitiveColumn: (name: string) => boolean;
+  /** Output names whose value derives from a sensitive source column. */
+  sensitiveNames: ReadonlySet<string>;
 };
 
 const BLOCKED_OPERATOR = /(?:^|-)(?:externaldata|toscalar|make-series|mv-expand)(?:-|$)/i;
@@ -66,6 +65,7 @@ const DERIVING_STAGES = {
   'parse-where': true,
   project: true,
   'project-rename': true,
+  serialize: true,
   summarize: true,
 };
 const MAX_NESTING = 64;
@@ -162,7 +162,7 @@ function isAssignment(tokens: readonly ExpressionToken[], index: number): boolea
   return !['=', '!', '<', '>'].includes(before) && after !== '=' && after !== '~';
 }
 
-function derivedItem(stage: string, item: readonly ExpressionToken[]): DerivedColumn | null {
+function derivedItem(item: readonly ExpressionToken[], isAggregate: boolean): DerivedColumn | null {
   const assignment = topLevelIndex(item, (_token, index) => isAssignment(item, index));
   if (assignment !== -1) {
     const target = item.slice(0, assignment);
@@ -177,7 +177,7 @@ function derivedItem(stage: string, item: readonly ExpressionToken[]): DerivedCo
   if (fieldPath(item) !== null) return null;
   // `max(field)` is output as `max_field`, which still names its source.
   const isNamedAggregate =
-    stage === 'summarize' &&
+    isAggregate &&
     item[0]?.kind === 'name' &&
     item[1]?.text === '(' &&
     item.at(-1)?.text === ')' &&
@@ -215,18 +215,18 @@ function derivedColumns(tokens: readonly ExpressionToken[]): DerivedColumn[] {
       continue;
     }
     let item: ExpressionToken[] = [];
+    let isAggregate = stage === 'summarize';
     depth = 0;
     const endItem = (): void => {
-      const column = item.length === 0 ? null : derivedItem(stage, item);
+      const column = item.length === 0 ? null : derivedItem(item, isAggregate);
       if (column !== null) columns.push(column);
       item = [];
     };
     for (const token of args) {
-      const splits =
-        depth === 0 &&
-        (token.text === ',' || (stage === 'summarize' && token.text.toLowerCase() === 'by'));
-      if (splits) {
+      const startsGroups = depth === 0 && isAggregate && token.text.toLowerCase() === 'by';
+      if (startsGroups || (depth === 0 && token.text === ',')) {
         endItem();
+        if (startsGroups) isAggregate = false;
         continue;
       }
       depth += depthChange(token);
@@ -235,21 +235,6 @@ function derivedColumns(tokens: readonly ExpressionToken[]): DerivedColumn[] {
     endItem();
   }
   return columns;
-}
-
-/** Redacts by output name, by derivation, and any unlisted name a computed column can take. */
-function sensitiveColumnTest(tokens: readonly Token[]): (name: string) => boolean {
-  const expression = expressionTokens(tokens);
-  const derived = sensitiveDerivedNames(derivedColumns(expression));
-  if (!derived.has(UNNAMED_COLUMN)) return name => isSensitiveOutputColumn(name, derived);
-  const mentioned = new Set(expression.flatMap(t => (t.kind === 'name' ? [t.text] : [])));
-  return name =>
-    isSensitiveOutputColumn(name, derived) ||
-    !(
-      mentioned.has(name) ||
-      name.split('.').every(part => mentioned.has(part)) ||
-      /^d?count(?:if)?_/i.test(name)
-    );
 }
 
 // A source is either a literal allowed dataset or a nested pipeline that starts from one.
@@ -430,11 +415,19 @@ export function guardApl(apl: string, maxRows: number): GuardedApl | InternalRea
         : 'APL must be one pipeline over explicitly allowed datasets and supported operators',
     };
   }
+  const sensitiveNames = sensitiveDerivedNames(derivedColumns(expressionTokens(lexed.tokens)));
+  // Redaction matches output names, and only the upstream decides an unaliased expression's name.
+  if (sensitiveNames.has(UNNAMED_COLUMN)) {
+    return {
+      status: 'invalid_request',
+      message: 'APL must give every expression over a sensitive field an explicit alias',
+    };
+  }
   return {
     status: 'ok',
     apl: `${lexed.source}\n| take ${maxRows + 1}`,
     ...sources,
     preview: lexed.preview,
-    isSensitiveColumn: sensitiveColumnTest(lexed.tokens),
+    sensitiveNames,
   };
 }

@@ -192,4 +192,22 @@ describe('terminal focus behind App Lock', () => {
     expect(renderer.root.findByType('TerminalView').props.autoFocus).toBe(true);
     expect(state.blurShell).not.toHaveBeenCalled();
   });
+
+  it('keeps autoFocus off at unlock after it was enabled before locking', async () => {
+    const renderer = await mount();
+    expect(renderer.root.findByType('TerminalView').props.autoFocus).toBe(true);
+
+    state.unlockStatus.status = 'locked';
+    await act(() => {
+      renderer.update(createElement(Harness, null));
+    });
+    expect(renderer.root.findByType('TerminalView').props.autoFocus).toBe(false);
+    expect(state.blurShell).toHaveBeenCalledWith(state.terminal);
+
+    state.unlockStatus.status = 'unlocked';
+    await act(() => {
+      renderer.update(createElement(Harness, null));
+    });
+    expect(renderer.root.findByType('TerminalView').props.autoFocus).toBe(false);
+  });
 });

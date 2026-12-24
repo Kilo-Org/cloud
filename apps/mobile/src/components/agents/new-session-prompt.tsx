@@ -210,9 +210,15 @@ export function NewSessionPrompt({
   // the attachment strip and Start. The veto stays here so a host that keeps the
   // prop's default cannot lose it.
   const colors = useThemeColors();
-  const unlocked = useAppUnlock().status === 'unlocked';
-  const takesFocusOnMount =
-    unlocked && autoFocusOnMount && (shareId === undefined || shareId === '');
+  const unlockStatus = useAppUnlock().status;
+  const unlocked = unlockStatus === 'unlocked';
+  const mayAutoFocusOnArrival = autoFocusOnMount && (shareId === undefined || shareId === '');
+  // Keep autoFocus off while the lock surface hides the field, and do not flip
+  // it back on at unlock: that transition would make React Native focus the
+  // field again, even after the reader had dismissed it.
+  const [takesFocusOnMount, setTakesFocusOnMount] = useState(
+    () => unlocked && mayAutoFocusOnArrival
+  );
   const { t } = useTranslation();
   const accessoryId = useId();
   const fontScale = useLiveFontScale();
@@ -228,11 +234,26 @@ export function NewSessionPrompt({
   );
   const promptRef = useRef(initialPrompt ?? '');
   const promptInputRef = useRef<TextInput>(null);
+  const previousArrivalFocusRef = useRef(mayAutoFocusOnArrival);
+  const previousUnlockStatusRef = useRef(unlockStatus);
   useEffect(() => {
+    const previousStatus = previousUnlockStatusRef.current;
+    previousUnlockStatusRef.current = unlockStatus;
+    const requestedNow = mayAutoFocusOnArrival && !previousArrivalFocusRef.current;
+    previousArrivalFocusRef.current = mayAutoFocusOnArrival;
     if (!unlocked) {
       promptInputRef.current?.blur();
+      setTakesFocusOnMount(false);
+      return;
     }
-  }, [unlocked]);
+    if (!mayAutoFocusOnArrival) {
+      setTakesFocusOnMount(false);
+      return;
+    }
+    if (requestedNow || previousStatus === 'preference-loading') {
+      setTakesFocusOnMount(true);
+    }
+  }, [mayAutoFocusOnArrival, unlockStatus, unlocked]);
   // Last caret the input reported. Paste inserts here so the button behaves
   // like the platform paste.
   const promptSelectionRef = useRef<ComposerSelection | null>(null);
@@ -660,7 +681,7 @@ export function NewSessionPrompt({
               // keyboard it raises would otherwise shrink the frame past the
               // repository, Environment and Advanced sections the session still
               // needs before it can start.
-              autoFocus={takesFocusOnMount}
+              autoFocus={unlocked && takesFocusOnMount}
               // Android's IME swaps the app for its full-screen extract editor in a
               // landscape window; IME_FLAG_NO_FULLSCREEN keeps the field in place.
               disableFullscreenUI

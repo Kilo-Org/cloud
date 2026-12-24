@@ -657,7 +657,7 @@ const RESTORE_CASES = [
 
 describe('ChatComposer app lock focus', () => {
   it.each(['locked', 'preference-loading'] as const)(
-    'blurs the input and skips foreground focus restore while App Lock status is %s',
+    'blurs the input and defers foreground focus restore while App Lock status is %s',
     async status => {
       vi.useFakeTimers();
       try {
@@ -687,6 +687,38 @@ describe('ChatComposer app lock focus', () => {
       }
     }
   );
+
+  it('restores foreground focus once the app unlocks after a locked return', async () => {
+    vi.useFakeTimers();
+    try {
+      const props = makeProps();
+      const render = await mount(props);
+      const inputRefSlot = refSlots.slots[1];
+      if (inputRefSlot === undefined) {
+        throw new Error('TextInput ref slot was not mounted');
+      }
+      const blur = vi.fn();
+      const focus = vi.fn();
+      inputRefSlot.current = { blur, focus };
+      const onInputFocus = findInputRowProps(render)?.onInputFocus as (() => void) | undefined;
+      onInputFocus?.();
+      appStateListener.current?.('background');
+      unlockStatus.status = 'locked';
+      await rerender(props);
+
+      appStateListener.current?.('active');
+      vi.advanceTimersByTime(200);
+      expect(focus).not.toHaveBeenCalled();
+
+      unlockStatus.status = 'unlocked';
+      await rerender(props);
+      vi.advanceTimersByTime(200);
+
+      expect(focus).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it('restores foreground focus and does not blur while the app is unlocked', async () => {
     vi.useFakeTimers();

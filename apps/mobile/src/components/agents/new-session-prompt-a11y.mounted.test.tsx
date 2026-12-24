@@ -152,16 +152,29 @@ function findPromptInput(renderer: ReactTestRenderer) {
   );
 }
 
+function promptElement(overrides: Partial<PromptProps> = {}) {
+  return createElement(NewSessionPrompt, makeProps(overrides));
+}
+
 async function mountPrompt(overrides: Partial<PromptProps> = {}): Promise<ReactTestRenderer> {
   const holder: { current?: ReactTestRenderer } = {};
   await act(async () => {
     await Promise.resolve();
-    holder.current = TestRenderer.create(createElement(NewSessionPrompt, makeProps(overrides)));
+    holder.current = TestRenderer.create(promptElement(overrides));
   });
   if (!holder.current) {
     throw new Error('prompt did not mount');
   }
   return holder.current;
+}
+
+async function rerenderPrompt(
+  renderer: ReactTestRenderer,
+  overrides: Partial<PromptProps> = {}
+): Promise<void> {
+  await act(() => {
+    renderer.update(promptElement(overrides));
+  });
 }
 
 /** Type through the input's own handler, the way the native field reports it. */
@@ -235,6 +248,55 @@ describe('NewSessionPrompt focus behind App Lock', () => {
   it('auto-focuses the prompt when the app is unlocked', async () => {
     const renderer = await mountPrompt();
 
+    expect(findPromptInput(renderer).props.autoFocus).toBe(true);
+    renderer.unmount();
+  });
+
+  it('does not re-enable auto-focus at unlock after the field was mounted unlocked', async () => {
+    const renderer = await mountPrompt();
+    expect(findPromptInput(renderer).props.autoFocus).toBe(true);
+
+    unlockStatus.status = 'locked';
+    await rerenderPrompt(renderer);
+    expect(findPromptInput(renderer).props.autoFocus).toBe(false);
+
+    unlockStatus.status = 'unlocked';
+    await rerenderPrompt(renderer);
+    expect(findPromptInput(renderer).props.autoFocus).toBe(false);
+    renderer.unmount();
+  });
+
+  it('does not enable auto-focus at unlock when mounted behind the lock', async () => {
+    unlockStatus.status = 'locked';
+    const renderer = await mountPrompt();
+    expect(findPromptInput(renderer).props.autoFocus).toBe(false);
+
+    unlockStatus.status = 'unlocked';
+    await rerenderPrompt(renderer);
+    expect(findPromptInput(renderer).props.autoFocus).toBe(false);
+    renderer.unmount();
+  });
+
+  it('auto-focuses at unlock when mounted while the preference loads unlocked', async () => {
+    unlockStatus.status = 'preference-loading';
+    const renderer = await mountPrompt();
+    expect(findPromptInput(renderer).props.autoFocus).toBe(false);
+
+    unlockStatus.status = 'unlocked';
+    await rerenderPrompt(renderer);
+    expect(findPromptInput(renderer).props.autoFocus).toBe(true);
+    renderer.unmount();
+  });
+
+  it('auto-focuses when the host enables arrival focus after an unlock', async () => {
+    unlockStatus.status = 'locked';
+    const renderer = await mountPrompt({ autoFocusOnMount: false });
+
+    unlockStatus.status = 'unlocked';
+    await rerenderPrompt(renderer, { autoFocusOnMount: false });
+    expect(findPromptInput(renderer).props.autoFocus).toBe(false);
+
+    await rerenderPrompt(renderer, { autoFocusOnMount: true });
     expect(findPromptInput(renderer).props.autoFocus).toBe(true);
     renderer.unmount();
   });

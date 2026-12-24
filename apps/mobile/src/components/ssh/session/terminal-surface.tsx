@@ -1,5 +1,5 @@
 import { TerminalView, type TerminalViewHandle } from '../../../../modules/kilo-ssh/src';
-import { type RefObject, useEffect, useMemo } from 'react';
+import { type RefObject, useEffect, useMemo, useRef, useState } from 'react';
 import { StyleSheet } from 'react-native';
 
 import { blurShell } from '@/components/ssh/session/terminal-input';
@@ -68,13 +68,34 @@ export function TerminalSurface({
   onClosed,
 }: TerminalSurfaceProps) {
   const theme = useMemo(() => TERMINAL_THEME, []);
-  const unlocked = useAppUnlock().status === 'unlocked';
+  const unlockStatus = useAppUnlock().status;
+  const unlocked = unlockStatus === 'unlocked';
+  const wantsAutoFocus = Boolean(autoFocus);
+  // Keep autoFocus off while the lock surface hides the view, and do not flip
+  // it back on at unlock: that transition would request terminal focus and
+  // show the keyboard on every unlock.
+  const [takesFocus, setTakesFocus] = useState(() => unlocked && wantsAutoFocus);
+  const previousAutoFocusRef = useRef(wantsAutoFocus);
+  const previousUnlockStatusRef = useRef(unlockStatus);
 
   useEffect(() => {
+    const previousStatus = previousUnlockStatusRef.current;
+    previousUnlockStatusRef.current = unlockStatus;
+    const requestedNow = wantsAutoFocus && !previousAutoFocusRef.current;
+    previousAutoFocusRef.current = wantsAutoFocus;
     if (!unlocked) {
+      setTakesFocus(false);
       void blurShell(handleRef.current);
+      return;
     }
-  }, [handleRef, unlocked]);
+    if (!wantsAutoFocus) {
+      setTakesFocus(false);
+      return;
+    }
+    if (requestedNow || previousStatus === 'preference-loading') {
+      setTakesFocus(true);
+    }
+  }, [handleRef, unlockStatus, unlocked, wantsAutoFocus]);
 
   return (
     <TerminalView
@@ -83,7 +104,7 @@ export function TerminalSurface({
         handleRef.current = instance;
       }}
       sourceId={sourceId}
-      autoFocus={unlocked && Boolean(autoFocus)}
+      autoFocus={unlocked && takesFocus}
       fontFamily={FONT_FAMILY}
       fontSize={fontSize}
       theme={theme}

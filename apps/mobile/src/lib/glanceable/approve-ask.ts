@@ -1,7 +1,5 @@
 import { type GlanceableSessionRow } from '@kilocode/app-shared/glanceable-agents-snapshot';
-import { isNeedsInputAttentionKind } from '@kilocode/notifications';
 
-import { buildActiveSessionsTrayInput } from '@/lib/active-sessions-live';
 import { readAppUnlockPreference } from '@/lib/auth/app-unlock-preference';
 import { StreamTicketHttpError } from '@/lib/cloud-agent-stream-ticket';
 import { ackSessionAttention } from '@/lib/session-attention';
@@ -18,6 +16,13 @@ import {
   readPendingPermissionIds,
   resolvePendingPermissionId,
 } from './pending-permission';
+import {
+  defaultFetchTrayRows,
+  defaultSleep,
+  fetchTrayRowsOrNull,
+  hasWaitingAnsweredSession,
+  type TraySessionRow,
+} from './tray-rows';
 import { readWaitingAsk, recordWaitingAsk } from './waiting-ask';
 
 /**
@@ -323,7 +328,10 @@ async function answerPendingPermission(
       // `none` is nothing pending; `stale` and `ambiguous` are a live request set
       // that does not single out the drawn one. All three answer nothing, and the
       // session keeps waiting for whichever request it now holds.
-      return { kind: 'gone', replaced: match.kind === 'none' ? undefined : true };
+      return {
+        kind: 'gone',
+        replaced: match.kind === 'none' ? undefined : true,
+      };
     }
     const permissionId = match.permissionId;
     const answered = await answerSessionPermission({
@@ -360,9 +368,6 @@ const GLANCEABLE_REFRESH_POLL_MS = 1000;
 /** The poll budget: `cli_sessions_v2.status` syncs asynchronously. */
 const GLANCEABLE_REFRESH_DEADLINE_MS = 10_000;
 
-/** One tray row: the snapshot fields plus the id the recorded ask names. */
-type TraySessionRow = GlanceableSessionRow & { id: string };
-
 type GlanceableSnapshotPublisher = {
   handleSessions(
     rows: readonly GlanceableSessionRow[],
@@ -379,41 +384,6 @@ export type RefreshGlanceableSnapshotDeps = {
   pollIntervalMs?: number;
   deadlineMs?: number;
 };
-
-async function defaultFetchTrayRows(
-  organizationId: string | null
-): Promise<readonly TraySessionRow[]> {
-  const data = await trpcClient.activeSessions.list.query(
-    buildActiveSessionsTrayInput(organizationId)
-  );
-  return data.sessions;
-}
-
-/** One poll tick's fetch; `null` means the fetch failed. */
-async function fetchTrayRowsOrNull(
-  fetchRows: (organizationId: string | null) => Promise<readonly TraySessionRow[]>,
-  organizationId: string | null
-): Promise<readonly TraySessionRow[] | null> {
-  try {
-    return await fetchRows(organizationId);
-  } catch {
-    return null;
-  }
-}
-
-async function defaultSleep(ms: number): Promise<void> {
-  await new Promise<void>(resolve => {
-    setTimeout(resolve, ms);
-  });
-}
-
-function hasWaitingAnsweredSession(
-  rows: readonly TraySessionRow[],
-  kiloSessionId: string
-): boolean {
-  const row = rows.find(candidate => candidate.id === kiloSessionId);
-  return row !== undefined && isNeedsInputAttentionKind(row.status);
-}
 
 /**
  * Republish the tray after an activity action ran, through the same publisher

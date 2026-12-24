@@ -400,6 +400,9 @@ export function ChatComposer({
   const abortVoiceInputRef = useRef<(() => Promise<boolean>) | null>(null);
   const inputFocusedRef = useRef(false);
   const restoreFocusOnActiveRef = useRef(false);
+  // A foreground focus restore that arrived while the app was still locked
+  // stays pending until the unlock transition schedules it.
+  const restoreFocusAfterUnlockRef = useRef(false);
   const restoreFocusTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [hasText, setHasText] = useState(false);
   const keyboardHeight = useKeyboardState(state => state.height);
@@ -1068,26 +1071,45 @@ export function ChatComposer({
   // The strip must show share-prefilled files before the session resolves.
   const showAttachments = attachmentsEnabled || upload.attachments.length > 0;
 
-  useEffect(() => {
-    if (unlocked) {
-      return;
-    }
+  const clearRestoreFocusTimeout = useCallback(() => {
     if (restoreFocusTimeoutRef.current !== null) {
       clearTimeout(restoreFocusTimeoutRef.current);
       restoreFocusTimeoutRef.current = null;
     }
-    restoreFocusOnActiveRef.current = false;
-    inputRef.current?.blur();
-  }, [unlocked]);
+  }, []);
+
+  const scheduleRestoreFocus = useCallback(() => {
+    clearRestoreFocusTimeout();
+    restoreFocusTimeoutRef.current = setTimeout(() => {
+      restoreFocusTimeoutRef.current = null;
+      if (disabledRef.current || isSendingRef.current) {
+        restoreFocusAfterUnlockRef.current = false;
+        return;
+      }
+      if (!unlockedRef.current) {
+        restoreFocusAfterUnlockRef.current = true;
+        return;
+      }
+      restoreFocusAfterUnlockRef.current = false;
+      inputRef.current?.focus();
+    }, COMPOSER_FOCUS_RESTORE_DELAY_MS);
+  }, [clearRestoreFocusTimeout]);
 
   useEffect(() => {
-    const clearRestoreFocusTimeout = () => {
-      if (restoreFocusTimeoutRef.current !== null) {
-        clearTimeout(restoreFocusTimeoutRef.current);
-        restoreFocusTimeoutRef.current = null;
+    if (unlocked) {
+      if (restoreFocusAfterUnlockRef.current) {
+        scheduleRestoreFocus();
       }
-    };
+      return;
+    }
+    if (restoreFocusTimeoutRef.current !== null) {
+      restoreFocusAfterUnlockRef.current = true;
+      clearRestoreFocusTimeout();
+    }
+    inputRef.current?.blur();
+  }, [unlocked, clearRestoreFocusTimeout, scheduleRestoreFocus]);
 
+  useEffect(() => {
     const subscription = AppState.addEventListener('change', nextAppState => {
       const transition = resolveMessageInputAppStateTransition({
         nextAppState,
@@ -1105,14 +1127,7 @@ export function ChatComposer({
       // fire time via refs so disabled/isSending flips never cancel a pending
       // restore after the flag was consumed.
       if (transition.shouldFocus) {
-        clearRestoreFocusTimeout();
-        restoreFocusTimeoutRef.current = setTimeout(() => {
-          restoreFocusTimeoutRef.current = null;
-          if (!unlockedRef.current || disabledRef.current || isSendingRef.current) {
-            return;
-          }
-          inputRef.current?.focus();
-        }, COMPOSER_FOCUS_RESTORE_DELAY_MS);
+        scheduleRestoreFocus();
       }
     });
 
@@ -1120,7 +1135,7 @@ export function ChatComposer({
       subscription.remove();
       clearRestoreFocusTimeout();
     };
-  }, []);
+  }, [clearRestoreFocusTimeout, scheduleRestoreFocus]);
 
   const inputScrollable = shouldEnableComposerInputScroll(measureHeight, inputMaxHeight);
   // Swipe down on the message field to dismiss the keyboard. The detector is

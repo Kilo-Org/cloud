@@ -2,6 +2,7 @@ import { sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import type { db } from '@kilocode/web-shared/lib/drizzle';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { currentUsageReadScope } from '@/lib/usage-analytics/read-scope';
 
 type DbInstance = typeof db;
 
@@ -49,9 +50,20 @@ export async function timedUsageQuery<T>(
   queryFn: (tx: DbInstance, options: { timeoutMs: number }) => Promise<T>
 ): Promise<T> {
   const rawTimeout = params.timeoutMs ?? defaultTimeoutForScope(params.scope);
-  const timeoutMs = Math.max(0, Math.trunc(rawTimeout));
+  let timeoutMs = Math.max(0, Math.trunc(rawTimeout));
   if (!Number.isFinite(timeoutMs)) {
     throw new Error(`Invalid statement_timeout: ${String(rawTimeout)}`);
+  }
+  const boundedDeadline = currentUsageReadScope()?.remainingTimeoutMs();
+  if (boundedDeadline !== undefined) {
+    if (boundedDeadline <= 0) {
+      throw new TRPCError({
+        code: 'TIMEOUT',
+        message: 'Usage data temporarily unavailable',
+      });
+    }
+    timeoutMs = timeoutMs === 0 ? boundedDeadline : Math.min(timeoutMs, boundedDeadline);
+    timeoutMs = Math.max(1, Math.trunc(timeoutMs));
   }
   const start = performance.now();
   let rowCount = 0;
@@ -70,6 +82,7 @@ export async function timedUsageQuery<T>(
     rowCount = Array.isArray(result) ? result.length : 1;
     return result;
   } catch (error) {
+    const statementTimedOut = isStatementTimeout(error);
     console.error(
       JSON.stringify({
         type: 'usage_query_error',
@@ -77,12 +90,21 @@ export async function timedUsageQuery<T>(
         queryLabel: params.queryLabel,
         scope: params.scope,
         period: params.period,
-        reason: isStatementTimeout(error) ? 'timeout' : 'query_failed',
+        reason: statementTimedOut ? 'timeout' : 'query_failed',
         ...(!params.omitErrorMessage && {
           message: error instanceof Error ? error.message : String(error),
         }),
       })
     );
+    if (
+      (error instanceof TRPCError && error.code === 'TIMEOUT') ||
+      (boundedDeadline !== undefined && statementTimedOut)
+    ) {
+      throw new TRPCError({
+        code: 'TIMEOUT',
+        message: 'Usage data temporarily unavailable',
+      });
+    }
     throw new TRPCError({
       code: 'INTERNAL_SERVER_ERROR',
       message: 'Usage data temporarily unavailable',

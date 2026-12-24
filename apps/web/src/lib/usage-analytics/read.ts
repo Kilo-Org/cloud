@@ -508,7 +508,25 @@ export async function queryUsage(
       if (!scope) return [];
       const conditions = (mode: UsageReadMode) => [...scope, ...dimensionConditions(filters, mode)];
       const rows = await planRows(tx, filters, groupsByHour, plan, ctx.user.id);
+      // Every statement must finish before the scope's deadline. A bounded
+      // scope clamps the statement timeout to whatever budget remains, and
+      // aborts without issuing the statement once the deadline has elapsed.
+      const boundedTimeoutMs = (budgetMs: number): number => {
+        const remaining = usageReadScope?.remainingTimeoutMs();
+        if (remaining === undefined) return budgetMs;
+        if (remaining <= 0) {
+          throw new TRPCError({
+            code: 'TIMEOUT',
+            message: 'Usage data temporarily unavailable',
+          });
+        }
+        return budgetMs === 0 ? remaining : Math.max(1, Math.trunc(Math.min(budgetMs, remaining)));
+      };
       if (rows.live?.kind !== 'unbuilt') {
+        const mainTimeoutMs = boundedTimeoutMs(timeoutMs);
+        if (mainTimeoutMs !== timeoutMs) {
+          await tx.execute(sql.raw(`SET LOCAL statement_timeout = '${mainTimeoutMs}'`));
+        }
         const result = await tx.execute<Record<string, unknown>>(
           statement(source(rows, conditions), bots ?? [])
         );
@@ -522,10 +540,11 @@ export async function queryUsage(
       // before the unbuilt hours were read live. That still counts an hour
       // built after the coverage this read planned with was cached.
       try {
+        const liveBudgetMs = boundedTimeoutMs(timeoutMs);
         return await tx.transaction(async savepoint => {
           // A 0 timeout is no timeout, so a positive one is never rounded down to it.
           const liveTimeoutMs =
-            timeoutMs === 0 ? 0 : Math.max(1, Math.trunc(timeoutMs * LIVE_TIMEOUT_SHARE));
+            liveBudgetMs === 0 ? 0 : Math.max(1, Math.trunc(liveBudgetMs * LIVE_TIMEOUT_SHARE));
           await savepoint.execute(sql.raw(`SET LOCAL statement_timeout = '${liveTimeoutMs}'`));
           const result = await savepoint.execute<Record<string, unknown>>(
             statement(source(rows, conditions), bots ?? [])
@@ -544,6 +563,10 @@ export async function queryUsage(
             postgresCode: code,
           })
         );
+      }
+      const fallbackTimeoutMs = boundedTimeoutMs(timeoutMs);
+      if (fallbackTimeoutMs !== timeoutMs) {
+        await tx.execute(sql.raw(`SET LOCAL statement_timeout = '${fallbackTimeoutMs}'`));
       }
       const unbuilt: RollupSegment = { table: 'usage_hourly', ...rows.live.window };
       const result = await tx.execute<Record<string, unknown>>(

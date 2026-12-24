@@ -363,6 +363,65 @@ describe('UsagePage overview prefetch', () => {
     expect(jest.getTimerCount()).toBe(0);
   });
 
+  it('passes the prefetch deadline to the shared read scope', async () => {
+    const remainingBudgets: Array<number | undefined> = [];
+    mockGetSummary.mockImplementation(async () => {
+      remainingBudgets.push(currentUsageReadScope()?.remainingTimeoutMs());
+      return SUMMARY_DATA;
+    });
+
+    await loadPageElement();
+
+    expect(remainingBudgets).toEqual([1500]);
+  });
+
+  it('cancels in-flight prefetches on timeout while keeping settled queries', async () => {
+    let rejectTimeseries: (reason: Error) => void = () => {};
+    mockGetTimeseries.mockImplementation(
+      () =>
+        new Promise<typeof TIMESERIES_DATA>((_resolve, reject) => {
+          rejectTimeseries = reject;
+        })
+    );
+    const cancelSpy = jest.spyOn(QueryClient.prototype, 'cancelQueries');
+
+    try {
+      const pagePromise = loadPageElement();
+      await jest.advanceTimersByTimeAsync(0);
+      await jest.advanceTimersByTimeAsync(1500);
+      const page = await pagePromise;
+
+      expect(cancelSpy).toHaveBeenCalledTimes(1);
+      expect(hydratedState(page).queries).toHaveLength(5);
+      const inputs = expectedInputs();
+      expect(hydratedQueryData(page, ['usageAnalytics', 'getSummary', inputs.summary])).toEqual(
+        SUMMARY_DATA
+      );
+      expect(
+        hydratedQueryData(page, ['usageAnalytics', 'getTimeseries', inputs.timeseries])
+      ).toBeUndefined();
+      expect(mockCaptureException).not.toHaveBeenCalled();
+
+      rejectTimeseries(new Error('late failure after timeout'));
+      await jest.advanceTimersByTimeAsync(0);
+      expect(mockCaptureException).not.toHaveBeenCalled();
+    } finally {
+      cancelSpy.mockRestore();
+    }
+  });
+
+  it('does not cancel queries when the prefetch settles before the timeout', async () => {
+    const cancelSpy = jest.spyOn(QueryClient.prototype, 'cancelQueries');
+
+    try {
+      await loadPageElement();
+
+      expect(cancelSpy).not.toHaveBeenCalled();
+    } finally {
+      cancelSpy.mockRestore();
+    }
+  });
+
   it('skips the prefetch on RSC navigations that re-render the page', async () => {
     mockHeaders.mockResolvedValue(new Headers({ rsc: '1' }));
     const page = await loadPageElement({ period: '30d' });

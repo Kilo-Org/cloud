@@ -179,20 +179,27 @@ it('cancels pending progress timers when clearing all transfers', async () => {
   await vi.waitFor(() => {
     expect(ssh.upload).toHaveBeenCalledTimes(1);
   });
-  upload.progress(10, 100);
-  upload.progress(20, 100);
   let publishes = 0;
   const unsubscribe = subscribeTransfers(() => {
     publishes += 1;
   });
+  vi.useFakeTimers();
+  try {
+    upload.progress(10, 100);
+    upload.progress(20, 100);
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
 
-  clearAllTransfers();
-  const afterClear = publishes;
-  await waitPastCoalesceWindow();
+    clearAllTransfers();
+    expect(vi.getTimerCount()).toBe(0);
 
-  expect(publishes).toBe(afterClear);
-  expect(transfersSnapshot()).toEqual([]);
-  unsubscribe();
+    const afterClear = publishes;
+    vi.advanceTimersByTime(PROGRESS_COALESCE_MS);
+    expect(publishes).toBe(afterClear);
+    expect(transfersSnapshot()).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+    unsubscribe();
+  }
   upload.finish();
 });
 it('clears retry metadata of failed transfers when clearing all transfers', async () => {

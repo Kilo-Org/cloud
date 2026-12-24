@@ -1,5 +1,23 @@
+import { awsSetupOwnerKey, awsSetupOwnerSchema } from '@kilocode/worker-utils/aws-onboarding';
 import { describe, expect, it } from 'vitest';
-import { ALL_ORGANIZATIONS, enrolledByocOwner } from './owner.js';
+import { ALL_ORGANIZATIONS, byocOwnerKey, byocOwnerSchema, enrolledByocOwner } from './owner.js';
+
+describe('BYOC owner contract', () => {
+  it('uses the canonical AWS onboarding owner schema and key encoding', () => {
+    const owners = [
+      { userId: 'user-1' },
+      { organizationId: '11111111-1111-4111-8111-111111111111' },
+    ];
+    for (const owner of owners) {
+      expect(byocOwnerSchema.parse(owner)).toEqual(awsSetupOwnerSchema.parse(owner));
+      expect(byocOwnerKey(owner)).toBe(awsSetupOwnerKey(owner));
+    }
+    expect(byocOwnerKey({ userId: 'user-1' })).toBe('user:user-1');
+    expect(byocOwnerKey({ organizationId: '11111111-1111-4111-8111-111111111111' })).toBe(
+      '11111111-1111-4111-8111-111111111111'
+    );
+  });
+});
 
 describe('enrolledByocOwner', () => {
   it('enrolls every organization from the organization-only token', () => {

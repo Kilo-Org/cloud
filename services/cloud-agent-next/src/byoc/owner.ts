@@ -1,10 +1,11 @@
-import { z } from 'zod';
+import {
+  awsSetupOwnerKey,
+  awsSetupOwnerSchema,
+  type AwsSetupOwner,
+} from '@kilocode/worker-utils/aws-onboarding';
 
-export const byocOwnerSchema = z.union([
-  z.object({ organizationId: z.uuid(), userId: z.never().optional() }),
-  z.object({ organizationId: z.never().optional(), userId: z.string().min(1) }),
-]);
-export type ByocOwner = z.infer<typeof byocOwnerSchema>;
+export const byocOwnerSchema = awsSetupOwnerSchema;
+export type ByocOwner = AwsSetupOwner;
 export type ByocSource = ByocOwner & { credentialId: string };
 
 /**
@@ -21,9 +22,7 @@ export function byocOwnerFields(owner: ByocOwner): ByocOwner {
     : { userId: owner.userId };
 }
 
-export function byocOwnerKey(owner: ByocOwner): string {
-  return owner.organizationId ?? `user:${owner.userId}`;
-}
+export const byocOwnerKey = awsSetupOwnerKey;
 
 /**
  * The owner's enrollment for a BYOC allowlist. Each entry is a user ID or an

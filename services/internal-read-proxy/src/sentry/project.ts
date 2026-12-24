@@ -182,6 +182,18 @@ const ESCAPED_SINGLE_SECRET_KEY_RE = new RegExp(
 );
 const BARE_SECRET_KEY_RE = new RegExp(`\\b(${SECRET_KEY_NAMES})\\b\\s*([:=])\\s*`, 'gi');
 
+function startsQuotedSecretValue(text: string, start: number): boolean {
+  const first = text[start];
+  return (
+    first === '"' ||
+    first === "'" ||
+    (first === '\\' &&
+      (text[start + 1] === '"' ||
+        text[start + 1] === "'" ||
+        (text[start + 1] === '\\' && text[start + 2] === '\\' && text[start + 3] === '"')))
+  );
+}
+
 function redactStructuredKeyPass(text: string, key: RegExp, quoteReplacement: string): string {
   key.lastIndex = 0;
   const parity = createQuoteParityTracker();
@@ -210,17 +222,7 @@ function redactStructuredKeyPass(text: string, key: RegExp, quoteReplacement: st
         ? `${openList}"[redacted-header]","[secret]"`
         : `${listPrefix ?? ''}${quoteReplacement}[redacted-header]${quoteReplacement}:${quoteReplacement}[secret]${quoteReplacement}`
     );
-    const first = text[valueStart];
-    if (
-      first === '"' ||
-      first === "'" ||
-      (first === '\\' &&
-        (text[valueStart + 1] === '"' ||
-          text[valueStart + 1] === "'" ||
-          (text[valueStart + 1] === '\\' &&
-            text[valueStart + 2] === '\\' &&
-            text[valueStart + 3] === '"')))
-    ) {
+    if (startsQuotedSecretValue(text, valueStart)) {
       skipConsumedSpanParity(text, parity, match.index, valueEnd);
     }
     copiedUntil = valueEnd;
@@ -272,12 +274,7 @@ function redactBareSecrets(text: string): string {
     // while still consuming any placeholder-prefixed tail (`[secret]tail`, `[secret] extra`) whole.
     if (valueEnd === valueStart + 8 && text.slice(valueStart, valueEnd) === '[secret]') continue;
     (chunks ??= []).push(text.slice(copiedUntil, match.index), '[redacted-header]=[secret]');
-    const first = text[valueStart];
-    if (
-      first === '"' ||
-      first === "'" ||
-      (first === '\\' && (text[valueStart + 1] === '"' || text[valueStart + 1] === "'"))
-    ) {
+    if (startsQuotedSecretValue(text, valueStart)) {
       skipConsumedSpanParity(text, parity, match.index, valueEnd);
     }
     copiedUntil = valueEnd;

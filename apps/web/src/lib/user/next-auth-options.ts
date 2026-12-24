@@ -25,6 +25,7 @@ import {
   utsAuthMethodReceipt,
   utsAuthReceiptHandoffId,
 } from '@/lib/auth/uts-account-import';
+import { adminTierFor } from '@kilocode/web-shared/lib/admin/admin-access-log';
 import { claimWebSignInDevice } from '@/lib/auth/web-sign-in-device';
 import { claimAfterSignInAttributionProofUser } from '@/lib/auth/after-sign-in-attribution-proof';
 import type { NextAuthOptions, Account, User as NextUser, Profile } from 'next-auth';
@@ -2498,7 +2499,7 @@ const baseAuthOptions = {
               kiloUserId: existingUser.id,
               email: existingUser.google_user_email,
               provider: accountInfo.provider,
-              adminTier: existingUser.is_super_admin ? 'super_admin' : 'platform_admin',
+              adminTier: adminTierFor(existingUser),
             })
           );
         }

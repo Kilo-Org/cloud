@@ -164,6 +164,8 @@ type StepUpRefusalParams = {
   actionClass: PrivilegedActionClass;
   /** The operation a retry must name, when the refusal can name one. */
   operation: StepUpOperation | null;
+  /** The measured step-up state when an evaluation produced the refusal. */
+  state?: AdminStepUpState | null;
 };
 
 /**
@@ -181,6 +183,7 @@ export function stepUpRequirement(params: StepUpRefusalParams): StepUpRequiredEr
       params.operation && isOperationStepUpClass(params.actionClass)
         ? refusalBinding(params.actionClass, params.operation)
         : null,
+    state: params.state ?? null,
   });
 }
 
@@ -273,6 +276,7 @@ export async function runStepUpGuard(params: RunStepUpGuardParams): Promise<Admi
       code: stepUpErrorCodeForState(state),
       actionClass: params.actionClass,
       operation,
+      state,
       message: 'MFA is required for this action',
     });
   }

@@ -68,6 +68,7 @@ import {
 import {
   deriveCredentialKind,
   isBrowserSessionCredential,
+  type AdminRequestSurface,
   type PrivilegedActionClass,
   type PrivilegedCredentialKind,
   type PrivilegedTarget,
@@ -962,7 +963,7 @@ export type RequiredPermissions = {
   requestMethod?: string;
   requestHeaders?: Headers;
   /** How this admin read arrived; server components are not REST routes. */
-  stepUpSurface?: 'rest' | 'server-component';
+  stepUpSurface?: AdminRequestSurface;
   /**
    * The exact record an admin request acts on, for its operation proof. It runs
    * only for an admin browser session that passed the current role, network,
@@ -1537,7 +1538,7 @@ export async function requireStaffAuthorityForRequest(
     actionClass: PrivilegedActionClass;
     target: PrivilegedTarget;
     authorize?: StaffAuthorization;
-    surface?: 'rest' | 'server-component';
+    surface?: AdminRequestSurface;
     requestHeaders?: Headers;
     requestMethod?: string;
   }

@@ -55,8 +55,13 @@ jobs:
         run: |
           set -euo pipefail
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
-          curl -fsSL -o /tmp/tofu.tar.gz https://github.com/opentofu/opentofu/releases/download/v1.9.1/tofu_1.9.1_linux_amd64.tar.gz
-          echo "ebb3eb2d12833422543c3f04a7ec21d9fd260e893ad221c63dbcf0a319ff563a  /tmp/tofu.tar.gz" | sha256sum -c -
+          case "$(uname -m)" in
+            x86_64) ARCH=amd64; SHA=ebb3eb2d12833422543c3f04a7ec21d9fd260e893ad221c63dbcf0a319ff563a ;;
+            aarch64|arm64) ARCH=arm64; SHA=a0a64db5f1e38f4374f2dd11fb82b6038ece465ee3b60d3938ef44ff14cc92e1 ;;
+            *) echo "Unsupported arch: $(uname -m)" >&2; exit 1 ;;
+          esac
+          curl -fsSL -o /tmp/tofu.tar.gz "https://github.com/opentofu/opentofu/releases/download/v1.9.1/tofu_1.9.1_linux_${ARCH}.tar.gz"
+          echo "${SHA}  /tmp/tofu.tar.gz" | sha256sum -c -
           tar -xz -C /usr/local/bin -f /tmp/tofu.tar.gz tofu
           rm -f /tmp/tofu.tar.gz
           tofu version

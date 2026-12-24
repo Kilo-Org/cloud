@@ -1,15 +1,25 @@
 import { cronAuthorizationRefusal } from '@/lib/cron-auth';
 import { NextResponse } from 'next/server';
 import { captureException } from '@sentry/nextjs';
-import { and, eq, isNull, lt, or, sql } from 'drizzle-orm';
+import { and, asc, eq, isNull, lt, or, sql } from 'drizzle-orm';
 
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { organizations, organization_memberships, kilocode_users } from '@kilocode/db/schema';
 import type { User } from '@kilocode/db/schema';
 import type { OrganizationSettings } from '@kilocode/web-shared/lib/organizations/organization-base-types';
 import { grantEntityCreditForCategory } from '@kilocode/web-shared/lib/promotionalCredits';
+import { runBoundedStages } from '@/lib/run-bounded-stages';
 
 const RESET_INTERVAL_DAYS = 30;
+const BATCH_SIZE = 100;
+const RESET_CONCURRENCY = 4;
+
+type DiscoveredOrganization = {
+  id: string;
+  name: string;
+  total_microdollars_acquired: number;
+  microdollars_used: number;
+};
 
 type ResetResult = {
   organizationId: string;
@@ -80,6 +90,145 @@ async function markResetTimestamp(
     .where(eq(organizations.id, organizationId));
 }
 
+async function processOrganizationReset(
+  rawOrg: DiscoveredOrganization,
+  thirtyDaysAgo: Date,
+  now: string
+): Promise<ResetResult> {
+  const org = {
+    ...rawOrg,
+    currentBalance: rawOrg.total_microdollars_acquired - rawOrg.microdollars_used,
+  };
+  const result: ResetResult = {
+    organizationId: org.id,
+    organizationName: org.name,
+    previousBalance: org.currentBalance,
+    newBalance: org.currentBalance,
+    creditsGranted: 0,
+    success: false,
+  };
+
+  try {
+    await db.transaction(async (tx: DrizzleTransaction) => {
+      // The row lock is the first statement of the transaction, so the settings,
+      // the balances and the due predicate are read after the organization's
+      // reset window belongs to this run. A run that acquires the lock later
+      // reads the committed timestamp and leaves the organization alone.
+      const [lockedOrg] = await tx
+        .select()
+        .from(organizations)
+        .where(eq(organizations.id, org.id))
+        .for('update');
+
+      if (!lockedOrg) {
+        result.skippedReason = 'not_due_anymore';
+        result.success = true;
+        return;
+      }
+
+      const currentBalance = lockedOrg.total_microdollars_acquired - lockedOrg.microdollars_used;
+      result.previousBalance = currentBalance;
+      result.newBalance = currentBalance;
+
+      const settings: OrganizationSettings = lockedOrg.settings ?? {};
+      if (lockedOrg.deleted_at !== null || !isDueForReset(settings, thirtyDaysAgo)) {
+        result.skippedReason = 'not_due_anymore';
+        result.success = true;
+        console.log(
+          `[oss-monthly-reset] Skipped org ${lockedOrg.name} (${lockedOrg.id}): not due for a reset`
+        );
+        return;
+      }
+
+      const monthlyAmountMicrodollars = settings.oss_monthly_credit_amount_microdollars ?? 0;
+
+      // Calculate how much to top up (only if below monthly allocation).
+      // Clamp negative balances to 0 so a top-up never exceeds the monthly
+      // allocation or forgives overdraft/refund debt beyond it.
+      const creditDeltaMicrodollars = monthlyAmountMicrodollars - Math.max(0, currentBalance);
+
+      // If balance is already at or above monthly allocation, just update timestamp
+      if (creditDeltaMicrodollars <= 0) {
+        await markResetTimestamp(tx, lockedOrg.id, now);
+
+        result.skippedReason = 'balance_already_sufficient';
+        result.success = true;
+        console.log(
+          `[oss-monthly-reset] Skipped org ${lockedOrg.name} (${lockedOrg.id}): balance ${currentBalance} >= monthly ${monthlyAmountMicrodollars}`
+        );
+        return;
+      }
+
+      // Get the organization owner for the credit grant
+      const owner = await getOrganizationOwner(tx, lockedOrg.id);
+
+      if (!owner) {
+        // No owner yet (invite not accepted) - skip this org for now
+        // We still update the timestamp so we don't keep retrying
+        await markResetTimestamp(tx, lockedOrg.id, now);
+
+        result.skippedReason = 'no_owner_found';
+        result.success = true;
+        console.log(
+          `[oss-monthly-reset] Skipped org ${lockedOrg.name} (${lockedOrg.id}): no owner found (invite not accepted?)`
+        );
+        return;
+      }
+
+      // Grant credits using the standard function
+      const creditDeltaUsd = creditDeltaMicrodollars / 1_000_000;
+      const creditResult = await grantEntityCreditForCategory(
+        { user: owner, organization: lockedOrg },
+        {
+          credit_category: 'oss-monthly-reset',
+          counts_as_selfservice: false,
+          amount_usd: creditDeltaUsd,
+          description: `OSS sponsorship monthly top-up (tier ${settings.oss_sponsorship_tier ?? 'unknown'})`,
+          dbOrTx: tx,
+        }
+      );
+
+      if (!creditResult.success) {
+        throw new Error(`Failed to grant credits: ${creditResult.message}`);
+      }
+
+      await markResetTimestamp(tx, lockedOrg.id, now);
+
+      // Re-read after the grant because granting reconciles expired credit
+      // lots, which can lower the persisted balance before the new credits
+      // are added.
+      const [updatedOrg] = await tx
+        .select({
+          total_microdollars_acquired: organizations.total_microdollars_acquired,
+          microdollars_used: organizations.microdollars_used,
+        })
+        .from(organizations)
+        .where(eq(organizations.id, lockedOrg.id));
+
+      result.newBalance = updatedOrg
+        ? updatedOrg.total_microdollars_acquired - updatedOrg.microdollars_used
+        : currentBalance + creditDeltaMicrodollars;
+      result.creditsGranted = creditDeltaMicrodollars;
+      result.success = true;
+      console.log(
+        `[oss-monthly-reset] Topped up org ${lockedOrg.name} (${lockedOrg.id}): ${currentBalance} -> ${result.newBalance} (added ${creditDeltaMicrodollars})`
+      );
+    });
+  } catch (error) {
+    result.error = error instanceof Error ? error.message : 'Unknown error';
+    console.error(`[oss-monthly-reset] Failed to top up credits for org ${org.name}:`, error);
+    captureException(error, {
+      tags: { endpoint: 'cron/oss-monthly-reset' },
+      extra: {
+        organizationId: org.id,
+        organizationName: org.name,
+      },
+    });
+  }
+
+  return result;
+}
+
 /**
  * OSS Monthly Credit Top-up Cron Job
  *
@@ -108,7 +257,7 @@ export async function GET(request: Request) {
   thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - RESET_INTERVAL_DAYS);
 
   // Find OSS organizations due for credit top-up (using settings JSONB)
-  const orgsDueForReset = await db
+  const discoveredOrgs = await db
     .select({
       id: organizations.id,
       name: organizations.name,
@@ -133,147 +282,54 @@ export async function GET(request: Request) {
           )
         )
       )
-    );
+    )
+    .orderBy(asc(organizations.name), asc(organizations.id))
+    .limit(BATCH_SIZE + 1);
 
-  console.log(`[oss-monthly-reset] Found ${orgsDueForReset.length} organizations due for top-up`);
+  const hasMore = discoveredOrgs.length > BATCH_SIZE;
+  const orgsDueForReset = discoveredOrgs.slice(0, BATCH_SIZE);
 
-  const results: ResetResult[] = [];
+  console.log(
+    `[oss-monthly-reset] Found ${orgsDueForReset.length} organizations due for top-up${hasMore ? ' (more remain)' : ''}`
+  );
+
   const now = new Date().toISOString();
 
-  // Process each organization individually to prevent one failure from blocking others
-  for (const rawOrg of orgsDueForReset) {
-    const org = {
-      ...rawOrg,
-      currentBalance: rawOrg.total_microdollars_acquired - rawOrg.microdollars_used,
-    };
-    const result: ResetResult = {
+  // Process each organization in its own transaction with bounded concurrency
+  // to prevent one failure from blocking others and keep per-run work bounded.
+  const outcomes = await runBoundedStages(
+    orgsDueForReset.map(rawOrg => () => processOrganizationReset(rawOrg, thirtyDaysAgo, now)),
+    RESET_CONCURRENCY
+  );
+  const results: ResetResult[] = [];
+  for (let index = 0; index < orgsDueForReset.length; index += 1) {
+    const org = orgsDueForReset[index];
+    const outcome = outcomes[index];
+    if (!org || !outcome) continue;
+    if (outcome.status === 'fulfilled') {
+      results.push(outcome.value);
+      continue;
+    }
+    const error = outcome.reason;
+    const message = error instanceof Error ? error.message : 'Unknown error';
+    console.error(`[oss-monthly-reset] Failed to top up credits for org ${org.name}:`, error);
+    captureException(error, {
+      tags: { endpoint: 'cron/oss-monthly-reset' },
+      extra: {
+        organizationId: org.id,
+        organizationName: org.name,
+      },
+    });
+    const currentBalance = org.total_microdollars_acquired - org.microdollars_used;
+    results.push({
       organizationId: org.id,
       organizationName: org.name,
-      previousBalance: org.currentBalance,
-      newBalance: org.currentBalance,
+      previousBalance: currentBalance,
+      newBalance: currentBalance,
       creditsGranted: 0,
       success: false,
-    };
-
-    try {
-      await db.transaction(async (tx: DrizzleTransaction) => {
-        // The row lock is the first statement of the transaction, so the settings,
-        // the balances and the due predicate are read after the organization's
-        // reset window belongs to this run. A run that acquires the lock later
-        // reads the committed timestamp and leaves the organization alone.
-        const [lockedOrg] = await tx
-          .select()
-          .from(organizations)
-          .where(eq(organizations.id, org.id))
-          .for('update');
-
-        if (!lockedOrg) {
-          result.skippedReason = 'not_due_anymore';
-          result.success = true;
-          return;
-        }
-
-        const currentBalance = lockedOrg.total_microdollars_acquired - lockedOrg.microdollars_used;
-        result.previousBalance = currentBalance;
-        result.newBalance = currentBalance;
-
-        const settings: OrganizationSettings = lockedOrg.settings ?? {};
-        if (lockedOrg.deleted_at !== null || !isDueForReset(settings, thirtyDaysAgo)) {
-          result.skippedReason = 'not_due_anymore';
-          result.success = true;
-          console.log(
-            `[oss-monthly-reset] Skipped org ${lockedOrg.name} (${lockedOrg.id}): not due for a reset`
-          );
-          return;
-        }
-
-        const monthlyAmountMicrodollars = settings.oss_monthly_credit_amount_microdollars ?? 0;
-
-        // Calculate how much to top up (only if below monthly allocation).
-        // Clamp negative balances to 0 so a top-up never exceeds the monthly
-        // allocation or forgives overdraft/refund debt beyond it.
-        const creditDeltaMicrodollars = monthlyAmountMicrodollars - Math.max(0, currentBalance);
-
-        // If balance is already at or above monthly allocation, just update timestamp
-        if (creditDeltaMicrodollars <= 0) {
-          await markResetTimestamp(tx, lockedOrg.id, now);
-
-          result.skippedReason = 'balance_already_sufficient';
-          result.success = true;
-          console.log(
-            `[oss-monthly-reset] Skipped org ${lockedOrg.name} (${lockedOrg.id}): balance ${currentBalance} >= monthly ${monthlyAmountMicrodollars}`
-          );
-          return;
-        }
-
-        // Get the organization owner for the credit grant
-        const owner = await getOrganizationOwner(tx, lockedOrg.id);
-
-        if (!owner) {
-          // No owner yet (invite not accepted) - skip this org for now
-          // We still update the timestamp so we don't keep retrying
-          await markResetTimestamp(tx, lockedOrg.id, now);
-
-          result.skippedReason = 'no_owner_found';
-          result.success = true;
-          console.log(
-            `[oss-monthly-reset] Skipped org ${lockedOrg.name} (${lockedOrg.id}): no owner found (invite not accepted?)`
-          );
-          return;
-        }
-
-        // Grant credits using the standard function
-        const creditDeltaUsd = creditDeltaMicrodollars / 1_000_000;
-        const creditResult = await grantEntityCreditForCategory(
-          { user: owner, organization: lockedOrg },
-          {
-            credit_category: 'oss-monthly-reset',
-            counts_as_selfservice: false,
-            amount_usd: creditDeltaUsd,
-            description: `OSS sponsorship monthly top-up (tier ${settings.oss_sponsorship_tier ?? 'unknown'})`,
-            dbOrTx: tx,
-          }
-        );
-
-        if (!creditResult.success) {
-          throw new Error(`Failed to grant credits: ${creditResult.message}`);
-        }
-
-        await markResetTimestamp(tx, lockedOrg.id, now);
-
-        // Re-read after the grant because granting reconciles expired credit
-        // lots, which can lower the persisted balance before the new credits
-        // are added.
-        const [updatedOrg] = await tx
-          .select({
-            total_microdollars_acquired: organizations.total_microdollars_acquired,
-            microdollars_used: organizations.microdollars_used,
-          })
-          .from(organizations)
-          .where(eq(organizations.id, lockedOrg.id));
-
-        result.newBalance = updatedOrg
-          ? updatedOrg.total_microdollars_acquired - updatedOrg.microdollars_used
-          : currentBalance + creditDeltaMicrodollars;
-        result.creditsGranted = creditDeltaMicrodollars;
-        result.success = true;
-        console.log(
-          `[oss-monthly-reset] Topped up org ${lockedOrg.name} (${lockedOrg.id}): ${currentBalance} -> ${result.newBalance} (added ${creditDeltaMicrodollars})`
-        );
-      });
-    } catch (error) {
-      result.error = error instanceof Error ? error.message : 'Unknown error';
-      console.error(`[oss-monthly-reset] Failed to top up credits for org ${org.name}:`, error);
-      captureException(error, {
-        tags: { endpoint: 'cron/oss-monthly-reset' },
-        extra: {
-          organizationId: org.id,
-          organizationName: org.name,
-        },
-      });
-    }
-
-    results.push(result);
+      error: message,
+    });
   }
 
   const duration = Date.now() - startTime;
@@ -288,6 +344,7 @@ export async function GET(request: Request) {
     failureCount,
     skippedCount,
     toppedUpCount,
+    hasMore,
     results,
   };
 

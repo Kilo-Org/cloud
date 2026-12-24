@@ -28,6 +28,8 @@ function renderPickers(models: ModelComboboxProps['models']) {
       state: buildSecurityConfigFormState({
         triageModelSlug: 'vendor/retired',
         analysisModelSlug: 'vendor/current',
+        remediationModelSlug: 'vendor/retired-remediation',
+        autoRemediationEnabled: false,
       }),
       setState: jest.fn(),
       models,
@@ -37,6 +39,7 @@ function renderPickers(models: ModelComboboxProps['models']) {
   return {
     triage: pickers.get('Triage model'),
     analysis: pickers.get('Analysis model'),
+    remediation: pickers.get('Remediation model'),
   };
 }
 
@@ -59,10 +62,21 @@ describe('ModelSection', () => {
     expect(triage?.helperText).toContain('not in your available models');
   });
 
-  it('shows the stored model without judging its availability when the catalog is missing', () => {
+  it('shows the stored remediation model while Auto Remediation is off', () => {
+    const { remediation } = renderPickers(catalog);
+
+    expect(remediation?.value).toBe('vendor/retired-remediation');
+    expect(remediation?.models[0]).toEqual({
+      id: 'vendor/retired-remediation',
+      name: 'vendor/retired-remediation',
+      unavailable: true,
+    });
+  });
+
+  it('shows the stored model without judging its availability when there is no catalog', () => {
     const { triage } = renderPickers([]);
 
     expect(triage?.models).toEqual([{ id: 'vendor/retired', name: 'vendor/retired' }]);
-    expect(triage?.helperText).toBe('Used for initial triage and exploitability recommendations.');
+    expect(triage?.helperText).toContain('No other models were found');
   });
 });

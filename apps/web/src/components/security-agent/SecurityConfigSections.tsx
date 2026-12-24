@@ -519,6 +519,7 @@ export function AgentStatusSection({
 
 const UNAVAILABLE_MODEL_HELPER_TEXT =
   'This model is not in your available models. Select another model.';
+const NO_MODELS_HELPER_TEXT = 'No other models were found. Reload the page to try again.';
 
 function RoleModelCombobox({
   label,
@@ -537,6 +538,7 @@ function RoleModelCombobox({
 }) {
   const options = useMemo(() => withSelectedModel(models, value), [models, value]);
   const isUnavailable = options.some(model => model.id === value && model.unavailable);
+  const modelHelperText = isUnavailable ? UNAVAILABLE_MODEL_HELPER_TEXT : helperText;
 
   return (
     <div className="bg-background border-border rounded-lg border p-4">
@@ -546,7 +548,7 @@ function RoleModelCombobox({
         value={value}
         onValueChange={onValueChange}
         isLoading={isLoading}
-        helperText={isUnavailable ? UNAVAILABLE_MODEL_HELPER_TEXT : helperText}
+        helperText={models.length === 0 ? NO_MODELS_HELPER_TEXT : modelHelperText}
       />
     </div>
   );

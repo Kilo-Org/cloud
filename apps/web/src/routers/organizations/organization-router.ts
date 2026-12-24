@@ -67,9 +67,10 @@ import {
   addAdminAuditMetadata,
   inputFieldTarget,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
-import { and, asc, desc, eq, inArray, isNull, notLike, or } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull } from 'drizzle-orm';
 import * as z from 'zod';
 import {
+  excludeOrganizationConsumptionTransactionsSql,
   getCreditTransactionsForOrganization,
   getCreditTransactionsForOrganizationPage,
 } from '@kilocode/web-shared/lib/creditTransactions';
@@ -766,10 +767,7 @@ export const organizationsRouter = createTRPCRouter({
         // One consumption row is written per billed request, and none of them holds a credit lot.
         where: and(
           eq(credit_transactions.organization_id, organizationId),
-          or(
-            isNull(credit_transactions.credit_category),
-            notLike(credit_transactions.credit_category, 'kpo:consumption:%')
-          )
+          excludeOrganizationConsumptionTransactionsSql(credit_transactions.credit_category)
         ),
       });
 

@@ -37,6 +37,9 @@ const HTML_IMAGE_TAG = /<img\b(?:[^>"']|"[^"]*"|'[^']*')*(?:>|$)/gi;
 /** An HTTPS URL that a markdown destination holds with no escaping. */
 const PLAIN_HTTPS_URL = /^https:\/\/[^\s()<>\\|]+$/;
 
+/** One complete HTML image tag on one line, the most a table cell can hold. */
+const TABLE_IMAGE_TAG = /<img\b(?:[^>"'\n]|"[^"\n]*"|'[^'\n]*')*>/gi;
+
 function htmlAttribute(tag: string, name: 'alt' | 'src'): string {
   const match = new RegExp(
     String.raw`\s${name}\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))`,
@@ -45,13 +48,24 @@ function htmlAttribute(tag: string, name: 'alt' | 'src'): string {
   return match?.[1] ?? match?.[2] ?? match?.[3] ?? '';
 }
 
-/** Every distinct HTML image tag `marked` reads as HTML, so none that is code. */
+/**
+ * Every distinct HTML image tag `marked` reads as HTML, so none that is code.
+ * `marked` ends a table cell at a `|` inside a tag and reads the halves as text,
+ * while another parser can read the tag whole, so such a tag counts too.
+ */
 function htmlImageTags(value: string): Set<string> {
   const tags = new Set<string>();
   void marked.walkTokens(lexMarkdown(value), token => {
     if (token.type === 'html') {
       for (const [tag] of token.raw.matchAll(HTML_IMAGE_TAG)) {
         tags.add(tag);
+      }
+    }
+    if (token.type === 'table') {
+      for (const [tag] of token.raw.matchAll(TABLE_IMAGE_TAG)) {
+        if (tag.includes('|')) {
+          tags.add(tag);
+        }
       }
     }
   });
@@ -71,7 +85,8 @@ export function htmlImagesToMarkdown(value: string): string {
   }
   let rewritten = value;
   for (const tag of htmlImageTags(value)) {
-    const alt = escapeMarkdownText(htmlAttribute(tag, 'alt'));
+    // A `|` would end a table cell here too, so the alt text goes without it.
+    const alt = escapeMarkdownText(htmlAttribute(tag, 'alt').replaceAll('|', ' '));
     const src = htmlAttribute(tag, 'src');
     rewritten = rewritten.replaceAll(tag, () =>
       PLAIN_HTTPS_URL.test(src) ? `![${alt}](${src})` : alt

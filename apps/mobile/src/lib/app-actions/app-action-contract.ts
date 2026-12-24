@@ -383,10 +383,7 @@ function buildRequest(id: AppActionId, read: FieldReader): AppActionRequest | nu
   }
   if (id === 'OpenSession') {
     const sessionId = nonBlank(read('sessionId'));
-    // The id becomes a route segment, so only a value a session can have opens.
-    return sessionId === null || !isAddressableStoredSessionId(sessionId)
-      ? null
-      : { action: 'OpenSession', sessionId };
+    return sessionId === null ? null : { action: 'OpenSession', sessionId };
   }
   if (id === 'OpenPullRequest') {
     const pullRequest = nonBlank(read('pullRequest'));
@@ -450,6 +447,11 @@ function requestFromPayload(payload: AppActionPayload): AppActionRequest | null 
     fields.pullRequest = payload.pullRequest;
   }
   const request = buildRequest(id, field => fields[field]);
+  if (request?.action === 'OpenSession' && !isAddressableStoredSessionId(request.sessionId)) {
+    // The id becomes a route segment, so only a value a session can have opens.
+    // An action URL is refused by its handler instead, which still consumes it.
+    return null;
+  }
   if (request !== null) {
     return request;
   }

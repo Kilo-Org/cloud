@@ -9,7 +9,10 @@ import { SshBackupAdditions } from './backup-additions';
 import { ImportPreviewRow } from './import-preview-row';
 
 vi.mock('react-native', () => ({ View: 'View' }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('react-i18next', () => ({
+  initReactI18next: { type: '3rdParty', init: () => undefined },
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'id-fixture' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/components/ui/choice-row', () => ({ ChoiceRow: 'ChoiceRow' }));

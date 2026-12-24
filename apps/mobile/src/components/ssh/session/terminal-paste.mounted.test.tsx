@@ -27,9 +27,17 @@ function Screen() {
   return createElement('Screen', { onPaste: terminal.pasteFromClipboard }, terminal.sheet);
 }
 
+let mounted: TestRenderer.ReactTestRenderer | null = null;
+
 async function pasteClipboard(text: string): Promise<TestRenderer.ReactTestRenderer> {
   vi.mocked(Clipboard.getStringAsync).mockResolvedValue(text);
-  const renderer = TestRenderer.create(createElement(Screen));
+  act(() => {
+    mounted = TestRenderer.create(createElement(Screen));
+  });
+  const renderer = mounted;
+  if (!renderer) {
+    throw new Error('renderer was not created');
+  }
   await act(async () => {
     const screen = renderer.root.find(node => String(node.type) === 'Screen');
     await (screen.props.onPaste as () => Promise<void>)();
@@ -42,6 +50,10 @@ function sheetVisible(renderer: TestRenderer.ReactTestRenderer): unknown {
 }
 
 afterEach(() => {
+  act(() => {
+    mounted?.unmount();
+  });
+  mounted = null;
   vi.clearAllMocks();
 });
 
@@ -51,7 +63,6 @@ describe('useTerminalPaste', () => {
 
     expect(paste).not.toHaveBeenCalled();
     expect(sheetVisible(renderer)).toBe(true);
-    renderer.unmount();
   });
 
   it('sends a single line at once', async () => {
@@ -59,6 +70,5 @@ describe('useTerminalPaste', () => {
 
     expect(paste).toHaveBeenCalledExactlyOnceWith('ls -la');
     expect(sheetVisible(renderer)).toBe(false);
-    renderer.unmount();
   });
 });

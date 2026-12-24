@@ -10107,6 +10107,14 @@ export const security_findings = pgTable(
     // Indexes
     index('idx_security_findings_org_id').on(table.owned_by_organization_id),
     index('idx_security_findings_user_id').on(table.owned_by_user_id),
+    index('idx_security_findings_org_status_repo')
+      .on(table.owned_by_organization_id, table.status, table.repo_full_name)
+      .where(sql`${table.owned_by_organization_id} IS NOT NULL`)
+      .concurrently(),
+    index('idx_security_findings_user_status_repo')
+      .on(table.owned_by_user_id, table.status, table.repo_full_name)
+      .where(sql`${table.owned_by_user_id} IS NOT NULL`)
+      .concurrently(),
     index('idx_security_findings_repo').on(table.repo_full_name),
     index('idx_security_findings_severity').on(table.severity),
     index('idx_security_findings_status').on(table.status),

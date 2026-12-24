@@ -143,6 +143,45 @@ describe('getDashboardStats', () => {
     ]);
   });
 
+  it('uses the triage suggested action fallback for findings without sandbox analysis', async () => {
+    const user = await insertTestUser();
+
+    await db.insert(security_findings).values(
+      finding(user.id, 'dashboard-triage-only', {
+        analysis_status: 'completed',
+        analysis: {
+          analyzedAt: '2026-06-17T00:00:00.000Z',
+          triage: {
+            needsSandboxAnalysis: false,
+            needsSandboxReasoning: 'Manual review is required',
+            suggestedAction: 'manual_review',
+            confidence: 'high',
+            triageAt: '2026-06-17T00:00:00.000Z',
+          },
+        },
+      })
+    );
+
+    const result = await getDashboardStats({
+      owner: { userId: user.id },
+      slaEnabled: true,
+      slaConfig,
+    });
+
+    expect(result.priorityFinding).toMatchObject({
+      id: expect.any(String),
+      analysisStatus: 'completed',
+      isExploitable: null,
+      suggestedAction: 'manual_review',
+    });
+    expect(result.analysis).toMatchObject({
+      total: 1,
+      analyzed: 1,
+      needsReview: 1,
+    });
+    expect(result.repoHealth[0]).toMatchObject({ needsAction: 1 });
+  });
+
   it('applies the exact repository filter and risk-first ordering when SLA is disabled', async () => {
     const user = await insertTestUser();
     const overdueAt = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString();

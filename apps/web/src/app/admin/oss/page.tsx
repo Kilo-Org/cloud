@@ -575,12 +575,10 @@ type Filters = {
   tier: 'all' | 1 | 2 | 3;
 };
 
+const PAGE_SIZE = 50;
+
 function SponsorshipsTable() {
   const trpc = useTRPC();
-
-  const { data, isLoading, error } = useQuery(
-    trpc.admin.ossSponsorship.listOssSponsorships.queryOptions()
-  );
 
   const [sortField, setSortField] = useState<SortField>('createdAt');
   const [sortDirection, setSortDirection] = useState<SortDirection>('desc');
@@ -592,8 +590,29 @@ function SponsorshipsTable() {
     isOnboardingComplete: 'all',
     tier: 'all',
   });
+  const debouncedSearchQuery = useDebouncedValue(filters.search.trim(), 300);
+  const filterKey = `${debouncedSearchQuery}\0${filters.tier}`;
+  const [pageState, setPageState] = useState({ filterKey, page: 0 });
+  if (pageState.filterKey !== filterKey) {
+    setPageState({ filterKey, page: 0 });
+  }
+  const page = pageState.filterKey === filterKey ? pageState.page : 0;
+  const setPage = useCallback(
+    (nextPage: number) => setPageState({ filterKey, page: nextPage }),
+    [filterKey]
+  );
 
-  const sponsorships = useMemo(() => data ?? [], [data]);
+  const { data, isLoading, error } = useQuery(
+    trpc.admin.ossSponsorship.listOssSponsorships.queryOptions({
+      limit: PAGE_SIZE,
+      offset: page * PAGE_SIZE,
+      search: debouncedSearchQuery || undefined,
+      tier: filters.tier === 'all' ? undefined : filters.tier,
+    })
+  );
+
+  const sponsorships = useMemo(() => data?.items ?? [], [data]);
+  const total = data?.total ?? 0;
 
   const filteredAndSortedSponsorships = useMemo(() => {
     let result = [...sponsorships];
@@ -757,8 +776,8 @@ function SponsorshipsTable() {
             <CardTitle>OSS Sponsorships</CardTitle>
             <CardDescription>
               {filteredAndSortedSponsorships.length === sponsorships.length
-                ? `${sponsorships.length} total`
-                : `${filteredAndSortedSponsorships.length} of ${sponsorships.length} shown`}
+                ? `${total} total`
+                : `${filteredAndSortedSponsorships.length} of ${total} shown`}
             </CardDescription>
           </div>
           <Button
@@ -1084,6 +1103,31 @@ function SponsorshipsTable() {
                 ))}
               </TableBody>
             </Table>
+          </div>
+        )}
+        {total > 0 && (
+          <div className="flex items-center justify-between gap-3">
+            <p className="text-muted-foreground text-sm">
+              Showing {page * PAGE_SIZE + 1}–{Math.min((page + 1) * PAGE_SIZE, total)} of {total}
+            </p>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={page === 0}
+                onClick={() => setPage(Math.max(0, page - 1))}
+              >
+                Previous
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={(page + 1) * PAGE_SIZE >= total}
+                onClick={() => setPage(page + 1)}
+              >
+                Next
+              </Button>
+            </div>
           </div>
         )}
       </CardContent>

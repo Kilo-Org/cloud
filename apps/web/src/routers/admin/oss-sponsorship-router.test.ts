@@ -493,13 +493,17 @@ describe('OSS sponsorship router', () => {
       );
 
       const selectSpy = jest.spyOn(db, 'select');
-      let results: Awaited<ReturnType<typeof caller.listOssSponsorships>>;
+      let results: Awaited<ReturnType<typeof caller.listOssSponsorships>>['items'];
+      let total: number;
       try {
-        results = await caller.listOssSponsorships();
+        const page = await caller.listOssSponsorships({ limit: 200 });
+        results = page.items;
+        total = page.total;
       } finally {
         selectSpy.mockRestore();
       }
       expect(selectSpy.mock.calls.length).toBeLessThanOrEqual(9);
+      expect(total).toBeGreaterThanOrEqual(4);
 
       const byId = new Map(
         results
@@ -574,6 +578,91 @@ describe('OSS sponsorship router', () => {
       });
     } finally {
       await cleanupOrganizations(orgIds, kiloclawIds);
+    }
+  });
+
+  it('defaults listOssSponsorships pagination when called without input', async () => {
+    const caller = await createStaffCaller(true);
+
+    const result = await caller.listOssSponsorships();
+
+    expect(result.limit).toBe(50);
+    expect(result.offset).toBe(0);
+    expect(Array.isArray(result.items)).toBe(true);
+    expect(result.total).toBeGreaterThanOrEqual(result.items.length);
+    expect(result.items.length).toBeLessThanOrEqual(50);
+  });
+
+  it('paginates deterministically and filters server-side with an independent total', async () => {
+    const caller = await createStaffCaller(true);
+    const prefix = uniq('oss-page');
+    const orgIds: string[] = [];
+    try {
+      const insertOrg = async (
+        name: string,
+        tier: 1 | 2 | 3,
+        created_at: string
+      ): Promise<string> => {
+        const [org] = await db
+          .insert(organizations)
+          .values({
+            name: `${prefix}-${name}`,
+            plan: 'enterprise',
+            settings: { oss_sponsorship_tier: tier },
+            created_at,
+          })
+          .returning({ id: organizations.id });
+        orgIds.push(org.id);
+        return org.id;
+      };
+
+      const oldest = await insertOrg('oldest', 1, '2026-01-01T00:00:00.000Z');
+      const middle = await insertOrg('middle', 2, '2026-01-02T00:00:00.000Z');
+      const newestA = await insertOrg('newest-a', 2, '2026-01-03T00:00:00.000Z');
+      const newestB = await insertOrg('newest-b', 2, '2026-01-03T00:00:00.000Z');
+
+      const expectedOrder = [newestA, newestB]
+        .sort((a, b) => (a < b ? 1 : a > b ? -1 : 0))
+        .concat(middle, oldest);
+
+      const firstPage = await caller.listOssSponsorships({
+        limit: 2,
+        offset: 0,
+        search: prefix,
+      });
+      expect(firstPage).toMatchObject({ total: 4, limit: 2, offset: 0 });
+      expect(firstPage.items.map(item => item.organizationId)).toEqual(expectedOrder.slice(0, 2));
+
+      const secondPage = await caller.listOssSponsorships({
+        limit: 2,
+        offset: 2,
+        search: prefix,
+      });
+      expect(secondPage).toMatchObject({ total: 4, limit: 2, offset: 2 });
+      expect(secondPage.items.map(item => item.organizationId)).toEqual(expectedOrder.slice(2));
+
+      const tierFiltered = await caller.listOssSponsorships({
+        limit: 10,
+        offset: 0,
+        search: prefix,
+        tier: 2,
+      });
+      expect(tierFiltered.total).toBe(3);
+      expect(tierFiltered.items.map(item => item.organizationId).sort()).toEqual(
+        [middle, newestA, newestB].sort()
+      );
+
+      const selectSpy = jest.spyOn(db, 'select');
+      let emptyPage: Awaited<ReturnType<typeof caller.listOssSponsorships>>;
+      try {
+        emptyPage = await caller.listOssSponsorships({ limit: 2, offset: 10, search: prefix });
+      } finally {
+        selectSpy.mockRestore();
+      }
+      expect(selectSpy.mock.calls.length).toBeLessThanOrEqual(2);
+      expect(emptyPage).toEqual({ items: [], total: 4, limit: 2, offset: 10 });
+    } finally {
+      await cleanupOrganizations(orgIds);
     }
   });
 

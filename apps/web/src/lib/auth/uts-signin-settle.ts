@@ -254,7 +254,11 @@ export async function deliverSnapshot(
   const domain = getLowerDomainFromEmail(snapshot.primary_email);
   const normalizedDomain = domain === null ? null : normalizeSsoDomain(domain);
   const inlineSsoDomain =
-    normalizedDomain !== null && ASCII_SSO_DOMAIN.test(normalizedDomain) ? normalizedDomain : null;
+    normalizedDomain !== null &&
+    normalizedDomain === domain &&
+    ASCII_SSO_DOMAIN.test(normalizedDomain)
+      ? normalizedDomain
+      : null;
 
   // Precompute the deletion-fence HMAC outside each snapshot read so periodic STS secret
   // revalidation never blocks inside a check or the locked compensation writer, while

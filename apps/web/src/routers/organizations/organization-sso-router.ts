@@ -16,8 +16,12 @@ import { GenerateLinkIntent } from '@workos-inc/node';
 import * as z from 'zod';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { organization_sso_domains, organizations } from '@kilocode/db/schema';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { OrganizationSSODomainSchema } from '@kilocode/web-shared/lib/organizations/company-domain';
+import {
+  normalizeSsoDomain,
+  ssoDomainStoredForms,
+} from '@kilocode/app-shared/organizations/sso-domain';
 import type { OrganizationSsoConfigView } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import {
@@ -586,8 +590,12 @@ export const organizationSsoRouter = createTRPCRouter({
 
         await lockSsoDomainAuthorities(tx, [domain]);
         const claimedDomains = await readSsoDomains(tx, organizationId);
-        const remainingDomains = claimedDomains.filter(claimed => claimed !== domain);
-        if (claimedDomains.includes(domain) && remainingDomains.length > 0) {
+        const normalizedDomain = normalizeSsoDomain(domain);
+        const domainForms = new Set(
+          normalizedDomain === null ? [domain] : [domain, ...ssoDomainStoredForms(normalizedDomain)]
+        );
+        const remainingDomains = claimedDomains.filter(claimed => !domainForms.has(claimed));
+        if (remainingDomains.length !== claimedDomains.length && remainingDomains.length > 0) {
           const ineligible = await findIneligibleHumanMembersForSsoDomains(tx, {
             organizationId,
             allowedDomains: remainingDomains,
@@ -605,7 +613,7 @@ export const organizationSsoRouter = createTRPCRouter({
           .where(
             and(
               eq(organization_sso_domains.organization_id, organizationId),
-              eq(organization_sso_domains.domain, domain)
+              inArray(organization_sso_domains.domain, [...domainForms])
             )
           )
           .returning({ domain: organization_sso_domains.domain });

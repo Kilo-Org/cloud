@@ -12,6 +12,8 @@ import {
 } from '@kilocode/web-shared/lib/stripe-invoice-payments';
 import { captureException } from '@sentry/nextjs';
 import { db, auto_deleted_at, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { getRedisClient } from '@kilocode/web-shared/lib/redis';
+import { stripeSeatUpdateLockRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import type { User, PaymentMethod, Organization } from '@kilocode/db/schema';
 import {
   credit_transactions,
@@ -3054,6 +3056,143 @@ function resolveSeatUpdateOrganizationPassItem(
   );
 }
 
+const SEAT_UPDATE_LOCK_TTL_MS = 900_000;
+const SEAT_UPDATE_LOCK_WAIT_TIMEOUT_MS = 30_000;
+const SEAT_UPDATE_LOCK_RETRY_INTERVAL_MS = 50;
+
+function seatUpdateLockTimeoutError(): Error {
+  return new Error('A seat update is already in progress for this subscription. Please try again.');
+}
+
+// Takes the lock, or confirms this request already holds it. The Upstash client retries a
+// request whose connection dropped, and a retry of a `SET NX` that was already applied
+// would otherwise read as another request holding the lock.
+const ACQUIRE_SEAT_UPDATE_LOCK_SCRIPT = `
+if redis.call('SET', KEYS[1], ARGV[1], 'NX', 'PX', ARGV[2]) then
+  return 1
+end
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  return 1
+end
+return 0
+`;
+
+// Deletes the lock only while this request still owns it, so a request that outlived its TTL
+// cannot release the lock a later request holds.
+const RELEASE_SEAT_UPDATE_LOCK_SCRIPT = `
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  return redis.call('DEL', KEYS[1])
+end
+return 0
+`;
+
+const seatUpdateLockTails = new Map<string, Promise<void>>();
+
+function sleep(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+async function withProcessSeatUpdateLock<T>(
+  subscriptionStripeId: string,
+  deadline: number,
+  run: () => Promise<T>
+): Promise<T> {
+  const previous = seatUpdateLockTails.get(subscriptionStripeId);
+  const gate = Promise.withResolvers<void>();
+  const tail = (previous ?? Promise.resolve()).then(() => gate.promise);
+  seatUpdateLockTails.set(subscriptionStripeId, tail);
+  void tail.then(() => {
+    if (seatUpdateLockTails.get(subscriptionStripeId) === tail) {
+      seatUpdateLockTails.delete(subscriptionStripeId);
+    }
+  });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    if (previous) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw seatUpdateLockTimeoutError();
+      const waited = await Promise.race([
+        previous.then(() => true),
+        new Promise<false>(resolve => {
+          timer = setTimeout(() => resolve(false), remaining);
+        }),
+      ]);
+      if (!waited) throw seatUpdateLockTimeoutError();
+    }
+    return await run();
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    gate.resolve();
+  }
+}
+
+async function withRedisSeatUpdateLock<T>(
+  subscriptionStripeId: string,
+  deadline: number,
+  run: () => Promise<T>
+): Promise<T> {
+  const redis = await getRedisClient().catch(() => null);
+  if (!redis) {
+    warnExceptInTest('Seat update lock running without Redis; Redis is unavailable', {
+      subscriptionStripeId,
+    });
+    return run();
+  }
+
+  const key = stripeSeatUpdateLockRedisKey(subscriptionStripeId);
+  const token = randomUUID();
+  let lockMayBeHeld = false;
+  let observedContention = false;
+  try {
+    for (;;) {
+      let acquired: number;
+      try {
+        acquired = Number(
+          await redis.eval(ACQUIRE_SEAT_UPDATE_LOCK_SCRIPT, [key], [token, SEAT_UPDATE_LOCK_TTL_MS])
+        );
+      } catch (error) {
+        lockMayBeHeld = true;
+        if (observedContention) {
+          throw new Error(
+            `Seat update lock for subscription ${subscriptionStripeId} became unavailable while waiting`,
+            { cause: error }
+          );
+        }
+        warnExceptInTest('Seat update lock unavailable in Redis; running under process lock only', {
+          subscriptionStripeId,
+        });
+        return await run();
+      }
+      if (acquired === 1) {
+        lockMayBeHeld = true;
+        break;
+      }
+      observedContention = true;
+      if (Date.now() >= deadline) throw seatUpdateLockTimeoutError();
+      await sleep(SEAT_UPDATE_LOCK_RETRY_INTERVAL_MS);
+    }
+    return await run();
+  } finally {
+    if (lockMayBeHeld) {
+      try {
+        await redis.eval(RELEASE_SEAT_UPDATE_LOCK_SCRIPT, [key], [token]);
+      } catch {
+        // The TTL releases it.
+      }
+    }
+  }
+}
+
+async function withSeatUpdateLock<T>(
+  subscriptionStripeId: string,
+  run: () => Promise<T>
+): Promise<T> {
+  const deadline = Date.now() + SEAT_UPDATE_LOCK_WAIT_TIMEOUT_MS;
+  return withProcessSeatUpdateLock(subscriptionStripeId, deadline, () =>
+    withRedisSeatUpdateLock(subscriptionStripeId, deadline, run)
+  );
+}
+
 export async function handleUpdateSeatCount(
   subscriptionStripeId: string,
   newSeatCount: number,
@@ -3169,10 +3308,10 @@ export async function handleUpdateSeatCount(
     }
   }
 
-  // Serialize concurrent seat quantity updates for the same subscription.
-  // The advisory lock covers only the Stripe subscription update. Fee preview,
-  // assessment writes, invoiceItems.create, finalize, and pay stay outside it
-  // so the lock does not hold a pooled connection across extra Stripe IO.
+  // Serialize concurrent seat quantity updates for the same subscription with an
+  // in-process FIFO queue and a Redis lock. Fee preview, assessment writes,
+  // invoiceItems.create, finalize, and pay stay outside it so the lock never
+  // holds a Postgres connection across Stripe HTTP I/O.
   const pendingFeeItemId = await stagePreparedOrganizationKiloPassServiceFeeItem({
     prepared,
     stripe: feeDeps.stripe,
@@ -3180,8 +3319,7 @@ export async function handleUpdateSeatCount(
   let updatedSubscription: Stripe.Subscription;
   let invoiceObj: Stripe.Invoice | null;
   try {
-    const locked = await db.transaction(async tx => {
-      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${subscriptionStripeId}))`);
+    const locked = await withSeatUpdateLock(subscriptionStripeId, async () => {
       if (scheduleToRelease) await releaseCancellationSchedule(scheduleToRelease);
       const updated = await client.subscriptions.update(
         subscriptionStripeId,

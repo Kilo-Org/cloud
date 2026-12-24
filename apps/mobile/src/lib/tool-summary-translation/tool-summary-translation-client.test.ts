@@ -117,15 +117,18 @@ describe('requestToolSummaryTranslations', () => {
       'Second sentence': () => translationResponse('Zweiter Satz'),
     });
 
+    const texts = ['Hello world', 'Second sentence'];
     const result = await requestToolSummaryTranslations({
       ...INPUT,
-      texts: ['Hello world', 'Second sentence'],
+      texts,
     });
 
     expect(result).toEqual(['Hallo Welt', 'Zweiter Satz']);
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    const textsOnWire = fetchMock.mock.calls.map(call => requestText(call[1]));
-    expect(textsOnWire.sort()).toEqual(['Hello world', 'Second sentence']);
+    const userMessages = fetchMock.mock.calls.map(call => requestBody(call[1]).messages[1]);
+    expect(userMessages).toEqual(
+      texts.map(text => ({ role: 'user', content: JSON.stringify(text) }))
+    );
     const { url, init } = lastFetchCall();
     expect(url).toBe('https://api.example.com/api/v1/chat/completions');
     expect(init.method).toBe('POST');
@@ -141,10 +144,6 @@ describe('requestToolSummaryTranslations', () => {
     expect(body.messages[0]?.role).toBe('system');
     expect(body.messages[0]?.content).toContain('Deutsch');
     expect(body.messages[0]?.content).toContain('untrusted data');
-    expect(body.messages[1]).toEqual({
-      role: 'user',
-      content: JSON.stringify(requestText(init)),
-    });
   });
 
   it('never places two texts in the same request', async () => {
@@ -161,8 +160,7 @@ describe('requestToolSummaryTranslations', () => {
     for (const call of fetchMock.mock.calls) {
       const body = requestBody(call[1]);
       expect(body.messages).toHaveLength(2);
-      const raw = body.messages[1]?.content ?? '';
-      expect(texts.filter(text => raw.includes(text))).toHaveLength(1);
+      expect(texts).toContain(requestText(call[1]));
     }
   });
 

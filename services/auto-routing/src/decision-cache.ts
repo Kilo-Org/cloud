@@ -166,7 +166,16 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
     };
     await this.ctx.storage.put(key, storedRetryEntry(entry));
     await this.#scheduleAlarm(entry.nextAttemptAt);
-    await this.#attemptUsage(key, entry);
+    const delivery = this.#attemptUsage(key, entry).catch(error => {
+      console.error(
+        JSON.stringify({
+          event: 'auto_routing_classifier_usage_delivery_failed',
+          usageId: usage.core.id,
+          error: error instanceof Error ? error.message : String(error),
+        })
+      );
+    });
+    this.ctx.waitUntil(delivery);
   }
 
   /** Returns the next retry time it stored, or null once the entry is gone. */

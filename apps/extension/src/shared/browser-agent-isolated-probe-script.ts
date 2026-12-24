@@ -887,7 +887,7 @@ export const runIsolatedAgentProbe = (
       let node: Node | null = done ? null : walker.nextNode();
 
       while (node !== null && !done) {
-        const raw = node.nodeType === 3 ? (node.textContent ?? '') : null;
+        const raw: string | null = node.nodeType === 3 ? (node.textContent ?? '') : null;
 
         done = raw !== null && visitTextNode(raw, renderedParentOf(node));
         node = done ? null : walker.nextNode();

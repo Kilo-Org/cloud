@@ -1074,11 +1074,10 @@ const createTabResponseInterceptor = (
    * time stays unproven, so it is stopped like a file: a page that streams without naming its type is the rare case.
    */
   const bodyIsDownload = async (pause: DownloadResponsePause): Promise<boolean> => {
-    let timer: ReturnType<typeof setTimeout> | undefined = undefined;
     const late = Promise.withResolvers<undefined>();
+    const timer = setTimeout(late.resolve, INTERCEPT_BODY_SNIFF_MS);
 
     try {
-      timer = setTimeout(late.resolve, INTERCEPT_BODY_SNIFF_MS);
       const answered = await Promise.race([
         session.send('Fetch.getResponseBody', { requestId: pause.requestId }),
         late.promise,

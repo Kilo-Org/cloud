@@ -1357,7 +1357,6 @@ export const runPageBrowserTool = async (
   options: BrowserToolPageActionOptions = {}
 ): Promise<EvalTabResult> => {
   const upstreamName = toUpstreamToolName(name);
-  const now = options.now ?? Date.now;
 
   try {
     if (upstreamName === 'browser_tabs') {

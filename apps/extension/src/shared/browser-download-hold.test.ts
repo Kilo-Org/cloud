@@ -1466,7 +1466,14 @@ describe('the recorded state', () => {
   });
 
   it('keeps the possibly saved report when both sides queued the same file', () => {
-    const stopped = { filename: 'q4.pdf', kept: false, since: 1, tabId: 7 };
+    const stopped = {
+      filename: 'q4.pdf',
+      kept: false,
+      since: 1,
+      step: undefined,
+      tabId: 7,
+      url: 'https://app.example/reports/q4.pdf',
+    };
     const kept = { ...stopped, kept: true };
 
     expect(mergeReports([kept], [stopped])).toEqual([kept]);

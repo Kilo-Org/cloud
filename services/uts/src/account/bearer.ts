@@ -1,4 +1,4 @@
-import { isAccessTokenType } from '@kilocode/sts-contracts';
+import { isAccessTokenType, TOKEN_CLOCK_SKEW_SECONDS } from '@kilocode/sts-contracts';
 import {
   THIRD_PARTY_CLIENTS,
   UTS_ACCOUNT_AUDIENCE,
@@ -40,7 +40,6 @@ import { identifyClient } from '../oauth/clients';
  * subject, so an ended session, or one of another account, fails there.
  */
 
-const SKEW_SECONDS = 60;
 /** RFC 6750 section 2.1: `Bearer` (any case, RFC 9110 section 11.1), 1*SP, and a b64token. */
 export const BEARER = /^Bearer +([A-Za-z0-9\-._~+/]+=*)$/i;
 /** RFC 6750 / RFC 9449 §7.1: `Bearer` or `DPoP` (any case), 1*SP, and a b64token. */
@@ -390,7 +389,7 @@ export async function verifyUtsAccessToken(
       algorithms: [found.key.alg],
       issuer: config.endpoints.issuer,
       audience,
-      clockTolerance: SKEW_SECONDS,
+      clockTolerance: TOKEN_CLOCK_SKEW_SECONDS,
       currentDate: new Date(nowSeconds * 1000),
     });
     payload = verified.payload;
@@ -402,7 +401,7 @@ export async function verifyUtsAccessToken(
     !claims.success ||
     claims.data.aud !== audience ||
     claims.data.env !== config.environment ||
-    claims.data.iat > nowSeconds + SKEW_SECONDS
+    claims.data.iat > nowSeconds + TOKEN_CLOCK_SKEW_SECONDS
   ) {
     return { status: 'invalid' };
   }

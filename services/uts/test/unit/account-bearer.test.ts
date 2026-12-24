@@ -1,13 +1,15 @@
 import { Buffer } from 'node:buffer';
+import type * as StsContracts from '@kilocode/sts-contracts';
 import {
   UTS_ACCOUNT_AUDIENCE,
+  UTS_CLIENT_ASSERTION_TYPE,
   UTS_ENDPOINTS,
   UtsPublicJwkSchema,
   oidcKid,
   tokenKid,
   type UtsPublicJwk,
 } from '@kilocode/uts-contracts';
-import { SignJWT, exportJWK, generateKeyPair, importJWK } from 'jose';
+import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair, importJWK } from 'jose';
 import type * as Jose from 'jose';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -18,6 +20,7 @@ import {
 } from '../../src/account/bearer';
 import type { UtsConfig } from '../../src/env';
 import { generateEs384OidcKey, importSigningKey } from '../../src/keys/ed25519';
+import { paramsOf } from '../../src/oauth/params';
 
 vi.mock('jose', async importOriginal => {
   const actual = await importOriginal<typeof Jose>();
@@ -218,5 +221,108 @@ describe('verifyUtsAccessToken key import errors', () => {
       kid,
       claims: { sub: 'oauth/user-1', aud: UTS_ACCOUNT_AUDIENCE, scope: 'uts:pats.manage' },
     });
+  });
+});
+
+describe('clock-skew checks follow TOKEN_CLOCK_SKEW_SECONDS from @kilocode/sts-contracts', () => {
+  it('uses the contract constant for access-token iat and exp tolerance', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/sts-contracts', async importOriginal => {
+      const actual = await importOriginal<typeof StsContracts>();
+      return { ...actual, TOKEN_CLOCK_SKEW_SECONDS: 42 };
+    });
+    try {
+      const { verifyUtsAccessToken: verifyWithContracts } =
+        await import('../../src/account/bearer');
+      const { publicKey, privateKey } = await generateKeyPair('EdDSA', { extractable: true });
+      const kid = tokenKid(0, 'G'.repeat(43));
+      const key = UtsPublicJwkSchema.parse({
+        ...(await exportJWK(publicKey)),
+        kid,
+        alg: 'EdDSA',
+        use: 'sig',
+      });
+      const keys = keysFor(kid, key);
+      const sign = async (iat: number, exp: number) =>
+        await new SignJWT({
+          sub: 'oauth/user-1',
+          client_id: 'kilo-cli',
+          jti: crypto.randomUUID(),
+          scope: 'uts:pats.manage',
+          sid: crypto.randomUUID(),
+          env: 'production',
+        })
+          .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid })
+          .setIssuer(config.endpoints.issuer)
+          .setAudience(UTS_ACCOUNT_AUDIENCE)
+          .setIssuedAt(iat)
+          .setExpirationTime(exp)
+          .sign(privateKey);
+
+      const verifyToken = async (iat: number, exp: number) =>
+        await verifyWithContracts(await sign(iat, exp), config, keys, UTS_ACCOUNT_AUDIENCE, NOW);
+
+      expect(await verifyToken(NOW + 42, NOW + 600)).toMatchObject({ status: 'ok' });
+      expect(await verifyToken(NOW + 43, NOW + 600)).toEqual({ status: 'invalid' });
+      expect(await verifyToken(NOW - 400, NOW - 40)).toMatchObject({ status: 'ok' });
+      expect(await verifyToken(NOW - 400, NOW - 50)).toEqual({ status: 'invalid' });
+    } finally {
+      vi.doUnmock('@kilocode/sts-contracts');
+      vi.resetModules();
+    }
+  });
+
+  it('uses the contract constant for kilo-web client assertion skew', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/sts-contracts', async importOriginal => {
+      const actual = await importOriginal<typeof StsContracts>();
+      return { ...actual, TOKEN_CLOCK_SKEW_SECONDS: 42 };
+    });
+    try {
+      const { authenticateWebClient, webClientKeys, CLIENT_ASSERTION_SKEW_SECONDS } =
+        await import('../../src/bff/client-auth');
+      expect(CLIENT_ASSERTION_SKEW_SECONDS).toBe(42);
+
+      const { publicKey, privateKey } = await generateKeyPair('EdDSA', { extractable: true });
+      const exported = await exportJWK(publicKey);
+      const kid = `kilo-web-${await calculateJwkThumbprint(exported)}`;
+      const keys = await webClientKeys({
+        KILO_WEB_CLIENT_JWKS: JSON.stringify({
+          keys: [{ ...exported, alg: 'EdDSA', use: 'sig', kid }],
+        }),
+      });
+      const issuer = 'https://uts.kiloapps.io';
+      const assertion = async (iat: number, exp: number) =>
+        await new SignJWT({
+          iss: 'kilo-web',
+          sub: 'kilo-web',
+          aud: issuer,
+          iat,
+          exp,
+          jti: 'client-assertion-0001',
+        })
+          .setProtectedHeader({ alg: 'EdDSA', typ: 'client-authentication+jwt', kid })
+          .sign(privateKey);
+      const authenticate = async (iat: number, exp: number) =>
+        await authenticateWebClient(
+          paramsOf(
+            new URLSearchParams({
+              client_assertion_type: UTS_CLIENT_ASSERTION_TYPE,
+              client_assertion: await assertion(iat, exp),
+            })
+          ),
+          keys,
+          issuer,
+          NOW
+        );
+
+      expect((await authenticate(NOW + 42, NOW + 100)).status).toBe('authenticated');
+      expect((await authenticate(NOW + 43, NOW + 101)).status).toBe('refused');
+      expect((await authenticate(NOW - 100, NOW - 40)).status).toBe('authenticated');
+      expect((await authenticate(NOW - 100, NOW - 50)).status).toBe('refused');
+    } finally {
+      vi.doUnmock('@kilocode/sts-contracts');
+      vi.resetModules();
+    }
   });
 });

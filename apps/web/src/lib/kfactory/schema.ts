@@ -63,6 +63,12 @@ export const kfactoryJournal = kfactory.table(
     taskRevisionId: uuid('task_revision_id'),
     documentId: uuid('document_id'),
     documentRevisionId: uuid('document_revision_id'),
+    unitId: text('unit_id'),
+    conditionId: text('condition_id'),
+    transitionId: text('transition_id'),
+    fromState: text('from_state'),
+    toState: text('to_state'),
+    evidence: jsonb('evidence').$type<Record<string, unknown>>(),
     version: integer(),
   },
   table => [
@@ -319,6 +325,7 @@ export const taskRevisions = kfactory.table(
     configurationId: uuid('configuration_id').notNull(),
     configurationRevisionId: uuid('configuration_revision_id').notNull(),
     machineVersion: integer('machine_version').notNull().default(1),
+    taskState: text('task_state').notNull().default('open'),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
   table => [
@@ -332,6 +339,7 @@ export const taskRevisions = kfactory.table(
     }),
     check('factory_task_revision_version', sql`${table.version} > 0`),
     check('factory_task_revision_machine_version', sql`${table.machineVersion} > 0`),
+    check('factory_task_revision_task_state', sql`length(${table.taskState}) between 1 and 100`),
   ]
 );
 
@@ -371,6 +379,7 @@ export const taskRevisionUnits = kfactory.table(
       .references(() => contentVersions.id),
     machineVersion: integer('machine_version').notNull().default(1),
     state: text().notNull().default('pending'),
+    version: integer().notNull().default(1),
   },
   table => [
     primaryKey({ columns: [table.revisionId, table.unitId] }),
@@ -385,6 +394,7 @@ export const taskRevisionUnits = kfactory.table(
     check('factory_task_unit_position', sql`${table.position} >= 0`),
     check('factory_task_unit_machine_version', sql`${table.machineVersion} > 0`),
     check('factory_task_unit_state', sql`length(${table.state}) between 1 and 100`),
+    check('factory_task_unit_version', sql`${table.version} > 0`),
   ]
 );
 

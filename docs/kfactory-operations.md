@@ -99,6 +99,7 @@ GRANT UPDATE (version, current_revision_id, updated_at) ON factory.handoffs TO f
 GRANT SELECT, INSERT ON factory.handoff_revisions TO factory_app;
 GRANT SELECT, INSERT ON factory.handoff_revision_outputs TO factory_app;
 GRANT SELECT, INSERT ON factory.context_links TO factory_app;
+GRANT SELECT, INSERT ON factory.manual_assertions TO factory_app;
 GRANT SELECT, INSERT, DELETE ON factory.configuration_profile_bindings TO factory_app;
 GRANT UPDATE (status, pending_profile_name, updated_at) ON factory.configuration_profile_bindings TO factory_app;
 GRANT SELECT, INSERT, DELETE ON factory.configuration_profile_managed_items TO factory_app;
@@ -108,7 +109,7 @@ REVOKE ALL PRIVILEGES ON factory.access_grants FROM factory_app;
 ```
 
 Check that `factory_app` can run the owner-scoped read/insert/state-update operations above and
-cannot read or modify historical enrollment data, update or delete journal rows, change idempotency
+cannot read or modify historical enrollment data, update or delete journal rows or manual assertions, change idempotency
 request hashes or delete idempotency records, delete configurations or tasks, update or delete
 configuration revisions/skills, task revisions, milestones, units, condition bindings or checklists,
 delete documents or document revisions, or update document columns other than `version`,
@@ -165,7 +166,8 @@ limits for task and profile consumers are documented in
 [kfactory-configurations-api.md](kfactory-configurations-api.md); task routes are documented in
 [kfactory-tasks-api.md](kfactory-tasks-api.md), task/unit document routes in
 [kfactory-documents-api.md](kfactory-documents-api.md), task message routes in
-[kfactory-messages-api.md](kfactory-messages-api.md), and artifact, handoff, discovery and
+[kfactory-messages-api.md](kfactory-messages-api.md), task/unit transition and assertion routes in
+[kfactory-transitions-api.md](kfactory-transitions-api.md), and artifact, handoff, discovery and
 context-link routes in [kfactory-handoffs-api.md](kfactory-handoffs-api.md).
 
 Example authenticated content read using a device-session personal bearer credential (replace the
@@ -186,7 +188,11 @@ nullable `configuration_revisions.workflow` column with its JSON-object check co
 rewrites existing revisions, leaves pre-extension rows `NULL`, and old releases ignore the column.
 The profile-publication migration only adds separate profile binding, managed-identity and
 publication tables without changing existing configuration revisions or Cloud profile content; old
-releases ignore those tables. The task-documents migration only adds separate `documents` and
+releases ignore those tables. The workflow-transitions migration only adds defaulted task state and
+unit instance version columns, optional journal transition/assertion fields and a separate
+append-only `manual_assertions` planning table; it backfills task state from each pinned workflow's
+initial state without rewriting existing task revisions, and old releases ignore the new columns and
+table. The task-documents migration only adds separate `documents` and
 `document_revisions` tables plus nullable `journal.document_id` / `journal.document_revision_id`
 attribution columns without changing existing task rows or revisions; old releases ignore those
 tables and columns. The task-messages migration only adds a separate append-only `messages` table

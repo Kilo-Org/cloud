@@ -30,6 +30,12 @@ function serializeJournalEntry(row: KFactoryJournalRow) {
     ...(row.taskRevisionId !== null ? { taskRevisionId: row.taskRevisionId } : {}),
     ...(row.documentId !== null ? { documentId: row.documentId } : {}),
     ...(row.documentRevisionId !== null ? { documentRevisionId: row.documentRevisionId } : {}),
+    ...(row.unitId !== null ? { unitId: row.unitId } : {}),
+    ...(row.conditionId !== null ? { conditionId: row.conditionId } : {}),
+    ...(row.transitionId !== null ? { transitionId: row.transitionId } : {}),
+    ...(row.fromState !== null ? { fromState: row.fromState } : {}),
+    ...(row.toState !== null ? { toState: row.toState } : {}),
+    ...(row.evidence !== null ? { evidence: row.evidence } : {}),
     ...(row.version !== null ? { version: row.version } : {}),
   };
   if (row.actorKind === 'user') {
@@ -62,6 +68,12 @@ export async function appendKFactoryJournalEntry(
     taskRevisionId?: string | null;
     documentId?: string | null;
     documentRevisionId?: string | null;
+    unitId?: string | null;
+    conditionId?: string | null;
+    transitionId?: string | null;
+    fromState?: string | null;
+    toState?: string | null;
+    evidence?: Record<string, unknown> | null;
     version?: number | null;
   }
 ) {
@@ -91,6 +103,12 @@ export async function appendKFactoryJournalEntry(
       taskRevisionId: input.taskRevisionId ?? null,
       documentId: input.documentId ?? null,
       documentRevisionId: input.documentRevisionId ?? null,
+      unitId: input.unitId ?? null,
+      conditionId: input.conditionId ?? null,
+      transitionId: input.transitionId ?? null,
+      fromState: input.fromState ?? null,
+      toState: input.toState ?? null,
+      evidence: input.evidence ?? null,
       version: input.version ?? null,
     })
     .returning();

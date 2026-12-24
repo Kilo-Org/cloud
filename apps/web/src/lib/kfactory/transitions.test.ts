@@ -1,0 +1,1943 @@
+import { randomUUID } from 'node:crypto';
+import { and, count, eq } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import pg from 'pg';
+import {
+  acceptKFactoryArtifact,
+  acknowledgeKFactoryArtifactConsumption,
+  publishKFactoryArtifact,
+  recordKFactoryArtifactConsumption,
+} from './artifacts';
+import type { KFactoryBlobStore } from './blob-store';
+import { createKFactoryConfiguration } from './configurations';
+import { kfactoryPgConfig, type KFactoryDatabase } from './database';
+import { createKFactoryDocument, reviseKFactoryDocument } from './documents';
+import { publishKFactoryHandoff } from './handoffs';
+import { applyKFactoryMigrations } from './migrate';
+import { createKFactoryMessage } from './messages';
+import { kfactoryJournal, taskRevisions } from './schema';
+import {
+  createKFactoryTask,
+  getKFactoryTask,
+  readKFactoryTaskRevision,
+  reviseKFactoryTask,
+  type CreateKFactoryTaskInput,
+} from './tasks';
+import { manualAssertions } from './transition-schema';
+import {
+  advanceKFactoryTransition,
+  assertKFactoryCondition,
+  getKFactoryTaskTransitions,
+  kfactoryAssertionInputSchema,
+  kfactoryTransitionInputSchema,
+  type KFactoryAssertionInput,
+  type KFactoryTransitionInput,
+} from './transitions';
+import { kfactoryWorkflowDefinitionSchema, type KFactoryWorkflowDefinition } from './workflows';
+import {
+  maximumSafeParallelWorkflow,
+  prdDrivenWorkflow,
+  quickFixWorkflow,
+} from './workflows.fixture';
+
+function memoryStore() {
+  const objects = new Map<string, string>();
+  const store: KFactoryBlobStore = {
+    put: async (key, text) => {
+      objects.set(key, text);
+    },
+    get: async key => {
+      const text = objects.get(key);
+      return text === undefined ? null : new Response(text).body;
+    },
+    delete: async key => {
+      objects.delete(key);
+    },
+  };
+  return { objects, store };
+}
+
+async function createConfigurationPin(
+  db: KFactoryDatabase,
+  store: KFactoryBlobStore,
+  ownerId: string,
+  workflow: KFactoryWorkflowDefinition
+) {
+  const result = await createKFactoryConfiguration(db, store, {
+    ownerId,
+    idempotencyKey: `config-${randomUUID()}`,
+    workflow,
+  });
+  if (result.status !== 'applied')
+    throw new Error(`Expected applied configuration (${result.status})`);
+  return {
+    configurationId: result.response.id,
+    configurationRevisionId: result.response.currentRevisionId,
+  };
+}
+
+async function createTask(
+  db: KFactoryDatabase,
+  store: KFactoryBlobStore,
+  ownerId: string,
+  workflow: KFactoryWorkflowDefinition,
+  input: Omit<CreateKFactoryTaskInput, 'configurationId' | 'configurationRevisionId' | 'prompt'> & {
+    prompt?: string;
+  }
+) {
+  const pin = await createConfigurationPin(db, store, ownerId, workflow);
+  const result = await createKFactoryTask(db, store, {
+    ownerId,
+    idempotencyKey: `task-${randomUUID()}`,
+    input: { prompt: 'Transition test task.', ...pin, ...input },
+  });
+  if (result.status !== 'applied') throw new Error(`Expected applied task (${result.status})`);
+  return { task: result.response, pin };
+}
+
+async function transitionsOrThrow(db: KFactoryDatabase, ownerId: string, taskId: string) {
+  const read = await getKFactoryTaskTransitions(db, { ownerId, taskId });
+  if (!read) throw new Error('Expected task transitions read');
+  return read;
+}
+
+function assertInput(input: unknown): KFactoryAssertionInput {
+  return kfactoryAssertionInputSchema.parse(input);
+}
+
+function transitionInput(input: unknown): KFactoryTransitionInput {
+  return kfactoryTransitionInputSchema.parse(input);
+}
+
+async function appliedAssertion(
+  db: KFactoryDatabase,
+  ownerId: string,
+  taskId: string,
+  input: unknown,
+  key = `assert-${randomUUID()}`
+) {
+  const result = await assertKFactoryCondition(db, {
+    ownerId,
+    taskId,
+    idempotencyKey: key,
+    input: assertInput(input),
+  });
+  if (result.status !== 'applied') {
+    throw new Error(`Expected applied assertion, got ${result.status}`);
+  }
+  return result.response;
+}
+
+async function advance(
+  db: KFactoryDatabase,
+  ownerId: string,
+  taskId: string,
+  input: unknown,
+  key = `advance-${randomUUID()}`
+) {
+  return advanceKFactoryTransition(db, {
+    ownerId,
+    taskId,
+    idempotencyKey: key,
+    input: transitionInput(input),
+  });
+}
+
+async function appliedAdvance(
+  db: KFactoryDatabase,
+  ownerId: string,
+  taskId: string,
+  input: unknown,
+  key = `advance-${randomUUID()}`
+) {
+  const result = await advance(db, ownerId, taskId, input, key);
+  if (result.status !== 'applied') {
+    throw new Error(`Expected applied advances, got ${result.status}`);
+  }
+  return result.response;
+}
+
+async function createDocument(
+  db: KFactoryDatabase,
+  store: KFactoryBlobStore,
+  ownerId: string,
+  taskId: string,
+  input: {
+    name: string;
+    unitId?: string | null;
+    role?: string | null;
+    mediaType?: string;
+    content: string;
+  }
+) {
+  const result = await createKFactoryDocument(db, store, {
+    ownerId,
+    taskId,
+    idempotencyKey: `doc-${randomUUID()}`,
+    input: { mediaType: 'text/markdown', ...input },
+  });
+  if (result.status !== 'applied') throw new Error(`Expected applied document (${result.status})`);
+  return result.response;
+}
+
+async function publishArtifact(
+  db: KFactoryDatabase,
+  ownerId: string,
+  taskId: string,
+  producerUnitId: string,
+  documentRevisionId: string
+) {
+  const result = await publishKFactoryArtifact(db, {
+    ownerId,
+    taskId,
+    idempotencyKey: `publish-${randomUUID()}`,
+    input: { producerUnitId, documentRevisionId },
+  });
+  if (result.status !== 'applied')
+    throw new Error(`Expected applied publication (${result.status})`);
+  return result.response;
+}
+
+async function acceptArtifact(
+  db: KFactoryDatabase,
+  ownerId: string,
+  taskId: string,
+  publicationId: string,
+  expectedVersion: number
+) {
+  const result = await acceptKFactoryArtifact(db, {
+    ownerId,
+    taskId,
+    publicationId,
+    idempotencyKey: `accept-${randomUUID()}`,
+    input: { expectedVersion },
+  });
+  if (result.status !== 'applied')
+    throw new Error(`Expected applied acceptance (${result.status})`);
+  return result.response;
+}
+
+async function consumeArtifact(
+  db: KFactoryDatabase,
+  ownerId: string,
+  taskId: string,
+  publicationId: string,
+  consumerUnitId: string,
+  expectedConsumptionVersion: number
+) {
+  const result = await recordKFactoryArtifactConsumption(db, {
+    ownerId,
+    taskId,
+    publicationId,
+    idempotencyKey: `consume-${randomUUID()}`,
+    input: { consumerUnitId, expectedConsumptionVersion },
+  });
+  if (result.status !== 'applied')
+    throw new Error(`Expected applied consumption (${result.status})`);
+  return result.response;
+}
+
+async function tableCounts(db: KFactoryDatabase, ownerId: string, taskId: string) {
+  const [revisionCount] = await db
+    .select({ value: count() })
+    .from(taskRevisions)
+    .where(eq(taskRevisions.taskId, taskId));
+  const journalRows = await db
+    .select({ id: kfactoryJournal.id })
+    .from(kfactoryJournal)
+    .where(eq(kfactoryJournal.taskId, taskId));
+  const assertionRows = await db
+    .select({ id: manualAssertions.id })
+    .from(manualAssertions)
+    .where(and(eq(manualAssertions.ownerId, ownerId), eq(manualAssertions.taskId, taskId)));
+  return {
+    revisions: revisionCount?.value ?? 0,
+    journal: journalRows.length,
+    assertions: assertionRows.length,
+  };
+}
+
+const branchingWorkflow: KFactoryWorkflowDefinition = {
+  schemaVersion: 1,
+  decompositionStrategy: 'parallel_branches',
+  consumerChangePolicy: 'notify',
+  documentRoles: [],
+  contextSelectors: [],
+  taskMachine: {
+    name: 'branch-task',
+    version: 1,
+    states: ['open', 'active', 'done'],
+    initial: 'open',
+    terminal: ['done'],
+    conditions: [
+      {
+        id: 'units-done',
+        implementation: 'builtin:work_item_state',
+        bindings: { state: 'done' },
+      },
+    ],
+    transitions: [
+      { id: 'start', from: 'open', to: 'active', conditions: [], priority: 1 },
+      { id: 'finish', from: 'active', to: 'done', conditions: ['units-done'], priority: 1 },
+    ],
+  },
+  unitMachine: {
+    name: 'branch-unit',
+    version: 1,
+    states: ['pending', 'working', 'done'],
+    initial: 'pending',
+    terminal: ['done'],
+    conditions: [
+      {
+        id: 'producer-done',
+        implementation: 'builtin:work_item_state',
+        bindings: { state: 'done' },
+      },
+      { id: 'manual-gate', implementation: 'manual:assertion', bindings: {} },
+    ],
+    transitions: [
+      { id: 'start-work', from: 'pending', to: 'working', conditions: [], priority: 1 },
+      {
+        id: 'finish-work',
+        from: 'working',
+        to: 'done',
+        conditions: ['producer-done'],
+        priority: 1,
+      },
+      {
+        id: 'manual-finish',
+        from: 'working',
+        to: 'done',
+        conditions: ['manual-gate'],
+        priority: 2,
+      },
+    ],
+  },
+};
+
+function driftWorkflow(
+  policy: KFactoryWorkflowDefinition['consumerChangePolicy']
+): KFactoryWorkflowDefinition {
+  return {
+    schemaVersion: 1,
+    decompositionStrategy: 'single_unit',
+    consumerChangePolicy: policy,
+    documentRoles: ['contract'],
+    contextSelectors: [],
+    taskMachine: {
+      name: `drift-task-${policy}`,
+      version: 1,
+      states: ['open', 'done'],
+      initial: 'open',
+      terminal: ['done'],
+      conditions: [],
+      transitions: [{ id: 'complete', from: 'open', to: 'done', conditions: [], priority: 1 }],
+    },
+    unitMachine: {
+      name: `drift-unit-${policy}`,
+      version: 1,
+      states: ['planned', 'done'],
+      initial: 'planned',
+      terminal: ['done'],
+      conditions: [],
+      transitions: [{ id: 'complete', from: 'planned', to: 'done', conditions: [], priority: 1 }],
+    },
+  };
+}
+
+const manualWorkflow: KFactoryWorkflowDefinition = {
+  schemaVersion: 1,
+  decompositionStrategy: 'single_unit',
+  consumerChangePolicy: 'notify',
+  documentRoles: [],
+  contextSelectors: [],
+  taskMachine: {
+    name: 'manual-task',
+    version: 1,
+    states: ['open', 'done'],
+    initial: 'open',
+    terminal: ['done'],
+    conditions: [],
+    transitions: [{ id: 'complete', from: 'open', to: 'done', conditions: [], priority: 1 }],
+  },
+  unitMachine: {
+    name: 'manual-unit',
+    version: 1,
+    states: ['pending', 'done'],
+    initial: 'pending',
+    terminal: ['done'],
+    conditions: [{ id: 'manual-gate', implementation: 'manual:assertion', bindings: {} }],
+    transitions: [
+      { id: 'gate', from: 'pending', to: 'done', conditions: ['manual-gate'], priority: 1 },
+    ],
+  },
+};
+
+describe('KFactory transitions and assertions with real PostgreSQL', () => {
+  const databaseName = `factory_transitions_test_${randomUUID().replaceAll('-', '')}`;
+  let admin: pg.Client | undefined;
+  let client: pg.Client | undefined;
+  let pool: pg.Pool | undefined;
+  let db: KFactoryDatabase;
+  let created = false;
+
+  beforeAll(async () => {
+    const url = new URL(process.env.POSTGRES_URL ?? '');
+    if (!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) {
+      throw new Error('KFactory transition tests require loopback PostgreSQL');
+    }
+    url.pathname = '/factory';
+    const config = kfactoryPgConfig(url.toString());
+    admin = new pg.Client({ ...config, database: 'postgres', query_timeout: 0 });
+    await admin.connect();
+    await admin.query(`CREATE DATABASE "${databaseName}"`);
+    created = true;
+    client = new pg.Client({ ...config, database: databaseName });
+    await client.connect();
+    await applyKFactoryMigrations(client);
+    await applyKFactoryMigrations(client);
+    pool = new pg.Pool({ ...config, database: databaseName });
+    pool.on('error', () => console.error('Idle KFactory test connection failed'));
+    db = drizzle(pool);
+  });
+
+  afterAll(async () => {
+    await pool?.end();
+    await client?.end();
+    try {
+      if (created) await admin?.query(`DROP DATABASE "${databaseName}"`);
+    } finally {
+      await admin?.end();
+    }
+  });
+
+  it('uses built-in default machines when the pinned configuration has no workflow', async () => {
+    const { store } = memoryStore();
+    const ownerId = `default-owner-${randomUUID()}`;
+    const configuration = await createKFactoryConfiguration(db, store, {
+      ownerId,
+      idempotencyKey: `default-config-${randomUUID()}`,
+    });
+    if (configuration.status !== 'applied') throw new Error('Expected applied configuration');
+    const created = await createKFactoryTask(db, store, {
+      ownerId,
+      idempotencyKey: `default-task-${randomUUID()}`,
+      input: {
+        configurationId: configuration.response.id,
+        configurationRevisionId: configuration.response.currentRevisionId,
+        prompt: 'Default workflow task.',
+        units: [{ id: 'A', description: 'Default unit.' }],
+      },
+    });
+    if (created.status !== 'applied') throw new Error('Expected applied task');
+    const taskId = created.response.id;
+    const initial = await transitionsOrThrow(db, ownerId, taskId);
+    expect(initial.task).toMatchObject({ state: 'open', commandEdges: ['complete'] });
+    expect(initial.units[0]).toMatchObject({
+      state: 'pending',
+      commandEdges: ['start'],
+      version: 1,
+    });
+    const started = await appliedAdvance(db, ownerId, taskId, {
+      target: { kind: 'unit', unitId: 'A' },
+      transitionId: 'start',
+      expectedVersion: 1,
+      expectedUnitVersion: 1,
+    });
+    expect(started).toMatchObject({
+      fired: true,
+      taskVersion: 2,
+      state: 'in-progress',
+      unitVersion: 2,
+    });
+    const unitDone = await appliedAdvance(db, ownerId, taskId, {
+      target: { kind: 'unit', unitId: 'A' },
+      transitionId: 'complete',
+      expectedVersion: 2,
+      expectedUnitVersion: 2,
+    });
+    expect(unitDone).toMatchObject({ fired: true, taskVersion: 3, state: 'done', unitVersion: 3 });
+    const taskDone = await appliedAdvance(db, ownerId, taskId, {
+      target: { kind: 'task' },
+      transitionId: 'complete',
+      expectedVersion: 3,
+    });
+    expect(taskDone).toMatchObject({
+      fired: true,
+      taskVersion: 4,
+      state: 'done',
+      taskState: 'done',
+    });
+  });
+
+  it('keeps reads write-free and runs the direct quick-fix path with guarded versions and replay', async () => {
+    const { store } = memoryStore();
+    const ownerId = `owner-${randomUUID()}`;
+    const { task } = await createTask(db, store, ownerId, quickFixWorkflow, {
+      units: [{ id: 'A', description: 'Apply the quick fix.' }],
+    });
+
+    const beforeRead = await tableCounts(db, ownerId, task.id);
+    const initial = await transitionsOrThrow(db, ownerId, task.id);
+    expect(initial).toMatchObject({
+      taskId: task.id,
+      version: 1,
+      consumerChangePolicy: 'notify',
+      readyUnits: ['A'],
+      task: {
+        target: { kind: 'task' },
+        state: 'open',
+        machineVersion: 1,
+        version: 1,
+        terminal: false,
+        readyTransitions: [],
+        commandEdges: ['complete'],
+      },
+    });
+    expect(initial.units).toHaveLength(1);
+    expect(initial.units[0]).toMatchObject({
+      target: { kind: 'unit', unitId: 'A' },
+      state: 'todo',
+      machineVersion: 1,
+      version: 1,
+      terminal: false,
+      graphReady: true,
+      readyTransitions: [],
+      commandEdges: ['complete'],
+    });
+    expect(initial.units[0]?.pendingEdges).toEqual([
+      {
+        id: 'complete',
+        from: 'todo',
+        to: 'done',
+        priority: 1,
+        kind: 'command',
+        ready: true,
+        conditions: [],
+        dependencyWaitingReasons: [],
+        driftBlocking: false,
+        waitingReasons: [],
+      },
+    ]);
+    expect(await tableCounts(db, ownerId, task.id)).toEqual(beforeRead);
+
+    const requiresCommand = await appliedAdvance(db, ownerId, task.id, {
+      target: { kind: 'unit', unitId: 'A' },
+      expectedVersion: 1,
+      expectedUnitVersion: 1,
+    });
+    expect(requiresCommand).toMatchObject({
+      fired: false,
+      reason: 'requires_command',
+      state: 'todo',
+      unitVersion: 1,
+    });
+    expect(await tableCounts(db, ownerId, task.id)).toEqual(beforeRead);
+
+    const invalidTarget = await assertKFactoryCondition(db, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `invalid-${randomUUID()}`,
+      input: assertInput({
+        target: { kind: 'unit', unitId: 'A' },
+        conditionId: 'complete',
+        asserted: true,
+        expectedVersion: 1,
+        expectedAssertionVersion: 0,
+      }),
+    });
+    expect(invalidTarget).toEqual({ status: 'invalid_request' });
+
+    const replayKey = `unit-complete-${randomUUID()}`;
+    const completeUnitInput = transitionInput({
+      target: { kind: 'unit', unitId: 'A' },
+      transitionId: 'complete',
+      expectedVersion: 1,
+      expectedUnitVersion: 1,
+    });
+    const fired = await appliedAdvance(db, ownerId, task.id, completeUnitInput, replayKey);
+    expect(fired).toMatchObject({
+      fired: true,
+      taskVersion: 2,
+      target: { kind: 'unit', unitId: 'A' },
+      transition: { id: 'complete', from: 'todo', to: 'done', priority: 1 },
+      state: 'done',
+      taskState: 'open',
+      unitVersion: 2,
+    });
+    if (!fired.fired) throw new Error('Expected fired transition');
+    const replay = await advance(db, ownerId, task.id, completeUnitInput, replayKey);
+    expect(replay.status).toBe('replayed');
+    if (replay.status !== 'replayed') throw new Error('Expected replay');
+    expect(replay.response).toEqual(fired);
+    expect(await tableCounts(db, ownerId, task.id)).toEqual({
+      revisions: 2,
+      journal: 2,
+      assertions: 0,
+    });
+
+    const unavailable = await advance(db, ownerId, task.id, {
+      target: { kind: 'unit', unitId: 'A' },
+      transitionId: 'complete',
+      expectedVersion: 2,
+      expectedUnitVersion: 2,
+    });
+    expect(unavailable).toEqual({ status: 'transition_not_available' });
+
+    const staleTask = await advance(db, ownerId, task.id, {
+      target: { kind: 'unit', unitId: 'A' },
+      transitionId: 'complete',
+      expectedVersion: 1,
+      expectedUnitVersion: 2,
+    });
+    expect(staleTask).toEqual({ status: 'stale_version' });
+    const staleUnit = await advance(db, ownerId, task.id, {
+      target: { kind: 'unit', unitId: 'A' },
+      transitionId: 'complete',
+      expectedVersion: 2,
+      expectedUnitVersion: 1,
+    });
+    expect(staleUnit).toEqual({ status: 'stale_unit_version' });
+
+    const taskComplete = await appliedAdvance(db, ownerId, task.id, {
+      target: { kind: 'task' },
+      transitionId: 'complete',
+      expectedVersion: 2,
+    });
+    expect(taskComplete).toMatchObject({
+      fired: true,
+      taskVersion: 3,
+      state: 'done',
+      taskState: 'done',
+      unitVersion: null,
+    });
+    const terminal = await appliedAdvance(db, ownerId, task.id, {
+      target: { kind: 'task' },
+      expectedVersion: 3,
+    });
+    expect(terminal).toMatchObject({ fired: false, reason: 'terminal', state: 'done' });
+
+    const currentRead = await getKFactoryTask(db, store, ownerId, task.id);
+    expect(currentRead).toMatchObject({
+      version: 3,
+      state: 'done',
+      taskMachineVersion: 1,
+      units: [{ id: 'A', state: 'done', version: 2 }],
+    });
+    const revisionOne = await readKFactoryTaskRevision(
+      db,
+      store,
+      ownerId,
+      task.id,
+      task.currentRevisionId
+    );
+    expect(revisionOne).toMatchObject({
+      version: 1,
+      state: 'open',
+      taskMachineVersion: 1,
+      units: [{ id: 'A', state: 'todo', version: 1 }],
+    });
+    const revisionTwo = await readKFactoryTaskRevision(
+      db,
+      store,
+      ownerId,
+      task.id,
+      fired.currentRevisionId
+    );
+    expect(revisionTwo).toMatchObject({
+      version: 2,
+      state: 'open',
+      units: [{ id: 'A', state: 'done', version: 2 }],
+    });
+  });
+
+  it('exercises the task machine and branching A to B/C to D readiness with manual withdrawal', async () => {
+    const { store } = memoryStore();
+    const ownerId = `branch-owner-${randomUUID()}`;
+    const { task } = await createTask(db, store, ownerId, branchingWorkflow, {
+      units: [
+        {
+          id: 'A',
+          description: 'Producer work.',
+          checklist: [{ id: 'prep', label: 'Prepared the work.' }],
+        },
+        {
+          id: 'B',
+          description: 'Branch B.',
+          conditions: [{ condition: 'builtin:work_item_state', workItemId: 'A', state: 'done' }],
+        },
+        {
+          id: 'C',
+          description: 'Branch C.',
+          conditions: [{ condition: 'builtin:work_item_state', workItemId: 'A', state: 'done' }],
+        },
+        {
+          id: 'D',
+          description: 'Join D.',
+          conditions: [
+            { condition: 'builtin:work_item_state', workItemId: 'B', state: 'done' },
+            { condition: 'builtin:work_item_state', workItemId: 'C', state: 'done' },
+          ],
+        },
+      ],
+    });
+
+    const dependencyAssert = await assertKFactoryCondition(db, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `dep-${randomUUID()}`,
+      input: assertInput({
+        target: { kind: 'unit', unitId: 'B' },
+        conditionId: 'producer-done',
+        asserted: true,
+        expectedVersion: 1,
+        expectedAssertionVersion: 0,
+      }),
+    });
+    expect(dependencyAssert).toEqual({ status: 'invalid_request' });
+
+    const initial = await transitionsOrThrow(db, ownerId, task.id);
+    expect(initial.readyUnits).toEqual(['A']);
+    expect(initial.task.pendingEdges.map(edge => [edge.id, edge.ready])).toEqual([['start', true]]);
+    expect(initial.units[1]).toMatchObject({
+      target: { kind: 'unit', unitId: 'B' },
+      graphReady: false,
+      readyTransitions: [],
+      commandEdges: [],
+    });
+    expect(initial.units[1]?.dependencyWaitingReasons).toEqual([
+      {
+        kind: 'dependency',
+        condition: 'builtin:work_item_state',
+        workItemId: 'A',
+        expectedState: 'done',
+        currentState: 'pending',
+        reason: 'work_item_state_unsatisfied',
+      },
+    ]);
+    expect(initial.units[3]?.dependencyWaitingReasons).toHaveLength(2);
+
+    const checklistEdit = await reviseKFactoryTask(db, store, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `checklist-${randomUUID()}`,
+      input: {
+        expectedVersion: 1,
+        units: [
+          {
+            id: 'A',
+            description: 'Producer work.',
+            checklist: [{ id: 'prep', label: 'Prepared the work.', done: true }],
+          },
+          {
+            id: 'B',
+            description: 'Branch B.',
+            conditions: [{ condition: 'builtin:work_item_state', workItemId: 'A', state: 'done' }],
+          },
+          {
+            id: 'C',
+            description: 'Branch C.',
+            conditions: [{ condition: 'builtin:work_item_state', workItemId: 'A', state: 'done' }],
+          },
+          {
+            id: 'D',
+            description: 'Join D.',
+            conditions: [
+              { condition: 'builtin:work_item_state', workItemId: 'B', state: 'done' },
+              { condition: 'builtin:work_item_state', workItemId: 'C', state: 'done' },
+            ],
+          },
+        ],
+      },
+    });
+    if (checklistEdit.status !== 'applied') throw new Error('Expected checklist edit');
+    await createKFactoryMessage(db, store, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `message-${randomUUID()}`,
+      input: { kind: 'update', body: 'A is done and B is ready to proceed.' },
+    });
+    const afterInformational = await transitionsOrThrow(db, ownerId, task.id);
+    expect(afterInformational.version).toBe(2);
+    expect(afterInformational.readyUnits).toEqual(['A']);
+    expect(afterInformational.units[0]).toMatchObject({ state: 'pending', version: 1 });
+
+    const taskStart = await appliedAdvance(db, ownerId, task.id, {
+      target: { kind: 'task' },
+      transitionId: 'start',
+      expectedVersion: 2,
+    });
+    expect(taskStart).toMatchObject({ fired: true, taskVersion: 3, state: 'active' });
+    const taskWaiting = await appliedAdvance(db, ownerId, task.id, {
+      target: { kind: 'task' },
+      expectedVersion: 3,
+    });
+    expect(taskWaiting).toMatchObject({ fired: false, reason: 'waiting', state: 'active' });
+
+    const aStart = await appliedAdvance(db, ownerId, task.id, {
+      target: { kind: 'unit', unitId: 'A' },
+      transitionId: 'start-work',
+      expectedVersion: 3,
+      expectedUnitVersion: 1,
+    });
+    expect(aStart).toMatchObject({ fired: true, taskVersion: 4, state: 'working', unitVersion: 2 });
+    const aDone = await appliedAdvance(db, ownerId, task.id, {
+      target: { kind: 'unit', unitId: 'A' },
+      transitionId: 'finish-work',
+      expectedVersion: 4,
+      expectedUnitVersion: 2,
+    });
+    expect(aDone).toMatchObject({ fired: true, taskVersion: 5, state: 'done', unitVersion: 3 });
+
+    const afterA = await transitionsOrThrow(db, ownerId, task.id);
+    expect(afterA.readyUnits).toEqual(['B', 'C']);
+    expect(afterA.units[1]?.graphReady).toBe(true);
+    expect(afterA.units[1]?.commandEdges).toEqual(['start-work']);
+    expect(afterA.units[3]?.graphReady).toBe(false);
+    expect(afterA.units[3]?.commandEdges).toEqual([]);
+
+    const blockedD = await appliedAdvance(db, ownerId, task.id, {
+      target: { kind: 'unit', unitId: 'D' },
+      transitionId: 'start-work',
+      expectedVersion: 5,
+      expectedUnitVersion: 1,
+    });
+    expect(blockedD).toMatchObject({ fired: false, reason: 'blocked', state: 'pending' });
+
+    const bStart = await appliedAdvance(db, ownerId, task.id, {
+      target: { kind: 'unit', unitId: 'B' },
+      transitionId: 'start-work',
+      expectedVersion: 5,
+      expectedUnitVersion: 1,
+    });
+    expect(bStart).toMatchObject({ fired: true, taskVersion: 6, state: 'working' });
+    const bDone = await appliedAdvance(db, ownerId, task.id, {
+      target: { kind: 'unit', unitId: 'B' },
+      transitionId: 'finish-work',
+      expectedVersion: 6,
+      expectedUnitVersion: 2,
+    });
+    expect(bDone).toMatchObject({ fired: true, taskVersion: 7, state: 'done' });
+    const afterBDone = await transitionsOrThrow(db, ownerId, task.id);
+    expect(afterBDone.readyUnits).toEqual(['C']);
+    expect(afterBDone.units[3]?.dependencyWaitingReasons).toHaveLength(1);
+    expect(afterBDone.units[3]?.dependencyWaitingReasons[0]?.workItemId).toBe('C');
+
+    const cStart = await appliedAdvance(db, ownerId, task.id, {
+      target: { kind: 'unit', unitId: 'C' },
+      transitionId: 'start-work',
+      expectedVersion: 7,
+      expectedUnitVersion: 1,
+    });
+    expect(cStart).toMatchObject({ fired: true, taskVersion: 8, state: 'working' });
+    const cDone = await appliedAdvance(db, ownerId, task.id, {
+      target: { kind: 'unit', unitId: 'C' },
+      transitionId: 'finish-work',
+      expectedVersion: 8,
+      expectedUnitVersion: 2,
+    });
+    expect(cDone).toMatchObject({ fired: true, taskVersion: 9, state: 'done' });
+
+    const dStart = await appliedAdvance(db, ownerId, task.id, {
+      target: { kind: 'unit', unitId: 'D' },
+      transitionId: 'start-work',
+      expectedVersion: 9,
+      expectedUnitVersion: 1,
+    });
+    expect(dStart).toMatchObject({
+      fired: true,
+      taskVersion: 10,
+      state: 'working',
+      unitVersion: 2,
+    });
+
+    const firstManualAssert = await appliedAssertion(db, ownerId, task.id, {
+      target: { kind: 'unit', unitId: 'D' },
+      conditionId: 'manual-gate',
+      asserted: true,
+      expectedVersion: 10,
+      expectedAssertionVersion: 0,
+    });
+    expect(firstManualAssert).toMatchObject({ asserted: true, version: 1, namespace: 'planning' });
+    const withdrawCommitted = await appliedAssertion(db, ownerId, task.id, {
+      target: { kind: 'unit', unitId: 'D' },
+      conditionId: 'manual-gate',
+      asserted: false,
+      expectedVersion: 10,
+      expectedAssertionVersion: 1,
+    });
+    expect(withdrawCommitted).toMatchObject({ asserted: false, version: 2 });
+
+    const afterWithdrawal = await transitionsOrThrow(db, ownerId, task.id);
+    expect(afterWithdrawal.units[3]?.pendingEdges).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: 'manual-finish',
+          ready: false,
+          conditions: [
+            expect.objectContaining({
+              conditionId: 'manual-gate',
+              satisfied: false,
+              reason: 'manual_assertion_withdrawn',
+            }),
+          ],
+        }),
+      ])
+    );
+    const withdrawnAttempt = await appliedAdvance(db, ownerId, task.id, {
+      target: { kind: 'unit', unitId: 'D' },
+      transitionId: 'manual-finish',
+      expectedVersion: 10,
+      expectedUnitVersion: 2,
+    });
+    expect(withdrawnAttempt).toMatchObject({ fired: false, reason: 'waiting', state: 'working' });
+
+    await appliedAssertion(db, ownerId, task.id, {
+      target: { kind: 'unit', unitId: 'D' },
+      conditionId: 'manual-gate',
+      asserted: true,
+      expectedVersion: 10,
+      expectedAssertionVersion: 2,
+    });
+    const manualFinish = await appliedAdvance(db, ownerId, task.id, {
+      target: { kind: 'unit', unitId: 'D' },
+      transitionId: 'manual-finish',
+      expectedVersion: 10,
+      expectedUnitVersion: 2,
+    });
+    expect(manualFinish).toMatchObject({
+      fired: true,
+      taskVersion: 11,
+      transition: { id: 'manual-finish', priority: 2 },
+      state: 'done',
+      unitVersion: 3,
+    });
+
+    const taskFinish = await appliedAdvance(db, ownerId, task.id, {
+      target: { kind: 'task' },
+      expectedVersion: 11,
+    });
+    expect(taskFinish).toMatchObject({
+      fired: true,
+      taskVersion: 12,
+      state: 'done',
+      taskState: 'done',
+    });
+  });
+
+  it('evaluates document roles, handoffs and accepted artifacts on reads and before advance', async () => {
+    const { store } = memoryStore();
+    const ownerId = `prd-owner-${randomUUID()}`;
+    const { task } = await createTask(db, store, ownerId, prdDrivenWorkflow, {
+      units: [{ id: 'A', description: 'Implement the PRD feature.' }],
+    });
+
+    const initial = await transitionsOrThrow(db, ownerId, task.id);
+    expect(initial.readyUnits).toEqual([]);
+    expect(initial.task).toMatchObject({
+      state: 'open',
+      readyTransitions: [],
+    });
+    expect(initial.task.waitingReasons).toEqual([
+      {
+        kind: 'condition',
+        conditionId: 'prd-present',
+        status: 'unsatisfied',
+        reason: 'document_role_missing',
+      },
+    ]);
+
+    await createKFactoryMessage(db, store, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `message-${randomUUID()}`,
+      input: { kind: 'update', body: 'PRD approved and ready to plan.' },
+    });
+    const withoutPrd = await appliedAdvance(db, ownerId, task.id, {
+      target: { kind: 'task' },
+      expectedVersion: 1,
+    });
+    expect(withoutPrd).toMatchObject({ fired: false, reason: 'waiting', state: 'open' });
+
+    const unitBuiltinAssert = await assertKFactoryCondition(db, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `builtin-${randomUUID()}`,
+      input: assertInput({
+        target: { kind: 'unit', unitId: 'A' },
+        conditionId: 'validation-note-present',
+        asserted: true,
+        expectedVersion: 1,
+        expectedAssertionVersion: 0,
+      }),
+    });
+    expect(unitBuiltinAssert).toEqual({ status: 'invalid_request' });
+    const taskBuiltinAssert = await assertKFactoryCondition(db, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `builtin-task-${randomUUID()}`,
+      input: assertInput({
+        target: { kind: 'task' },
+        conditionId: 'prd-present',
+        asserted: true,
+        expectedVersion: 1,
+        expectedAssertionVersion: 0,
+      }),
+    });
+    expect(taskBuiltinAssert).toEqual({ status: 'invalid_request' });
+
+    await createDocument(db, store, ownerId, task.id, {
+      name: 'prd.md',
+      role: 'prd',
+      content: '# PRD\n\nShip the feature.',
+    });
+    const planTask = await appliedAdvance(db, ownerId, task.id, {
+      target: { kind: 'task' },
+      expectedVersion: 1,
+    });
+    expect(planTask).toMatchObject({ fired: true, taskVersion: 2, state: 'planned' });
+
+    const submitPlan = await appliedAdvance(db, ownerId, task.id, {
+      target: { kind: 'unit', unitId: 'A' },
+      expectedVersion: 2,
+      expectedUnitVersion: 1,
+    });
+    expect(submitPlan).toMatchObject({
+      fired: true,
+      taskVersion: 3,
+      state: 'implementing',
+      unitVersion: 2,
+    });
+
+    const noContract = await transitionsOrThrow(db, ownerId, task.id);
+    expect(noContract.units[0]?.readyTransitions).toEqual([]);
+    expect(noContract.units[0]?.waitingReasons).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          conditionId: 'contract-accepted',
+          reason: 'artifact_not_accepted',
+        }),
+        expect.objectContaining({ conditionId: 'handoff-ready', reason: 'handoff_absent' }),
+      ])
+    );
+
+    const contract = await createDocument(db, store, ownerId, task.id, {
+      name: 'contract.yaml',
+      role: 'contract',
+      content: 'kind: contract\nversion: 1\n',
+    });
+    const contractPublication = await publishArtifact(
+      db,
+      ownerId,
+      task.id,
+      'A',
+      contract.currentRevision.id
+    );
+    await acceptArtifact(db, ownerId, task.id, contractPublication.id, 0);
+
+    const noHandoff = await appliedAdvance(db, ownerId, task.id, {
+      target: { kind: 'unit', unitId: 'A' },
+      expectedVersion: 3,
+      expectedUnitVersion: 2,
+    });
+    expect(noHandoff).toMatchObject({ fired: false, reason: 'waiting', state: 'implementing' });
+
+    const handoff = await publishKFactoryHandoff(db, store, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `handoff-${randomUUID()}`,
+      input: {
+        unitId: 'A',
+        expectedVersion: 0,
+        kind: 'intermediate',
+        summary: 'Implementation ready.',
+        notes: 'Contract and implementation are ready.',
+      },
+    });
+    if (handoff.status !== 'applied') throw new Error('Expected applied handoff');
+
+    const withHandoff = await transitionsOrThrow(db, ownerId, task.id);
+    expect(withHandoff.units[0]?.readyTransitions).toEqual(['validate']);
+
+    const validate = await appliedAdvance(db, ownerId, task.id, {
+      target: { kind: 'unit', unitId: 'A' },
+      expectedVersion: 3,
+      expectedUnitVersion: 2,
+    });
+    expect(validate).toMatchObject({
+      fired: true,
+      taskVersion: 4,
+      state: 'validating',
+      unitVersion: 3,
+    });
+
+    const missingValidationNote = await appliedAdvance(db, ownerId, task.id, {
+      target: { kind: 'unit', unitId: 'A' },
+      expectedVersion: 4,
+      expectedUnitVersion: 3,
+    });
+    expect(missingValidationNote).toMatchObject({ fired: false, reason: 'waiting' });
+
+    await createDocument(db, store, ownerId, task.id, {
+      name: 'validation-note.md',
+      unitId: null,
+      role: 'validation-note',
+      content: 'Validation passed.',
+    });
+    const finish = await appliedAdvance(db, ownerId, task.id, {
+      target: { kind: 'unit', unitId: 'A' },
+      expectedVersion: 4,
+      expectedUnitVersion: 3,
+    });
+    expect(finish).toMatchObject({
+      fired: true,
+      taskVersion: 5,
+      state: 'done',
+      unitVersion: 4,
+    });
+
+    const docs = await createDocument(db, store, ownerId, task.id, {
+      name: 'wrong-scope-note.md',
+      unitId: null,
+      role: 'validation-note',
+      content: 'Replacement note.',
+    });
+    expect(docs.retiredAt).toBeNull();
+
+    const completeTask = await appliedAdvance(db, ownerId, task.id, {
+      target: { kind: 'task' },
+      expectedVersion: 5,
+    });
+    expect(completeTask).toMatchObject({
+      fired: true,
+      taskVersion: 6,
+      state: 'done',
+      taskState: 'done',
+    });
+
+    const journalRows = await db
+      .select()
+      .from(kfactoryJournal)
+      .where(eq(kfactoryJournal.taskId, task.id));
+    expect(journalRows.filter(row => row.action === 'fire_transition')).toHaveLength(5);
+    expect(journalRows.every(row => row.actorKind === 'user')).toBe(true);
+    const serializedJournal = JSON.stringify(journalRows);
+    for (const hidden of [
+      'Ship the feature.',
+      'kind: contract',
+      'Validation passed.',
+      'PRD approved and ready to plan.',
+    ]) {
+      expect(serializedJournal).not.toContain(hidden);
+    }
+
+    const { task: promptOnly } = await createTask(db, store, ownerId, prdDrivenWorkflow, {});
+    await createDocument(db, store, ownerId, promptOnly.id, {
+      name: 'prd.md',
+      role: 'prd',
+      content: '# Prompt-only PRD',
+    });
+    const planned = await appliedAdvance(db, ownerId, promptOnly.id, {
+      target: { kind: 'task' },
+      expectedVersion: 1,
+    });
+    expect(planned).toMatchObject({ fired: true, taskVersion: 2, state: 'planned' });
+    const unavailableRead = await transitionsOrThrow(db, ownerId, promptOnly.id);
+    expect(unavailableRead.task.pendingEdges).toEqual([
+      expect.objectContaining({
+        id: 'complete',
+        kind: 'conditional',
+        ready: false,
+        conditions: [
+          expect.objectContaining({
+            conditionId: 'units-done',
+            status: 'unavailable',
+            satisfied: false,
+            reason: 'work_item_state_no_units',
+          }),
+        ],
+      }),
+    ]);
+    expect(unavailableRead.task.waitingReasons).toEqual([
+      {
+        kind: 'condition',
+        conditionId: 'units-done',
+        status: 'unavailable',
+        reason: 'work_item_state_no_units',
+      },
+    ]);
+    const unavailableAdvance = await appliedAdvance(db, ownerId, promptOnly.id, {
+      target: { kind: 'task' },
+      expectedVersion: 2,
+    });
+    expect(unavailableAdvance).toMatchObject({ fired: false, reason: 'waiting', state: 'planned' });
+  });
+
+  it('invalidates stale simulations for both consumers and requires reconciled pins plus matching builds', async () => {
+    const { store } = memoryStore();
+    const ownerId = `parallel-owner-${randomUUID()}`;
+    const { task } = await createTask(db, store, ownerId, maximumSafeParallelWorkflow, {
+      units: [
+        { id: 'P', description: 'Producer unfinished.' },
+        { id: 'B', description: 'Consumer B.' },
+        { id: 'C', description: 'Consumer C.' },
+        {
+          id: 'D',
+          description: 'Join D.',
+          conditions: [
+            { condition: 'builtin:work_item_state', workItemId: 'B', state: 'done' },
+            { condition: 'builtin:work_item_state', workItemId: 'C', state: 'done' },
+          ],
+        },
+      ],
+    });
+
+    const contract = await createDocument(db, store, ownerId, task.id, {
+      name: 'contract.yaml',
+      role: 'contract',
+      content: 'kind: contract\nrevision: 1\n',
+    });
+    const publicationV1 = await publishArtifact(
+      db,
+      ownerId,
+      task.id,
+      'P',
+      contract.currentRevision.id
+    );
+    await acceptArtifact(db, ownerId, task.id, publicationV1.id, 0);
+
+    const enterB = await appliedAdvance(db, ownerId, task.id, {
+      target: { kind: 'unit', unitId: 'B' },
+      expectedVersion: 1,
+      expectedUnitVersion: 1,
+    });
+    expect(enterB).toMatchObject({
+      fired: true,
+      taskVersion: 2,
+      state: 'implementing',
+      unitVersion: 2,
+    });
+    const enterC = await appliedAdvance(db, ownerId, task.id, {
+      target: { kind: 'unit', unitId: 'C' },
+      expectedVersion: 2,
+      expectedUnitVersion: 1,
+    });
+    expect(enterC).toMatchObject({
+      fired: true,
+      taskVersion: 3,
+      state: 'implementing',
+      unitVersion: 2,
+    });
+    expect(await getKFactoryTask(db, store, ownerId, task.id)).toMatchObject({
+      units: expect.arrayContaining([expect.objectContaining({ id: 'P', state: 'planned' })]),
+    });
+
+    const consumptionB = await consumeArtifact(db, ownerId, task.id, publicationV1.id, 'B', 0);
+    const consumptionC = await consumeArtifact(db, ownerId, task.id, publicationV1.id, 'C', 0);
+    expect(consumptionB.version).toBe(1);
+    expect(consumptionC.version).toBe(1);
+
+    const badSimulation = await assertKFactoryCondition(db, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `bad-sim-${randomUUID()}`,
+      input: assertInput({
+        target: { kind: 'unit', unitId: 'B' },
+        conditionId: 'deployment-asserted',
+        asserted: true,
+        expectedVersion: 3,
+        expectedAssertionVersion: 0,
+        simulation: {
+          contractPublicationId: randomUUID(),
+          environment: 'staging-sim',
+          build: 'sim-build-1',
+        },
+      }),
+    });
+    expect(badSimulation).toEqual({ status: 'invalid_request' });
+    expect(
+      kfactoryAssertionInputSchema.safeParse({
+        target: { kind: 'unit', unitId: 'B' },
+        conditionId: 'deployment-asserted',
+        asserted: false,
+        expectedVersion: 3,
+        expectedAssertionVersion: 0,
+        simulation: {
+          contractPublicationId: publicationV1.id,
+          environment: 'staging-sim',
+          build: 'sim-build-1',
+        },
+      }).success
+    ).toBe(false);
+
+    const beforeDeployment = await transitionsOrThrow(db, ownerId, task.id);
+    expect(
+      beforeDeployment.units.find(unit => unit.target.kind === 'unit' && unit.target.unitId === 'B')
+    ).toMatchObject({
+      state: 'implementing',
+      readyTransitions: [],
+      waitingReasons: [
+        {
+          kind: 'condition',
+          conditionId: 'deployment-asserted',
+          status: 'unsatisfied',
+          reason: 'manual_assertion_unsatisfied',
+        },
+      ],
+    });
+
+    const simulationV1 = {
+      contractPublicationId: publicationV1.id,
+      environment: 'staging-sim',
+      build: 'sim-build-1',
+    };
+    await appliedAssertion(db, ownerId, task.id, {
+      target: { kind: 'unit', unitId: 'B' },
+      conditionId: 'deployment-asserted',
+      asserted: true,
+      expectedVersion: 3,
+      expectedAssertionVersion: 0,
+      simulation: simulationV1,
+    });
+    await appliedAssertion(db, ownerId, task.id, {
+      target: { kind: 'unit', unitId: 'C' },
+      conditionId: 'deployment-asserted',
+      asserted: true,
+      expectedVersion: 3,
+      expectedAssertionVersion: 0,
+      simulation: simulationV1,
+    });
+    const eligibleV1 = await transitionsOrThrow(db, ownerId, task.id);
+    for (const unitId of ['B', 'C']) {
+      expect(
+        eligibleV1.units.find(unit => unit.target.kind === 'unit' && unit.target.unitId === unitId)
+          ?.readyTransitions
+      ).toEqual(['start-validation']);
+    }
+
+    const revisedContract = await reviseKFactoryDocument(db, store, {
+      ownerId,
+      taskId: task.id,
+      documentId: contract.id,
+      idempotencyKey: `revise-${randomUUID()}`,
+      input: { expectedVersion: 1, content: 'kind: contract\nrevision: 2\n', role: 'contract' },
+    });
+    if (revisedContract.status !== 'applied') throw new Error('Expected revised contract');
+    const publicationV2 = await publishArtifact(
+      db,
+      ownerId,
+      task.id,
+      'P',
+      revisedContract.response.currentRevision.id
+    );
+    await acceptArtifact(db, ownerId, task.id, publicationV2.id, 0);
+
+    const stale = await transitionsOrThrow(db, ownerId, task.id);
+    for (const unitId of ['B', 'C']) {
+      const unit = stale.units.find(
+        item => item.target.kind === 'unit' && item.target.unitId === unitId
+      );
+      expect(unit?.readyTransitions).toEqual([]);
+      expect(unit?.waitingReasons).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            kind: 'condition',
+            conditionId: 'deployment-asserted',
+            reason: 'simulation_contract_superseded',
+          }),
+          expect.objectContaining({
+            kind: 'drift',
+            reason: 'consumer_revalidation_required',
+            pinnedPublicationId: publicationV1.id,
+            latestPublicationId: publicationV2.id,
+          }),
+        ])
+      );
+      expect(unit?.drift).toEqual([
+        expect.objectContaining({
+          blocking: true,
+          requiredAction: 'revalidate',
+          pinnedPublicationVersion: 1,
+          latestPublicationVersion: 2,
+        }),
+      ]);
+      expect(unit?.assertions[0]?.simulation).toMatchObject(simulationV1);
+    }
+    const staleAdvance = await appliedAdvance(db, ownerId, task.id, {
+      target: { kind: 'unit', unitId: 'B' },
+      expectedVersion: 3,
+      expectedUnitVersion: 2,
+    });
+    expect(staleAdvance).toMatchObject({ fired: false, state: 'implementing' });
+
+    await consumeArtifact(db, ownerId, task.id, publicationV2.id, 'B', 1);
+    await consumeArtifact(db, ownerId, task.id, publicationV2.id, 'C', 1);
+    const reconciled = await transitionsOrThrow(db, ownerId, task.id);
+    for (const unitId of ['B', 'C']) {
+      const unit = reconciled.units.find(
+        item => item.target.kind === 'unit' && item.target.unitId === unitId
+      );
+      expect(unit?.drift).toEqual([]);
+      expect(unit?.readyTransitions).toEqual([]);
+      expect(unit?.waitingReasons).toEqual([
+        {
+          kind: 'condition',
+          conditionId: 'deployment-asserted',
+          status: 'unsatisfied',
+          reason: 'simulation_contract_superseded',
+        },
+      ]);
+    }
+
+    const simulationV2 = {
+      contractPublicationId: publicationV2.id,
+      environment: 'staging-sim',
+      build: 'sim-build-2',
+    };
+    await appliedAssertion(db, ownerId, task.id, {
+      target: { kind: 'unit', unitId: 'B' },
+      conditionId: 'deployment-asserted',
+      asserted: true,
+      expectedVersion: 3,
+      expectedAssertionVersion: 1,
+      simulation: simulationV2,
+    });
+    await appliedAssertion(db, ownerId, task.id, {
+      target: { kind: 'unit', unitId: 'C' },
+      conditionId: 'deployment-asserted',
+      asserted: true,
+      expectedVersion: 3,
+      expectedAssertionVersion: 1,
+      simulation: simulationV2,
+    });
+    const eligibleV2 = await transitionsOrThrow(db, ownerId, task.id);
+    for (const unitId of ['B', 'C']) {
+      expect(
+        eligibleV2.units.find(unit => unit.target.kind === 'unit' && unit.target.unitId === unitId)
+          ?.readyTransitions
+      ).toEqual(['start-validation']);
+    }
+    const validateB = await appliedAdvance(db, ownerId, task.id, {
+      target: { kind: 'unit', unitId: 'B' },
+      expectedVersion: 3,
+      expectedUnitVersion: 2,
+    });
+    expect(validateB).toMatchObject({ fired: true, taskVersion: 4, state: 'validating' });
+    const validateC = await appliedAdvance(db, ownerId, task.id, {
+      target: { kind: 'unit', unitId: 'C' },
+      expectedVersion: 4,
+      expectedUnitVersion: 2,
+    });
+    expect(validateC).toMatchObject({ fired: true, taskVersion: 5, state: 'validating' });
+
+    await createDocument(db, store, ownerId, task.id, {
+      name: 'validation-note.md',
+      role: 'validation-note',
+      content: 'Both consumers validated.',
+    });
+    const completeB = await appliedAdvance(db, ownerId, task.id, {
+      target: { kind: 'unit', unitId: 'B' },
+      expectedVersion: 5,
+      expectedUnitVersion: 3,
+    });
+    expect(completeB).toMatchObject({ fired: true, taskVersion: 6, state: 'done' });
+    const dAfterB = await transitionsOrThrow(db, ownerId, task.id);
+    const dRead = dAfterB.units.find(
+      unit => unit.target.kind === 'unit' && unit.target.unitId === 'D'
+    );
+    expect(dRead).toMatchObject({ graphReady: false, commandEdges: [], readyTransitions: [] });
+    expect(dRead?.dependencyWaitingReasons).toHaveLength(1);
+
+    const completeC = await appliedAdvance(db, ownerId, task.id, {
+      target: { kind: 'unit', unitId: 'C' },
+      expectedVersion: 6,
+      expectedUnitVersion: 3,
+    });
+    expect(completeC).toMatchObject({ fired: true, taskVersion: 7, state: 'done' });
+    const dAfterBoth = await transitionsOrThrow(db, ownerId, task.id);
+    const dReady = dAfterBoth.units.find(
+      unit => unit.target.kind === 'unit' && unit.target.unitId === 'D'
+    );
+    expect(dReady).toMatchObject({ graphReady: true, readyTransitions: ['start-consumer'] });
+    const enterD = await appliedAdvance(db, ownerId, task.id, {
+      target: { kind: 'unit', unitId: 'D' },
+      expectedVersion: 7,
+      expectedUnitVersion: 1,
+    });
+    expect(enterD).toMatchObject({ fired: true, taskVersion: 8, state: 'implementing' });
+    await appliedAssertion(db, ownerId, task.id, {
+      target: { kind: 'unit', unitId: 'D' },
+      conditionId: 'deployment-asserted',
+      asserted: true,
+      expectedVersion: 8,
+      expectedAssertionVersion: 0,
+      simulation: simulationV2,
+    });
+    const validateD = await appliedAdvance(db, ownerId, task.id, {
+      target: { kind: 'unit', unitId: 'D' },
+      expectedVersion: 8,
+      expectedUnitVersion: 2,
+    });
+    expect(validateD).toMatchObject({ fired: true, taskVersion: 9, state: 'validating' });
+    const completeD = await appliedAdvance(db, ownerId, task.id, {
+      target: { kind: 'unit', unitId: 'D' },
+      expectedVersion: 9,
+      expectedUnitVersion: 3,
+    });
+    expect(completeD).toMatchObject({ fired: true, taskVersion: 10, state: 'done' });
+  });
+
+  it.each(['notify', 'acknowledge', 'revalidate', 'block'] as const)(
+    'applies the %s consumer drift policy',
+    async policy => {
+      const { store } = memoryStore();
+      const ownerId = `drift-${policy}-${randomUUID()}`;
+      const { task } = await createTask(db, store, ownerId, driftWorkflow(policy), {
+        units: [{ id: 'C', description: 'Consumer unit.' }],
+      });
+      const contract = await createDocument(db, store, ownerId, task.id, {
+        name: 'contract.yaml',
+        role: 'contract',
+        content: 'contract v1',
+      });
+      const publicationV1 = await publishArtifact(
+        db,
+        ownerId,
+        task.id,
+        'C',
+        contract.currentRevision.id
+      );
+      const consumption = await consumeArtifact(db, ownerId, task.id, publicationV1.id, 'C', 0);
+      const revised = await reviseKFactoryDocument(db, store, {
+        ownerId,
+        taskId: task.id,
+        documentId: contract.id,
+        idempotencyKey: `revise-${randomUUID()}`,
+        input: { expectedVersion: 1, content: 'contract v2', role: 'contract' },
+      });
+      if (revised.status !== 'applied') throw new Error('Expected revised document');
+      const publicationV2 = await publishArtifact(
+        db,
+        ownerId,
+        task.id,
+        'C',
+        revised.response.currentRevision.id
+      );
+
+      const read = await transitionsOrThrow(db, ownerId, task.id);
+      const unit = read.units[0]!;
+      expect(unit.target).toEqual({ kind: 'unit', unitId: 'C' });
+      if (policy === 'notify') {
+        expect(unit.drift).toEqual([
+          expect.objectContaining({
+            blocking: false,
+            requiredAction: 'notify',
+            pinnedPublicationId: publicationV1.id,
+            latestPublicationId: publicationV2.id,
+          }),
+        ]);
+        expect(unit.commandEdges).toEqual(['complete']);
+        const fired = await appliedAdvance(db, ownerId, task.id, {
+          target: { kind: 'unit', unitId: 'C' },
+          transitionId: 'complete',
+          expectedVersion: 1,
+          expectedUnitVersion: 1,
+        });
+        expect(fired).toMatchObject({ fired: true, state: 'done' });
+        return;
+      }
+
+      expect(unit.drift).toEqual([
+        expect.objectContaining({
+          blocking: true,
+          pinnedPublicationId: publicationV1.id,
+          latestPublicationId: publicationV2.id,
+          reason:
+            policy === 'acknowledge'
+              ? 'consumer_acknowledgment_required'
+              : policy === 'revalidate'
+                ? 'consumer_revalidation_required'
+                : 'consumer_reconciliation_required',
+        }),
+      ]);
+      expect(unit.commandEdges).toEqual([]);
+      expect(unit.waitingReasons).toEqual(
+        expect.arrayContaining([expect.objectContaining({ kind: 'drift', requiredAction: policy })])
+      );
+      const blocked = await appliedAdvance(db, ownerId, task.id, {
+        target: { kind: 'unit', unitId: 'C' },
+        transitionId: 'complete',
+        expectedVersion: 1,
+        expectedUnitVersion: 1,
+      });
+      expect(blocked).toMatchObject({ fired: false, reason: 'blocked', state: 'planned' });
+
+      if (policy === 'acknowledge') {
+        const acknowledged = await acknowledgeKFactoryArtifactConsumption(db, {
+          ownerId,
+          taskId: task.id,
+          consumptionId: consumption.id,
+          idempotencyKey: `ack-${randomUUID()}`,
+          input: { publicationId: publicationV2.id, expectedConsumptionVersion: 1 },
+        });
+        expect(acknowledged.status).toBe('applied');
+        const cleared = await transitionsOrThrow(db, ownerId, task.id);
+        expect(cleared.units[0]?.drift).toEqual([
+          expect.objectContaining({ acknowledged: true, blocking: false, reason: null }),
+        ]);
+        const fired = await appliedAdvance(db, ownerId, task.id, {
+          target: { kind: 'unit', unitId: 'C' },
+          transitionId: 'complete',
+          expectedVersion: 1,
+          expectedUnitVersion: 1,
+        });
+        expect(fired).toMatchObject({ fired: true, state: 'done' });
+        return;
+      }
+
+      if (policy === 'revalidate') {
+        await acknowledgeKFactoryArtifactConsumption(db, {
+          ownerId,
+          taskId: task.id,
+          consumptionId: consumption.id,
+          idempotencyKey: `ack-${randomUUID()}`,
+          input: { publicationId: publicationV2.id, expectedConsumptionVersion: 1 },
+        });
+        const stillBlocked = await transitionsOrThrow(db, ownerId, task.id);
+        expect(stillBlocked.units[0]?.drift).toEqual([
+          expect.objectContaining({
+            acknowledged: true,
+            blocking: true,
+            reason: 'consumer_revalidation_required',
+          }),
+        ]);
+      }
+
+      await consumeArtifact(db, ownerId, task.id, publicationV2.id, 'C', 1);
+      const reconciled = await transitionsOrThrow(db, ownerId, task.id);
+      expect(reconciled.units[0]?.drift).toEqual([]);
+      const fired = await appliedAdvance(db, ownerId, task.id, {
+        target: { kind: 'unit', unitId: 'C' },
+        transitionId: 'complete',
+        expectedVersion: 1,
+        expectedUnitVersion: 1,
+      });
+      expect(fired).toMatchObject({ fired: true, state: 'done' });
+    }
+  );
+
+  it('advances once under concurrent duplicate/stale commands and lets a committed withdrawal win', async () => {
+    const { store } = memoryStore();
+    const ownerId = `race-owner-${randomUUID()}`;
+    const { task: duplicateTask } = await createTask(db, store, ownerId, quickFixWorkflow, {
+      units: [{ id: 'A', description: 'Duplicate race unit.' }],
+    });
+    const duplicateInput = transitionInput({
+      target: { kind: 'unit', unitId: 'A' },
+      transitionId: 'complete',
+      expectedVersion: 1,
+      expectedUnitVersion: 1,
+    });
+    const duplicateKey = `dup-${randomUUID()}`;
+    const duplicateResults = await Promise.all([
+      advanceKFactoryTransition(db, {
+        ownerId,
+        taskId: duplicateTask.id,
+        idempotencyKey: duplicateKey,
+        input: duplicateInput,
+      }),
+      advanceKFactoryTransition(db, {
+        ownerId,
+        taskId: duplicateTask.id,
+        idempotencyKey: duplicateKey,
+        input: duplicateInput,
+      }),
+    ]);
+    expect(duplicateResults.map(result => result.status).sort()).toEqual(['applied', 'replayed']);
+    for (const result of duplicateResults) {
+      if (result.status !== 'applied' && result.status !== 'replayed') {
+        throw new Error(`Expected applied/replayed duplicate result, got ${result.status}`);
+      }
+      expect(result.response).toMatchObject({ fired: true, taskVersion: 2, state: 'done' });
+    }
+    expect(await tableCounts(db, ownerId, duplicateTask.id)).toEqual({
+      revisions: 2,
+      journal: 2,
+      assertions: 0,
+    });
+
+    const { task: racingTask } = await createTask(db, store, ownerId, quickFixWorkflow, {
+      units: [{ id: 'A', description: 'Concurrent race unit.' }],
+    });
+    const racingInput = transitionInput({
+      target: { kind: 'unit', unitId: 'A' },
+      transitionId: 'complete',
+      expectedVersion: 1,
+      expectedUnitVersion: 1,
+    });
+    const racingResults = await Promise.all([
+      advanceKFactoryTransition(db, {
+        ownerId,
+        taskId: racingTask.id,
+        idempotencyKey: `race-a-${randomUUID()}`,
+        input: racingInput,
+      }),
+      advanceKFactoryTransition(db, {
+        ownerId,
+        taskId: racingTask.id,
+        idempotencyKey: `race-b-${randomUUID()}`,
+        input: racingInput,
+      }),
+    ]);
+    expect(racingResults.map(result => result.status).sort()).toEqual(['applied', 'stale_version']);
+    expect(await tableCounts(db, ownerId, racingTask.id)).toEqual({
+      revisions: 2,
+      journal: 2,
+      assertions: 0,
+    });
+
+    const { task: withdrawalTask } = await createTask(db, store, ownerId, manualWorkflow, {
+      units: [{ id: 'A', description: 'Manual gate unit.' }],
+    });
+    const assertionInput = assertInput({
+      target: { kind: 'unit', unitId: 'A' },
+      conditionId: 'manual-gate',
+      asserted: true,
+      expectedVersion: 1,
+      expectedAssertionVersion: 0,
+    });
+    const racingAssertions = await Promise.all([
+      assertKFactoryCondition(db, {
+        ownerId,
+        taskId: withdrawalTask.id,
+        idempotencyKey: `assert-a-${randomUUID()}`,
+        input: assertionInput,
+      }),
+      assertKFactoryCondition(db, {
+        ownerId,
+        taskId: withdrawalTask.id,
+        idempotencyKey: `assert-b-${randomUUID()}`,
+        input: assertionInput,
+      }),
+    ]);
+    expect(racingAssertions.map(result => result.status).sort()).toEqual([
+      'applied',
+      'stale_assertion_version',
+    ]);
+    expect(await tableCounts(db, ownerId, withdrawalTask.id)).toEqual({
+      revisions: 1,
+      journal: 2,
+      assertions: 1,
+    });
+
+    const withdrawal = await appliedAssertion(db, ownerId, withdrawalTask.id, {
+      target: { kind: 'unit', unitId: 'A' },
+      conditionId: 'manual-gate',
+      asserted: false,
+      expectedVersion: 1,
+      expectedAssertionVersion: 1,
+    });
+    expect(withdrawal.version).toBe(2);
+    const afterWithdrawal = await appliedAdvance(db, ownerId, withdrawalTask.id, {
+      target: { kind: 'unit', unitId: 'A' },
+      expectedVersion: 1,
+      expectedUnitVersion: 1,
+    });
+    expect(afterWithdrawal).toMatchObject({
+      fired: false,
+      reason: 'waiting',
+      state: 'pending',
+      pendingEdges: [
+        expect.objectContaining({
+          id: 'gate',
+          conditions: [
+            expect.objectContaining({
+              conditionId: 'manual-gate',
+              satisfied: false,
+              reason: 'manual_assertion_withdrawn',
+            }),
+          ],
+        }),
+      ],
+    });
+    expect(await tableCounts(db, ownerId, withdrawalTask.id)).toEqual({
+      revisions: 1,
+      journal: 3,
+      assertions: 2,
+    });
+  });
+
+  it('rejects invalid machine definitions, dangling/foreign references and malformed command payloads', () => {
+    const invalidMachines = [
+      {
+        name: 'cyclic',
+        version: 1,
+        states: ['a', 'b', 'end'],
+        initial: 'a',
+        terminal: ['end'],
+        conditions: [],
+        transitions: [
+          { id: 'ab', from: 'a', to: 'b', conditions: [], priority: 1 },
+          { id: 'ba', from: 'b', to: 'a', conditions: [], priority: 1 },
+        ],
+      },
+      {
+        name: 'dangling',
+        version: 1,
+        states: ['a', 'end'],
+        initial: 'a',
+        terminal: ['end'],
+        conditions: [],
+        transitions: [{ id: 'bad', from: 'a', to: 'missing', conditions: [], priority: 1 }],
+      },
+      {
+        name: 'ambiguous-priority',
+        version: 1,
+        states: ['a', 'b', 'end'],
+        initial: 'a',
+        terminal: ['end'],
+        conditions: [],
+        transitions: [
+          { id: 'one', from: 'a', to: 'b', conditions: [], priority: 1 },
+          { id: 'two', from: 'a', to: 'end', conditions: [], priority: 1 },
+        ],
+      },
+      {
+        name: 'unknown-condition',
+        version: 1,
+        states: ['a', 'end'],
+        initial: 'a',
+        terminal: ['end'],
+        conditions: [],
+        transitions: [{ id: 'done', from: 'a', to: 'end', conditions: ['missing'], priority: 1 }],
+      },
+      {
+        name: 'dangling-binding',
+        version: 1,
+        states: ['a', 'end'],
+        initial: 'a',
+        terminal: ['end'],
+        conditions: [
+          {
+            id: 'role',
+            implementation: 'builtin:document_role',
+            bindings: { role: 'prd' },
+          },
+        ],
+        transitions: [{ id: 'done', from: 'a', to: 'end', conditions: ['role'], priority: 1 }],
+      },
+      {
+        name: 'duplicate-state',
+        version: 1,
+        states: ['a', 'a', 'end'],
+        initial: 'a',
+        terminal: ['end'],
+        conditions: [],
+        transitions: [{ id: 'done', from: 'a', to: 'end', conditions: [], priority: 1 }],
+      },
+    ];
+    for (const machine of invalidMachines) {
+      const workflow = {
+        ...quickFixWorkflow,
+        documentRoles: ['contract'],
+        unitMachine: machine,
+        taskMachine: {
+          ...quickFixWorkflow.taskMachine,
+          name: `task-${machine.name}`,
+        },
+      };
+      expect(kfactoryWorkflowDefinitionSchema.safeParse(workflow).success).toBe(false);
+    }
+
+    expect(
+      kfactoryWorkflowDefinitionSchema.safeParse({
+        ...prdDrivenWorkflow,
+        unitMachine: {
+          ...prdDrivenWorkflow.unitMachine,
+          conditions: [
+            ...prdDrivenWorkflow.unitMachine.conditions,
+            {
+              id: 'producer-state',
+              implementation: 'builtin:work_item_state',
+              bindings: { state: 'unknown-state' },
+            },
+          ],
+        },
+      }).success
+    ).toBe(false);
+
+    expect(
+      kfactoryTransitionInputSchema.safeParse({
+        target: { kind: 'unit', unitId: 'A' },
+        expectedVersion: 1,
+      }).success
+    ).toBe(false);
+    expect(
+      kfactoryTransitionInputSchema.safeParse({
+        target: { kind: 'task' },
+        expectedVersion: 1,
+        expectedUnitVersion: 1,
+      }).success
+    ).toBe(false);
+  });
+
+  it('does not expose another owner task or a foreign unit target', async () => {
+    const { store } = memoryStore();
+    const ownerId = `owner-${randomUUID()}`;
+    const otherOwnerId = `other-${randomUUID()}`;
+    const { task } = await createTask(db, store, ownerId, manualWorkflow, {
+      units: [{ id: 'A', description: 'Owned unit.' }],
+    });
+
+    expect(
+      await getKFactoryTaskTransitions(db, { ownerId: otherOwnerId, taskId: task.id })
+    ).toBeNull();
+    expect(
+      await advanceKFactoryTransition(db, {
+        ownerId: otherOwnerId,
+        taskId: task.id,
+        idempotencyKey: `foreign-${randomUUID()}`,
+        input: transitionInput({
+          target: { kind: 'unit', unitId: 'A' },
+          expectedVersion: 1,
+          expectedUnitVersion: 1,
+        }),
+      })
+    ).toEqual({ status: 'not_found' });
+    expect(
+      await assertKFactoryCondition(db, {
+        ownerId: otherOwnerId,
+        taskId: task.id,
+        idempotencyKey: `foreign-${randomUUID()}`,
+        input: assertInput({
+          target: { kind: 'unit', unitId: 'A' },
+          conditionId: 'manual-gate',
+          asserted: true,
+          expectedVersion: 1,
+          expectedAssertionVersion: 0,
+        }),
+      })
+    ).toEqual({ status: 'not_found' });
+    expect(
+      await advance(db, ownerId, task.id, {
+        target: { kind: 'unit', unitId: 'Z' },
+        expectedVersion: 1,
+        expectedUnitVersion: 1,
+      })
+    ).toEqual({ status: 'not_found' });
+    expect(
+      await assertKFactoryCondition(db, {
+        ownerId,
+        taskId: task.id,
+        idempotencyKey: `foreign-unit-${randomUUID()}`,
+        input: assertInput({
+          target: { kind: 'unit', unitId: 'Z' },
+          conditionId: 'manual-gate',
+          asserted: true,
+          expectedVersion: 1,
+          expectedAssertionVersion: 0,
+        }),
+      })
+    ).toEqual({ status: 'not_found' });
+  });
+});

@@ -11,6 +11,7 @@ import * as kfactoryConfigurations from './configurations';
 import * as kfactoryDocuments from './documents';
 import * as kfactoryMessagesModule from './messages';
 import * as kfactoryTasks from './tasks';
+import * as kfactoryTransitions from './transitions';
 import { readKFactoryContent } from './content';
 import { openKFactoryDatabase, type KFactoryDatabase } from './database';
 import {
@@ -53,6 +54,7 @@ import {
   taskRevisions,
   tasks,
 } from './schema';
+import { manualAssertions } from './transition-schema';
 import type { KFactoryWorkflowDefinition } from './workflows';
 
 export function kfactoryEnabled() {
@@ -137,6 +139,7 @@ export async function getKFactoryAccess(
         union all select 1 from ${handoffRevisions} where false
         union all select 1 from ${handoffRevisionOutputs} where false
         union all select 1 from ${contextLinks} where false
+        union all select 1 from ${manualAssertions} where false
       `)
     );
     await kfactoryBlobStore();
@@ -497,6 +500,44 @@ export function createKFactoryMessageForOwner(
 ) {
   return withKFactoryDatabase(async db =>
     kfactoryMessagesModule.createKFactoryMessage(db, await kfactoryBlobStore(), {
+      ownerId,
+      taskId,
+      idempotencyKey,
+      input,
+    })
+  );
+}
+
+export function getKFactoryTaskTransitionsForOwner(ownerId: string, taskId: string) {
+  return withKFactoryDatabase(db =>
+    kfactoryTransitions.getKFactoryTaskTransitions(db, { ownerId, taskId })
+  );
+}
+
+export function assertKFactoryConditionForOwner(
+  ownerId: string,
+  taskId: string,
+  idempotencyKey: string,
+  input: kfactoryTransitions.KFactoryAssertionInput
+) {
+  return withKFactoryDatabase(db =>
+    kfactoryTransitions.assertKFactoryCondition(db, {
+      ownerId,
+      taskId,
+      idempotencyKey,
+      input,
+    })
+  );
+}
+
+export function advanceKFactoryTransitionForOwner(
+  ownerId: string,
+  taskId: string,
+  idempotencyKey: string,
+  input: kfactoryTransitions.KFactoryTransitionInput
+) {
+  return withKFactoryDatabase(db =>
+    kfactoryTransitions.advanceKFactoryTransition(db, {
       ownerId,
       taskId,
       idempotencyKey,

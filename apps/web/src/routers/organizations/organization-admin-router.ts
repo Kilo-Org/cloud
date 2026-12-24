@@ -71,6 +71,7 @@ import {
   mutateOrganizationSettings,
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { OrganizationRoleSchema } from '@kilocode/web-shared/lib/organizations/organization-types';
+import { OrganizationIdInputSchema } from '@kilocode/web-shared/routers/organizations/utils';
 import {
   ORGANIZATION_PARENT_ACCESS_ROLES,
   ORGANIZATION_ROLE_PRIORITY,
@@ -203,50 +204,39 @@ const OrganizationSearchResultSchema = z.object({
   name: z.string(),
 });
 
-const OrganizationCreateInputSchema = z.object({
+export const OrganizationCreateInputSchema = z.object({
   name: z
     .string()
     .trim()
     .min(1, 'Organization name is required')
     .refine(hasVisibleText, 'Organization name is required'),
-  parentOrganizationId: z.uuid().nullable().optional(),
+  parentOrganizationId: z.uuid().toLowerCase().nullable().optional(),
 });
 
-const OrganizationIdInputSchema = z.object({
-  organizationId: z.uuid(),
-});
-
-const UpdateCreatedByInputSchema = z.object({
-  organizationId: z.uuid(),
+const UpdateCreatedByInputSchema = OrganizationIdInputSchema.extend({
   userId: z.string().uuid().nullable(),
 });
 
-const SetParentOrganizationInputSchema = z.object({
-  organizationId: z.uuid().toLowerCase(),
+export const SetParentOrganizationInputSchema = OrganizationIdInputSchema.extend({
   parentOrganizationId: z.uuid().toLowerCase().nullable(),
 });
 
-const UpdateFreeTrialEndAtInputSchema = z.object({
-  organizationId: z.uuid(),
+export const UpdateFreeTrialEndAtInputSchema = OrganizationIdInputSchema.extend({
   free_trial_end_at: z.string().datetime().nullable(),
 });
 
-const UpdateSuppressTrialMessagingInputSchema = z.object({
-  organizationId: z.uuid(),
+const UpdateSuppressTrialMessagingInputSchema = OrganizationIdInputSchema.extend({
   suppress_trial_messaging: z.boolean(),
 });
 
-const UpdateKiloEncryptInputSchema = z.object({
-  organizationId: z.uuid(),
+const UpdateKiloEncryptInputSchema = OrganizationIdInputSchema.extend({
   kilo_encrypt: z.boolean(),
 });
 
-const UpdateAllowNonSsoSignInMethodsInputSchema = z.object({
-  organizationId: z.uuid(),
+const UpdateAllowNonSsoSignInMethodsInputSchema = OrganizationIdInputSchema.extend({
   allow_non_sso_sign_in_methods: z.boolean(),
 });
-const UpdateGitHubEgressEnabledInputSchema = z.object({
-  organizationId: z.uuid(),
+const UpdateGitHubEgressEnabledInputSchema = OrganizationIdInputSchema.extend({
   github_egress_enabled: z.boolean(),
 });
 
@@ -270,8 +260,7 @@ const AdminOrganizationDetailsSchema = z.object({
   ),
 });
 
-const ClearKiloPassPaymentReviewInputSchema = z.object({
-  organizationId: z.uuid(),
+const ClearKiloPassPaymentReviewInputSchema = OrganizationIdInputSchema.extend({
   reason: z.string().trim().min(3).max(500),
 });
 
@@ -307,13 +296,11 @@ const AdminOrganizationHierarchySchema = z.object({
   directory_id: z.string().nullable(),
 });
 
-const BindDirectoryGroupInputSchema = z.object({
-  organizationId: z.uuid(),
+const BindDirectoryGroupInputSchema = OrganizationIdInputSchema.extend({
   directoryGroupId: z.string().trim().min(1).max(255),
 });
 
-const SetServiceFeeExemptionInputSchema = z.object({
-  organizationId: z.uuid(),
+const SetServiceFeeExemptionInputSchema = OrganizationIdInputSchema.extend({
   isExempt: z.boolean(),
   reason: z
     .string()
@@ -336,46 +323,42 @@ const AdminOrganizationServiceFeeExemptionViewSchema = z.object({
   history: z.array(AdminOrganizationServiceFeeExemptionRecordSchema),
 });
 
-const GrantCreditInputSchema = z
-  .object({
-    organizationId: z.uuid(),
-    amount_usd: z.number().refine(n => n !== 0, 'Amount cannot be zero'),
-    description: z.string().optional(),
-    creditKind: z.enum(['paid', 'promotional']).default('promotional'),
-    expiry_date: z.string().datetime().nullable().optional(),
-    expiry_hours: z.number().positive().nullable().optional(),
-  })
-  .superRefine((data, ctx) => {
-    if (data.amount_usd < 0 && (!data.description || data.description.trim().length === 0)) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: 'Description is required when granting negative credits',
-        path: ['description'],
-      });
-    }
-    // Negative grants and paid credits store no admin expiry, so their supplied
-    // expiry_date has no effect and is not validated here.
-    if (
-      data.amount_usd > 0 &&
-      data.creditKind !== 'paid' &&
-      data.expiry_date &&
-      new Date(data.expiry_date).getTime() <= Date.now()
-    ) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: 'Expiry date must be in the future',
-        path: ['expiry_date'],
-      });
-    }
-  });
+export const GrantCreditInputSchema = OrganizationIdInputSchema.extend({
+  amount_usd: z.number().refine(n => n !== 0, 'Amount cannot be zero'),
+  description: z.string().optional(),
+  creditKind: z.enum(['paid', 'promotional']).default('promotional'),
+  expiry_date: z.string().datetime().nullable().optional(),
+  expiry_hours: z.number().positive().nullable().optional(),
+}).superRefine((data, ctx) => {
+  if (data.amount_usd < 0 && (!data.description || data.description.trim().length === 0)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'Description is required when granting negative credits',
+      path: ['description'],
+    });
+  }
+  // Negative grants and paid credits store no admin expiry, so their supplied
+  // expiry_date has no effect and is not validated here.
+  if (
+    data.amount_usd > 0 &&
+    data.creditKind !== 'paid' &&
+    data.expiry_date &&
+    new Date(data.expiry_date).getTime() <= Date.now()
+  ) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'Expiry date must be in the future',
+      path: ['expiry_date'],
+    });
+  }
+});
 
 const GrantCreditOutputSchema = z.object({
   message: z.string(),
   amount_usd: z.number(),
 });
 
-const NullifyCreditsInputSchema = z.object({
-  organizationId: z.uuid(),
+const NullifyCreditsInputSchema = OrganizationIdInputSchema.extend({
   description: z.string().optional(),
 });
 
@@ -391,14 +374,12 @@ const OrganizationMetricsSchema = z.object({
   totalSeats: z.number(),
 });
 
-const AddMemberInputSchema = z.object({
-  organizationId: z.uuid(),
+const AddMemberInputSchema = OrganizationIdInputSchema.extend({
   userId: z.string(),
   role: OrganizationRoleSchema,
 });
 
-const SearchParentMembersInputSchema = z.object({
-  organizationId: z.uuid(),
+const SearchParentMembersInputSchema = OrganizationIdInputSchema.extend({
   search: z.string().trim().min(1).max(200),
 });
 

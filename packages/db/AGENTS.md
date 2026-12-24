@@ -142,6 +142,18 @@ hand-written `PARTITION BY` clause and a `DO` block that creates the partitions,
 as `0437_enkrypt_usage_v2.sql` does, when a test in `schema.test.ts` asserts the
 resulting partitioning.
 
+`CREATE INDEX` on a partitioned parent cannot run concurrently, and its `SHARE`
+locks block writes to every partition. As another exception, the generated
+statement for an index that the partitions already have can be wrapped, unchanged,
+as `0562_usage_v2_organization_index.sql` does:
+
+- Build the matching index on each partition with `CREATE INDEX CONCURRENTLY`
+  first. The parent statement then attaches it without a build.
+- Use an isolated transaction, `SET LOCAL lock_timeout`, bounded retries, and a
+  guard that skips a valid parent index, as in step 5 above.
+- Under the lock, fail if a partition with rows lacks a valid matching index, or
+  if the new parent index is invalid.
+
 ## Microdollar usage: dual writes
 
 `microdollar_usage` and `microdollar_usage_metadata` remain the source of truth
@@ -187,8 +199,7 @@ Update this section when the phase changes.
   repeating strings. Resolve distinct keys before inserting misses, in that
   writer's lock order. Never advance serials on every request.
 - Write only `organization_numeric_id` for v2 organization attribution. Legacy
-  usage keeps the UUID. The partial `(organization_numeric_id, created_at)`
-  index is leaf-local. The partition cron creates it before attaching new leaves.
+  usage keeps the UUID.
 - `user_numeric_id` is null for anonymous usage. If the user is missing,
   soft-deleted or being deleted, or a supplied organization is missing or deleted,
   clear both account fields on the new v2 row. A matching `org-bot-key:<orgId>`

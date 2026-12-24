@@ -1,5 +1,6 @@
 /* eslint-disable max-lines, require-await, typescript-eslint/require-await -- fake extension APIs are async by contract; several record a call and resolve. */
 import { describe, expect, it, vi } from 'vitest';
+import { SENSITIVE_FIELD_PRESENCE_PROBE_EXPRESSION } from './browser-agent-probes';
 import { createTabLeaseRegistry, AGENT_TAB_WAIT_MS } from './browser-tab-leases';
 import { createBrowserRuntime, isAttachment } from './browser-runtime';
 import type { BrowserDownloadsApi, BrowserRuntime } from './browser-runtime';
@@ -88,8 +89,15 @@ const createFakeDebugger = ({
         }
       },
     },
-    sendCommand: async (_target, method) => {
+    sendCommand: async (_target, method, params) => {
       commands.push(method);
+
+      // The gate asks this before an agent's page code runs: the fake page holds no protected field.
+      if (params?.['expression'] === SENSITIVE_FIELD_PRESENCE_PROBE_EXPRESSION) {
+        return {
+          result: { type: 'string', value: JSON.stringify({ closed: false, present: false }) },
+        };
+      }
 
       if (method === 'Page.getFrameTree') {
         return { frameTree: { frame: { id: 'main', url: frameTreeUrl } } };

@@ -4129,8 +4129,9 @@ describe('agent browser calls', () => {
     expect(JSON.stringify(outcome)).toContain('archive');
   });
 
-  it('reports a stop its body read outlasted to the call after, never to the one running', async () => {
+  it('reports a stop that outlasted its call under the file’s origin, not as the running call’s own', async () => {
     const { cdp, runtime } = await createHarness({ downloadsGranted: false });
+    const fileOrigin = 'https://files.example.com';
     const body = Promise.withResolvers<Record<string, unknown>>();
     const failed = Promise.withResolvers<void>();
     const click = () =>
@@ -4155,7 +4156,7 @@ describe('agent browser calls', () => {
     cdp.setHandlers({
       'Input.dispatchMouseEvent': () => {
         cdp.emit('Fetch.requestPaused', {
-          documentURL: `${MAIN_ORIGIN}/archive`,
+          documentURL: `${fileOrigin}/archive`,
           requestId: 'archive',
           responseHeaders: [],
           responseStatusCode: 200,
@@ -4174,9 +4175,15 @@ describe('agent browser calls', () => {
         return {};
       },
     });
-    await expect(click()).resolves.toMatchObject({ kind: 'result' });
 
-    expect(JSON.stringify(await click())).toContain('archive');
+    // The running call carries the session's late report. As its own stop, the file would be named under the tab's origin.
+    const carried = await click();
+
+    expect(carried).toMatchObject({
+      items: [{ class: 'sensitive', origin: fileOrigin, reason: SENSITIVE_REASON.download }],
+      kind: 'needs_permission',
+    });
+    expect(JSON.stringify(carried)).toContain('archive');
   });
 
   it('guards a popup whose opener went idle before it opened', async () => {

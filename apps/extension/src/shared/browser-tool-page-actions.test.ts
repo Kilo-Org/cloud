@@ -392,7 +392,13 @@ describe('browser-tool-page-actions', () => {
     });
 
     it('lets an agent go back to the blank start, and nobody to a page the browser does not name', async () => {
-      const { handlers, methods, session } = createFakeSession();
+      const { emitPageLoad, handlers, methods, session } = createFakeSession();
+
+      handlers.set('Page.navigateToHistoryEntry', () => {
+        emitPageLoad({ kind: 'load', mainFrameId: 'main' });
+        return {};
+      });
+
       const goBackFrom = (entry: { readonly id: number; readonly url?: string }) => {
         handlers.set('Page.getNavigationHistory', () => ({
           currentIndex: 1,
@@ -409,7 +415,7 @@ describe('browser-tool-page-actions', () => {
       await expect(goBackFrom({ id: 11 })).resolves.toMatchObject({ ok: false });
       expect(methods()).not.toContain('Page.navigateToHistoryEntry');
 
-      await goBackFrom({ id: 11, url: 'about:blank' });
+      await expect(goBackFrom({ id: 11, url: 'about:blank' })).resolves.toMatchObject({ ok: true });
       expect(methods()).toContain('Page.navigateToHistoryEntry');
     });
 

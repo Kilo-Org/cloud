@@ -1,4 +1,5 @@
 import {
+  GITHUB_RELAY_AUTHORIZATION_HEADER,
   GITHUB_RELAY_ERROR_HEADER,
   STS_GITHUB_APP_RELAY_STS_MINT,
   STS_INTERNAL_WORKLOAD,
@@ -27,7 +28,7 @@ import {
 
 export const GITHUB_ORIGIN = 'https://api.github.com';
 /** Carries the STS service token; `Authorization` carries the GitHub credential. */
-export const RELAY_AUTHORIZATION_HEADER = 'kilo-relay-authorization';
+export const RELAY_AUTHORIZATION_HEADER = GITHUB_RELAY_AUTHORIZATION_HEADER;
 /** Under the caller's 30 s per GitHub call. */
 export const UPSTREAM_TIMEOUT_MS = 25_000;
 /** An e2-micro holds this many open GitHub calls comfortably; more waits for a retry. */

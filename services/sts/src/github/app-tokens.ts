@@ -1,10 +1,10 @@
 import {
-  GITHUB_APP_TOKEN_EXPIRY_TOLERANCE_SECONDS,
-  GITHUB_APP_TOKEN_MAX_TTL_SECONDS,
+  GITHUB_RELAY_AUTHORIZATION_HEADER,
   GITHUB_RELAY_ERROR_HEADER,
   GITHUB_RELAY_UPSTREAM_HEADER,
   GITHUB_RELAY_UPSTREAM_VALUE,
-  isOrganizationOnlyGithubAppPermissions,
+  validateGithubAccessTokenReply,
+  type AccessTokenValidationFailureCheck,
 } from '@kilocode/sts-contracts';
 import {
   classifyGitHubRateLimitPhrase,
@@ -18,7 +18,7 @@ import { GITHUB_FETCH_TIMEOUT_MS } from '../constants';
 export const GITHUB_API_BASE = 'https://api.github.com';
 
 /** Carries the STS service token to `services/github-app-relay`; `Authorization` stays GitHub's. */
-export const RELAY_AUTHORIZATION_HEADER = 'Kilo-Relay-Authorization';
+export const RELAY_AUTHORIZATION_HEADER = GITHUB_RELAY_AUTHORIZATION_HEADER;
 
 /** GitHub's API version header; the installation-token endpoints are stable under it. */
 const GITHUB_API_VERSION = '2022-11-28';
@@ -51,18 +51,31 @@ const InstallationSchema = z.object({
   account: z.object({ login: z.string().min(1) }),
 });
 
-const AccessTokenSchema = z.object({
-  token: z.string().min(1),
-  expires_at: z.iso.datetime(),
-  /** Always present in practice; a token whose answer omits it is unverified. */
-  permissions: z.record(z.string(), z.enum(['read', 'write'])),
-  /**
-   * Present for repository-scoped tokens; omitted by GitHub when a token carries only
-   * organization-level permissions (for example `members: read`) and zero repository permissions.
-   */
-  repositories: z.array(z.object({ full_name: z.string().min(1) })).optional(),
-  repository_selection: z.enum(['all', 'selected']),
-});
+function invalidInstallationTokenProblem(check: AccessTokenValidationFailureCheck): string {
+  switch (check) {
+    case 'not_object':
+    case 'missing_token':
+    case 'permissions_invalid':
+    case 'invalid_json':
+    case 'installation_unmapped':
+      return 'the answer is not an installation token';
+    case 'invalid_expiry':
+      return 'the expiry is outside one hour from now';
+    case 'extra_permission':
+    case 'permission_level_mismatch':
+      return 'the token carries a permission that was not asked for';
+    case 'missing_permission':
+      return 'the token is missing a permission that was asked for';
+    case 'selection_not_selected':
+      return 'the token reaches more than the repositories asked';
+    case 'repositories_missing':
+      return 'the token answer omitted repositories';
+    case 'repositories_mismatch':
+      return 'the token reaches other repositories';
+    default:
+      return 'the answer is not an installation token';
+  }
+}
 
 export type GithubInstallation = { installationId: number };
 
@@ -485,90 +498,27 @@ export class GithubAppTokens {
     } catch {
       return { status: 'invalid_response', problem: 'the answer is not JSON', revoked: false };
     }
-    const parsed = AccessTokenSchema.safeParse(body);
-    if (!parsed.success) {
-      // A token named by an answer STS cannot read still exists: revoke it before refusing.
-      const namedToken =
-        typeof body === 'object' &&
-        body !== null &&
-        'token' in body &&
-        typeof body.token === 'string'
-          ? body.token
-          : null;
-      const revoked = namedToken === null ? false : await this.revokeInstallationToken(namedToken);
+    const validation = validateGithubAccessTokenReply(body, { repositories, permissions, now });
+    if (!validation.ok) {
+      // A token named by an answer STS cannot verify still exists: revoke it before refusing.
+      const revoked =
+        validation.unverifiedToken === null
+          ? false
+          : await this.revokeInstallationToken(validation.unverifiedToken);
       return {
         status: 'invalid_response',
-        problem: 'the answer is not an installation token',
+        problem: invalidInstallationTokenProblem(validation.detail.check),
         revoked,
       };
     }
-    const answer = parsed.data;
-    const reject = async (problem: string): Promise<GithubTokenCreation> => {
-      const revoked = await this.revokeInstallationToken(answer.token);
-      return { status: 'invalid_response', problem, revoked };
-    };
-    const expiresAt = Date.parse(answer.expires_at);
-    if (
-      !Number.isFinite(expiresAt) ||
-      expiresAt <= now ||
-      expiresAt >
-        now + (GITHUB_APP_TOKEN_MAX_TTL_SECONDS + GITHUB_APP_TOKEN_EXPIRY_TOLERANCE_SECONDS) * 1000
-    ) {
-      return await reject('the expiry is outside one hour from now');
-    }
-    const orgOnly = isOrganizationOnlyGithubAppPermissions(permissions);
-    const returnedRepos = answer.repositories;
-    const hasReturnedRepos = returnedRepos !== undefined && returnedRepos.length > 0;
-    const isOrgOnlyUnscoped = orgOnly && !hasReturnedRepos;
-
-    for (const [name, level] of Object.entries(answer.permissions)) {
-      // GitHub adds `metadata: read` only on repository-scoped tokens; on an org-only token whose
-      // `repositories` list is absent or empty, even `metadata: read` is refused fail-closed.
-      if (!isOrgOnlyUnscoped && name === 'metadata' && level === 'read') continue;
-      if (!Object.hasOwn(permissions, name) || permissions[name] !== level) {
-        return await reject('the token carries a permission that was not asked for');
-      }
-    }
-    for (const [name, level] of Object.entries(permissions)) {
-      if (!Object.hasOwn(answer.permissions, name) || answer.permissions[name] !== level) {
-        return await reject('the token is missing a permission that was asked for');
-      }
-    }
-
-    if (isOrgOnlyUnscoped) {
-      return {
-        status: 'created',
-        token: {
-          token: answer.token,
-          expiresAt,
-          repositories: [],
-          permissions: answer.permissions,
-        },
-      };
-    }
-
-    if (answer.repository_selection !== 'selected') {
-      return await reject('the token reaches more than the repositories asked');
-    }
-    if (returnedRepos === undefined) {
-      return await reject('the token answer omitted repositories');
-    }
-    const asked = new Set(repositories.map(name => name.toLowerCase()));
-    const returned = returnedRepos.map(repository => repository.full_name.toLowerCase());
-    if (
-      returned.length !== asked.size ||
-      returned.some(name => !asked.has(name)) ||
-      new Set(returned).size !== returned.length
-    ) {
-      return await reject('the token reaches other repositories');
-    }
+    const reply = validation.reply;
     return {
       status: 'created',
       token: {
-        token: answer.token,
-        expiresAt,
-        repositories: returnedRepos.map(repository => repository.full_name),
-        permissions: answer.permissions,
+        token: reply.token,
+        expiresAt: Date.parse(reply.expires_at),
+        repositories: reply.repositories?.map(repository => repository.full_name) ?? [],
+        permissions: reply.permissions,
       },
     };
   }

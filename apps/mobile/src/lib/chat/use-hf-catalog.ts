@@ -90,28 +90,30 @@ export function useHfSmallestDownloads(
   const [sizes, setSizes] = useState<Map<string, number | undefined>>(() => new Map());
 
   useEffect(() => {
+    const current = new Set(models.map(model => smallestDownloadKey(model.id, model.parameters)));
+    setSizes(previous => {
+      if (previous.size === 0 || [...previous.keys()].every(key => current.has(key))) {
+        return previous;
+      }
+      return new Map([...previous].filter(([key]) => current.has(key)));
+    });
     if (!enabled || models.length === 0) {
       return undefined;
     }
     const controller = new AbortController();
     let active = true;
-    const run = async () => {
-      const results = await loadSmallestDownloads(models, { signal: controller.signal });
-      if (!active) {
+    const publish = (key: string, value: number | undefined): void => {
+      if (!active || !current.has(key)) {
         return;
       }
       setSizes(previous => {
-        const current = new Set(
-          models.map(model => smallestDownloadKey(model.id, model.parameters))
-        );
-        const next = new Map([...previous].filter(([key]) => current.has(key)));
-        for (const [key, value] of results) {
-          next.set(key, value);
+        if (previous.has(key) && previous.get(key) === value) {
+          return previous;
         }
-        return next;
+        return new Map([...previous.entries(), [key, value] as const]);
       });
     };
-    void run();
+    void loadSmallestDownloads(models, { signal: controller.signal, onResult: publish });
     return () => {
       active = false;
       controller.abort();

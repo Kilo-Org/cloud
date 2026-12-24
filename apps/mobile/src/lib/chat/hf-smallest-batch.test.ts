@@ -28,6 +28,18 @@ const TREE = [
 const okResponse = () => Response.json(TREE);
 const request = (id: string, parameters?: number) => ({ id, parameters });
 
+const rejectOnAbort = (init: RequestInit | undefined, reject: (reason: Error) => void): void =>
+  init?.signal?.addEventListener('abort', () => {
+    reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+  });
+
+const fetchUrl = (input: RequestInfo | URL): string => {
+  if (typeof input === 'string') {
+    return input;
+  }
+  return input instanceof URL ? input.href : input.url;
+};
+
 beforeEach(() => {
   fetchMock.mockReset();
   fetchMock.mockImplementation(() => Promise.resolve(okResponse()));
@@ -125,9 +137,7 @@ describe('loading smallest-file metadata for a batch', () => {
     fetchMock.mockImplementation((_url, init) => {
       started();
       return new Promise<Response>((_resolve, reject) => {
-        init?.signal?.addEventListener('abort', () => {
-          reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
-        });
+        rejectOnAbort(init, reject);
       });
     });
     const controller = new AbortController();
@@ -151,9 +161,7 @@ describe('loading smallest-file metadata for a batch', () => {
     fetchMock.mockImplementation(
       (_url, init) =>
         new Promise<Response>((resolve, reject) => {
-          init?.signal?.addEventListener('abort', () => {
-            reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
-          });
+          rejectOnAbort(init, reject);
           pending.push(resolve);
         })
     );
@@ -175,13 +183,91 @@ describe('loading smallest-file metadata for a batch', () => {
     expect(secondResults.get(key)).toBe(SIZE);
   });
 
+  it('publishes each row as it settles without waiting for a slow request', async () => {
+    const pending = new Map<string, (response: Response) => void>();
+    fetchMock.mockImplementation(
+      (url, init) =>
+        new Promise<Response>((resolve, reject) => {
+          rejectOnAbort(init, reject);
+          pending.set(fetchUrl(url), resolve);
+        })
+    );
+    const slow = request('acme/slow');
+    const fast = request('acme/fast');
+    const slowKey = smallestDownloadKey(slow.id, slow.parameters);
+    const fastKey = smallestDownloadKey(fast.id, fast.parameters);
+    const fastPublished = Promise.withResolvers<undefined>();
+    const settled: [string, number | undefined][] = [];
+
+    const batch = loadSmallestDownloads([slow, fast], {
+      onResult: (key, value) => {
+        settled.push([key, value]);
+        if (key === fastKey) {
+          fastPublished.resolve(undefined);
+        }
+      },
+    });
+    expect(pending.size).toBe(2);
+    const fastResolver = [...pending].find(([url]) => url.includes('/acme/fast/'))?.[1];
+    if (fastResolver === undefined) {
+      throw new Error('the fast request did not start');
+    }
+
+    fastResolver(okResponse());
+    await fastPublished.promise;
+    expect(settled).toEqual([[fastKey, SIZE]]);
+    expect(settled.some(([key]) => key === slowKey)).toBe(false);
+
+    const slowResolver = [...pending].find(([url]) => url.includes('/acme/slow/'))?.[1];
+    if (slowResolver === undefined) {
+      throw new Error('the slow request did not start');
+    }
+    slowResolver(okResponse());
+    const results = await batch;
+    expect(settled).toEqual([
+      [fastKey, SIZE],
+      [slowKey, SIZE],
+    ]);
+    expect(results.get(fastKey)).toBe(SIZE);
+    expect(results.get(slowKey)).toBe(SIZE);
+  });
+
+  it('publishes cached rows while another row is still in flight', async () => {
+    const cached = request('acme/cached');
+    await loadSmallestDownloads([cached]);
+    fetchMock.mockImplementationOnce(
+      (_url, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          rejectOnAbort(init, reject);
+        })
+    );
+    const hung = request('acme/hung');
+    const cachedKey = smallestDownloadKey(cached.id, cached.parameters);
+    const hungKey = smallestDownloadKey(hung.id, hung.parameters);
+    const settled: [string, number | undefined][] = [];
+    const controller = new AbortController();
+
+    const batch = loadSmallestDownloads([cached, hung], {
+      signal: controller.signal,
+      onResult: (key, value) => {
+        settled.push([key, value]);
+      },
+    });
+    expect(settled).toEqual([[cachedKey, SIZE]]);
+
+    controller.abort();
+    await batch;
+    expect(settled).toEqual([
+      [cachedKey, SIZE],
+      [hungKey, undefined],
+    ]);
+  });
+
   it('starts a fresh fetch when a new batch arrives right after an aborted one', async () => {
     fetchMock.mockImplementationOnce(
       (_url, init) =>
         new Promise<Response>((_resolve, reject) => {
-          init?.signal?.addEventListener('abort', () => {
-            reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
-          });
+          rejectOnAbort(init, reject);
         })
     );
     const controller = new AbortController();

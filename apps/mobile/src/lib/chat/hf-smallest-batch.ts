@@ -189,13 +189,19 @@ function loadOne(
 /**
  * Loads the smallest download size for a batch of catalog rows with bounded
  * concurrency, coalescing duplicate keys and sharing in-flight requests.
- * A failed or aborted row settles with `undefined` so callers can stop waiting.
- * Aborting a batch only detaches its own waiters; the shared fetch is cancelled
- * once no batch is waiting on it.
+ * Each row's answer is passed to `onResult` as soon as it settles, including
+ * cached answers before any request starts, so one slow repository does not
+ * hold back the rest of the catalog. A failed or aborted row settles with
+ * `undefined` so callers can stop waiting. Aborting a batch only detaches its
+ * own waiters; the shared fetch is cancelled once no batch is waiting on it.
  */
 export async function loadSmallestDownloads(
   requests: readonly SmallestDownloadRequest[],
-  options: { readonly signal?: AbortSignal; readonly concurrency?: number } = {}
+  options: {
+    readonly signal?: AbortSignal;
+    readonly concurrency?: number;
+    readonly onResult?: (key: string, value: number | undefined) => void;
+  } = {}
 ): Promise<Map<string, number | undefined>> {
   const signal = options.signal ?? new AbortController().signal;
   const concurrency = Math.max(1, Math.floor(options.concurrency ?? SMALLEST_CONCURRENCY));
@@ -204,20 +210,28 @@ export async function loadSmallestDownloads(
   const shared: Promise<void>[] = [];
   const seen = new Set<string>();
 
+  const publish = (key: string, value: number | undefined): void => {
+    if (results.has(key)) {
+      return;
+    }
+    results.set(key, value);
+    options.onResult?.(key, value);
+  };
+
   for (const request of requests) {
     const key = smallestDownloadKey(request.id, request.parameters);
     if (!seen.has(key)) {
       seen.add(key);
       const cached = readCache(key);
       if (cached.hit) {
-        results.set(key, cached.value);
+        publish(key, cached.value);
       } else {
         const existing = inFlight.get(key);
         if (existing !== undefined) {
           shared.push(
             (async () => {
               const value = await waitForFetch(existing, key, signal);
-              results.set(key, value);
+              publish(key, value);
             })()
           );
         } else {
@@ -241,7 +255,7 @@ export async function loadSmallestDownloads(
       const key = smallestDownloadKey(request.id, request.parameters);
       // eslint-disable-next-line no-await-in-loop -- each worker runs one bounded queue item at a time
       const value = await loadOne(request, signal);
-      results.set(key, value);
+      publish(key, value);
     }
   };
   const workers = Array.from({ length: Math.min(concurrency, queue.length) }, () => run());
@@ -249,9 +263,7 @@ export async function loadSmallestDownloads(
 
   for (const request of requests) {
     const key = smallestDownloadKey(request.id, request.parameters);
-    if (!results.has(key)) {
-      results.set(key, undefined);
-    }
+    publish(key, undefined);
   }
   return results;
 }

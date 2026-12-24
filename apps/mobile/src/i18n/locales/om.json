@@ -551,6 +551,14 @@
       "chat": "marii",
       "notifications": "beeksisota",
       "integrations": "walitti hidhamiinsota"
+    },
+    "personalAccessTokens": {
+      "title": "Asxaa'oota argannaa dhuunfaa",
+      "rowSubtitle": "Asxaa'oota argannaa API uumiitii haqi"
+    },
+    "signedInDevices": {
+      "title": "Appilikeeshinoota fi meeshaalee seenan",
+      "rowSubtitle": "Appilikeeshinoota seenan sakatta'iitii hiiki"
     }
   },
   "preferences": {

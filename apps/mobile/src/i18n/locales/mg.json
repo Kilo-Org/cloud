@@ -551,6 +551,14 @@
       "chat": "resaka",
       "notifications": "fampandrenesana",
       "integrations": "fampifandraisana"
+    },
+    "personalAccessTokens": {
+      "title": "Token fidirana manokana",
+      "rowSubtitle": "Mamorona sy manafoana token fidirana API"
+    },
+    "signedInDevices": {
+      "title": "Rindranasa sy fitaovana niditra",
+      "rowSubtitle": "Diniho ary ampivoahy ny rindranasa niditra"
     }
   },
   "preferences": {

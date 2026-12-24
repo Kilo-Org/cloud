@@ -550,6 +550,14 @@
       "chat": "ìfọ̀rọ̀wérọ̀",
       "notifications": "àwọn ìfitónilétí",
       "integrations": "àwọn ìsopọ̀"
+    },
+    "personalAccessTokens": {
+      "title": "Àwọn tọ́kẹ́nì ìwọlé ti ara ẹni",
+      "rowSubtitle": "Ṣẹ̀dá kí o sì fagilé àwọn tọ́kẹ́nì ìwọlé API"
+    },
+    "signedInDevices": {
+      "title": "Àwọn ohun èlò àti ẹ̀rọ tí a ti wọlé",
+      "rowSubtitle": "Ṣe àyẹ̀wò kí o sì mú àwọn ohun èlò tí a ti wọlé jáde"
     }
   },
   "preferences": {

@@ -552,6 +552,14 @@
       "chat": "tērzēšana",
       "notifications": "paziņojumi",
       "integrations": "integrācijas"
+    },
+    "personalAccessTokens": {
+      "title": "Personīgās piekļuves pilnvaras",
+      "rowSubtitle": "Izveidot un atsaukt API piekļuves pilnvaras"
+    },
+    "signedInDevices": {
+      "title": "Pieteiktās lietotnes un ierīces",
+      "rowSubtitle": "Pārskatīt un atvienot pieteiktās lietotnes"
     }
   },
   "preferences": {

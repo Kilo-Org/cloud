@@ -550,6 +550,14 @@
       "chat": "ສົນທະນາ",
       "notifications": "ການແຈ້ງເຕືອນ",
       "integrations": "ການເຊື່ອມໂຍງ"
+    },
+    "personalAccessTokens": {
+      "title": "ໂທເຄັນການເຂົ້າເຖິງສ່ວນຕົວ",
+      "rowSubtitle": "ສ້າງ ແລະ ເພີກຖອນໂທເຄັນການເຂົ້າເຖິງ API"
+    },
+    "signedInDevices": {
+      "title": "ແອັບ ແລະ ອຸປະກອນທີ່ເຂົ້າສູ່ລະບົບ",
+      "rowSubtitle": "ກວດສອບ ແລະ ຕັດການເຊື່ອມຕໍ່ແອັບທີ່ເຂົ້າສູ່ລະບົບ"
     }
   },
   "preferences": {

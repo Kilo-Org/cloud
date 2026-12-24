@@ -550,6 +550,14 @@
       "chat": "ជជែក",
       "notifications": "ការជូនដំណឹង",
       "integrations": "ការរួមបញ្ចូល"
+    },
+    "personalAccessTokens": {
+      "title": "តូខេនចូលដំណើរការផ្ទាល់ខ្លួន",
+      "rowSubtitle": "បង្កើត និងដកហូតតូខេនចូលដំណើរការ API"
+    },
+    "signedInDevices": {
+      "title": "កម្មវិធី និងឧបករណ៍ដែលបានចូលគណនី",
+      "rowSubtitle": "ពិនិត្យ និងផ្តាច់កម្មវិធីដែលបានចូលគណនី"
     }
   },
   "preferences": {

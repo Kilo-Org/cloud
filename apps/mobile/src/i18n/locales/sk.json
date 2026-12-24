@@ -553,6 +553,14 @@
       "chat": "čet",
       "notifications": "upozornenia",
       "integrations": "integrácie"
+    },
+    "personalAccessTokens": {
+      "title": "Osobné prístupové tokeny",
+      "rowSubtitle": "Vytvárať a odvolávať prístupové tokeny API"
+    },
+    "signedInDevices": {
+      "title": "Prihlásené aplikácie a zariadenia",
+      "rowSubtitle": "Skontrolovať a odpojiť prihlásené aplikácie"
     }
   },
   "preferences": {

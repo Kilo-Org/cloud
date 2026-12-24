@@ -551,6 +551,14 @@
       "chat": "گفتوگۆ",
       "notifications": "ئاگادارکردنەوەکان",
       "integrations": "یەکخستنەکان"
+    },
+    "personalAccessTokens": {
+      "title": "تۆکنەکانی دەستگەیشتنی کەسی",
+      "rowSubtitle": "دروستکردن و هەڵوەشاندنەوەی تۆکنەکانی دەستگەیشتنی API"
+    },
+    "signedInDevices": {
+      "title": "ئەپ و ئامێرەکانی چوونەژوورەوە",
+      "rowSubtitle": "پێداچوونەوە بە ئەپەکانی چوونەژوورەوە و پچڕاندنیان"
     }
   },
   "preferences": {

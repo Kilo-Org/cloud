@@ -552,6 +552,14 @@
       "chat": "צ׳אט",
       "notifications": "התראות",
       "integrations": "אינטגרציות"
+    },
+    "personalAccessTokens": {
+      "title": "אסימוני גישה אישיים",
+      "rowSubtitle": "יצירה וביטול של אסימוני גישה ל-API"
+    },
+    "signedInDevices": {
+      "title": "אפליקציות ומכשירים מחוברים",
+      "rowSubtitle": "סקירה וניתוק של אפליקציות מחוברות"
     }
   },
   "preferences": {

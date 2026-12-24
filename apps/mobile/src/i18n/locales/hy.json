@@ -551,6 +551,14 @@
       "chat": "զրույց",
       "notifications": "ծանուցումներ",
       "integrations": "ինտեգրումներ"
+    },
+    "personalAccessTokens": {
+      "title": "Անձնական հասանելիության թոքեններ",
+      "rowSubtitle": "Ստեղծել և չեղարկել API-ի հասանելիության թոքենները"
+    },
+    "signedInDevices": {
+      "title": "Մուտք գործած հավելվածներ և սարքեր",
+      "rowSubtitle": "Վերանայել և անջատել մուտք գործած հավելվածները"
     }
   },
   "preferences": {

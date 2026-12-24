@@ -550,6 +550,14 @@
       "chat": "聊天",
       "notifications": "通知",
       "integrations": "整合"
+    },
+    "personalAccessTokens": {
+      "title": "個人存取權杖",
+      "rowSubtitle": "建立與撤銷 API 存取權杖"
+    },
+    "signedInDevices": {
+      "title": "已登入的應用程式與裝置",
+      "rowSubtitle": "檢視並中斷已登入應用程式的連線"
     }
   },
   "preferences": {

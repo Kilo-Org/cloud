@@ -551,6 +551,14 @@
       "chat": "чат",
       "notifications": "хабарландырулар",
       "integrations": "интеграциялар"
+    },
+    "personalAccessTokens": {
+      "title": "Жеке қолжетімділік токендері",
+      "rowSubtitle": "API қолжетімділік токендерін құру және күшін жою"
+    },
+    "signedInDevices": {
+      "title": "Кірген қолданбалар мен құрылғылар",
+      "rowSubtitle": "Кірген қолданбаларды тексеру және ажырату"
     }
   },
   "preferences": {

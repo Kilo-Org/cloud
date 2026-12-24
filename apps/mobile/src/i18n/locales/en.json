@@ -481,6 +481,14 @@
       "emptyTitle": "No sign-in methods",
       "emptyDescription": "Link a provider to sign in with it."
     },
+    "personalAccessTokens": {
+      "title": "Personal access tokens",
+      "rowSubtitle": "Create and revoke API access tokens"
+    },
+    "signedInDevices": {
+      "title": "Signed-in apps and devices",
+      "rowSubtitle": "Review and disconnect signed-in apps"
+    },
     "providerKeys": {
       "title": "Provider keys",
       "rowSubtitle": "Use your own provider billing",

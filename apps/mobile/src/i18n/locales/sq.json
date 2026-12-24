@@ -551,6 +551,14 @@
       "chat": "biseda",
       "notifications": "njoftimet",
       "integrations": "integrimet"
+    },
+    "personalAccessTokens": {
+      "title": "Tokenat personalë të qasjes",
+      "rowSubtitle": "Krijo dhe revoko tokenat e qasjes API"
+    },
+    "signedInDevices": {
+      "title": "Aplikacionet dhe pajisjet e kyçura",
+      "rowSubtitle": "Rishiko dhe shkëput aplikacionet e kyçura"
     }
   },
   "preferences": {

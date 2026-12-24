@@ -551,6 +551,14 @@
       "chat": "ውይይት",
       "notifications": "ማሳወቂያዎች",
       "integrations": "ውህደቶች"
+    },
+    "personalAccessTokens": {
+      "title": "የግል መዳረሻ ቶከኖች",
+      "rowSubtitle": "የAPI መዳረሻ ቶከኖችን ይፍጠሩ እና ይሰርዙ"
+    },
+    "signedInDevices": {
+      "title": "የገቡ መተግበሪያዎች እና መሣሪያዎች",
+      "rowSubtitle": "የገቡ መተግበሪያዎችን ይገምግሙ እና ይለዩ"
     }
   },
   "preferences": {

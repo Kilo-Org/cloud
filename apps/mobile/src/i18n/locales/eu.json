@@ -551,6 +551,14 @@
       "chat": "txata",
       "notifications": "jakinarazpenak",
       "integrations": "integrazioak"
+    },
+    "personalAccessTokens": {
+      "title": "Sarbide-token pertsonalak",
+      "rowSubtitle": "Sortu eta baliogabetu API sarbide-tokenak"
+    },
+    "signedInDevices": {
+      "title": "Saioa hasita duten aplikazioak eta gailuak",
+      "rowSubtitle": "Berrikusi eta deskonektatu saioa hasita duten aplikazioak"
     }
   },
   "preferences": {

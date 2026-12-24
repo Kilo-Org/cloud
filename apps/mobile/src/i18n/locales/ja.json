@@ -550,6 +550,14 @@
       "chat": "チャット",
       "notifications": "通知",
       "integrations": "連携"
+    },
+    "personalAccessTokens": {
+      "title": "パーソナルアクセストークン",
+      "rowSubtitle": "APIアクセストークンの作成と取り消し"
+    },
+    "signedInDevices": {
+      "title": "サインイン済みのアプリとデバイス",
+      "rowSubtitle": "サインイン済みのアプリを確認して接続を解除"
     }
   },
   "preferences": {

@@ -553,6 +553,14 @@
       "chat": "чат",
       "notifications": "уведомления",
       "integrations": "интеграции"
+    },
+    "personalAccessTokens": {
+      "title": "Персональные токены доступа",
+      "rowSubtitle": "Создание и отзыв токенов доступа к API"
+    },
+    "signedInDevices": {
+      "title": "Приложения и устройства, в которых выполнен вход",
+      "rowSubtitle": "Просмотр и отключение приложений с выполненным входом"
     }
   },
   "preferences": {

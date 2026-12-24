@@ -551,6 +551,14 @@
       "chat": "گفت‌وگو",
       "notifications": "اعلان‌ها",
       "integrations": "یکپارچه‌سازی‌ها"
+    },
+    "personalAccessTokens": {
+      "title": "توکن‌های دسترسی شخصی",
+      "rowSubtitle": "ساخت و لغو توکن‌های دسترسی API"
+    },
+    "signedInDevices": {
+      "title": "برنامه‌ها و دستگاه‌های وارد شده",
+      "rowSubtitle": "بررسی و قطع اتصال برنامه‌های وارد شده"
     }
   },
   "preferences": {

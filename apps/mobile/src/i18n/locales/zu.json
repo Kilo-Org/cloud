@@ -551,6 +551,14 @@
       "chat": "ingxoxo",
       "notifications": "izaziso",
       "integrations": "ukuhlanganiswa"
+    },
+    "personalAccessTokens": {
+      "title": "Amathokheni okufinyelela komuntu siqu",
+      "rowSubtitle": "Dala futhi uhoxise amathokheni okufinyelela e-API"
+    },
+    "signedInDevices": {
+      "title": "Izinhlelo zokusebenza namadivayisi angena ngemvume",
+      "rowSubtitle": "Hlola futhi unqamule izinhlelo zokusebenza ezingene ngemvume"
     }
   },
   "preferences": {

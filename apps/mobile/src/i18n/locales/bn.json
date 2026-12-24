@@ -551,6 +551,14 @@
       "chat": "চ্যাট",
       "notifications": "বিজ্ঞপ্তি",
       "integrations": "ইন্টিগ্রেশন"
+    },
+    "personalAccessTokens": {
+      "title": "ব্যক্তিগত অ্যাক্সেস টোকেন",
+      "rowSubtitle": "API অ্যাক্সেস টোকেন তৈরি ও প্রত্যাহার করুন"
+    },
+    "signedInDevices": {
+      "title": "সাইন ইন করা অ্যাপ ও ডিভাইস",
+      "rowSubtitle": "সাইন ইন করা অ্যাপ রিভিউ করুন ও সংযোগ বিচ্ছিন্ন করুন"
     }
   },
   "preferences": {

@@ -554,6 +554,14 @@
       "chat": "taħdit",
       "notifications": "notifiki",
       "integrations": "integrazzjonijiet"
+    },
+    "personalAccessTokens": {
+      "title": "Tokens ta' aċċess personali",
+      "rowSubtitle": "Oħloq u irrevoka tokens ta' aċċess tal-API"
+    },
+    "signedInDevices": {
+      "title": "Applikazzjonijiet u apparati illoggjati",
+      "rowSubtitle": "Irrevedi u skonnettja l-applikazzjonijiet illoggjati"
     }
   },
   "preferences": {

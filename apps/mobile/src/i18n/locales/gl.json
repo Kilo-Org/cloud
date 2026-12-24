@@ -551,6 +551,14 @@
       "chat": "conversa",
       "notifications": "notificacións",
       "integrations": "integracións"
+    },
+    "personalAccessTokens": {
+      "title": "Tokens de acceso persoais",
+      "rowSubtitle": "Crear e revogar tokens de acceso á API"
+    },
+    "signedInDevices": {
+      "title": "Aplicacións e dispositivos con sesión iniciada",
+      "rowSubtitle": "Revisar e desconectar aplicacións con sesión iniciada"
     }
   },
   "preferences": {

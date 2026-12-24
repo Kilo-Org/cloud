@@ -49,6 +49,8 @@ const RENDERED_COMPONENT_FILES = [
   'components/profile/LoginMethodsCard.tsx',
   'components/profile/ConnectedAccountsCard.tsx',
   'components/profile/DiscordGuildStatus.tsx',
+  'components/auth/AccountCredentialsCard.tsx',
+  'components/auth/SignedInDevicesCard.tsx',
   // The model picker: ModelCombobox renders in every provider detail, and it
   // reads both the selectable list and the preferred ordering.
   'components/shared/ModelCombobox.tsx',

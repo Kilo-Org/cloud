@@ -551,6 +551,14 @@
       "chat": "spjall",
       "notifications": "tilkynningar",
       "integrations": "samþættingar"
+    },
+    "personalAccessTokens": {
+      "title": "Persónulegir aðgangslyklar",
+      "rowSubtitle": "Stofna og afturkalla API-aðgangslykla"
+    },
+    "signedInDevices": {
+      "title": "Innskráð forrit og tæki",
+      "rowSubtitle": "Skoða og aftengja innskráð forrit"
     }
   },
   "preferences": {

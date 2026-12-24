@@ -551,6 +551,14 @@
       "chat": "kōrerorero",
       "notifications": "ngā whakamōhiotanga",
       "integrations": "ngā tūhononga"
+    },
+    "personalAccessTokens": {
+      "title": "Ngā tohu uru whaiaro",
+      "rowSubtitle": "Waihanga, whakakore hoki i ngā tohu uru API"
+    },
+    "signedInDevices": {
+      "title": "Ngā taupānga me ngā pūrere kua takiuru",
+      "rowSubtitle": "Arotakengia, momotu hoki i ngā taupānga kua takiuru"
     }
   },
   "preferences": {

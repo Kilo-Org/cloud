@@ -75,6 +75,10 @@ export function buildAppShellTargetPath(target: AppShellTarget): string {
       return integrationPath(target.platform, target.organizationId);
     case 'connected-accounts':
       return `${APP_SHELL_PREFIX}/connected-accounts`;
+    case 'personal-access-tokens':
+      return `${APP_SHELL_PREFIX}/personal-access-tokens`;
+    case 'signed-in-devices':
+      return `${APP_SHELL_PREFIX}/signed-in-devices`;
     case 'organization-sso':
       return `${APP_SHELL_PREFIX}/organizations/${target.organizationId}/sso`;
     case 'organization-data-collection':

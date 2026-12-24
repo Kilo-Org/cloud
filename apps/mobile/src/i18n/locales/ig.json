@@ -550,6 +550,14 @@
       "chat": "nkata",
       "notifications": "ọkwa",
       "integrations": "njikọ"
+    },
+    "personalAccessTokens": {
+      "title": "Token nnweta nke onwe",
+      "rowSubtitle": "Mepụta ma kagbuo token nnweta API"
+    },
+    "signedInDevices": {
+      "title": "Ngwa na ngwaọrụ ndị abanyela",
+      "rowSubtitle": "Nyochaa ma kwụpụ ngwa ndị abanyela"
     }
   },
   "preferences": {

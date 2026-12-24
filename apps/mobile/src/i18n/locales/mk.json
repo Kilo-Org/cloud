@@ -551,6 +551,14 @@
       "chat": "разговор",
       "notifications": "известувања",
       "integrations": "интеграции"
+    },
+    "personalAccessTokens": {
+      "title": "Токени за личен пристап",
+      "rowSubtitle": "Создавај и отповикувај токени за пристап до API"
+    },
+    "signedInDevices": {
+      "title": "Најавени апликации и уреди",
+      "rowSubtitle": "Прегледај и исклучи најавени апликации"
     }
   },
   "preferences": {

@@ -551,6 +551,14 @@
       "chat": "Söhbət",
       "notifications": "Bildirişlər",
       "integrations": "İnteqrasiyalar"
+    },
+    "personalAccessTokens": {
+      "title": "Şəxsi giriş tokenləri",
+      "rowSubtitle": "API giriş tokenlərini yarat və ləğv et"
+    },
+    "signedInDevices": {
+      "title": "Daxil olunmuş tətbiqlər və cihazlar",
+      "rowSubtitle": "Daxil olunmuş tətbiqləri yoxla və bağlantısını kəs"
     }
   },
   "preferences": {

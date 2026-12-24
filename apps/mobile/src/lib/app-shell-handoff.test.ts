@@ -1,3 +1,4 @@
+import { appShellTargetSchema } from '@kilocode/app-shared/auth';
 import { describe, expect, it, vi } from 'vitest';
 
 import { appShellHandoffUrl } from './app-shell-handoff';
@@ -25,5 +26,15 @@ describe('appShellHandoffUrl', () => {
   it('carries no credential and no empty organization', async () => {
     const url = new URL(await appShellHandoffUrl({ page: 'github-app' }));
     expect(Object.fromEntries(url.searchParams)).toEqual({ page: 'github-app' });
+  });
+
+  it.each([
+    ['personal-access-tokens', { page: 'personal-access-tokens' as const }],
+    ['signed-in-devices', { page: 'signed-in-devices' as const }],
+  ])('opens the %s shell page through a validated target', async (page, target) => {
+    expect(appShellTargetSchema.safeParse(target).success).toBe(true);
+    const url = new URL(await appShellHandoffUrl(target));
+    expect(url.origin + url.pathname).toBe('https://app.example.com/app-shell/handoff/start');
+    expect(Object.fromEntries(url.searchParams)).toEqual({ page });
   });
 });

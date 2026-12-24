@@ -553,6 +553,14 @@
       "chat": "pokalbis",
       "notifications": "pranešimai",
       "integrations": "integracijos"
+    },
+    "personalAccessTokens": {
+      "title": "Asmeniniai prieigos žetonai",
+      "rowSubtitle": "Kurti ir atšaukti API prieigos žetonus"
+    },
+    "signedInDevices": {
+      "title": "Prisijungusios programėlės ir įrenginiai",
+      "rowSubtitle": "Peržiūrėti prisijungusias programėles ir jas atjungti"
     }
   },
   "preferences": {

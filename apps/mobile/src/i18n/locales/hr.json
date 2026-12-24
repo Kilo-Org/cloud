@@ -552,6 +552,14 @@
       "chat": "razgovor",
       "notifications": "obavijesti",
       "integrations": "integracije"
+    },
+    "personalAccessTokens": {
+      "title": "Osobni pristupni tokeni",
+      "rowSubtitle": "Stvori i opozovi API pristupne tokene"
+    },
+    "signedInDevices": {
+      "title": "Prijavljene aplikacije i uređaji",
+      "rowSubtitle": "Pregledaj i odjavi prijavljene aplikacije"
     }
   },
   "preferences": {

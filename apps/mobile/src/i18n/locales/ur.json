@@ -551,6 +551,14 @@
       "chat": "چیٹ",
       "notifications": "اطلاعات",
       "integrations": "انٹیگریشنز"
+    },
+    "personalAccessTokens": {
+      "title": "ذاتی رسائی ٹوکنز",
+      "rowSubtitle": "API رسائی ٹوکنز بنائیں اور منسوخ کریں"
+    },
+    "signedInDevices": {
+      "title": "سائن ان شدہ ایپس اور ڈیوائسز",
+      "rowSubtitle": "سائن ان شدہ ایپس کا جائزہ لیں اور ان سے منقطع کریں"
     }
   },
   "preferences": {

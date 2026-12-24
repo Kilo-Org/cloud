@@ -551,6 +551,14 @@
       "chat": "trò chuyện",
       "notifications": "thông báo",
       "integrations": "tích hợp"
+    },
+    "personalAccessTokens": {
+      "title": "Mã truy cập cá nhân",
+      "rowSubtitle": "Tạo và thu hồi mã truy cập API"
+    },
+    "signedInDevices": {
+      "title": "Ứng dụng và thiết bị đã đăng nhập",
+      "rowSubtitle": "Rà soát và ngắt kết nối các ứng dụng đã đăng nhập"
     }
   },
   "preferences": {

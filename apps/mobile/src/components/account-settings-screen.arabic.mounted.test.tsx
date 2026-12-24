@@ -39,6 +39,7 @@ vi.mock('@/components/ui/icons', () => ({
   Globe: 'Globe',
   KeyRound: 'KeyRound',
   Lock: 'Lock',
+  Monitor: 'Monitor',
   Shield: 'Shield',
   Smartphone: 'Smartphone',
   UserRound: 'UserRound',
@@ -53,6 +54,7 @@ vi.mock('@/components/ui/configure-row', () => ({ ConfigureRow: 'ConfigureRow' }
 vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
 vi.mock('@/components/ui/row-skeleton', () => ({ RowSkeleton: 'RowSkeleton' }));
 vi.mock('@/components/ui/directional-icons', () => ({ DirectionalLogOut: 'DirectionalLogOut' }));
+vi.mock('@/lib/app-shell-handoff', () => ({ openAppShellHandoff: vi.fn() }));
 vi.mock('@/lib/auth/push-registration-reconciliation', () => ({
   attemptPushRegistrationReconciliation: vi.fn(),
 }));
@@ -117,7 +119,7 @@ afterAll(async () => {
 });
 
 describe('AccountSettingsScreen in Arabic', () => {
-  it('renders the Arabic header title and all four row titles', async () => {
+  it('renders the Arabic header title and row titles', async () => {
     await i18n.changeLanguage('ar');
 
     const renderer = await mountAccount();
@@ -129,6 +131,8 @@ describe('AccountSettingsScreen in Arabic', () => {
       subtitle: 'سجّل الدخول بدون كلمة مرور',
     });
     expect(findConfigureRow(renderer, 'جلسات الأجهزة')).toBeDefined();
+    expect(findConfigureRow(renderer, i18n.t('profile.personalAccessTokens.title'))).toBeDefined();
+    expect(findConfigureRow(renderer, i18n.t('profile.signedInDevices.title'))).toBeDefined();
   });
 
   it('still opens the language picker from the Arabic Language row', async () => {

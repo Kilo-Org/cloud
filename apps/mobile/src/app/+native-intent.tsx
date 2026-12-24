@@ -78,6 +78,13 @@ export function redirectSystemPath({
     return null;
   }
   if (__DEV__) {
+    // Dev-only account settings states (`dev/account-settings-fixture/<state>`):
+    // the signed-out screen against fixed answers, for the design gate.
+    const accountSettingsFixture =
+      /(?:^|\/)dev\/account-settings-fixture\/(happy|loading|error)\/?(?:[?#].*)?$/.exec(path);
+    if (accountSettingsFixture) {
+      return `/(auth)/account-settings-fixture?state=${accountSettingsFixture[1]}`;
+    }
     // Dev-only forced data state
     // (`kiloapp:///dev/force-state/<mode|clear>?next=<url-encoded app link>`):
     // the mode is set, then `next` resolves exactly as that link would alone.

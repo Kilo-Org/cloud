@@ -551,6 +551,14 @@
       "chat": "ਚੈਟ",
       "notifications": "ਸੂਚਨਾਵਾਂ",
       "integrations": "ਇੰਟੀਗ੍ਰੇਸ਼ਨ"
+    },
+    "personalAccessTokens": {
+      "title": "ਨਿੱਜੀ ਪਹੁੰਚ ਟੋਕਨ",
+      "rowSubtitle": "API ਪਹੁੰਚ ਟੋਕਨ ਬਣਾਓ ਅਤੇ ਰੱਦ ਕਰੋ"
+    },
+    "signedInDevices": {
+      "title": "ਸਾਈਨ ਇਨ ਕੀਤੀਆਂ ਐਪਾਂ ਅਤੇ ਡਿਵਾਈਸਾਂ",
+      "rowSubtitle": "ਸਾਈਨ ਇਨ ਕੀਤੀਆਂ ਐਪਾਂ ਦੀ ਜਾਂਚ ਕਰੋ ਅਤੇ ਉਨ੍ਹਾਂ ਨੂੰ ਡਿਸਕਨੈਕਟ ਕਰੋ"
     }
   },
   "preferences": {

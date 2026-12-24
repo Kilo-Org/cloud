@@ -42,6 +42,12 @@ describe('buildAppShellTargetPath', () => {
     expect(buildAppShellTargetPath({ page: 'connected-accounts' })).toBe(
       '/app-shell/connected-accounts'
     );
+    expect(buildAppShellTargetPath({ page: 'personal-access-tokens' })).toBe(
+      '/app-shell/personal-access-tokens'
+    );
+    expect(buildAppShellTargetPath({ page: 'signed-in-devices' })).toBe(
+      '/app-shell/signed-in-devices'
+    );
     expect(
       buildAppShellTargetPath({ page: 'organization-sso', organizationId: ORGANIZATION_ID })
     ).toBe(`/app-shell/organizations/${ORGANIZATION_ID}/sso`);
@@ -60,6 +66,8 @@ describe('buildAppShellTargetPath', () => {
       { page: 'integration', platform: 'slack' },
       { page: 'integration', platform: 'gitlab', organizationId: ORGANIZATION_ID },
       { page: 'connected-accounts' },
+      { page: 'personal-access-tokens' },
+      { page: 'signed-in-devices' },
       { page: 'organization-sso', organizationId: ORGANIZATION_ID },
       { page: 'organization-data-collection', organizationId: ORGANIZATION_ID },
     ];

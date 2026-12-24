@@ -551,6 +551,14 @@
       "chat": "خبرې اترې",
       "notifications": "خبرتیاوې",
       "integrations": "ادغامونه"
+    },
+    "personalAccessTokens": {
+      "title": "شخصي د لاسرسي ټوکنونه",
+      "rowSubtitle": "د API د لاسرسي ټوکنونه جوړ او لغوه کړئ"
+    },
+    "signedInDevices": {
+      "title": "ننوتلي اپلیکیشنونه او وسیلې",
+      "rowSubtitle": "ننوتلي اپلیکیشنونه بیاکتنه کړئ او جلا یې کړئ"
     }
   },
   "preferences": {

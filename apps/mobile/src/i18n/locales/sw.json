@@ -551,6 +551,14 @@
       "chat": "mazungumzo",
       "notifications": "arifa",
       "integrations": "miunganisho"
+    },
+    "personalAccessTokens": {
+      "title": "Tokeni za ufikiaji za kibinafsi",
+      "rowSubtitle": "Unda na batilisha tokeni za ufikiaji za API"
+    },
+    "signedInDevices": {
+      "title": "Programu na vifaa vilivyoingia",
+      "rowSubtitle": "Kagua na tenganisha programu zilizoingia"
     }
   },
   "preferences": {

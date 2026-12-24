@@ -551,6 +551,14 @@
       "chat": "samtale",
       "notifications": "notifikationer",
       "integrations": "integrationer"
+    },
+    "personalAccessTokens": {
+      "title": "Personlige adgangstokens",
+      "rowSubtitle": "Opret og tilbagekald API-adgangstokens"
+    },
+    "signedInDevices": {
+      "title": "Indloggede apps og enheder",
+      "rowSubtitle": "Gennemse og afbryd forbindelsen til indloggede apps"
     }
   },
   "preferences": {

@@ -551,6 +551,14 @@
       "chat": "csevegés",
       "notifications": "értesítések",
       "integrations": "integrációk"
+    },
+    "personalAccessTokens": {
+      "title": "Személyes hozzáférési tokenek",
+      "rowSubtitle": "API-hozzáférési tokenek létrehozása és visszavonása"
+    },
+    "signedInDevices": {
+      "title": "Bejelentkezett alkalmazások és eszközök",
+      "rowSubtitle": "Bejelentkezett alkalmazások áttekintése és leválasztása"
     }
   },
   "preferences": {

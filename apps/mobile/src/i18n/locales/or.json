@@ -551,6 +551,14 @@
       "chat": "ଚାଟ୍",
       "notifications": "ବିଜ୍ଞପ୍ତି",
       "integrations": "ଇଣ୍ଟିଗ୍ରେସନ୍"
+    },
+    "personalAccessTokens": {
+      "title": "ବ୍ୟକ୍ତିଗତ ଆକ୍ସେସ୍ ଟୋକେନ୍",
+      "rowSubtitle": "API ଆକ୍ସେସ୍ ଟୋକେନ୍ ସୃଷ୍ଟି କରନ୍ତୁ ଓ ରଦ୍ଦ କରନ୍ତୁ"
+    },
+    "signedInDevices": {
+      "title": "ସାଇନ୍-ଇନ୍ ହୋଇଥିବା ଆପ୍ ଓ ଡିଭାଇସ୍",
+      "rowSubtitle": "ସାଇନ୍-ଇନ୍ ହୋଇଥିବା ଆପ୍ ସମୀକ୍ଷା କରନ୍ତୁ ଓ ବିଚ୍ଛିନ୍ନ କରନ୍ତୁ"
     }
   },
   "preferences": {

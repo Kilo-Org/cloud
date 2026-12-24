@@ -553,6 +553,14 @@
       "chat": "czat",
       "notifications": "powiadomienia",
       "integrations": "integracje"
+    },
+    "personalAccessTokens": {
+      "title": "Osobiste tokeny dostępu",
+      "rowSubtitle": "Twórz i unieważniaj tokeny dostępu API"
+    },
+    "signedInDevices": {
+      "title": "Zalogowane aplikacje i urządzenia",
+      "rowSubtitle": "Sprawdzaj i rozłączaj zalogowane aplikacje"
     }
   },
   "preferences": {

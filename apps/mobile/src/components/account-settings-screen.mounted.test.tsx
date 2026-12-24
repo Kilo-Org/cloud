@@ -11,29 +11,20 @@ const push = vi.hoisted(() => vi.fn());
 const setLanguagePickerBridge = vi.hoisted(() => vi.fn());
 const confirm = vi.hoisted(() => vi.fn());
 const signOutWeb = vi.hoisted(() => vi.fn());
-// The signed-in account read: a test flips one field to reach the state it
-// exercises, and the default is the resolved account every other case sees.
+const openAppShellHandoff = vi.hoisted(() => vi.fn());
 const currentUser = vi.hoisted(() => ({
   isLoading: false,
   isFetchError: false,
   refetch: vi.fn(),
 }));
 
-vi.mock('react-native', () => ({
-  View: 'View',
-}));
+vi.mock('react-native', () => ({ View: 'View' }));
 vi.mock('expo-crypto', () => {
   let n = 0;
   return { randomUUID: () => `00000000-0000-4000-8000-${String((n += 1)).padStart(12, '0')}` };
 });
-vi.mock('expo-router', () => ({
-  useRouter: () => ({ push }),
-}));
-// The picker rows push through the guarded hook; the plain rows keep `useRouter`,
-// so both resolve to the same spy and the assertions observe one call each.
-vi.mock('@/lib/hooks/use-single-push-route', () => ({
-  useSinglePushRoute: () => push,
-}));
+vi.mock('expo-router', () => ({ useRouter: () => ({ push }) }));
+vi.mock('@/lib/hooks/use-single-push-route', () => ({ useSinglePushRoute: () => push }));
 vi.mock('@/components/ui/icons', () => ({
   Ban: 'Ban',
   Cpu: 'Cpu',
@@ -42,6 +33,7 @@ vi.mock('@/components/ui/icons', () => ({
   Globe: 'Globe',
   KeyRound: 'KeyRound',
   Lock: 'Lock',
+  Monitor: 'Monitor',
   Shield: 'Shield',
   Smartphone: 'Smartphone',
   UserRound: 'UserRound',
@@ -71,9 +63,8 @@ vi.mock('@/lib/hooks/use-language-preference', () => ({
   getResolvedLanguage: () => 'en',
   useLanguagePreference: () => ({ preference: 'device', hasLoaded: true }),
 }));
-vi.mock('@/lib/picker-bridge', () => ({
-  setLanguagePickerBridge,
-}));
+vi.mock('@/lib/picker-bridge', () => ({ setLanguagePickerBridge }));
+vi.mock('@/lib/app-shell-handoff', () => ({ openAppShellHandoff }));
 vi.mock('@/lib/hooks/use-trusted-hosts', () => ({
   useTrustedHosts: () => ({ trustedHosts: [], hasLoaded: true }),
 }));
@@ -81,12 +72,8 @@ vi.mock('sonner-native', () => ({ toast: { error: vi.fn(), success: vi.fn() } })
 vi.mock('@/lib/a11y/announcing-toast', () => ({
   announcingToast: { success: vi.fn(), error: vi.fn() },
 }));
-vi.mock('@/components/ui/dialog', () => ({
-  useConfirmDialog: () => ({ confirm, dialog: null }),
-}));
+vi.mock('@/components/ui/dialog', () => ({ useConfirmDialog: () => ({ confirm, dialog: null }) }));
 vi.mock('@tanstack/react-query', async importOriginal => {
-  // QueryClientProvider stays real so renderWithProviders keeps working; only the
-  // mutation is replaced, so the row's action can be observed without a server.
   const actual = await importOriginal<typeof ReactQuery>();
   return { ...actual, useMutation: () => ({ mutate: signOutWeb, isPending: false }) };
 });
@@ -104,34 +91,23 @@ async function mountAccount(settingsTarget?: string): Promise<ReactTestRenderer>
   });
   return view.renderer;
 }
-function findConfigureRows(renderer: ReactTestRenderer) {
-  return renderer.root.findAll(
-    node => typeof node.type === 'string' && (node.type as string) === 'ConfigureRow'
-  );
-}
+const findConfigureRows = (renderer: ReactTestRenderer) =>
+  renderer.root.findAll(node => String(node.type) === 'ConfigureRow');
 function findConfigureRow(renderer: ReactTestRenderer, title: string) {
   const row = findConfigureRows(renderer).find(item => item.props.title === title);
-  if (!row) {
-    throw new Error(`ConfigureRow for ${title} not found`);
-  }
-  return row;
+  expect(row, `ConfigureRow for ${title} not found`).toBeDefined();
+  return row as ReactTestInstance;
 }
-function findStateNodes(renderer: ReactTestRenderer, type: 'QueryError' | 'RowSkeleton') {
-  return renderer.root.findAll(node => String(node.type) === type);
-}
+const findStateNodes = (renderer: ReactTestRenderer, type: 'QueryError' | 'RowSkeleton') =>
+  renderer.root.findAll(node => String(node.type) === type);
 function settingsTargetAncestors(node: ReactTestInstance): ReactTestInstance[] {
-  const ancestors: ReactTestInstance[] = [];
-  for (let parent = node.parent; parent !== null; parent = parent.parent) {
-    if (String(parent.type) === 'SettingsTarget') {
-      ancestors.push(parent);
-    }
+  const parent = node.parent;
+  if (!parent) {
+    return [];
   }
-  return ancestors;
+  const rest = settingsTargetAncestors(parent);
+  return String(parent.type) === 'SettingsTarget' ? [parent, ...rest] : rest;
 }
-
-// The test renderer types host props as `unknown`; this names the one shape the
-// mocked wrapper receives.
-type SettingsTargetProps = { item: { id: string } };
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -218,6 +194,27 @@ describe('AccountSettingsScreen', () => {
     expect(push).toHaveBeenCalledWith('/(app)/(tabs)/(3_profile)/report-receipts');
   });
 
+  it('opens personal access tokens and signed-in apps and devices through the shell handoff', async () => {
+    const renderer = await mountAccount();
+
+    act(() => {
+      (findConfigureRow(renderer, 'Personal access tokens').props.onPress as () => void)();
+    });
+    expect(openAppShellHandoff).toHaveBeenCalledWith(
+      { page: 'personal-access-tokens' },
+      expect.objectContaining({ retryOnError: true })
+    );
+
+    openAppShellHandoff.mockClear();
+    act(() => {
+      (findConfigureRow(renderer, 'Signed-in apps and devices').props.onPress as () => void)();
+    });
+    expect(openAppShellHandoff).toHaveBeenCalledWith(
+      { page: 'signed-in-devices' },
+      expect.objectContaining({ retryOnError: true })
+    );
+  });
+
   it('asks before revoking every web session', async () => {
     const renderer = await mountAccount();
     const pressBrowserSignOut = () => {
@@ -289,6 +286,8 @@ describe('AccountSettingsScreen', () => {
       'Blocked and muted people',
       'Reports',
       'Device sessions',
+      'Personal access tokens',
+      'Signed-in apps and devices',
       'Sign out of all web sessions',
     ]);
     expect(findStateNodes(renderer, 'QueryError')).toEqual([]);
@@ -309,9 +308,6 @@ describe('AccountSettingsScreen', () => {
       source.settings.map(setting => i18n.t(setting.label))
     );
 
-    // Each real row names the definition the index publishes. A row added
-    // without its SettingsTarget has no ancestor and fails here even though a
-    // flattened id list would still match.
     const sourceByLabel = new Map(
       source.settings.map(setting => [i18n.t(setting.label), setting] as const)
     );
@@ -336,7 +332,7 @@ describe('AccountSettingsScreen', () => {
     expect(signOutWeb).not.toHaveBeenCalled();
     const signOutRow = findConfigureRow(renderer, i18n.t('profile.signOutWeb.title'));
     const [target] = settingsTargetAncestors(signOutRow);
-    const targetProps = target?.props as SettingsTargetProps | undefined;
+    const targetProps = target?.props as { item: { id: string } } | undefined;
     expect(targetProps?.item.id).toBe('account.browser-sign-out');
     expect(target?.props.onPress).toBeUndefined();
   });

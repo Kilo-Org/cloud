@@ -550,6 +550,14 @@
       "chat": "แชท",
       "notifications": "การแจ้งเตือน",
       "integrations": "การเชื่อมต่อ"
+    },
+    "personalAccessTokens": {
+      "title": "โทเค็นการเข้าถึงส่วนบุคคล",
+      "rowSubtitle": "สร้างและเพิกถอนโทเค็นการเข้าถึง API"
+    },
+    "signedInDevices": {
+      "title": "แอปและอุปกรณ์ที่ลงชื่อเข้าใช้",
+      "rowSubtitle": "ตรวจสอบและตัดการเชื่อมต่อแอปที่ลงชื่อเข้าใช้"
     }
   },
   "preferences": {

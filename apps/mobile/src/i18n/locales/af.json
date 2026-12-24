@@ -551,6 +551,14 @@
       "chat": "klets",
       "notifications": "kennisgewings",
       "integrations": "integrasies"
+    },
+    "personalAccessTokens": {
+      "title": "Persoonlike toegangstekens",
+      "rowSubtitle": "Skep en herroep API-toegangstekens"
+    },
+    "signedInDevices": {
+      "title": "Aangemelde toepassings en toestelle",
+      "rowSubtitle": "Hersien en ontkoppel aangemelde toepassings"
     }
   },
   "preferences": {

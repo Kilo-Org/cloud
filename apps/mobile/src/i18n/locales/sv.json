@@ -551,6 +551,14 @@
       "chat": "chatt",
       "notifications": "aviseringar",
       "integrations": "integrationer"
+    },
+    "personalAccessTokens": {
+      "title": "Personliga åtkomsttoken",
+      "rowSubtitle": "Skapa och återkalla API-åtkomsttoken"
+    },
+    "signedInDevices": {
+      "title": "Inloggade appar och enheter",
+      "rowSubtitle": "Granska och koppla bort inloggade appar"
     }
   },
   "preferences": {

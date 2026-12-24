@@ -553,6 +553,14 @@
       "chat": "klepet",
       "notifications": "obvestila",
       "integrations": "integracije"
+    },
+    "personalAccessTokens": {
+      "title": "Osebni dostopni žetoni",
+      "rowSubtitle": "Ustvari in prekliči dostopne žetone API"
+    },
+    "signedInDevices": {
+      "title": "Prijavljene aplikacije in naprave",
+      "rowSubtitle": "Preglej in odjavi prijavljene aplikacije"
     }
   },
   "preferences": {

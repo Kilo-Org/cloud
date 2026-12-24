@@ -2,6 +2,7 @@ import { jwtVerify } from 'jose';
 import { describe, expect, it } from 'vitest';
 
 import {
+  CLOUD_AGENT_SESSION_SYNC_ORIGIN,
   cloudAgentSyncAuthorizationSchema,
   cloudAgentSyncUploadRetrySchema,
   cloudAgentSyncUploadSession,
@@ -13,6 +14,12 @@ import {
   SESSION_TRANSCRIPT_TOKEN_ISSUER,
   signSessionTranscriptToken,
 } from './cloud-agent-session-sync';
+
+describe('session sync origin', () => {
+  it('aliases the canonical production origin', () => {
+    expect(CLOUD_AGENT_SESSION_SYNC_ORIGIN).toBe('https://session-sync.kiloapps.io');
+  });
+});
 
 describe('session transcript claims header', () => {
   it('returns null for an oversized or empty header', () => {

@@ -1,6 +1,9 @@
 import 'server-only';
 
-import { STS_SESSION_SYNC_SUMMARIES_READ } from '@kilocode/sts-contracts';
+import {
+  SESSION_SYNC_PRODUCTION_ORIGIN,
+  STS_SESSION_SYNC_SUMMARIES_READ,
+} from '@kilocode/sts-contracts';
 import {
   createSessionSyncInternalClient,
   type SessionSyncInternalClient,
@@ -31,7 +34,6 @@ import { SESSION_SYNC_WORKER_URL } from '@/lib/web-config.server';
  * prove, so a Session Sync outage cannot blank the workspace sidebar.
  */
 
-const SESSION_SYNC_PRODUCTION_ORIGIN = 'https://session-sync.kiloapps.io';
 const DEFAULT_READ_TIMEOUT_MS = 5_000;
 const TRANSIENT_RETRY_DELAY_MS = 100;
 /** Only spend a retry when enough caller budget remains for an actual round-trip. */

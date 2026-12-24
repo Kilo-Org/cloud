@@ -6,7 +6,10 @@ import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import { eq, sql } from 'drizzle-orm';
 import { auth_audit_logs, kilocode_users } from '@kilocode/db/schema';
-import { isSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
+import {
+  ANONYMIZED_DELETED_USER_ID,
+  isSoftDeletedBlockedReason,
+} from '@kilocode/db/user-soft-delete-reasons';
 import type { AuthAuditAction, AuthAuditOutcome } from '@kilocode/db/schema-types';
 import {
   clientIpFromHeaders,
@@ -457,9 +460,6 @@ export async function recordAuthEvent(
 // long per event, never until the platform's request deadline.
 const INSERT_STATEMENT_TIMEOUT_MS = 3_000;
 
-/** The anonymized subject {@link anonymizeCloudUserData} writes for a deleted account. */
-const DELETED_SUBJECT = 'deleted-user';
-
 type StoredAuthAuditRow = {
   id: string | null;
   /** The subject the row names: the request's id, or the anonymized one. */
@@ -469,7 +469,7 @@ type StoredAuthAuditRow = {
 /**
  * Inserts one audit row, resolving the subject under the account row's lock.
  * Account deletion holds `FOR UPDATE` on `kilocode_users` for its whole
- * anonymization and rewrites the account's audit rows to {@link DELETED_SUBJECT}.
+ * anonymization and rewrites the account's audit rows to {@link ANONYMIZED_DELETED_USER_ID}.
  * `FOR SHARE` here waits for that transaction; the reread then sees the
  * soft-delete marker, and the row keeps only the anonymized subject, with no
  * original id and no email hash to re-identify it.
@@ -489,7 +489,9 @@ async function insertAuthAuditRow(
         .where(eq(kilocode_users.id, requestedUserId))
         .for('share')
         .limit(1);
-      if (subject && isSoftDeletedBlockedReason(subject.blockedReason)) userId = DELETED_SUBJECT;
+      if (subject && isSoftDeletedBlockedReason(subject.blockedReason)) {
+        userId = ANONYMIZED_DELETED_USER_ID;
+      }
     }
     const anonymized = userId !== requestedUserId;
     const [row] = await tx

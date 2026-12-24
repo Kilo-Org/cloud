@@ -99,6 +99,7 @@ import {
   type WorkGrantRetirement,
 } from '@kilocode/db/unattended-work-grants';
 import {
+  ANONYMIZED_DELETED_USER_ID,
   createSoftDeletedBlockedReason,
   isSoftDeletedBlockedReason,
 } from '@kilocode/db/user-soft-delete';
@@ -3480,7 +3481,7 @@ export async function anonymizeCloudUserData(
   // KiloClaw admin audit logs: strip PII where user is the target
   await tx
     .update(kiloclaw_admin_audit_logs)
-    .set({ target_user_id: 'deleted-user' })
+    .set({ target_user_id: ANONYMIZED_DELETED_USER_ID })
     .where(eq(kiloclaw_admin_audit_logs.target_user_id, userId));
 
   await tx
@@ -3490,7 +3491,7 @@ export async function anonymizeCloudUserData(
 
   await tx
     .update(admin_action_audit_logs)
-    .set({ target_id: 'deleted-user' })
+    .set({ target_id: ANONYMIZED_DELETED_USER_ID })
     .where(
       and(
         eq(admin_action_audit_logs.target_type, 'user'),
@@ -3500,7 +3501,7 @@ export async function anonymizeCloudUserData(
 
   await tx
     .update(auth_audit_logs)
-    .set({ user_id: 'deleted-user', subject_email_hash: null })
+    .set({ user_id: ANONYMIZED_DELETED_USER_ID, subject_email_hash: null })
     .where(eq(auth_audit_logs.user_id, userId));
 
   // Attempts on the user's addresses that never resolved to an account, such as
@@ -3541,7 +3542,7 @@ export async function anonymizeCloudUserData(
   // is anonymized to match the other actor-column patterns above.
   await tx
     .update(credit_campaigns)
-    .set({ created_by_kilo_user_id: 'deleted-user' })
+    .set({ created_by_kilo_user_id: ANONYMIZED_DELETED_USER_ID })
     .where(eq(credit_campaigns.created_by_kilo_user_id, userId));
 
   // Payment methods: soft-delete and strip address/name/IP fields

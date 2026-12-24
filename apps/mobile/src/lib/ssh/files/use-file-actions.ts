@@ -10,7 +10,7 @@ import { shareLocalFile } from '@/lib/share-remote-file';
 import { type FilePreview } from '@/components/ssh/files/file-preview-sheet';
 import { trackSshSftpTransfer } from '../analytics';
 import { nativeErrorCode, sshPackage } from '../native';
-import { joinRemotePath, previewKindOf } from './paths';
+import { joinRemotePath, previewByteLimit, previewKindOf } from './paths';
 import { allocatePreviewCache, type PreviewCacheFile, sweepPreviewCache } from './preview-cache';
 import {
   downloadedFileUri,
@@ -139,6 +139,9 @@ export function useFileActions({
     setPendingRetry(remotePathOf(entry));
     let cache: PreviewCacheFile | null = null;
     let downloaded = false;
+    const limit = previewByteLimit(kind);
+    // The transfer stops as soon as the server sends more than a preview holds.
+    const overLimit = new AbortController();
     try {
       const ssh = await sshPackage();
       if (request !== previewRequest.current) {
@@ -147,7 +150,19 @@ export function useFileActions({
       const allocated = allocatePreviewCache(entry.name);
       cache = allocated;
       previewCache.current = allocated;
-      await ssh.download(sftpId, remotePathOf(entry), allocated.uri);
+      const received = await ssh.download(sftpId, remotePathOf(entry), allocated.uri, {
+        signal: overLimit.signal,
+        onProgress: ({ transferred }) => {
+          if (transferred > limit) {
+            overLimit.abort();
+          }
+        },
+      });
+      // A transfer can finish before its last progress report arrives.
+      if (received > limit) {
+        overLimit.abort();
+        throw new Error('ssh preview: the file is larger than the preview limit');
+      }
       downloaded = true;
       trackSshSftpTransfer('download', 'completed', null);
       if (request !== previewRequest.current) {
@@ -166,7 +181,7 @@ export function useFileActions({
       }
     } catch (error) {
       const nativeCode = nativeErrorCode(error);
-      const code = nativeCode ?? 'Protocol';
+      const code = overLimit.signal.aborted ? 'TooLarge' : (nativeCode ?? 'Protocol');
       if (!downloaded) {
         trackSshSftpTransfer('download', 'failed', code);
       }

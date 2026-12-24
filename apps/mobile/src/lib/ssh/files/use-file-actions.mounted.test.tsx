@@ -1,11 +1,23 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
 import { fakeFs } from './fake-file-system.test-helpers';
+import { MAX_IMAGE_PREVIEW_BYTES } from './paths';
 import { useFileActions } from './use-file-actions';
 import { type FilePreview } from '@/components/ssh/files/file-preview-sheet';
 
 const native = vi.hoisted(() => ({
-  download: vi.fn<(channel: string, remote: string, local: string) => Promise<void>>(),
+  download:
+    vi.fn<
+      (
+        channel: string,
+        remote: string,
+        local: string,
+        options?: {
+          signal?: AbortSignal;
+          onProgress?: (progress: { transferred: number; total: number | null }) => void;
+        }
+      ) => Promise<unknown>
+    >(),
 }));
 vi.mock('../native', () => ({
   sshPackage: () => Promise.resolve(native),
@@ -233,6 +245,42 @@ it('drops the copy a failed download left behind', async () => {
   });
 
   expect(actions.preview?.code).toBe('Protocol');
+  expect(previewFiles()).toEqual([]);
+});
+
+it('stops a download that passes the preview limit, whatever size the listing claims', async () => {
+  let aborted = false;
+  native.download.mockImplementationOnce((_channel, _remote, local, options) => {
+    fakeFs.files.set(local, 'partial');
+    options?.onProgress?.({ transferred: MAX_IMAGE_PREVIEW_BYTES + 1, total: 1 });
+    aborted = options?.signal?.aborted ?? false;
+    return Promise.reject(new Error('cancelled'));
+  });
+  await mountProbe();
+
+  await act(async () => {
+    await actions.openPreview(image);
+  });
+
+  expect(aborted).toBe(true);
+  expect(actions.preview?.uri).toBeNull();
+  expect(actions.preview?.code).toBe('TooLarge');
+  expect(previewFiles()).toEqual([]);
+});
+
+it('drops a finished download that is larger than the preview limit', async () => {
+  native.download.mockImplementationOnce((_channel, _remote, local) => {
+    fakeFs.files.set(local, 'bytes');
+    return Promise.resolve(MAX_IMAGE_PREVIEW_BYTES + 1);
+  });
+  await mountProbe();
+
+  await act(async () => {
+    await actions.openPreview(image);
+  });
+
+  expect(actions.preview?.uri).toBeNull();
+  expect(actions.preview?.code).toBe('TooLarge');
   expect(previewFiles()).toEqual([]);
 });
 

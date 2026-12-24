@@ -65,6 +65,7 @@ import { splashContentScale } from '@/components/splash-reveal';
 import { announceForA11y, requestA11yFocus } from '@/lib/a11y/announce';
 import { MotionProvider } from '@/lib/a11y/motion';
 import { isAppLandingSegments } from '@/lib/agent-attachments/picker-launch-restore';
+import { useAppUnlocked } from '@/lib/app-unlock-status-context';
 import { useAuth } from '@/lib/auth/auth-context';
 import { useBlockedAccountFromAccountRead } from '@/lib/auth/account-blocked-read';
 import {
@@ -300,6 +301,7 @@ function RootLayoutNav({
   const accountUserId = userId ?? offlineUserId ?? undefined;
   const identityLoading = userIdLoading && offlineUserId === null;
   const identityError = otherAccount || (userIdError && offlineUserId === null);
+  const appUnlocked = useAppUnlocked();
   const blockedAccountExplanation = useSyncExternalStore(
     subscribeBlockedAccount,
     getBlockedAccountExplanation
@@ -475,9 +477,12 @@ function RootLayoutNav({
   const onConsentReviewRoute = onConsentRoute && consentModeForSearchParam(mode) === 'review';
   const onGateRoute = (segments as readonly string[]).includes('share-gate');
 
-  // One memoised gate object feeds both the shell-readiness check and the
-  // bootstrap decision, so the two never restate the guards differently.
-  const shellGate = useMemo<ShellReadyForShareInput>(
+  // One memoised gate object carries the shared bootstrap guards, so the
+  // shell-readiness check and the bootstrap decision never restate them
+  // differently. The shell-only overlay guards are composed below, keeping the
+  // decision identity stable across App Lock, sign-out, and blocked-account
+  // transitions.
+  const bootstrapGate = useMemo(
     () => ({
       hasToken: hasSession,
       isLoading,
@@ -506,6 +511,16 @@ function RootLayoutNav({
       onConsentRoute,
       onConsentReviewRoute,
     ]
+  );
+  const accountBlocked = blockedAccountExplanation !== null;
+  const shellGate = useMemo<ShellReadyForShareInput>(
+    () => ({
+      ...bootstrapGate,
+      appUnlocked,
+      isSigningOut,
+      accountBlocked,
+    }),
+    [bootstrapGate, appUnlocked, isSigningOut, accountBlocked]
   );
   const isShellReady = isShellReadyForShare(shellGate);
   const { pendingShareId, releasePendingShare } = usePendingShareIntake({
@@ -604,12 +619,12 @@ function RootLayoutNav({
   const decision = useMemo(
     () =>
       resolveBootstrapDecision({
-        ...shellGate,
+        ...bootstrapGate,
         onLegalRoute,
         languageReloadFailed,
         restoreFailed,
       }),
-    [shellGate, onLegalRoute, languageReloadFailed, restoreFailed]
+    [bootstrapGate, onLegalRoute, languageReloadFailed, restoreFailed]
   );
 
   // The one-dispatch latch for the sign-out login redirect. The decision comes

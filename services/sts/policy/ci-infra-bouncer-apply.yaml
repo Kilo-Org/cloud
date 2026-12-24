@@ -1,0 +1,28 @@
+# Kilo-Org/bouncer OpenTofu read-only plan & state-import token (infra-apply.yml on main).
+workload: ci-infra-bouncer-apply
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/bouncer
+  repositoryId: '1395255492'
+  repositoryOwnerId: '201822503'
+  environment: production
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/bouncer/.github/workflows/infra-apply.yml@refs/heads/main]
+  requireRefProtected: true
+  directWorkflow: true
+  events: [workflow_dispatch]
+secrets: []
+dynamic:
+  - grant: cloudflare-deploy
+    permissionSet: bouncer-infra-read
+    permissionGroups:
+      - { id: 7ea222f6d5064cfa89ea366d7c1fee89, name: 'Access: Apps and Policies Read', scope: account }
+    zones: []
+    intendedScripts: []
+    allowAllScripts: false
+    intendedRoutes: []
+    ttlSeconds: 900
+    maxActive: 2
+    maxPerHour: 12
+    maxPerRun: 2

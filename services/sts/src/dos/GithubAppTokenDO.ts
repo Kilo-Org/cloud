@@ -260,6 +260,17 @@ export class GithubAppTokenDO extends DurableObject<Env> {
   >();
   /** When the alarm next revalidates outstanding tokens; null while none are outstanding. */
   #nextRevokeCheckAt: number | null = null;
+  /**
+   * Memo of the last clean full revocation sweep: the single compiled-policy index and
+   * fingerprint it covered, bounded to the earliest remaining sealed token expiry.
+   */
+  #revokeSweepMemo: {
+    index: PolicyIndex;
+    fingerprint: string;
+    earliestExpiresAt: number | null;
+  } | null = null;
+  /** Bumped when a mint seals a token, so a sweep racing a mint never memoizes over it. */
+  #revokeSweepGeneration = 0;
 
   /** The key cache for one installation, created on first use. */
   #privateKeyFor(
@@ -813,9 +824,40 @@ export class GithubAppTokenDO extends DurableObject<Env> {
         expiresAt: created.token.expiresAt,
       };
       this.ctx.storage.kv.put(`${TOKEN_REVOKE_PREFIX}${slot}`, revocation);
-      const checkAt = Date.now() + TOKEN_REVOKE_CHECK_MS;
-      if (this.#nextRevokeCheckAt === null || checkAt < this.#nextRevokeCheckAt) {
-        this.#nextRevokeCheckAt = checkAt;
+      this.#revokeSweepGeneration += 1;
+      const memo = this.#revokeSweepMemo;
+      let memoMatches = false;
+      if (memo !== null) {
+        const index =
+          (this.constructor as typeof GithubAppTokenDO).policyIndexOverride ?? policyIndex;
+        try {
+          if (
+            memo.index === index &&
+            memo.fingerprint === (await index.hash(this.#config.environment)) &&
+            // A concurrent alarm or mint may have replaced or cleared the memo while hashing.
+            this.#revokeSweepMemo === memo
+          ) {
+            const earliest =
+              memo.earliestExpiresAt === null
+                ? created.token.expiresAt
+                : Math.min(memo.earliestExpiresAt, created.token.expiresAt);
+            memo.earliestExpiresAt = earliest;
+            const checkAt = Math.min(Date.now() + TOKEN_REVOKE_CHECK_MS, earliest);
+            if (this.#nextRevokeCheckAt === null || checkAt < this.#nextRevokeCheckAt) {
+              this.#nextRevokeCheckAt = checkAt;
+            }
+            memoMatches = true;
+          }
+        } catch {
+          memoMatches = false;
+        }
+      }
+      if (!memoMatches) {
+        if (this.#revokeSweepMemo === memo) this.#revokeSweepMemo = null;
+        const checkAt = Date.now() + TOKEN_REVOKE_CHECK_MS;
+        if (this.#nextRevokeCheckAt === null || checkAt < this.#nextRevokeCheckAt) {
+          this.#nextRevokeCheckAt = checkAt;
+        }
       }
     } catch (error) {
       // Fail closed when revocation material cannot be persisted: revoke the live token, mark the
@@ -1189,13 +1231,34 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     if (backoff !== null && now < backoff.until) return backoff.until;
     let nextCheck: number | null = null;
     const index = GithubAppTokenDO.policyIndexOverride ?? policyIndex;
+    const fingerprint = await index.hash(this.#config.environment);
+    const persistedCursor = this.ctx.storage.kv.get<string>(TOKEN_REVOKE_CURSOR_KEY);
+    const memo = this.#revokeSweepMemo;
+    if (
+      memo !== null &&
+      persistedCursor === undefined &&
+      memo.index === index &&
+      memo.fingerprint === fingerprint &&
+      (memo.earliestExpiresAt === null || now < memo.earliestExpiresAt)
+    ) {
+      if (storedBackoffRaw !== undefined) this.ctx.storage.kv.delete(TOKEN_REVOKE_BACKOFF_KEY);
+      // Keep the persisted alarm within one check interval even while the memo is valid, so a
+      // cold start after a policy deployment still revalidates promptly instead of sleeping
+      // until the earliest token expires.
+      return memo.earliestExpiresAt === null
+        ? null
+        : Math.min(now + TOKEN_REVOKE_CHECK_MS, memo.earliestExpiresAt);
+    }
+    this.#revokeSweepMemo = null;
+    const sweepGeneration = this.#revokeSweepGeneration;
     // `kv.list` alone stops at its default page (1000 entries): page with an explicit limit
     // and `startAfter` cursor until a short page ends the scan, so a token sealed past the
     // first page is still revalidated and revoked. One alarm scans at most
     // `MAX_REVOKE_PAGES_PER_ALARM` pages and attempts at most `MAX_REVOKES_PER_ALARM`
     // revocations; past either budget the cursor is persisted before awaiting the batch and
     // the alarm returns promptly, so prune and reschedule still run, and the next alarm resumes.
-    let startAfter: string | undefined = this.ctx.storage.kv.get<string>(TOKEN_REVOKE_CURSOR_KEY);
+    let startAfter: string | undefined = persistedCursor;
+    const resumedFromCursor = startAfter !== undefined;
     const identityDigests = new Map<string, Promise<string>>();
     const digestFor = (workload: string, policy: Policy): Promise<string> => {
       let digest = identityDigests.get(workload);
@@ -1207,6 +1270,8 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     };
     let pages = 0;
     let hitBudget = false;
+    let failedRevocations = 0;
+    let earliestRemaining: number | null = null;
     const due: Array<{ key: string; entry: SealedRevocation }> = [];
     scan: for (;;) {
       pages += 1;
@@ -1247,7 +1312,13 @@ export class GithubAppTokenDO extends DurableObject<Env> {
             { repositories: entry.repositories, permissions: entry.permissions },
             true
           ) !== null;
-        if (covered) continue;
+        if (covered) {
+          earliestRemaining =
+            earliestRemaining === null
+              ? entry.expiresAt
+              : Math.min(earliestRemaining, entry.expiresAt);
+          continue;
+        }
         due.push({ key, entry });
         if (due.length >= MAX_REVOKES_PER_ALARM) {
           hitBudget = true;
@@ -1287,6 +1358,7 @@ export class GithubAppTokenDO extends DurableObject<Env> {
             });
           }
           if (outcome === null) {
+            failedRevocations += 1;
             console.warn('sts: github app token revoked; its grant was withdrawn or narrowed', {
               workload: entry.workload,
               revoked: false,
@@ -1315,6 +1387,7 @@ export class GithubAppTokenDO extends DurableObject<Env> {
             outcome.cause === 'relay_refused' ||
             (outcome.httpStatus !== null && outcome.httpStatus >= 500);
           if (transient) transientFailures += 1;
+          failedRevocations += 1;
           console.warn('sts: github app token revoked; its grant was withdrawn or narrowed', {
             workload: entry.workload,
             revoked: false,
@@ -1343,11 +1416,26 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       } satisfies RevocationBackoff);
       // Retry the failed batch first once the backoff clears instead of resuming past it.
       this.ctx.storage.kv.delete(TOKEN_REVOKE_CURSOR_KEY);
+      this.#revokeSweepMemo = null;
       return until;
     }
     if (storedBackoffRaw !== undefined) this.ctx.storage.kv.delete(TOKEN_REVOKE_BACKOFF_KEY);
-    if (hitBudget) return now + 1_000;
+    if (hitBudget) {
+      this.#revokeSweepMemo = null;
+      return now + 1_000;
+    }
     this.ctx.storage.kv.delete(TOKEN_REVOKE_CURSOR_KEY);
+    const clean =
+      !resumedFromCursor &&
+      failedRevocations === 0 &&
+      this.#revokeSweepGeneration === sweepGeneration;
+    if (clean) {
+      this.#revokeSweepMemo = { index, fingerprint, earliestExpiresAt: earliestRemaining };
+      return earliestRemaining === null
+        ? null
+        : Math.min(now + TOKEN_REVOKE_CHECK_MS, earliestRemaining);
+    }
+    this.#revokeSweepMemo = null;
     return nextCheck;
   }
 

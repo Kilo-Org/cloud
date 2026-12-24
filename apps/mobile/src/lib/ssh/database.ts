@@ -3,13 +3,31 @@ import { z } from 'zod';
 /** What SQLite takes as a bound value here: the ssh tables hold text, numbers, and nulls. */
 export type SqlValue = string | number | null;
 
-/** The part of an Expo database these stores use, so a test can supply one. */
-export type SshDatabase = {
+/** The raw statements these stores use, without an account scope. */
+export type SshSqlExecutor = {
   readonly getAllSync: <T>(source: string, params: SqlValue[]) => T[];
   readonly runSync: (source: string, params: SqlValue[]) => void;
   /** Runs `task` as one transaction: a throw rolls every write in it back. */
   readonly withTransactionSync: (task: () => void) => void;
 };
+
+/** A store handle bound to one authenticated account. */
+export type SshDatabase = SshSqlExecutor & {
+  readonly accountUserId: string;
+};
+
+/** The store refuses to open or operate without an authenticated account. */
+export class SshAccountRequiredError extends Error {
+  override readonly name = 'SshAccountRequiredError';
+}
+
+export function requireAccountUserId(accountUserId: string | null | undefined): string {
+  const trimmed = accountUserId?.trim() ?? '';
+  if (trimmed.length === 0) {
+    throw new SshAccountRequiredError('ssh: an authenticated account is required');
+  }
+  return trimmed;
+}
 
 type ReadOptions<S extends z.ZodType> = {
   db: SshDatabase;
@@ -46,9 +64,10 @@ export function updateRow({ db, table, id, updates }: UpdateOptions): void {
     return;
   }
   const assignments = entries.map(([column]) => `${column} = ?`).join(', ');
-  db.runSync(`update ${table} set ${assignments} where id = ?`, [
+  db.runSync(`update ${table} set ${assignments} where id = ? and account_user_id = ?`, [
     ...entries.map(([, value]) => value),
     id,
+    db.accountUserId,
   ]);
 }
 

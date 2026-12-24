@@ -1,12 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { type SshDatabase } from './database';
-import { createSshTestDatabase } from './database.test-helpers';
+import { createSshTestDatabase, withSshTestAccount } from './database.test-helpers';
 import { createForward, getForward, listForwards, type SshForwardInput } from './forwards';
 import { createHost, deleteHost, getHost, listHosts, type SshHostInput, updateHost } from './hosts';
 import { createKey, deleteKey, getKey, listKeys, type SshKeyInput, updateKey } from './keys';
 import { findKnownHosts, listKnownHosts, removeKnownHost, trustHostKey } from './known-hosts';
-import { createSnippet, getSnippet, listSnippets } from './snippets';
+import { createSnippet, getSnippet, listSnippets, updateSnippet } from './snippets';
 
 const ids = vi.hoisted(() => {
   let next = 0;
@@ -245,6 +245,81 @@ describe('snippets', () => {
     expect(listSnippets(db).map(row => row.label)).toEqual(['alpha', 'bravo', 'zulu']);
     expect(saved.appendNewline).toBe(true);
     expect(getSnippet(db, saved.id)).toEqual(saved);
+  });
+});
+
+describe('account isolation', () => {
+  const hostKey = { hostPattern: 'web.example.com', keyAlgorithm: 'ssh-ed25519' };
+  const trustKey = (target: SshDatabase, publicKeyBase64: string) =>
+    trustHostKey(target, {
+      ...hostKey,
+      publicKeyBase64,
+      fingerprintSha256: `SHA256:${publicKeyBase64}`,
+    });
+
+  it('keeps keys, hosts, known hosts, snippets and forwards inside their account', () => {
+    const accountB = withSshTestAccount(db, 'account-b');
+    const storedKey = key('secret');
+    const storedHost = host('web', { keyId: storedKey.id, authMethod: 'key' });
+    trustKey(db, 'AAAA');
+    createSnippet(db, { label: 'local', command: 'pwd', hostId: storedHost.id });
+    createForward(db, {
+      hostId: storedHost.id,
+      direction: 'local',
+      bindPort: 8080,
+      destinationHost: 'localhost',
+      destinationPort: 80,
+    });
+
+    expect(listKeys(accountB)).toEqual([]);
+    expect(getKey(accountB, storedKey.id)).toBeNull();
+    expect(getHost(accountB, storedHost.id)).toBeNull();
+    expect([listHosts(accountB), listKnownHosts(accountB)]).toEqual([[], []]);
+    expect([listSnippets(accountB), listForwards(accountB)]).toEqual([[], []]);
+
+    // A second account may trust the same host key and cannot mutate another's rows.
+    trustKey(accountB, 'BBBB');
+    deleteKey(accountB, storedKey.id);
+    deleteHost(accountB, storedHost.id);
+    updateKey(accountB, storedKey.id, { label: 'hijacked' });
+    removeKnownHost(accountB, findKnownHosts(db, 'web.example.com')[0]?.id ?? '');
+
+    expect(listKeys(db).map(row => row.label)).toEqual(['secret']);
+    expect(getKey(db, storedKey.id)?.label).toBe('secret');
+    expect(listHosts(db).map(row => row.label)).toEqual(['web']);
+    expect(listKnownHosts(db)).toHaveLength(1);
+    expect(listSnippets(db)).toHaveLength(1);
+    expect(listForwards(db)).toHaveLength(1);
+  });
+
+  it('rejects cross-account key, jump host and host references on writes', () => {
+    const accountB = withSshTestAccount(db, 'account-b');
+    const keyA = key('key-a');
+    const hostA = host('host-a');
+    const snippetA = createSnippet(db, { label: 'a', command: 'a', hostId: hostA.id });
+    const forward = {
+      hostId: hostA.id,
+      direction: 'local' as const,
+      bindPort: 8080,
+      destinationHost: 'localhost',
+      destinationPort: 80,
+    };
+    const reject = (run: () => unknown) => {
+      expect(run).toThrow();
+    };
+
+    reject(() => createHost(accountB, hostInput('k', { keyId: keyA.id, authMethod: 'key' })));
+    reject(() => createHost(accountB, hostInput('j', { jumpHostId: hostA.id })));
+    reject(() => createSnippet(accountB, { label: 'b', command: 'b', hostId: hostA.id }));
+    reject(() => createForward(accountB, forward));
+
+    const hostB = createHost(accountB, hostInput('host-b'));
+    reject(() => updateHost(accountB, hostB.id, { keyId: keyA.id }));
+    reject(() => updateHost(accountB, hostB.id, { jumpHostId: hostA.id }));
+    reject(() => updateSnippet(accountB, snippetA.id, { hostId: hostA.id }));
+    expect(listHosts(accountB).map(row => row.label)).toEqual(['host-b']);
+    expect(listSnippets(accountB)).toEqual([]);
+    expect(listForwards(accountB)).toEqual([]);
   });
 });
 

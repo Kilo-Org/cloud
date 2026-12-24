@@ -66,6 +66,7 @@ export const SSH_FORWARD_DIRECTIONS = ['local', 'remote'] as const;
  */
 export const sshKeys = sqliteTable('ssh_keys', {
   id: text('id').primaryKey(),
+  accountUserId: text('account_user_id').notNull().default(''),
   label: text('label').notNull(),
   algorithm: text('algorithm', { enum: SSH_KEY_ALGORITHMS }).notNull(),
   source: text('source', { enum: SSH_KEY_SOURCES }).notNull(),
@@ -81,6 +82,7 @@ export const sshHosts = sqliteTable(
   'ssh_hosts',
   {
     id: text('id').primaryKey(),
+    accountUserId: text('account_user_id').notNull().default(''),
     label: text('label').notNull(),
     hostname: text('hostname').notNull(),
     port: integer('port').notNull().default(22),
@@ -109,19 +111,27 @@ export const sshKnownHosts = sqliteTable(
   'ssh_known_hosts',
   {
     id: text('id').primaryKey(),
+    accountUserId: text('account_user_id').notNull().default(''),
     hostPattern: text('host_pattern').notNull(),
     keyAlgorithm: text('key_algorithm').notNull(),
     publicKeyBase64: text('public_key_base64').notNull(),
     fingerprintSha256: text('fingerprint_sha256').notNull(),
     addedAt: integer('added_at').notNull(),
   },
-  table => [uniqueIndex('ssh_known_hosts_host_key').on(table.hostPattern, table.keyAlgorithm)]
+  table => [
+    uniqueIndex('ssh_known_hosts_host_key').on(
+      table.accountUserId,
+      table.hostPattern,
+      table.keyAlgorithm
+    ),
+  ]
 );
 
 export const sshSnippets = sqliteTable(
   'ssh_snippets',
   {
     id: text('id').primaryKey(),
+    accountUserId: text('account_user_id').notNull().default(''),
     label: text('label').notNull(),
     command: text('command').notNull(),
     appendNewline: integer('append_newline', { mode: 'boolean' }).notNull().default(true),
@@ -137,6 +147,7 @@ export const sshForwards = sqliteTable(
   'ssh_forwards',
   {
     id: text('id').primaryKey(),
+    accountUserId: text('account_user_id').notNull().default(''),
     hostId: text('host_id')
       .notNull()
       .references(() => sshHosts.id, { onDelete: 'cascade' }),

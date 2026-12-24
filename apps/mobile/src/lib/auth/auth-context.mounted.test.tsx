@@ -45,6 +45,15 @@ const hoisted = vi.hoisted(() => {
     }),
     clearSshSessions: vi.fn(() => Promise.resolve(undefined)),
     setActiveSshAccountUserId: vi.fn(),
+    getActiveSshAccountUserId: vi.fn<() => string | null>(() => null),
+    adoptPersistedLegacySshRows: vi.fn<(userId: string) => Promise<void>>(() =>
+      Promise.resolve(undefined)
+    ),
+    clearPersistedLegacySshRows: vi.fn(() => Promise.resolve(undefined)),
+    clearPersistedSshStoreForSignOut: vi.fn<(userId: string | null | undefined) => Promise<void>>(
+      () => Promise.resolve(undefined)
+    ),
+    clearPersistedSshStoreOnSignedOutLaunch: vi.fn(() => Promise.resolve(undefined)),
     flushLastPostHogEvent: vi.fn(() => Promise.resolve(undefined)),
     takeLaunchUrl: vi.fn<() => string | null>(),
     protectedData: {
@@ -191,6 +200,13 @@ vi.mock('@/lib/ssh/session/teardown', () => ({
 }));
 vi.mock('@/lib/ssh/session/owner', () => ({
   setActiveSshAccountUserId: hoisted.setActiveSshAccountUserId,
+  getActiveSshAccountUserId: hoisted.getActiveSshAccountUserId,
+}));
+vi.mock('@/lib/ssh/sign-out', () => ({
+  adoptPersistedLegacySshRows: hoisted.adoptPersistedLegacySshRows,
+  clearPersistedLegacySshRows: hoisted.clearPersistedLegacySshRows,
+  clearPersistedSshStoreForSignOut: hoisted.clearPersistedSshStoreForSignOut,
+  clearPersistedSshStoreOnSignedOutLaunch: hoisted.clearPersistedSshStoreOnSignedOutLaunch,
 }));
 vi.mock('@/lib/telemetry/controller', () => ({ clearTelemetryDecision: vi.fn() }));
 vi.mock('@/lib/sentry-context', () => ({ clearSentryUser: vi.fn() }));
@@ -657,5 +673,55 @@ describe('AuthProvider account boundary', () => {
   it('blanks the glanceable surface again when the app starts signed out', async () => {
     await mount();
     expect(hoisted.writeSignedOutSnapshotAndEnd).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('AuthProvider SSH persistence boundaries', () => {
+  it('adopts legacy SSH rows to the restored account', async () => {
+    hoisted.restoreMobileGrant.mockResolvedValueOnce(session);
+
+    await mount();
+
+    expect(hoisted.adoptPersistedLegacySshRows).toHaveBeenCalledWith(session.subject.userId);
+  });
+
+  it('wipes leftover SSH rows on a signed-out launch', async () => {
+    await mount();
+
+    expect(hoisted.clearPersistedSshStoreOnSignedOutLaunch).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears legacy SSH rows before publishing a directly switched account', async () => {
+    const auth = await mount();
+    hoisted.clearPersistedLegacySshRows.mockClear();
+
+    await act(async () => {
+      await auth.signInWithUtsSession(session, new AbortController().signal);
+    });
+
+    expect(hoisted.clearPersistedLegacySshRows).toHaveBeenCalledTimes(1);
+    expect(hoisted.clearPersistedLegacySshRows.mock.invocationCallOrder[0]).toBeLessThan(
+      hoisted.publishMobileGrant.mock.invocationCallOrder[0] ?? 0
+    );
+  });
+
+  it('wipes the leaving account SSH rows after live session teardown completes', async () => {
+    const auth = await mount();
+    hoisted.getActiveSshAccountUserId.mockReturnValueOnce('user-leaving');
+    const teardown = Promise.withResolvers<undefined>();
+    hoisted.clearSshSessions.mockReturnValueOnce(teardown.promise);
+    hoisted.clearPersistedSshStoreForSignOut.mockClear();
+
+    const signingOut = auth.signOut();
+    await vi.waitFor(() => {
+      expect(hoisted.clearSshSessions).toHaveBeenCalledTimes(1);
+    });
+    expect(hoisted.clearPersistedSshStoreForSignOut).not.toHaveBeenCalled();
+
+    await act(async () => {
+      teardown.resolve(undefined);
+      await signingOut;
+    });
+    expect(hoisted.clearPersistedSshStoreForSignOut).toHaveBeenCalledWith('user-leaving');
   });
 });

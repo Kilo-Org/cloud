@@ -55,7 +55,8 @@ export type SshKeyPatch = z.input<typeof keyPatchSchema>;
 export function listKeys(db: SshDatabase): SshKey[] {
   return readRows({
     db,
-    source: `select ${COLUMNS} from ssh_keys order by label`,
+    source: `select ${COLUMNS} from ssh_keys where account_user_id = ? order by label`,
+    params: [db.accountUserId],
     schema: keyRowSchema,
   });
 }
@@ -63,8 +64,8 @@ export function listKeys(db: SshDatabase): SshKey[] {
 export function getKey(db: SshDatabase, id: string): SshKey | null {
   return readRow({
     db,
-    source: `select ${COLUMNS} from ssh_keys where id = ?`,
-    params: [id],
+    source: `select ${COLUMNS} from ssh_keys where id = ? and account_user_id = ?`,
+    params: [id, db.accountUserId],
     schema: keyRowSchema,
   });
 }
@@ -73,11 +74,12 @@ export function createKey(db: SshDatabase, input: SshKeyInput, at: number = Date
   const key = keyInputSchema.parse(input);
   const id = newId();
   db.runSync(
-    `insert into ssh_keys (id, label, algorithm, source, private_key_openssh,
+    `insert into ssh_keys (id, account_user_id, label, algorithm, source, private_key_openssh,
        public_key_openssh, fingerprint_sha256, passphrase, created_at)
-     values (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       id,
+      db.accountUserId,
       key.label,
       key.algorithm,
       key.source,
@@ -115,5 +117,5 @@ export function updateKey(db: SshDatabase, id: string, patch: SshKeyPatch): SshK
 }
 
 export function deleteKey(db: SshDatabase, id: string): void {
-  db.runSync('delete from ssh_keys where id = ?', [id]);
+  db.runSync('delete from ssh_keys where id = ? and account_user_id = ?', [id, db.accountUserId]);
 }

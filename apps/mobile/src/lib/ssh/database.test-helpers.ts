@@ -5,7 +5,14 @@ import { z } from 'zod';
 
 import migrations from '../../../drizzle/migrations';
 import { enableForeignKeys } from '../persist/foreign-keys';
-import { type SqlValue, type SshDatabase } from './database';
+import {
+  requireAccountUserId,
+  type SqlValue,
+  type SshDatabase,
+  type SshSqlExecutor,
+} from './database';
+
+const DEFAULT_ACCOUNT_USER_ID = 'test-account';
 
 /**
  * The ssh tables on a fresh in-memory database, built from the migrations the
@@ -13,7 +20,7 @@ import { type SqlValue, type SshDatabase } from './database';
  * hands to the migrator, so a migration that moves breaks the suites that use
  * this helper rather than passing against a copy.
  */
-export function createSshTestDatabase(): SshDatabase {
+export function createSshTestRawDatabase(): SshSqlExecutor {
   const migrationBundle = z
     .object({
       journal: z.object({ entries: z.array(z.object({ idx: z.number().int(), tag: z.string() })) }),
@@ -55,5 +62,22 @@ export function createSshTestDatabase(): SshDatabase {
         throw error;
       }
     },
+  };
+}
+
+export function createSshTestDatabase(
+  accountUserId: string = DEFAULT_ACCOUNT_USER_ID
+): SshDatabase {
+  return {
+    ...createSshTestRawDatabase(),
+    accountUserId: requireAccountUserId(accountUserId),
+  };
+}
+
+/** A handle over the same database, bound to another account. */
+export function withSshTestAccount(db: SshSqlExecutor, accountUserId: string): SshDatabase {
+  return {
+    ...db,
+    accountUserId: requireAccountUserId(accountUserId),
   };
 }

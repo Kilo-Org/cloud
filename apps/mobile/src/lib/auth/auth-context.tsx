@@ -74,8 +74,14 @@ import { clearToolSummaryTranslationsForSignOut } from '@/lib/persist/tool-summa
 import { clearToolSummaryTranslationMemoryForSignOut } from '@/lib/tool-summary-translation/tool-summary-translation-runtime';
 import { clearToolSummaryTranslationPreference } from '@/lib/tool-summary-translation/tool-summary-translation-preference';
 import { clearSessionAttentionForSignOut } from '@/lib/session-attention';
-import { setActiveSshAccountUserId } from '@/lib/ssh/session/owner';
+import { getActiveSshAccountUserId, setActiveSshAccountUserId } from '@/lib/ssh/session/owner';
 import { clearSshSessions } from '@/lib/ssh/session/teardown';
+import {
+  adoptPersistedLegacySshRows,
+  clearPersistedLegacySshRows,
+  clearPersistedSshStoreForSignOut,
+  clearPersistedSshStoreOnSignedOutLaunch,
+} from '@/lib/ssh/sign-out';
 import {
   ACTIVE_USER_ID_KEY,
   ATTEST_KEY_ID_KEY,
@@ -288,6 +294,21 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           }
         })();
       }
+      if (session) {
+        // A pre-upgrade install keeps its SSH rows under the empty account id;
+        // adopt them to the account being restored before any screen reads them.
+        await adoptPersistedLegacySshRows(session.subject.userId).catch(() => undefined);
+      } else {
+        // A sign-out interrupted by process death, or a signed-out upgrade, must
+        // not leave credentials readable on disk.
+        void (async () => {
+          try {
+            await clearPersistedSshStoreOnSignedOutLaunch();
+          } catch {
+            // Best-effort cleanup: a failed wipe leaves no account and retries next launch.
+          }
+        })();
+      }
       setCurrentDeepLinkUserId(session?.subject.userId ?? null);
       setActiveSshAccountUserId(session?.subject.userId ?? null);
       setUtsUserId(session?.subject.userId);
@@ -358,7 +379,11 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           bumpAuthEpoch();
           await deleteAccountMetadata(ACTIVE_USER_ID_KEY);
           await deleteAccountBoundMetadata();
-          await Promise.allSettled([releaseChatsForAccountSwitch(), clearSshSessions()]);
+          await Promise.allSettled([
+            releaseChatsForAccountSwitch(),
+            clearSshSessions(),
+            clearPersistedLegacySshRows(),
+          ]);
           // A Quick Action tapped while the app was signed out parks its launch
           // URL natively. The clear below drops that slot, so it is read first.
           // It waits here until a sign-in succeeds, so a failed one does not lose it.
@@ -484,8 +509,17 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         }
         let sshTeardown: Promise<void> = Promise.resolve();
         try {
+          const leavingSshUserId = getActiveSshAccountUserId();
           setActiveSshAccountUserId(null);
-          sshTeardown = clearSshSessions();
+          sshTeardown = (async () => {
+            try {
+              await clearSshSessions();
+            } finally {
+              // Live sessions are gone first; then wipe the leaving account's
+              // persisted SSH rows (and any legacy unscoped rows) on disk.
+              await clearPersistedSshStoreForSignOut(leavingSshUserId);
+            }
+          })();
           reportAuthBranch({ cause });
           captureEvent(LOGOUT_EVENT);
           await flushLastPostHogEvent();

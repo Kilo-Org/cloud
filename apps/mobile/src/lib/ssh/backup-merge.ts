@@ -165,9 +165,10 @@ export function mergeSshBackup(db: SshDatabase, incoming: SshBackup): SshBackupP
           jumpHostId: requiredId(hostIds, host.jumpHostId),
         });
       }
-      db.runSync('update ssh_hosts set updated_at = ? where id = ?', [
+      db.runSync('update ssh_hosts set updated_at = ? where id = ? and account_user_id = ?', [
         host.updatedAt,
         requiredId(hostIds, host.id),
+        db.accountUserId,
       ]);
     }
     for (const host of plan.additions.knownHosts) {
@@ -182,9 +183,10 @@ export function mergeSshBackup(db: SshDatabase, incoming: SshBackup): SshBackupP
         },
         snippet.createdAt
       );
-      db.runSync('update ssh_snippets set updated_at = ? where id = ?', [
+      db.runSync('update ssh_snippets set updated_at = ? where id = ? and account_user_id = ?', [
         snippet.updatedAt,
         created.id,
+        db.accountUserId,
       ]);
     }
     for (const forward of plan.additions.forwards) {

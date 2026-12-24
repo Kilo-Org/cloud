@@ -2,6 +2,8 @@ import { useMutation, useQuery, type UseQueryResult } from '@tanstack/react-quer
 import { useSyncExternalStore } from 'react';
 import { toast } from 'sonner-native';
 
+import { useAuth } from '@/lib/auth/auth-context';
+
 import {
   createForward,
   deleteForward,
@@ -32,21 +34,25 @@ export function useForwardStatuses(sessionId: string): ReadonlyMap<string, Forwa
 export type SshForwardsQuery = UseQueryResult<SshForward[]>;
 
 export function useSshForwards(hostId: string | null): SshForwardsQuery {
+  const { utsUserId, isSigningOut } = useAuth();
+  const userId = utsUserId ?? null;
   return useQuery({
-    queryKey: [...SSH_KEY, 'forwards', hostId],
+    queryKey: [...SSH_KEY, 'forwards', userId, hostId],
     networkMode: 'always',
-    enabled: hostId !== null,
-    queryFn: async () => (hostId === null ? [] : listForwardsForHost(await sshDatabase(), hostId)),
+    enabled: hostId !== null && userId !== null && !isSigningOut,
+    queryFn: async () =>
+      hostId === null ? [] : listForwardsForHost(await sshDatabase(userId), hostId),
   });
 }
 
 type SaveForwardInput = Readonly<{ id: string | null; forward: SshForwardInput }>;
 
 export function useSshForwardMutations() {
+  const { utsUserId } = useAuth();
   const invalidate = useSshInvalidation();
   const save = useMutation({
     mutationFn: async (input: SaveForwardInput): Promise<SshForward> => {
-      const db = await sshDatabase();
+      const db = await sshDatabase(utsUserId);
       return input.id === null
         ? createForward(db, input.forward)
         : updateForward(db, input.id, input.forward);
@@ -62,7 +68,7 @@ export function useSshForwardMutations() {
   });
   const remove = useMutation({
     mutationFn: async (id: string) => {
-      const db = await sshDatabase();
+      const db = await sshDatabase(utsUserId);
       await stopForwardEverywhere(id);
       deleteForward(db, id);
     },

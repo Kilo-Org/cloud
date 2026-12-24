@@ -86,6 +86,8 @@ const mockButtons: Array<{
 }> = [];
 let mockInstallationData: unknown;
 let mockPendingCheck: unknown;
+let mockInstallationIsLoading = false;
+const mockIdentityCardProps: Array<{ isInstalled?: boolean }> = [];
 const mockModelSelectorCalls: Array<{ organizationId?: string; enabled?: boolean }> = [];
 const mockQueryEnabledCalls: Array<{ name?: string; enabled?: boolean }> = [];
 
@@ -125,7 +127,11 @@ jest.mock('@tanstack/react-query', () => ({
         : options?.__queryName === 'checkUserPendingInstallation'
           ? mockPendingCheck
           : undefined;
-    return { data, isLoading: false, refetch: jest.fn() };
+    return {
+      data,
+      isLoading: options?.__queryName === 'getInstallation' ? mockInstallationIsLoading : false,
+      refetch: jest.fn(),
+    };
   },
   useMutation: () => ({ mutateAsync: mockMint, isPending: false }),
   useQueryClient: () => ({ invalidateQueries: jest.fn() }),
@@ -142,7 +148,12 @@ jest.mock('./DevAddGitHubInstallationCard', () => ({ DevAddGitHubInstallationCar
 jest.mock('./OrganizationGitHubInstallations', () => ({
   OrganizationGitHubInstallations: () => null,
 }));
-jest.mock('./GitHubIdentityCard', () => ({ GitHubIdentityCard: () => null }));
+jest.mock('./GitHubIdentityCard', () => ({
+  GitHubIdentityCard: (props: { isInstalled?: boolean }) => {
+    mockIdentityCardProps.push(props);
+    return React.createElement('div', { 'data-github-identity-card': 'true' });
+  },
+}));
 jest.mock('@/components/shared/ModelCombobox', () => ({ ModelCombobox: () => null }));
 jest.mock('@/components/ui/button', () => ({
   Button: (props: Record<string, unknown> & { children?: React.ReactNode }) => {
@@ -387,6 +398,49 @@ describe('GitHubIntegrationDetails query gating', () => {
 
     renderGated({ fromApp: true, error: 'installation_failed' });
     expect(mockQueryEnabled('checkUserPendingInstallation')).toBe(false);
+  });
+});
+
+describe('GitHubIntegrationDetails loading state', () => {
+  beforeEach(() => {
+    mockInstallationData = undefined;
+    mockPendingCheck = undefined;
+    mockInstallationIsLoading = true;
+    mockIdentityCardProps.length = 0;
+  });
+
+  afterEach(() => {
+    mockInstallationIsLoading = false;
+  });
+
+  test('mounts GitHubIdentityCard beside the installation skeleton while loading personally', () => {
+    const html = renderGated({});
+    expect(html).toContain('data-github-identity-card="true"');
+    expect(html).toContain('animate-pulse');
+    expect(html).not.toContain('Installation Pending Admin Approval');
+    expect(mockIdentityCardProps).toEqual([{ isInstalled: undefined }]);
+  });
+
+  test('keeps GitHubIdentityCard unmounted while loading in the app shell', () => {
+    const html = renderGated({ appReturnPath: '/cloud/sessions' });
+    expect(html).toContain('animate-pulse');
+    expect(html).not.toContain('data-github-identity-card');
+    expect(mockIdentityCardProps).toHaveLength(0);
+  });
+
+  test('keeps GitHubIdentityCard unmounted while loading an organization installation', () => {
+    const html = renderGated({ organizationId: 'organization-id' });
+    expect(html).not.toContain('data-github-identity-card');
+    expect(mockIdentityCardProps).toHaveLength(0);
+  });
+
+  test('keeps GitHubIdentityCard unmounted on mismatch and fromApp outcome landings', () => {
+    mockInstallationIsLoading = false;
+    const mismatch = renderGated({ error: 'install_state_user_mismatch' });
+    expect(mismatch).not.toContain('data-github-identity-card');
+    const fromApp = renderGated({ fromApp: true, error: 'installation_failed' });
+    expect(fromApp).not.toContain('data-github-identity-card');
+    expect(mockIdentityCardProps).toHaveLength(0);
   });
 });
 

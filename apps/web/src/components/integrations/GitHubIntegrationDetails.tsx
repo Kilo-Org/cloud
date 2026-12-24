@@ -607,13 +607,16 @@ function GitHubIntegrationDetailsContent({
   };
 
   if (isLoading && !hasAppOutcome) {
-    return appReturnPath ? (
-      <div className="animate-pulse space-y-4 rounded-xl border border-border bg-surface-background p-6">
-        <div className="h-5 w-40 rounded bg-surface-hover" />
-        <div className="h-16 rounded-lg bg-surface-raised" />
-        <div className="h-10 rounded-md bg-surface-hover" />
-      </div>
-    ) : (
+    if (appReturnPath) {
+      return (
+        <div className="animate-pulse space-y-4 rounded-xl border border-border bg-surface-background p-6">
+          <div className="h-5 w-40 rounded bg-surface-hover" />
+          <div className="h-16 rounded-lg bg-surface-raised" />
+          <div className="h-10 rounded-md bg-surface-hover" />
+        </div>
+      );
+    }
+    const loadingCard = (
       <Card>
         <CardContent className="pt-6">
           <div className="animate-pulse space-y-4">
@@ -622,6 +625,13 @@ function GitHubIntegrationDetailsContent({
           </div>
         </CardContent>
       </Card>
+    );
+    if (organizationId) return loadingCard;
+    return (
+      <div className="space-y-6">
+        {loadingCard}
+        <GitHubIdentityCard />
+      </div>
     );
   }
 

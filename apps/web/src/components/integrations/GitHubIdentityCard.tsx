@@ -265,7 +265,7 @@ function CommitSigningKeyCard({
   );
 }
 
-export function GitHubIdentityCard({ isInstalled }: { isInstalled: boolean }) {
+export function GitHubIdentityCard({ isInstalled }: { isInstalled?: boolean }) {
   const trpc = useTRPC();
   const client = useRawTRPCClient();
   const queryClient = useQueryClient();
@@ -492,7 +492,7 @@ export function GitHubIdentityCard({ isInstalled }: { isInstalled: boolean }) {
             {error}
           </p>
         )}
-        {identity?.connected && (
+        {identity?.connected && isInstalled !== undefined && (
           <p className="text-muted-foreground text-sm">
             {isInstalled
               ? 'Eligible sessions can use this identity.'

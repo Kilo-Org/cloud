@@ -95,6 +95,11 @@ export function WebhookRequestLogs({
     ...(queryFn ? { queryFn } : {}),
     refetchOnMount: 'always',
     refetchInterval: query => {
+      // The worker's processStatus can turn terminal (success/failed) before
+      // final transcript and log entries finish flushing to session storage,
+      // so keep polling for a bounded window after observing an active status
+      // for this request. Already-terminal runs never arm the window, and
+      // switching requests never carries it over.
       if (isAccessError(query.state.error)) return false;
       const status = query.state.data?.processStatus;
       const key = `${triggerId}:${requestId}`;

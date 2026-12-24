@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
-import { type MarkdownRun, splitMarkdownFences } from './markdown-fences';
+import {
+  type MarkdownFencesSnapshot,
+  type MarkdownRun,
+  splitMarkdownFences,
+  splitMarkdownFencesIncremental,
+} from './markdown-fences';
+import { countMarkdownWork } from './markdown-work-counter.test-helpers';
 
 function textRuns(runs: readonly MarkdownRun[]): string[] {
   return runs.flatMap(run => (run.type === 'text' ? [run.raw] : []));
@@ -126,5 +132,71 @@ describe('splitMarkdownFences', () => {
       '\n| a | b |\n| - | - |\n\n',
       'Tail',
     ]);
+  });
+});
+
+describe('splitMarkdownFencesIncremental', () => {
+  const CORPUS = [
+    'Before\n\n```ts\nconst a = 1;\n```\n\nAfter\n',
+    '```\n\n\nbody\n```\n',
+    '```\ncode\n```x\nstill code\n````\n',
+    '~~~js\r\nconst a = 1;\r\n~~~\r\nafter\r\n',
+    '````\ninner ```\n````\n',
+    '```mermaid\ngraph TD;\nA-->B;\n```',
+    'Text\n\n  ```ts\n  indented\n  ```\n',
+    '`inline` and\n```\nunclosed',
+  ].join('');
+
+  it('matches the whole-value split for every prefix of the streaming corpus', () => {
+    let previous: MarkdownFencesSnapshot | undefined = undefined;
+    for (let index = 1; index <= CORPUS.length; index += 1) {
+      const value = CORPUS.slice(0, index);
+      const incremental = splitMarkdownFencesIncremental(value, previous);
+      previous = incremental.snapshot;
+      expect(incremental.runs, `prefix ${index} (${JSON.stringify(value.slice(-16))})`).toEqual(
+        splitMarkdownFences(value)
+      );
+    }
+  });
+
+  it('handles a closing fence that becomes non-closing on the next append', () => {
+    const closing = '```\nx\n```';
+    const first = splitMarkdownFencesIncremental(closing);
+    expect(first.runs).toEqual(splitMarkdownFences(closing));
+    expect(first.runs).toEqual([{ type: 'code', code: 'x', language: null, closed: true }]);
+
+    const extended = splitMarkdownFencesIncremental(`${closing}x`, first.snapshot);
+    expect(extended.runs).toEqual(splitMarkdownFences(`${closing}x`));
+    expect(extended.runs).toEqual([
+      { type: 'code', code: 'x\n```x', language: null, closed: false },
+    ]);
+  });
+
+  it('restarts from scratch on a non-append replacement', () => {
+    const first = splitMarkdownFencesIncremental('```a\nx\n```');
+    const replaced = splitMarkdownFencesIncremental('text\n```b\ny\n```\n', first.snapshot);
+    expect(replaced.runs).toEqual(splitMarkdownFences('text\n```b\ny\n```\n'));
+  });
+
+  it('scans only the appended suffix across a streaming fence', () => {
+    const stream = (steps: number): { work: number; characters: number } => {
+      let value = '```ts\n';
+      let previous: MarkdownFencesSnapshot | undefined = undefined;
+      const measured = countMarkdownWork(() => {
+        for (let index = 0; index < steps; index += 1) {
+          value += `const value${index} = ${index};\n`;
+          previous = splitMarkdownFencesIncremental(value, previous).snapshot;
+        }
+      });
+      expect(previous).toBeDefined();
+      return {
+        work: measured.readUnits + measured.copiedUnits,
+        characters: value.length,
+      };
+    };
+
+    const small = stream(100);
+    const large = stream(400);
+    expect(large.work).toBeLessThan(small.work * 6 + large.characters * 4);
   });
 });

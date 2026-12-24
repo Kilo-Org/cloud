@@ -14,9 +14,6 @@ type MarkdownTextRun = { type: 'text'; raw: string };
 
 export type MarkdownRun = MarkdownCodeRun | MarkdownTextRun;
 
-/** A source line, and the offset just past its newline (or the end of the run). */
-type MarkdownLine = { text: string; next: number };
-
 type OpeningFence = { fenceChar: string; fenceLength: number; info: string };
 
 /** Three or more backticks or tildes at column 0, then the info string. */
@@ -52,6 +49,143 @@ function languageOf(info: string): string | null {
   return token.length === 0 ? null : token;
 }
 
+/** The scanner state committed through the last newline of a previous value. */
+export type FenceOpenState = {
+  fenceChar: string;
+  fenceLength: number;
+  language: string | null;
+  code: string;
+  hasLines: boolean;
+};
+
+export type FenceScannerState = {
+  runs: MarkdownRun[];
+  text: string;
+  openFence: FenceOpenState | null;
+};
+
+/**
+ * The prefix state `splitMarkdownFencesIncremental` reuses on a streaming
+ * append. `stableLength` is the offset just past the last newline in `raw`:
+ * everything before it is final, while the partial last line is rescanned
+ * because an append can still change it (for example `` ``` `` becoming the
+ * non-closing `` ```x ``).
+ */
+export type MarkdownFencesSnapshot = {
+  raw: string;
+  stableLength: number;
+  state: FenceScannerState;
+};
+
+/** A streaming fence split plus the snapshot the next append reuses. */
+export type MarkdownFencesIncrementalResult = MarkdownRun[] & {
+  readonly runs: MarkdownRun[];
+  readonly snapshot: MarkdownFencesSnapshot;
+};
+
+function emptyScannerState(): FenceScannerState {
+  return { runs: [], text: '', openFence: null };
+}
+
+function cloneScannerState(state: FenceScannerState): FenceScannerState {
+  return {
+    runs: [...state.runs],
+    text: state.text,
+    openFence: state.openFence === null ? null : { ...state.openFence },
+  };
+}
+
+function pushText(state: FenceScannerState): void {
+  if (state.text.length === 0) {
+    return;
+  }
+  state.runs.push({ type: 'text', raw: state.text });
+  state.text = '';
+}
+
+/** Processes one source line, with `lineText` already stripped of a trailing `\r`. */
+function applyLine(state: FenceScannerState, lineText: string, rawLine: string): void {
+  if (state.openFence !== null) {
+    const open = state.openFence;
+    if (closesFence(lineText, open.fenceChar, open.fenceLength)) {
+      state.runs.push({
+        type: 'code',
+        code: open.code,
+        language: open.language,
+        closed: true,
+      });
+      state.openFence = null;
+    } else {
+      open.code = open.hasLines ? `${open.code}\n${lineText}` : lineText;
+      open.hasLines = true;
+    }
+    return;
+  }
+
+  const opening = openingFence(lineText);
+  if (opening !== null) {
+    pushText(state);
+    state.openFence = {
+      fenceChar: opening.fenceChar,
+      fenceLength: opening.fenceLength,
+      language: languageOf(opening.info),
+      code: '',
+      hasLines: false,
+    };
+    return;
+  }
+
+  state.text += rawLine;
+}
+
+function scanFencesFrom(raw: string, initial: FenceScannerState, from: number) {
+  const state = cloneScannerState(initial);
+  let cursor = from;
+
+  while (cursor < raw.length) {
+    const newline = raw.indexOf('\n', cursor);
+    if (newline === -1) {
+      // The trailing partial line is still mutable: simulate it for the
+      // output without committing it to the snapshot.
+      const outputState = cloneScannerState(state);
+      const partial = raw.slice(cursor);
+      applyLine(outputState, partial.replace(/\r$/, ''), partial);
+      return { state, runs: finishRuns(outputState), stableLength: cursor };
+    }
+    const end = newline + 1;
+    const rawLine = raw.slice(cursor, end);
+    const lineText = rawLine.slice(0, -1).replace(/\r$/, '');
+    applyLine(state, lineText, rawLine);
+    cursor = end;
+  }
+
+  return { state, runs: finishRuns(state), stableLength: cursor };
+}
+
+function finishRuns(state: FenceScannerState): MarkdownRun[] {
+  const runs = [...state.runs];
+  if (state.openFence !== null) {
+    runs.push({
+      type: 'code',
+      code: state.openFence.code,
+      language: state.openFence.language,
+      closed: false,
+    });
+  } else if (state.text.length > 0) {
+    runs.push({ type: 'text', raw: state.text });
+  }
+  return runs;
+}
+
+function withSnapshot(
+  runs: MarkdownRun[],
+  snapshot: MarkdownFencesSnapshot
+): MarkdownFencesIncrementalResult {
+  Object.defineProperty(runs, 'runs', { value: runs, enumerable: false });
+  Object.defineProperty(runs, 'snapshot', { value: snapshot, enumerable: false });
+  return runs as MarkdownFencesIncrementalResult;
+}
+
 /**
  * Split a markdown run into its text runs and its top-level fenced code blocks.
  *
@@ -71,57 +205,33 @@ function languageOf(info: string): string | null {
  * arrives instead of flashing its source as a paragraph.
  */
 export function splitMarkdownFences(raw: string): MarkdownRun[] {
-  const runs: MarkdownRun[] = [];
-  let textStart = 0;
-  let cursor = 0;
+  return scanFencesFrom(raw, emptyScannerState(), 0).runs;
+}
 
-  const pushText = (end: number) => {
-    if (end > textStart) {
-      runs.push({ type: 'text', raw: raw.slice(textStart, end) });
-    }
+/**
+ * The streaming form of `splitMarkdownFences`: when `raw` extends the previous
+ * snapshot's value, only the text from the previous newline boundary is
+ * scanned, and the completed runs and open-fence state are reused. The output
+ * is byte-for-byte identical to `splitMarkdownFences(raw)`; a non-append
+ * replacement starts over from an empty state.
+ */
+export function splitMarkdownFencesIncremental(
+  raw: string,
+  previous?: MarkdownFencesSnapshot
+): MarkdownFencesIncrementalResult {
+  const canAppend =
+    previous !== undefined &&
+    raw.length >= previous.raw.length &&
+    raw.startsWith(previous.raw) &&
+    previous.stableLength <= previous.raw.length;
+
+  const initial = canAppend ? previous.state : emptyScannerState();
+  const from = canAppend ? previous.stableLength : 0;
+  const scanned = scanFencesFrom(raw, initial, from);
+  const snapshot: MarkdownFencesSnapshot = {
+    raw,
+    stableLength: scanned.stableLength,
+    state: scanned.state,
   };
-
-  const readLine = (): MarkdownLine => {
-    const newline = raw.indexOf('\n', cursor);
-    const end = newline === -1 ? raw.length : newline;
-    // A CRLF value keeps its `\r` on every line; drop it so a fence opens and
-    // closes on the same text the renderer would see, and so the code has none.
-    const text = raw.slice(cursor, end).replace(/\r$/, '');
-    const line = { text, next: newline === -1 ? raw.length : newline + 1 };
-    cursor = line.next;
-    return line;
-  };
-
-  while (cursor < raw.length) {
-    const lineStart = cursor;
-    const opening = openingFence(readLine().text);
-    if (opening) {
-      const codeLines: string[] = [];
-      let closed = false;
-      let afterFence = raw.length;
-      while (cursor < raw.length) {
-        const inner = readLine();
-        if (closesFence(inner.text, opening.fenceChar, opening.fenceLength)) {
-          closed = true;
-          afterFence = inner.next;
-          cursor = afterFence;
-          break;
-        }
-        codeLines.push(inner.text);
-      }
-
-      pushText(lineStart);
-      runs.push({
-        type: 'code',
-        code: codeLines.join('\n'),
-        language: languageOf(opening.info),
-        closed,
-      });
-      textStart = afterFence;
-      cursor = afterFence;
-    }
-  }
-
-  pushText(raw.length);
-  return runs;
+  return withSnapshot(scanned.runs, snapshot);
 }

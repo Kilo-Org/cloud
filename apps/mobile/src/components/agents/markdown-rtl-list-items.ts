@@ -46,6 +46,15 @@ const FENCE_CLOSE = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/;
  */
 const LIST_ITEM = /^([ \t]*(?:>[ \t]?)*)([-*+]|\d{1,9}[.)])([ \t]+)(\[[ xX]\][ \t]+)?/;
 
+/**
+ * Any line-start list marker in the document, used as the zero-allocation fast
+ * path: a document without one has nothing for the rewriter to change.
+ */
+const LIST_MARKER = /(?:^|\n)[ \t]*(?:>[ \t]?)*(?:[-*+]|\d{1,9}[.)])[ \t]/;
+
+/** The start of a line that could still become a list marker once extended. */
+const MARKER_PREFIX = /^[ \t]*(?:>[ \t]?)*(?:[-*+]|\d{1,9}(?:[.)])?)?$/;
+
 /** Four spaces or a tab after a blank line opens an indented code block. */
 const INDENTED_CODE = /^([ \t]{4}|[ \t]*\t)/;
 
@@ -105,6 +114,155 @@ function continuesItem(line: string): boolean {
 }
 
 /**
+ * The streaming line scanner's state. `prefix` holds every line before the
+ * last, each followed by a newline, and `last` is the last line so far (or
+ * `null` before any line). Keeping the last line separate means closing a
+ * pending isolate or appending a new line never copies the whole document.
+ */
+export type RtlScannerState = {
+  prefix: string;
+  last: string | null;
+  open: Fence | null;
+  indentedCode: boolean;
+  afterBlankLine: boolean;
+  pending: boolean;
+};
+
+/**
+ * The prefix state `rtlListItemsIncremental` reuses on a streaming append.
+ * `stableLength` is the offset just past the last newline in `raw`; the final
+ * partial line is rescanned so an append can still finish or change it.
+ */
+export type MarkdownRtlSnapshot = {
+  raw: string;
+  hasListMarker: boolean;
+  stableLength: number;
+  lineCandidate: string | null;
+  state: RtlScannerState | null;
+};
+
+export type MarkdownRtlIncrementalResult = {
+  markdown: string;
+  output: string;
+  snapshot: MarkdownRtlSnapshot;
+};
+
+function emptyRtlState(): RtlScannerState {
+  return {
+    prefix: '',
+    last: null,
+    open: null,
+    indentedCode: false,
+    afterBlankLine: true,
+    pending: false,
+  };
+}
+
+function cloneRtlState(state: RtlScannerState): RtlScannerState {
+  return {
+    prefix: state.prefix,
+    last: state.last,
+    open: state.open === null ? null : { mark: state.open.mark, length: state.open.length },
+    indentedCode: state.indentedCode,
+    afterBlankLine: state.afterBlankLine,
+    pending: state.pending,
+  };
+}
+
+function pushRtlLine(state: RtlScannerState, line: string): void {
+  if (state.last === null) {
+    state.last = line;
+    return;
+  }
+  state.prefix += `${state.last}\n`;
+  state.last = line;
+}
+
+function closeRtlIsolate(state: RtlScannerState): void {
+  if (!state.pending) {
+    return;
+  }
+  if (state.last !== null) {
+    state.last += POP_DIRECTIONAL_ISOLATE;
+  }
+  state.pending = false;
+}
+
+/** Adds one source line, mirroring the full-document scanner. */
+function emitRtlLine(state: RtlScannerState, line: string): void {
+  if (state.pending) {
+    if (continuesItem(line)) {
+      state.afterBlankLine = false;
+      state.pending = true;
+      pushRtlLine(state, line);
+      return;
+    }
+    closeRtlIsolate(state);
+  }
+  const content = line.replace(BLOCKQUOTE, '');
+  if (state.open !== null) {
+    const close = closingFence(state.open, content);
+    if (close !== null && close.length >= state.open.length) {
+      state.open = null;
+    }
+    state.afterBlankLine = false;
+    pushRtlLine(state, line);
+    return;
+  }
+  if (state.indentedCode) {
+    if (line.trim() === '' || INDENTED_CODE.test(line)) {
+      pushRtlLine(state, line);
+      return;
+    }
+    state.indentedCode = false;
+  }
+  const fence = FENCE_OPEN.exec(content)?.[1];
+  if (fence !== undefined) {
+    state.open = { mark: fence, length: fence.length };
+    state.afterBlankLine = false;
+    pushRtlLine(state, line);
+    return;
+  }
+  if (state.afterBlankLine && INDENTED_CODE.test(line)) {
+    state.indentedCode = true;
+    state.afterBlankLine = false;
+    pushRtlLine(state, line);
+    return;
+  }
+  state.afterBlankLine = line.trim() === '';
+  const rewritten = withStartEdge(line);
+  if (rewritten === null) {
+    pushRtlLine(state, line);
+    return;
+  }
+  state.pending = true;
+  pushRtlLine(state, rewritten);
+}
+
+function joinedRtlState(state: RtlScannerState): string {
+  return state.last === null ? '' : `${state.prefix}${state.last}`;
+}
+
+function scanRtlFrom(markdown: string, initial: RtlScannerState, from: number) {
+  const state = cloneRtlState(initial);
+  let cursor = from;
+
+  while (cursor <= markdown.length) {
+    const newline = markdown.indexOf('\n', cursor);
+    if (newline === -1) {
+      break;
+    }
+    emitRtlLine(state, markdown.slice(cursor, newline));
+    cursor = newline + 1;
+  }
+
+  const outputState = cloneRtlState(state);
+  emitRtlLine(outputState, markdown.slice(cursor));
+  closeRtlIsolate(outputState);
+  return { markdown: joinedRtlState(outputState), state, stableLength: cursor };
+}
+
+/**
  * The same markdown with the interface start edge named inside every list item
  * and the item's own text isolated so it keeps its own direction. The closer
  * sits at the end of the item's text, across its lazy continuation lines.
@@ -112,81 +270,132 @@ function continuesItem(line: string): boolean {
  * code, not a list.
  */
 export function rtlListItems(markdown: string): string {
-  const lines: string[] = [];
-  let open: Fence | null = null;
-  let indentedCode = false;
-  let afterBlankLine = true;
-  // The line whose isolate is still open; a closer lands at the end of it.
-  let pending: number | null = null;
-
-  const closeIsolate = (): void => {
-    if (pending === null) {
-      return;
-    }
-    const last = lines[pending];
-    if (last !== undefined) {
-      lines[pending] = `${last}${POP_DIRECTIONAL_ISOLATE}`;
-    }
-    pending = null;
-  };
-
-  /**
-   * Adds one source line: an item line opens an isolate, a continuation line
-   * keeps it open, and any other line closes it. Code lines pass through.
-   */
-  const emit = (line: string): void => {
-    if (pending !== null) {
-      if (continuesItem(line)) {
-        afterBlankLine = false;
-        pending = lines.length;
-        lines.push(line);
-        return;
-      }
-      closeIsolate();
-    }
-    const content = line.replace(BLOCKQUOTE, '');
-    if (open !== null) {
-      const close = closingFence(open, content);
-      if (close !== null && close.length >= open.length) {
-        open = null;
-      }
-      afterBlankLine = false;
-      lines.push(line);
-      return;
-    }
-    if (indentedCode) {
-      if (line.trim() === '' || INDENTED_CODE.test(line)) {
-        lines.push(line);
-        return;
-      }
-      indentedCode = false;
-    }
-    const fence = FENCE_OPEN.exec(content)?.[1];
-    if (fence !== undefined) {
-      open = { mark: fence, length: fence.length };
-      afterBlankLine = false;
-      lines.push(line);
-      return;
-    }
-    if (afterBlankLine && INDENTED_CODE.test(line)) {
-      indentedCode = true;
-      afterBlankLine = false;
-      lines.push(line);
-      return;
-    }
-    afterBlankLine = line.trim() === '';
-    const rewritten = withStartEdge(line);
-    if (rewritten === null) {
-      lines.push(line);
-      return;
-    }
-    pending = lines.length;
-    lines.push(rewritten);
-  };
-
-  for (const line of markdown.split('\n')) {
-    emit(line);
+  // A document without a list marker has nothing to rewrite; skipping the line
+  // split keeps the common prose case allocation-free.
+  if (!LIST_MARKER.test(markdown)) {
+    return markdown;
   }
-  closeIsolate();
-  return lines.join('\n');
+  return scanRtlFrom(markdown, emptyRtlState(), 0).markdown;
+}
+
+function lineCandidateFor(markdown: string): string | null {
+  const lineStart = markdown.lastIndexOf('\n') + 1;
+  const line = markdown.slice(lineStart);
+  return MARKER_PREFIX.test(line) ? line : null;
+}
+
+function noMarkerSnapshot(markdown: string): MarkdownRtlSnapshot {
+  return {
+    raw: markdown,
+    hasListMarker: false,
+    stableLength: markdown.length,
+    lineCandidate: lineCandidateFor(markdown),
+    state: null,
+  };
+}
+
+/**
+ * Whether the appended text contains a line-start list marker. A marker can
+ * also finish across the append boundary, so the previous trailing line
+ * candidate is carried into the first appended line.
+ */
+function appendedHasListMarker(candidate: string | null, appended: string) {
+  let current = candidate;
+  let found = false;
+  const parts = appended.split('\n');
+  for (const [index, part] of parts.entries()) {
+    const terminated = index < parts.length - 1;
+    if (current !== null) {
+      const line = `${current}${part}`;
+      if (LIST_MARKER.test(`\n${line}`)) {
+        found = true;
+        break;
+      }
+      current = MARKER_PREFIX.test(line) ? line : null;
+    }
+    if (terminated) {
+      // A complete line with no marker: the next line starts from scratch.
+      current = '';
+    }
+  }
+  return { found, trailing: found ? null : current };
+}
+
+/**
+ * The streaming form of `rtlListItems`. When `markdown` extends the previous
+ * snapshot's value, only lines from the previous newline boundary are scanned
+ * and the scanner state is reused; otherwise the value is parsed from scratch.
+ * Output is byte-for-byte identical to `rtlListItems(markdown)`.
+ */
+export function rtlListItemsIncremental(
+  markdown: string,
+  previous?: MarkdownRtlSnapshot
+): MarkdownRtlIncrementalResult {
+  const canAppend =
+    previous !== undefined &&
+    markdown.length >= previous.raw.length &&
+    markdown.startsWith(previous.raw);
+
+  if (canAppend && !previous.hasListMarker) {
+    const appended = markdown.slice(previous.raw.length);
+    const scanned = appendedHasListMarker(previous.lineCandidate, appended);
+    if (!scanned.found) {
+      return {
+        markdown,
+        output: markdown,
+        snapshot: {
+          raw: markdown,
+          hasListMarker: false,
+          stableLength: markdown.length,
+          lineCandidate: scanned.trailing,
+          state: null,
+        },
+      };
+    }
+    const parsed = scanRtlFrom(markdown, emptyRtlState(), 0);
+    return {
+      markdown: parsed.markdown,
+      output: parsed.markdown,
+      snapshot: {
+        raw: markdown,
+        hasListMarker: true,
+        stableLength: parsed.stableLength,
+        lineCandidate: null,
+        state: parsed.state,
+      },
+    };
+  }
+
+  if (canAppend && previous.hasListMarker && previous.state !== null) {
+    const parsed = scanRtlFrom(markdown, previous.state, previous.stableLength);
+    return {
+      markdown: parsed.markdown,
+      output: parsed.markdown,
+      snapshot: {
+        raw: markdown,
+        hasListMarker: true,
+        stableLength: parsed.stableLength,
+        lineCandidate: null,
+        state: parsed.state,
+      },
+    };
+  }
+
+  if (!LIST_MARKER.test(markdown)) {
+    const snapshot = noMarkerSnapshot(markdown);
+    return { markdown, output: markdown, snapshot };
+  }
+
+  const parsed = scanRtlFrom(markdown, emptyRtlState(), 0);
+  return {
+    markdown: parsed.markdown,
+    output: parsed.markdown,
+    snapshot: {
+      raw: markdown,
+      hasListMarker: true,
+      stableLength: parsed.stableLength,
+      lineCandidate: null,
+      state: parsed.state,
+    },
+  };
 }

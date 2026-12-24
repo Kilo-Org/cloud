@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { rtlListItems } from './markdown-rtl-list-items';
+import {
+  type MarkdownRtlSnapshot,
+  rtlListItems,
+  rtlListItemsIncremental,
+} from './markdown-rtl-list-items';
+import { countMarkdownWork } from './markdown-work-counter.test-helpers';
 
 // RIGHT-TO-LEFT MARK, FIRST-STRONG ISOLATE and POP DIRECTIONAL ISOLATE are
 // written out in every expectation, so the vectors state the exact bytes.
@@ -112,5 +117,77 @@ describe('rtlListItems', () => {
   it('returns markdown without a list unchanged', () => {
     const value = 'A reply with no list.\n\n> quoted\n';
     expect(rtlListItems(value)).toBe(value);
+  });
+});
+
+describe('rtlListItemsIncremental', () => {
+  const CORPUS = [
+    '- item\n  lazy continuation\n\nparagraph\n',
+    'Example:\n\n    - indented\n\n- real\n',
+    '```md\n- inside fence\n```\n- after\n',
+    '> - quoted\n> - second\n',
+    '1. first\n2) second\n',
+    '- [ ] task\n- [x] done\n',
+    '- \n-\n',
+    '---\n- item\n',
+  ].join('');
+
+  it('scans only the appended line and keeps cumulative work linear across appends', () => {
+    const stream = (steps: number) => {
+      let value = '';
+      let previous: MarkdownRtlSnapshot | undefined = undefined;
+      const measured = countMarkdownWork(() => {
+        for (let index = 0; index < steps; index += 1) {
+          value += `- item ${index} with several words\n`;
+          previous = rtlListItemsIncremental(value, previous).snapshot;
+        }
+      });
+      expect(previous).toBeDefined();
+      return { work: measured.readUnits + measured.copiedUnits, characters: value.length };
+    };
+
+    const small = stream(100);
+    const large = stream(400);
+    expect(large.work).toBeLessThan(small.work * 6 + large.characters * 4);
+  });
+
+  it('keeps prose without list markers unchanged with linear appended work', () => {
+    const stream = (steps: number) => {
+      let value = 'Intro\n\n';
+      let previous: MarkdownRtlSnapshot | undefined = undefined;
+      let unchanged = true;
+      const measured = countMarkdownWork(() => {
+        for (let index = 0; index < steps; index += 1) {
+          value += `Paragraph ${index} has no list markers.\n\n`;
+          const result = rtlListItemsIncremental(value, previous);
+          previous = result.snapshot;
+          unchanged &&= result.markdown === value;
+        }
+      });
+      expect(previous).toBeDefined();
+      return {
+        unchanged,
+        work: measured.readUnits + measured.copiedUnits,
+        characters: value.length,
+      };
+    };
+
+    const small = stream(100);
+    const large = stream(400);
+    expect(small.unchanged).toBe(true);
+    expect(large.unchanged).toBe(true);
+    expect(large.work).toBeLessThan(small.work * 6 + large.characters * 4);
+  });
+
+  it('matches the full rewriter for every prefix of the streaming corpus', () => {
+    let previous: MarkdownRtlSnapshot | undefined = undefined;
+    for (let index = 1; index <= CORPUS.length; index += 1) {
+      const value = CORPUS.slice(0, index);
+      const incremental = rtlListItemsIncremental(value, previous);
+      previous = incremental.snapshot;
+      expect(incremental.markdown, `prefix ${index} (${JSON.stringify(value.slice(-16))})`).toBe(
+        rtlListItems(value)
+      );
+    }
   });
 });

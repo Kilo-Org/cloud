@@ -1,3 +1,4 @@
+/* oxlint-disable max-lines -- image discovery, bounded caching, incremental tail state, and gating share one module */
 import { type TFunction } from 'i18next';
 import { marked, type Token, type Tokens, type TokensList } from 'marked';
 
@@ -11,7 +12,7 @@ import {
   occurrences,
   substituteImageLoadLinks,
 } from './markdown-image-occurrences';
-import { lexMarkdown } from './markdown-parse-cache';
+import { lexMarkdown, registerMarkdownParseCacheClearer } from './markdown-parse-cache';
 
 export type MarkdownImageRef = {
   href: string;
@@ -22,13 +23,346 @@ export type MarkdownImageRef = {
   inLink: boolean;
 };
 
+/** Bounded module-level cache for whole-value image discovery. */
+export const MARKDOWN_IMAGE_CACHE_MAX_ENTRIES = 64;
+export const MARKDOWN_IMAGE_CACHE_MAX_CHARACTERS = 500_000;
+export const MARKDOWN_IMAGE_CACHE_TTL_MS = 60_000;
+
+type CachedMarkdownImages = { images: MarkdownImageRef[]; storedAt: number };
+
+const imageDiscoveryCache = new Map<string, CachedMarkdownImages>();
+let imageDiscoveryWeight = 0;
+
+/** Drop every cached image discovery, for tests and explicit invalidation. */
+export function clearMarkdownImageDiscoveryCache(): void {
+  imageDiscoveryCache.clear();
+  imageDiscoveryWeight = 0;
+}
+
+registerMarkdownParseCacheClearer(clearMarkdownImageDiscoveryCache);
+
+function cachedMarkdownImages(value: string): MarkdownImageRef[] | undefined {
+  const entry = imageDiscoveryCache.get(value);
+  if (entry === undefined) {
+    return undefined;
+  }
+  if (Date.now() - entry.storedAt > MARKDOWN_IMAGE_CACHE_TTL_MS) {
+    imageDiscoveryCache.delete(value);
+    imageDiscoveryWeight -= value.length;
+    return undefined;
+  }
+  // Refresh LRU order.
+  imageDiscoveryCache.delete(value);
+  imageDiscoveryCache.set(value, entry);
+  return entry.images;
+}
+
+function cacheMarkdownImages(value: string, images: MarkdownImageRef[]): void {
+  if (value.length > MARKDOWN_IMAGE_CACHE_MAX_CHARACTERS) {
+    return;
+  }
+  const existing = imageDiscoveryCache.get(value);
+  if (existing !== undefined) {
+    imageDiscoveryCache.delete(value);
+    imageDiscoveryWeight -= value.length;
+  }
+  imageDiscoveryCache.set(value, { images, storedAt: Date.now() });
+  imageDiscoveryWeight += value.length;
+  while (
+    imageDiscoveryCache.size > MARKDOWN_IMAGE_CACHE_MAX_ENTRIES ||
+    imageDiscoveryWeight > MARKDOWN_IMAGE_CACHE_MAX_CHARACTERS
+  ) {
+    const oldest = imageDiscoveryCache.keys().next();
+    if (oldest.done === true) {
+      break;
+    }
+    imageDiscoveryCache.delete(oldest.value);
+    imageDiscoveryWeight -= oldest.value.length;
+  }
+}
+
 /**
  * Every image in `value` (GFM, as `marked` lexes it), in document order,
  * including images in lists, quotes, links, and table cells. A value with no
- * `![` cannot hold an image, so streaming text skips the lex.
+ * `![` cannot hold an image, so streaming text skips the lex. Results are
+ * memoized in a bounded, TTL-expiring cache.
  */
 export function findMarkdownImages(value: string): MarkdownImageRef[] {
-  return value.includes('![') ? collectImages(lexMarkdown(value)) : [];
+  const cached = cachedMarkdownImages(value);
+  if (cached !== undefined) {
+    return [...cached];
+  }
+  const images = value.includes('![') ? collectImages(marked.lexer(value, { gfm: true })) : [];
+  cacheMarkdownImages(value, images);
+  return [...images];
+}
+
+/**
+ * The prefix state `findMarkdownImagesIncremental` reuses on a streaming
+ * append. `tailStart` is the source offset where re-lexing begins: tokens
+ * before it are committed in `headImages`, and the last unstable block run
+ * stays in the tail because an append can still change it.
+ */
+export type MarkdownImagesSnapshot = {
+  value: string;
+  tailStart: number;
+  headImages: MarkdownImageRef[];
+  images: MarkdownImageRef[];
+  hasDefinition: boolean;
+  hasCarriageReturn: boolean;
+  tailSyntax: boolean;
+};
+
+export type MarkdownImagesIncrementalResult = MarkdownImageRef[] & {
+  readonly images: MarkdownImageRef[];
+  readonly snapshot: MarkdownImagesSnapshot;
+};
+
+// Every image or link reference definition needs a `[`, including definitions
+// inside list items and blockquotes whose marker precedes the bracket. Treating
+// any bracket as syntax keeps the fast path sound without parsing the suffix.
+function hasImageOrDefinitionSyntax(raw: string): boolean {
+  return raw.includes('[');
+}
+
+function appendedIntroducesSyntax(appended: string): boolean {
+  return appended.includes('[');
+}
+
+function incrementalImageResult(
+  images: readonly MarkdownImageRef[],
+  snapshot: MarkdownImagesSnapshot
+): MarkdownImagesIncrementalResult {
+  const result = [...images];
+  Object.defineProperty(result, 'images', { value: result, enumerable: false });
+  Object.defineProperty(result, 'snapshot', { value: snapshot, enumerable: false });
+  return result as MarkdownImagesIncrementalResult;
+}
+
+type MarkdownImagesDiscovery = {
+  images: MarkdownImageRef[];
+  snapshot: MarkdownImagesSnapshot;
+};
+
+// Block types that absorb a following block across a blank line. A stable head
+// cannot include one that the next append might still pull into the tail.
+const ABSORBING_BLOCK_TYPES = new Set(['list', 'blockquote']);
+
+// A space token ends the block before it only when it holds nothing but spaces
+// and newlines; a tab can still be pulled back into the preceding paragraph.
+const STABLE_SEPARATOR = /^ *\n+$/;
+
+function isStableSeparator(token: Token | undefined): boolean {
+  return token?.type === 'space' && STABLE_SEPARATOR.test(token.raw);
+}
+
+/**
+ * The index of the first token a later append can still change. The last block
+ * run stays in the tail, and so does a list or blockquote that only a stable
+ * separator divides from that run, because it can absorb the run once more
+ * text arrives. The returned boundary is 0 or directly preceded by a stable
+ * separator.
+ */
+function tailBoundaryIndex(tokens: readonly Token[]): number {
+  let lastNonSpace = -1;
+  for (let index = tokens.length - 1; index >= 0; index -= 1) {
+    if (tokens[index]?.type !== 'space') {
+      lastNonSpace = index;
+      break;
+    }
+  }
+  if (lastNonSpace === -1) {
+    return 0;
+  }
+  let start = 0;
+  for (let index = lastNonSpace - 1; index >= 0; index -= 1) {
+    if (isStableSeparator(tokens[index])) {
+      start = index + 1;
+      break;
+    }
+  }
+  let backedUp = true;
+  while (backedUp) {
+    while (start > 0 && !isStableSeparator(tokens[start - 1])) {
+      start -= 1;
+    }
+    const absorbed =
+      start >= 2 &&
+      isStableSeparator(tokens[start - 1]) &&
+      ABSORBING_BLOCK_TYPES.has(tokens[start - 2]?.type ?? '');
+    backedUp = absorbed;
+    if (absorbed) {
+      start -= 2;
+    }
+  }
+  return Math.min(start, lastNonSpace);
+}
+
+/**
+ * Source offset after committing the first `boundary` tokens, or null when
+ * their raws do not tile the source at `from` (marked may drop text for a
+ * duplicate definition, so a raw-length sum is only usable after verification).
+ */
+function tiledTailStart(value: string, committed: readonly Token[], from: number): number | null {
+  let offset = from;
+  for (const token of committed) {
+    if (offset > value.length || !value.startsWith(token.raw, offset)) {
+      return null;
+    }
+    offset += token.raw.length;
+  }
+  return offset;
+}
+
+function imagesSnapshotFromTokens(
+  value: string,
+  tokens: TokensList,
+  hasCarriageReturn: boolean
+): MarkdownImagesDiscovery {
+  const hasDefinition = tokensHaveDefinitions(tokens);
+  if (hasDefinition || hasCarriageReturn) {
+    const images = collectImagesFromTokens(tokens);
+    return {
+      images,
+      snapshot: {
+        value,
+        tailStart: value.length,
+        headImages: images,
+        images,
+        hasDefinition,
+        hasCarriageReturn,
+        tailSyntax: hasImageOrDefinitionSyntax(value),
+      },
+    };
+  }
+
+  const boundary = tailBoundaryIndex(tokens);
+  const committed = boundary === 0 ? [] : tokens.slice(0, boundary);
+  const tailStart = tiledTailStart(value, committed, 0);
+  if (tailStart === null) {
+    // Tokens did not tile the source as expected; fall back to a full tail.
+    const images = collectImagesFromTokens(tokens);
+    return {
+      images,
+      snapshot: {
+        value,
+        tailStart: 0,
+        headImages: [],
+        images,
+        hasDefinition: false,
+        hasCarriageReturn: false,
+        tailSyntax: hasImageOrDefinitionSyntax(value),
+      },
+    };
+  }
+  const tail = tokens.slice(boundary);
+  const committedImages = collectImagesFromTokens(committed);
+  const tailImages = collectImagesFromTokens(tail);
+  const headImages = committedImages;
+  const images = [...headImages, ...tailImages];
+  return {
+    images,
+    snapshot: {
+      value,
+      tailStart,
+      headImages,
+      images,
+      hasDefinition: false,
+      hasCarriageReturn: false,
+      tailSyntax: hasImageOrDefinitionSyntax(value.slice(tailStart)),
+    },
+  };
+}
+
+function fullImagesSnapshot(
+  value: string,
+  forceLex = false,
+  hasCarriageReturn = value.includes('\r')
+): MarkdownImagesDiscovery {
+  if (!forceLex && !hasImageOrDefinitionSyntax(value)) {
+    const images: MarkdownImageRef[] = [];
+    return {
+      images,
+      snapshot: {
+        value,
+        tailStart: 0,
+        headImages: [],
+        images,
+        hasDefinition: false,
+        hasCarriageReturn,
+        tailSyntax: false,
+      },
+    };
+  }
+  return imagesSnapshotFromTokens(value, lexMarkdown(value), hasCarriageReturn);
+}
+
+/**
+ * The streaming form of `findMarkdownImages`. Results are identical to a full
+ * marked lex of `value`, while a streaming append re-lexes only the tail from
+ * the previous stable block boundary. When the tail holds no image or
+ * definition syntax, a cheap scan of the appended text skips lexing altogether.
+ */
+export function findMarkdownImagesIncremental(
+  value: string,
+  previous?: MarkdownImagesSnapshot
+): MarkdownImagesIncrementalResult {
+  if (previous?.value === value) {
+    return incrementalImageResult(previous.images, previous);
+  }
+  const canAppend =
+    previous !== undefined &&
+    value.length > previous.value.length &&
+    value.startsWith(previous.value);
+  const appended = canAppend ? value.slice(previous.value.length) : null;
+  const appendedHasCarriageReturn = appended?.includes('\r') ?? false;
+
+  if (canAppend && !previous.hasDefinition && appended !== null) {
+    if (!previous.tailSyntax && !appendedIntroducesSyntax(appended)) {
+      return incrementalImageResult(previous.images, {
+        ...previous,
+        value,
+        hasCarriageReturn: previous.hasCarriageReturn || appendedHasCarriageReturn,
+      });
+    }
+    if (
+      !previous.hasCarriageReturn &&
+      !appendedHasCarriageReturn &&
+      previous.tailStart <= previous.value.length &&
+      previous.tailStart >= 0
+    ) {
+      const suffix = value.slice(previous.tailStart);
+      const tokens = lexMarkdown(suffix);
+      if (!tokensHaveDefinitions(tokens)) {
+        const boundary = tailBoundaryIndex(tokens);
+        const committed = boundary === 0 ? [] : tokens.slice(0, boundary);
+        const tailStart = tiledTailStart(value, committed, previous.tailStart);
+        if (tailStart !== null) {
+          const tail = tokens.slice(boundary);
+          const committedImages = collectImagesFromTokens(committed);
+          const tailImages = collectImagesFromTokens(tail);
+          const headImages = [...previous.headImages, ...committedImages];
+          const images = [...headImages, ...tailImages];
+          return incrementalImageResult(images, {
+            value,
+            tailStart,
+            headImages,
+            images,
+            hasDefinition: false,
+            hasCarriageReturn: false,
+            tailSyntax: hasImageOrDefinitionSyntax(value.slice(tailStart)),
+          });
+        }
+      }
+    }
+  }
+
+  const knownCarriageReturn = canAppend
+    ? previous.hasCarriageReturn || appendedHasCarriageReturn
+    : undefined;
+  const forceLex = canAppend && (previous.hasDefinition || previous.hasCarriageReturn);
+  const full = fullImagesSnapshot(value, forceLex, knownCarriageReturn);
+  return incrementalImageResult(full.images, full.snapshot);
 }
 
 /** One whole HTML image tag, or an unfinished one that runs to the end. */
@@ -63,7 +397,7 @@ function pipedTableTags(table: Token): { tag: string; isHtml: boolean }[] {
   }
   const spans: { start: number; end: number }[] = [];
   let from = 0;
-  void marked.walkTokens([table], token => {
+  walkTokenTree([table], token => {
     if (token.type === 'codespan') {
       const spelled = token.raw.replaceAll('|', String.raw`\|`);
       const start = table.raw.indexOf(spelled, from);
@@ -97,7 +431,7 @@ function htmlImageTagUses(value: string): Map<string, TagUses> {
     known.hasHtml ||= isHtml;
     uses.set(tag, known);
   };
-  void marked.walkTokens(lexMarkdown(value), token => {
+  walkTokenTree(lexMarkdown(value), token => {
     if (token.type === 'html' || token.type === 'code' || token.type === 'codespan') {
       for (const [tag] of token.raw.matchAll(HTML_IMAGE_TAG)) {
         note(tag, token.type === 'html');
@@ -154,22 +488,66 @@ export function htmlImagesToMarkdown(value: string): string {
     : rewritten;
 }
 
-function collectImages(tokens: TokensList): MarkdownImageRef[] {
-  const linked = new Set<Token>();
-  const images: MarkdownImageRef[] = [];
-  // `walkTokens` returns the async-extension promises; none are registered.
-  void marked.walkTokens(tokens, token => {
-    if (token.type === 'link') {
-      void marked.walkTokens((token as Tokens.Link).tokens, child => {
-        linked.add(child);
-      });
+/**
+ * One recursive pass over marked's token tree. It visits a token before its
+ * children, in source order, and carries whether an ancestor link wraps the
+ * current token so an image inside a link is marked without a second walk or a
+ * per-token Set.
+ */
+function walkTokenTree(
+  tokens: readonly Token[] | undefined,
+  visit: (token: Token, inLink: boolean) => void,
+  inLink = false
+): void {
+  if (tokens === undefined) {
+    return;
+  }
+  for (const token of tokens) {
+    visit(token, inLink);
+    const childInLink = inLink || token.type === 'link';
+    if (token.type === 'list') {
+      for (const item of (token as Tokens.List).items) {
+        walkTokenTree([item], visit, childInLink);
+      }
+    } else if (token.type === 'table') {
+      const table = token as Tokens.Table;
+      for (const cell of table.header) {
+        walkTokenTree(cell.tokens, visit, childInLink);
+      }
+      for (const row of table.rows) {
+        for (const cell of row) {
+          walkTokenTree(cell.tokens, visit, childInLink);
+        }
+      }
+    } else {
+      const childTokens = (token as { tokens?: Token[] }).tokens;
+      if (Array.isArray(childTokens)) {
+        walkTokenTree(childTokens, visit, childInLink);
+      }
     }
+  }
+}
+
+function tokensHaveDefinitions(tokens: TokensList): boolean {
+  if (Object.keys(tokens.links).length > 0) {
+    return true;
+  }
+  return tokens.some(token => token.type === 'def');
+}
+
+function collectImagesFromTokens(tokens: readonly Token[]): MarkdownImageRef[] {
+  const images: MarkdownImageRef[] = [];
+  walkTokenTree(tokens, (token, inLink) => {
     if (token.type === 'image') {
       const image = token as Tokens.Image;
-      images.push({ href: image.href, alt: image.text, raw: image.raw, inLink: linked.has(token) });
+      images.push({ href: image.href, alt: image.text, raw: image.raw, inLink });
     }
   });
   return images;
+}
+
+function collectImages(tokens: TokensList): MarkdownImageRef[] {
+  return collectImagesFromTokens(tokens);
 }
 
 /**

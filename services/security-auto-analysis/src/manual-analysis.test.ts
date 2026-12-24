@@ -1799,7 +1799,7 @@ describe('consumeManualAnalysisBatch', () => {
         expect.objectContaining({
           findingId: command.findingId,
           commandId: command.commandId,
-          failureCode: 'COMMAND_PAYLOAD_MISMATCH',
+          failureCode: 'STATE_GUARD_REJECTED',
         })
       );
       expect(releaseOrphanedStartReservation).toHaveBeenCalledWith(
@@ -1872,13 +1872,52 @@ describe('consumeManualAnalysisBatch', () => {
         expect.objectContaining({
           findingId: command.findingId,
           commandId: command.commandId,
-          failureCode: 'COMMAND_PAYLOAD_MISMATCH',
+          failureCode: 'STATE_GUARD_REJECTED',
         })
       );
       expect(releaseOrphanedStartReservation).toHaveBeenCalledWith(db, command.findingId);
       expect(message.ack).toHaveBeenCalledTimes(1);
     }
   );
+
+  it('matches uppercase findingId and organizationId UUIDs case-insensitively and uses persisted canonical IDs', async () => {
+    const uppercaseCommand: ManualAnalysisStartCommand = {
+      ...command,
+      findingId: command.findingId.toUpperCase(),
+      owner: { organizationId: command.owner.organizationId!.toUpperCase() },
+    };
+    const message = queueMessage(1, uppercaseCommand);
+    const db = {
+      select: vi.fn(() => ({
+        from: () => ({
+          where: () => ({
+            limit: async () => [
+              { ...finding, owned_by_organization_id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd' },
+            ],
+          }),
+        }),
+      })),
+    };
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    await consumeManualAnalysisBatch(
+      { messages: [message] } as never,
+      {
+        HYPERDRIVE: { connectionString: 'postgres://worker' },
+      } as CloudflareEnv
+    );
+
+    expect(settlePreparedActiveRestartClaim).not.toHaveBeenCalled();
+    expect(transitionSecurityAgentCommandWithCurrentState).toHaveBeenNthCalledWith(
+      2,
+      db,
+      expect.objectContaining({
+        status: 'failed',
+        resultCode: 'FINDING_UNAVAILABLE',
+      })
+    );
+    expect(message.ack).toHaveBeenCalledTimes(1);
+  });
 
   it.each([
     ['direct org admin', [{ directRole: 'admin', inheritedRole: null }]],

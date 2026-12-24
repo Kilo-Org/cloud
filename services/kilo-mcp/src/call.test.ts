@@ -1964,4 +1964,34 @@ describe('upstream redirect, deadline, and response size protections', () => {
       errorSpy.mockRestore();
     }
   });
+
+  it('rethrows caller AbortError during fetchImpl without logging or wrapping', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const controller = new AbortController();
+      const abortError = new DOMException('Caller cancelled', 'AbortError');
+      const fetchImpl = vi.fn(
+        (_input: string | URL | Request, init?: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              reject(abortError);
+            });
+          })
+      ) as unknown as typeof fetch;
+
+      const pending = fetchCatalogCall({
+        row: testCatalog['organizations.create']!,
+        input: { name: 'Acme' },
+        auth: legacyAuth,
+        webBaseUrl: 'https://app.kilo.test',
+        fetchImpl,
+        signal: controller.signal,
+      });
+      controller.abort(abortError);
+      await expect(pending).rejects.toBe(abortError);
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
 });

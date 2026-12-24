@@ -467,8 +467,109 @@ describe('Worker GitHub auth-invalid sync', () => {
 
     await expect(
       fetchAllDependabotAlerts('github-token', 23, fetchStub, { deadlineAt: 1_500 })
-    ).resolves.toEqual({ status: 'budget_exhausted' });
+    ).resolves.toEqual({
+      status: 'budget_exhausted',
+      alerts: [alert],
+      nextPageUrl:
+        'https://api.github.com/repositories/23/dependabot/alerts?per_page=100&after=cursor2',
+      pagesFetched: 1,
+    });
     expect(fetchStub).toHaveBeenCalledTimes(1);
+  });
+
+  it('persists progress and resumes pagination cursor across budget chunks without SYNC_NO_PROGRESS', async () => {
+    const page2Url =
+      'https://api.github.com/repositories/1/dependabot/alerts?per_page=100&after=cursor2';
+    const alert1 = createDependabotAlert({
+      number: 1,
+      html_url: 'https://github.com/acme/widgets/security/dependabot/1',
+      url: 'https://api.github.com/repos/acme/widgets/dependabot/alerts/1',
+    });
+    const alert2 = createDependabotAlert({
+      number: 2,
+      html_url: 'https://github.com/acme/widgets/security/dependabot/2',
+      url: 'https://api.github.com/repos/acme/widgets/dependabot/alerts/2',
+    });
+
+    // Chunk 0: budget expires right after page 1 returns.
+    const { db: db1, sets: sets1 } = createFakeDb({ repositories: ['acme/widgets'] });
+    installFindingUpsertMocks(db1, { firstSourceId: 1 });
+    const service = createGitTokenService();
+    const gitTokenService = gitTokenServiceWithAuth({ GIT_TOKEN_SERVICE: service as never });
+    let now = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const chunk0Fetch = stubFetch(() => {
+      now += 2_000;
+      return new Response(JSON.stringify([alert1]), {
+        status: 200,
+        headers: { link: `<${page2Url}>; rel="next"` },
+      });
+    });
+
+    const chunk0Result = await syncOwner({
+      db: db1 as never,
+      gitTokenService,
+      owner: { userId: 'user-1' },
+      runId: 'run-page-resume',
+      budgetMs: 1_500,
+    });
+
+    expect(chunk0Fetch).toHaveBeenCalledTimes(1);
+    expect(chunk0Result).toMatchObject({
+      synced: 1,
+      errors: 0,
+      exhaustedBudget: true,
+      remainingRepoCount: 1,
+    });
+    expect(chunk0Result.noProgress).toBeUndefined();
+    const writeSql = sets1.map(runtimeStateSqlText).find(text => text.includes('nextPageUrl'));
+    expect(writeSql).toContain(`"nextPageUrl":"${page2Url}"`);
+    expect(writeSql).toContain('"pagesFetched":1');
+    expect(writeSql).toContain('"noProgressChunks":0');
+
+    // Chunk 1: resumes from page2Url and finishes cleanly.
+    const { db: db2 } = createFakeDb({
+      repositories: ['acme/widgets'],
+      runtimeState: {
+        sync_run: {
+          runId: 'run-page-resume',
+          completedRepos: [],
+          staleRepos: [],
+          authInvalidRepos: [],
+          synced: 1,
+          errors: 0,
+          skipped: 0,
+          authInvalid: 0,
+          reauthRequired: false,
+          noProgressChunks: 0,
+          partialRepo: {
+            repoFullName: 'acme/widgets',
+            processedSourceIds: ['1'],
+            errors: 0,
+            nextPageUrl: page2Url,
+            pagesFetched: 1,
+          },
+        },
+      },
+    });
+    installFindingUpsertMocks(db2, { firstSourceId: 2 });
+    const chunk1Fetch = stubFetch(new Response(JSON.stringify([alert2]), { status: 200 }));
+
+    const chunk1Result = await syncOwner({
+      db: db2 as never,
+      gitTokenService,
+      owner: { userId: 'user-1' },
+      runId: 'run-page-resume',
+      budgetMs: 60_000,
+    });
+
+    expect(chunk1Fetch).toHaveBeenCalledWith(page2Url, expect.anything());
+    expect(chunk1Result).toMatchObject({
+      synced: 2,
+      errors: 0,
+      exhaustedBudget: false,
+      remainingRepoCount: 0,
+    });
   });
 
   it('returns alert_limit_exceeded when pagination exceeds maxPages or maxAlerts', async () => {

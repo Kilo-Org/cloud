@@ -996,6 +996,12 @@ async function fetchCatalogCallAfterAuthority(options: {
     try {
       response = await fetchImpl(url.toString(), init);
     } catch (error) {
+      if (
+        options.signal?.aborted &&
+        (error === options.signal.reason || diagnosticErrorName(error) === 'AbortError')
+      ) {
+        throw error;
+      }
       logUpstreamFetchFailure({
         path,
         kind: row.kind,

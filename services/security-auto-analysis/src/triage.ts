@@ -47,13 +47,21 @@ export function redactAndBoundErrorText(
   raw: string,
   maxChars = MAX_TRIAGE_ERROR_LOG_CHARS
 ): string {
-  const normalized = raw
+  const withoutPem = raw.replace(
+    /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/gi,
+    '[REDACTED_PRIVATE_KEY]'
+  );
+  const normalized = withoutPem
     .replace(/[\r\n\t]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
   const redacted = normalized
     .replace(
-      /\b(Bearer|Basic|Digest|Token|OAuth|AWS4-HMAC-SHA256)\s+[A-Za-z0-9._~+/-]+=*/gi,
+      /\b((?:proxy[-_])?authorization)\s*:\s*(?:[A-Za-z][A-Za-z0-9._-]{0,31}\s+)?(?:[A-Za-z0-9._-]+=(?:"(?:\\.|[^"])*"?|'(?:\\.|[^'])*'?|[^\s"',}]+)(?:\s*,\s*[A-Za-z0-9._-]+=(?:"(?:\\.|[^"])*"?|'(?:\\.|[^'])*'?|[^\s"',}]+))*|[^\s"',;}]+)/gi,
+      '$1=[REDACTED]'
+    )
+    .replace(
+      /\b(Bearer|Basic|Digest|Token|OAuth|AWS4-HMAC-SHA256|Negotiate|SSWS)\s+(?:[A-Za-z0-9._-]+=(?:"(?:\\.|[^"])*"?|'(?:\\.|[^'])*'?|[^\s"',}]+)(?:\s*,\s*[A-Za-z0-9._-]+=(?:"(?:\\.|[^"])*"?|'(?:\\.|[^'])*'?|[^\s"',}]+))*|[A-Za-z0-9._~+/-]+=*)/gi,
       '$1 [REDACTED]'
     )
     .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*/g, '[REDACTED]')
@@ -62,15 +70,11 @@ export function redactAndBoundErrorText(
       '[REDACTED]'
     )
     .replace(
-      /\b((?:set-)?cookies?)\s*:\s*[^\s"'=;,}]+=[^\s"',;}]+(?:\s*;\s*[^\s"'=;,}]+=[^\s"',;}]+)*/gi,
+      /\b((?:set-)?cookies?)\s*:\s*[^\s"'=;,}]+=(?:"(?:\\.|[^"])*"?|'(?:\\.|[^'])*'?|[^\s"',;}]+)(?:\s*;\s*[^\s"'=;,}]+=(?:"(?:\\.|[^"])*"?|'(?:\\.|[^'])*'?|[^\s"',;}]+))*/gi,
       '$1=[REDACTED]'
     )
     .replace(
-      /\b((?:proxy[-_])?authorization)\s*:\s*(?:(?:Bearer|Basic|Digest|Token|OAuth|AWS4-HMAC-SHA256)\s+)?[^\s"',;}]+/gi,
-      '$1=[REDACTED]'
-    )
-    .replace(
-      /(\\?["']?)([A-Za-z0-9._-]*(?:tokens?|secrets?(?:[_-]?keys?)?|passw(?:or)?ds?|api[_-]?keys?|access[_-]?keys?|private[_-]?keys?|authorization|credentials?|cookies?|session[_-]?ids?)\b)\1\s*[:=]\s*(?:\\"(?:\\\\(?:\\.|[^\\])|[^"\\])*(?:\\"|\\)?|"(?:\\.|[^"])*"?|'(?:\\.|[^'])*'?|(?:(?:Bearer|Basic|Digest|Token|OAuth|AWS4-HMAC-SHA256)\s+)?[^\s"',;}\\)]+)/gi,
+      /(\\?["']?)([A-Za-z0-9._-]*(?:tokens?|secrets?|passw(?:or)?ds?|api[_-]?keys?|access[_-]?keys?|private[_-]?keys?|authorization|credentials?|cookies?|session[_-]?ids?)[A-Za-z0-9._-]*)\1\s*[:=]\s*(?:\[[^\]]*\]?|\{[^}]*\}?|\\"(?:\\\\(?:\\.|[^\\])|[^"\\])*(?:\\"|\\)?|"(?:\\.|[^"])*"?|'(?:\\.|[^'])*'?|(?:(?:Bearer|Basic|Digest|Token|OAuth|AWS4-HMAC-SHA256|Negotiate|SSWS)\s+)?[^\s"',;}\\)]+)/gi,
       '$2=[REDACTED]'
     )
     .replace(/([a-z][a-z0-9+.-]*:\/\/)[^/\s@]+@/gi, '$1[REDACTED]@')

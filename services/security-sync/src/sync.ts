@@ -164,6 +164,8 @@ const PartialRepoSyncSchema = z.object({
   repoFullName: z.string().min(1),
   processedSourceIds: z.array(z.string()),
   errors: z.number().int().nonnegative().default(0),
+  nextPageUrl: z.string().url().optional(),
+  pagesFetched: z.number().int().nonnegative().optional(),
 });
 type PartialRepoSyncProgress = z.infer<typeof PartialRepoSyncSchema>;
 
@@ -227,7 +229,12 @@ type AlertsDisabledReason =
 
 type FetchAlertsResult =
   | { status: 'success'; alerts: DependabotAlertRaw[] }
-  | { status: 'budget_exhausted' }
+  | {
+      status: 'budget_exhausted';
+      alerts: DependabotAlertRaw[];
+      nextPageUrl: string;
+      pagesFetched: number;
+    }
   | { status: 'alert_limit_exceeded'; fetchedPages: number; fetchedAlerts: number }
   | { status: 'repo_not_found' }
   | { status: 'alerts_disabled'; httpStatus: number; reason: AlertsDisabledReason }
@@ -1048,6 +1055,9 @@ export type FetchDependabotAlertsOptions = {
   deadlineAt?: number;
   maxPages?: number;
   maxAlerts?: number;
+  startUrl?: string;
+  initialPagesFetched?: number;
+  initialAlertsCount?: number;
 };
 
 /**
@@ -1066,13 +1076,23 @@ export async function fetchAllDependabotAlerts(
   const maxAlerts = options?.maxAlerts ?? MAX_DEPENDABOT_ALERTS_PER_REPO;
   const allAlerts: DependabotAlertRaw[] = [];
   const routePrefix = `https://api.github.com/repositories/${repositoryId}/dependabot/alerts?`;
+  if (options?.startUrl !== undefined && !options.startUrl.startsWith(routePrefix)) {
+    throw new Error(`GitHub pagination start URL left repository ${repositoryId}`);
+  }
   const visitedUrls = new Set<string>();
-  let url: string | null = `${routePrefix}per_page=100`;
-  let pagesFetched = 0;
+  let url: string | null = options?.startUrl ?? `${routePrefix}per_page=100`;
+  let pagesFetched = options?.initialPagesFetched ?? 0;
+  let pagesFetchedThisCall = 0;
+  const initialAlertsCount = options?.initialAlertsCount ?? 0;
 
   while (url) {
-    if (pagesFetched > 0 && deadlineAt !== undefined && Date.now() >= deadlineAt) {
-      return { status: 'budget_exhausted' };
+    if (pagesFetchedThisCall > 0 && deadlineAt !== undefined && Date.now() >= deadlineAt) {
+      return {
+        status: 'budget_exhausted',
+        alerts: allAlerts,
+        nextPageUrl: url,
+        pagesFetched,
+      };
     }
     if (visitedUrls.has(url)) {
       throw new Error(`GitHub pagination cycle detected for repository ${repositoryId}`);
@@ -1081,11 +1101,12 @@ export async function fetchAllDependabotAlerts(
       return {
         status: 'alert_limit_exceeded',
         fetchedPages: pagesFetched,
-        fetchedAlerts: allAlerts.length,
+        fetchedAlerts: initialAlertsCount + allAlerts.length,
       };
     }
     visitedUrls.add(url);
     pagesFetched += 1;
+    pagesFetchedThisCall += 1;
 
     const response = await githubFetch(url, {
       headers: {
@@ -1139,11 +1160,11 @@ export async function fetchAllDependabotAlerts(
 
     const json: unknown = await response.json();
     const data = z.array(dependabotAlertRawSchema).parse(json);
-    if (allAlerts.length + data.length > maxAlerts) {
+    if (initialAlertsCount + allAlerts.length + data.length > maxAlerts) {
       return {
         status: 'alert_limit_exceeded',
         fetchedPages: pagesFetched,
-        fetchedAlerts: allAlerts.length + data.length,
+        fetchedAlerts: initialAlertsCount + allAlerts.length + data.length,
       };
     }
     allAlerts.push(...data);
@@ -1158,7 +1179,7 @@ export async function fetchAllDependabotAlerts(
       return {
         status: 'alert_limit_exceeded',
         fetchedPages: pagesFetched,
-        fetchedAlerts: allAlerts.length,
+        fetchedAlerts: initialAlertsCount + allAlerts.length,
       };
     }
 
@@ -2662,6 +2683,8 @@ export async function syncOwner(params: {
           ? new Set(resumedPartialRepo.processedSourceIds)
           : undefined,
         priorPartialErrors: resumedPartialRepo?.errors ?? 0,
+        resumeNextPageUrl: resumedPartialRepo?.nextPageUrl,
+        priorPagesFetched: resumedPartialRepo?.pagesFetched ?? 0,
       });
       totalResult.synced += repoResult.synced;
       totalResult.errors += repoResult.errors;
@@ -2676,6 +2699,10 @@ export async function syncOwner(params: {
           repoFullName: selectedRepoFullName,
           processedSourceIds: repoResult.processedSourceIds ?? [],
           errors: (resumedPartialRepo?.errors ?? 0) + repoResult.errors,
+          ...(repoResult.nextPageUrl ? { nextPageUrl: repoResult.nextPageUrl } : {}),
+          ...(repoResult.pagesFetched !== undefined
+            ? { pagesFetched: repoResult.pagesFetched }
+            : {}),
         };
         partiallyProcessedThisPass += repoResult.newlyProcessedCount ?? 0;
         exhaustedBudget = true;
@@ -3002,6 +3029,10 @@ type RepoSyncResult = SyncResult & {
   processedSourceIds?: string[];
   /** Source IDs attempted in this pass. */
   newlyProcessedCount?: number;
+  /** Next GitHub Dependabot pagination URL when budget paused during alert pagination. */
+  nextPageUrl?: string;
+  /** Total Dependabot pages fetched so far across chunks for this repository. */
+  pagesFetched?: number;
 };
 
 async function syncRepo(params: {
@@ -3026,6 +3057,10 @@ async function syncRepo(params: {
   alreadyProcessedSourceIds?: ReadonlySet<string>;
   /** Finding errors already counted by earlier partial passes of this repo. */
   priorPartialErrors?: number;
+  /** Resumed Dependabot pagination URL from an earlier partial chunk. */
+  resumeNextPageUrl?: string;
+  /** Dependabot pages already fetched in earlier partial chunks of this repo. */
+  priorPagesFetched?: number;
 }): Promise<RepoSyncResult> {
   const {
     db: database,
@@ -3106,7 +3141,12 @@ async function syncRepo(params: {
     token,
     repositoryId,
     githubEgress ?? undefined,
-    { deadlineAt: params.deadlineAt }
+    {
+      deadlineAt: params.deadlineAt,
+      startUrl: params.resumeNextPageUrl,
+      initialPagesFetched: params.priorPagesFetched,
+      initialAlertsCount: params.alreadyProcessedSourceIds?.size ?? 0,
+    }
   );
 
   if (fetchResult.status === 'auth_invalid') {
@@ -3163,7 +3203,7 @@ async function syncRepo(params: {
     return result;
   }
 
-  if (fetchResult.status === 'budget_exhausted') {
+  if (fetchResult.status === 'budget_exhausted' && fetchResult.alerts.length === 0) {
     console.info('Security sync repo paused for owner budget during alert pagination', {
       runId,
       repo_ref: redactedRepoRef(repoFullName),
@@ -3173,6 +3213,8 @@ async function syncRepo(params: {
       partial: true,
       processedSourceIds: [...(params.alreadyProcessedSourceIds ?? [])],
       newlyProcessedCount: 0,
+      ...(params.resumeNextPageUrl ? { nextPageUrl: params.resumeNextPageUrl } : {}),
+      ...(params.priorPagesFetched ? { pagesFetched: params.priorPagesFetched } : {}),
     };
   }
 
@@ -3208,17 +3250,24 @@ async function syncRepo(params: {
   }
 
   const findings = fetchResult.alerts.map(alert => parseDependabotAlert(alert));
+  const paginationBudgetExhausted = fetchResult.status === 'budget_exhausted';
+  const paginationNextPageUrl = paginationBudgetExhausted ? fetchResult.nextPageUrl : undefined;
+  const paginationPagesFetched = paginationBudgetExhausted ? fetchResult.pagesFetched : undefined;
   console.info(`Fetched ${fetchResult.alerts.length} alerts, parsed ${findings.length} findings`, {
     repo_ref: redactedRepoRef(repoFullName),
   });
 
   const processedSourceIds = new Set(params.alreadyProcessedSourceIds ?? []);
   let newlyProcessedCount = 0;
-  let stoppedEarly = false;
+  let stoppedEarly = paginationBudgetExhausted;
 
   for (const finding of findings) {
     if (params.alreadyProcessedSourceIds?.has(finding.source_id)) continue;
-    if (params.deadlineAt !== undefined && Date.now() >= params.deadlineAt) {
+    if (
+      !paginationBudgetExhausted &&
+      params.deadlineAt !== undefined &&
+      Date.now() >= params.deadlineAt
+    ) {
       stoppedEarly = true;
       break;
     }
@@ -3378,6 +3427,8 @@ async function syncRepo(params: {
       partial: true,
       processedSourceIds: [...processedSourceIds],
       newlyProcessedCount,
+      ...(paginationNextPageUrl ? { nextPageUrl: paginationNextPageUrl } : {}),
+      ...(paginationPagesFetched !== undefined ? { pagesFetched: paginationPagesFetched } : {}),
     };
   }
 
@@ -3395,7 +3446,10 @@ async function syncRepo(params: {
       platformIntegrationId,
       repoFullName,
       repositoryId,
-      fetchedSourceIds: new Set(findings.map(finding => finding.source_id)),
+      fetchedSourceIds: new Set([
+        ...processedSourceIds,
+        ...findings.map(finding => finding.source_id),
+      ]),
       githubFetch: githubEgress ?? undefined,
       deadlineAt: params.deadlineAt,
     });

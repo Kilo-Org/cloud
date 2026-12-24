@@ -2845,7 +2845,8 @@ async function resolveAuthoritativeApplyAutoRemediation(
 
   if (persisted.owned_by_organization_id && !persisted.owned_by_user_id) {
     if (
-      message.owner.organizationId !== persisted.owned_by_organization_id ||
+      message.owner.organizationId?.toLowerCase() !==
+        persisted.owned_by_organization_id.toLowerCase() ||
       message.owner.userId !== undefined
     ) {
       return null;

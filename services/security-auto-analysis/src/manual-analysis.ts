@@ -644,7 +644,7 @@ async function resolveAuthoritativeManualAnalysisCommand(
 ): Promise<ManualAnalysisStartCommand | null> {
   if (persisted.command_type !== 'start_analysis') return null;
   if (typeof persisted.finding_id !== 'string' || persisted.finding_id.length === 0) return null;
-  if (persisted.finding_id !== message.findingId) return null;
+  if (persisted.finding_id.toLowerCase() !== message.findingId.toLowerCase()) return null;
 
   const persistedMetadataActor =
     typeof persisted.result_metadata?.actorUserId === 'string' &&
@@ -656,7 +656,8 @@ async function resolveAuthoritativeManualAnalysisCommand(
   let persistedActorUserId: string;
   if (persisted.owned_by_organization_id && !persisted.owned_by_user_id) {
     if (
-      message.owner.organizationId !== persisted.owned_by_organization_id ||
+      message.owner.organizationId?.toLowerCase() !==
+        persisted.owned_by_organization_id.toLowerCase() ||
       message.owner.userId !== undefined
     ) {
       return null;
@@ -745,7 +746,7 @@ export async function consumeManualAnalysisBatch(
           await settlePreparedActiveRestartClaim(db, {
             findingId: running.command.finding_id,
             commandId: parsed.data.commandId,
-            failureCode: 'COMMAND_PAYLOAD_MISMATCH',
+            failureCode: 'STATE_GUARD_REJECTED',
             errorMessage: 'Manual analysis command payload did not match persisted command record',
           });
           await releaseOrphanedStartReservation(db, running.command.finding_id);

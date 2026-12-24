@@ -513,6 +513,56 @@ describe('triageSecurityFinding', () => {
       );
       expect(pgRedacted).not.toContain('SYN14');
       expect(pgRedacted).toContain('postgres://[REDACTED]@db.example.test/app');
+
+      const digestRedacted = redactAndBoundErrorText(
+        'Authorization: Digest username="alice", realm="r,x", nonce="SYN_NONCE", response="SYN_RESP" failed'
+      );
+      expect(digestRedacted).toBe('Authorization=[REDACTED] failed');
+      const sigV4Redacted = redactAndBoundErrorText(
+        'Authorization: AWS4-HMAC-SHA256 Credential=AKIA_SYN/20261224/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-date, Signature=SYN_SIG99 failed'
+      );
+      expect(sigV4Redacted).toBe('Authorization=[REDACTED] failed');
+      expect(redactAndBoundErrorText('Authorization: Negotiate YII_SYN_TICKET failed')).toBe(
+        'Authorization=[REDACTED] failed'
+      );
+      expect(redactAndBoundErrorText('Proxy-Authorization: SSWS 00SYN_OKTA failed')).toBe(
+        'Proxy-Authorization=[REDACTED] failed'
+      );
+      expect(
+        redactAndBoundErrorText('Cookie: session="SYN_COOKIE1"; b="SYN_COOKIE2" trailing')
+      ).toBe('Cookie=[REDACTED] trailing');
+
+      const suffixedRedacted = redactAndBoundErrorText(
+        JSON.stringify({
+          error: 'bad',
+          secretValue: 'SYN_SV1',
+          token_value: 'SYN_SV2',
+          'secret-value': 'SYN_SV3',
+          apiKeyValue: 'SYN_SV4',
+        })
+      );
+      expect(suffixedRedacted).toContain('"error":"bad"');
+      for (const secret of ['SYN_SV1', 'SYN_SV2', 'SYN_SV3', 'SYN_SV4']) {
+        expect(suffixedRedacted).not.toContain(secret);
+      }
+
+      const structuredRedacted = redactAndBoundErrorText(
+        '{"tokens":["SYN_A1","SYN_A2"],"ok":true} credentials: { value: "SYN_OBJ" }'
+      );
+      expect(structuredRedacted).not.toContain('SYN_A1');
+      expect(structuredRedacted).not.toContain('SYN_A2');
+      expect(structuredRedacted).not.toContain('SYN_OBJ');
+      expect(structuredRedacted).toContain('tokens=[REDACTED]');
+      expect(structuredRedacted).toContain('credentials=[REDACTED]');
+
+      const pemHeader = ['-----BEGIN ', 'RSA PRIVATE KEY-----'].join('');
+      const pemFooter = ['-----END ', 'RSA PRIVATE KEY-----'].join('');
+      const pemRedacted = redactAndBoundErrorText(
+        `key err ${pemHeader}\nMIIE_SYN_KEY_BODY\n${pemFooter} tail`
+      );
+      expect(pemRedacted).toBe('key err [REDACTED_PRIVATE_KEY] tail');
+      const truncatedPem = redactAndBoundErrorText(`key err ${pemHeader}\nMIIE_SYN_TRUNCATED_KEY`);
+      expect(truncatedPem).toBe('key err [REDACTED_PRIVATE_KEY]');
     } finally {
       errorSpy.mockRestore();
     }

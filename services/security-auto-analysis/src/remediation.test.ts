@@ -1533,6 +1533,48 @@ describe('remediation queued lifecycle emit sites', () => {
     expect(getAnalysisActorById).toHaveBeenCalledWith(expect.anything(), 'user-1');
   });
 
+  it('matches uppercase organizationId UUID case-insensitively in applyAutoRemediationCommand', async () => {
+    const orgId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    vi.mocked(getSecurityFindingById).mockResolvedValue({
+      ...(eligiblePersonalFinding() as Record<string, unknown>),
+      owned_by_user_id: null,
+      owned_by_organization_id: orgId,
+    } as never);
+    vi.mocked(getAnalysisActorById).mockResolvedValue(actor);
+    vi.mocked(getWorkerDb).mockReturnValue(
+      admissionDb({
+        runtimeConfig: bulkExistingRuntimeConfig(),
+        candidateFindings: [{ id: FINDING_ID }],
+        commandRows: [
+          {
+            id: COMMAND_ID,
+            command_type: 'apply_auto_remediation',
+            origin: 'settings_include_existing',
+            owned_by_organization_id: orgId,
+            owned_by_user_id: null,
+            result_metadata: { actorUserId: 'user-1' },
+            status: 'running',
+          },
+        ],
+      }) as never
+    );
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await applyAutoRemediationCommand({
+      env,
+      command: {
+        schemaVersion: 1,
+        commandId: COMMAND_ID,
+        owner: { organizationId: orgId.toUpperCase() },
+        actorUserId: 'user-1',
+      },
+    });
+
+    expect(result.scanned).toBe(1);
+    expect(result.admitted).toBe(1);
+  });
+
   it('emits remediation_queued from maybeAdmitAutoRemediationForCompletedAnalysis', async () => {
     vi.mocked(getSecurityFindingById).mockResolvedValue(eligiblePersonalFinding());
     vi.mocked(admitOperation).mockResolvedValue({

@@ -38,6 +38,7 @@ import {
 import { accountErasureApi, api } from './routes/api';
 import { cloudAgentSessionScopeApi } from './routes/cloud-agent-session-scope';
 import { securityAnalysisResultApi } from './routes/security-analysis-result';
+import { userDataExportApi } from './routes/user-data-export';
 import { readHostedShareTranscript } from './services/hosted-share';
 import { describeDbFailure, isDbFailureReported } from './util/db-failure';
 import {
@@ -298,6 +299,7 @@ app.use(
 );
 app.route('/internal/cloud-agent/v1', cloudAgentSessionScopeApi);
 app.route('/', securityAnalysisResultApi);
+app.route('/', userDataExportApi);
 
 /**
  * Resolve a public share token for a request. A database failure is answered as an unavailable

@@ -1937,3 +1937,382 @@ describe('writeExportRecords', () => {
     await expect(writeExportRecords(records, writer)).rejects.toBe(failure);
   });
 });
+
+describe('v2 session transcript export', () => {
+  const SESSION_ROW = {
+    session_id: 'ses_alpha',
+    kilo_user_id: 'user-1',
+    title: 'CANARY_SESSION_METADATA_PII',
+  };
+
+  const captureSpan = (spanAttributes: string[]) =>
+    ((name: string, callback: (span: unknown) => unknown) =>
+      callback({
+        isTraced: true,
+        setAttribute: (key: string, value: unknown) => {
+          spanAttributes.push(`${name}:${key}=${String(value)}`);
+        },
+      })) as unknown as typeof tracing.enterSpan;
+
+  function transcriptEnvironment(
+    response: (request: Request) => Promise<Response>,
+    options: { sessionIngest?: boolean; sts?: boolean } = {}
+  ) {
+    const minted: unknown[] = [];
+    const requests: Request[] = [];
+    const responses: Response[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      requests.push(request);
+      const result = await response(request);
+      responses.push(result);
+      return result;
+    });
+    const env = {
+      API_REQUEST_LOG_BUCKET: { get: vi.fn(async () => null) },
+      WORKER_ENV: 'production',
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-user-data-export-test-broker-key',
+      ...(options.sts === false
+        ? {}
+        : {
+            STS: {
+              async mintTokens(request: { tokens: { audience: string; scope: string }[] }) {
+                minted.push(request);
+                return {
+                  status: 'ok' as const,
+                  tokens: request.tokens.map(({ audience, scope }) => ({
+                    status: 'issued' as const,
+                    audience,
+                    scope,
+                    token: 'session-transcript-token',
+                    jti: 'jti-session-transcript',
+                    expiresAt: Math.floor(Date.now() / 1000) + 300,
+                  })),
+                };
+              },
+              async getBundle(): Promise<never> {
+                throw new Error('transcript reads mint service tokens only');
+              },
+            },
+          }),
+      ...(options.sessionIngest === false ? {} : { SESSION_INGEST: { fetch: fetchMock } }),
+    };
+    return { env: env as unknown as ExportEnv, minted, requests, responses };
+  }
+
+  function transcriptAdapter(env: ExportEnv): SourceAdapter {
+    const adapter = createExportSourceAdapters(env, warehouseQuery).find(
+      candidate => candidate.name === 'cli_sessions_v2'
+    );
+    if (!adapter) throw new Error('missing cli_sessions_v2 adapter');
+    return adapter;
+  }
+
+  async function streamAdapter(
+    adapter: SourceAdapter,
+    onSourceFailed: (source: string, cause: unknown) => void = () => undefined
+  ) {
+    const chunks: Uint8Array[] = [];
+    const result = await streamExportSources({
+      adapters: [adapter],
+      initialAdapter: adapter,
+      subject: { type: 'user', kiloUserId: 'user-1' },
+      snapshotAt: '2026-01-01T00:00:00.000000Z',
+      writer: {
+        write: vi.fn(async (chunk: Uint8Array) => {
+          chunks.push(chunk);
+        }),
+      },
+      encoder: new TextEncoder(),
+      processingStartedAt: Date.now(),
+      onSourceFailed,
+    });
+    return {
+      result,
+      exportFile: chunks.map(chunk => new TextDecoder().decode(chunk)).join(''),
+    };
+  }
+
+  const warehouseQuery: ReplicaQuery = async () => [SESSION_ROW];
+  const readInput = {
+    subject: { type: 'user', kiloUserId: 'user-1' },
+    snapshotAt: '2026-01-01T00:00:00.000Z',
+    cursor: null,
+    limit: 10,
+  } as const;
+
+  it('mints the session-ingest export scope and embeds the returned transcript', async () => {
+    const { env, minted, requests } = transcriptEnvironment(async () =>
+      Response.json({ events: [{ text: 'CANARY_TRANSCRIPT_PII' }] })
+    );
+    const adapter = createExportSourceAdapters(env, warehouseQuery).find(
+      candidate => candidate.name === 'cli_sessions_v2'
+    );
+    if (!adapter) throw new Error('missing cli_sessions_v2 adapter');
+
+    const page = await adapter.readPage?.(readInput);
+
+    expect(minted).toEqual([
+      { tokens: [{ audience: 'session-ingest', scope: 'session-ingest:user-data-export.read' }] },
+    ]);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.url).toBe(
+      'https://session-ingest/internal/user-data-export/session-transcript'
+    );
+    expect(requests[0]?.headers.get('authorization')).toBe('Bearer session-transcript-token');
+    expect(await requests[0]?.json()).toEqual({ sessionId: 'ses_alpha', kiloUserId: 'user-1' });
+    expect(page?.records.find(record => record.field === 'title')?.value).toBe(
+      'CANARY_SESSION_METADATA_PII'
+    );
+    expect(page?.records.find(record => record.field === 'transcript')?.value).toBe(
+      JSON.stringify({ events: [{ text: 'CANARY_TRANSCRIPT_PII' }] })
+    );
+  });
+
+  it('treats the route not-found payload as a missing transcript', async () => {
+    const { env, responses } = transcriptEnvironment(async () =>
+      Response.json({ error: 'session_transcript_not_found' }, { status: 404 })
+    );
+
+    const page = await transcriptAdapter(env).readPage?.(readInput);
+
+    expect(page?.records.find(record => record.field === 'transcript')?.value).toBeNull();
+    expect(responses[0]?.bodyUsed).toBe(true);
+  });
+
+  it('fails the cli_sessions_v2 source on an unexpected 404 response', async () => {
+    const canary = 'CANARY_UNEXPECTED_404_PII';
+    const { env } = transcriptEnvironment(async () =>
+      Response.json({ error: canary }, { status: 404 })
+    );
+    const consoleCalls: string[] = [];
+    const capture = (...args: unknown[]) => {
+      consoleCalls.push(args.map(String).join(' '));
+    };
+    vi.spyOn(console, 'warn').mockImplementation(capture);
+    const spanAttributes: string[] = [];
+    vi.spyOn(tracing, 'enterSpan').mockImplementation(captureSpan(spanAttributes));
+
+    const { result, exportFile } = await streamAdapter(transcriptAdapter(env), (source, cause) => {
+      logExportEvent('warn', 'export_source_failed', {
+        exportId: 'export-canary-unexpected-404',
+        source,
+        ...safeError(cause),
+      });
+    });
+
+    expect(result.failedSources).toEqual(['cli_sessions_v2']);
+    expect(exportFile).not.toContain(canary);
+    expect([...consoleCalls, ...spanAttributes].join('\n')).not.toContain(canary);
+  });
+
+  it('fails the cli_sessions_v2 source on a non-200 response and cancels its body', async () => {
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('CANARY_NON_200_PII'));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const { env } = transcriptEnvironment(async () => new Response(body, { status: 503 }));
+
+    await expect(transcriptAdapter(env).readPage?.(readInput)).rejects.toThrow(
+      'session transcript service responded 503'
+    );
+    expect(cancelled).toBe(true);
+  });
+
+  it('fails the cli_sessions_v2 source when the session-ingest binding is absent', async () => {
+    const { env, requests } = transcriptEnvironment(async () => Response.json({}), {
+      sessionIngest: false,
+    });
+
+    const { result } = await streamAdapter(transcriptAdapter(env));
+
+    expect(result.failedSources).toEqual(['cli_sessions_v2']);
+    expect(requests).toHaveLength(0);
+  });
+
+  it('fails the cli_sessions_v2 source when the STS credential is unavailable', async () => {
+    const { env, requests } = transcriptEnvironment(async () => Response.json({}), {
+      sts: false,
+    });
+
+    const { result } = await streamAdapter(transcriptAdapter(env));
+
+    expect(result.failedSources).toEqual(['cli_sessions_v2']);
+    expect(requests).toHaveLength(0);
+  });
+
+  it('keeps canary session metadata and transcript markers out of logs and spans', async () => {
+    const canaryMarkers = ['CANARY_SESSION_METADATA_PII', 'CANARY_TRANSCRIPT_PII'];
+    const { env } = transcriptEnvironment(async () =>
+      Response.json({ events: [{ text: canaryMarkers[1] }] })
+    );
+    const adapters = createExportSourceAdapters(env, warehouseQuery).filter(
+      candidate => candidate.name === 'cli_sessions_v2'
+    );
+    const consoleCalls: string[] = [];
+    const capture = (...args: unknown[]) => {
+      consoleCalls.push(args.map(String).join(' '));
+    };
+    vi.spyOn(console, 'log').mockImplementation(capture);
+    vi.spyOn(console, 'warn').mockImplementation(capture);
+    vi.spyOn(console, 'error').mockImplementation(capture);
+    const spanAttributes: string[] = [];
+    vi.spyOn(tracing, 'enterSpan').mockImplementation(captureSpan(spanAttributes));
+    const chunks: Uint8Array[] = [];
+    const writer = {
+      write: vi.fn(async (chunk: Uint8Array) => {
+        chunks.push(chunk);
+      }),
+    };
+
+    const result = await streamExportSources({
+      adapters,
+      initialAdapter: adapters[0]!,
+      subject: { type: 'user', kiloUserId: 'user-1' },
+      snapshotAt: '2026-01-01T00:00:00.000000Z',
+      writer,
+      encoder: new TextEncoder(),
+      processingStartedAt: Date.now(),
+      onSourceFailed: (source, cause) => {
+        logExportEvent('warn', 'export_source_failed', {
+          exportId: 'export-canary-v2-session',
+          source,
+          ...safeError(cause),
+        });
+      },
+    });
+
+    const exportFile = chunks.map(chunk => new TextDecoder().decode(chunk)).join('');
+    for (const marker of canaryMarkers) expect(exportFile).toContain(marker);
+    expect(result.failedSources).toEqual([]);
+    const telemetry = [...consoleCalls, ...spanAttributes].join('\n');
+    for (const marker of canaryMarkers) expect(telemetry).not.toContain(marker);
+    expect(spanAttributes.length).toBeGreaterThan(0);
+  });
+
+  it('fails the cli_sessions_v2 source on a transcript service error without leaking its message', async () => {
+    const canary = 'CANARY_TRANSCRIPT_ERROR_PII';
+    const { env } = transcriptEnvironment(async () => {
+      throw new Error(`session transcript read failed: ${canary}`);
+    });
+    const adapters = createExportSourceAdapters(env, warehouseQuery).filter(
+      candidate => candidate.name === 'cli_sessions_v2'
+    );
+    const consoleCalls: string[] = [];
+    const capture = (...args: unknown[]) => {
+      consoleCalls.push(args.map(String).join(' '));
+    };
+    vi.spyOn(console, 'warn').mockImplementation(capture);
+    const spanAttributes: string[] = [];
+    vi.spyOn(tracing, 'enterSpan').mockImplementation(captureSpan(spanAttributes));
+    const chunks: Uint8Array[] = [];
+    const writer = {
+      write: vi.fn(async (chunk: Uint8Array) => {
+        chunks.push(chunk);
+      }),
+    };
+
+    const result = await streamExportSources({
+      adapters,
+      initialAdapter: adapters[0]!,
+      subject: { type: 'user', kiloUserId: 'user-1' },
+      snapshotAt: '2026-01-01T00:00:00.000000Z',
+      writer,
+      encoder: new TextEncoder(),
+      processingStartedAt: Date.now(),
+      onSourceFailed: (source, cause) => {
+        logExportEvent('warn', 'export_source_failed', {
+          exportId: 'export-canary-v2-session-error',
+          source,
+          ...safeError(cause),
+        });
+      },
+    });
+
+    expect(result.failedSources).toEqual(['cli_sessions_v2']);
+    const exportFile = chunks.map(chunk => new TextDecoder().decode(chunk)).join('');
+    expect(exportFile).not.toContain(canary);
+    const telemetry = [...consoleCalls, ...spanAttributes].join('\n');
+    expect(telemetry).not.toContain(canary);
+    expect(spanAttributes.length).toBeGreaterThan(0);
+  });
+
+  it('keeps canary closed-turn fields out of logs and spans', async () => {
+    const canaryMarkers = [
+      'CANARY_CLOSED_TURN_REASON_PII',
+      'CANARY_CLOSED_TURN_MODEL_PII',
+      'CANARY_CLOSED_TURN_CONTINUATION_PII',
+    ];
+    const warehouseQuery: ReplicaQuery = async () => [
+      {
+        kilo_user_id: 'user-1',
+        session_id: 'ses_alpha',
+        turn_message_id: 'msg_turn_1',
+        closed_at: '2026-01-01T01:00:00.000Z',
+        reason: canaryMarkers[0],
+        requested_model: { providerID: canaryMarkers[1], modelID: 'model-a' },
+        auto: true,
+        continuation_message_ids: [canaryMarkers[2]],
+      },
+    ];
+    const adapters = createSourceAdapters({ warehouseQuery }).filter(
+      candidate => candidate.name === 'session_closed_turns'
+    );
+    const adapter = adapters[0];
+    if (!adapter) throw new Error('missing session_closed_turns adapter');
+    const consoleCalls: string[] = [];
+    const capture = (...args: unknown[]) => {
+      consoleCalls.push(args.map(String).join(' '));
+    };
+    vi.spyOn(console, 'log').mockImplementation(capture);
+    vi.spyOn(console, 'warn').mockImplementation(capture);
+    vi.spyOn(console, 'error').mockImplementation(capture);
+    const spanAttributes: string[] = [];
+    vi.spyOn(tracing, 'enterSpan').mockImplementation(captureSpan(spanAttributes));
+
+    const { result, exportFile } = await streamAdapter(adapter);
+
+    for (const marker of canaryMarkers) expect(exportFile).toContain(marker);
+    expect(result.failedSources).toEqual([]);
+    const telemetry = [...consoleCalls, ...spanAttributes].join('\n');
+    for (const marker of canaryMarkers) expect(telemetry).not.toContain(marker);
+    expect(spanAttributes.length).toBeGreaterThan(0);
+  });
+
+  it('fails session_closed_turns on a query error without leaking its message', async () => {
+    const canary = 'CANARY_CLOSED_TURN_QUERY_ERROR_PII';
+    const warehouseQuery: ReplicaQuery = async () => {
+      throw new Error(`closed turn query failed: ${canary}`);
+    };
+    const adapters = createSourceAdapters({ warehouseQuery }).filter(
+      candidate => candidate.name === 'session_closed_turns'
+    );
+    const adapter = adapters[0];
+    if (!adapter) throw new Error('missing session_closed_turns adapter');
+    const consoleCalls: string[] = [];
+    const capture = (...args: unknown[]) => {
+      consoleCalls.push(args.map(String).join(' '));
+    };
+    vi.spyOn(console, 'warn').mockImplementation(capture);
+    const spanAttributes: string[] = [];
+    vi.spyOn(tracing, 'enterSpan').mockImplementation(captureSpan(spanAttributes));
+
+    const { result, exportFile } = await streamAdapter(adapter, (source, cause) => {
+      logExportEvent('warn', 'export_source_failed', {
+        exportId: 'export-canary-closed-turn-error',
+        source,
+        ...safeError(cause),
+      });
+    });
+
+    expect(result.failedSources).toEqual(['session_closed_turns']);
+    expect(exportFile).not.toContain(canary);
+    expect([...consoleCalls, ...spanAttributes].join('\n')).not.toContain(canary);
+    expect(spanAttributes.length).toBeGreaterThan(0);
+  });
+});

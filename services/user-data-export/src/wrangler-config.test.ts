@@ -48,6 +48,11 @@ describe('wrangler config', () => {
     expect(localConnection).toMatch(/\/data_export$/);
   });
 
+  it('binds session-ingest for v2 session transcript reads', () => {
+    expect(config).toMatch(/"binding":\s*"SESSION_INGEST"/);
+    expect(config).toMatch(/"service":\s*"session-ingest"/);
+  });
+
   it('declares every configured binding and var in the generated env types', () => {
     const declarations = fs.readFileSync(
       path.join(__dirname, '..', 'worker-configuration.d.ts'),

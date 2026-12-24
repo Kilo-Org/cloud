@@ -23,6 +23,8 @@ import {
   webInternalCredential,
   type WebInternalAuthEnv,
 } from '@kilocode/worker-utils/web-internal-credential';
+import { STS_SESSION_INGEST_USER_DATA_EXPORT_READ } from '@kilocode/sts-contracts';
+import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import {
   createSourceAdapters,
   findPresentWarehouseTables,
@@ -209,8 +211,61 @@ export type ExportEnv = UserDataExportSecretsEnv &
   } & WebInternalAuthEnv &
   InternalReceiverEnv;
 
+type SessionTranscriptExportEnv = Pick<ExportEnv, 'API_REQUEST_LOG_BUCKET'> &
+  Partial<Pick<ExportEnv, 'SESSION_INGEST' | 'STS' | 'WORKER_ENV' | 'STS_BROKER_CALLER_HMAC_KEY'>>;
+
+/**
+ * Read one v2 session transcript from session-ingest over its service binding, minting the
+ * purpose-built STS token. A missing or retired transcript is null; a missing credential,
+ * refused token, or any non-404 service failure rejects so the source is recorded as failed.
+ */
+async function fetchSessionTranscript(
+  env: SessionTranscriptExportEnv,
+  input: { sessionId: string; kiloUserId: string; organizationId?: string }
+): Promise<string | null> {
+  if (!env.SESSION_INGEST) throw new Error('session transcript service binding unavailable');
+  const read = await readStsToken(env.STS, STS_SESSION_INGEST_USER_DATA_EXPORT_READ, undefined, {
+    brokerProof: userDataExportBrokerProof(env),
+  });
+  if (read.kind !== 'token') throw new Error('session transcript credential unavailable');
+
+  const response = await env.SESSION_INGEST.fetch(
+    new Request('https://session-ingest/internal/user-data-export/session-transcript', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${read.token}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify(input),
+      redirect: 'manual',
+    })
+  );
+  if (response.status === 404) {
+    let payload: unknown;
+    try {
+      payload = await response.json();
+    } catch {
+      await response.body?.cancel().catch(() => undefined);
+      throw new Error('session transcript service returned an unexpected not-found response');
+    }
+    if (
+      typeof payload === 'object' &&
+      payload !== null &&
+      (payload as { error?: unknown }).error === 'session_transcript_not_found'
+    ) {
+      return null;
+    }
+    throw new Error('session transcript service returned an unexpected not-found response');
+  }
+  if (response.status !== 200) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new Error(`session transcript service responded ${response.status}`);
+  }
+  return response.text();
+}
+
 export function createExportSourceAdapters(
-  env: Pick<ExportEnv, 'API_REQUEST_LOG_BUCKET'>,
+  env: SessionTranscriptExportEnv,
   warehouseQuery: ReplicaQuery
 ) {
   return createSourceAdapters({
@@ -219,6 +274,7 @@ export function createExportSourceAdapters(
       const object = await env.API_REQUEST_LOG_BUCKET.get(key);
       return object ? object.text() : null;
     },
+    readSessionTranscript: input => fetchSessionTranscript(env, input),
   });
 }
 

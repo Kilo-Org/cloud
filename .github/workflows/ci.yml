@@ -717,6 +717,8 @@ jobs:
           KILO_AFFECTED: ${{ needs.changes.outputs.affected }}
           RUN_TYPECHECK: ${{ steps.plan.outputs.typecheck }}
           RUN_LINT: ${{ steps.plan.outputs.lint }}
+          GOMEMLIMIT: ${{ startsWith(runner.name, 'kwf-spot-') && '6GiB' || 'off' }}
+          TSGO_CHECKERS: ${{ startsWith(runner.name, 'kwf-spot-') && '4' || '8' }}
         run: |
           set -uo pipefail
           tc_pid=""
@@ -874,8 +876,8 @@ jobs:
         env:
           KILO_AFFECTED: ${{ needs.changes.outputs.affected }}
           GROUP: ${{ matrix.group }}
-          GOMEMLIMIT: 'off'
-          TSGO_CHECKERS: '8'
+          GOMEMLIMIT: ${{ startsWith(runner.name, 'kwf-spot-') && '6GiB' || 'off' }}
+          TSGO_CHECKERS: ${{ startsWith(runner.name, 'kwf-spot-') && '4' || '8' }}
         run: scripts/typecheck-all.sh --group "$GROUP"
 
       - name: Write check cache marker
@@ -980,6 +982,7 @@ jobs:
         env:
           KILO_AFFECTED: ${{ needs.changes.outputs.affected }}
           GROUP: ${{ matrix.group }}
+          GOMEMLIMIT: ${{ startsWith(runner.name, 'kwf-spot-') && '6GiB' || 'off' }}
         run: scripts/lint-all.sh --group "$GROUP"
 
       - name: Write check cache marker
@@ -1156,9 +1159,9 @@ jobs:
       POSTGRES_CONNECT_TIMEOUT: 30000
       UPSTASH_REDIS_REST_URL: http://localhost:8079
       UPSTASH_REDIS_REST_TOKEN: example_token
-      # Use 14 Jest workers on 16-vCPU warm Spot runners (168 workers across 12 shards) and
+      # Use 8 Jest workers per slot on 2-slot 16-vCPU warm Spot runners (16 workers/VM) and
       # 7 workers on 8-vCPU Blacksmith runners, keeping headroom for Postgres/Redis/SRH.
-      JEST_MAX_WORKERS: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && '14' || '7' }}
+      JEST_MAX_WORKERS: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && '8' || '7' }}
       BLACKSMITH_TEST_SELECTION: ${{ vars.BLACKSMITH_TEST_SELECTION }}
 
     steps:
@@ -1205,7 +1208,7 @@ jobs:
   test-scripts:
     needs: changes
     if: needs.changes.outputs.test_scripts == 'true'
-    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}
     timeout-minutes: 20
     env:
       NODE_ENV: test
@@ -2380,7 +2383,7 @@ jobs:
       matrix:
         workspace: ${{ fromJson(needs.changes.outputs.workspace_matrix) }}
     name: ${{ format('test ({0}{1})', matrix.workspace.name, matrix.workspace.suite && format(' {0}', matrix.workspace.suite) || '') }}
-    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && matrix.workspace.suite != 'python' && matrix.workspace.name != '@kilocode/sandbox' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)) || (matrix.workspace.runner || vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && matrix.workspace.suite != 'python' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)) || (matrix.workspace.runner || vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     env:
       BLACKSMITH_TEST_SELECTION: ${{ vars.BLACKSMITH_TEST_SELECTION }}

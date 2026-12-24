@@ -22,8 +22,33 @@ runs:
         path: ./node_modules
         commit: ${{ github.repository == 'Kilo-Org/cloud' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && 'true' || 'false' }}
 
-    - name: Cache pnpm store (non-Blacksmith)
+    - name: Check host RAM pnpm store
+      id: warm_store
       if: ${{ startsWith(runner.name, 'kwf-spot-') }}
+      shell: bash
+      run: |
+        if [ -d /run/kwf-warm/pnpm-store ] && [ -w /run/kwf-warm/pnpm-store ]; then
+          echo "available=true" >> "$GITHUB_OUTPUT"
+          if [ -f /run/kwf-warm/pnpm-store/.ready ]; then
+            used_pct=$(df -P /run/kwf-warm/pnpm-store | awk 'NR==2 {gsub(/%/, "", $5); print $5}')
+            if [ "${used_pct:-0}" -lt 70 ]; then
+              echo "populated=true" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+        fi
+
+    - name: Cache pnpm store (non-Blacksmith, read-only restore on cold VM)
+      if: ${{ startsWith(runner.name, 'kwf-spot-') && steps.warm_store.outputs.populated != 'true' && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && github.job == 'build') }}
+      uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+      with:
+        path: ./node_modules/.pnpm-store
+        key: ${{ runner.os }}-${{ runner.arch }}-pnpm-store-${{ hashFiles('pnpm-lock.yaml') }}
+        restore-keys: |
+          ${{ runner.os }}-${{ runner.arch }}-pnpm-store-
+
+    - name: Cache pnpm store (non-Blacksmith, main cache refresh on lockfile change)
+      id: main_cache
+      if: ${{ startsWith(runner.name, 'kwf-spot-') && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.job == 'build' }}
       uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
       with:
         path: ./node_modules/.pnpm-store
@@ -35,15 +60,50 @@ runs:
       uses: ./.github/actions/pnpm-store/cleanup
 
     - name: Restore Node toolcache
+      if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
       uses: ./.github/actions/pnpm-store/node-cache
 
     - name: Configure pnpm store
       shell: bash
+      env:
+        IS_WARM_SPOT: ${{ startsWith(runner.name, 'kwf-spot-') }}
+        MAIN_CACHE_REFRESH: ${{ startsWith(runner.name, 'kwf-spot-') && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.job == 'build' && steps.main_cache.outputs.cache-hit != 'true' }}
       run: |
-        {
-          echo "pnpm_config_store_dir=$GITHUB_WORKSPACE/node_modules/.pnpm-store"
-          echo "pnpm_config_fetch_retries=4"
-          echo "pnpm_config_fetch_timeout=90000"
-          echo "pnpm_config_fetch_retry_mintimeout=5000"
-          echo "pnpm_config_fetch_retry_maxtimeout=20000"
-        } >> "$GITHUB_ENV"
+        USE_WARM_STORE=false
+        if [ "$IS_WARM_SPOT" = "true" ] && [ "$MAIN_CACHE_REFRESH" != "true" ] && [ -d /run/kwf-warm/pnpm-store ] && [ -w /run/kwf-warm/pnpm-store ]; then
+          used_pct=$(df -P /run/kwf-warm/pnpm-store | awk 'NR==2 {gsub(/%/, "", $5); print $5}')
+          if [ "${used_pct:-0}" -lt 70 ]; then
+            if [ ! -f /run/kwf-warm/pnpm-store/.ready ]; then
+              (
+                flock -x 9
+                if [ ! -f /run/kwf-warm/pnpm-store/.ready ]; then
+                  find /run/kwf-warm/pnpm-store -mindepth 1 -maxdepth 1 ! -name '.seed.lock' -exec rm -rf -- {} +
+                  if [ -d "$GITHUB_WORKSPACE/node_modules/.pnpm-store" ]; then
+                    cp -an "$GITHUB_WORKSPACE/node_modules/.pnpm-store/." /run/kwf-warm/pnpm-store/
+                  fi
+                  touch /run/kwf-warm/pnpm-store/.ready
+                fi
+              ) 9>/run/kwf-warm/pnpm-store/.seed.lock
+            fi
+            USE_WARM_STORE=true
+          fi
+        fi
+        if [ "$USE_WARM_STORE" = "true" ]; then
+          {
+            echo "pnpm_config_store_dir=/run/kwf-warm/pnpm-store"
+            echo "pnpm_config_package_import_method=copy"
+            echo "pnpm_config_side_effects_cache=false"
+            echo "pnpm_config_fetch_retries=4"
+            echo "pnpm_config_fetch_timeout=90000"
+            echo "pnpm_config_fetch_retry_mintimeout=5000"
+            echo "pnpm_config_fetch_retry_maxtimeout=20000"
+          } >> "$GITHUB_ENV"
+        else
+          {
+            echo "pnpm_config_store_dir=$GITHUB_WORKSPACE/node_modules/.pnpm-store"
+            echo "pnpm_config_fetch_retries=4"
+            echo "pnpm_config_fetch_timeout=90000"
+            echo "pnpm_config_fetch_retry_mintimeout=5000"
+            echo "pnpm_config_fetch_retry_maxtimeout=20000"
+          } >> "$GITHUB_ENV"
+        fi

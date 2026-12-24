@@ -35,6 +35,7 @@ import {
 import { Label } from '@/components/ui/label';
 import { Checkbox } from '@/components/ui/checkbox';
 import { toast } from 'sonner';
+import { parsePageNumber, parsePageSize } from '@kilocode/web-shared/types/pagination';
 
 export function ModelStatsTable() {
   const router = useRouter();
@@ -47,8 +48,8 @@ export function ModelStatsTable() {
   const [editValue, setEditValue] = useState('');
   const [updatingModelId, setUpdatingModelId] = useState<string | null>(null);
 
-  const currentPage = parseInt(searchParams.get('page') || '1');
-  const currentPageSize = parseInt(searchParams.get('limit') || '25');
+  const currentPage = parsePageNumber(searchParams.get('page'));
+  const currentPageSize = parsePageSize(searchParams.get('limit'));
   const currentSearch = searchParams.get('search') || '';
   const currentIsActive = (searchParams.get('isActive') || '') as '' | 'true' | 'false';
 

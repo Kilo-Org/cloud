@@ -32,7 +32,11 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight } from 'lucide-react';
-import { PAGE_SIZE_OPTIONS } from '@kilocode/web-shared/types/pagination';
+import {
+  DEFAULT_PAGE_SIZE,
+  PAGE_SIZE_OPTIONS,
+  parsePageSize,
+} from '@kilocode/web-shared/types/pagination';
 import type { PageSize, PaginationMetadata } from '@kilocode/web-shared/types/pagination';
 import { getPaginationHelpers } from '@kilocode/web-shared/types/pagination';
 import {
@@ -46,7 +50,6 @@ import { BotRequestStatusBadge } from './BotRequestStatusBadge';
 const MESSAGE_PREVIEW_LENGTH = 80;
 const DEFAULT_DAYS = 30;
 const DEFAULT_PAGE = 1;
-const DEFAULT_PAGE_SIZE: PageSize = 25;
 const PLATFORM_COLORS = ['#2563eb', '#16a34a', '#f59e0b', '#dc2626', '#0891b2', '#475569'];
 
 type SimpleTooltipProps = {
@@ -378,10 +381,7 @@ function RequestsPagination({
           <Select
             value={String(pagination.limit)}
             onValueChange={value => {
-              const parsed = Number.parseInt(value, 10);
-              const nextLimit =
-                PAGE_SIZE_OPTIONS.find(option => option === parsed) ?? DEFAULT_PAGE_SIZE;
-              onLimitChange(nextLimit);
+              onLimitChange(parsePageSize(value));
             }}
           >
             <SelectTrigger className="w-[70px]">

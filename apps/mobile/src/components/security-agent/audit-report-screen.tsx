@@ -4,7 +4,7 @@ import { isPersonalSecurityScope } from '@kilocode/app-shared/security-agent';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import { useQuery } from '@tanstack/react-query';
 import { type TFunction } from 'i18next';
-import { type ReactNode, useCallback, useMemo, useState } from 'react';
+import { memo, type ReactNode, useCallback, useMemo, useState } from 'react';
 import { FileText, ShieldOff } from '@/components/ui/icons';
 import { useTranslation } from 'react-i18next';
 import { View, type ViewStyle } from 'react-native';
@@ -165,16 +165,19 @@ function ReportHeader({ report }: Readonly<{ report: SecurityAgentAuditReport }>
   );
 }
 
-function FindingSection({
+const FindingSection = memo(function FindingSection({
   finding,
   expanded,
-  onToggle,
+  toggleFinding,
 }: Readonly<{
   finding: SecurityFindingAuditSection;
   expanded: boolean;
-  onToggle: () => void;
+  toggleFinding: (findingId: string) => void;
 }>) {
   const { t } = useTranslation();
+  const onToggle = useCallback(() => {
+    toggleFinding(finding.findingId);
+  }, [finding.findingId, toggleFinding]);
   const meta = [
     t(SEVERITY_LABEL_KEYS[finding.severity]),
     finding.repository ?? t('securityAgent.auditReport.repositoryNotRecorded'),
@@ -182,10 +185,15 @@ function FindingSection({
 
   return (
     <CollapsibleSection
+      // FlashList reuses cell component instances. Keying the section by the
+      // finding makes a reassigned cell remount from this finding's state
+      // instead of inheriting the previous finding's Reanimated state.
+      key={finding.findingId}
       title={finding.title}
       expanded={expanded}
       onToggle={onToggle}
       animateLayout={false}
+      animateInitialExpanded={false}
     >
       {/* The body formats one timestamp and one actor label per event, so it is
           built only while the section is expanded. */}
@@ -213,7 +221,7 @@ function FindingSection({
       )}
     </CollapsibleSection>
   );
-}
+});
 
 const listStyle = { flex: 1 } satisfies ViewStyle;
 // The page gutter lives on the content container; the side insets stay as
@@ -258,11 +266,10 @@ function AuditReportView({
       }
       return (
         <FindingSection
+          key={finding.findingId}
           finding={finding}
           expanded={expandedFindingIds.has(finding.findingId)}
-          onToggle={() => {
-            toggleFinding(finding.findingId);
-          }}
+          toggleFinding={toggleFinding}
         />
       );
     },

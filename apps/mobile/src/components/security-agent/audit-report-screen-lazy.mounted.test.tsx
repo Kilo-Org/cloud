@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the laziness, memoization, and cell-recycling contracts share one FlashList harness. */
 // Audit-report laziness contract: a collapsed finding section must not read its
 // events. `FindingSection` used to build its whole body — `eventEvidenceLines`,
 // `formatUtcTimestamp` and `actorLabel` — on every render, so a report whose
@@ -10,7 +11,7 @@
 // header's `generatedAt` is the only one while collapsed — pre-fix the count was
 // one more per event — and header plus one per event once the section opens.
 
-import { createElement, Fragment, type ReactNode } from 'react';
+import { createElement, type ReactNode } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -23,31 +24,37 @@ const orgQueryOptions = vi.hoisted(() => vi.fn());
 const useQuery = vi.hoisted(() => vi.fn());
 const formatDateOptions = vi.hoisted(() => vi.fn<(options?: Intl.DateTimeFormatOptions) => void>());
 
-const flashListMock = vi.hoisted(
-  () =>
-    (props: {
-      data: readonly unknown[];
-      renderItem?: (info: { item: unknown; index: number }) => ReactNode;
-      keyExtractor?: (item: unknown, index: number) => string;
-      ListHeaderComponent?: ReactNode;
-      ListFooterComponent?: ReactNode;
-    }) => {
-      const rows = props.data.map((item, index) =>
-        createElement(
-          Fragment,
-          { key: props.keyExtractor ? props.keyExtractor(item, index) : String(index) },
-          props.renderItem ? props.renderItem({ item, index }) : null
-        )
-      );
-      return createElement(
-        'FlashList',
-        props,
-        props.ListHeaderComponent,
-        ...rows,
-        props.ListFooterComponent
-      );
-    }
-);
+const flashListMock = vi.hoisted(() => {
+  type CellProps = {
+    item: unknown;
+    index: number;
+    renderItem?: (info: { item: unknown; index: number }) => ReactNode;
+  };
+  // FlashList recycles cells by slot: the same component instance is handed a
+  // new item when the data changes. Keying cells by slot mirrors that reuse so
+  // a finding's identity change is owned by the rendered row, not the harness.
+  function RecyclingCell({ item, index, renderItem }: CellProps) {
+    return renderItem ? renderItem({ item, index }) : null;
+  }
+  return (props: {
+    data: readonly unknown[];
+    renderItem?: (info: { item: unknown; index: number }) => ReactNode;
+    keyExtractor?: (item: unknown, index: number) => string;
+    ListHeaderComponent?: ReactNode;
+    ListFooterComponent?: ReactNode;
+  }) => {
+    const rows = props.data.map((item, index) =>
+      createElement(RecyclingCell, { key: index, item, index, renderItem: props.renderItem })
+    );
+    return createElement(
+      'FlashList',
+      props,
+      props.ListHeaderComponent,
+      ...rows,
+      props.ListFooterComponent
+    );
+  };
+});
 
 vi.mock('react-native', () => ({
   View: 'View',
@@ -230,9 +237,39 @@ function makeReport(overrides: Record<string, unknown> = {}) {
 
 let mounted: R | undefined = undefined;
 
-function renderScreen(): R {
+function queryResult(report: ReturnType<typeof makeReport>) {
+  return {
+    isLoading: false,
+    isError: false,
+    isPending: false,
+    isPaused: false,
+    error: null,
+    data: { status: 'ok', report },
+    refetch: vi.fn(),
+  };
+}
+
+function setReport(report: ReturnType<typeof makeReport>) {
+  useQuery.mockReturnValue(queryResult(report));
+}
+
+function renderScreen(report?: ReturnType<typeof makeReport>): R {
+  if (report) {
+    setReport(report);
+  }
   act(() => {
     mounted = TestRenderer.create(createElement(AuditReportScreen, { scope: 'personal' }));
+  });
+  const r = mounted;
+  if (!r) {
+    throw new Error('renderer was not created');
+  }
+  return r;
+}
+
+function rerenderScreen(): R {
+  act(() => {
+    mounted?.update(createElement(AuditReportScreen, { scope: 'personal' }));
   });
   const r = mounted;
   if (!r) {
@@ -282,15 +319,7 @@ function eventTimestampReads(): number {
 beforeEach(() => {
   useQuery.mockReset();
   formatDateOptions.mockClear();
-  useQuery.mockReturnValue({
-    isLoading: false,
-    isError: false,
-    isPending: false,
-    isPaused: false,
-    error: null,
-    data: { status: 'ok', report: makeReport() },
-    refetch: vi.fn(),
-  });
+  setReport(makeReport());
 });
 
 afterEach(() => {
@@ -317,5 +346,55 @@ describe('AuditReportScreen collapsed finding sections', () => {
     expect(eventTimestampReads()).toBe(1 + FINDING.events.length);
     expect(textStrings(root.root)).toContain('Reason: Vulnerable code is not used');
     expect(textStrings(root.root)).toContain('Confidence: High');
+  });
+
+  it('does not rebuild an unaffected expanded finding when another one toggles', () => {
+    const findings = [
+      { ...FINDING, findingId: 'f1', title: 'Finding A' },
+      { ...FINDING, findingId: 'f2', title: 'Finding B' },
+    ];
+    const root = renderScreen(makeReport({ findings }));
+
+    press(root.root, 'Finding A');
+    press(root.root, 'Finding B');
+    formatDateOptions.mockClear();
+
+    // Collapsing A must not re-render B, whose expanded body would otherwise
+    // re-run eventEvidenceLines and format every one of its timestamps again.
+    press(root.root, 'Finding A');
+
+    expect(eventTimestampReads()).toBe(0);
+    expect(textStrings(root.root)).toContain('Confidence: High');
+  });
+
+  it('starts a recycled cell at the new finding state without an entrance animation', () => {
+    const findingA = {
+      ...FINDING,
+      findingId: 'f1',
+      title: 'Finding A',
+      events: [auditEvent({ id: 'a1', action: 'custom.event_a', label: 'Event A' })],
+    };
+    const findingB = {
+      ...FINDING,
+      findingId: 'f2',
+      title: 'Finding B',
+      events: [auditEvent({ id: 'b1', action: 'custom.event_b', label: 'Event B' })],
+    };
+    const root = renderScreen(makeReport({ findings: [findingA, findingB] }));
+
+    press(root.root, 'Finding B');
+    // Reorder the findings: slot 0 was collapsed A and is now expanded B.
+    setReport(makeReport({ findings: [findingB, findingA] }));
+    rerenderScreen();
+
+    const expandedBodies = root.root.findAll(
+      node =>
+        typeof node.type === 'string' &&
+        (node.type as string) === 'Animated.View' &&
+        String(node.props.className ?? '').includes('gap-3 pt-3')
+    );
+    expect(expandedBodies).toHaveLength(1);
+    expect(expandedBodies[0]?.props.entering).toBeUndefined();
+    expect(textStrings(root.root)).toContain('Event B');
   });
 });

@@ -562,9 +562,10 @@ export function resolveCouncilSpecialistSelection(params: {
   baseThinkingEffort: string | null | undefined;
 }): { model: string; thinkingEffort: string | null } {
   const { specialist, baseModel, baseThinkingEffort } = params;
-  const usesBaseModel = !specialist.model_slug;
+  const ownModel = specialist.model_slug?.trim();
+  const usesBaseModel = !ownModel;
   return {
-    model: specialist.model_slug ?? baseModel,
+    model: ownModel || baseModel,
     thinkingEffort:
       specialist.thinking_effort ?? (usesBaseModel ? (baseThinkingEffort ?? null) : null),
   };

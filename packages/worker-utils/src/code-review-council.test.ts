@@ -575,6 +575,18 @@ describe('council config helpers', () => {
         })
       ).toEqual({ model: 'own/model', thinkingEffort: null });
     });
+
+    it('treats an empty or blank model_slug as inheriting the base model and effort together', () => {
+      for (const model_slug of ['', '   ']) {
+        expect(
+          resolveCouncilSpecialistSelection({
+            specialist: { ...baseSpecialist, model_slug },
+            baseModel: 'base/model',
+            baseThinkingEffort: 'high',
+          })
+        ).toEqual({ model: 'base/model', thinkingEffort: 'high' });
+      }
+    });
   });
 
   const council: CodeReviewCouncilConfig = {

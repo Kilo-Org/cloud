@@ -15,6 +15,10 @@ import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { processLinkedMessage } from '@/lib/bot/run';
 import { getBotState } from '@/lib/bot/state';
 import { evictBotInferenceTokens } from '@/lib/bot/inference-authorization';
+import {
+  assertLinearBotLinkAuthorized,
+  LinearBotLinkReconnectRequired,
+} from '@/lib/bot/linear-link-authorization';
 import { botPlatformLoaders, requireBotPlatformName, type BotPlatform } from '@/lib/bot/platforms';
 import { verifyStandardAppDelivery } from '@/lib/bot/github-adapter';
 import { createLinearWebhookHandler } from '@/lib/bot/platforms/linear-webhook';
@@ -56,6 +60,9 @@ function createKiloBot<A extends Record<string, Adapter>>(adapters: A, botPlatfo
     }
 
     if (!kiloUserId) {
+      if (identity.platform === 'linear') {
+        await unlinkKiloUser(chatBot.getState(), identity);
+      }
       const authorization = await botPlatform.authorizeBotActions?.({
         thread,
         message,
@@ -127,6 +134,44 @@ function createKiloBot<A extends Record<string, Adapter>>(adapters: A, botPlatfo
         state: chatBot.getState(),
       });
       return;
+    }
+
+    if (identity.platform === 'linear') {
+      try {
+        await assertLinearBotLinkAuthorized({
+          state: chatBot.getState(),
+          identity,
+          kiloUserId: user.id,
+          platformIntegration,
+        });
+      } catch (error) {
+        if (
+          typeof LinearBotLinkReconnectRequired !== 'function' ||
+          !(error instanceof LinearBotLinkReconnectRequired)
+        ) {
+          throw error;
+        }
+        if (!(error as { linkUnlinked?: boolean }).linkUnlinked) {
+          await unlinkKiloUser(chatBot.getState(), identity);
+        }
+        const authorization = await botPlatform.authorizeBotActions?.({
+          thread,
+          message,
+          platformIntegration,
+          requireActorWriteAccess: true,
+        });
+        if (authorization && !authorization.allowed) {
+          return;
+        }
+        await botPlatform.promptLinkAccount({
+          thread,
+          message,
+          identity,
+          platformIntegration,
+          state: chatBot.getState(),
+        });
+        return;
+      }
     }
 
     try {

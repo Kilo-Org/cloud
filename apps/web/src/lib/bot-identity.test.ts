@@ -364,3 +364,175 @@ test.each(['standard', 'lite'] as const)(
     );
   }
 );
+
+describe('structured Linear bot links', () => {
+  const linearIdentity = {
+    platform: 'linear' as const,
+    teamId: 'linear-org-fixture',
+    userId: 'linear-member-fixture',
+  };
+  const linearKey = botIdentityRedisKey(
+    linearIdentity.platform,
+    linearIdentity.teamId,
+    linearIdentity.userId
+  );
+
+  function createLinearState() {
+    const values = new Map<string, unknown>();
+    const set = jest.fn(async (key: string, value: unknown) => {
+      values.set(key, value);
+    });
+    const expire = jest.fn(async () => true);
+    const del = jest.fn(async (key: string) => {
+      values.delete(key);
+    });
+    const state = {
+      values,
+      set,
+      expire,
+      del,
+      get: jest.fn(async (key: string) => values.get(key) ?? null),
+      delete: del,
+      getClient: async () => ({ expire }),
+    };
+    return { state, values, set, expire, del };
+  }
+
+  test('stores hashed bindings and a fixed 30-day expiry without raw peppers', async () => {
+    const { state, values, set } = createLinearState();
+    await linkKiloUser(state as never, linearIdentity, targetKiloUserId, {
+      integrationId: 'integration-fixture',
+      organizationId: linearIdentity.teamId,
+      webSessionPepper: 'raw-web-session-pepper',
+      apiTokenPepper: 'raw-api-token-pepper',
+      browserSso: { ssoOrganizationId: 'org-fixture' },
+    });
+
+    const stored = values.get(linearKey) as Record<string, unknown>;
+    expect(stored.kiloUserId).toBe(targetKiloUserId);
+    expect(stored.integrationId).toBe('integration-fixture');
+    expect(stored.organizationId).toBe(linearIdentity.teamId);
+    expect(stored.browserSso).toEqual({ ssoOrganizationId: 'org-fixture' });
+    expect(typeof stored.webSessionPepperHash).toBe('string');
+    expect(typeof stored.apiTokenPepperHash).toBe('string');
+    expect(JSON.stringify(stored)).not.toContain('raw-web-session-pepper');
+    expect(JSON.stringify(stored)).not.toContain('raw-api-token-pepper');
+    expect(Date.parse(String(stored.expiresAt)) - Date.parse(String(stored.linkedAt))).toBe(
+      30 * 24 * 60 * 60 * 1000
+    );
+    expect(set).toHaveBeenCalledWith(linearKey, expect.any(Object), 30 * 24 * 60 * 60 * 1000);
+  });
+
+  test('never renews or slides a structured Linear link TTL on lookup', async () => {
+    const { state, expire, set } = createLinearState();
+    await linkKiloUser(state as never, linearIdentity, targetKiloUserId, {
+      integrationId: 'integration-fixture',
+      organizationId: linearIdentity.teamId,
+      webSessionPepper: 'web-pepper',
+      apiTokenPepper: 'api-pepper',
+    });
+    set.mockClear();
+
+    await expect(resolveKiloUserId(state as never, linearIdentity)).resolves.toBe(targetKiloUserId);
+    await expect(resolveKiloUserId(state as never, linearIdentity)).resolves.toBe(targetKiloUserId);
+    expect(expire).not.toHaveBeenCalled();
+    expect(set).not.toHaveBeenCalled();
+  });
+
+  test('rejects legacy bare-string and expired Linear links on lookup', async () => {
+    const { state, values } = createLinearState();
+    values.set(linearKey, targetKiloUserId);
+    await expect(resolveKiloUserId(state as never, linearIdentity)).resolves.toBeNull();
+
+    await linkKiloUser(state as never, linearIdentity, targetKiloUserId, {
+      integrationId: 'integration-fixture',
+      organizationId: linearIdentity.teamId,
+      webSessionPepper: 'web-pepper',
+      apiTokenPepper: 'api-pepper',
+      linkedAt: '2026-01-01T00:00:00.000Z',
+      expiresAt: '2026-01-31T00:00:00.000Z',
+    });
+    const now = jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-02-01T00:00:00.000Z'));
+    try {
+      await expect(resolveKiloUserId(state as never, linearIdentity)).resolves.toBeNull();
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  test('rejects out-of-range numeric link timestamps without throwing', async () => {
+    const { state, values } = createLinearState();
+    values.set(linearKey, {
+      kiloUserId: targetKiloUserId,
+      integrationId: 'integration-fixture',
+      organizationId: linearIdentity.teamId,
+      webSessionPepperHash: 'web-hash',
+      apiTokenPepperHash: 'api-hash',
+      browserSso: {},
+      linkedAt: 1e20,
+      expiresAt: '2026-01-31T00:00:00.000Z',
+    });
+
+    await expect(resolveKiloUserId(state as never, linearIdentity)).resolves.toBeNull();
+    await expect(
+      linkKiloUser(state as never, linearIdentity, targetKiloUserId, {
+        integrationId: 'integration-fixture',
+        organizationId: linearIdentity.teamId,
+        webSessionPepper: 'web-pepper',
+        apiTokenPepper: 'api-pepper',
+        linkedAt: 1e20,
+      })
+    ).rejects.toThrow('Invalid Linear bot link timestamp');
+    await expect(
+      linkKiloUser(state as never, linearIdentity, targetKiloUserId, {
+        integrationId: 'integration-fixture',
+        organizationId: linearIdentity.teamId,
+        webSessionPepper: 'web-pepper',
+        apiTokenPepper: 'api-pepper',
+        expiresAt: 1e20,
+      })
+    ).rejects.toThrow('Invalid Linear bot link expiry');
+  });
+
+  test('purges structured Linear links by their stored Kilo user id', async () => {
+    const rawPrefix = 'chat-sdk:cache:';
+    const rawKey = `${rawPrefix}${linearKey}`;
+    let stored: unknown = {
+      kiloUserId: targetKiloUserId,
+      integrationId: 'integration-fixture',
+      organizationId: linearIdentity.teamId,
+      webSessionPepperHash: 'web-hash',
+      apiTokenPepperHash: 'api-hash',
+      browserSso: {},
+      linkedAt: '2026-01-01T00:00:00.000Z',
+      expiresAt: '2026-01-31T00:00:00.000Z',
+    };
+    const rawValue = () => JSON.stringify(stored);
+    const state = {
+      get: jest.fn(async () => stored),
+      set: jest.fn(async () => {}),
+      delete: jest.fn(async () => {}),
+      getClient: async () => ({
+        async *scanIterator() {
+          yield rawKey;
+        },
+        async mGet() {
+          return [rawValue()];
+        },
+        async eval(
+          _script: string,
+          { keys, arguments: expected }: { keys: string[]; arguments: string[] }
+        ) {
+          if (keys[0] === rawKey && rawValue() === expected[0]) {
+            stored = null;
+            return 1;
+          }
+          return 0;
+        },
+      }),
+    };
+
+    await expect(purgeKiloUserLinks(state as never, targetKiloUserId)).resolves.toBe(1);
+    expect(stored).toBeNull();
+  });
+});

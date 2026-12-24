@@ -55,6 +55,7 @@ import { withWorkspaceInstallationLock } from '@/lib/integrations/oauth/workspac
 import { restoreProviderInstallation } from '@/lib/integrations/oauth/provider-installation-restore';
 import { getDefaultAllowedModel } from '@/lib/slack-bot/model-allow-list';
 import { DEFAULT_BOT_MODEL } from '@/lib/bot/constants';
+import type { User } from '@kilocode/db';
 
 function htmlPage(title: string, message: string, status = 200): Response {
   return new Response(
@@ -81,7 +82,7 @@ function htmlPage(title: string, message: string, status = 200): Response {
  */
 async function handleLinearBotLinkCallback(
   request: NextRequest,
-  user: { id: string },
+  user: Pick<User, 'id' | 'web_session_pepper' | 'api_token_pepper'>,
   auth: Extract<GetAuthResponse, { authFailedResponse: null }>,
   state: VerifiedLinearBotLinkState
 ): Promise<Response> {
@@ -191,6 +192,7 @@ async function handleLinearBotLinkCallback(
 
     const bot = await getBot(PLATFORM.LINEAR);
     await bot.initialize();
+    const browserSso = buildInteractiveOrganizationSsoContext(auth).browserSso ?? {};
     await linkKiloUser(
       bot.getState(),
       {
@@ -198,7 +200,14 @@ async function handleLinearBotLinkCallback(
         teamId: identity.organizationId,
         userId: identity.viewerId,
       },
-      user.id
+      user.id,
+      {
+        integrationId: integration.id,
+        organizationId: identity.organizationId,
+        webSessionPepper: user.web_session_pepper ?? auth.webSessionPepper ?? null,
+        apiTokenPepper: user.api_token_pepper ?? null,
+        browserSso,
+      }
     );
 
     return htmlPage(

@@ -25,6 +25,28 @@ type ClientConfiguration = Extract<
   { kind: 'client_configuration' }
 >['document'];
 
+const EMPTY_POLICY_ID = '00000000-0000-0000-0000-000000000000';
+
+function isNotFoundError(error: unknown) {
+  if (typeof error !== 'object' || error === null) return false;
+  const candidate = error as {
+    code?: unknown;
+    data?: { code?: unknown };
+    shape?: { data?: { code?: unknown } };
+  };
+  return (
+    candidate.code === 'NOT_FOUND' ||
+    candidate.data?.code === 'NOT_FOUND' ||
+    candidate.shape?.data?.code === 'NOT_FOUND'
+  );
+}
+
+function incompatiblePolicyMessage(schemaVersion: number, activeSchemaVersion: number) {
+  return schemaVersion === activeSchemaVersion
+    ? `This schema ${schemaVersion} policy cannot be edited because its document is invalid.`
+    : `This schema ${schemaVersion} policy cannot be edited while schema ${activeSchemaVersion} is active.`;
+}
+
 export function NamedPolicyEditorPanel({
   organizationId,
   policyId,
@@ -37,13 +59,67 @@ export function NamedPolicyEditorPanel({
   onClose: () => void;
 }) {
   const api = useTRPC().organizations.groups.adminPermissionPolicy;
-  const list = useQuery(api.list.queryOptions({ organizationId }));
+  const isEdit = policyId !== null;
+  const list = useQuery({
+    ...api.list.queryOptions({ organizationId }),
+    enabled: !isEdit,
+  });
+  const selected = useQuery({
+    ...api.get.queryOptions({ organizationId, policyId: policyId ?? EMPTY_POLICY_ID }),
+    enabled: isEdit,
+  });
   const queryClient = useQueryClient();
   const invalidate = () => {
     void queryClient.invalidateQueries({ queryKey: api.pathKey() });
   };
   const create = useMutation(api.create.mutationOptions({ onSuccess: invalidate }));
   const update = useMutation(api.update.mutationOptions({ onSuccess: invalidate }));
+
+  if (isEdit) {
+    if (selected.isError) {
+      return (
+        <p role="alert" className="type-body text-muted-foreground p-5">
+          {isNotFoundError(selected.error) ? 'Policy not found.' : 'Unable to load policy.'}
+        </p>
+      );
+    }
+    if (!selected.data) {
+      return (
+        <p role="status" className="type-body text-muted-foreground p-5">
+          Loading policy...
+        </p>
+      );
+    }
+    const response = selected.data;
+    const policy = response.policy;
+    const existing =
+      policy.compatible && policy.schema_version === response.activeSchemaVersion
+        ? policy
+        : undefined;
+    if (!existing) {
+      return (
+        <p role="alert" className="type-body text-muted-foreground p-5">
+          {incompatiblePolicyMessage(policy.schema_version, response.activeSchemaVersion)}
+        </p>
+      );
+    }
+    return (
+      <NamedPolicyEditorForm
+        policy={existing}
+        storedOrganizationLock={existing.restrict_to_organization === true}
+        organizationLocksEnabled={response.organizationLocksEnabled === true}
+        readOnly={!response.writesEnabled}
+        busy={create.isPending || update.isPending}
+        submitLabel="Save changes"
+        onSubmit={async ({ kind: _kind, schema_version: _schemaVersion, ...policy }) => {
+          await update.mutateAsync({ organizationId, policyId: existing.id, ...policy });
+          toast.success('Policy saved.');
+          onClose();
+        }}
+        onClose={onClose}
+      />
+    );
+  }
 
   if (list.isError) {
     return (
@@ -59,35 +135,18 @@ export function NamedPolicyEditorPanel({
       </p>
     );
   }
-  const selected = policyId ? list.data.policies.find(policy => policy.id === policyId) : undefined;
-  const existing = selected?.compatible && selected.schema_version === 2 ? selected : undefined;
-  if (policyId && !existing) {
-    return (
-      <p role="alert" className="type-body text-muted-foreground p-5">
-        {selected
-          ? selected.schema_version === list.data.activeSchemaVersion
-            ? `This schema ${selected.schema_version} policy cannot be edited because its document is invalid.`
-            : `This schema ${selected.schema_version} policy cannot be edited while schema ${list.data.activeSchemaVersion} is active.`
-          : 'Policy not found.'}
-      </p>
-    );
-  }
 
   return (
     <NamedPolicyEditorForm
-      policy={existing ?? newNamedPolicy(defaultKind, list.data.policies)}
-      storedOrganizationLock={existing?.restrict_to_organization === true}
+      policy={newNamedPolicy(defaultKind, list.data.policies)}
+      storedOrganizationLock={false}
       organizationLocksEnabled={list.data.organizationLocksEnabled === true}
       readOnly={!list.data.writesEnabled}
-      selectNameOnOpen={!existing}
+      selectNameOnOpen
       busy={create.isPending || update.isPending}
-      submitLabel={existing ? 'Save changes' : 'Create policy'}
+      submitLabel="Create policy"
       onSubmit={async ({ kind, schema_version: _schemaVersion, ...policy }) => {
-        if (existing) {
-          await update.mutateAsync({ organizationId, policyId: existing.id, ...policy });
-        } else {
-          await create.mutateAsync({ organizationId, kind, ...policy });
-        }
+        await create.mutateAsync({ organizationId, kind, ...policy });
         toast.success('Policy saved.');
         onClose();
       }}
@@ -98,28 +157,93 @@ export function NamedPolicyEditorPanel({
 
 export function NamedPolicyDraftEditorPanel({
   organizationId,
+  policyId,
   policy,
   onApply,
   onClose,
 }: {
   organizationId: string;
-  policy: NamedPolicyEditorValue & { id: string };
+  policyId: string;
+  policy?: NamedPolicyEditorValue & { id: string };
   onApply: (policy: NamedPolicyEditorValue) => void;
   onClose: () => void;
 }) {
   const api = useTRPC().organizations.groups.adminPermissionPolicy;
-  const { data } = useQuery({
+  const hasDraft = policy !== undefined;
+  const list = useQuery({
     ...api.list.queryOptions({ organizationId }),
+    enabled: hasDraft,
     refetchOnMount: false,
   });
+  const fetched = useQuery({
+    ...api.get.queryOptions({ organizationId, policyId }),
+    enabled: !hasDraft,
+  });
+
+  if (policy !== undefined) {
+    if (list.isError) {
+      return (
+        <p role="alert" className="type-body text-muted-foreground p-5">
+          Unable to load policy.
+        </p>
+      );
+    }
+    if (!list.data) {
+      return (
+        <p role="status" className="type-body text-muted-foreground p-5">
+          Loading policy...
+        </p>
+      );
+    }
+    const response = list.data;
+    const storedOrganizationLock =
+      response.policies.find(saved => saved.id === policyId)?.restrict_to_organization === true;
+    return (
+      <NamedPolicyEditorForm
+        policy={policy}
+        storedOrganizationLock={storedOrganizationLock}
+        organizationLocksEnabled={response.organizationLocksEnabled === true}
+        readOnly={!response.writesEnabled}
+        submitLabel="Apply"
+        onSubmit={edited => {
+          onApply(edited);
+          onClose();
+        }}
+        onClose={onClose}
+      />
+    );
+  }
+
+  if (fetched.isError) {
+    return (
+      <p role="alert" className="type-body text-muted-foreground p-5">
+        {isNotFoundError(fetched.error) ? 'Policy not found.' : 'Unable to load policy.'}
+      </p>
+    );
+  }
+  if (!fetched.data) {
+    return (
+      <p role="status" className="type-body text-muted-foreground p-5">
+        Loading policy...
+      </p>
+    );
+  }
+
+  const { policy: fetchedPolicy, activeSchemaVersion } = fetched.data;
+  if (!fetchedPolicy.compatible || fetchedPolicy.schema_version !== activeSchemaVersion) {
+    return (
+      <p role="alert" className="type-body text-muted-foreground p-5">
+        {incompatiblePolicyMessage(fetchedPolicy.schema_version, activeSchemaVersion)}
+      </p>
+    );
+  }
+
   return (
     <NamedPolicyEditorForm
-      policy={policy}
-      storedOrganizationLock={
-        data?.policies.find(saved => saved.id === policy.id)?.restrict_to_organization === true
-      }
-      organizationLocksEnabled={data?.organizationLocksEnabled === true}
-      readOnly={!data?.writesEnabled}
+      policy={fetchedPolicy}
+      storedOrganizationLock={fetchedPolicy.restrict_to_organization === true}
+      organizationLocksEnabled={fetched.data.organizationLocksEnabled === true}
+      readOnly={!fetched.data.writesEnabled}
       submitLabel="Apply"
       onSubmit={edited => {
         onApply(edited);

@@ -22,6 +22,7 @@ import {
 import {
   createNamedOrganizationPolicy,
   deleteNamedOrganizationPolicy,
+  getNamedOrganizationPolicy,
   getNamedPolicyDiagnostics,
   listNamedOrganizationPolicies,
   setNamedOrganizationPolicyLink,
@@ -204,6 +205,16 @@ export const organizationGroupsRouter = createTRPCRouter({
       .query(async ({ input, ctx }) => {
         assertPermissionPolicyAdminSession(ctx);
         return await listNamedOrganizationPolicies(namedPolicyAccess(ctx, input.organizationId));
+      }),
+
+    get: organizationBillingProcedure
+      .input(NamedPolicyTargetSchema)
+      .query(async ({ input, ctx }) => {
+        assertPermissionPolicyAdminSession(ctx);
+        return await getNamedOrganizationPolicy(
+          namedPolicyAccess(ctx, input.organizationId),
+          input.policyId
+        );
       }),
 
     create: organizationAdminMutationProcedure

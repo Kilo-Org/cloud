@@ -31,7 +31,7 @@ jest.mock('sonner', () => ({
 }));
 
 jest.mock('@tanstack/react-query', () => ({
-  useQuery: () => mockUseQuery(),
+  useQuery: (options: unknown) => mockUseQuery(options),
   useMutation: (options: MutationOptions) => mockUseMutation(options),
   useQueryClient: () => mockUseQueryClient(),
 }));
@@ -42,7 +42,13 @@ jest.mock('@/lib/trpc/utils', () => ({
       groups: {
         adminPermissionPolicy: {
           pathKey: () => ['list'],
-          list: { queryOptions: () => ({ queryKey: ['list'] }), pathKey: () => ['list'] },
+          list: { queryOptions: () => ({ queryKey: ['list'], __name: 'list' }) },
+          get: {
+            queryOptions: ({ policyId }: { policyId: string }) => ({
+              queryKey: ['get', policyId],
+              __name: 'get',
+            }),
+          },
           create: { mutationOptions: (options: unknown) => options },
           update: { mutationOptions: (options: unknown) => options },
         },
@@ -182,17 +188,41 @@ describe('NamedPolicyEditorPanel invalid policy message', () => {
         onClose: jest.fn(),
       })
     );
-  const list = (policy: Record<string, unknown>) => ({
+  const get = (policy: Record<string, unknown>) => ({
     data: {
       activeSchemaVersion: 2,
       organizationLocksEnabled: false,
       writesEnabled: true,
-      policies: [policy],
+      policy,
     },
   });
 
+  it('fetches a single policy through get when editing', () => {
+    mockUseQuery.mockReturnValue(
+      get({
+        id: 'policy-id',
+        kind: 'client_configuration',
+        name: 'Fetched policy',
+        schema_version: 2,
+        compatible: true,
+        document: { disable_telemetry: true },
+        restrict_to_organization: false,
+      })
+    );
+    const html = renderPanel();
+    expect(html).toContain('Fetched policy');
+    const queries = mockUseQuery.mock.calls.map(([options]) => options as { __name?: string });
+    expect(queries.some(options => options.__name === 'get')).toBe(true);
+    expect(queries.some(options => options.__name === 'list')).toBe(true);
+    expect(
+      queries.find(options => options.__name === 'list' && 'enabled' in options) as {
+        enabled?: boolean;
+      }
+    ).toMatchObject({ enabled: false });
+  });
+
   it('does not say an invalid active-schema document is incompatible with the active schema', () => {
-    mockUseQuery.mockReturnValue(list({ id: 'policy-id', schema_version: 2, compatible: false }));
+    mockUseQuery.mockReturnValue(get({ id: 'policy-id', schema_version: 2, compatible: false }));
     const html = renderPanel();
     expect(html).toContain(
       'This schema 2 policy cannot be edited because its document is invalid.'
@@ -201,7 +231,7 @@ describe('NamedPolicyEditorPanel invalid policy message', () => {
   });
 
   it('keeps the schema mismatch message for inactive schema records', () => {
-    mockUseQuery.mockReturnValue(list({ id: 'policy-id', schema_version: 1, compatible: false }));
+    mockUseQuery.mockReturnValue(get({ id: 'policy-id', schema_version: 1, compatible: false }));
     const html = renderPanel();
     expect(html).toContain('This schema 1 policy cannot be edited while schema 2 is active.');
   });
@@ -227,14 +257,25 @@ describe('NamedPolicyEditorPanel save invalidation', () => {
     policies: unknown[];
     onClose: () => void;
   }) {
-    mockUseQuery.mockReturnValue({
-      data: {
-        activeSchemaVersion: 2,
-        organizationLocksEnabled: false,
-        writesEnabled: true,
-        policies,
-      },
-    });
+    mockUseQuery.mockReturnValue(
+      policyId
+        ? {
+            data: {
+              activeSchemaVersion: 2,
+              organizationLocksEnabled: false,
+              writesEnabled: true,
+              policy: policies.find(policy => (policy as { id?: string }).id === policyId),
+            },
+          }
+        : {
+            data: {
+              activeSchemaVersion: 2,
+              organizationLocksEnabled: false,
+              writesEnabled: true,
+              policies,
+            },
+          }
+    );
     const dom = installDom();
     const entry: { root?: Root; cleanup: () => void } = {
       cleanup: () => {

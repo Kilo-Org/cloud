@@ -565,9 +565,9 @@ async function defaultCopyToCache(args: { from: string; fileName: string }): Pro
 function sharedFileSize(file: { path: string; size?: number | null }): number {
   const declared = file.size ?? 0;
   try {
-    // Null for a source the file system cannot measure.
-    const measured: number | null = new File(file.path).size;
-    return Math.max(declared, measured ?? 0);
+    const measured = new File(file.path).size;
+    // A source the file system cannot measure compares as not larger.
+    return measured > declared ? measured : declared;
   } catch {
     return declared;
   }
@@ -625,7 +625,7 @@ export async function normalizeShareIntent(
   }
   // The gate already says that only the first files attach when enough of the
   // copies can. Otherwise the rest would disappear without a word.
-  if (files.filter(isAttachable).length <= AGENT_ATTACHMENT_MAX_FILES) {
+  if (files.filter(candidate => isAttachable(candidate)).length <= AGENT_ATTACHMENT_MAX_FILES) {
     failedFiles.push(...pastCopyLimit);
   }
 

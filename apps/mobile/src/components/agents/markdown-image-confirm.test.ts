@@ -16,6 +16,8 @@ vi.mock('expo-secure-store', () => ({
 vi.mock('@sentry/react-native', () => ({ captureException: vi.fn() }));
 vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
 
+const alertSpy = vi.spyOn(Alert, 'alert');
+
 afterEach(() => {
   vi.clearAllMocks();
   clearMarkdownImageConfirmMemory();
@@ -26,7 +28,7 @@ describe('requestMarkdownImageTrust', () => {
     const uri = 'https://';
     requestMarkdownImageTrust(uri);
 
-    expect(Alert.alert).not.toHaveBeenCalled();
+    expect(alertSpy).not.toHaveBeenCalled();
     expect(isMarkdownImageLoadAllowed(uri)).toBe(false);
   });
 
@@ -34,7 +36,7 @@ describe('requestMarkdownImageTrust', () => {
     const uri = 'https://example.com/x.png';
     requestMarkdownImageTrust(uri);
 
-    expect(Alert.alert).toHaveBeenCalledOnce();
+    expect(alertSpy).toHaveBeenCalledOnce();
     expect(isMarkdownImageLoadAllowed(uri)).toBe(false);
   });
 });

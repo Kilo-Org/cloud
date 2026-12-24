@@ -87,7 +87,7 @@ describe('ReadMarkdownBody', () => {
     }) as unknown as React.ReactElement;
     const first = findByType(root, 'ChatMarkdownText')[0];
     expect(first).toBeDefined();
-    const value = String((first?.props as { value?: string } | undefined)?.value ?? '');
+    const value = (first?.props as { value?: string } | undefined)?.value ?? '';
     expect(value.length).toBeLessThan(51_000);
     expect(value.endsWith('\n```')).toBe(true);
     const texts = findByType(root, 'Text');

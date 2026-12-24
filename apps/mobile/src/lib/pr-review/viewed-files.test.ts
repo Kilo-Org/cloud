@@ -169,9 +169,8 @@ describe('viewed-files', () => {
 
     const toggling = toggleViewedFile({ ...REF, headSha: SHA1, path: 'b.ts' });
     await writing.promise;
-    const clearing = clearViewedFiles();
     release.resolve(undefined);
-    await Promise.all([toggling, clearing]);
+    await Promise.all([toggling, clearViewedFiles()]);
 
     await expect(getViewedFiles(REF, SHA1)).resolves.toEqual([]);
     expect(store.has('pr-review-viewed')).toBe(false);
@@ -183,9 +182,7 @@ describe('viewed-files', () => {
       store.set('pr-review-viewed', 'placeholder');
       vi.mocked(SecureStore.deleteItemAsync).mockRejectedValueOnce(new Error('keychain locked'));
 
-      const clearing = clearViewedFiles();
-      await vi.runAllTimersAsync();
-      await clearing;
+      await Promise.all([clearViewedFiles(), vi.runAllTimersAsync()]);
 
       expect(store.has('pr-review-viewed')).toBe(false);
     } finally {

@@ -306,6 +306,8 @@ it('bounds the rows of a backup and the length of its jump chains', () => {
     InvalidSshExportError
   );
   const crowded = chainOf(MAX_IMPORT_ROWS + 1);
-  const direct = { ...crowded, hosts: crowded.hosts.map(host => ({ ...host, jumpHostId: null })) };
-  expect(() => parseSshBackup(JSON.stringify(direct))).toThrow(InvalidSshExportError);
+  for (const host of crowded.hosts) {
+    host.jumpHostId = null;
+  }
+  expect(() => parseSshBackup(JSON.stringify(crowded))).toThrow(InvalidSshExportError);
 });

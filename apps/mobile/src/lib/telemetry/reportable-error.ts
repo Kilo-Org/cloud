@@ -3,9 +3,11 @@ import { z } from 'zod';
 /** A class name or an error code: one token, never a sentence. */
 const identityTokenSchema = z.string().regex(/^[A-Za-z][\w.-]{0,63}$/u);
 
-const errorIdentitySchema = z.object({
-  name: identityTokenSchema.optional().catch(undefined),
-  code: z.union([identityTokenSchema, z.number().int()]).optional().catch(undefined),
+const errorCodeSchema = z.union([identityTokenSchema, z.number().int()]);
+
+const errorShapeSchema = z.object({
+  name: z.unknown().optional(),
+  code: z.unknown().optional(),
   cause: z.unknown().optional(),
 });
 
@@ -25,13 +27,14 @@ export function reportableError(error: unknown): Error {
   let code: string | number | undefined = undefined;
   let current: unknown = error;
   for (let depth = 0; depth < MAX_CAUSE_DEPTH && code === undefined; depth += 1) {
-    const identity = errorIdentitySchema.safeParse(current);
-    if (!identity.success) {
+    const shape = errorShapeSchema.safeParse(current);
+    if (!shape.success) {
       break;
     }
-    name ??= identity.data.name;
-    code = identity.data.code;
-    current = identity.data.cause;
+    // A field that is not one token reads as absent, and the search goes on.
+    name ??= identityTokenSchema.safeParse(shape.data.name).data;
+    code = errorCodeSchema.safeParse(shape.data.code).data;
+    current = shape.data.cause;
   }
   const label = name ?? 'Error';
   const reportable = new Error(code === undefined ? label : `${label} (${code})`);

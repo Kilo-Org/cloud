@@ -8,13 +8,15 @@ import { type FilePreview } from '@/components/ssh/files/file-preview-sheet';
 const native = vi.hoisted(() => ({
   download: vi.fn<
     (
-      channel: string,
-      remote: string,
-      local: string,
-      options?: {
-        signal?: AbortSignal;
-        onProgress?: (progress: { transferred: number; total: number | null }) => void;
-      }
+      ...args: [
+        channel: string,
+        remote: string,
+        local: string,
+        options?: {
+          signal?: AbortSignal;
+          onProgress?: (progress: { transferred: number; total: number | null }) => void;
+        },
+      ]
     ) => Promise<unknown>
   >(),
 }));
@@ -249,7 +251,8 @@ it('drops the copy a failed download left behind', async () => {
 
 it('stops a download that passes the preview limit, whatever size the listing claims', async () => {
   let aborted = false;
-  native.download.mockImplementationOnce((_channel, _remote, local, options) => {
+  native.download.mockImplementationOnce((...args) => {
+    const [, , local, options] = args;
     fakeFs.files.set(local, 'partial');
     options?.onProgress?.({ transferred: MAX_IMAGE_PREVIEW_BYTES + 1, total: 1 });
     aborted = options?.signal?.aborted ?? false;

@@ -330,10 +330,7 @@ Host web
       'hosts',
       `Host ${Array.from({ length: MAX_IMPORT_ROWS + 1 }, (_, index) => `h${index}`).join(' ')}`,
     ],
-    [
-      'forwards',
-      `Host web\n  User ada\n${'  LocalForward 8080 localhost:80\n'.repeat(MAX_IMPORT_ROWS + 1)}`,
-    ],
+    ['forwards', `Host web\nUser ada\n${'LocalForward 8080 a:80\n'.repeat(MAX_IMPORT_ROWS + 1)}`],
   ])('refuses a config with more %s than an import takes', (_kind, text) => {
     expect(() => planSshConfigImport(text, [])).toThrow(SshConfigTooLargeError);
   });

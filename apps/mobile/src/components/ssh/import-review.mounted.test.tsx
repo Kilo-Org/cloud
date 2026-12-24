@@ -145,7 +145,7 @@ describe('ImportPreviewRow', () => {
       ],
       warnings: [],
     };
-    const text = printed(<ImportPreviewRow draft={draft} checked onToggle={vi.fn()} />);
+    const text = printed(<ImportPreviewRow draft={draft} checked onToggle={() => undefined} />);
 
     expect(text).toContain('ssh.forwards.remoteLine');
     expect(text).toContain('127.0.0.1:9000 → localhost:22');

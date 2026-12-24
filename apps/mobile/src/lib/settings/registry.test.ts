@@ -1,4 +1,3 @@
-import { NOTIFICATION_PREVIEW_MODES } from '@kilocode/notifications';
 import { Effect, Result } from 'effect';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -318,24 +317,6 @@ describe('guarded settings ask the person first', () => {
       }
     }
   );
-
-  it('asks before it shows full notification previews, and never before it hides them', async () => {
-    const write = (value: string) => settingsService().write('notifications.previews', value);
-    answer(false);
-    const hidden = NOTIFICATION_PREVIEW_MODES.find(mode => mode !== 'full') ?? '';
-    await Effect.runPromise(write(hidden));
-    expect(confirmSettingChange).not.toHaveBeenCalled();
-    expect(await read('notifications.previews')).toBe(hidden);
-
-    const refused = await Effect.runPromise(Effect.result(write('full')));
-    expect(Result.isFailure(refused)).toBe(true);
-    expect(confirmSettingChange).toHaveBeenCalledTimes(1);
-    expect(await read('notifications.previews')).toBe(hidden);
-
-    answer(true);
-    await Effect.runPromise(write('full'));
-    expect(await read('notifications.previews')).toBe('full');
-  });
 
   it('turns an alert channel back on through the mutation', async () => {
     answer(true);

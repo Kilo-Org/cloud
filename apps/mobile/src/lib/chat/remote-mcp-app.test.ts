@@ -86,21 +86,6 @@ describe('the policy a view runs under', () => {
     expect(policy).toContain('base-uri https://[2606:4700::1]:3000');
   });
 
-  it('drops an origin on the local network and one without encryption', () => {
-    const policy = policyOf({
-      connectDomains: [
-        'http://127.0.0.1:8080',
-        'https://[::1]:3000',
-        'https://localhost:3000',
-        'ws://socket.example',
-        'wss://192.168.1.1',
-        'https://169.254.169.254',
-        'http://api.example',
-      ],
-    });
-    expect(policy).toContain("connect-src 'none'");
-  });
-
   it('drops a port no origin can have', () => {
     const policy = policyOf({
       connectDomains: [

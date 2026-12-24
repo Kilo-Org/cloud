@@ -12,19 +12,19 @@ const identity = { id: z.string().min(1) };
 const created = { createdAt: z.number().finite() };
 const updated = { ...created, updatedAt: z.number().finite() };
 
-/** One collection of a backup, bounded before anything reads it. */
-function rows<Row extends z.ZodType>(row: Row) {
-  return z.array(row).max(MAX_IMPORT_ROWS);
-}
-
+/** Every collection is bounded before anything reads it. */
 const backupSchema = z.strictObject({
   format: z.literal('kilo-ssh'),
   version: z.literal(1),
-  hosts: rows(hostInputSchema.extend({ ...identity, ...updated }).strict()),
-  keys: rows(keyInputSchema.extend({ ...identity, ...created }).strict()),
-  knownHosts: rows(hostKeySchema.extend({ ...identity, addedAt: z.number().finite() }).strict()),
-  snippets: rows(snippetInputSchema.extend({ ...identity, ...updated }).strict()),
-  forwards: rows(forwardInputSchema.extend(identity).strict()),
+  hosts: z.array(hostInputSchema.extend({ ...identity, ...updated }).strict()).max(MAX_IMPORT_ROWS),
+  keys: z.array(keyInputSchema.extend({ ...identity, ...created }).strict()).max(MAX_IMPORT_ROWS),
+  knownHosts: z
+    .array(hostKeySchema.extend({ ...identity, addedAt: z.number().finite() }).strict())
+    .max(MAX_IMPORT_ROWS),
+  snippets: z
+    .array(snippetInputSchema.extend({ ...identity, ...updated }).strict())
+    .max(MAX_IMPORT_ROWS),
+  forwards: z.array(forwardInputSchema.extend(identity).strict()).max(MAX_IMPORT_ROWS),
 });
 
 export type SshBackup = z.infer<typeof backupSchema>;

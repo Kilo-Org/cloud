@@ -21,10 +21,12 @@ export class AccountChangedError extends Error {
  */
 export async function chainAccountSave<T>(key: string, run: () => Promise<T>): Promise<T> {
   const epoch = currentAuthEpoch();
-  return chainSave(key, async () => {
+  const saved = await chainSave(key, async () => {
     if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
       throw new AccountChangedError();
     }
-    return run();
+    const result = await run();
+    return result;
   });
+  return saved;
 }

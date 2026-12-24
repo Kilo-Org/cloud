@@ -292,6 +292,7 @@ const EnableAutoMergeInput = AutoMergeNodeInput.extend({
   method: AutoMergeMethodSchema.optional(),
   commitTitle: z.string().min(1).max(255).optional(),
   commitMessage: z.string().min(1).max(65_535).optional(),
+  expectedHeadOid: z.string().min(40).max(64).optional(),
 }).strict();
 
 // Overview enrichment: the aggregate review decision plus the three sidebar
@@ -3252,6 +3253,7 @@ export const githubPrReviewRouter = createTRPCRouter({
             method: input.method ?? 'MERGE',
             commitTitle: input.commitTitle,
             commitMessage: input.commitMessage,
+            expectedHeadOid: input.expectedHeadOid,
           });
           const payload = await runGraphQlMutation<{
             enablePullRequestAutoMerge: { pullRequest: { id: string } } | null;

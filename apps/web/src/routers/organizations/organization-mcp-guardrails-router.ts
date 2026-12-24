@@ -681,7 +681,6 @@ export const organizationMcpGuardrailsRouter = createTRPCRouter({
     .query(async ({ input }) => {
       await requireGuardrailsOrganization(input.organizationId);
       const events = organization_mcp_connect_events;
-      const filter = connectionFilters(input.organizationId, input);
       const { rows } = await db.execute<{
         identityKey: string;
         target: OrganizationMcpConnectTarget;
@@ -691,38 +690,173 @@ export const organizationMcpGuardrailsRouter = createTRPCRouter({
         deniedUsers: string | number;
         lastSeenAt: string | Date;
       }>(sql`
-        WITH paged_connections AS (
+        WITH RECURSIVE
+        connection_combos AS (
+          (
+            SELECT
+              ${events.identity_key} AS identity_key,
+              ${events.decision} AS decision,
+              ${events.client} AS client
+            FROM ${events}
+            WHERE ${events.organization_id} = ${input.organizationId}
+            ORDER BY ${events.identity_key} ASC, ${events.decision} ASC, ${events.client} ASC
+            LIMIT 1
+          )
+          UNION ALL
           SELECT
-            ${events.identity_key} AS identity_key,
-            array_agg(DISTINCT ${events.client}) AS clients,
-            count(DISTINCT ${events.kilo_user_id}) FILTER (WHERE ${events.decision} = 'allowed') AS allowed_users,
-            count(DISTINCT ${events.kilo_user_id}) FILTER (WHERE ${events.decision} = 'denied') AS denied_users,
-            max(${events.created_at}) AS last_seen_at
-          FROM ${events}
-          WHERE ${filter}
-          GROUP BY ${events.identity_key}
-          ORDER BY max(${events.created_at}) DESC, ${events.identity_key} ASC
+            (
+              SELECT ${events.identity_key}
+              FROM ${events}
+              WHERE ${events.organization_id} = ${input.organizationId}
+                AND (${events.identity_key}, ${events.decision}, ${events.client})
+                  > (s.identity_key, s.decision, s.client)
+              ORDER BY ${events.identity_key} ASC, ${events.decision} ASC, ${events.client} ASC
+              LIMIT 1
+            ) AS identity_key,
+            (
+              SELECT ${events.decision}
+              FROM ${events}
+              WHERE ${events.organization_id} = ${input.organizationId}
+                AND (${events.identity_key}, ${events.decision}, ${events.client})
+                  > (s.identity_key, s.decision, s.client)
+              ORDER BY ${events.identity_key} ASC, ${events.decision} ASC, ${events.client} ASC
+              LIMIT 1
+            ) AS decision,
+            (
+              SELECT ${events.client}
+              FROM ${events}
+              WHERE ${events.organization_id} = ${input.organizationId}
+                AND (${events.identity_key}, ${events.decision}, ${events.client})
+                  > (s.identity_key, s.decision, s.client)
+              ORDER BY ${events.identity_key} ASC, ${events.decision} ASC, ${events.client} ASC
+              LIMIT 1
+            ) AS client
+          FROM connection_combos s
+          WHERE s.identity_key IS NOT NULL
+        ),
+        filtered_combos AS (
+          SELECT c.identity_key, c.decision, c.client
+          FROM connection_combos c
+          WHERE c.identity_key IS NOT NULL
+            ${input.decision ? sql`AND c.decision = ${input.decision}` : sql``}
+            ${input.client ? sql`AND c.client = ${input.client}` : sql``}
+        ),
+        connection_last_seen AS (
+          SELECT
+            c.identity_key,
+            c.decision,
+            c.client,
+            latest.created_at AS last_seen_at,
+            latest.target,
+            latest.server_name
+          FROM filtered_combos c
+          INNER JOIN LATERAL (
+            SELECT
+              ${events.created_at} AS created_at,
+              ${events.target} AS target,
+              ${events.server_name} AS server_name
+            FROM ${events}
+            WHERE ${events.organization_id} = ${input.organizationId}
+              AND ${events.identity_key} = c.identity_key
+              AND ${events.decision} = c.decision
+              AND ${events.client} = c.client
+            ORDER BY ${events.created_at} DESC
+            LIMIT 1
+          ) latest ON TRUE
+        ),
+        identity_last_seen AS (
+          SELECT DISTINCT ON (identity_key)
+            identity_key,
+            last_seen_at,
+            target,
+            server_name
+          FROM connection_last_seen
+          ORDER BY identity_key ASC, last_seen_at DESC, decision ASC, client ASC
+        ),
+        paged_connections AS (
+          SELECT identity_key, last_seen_at, target, server_name
+          FROM identity_last_seen
+          ORDER BY last_seen_at DESC, identity_key ASC
           LIMIT ${CONNECTIONS_PAGE_SIZE + 1}
           OFFSET ${input.cursor}
+        ),
+        page_connection_tuples AS (
+          SELECT
+            p.identity_key,
+            first_tuple.decision,
+            first_tuple.client,
+            first_tuple.kilo_user_id
+          FROM paged_connections p
+          CROSS JOIN LATERAL (
+            SELECT
+              ${events.decision} AS decision,
+              ${events.client} AS client,
+              ${events.kilo_user_id} AS kilo_user_id
+            FROM ${events}
+            WHERE ${events.organization_id} = ${input.organizationId}
+              AND ${events.identity_key} = p.identity_key
+            ORDER BY ${events.decision} ASC, ${events.client} ASC, ${events.kilo_user_id} ASC
+            LIMIT 1
+          ) first_tuple
+          UNION ALL
+          SELECT
+            s.identity_key,
+            (
+              SELECT ${events.decision}
+              FROM ${events}
+              WHERE ${events.organization_id} = ${input.organizationId}
+                AND ${events.identity_key} = s.identity_key
+                AND (${events.decision}, ${events.client}, ${events.kilo_user_id})
+                  > (s.decision, s.client, s.kilo_user_id)
+              ORDER BY ${events.decision} ASC, ${events.client} ASC, ${events.kilo_user_id} ASC
+              LIMIT 1
+            ) AS decision,
+            (
+              SELECT ${events.client}
+              FROM ${events}
+              WHERE ${events.organization_id} = ${input.organizationId}
+                AND ${events.identity_key} = s.identity_key
+                AND (${events.decision}, ${events.client}, ${events.kilo_user_id})
+                  > (s.decision, s.client, s.kilo_user_id)
+              ORDER BY ${events.decision} ASC, ${events.client} ASC, ${events.kilo_user_id} ASC
+              LIMIT 1
+            ) AS client,
+            (
+              SELECT ${events.kilo_user_id}
+              FROM ${events}
+              WHERE ${events.organization_id} = ${input.organizationId}
+                AND ${events.identity_key} = s.identity_key
+                AND (${events.decision}, ${events.client}, ${events.kilo_user_id})
+                  > (s.decision, s.client, s.kilo_user_id)
+              ORDER BY ${events.decision} ASC, ${events.client} ASC, ${events.kilo_user_id} ASC
+              LIMIT 1
+            ) AS kilo_user_id
+          FROM page_connection_tuples s
+          WHERE s.decision IS NOT NULL
+        ),
+        grouped_connections AS (
+          SELECT
+            s.identity_key,
+            array_agg(DISTINCT s.client ORDER BY s.client) AS clients,
+            count(DISTINCT s.kilo_user_id) FILTER (WHERE s.decision = 'allowed') AS allowed_users,
+            count(DISTINCT s.kilo_user_id) FILTER (WHERE s.decision = 'denied') AS denied_users
+          FROM page_connection_tuples s
+          WHERE s.decision IS NOT NULL
+            ${input.decision ? sql`AND s.decision = ${input.decision}` : sql``}
+            ${input.client ? sql`AND s.client = ${input.client}` : sql``}
+          GROUP BY s.identity_key
         )
         SELECT
           paged_connections.identity_key AS "identityKey",
-          latest.target AS target,
-          latest.server_name AS "serverName",
-          paged_connections.clients AS clients,
-          paged_connections.allowed_users AS "allowedUsers",
-          paged_connections.denied_users AS "deniedUsers",
+          paged_connections.target AS target,
+          paged_connections.server_name AS "serverName",
+          grouped_connections.clients AS clients,
+          grouped_connections.allowed_users AS "allowedUsers",
+          grouped_connections.denied_users AS "deniedUsers",
           paged_connections.last_seen_at AS "lastSeenAt"
         FROM paged_connections
-        INNER JOIN LATERAL (
-          SELECT ${events.target} AS target, ${events.server_name} AS server_name
-          FROM ${events}
-          WHERE ${filter}
-            AND ${events.identity_key} = paged_connections.identity_key
-            AND ${events.created_at} <= paged_connections.last_seen_at
-          ORDER BY ${events.created_at} DESC
-          LIMIT 1
-        ) latest ON TRUE
+        INNER JOIN grouped_connections
+          ON grouped_connections.identity_key = paged_connections.identity_key
         ORDER BY paged_connections.last_seen_at DESC, paged_connections.identity_key ASC
       `);
       const mapped = rows.map(row => ({

@@ -160,7 +160,7 @@ export class ContainerUsageMeter
 
   async recordStart(input: RecordStartInput): Promise<RecordStartResult> {
     assertAllowedCaller(this.ctx.props);
-    const result = await this.applyStart(input);
+    const result = await this.#applyStart(input);
     if (result.kind === 'rejected') {
       return {
         success: false,
@@ -186,9 +186,7 @@ export class ContainerUsageMeter
     };
   }
 
-  private async applyStart(
-    input: RecordStartInput
-  ): Promise<Awaited<ReturnType<typeof applyStart>>> {
+  async #applyStart(input: RecordStartInput): Promise<Awaited<ReturnType<typeof applyStart>>> {
     const parsed = recordStartInputSchema.parse(input);
     assertIdempotencyKey(
       parsed.idempotencyKey,

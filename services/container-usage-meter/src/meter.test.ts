@@ -309,4 +309,16 @@ describe('ContainerUsageMeter', () => {
       })
     );
   });
+
+  it('does not expose internal start helpers on ContainerUsageMeter.prototype over Workers RPC', () => {
+    expect('applyStart' in ContainerUsageMeter.prototype).toBe(false);
+    expect(Object.getOwnPropertyNames(ContainerUsageMeter.prototype).sort()).toEqual([
+      'constructor',
+      'getBillingMode',
+      'getBillingPolicy',
+      'recordHeartbeat',
+      'recordStart',
+      'recordStop',
+    ]);
+  });
 });

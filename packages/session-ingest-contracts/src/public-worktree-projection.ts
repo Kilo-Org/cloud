@@ -262,7 +262,10 @@ function createTextProjector(
       const replaced = replace(canonical);
       if (replaced === canonical) return token;
       // A token that mixes both spellings is a plain path, not one URI component.
-      return token.includes('/') ? replaced : encodeURIComponent(replaced);
+      // Encode only well-formed runs so an unpaired UTF-16 surrogate never throws URIError.
+      return token.includes('/')
+        ? replaced
+        : replaced.replace(/[^\p{Cs}]+/gu, run => encodeURIComponent(run));
     });
   };
 }

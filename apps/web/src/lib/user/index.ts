@@ -78,7 +78,11 @@ import { invalidateOpenAiChatGptConnectorCache } from '@kilocode/web-shared/lib/
 import { invalidateOpenAiChatGptLiveConnectionCache } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/live-connection-cache';
 import { evictBotInferenceTokens } from '@/lib/bot/inference-token-cache';
 import { deleteUserClaudeProfiles } from '@/lib/claude-billing/delete';
-import { lockAndFindConflictingPrimaryMailbox } from '@kilocode/web-shared/lib/mailbox-claim';
+import {
+  lockAndFindConflictingPrimaryMailbox,
+  primaryMailboxMatch,
+  primaryMailboxesMatch,
+} from '@kilocode/web-shared/lib/mailbox-claim';
 import { getWorkOsClient } from '@/lib/workos';
 import type { User } from '@kilocode/db/schema';
 import { lockGitHubIdentityWrites } from '@kilocode/db/github-identity';
@@ -703,23 +707,13 @@ export async function findUserByEmailCaseInsensitive(email: string): Promise<Use
   });
 }
 
-function normalizedEmailMatch(email: string) {
-  return or(
-    eq(kilocode_users.normalized_email, normalizeEmail(email)),
-    and(
-      isNull(kilocode_users.normalized_email),
-      sql`lower(${kilocode_users.google_user_email}) = lower(${email.trim()})`
-    )
-  );
-}
-
 export async function findUserByNormalizedEmail(email: string): Promise<User | undefined> {
-  return await db.query.kilocode_users.findFirst({ where: normalizedEmailMatch(email) });
+  return await db.query.kilocode_users.findFirst({ where: primaryMailboxMatch(email) });
 }
 
 export async function findUserIdentityByNormalizedEmail(email: string) {
   return await db.query.kilocode_users.findFirst({
-    where: normalizedEmailMatch(email),
+    where: primaryMailboxMatch(email),
     columns: { id: true, google_user_email: true },
   });
 }
@@ -3860,13 +3854,7 @@ async function getEmailAccountCandidates(email: string) {
   // but always resolve it alongside the exact linked-provider source. Looking
   // at two candidates from each source is enough to identify ambiguity.
   const normalizedUsers = await db.query.kilocode_users.findMany({
-    where: or(
-      eq(kilocode_users.normalized_email, normalizeEmail(email)),
-      and(
-        isNull(kilocode_users.normalized_email),
-        sql`lower(${kilocode_users.google_user_email}) = lower(${email.trim()})`
-      )
-    ),
+    where: primaryMailboxMatch(email),
     limit: 2,
   });
   const candidateUserIds = new Set([
@@ -3886,7 +3874,6 @@ export async function getCrossAccountEmailConflicts(
   if (uniqueEmails.length === 0) return new Map();
 
   const lowerEmails = [...new Set(uniqueEmails.map(email => email.toLowerCase().trim()))];
-  const normalizedEmails = [...new Set(uniqueEmails.map(normalizeEmail))];
   const [linkedProviderMatches, primaryEmailMatches] = await Promise.all([
     database
       .select({ email: user_auth_provider.email })
@@ -3903,18 +3890,7 @@ export async function getCrossAccountEmailConflicts(
         primaryEmail: kilocode_users.google_user_email,
       })
       .from(kilocode_users)
-      .where(
-        and(
-          ne(kilocode_users.id, currentUserId),
-          or(
-            inArray(kilocode_users.normalized_email, normalizedEmails),
-            and(
-              isNull(kilocode_users.normalized_email),
-              inArray(sql`lower(${kilocode_users.google_user_email})`, lowerEmails)
-            )
-          )
-        )
-      ),
+      .where(and(ne(kilocode_users.id, currentUserId), primaryMailboxesMatch(uniqueEmails))),
   ]);
 
   return new Map(

@@ -149,6 +149,7 @@ import {
   getTableColumns,
 } from 'drizzle-orm';
 import type { InferColumnsDataTypes } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import {
   findUsersByIds,
@@ -169,6 +170,7 @@ import {
 import { scheduleSecurityNotice, supportSecurityNoticeRequest } from '@/lib/security-notices';
 import { getBlobContent } from '@/lib/r2/cli-sessions';
 import { getLowerDomainFromEmail, normalizeEmail } from '@kilocode/web-shared/lib/email-address';
+import { lockPrimaryMailbox, primaryMailboxMatch } from '@kilocode/web-shared/lib/mailbox-claim';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { toNonNullish } from '@/lib/utils';
 import { TRPCError } from '@trpc/server';
@@ -436,6 +438,7 @@ const ReleaseEmailAddressSchema = z.object({
 });
 
 const RELEASED_EMAIL_DOMAIN = 'released.invalid';
+const conflictingUser = alias(kilocode_users, 'conflicting_user');
 
 const UpdateUserBlockStatusSchema = z.object({
   userId: z.string(),
@@ -1266,9 +1269,7 @@ export const adminRouter = createTRPCRouter({
         }
 
         await withWebAuthorityWriter(async tx => {
-          await tx.execute(
-            sql`SELECT pg_advisory_xact_lock(hashtextextended(${`release-email:${normalizeEmail(input.expectedEmail)}`}, 0))`
-          );
+          await lockPrimaryMailbox(tx, normalizeEmail(input.expectedEmail));
 
           const [user] = await tx
             .select({
@@ -1384,13 +1385,7 @@ export const adminRouter = createTRPCRouter({
                   UNION ALL
                   SELECT 1 FROM ${kilocode_users} AS conflicting_user
                   WHERE conflicting_user.id <> ${user.id}
-                    AND (
-                      conflicting_user.normalized_email = ${normalizeEmail(user.googleUserEmail)}
-                      OR (
-                        conflicting_user.normalized_email IS NULL
-                        AND lower(conflicting_user.google_user_email) = lower(${user.googleUserEmail})
-                      )
-                    )
+                    AND ${primaryMailboxMatch(user.googleUserEmail, conflictingUser)}
                 )`
               )
             )

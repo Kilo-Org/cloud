@@ -1,6 +1,6 @@
 import 'server-only';
 
-import { asc, inArray, lt, sql } from 'drizzle-orm';
+import { and, asc, inArray, lt, sql } from 'drizzle-orm';
 import type { AnyPgColumn, PgTable } from 'drizzle-orm/pg-core';
 import { cloud_agent_pr_watch_activity, cloud_agent_pr_watches } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -35,6 +35,11 @@ type CleanupSource = {
 type BatchResult = {
   deletedCount: number;
   hasMore: boolean;
+};
+
+type SourceState = {
+  source: CleanupSource;
+  done: boolean;
 };
 
 const sources: readonly CleanupSource[] = [
@@ -89,9 +94,14 @@ async function deleteExpiredBatch(
       .limit(source.batchSize + 1);
 
     const batchIds = expiredRows.slice(0, source.batchSize).map(row => row.id);
+    // Recheck the retention predicate on DELETE: updated_at is mutable, so a
+    // row selected above can be refreshed by a webhook or watch mutation under
+    // READ COMMITTED before this statement runs.
     const result =
       batchIds.length > 0
-        ? await tx.delete(source.table).where(inArray(source.id, batchIds))
+        ? await tx
+            .delete(source.table)
+            .where(and(inArray(source.id, batchIds), lt(source.timestamp, cutoffDate)))
         : null;
 
     return { deletedCount: result?.rowCount ?? 0, hasMore: expiredRows.length > source.batchSize };
@@ -112,13 +122,26 @@ export async function cleanupWatchPrData(now = new Date()) {
   let timedOut = false;
   let stoppedEarly = false;
 
-  for (let sourceIndex = 0; sourceIndex < sources.length; sourceIndex++) {
-    const source = sources[sourceIndex];
-    for (;;) {
+  // Round-robin the sources so a persistent activity backlog cannot starve
+  // watch cleanup of the shared batch and time budgets.
+  const states: SourceState[] = sources.map(source => ({ source, done: false }));
+  let remainingSources = states.length;
+  let firstBatch = true;
+
+  while (!stoppedEarly && remainingSources > 0) {
+    for (const state of states) {
+      if (state.done) continue;
+      if (!firstBatch && (batchesRun >= MAX_BATCHES_PER_RUN || Date.now() >= deadline)) {
+        hasMore = true;
+        stoppedEarly = true;
+        break;
+      }
+      firstBatch = false;
+
       const remainingMs = deadline - Date.now();
       let result: BatchResult;
       try {
-        result = await deleteExpiredBatch(source, cutoff, remainingMs);
+        result = await deleteExpiredBatch(state.source, cutoff, remainingMs);
       } catch (error) {
         const code = getPostgresErrorCode(error);
         if (code === null || !BATCH_TIMEOUT_SQLSTATES.has(code)) throw error;
@@ -130,28 +153,30 @@ export async function cleanupWatchPrData(now = new Date()) {
         break;
       }
 
-      if (source.key === 'activity') {
+      if (state.source.key === 'activity') {
         deletedActivityCount += result.deletedCount;
       } else {
         deletedWatchCount += result.deletedCount;
       }
       batchesRun++;
 
-      if (!result.hasMore || result.deletedCount === 0) break;
-      if (batchesRun >= MAX_BATCHES_PER_RUN || Date.now() >= deadline) {
+      if (!result.hasMore) {
+        state.done = true;
+        remainingSources--;
+      } else if (result.deletedCount === 0) {
+        // The selected rows disappeared concurrently or were refreshed past
+        // the cutoff. Stop retrying this source this run to avoid spinning,
+        // but report that expired rows may remain for the next run.
+        state.done = true;
+        remainingSources--;
+        hasMore = true;
+      }
+
+      if (!state.done && (batchesRun >= MAX_BATCHES_PER_RUN || Date.now() >= deadline)) {
         hasMore = true;
         stoppedEarly = true;
         break;
       }
-    }
-
-    if (stoppedEarly) break;
-    if (
-      sourceIndex < sources.length - 1 &&
-      (batchesRun >= MAX_BATCHES_PER_RUN || Date.now() >= deadline)
-    ) {
-      hasMore = true;
-      break;
     }
   }
 

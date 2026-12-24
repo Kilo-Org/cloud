@@ -21,6 +21,7 @@ type FakeBatch = {
   selectedLimit: number | undefined;
   selectLimit: jest.Mock;
   deleteWhere: jest.Mock;
+  deleteQuery: { sql: string; params: unknown[] } | undefined;
 };
 
 function tableBatchSize(table: unknown) {
@@ -33,6 +34,7 @@ function nextRows(table: unknown): { id: string }[] {
 
 type FakeTransactionOptions = {
   rejectAtBatch?: { index: number; error: unknown };
+  deletedRowsFor?: (table: unknown, batchIndex: number, selected: number) => number;
 };
 
 function installFakeTransactions(
@@ -54,6 +56,7 @@ function installFakeTransactions(
       selectedLimit: undefined,
       selectLimit: jest.fn(),
       deleteWhere: jest.fn(),
+      deleteQuery: undefined,
     };
 
     batch.selectLimit = jest.fn(async (limit: number) => {
@@ -61,8 +64,12 @@ function installFakeTransactions(
       selected = rowsFor(batch.table, batchIndex);
       return selected;
     });
-    batch.deleteWhere = jest.fn(async () => {
+    batch.deleteWhere = jest.fn(async (where: unknown) => {
+      batch.deleteQuery = dialect.sqlToQuery(where as never);
       if (selected.length === 0) return { rowCount: 0 };
+      if (options.deletedRowsFor) {
+        return { rowCount: options.deletedRowsFor(batch.table, batchIndex, selected.length) };
+      }
       return { rowCount: Math.min(selected.length, tableBatchSize(batch.table)) };
     });
     batches.push(batch);
@@ -129,6 +136,12 @@ describe('cleanupWatchPrData', () => {
     expect(watchBatch.selectedLimit).toBe(WATCH_BATCH_SIZE + 1);
     expect(activityBatch.deleteWhere).toHaveBeenCalledTimes(1);
     expect(watchBatch.deleteWhere).toHaveBeenCalledTimes(1);
+    expect(activityBatch.deleteQuery?.sql).toContain(
+      '"cloud_agent_pr_watch_activity"."created_at" <'
+    );
+    expect(activityBatch.deleteQuery?.params).toContain('2026-11-24T12:00:00.000Z');
+    expect(watchBatch.deleteQuery?.sql).toContain('"cloud_agent_pr_watches"."updated_at" <');
+    expect(watchBatch.deleteQuery?.params).toContain('2026-11-24T12:00:00.000Z');
   });
 
   it('skips the delete statement when a batch selects no expired rows', async () => {
@@ -165,25 +178,55 @@ describe('cleanupWatchPrData', () => {
     });
     expect(batches.map(batch => batch.table)).toEqual([
       cloud_agent_pr_watch_activity,
-      cloud_agent_pr_watch_activity,
       cloud_agent_pr_watches,
+      cloud_agent_pr_watch_activity,
     ]);
   });
 
-  it('stops at the per-run batch cap and reports remaining rows', async () => {
+  it('alternates sources so a persistent activity backlog cannot starve watches', async () => {
     const batches = installFakeTransactions(table => nextRows(table));
 
     const result = await cleanupWatchPrData();
 
     expect(result).toMatchObject({
-      deletedActivityCount: ACTIVITY_BATCH_SIZE * MAX_BATCHES_PER_RUN,
-      deletedWatchCount: 0,
+      deletedActivityCount: ACTIVITY_BATCH_SIZE * (MAX_BATCHES_PER_RUN / 2),
+      deletedWatchCount: WATCH_BATCH_SIZE * (MAX_BATCHES_PER_RUN / 2),
       batchesRun: MAX_BATCHES_PER_RUN,
       hasMore: true,
       timedOut: false,
     });
     expect(batches).toHaveLength(MAX_BATCHES_PER_RUN);
-    expect(batches.every(batch => batch.table === cloud_agent_pr_watch_activity)).toBe(true);
+    expect(
+      batches.every((batch, index) =>
+        index % 2 === 0
+          ? batch.table === cloud_agent_pr_watch_activity
+          : batch.table === cloud_agent_pr_watches
+      )
+    ).toBe(true);
+  });
+
+  it('reports remaining rows when a selected batch is deleted concurrently', async () => {
+    const batches = installFakeTransactions(
+      table =>
+        table === cloud_agent_pr_watch_activity ? nextRows(table) : [{ id: crypto.randomUUID() }],
+      {
+        deletedRowsFor: table => (table === cloud_agent_pr_watch_activity ? 0 : 1),
+      }
+    );
+
+    const result = await cleanupWatchPrData();
+
+    expect(result).toMatchObject({
+      deletedActivityCount: 0,
+      deletedWatchCount: 1,
+      batchesRun: 2,
+      hasMore: true,
+      timedOut: false,
+    });
+    expect(batches.map(batch => batch.table)).toEqual([
+      cloud_agent_pr_watch_activity,
+      cloud_agent_pr_watches,
+    ]);
   });
 
   it('stops once the time budget is spent and reports remaining rows', async () => {

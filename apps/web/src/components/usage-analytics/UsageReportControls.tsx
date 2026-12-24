@@ -36,7 +36,7 @@ const GROUP_BY_OPTIONS: (Dimension | 'none')[] = [
   'feature',
   'model',
   'mode',
-  'provider',
+  'inferenceProvider',
   'project',
 ];
 

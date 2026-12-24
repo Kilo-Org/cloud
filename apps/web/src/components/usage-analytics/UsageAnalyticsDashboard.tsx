@@ -34,6 +34,7 @@ import {
 import { Download } from 'lucide-react';
 import { toast } from 'sonner';
 import type { Organization } from '@kilocode/db/schema';
+import { isByokPrivateProviderId } from '@kilocode/db/schema-types';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import {
   canManageOrganization,
@@ -108,6 +109,7 @@ import { UsageHistoryNotice } from './UsageHistoryNotice';
 import { BenchmarkChargesCard } from './BenchmarkChargesCard';
 import { UsageScopeIndicator } from './UsageScopeIndicator';
 import { projectDisplayLabel } from './project-labels';
+import { inferenceProviderDisplayLabel } from './inference-provider-labels';
 import { useEffectiveOrganizationRole } from '@/components/organizations/OrganizationContextWrapper';
 
 /**
@@ -500,8 +502,8 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
       ['mode', 'exclude', filters.excludedModes],
       ['user', 'include', filters.userIds],
       ['user', 'exclude', filters.excludedUserIds],
-      ['provider', 'include', filters.providers],
-      ['provider', 'exclude', filters.excludedProviders],
+      ['inferenceProvider', 'include', filters.inferenceProviders],
+      ['inferenceProvider', 'exclude', filters.excludedInferenceProviders],
       ['project', 'include', filters.projects],
       ['project', 'exclude', filters.excludedProjects],
     ] as const) {
@@ -567,15 +569,38 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
   const featureLabelFor = useCallback((value: string) => humanize(value), []);
   const modeLabelFor = useCallback((value: string) => humanize(value), []);
   const projectLabelFor = useCallback((value: string) => labelForProjectValue(value), []);
+  const { data: providerKeys } = useQuery(
+    trpc.byok.list.queryOptions(
+      showDetailedUsage && effectiveOrgId ? { organizationId: effectiveOrgId } : skipToken
+    )
+  );
+  const providerLabelFor = useMemo(() => {
+    const privateNames = new Map(
+      providerKeys?.flatMap(key =>
+        isByokPrivateProviderId(key.provider_id)
+          ? [[key.provider_id, key.provider_name] as const]
+          : []
+      )
+    );
+    return (value: string) => inferenceProviderDisplayLabel(value, privateNames);
+  }, [providerKeys]);
   const labelForDimensionValue = useCallback(
     (dim: Dimension, value: string): string => {
       if (dim === 'user' && userResolutionOrgIds.length > 0) return userLabelFor(value);
       if (dim === 'feature') return featureLabelFor(value);
       if (dim === 'mode') return modeLabelFor(value);
       if (dim === 'project') return projectLabelFor(value);
+      if (dim === 'inferenceProvider') return providerLabelFor(value);
       return value;
     },
-    [userResolutionOrgIds, userLabelFor, featureLabelFor, modeLabelFor, projectLabelFor]
+    [
+      userResolutionOrgIds,
+      userLabelFor,
+      featureLabelFor,
+      modeLabelFor,
+      projectLabelFor,
+      providerLabelFor,
+    ]
   );
 
   const addFilter = useCallback(
@@ -808,6 +833,7 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
                     isSupport={isSupport}
                     hasActiveFilters={activeFilters.length > 0 || accountFilter !== 'all'}
                     onToggleFilter={toggleFilter}
+                    providerLabelFor={providerLabelFor}
                     userResolutionOrgIds={userResolutionOrgIds}
                     baseUsers={outerResolvedUsers}
                     preloadSettled={preloadSettled}
@@ -983,6 +1009,7 @@ type UsageDetailedReportProps = {
   isSupport: boolean;
   hasActiveFilters: boolean;
   onToggleFilter: (dimension: Dimension, value: string) => void;
+  providerLabelFor: (value: string) => string;
   userResolutionOrgIds: string[];
   baseUsers: ResolvedOrgUser[];
   preloadSettled: boolean;
@@ -1007,6 +1034,7 @@ function UsageDetailedReport({
   isSupport,
   hasActiveFilters,
   onToggleFilter,
+  providerLabelFor,
   userResolutionOrgIds,
   baseUsers,
   preloadSettled,
@@ -1279,8 +1307,16 @@ function UsageDetailedReport({
     if (splitByDimension === 'feature') return featureLabelFor;
     if (splitByDimension === 'mode') return modeLabelFor;
     if (splitByDimension === 'project') return projectLabelFor;
+    if (splitByDimension === 'inferenceProvider') return providerLabelFor;
     return identityLabelFor;
-  }, [splitByDimension, userDimensionLabelFor, featureLabelFor, modeLabelFor, projectLabelFor]);
+  }, [
+    splitByDimension,
+    userDimensionLabelFor,
+    featureLabelFor,
+    modeLabelFor,
+    projectLabelFor,
+    providerLabelFor,
+  ]);
   const tableUserLabelFor = tableGroupBy.includes('user')
     ? userDimensionLabelFor
     : identityLabelFor;
@@ -1290,9 +1326,10 @@ function UsageDetailedReport({
       if (dim === 'feature') return featureLabelFor(value);
       if (dim === 'mode') return modeLabelFor(value);
       if (dim === 'project') return projectLabelFor(value);
+      if (dim === 'inferenceProvider') return providerLabelFor(value);
       return value;
     },
-    [tableUserLabelFor, featureLabelFor, modeLabelFor, projectLabelFor]
+    [tableUserLabelFor, featureLabelFor, modeLabelFor, projectLabelFor, providerLabelFor]
   );
 
   const tableColumns: UsageTableColumn[] = useMemo(() => {
@@ -1673,8 +1710,8 @@ function keyFor(dimension: Dimension, direction: FilterDirection): keyof UsageFi
       return direction === 'include' ? 'modes' : 'excludedModes';
     case 'user':
       return direction === 'include' ? 'userIds' : 'excludedUserIds';
-    case 'provider':
-      return direction === 'include' ? 'providers' : 'excludedProviders';
+    case 'inferenceProvider':
+      return direction === 'include' ? 'inferenceProviders' : 'excludedInferenceProviders';
     case 'project':
       return direction === 'include' ? 'projects' : 'excludedProjects';
   }

@@ -65,8 +65,21 @@ type FilterGeneratorPopoverProps = {
   granularity?: Granularity;
 };
 
-const DIMENSIONS_PERSONAL: Dimension[] = ['feature', 'model', 'mode', 'provider', 'project'];
-const DIMENSIONS_ORG: Dimension[] = ['feature', 'model', 'mode', 'user', 'provider', 'project'];
+const DIMENSIONS_PERSONAL: Dimension[] = [
+  'feature',
+  'model',
+  'mode',
+  'inferenceProvider',
+  'project',
+];
+const DIMENSIONS_ORG: Dimension[] = [
+  'feature',
+  'model',
+  'mode',
+  'user',
+  'inferenceProvider',
+  'project',
+];
 
 export function FilterGeneratorPopover({
   organizationId,
@@ -161,8 +174,8 @@ export function FilterGeneratorPopover({
           return dir === 'include' ? 'modes' : 'excludedModes';
         case 'user':
           return dir === 'include' ? 'userIds' : 'excludedUserIds';
-        case 'provider':
-          return dir === 'include' ? 'providers' : 'excludedProviders';
+        case 'inferenceProvider':
+          return dir === 'include' ? 'inferenceProviders' : 'excludedInferenceProviders';
         case 'project':
           return dir === 'include' ? 'projects' : 'excludedProjects';
       }

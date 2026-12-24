@@ -15,8 +15,8 @@ const mockEmptyFilters = {
   excludedModes: [],
   userIds: [],
   excludedUserIds: [],
-  providers: [],
-  excludedProviders: [],
+  inferenceProviders: [],
+  excludedInferenceProviders: [],
   projects: [],
   excludedProjects: [],
 };
@@ -123,6 +123,7 @@ jest.mock('@/contexts/RoleTestingContext', () => ({
 
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
+    byok: { list: { queryOptions: () => ({ queryKey: ['byok.list'] }) } },
     organizations: {
       list: {
         queryOptions: () => ({ queryKey: ['organizations.list'] }),

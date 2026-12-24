@@ -9,6 +9,11 @@ import {
   rawFeatureNamesFor,
   UNKNOWN_FEATURE,
 } from '@/lib/usage-analytics/canonical-features';
+import {
+  CANONICAL_INFERENCE_PROVIDER_IDS,
+  canonicalInferenceProviderId,
+  UNKNOWN_INFERENCE_PROVIDER,
+} from '@/lib/public-inference-provider';
 import type { UsageCoverage } from '@/lib/usage-analytics/coverage';
 import { usageHourlyRequestSource } from '@/lib/usage-analytics/request-source';
 import { isSalesDemoSettings } from '@/lib/organizations/sales-demo-settings';
@@ -662,7 +667,7 @@ export type UsageDimensionRegistry<D extends string> = Readonly<Record<D, UsageD
  * How each API dimension maps onto `usage_hourly`. `model` is the requested
  * model, or the served one for routed models (see `usageModelSql`), and `provider` the
  * gateway provider. Placeholders keep the values the Snowflake rollup coalesced
- * missing values to. Feature values are canonicalized.
+ * missing values to. Feature and inference provider values are canonicalized.
  */
 export const USAGE_DIMENSIONS = {
   feature: {
@@ -708,8 +713,9 @@ export const USAGE_DIMENSIONS = {
     table: 'usage_provider',
     tableId: 'usage_provider_id',
     tableValue: 'usage_provider',
-    placeholder: 'unknown',
+    placeholder: UNKNOWN_INFERENCE_PROVIDER,
     liveColumn: 'inference_provider',
+    canonicalValue: canonicalInferenceProviderSql,
   },
   project: {
     idColumn: 'project_id',
@@ -740,6 +746,16 @@ function canonicalFeatureSql(value: SQL): SQL {
   if (RENAMED_FEATURES.length === 0) return value;
   const branches = RENAMED_FEATURES.map(([raw, canonical]) => sql`WHEN ${raw} THEN ${canonical}`);
   return sql`CASE ${value} ${sql.join(branches, sql` `)} ELSE ${value} END`;
+}
+
+/** The SQL form of `canonicalInferenceProviderId`. */
+function canonicalInferenceProviderSql(value: SQL): SQL {
+  const ids = JSON.stringify(CANONICAL_INFERENCE_PROVIDER_IDS);
+  return sql`COALESCE(
+    ${ids}::jsonb ->> regexp_replace(lower(${value}), '[^a-z0-9]', '', 'g'),
+    NULLIF(regexp_replace(lower(regexp_replace(${value}, '^\\s+|\\s+$', '', 'g')), '[-_[:space:]]+', '-', 'g'), ''),
+    ${UNKNOWN_INFERENCE_PROVIDER}
+  )`;
 }
 
 /** Raw lookup values an API filter value covers. */
@@ -850,11 +866,22 @@ function dimensionFilterSql(
     });
     return exclude ? sql`NOT ${matches}` : matches;
   }
-  const raw = [...new Set(values.flatMap(value => rawValuesFor(dimension, value)))];
+  // Inference providers have open-ended raw spellings, so their stored values are canonicalized
+  // instead of expanding the filter to every raw value.
+  const isInferenceProvider = dimension === 'inferenceProvider';
+  const accepted = [
+    ...new Set(
+      isInferenceProvider
+        ? values.map(canonicalInferenceProviderId)
+        : values.flatMap(value => rawValuesFor(dimension, value))
+    ),
+  ];
+  const stored = (value: SQL) =>
+    isInferenceProvider ? canonicalInferenceProviderSql(value) : value;
   const matching = liveTextColumn(def, mode)
-    ? sql`${column} = ANY(${sql.param(raw)}::text[])`
-    : sql`${column} IN (SELECT ${sql.raw(def.tableId)} FROM ${sql.raw(def.table)} WHERE ${sql.raw(def.tableValue)} = ANY(${sql.param(raw)}::text[]))`;
-  const matchesMissing = values.includes(def.placeholder);
+    ? sql`${stored(column)} = ANY(${sql.param(accepted)}::text[])`
+    : sql`${column} IN (SELECT ${sql.raw(def.tableId)} FROM ${sql.raw(def.table)} WHERE ${stored(sql.raw(def.tableValue))} = ANY(${sql.param(accepted)}::text[]))`;
+  const matchesMissing = (isInferenceProvider ? accepted : values).includes(def.placeholder);
   if (exclude) {
     return matchesMissing
       ? sql`(${column} IS NOT NULL AND NOT (${matching}))`

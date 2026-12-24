@@ -21,6 +21,14 @@ beforeAll(async () => {
   dashboardState = await import('./useUsageDashboardState');
 });
 
+describe('parseDashboardStateFromParams grouping', () => {
+  it.each(['provider', 'inferenceProvider'])('opens group=%s by inference provider', group => {
+    expect(parseDashboardStateFromParams(new URLSearchParams({ group })).groupBy).toBe(
+      'inferenceProvider'
+    );
+  });
+});
+
 describe('parseDashboardStateFromParams account filter', () => {
   it('parses valid accounts values and falls back to all', () => {
     expect(

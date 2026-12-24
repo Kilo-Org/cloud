@@ -134,6 +134,42 @@ function buildProviderAliases(): Record<string, string> {
 
 const PROVIDER_ALIASES = buildProviderAliases();
 
+/** Usage without an inference provider. */
+export const UNKNOWN_INFERENCE_PROVIDER = 'unknown';
+
+function buildCanonicalInferenceProviderIds(): Record<string, string> {
+  const readableIds = new Map(
+    OpenRouterInferenceProviderIdSchema.options.map(id => [compactProviderKey(id), id])
+  );
+  // An unnamed provider keeps its separators, which its fallback name is made from.
+  const idFor = (key: string) => (PROVIDER_NAMES[key] ? key : (readableIds.get(key) ?? key));
+  return Object.fromEntries([
+    ...[...readableIds.keys(), ...Object.keys(PROVIDER_NAMES)].map(key => [key, idFor(key)]),
+    ...Object.entries(PROVIDER_ALIASES).map(([alias, key]) => [alias, idFor(key)]),
+    [UNKNOWN_INFERENCE_PROVIDER, UNKNOWN_INFERENCE_PROVIDER],
+  ]);
+}
+
+/**
+ * The canonical id of each known inference provider, by its id or alias in lowercase letters and
+ * digits. Gateways store different ids for one provider, such as `bedrock` and `amazon-bedrock`.
+ */
+export const CANONICAL_INFERENCE_PROVIDER_IDS: Readonly<Record<string, string>> =
+  buildCanonicalInferenceProviderIds();
+
+/** Usage analytics computes the same id in SQL (`canonicalInferenceProviderSql`). */
+export function canonicalInferenceProviderId(provider: string): string {
+  const key = compactProviderKey(provider);
+  if (Object.hasOwn(CANONICAL_INFERENCE_PROVIDER_IDS, key)) {
+    return CANONICAL_INFERENCE_PROVIDER_IDS[key];
+  }
+  const slug = provider
+    .trim()
+    .toLowerCase()
+    .replace(/[-_\s]+/g, '-');
+  return slug || UNKNOWN_INFERENCE_PROVIDER;
+}
+
 export type NormalizedPublicInferenceProvider = {
   key: string;
   name: string;

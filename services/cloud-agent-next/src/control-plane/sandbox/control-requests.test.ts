@@ -4,6 +4,7 @@ import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   CONTROL_PLANE_WORKTREE_GIT_TIMEOUT_MS,
+  controlPlaneWrapperFrameSchema,
   type ControlPlaneControlResult,
   type ControlPlaneWrapperFrame,
 } from '../../shared/control-plane-protocol.js';
@@ -15,10 +16,12 @@ import {
 import { initialAllocationState, type AllocationState } from './allocation.js';
 import {
   createPendingRequests,
+  decodeWrapperMessage,
   requestKilo,
   requestWorktreeCapture,
   requestWorktreeGit,
   resolveControlReply,
+  validateWrapperFrame,
   type ControlOwners,
 } from './control-requests.js';
 import migrations from './drizzle/migrations.js';
@@ -64,7 +67,7 @@ async function createSqliteDb() {
       ) VALUES ('current', 'ws-1', 'sandbox_v1', 'kilo2', NULL, NULL, '{}', NULL, 1, 'ready', 'gen-1', 0, NULL, 'gen-1', NULL, NULL, 1)`
     )
     .run();
-  return db;
+  return { db, sqlite };
 }
 
 function socketStub(): WebSocket {
@@ -97,10 +100,12 @@ function seededShuffle<T>(values: readonly T[], seed: number): T[] {
 }
 
 async function createFixture() {
-  const db = await createSqliteDb();
+  const { db, sqlite } = await createSqliteDb();
   const pending = createPendingRequests(() => 1_000);
   const socket = socketStub();
   const otherSocket = socketStub();
+  const fences: Array<{ reason?: string; sessionId?: string }> = [];
+  let worktreeGit = true;
   const state: AllocationState = {
     ...initialAllocationState(),
     kind: 'connected',
@@ -120,11 +125,15 @@ async function createFixture() {
         sent.push({ socket: target, frame });
         return sendSucceeds;
       },
-      attachment: () => ({ worktreeGit: true }) as never,
+      attachment: () => ({ worktreeGit }) as never,
     },
     pending,
     stop: { inFlight: () => false },
-    snapshots: { fence: () => {} },
+    snapshots: {
+      fence: (reason, sessionId) => {
+        fences.push({ reason, sessionId });
+      },
+    },
   };
   const platform = {
     enqueue: <T>(task: () => Promise<T>): Promise<T> => Promise.resolve().then(task),
@@ -147,11 +156,20 @@ async function createFixture() {
     socket,
     otherSocket,
     sent,
+    fences,
     setBoundSocket(value: WebSocket | null) {
       boundSocket = value;
     },
     setSendSucceeds(value: boolean) {
       sendSucceeds = value;
+    },
+    setWorktreeGit(value: boolean) {
+      worktreeGit = value;
+    },
+    setWorkspaceDesiredState(desiredState: string) {
+      sqlite
+        .prepare("UPDATE workspace_spec SET desired_state = ? WHERE id = 'current'")
+        .run(desiredState);
     },
     startWorktreeGit,
     worktreeGitInput,
@@ -409,5 +427,127 @@ describe('seeded local fault-injection proxy for worktree.git', () => {
       await expect(resultPromise).resolves.toEqual({ ok: false, error });
       expect(fixture.pending.requests()).toBe(0);
     }
+  });
+});
+
+describe('wrapper frame decode and validation reuse', () => {
+  it('parses and validates a correlated control reply at most once across reply and lifecycle handling', async () => {
+    const fixture = await createFixture();
+    const raw = JSON.stringify({
+      type: 'worktree.result',
+      requestId: 'req-1',
+      ok: true,
+      result: { status: 'unchanged' },
+    });
+    const decoded = decodeWrapperMessage(raw);
+    const reply = fixture.pending.register('req-1', fixture.socket, 1_000);
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    const decodeSpy = vi.spyOn(TextDecoder.prototype, 'decode');
+    const validateSpy = vi.spyOn(controlPlaneWrapperFrameSchema, 'safeParse');
+    onTestFinished(() => {
+      parseSpy.mockRestore();
+      decodeSpy.mockRestore();
+      validateSpy.mockRestore();
+    });
+
+    resolveControlReply(fixture.pending, fixture.socket, decoded);
+    await expect(reply).resolves.toEqual({ ok: true, result: { status: 'unchanged' } });
+    expect(validateSpy).toHaveBeenCalledTimes(1);
+
+    // Lifecycle handling of the same decoded frame reuses the cached schema result.
+    expect(validateWrapperFrame(decoded)).toMatchObject({
+      ok: true,
+      frame: { type: 'worktree.result', requestId: 'req-1' },
+    });
+    expect(validateSpy).toHaveBeenCalledTimes(1);
+    expect(parseSpy).not.toHaveBeenCalled();
+    expect(decodeSpy).not.toHaveBeenCalled();
+  });
+
+  it('does not validate an invalid correlated reply frame twice', async () => {
+    const fixture = await createFixture();
+    const decoded = decodeWrapperMessage(
+      JSON.stringify({ type: 'worktree.result', requestId: 'req-1' })
+    );
+    const validateSpy = vi.spyOn(controlPlaneWrapperFrameSchema, 'safeParse');
+    onTestFinished(() => validateSpy.mockRestore());
+
+    resolveControlReply(fixture.pending, fixture.socket, decoded);
+    expect(validateSpy).toHaveBeenCalledTimes(1);
+    expect(fixture.pending.requests()).toBe(0);
+
+    expect(validateWrapperFrame(decoded)).toEqual({ ok: false });
+    expect(validateSpy).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('control request guard ordering', () => {
+  it('rejects unsupported worktree.git before reading workspace state or fencing snapshots', async () => {
+    const fixture = await createFixture();
+    fixture.setWorkspaceDesiredState('deleted');
+    fixture.setWorktreeGit(false);
+
+    await expect(
+      requestWorktreeGit(fixture.platform, fixture.db, fixture.owners, fixture.worktreeGitInput())
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'wrapper_upgrade_required', retryable: false },
+    });
+    expect(fixture.fences).toHaveLength(0);
+    expect(fixture.sent).toHaveLength(0);
+    expect(fixture.pending.requests()).toBe(0);
+  });
+
+  it('rejects requests over the pending limit before reading workspace state or fencing snapshots', async () => {
+    const fixture = await createFixture();
+    fixture.setWorkspaceDesiredState('deleted');
+    const fillers: Promise<ControlPlaneControlResult>[] = [];
+    for (let index = 0; index < 64; index += 1) {
+      fillers.push(fixture.pending.register(`fill-${index}`, fixture.socket, 1_000));
+    }
+
+    try {
+      await expect(
+        requestWorktreeGit(fixture.platform, fixture.db, fixture.owners, fixture.worktreeGitInput())
+      ).resolves.toMatchObject({
+        ok: false,
+        error: { code: 'busy', retryable: true },
+      });
+      expect(fixture.fences).toHaveLength(0);
+      expect(fixture.sent).toHaveLength(0);
+      expect(fixture.pending.requests()).toBe(64);
+    } finally {
+      fixture.pending.disconnect(fixture.socket);
+      await Promise.all(fillers);
+    }
+  });
+
+  it('still fails deleted sandbox_v1 workspaces with not_ready before registering or sending', async () => {
+    const fixture = await createFixture();
+    fixture.setWorkspaceDesiredState('deleted');
+
+    await expect(
+      requestWorktreeGit(fixture.platform, fixture.db, fixture.owners, fixture.worktreeGitInput())
+    ).resolves.toEqual({
+      ok: false,
+      error: { code: 'not_ready', message: 'The workspace is not available', retryable: true },
+    });
+    expect(fixture.fences).toHaveLength(0);
+    expect(fixture.sent).toHaveLength(0);
+    expect(fixture.pending.requests()).toBe(0);
+  });
+
+  it('fences the workspace snapshot once for an accepted worktree.git request', async () => {
+    const fixture = await createFixture();
+    const { promise } = await fixture.startWorktreeGit();
+
+    expect(fixture.fences.map(entry => entry.reason)).toEqual(['workspace_mutation']);
+    expect(fixture.sent).toHaveLength(1);
+
+    fixture.pending.disconnect(fixture.socket);
+    await expect(promise).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'operation_outcome_unknown', retryable: false },
+    });
   });
 });

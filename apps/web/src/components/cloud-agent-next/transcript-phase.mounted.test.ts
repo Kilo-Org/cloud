@@ -179,6 +179,8 @@ jest.mock('./CloudAgentWorkspaceTabs', () => ({
 }));
 jest.mock('./CloudAgentTerminalDock', () => ({ CloudAgentTerminalPane: () => null }));
 jest.mock('@/hooks/useCloudAgentProfiles', () => ({
+  useCombinedProfileMetadata: () => ({}),
+  useProfileMetadata: () => ({}),
   useCombinedProfiles: () => ({}),
   useProfiles: () => ({}),
   useProfile: () => ({}),

@@ -36,8 +36,8 @@ import {
   useRepoBindings,
   useBindRepoMutation,
   useUnbindRepoMutation,
-  useProfiles,
-  useCombinedProfiles,
+  useProfileMetadata,
+  useCombinedProfileMetadata,
 } from '@/hooks/useCloudAgentProfiles';
 import { useCloudAgentSettingsCanManage } from '@/hooks/useCloudAgentSettings';
 
@@ -87,10 +87,10 @@ export function RepoProfileBindingsDialog({
   // the controls stay enabled and the server still rejects a non-manager.
   const canManage = permissions?.canManage !== false;
 
-  const { data: personalProfiles } = useProfiles({
+  const { data: personalProfiles } = useProfileMetadata({
     enabled: open && !organizationId,
   });
-  const { data: combinedProfiles } = useCombinedProfiles({
+  const { data: combinedProfiles } = useCombinedProfileMetadata({
     organizationId: organizationId ?? '',
     enabled: open && !!organizationId,
   });

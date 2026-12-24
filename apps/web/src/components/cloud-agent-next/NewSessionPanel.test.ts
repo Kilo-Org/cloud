@@ -238,6 +238,8 @@ jest.mock('./local-sessions/LocalSessionsProvider', () => ({
 }));
 
 jest.mock('@/hooks/useCloudAgentProfiles', () => ({
+  useProfileMetadata: () => ({ data: [] }),
+  useCombinedProfileMetadata: () => ({ data: undefined }),
   useProfiles: () => ({ data: [] }),
   useCombinedProfiles: () => ({ data: undefined }),
   useProfile: () => ({ data: mockProfile }),

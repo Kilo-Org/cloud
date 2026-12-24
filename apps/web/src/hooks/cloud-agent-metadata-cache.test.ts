@@ -22,12 +22,16 @@ import { CLOUD_AGENT_METADATA_STALE_TIME } from '@/lib/cloud-agent/constants';
 import { useBuiltinAgentSettings } from './useCloudAgentSettings';
 import { useCloudAgentEnvironmentMutations } from './useCloudAgentEnvironments';
 import {
+  useBindRepoMutation,
+  useCombinedProfileMetadata,
   useCombinedProfileMutations,
   useCombinedProfiles,
   useProfile,
+  useProfileMetadata,
   useProfileMutations,
   useProfiles,
   useRepoBindings,
+  useUnbindRepoMutation,
 } from './useCloudAgentProfiles';
 
 let queryClient: QueryClient;
@@ -158,10 +162,19 @@ describe.each([
   },
   { name: 'personal profiles', useMetadata: () => useProfiles() },
   { name: 'organization profiles', useMetadata: () => useProfiles({ organizationId: 'org-1' }) },
+  { name: 'personal profile metadata', useMetadata: () => useProfileMetadata() },
+  {
+    name: 'organization profile metadata',
+    useMetadata: () => useProfileMetadata({ organizationId: 'org-1' }),
+  },
   { name: 'profile agents', useMetadata: () => useProfile('profile-1') },
   {
     name: 'combined profiles',
     useMetadata: () => useCombinedProfiles({ organizationId: 'org-1' }),
+  },
+  {
+    name: 'combined profile metadata',
+    useMetadata: () => useCombinedProfileMetadata({ organizationId: 'org-1' }),
   },
   { name: 'repository profile bindings', useMetadata: () => useRepoBindings() },
   { name: 'built-in modes', useMetadata: () => useBuiltinAgentSettings() },
@@ -262,6 +275,10 @@ it('keeps personal, organization, model-audience, and profile caches separate', 
     readQueryOptions(() => useProfiles()).queryKey,
     readQueryOptions(() => useProfiles({ organizationId: 'org-1' })).queryKey,
     readQueryOptions(() => useProfiles({ organizationId: 'org-2' })).queryKey,
+    readQueryOptions(() => useProfileMetadata()).queryKey,
+    readQueryOptions(() => useProfileMetadata({ organizationId: 'org-1' })).queryKey,
+    readQueryOptions(() => useProfileMetadata({ organizationId: 'org-2' })).queryKey,
+    readQueryOptions(() => useCombinedProfileMetadata({ organizationId: 'org-1' })).queryKey,
     readQueryOptions(() => useProfile('profile-1')).queryKey,
     readQueryOptions(() => useProfile('profile-2')).queryKey,
     readQueryOptions(() => useProfile('profile-1', { organizationId: 'org-1' })).queryKey,
@@ -478,7 +495,10 @@ it.each(['personal', 'organization'] as const)(
     const combinedKeys = ['org-1', 'org-2'].map(organizationId =>
       trpc.agentProfiles.listCombined.queryKey({ organizationId })
     );
-    for (const key of combinedKeys) {
+    const combinedMetadataKeys = ['org-1', 'org-2'].map(organizationId =>
+      trpc.agentProfiles.listCombinedMetadata.queryKey({ organizationId })
+    );
+    for (const key of [...combinedKeys, ...combinedMetadataKeys]) {
       queryClient.setQueryData(key, {
         orgProfiles: [],
         personalProfiles: [],
@@ -497,11 +517,64 @@ it.each(['personal', 'organization'] as const)(
     if (!changeDefault) throw new Error('Profile mutation was not registered');
     await changeDefault();
 
-    for (const key of combinedKeys) {
+    for (const key of [...combinedKeys, ...combinedMetadataKeys]) {
       expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true);
     }
   }
 );
+
+it('invalidates profile metadata caches when a repository binding is added', async () => {
+  const trpc = createTRPCOptionsProxy<RootRouter>({ client: trpcClient, queryClient });
+  const keys = [
+    trpc.agentProfiles.listMetadata.queryKey({ organizationId: 'org-1' }),
+    trpc.agentProfiles.listCombinedMetadata.queryKey({ organizationId: 'org-1' }),
+  ];
+  for (const key of keys) queryClient.setQueryData(key, []);
+
+  let run: (() => Promise<unknown>) | undefined;
+  renderHook(() => {
+    const mutation = useBindRepoMutation('org-1');
+    run = () =>
+      mutation.mutateAsync({
+        organizationId: 'org-1',
+        profileId: 'profile-1',
+        repoFullName: 'owner/repo',
+        platform: 'github',
+      });
+  });
+  if (!run) throw new Error('Bind mutation was not registered');
+  await run();
+
+  for (const key of keys) {
+    expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true);
+  }
+});
+
+it('invalidates profile metadata caches when a repository binding is removed', async () => {
+  const trpc = createTRPCOptionsProxy<RootRouter>({ client: trpcClient, queryClient });
+  const keys = [
+    trpc.agentProfiles.listMetadata.queryKey({ organizationId: 'org-1' }),
+    trpc.agentProfiles.listCombinedMetadata.queryKey({ organizationId: 'org-1' }),
+  ];
+  for (const key of keys) queryClient.setQueryData(key, []);
+
+  let run: (() => Promise<unknown>) | undefined;
+  renderHook(() => {
+    const mutation = useUnbindRepoMutation('org-1');
+    run = () =>
+      mutation.mutateAsync({
+        organizationId: 'org-1',
+        repoFullName: 'owner/repo',
+        platform: 'github',
+      });
+  });
+  if (!run) throw new Error('Unbind mutation was not registered');
+  await run();
+
+  for (const key of keys) {
+    expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true);
+  }
+});
 
 function captureInvalidations() {
   const keys: unknown[] = [];
@@ -550,8 +623,11 @@ it('starts combined profile and settings cache invalidations concurrently and aw
     trpc.agentProfiles.get.queryKey({ profileId: 'profile-1', organizationId: 'org-1' }),
     trpc.agentProfiles.overview.queryKey({ profileId: 'profile-1', organizationId: 'org-1' }),
     trpc.agentProfiles.listCombined.queryKey(),
+    trpc.agentProfiles.listCombinedMetadata.queryKey(),
     trpc.agentProfiles.list.queryKey({ organizationId: 'org-1' }),
     trpc.agentProfiles.list.queryKey({ organizationId: undefined }),
+    trpc.agentProfiles.listMetadata.queryKey({ organizationId: 'org-1' }),
+    trpc.agentProfiles.listMetadata.queryKey({ organizationId: undefined }),
     trpc.cloudAgentSettings.get.queryKey({ organizationId: 'org-1' }),
     trpc.agentProfiles.listRepoBindings.queryKey({ organizationId: 'org-1' }),
   ];

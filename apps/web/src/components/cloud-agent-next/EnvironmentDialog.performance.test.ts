@@ -45,6 +45,18 @@ jest.mock('@/hooks/useCloudAgentEnvironments', () => ({
 }));
 
 jest.mock('@/hooks/useCloudAgentProfiles', () => ({
+  useProfileMetadata: () => ({
+    data: mockProfiles,
+    isPending: false,
+    isError: false,
+    refetch: async () => undefined,
+  }),
+  useCombinedProfileMetadata: () => ({
+    data: undefined,
+    isPending: false,
+    isError: false,
+    refetch: async () => undefined,
+  }),
   useProfiles: () => ({
     data: mockProfiles,
     isPending: false,

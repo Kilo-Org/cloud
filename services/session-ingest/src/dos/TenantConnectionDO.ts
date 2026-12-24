@@ -107,8 +107,13 @@ export class TenantConnectionDO extends DurableObject<Env> {
     const waitUntil = (promise: Promise<unknown>) => this.ctx.waitUntil(promise);
     const connectionString = this.env.HYPERDRIVE.connectionString;
     const [browser, cli, account] = await Promise.all([
-      checkUtsSession(this.env, grant, waitUntil, 'refresh'),
-      checkUtsSession(this.env, selected.grant, waitUntil, 'refresh'),
+      checkUtsSession(this.env, { ...grant, org: grant.organizationId }, waitUntil, 'refresh'),
+      checkUtsSession(
+        this.env,
+        { ...selected.grant, org: selected.grant.organizationId },
+        waitUntil,
+        'refresh'
+      ),
       findKiloUserPepper(connectionString, grant.sub),
     ]);
     if (!browser.ok) return browser.status === 401 ? 'denied' : 'unavailable';
@@ -191,8 +196,10 @@ export class TenantConnectionDO extends DurableObject<Env> {
         return;
       }
       try {
-        const check = await checkUtsSession(this.env, grant, promise =>
-          this.ctx.waitUntil(promise)
+        const check = await checkUtsSession(
+          this.env,
+          { ...grant, org: grant.organizationId },
+          promise => this.ctx.waitUntil(promise)
         );
         if (!check.ok) {
           ws.close(check.status === 401 ? 4401 : 1013, 'Grant check refused');

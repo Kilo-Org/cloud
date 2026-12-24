@@ -98,13 +98,16 @@ describe('iOS Quick Action url handoff contract', () => {
     expect(subscriberSource).not.toMatch(/\bitem\.type\b|\bshortcutItem\.type\b/);
   });
 
-  it('clears the parked cold-start url on the sign-out path', () => {
+  it('clears the parked cold-start url and dynamic cached payload on the sign-out path', () => {
     expect(functionBody(storeSource, 'clearPendingLaunchUrl')).toContain(
       'removeObject(forKey: pendingLaunchUrlKey)'
     );
-    expect(functionBody(moduleSource, 'clearDynamicSurfaces')).toContain(
-      'KiloLauncherSurfacesStore.clearPendingLaunchUrl()'
-    );
+    const clearBody = functionBody(moduleSource, 'clearDynamicSurfaces');
+    expect(clearBody).toContain('KiloLauncherSurfacesStore.clearPendingLaunchUrl()');
+    expect(clearBody).toContain('KiloLauncherSurfacesStore.clearDynamicPayload()');
+    const clearPayloadBody = functionBody(storeSource, 'clearDynamicPayload');
+    expect(clearPayloadBody).toContain('neutralOnlyJson');
+    expect(clearPayloadBody).toContain('removeObject(forKey: payloadKey)');
   });
 
   it('stores and consumes the parked url under one key', () => {

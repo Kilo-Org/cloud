@@ -58,9 +58,7 @@ public final class KiloLauncherSurfacesModule: Module {
     // left behind would route the next account to the previous account's
     // session. Drop it with the dynamic shortcuts it came from.
     KiloLauncherSurfacesStore.clearPendingLaunchUrl()
-    let cached = KiloLauncherSurfacesStore.cachedPayloadJson().flatMap {
-      KiloLauncherSurfacesPayload(json: $0)
-    }
+    let cached = KiloLauncherSurfacesStore.clearDynamicPayload()
     setShortcutItems(cached.map { [$0.newAgentItem] } ?? [])
   }
 

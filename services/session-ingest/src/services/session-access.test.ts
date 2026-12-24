@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const { queryAccessibleKiloSessionWithSessionScopeMock, sessionCache } = vi.hoisted(() => ({
   queryAccessibleKiloSessionWithSessionScopeMock: vi.fn(),
   sessionCache: {
-    getAccess: vi.fn(),
+    getAccessWithEpoch: vi.fn(),
     putValidated: vi.fn(),
   },
 }));
@@ -36,7 +36,7 @@ describe('resolveAccessibleKiloSession', () => {
   });
 
   it('denies a session when the user no longer has current access', async () => {
-    sessionCache.getAccess.mockResolvedValue(null);
+    sessionCache.getAccessWithEpoch.mockResolvedValue({ access: null, epoch: 0 });
     queryAccessibleKiloSessionWithSessionScopeMock.mockResolvedValue(null);
 
     await expect(
@@ -49,7 +49,7 @@ describe('resolveAccessibleKiloSession', () => {
   });
 
   it('caches an authoritative current organization access result', async () => {
-    sessionCache.getAccess.mockResolvedValue(null);
+    sessionCache.getAccessWithEpoch.mockResolvedValue({ access: null, epoch: 7 });
     queryAccessibleKiloSessionWithSessionScopeMock.mockResolvedValue({
       kiloSessionId: 'ses_12345678901234567890123456',
       organizationId: 'org_current',
@@ -66,15 +66,18 @@ describe('resolveAccessibleKiloSession', () => {
       organizationId: 'org_current',
       cloudAgentSessionScopeId: null,
     });
-    expect(sessionCache.putValidated).toHaveBeenCalledWith({
-      sessionId: 'ses_12345678901234567890123456',
-      organizationId: 'org_current',
-      cloudAgentSessionScopeId: null,
-    });
+    expect(sessionCache.putValidated).toHaveBeenCalledWith(
+      {
+        sessionId: 'ses_12345678901234567890123456',
+        organizationId: 'org_current',
+        cloudAgentSessionScopeId: null,
+      },
+      7
+    );
   });
 
   it('falls back to authoritative access when the cache is unavailable', async () => {
-    sessionCache.getAccess.mockRejectedValue(new Error('cache unavailable'));
+    sessionCache.getAccessWithEpoch.mockRejectedValue(new Error('cache unavailable'));
     queryAccessibleKiloSessionWithSessionScopeMock.mockResolvedValue({
       kiloSessionId: 'ses_12345678901234567890123456',
       organizationId: null,
@@ -91,10 +94,11 @@ describe('resolveAccessibleKiloSession', () => {
       organizationId: null,
       cloudAgentSessionScopeId: null,
     });
+    expect(sessionCache.putValidated).not.toHaveBeenCalled();
   });
 
   it('allows authoritative access when the cache write fails', async () => {
-    sessionCache.getAccess.mockResolvedValue(null);
+    sessionCache.getAccessWithEpoch.mockResolvedValue({ access: null, epoch: 1 });
     sessionCache.putValidated.mockRejectedValue(new Error('cache unavailable'));
     queryAccessibleKiloSessionWithSessionScopeMock.mockResolvedValue({
       kiloSessionId: 'ses_12345678901234567890123456',
@@ -115,7 +119,7 @@ describe('resolveAccessibleKiloSession', () => {
   });
 
   it('propagates authoritative lookup failures', async () => {
-    sessionCache.getAccess.mockResolvedValue(null);
+    sessionCache.getAccessWithEpoch.mockResolvedValue({ access: null, epoch: 1 });
     queryAccessibleKiloSessionWithSessionScopeMock.mockRejectedValue(
       new Error('database unavailable')
     );
@@ -131,10 +135,13 @@ describe('resolveAccessibleKiloSession', () => {
 
   it('does not reuse a warm admission when retirement cannot be checked', async () => {
     const sessionId = 'ses_12345678901234567890123456';
-    sessionCache.getAccess.mockResolvedValue({
-      sessionId,
-      organizationId: null,
-      cloudAgentSessionScopeId: null,
+    sessionCache.getAccessWithEpoch.mockResolvedValue({
+      access: {
+        sessionId,
+        organizationId: null,
+        cloudAgentSessionScopeId: null,
+      },
+      epoch: 1,
     });
     readRetirement.mockRejectedValue(new Error('retirement unavailable'));
     await expect(
@@ -143,10 +150,13 @@ describe('resolveAccessibleKiloSession', () => {
   });
 
   it('reuses a recently validated organization access result', async () => {
-    sessionCache.getAccess.mockResolvedValue({
-      sessionId: 'ses_12345678901234567890123456',
-      organizationId: 'org_current',
-      cloudAgentSessionScopeId: null,
+    sessionCache.getAccessWithEpoch.mockResolvedValue({
+      access: {
+        sessionId: 'ses_12345678901234567890123456',
+        organizationId: 'org_current',
+        cloudAgentSessionScopeId: null,
+      },
+      epoch: 1,
     });
 
     await expect(
@@ -163,10 +173,13 @@ describe('resolveAccessibleKiloSession', () => {
   });
 
   it('reuses cached access only when the asserted session scope matches', async () => {
-    sessionCache.getAccess.mockResolvedValue({
-      sessionId: 'ses_12345678901234567890123456',
-      organizationId: 'org_current',
-      cloudAgentSessionScopeId: 'cloud-agent-session-scope-1',
+    sessionCache.getAccessWithEpoch.mockResolvedValue({
+      access: {
+        sessionId: 'ses_12345678901234567890123456',
+        organizationId: 'org_current',
+        cloudAgentSessionScopeId: 'cloud-agent-session-scope-1',
+      },
+      epoch: 1,
     });
 
     await expect(
@@ -202,7 +215,7 @@ describe('resolveAccessibleKiloSession', () => {
       cloudAgentSessionScopeId: 'workspace_11111111-1111-4111-8111-111111111111',
     });
     // The personal-only read never trusts the access cache and asks for the personal scope.
-    expect(sessionCache.getAccess).not.toHaveBeenCalled();
+    expect(sessionCache.getAccessWithEpoch).not.toHaveBeenCalled();
     expect(queryAccessibleKiloSessionWithSessionScopeMock).toHaveBeenCalledWith(expect.anything(), {
       kiloUserId: 'usr_owner',
       kiloSessionId: 'ses_12345678901234567890123456',
@@ -211,10 +224,13 @@ describe('resolveAccessibleKiloSession', () => {
   });
 
   it('falls back to authoritative access for a stale session scope cache entry', async () => {
-    sessionCache.getAccess.mockResolvedValue({
-      sessionId: 'ses_12345678901234567890123456',
-      organizationId: 'org_current',
-      cloudAgentSessionScopeId: null,
+    sessionCache.getAccessWithEpoch.mockResolvedValue({
+      access: {
+        sessionId: 'ses_12345678901234567890123456',
+        organizationId: 'org_current',
+        cloudAgentSessionScopeId: null,
+      },
+      epoch: 4,
     });
     queryAccessibleKiloSessionWithSessionScopeMock.mockResolvedValue({
       kiloSessionId: 'ses_12345678901234567890123456',
@@ -234,17 +250,21 @@ describe('resolveAccessibleKiloSession', () => {
       expectedCloudAgentSessionScopeId: 'cloud-agent-session-scope-1',
     });
     expect(sessionCache.putValidated).toHaveBeenCalledWith(
-      expect.objectContaining({ cloudAgentSessionScopeId: 'cloud-agent-session-scope-1' })
+      expect.objectContaining({ cloudAgentSessionScopeId: 'cloud-agent-session-scope-1' }),
+      4
     );
   });
 
   it('starts the retirement read before the cache lookup resolves', async () => {
     const getAccessDeferred = Promise.withResolvers<{
-      sessionId: string;
-      organizationId: string | null;
-      cloudAgentSessionScopeId: string | null;
+      access: {
+        sessionId: string;
+        organizationId: string | null;
+        cloudAgentSessionScopeId: string | null;
+      };
+      epoch: number;
     }>();
-    sessionCache.getAccess.mockReturnValue(getAccessDeferred.promise);
+    sessionCache.getAccessWithEpoch.mockReturnValue(getAccessDeferred.promise);
     readRetirement.mockResolvedValue(false);
 
     const pending = resolveAccessibleKiloSession(env, {
@@ -259,9 +279,12 @@ describe('resolveAccessibleKiloSession', () => {
       'ses_12345678901234567890123456'
     );
     getAccessDeferred.resolve({
-      sessionId: 'ses_12345678901234567890123456',
-      organizationId: 'org_current',
-      cloudAgentSessionScopeId: null,
+      access: {
+        sessionId: 'ses_12345678901234567890123456',
+        organizationId: 'org_current',
+        cloudAgentSessionScopeId: null,
+      },
+      epoch: 2,
     });
     await expect(pending).resolves.toEqual({
       kiloSessionId: 'ses_12345678901234567890123456',
@@ -272,10 +295,13 @@ describe('resolveAccessibleKiloSession', () => {
   });
 
   it('denies a cached admission when the overlapped retirement read reports retired', async () => {
-    sessionCache.getAccess.mockResolvedValue({
-      sessionId: 'ses_12345678901234567890123456',
-      organizationId: 'org_current',
-      cloudAgentSessionScopeId: null,
+    sessionCache.getAccessWithEpoch.mockResolvedValue({
+      access: {
+        sessionId: 'ses_12345678901234567890123456',
+        organizationId: 'org_current',
+        cloudAgentSessionScopeId: null,
+      },
+      epoch: 2,
     });
     readRetirement.mockResolvedValue(true);
 
@@ -289,7 +315,7 @@ describe('resolveAccessibleKiloSession', () => {
   });
 
   it('returns authoritative access on cache miss when retirement read fails', async () => {
-    sessionCache.getAccess.mockResolvedValue(null);
+    sessionCache.getAccessWithEpoch.mockResolvedValue({ access: null, epoch: 2 });
     readRetirement.mockRejectedValue(new Error('retirement unavailable'));
     queryAccessibleKiloSessionWithSessionScopeMock.mockResolvedValue({
       kiloSessionId: 'ses_12345678901234567890123456',
@@ -310,10 +336,13 @@ describe('resolveAccessibleKiloSession', () => {
   });
 
   it('returns authoritative access on scope mismatch when retirement read fails', async () => {
-    sessionCache.getAccess.mockResolvedValue({
-      sessionId: 'ses_12345678901234567890123456',
-      organizationId: 'org_current',
-      cloudAgentSessionScopeId: null,
+    sessionCache.getAccessWithEpoch.mockResolvedValue({
+      access: {
+        sessionId: 'ses_12345678901234567890123456',
+        organizationId: 'org_current',
+        cloudAgentSessionScopeId: null,
+      },
+      epoch: 2,
     });
     readRetirement.mockRejectedValue(new Error('retirement unavailable'));
     queryAccessibleKiloSessionWithSessionScopeMock.mockResolvedValue({
@@ -336,7 +365,7 @@ describe('resolveAccessibleKiloSession', () => {
   });
 
   it('returns authoritative access when cache and retirement reads both fail', async () => {
-    sessionCache.getAccess.mockRejectedValue(new Error('cache unavailable'));
+    sessionCache.getAccessWithEpoch.mockRejectedValue(new Error('cache unavailable'));
     readRetirement.mockRejectedValue(new Error('retirement unavailable'));
     queryAccessibleKiloSessionWithSessionScopeMock.mockResolvedValue({
       kiloSessionId: 'ses_12345678901234567890123456',
@@ -357,7 +386,7 @@ describe('resolveAccessibleKiloSession', () => {
   });
 
   it('propagates authoritative failure on cache miss when retirement read also fails', async () => {
-    sessionCache.getAccess.mockResolvedValue(null);
+    sessionCache.getAccessWithEpoch.mockResolvedValue({ access: null, epoch: 2 });
     readRetirement.mockRejectedValue(new Error('retirement unavailable'));
     queryAccessibleKiloSessionWithSessionScopeMock.mockRejectedValue(
       new Error('database unavailable')
@@ -373,7 +402,7 @@ describe('resolveAccessibleKiloSession', () => {
 
   it('stays pending on cache miss until the overlapped retirement read settles', async () => {
     const retirementDeferred = Promise.withResolvers<boolean>();
-    sessionCache.getAccess.mockResolvedValue(null);
+    sessionCache.getAccessWithEpoch.mockResolvedValue({ access: null, epoch: 2 });
     readRetirement.mockReturnValue(retirementDeferred.promise);
     queryAccessibleKiloSessionWithSessionScopeMock.mockResolvedValue({
       kiloSessionId: 'ses_12345678901234567890123456',

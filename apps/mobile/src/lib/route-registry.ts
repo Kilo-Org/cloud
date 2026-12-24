@@ -109,6 +109,13 @@ export function prRouteKey(pr: { owner: string; repo: string; number: number }):
   return `${pr.owner.toLowerCase()}/${pr.repo.toLowerCase()}#${pr.number}`;
 }
 
+/** Drop every route slot, e.g. at an account boundary. */
+export function clearAllRouteSlots(): void {
+  for (const slotMap of Object.values(slots)) {
+    slotMap.clear();
+  }
+}
+
 /**
  * Registers `routeKey` for the lifetime of the calling route. On unmount the
  * hook clears every slot stored under that key.

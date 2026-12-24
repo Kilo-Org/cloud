@@ -247,6 +247,7 @@ export class SessionSyncTenantDO extends DurableObject<Env> {
   async listCreatedSessions(input: unknown) {
     const parsed = z
       .strictObject({
+        tenant: tenantSchema.optional(),
         limit: z.number().int().min(1).max(100),
         before: z
           .strictObject({
@@ -260,13 +261,15 @@ export class SessionSyncTenantDO extends DurableObject<Env> {
     if (this.db.select().from(userErasure).get()) {
       return ok({ items: [], next: null });
     }
-    const { before, limit } = parsed.data;
+    const { tenant, before, limit } = parsed.data;
     const rows = this.db
       .select()
       .from(createdSessions)
       .where(
         and(
           isNull(createdSessions.deleted_at),
+          tenant === undefined ? undefined : eq(createdSessions.tenant_type, tenant.type),
+          tenant === undefined ? undefined : eq(createdSessions.tenant_id, tenant.id),
           before === undefined
             ? undefined
             : or(

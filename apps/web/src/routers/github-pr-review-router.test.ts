@@ -3283,6 +3283,48 @@ describe('githubPrReviewRouter GraphQL mutations', () => {
     });
   });
 
+  it('enableAutoMerge forwards expectedHeadOid and keeps it optional', async () => {
+    const expectedHeadOid = 'a'.repeat(40);
+    const caller = createCaller({ user: { id: 'user-1' } as User });
+    const t1Octokit = buildOctokit('t1');
+    getGitHubUserAccessToken.mockResolvedValueOnce(connected('t1', 'auth_1', 1));
+    t1Octokit.request.mockResolvedValueOnce({
+      data: { data: { enablePullRequestAutoMerge: { pullRequest: { id: 'PR_1' } } } },
+    });
+
+    await expect(
+      caller.enableAutoMerge({ prNodeId: 'PR_1', method: 'SQUASH', expectedHeadOid })
+    ).resolves.toEqual({ enabled: true, prNodeId: 'PR_1' });
+    expect(t1Octokit.request).toHaveBeenCalledWith(
+      'POST /graphql',
+      expect.objectContaining({
+        variables: { input: { pullRequestId: 'PR_1', mergeMethod: 'SQUASH', expectedHeadOid } },
+      })
+    );
+
+    getGitHubUserAccessToken.mockResolvedValueOnce(connected('t1', 'auth_1', 1));
+    t1Octokit.request.mockResolvedValueOnce({
+      data: { data: { enablePullRequestAutoMerge: { pullRequest: { id: 'PR_1' } } } },
+    });
+    await expect(caller.enableAutoMerge({ prNodeId: 'PR_1' })).resolves.toEqual({
+      enabled: true,
+      prNodeId: 'PR_1',
+    });
+    expect(t1Octokit.request).toHaveBeenLastCalledWith(
+      'POST /graphql',
+      expect.objectContaining({
+        variables: { input: { pullRequestId: 'PR_1', mergeMethod: 'MERGE' } },
+      })
+    );
+  });
+
+  it('enableAutoMerge rejects an out-of-bounds expectedHeadOid', async () => {
+    const caller = createCaller({ user: { id: 'user-1' } as User });
+    await expect(
+      caller.enableAutoMerge({ prNodeId: 'PR_1', expectedHeadOid: 'short' })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
   it('addReaction returns the confirmed content from the GraphQL payload', async () => {
     getGitHubUserAccessToken.mockResolvedValueOnce(connected('t1', 'auth_1', 1));
     const caller = createCaller({ user: { id: 'user-1' } as User });

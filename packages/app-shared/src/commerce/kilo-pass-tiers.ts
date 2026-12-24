@@ -32,3 +32,14 @@ export const KILO_PASS_TIER_CONFIG = {
     monthlyCapBonusPercent: KILO_PASS_MONTHLY_RAMP_CAP_BONUS_PERCENT,
   },
 } satisfies Record<KiloPassTier, KiloPassTierConfig>;
+
+export const computeKiloPassMonthlyRampBonusPercent = (
+  tier: KiloPassTier,
+  streakMonths: number
+): number => {
+  const config = KILO_PASS_TIER_CONFIG[tier];
+  const nMinus1 = streakMonths - 1;
+  const uncapped = config.monthlyBaseBonusPercent + config.monthlyStepBonusPercent * nMinus1;
+
+  return Math.min(config.monthlyCapBonusPercent, uncapped);
+};

@@ -2976,10 +2976,14 @@ describe('createKiloRuntimes', () => {
     const concurrent = await runtimes.ensure({ key: 'dir', directory: '/tmp/dir', env: {} });
     expect(concurrent).toBeDefined();
     expect(firstEnsureCalls).toBe(1);
+    const replacement = runtimes.get('dir');
+    expect(replacement).toBeDefined();
 
     releaseShutdown.resolve();
     await retire;
-    expect(runtimes.get('dir')).not.toBe(first);
+    // The retiring caller joins the replacement; a third runtime would orphan it.
+    expect(runtimes.get('dir')).toBe(replacement);
+    expect(created).toBe(2);
   });
 
   it('reports the port of each live Kilo server', async () => {

@@ -186,8 +186,9 @@ async function openFromPress(uri: string): Promise<void> {
  * shows; a failed call pushes Approve's own couldn't-do-it feedback here,
  * because no republish happens. An approve that cannot complete in place
  * (`none`: nothing waiting; `no-permission`: the agent asked a free-form
- * question the widget must never invent an answer to) opens the agents list —
- * the same destination the Android twin opens (`glanceable-android/register.ts`).
+ * question the widget must never invent an answer to; `locked`: Biometric App
+ * Lock requires authenticating in the app) opens the agents list — the same
+ * destination the Android twin opens (`glanceable-android/register.ts`).
  */
 async function performWidgetAction(press: PressedEntry): Promise<void> {
   const { action } = press;
@@ -214,7 +215,12 @@ async function performWidgetAction(press: PressedEntry): Promise<void> {
     actionFeedback: result.kind === 'failed' ? 'couldNotApprove' : null,
   });
   republishWidgetProps();
-  if (result.kind === 'none' || result.kind === 'no-permission' || result.kind === 'stale') {
+  if (
+    result.kind === 'none' ||
+    result.kind === 'no-permission' ||
+    result.kind === 'stale' ||
+    result.kind === 'locked'
+  ) {
     await openFromPress(OPEN_AGENTS_URI);
   }
 }

@@ -5,6 +5,7 @@ import {
   Agent as HttpAgent,
   createServer,
   request as httpRequest,
+  type ClientRequest,
   type IncomingMessage,
   type RequestListener,
   type Server,
@@ -242,6 +243,117 @@ describe('createUpstream', () => {
       await expect(seen.promise).resolves.toContain('viewer');
     } finally {
       body.end();
+      await close(server);
+    }
+  });
+
+  it('stops piping and destroys an incomplete upload when upstream responds early with a body', async () => {
+    const { server, port } = await listen((request, response) => {
+      request.once('data', () => {
+        response.writeHead(413, { 'content-type': 'text/plain' });
+        response.end('payload too large');
+      });
+    });
+    const created: ClientRequest[] = [];
+    const body = new PassThrough();
+    try {
+      const forward = createUpstream({
+        resolve: async () => '140.82.112.3',
+        request: options => {
+          const req = localFactory(port)(options);
+          created.push(req);
+          return req;
+        },
+      });
+      const forwarding = forward(
+        upstreamRequest({ method: 'POST', path: '/graphql', body }),
+        NO_HOOKS
+      );
+      body.write('first-chunk');
+
+      const response = await forwarding;
+      expect(response.status).toBe(413);
+      await expect(readBody(response.body)).resolves.toBe('payload too large');
+      // Even though the caller body never ended, the unfinished upload is destroyed and not left
+      // open holding a socket, while the caller stream itself stays paused (not destroyed).
+      expect(created[0]?.destroyed).toBe(true);
+      expect(body.destroyed).toBe(false);
+    } finally {
+      body.destroy();
+      await close(server);
+    }
+  });
+
+  it('immediately destroys an incomplete upload on an early bodyless response', async () => {
+    const { server, port } = await listen((request, response) => {
+      request.once('data', () => {
+        response.writeHead(204);
+        response.end();
+      });
+    });
+    const created: ClientRequest[] = [];
+    const body = new PassThrough();
+    try {
+      const forward = createUpstream({
+        resolve: async () => '140.82.112.3',
+        request: options => {
+          const req = localFactory(port)(options);
+          created.push(req);
+          return req;
+        },
+      });
+      const forwarding = forward(
+        upstreamRequest({ method: 'POST', path: '/graphql', body }),
+        NO_HOOKS
+      );
+      body.write('first-chunk');
+
+      const response = await forwarding;
+      expect(response.status).toBe(204);
+      expect(response.body).toBeNull();
+      expect(created[0]?.destroyed).toBe(true);
+      expect(body.destroyed).toBe(false);
+    } finally {
+      body.destroy();
+      await close(server);
+    }
+  });
+
+  it('times out and destroys an incomplete upload when an early response body stalls', async () => {
+    const { server, port } = await listen((request, response) => {
+      request.once('data', () => {
+        response.writeHead(413, { 'content-type': 'text/plain' });
+        response.write('partial-');
+        // Never ends the response while the upload is still open.
+      });
+    });
+    const created: ClientRequest[] = [];
+    const body = new PassThrough();
+    try {
+      const forward = createUpstream({
+        resolve: async () => '140.82.112.3',
+        request: options => {
+          const req = localFactory(port)(options);
+          created.push(req);
+          return req;
+        },
+        connectTimeoutMs: 60,
+        upstreamTimeoutMs: 10_000,
+      });
+      const started = Date.now();
+      const forwarding = forward(
+        upstreamRequest({ method: 'POST', path: '/graphql', body }),
+        NO_HOOKS
+      );
+      body.write('first-chunk');
+
+      const response = await forwarding;
+      expect(response.status).toBe(413);
+      await expect(readBody(response.body)).rejects.toThrow();
+      expect(created[0]?.destroyed).toBe(true);
+      expect(Date.now() - started).toBeLessThan(1_000);
+    } finally {
+      body.destroy();
       await close(server);
     }
   });

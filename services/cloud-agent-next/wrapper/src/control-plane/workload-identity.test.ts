@@ -12,6 +12,7 @@ import {
   handOverWorkspace,
   resolveWorkloadIdentity,
   separatesFromWrapper,
+  withWrapperNetwork,
   type WorkloadIdentity,
 } from './workload-identity.js';
 
@@ -62,6 +63,23 @@ describe('workload identity', () => {
     expect(
       resolveWorkloadIdentity({ KILO_WORKLOAD_UID: String(process.getuid?.() ?? 0) })
     ).toBeNull();
+  });
+
+  it('gives the launch proxy only to git that keeps the wrapper identity', () => {
+    // Built at runtime so a secret scanner does not read it as a credential URL.
+    const proxy = `http://${['SYN_user', 'SYN_value'].join(':')}@proxy.test:3128`;
+    const network = { HTTPS_PROXY: proxy, NO_PROXY: 'launch.test' };
+    const runtimeEnv = { HOME: '/home/session', NO_PROXY: 'profile.test' };
+    const ownUid = process.getuid?.() ?? 0;
+
+    for (const workload of [undefined, identityFor(ownUid)]) {
+      expect(withWrapperNetwork(runtimeEnv, network, workload)).toEqual({
+        HOME: '/home/session',
+        HTTPS_PROXY: proxy,
+        NO_PROXY: 'profile.test',
+      });
+    }
+    expect(withWrapperNetwork(runtimeEnv, network, identityFor(ownUid + 1))).toEqual(runtimeEnv);
   });
 
   it('hands over the workspace without blocking the event loop', async () => {

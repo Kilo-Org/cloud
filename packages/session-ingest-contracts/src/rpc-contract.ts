@@ -489,6 +489,8 @@ export const WORKSPACE_REQUIRES_ROOT_SESSION = 'workspace_requires_root_session'
 export const WORKSPACE_DELETING = 'workspace_deleting';
 /** Stable conflict returned when a session creation with the same key is still in flight. */
 export const CREATION_IN_PROGRESS_MESSAGE = 'creation_in_progress';
+/** Stable conflict returned when an operation with the same key is still in flight. */
+export const OPERATION_IN_PROGRESS_MESSAGE = 'operation_in_progress';
 /** Stable conflict returned when an operation key is reused for different intent. */
 export const OPERATION_KEY_REUSE_MISMATCH_MESSAGE = 'operation_key_reuse_mismatch';
 /** Stable rejection returned when a worktree chat source cannot be cloned. */

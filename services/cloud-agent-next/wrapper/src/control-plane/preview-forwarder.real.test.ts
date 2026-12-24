@@ -1,4 +1,5 @@
-import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, it, spyOn } from 'bun:test';
+import net from 'node:net';
 import {
   createPreviewForwarder,
   type PreviewForwarder,
@@ -19,8 +20,8 @@ let silent: Bun.Server<undefined>;
 let lastSeen: Seen | undefined;
 let releaseSecondChunk: (() => void) | undefined;
 const releaseSilent = Promise.withResolvers<void>();
-const realBunConnect = Bun.connect;
-let bunConnectCalls = 0;
+/** Counts the forwarder's loopback probes; `fetch` and `WebSocket` do not use `net.connect`. */
+const probe = spyOn(net, 'connect');
 
 function portOf(server: Bun.Server<unknown>): number {
   if (server.port === undefined) throw new Error('server has no TCP port');
@@ -122,12 +123,6 @@ async function response(request: PreviewHttpRequest): Promise<Response> {
 }
 
 beforeAll(() => {
-  (Bun as unknown as { connect: (...args: unknown[]) => unknown }).connect = (
-    ...args: unknown[]
-  ) => {
-    bunConnectCalls += 1;
-    return (realBunConnect as unknown as (...args: unknown[]) => unknown)(...args);
-  };
   ipv4 = Bun.serve({
     hostname: '127.0.0.1',
     port: 0,
@@ -159,7 +154,7 @@ beforeAll(() => {
 });
 
 afterAll(() => {
-  (Bun as unknown as { connect: typeof realBunConnect }).connect = realBunConnect;
+  probe.mockRestore();
   releaseSilent.resolve();
   // Bun's `stop(true)` promise does not settle once a server has served a WebSocket.
   for (const server of [ipv4, ipv6, kiloLike, silent]) void server.stop(true);
@@ -219,7 +214,7 @@ describe('preview forwarder refusals', () => {
       headTimeoutMs: 2_000,
       socketTimeoutMs: 2_000,
     });
-    bunConnectCalls = 0;
+    probe.mockClear();
     for (const request of [get(portOf(ipv4), '/v4'), get(portOf(ipv6), '/v6')]) {
       const result = await probeForwarder.fetch(request);
       if (!result.ok) throw new Error(`forward failed: ${result.reason}`);
@@ -236,7 +231,7 @@ describe('preview forwarder refusals', () => {
       await nextMessage(result.value);
       result.value.close();
     }
-    expect(bunConnectCalls).toBe(0);
+    expect(probe).not.toHaveBeenCalled();
   });
 
   it('streams cold and warm IPv6 POST bodies without probing warm requests', async () => {
@@ -246,17 +241,17 @@ describe('preview forwarder refusals', () => {
       socketTimeoutMs: 2_000,
     });
     const port = portOf(ipv6);
-    bunConnectCalls = 0;
+    probe.mockClear();
     const cold = await streamingForwarder.fetch(post(port, '/echo', 'cold-ipv6-body'));
     if (!cold.ok) throw new Error(`forward failed: ${cold.reason}`);
     expect(await cold.value.text()).toBe('cold-ipv6-body');
-    expect(bunConnectCalls).toBeGreaterThan(0);
+    expect(probe).toHaveBeenCalled();
 
-    bunConnectCalls = 0;
+    probe.mockClear();
     const warm = await streamingForwarder.fetch(post(port, '/echo', 'warm-ipv6-body'));
     if (!warm.ok) throw new Error(`forward failed: ${warm.reason}`);
     expect(await warm.value.text()).toBe('warm-ipv6-body');
-    expect(bunConnectCalls).toBe(0);
+    expect(probe).not.toHaveBeenCalled();
   });
 
   it('expires cached loopback hosts after the configured TTL', async () => {
@@ -269,30 +264,30 @@ describe('preview forwarder refusals', () => {
       now: () => clock,
     });
     const port = portOf(ipv6);
-    bunConnectCalls = 0;
+    probe.mockClear();
     const cold = await ttlForwarder.fetch(post(port, '/echo', 'one'));
     if (!cold.ok) throw new Error(`forward failed: ${cold.reason}`);
     await cold.value.text();
-    expect(bunConnectCalls).toBeGreaterThan(0);
+    expect(probe).toHaveBeenCalled();
 
-    bunConnectCalls = 0;
+    probe.mockClear();
     const warm = await ttlForwarder.fetch(post(port, '/echo', 'two'));
     if (!warm.ok) throw new Error(`forward failed: ${warm.reason}`);
     await warm.value.text();
-    expect(bunConnectCalls).toBe(0);
+    expect(probe).not.toHaveBeenCalled();
 
     clock += 1_000;
-    bunConnectCalls = 0;
+    probe.mockClear();
     const expired = await ttlForwarder.fetch(post(port, '/echo', 'three'));
     if (!expired.ok) throw new Error(`forward failed: ${expired.reason}`);
     await expired.value.text();
-    expect(bunConnectCalls).toBeGreaterThan(0);
+    expect(probe).toHaveBeenCalled();
 
-    bunConnectCalls = 0;
+    probe.mockClear();
     const recached = await ttlForwarder.fetch(post(port, '/echo', 'four'));
     if (!recached.ok) throw new Error(`forward failed: ${recached.reason}`);
     await recached.value.text();
-    expect(bunConnectCalls).toBe(0);
+    expect(probe).not.toHaveBeenCalled();
   }, 10_000);
 
   it('bounds the loopback host cache and evicts the least recently used port', async () => {
@@ -316,16 +311,16 @@ describe('preview forwarder refusals', () => {
       };
       await send(a, 'a1');
       await send(b, 'b1');
-      bunConnectCalls = 0;
+      probe.mockClear();
       await send(a, 'a2');
-      expect(bunConnectCalls).toBe(0);
+      expect(probe).not.toHaveBeenCalled();
       await send(c, 'c1');
-      bunConnectCalls = 0;
+      probe.mockClear();
       await send(a, 'a3');
-      expect(bunConnectCalls).toBe(0);
-      bunConnectCalls = 0;
+      expect(probe).not.toHaveBeenCalled();
+      probe.mockClear();
       await send(b, 'b2');
-      expect(bunConnectCalls).toBeGreaterThan(0);
+      expect(probe).toHaveBeenCalled();
     } finally {
       await Promise.all(servers.map(server => server.stop(true)));
     }
@@ -350,26 +345,26 @@ describe('preview forwarder refusals', () => {
         if (!initial.ok) throw new Error(`forward failed: ${initial.reason}`);
         expect(await initial.value.text()).toBe('hello from /first');
 
-        bunConnectCalls = 0;
+        probe.mockClear();
         const warm = await switchForwarder.fetch(post(port, '/echo', `warm-${from}`));
         if (!warm.ok) throw new Error(`forward failed: ${warm.reason}`);
         expect(await warm.value.text()).toBe(`warm-${from}`);
-        expect(bunConnectCalls).toBe(0);
+        expect(probe).not.toHaveBeenCalled();
 
         await first.stop(true);
         second = await startWhenFree(() => Bun.serve({ hostname: to, port, fetch: appFetch }));
 
-        bunConnectCalls = 0;
+        probe.mockClear();
         const switched = await switchForwarder.fetch(get(port, '/second'));
         if (!switched.ok) throw new Error(`forward failed: ${switched.reason}`);
         expect(await switched.value.text()).toBe('hello from /second');
-        expect(bunConnectCalls).toBe(0);
+        expect(probe).not.toHaveBeenCalled();
 
-        bunConnectCalls = 0;
+        probe.mockClear();
         const recached = await switchForwarder.fetch(post(port, '/echo', `recached-${to}`));
         if (!recached.ok) throw new Error(`forward failed: ${recached.reason}`);
         expect(await recached.value.text()).toBe(`recached-${to}`);
-        expect(bunConnectCalls).toBe(0);
+        expect(probe).not.toHaveBeenCalled();
       } finally {
         void first.stop(true);
         await second?.stop(true);

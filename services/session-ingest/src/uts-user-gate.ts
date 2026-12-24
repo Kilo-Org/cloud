@@ -138,17 +138,23 @@ export function userBearerEnv(env: Env) {
  */
 export function checkUtsSession(
   env: Env,
-  record: BrowserSessionRecord & { kid?: string },
+  record: BrowserSessionRecord & { kid?: string; organizationId?: string | null },
   waitUntil: (promise: Promise<unknown>) => void,
   feed?: BrowserSessionCheckContext['feed']
 ): Promise<RecordCheckResult> {
+  const org = record.org ?? record.organizationId;
+  const orgField = org !== undefined && org !== null ? { org } : {};
   if (record.kid !== undefined) {
     return userGate.checkTokenRecord(
-      { sub: record.sub, sid: record.sid, issuedAt: record.issuedAt, kid: record.kid },
+      { sub: record.sub, sid: record.sid, issuedAt: record.issuedAt, kid: record.kid, ...orgField },
       userBearerEnv(env),
       waitUntil,
       feed
     );
   }
-  return userGate.checkSession(record, userBearerEnv(env), { waitUntil, feed });
+  return userGate.checkSession(
+    { sub: record.sub, sid: record.sid, issuedAt: record.issuedAt, ...orgField },
+    userBearerEnv(env),
+    { waitUntil, feed }
+  );
 }

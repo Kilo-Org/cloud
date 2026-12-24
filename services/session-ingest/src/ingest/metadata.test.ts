@@ -2314,7 +2314,10 @@ describe('applyMetadataChanges', () => {
       );
 
       expect(db.updateSets).toEqual([
-        expect.objectContaining({ git_url: 'https://github.com/acme/repo' }),
+        expect.objectContaining({
+          git_url: 'https://github.com/acme/repo',
+          pr_link_verified_at: null,
+        }),
       ]);
       expect(notifyUserSessionEvent).toHaveBeenCalledWith(
         env,
@@ -2322,6 +2325,55 @@ describe('applyMetadataChanges', () => {
         expect.objectContaining({ type: 'session.updated' }),
         undefined
       );
+    });
+
+    it('invalidates pr_link_verified_at when git_url changes to another repo or null', async () => {
+      const db = createApplyMetadataDb({
+        initialGitUrl: 'https://github.com/acme/repo-a',
+      });
+      vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+      await applyMetadataChanges(
+        env,
+        'usr_1',
+        'ses_1',
+        new Map([['gitUrl', 'https://github.com/acme/repo-b']])
+      );
+      expect(db.updateSets[0]).toEqual(
+        expect.objectContaining({
+          git_url: 'https://github.com/acme/repo-b',
+          pr_link_verified_at: null,
+        })
+      );
+
+      const dbClear = createApplyMetadataDb({
+        initialGitUrl: 'https://github.com/acme/repo-a',
+      });
+      vi.mocked(getWorkerDb).mockReturnValue(dbClear as never);
+      await applyMetadataChanges(env, 'usr_1', 'ses_1', new Map([['gitUrl', null]]));
+      expect(dbClear.updateSets[0]).toEqual(
+        expect.objectContaining({
+          git_url: null,
+          pr_link_verified_at: null,
+        })
+      );
+    });
+
+    it('does not invalidate pr_link_verified_at when git_url normalizes to the stored repo', async () => {
+      const db = createApplyMetadataDb({
+        initialGitUrl: 'https://github.com/acme/repo-a',
+      });
+      vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+      await applyMetadataChanges(
+        env,
+        'usr_1',
+        'ses_1',
+        new Map([['gitUrl', 'git@github.com:acme/repo-a.git']])
+      );
+
+      expect(db.updateSets).toHaveLength(1);
+      expect('pr_link_verified_at' in (db.updateSets[0] as Record<string, unknown>)).toBe(false);
     });
   });
 });

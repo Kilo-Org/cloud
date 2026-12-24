@@ -208,6 +208,7 @@ export type {
 
 export {
   KNOWN_SESSION_PLATFORMS,
+  MAX_SESSION_MODEL_ID_LENGTH,
   SessionMetricsParamsSchema,
   TerminationReasons,
 } from './session-metrics-schema.js';

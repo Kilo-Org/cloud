@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from 'bun:test';
+import { afterEach, describe, expect, it, spyOn } from 'bun:test';
+import net from 'node:net';
 import { createPreviewForwarder, type PreviewHttpRequest } from './preview-forwarder.js';
 
 const originalFetch = globalThis.fetch;
@@ -32,6 +33,61 @@ function request(port = PORT): PreviewHttpRequest {
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
+});
+
+describe('preview forwarder listener probe', () => {
+  it.each(['deadline', 'request abort'] as const)(
+    'closes a stalled loopback connect on the %s',
+    async cause => {
+      const stalled = new net.Socket();
+      const connect = spyOn(net, 'connect').mockImplementation(() => stalled);
+      const controller = new AbortController();
+      try {
+        const forwarder = createPreviewForwarder({
+          refusedPorts: () => [],
+          headTimeoutMs: cause === 'deadline' ? 20 : 60_000,
+          socketTimeoutMs: 1_000,
+        });
+        const pending = forwarder.fetch({
+          ...request(),
+          method: 'POST',
+          body: new ReadableStream<Uint8Array>(),
+          signal: controller.signal,
+        });
+        if (cause === 'request abort') controller.abort();
+
+        expect(await pending).toEqual({ ok: false, reason: 'timeout' });
+        expect(stalled.destroyed).toBe(true);
+      } finally {
+        connect.mockRestore();
+        stalled.destroy();
+      }
+    }
+  );
+});
+
+it('treats a loopback connect that closes without an error as not listening', async () => {
+  const connect = spyOn(net, 'connect').mockImplementation(() => {
+    const socket = new net.Socket();
+    queueMicrotask(() => socket.emit('close', false));
+    return socket;
+  });
+  try {
+    const forwarder = createPreviewForwarder({
+      refusedPorts: () => [],
+      headTimeoutMs: 60_000,
+      socketTimeoutMs: 1_000,
+    });
+    expect(
+      await forwarder.fetch({
+        ...request(),
+        method: 'POST',
+        body: new ReadableStream<Uint8Array>(),
+      })
+    ).toEqual({ ok: false, reason: 'not_listening' });
+  } finally {
+    connect.mockRestore();
+  }
 });
 
 describe('preview forwarder connection refusal detection', () => {

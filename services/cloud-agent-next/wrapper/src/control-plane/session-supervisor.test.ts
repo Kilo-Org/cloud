@@ -976,6 +976,56 @@ describe('native session supervision', () => {
     expect(f.failures.map(failure => failure.reason)).toEqual(['no_progress']);
   });
 
+  it('bounds the open interactions of one execution', () => {
+    const h = fixture();
+    h.open();
+    for (let index = 0; index < 1_000; index += 1)
+      h.event('question.asked', { sessionID: 'root', id: `question-${index}` });
+    // A repeated request is already counted.
+    h.event('question.asked', { sessionID: 'root', id: 'question-0' });
+    expect(h.recovery).toEqual([]);
+
+    h.event('question.asked', { sessionID: 'root', id: 'question-over' });
+    expect(h.recovery).toEqual(['activity_capacity']);
+  });
+
+  it('bounds the open interactions a snapshot reports', () => {
+    const h = fixture();
+    h.open();
+    const interactions = Array.from({ length: 1_001 }, (_, index) => ({ id: `question-${index}` }));
+    const token = h.supervisor.beginSnapshot();
+    h.supervisor.reconcile(
+      [{ id: 'root', directory: '/workspace', status: 'busy', messages: [], interactions }],
+      token
+    );
+    expect(h.recovery).toEqual(['activity_capacity']);
+  });
+
+  it('counts a repeated snapshot interaction once and starts nothing over the bound', () => {
+    const h = fixture();
+    const reconcile = (ids: string[]) =>
+      h.supervisor.reconcile(
+        [
+          {
+            id: 'root',
+            directory: '/workspace',
+            status: 'busy',
+            messages: [],
+            interactions: ids.map(id => ({ id })),
+          },
+        ],
+        h.supervisor.beginSnapshot()
+      );
+
+    reconcile(Array.from({ length: 1_001 }, (_, index) => `question-${index}`));
+    expect(h.recovery).toEqual(['activity_capacity']);
+    expect(h.supervisor.state('root')).toBeUndefined();
+
+    reconcile(Array.from({ length: 1_001 }, () => 'question-0'));
+    expect(h.recovery).toEqual(['activity_capacity']);
+    expect(h.supervisor.state('root')).toMatchObject({ activity: 'waiting' });
+  });
+
   it('fails real concurrent capacity instead of discarding live work', () => {
     const f = fixture();
     f.open();

@@ -1,5 +1,6 @@
 import { TRPCClientError } from '@trpc/client';
 import {
+  getSessionActivityRefetchInterval,
   getStandaloneSessionRefetchInterval,
   nextPrLinkVerification,
   PR_LINK_ATTEMPT_HISTORY_LIMIT,
@@ -33,6 +34,57 @@ describe('standalone polling', () => {
         { ...idle, associatedPr: { reviewDecisionPending: true } },
       ])
     ).toBe(5_000);
+  });
+  it.each(['busy', 'retry'])(
+    'uses status_updated_at before updated_at for %s staleness',
+    status => {
+      const staleStatus = new Date(now - 3 * 60 * 60_000).toISOString();
+      const freshUpdated = new Date(now).toISOString();
+      const freshStatus = new Date(now).toISOString();
+      expect(
+        getSessionActivityRefetchInterval(
+          [{ ...idle, status, status_updated_at: staleStatus, updated_at: freshUpdated }],
+          now
+        )
+      ).toBe(false);
+      expect(
+        getSessionActivityRefetchInterval(
+          [{ ...idle, status, status_updated_at: freshStatus, updated_at: staleStatus }],
+          now
+        )
+      ).toBe(30_000);
+      // Falls back to updated_at when no status timestamp was recorded.
+      expect(
+        getSessionActivityRefetchInterval(
+          [{ ...idle, status, status_updated_at: null, updated_at: staleStatus }],
+          now
+        )
+      ).toBe(false);
+    }
+  );
+  it('keeps open runs polling on updated_at even when status_updated_at is stale', () => {
+    const stale = new Date(now - 3 * 60 * 60_000).toISOString();
+    const fresh = new Date(now).toISOString();
+    expect(
+      getSessionActivityRefetchInterval(
+        [
+          {
+            ...idle,
+            status: 'idle',
+            status_updated_at: stale,
+            updated_at: fresh,
+            latest_run_status: 'queued',
+          },
+        ],
+        now
+      )
+    ).toBe(30_000);
+    expect(
+      getSessionActivityRefetchInterval(
+        [{ ...idle, updated_at: stale, latest_run_status: 'accepted' }],
+        now
+      )
+    ).toBe(false);
   });
 });
 

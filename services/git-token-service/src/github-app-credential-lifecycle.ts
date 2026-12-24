@@ -1,8 +1,10 @@
 import {
+  buildGitHubUserTokenAad,
   classifyEnvelope,
   decryptKeyedEnvelope,
   encryptKeyedEnvelope,
   EncryptionConfigurationError,
+  GITHUB_USER_TOKEN_ENVELOPE_SCHEME,
   type EnvelopePrivateKeySlot,
 } from '@kilocode/encryption';
 import { lockGitHubGrant } from '@kilocode/db/github-identity';
@@ -26,7 +28,6 @@ import {
   releaseRefreshLease,
 } from './lib/oauth-refresh-lease.js';
 
-const GITHUB_USER_TOKEN_SCHEME = 'github-user-token-rsa-aes-256-gcm';
 const EXPIRY_BUFFER_MS = 5 * 60 * 1000;
 const RefreshResponseSchema = z.object({
   access_token: z.string().min(1),
@@ -233,7 +234,7 @@ export class GitHubAppCredentialLifecycle {
       if (encrypted === null) throw new CredentialSelectionError('credential_unreadable');
       return decryptKeyedEnvelope(
         encrypted,
-        GITHUB_USER_TOKEN_SCHEME,
+        GITHUB_USER_TOKEN_ENVELOPE_SCHEME,
         keys,
         this.getCredentialAad(authorization, kind)
       );
@@ -350,7 +351,7 @@ export class GitHubAppCredentialLifecycle {
       aads,
       async seal(kind, value) {
         try {
-          return encryptKeyedEnvelope(value, GITHUB_USER_TOKEN_SCHEME, key, aads[kind]);
+          return encryptKeyedEnvelope(value, GITHUB_USER_TOKEN_ENVELOPE_SCHEME, key, aads[kind]);
         } catch {
           throw new CredentialSelectionError('credential_configuration_error');
         }
@@ -407,7 +408,12 @@ export class GitHubAppCredentialLifecycle {
   }
 
   private getCredentialAad(authorization: AuthorizationRow, kind: GitHubCredentialKind): string {
-    return `github-user-authorization:v1:${authorization.kilo_user_id}:${authorization.github_app_type}:${authorization.github_user_id}:${kind}`;
+    return buildGitHubUserTokenAad(
+      authorization.kilo_user_id,
+      authorization.github_app_type,
+      authorization.github_user_id,
+      kind
+    );
   }
 
   protected decodePemKey(encodedKey: string): string {

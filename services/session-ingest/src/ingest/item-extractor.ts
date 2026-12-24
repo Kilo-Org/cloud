@@ -2,6 +2,8 @@ import { Tokenizer, TokenParser, TokenType } from '@streamparser/json';
 
 import { MAX_SINGLE_ITEM_BYTES } from '../util/ingest-limits';
 
+export const MAX_JSON_NESTING_DEPTH = 64;
+
 type ItemExtractorOptions = {
   logErrors?: boolean;
   logOversizedItems?: boolean;
@@ -135,7 +137,26 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
 
   const tokenizer = new Tokenizer({ stringBufferSize: 64 * 1024 });
   tokenizer.onToken = ({ token, value, offset }) => {
+    if (parseError) return;
     if (structureInvalid && options.validateStructure) return;
+
+    const isOpen = token === TokenType.LEFT_BRACE || token === TokenType.LEFT_BRACKET;
+    const isClose = token === TokenType.RIGHT_BRACE || token === TokenType.RIGHT_BRACKET;
+
+    if (isOpen && depth >= MAX_JSON_NESTING_DEPTH) {
+      structureInvalid = true;
+      itemParser = null;
+      setParseError(`JSON nesting depth exceeds maximum of ${MAX_JSON_NESTING_DEPTH}`);
+      return;
+    }
+
+    if (isClose && depth <= 0) {
+      structureInvalid = true;
+      itemParser = null;
+      setParseError(`Unexpected JSON closing token ${TokenType[token]}`);
+      return;
+    }
+
     if (
       !structureInvalid &&
       (options.validateStructure || options.observeStructure) &&
@@ -147,9 +168,6 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
         return;
       }
     }
-
-    const isOpen = token === TokenType.LEFT_BRACE || token === TokenType.LEFT_BRACKET;
-    const isClose = token === TokenType.RIGHT_BRACE || token === TokenType.RIGHT_BRACKET;
 
     if (skippingItem) {
       if (isOpen) depth++;
@@ -258,6 +276,7 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
     getSkippedItemCount: () => skippedItemCount,
     getOversizedItemCount: () => oversizedItemCount,
     isComplete: () =>
+      parseError === null &&
       (options.validateStructure || options.observeStructure
         ? !structureInvalid && rootState === 'complete' && containers.length === 0
         : true) &&

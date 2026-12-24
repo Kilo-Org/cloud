@@ -2,6 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
+import { createServer as createHttpsServer, request as httpsRequest } from 'node:https';
 import { connect as connectTls } from 'node:tls';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -15,6 +16,7 @@ import { buildEgressAuditRequest } from '@kilocode/worker-utils/egress-audit';
 import { createEgressDiagnostics } from './egress-diagnostics.js';
 import { ControlPlaneUnavailable } from './egress-lease.js';
 import { createHostCertificates, createProxyAuthority } from './host-certificates.js';
+import { fetchAtAddress } from './https-transport.js';
 import {
   createStackLink,
   MAX_BODY_CARRYING_DECISIONS,
@@ -1000,6 +1002,288 @@ describe('stack proxy link', () => {
     await Promise.all(held.slice(1));
     lease.release();
     await f.stop();
+  });
+
+  it('keeps a body-carrying slot held until the upstream upload settles', async () => {
+    const uploads: Array<PromiseWithResolvers<Response>> = [];
+    const f = link({
+      upstream: vi.fn(() => {
+        const deferred = Promise.withResolvers<Response>();
+        uploads.push(deferred);
+        return deferred.promise;
+      }),
+    });
+    const [socket] = f.sockets;
+    await handshake(socket);
+    authorizeScm(socket, { kind: 'forward', headers: [] });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const lease = await f.stack.grants.acquire(
+      '10.0.1.20',
+      'api.github.com',
+      () => {},
+      new AbortController().signal
+    );
+    const call = (signal: AbortSignal) => lease.forwardScm(graphqlRequest(), signal);
+    const held = Array.from({ length: MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX }, () =>
+      call(new AbortController().signal)
+    );
+    try {
+      // Every Worker SCM decision has already returned `forward`, while the buffered GraphQL
+      // bodies are still retained by the in-flight upstream uploads.
+      await vi.waitFor(() => expect(uploads).toHaveLength(MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX));
+      const refused = await refusedResponse(call);
+      expect(refused.status).toBe(503);
+      expect(uploads).toHaveLength(MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX);
+      expect(warn).toHaveBeenCalledWith(
+        JSON.stringify({ event: 'aws_stack_proxy_graphql_body_refused', reason: 'in_flight_limit' })
+      );
+
+      // Completing one upstream upload frees its slot.
+      uploads[0].resolve(new Response('uploaded-0'));
+      await expect(held[0].then(response => response.text())).resolves.toBe('uploaded-0');
+      const retried = call(new AbortController().signal);
+      await vi.waitFor(() =>
+        expect(uploads).toHaveLength(MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX + 1)
+      );
+      uploads[MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX].resolve(new Response('uploaded-retry'));
+      await expect(retried.then(response => response.text())).resolves.toBe('uploaded-retry');
+
+      // A failed upstream upload also releases its slot without leaking.
+      uploads[1].reject(new Error('upstream failed'));
+      await expect(held[1]).rejects.toThrow('upstream failed');
+      const afterError = call(new AbortController().signal);
+      await vi.waitFor(() =>
+        expect(uploads).toHaveLength(MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX + 2)
+      );
+      uploads[MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX + 1].resolve(new Response('uploaded-after'));
+      await expect(afterError.then(response => response.text())).resolves.toBe('uploaded-after');
+    } finally {
+      for (const deferred of uploads) deferred.resolve(new Response('cleanup'));
+      await Promise.allSettled(held);
+      lease.release();
+      await f.stop();
+    }
+  });
+
+  it('keeps a body-carrying slot held after an early 200 response until the upload stream finishes or cancels', async () => {
+    const readers: Array<ReadableStreamDefaultReader<Uint8Array>> = [];
+    const f = link({
+      upstream: vi.fn(async (request: Request) => {
+        const reader = request.body?.getReader();
+        if (!reader) throw new Error('Expected streamed request body');
+        // Pull one chunk so the upload is actively streaming, then resolve early (200) while
+        // the upload stream has not yet completed or cancelled.
+        await reader.read();
+        readers.push(reader);
+        return new Response('streaming-ok', { status: 200 });
+      }),
+    });
+    const [socket] = f.sockets;
+    await handshake(socket);
+    authorizeScm(socket, { kind: 'forward', headers: [] });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const lease = await f.stack.grants.acquire(
+      '10.0.1.20',
+      'api.github.com',
+      () => {},
+      new AbortController().signal
+    );
+    const call = (signal: AbortSignal) => lease.forwardScm(graphqlRequest(), signal);
+    try {
+      const earlyResponses = await Promise.all(
+        Array.from({ length: MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX }, () =>
+          call(new AbortController().signal)
+        )
+      );
+      expect(earlyResponses.map(response => response.status)).toEqual(
+        Array(MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX).fill(200)
+      );
+      expect(readers).toHaveLength(MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX);
+
+      // Even though `upstream` resolved early, the upload streams are still open so the slots must
+      // remain occupied.
+      const refused = await refusedResponse(call);
+      expect(refused.status).toBe(503);
+      expect(warn).toHaveBeenCalledWith(
+        JSON.stringify({ event: 'aws_stack_proxy_graphql_body_refused', reason: 'in_flight_limit' })
+      );
+
+      // Finishing the first upload stream frees its slot.
+      while (!(await readers[0].read()).done) {
+        // drain remaining chunks
+      }
+      const afterDrain = await call(new AbortController().signal);
+      expect(afterDrain.status).toBe(200);
+      expect(readers).toHaveLength(MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX + 1);
+
+      // Cancelling an in-flight upload stream also frees its slot.
+      await readers[1].cancel();
+      const afterCancel = await call(new AbortController().signal);
+      expect(afterCancel.status).toBe(200);
+      expect(readers).toHaveLength(MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX + 2);
+    } finally {
+      await Promise.allSettled(readers.map(reader => reader.cancel()));
+      lease.release();
+      await f.stop();
+    }
+  });
+
+  it('aborts the buffered upload stream and frees its slot immediately on an early error response', async () => {
+    const readers: Array<ReadableStreamDefaultReader<Uint8Array>> = [];
+    const f = link({
+      upstream: vi.fn(async (request: Request) => {
+        const reader = request.body?.getReader();
+        if (!reader) throw new Error('Expected streamed request body');
+        await reader.read();
+        readers.push(reader);
+        return new Response('rate-limited', { status: 429 });
+      }),
+    });
+    const [socket] = f.sockets;
+    await handshake(socket);
+    authorizeScm(socket, { kind: 'forward', headers: [] });
+    const lease = await f.stack.grants.acquire(
+      '10.0.1.20',
+      'api.github.com',
+      () => {},
+      new AbortController().signal
+    );
+    const call = (signal: AbortSignal) => lease.forwardScm(graphqlRequest(), signal);
+    try {
+      for (let index = 0; index < MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX + 1; index += 1) {
+        const response = await call(new AbortController().signal);
+        expect(response.status).toBe(429);
+      }
+      // Each aborted upload stream was closed cleanly so no buffered body remains retained.
+      for (const reader of readers) {
+        await expect(reader.read()).resolves.toEqual({ done: true, value: undefined });
+      }
+    } finally {
+      await Promise.allSettled(readers.map(reader => reader.cancel()));
+      lease.release();
+      await f.stop();
+    }
+  });
+
+  it('aborts the buffered upload stream and frees its slot when upstream rejects after pulling a chunk', async () => {
+    const readers: Array<ReadableStreamDefaultReader<Uint8Array>> = [];
+    const f = link({
+      upstream: vi.fn(async (request: Request) => {
+        const reader = request.body?.getReader();
+        if (!reader) throw new Error('Expected streamed request body');
+        const first = await reader.read();
+        expect(first.done).toBe(false);
+        readers.push(reader);
+        throw new Error('upstream failed mid-upload');
+      }),
+    });
+    const [socket] = f.sockets;
+    await handshake(socket);
+    authorizeScm(socket, { kind: 'forward', headers: [] });
+    const lease = await f.stack.grants.acquire(
+      '10.0.1.20',
+      'api.github.com',
+      () => {},
+      new AbortController().signal
+    );
+    const call = (signal: AbortSignal) => lease.forwardScm(graphqlRequest(), signal);
+    try {
+      for (let index = 0; index < MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX + 1; index += 1) {
+        await expect(call(new AbortController().signal)).rejects.toThrow(
+          'upstream failed mid-upload'
+        );
+      }
+      for (const reader of readers) {
+        await expect(reader.read()).resolves.toEqual({ done: true, value: undefined });
+        await expect(reader.closed).resolves.toBeUndefined();
+      }
+    } finally {
+      await Promise.allSettled(readers.map(reader => reader.cancel()));
+      lease.release();
+      await f.stop();
+    }
+  });
+
+  it('frees the body-carrying slot when an early 200 upstream closes before the upload finishes', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'stack-link-early-200-'));
+    const certificates = await createHostCertificates(
+      directory,
+      await createProxyAuthority(directory)
+    );
+    const material = await certificates.certificate('api.github.com');
+    const receivedBytesPerRequest: number[] = [];
+    const server = createHttpsServer(
+      { key: material.privateKey, cert: material.certificate },
+      (incoming, response) => {
+        let received = 0;
+        incoming.on('data', (chunk: Buffer) => {
+          received += chunk.length;
+        });
+        incoming.once('data', () => {
+          response.writeHead(200, { 'content-type': 'application/json', connection: 'close' });
+          response.end('{"data":{}}', () => {
+            receivedBytesPerRequest.push(received);
+            incoming.socket.end();
+          });
+        });
+      }
+    );
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing server address');
+    const largePayload = JSON.stringify({
+      query: `query { viewer { login } } # ${'x'.repeat(512_000)}`,
+    });
+    const f = link({
+      upstream: request =>
+        fetchAtAddress(request, '1.1.1.1', options =>
+          httpsRequest({
+            ...options,
+            hostname: '127.0.0.1',
+            port: address.port,
+            ca: certificates.authority,
+          })
+        ),
+    });
+    const [socket] = f.sockets;
+    await handshake(socket);
+    authorizeScm(socket, { kind: 'forward', headers: [] });
+    const lease = await f.stack.grants.acquire(
+      '10.0.1.20',
+      'api.github.com',
+      () => {},
+      new AbortController().signal
+    );
+    const largeGraphqlRequest = () =>
+      new Request('https://api.github.com/graphql', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${githubAlias}`, 'content-type': 'application/json' },
+        body: largePayload,
+      });
+    try {
+      for (let index = 0; index < MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX + 1; index += 1) {
+        const response = await lease.forwardScm(
+          largeGraphqlRequest(),
+          new AbortController().signal
+        );
+        expect(response.status).toBe(200);
+        await expect(response.text()).resolves.toBe('{"data":{}}');
+      }
+      // Confirm the upstream closed before receiving the full multi-chunk payload on every request,
+      // so succeeding past MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX proves eager stream cancellation.
+      expect(receivedBytesPerRequest).toHaveLength(MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX + 1);
+      for (const bytes of receivedBytesPerRequest) {
+        expect(bytes).toBeLessThan(Buffer.byteLength(largePayload));
+      }
+    } finally {
+      lease.release();
+      await f.stop();
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      await certificates.close();
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 
   it('keeps body-carrying slots available for other sandboxes when one stalls GraphQL bodies', async () => {

@@ -107,6 +107,22 @@ describe('adminSecretsRouter', () => {
         utsBrowserSession: { handle: 'handle-1', generation: 'generation-1' },
       },
     });
+    expect(mockCall.mock.calls[0]?.[2]).not.toHaveProperty('secretCrudWrite');
+  });
+
+  it('maps decision_binding_mismatch refusals on executeWrite to FORBIDDEN', async () => {
+    mockCall.mockRejectedValueOnce(
+      new StsSecretCrudError({ status: 'refused', reason: 'decision_binding_mismatch' })
+    );
+    const caller = await createSessionCallerForUser(admin.id);
+
+    await expect(
+      caller.admin.secrets.executeWrite({
+        requestId,
+        value: 'blind-value',
+        acknowledgeDuplicateOfShared: false,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'decision_binding_mismatch' });
   });
 
   it('forwards a carried slotToken and never retries a refused write', async () => {

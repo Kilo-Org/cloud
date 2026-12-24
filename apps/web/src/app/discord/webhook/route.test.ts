@@ -9,7 +9,6 @@ import {
 } from '@/lib/integrations/discord-service';
 import { verifyDiscordRequest } from '@/lib/discord/verify-request';
 import type { ForwardedGatewayEvent } from '@/lib/discord-bot/forwarded-gateway-event';
-import { invalidateDiscordMemberNameCache } from '@/lib/discord-bot/discord-utils';
 import { POST } from './route';
 
 const mockRedisSet = jest.fn<Promise<'OK' | null>, [string, string, { nx: boolean; ex: number }]>();
@@ -131,7 +130,6 @@ describe('Discord forwarded message admission', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     jest.replaceProperty(process, 'env', { ...process.env, DISCORD_BOT_TOKEN: 'test-bot-token' });
-    invalidateDiscordMemberNameCache();
     acceptedUntil.clear();
     afterCallbacks.length = 0;
     nowMs = 0;
@@ -320,24 +318,40 @@ describe('Discord forwarded message admission', () => {
     expectCompletedMessages([MESSAGE_ID]);
   });
 
-  it('resolves gateway mention names without calling the Discord member API', async () => {
-    const fetchSpy = jest.spyOn(globalThis, 'fetch');
+  it('passes canonical user mentions through without interpolating display names', async () => {
     const mentionedUserId = '999999999999999999';
+    const displayName = 'Rowan Display';
+    const fetchSpy = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response(JSON.stringify({ nick: displayName }), { status: 200 }));
     const event = makeEvent({
       content: `<@${BOT_ID}> ask <@${mentionedUserId}>`,
-      mentions: [{ id: BOT_ID }, { id: mentionedUserId, username: 'Alice' }],
+      mentions: [{ id: BOT_ID }],
     });
+    const rawEvent = {
+      ...event,
+      data: {
+        ...event.data,
+        mentions: [
+          { id: BOT_ID },
+          {
+            id: mentionedUserId,
+            username: displayName,
+            global_name: displayName,
+            member: { nick: displayName },
+          },
+        ],
+      },
+    };
 
-    expect((await deliver(event)).status).toBe(200);
+    expect((await deliver(rawEvent)).status).toBe(200);
     await finishBackgroundWork();
 
     expect(fetchSpy).not.toHaveBeenCalled();
-    expect(processDiscordBotMessage).toHaveBeenCalledWith('ask @Alice', GUILD_ID, {
-      channelId: CHANNEL_ID,
-      guildId: GUILD_ID,
-      userId: AUTHOR_ID,
-      messageId: MESSAGE_ID,
-    });
+    expect(processDiscordBotMessage).toHaveBeenCalledTimes(1);
+    const userMessage = jest.mocked(processDiscordBotMessage).mock.calls[0]?.[0];
+    expect(userMessage).toBe(`ask <@${mentionedUserId}>`);
+    expect(userMessage).not.toContain(displayName);
   });
 
   it('processes distinct message ids independently', async () => {

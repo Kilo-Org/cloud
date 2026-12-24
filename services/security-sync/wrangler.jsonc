@@ -10,6 +10,7 @@
     "webcrypto_modern_algorithms",
   ],
   "workers_dev": false,
+  "preview_urls": false,
   "observability": {
     "enabled": true,
     "head_sampling_rate": 1,

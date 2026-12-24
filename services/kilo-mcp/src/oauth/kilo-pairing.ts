@@ -34,11 +34,22 @@ export async function fetchUserIsAdmin(
     response = await fetchImpl(url.toString(), {
       method: 'GET',
       headers: { Accept: 'application/json', Authorization: `Bearer ${kiloToken}` },
+      // The admin status must come from apps/web itself; a redirect would leak the
+      // live Kilo bearer or let another host answer for the identity.
+      redirect: 'manual',
     });
   } catch {
     throw new Error('user.getMe upstream unreachable');
   }
+  if (
+    String(response.type) === 'opaqueredirect' ||
+    (response.status >= 300 && response.status < 400)
+  ) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error(`user.getMe upstream redirected (${response.status})`);
+  }
   if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
     throw new Error(`user.getMe upstream returned ${response.status}`);
   }
   // apps/web responses are trusted: read the tRPC envelope without zod.

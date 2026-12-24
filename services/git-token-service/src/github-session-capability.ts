@@ -6,6 +6,7 @@ import {
   GITHUB_TASK_CAPABILITY_PREFIX,
 } from '@kilocode/worker-utils/scm-capability-contract';
 import {
+  githubRepositoryPathSegmentSchema,
   githubTaskGrantSchema,
   type GitHubTaskGrant,
 } from '@kilocode/worker-utils/github-task-grant';
@@ -16,14 +17,6 @@ const CAPABILITY_PURPOSE = 'github_scm_session';
 const MAX_GITHUB_SCM_SESSION_CAPABILITY_LIFETIME_MS = 4 * 60 * 60 * 1000;
 const DEFAULT_CAPABILITY_CACHE_MAX_ENTRIES = 1000;
 const DEFAULT_CAPABILITY_CACHE_TTL_MS = 60_000;
-
-const GitHubPathPartSchema = z
-  .string()
-  .trim()
-  .min(1)
-  .max(100)
-  .regex(/^[a-z0-9_.-]+$/)
-  .refine(value => value === value.toLowerCase());
 
 const GitAuthorSchema = z
   .object({
@@ -55,8 +48,8 @@ const GitHubSessionCapabilityClaimsBaseSchema = z.object({
   orgId: z.string().uuid().optional(),
   integrationId: z.string().uuid().optional(),
   accessPurpose: z.enum(['workflow', 'agent']).optional(),
-  owner: GitHubPathPartSchema,
-  repo: GitHubPathPartSchema,
+  owner: githubRepositoryPathSegmentSchema,
+  repo: githubRepositoryPathSegmentSchema,
   /** Immutable repository ID; when present every redemption mints a token restricted to it. */
   repositoryId: z.number().int().positive().safe().optional(),
   source: z.enum(['user', 'installation']),
@@ -176,10 +169,12 @@ export function normalizeGitHubRepository(
   if (parts.length !== 2) return null;
   const owner = parts[0]?.trim().toLowerCase();
   const repo = parts[1]?.trim().toLowerCase();
-  const parsed = z.object({ owner: GitHubPathPartSchema, repo: GitHubPathPartSchema }).safeParse({
-    owner,
-    repo,
-  });
+  const parsed = z
+    .object({ owner: githubRepositoryPathSegmentSchema, repo: githubRepositoryPathSegmentSchema })
+    .safeParse({
+      owner,
+      repo,
+    });
   return parsed.success ? parsed.data : null;
 }
 

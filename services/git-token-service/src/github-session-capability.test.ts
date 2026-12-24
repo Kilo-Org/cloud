@@ -7,6 +7,7 @@ import {
   GitHubSessionCapabilityCodec,
   GitHubSessionCapabilityError,
   invalidateGitHubSessionCapability,
+  normalizeGitHubRepository,
 } from './github-session-capability.js';
 
 vi.mock('@kilocode/encryption', async importOriginal => {
@@ -131,6 +132,41 @@ describe('GitHubSessionCapabilityCodec', () => {
     expect(() => new GitHubSessionCapabilityCodec(encryptionKey).decode(capability)).toThrowError(
       expect.objectContaining({ reason: 'invalid_capability' })
     );
+  });
+
+  it('rejects dot repository path segments when issuing and decoding capabilities', () => {
+    const codec = new GitHubSessionCapabilityCodec(encryptionKey);
+    for (const segment of ['.', '..']) {
+      expect(() => codec.issue({ ...claims, owner: segment })).toThrowError(
+        expect.objectContaining({ reason: 'invalid_capability' })
+      );
+      expect(() => codec.issue({ ...claims, repo: segment })).toThrowError(
+        expect.objectContaining({ reason: 'invalid_capability' })
+      );
+      const issuedAt = Date.now();
+      const serializedClaims = JSON.stringify({
+        purpose: 'github_scm_session',
+        version: 2,
+        ...claims,
+        owner: segment,
+        issuedAt,
+        expiresAt: issuedAt + 60_000,
+      });
+      const capability = `kgh2.${encryptWithSymmetricKey(serializedClaims, encryptionKey)}`;
+      expect(() => codec.decode(capability)).toThrowError(
+        expect.objectContaining({ reason: 'invalid_capability' })
+      );
+    }
+  });
+
+  it('rejects dot repository path segments when normalizing repositories', () => {
+    expect(normalizeGitHubRepository('./widgets')).toBeNull();
+    expect(normalizeGitHubRepository('acme/..')).toBeNull();
+    expect(normalizeGitHubRepository('..')).toBeNull();
+    expect(normalizeGitHubRepository(' Acme / Widgets ')).toEqual({
+      owner: 'acme',
+      repo: 'widgets',
+    });
   });
 
   it('rejects expired and tampered capabilities', () => {

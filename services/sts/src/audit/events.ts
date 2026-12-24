@@ -80,22 +80,68 @@ function stsEvent(
   return event;
 }
 
-export function bundleDeliveredEvent(input: {
+/** One secret as a delivery audit row names it: name and version, never the value. */
+export type BundleDeliveredSecret = {
+  name: SecretName;
+  version: number;
+  source?: 'own' | 'shared' | 'group';
+  sharedTarget?: SecretName;
+};
+
+/** The encoded `bundle.delivered` secret attributes, shared by the event and its key projection. */
+export type BundleDeliveredSecretAttributes = {
+  readonly secretCount: number;
+  readonly secrets: readonly string[];
+  readonly sources: readonly string[];
+};
+
+/** Pre-encodes delivered secrets once into the audit attributes `bundle.delivered` carries. */
+export function encodeBundleDeliveredSecretAttributes(
+  secrets: readonly BundleDeliveredSecret[]
+): BundleDeliveredSecretAttributes {
+  return Object.freeze({
+    secretCount: secrets.length,
+    secrets: Object.freeze(secrets.map(secret => `${secret.name}:${secret.version}`)),
+    sources: Object.freeze(secrets.map(bundleDeliveredSource)),
+  });
+}
+
+const bundleDeliveredSecretAttributesByEvent = new WeakMap<
+  AuditEvent,
+  BundleDeliveredSecretAttributes
+>();
+
+/** The encoded secret attributes a `bundle.delivered` event was built from, when produced here. */
+export function bundleDeliveredSecretAttributesOf(
+  event: AuditEvent
+): BundleDeliveredSecretAttributes | undefined {
+  return bundleDeliveredSecretAttributesByEvent.get(event);
+}
+
+export type BundleDeliveredEventInput = {
   environment: StsEnvironment;
   workload: WorkloadName;
   etag: string;
   stale: boolean;
-  secrets: {
-    name: SecretName;
-    version: number;
-    source?: 'own' | 'shared' | 'group';
-    sharedTarget?: SecretName;
-  }[];
   missing: SecretName[];
   /** The GitHub run a CI caller's verified token names; per-run claims appear on no refusal row. */
   run: GithubRun | null;
-}): AuditEvent {
-  return stsEvent(input.environment, BUNDLE_DELIVERED_EVENT_TYPE, {
+} & (
+  | {
+      /** Attributes pre-encoded once by `encodeBundleDeliveredSecretAttributes`. */
+      encodedSecrets: BundleDeliveredSecretAttributes;
+    }
+  | {
+      secrets: readonly BundleDeliveredSecret[];
+    }
+);
+
+export function bundleDeliveredEvent(input: BundleDeliveredEventInput): AuditEvent {
+  const encodedSecrets =
+    'encodedSecrets' in input
+      ? input.encodedSecrets
+      : encodeBundleDeliveredSecretAttributes(input.secrets);
+  const event = stsEvent(input.environment, BUNDLE_DELIVERED_EVENT_TYPE, {
     classUid: OCSF_CLASS.apiActivity,
     activityId: OCSF_API_ACTIVITY.read,
     outcome: 'success',
@@ -105,13 +151,15 @@ export function bundleDeliveredEvent(input: {
       environment: input.environment,
       etag: input.etag,
       stale: input.stale,
-      secretCount: input.secrets.length,
-      secrets: input.secrets.map(secret => `${secret.name}:${secret.version}`),
+      secretCount: encodedSecrets.secretCount,
+      secrets: [...encodedSecrets.secrets],
       missing: [...input.missing],
-      sources: input.secrets.map(bundleDeliveredSource),
+      sources: [...encodedSecrets.sources],
       ...runAttributes(input.run),
     },
   });
+  bundleDeliveredSecretAttributesByEvent.set(event, encodedSecrets);
+  return event;
 }
 
 /** The denials STS merges per minute, by the row kind `DenialDO` writes. */

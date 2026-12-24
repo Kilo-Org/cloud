@@ -221,7 +221,7 @@ describe('handleApproveTask', () => {
       return { kind: 'locked' };
     });
 
-    await handleApproveTask();
+    await handleApproveTask(AGGREGATE_INPUT);
 
     expect(approvingDuringAnswer).toBe(true);
     expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();

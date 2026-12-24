@@ -199,12 +199,19 @@ async function runWithTransactionOperationCounts<T>(
   }
 }
 
-async function insertContributor(input: { login: string; allTimeContributions: number }) {
+async function insertContributor(input: {
+  login: string;
+  allTimeContributions: number;
+  githubUserId?: number | null;
+  manualEmail?: string | null;
+}) {
   const rows = await db
     .insert(contributor_champion_contributors)
     .values({
       github_login: input.login,
       github_profile_url: `https://github.com/${input.login}`,
+      github_user_id: input.githubUserId ?? null,
+      manual_email: input.manualEmail ?? null,
       all_time_contributions: input.allTimeContributions,
       first_contribution_at: daysAgo(200),
       last_contribution_at: daysAgo(1),
@@ -251,6 +258,55 @@ async function insertLinkedContributor(input: { login: string; email: string }) 
 async function readMembership(contributorId: string) {
   return db.query.contributor_champion_memberships.findFirst({
     where: eq(contributor_champion_memberships.contributor_id, contributorId),
+  });
+}
+
+function mockSyncResponses(
+  pullRequests: Array<{
+    number: number;
+    login: string;
+    userId: number;
+    mergedAt: string;
+    profileUrl?: string;
+  }>
+): void {
+  const pullRequestByNumber = new Map(
+    pullRequests.map(pullRequest => [pullRequest.number, pullRequest])
+  );
+  mockedFetchWithBackoff.mockImplementation(async (url, init) => {
+    const parsedUrl = toUrl(url);
+    if (parsedUrl.pathname.endsWith('/search/issues')) {
+      if (parsedUrl.searchParams.get('page') !== '1') {
+        return jsonResponse({ total_count: pullRequests.length, items: [] });
+      }
+      return jsonResponse({
+        total_count: pullRequests.length,
+        items: pullRequests.map(pullRequest => ({
+          number: pullRequest.number,
+          html_url: `https://github.com/Kilo-Org/kilocode/pull/${pullRequest.number}`,
+          title: `PR ${pullRequest.number}`,
+          pull_request: { merged_at: pullRequest.mergedAt },
+          user: {
+            login: pullRequest.login,
+            id: pullRequest.userId,
+            type: 'User',
+            html_url: pullRequest.profileUrl ?? `https://github.com/${pullRequest.login}`,
+          },
+        })),
+      });
+    }
+    if (parsedUrl.pathname === '/graphql') {
+      const commitsByPrNumber: Record<number, Array<ReturnType<typeof graphqlCommit>>> = {};
+      for (const { prNumber } of parseGraphqlBody(init).aliases) {
+        const pullRequest = pullRequestByNumber.get(prNumber);
+        if (!pullRequest) throw new Error(`Unknown PR in GraphQL query: ${prNumber}`);
+        commitsByPrNumber[prNumber] = [
+          graphqlCommit(`${pullRequest.login}@example.com`, pullRequest.login),
+        ];
+      }
+      return graphqlCommitsResponse(init, commitsByPrNumber);
+    }
+    throw new Error(`Unexpected GitHub request in test: ${url}`);
   });
 }
 
@@ -755,6 +811,10 @@ describe('contributor champions service', () => {
       number: 7_900 + index,
       login: index % 2 === 0 ? 'bulk-contributor-a' : 'bulk-contributor-b',
     }));
+    const githubUserIdByLogin: Record<string, number> = {
+      'bulk-contributor-a': 999_300,
+      'bulk-contributor-b': 999_301,
+    };
     const graphqlCalls: Array<{ url: string; init: RequestInit | undefined }> = [];
 
     mockedFetchWithBackoff.mockImplementation(async (url, init) => {
@@ -769,7 +829,7 @@ describe('contributor champions service', () => {
             pull_request: { merged_at: daysAgo(2) },
             user: {
               login: pullRequest.login,
-              id: 999_300 + pullRequest.number,
+              id: githubUserIdByLogin[pullRequest.login],
               type: 'User',
               html_url: `https://github.com/${pullRequest.login}`,
             },
@@ -814,8 +874,288 @@ describe('contributor champions service', () => {
 
     // One team delete, one bulk contributor upsert, one bulk event insert, and sync state.
     expect(insertCalls).toBe(3);
-    expect(await db.select().from(contributor_champion_contributors)).toHaveLength(2);
+    const contributors = await db.select().from(contributor_champion_contributors);
+    expect(contributors).toHaveLength(2);
+    expect(new Map(contributors.map(row => [row.github_login, row.github_user_id]))).toEqual(
+      new Map([
+        ['bulk-contributor-a', 999_300],
+        ['bulk-contributor-b', 999_301],
+      ])
+    );
     expect(await db.select().from(contributor_champion_events)).toHaveLength(26);
+  });
+
+  it('sync keeps an existing contributor isolated when another GitHub user claims their old handle', async () => {
+    const originalId = await insertContributor({
+      login: 'renamed-away',
+      allTimeContributions: 3,
+      githubUserId: 1_001,
+    });
+    await insertEvent({
+      contributorId: originalId,
+      prNumber: 8_001,
+      mergedAt: daysAgo(20),
+      login: 'renamed-away',
+      email: 'original@example.com',
+    });
+    await enrollContributorChampion({ contributorId: originalId, tier: 'contributor' });
+
+    mockSyncResponses([
+      { number: 8_002, login: 'renamed-away', userId: 2_002, mergedAt: daysAgo(1) },
+    ]);
+
+    const sync = await syncContributorChampionData();
+    expect(sync.insertedContributionEvents).toBe(1);
+    expect(sync.upsertedContributors).toBe(1);
+
+    const original = await db.query.contributor_champion_contributors.findFirst({
+      where: eq(contributor_champion_contributors.id, originalId),
+    });
+    expect(original?.github_user_id).toBe(1_001);
+    expect(original?.github_login).toBe(`renamed-away#${originalId}`);
+    expect(original?.github_profile_url).toBe('#');
+    expect(original?.all_time_contributions).toBe(3);
+    expect((await readMembership(originalId))?.enrolled_tier).toBe('contributor');
+
+    const newOwner = await db.query.contributor_champion_contributors.findFirst({
+      where: eq(contributor_champion_contributors.github_login, 'renamed-away'),
+    });
+    expect(newOwner?.id).not.toBe(originalId);
+    expect(newOwner?.github_user_id).toBe(2_002);
+    expect(newOwner?.all_time_contributions).toBe(1);
+
+    const events = await db.select().from(contributor_champion_events);
+    expect(events.find(event => event.github_pr_number === 8_001)?.contributor_id).toBe(originalId);
+    expect(events.find(event => event.github_pr_number === 8_002)?.contributor_id).toBe(
+      newOwner?.id
+    );
+  });
+
+  it('sync never claims a manually enrolled contributor row by handle', async () => {
+    const user = await insertTestUser({ google_user_email: 'manual-owner@example.com' });
+    mockedGrantCredit.mockResolvedValue({
+      success: true,
+      message: 'ok',
+      amount_usd: 0,
+      credit_transaction_id: 'test-tx',
+    });
+    await manualEnrollContributor({
+      email: 'manual-owner@example.com',
+      githubLogin: 'manual-handle',
+      tier: 'contributor',
+      kiloUserId: user.id,
+    });
+    const manual = await db.query.contributor_champion_contributors.findFirst({
+      where: eq(contributor_champion_contributors.github_login, 'manual-handle'),
+    });
+    if (!manual) throw new Error('Manual contributor missing');
+    expect(manual.github_user_id).toBeNull();
+
+    mockSyncResponses([
+      { number: 8_051, login: 'manual-handle', userId: 3_003, mergedAt: daysAgo(1) },
+    ]);
+
+    await syncContributorChampionData();
+
+    const displaced = await db.query.contributor_champion_contributors.findFirst({
+      where: eq(contributor_champion_contributors.id, manual.id),
+    });
+    expect(displaced?.github_user_id).toBeNull();
+    expect(displaced?.manual_email).toBe('manual-owner@example.com');
+    expect(displaced?.github_login).toBe(`manual-handle#${manual.id}`);
+    expect(displaced?.github_profile_url).toBe('#');
+    expect((await readMembership(manual.id))?.enrolled_tier).toBe('contributor');
+
+    const newOwner = await db.query.contributor_champion_contributors.findFirst({
+      where: eq(contributor_champion_contributors.github_login, 'manual-handle'),
+    });
+    expect(newOwner?.id).not.toBe(manual.id);
+    expect(newOwner?.github_user_id).toBe(3_003);
+  });
+
+  it('manual re-enrollment after sync displaces a manual row updates the original row', async () => {
+    const user = await insertTestUser({
+      google_user_email: 'manual-reenroll@example.com',
+    });
+    mockedGrantCredit.mockResolvedValue({
+      success: true,
+      message: 'ok',
+      amount_usd: 50,
+      credit_transaction_id: 'test-tx',
+    });
+    await manualEnrollContributor({
+      email: 'manual-reenroll@example.com',
+      githubLogin: 'manual-reenroll',
+      tier: 'ambassador',
+      kiloUserId: user.id,
+    });
+    const manual = await db.query.contributor_champion_contributors.findFirst({
+      where: eq(contributor_champion_contributors.github_login, 'manual-reenroll'),
+    });
+    if (!manual) throw new Error('Manual contributor missing');
+
+    mockSyncResponses([
+      { number: 8_061, login: 'manual-reenroll', userId: 3_005, mergedAt: daysAgo(1) },
+    ]);
+    await syncContributorChampionData();
+
+    const synced = await db.query.contributor_champion_contributors.findFirst({
+      where: eq(contributor_champion_contributors.github_login, 'manual-reenroll'),
+    });
+    if (!synced) throw new Error('Synced contributor missing');
+    expect(synced.id).not.toBe(manual.id);
+    expect(synced.manual_email).toBeNull();
+
+    const result = await manualEnrollContributor({
+      email: 'manual-reenroll@example.com',
+      githubLogin: 'manual-reenroll',
+      tier: 'ambassador',
+      kiloUserId: user.id,
+    });
+
+    expect(result.enrolledTier).toBe('ambassador');
+    expect(result.creditGranted).toBe(false);
+    expect(mockedGrantCredit).toHaveBeenCalledTimes(1);
+    expect(await db.select().from(contributor_champion_contributors)).toHaveLength(2);
+
+    const displaced = await db.query.contributor_champion_contributors.findFirst({
+      where: eq(contributor_champion_contributors.id, manual.id),
+    });
+    expect(displaced?.github_login).toBe(`manual-reenroll#${manual.id}`);
+    expect(displaced?.manual_email).toBe('manual-reenroll@example.com');
+    expect((await readMembership(manual.id))?.enrolled_tier).toBe('ambassador');
+
+    const syncedAfter = await db.query.contributor_champion_contributors.findFirst({
+      where: eq(contributor_champion_contributors.id, synced.id),
+    });
+    expect(syncedAfter?.manual_email).toBeNull();
+    expect(await readMembership(synced.id)).toBeUndefined();
+  });
+
+  it('sync updates a renamed contributor in place and heals a displaced handle row', async () => {
+    const renamingId = await insertContributor({
+      login: 'old-handle',
+      allTimeContributions: 4,
+      githubUserId: 4_004,
+    });
+    await enrollContributorChampion({ contributorId: renamingId, tier: 'contributor' });
+    const displacedId = await insertContributor({
+      login: 'new-handle',
+      allTimeContributions: 2,
+      githubUserId: 5_005,
+    });
+
+    mockSyncResponses([
+      { number: 8_101, login: 'new-handle', userId: 4_004, mergedAt: daysAgo(3) },
+    ]);
+
+    await syncContributorChampionData();
+
+    const renamed = await db.query.contributor_champion_contributors.findFirst({
+      where: eq(contributor_champion_contributors.id, renamingId),
+    });
+    expect(renamed?.github_login).toBe('new-handle');
+    expect(renamed?.github_user_id).toBe(4_004);
+    expect(renamed?.github_profile_url).toBe('https://github.com/new-handle');
+    expect((await readMembership(renamingId))?.enrolled_tier).toBe('contributor');
+
+    const displaced = await db.query.contributor_champion_contributors.findFirst({
+      where: eq(contributor_champion_contributors.id, displacedId),
+    });
+    expect(displaced?.github_login).toBe(`new-handle#${displacedId}`);
+    expect(displaced?.github_profile_url).toBe('#');
+    expect(displaced?.github_user_id).toBe(5_005);
+    expect(await db.select().from(contributor_champion_contributors)).toHaveLength(2);
+
+    mockSyncResponses([
+      { number: 8_102, login: 'NEW-HANDLE', userId: 4_004, mergedAt: daysAgo(1) },
+    ]);
+
+    await syncContributorChampionData();
+
+    const caseOnlyRenamed = await db.query.contributor_champion_contributors.findFirst({
+      where: eq(contributor_champion_contributors.id, renamingId),
+    });
+    expect(caseOnlyRenamed?.github_login).toBe('NEW-HANDLE');
+    expect(await db.select().from(contributor_champion_contributors)).toHaveLength(2);
+  });
+
+  it('sync swaps handles between two GitHub users without cross-contaminating rows', async () => {
+    const alphaId = await insertContributor({
+      login: 'swap-alpha',
+      allTimeContributions: 3,
+      githubUserId: 6_006,
+    });
+    const betaId = await insertContributor({
+      login: 'swap-beta',
+      allTimeContributions: 4,
+      githubUserId: 7_007,
+    });
+
+    mockSyncResponses([
+      { number: 8_201, login: 'swap-beta', userId: 6_006, mergedAt: daysAgo(2) },
+      { number: 8_202, login: 'swap-alpha', userId: 7_007, mergedAt: daysAgo(2) },
+    ]);
+
+    const sync = await syncContributorChampionData();
+    expect(sync.insertedContributionEvents).toBe(2);
+    expect(sync.upsertedContributors).toBe(2);
+
+    const alpha = await db.query.contributor_champion_contributors.findFirst({
+      where: eq(contributor_champion_contributors.id, alphaId),
+    });
+    const beta = await db.query.contributor_champion_contributors.findFirst({
+      where: eq(contributor_champion_contributors.id, betaId),
+    });
+    expect(alpha?.github_user_id).toBe(6_006);
+    expect(alpha?.github_login).toBe('swap-beta');
+    expect(beta?.github_user_id).toBe(7_007);
+    expect(beta?.github_login).toBe('swap-alpha');
+    expect(await db.select().from(contributor_champion_contributors)).toHaveLength(2);
+
+    const events = await db.select().from(contributor_champion_events);
+    expect(events.find(event => event.github_pr_number === 8_201)?.contributor_id).toBe(alphaId);
+    expect(events.find(event => event.github_pr_number === 8_202)?.contributor_id).toBe(betaId);
+  });
+
+  it('sync disambiguates an in-batch case-insensitive login collision between GitHub users', async () => {
+    mockSyncResponses([
+      { number: 8_301, login: 'shared-handle', userId: 8_008, mergedAt: daysAgo(5) },
+      { number: 8_302, login: 'Shared-Handle', userId: 9_009, mergedAt: daysAgo(1) },
+    ]);
+
+    await syncContributorChampionData();
+
+    const rows = await db.select().from(contributor_champion_contributors);
+    expect(rows).toHaveLength(2);
+    const owner = rows.find(row => row.github_user_id === 9_009);
+    const displaced = rows.find(row => row.github_user_id === 8_008);
+    expect(owner?.github_login).toBe('Shared-Handle');
+    expect(displaced?.github_login).toBe('Shared-Handle#8008');
+    expect(displaced?.github_profile_url).toBe('#');
+  });
+
+  it('sync rejects PRs whose author has no numeric GitHub user id without advancing the checkpoint', async () => {
+    mockedFetchWithBackoff.mockResolvedValueOnce(
+      jsonResponse({
+        total_count: 1,
+        items: [
+          {
+            number: 8_401,
+            html_url: 'https://github.com/Kilo-Org/kilocode/pull/8401',
+            title: 'Missing user id',
+            pull_request: { merged_at: daysAgo(1) },
+            user: { login: 'missing-id', type: 'User' },
+          },
+        ],
+      })
+    );
+
+    await expect(syncContributorChampionData()).rejects.toHaveProperty(
+      'message',
+      'GitHub search PRs returned an invalid response'
+    );
+    expect(await db.select().from(contributor_champion_sync_state)).toHaveLength(0);
   });
 
   it('sync recomputes aggregates only for contributors touched by newly inserted events', async () => {

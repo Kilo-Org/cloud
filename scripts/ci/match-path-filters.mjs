@@ -71,7 +71,7 @@ export const WEB_SOURCE_GUARD_TESTS = [
   'packages/web-shared/src/lib/auth/openai/config.test.ts',
 ];
 const MAX_RELATED_FILES = 30;
-const FULL_WEB_SHARDS = Array.from({ length: 24 }, (_, index) => index + 1);
+const FULL_WEB_SHARDS = Array.from({ length: 36 }, (_, index) => index + 1);
 
 const CAN_UNIT_TEST_RE = /^services\/cloud-agent-next\/(?:src|scripts|test\/unit)\/.+\.test\.ts$/;
 const CAN_WORKERS_TEST_RE = /^services\/cloud-agent-next\/test\/integration\/[^/]+\.test\.ts$/;
@@ -237,7 +237,7 @@ export function evaluateFilters({
   // PRs and merge-queue entries with a valid base may narrow to related tests when every
   // web-relevant changed file is a web/web-shared/ai-gateway source file and no shared input
   // changed. Files in graph-verified disjoint workspaces (e.g. apps/mobile in a multi-PR
-  // merge_group batch) do not force a 24-shard full web-test fallback.
+  // merge_group batch) do not force a 36-shard full web-test fallback.
   const canRunRelated = eventName === 'pull_request' || eventName === 'merge_group';
   const webSourceFiles = changedFiles.filter(file =>
     RELATED_WEB_ROOTS.some(pattern => pattern.test(file))

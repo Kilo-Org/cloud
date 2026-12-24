@@ -83,7 +83,15 @@ describe('sandbox v1 admission and previews without chats', () => {
       expect(await state.storage.getAlarm()).not.toBeNull();
     });
     wrapper.heartbeat(false, false, []);
-    await wrapper.next();
+    // The idle heartbeat re-arms the due admission alarm; wait for that effect
+    // instead of the wrapper socket's silent timeout.
+    await waitFor(() =>
+      runInDurableObject(stub, async (_instance, state) => {
+        const alarm = await state.storage.getAlarm();
+        if (alarm === null) throw new Error('expected an armed admission alarm');
+        expect(alarm).toBeLessThanOrEqual(Date.now());
+      })
+    );
     await runDurableObjectAlarm(stub);
     await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('stopped'));
     await expect(stub.wakeWorkspaceSandbox({})).resolves.toMatchObject({
@@ -121,12 +129,14 @@ describe('sandbox v1 admission and previews without chats', () => {
     // Arming the alarm after a heartbeat schedules it too.
     from = Date.now();
     wrapper.heartbeat(false, false, []);
-    await wrapper.next();
-    await runInDurableObject(stub, async (_instance, state) => {
-      const scheduled = state.storage.kv.get<number>(key);
-      expectScheduled(scheduled, from);
-      expect(await state.storage.getAlarm()).toBeLessThanOrEqual(scheduled ?? 0);
-    });
+    // The heartbeat's reschedule stores the first admission check and arms its alarm.
+    await waitFor(() =>
+      runInDurableObject(stub, async (_instance, state) => {
+        const scheduled = state.storage.kv.get<number>(key);
+        expectScheduled(scheduled, from);
+        expect(await state.storage.getAlarm()).toBeLessThanOrEqual(scheduled ?? 0);
+      })
+    );
     wrapper.close();
   });
 

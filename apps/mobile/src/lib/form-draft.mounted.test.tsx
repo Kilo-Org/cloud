@@ -54,4 +54,30 @@ describe('useFormDraftState', () => {
     expect(field.value).toBe('initial');
     third.unmount();
   });
+
+  it('resets synchronously when the scope changes without leaking the old value into the new scope', async () => {
+    const first = await mount('profiles:variables:profile-a');
+    type('a-draft');
+
+    act(() => {
+      first.renderer.update(createElement(Probe, { scope: 'profiles:variables:profile-b' }));
+    });
+    expect(field.value).toBe('initial');
+    type('b-draft');
+
+    act(() => {
+      first.renderer.update(createElement(Probe, { scope: 'profiles:variables:profile-a' }));
+    });
+    expect(field.value).toBe('a-draft');
+
+    act(() => {
+      first.renderer.update(createElement(Probe, { scope: 'profiles:variables:profile-b' }));
+    });
+    expect(field.value).toBe('b-draft');
+    first.unmount();
+
+    const fresh = await mount('profiles:variables:profile-c');
+    expect(field.value).toBe('initial');
+    fresh.unmount();
+  });
 });

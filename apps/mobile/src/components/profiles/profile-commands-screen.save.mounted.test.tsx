@@ -9,6 +9,7 @@ import {
   mountScreen,
   pressBack,
   pressButton,
+  rerenderScreen,
   testCommands,
   type TestCommands,
 } from '@/components/profiles/profile-commands-screen.test-helpers';
@@ -383,6 +384,67 @@ describe('ProfileCommandsScreen Back', () => {
     await waitFor(() => h.back.mock.calls.length > 0);
     expect(h.back).toHaveBeenCalledTimes(1);
     unmount();
+  });
+
+  it('leaves a switched profile without saving the previous profile draft', async () => {
+    h.query.data = testCommands(['profile-1 command']);
+    h.query.isPending = false;
+    const { renderer, queryClient, unmount } = await mountScreen(undefined, 'profile-1');
+
+    changeRowText(renderer.root, 0, 'profile-1 draft');
+    h.query.data = testCommands(['profile-2 command']);
+    act(() => {
+      rerenderScreen(renderer, queryClient, { profileId: 'profile-2' });
+    });
+    expect(findFields(renderer.root).map(field => field.props.nativeText)).toEqual([
+      'profile-2 command',
+    ]);
+
+    pressBack(renderer.root);
+    await waitFor(() => h.back.mock.calls.length > 0);
+    expect(h.mutations.setCommands.mutateAsync).not.toHaveBeenCalled();
+    expect(h.back).toHaveBeenCalledTimes(1);
+    unmount();
+  });
+
+  it('leaves a switched organization without saving the previous organization draft', async () => {
+    h.query.data = testCommands(['org-a command']);
+    h.query.isPending = false;
+    const { renderer, queryClient, unmount } = await mountScreen('org-a');
+
+    changeRowText(renderer.root, 0, 'org-a draft');
+    h.query.data = testCommands(['org-b command']);
+    act(() => {
+      rerenderScreen(renderer, queryClient, { organizationId: 'org-b' });
+    });
+    expect(findFields(renderer.root).map(field => field.props.nativeText)).toEqual([
+      'org-b command',
+    ]);
+
+    pressBack(renderer.root);
+    await waitFor(() => h.back.mock.calls.length > 0);
+    expect(h.mutations.setCommands.mutateAsync).not.toHaveBeenCalled();
+    expect(h.back).toHaveBeenCalledTimes(1);
+    unmount();
+  });
+
+  it('does not replay navigation when a Back save settles after unmount', async () => {
+    h.query.data = testCommands(['a']);
+    h.query.isPending = false;
+    const pending = Promise.withResolvers<{ success: boolean }>();
+    h.mutations.setCommands.mutateAsync.mockReturnValueOnce(pending.promise);
+    const { renderer, unmount } = await mountScreen();
+
+    changeRowText(renderer.root, 0, 'edited');
+    pressBack(renderer.root);
+    await waitFor(() => h.mutations.setCommands.mutateAsync.mock.calls.length === 1);
+    unmount();
+
+    await act(async () => {
+      pending.resolve({ success: true });
+      await pending.promise;
+    });
+    expect(h.back).not.toHaveBeenCalled();
   });
 
   it('keeps the screen and retries on the next system back when the save fails', async () => {

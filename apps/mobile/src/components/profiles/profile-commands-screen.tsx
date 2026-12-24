@@ -1,5 +1,5 @@
 import { type Href, usePreventRemove, useRouter } from 'expo-router';
-import { type ReactNode, useCallback, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
@@ -39,11 +39,7 @@ type CommandRow = Readonly<{ sequence: number; command: string }>;
 /** Stable empty fallback so the derived list is not a new array each render. */
 const NO_COMMAND_ROWS: readonly CommandRow[] = [];
 
-export function ProfileCommandsScreen({
-  profileId,
-  organizationId,
-  backFallback,
-}: Readonly<{
+type ProfileCommandsScreenProps = Readonly<{
   profileId: string;
   organizationId?: string;
   /**
@@ -52,7 +48,25 @@ export function ProfileCommandsScreen({
    * Manage Profiles stack render it.
    */
   backFallback: Href;
-}>) {
+}>;
+
+export function ProfileCommandsScreen(props: ProfileCommandsScreenProps) {
+  // Every piece of state below belongs to one profile in one organization.
+  // Keying the body remounts the save queue, leave guard and uncontrolled
+  // inputs whenever the route's scope changes instead of carrying them over.
+  return (
+    <ProfileCommandsScreenContent
+      {...props}
+      key={`${props.organizationId ?? 'personal'}:${props.profileId}`}
+    />
+  );
+}
+
+function ProfileCommandsScreenContent({
+  profileId,
+  organizationId,
+  backFallback,
+}: ProfileCommandsScreenProps) {
   const { t } = useTranslation();
   const router = useRouter();
   // A cold link can render this route with nothing beneath it: Back then lands
@@ -81,7 +95,7 @@ export function ProfileCommandsScreen({
   // list, but must not discard a draft typed after the last submitted payload.
   // The list itself is a draft (`lib/form-draft`), so the rows a remount would
   // otherwise drop come back with the text that was typed into them.
-  const draftScope = `profiles:commands:${profileId}`;
+  const draftScope = `profiles:commands:${organizationId ?? 'personal'}:${profileId}`;
   // The list the draft was last reconciled with travels with the draft, so a
   // remount can tell a restored copy of server truth from unsaved edits even
   // when the query has no cached rows yet.
@@ -102,6 +116,13 @@ export function ProfileCommandsScreen({
   const commandsRef = useRef(commands);
   commandsRef.current = commands;
   const leavingRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   // Latched once the newest list is persisted, so the replay of the blocked
   // navigation action is not intercepted again.
   const [leaveAllowed, setLeaveAllowed] = useState(false);
@@ -183,6 +204,9 @@ export function ProfileCommandsScreen({
     for (;;) {
       // eslint-disable-next-line no-await-in-loop -- each pass persists the newest list before the next check
       const saved = await save(commandsRef.current);
+      if (!mountedRef.current) {
+        return;
+      }
       if (!saved) {
         leavingRef.current = false;
         return;

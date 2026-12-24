@@ -59,7 +59,7 @@ export function redactAndBoundErrorText(
       '[REDACTED]'
     )
     .replace(
-      /(["']?)\b(authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password|cookie)\1\s*[:=]\s*(?:"(?:\\.|[^"])*"?|'(?:\\.|[^'])*'?|[^\s"',;}]+)/gi,
+      /(\\?["']?)([A-Za-z0-9._-]*(?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential|cookie|session[_-]?id)\b)\1\s*[:=]\s*(?:\\"(?:\\\\|[^"\\])*\\"?|"(?:\\.|[^"])*"?|'(?:\\.|[^'])*'?|[^\s"',;}\\)]+)/gi,
       '$2=[REDACTED]'
     )
     .replace(/(https?:\/\/)[^/\s@]+@/gi, '$1[REDACTED]@')

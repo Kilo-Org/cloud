@@ -55,6 +55,7 @@ import {
   type SecurityRemediationOrigin,
 } from '@kilocode/worker-utils/security-remediation-policy';
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
+import { findEffectiveOrganizationMemberRole } from '@kilocode/worker-utils/organization-membership';
 import { resolveSecurityAgentModels } from '@kilocode/worker-utils/security-auto-analysis-policy';
 import {
   STS_WEB_SECURITY_NOTIFICATIONS_LIFECYCLE,
@@ -2820,6 +2821,12 @@ function emptyApplyAutoRemediationResult(): ApplyAutoRemediationCommandResult {
   };
 }
 
+const APPLY_AUTO_REMEDIATION_ORG_ROLES: Readonly<Record<string, true>> = {
+  owner: true,
+  admin: true,
+  billing_manager: true,
+};
+
 async function resolveAuthoritativeApplyAutoRemediation(
   db: WorkerDb,
   persisted: SecurityAgentCommand,
@@ -2843,22 +2850,28 @@ async function resolveAuthoritativeApplyAutoRemediation(
     ) {
       return null;
     }
-    const actorUserId = persistedMetadataActor ?? message.actorUserId;
-    const [membership] = await db
-      .select({ id: organization_memberships.id })
-      .from(organization_memberships)
-      .where(
-        and(
-          eq(organization_memberships.organization_id, persisted.owned_by_organization_id),
-          eq(organization_memberships.kilo_user_id, actorUserId),
-          inArray(organization_memberships.role, ['owner', 'member'])
-        )
-      )
-      .limit(1);
-    if (!membership) return null;
+    if (persistedMetadataActor !== null) {
+      return {
+        owner: { type: 'org', id: persisted.owned_by_organization_id },
+        actorUserId: persistedMetadataActor,
+      };
+    }
+    // Pre-deploy org commands persisted no result_metadata.actorUserId: verify
+    // effective organization billing role (direct or inherited parent-org access)
+    // matching organizationSecurityAgentRouter.saveConfig.
+    const effectiveRole = await findEffectiveOrganizationMemberRole(db, {
+      kiloUserId: message.actorUserId,
+      organizationId: persisted.owned_by_organization_id,
+    });
+    if (
+      effectiveRole === null ||
+      !Object.prototype.hasOwnProperty.call(APPLY_AUTO_REMEDIATION_ORG_ROLES, effectiveRole)
+    ) {
+      return null;
+    }
     return {
       owner: { type: 'org', id: persisted.owned_by_organization_id },
-      actorUserId,
+      actorUserId: message.actorUserId,
     };
   }
 

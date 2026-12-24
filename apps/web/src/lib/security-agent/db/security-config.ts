@@ -352,6 +352,7 @@ export async function saveSecurityAgentConfigWithRevision(params: {
           commandType: 'apply_auto_remediation' satisfies SecurityCommandType,
           origin: 'settings_include_existing',
           owner: toCommandOwner(params.enqueueRemediation.owner),
+          resultMetadata: { actorUserId: params.createdBy },
         });
         existingRemediationCommandId = command.id;
       }

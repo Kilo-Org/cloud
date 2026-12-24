@@ -472,6 +472,27 @@ describe('triageSecurityFinding', () => {
       expect(redactAndBoundErrorText("'api_key': 'synthetic-single-quoted'")).toBe(
         'api_key=[REDACTED]'
       );
+      const prefixedJson = redactAndBoundErrorText(
+        JSON.stringify({
+          client_secret: 'SYN1',
+          auth_token: 'SYN2',
+          id_token: 'SYN3',
+          'x-api-key': 'SYN4',
+          clientSecret: 'SYN5',
+        })
+      );
+      for (const secret of ['SYN1', 'SYN2', 'SYN3', 'SYN4', 'SYN5']) {
+        expect(prefixedJson).not.toContain(secret);
+      }
+      expect(prefixedJson).toContain('client_secret=[REDACTED]');
+      expect(prefixedJson).toContain('auth_token=[REDACTED]');
+      expect(prefixedJson).toContain('id_token=[REDACTED]');
+      expect(prefixedJson).toContain('x-api-key=[REDACTED]');
+      expect(prefixedJson).toContain('clientSecret=[REDACTED]');
+      expect(redactAndBoundErrorText('client_secret=SYN6')).toBe('client_secret=[REDACTED]');
+      const nestedEscaped = redactAndBoundErrorText('{"detail":"{\\"token\\":\\"SYN7\\"}"}');
+      expect(nestedEscaped).not.toContain('SYN7');
+      expect(nestedEscaped).toContain('token=[REDACTED]');
     } finally {
       errorSpy.mockRestore();
     }

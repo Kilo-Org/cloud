@@ -8,15 +8,18 @@ import {
   type SecurityAgentCommandTransitionOutcome,
 } from '@kilocode/db';
 import {
-  organization_memberships,
   security_audit_log,
   security_analysis_owner_state,
   security_findings,
   type SecurityAgentCommand,
 } from '@kilocode/db/schema';
 import { SecurityAuditLogAction } from '@kilocode/db/schema-types';
+import {
+  ORGANIZATION_SESSION_ACCESS_ROLES,
+  findEffectiveOrganizationMemberRole,
+} from '@kilocode/worker-utils/organization-membership';
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import {
   ensureManualAnalysisQueueRow,
   getAnalysisActorById,
@@ -637,25 +640,6 @@ function manualAnalysisCommandTerminalState(result: {
   }
 }
 
-async function isOrganizationMember(
-  db: WorkerDb,
-  organizationId: string,
-  userId: string
-): Promise<boolean> {
-  const [membership] = await db
-    .select({ id: organization_memberships.id })
-    .from(organization_memberships)
-    .where(
-      and(
-        eq(organization_memberships.organization_id, organizationId),
-        eq(organization_memberships.kilo_user_id, userId),
-        inArray(organization_memberships.role, ['owner', 'member'])
-      )
-    )
-    .limit(1);
-  return Boolean(membership);
-}
-
 async function resolveAuthoritativeManualAnalysisCommand(
   db: WorkerDb,
   persisted: SecurityAgentCommand,
@@ -685,14 +669,18 @@ async function resolveAuthoritativeManualAnalysisCommand(
       persistedActorUserId = persistedMetadataActor;
     } else {
       // Pre-deploy in-flight org commands persisted no result_metadata.actorUserId:
-      // verify the actor is an active member of the persisted organization so queued
-      // work completes cleanly without allowing spoofed cross-org actors.
-      const member = await isOrganizationMember(
-        db,
-        persisted.owned_by_organization_id,
-        message.actorUserId
-      );
-      if (!member) return null;
+      // verify effective organization session-access role (direct owner/admin/member or
+      // inherited parent-org owner/admin) matching organizationMemberMutationProcedure.
+      const effectiveRole = await findEffectiveOrganizationMemberRole(db, {
+        kiloUserId: message.actorUserId,
+        organizationId: persisted.owned_by_organization_id,
+      });
+      if (
+        effectiveRole === null ||
+        !ORGANIZATION_SESSION_ACCESS_ROLES.some(allowed => allowed === effectiveRole)
+      ) {
+        return null;
+      }
       persistedActorUserId = message.actorUserId;
     }
     persistedOwner = { organizationId: persisted.owned_by_organization_id };
@@ -759,6 +747,15 @@ export async function consumeManualAnalysisBatch(
         ? await resolveAuthoritativeManualAnalysisCommand(db, running.command, parsed.data)
         : null;
       if (!authoritativeCommand) {
+        if (running.command?.finding_id) {
+          await settlePreparedActiveRestartClaim(db, {
+            findingId: running.command.finding_id,
+            commandId: parsed.data.commandId,
+            failureCode: 'COMMAND_PAYLOAD_MISMATCH',
+            errorMessage: 'Manual analysis command payload did not match persisted command record',
+          });
+          await releaseOrphanedStartReservation(db, running.command.finding_id);
+        }
         const mismatchTransition = await transitionSecurityAgentCommandWithCurrentState(db, {
           commandId: parsed.data.commandId,
           fromStatuses: ['running'],
@@ -768,9 +765,6 @@ export async function consumeManualAnalysisBatch(
             'Manual analysis command payload did not match persisted command record',
         });
         requireSecurityAgentCommandTransitionOrTerminal(mismatchTransition, 'terminal');
-        if (running.command?.finding_id) {
-          await releaseOrphanedStartReservation(db, running.command.finding_id);
-        }
         console.error('Manual security analysis command payload mismatched persisted record', {
           command_id: parsed.data.commandId,
           attempts: message.attempts,

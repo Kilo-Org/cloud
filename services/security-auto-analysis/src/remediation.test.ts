@@ -12,7 +12,7 @@ import {
   agent_configs,
   kilocode_users,
   operation_ledgers,
-  organization_memberships,
+  organizations,
   platform_integrations,
   security_findings,
   security_remediation_attempts,
@@ -1123,7 +1123,7 @@ describe('remediation queued lifecycle emit sites', () => {
     candidateFindings?: unknown[];
     ledgerRows?: unknown[];
     userRows?: unknown[];
-    membershipRows?: unknown[];
+    orgRoleRows?: unknown[];
     commandRows?: unknown[];
     updateSets?: Array<Record<string, unknown>>;
   }) {
@@ -1136,13 +1136,21 @@ describe('remediation queued lifecycle emit sites', () => {
       if (table === security_findings) return options.candidateFindings ?? [];
       if (table === operation_ledgers) return options.ledgerRows ?? [];
       if (table === kilocode_users) return options.userRows ?? [];
-      if (table === organization_memberships) return options.membershipRows ?? [];
+      if (table === organizations) return options.orgRoleRows ?? [];
       return [];
     };
     const select = vi.fn(() => ({
-      from: vi.fn((table: unknown) => ({
-        where: vi.fn(() => thenable(rowsFor(table))),
-      })),
+      from: vi.fn((table: unknown) => {
+        type QueryChain = {
+          leftJoin: () => QueryChain;
+          where: () => ReturnType<typeof thenable>;
+        };
+        const queryChain: QueryChain = {
+          leftJoin: vi.fn(() => queryChain),
+          where: vi.fn(() => thenable(rowsFor(table))),
+        };
+        return queryChain;
+      }),
     }));
     const tx = {
       insert: vi.fn(() => ({
@@ -1416,15 +1424,30 @@ describe('remediation queued lifecycle emit sites', () => {
       },
       [],
     ],
+    [
+      'org plain member on pre-deploy command',
+      {
+        id: COMMAND_ID,
+        command_type: 'apply_auto_remediation',
+        owned_by_organization_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        owned_by_user_id: null,
+        result_metadata: null,
+      },
+      {
+        owner: { organizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' },
+        actorUserId: 'member-user',
+      },
+      [{ directRole: 'member', inheritedRole: null }],
+    ],
   ])(
     'fails closed and settles command to failed on %s in applyAutoRemediationCommand',
-    async (_label, persistedRow, commandOverrides, membershipRows) => {
+    async (_label, persistedRow, commandOverrides, orgRoleRows) => {
       const updateSets: Array<Record<string, unknown>> = [];
       const db = admissionDb({
         runtimeConfig: bulkExistingRuntimeConfig(),
         candidateFindings: [{ id: FINDING_ID }],
         commandRows: [persistedRow],
-        membershipRows,
+        orgRoleRows,
         updateSets,
       });
       vi.mocked(getWorkerDb).mockReturnValue(db as never);
@@ -1452,6 +1475,63 @@ describe('remediation queued lifecycle emit sites', () => {
       );
     }
   );
+
+  it.each([
+    ['direct org admin (pre-deploy)', null, [{ directRole: 'admin', inheritedRole: null }]],
+    [
+      'direct org billing_manager (pre-deploy)',
+      null,
+      [{ directRole: 'billing_manager', inheritedRole: null }],
+    ],
+    [
+      'inherited parent-org owner (pre-deploy)',
+      null,
+      [{ directRole: null, inheritedRole: 'owner' }],
+    ],
+    ['persisted actorUserId on org command', { actorUserId: 'user-1' }, []],
+  ])('admits applyAutoRemediationCommand for %s', async (_label, resultMetadata, orgRoleRows) => {
+    const orgId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    vi.mocked(getSecurityFindingById).mockResolvedValue({
+      ...eligiblePersonalFinding(),
+      owned_by_user_id: null,
+      owned_by_organization_id: orgId,
+    });
+    vi.mocked(getAnalysisActorById).mockResolvedValue(actor);
+    vi.mocked(getWorkerDb).mockReturnValue(
+      admissionDb({
+        runtimeConfig: bulkExistingRuntimeConfig(),
+        candidateFindings: [{ id: FINDING_ID }],
+        orgRoleRows,
+        commandRows: [
+          {
+            id: COMMAND_ID,
+            command_type: 'apply_auto_remediation',
+            origin: 'settings_include_existing',
+            owned_by_organization_id: orgId,
+            owned_by_user_id: null,
+            result_metadata: resultMetadata,
+            status: 'running',
+          },
+        ],
+      }) as never
+    );
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await applyAutoRemediationCommand({
+      env,
+      command: {
+        schemaVersion: 1,
+        commandId: COMMAND_ID,
+        owner: { organizationId: orgId },
+        actorUserId: 'user-1',
+      },
+    });
+
+    expect(result.scanned).toBe(1);
+    expect(result.admitted).toBe(1);
+    expect(getAnalysisActorById).toHaveBeenCalledWith(expect.anything(), 'user-1');
+  });
 
   it('emits remediation_queued from maybeAdmitAutoRemediationForCompletedAnalysis', async () => {
     vi.mocked(getSecurityFindingById).mockResolvedValue(eligiblePersonalFinding());

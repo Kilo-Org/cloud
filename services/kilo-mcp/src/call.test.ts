@@ -1875,4 +1875,94 @@ describe('upstream redirect, deadline, and response size protections', () => {
     expect(pulled).toBe(false);
     expect(cancelled).toBe(true);
   });
+
+  it('logs and throws a retryable failure when a query body stalls past the fetch deadline', async () => {
+    vi.useFakeTimers();
+    const logged: string[] = [];
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+      logged.push(args.map(String).join(' '));
+    });
+    try {
+      let cancelled = false;
+      const stalledStream = new ReadableStream<Uint8Array>({
+        pull() {
+          return new Promise<void>(() => {});
+        },
+        cancel() {
+          cancelled = true;
+        },
+      });
+      const fetchImpl = vi.fn(
+        async () =>
+          new Response(stalledStream, {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+      );
+
+      const pending = fetchCatalogCall({
+        row: testCatalog['organizations.list']!,
+        input: undefined,
+        auth: legacyAuth,
+        webBaseUrl: 'https://app.kilo.test',
+        fetchImpl,
+        timeoutMs: 1_000,
+      });
+      const settled = pending.catch((thrown: unknown) => thrown);
+      await vi.advanceTimersByTimeAsync(1_000);
+      const error = await settled;
+
+      expect(cancelled).toBe(true);
+      expect(error).toBeInstanceOf(JsonRpcFailure);
+      expect((error as JsonRpcFailure).message).toContain('Retry the call');
+      expect((error as JsonRpcFailure).data).toMatchObject({
+        path: 'organizations.list',
+        retryable: true,
+      });
+      expect(logged.some(line => line.includes('kilo_mcp.upstream_fetch.failed'))).toBe(true);
+      expect(logged.some(line => line.includes('"aborted":true'))).toBe(true);
+    } finally {
+      errorSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('logs and reports an ambiguous failure when a mutation body fails mid-stream', async () => {
+    const logged: string[] = [];
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+      logged.push(args.map(String).join(' '));
+    });
+    try {
+      const failingStream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          controller.error(new TypeError('connection reset'));
+        },
+      });
+      const fetchImpl = vi.fn(
+        async () =>
+          new Response(failingStream, {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+      );
+
+      const error = await fetchCatalogCall({
+        row: testCatalog['organizations.create']!,
+        input: { name: 'Acme' },
+        auth: legacyAuth,
+        webBaseUrl: 'https://app.kilo.test',
+        fetchImpl,
+      }).catch((thrown: unknown) => thrown);
+
+      expect(error).toBeInstanceOf(JsonRpcFailure);
+      expect((error as JsonRpcFailure).data).toMatchObject({
+        path: 'organizations.create',
+        ambiguous: true,
+        retryable: false,
+      });
+      expect(logged.some(line => line.includes('kilo_mcp.upstream_fetch.failed'))).toBe(true);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
 });

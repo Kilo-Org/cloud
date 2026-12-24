@@ -93,11 +93,13 @@ const UTF8_DECODER = new TextDecoder();
 
 type BoundedResponseRead =
   | { ok: true; body: unknown }
-  | { ok: false; reason: 'too_large' | 'read_error' };
+  | { ok: false; reason: 'too_large' }
+  | { ok: false; reason: 'read_error'; error: unknown };
 
 async function readBoundedResponseJson(
   response: Response,
-  maxBytes: number
+  maxBytes: number,
+  signal?: AbortSignal
 ): Promise<BoundedResponseRead> {
   const declared = response.headers?.get?.('content-length') ?? null;
   if (declared !== null) {
@@ -122,8 +124,8 @@ async function readBoundedResponseJson(
         } catch {
           return { ok: true, body: null };
         }
-      } catch {
-        return { ok: false, reason: 'read_error' };
+      } catch (error) {
+        return { ok: false, reason: 'read_error', error: signal?.aborted ? signal.reason : error };
       }
     }
     try {
@@ -137,11 +139,22 @@ async function readBoundedResponseJson(
       return { ok: true, body: null };
     }
   }
+  if (signal?.aborted) {
+    await reader.cancel(signal.reason).catch(() => {});
+    return { ok: false, reason: 'read_error', error: signal.reason };
+  }
+  const onAbort = () => {
+    void reader.cancel(signal?.reason).catch(() => {});
+  };
+  signal?.addEventListener('abort', onAbort, { once: true });
   const chunks: Uint8Array[] = [];
   let totalBytes = 0;
   try {
     for (;;) {
       const { done, value } = await reader.read();
+      if (signal?.aborted) {
+        return { ok: false, reason: 'read_error', error: signal.reason };
+      }
       if (done) break;
       totalBytes += value.byteLength;
       if (totalBytes > maxBytes) {
@@ -150,9 +163,11 @@ async function readBoundedResponseJson(
       }
       chunks.push(value);
     }
-  } catch {
+  } catch (error) {
     await reader.cancel().catch(() => {});
-    return { ok: false, reason: 'read_error' };
+    return { ok: false, reason: 'read_error', error: signal?.aborted ? signal.reason : error };
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
   }
   const combined = new Uint8Array(totalBytes);
   let offset = 0;
@@ -1023,13 +1038,36 @@ async function fetchCatalogCallAfterAuthority(options: {
       );
     }
 
-    bodyRead = await readBoundedResponseJson(response, maxResponseBytes);
+    bodyRead = await readBoundedResponseJson(response, maxResponseBytes, controller.signal);
   } finally {
     clearTimeout(timer);
     options.signal?.removeEventListener('abort', onCallerAbort);
   }
 
-  if (!bodyRead.ok && bodyRead.reason === 'too_large') {
+  if (!bodyRead.ok) {
+    if (bodyRead.reason === 'read_error') {
+      logUpstreamFetchFailure({
+        path,
+        kind: row.kind,
+        method: postInput ? 'POST' : 'GET',
+        aborted:
+          controller.signal.aborted === true ||
+          options.signal?.aborted === true ||
+          diagnosticErrorName(bodyRead.error) === 'AbortError' ||
+          diagnosticErrorName(bodyRead.error) === 'TimeoutError',
+        error: bodyRead.error,
+        trace: options.trace,
+      });
+      if (row.kind === 'mutation') {
+        throw ambiguousMutationFailure(path, { cause: bodyRead.error });
+      }
+      throw new JsonRpcFailure(
+        INTERNAL_ERROR,
+        `Could not reach the Kilo API for "${path}". Retry the call.`,
+        { path, retryable: true },
+        { cause: bodyRead.error }
+      );
+    }
     if (row.kind === 'mutation') {
       throw ambiguousMutationFailure(path);
     }
@@ -1040,7 +1078,7 @@ async function fetchCatalogCallAfterAuthority(options: {
     );
   }
 
-  const body: unknown = bodyRead.ok ? bodyRead.body : null;
+  const body: unknown = bodyRead.body;
 
   if (
     auth.credential === 'uts' &&

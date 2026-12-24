@@ -13,6 +13,7 @@ import { AppState } from 'react-native';
 import { z } from 'zod';
 
 import { readStoredValueWithRetry } from '@/lib/auth/secure-store-read';
+import { type AppLockStatus, AppUnlockStatusContext } from '@/lib/app-unlock-status-context';
 import { APP_UNLOCK_ENABLED_KEY } from '@/lib/storage-keys';
 
 /**
@@ -44,7 +45,7 @@ type Outcome =
 
 type UnlockState = {
   enabled: boolean;
-  status: 'preference-loading' | 'locked' | 'unlocked';
+  status: AppLockStatus;
   purpose: 'unlock' | 'setting' | null;
   phase: 'idle' | 'reading' | 'authenticating' | 'saving';
   outcome: Outcome | null;
@@ -349,7 +350,11 @@ export function AppUnlockProvider({
     () => ({ ...state, busy, retry, setEnabled, clearSettingOutcome }),
     [state, busy, retry, setEnabled, clearSettingOutcome]
   );
-  return <AppUnlockContext value={value}>{children}</AppUnlockContext>;
+  return (
+    <AppUnlockContext value={value}>
+      <AppUnlockStatusContext value={state.status}>{children}</AppUnlockStatusContext>
+    </AppUnlockContext>
+  );
 }
 
 export function useAppUnlock(): AppUnlockContextValue {

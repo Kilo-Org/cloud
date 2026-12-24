@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { BackHandler, Platform, View } from 'react-native';
 
 import { SheetToastScope } from '@/components/sheet-toast-host';
+import { useAppUnlocked } from '@/lib/app-unlock-status-context';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { SurfaceClearsSideInsets } from '@/lib/screen-insets';
 import { holdSheetTouch, SHEET_TOUCH_SETTLE_MS, useSheetTouchHold } from '@/lib/sheet-touch-guard';
@@ -106,6 +107,12 @@ export function Sheet({
   children,
 }: Readonly<SheetProps>) {
   const colors = useThemeColors();
+  // The sheet presents its own native window above the app's React tree, so
+  // hiding the app's screens behind the Biometric App Lock does not hide this
+  // window. Follow the lock status here: never present while loading or locked,
+  // and render no children so nothing private stays in the native window.
+  const appUnlocked = useAppUnlocked();
+  const effectiveVisible = visible && appUnlocked;
   // The native sheet paints a few strings of its own — the backdrop's dismiss
   // label, the drag handle and the sheet's pane title. They resolve against the
   // device locale unless it is told the app's, so a device in Portuguese
@@ -114,7 +121,7 @@ export function Sheet({
   // Stay mounted through the dismiss animation. `index` -1 starts the animation
   // and the native dismiss event ends it, so unmounting here would cut the sheet
   // off mid-flight.
-  const [mounted, setMounted] = useState(visible);
+  const [mounted, setMounted] = useState(effectiveVisible);
   // The app-wide touch gate stays shut in the two windows where this sheet's
   // own window does not take touch: while it opens, and while it dismisses.
   // During the dismissal the native sheet has already let go of touch but has
@@ -123,8 +130,8 @@ export function Sheet({
   const [selfDismissalStarted, setSelfDismissalStarted] = useState(false);
   // A dismissal the caller asked for: `visible` is false while the sheet is
   // still mounted waiting for the native report.
-  const dismissing = (!visible && mounted) || selfDismissalStarted;
-  useSheetTouchHold({ opening: visible, dismissing });
+  const dismissing = (!effectiveVisible && mounted) || selfDismissalStarted;
+  useSheetTouchHold({ opening: effectiveVisible, dismissing });
   // The settle hold's release from the latest report; a ref keeps `onDismiss`
   // free of state and `holdSheetTouch` off the render path. Re-arming on the
   // next report replaces the previous one, so two reports never double-arm.
@@ -167,13 +174,14 @@ export function Sheet({
   const [presentation, setPresentation] = useState(0);
   const presentationRef = useRef(presentation);
   presentationRef.current = presentation;
-  // The latest committed `visible`/`dismissalPending`, read by the callback-typed
-  // report handlers the adapter keeps a ref to.
-  const stateRef = useRef({ visible, dismissalPending });
-  stateRef.current = { visible, dismissalPending };
+  // The latest committed state, read by the callback-typed report handlers the
+  // adapter keeps a ref to. `unlocked` distinguishes a caller close from a
+  // dismissal caused by the lock engaging while the caller still wants it open.
+  const stateRef = useRef({ visible, unlocked: appUnlocked, dismissalPending });
+  stateRef.current = { visible, unlocked: appUnlocked, dismissalPending };
 
   useEffect(() => {
-    if (visible) {
+    if (effectiveVisible) {
       setMounted(true);
       // A caller turning the sheet back on re-presents it, so its earlier
       // dismissal was superseded: the next self-dismissal reports again.
@@ -182,7 +190,9 @@ export function Sheet({
     }
     // The host is up, so this hands the library its dismissal. Android reports
     // that dismissal from the host's own effect, which runs before this one;
-    // `onDismiss` clears `mountedRef` in time for this check to see it.
+    // `onDismiss` clears `mountedRef` in time for this check to see it. A lock
+    // that engages while the sheet is open has the same in-flight dismissal,
+    // without telling the caller its sheet was closed.
     if (mountedRef.current) {
       owedReportsRef.current = {
         close: true,
@@ -191,7 +201,7 @@ export function Sheet({
       };
       setDismissalPending(true);
     }
-  }, [visible]);
+  }, [effectiveVisible]);
 
   // A dismissal the sheet starts itself — a downward drag, the backdrop or
   // Android Back — is granted here and reported later, so the settle window is
@@ -199,6 +209,11 @@ export function Sheet({
   // the sheet up and must not arm the gate.
   const selfDismissRef = useRef<() => boolean>(() => true);
   selfDismissRef.current = (): boolean => {
+    // The lock owns the sheet's visibility while it is up; a self-dismissal
+    // must neither run the caller's confirm nor start a dismissal.
+    if (!stateRef.current.unlocked) {
+      return false;
+    }
     if (onRequestDismiss?.() === false) {
       return false;
     }
@@ -230,6 +245,9 @@ export function Sheet({
   const forwardedSelfDismissRef = useRef(false);
   const requestSelfDismissRef = useRef<() => void>(() => undefined);
   requestSelfDismissRef.current = () => {
+    if (!stateRef.current.unlocked || !stateRef.current.visible) {
+      return;
+    }
     // A dismissal the caller superseded is already on its way out; asking again
     // would raise the caller's own confirm a second time for one press.
     if (visible && dismissalPending) {
@@ -248,8 +266,9 @@ export function Sheet({
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
       // Read at press time, not from the render that armed the listener: the
       // caller owns whether a sheet is open, and it may have asked for one in
-      // the commit this listener already covers.
-      if (!stateRef.current.visible) {
+      // the commit this listener already covers. While the lock is up the
+      // sheet is hidden, so Back belongs to the lock surface.
+      if (!stateRef.current.visible || !stateRef.current.unlocked) {
         return false;
       }
       requestSelfDismissRef.current();
@@ -287,10 +306,15 @@ export function Sheet({
       owedReportsRef.current = { close: true, dismiss: true, presentation: generation };
     }
     owedReportsRef.current.close = false;
-    const { visible: isVisible, dismissalPending: isPending } = stateRef.current;
+    const { visible: isVisible, unlocked, dismissalPending: isPending } = stateRef.current;
     // A dismissal the caller already reopened past must not close the sheet
     // again through the caller's own handler.
-    if (isVisible && isPending) {
+    if (isVisible && unlocked && isPending) {
+      return;
+    }
+    // The lock dismissed a sheet the caller still holds open: that dismissal is
+    // ours, not a user close, so the caller must not hear about it.
+    if (isVisible && !unlocked) {
       return;
     }
     // A reported self-dismissal that already handed the caller the close
@@ -328,12 +352,12 @@ export function Sheet({
     settleReleaseRef.current = holdSheetTouch(SHEET_TOUCH_SETTLE_MS);
     setSelfDismissalStarted(false);
     setDismissalPending(false);
-    const { visible: isVisible, dismissalPending: isPending } = stateRef.current;
-    if (isVisible && isPending) {
-      // Superseded: the caller reopened while this dismissal was in flight.
-      // The next render hands the library `index` 0, re-presenting the sheet
-      // the dismissal had taken down; the sheet stays mounted, so its content
-      // never unmounts.
+    const { visible: isVisible, unlocked, dismissalPending: isPending } = stateRef.current;
+    if (isVisible && unlocked && isPending) {
+      // Superseded: the caller reopened (or unlocked) while this dismissal was
+      // in flight. The next render hands the library `index` 0, re-presenting
+      // the sheet the dismissal had taken down; the sheet stays mounted, so its
+      // content never unmounts.
       return;
     }
     // Clear the host flag before queueing, not just with `setMounted`: on
@@ -344,8 +368,32 @@ export function Sheet({
     // reopen passes -1 and never presents.
     mountedRef.current = false;
     setMounted(false);
+    // A lock-induced dismissal must not reach the caller's onDismiss; clear the
+    // owed bookkeeping so a later presentation starts fresh.
+    if (isVisible && !unlocked) {
+      owedReportsRef.current = {
+        close: false,
+        dismiss: false,
+        presentation: presentationRef.current,
+      };
+      return;
+    }
     onDismissRef.current?.();
   }, []);
+
+  // A lock-induced dismissal has already unmounted the native host without
+  // telling the caller its sheet closed, so a later caller close has no host
+  // left to report the close and dismissal edges. Deliver both once for that
+  // caller close while the app is still locked.
+  const previousVisibleRef = useRef(visible);
+  useEffect(() => {
+    const wasVisible = previousVisibleRef.current;
+    previousVisibleRef.current = visible;
+    if (wasVisible && !visible && !appUnlocked && !mountedRef.current) {
+      settleClose(presentationRef.current);
+      settleDismiss(presentationRef.current);
+    }
+  }, [visible, appUnlocked, settleClose, settleDismiss]);
 
   // A dismissal torn down out of band (the OS removed the presentation) or an
   // Android `hide()` that never resolves leaves the report owed forever: bound it,
@@ -380,13 +428,24 @@ export function Sheet({
     return null;
   }
 
+  const wrapForAndroid = Platform.OS === 'android' && !snapPoints?.length;
+  let content: ReactNode = null;
+  if (appUnlocked) {
+    content = wrapForAndroid ? (
+      // Material3 caps the sheet at 640dp; Expo UI sizes its content host to the window.
+      <View className="w-full max-w-[640px] self-center">{children}</View>
+    ) : (
+      children
+    );
+  }
+
   return (
     // The sheet clears the window's side insets on Android: its own dialog
     // window is capped and centred, so its content takes only the gutter.
     <SurfaceClearsSideInsets value>
       <BottomSheet
         key={presentation}
-        index={visible && !dismissalPending ? 0 : -1}
+        index={effectiveVisible && !dismissalPending ? 0 : -1}
         snapPoints={snapPoints}
         // The native sheet paints the platform surface color: without this a
         // forced in-app dark theme still shows a light sheet behind themed text.
@@ -415,14 +474,7 @@ export function Sheet({
         {/* The sheet's own window covers the root Toaster, so the toasts raised
           while it is presented draw in here. A dismissing sheet hands them
           back, so a toast raised as it closes is not carried away with it. */}
-        <SheetToastScope hosting={!dismissing && !dismissalPending}>
-          {Platform.OS === 'android' && !snapPoints?.length ? (
-            // Material3 caps the sheet at 640dp; Expo UI sizes its content host to the window.
-            <View className="w-full max-w-[640px] self-center">{children}</View>
-          ) : (
-            children
-          )}
-        </SheetToastScope>
+        <SheetToastScope hosting={!dismissing && !dismissalPending}>{content}</SheetToastScope>
       </BottomSheet>
     </SurfaceClearsSideInsets>
   );

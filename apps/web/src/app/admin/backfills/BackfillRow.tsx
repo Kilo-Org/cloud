@@ -7,6 +7,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { adminFetch } from '@/lib/admin/admin-fetch';
 import type { BackfillBatchResult } from '@/lib/backfills/batch';
+import type { MissingBackfillCounts, MissingBackfillJob } from '@/lib/backfills/counts';
 
 type BackfillRowProps = {
   job:
@@ -21,26 +22,35 @@ type BackfillRowProps = {
 };
 
 type Counts = { missing: number } | { unblocked: number };
+type CountsResponse = Counts | MissingBackfillCounts;
 type BatchLog = { processed: number; timestamp: Date };
+
+const MISSING_COUNTS_ENDPOINT = '/admin/api/backfills/counts';
+const MISSING_COUNTS_QUERY_KEY = ['backfill-counts'] as const;
 
 export function BackfillRow({ job, title, children }: BackfillRowProps) {
   const [logs, setLogs] = useState<BatchLog[]>([]);
   const queryClient = useQueryClient();
+  const blocksUsers = job === 'block-blacklisted-domains';
   const endpoint =
     job === 'safety-identifiers' ? '/admin/api/safety-identifiers' : `/admin/api/backfills/${job}`;
-  const queryKey = [job === 'safety-identifiers' ? 'safety-identifier-counts' : `${job}-counts`];
+  const queryKey = blocksUsers ? [`${job}-counts`] : MISSING_COUNTS_QUERY_KEY;
   const {
     data: counts,
     isLoading,
     error,
-  } = useQuery({
+  } = useQuery<CountsResponse, Error, Counts>({
     queryKey,
-    queryFn: async (): Promise<Counts> => {
-      const res = await adminFetch(endpoint);
+    queryFn: async (): Promise<CountsResponse> => {
+      const res = await adminFetch(blocksUsers ? endpoint : MISSING_COUNTS_ENDPOINT);
       if (!res.ok) {
         throw new Error(`Could not load backfill status (HTTP ${res.status})`);
       }
       return res.json();
+    },
+    select: (data): Counts => {
+      if (blocksUsers) return data as Counts;
+      return { missing: (data as MissingBackfillCounts)[job as MissingBackfillJob] };
     },
     refetchInterval: false,
   });
@@ -61,7 +71,6 @@ export function BackfillRow({ job, title, children }: BackfillRowProps) {
   });
 
   const remaining = counts && ('unblocked' in counts ? counts.unblocked : counts.missing);
-  const blocksUsers = job === 'block-blacklisted-domains';
   const doneLabel = blocksUsers
     ? 'All blocked'
     : job === 'blocked-user-pepper'

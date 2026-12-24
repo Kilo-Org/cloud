@@ -153,7 +153,7 @@ describe('closed turns in the queue', () => {
           messages: [
             {
               body: {
-                r2Key: 'staging/turn',
+                r2Key: 'ingest/usr_turn/ses_turn/turn',
                 kiloUserId: 'usr_turn',
                 sessionId: 'ses_turn',
                 ingestVersion: 1,
@@ -178,11 +178,11 @@ describe('closed turns in the queue', () => {
       if (fail) {
         expect(retry).toHaveBeenCalledWith({ delaySeconds: QUEUE_RETRY_DELAY_SECONDS });
         expect(ack).not.toHaveBeenCalled();
-        expect(deleteObject).not.toHaveBeenCalledWith('staging/turn');
+        expect(deleteObject).not.toHaveBeenCalledWith('ingest/usr_turn/ses_turn/turn');
       } else {
         expect(ack).toHaveBeenCalledOnce();
         expect(retry).not.toHaveBeenCalled();
-        expect(deleteObject).toHaveBeenCalledWith('staging/turn');
+        expect(deleteObject).toHaveBeenCalledWith('ingest/usr_turn/ses_turn/turn');
       }
     }
   );
@@ -245,7 +245,7 @@ describe('closed turns from a malformed staged payload', () => {
         messages: [
           {
             body: encodeIngestQueueMessage({
-              r2Key: 'staging/turn',
+              r2Key: 'ingest/usr_turn/ses_turn/turn',
               kiloUserId: 'usr_turn',
               sessionId: 'ses_turn',
               ingestVersion: 1,
@@ -272,7 +272,7 @@ describe('closed turns from a malformed staged payload', () => {
     const { ingest, ack, retry, deleteObject, logged } = await runMalformed({});
     expect(logged).toContainEqual([
       'Staged ingest object is not parseable JSON',
-      expect.objectContaining({ r2Key: 'staging/turn' }),
+      expect.objectContaining({ r2Key: 'ingest/usr_turn/ses_turn/turn' }),
     ]);
     expect(logged).not.toContainEqual([
       'Queue message processing failed, will retry',
@@ -298,7 +298,7 @@ describe('closed turns from a malformed staged payload', () => {
     );
     expect(ack).toHaveBeenCalledOnce();
     expect(retry).not.toHaveBeenCalled();
-    expect(deleteObject).toHaveBeenCalledWith('staging/turn');
+    expect(deleteObject).toHaveBeenCalledWith('ingest/usr_turn/ses_turn/turn');
   });
 
   it.each([null, '55555555-5555-4555-8555-555555555555'])(
@@ -332,7 +332,7 @@ describe('closed turns from a malformed staged payload', () => {
 
     expect(retry).toHaveBeenCalledWith({ delaySeconds: QUEUE_RETRY_DELAY_SECONDS });
     expect(ack).not.toHaveBeenCalled();
-    expect(deleteObject).not.toHaveBeenCalledWith('staging/turn');
+    expect(deleteObject).not.toHaveBeenCalledWith('ingest/usr_turn/ses_turn/turn');
   });
 
   it('reports the same committed closes again when the retry replays the payload', async () => {
@@ -382,7 +382,7 @@ describe('closed turns from a malformed staged payload', () => {
         );
         expect(ack).toHaveBeenCalledOnce();
         expect(retry).not.toHaveBeenCalled();
-        expect(deleteObject).toHaveBeenCalledWith('staging/turn');
+        expect(deleteObject).toHaveBeenCalledWith('ingest/usr_turn/ses_turn/turn');
       }
     );
 
@@ -396,7 +396,7 @@ describe('closed turns from a malformed staged payload', () => {
 
       expect(retry).toHaveBeenCalledWith({ delaySeconds: QUEUE_RETRY_DELAY_SECONDS });
       expect(ack).not.toHaveBeenCalled();
-      expect(deleteObject).not.toHaveBeenCalledWith('staging/turn');
+      expect(deleteObject).not.toHaveBeenCalledWith('ingest/usr_turn/ses_turn/turn');
     });
 
     it('acks when the write finds the scope revoked', async () => {
@@ -410,7 +410,7 @@ describe('closed turns from a malformed staged payload', () => {
       expect(recordClosedTurns).toHaveBeenCalledOnce();
       expect(ack).toHaveBeenCalledOnce();
       expect(retry).not.toHaveBeenCalled();
-      expect(deleteObject).toHaveBeenCalledWith('staging/turn');
+      expect(deleteObject).toHaveBeenCalledWith('ingest/usr_turn/ses_turn/turn');
     });
 
     it('reports the same committed closes again when the retry replays the payload', async () => {
@@ -578,7 +578,7 @@ describe('queue', () => {
         messages: [
           {
             body: {
-              r2Key: 'ingest/retry-missing',
+              r2Key: 'ingest/usr_retry/ses_retry/retry-missing',
               kiloUserId: 'usr_retry',
               sessionId: 'ses_retry',
               ingestVersion: 1,
@@ -621,7 +621,7 @@ describe('queue', () => {
           messages: [
             {
               body: {
-                r2Key: 'ingest/settle',
+                r2Key: 'ingest/usr_settle/ses_settle/settle',
                 kiloUserId: 'usr_settle',
                 sessionId: 'ses_settle',
                 ingestVersion: 1,
@@ -640,7 +640,9 @@ describe('queue', () => {
     await deliver(2);
     expect(abandonPendingPersonalDiff).not.toHaveBeenCalled();
     await deliver(11);
-    expect(abandonPendingPersonalDiff).toHaveBeenCalledExactlyOnceWith('ingest/settle');
+    expect(abandonPendingPersonalDiff).toHaveBeenCalledExactlyOnceWith(
+      'ingest/usr_settle/ses_settle/settle'
+    );
   });
 
   it('retries derived object cleanup after the source was deleted', async () => {
@@ -684,7 +686,7 @@ describe('queue', () => {
           messages: [
             {
               body: {
-                r2Key: 'staging/cleanup',
+                r2Key: 'ingest/usr_cleanup/ses_cleanup/cleanup',
                 kiloUserId: 'usr_cleanup',
                 sessionId: row.session_id,
                 ingestVersion: 1,
@@ -707,8 +709,8 @@ describe('queue', () => {
     expect(ack).toHaveBeenCalledOnce();
     expect(stageR2Object).toHaveBeenCalledOnce();
     expect(releaseReplayableDiffObjects.mock.calls).toEqual([
-      ['staging/cleanup'],
-      ['staging/cleanup'],
+      ['ingest/usr_cleanup/ses_cleanup/cleanup'],
+      ['ingest/usr_cleanup/ses_cleanup/cleanup'],
     ]);
   });
 
@@ -759,7 +761,7 @@ describe('queue', () => {
           messages: [
             {
               body: {
-                r2Key: 'staging/diff',
+                r2Key: 'ingest/usr_queued_diff/ses_queued_diff/diff',
                 kiloUserId: 'usr_queued_diff',
                 sessionId: 'ses_queued_diff',
                 ingestVersion: 1,
@@ -775,7 +777,9 @@ describe('queue', () => {
       );
       expect(ack).toHaveBeenCalledOnce();
       if (variant !== 'late-org' && variant !== 'extractor-skip') {
-        expect(ingest.mock.calls[0]?.[6]).toEqual({ uploadKey: 'staging/diff' });
+        expect(ingest.mock.calls[0]?.[6]).toEqual({
+          uploadKey: 'ingest/usr_queued_diff/ses_queued_diff/diff',
+        });
       }
       const items = ingest.mock.calls.flatMap(([batch]) => (Array.isArray(batch) ? batch : []));
       expect(items).toContainEqual(variant === 'offloaded' ? { ...diff, data: [] } : diff);
@@ -846,7 +850,7 @@ describe('queue', () => {
           messages: [
             {
               body: {
-                r2Key: 'staging/items',
+                r2Key: 'ingest/usr_compacted/ses_compacted/items',
                 kiloUserId: 'usr_compacted',
                 sessionId: 'ses_compacted',
                 ingestVersion: 1,
@@ -873,7 +877,7 @@ describe('queue', () => {
         { [identity]: expectedR2Key },
         undefined
       );
-      expect(deleteObject).toHaveBeenCalledWith('staging/items');
+      expect(deleteObject).toHaveBeenCalledWith('ingest/usr_compacted/ses_compacted/items');
       expect(ack).toHaveBeenCalledTimes(1);
       expect(retry).not.toHaveBeenCalled();
     }
@@ -908,7 +912,7 @@ describe('queue', () => {
         messages: [
           {
             body: {
-              r2Key: 'staging/meta',
+              r2Key: 'ingest/usr_meta/ses_meta/meta',
               kiloUserId: 'usr_meta',
               sessionId: 'ses_meta',
               ingestVersion: 1,
@@ -943,7 +947,7 @@ describe('queue', () => {
       { kilo_meta: expectedR2Key },
       undefined
     );
-    expect(deleteObject).toHaveBeenCalledWith('staging/meta');
+    expect(deleteObject).toHaveBeenCalledWith('ingest/usr_meta/ses_meta/meta');
     expect(ack).toHaveBeenCalledTimes(1);
     expect(retry).not.toHaveBeenCalled();
   });
@@ -975,7 +979,7 @@ describe('queue', () => {
         messages: [
           {
             body: {
-              r2Key: 'staging/status',
+              r2Key: 'ingest/usr_status/ses_status/status',
               kiloUserId: 'usr_status',
               sessionId: 'ses_status',
               ingestVersion: 1,
@@ -1008,7 +1012,7 @@ describe('queue', () => {
       { session_status: expectedR2Key },
       undefined
     );
-    expect(deleteObject).toHaveBeenCalledWith('staging/status');
+    expect(deleteObject).toHaveBeenCalledWith('ingest/usr_status/ses_status/status');
     expect(ack).toHaveBeenCalledTimes(1);
     expect(retry).not.toHaveBeenCalled();
   });
@@ -1044,7 +1048,7 @@ describe('queue', () => {
         messages: [
           {
             body: {
-              r2Key: 'staging/duplicate',
+              r2Key: 'ingest/usr_duplicate/ses_duplicate/duplicate',
               kiloUserId: 'usr_duplicate',
               sessionId: 'ses_duplicate',
               ingestVersion: 1,
@@ -1083,7 +1087,7 @@ describe('queue', () => {
       undefined,
       undefined
     );
-    expect(deleteObject).toHaveBeenCalledWith('staging/duplicate');
+    expect(deleteObject).toHaveBeenCalledWith('ingest/usr_duplicate/ses_duplicate/duplicate');
     expect(ack).toHaveBeenCalledTimes(1);
     expect(retry).not.toHaveBeenCalled();
   });
@@ -1119,7 +1123,7 @@ describe('queue', () => {
         messages: [
           {
             body: {
-              r2Key: 'staging/batch',
+              r2Key: 'ingest/usr_batch/ses_batch/batch',
               kiloUserId: 'usr_batch',
               sessionId: 'ses_batch',
               ingestVersion: 1,
@@ -1144,7 +1148,7 @@ describe('queue', () => {
       undefined,
       undefined
     );
-    expect(deleteObject).toHaveBeenCalledWith('staging/batch');
+    expect(deleteObject).toHaveBeenCalledWith('ingest/usr_batch/ses_batch/batch');
     expect(ack).toHaveBeenCalledTimes(1);
     expect(retry).not.toHaveBeenCalled();
   });
@@ -1185,7 +1189,7 @@ describe('queue', () => {
         messages: [
           {
             body: {
-              r2Key: 'staging/tombstoned',
+              r2Key: 'ingest/usr_tombstoned/ses_tombstoned/tombstoned',
               kiloUserId: 'usr_tombstoned',
               sessionId: 'ses_tombstoned',
               ingestVersion: 1,
@@ -1201,7 +1205,7 @@ describe('queue', () => {
     );
 
     expect(transaction).not.toHaveBeenCalled();
-    expect(deleteObject).toHaveBeenCalledWith('staging/tombstoned');
+    expect(deleteObject).toHaveBeenCalledWith('ingest/usr_tombstoned/ses_tombstoned/tombstoned');
     expect(ack).toHaveBeenCalledTimes(1);
     expect(retry).not.toHaveBeenCalled();
   });
@@ -1238,7 +1242,7 @@ describe('queue', () => {
         messages: [
           {
             body: {
-              r2Key: 'staging/tombstoned-tail',
+              r2Key: 'ingest/usr_tombstoned_tail/ses_tombstoned_tail/tombstoned-tail',
               kiloUserId: 'usr_tombstoned_tail',
               sessionId: 'ses_tombstoned_tail',
               ingestVersion: 1,
@@ -1254,7 +1258,9 @@ describe('queue', () => {
     );
 
     expect(ingest).toHaveBeenCalledTimes(1);
-    expect(deleteObject).toHaveBeenCalledWith('staging/tombstoned-tail');
+    expect(deleteObject).toHaveBeenCalledWith(
+      'ingest/usr_tombstoned_tail/ses_tombstoned_tail/tombstoned-tail'
+    );
     expect(ack).toHaveBeenCalledTimes(1);
     expect(retry).not.toHaveBeenCalled();
   });
@@ -1287,7 +1293,8 @@ describe('queue', () => {
         messages: [
           {
             body: {
-              r2Key: 'staging/tombstoned-duplicate',
+              r2Key:
+                'ingest/usr_tombstoned_duplicate/ses_tombstoned_duplicate/tombstoned-duplicate',
               kiloUserId: 'usr_tombstoned_duplicate',
               sessionId: 'ses_tombstoned_duplicate',
               ingestVersion: 1,
@@ -1303,7 +1310,9 @@ describe('queue', () => {
     );
 
     expect(ingest).toHaveBeenCalledTimes(1);
-    expect(deleteObject).toHaveBeenCalledWith('staging/tombstoned-duplicate');
+    expect(deleteObject).toHaveBeenCalledWith(
+      'ingest/usr_tombstoned_duplicate/ses_tombstoned_duplicate/tombstoned-duplicate'
+    );
     expect(ack).toHaveBeenCalledTimes(1);
     expect(retry).not.toHaveBeenCalled();
   });
@@ -1347,7 +1356,7 @@ describe('queue', () => {
         messages: [
           {
             body: {
-              r2Key: 'staging/split',
+              r2Key: 'ingest/usr_split/ses_split/split',
               kiloUserId: 'usr_split',
               sessionId: 'ses_split',
               ingestVersion: 1,
@@ -1384,7 +1393,7 @@ describe('queue', () => {
       undefined
     );
     expect(transaction).toHaveBeenCalledTimes(1);
-    expect(deleteObject).toHaveBeenCalledWith('staging/split');
+    expect(deleteObject).toHaveBeenCalledWith('ingest/usr_split/ses_split/split');
     expect(ack).toHaveBeenCalledTimes(1);
     expect(retry).not.toHaveBeenCalled();
   });
@@ -1417,7 +1426,7 @@ describe('queue', () => {
         messages: [
           {
             body: {
-              r2Key: 'staging/overload',
+              r2Key: 'ingest/usr_overload/ses_overload/overload',
               kiloUserId: 'usr_overload',
               sessionId: 'ses_overload',
               ingestVersion: 1,
@@ -1476,7 +1485,7 @@ describe('queue', () => {
         messages: [
           {
             body: {
-              r2Key: 'staging/cancel',
+              r2Key: 'ingest/usr_cancel/ses_cancel/cancel',
               kiloUserId: 'usr_cancel',
               sessionId: 'ses_cancel',
               ingestVersion: 1,
@@ -1527,7 +1536,7 @@ describe('queue', () => {
         messages: [
           {
             body: {
-              r2Key: 'staging/malformed',
+              r2Key: 'ingest/usr_malformed/ses_malformed/malformed',
               kiloUserId: 'usr_malformed',
               sessionId: 'ses_malformed',
               ingestVersion: 1,
@@ -1547,10 +1556,10 @@ describe('queue', () => {
     expect(transaction).not.toHaveBeenCalled();
     expect(ack).toHaveBeenCalledTimes(1);
     expect(retry).not.toHaveBeenCalled();
-    expect(deleteObject).toHaveBeenCalledWith('staging/malformed');
+    expect(deleteObject).toHaveBeenCalledWith('ingest/usr_malformed/ses_malformed/malformed');
     expect(error).toHaveBeenCalledWith(
       'Staged ingest object is not parseable JSON',
-      expect.objectContaining({ r2Key: 'staging/malformed' })
+      expect.objectContaining({ r2Key: 'ingest/usr_malformed/ses_malformed/malformed' })
     );
     error.mockRestore();
   });
@@ -1600,7 +1609,7 @@ describe('queue', () => {
         messages: [
           {
             body: {
-              r2Key: 'staging/malformed-chunks',
+              r2Key: 'ingest/usr_malformed_chunks/ses_malformed_chunks/malformed-chunks',
               kiloUserId: 'usr_malformed_chunks',
               sessionId: 'ses_malformed_chunks',
               ingestVersion: 1,
@@ -1622,13 +1631,17 @@ describe('queue', () => {
     expect(tokenizerErrors).toHaveLength(1);
     expect(error).toHaveBeenCalledWith(
       'Staged ingest object is not parseable JSON',
-      expect.objectContaining({ r2Key: 'staging/malformed-chunks' })
+      expect.objectContaining({
+        r2Key: 'ingest/usr_malformed_chunks/ses_malformed_chunks/malformed-chunks',
+      })
     );
     expect(readIndex).toBeLessThan(chunks.length);
     expect(cancel).toHaveBeenCalledTimes(1);
     expect(ack).toHaveBeenCalledTimes(1);
     expect(retry).not.toHaveBeenCalled();
-    expect(deleteObject).toHaveBeenCalledWith('staging/malformed-chunks');
+    expect(deleteObject).toHaveBeenCalledWith(
+      'ingest/usr_malformed_chunks/ses_malformed_chunks/malformed-chunks'
+    );
     error.mockRestore();
   });
 
@@ -1676,7 +1689,7 @@ describe('queue', () => {
         messages: [
           {
             body: {
-              r2Key: 'staging/partial',
+              r2Key: 'ingest/usr_partial/ses_partial/partial',
               kiloUserId: 'usr_partial',
               sessionId: 'ses_partial',
               ingestVersion: 1,
@@ -1735,7 +1748,7 @@ describe('queue', () => {
         messages: [
           {
             body: {
-              r2Key: 'staging/last_attempt',
+              r2Key: 'ingest/usr_last_attempt/ses_last_attempt/last_attempt',
               kiloUserId: 'usr_last_attempt',
               sessionId: 'ses_last_attempt',
               ingestVersion: 1,
@@ -1757,6 +1770,90 @@ describe('queue', () => {
     expect(retry).toHaveBeenCalledWith({ delaySeconds: QUEUE_RETRY_DELAY_SECONDS });
     expect(ack).not.toHaveBeenCalled();
     error.mockRestore();
+  });
+
+  it.each([
+    {
+      label: 'another user key',
+      r2Key: 'ingest/usr_victim/ses_attacker/req_1',
+      kiloUserId: 'usr_attacker',
+      sessionId: 'ses_attacker',
+    },
+    {
+      label: 'another session key',
+      r2Key: 'ingest/usr_attacker/ses_victim/req_1',
+      kiloUserId: 'usr_attacker',
+      sessionId: 'ses_attacker',
+    },
+    {
+      label: 'items prefix instead of ingest prefix',
+      r2Key: 'items/usr_attacker/ses_attacker/message/msg_1/1',
+      kiloUserId: 'usr_attacker',
+      sessionId: 'ses_attacker',
+    },
+    {
+      label: 'nested path segment',
+      r2Key: 'ingest/usr_attacker/ses_attacker/nested/req_1',
+      kiloUserId: 'usr_attacker',
+      sessionId: 'ses_attacker',
+    },
+    {
+      label: 'dot-dot traversal segment',
+      r2Key: 'ingest/usr_attacker/ses_attacker/..',
+      kiloUserId: 'usr_attacker',
+      sessionId: 'ses_attacker',
+    },
+  ])('rejects a queue message whose r2Key does not bind to its identity ($label)', async sample => {
+    const getObject = vi.fn();
+    const deleteObject = vi.fn();
+    const env = {
+      HYPERDRIVE: { connectionString: 'postgres://unused' },
+      SESSION_INGEST_R2: { get: getObject, delete: deleteObject },
+    } as never;
+    const ack = vi.fn();
+    const retry = vi.fn();
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      await queue(
+        {
+          messages: [
+            {
+              body: {
+                r2Key: sample.r2Key,
+                kiloUserId: sample.kiloUserId,
+                sessionId: sample.sessionId,
+                ingestVersion: 1,
+                ingestedAt: 1,
+              },
+              ack,
+              retry,
+            },
+            {
+              body: encodeIngestQueueMessage({
+                r2Key: sample.r2Key,
+                kiloUserId: sample.kiloUserId,
+                sessionId: sample.sessionId,
+                ingestVersion: 1,
+                ingestedAt: 1,
+                expectedOrganizationId: null,
+              }),
+              ack,
+              retry,
+            },
+          ],
+        } as never,
+        env,
+        { waitUntil: vi.fn() } as unknown as ExecutionContext
+      );
+    } finally {
+      errorSpy.mockRestore();
+    }
+
+    expect(ack).toHaveBeenCalledTimes(2);
+    expect(retry).not.toHaveBeenCalled();
+    expect(getObject).not.toHaveBeenCalled();
+    expect(deleteObject).not.toHaveBeenCalled();
   });
 });
 
@@ -1855,7 +1952,7 @@ describe('queue session_pr_link', () => {
         messages: [
           {
             body: {
-              r2Key: 'staging/prlink',
+              r2Key: 'ingest/usr_prlink/ses_prlink/prlink',
               kiloUserId: 'usr_prlink',
               sessionId: 'ses_prlink',
               ingestVersion: 1,
@@ -1897,7 +1994,7 @@ describe('queue session_pr_link', () => {
       undefined
     );
     expect(setup.transaction).toHaveBeenCalledTimes(1);
-    expect(setup.deleteObject).toHaveBeenCalledWith('staging/prlink');
+    expect(setup.deleteObject).toHaveBeenCalledWith('ingest/usr_prlink/ses_prlink/prlink');
     expect(setup.ack).toHaveBeenCalledTimes(1);
     expect(setup.retry).not.toHaveBeenCalled();
   });
@@ -1928,7 +2025,7 @@ describe('queue session_pr_link', () => {
       undefined
     );
     expect(setup.transaction).toHaveBeenCalledTimes(1);
-    expect(setup.deleteObject).toHaveBeenCalledWith('staging/prlink');
+    expect(setup.deleteObject).toHaveBeenCalledWith('ingest/usr_prlink/ses_prlink/prlink');
     expect(setup.ack).toHaveBeenCalledTimes(1);
     expect(setup.retry).not.toHaveBeenCalled();
   });
@@ -2027,7 +2124,7 @@ describe('queue organization changes', () => {
         messages: [
           {
             body: {
-              r2Key: 'ingest/org-change',
+              r2Key: `ingest/usr_test/${sessionId}/org-change`,
               kiloUserId: 'usr_test',
               sessionId,
               ingestVersion: 1,
@@ -2126,7 +2223,7 @@ describe('queue status notifications', () => {
       messages: [
         {
           body: {
-            r2Key: 'ingest/status-change',
+            r2Key: `ingest/usr_test/${persistedSession.session_id}/status-change`,
             kiloUserId: 'usr_test',
             sessionId: persistedSession.session_id,
             ingestVersion: 1,
@@ -2214,7 +2311,7 @@ describe('remote session attention notifications', () => {
         messages: [
           {
             body: {
-              r2Key: 'staging/attention',
+              r2Key: 'ingest/usr_remote/ses_remote/attention',
               kiloUserId: 'usr_remote',
               sessionId: 'ses_remote',
               ingestVersion: 1,
@@ -2431,7 +2528,7 @@ describe('agent_notification attention signals', () => {
         messages: [
           {
             body: {
-              r2Key: 'staging/agent-notification',
+              r2Key: 'ingest/usr_agent/ses_agent/agent-notification',
               kiloUserId: 'usr_agent',
               sessionId: 'ses_agent',
               ingestVersion: 1,

@@ -631,9 +631,13 @@ async function resolveCachedScopedChildSession(
   params: { kiloUserId: string; sessionId: string; scope: CloudAgentSessionScopeV2 }
 ) {
   const { kiloUserId, sessionId, scope } = params;
+  const cache = getSessionAccessCacheDO(c.env, { kiloUserId });
   let cached: CachedScopedChildAccess | null = null;
+  let cacheEpoch: number | undefined;
   try {
-    cached = await getSessionAccessCacheDO(c.env, { kiloUserId }).getScopedChildAccess(sessionId);
+    const lookup = await cache.getScopedChildAccessWithEpoch(sessionId);
+    cached = lookup.access;
+    cacheEpoch = lookup.epoch;
   } catch (error) {
     console.error('Failed to read scoped child session cache', {
       kiloUserId,
@@ -652,15 +656,18 @@ async function resolveCachedScopedChildSession(
 
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
   const resolution = await resolveScopedChildSession(db, { kiloUserId, sessionId, scope });
-  if (resolution.kind === 'ok') {
+  if (resolution.kind === 'ok' && cacheEpoch !== undefined) {
     try {
-      await getSessionAccessCacheDO(c.env, { kiloUserId }).putScopedChildValidated({
-        sessionId,
-        organizationId: scope.organizationId,
-        cloudAgentSessionScopeId: resolution.rootScopeId,
-        cloudAgentWorktreeId: scope.worktreeId,
-        memberRootKiloSessionId: resolution.memberRootSessionId,
-      });
+      await cache.putScopedChildValidated(
+        {
+          sessionId,
+          organizationId: scope.organizationId,
+          cloudAgentSessionScopeId: resolution.rootScopeId,
+          cloudAgentWorktreeId: scope.worktreeId,
+          memberRootKiloSessionId: resolution.memberRootSessionId,
+        },
+        cacheEpoch
+      );
     } catch (error) {
       console.error('Failed to populate scoped child session cache', {
         kiloUserId,
@@ -703,13 +710,18 @@ async function handleV2Ingest(c: Context<ApiContext>, assertion: CloudAgentSessi
   return c.json(result.body, result.status, result.headers);
 }
 
-cloudAgentSessionScopeApi.post('/session', zodJsonValidator(createScopedSessionSchema), async c => {
-  const assertion = getScopeAssertion(c);
-  if (assertion.kind === 'invalid') return invalidAssertion(c);
-  const body = c.req.valid('json');
-  if (assertion.kind === 'v1') return handleV1Create(c, assertion.data, body);
-  return handleV2Create(c, assertion.data, body);
-});
+cloudAgentSessionScopeApi.post(
+  '/session',
+  bodyLimit({ maxSize: 2048 }),
+  zodJsonValidator(createScopedSessionSchema),
+  async c => {
+    const assertion = getScopeAssertion(c);
+    if (assertion.kind === 'invalid') return invalidAssertion(c);
+    const body = c.req.valid('json');
+    if (assertion.kind === 'v1') return handleV1Create(c, assertion.data, body);
+    return handleV2Create(c, assertion.data, body);
+  }
+);
 
 cloudAgentSessionScopeApi.post('/session/:sessionId/ingest', async c => {
   const assertion = getScopeAssertion(c);

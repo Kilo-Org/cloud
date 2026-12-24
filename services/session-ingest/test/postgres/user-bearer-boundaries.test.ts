@@ -78,6 +78,7 @@ vi.mock('cloudflare:workers', () => {
 const {
   cache,
   getAccess,
+  getAccessWithEpoch,
   putValidated,
   consumeTicket,
   readDiff,
@@ -108,6 +109,7 @@ const {
   return {
     cache,
     getAccess: vi.fn(async (id: string) => cache.get(id) ?? null),
+    getAccessWithEpoch: vi.fn(async (id: string) => ({ access: cache.get(id) ?? null, epoch: 0 })),
     putValidated: vi.fn(async (entry: CacheEntry) => {
       cache.set(entry.sessionId, entry);
     }),
@@ -144,7 +146,7 @@ const {
 });
 
 vi.mock('../../src/dos/SessionAccessCacheDO', () => ({
-  getSessionAccessCacheDO: vi.fn(() => ({ getAccess, putValidated, remove })),
+  getSessionAccessCacheDO: vi.fn(() => ({ getAccess, getAccessWithEpoch, putValidated, remove })),
 }));
 
 vi.mock('../../src/dos/SessionIngestDO', () => ({

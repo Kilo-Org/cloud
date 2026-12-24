@@ -241,6 +241,14 @@ describe('validateAndParseIngestPayload', () => {
     expect(result.maxValidItemBytes).toBe(Math.max(...expected));
   });
 
+  it('rejects payloads that exceed the maximum JSON nesting depth', () => {
+    const tooDeep = `{"data":[{"type":"session","data":{"v":${'['.repeat(65)}1${']'.repeat(65)}}}]}`;
+    expect(validateAndParseIngestPayload(encoder.encode(tooDeep))).toEqual({
+      ok: false,
+      error: 'malformed_json',
+    });
+  });
+
   it('does not serialize with JSON.stringify or encode with TextEncoder while validating', () => {
     const payload = encoder.encode(
       JSON.stringify({

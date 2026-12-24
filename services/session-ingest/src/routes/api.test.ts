@@ -625,6 +625,56 @@ describe('api routes', () => {
     expect(notifyUserSessionEvent).not.toHaveBeenCalled();
   });
 
+  it('POST /session enforces the parent retirement fence on child creation', async () => {
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    const parentSessionId = 'ses_11111111111111111111111111';
+    const childSessionId = 'ses_22222222222222222222222222';
+    // First lookup checks the child ID (not retired); second checks the parent ID (retired).
+    fns.retirementResult
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ sessionId: parentSessionId }]);
+    const probe = vi.fn(async () => false);
+    vi.mocked(getSessionIngestDO).mockReturnValue({ isDeleted: probe } as never);
+
+    const app = makeApiApp({ userBearer: 'uts' });
+    const res = await app.fetch(
+      new Request('http://local/session', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId: childSessionId, parentSessionId }),
+      }),
+      makeTestEnv()
+    );
+
+    expect(res.status).toBe(409);
+    await expect(res.json()).resolves.toEqual({ success: false, error: 'session_retired' });
+    expect(fns.retirementResult).toHaveBeenCalledTimes(2);
+    expect(fns.insert).not.toHaveBeenCalled();
+    expect(notifyUserSessionEvent).not.toHaveBeenCalled();
+  });
+
+  it('POST /session rejects oversized JSON bodies with 413 before opening a database handle', async () => {
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+
+    const res = await makeApiApp().fetch(
+      new Request('http://local/session', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          sessionId: 'ses_12345678901234567890123456',
+          padding: 'x'.repeat(3000),
+        }),
+      }),
+      makeTestEnv()
+    );
+
+    expect(res.status).toBe(413);
+    expect(fns.transaction).not.toHaveBeenCalled();
+    expect(fns.insert).not.toHaveBeenCalled();
+  });
+
   it('POST /session emits created only for newly inserted rows', async () => {
     const { db, fns } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db);
@@ -4824,6 +4874,10 @@ describe('api routes', () => {
     >();
     const sessionCache = {
       getAccess: vi.fn(async (id: string) => cachedSessions.get(id) ?? null),
+      getAccessWithEpoch: vi.fn(async (id: string) => ({
+        access: cachedSessions.get(id) ?? null,
+        epoch: 0,
+      })),
       putValidated: vi.fn(
         async (entry: {
           sessionId: string;
@@ -6109,6 +6163,59 @@ describe('api routes', () => {
     expect(fns.updateSet).toHaveBeenCalled();
     expect(ingestStub.deleteShareInfo).toHaveBeenCalledWith('retired-generation');
     expect(fns.selectFor).toHaveBeenCalledWith('update');
+  });
+
+  it('POST /session/:sessionId/unshare re-checks live organization membership inside the transaction', async () => {
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    const ingestStub = shareIngestStub();
+    vi.mocked(getSessionIngestDO).mockReturnValue(
+      ingestStub as unknown as ReturnType<typeof getSessionIngestDO>
+    );
+    // Stale/cached admission passed resolveAccessibleKiloSession, but live membership is gone.
+    vi.mocked(resolveAccessibleKiloSession).mockResolvedValueOnce({
+      kiloSessionId: 'ses_12345678901234567890123456',
+      organizationId,
+      cloudAgentSessionScopeId: null,
+    });
+    fns.selectResult
+      .mockResolvedValueOnce([{ publicId: 'org-generation', organizationId }])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ directRole: null, inheritedRole: null }]);
+
+    const denied = await makeApiApp().fetch(
+      new Request('http://local/session/ses_12345678901234567890123456/unshare', {
+        method: 'POST',
+      }),
+      makeTestEnv()
+    );
+
+    expect(denied.status).toBe(404);
+    expect(fns.update).not.toHaveBeenCalled();
+    expect(ingestStub.deleteShareInfo).not.toHaveBeenCalled();
+
+    // With active organization membership, unshare mutates both tables and clears the snapshot.
+    vi.mocked(resolveAccessibleKiloSession).mockResolvedValueOnce({
+      kiloSessionId: 'ses_12345678901234567890123456',
+      organizationId,
+      cloudAgentSessionScopeId: null,
+    });
+    fns.selectResult
+      .mockResolvedValueOnce([{ publicId: 'org-generation', organizationId }])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ directRole: 'member', inheritedRole: null }]);
+
+    const allowed = await makeApiApp().fetch(
+      new Request('http://local/session/ses_12345678901234567890123456/unshare', {
+        method: 'POST',
+      }),
+      makeTestEnv()
+    );
+
+    expect(allowed.status).toBe(200);
+    expect(fns.updateSet).toHaveBeenCalled();
+    expect(ingestStub.deleteShareInfo).toHaveBeenCalledWith('org-generation');
   });
 
   it('keeps the committed unshare success and warns without identifiers when snapshot cleanup fails', async () => {

@@ -1,5 +1,5 @@
 import type { SQL } from 'drizzle-orm';
-import { SessionMetricsParamsSchema } from '@kilocode/worker-utils';
+import { MAX_SESSION_MODEL_ID_LENGTH, SessionMetricsParamsSchema } from '@kilocode/worker-utils';
 import { SessionItemSchema } from '../types/session-sync';
 import { SQLiteSyncDialect } from 'drizzle-orm/sqlite-core';
 import { describe, expect, it, vi } from 'vitest';
@@ -674,13 +674,17 @@ describe('SessionIngestDO emitSessionMetrics cost persist ordering', () => {
     const pgWhere = vi.fn((condition: unknown) => {
       pgWhereCondition = condition;
       pgWhereBoundParams = collectBoundStringParams(condition);
+      const resolve = () => {
+        operations.push('persist:live_session_columns');
+        return Promise.resolve([{ worktreeId: null, organizationId: null, parentSessionId: null }]);
+      };
       return {
+        returning: vi.fn(() => resolve()),
         then(
           onFulfilled?: ((value: unknown) => unknown) | null,
           onRejected?: ((reason: unknown) => unknown) | null
         ) {
-          operations.push('persist:live_session_columns');
-          return Promise.resolve(undefined).then(onFulfilled, onRejected);
+          return resolve().then(onFulfilled, onRejected);
         },
       };
     });
@@ -2362,7 +2366,9 @@ describe('SessionIngestDO live activity + cost persist', () => {
     it('publishes a scoped turn without staging a manifest in R2, then attributes a new legacy turn separately', async () => {
       const scopedOrganization = crypto.randomUUID();
       const legacyOrganization = crypto.randomUUID();
-      const harness = makeLiveHarness();
+      const harness = makeLiveHarness({
+        sessionRow: { worktreeId: null, organizationId: legacyOrganization, parentSessionId: null },
+      });
 
       const scopedOpen = await harness.durableObject.ingestScoped(
         [{ type: 'session_open', data: {} }],
@@ -2376,7 +2382,7 @@ describe('SessionIngestDO live activity + cost persist', () => {
       await harness.durableObject.ingest(
         [
           { type: 'session_open', data: {} },
-          { type: 'kilo_meta', data: { platform: 'cli', orgId: legacyOrganization } },
+          { type: 'kilo_meta', data: { platform: 'cli', orgId: crypto.randomUUID() } },
           { type: 'session_close', data: { reason: 'completed' } },
         ],
         'usr_live',
@@ -2389,6 +2395,62 @@ describe('SessionIngestDO live activity + cost persist', () => {
       expect(harness.ingestSessionMetrics).toHaveBeenCalledWith(
         expect.objectContaining({ organizationId: legacyOrganization })
       );
+    });
+
+    it('ignores a client-supplied kilo_meta orgId when emitting metrics for a personal session', async () => {
+      const spoofedOrganization = crypto.randomUUID();
+      const harness = makeLiveHarness();
+
+      await harness.durableObject.ingest(
+        [
+          { type: 'session_open', data: {} },
+          { type: 'kilo_meta', data: { platform: 'cli', orgId: spoofedOrganization } },
+          { type: 'session_close', data: { reason: 'completed' } },
+        ],
+        'usr_live',
+        'ses_live',
+        1
+      );
+      harness.meta.set('metricsAlarmAt', String(Date.now() - 1));
+      await harness.durableObject.alarm();
+
+      expect(harness.ingestSessionMetrics).toHaveBeenCalledWith(
+        expect.objectContaining({ organizationId: undefined })
+      );
+    });
+
+    it('truncates legacy oversized stored model ids before emitting metrics', async () => {
+      const harness = makeLiveHarness({
+        seedMeta: {
+          kiloUserId: 'usr_live',
+          sessionId: 'ses_live',
+          metricsAlarmAt: String(Date.now() - 1),
+        },
+      });
+      harness.itemRows.set('kilo_meta', {
+        id: 1,
+        item_id: 'kilo_meta',
+        item_type: 'kilo_meta',
+        item_data: JSON.stringify({ platform: 'cli' }),
+        ingested_at: null,
+        item_data_r2_key: null,
+        cost_usd: null,
+      });
+      harness.itemRows.set('model', {
+        id: 2,
+        item_id: 'model',
+        item_type: 'model',
+        item_data: JSON.stringify([{ id: 'm'.repeat(MAX_SESSION_MODEL_ID_LENGTH + 50) }]),
+        ingested_at: null,
+        item_data_r2_key: null,
+        cost_usd: null,
+      });
+
+      await harness.durableObject.alarm();
+
+      const emitted = harness.ingestSessionMetrics.mock.calls[0]?.[0] as { model?: string };
+      expect(emitted.model).toBe('m'.repeat(MAX_SESSION_MODEL_ID_LENGTH));
+      expect(SessionMetricsParamsSchema.safeParse(emitted).success).toBe(true);
     });
 
     it('retains the close drain alarm across final-response and straggler ingests', async () => {
@@ -2533,7 +2595,7 @@ describe('SessionIngestDO live activity + cost persist', () => {
             totalCost: 2.5,
             // The anchors outside the read identify the session.
             platform: 'cli',
-            organizationId: 'org_live',
+            organizationId: undefined,
             sessionDurationMs: 60_000,
           })
         );

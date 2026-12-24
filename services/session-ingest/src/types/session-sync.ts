@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { SESSION_CLOSED_TURN_REASONS } from '@kilocode/db/schema';
+import { MAX_SESSION_MODEL_ID_LENGTH } from '@kilocode/worker-utils';
 import {
   fitsKiloSdkMessagesCursorId,
   gitBranchValueSchema,
@@ -126,7 +127,7 @@ export const SessionItemSchema = z.discriminatedUnion('type', [
     type: z.literal('model'),
     data: z.array(
       z.looseObject({
-        id: z.string().trim().min(1),
+        id: z.string().trim().min(1).max(MAX_SESSION_MODEL_ID_LENGTH),
       })
     ),
   }),

@@ -4,7 +4,7 @@ vi.mock('../util/ingest-limits', () => ({
   MAX_SINGLE_ITEM_BYTES: 256 * 1024,
 }));
 
-import { createItemExtractor } from './item-extractor';
+import { createItemExtractor, MAX_JSON_NESTING_DEPTH } from './item-extractor';
 
 const encoder = new TextEncoder();
 const CHUNK_BYTES = 4 * 1024;
@@ -64,5 +64,57 @@ describe('createItemExtractor string buffering', () => {
     expect(ext.getParseError()).toBeNull();
     expect(ext.getOversizedItemCount()).toBe(1);
     expect(ext.pending).toEqual([{ type: 'small', data: { ok: true } }]);
+  });
+});
+
+describe('createItemExtractor nesting depth limit', () => {
+  function nestedArrays(depth: number): string {
+    return `${'['.repeat(depth)}1${']'.repeat(depth)}`;
+  }
+
+  it('accepts JSON at the exact maximum nesting depth', () => {
+    // root object (1) -> data array (2) -> item object (3) -> data object (4) -> nested arrays
+    const remainingDepth = MAX_JSON_NESTING_DEPTH - 4;
+    const payload = `{"data":[{"type":"session","data":{"v":${nestedArrays(remainingDepth)}}}]}`;
+    const ext = createItemExtractor('test-key', {
+      logErrors: false,
+      logOversizedItems: false,
+      validateStructure: true,
+    });
+
+    writePayload(ext, payload);
+
+    expect(ext.getParseError()).toBeNull();
+    expect(ext.isComplete()).toBe(true);
+    expect(ext.pending).toHaveLength(1);
+  });
+
+  it.each([
+    { label: 'default mode', options: { logErrors: false } },
+    { label: 'observeStructure', options: { logErrors: false, observeStructure: true } },
+    { label: 'validateStructure', options: { logErrors: false, validateStructure: true } },
+  ])('rejects JSON exceeding MAX_JSON_NESTING_DEPTH in $label', ({ options }) => {
+    const remainingDepth = MAX_JSON_NESTING_DEPTH - 3;
+    const payload = `{"data":[{"type":"session","data":{"v":${nestedArrays(remainingDepth)}}},{"type":"message","data":{"id":"msg_after"}}]}`;
+    const ext = createItemExtractor('test-key', options);
+
+    writePayload(ext, payload);
+
+    expect(ext.getParseError()).toBeInstanceOf(Error);
+    expect(ext.getParseError()?.message).toContain(String(MAX_JSON_NESTING_DEPTH));
+    expect(ext.isComplete()).toBe(false);
+    expect(ext.pending).toEqual([]);
+  });
+
+  it('rejects deeply nested JSON outside $.data and inside skipped non-object items', () => {
+    const outside = createItemExtractor('test-key', { logErrors: false, observeStructure: true });
+    writePayload(outside, `{"extra":${nestedArrays(MAX_JSON_NESTING_DEPTH)},"data":[]}`);
+    expect(outside.getParseError()).toBeInstanceOf(Error);
+    expect(outside.isComplete()).toBe(false);
+
+    const skipped = createItemExtractor('test-key', { logErrors: false, observeStructure: true });
+    writePayload(skipped, `{"data":[${nestedArrays(MAX_JSON_NESTING_DEPTH - 1)}]}`);
+    expect(skipped.getParseError()).toBeInstanceOf(Error);
+    expect(skipped.isComplete()).toBe(false);
   });
 });

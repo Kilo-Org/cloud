@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next';
 import { View, type ViewStyle } from 'react-native';
 import Animated, { FadeOut } from 'react-native-reanimated';
 import { useStyleSideInsets } from '@/lib/screen-insets';
+import { encodeRouteSegment } from '@/lib/route-params';
 
 import { useSinglePushRoute } from '@/lib/hooks/use-single-push-route';
 import { EmptyState, StateAction } from '@/components/empty-state';
@@ -215,8 +216,8 @@ export function ReviewListScreen({ scope }: Readonly<{ scope: string }>) {
               onPress={() => {
                 pushOnce(
                   (hasConnectedProvider
-                    ? `/(app)/code-reviewer/${scope}/manual-review`
-                    : `/(app)/code-reviewer/${scope}`) as Href
+                    ? `/(app)/code-reviewer/${encodeRouteSegment(scope)}/manual-review`
+                    : `/(app)/code-reviewer/${encodeRouteSegment(scope)}`) as Href
                 );
               }}
             />
@@ -282,7 +283,9 @@ export function ReviewListScreen({ scope }: Readonly<{ scope: string }>) {
             last={index === reviews.length - 1}
             now={now}
             onOpen={item => {
-              pushOnce(`/(app)/code-reviewer/${scope}/reviews/${item.id}` as Href);
+              pushOnce(
+                `/(app)/code-reviewer/${encodeRouteSegment(scope)}/reviews/${encodeRouteSegment(item.id)}` as Href
+              );
             }}
           />
         )}

@@ -197,6 +197,51 @@ describe('scrubEvent fingerprint fallback', () => {
     ]);
   });
 
+  it('keeps distinct long tRPC procedure labels the event declares', () => {
+    const scrub = (procedure: string) =>
+      scrubEvent({
+        fingerprint: ['network-error', 'trpc', procedure, 'http.500'],
+        tags: { 'trpc.procedure': procedure },
+      }).fingerprint;
+
+    expect(scrub('user.getNotificationPreferences')).toEqual([
+      'network-error',
+      'trpc',
+      'user.getNotificationPreferences',
+      'http.500',
+    ]);
+    expect(scrub('user.setNotificationPreferences')).toEqual([
+      'network-error',
+      'trpc',
+      'user.setNotificationPreferences',
+      'http.500',
+    ]);
+  });
+
+  it('keeps a long procedure label the network context declares', () => {
+    const procedure = 'personalReviewAgent.listGitHubRepositories';
+    const result = scrubEvent({
+      fingerprint: ['network-error', 'trpc', procedure, 'http.500'],
+      contexts: { network: { procedure } },
+    });
+
+    expect(result.fingerprint).toEqual([
+      'network-error',
+      'trpc',
+      'personalReviewAgent.listGitHubRepositories',
+      'http.500',
+    ]);
+  });
+
+  it('redacts an undeclared word-chain fingerprint part beside a declared label', () => {
+    const result = scrubEvent({
+      fingerprint: ['network-error', 'unrecognized-word-chain-value'],
+      tags: { 'trpc.procedure': 'user.getNotificationPreferences' },
+    });
+
+    expect(result.fingerprint).toEqual(['network-error', '[redacted]']);
+  });
+
   it('bounds a pathologically long single-token fingerprint part', () => {
     const part = 'a.'.repeat(100_000);
     const event: FallbackEvent = {

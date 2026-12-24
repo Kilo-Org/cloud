@@ -168,6 +168,25 @@ describe('fingerprint policy', () => {
     expect(second).not.toBe(first);
   });
 
+  it('keeps two tRPC procedures distinct when their names carry long word chains', () => {
+    const procedures = ['user.getNotificationPreferences', 'user.setNotificationPreferences'];
+    for (const procedure of procedures) {
+      reportNetworkError({
+        source: 'trpc',
+        url: `http://127.0.0.1:10416/api/trpc/${procedure}`,
+        method: 'POST',
+        status: 500,
+        durationMs: 5,
+      });
+      resetNetworkErrorReports();
+    }
+
+    const [first, second] = groupKeys();
+    expect(first).toBe('network-error | trpc | user.getNotificationPreferences | http.500');
+    expect(second).toBe('network-error | trpc | user.setNotificationPreferences | http.500');
+    expect(second).not.toBe(first);
+  });
+
   it('separates two 207 batches that differ only in the inner failure status', async () => {
     const report = async (httpStatus: number) => {
       const body = [

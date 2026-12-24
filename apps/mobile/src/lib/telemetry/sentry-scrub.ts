@@ -1,4 +1,10 @@
-/* oxlint-disable max-lines -- cohesive Sentry scrubber: the event walker and its app-set identifier policy share one total pipeline */
+/* oxlint-disable max-lines, anti-slop/no-runtime-typeof, anti-slop/no-unknown-returns,
+ * anti-slop/no-known-value-widening -- Sentry event/breadcrumb payloads are
+ * external, arbitrarily shaped, and must never throw on a malformed shape; a
+ * zod schema for the full Sentry Event/Breadcrumb type would risk silently
+ * dropping fields this walker isn't meant to know about. The scrubbers must
+ * therefore accept and return opaque values. The event walker and its app-set
+ * identifier policy also share one total pipeline. */
 /**
  * Pure total Sentry event and breadcrumb scrubbers.
  *
@@ -6,13 +12,6 @@
  * input unchanged rather than throwing. A throwing `beforeSend` or
  * `beforeBreadcrumb` drops the event silently, which would hide crashes.
  */
-
-/* oxlint-disable anti-slop/no-runtime-typeof, anti-slop/no-unknown-returns,
- * anti-slop/no-known-value-widening -- Sentry event/breadcrumb payloads are
- * external, arbitrarily shaped, and must never throw on a malformed shape; a
- * zod schema for the full Sentry Event/Breadcrumb type would risk silently
- * dropping fields this walker isn't meant to know about. The scrubbers must
- * therefore accept and return opaque values. */
 
 import { scrubRequest } from '@/lib/telemetry/sentry-scrub-request';
 import { redactSharePaths, scrubUrl } from '@/lib/telemetry/sentry-url-policy';
@@ -119,6 +118,11 @@ const IDENTIFIER_PATHS = new Set([
   'tags.credits.store-error-code',
   'tags.turbo_module.method',
 ]);
+
+/** The tag fields whose values are declared app-set identifiers. */
+const IDENTIFIER_TAG_FIELDS: readonly string[] = [...IDENTIFIER_PATHS]
+  .filter(path => path.startsWith('tags.'))
+  .map(path => path.slice('tags.'.length));
 
 /** True when a value reached through `path` is an app-set identifier field. */
 function isIdentifierPath(path: readonly (string | number)[]): boolean {
@@ -388,9 +392,10 @@ function scrubExceptions(exception: Record<string, unknown>): void {
  * The exact app-set fingerprint parts that keep their word-chain runs readable.
  * A fingerprint can also carry an error's own name or message from a render
  * boundary, so word-chain shape alone does not prove a run is an app identifier.
- * Only these known literals keep word chains; every other part is reduced on
- * shape alone while its URL query/fragment and credential-prefixed values are
- * still removed.
+ * Only these known literals and values the same event declares at its identifier
+ * paths ({@link appSetIdentifierValues}) keep word chains; every other part is
+ * reduced on shape alone while its URL query/fragment and credential-prefixed
+ * values are still removed.
  */
 const FINGERPRINT_IDENTIFIERS = new Set([
   'ERR_IMAGE_MANIPULATOR_IMAGE_LOADING_FAILED',
@@ -426,20 +431,61 @@ const FINGERPRINT_IDENTIFIERS = new Set([
 ]);
 
 /**
+ * The app-set identifier values the event itself carries at its declared
+ * identifier paths, such as the failing tRPC procedure tag the network reporter
+ * writes. A fingerprint part that is exactly one of these values names an
+ * entity the event already reports, so its word chains can stay readable without
+ * trusting the part's shape.
+ */
+function appSetIdentifierValues(event: Record<string, unknown>): ReadonlySet<string> {
+  const values = new Set<string>();
+  const tags = event.tags;
+  if (tags != null && typeof tags === 'object' && !Array.isArray(tags)) {
+    const tagMap = tags as Record<string, unknown>;
+    for (const field of IDENTIFIER_TAG_FIELDS) {
+      const value = tagMap[field];
+      if (typeof value === 'string' && value.length > 0) {
+        values.add(value);
+      }
+    }
+  }
+  const contexts = event.contexts;
+  if (contexts != null && typeof contexts === 'object' && !Array.isArray(contexts)) {
+    const network = (contexts as Record<string, unknown>)[NETWORK_CONTEXT];
+    if (network != null && typeof network === 'object' && !Array.isArray(network)) {
+      const networkMap = network as Record<string, unknown>;
+      for (const field of Object.keys(NETWORK_IDENTIFIER_FIELDS)) {
+        const value = networkMap[field];
+        if (typeof value === 'string' && value.length > 0) {
+          values.add(value);
+        }
+      }
+    }
+  }
+  return values;
+}
+
+/**
  * Scrub one caller-supplied fingerprint part. Every branch reads at most the
  * {@link FINGERPRINT_MESSAGE_LIMIT} prefix, so a single-token error message
  * cannot make `beforeSend` run the URL and token patterns over megabytes. A
  * whitespace-free value keeps its word chains only when it is a known app-set
- * identifier ({@link FINGERPRINT_IDENTIFIERS}); a longer run of text is reduced
- * like a fallback fingerprint message.
+ * identifier: a listed literal ({@link FINGERPRINT_IDENTIFIERS}) or a value the
+ * event declares at an identifier path ({@link appSetIdentifierValues}). A
+ * longer run of text is reduced like a fallback fingerprint message.
  */
-function scrubFingerprintPart(part: string): string {
+function scrubFingerprintPart(part: string, appIdentifiers: ReadonlySet<string>): string {
   const bounded = part.slice(0, FINGERPRINT_MESSAGE_LIMIT);
   if (/\s/.test(bounded)) {
     return fingerprintMessage(bounded);
   }
   const scrubbed = scrubUrl(bounded);
-  return redactString(scrubbed, FINGERPRINT_IDENTIFIERS.has(bounded));
+  const keepIdentifiers =
+    FINGERPRINT_IDENTIFIERS.has(bounded) ||
+    FINGERPRINT_IDENTIFIERS.has(scrubbed) ||
+    appIdentifiers.has(bounded) ||
+    appIdentifiers.has(scrubbed);
+  return redactString(scrubbed, keepIdentifiers);
 }
 
 /** Scrub every part of a caller-supplied fingerprint array. */
@@ -447,9 +493,12 @@ function scrubFingerprint(event: Record<string, unknown>): void {
   if (!Array.isArray(event.fingerprint)) {
     return;
   }
+  const appIdentifiers = appSetIdentifierValues(event);
   const seen = new WeakMap<object, unknown>();
   event.fingerprint = event.fingerprint.map(part =>
-    typeof part === 'string' ? scrubFingerprintPart(part) : redactValue(part, seen, ['fingerprint'])
+    typeof part === 'string'
+      ? scrubFingerprintPart(part, appIdentifiers)
+      : redactValue(part, seen, ['fingerprint'])
   );
 }
 
@@ -504,8 +553,9 @@ function scrubContexts(ctx: Record<string, unknown>): void {
  *   identifiers preserved through {@link NETWORK_IDENTIFIER_FIELDS}.
  * - Redacts exception messages and `event.message`.
  * - Redacts caller-supplied fingerprint parts to a bounded prefix, keeping word
- *   chains only for the known app-set identifiers in
- *   {@link FINGERPRINT_IDENTIFIERS}.
+ *   chains only for known app-set identifiers (the listed labels in
+ *   {@link FINGERPRINT_IDENTIFIERS} and values the event declares at its
+ *   identifier paths).
  * - Gives an event with no fingerprint the fallback {@link fallbackFingerprint},
  *   so a volatile build path, host, or port inside the message or the stack
  *   cannot split one defect into many issues.

@@ -97,8 +97,24 @@ export function useSessionChangesReview({
     draftRef.current = nextDraft;
     setDraftRef.current(nextDraft);
   }, []);
+  const snapshotKey = useMemo(
+    () =>
+      snapshot === null
+        ? 'none'
+        : JSON.stringify([
+            snapshot.revision,
+            snapshot.capturedAt,
+            snapshot.comparison.baseRef,
+            snapshot.comparison.mergeBase,
+            snapshot.comparison.head,
+            snapshot.truncated,
+            snapshot.files.map(file => [file.path, file.scope ?? null, file.revision]),
+          ]),
+    [snapshot]
+  );
   const contextRef = useRef({
     snapshot,
+    snapshotKey,
     userId,
     organizationId,
     cloudAgentSessionId,
@@ -106,6 +122,7 @@ export function useSessionChangesReview({
   });
   contextRef.current = {
     snapshot,
+    snapshotKey,
     userId,
     organizationId,
     cloudAgentSessionId,
@@ -202,6 +219,7 @@ export function useSessionChangesReview({
         return next ?? prev;
       });
       const context = contextRef.current;
+      const dispatchedSnapshotKey = context.snapshotKey;
       const results = await verifySessionChangesComments({
         comments: dispatched,
         snapshot: context.snapshot,
@@ -226,7 +244,11 @@ export function useSessionChangesReview({
       }).catch((): SessionChangesCommentVerification[] =>
         dispatched.map(() => ({ status: 'unverified' }))
       );
-      if (token !== tokenRef.current || !mountedRef.current) {
+      if (
+        token !== tokenRef.current ||
+        !mountedRef.current ||
+        contextRef.current.snapshotKey !== dispatchedSnapshotKey
+      ) {
         return null;
       }
       const touched = new Map<string, SessionChangesCommentStatus | null>();
@@ -293,21 +315,6 @@ export function useSessionChangesReview({
     [writeDraft]
   );
 
-  const snapshotKey = useMemo(
-    () =>
-      snapshot === null
-        ? 'none'
-        : JSON.stringify([
-            snapshot.revision,
-            snapshot.capturedAt,
-            snapshot.comparison.baseRef,
-            snapshot.comparison.mergeBase,
-            snapshot.comparison.head,
-            snapshot.truncated,
-            snapshot.files.map(file => [file.path, file.scope ?? null, file.revision]),
-          ]),
-    [snapshot]
-  );
   const snapshotKeyRef = useRef<string | null>(null);
   const reviewOpenRef = useRef(false);
   const retryNonceRef = useRef(0);
@@ -323,6 +330,9 @@ export function useSessionChangesReview({
       return;
     }
     backgroundRunTokenRef.current += 1;
+    if (snapshotChanged) {
+      sendRunTokenRef.current += 1;
+    }
     if (snapshot === null || verificationIds.size === 0) {
       return;
     }

@@ -74,6 +74,13 @@ const BUMPED_SNAPSHOT: SessionChangesSnapshot = {
   files: OLD_SNAPSHOT.files.map(file => ({ ...file, revision: 5 })),
 };
 
+const NEXT_SNAPSHOT: SessionChangesSnapshot = {
+  ...OLD_SNAPSHOT,
+  capturedAt: '2026-11-12T12:45:00.000Z',
+  revision: 6,
+  files: OLD_SNAPSHOT.files.map(file => ({ ...file, revision: 6 })),
+};
+
 function oldCapture() {
   const capture = sessionChangesCaptureForFile({
     userId: 'user-one',
@@ -360,6 +367,44 @@ describe('useSessionChangesReview verification', () => {
       expect(input.payload.prompt).toContain('"startLine": 3');
       await waitFor(() => currentDraft(holder).comments.length === 0);
       expect(current(holder).sendError).toBeUndefined();
+    } finally {
+      unmount();
+    }
+  });
+
+  it('invalidates send verification when the snapshot revision changes mid-check', async () => {
+    const background = deferredFileResult();
+    const send = deferredFileResult();
+    const laterBackground = deferredFileResult();
+    requests.getWorktreeFile
+      .mockReturnValueOnce(background.promise)
+      .mockReturnValueOnce(send.promise)
+      .mockReturnValue(laterBackground.promise);
+    const draft = oldDraft();
+    const { holder, unmount } = await mount(draft);
+    try {
+      refreshSnapshot(holder, BUMPED_SNAPSHOT);
+      await waitFor(() => requests.getWorktreeFile.mock.calls.length === 1);
+
+      let sendPromise = Promise.resolve();
+      await act(async () => {
+        sendPromise = current(holder).sendReview();
+        await flushMicrotasks();
+      });
+      await waitFor(() => requests.getWorktreeFile.mock.calls.length === 2);
+
+      refreshSnapshot(holder, NEXT_SNAPSHOT);
+      await waitFor(() => requests.getWorktreeFile.mock.calls.length === 3);
+
+      await act(async () => {
+        send.resolve(fileResult(BUMPED_PATCH));
+        await sendPromise;
+      });
+      expect(requests.sendMessage).not.toHaveBeenCalled();
+      expect(
+        currentDraft(holder).comments.every(comment => comment.anchor.capture.revision === 4)
+      ).toBe(true);
+      expect(current(holder).sendError).toBe('agentChat.sessionChanges.commentsUnverified');
     } finally {
       unmount();
     }

@@ -13,6 +13,7 @@ import {
   type ServiceFeeAssessmentRecord,
   type ServiceFeeAssessmentStore,
 } from '@kilocode/web-shared/lib/service-fees/assessments';
+import { SERVICE_FEE_REFUND_ALLOCATION_UNRESOLVED } from '@kilocode/web-shared/lib/service-fees/constants';
 import {
   isCountedRefund,
   parseServiceFeeRefundAllocationMetadata,
@@ -39,7 +40,7 @@ export {
   type ServiceFeeRefundPage,
 } from '@kilocode/web-shared/lib/service-fees/refund-allocation';
 
-export const SERVICE_FEE_REFUND_ALLOCATION_UNRESOLVED = 'refund_allocation_unresolved';
+export { SERVICE_FEE_REFUND_ALLOCATION_UNRESOLVED };
 export const SERVICE_FEE_REFUND_ALLOCATION_UNRESOLVED_SENTRY_TAG =
   'service_fee_refund_allocation_unresolved';
 

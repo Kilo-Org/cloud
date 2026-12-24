@@ -1,7 +1,7 @@
 /* eslint-disable import/max-dependencies */
 import { storage } from '#imports';
-import { useCallback, useEffect, useRef, useState } from 'react';
-import type { JSX, ReactNode } from 'react';
+import { createElement, useCallback, useEffect, useRef, useState } from 'react';
+import type { JSX } from 'react';
 import { utsCredential } from '@/src/shared/account-credential';
 import type { AccountCredential, SignedInAccount } from '@/src/shared/account-credential';
 import type { AccountGrant } from '@/src/shared/account-lifecycle';
@@ -15,11 +15,15 @@ import { AgentsMode } from './agents-mode';
 import { AgentsModeSwitch } from './agents-mode-switch';
 import { ExtensionAgentsProvider } from './agents-provider';
 import { Shell, ShellHeader, SignedInHeaderActions } from './auth-shell';
+import { ConversationHistoryHeaderSlot } from './conversation-history-button';
 import { useOrganizationCreditAccount } from './organization-credit-account';
 import { PendingMemorySaveCard } from './pending-memory-save-card';
 import { PendingWorkflowSaveCard } from './pending-workflow-save-card';
 import { useOrgGrant } from './use-org-grant';
 import type { OrgGrantHandle, OrgGrantState } from './use-org-grant';
+
+// Stable header element so Browser mode does not create a new element as a prop on render.
+const conversationHistoryHeaderSlot = createElement(ConversationHistoryHeaderSlot);
 
 const canAuthorize = (state: OrgGrantState): boolean =>
   state === 'authorizing' || state === 'failed' || state === 'missing';
@@ -110,7 +114,6 @@ export const SignedInView = ({
   onSignOut: () => void;
   target: UtsTarget;
 }): JSX.Element => {
-  const [headerBeforeSettings, setHeaderBeforeSettings] = useState<ReactNode>();
   const [mode, setMode] = useState<SidePanelMode>('browser');
   const userSelectedMode = useRef(false);
   const { isHydrated, organizationOptions, selectOrganization, selectedOrganizationId } =
@@ -153,7 +156,7 @@ export const SignedInView = ({
         <ShellHeader>
           <SignedInHeaderActions
             auth={auth}
-            beforeSettings={mode === 'browser' ? headerBeforeSettings : undefined}
+            beforeSettings={mode === 'browser' ? conversationHistoryHeaderSlot : undefined}
             onOrganizationChange={selectOrganization}
             onSignOut={onSignOut}
             organizationOptions={organizationOptions}
@@ -171,7 +174,6 @@ export const SignedInView = ({
           <AgentChatPanel
             auth={auth}
             isVisible={mode === 'browser'}
-            onHeaderBeforeSettingsChange={setHeaderBeforeSettings}
             organizationId={selectedOrganizationId === '' ? undefined : selectedOrganizationId}
           />
         ) : null}

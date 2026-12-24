@@ -902,19 +902,39 @@ export function joinSegments(segments: string[]): string {
   return segments.join(SEGMENT_SEPARATOR);
 }
 
-export function segmentHeaderLine(header: string): string {
-  return `[${header}]`;
+const OMITTED_SEGMENT_SUFFIX = ' omitted';
+const SEGMENT_HEADER_FRAME = '[]';
+const SEGMENT_BODY_SEPARATOR = '\n';
+
+export function segmentHeaderLine(header: string, suffix = ''): string {
+  return `[${header}${suffix}]`;
+}
+
+/** The length of a segment header line without allocating its text. */
+export function segmentHeaderLength(header: string, suffix = ''): number {
+  return header.length + suffix.length + SEGMENT_HEADER_FRAME.length;
+}
+
+/** The length of a segment header line and the newline before its body. */
+export function renderedSegmentHeaderLength(header: string, suffix = ''): number {
+  return segmentHeaderLength(header, suffix) + SEGMENT_BODY_SEPARATOR.length;
+}
+
+export function renderSegmentBody(headerLine: string, body: string): string {
+  return `${headerLine}${SEGMENT_BODY_SEPARATOR}${body}`;
 }
 
 export function renderSegment({ header, body }: RequestSegment): string {
-  return body === null ? `[${header} omitted]` : `${segmentHeaderLine(header)}\n${body}`;
+  return body === null
+    ? segmentHeaderLine(header, OMITTED_SEGMENT_SUFFIX)
+    : renderSegmentBody(segmentHeaderLine(header), body);
 }
 
 /** The length of `renderSegment(segment)` without allocating its text. */
 export function renderedSegmentLength({ header, body }: RequestSegment): number {
   return body === null
-    ? header.length + '[ omitted]'.length
-    : header.length + '[]\n'.length + body.length;
+    ? segmentHeaderLength(header, OMITTED_SEGMENT_SUFFIX)
+    : renderedSegmentHeaderLength(header) + body.length;
 }
 
 /**

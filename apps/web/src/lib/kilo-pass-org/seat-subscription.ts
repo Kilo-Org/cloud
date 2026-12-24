@@ -3,6 +3,10 @@ import 'server-only';
 import { organization_seats_purchases, type BillingCycle } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
+import {
+  isSeatLineItem,
+  SEAT_PRICE_IDS,
+} from '@kilocode/web-shared/lib/organizations/stripe-seat-line-items';
 import { and, desc, eq } from 'drizzle-orm';
 import Stripe from 'stripe';
 
@@ -19,6 +23,61 @@ type ActiveKiloPassSeatSubscription = {
   stripe: Stripe;
   subscription: Stripe.Subscription;
 };
+
+export type KiloPassSeatPurchaseSnapshot = {
+  seatItem: Stripe.SubscriptionItem;
+  cadence: BillingCycle;
+  renewalAt: string;
+  paidSeatCount: number;
+  period: { start: Date; end: Date };
+};
+
+function intervalToCadence(interval: Stripe.Price.Recurring.Interval | undefined): BillingCycle {
+  if (interval === 'year') return 'yearly';
+  return 'monthly';
+}
+
+export function periodForItem(item: Stripe.SubscriptionItem) {
+  if (!item.current_period_start || !item.current_period_end)
+    throw new Error(`Organization Kilo Pass item ${item.id} has no billing period`);
+  return {
+    start: new Date(item.current_period_start * 1000),
+    end: new Date(item.current_period_end * 1000),
+  };
+}
+
+export function findPaidSeatItem(
+  subscription: Stripe.Subscription
+): Stripe.SubscriptionItem | undefined {
+  return subscription.items.data.find(
+    item =>
+      SEAT_PRICE_IDS.has(item.price.id) ||
+      (isSeatLineItem(item) && (item.price.unit_amount ?? 0) > 0)
+  );
+}
+
+export function paidSeatItem(subscription: Stripe.Subscription) {
+  const item = findPaidSeatItem(subscription) ?? subscription.items.data.find(isSeatLineItem);
+  if (!item) throw new Error(`Subscription ${subscription.id} has no seat item`);
+  return item;
+}
+
+/** Derive the active paid-seat snapshot from the live Stripe seat line items. */
+export function seatPurchaseSnapshot(
+  subscription: Stripe.Subscription
+): KiloPassSeatPurchaseSnapshot {
+  const seatItem = paidSeatItem(subscription);
+  const period = periodForItem(seatItem);
+  return {
+    seatItem,
+    cadence: intervalToCadence(seatItem.price.recurring?.interval),
+    renewalAt: period.end.toISOString(),
+    paidSeatCount: subscription.items.data
+      .filter(isSeatLineItem)
+      .reduce((total, item) => total + (item.quantity ?? 0), 0),
+    period,
+  };
+}
 
 type CacheEntry = {
   value: ActiveKiloPassSeatSubscription | null;
@@ -54,13 +113,9 @@ function storeCacheEntry(
 async function loadActiveKiloPassSeatSubscription(
   organizationId: string
 ): Promise<ActiveKiloPassSeatSubscription | null | typeof MISSING_STRIPE_SUBSCRIPTION> {
-  // Seat purchases are webhook snapshots. A late event can describe an older billing period.
   const [purchase] = await db
     .select({
       subscriptionId: organization_seats_purchases.subscription_stripe_id,
-      cadence: organization_seats_purchases.billing_cycle,
-      renewalAt: organization_seats_purchases.expires_at,
-      paidSeatCount: organization_seats_purchases.seat_count,
     })
     .from(organization_seats_purchases)
     .where(
@@ -81,7 +136,17 @@ async function loadActiveKiloPassSeatSubscription(
     const subscription = await stripe.subscriptions.retrieve(purchase.subscriptionId);
     if (subscription.status !== 'active' || subscription.ended_at) return null;
 
-    return { purchase, stripe, subscription };
+    const snapshot = seatPurchaseSnapshot(subscription);
+    return {
+      purchase: {
+        subscriptionId: purchase.subscriptionId,
+        cadence: snapshot.cadence,
+        renewalAt: snapshot.renewalAt,
+        paidSeatCount: snapshot.paidSeatCount,
+      },
+      stripe,
+      subscription,
+    };
   } catch (error) {
     if (
       error instanceof Stripe.errors.StripeInvalidRequestError &&

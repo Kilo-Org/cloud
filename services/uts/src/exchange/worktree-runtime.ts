@@ -1,6 +1,5 @@
 import {
   WORKTREE_CHAT_SCOPE,
-  WORKTREE_GRANT_ACTOR,
   WORKTREE_GRANT_TOKEN_SECONDS,
   WORKTREE_RUNTIME_SCOPE,
   WorktreeGrantDestinationSchema,
@@ -11,6 +10,7 @@ import {
   KILO_API_AUDIENCE,
   KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE,
   KILO_WEB_CLIENT_ID,
+  UTS_RUNTIME_DELEGATION_ACTOR,
   UTS_RUNTIME_DELEGATION_STS_SCOPE,
 } from '@kilocode/uts-contracts';
 import { withIdentityStore, type IdentityStore, type WaitUntil } from '../db/client';
@@ -71,7 +71,13 @@ export async function readWorkspaceBrowserAdmission(
   binding: { ownerId: string; organizationId: string | null },
   now: number
 ) {
-  const verified = await verifySubject(token, deps.config, deps.keys, WORKTREE_GRANT_ACTOR, now);
+  const verified = await verifySubject(
+    token,
+    deps.config,
+    deps.keys,
+    UTS_RUNTIME_DELEGATION_ACTOR,
+    now
+  );
   if (verified.status !== 'ok') return { status: verified.status } as const;
   const { claims, kid } = verified.subject;
   if (
@@ -173,7 +179,7 @@ export async function handleWorktreeRuntimeGrant(
   try {
     const caller = await verifyExchangeCaller(deps, request, {
       scope: UTS_RUNTIME_DELEGATION_STS_SCOPE,
-      workload: WORKTREE_GRANT_ACTOR,
+      workload: UTS_RUNTIME_DELEGATION_ACTOR,
     });
     if (caller instanceof Response) return caller;
     const parsed = WorktreeGrantRequestSchema.safeParse(await readBoundedJson(request, 12 * 1024));
@@ -236,18 +242,18 @@ export async function handleWorktreeRuntimeGrant(
     const signed = await deps.sign(checkedDestination.grantId, [
       {
         iss: deps.config.endpoints.issuer,
-        aud: catalog ? KILO_API_AUDIENCE : WORKTREE_GRANT_ACTOR,
+        aud: catalog ? KILO_API_AUDIENCE : UTS_RUNTIME_DELEGATION_ACTOR,
         sub: checkedDestination.ownerId,
         ...(checkedDestination.organizationId === null
           ? {}
           : { org: checkedDestination.organizationId }),
-        client_id: WORKTREE_GRANT_ACTOR,
+        client_id: UTS_RUNTIME_DELEGATION_ACTOR,
         scope: catalog ? KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE : WORKTREE_RUNTIME_SCOPE,
         sid: checkedDestination.grantId,
         workflow_grant: true,
         workflow_root: row.browser_session_id,
-        act: { sub: WORKTREE_GRANT_ACTOR },
-        req: WORKTREE_GRANT_ACTOR,
+        act: { sub: UTS_RUNTIME_DELEGATION_ACTOR },
+        req: UTS_RUNTIME_DELEGATION_ACTOR,
         target: worktreeRuntimeTarget(checkedDestination),
         jti: crypto.randomUUID(),
         iat: now,

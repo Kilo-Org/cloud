@@ -1,4 +1,4 @@
-import { KILO_WEB_CLIENT_ID } from '@kilocode/uts-contracts';
+import { KILO_WEB_CLIENT_ID, UTS_RUNTIME_DELEGATION_ACTOR } from '@kilocode/uts-contracts';
 import { WORKSPACE_PARENT_SCOPE } from '@kilocode/worker-utils/workspace-sidebar-grant';
 import { WORKTREE_CHAT_SCOPE } from '@kilocode/worker-utils/worktree-runtime-grant';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -698,8 +698,21 @@ describe('workspace grant prefetch', () => {
     );
 
     expect(response.status).toBe(200);
+    expect(mocks.verifySubject).toHaveBeenCalledWith(
+      'token',
+      expect.any(Object),
+      expect.any(Object),
+      UTS_RUNTIME_DELEGATION_ACTOR,
+      now
+    );
     const claims = sign.mock.calls[0]?.[1];
     expect(claims).toHaveLength(1);
     expect(SignableClaimsSchema.safeParse(claims?.[0]).success).toBe(true);
+    expect(claims?.[0]).toMatchObject({
+      aud: UTS_RUNTIME_DELEGATION_ACTOR,
+      client_id: UTS_RUNTIME_DELEGATION_ACTOR,
+      act: { sub: UTS_RUNTIME_DELEGATION_ACTOR },
+      req: UTS_RUNTIME_DELEGATION_ACTOR,
+    });
   });
 });

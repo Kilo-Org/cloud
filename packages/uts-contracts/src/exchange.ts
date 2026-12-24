@@ -1,6 +1,7 @@
 import {
   STS_UTS_DELEGATION_RENEW,
   STS_UTS_TOKEN_EXCHANGE,
+  UTS_RUNTIME_DELEGATION_ACTOR,
 } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import { UtsScopeSchema } from './token';
@@ -28,7 +29,7 @@ export const UTS_TOKEN_EXCHANGE_ACTOR = 'kilo-mcp';
  * the grant's exact persisted resource target across work-grant scopes.
  */
 export const UTS_TOKEN_EXCHANGE_TARGET_PARAM = 'target';
-export const UTS_RUNTIME_DELEGATION_ACTOR = 'cloud-agent-next';
+export { UTS_RUNTIME_DELEGATION_ACTOR };
 export const UTS_RUNTIME_DELEGATION_STS_SCOPE = STS_UTS_DELEGATION_RENEW.scope;
 export const UTS_RUNTIME_DELEGATION_PATHS = {
   renew: '/internal/delegations/renew',

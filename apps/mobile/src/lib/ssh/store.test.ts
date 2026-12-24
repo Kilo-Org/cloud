@@ -1,6 +1,8 @@
 /* eslint-disable max-lines -- one suite covers per-account isolation and legacy-row lifecycle across the SSH stores. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+
 import { type SqlValue, type SshDatabase } from './database';
 import { createSshTestDatabase, TEST_SSH_USER_ID } from './database.test-helpers';
 import {
@@ -544,6 +546,19 @@ describe('store lifecycle', () => {
     clear.resolve(kv.client);
 
     await expect(clearing).rejects.toBeInstanceOf(SshAccountRequiredError);
+  });
+
+  it('refuses a handle when an account boundary returns to the same account while opening', async () => {
+    const open = Promise.withResolvers<typeof kv.client>();
+    kv.open = open.promise;
+    setActiveSshAccountUserId(TEST_SSH_USER_ID);
+    const pending = sshDatabase();
+    setActiveSshAccountUserId(null);
+    bumpAuthEpoch();
+    setActiveSshAccountUserId(TEST_SSH_USER_ID);
+    open.resolve(kv.client);
+
+    await expect(pending).rejects.toBeInstanceOf(SshAccountRequiredError);
   });
 
   it('refuses to open a scoped handle without an active account and binds the active account', async () => {

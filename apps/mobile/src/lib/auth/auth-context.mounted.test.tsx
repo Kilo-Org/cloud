@@ -338,6 +338,51 @@ describe('AuthProvider protected-data restore', () => {
     expect(hoisted.publishMobileGrant).toHaveBeenCalledExactlyOnceWith(session, expect.any(Number));
   });
 
+  it('does not retry the startup restore after a newer sign-in when the legacy SSH claim locks', async () => {
+    const newerSession = {
+      ...session,
+      subject: { userId: 'user-2', grantId: 'grant-2' },
+    };
+    const claim = Promise.withResolvers<undefined>();
+    hoisted.restoreMobileGrant.mockResolvedValueOnce(session);
+    hoisted.claimLegacySshRows.mockReturnValueOnce(claim.promise);
+
+    const ui = await renderWithProviders(createElement(Probe), { wrapper: AuthProvider });
+    mounted.push(ui);
+    await vi.waitFor(() => {
+      expect(hoisted.claimLegacySshRows).toHaveBeenCalledExactlyOnceWith(session.subject.userId);
+    });
+    const auth = captured;
+    if (!auth) {
+      throw new Error('auth context not captured');
+    }
+
+    await act(async () => {
+      await auth.signInWithUtsSession(newerSession, new AbortController().signal);
+    });
+    expect(hoisted.publishMobileGrant).toHaveBeenCalledExactlyOnceWith(
+      newerSession,
+      expect.any(Number)
+    );
+
+    await act(async () => {
+      claim.reject(new hoisted.protectedData.ProtectedDataUnavailableError());
+      await new Promise<void>(resolve => {
+        setTimeout(resolve, 0);
+      });
+    });
+
+    expect(hoisted.restoreMobileGrant).toHaveBeenCalledTimes(1);
+    expect(hoisted.publishMobileGrant).toHaveBeenCalledExactlyOnceWith(
+      newerSession,
+      expect.any(Number)
+    );
+    expect(captured?.utsUserId).toBe(newerSession.subject.userId);
+    expect(hoisted.activeSshUserId).toBe(newerSession.subject.userId);
+    expect(captured?.restoreFailed).toBe(false);
+    expect(captured?.isLoading).toBe(false);
+  });
+
   it('publishes the restored account when the legacy SSH claim fails while unlocked', async () => {
     hoisted.restoreMobileGrant.mockResolvedValueOnce(session);
     hoisted.claimLegacySshRows.mockRejectedValueOnce(new Error('database unavailable'));

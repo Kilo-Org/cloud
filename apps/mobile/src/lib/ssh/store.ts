@@ -1,3 +1,4 @@
+import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { encryptedDatabase } from '@/lib/persist/encrypted-kv';
 import { isProtectedDataAvailable, ProtectedDataUnavailableError } from '@/lib/protected-data';
 
@@ -30,9 +31,10 @@ export async function sshDatabase(): Promise<SshDatabase> {
   if (requestedUserId === null) {
     throw new SshAccountRequiredError('ssh store: no authenticated account is active');
   }
+  const requestedEpoch = currentAuthEpoch();
   const client = await encryptedDatabase();
   const userId = getActiveSshAccountUserId();
-  if (userId === null || userId !== requestedUserId) {
+  if (userId === null || userId !== requestedUserId || !isCurrentAuthEpoch(requestedEpoch)) {
     throw new SshAccountRequiredError(
       'ssh store: active account changed while opening the database'
     );

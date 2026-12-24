@@ -256,14 +256,27 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
   /** The Quick Action a sign-in took from the native slot and has not opened yet. */
   const parkedLaunchUrl = useRef<string | null>(null);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (resumeEpoch?: number) => {
     restoreSequence.current += 1;
     const sequence = restoreSequence.current;
     if (!isProtectedDataAvailable()) {
       await whenProtectedDataAvailable();
     }
+    if (
+      resumeEpoch !== undefined &&
+      (sequence !== restoreSequence.current ||
+        !isCurrentAuthEpoch(resumeEpoch) ||
+        isSignedOutReference.current ||
+        isSignOutActive())
+    ) {
+      if (sequence === restoreSequence.current) {
+        setIsLoading(false);
+      }
+      return;
+    }
     let epoch = currentAuthEpoch();
     let lockedDuringRead = false;
+    let shouldRetry = false;
     try {
       if (sequence !== restoreSequence.current) {
         return;
@@ -278,6 +291,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         const currentInQueue = () =>
           sequence === restoreSequence.current &&
           isCurrentAuthEpoch(transitionEpoch) &&
+          (resumeEpoch === undefined || transitionEpoch === resumeEpoch) &&
           !isSignedOutReference.current &&
           !isSignOutActive();
         let restored: MobileUtsSession | null = null;
@@ -297,6 +311,9 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         }
         return { store, epoch: transitionEpoch, session: restored, ended: restoreEnded };
       });
+      if (resumeEpoch !== undefined && restore.epoch !== resumeEpoch) {
+        return;
+      }
       epoch = restore.epoch;
       const session = restore.session;
       const ended = restore.ended;
@@ -363,18 +380,20 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         // A lock interrupted the restore (or cleared its in-flight session): retry once the
         // keychain is available again instead of reading a locked pick as a lost session.
         lockedDuringRead = true;
+        shouldRetry =
+          isCurrentAuthEpoch(epoch) && !isSignedOutReference.current && !isSignOutActive();
       } else if (!isSignedOutReference.current && isCurrentAuthEpoch(epoch)) {
         // Every read exhausted its retries. The session is not known to be
         // gone, so NEVER fall through to the signed-out path.
         setRestoreFailed(true);
       }
     } finally {
-      if (!lockedDuringRead && sequence === restoreSequence.current) {
+      if (sequence === restoreSequence.current && (!lockedDuringRead || !shouldRetry)) {
         setIsLoading(false);
       }
     }
-    if (lockedDuringRead) {
-      await load();
+    if (shouldRetry) {
+      await load(epoch);
     }
   }, []);
 

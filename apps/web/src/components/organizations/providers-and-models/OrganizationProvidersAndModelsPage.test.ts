@@ -5,8 +5,14 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import type { OrganizationSettings } from '@kilocode/db/schema-types';
 import type { OrganizationProvidersAndModelsPage as OrganizationProvidersAndModelsPageComponent } from './OrganizationProvidersAndModelsPage';
+import {
+  accountQueryRetryDelay,
+  retryTransientAccountQuery,
+} from '@/components/profile/account-query-retry';
 
 const mockUseOrganizationWithMembers = jest.fn();
+const mockGetGatewaySettingsQueryOptions = jest.fn((..._args: unknown[]) => ({}));
+const mockGetKiloByokOnlyProviderRulesQueryOptions = jest.fn((..._args: unknown[]) => ({}));
 let mockIsKiloAdmin = false;
 let mockAssumedRole: OrganizationRole | 'KILO ADMIN' | null = null;
 let mockActiveTab = 'models';
@@ -101,8 +107,13 @@ jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
     organizations: {
       settings: {
-        getGatewaySettings: { queryOptions: () => ({}) },
-        getKiloByokOnlyProviderRules: { queryOptions: () => ({}) },
+        getGatewaySettings: {
+          queryOptions: (...args: unknown[]) => mockGetGatewaySettingsQueryOptions(...args),
+        },
+        getKiloByokOnlyProviderRules: {
+          queryOptions: (...args: unknown[]) =>
+            mockGetKiloByokOnlyProviderRulesQueryOptions(...args),
+        },
       },
     },
   }),
@@ -556,6 +567,26 @@ describe('OrganizationProvidersAndModelsPage dialog footer handoff', () => {
     expect(html).toContain('data-status-bar="false"');
     expect(html).toMatch(
       /<output data-dialog="model"[^>]*><output data-footer="dialog" data-unsaved="false"><\/output><\/output>/
+    );
+  });
+});
+
+describe('OrganizationProvidersAndModelsPage protection query options', () => {
+  it('isolates BYOK rules and gateway queries from shared batches with transient retries', () => {
+    renderPage('owner');
+
+    const queryOptions = {
+      trpc: { context: { skipBatch: true } },
+      retry: retryTransientAccountQuery,
+      retryDelay: accountQueryRetryDelay,
+    };
+    expect(mockGetKiloByokOnlyProviderRulesQueryOptions).toHaveBeenCalledWith(
+      { organizationId: 'org_123' },
+      queryOptions
+    );
+    expect(mockGetGatewaySettingsQueryOptions).toHaveBeenCalledWith(
+      { organizationId: 'org_123' },
+      queryOptions
     );
   });
 });

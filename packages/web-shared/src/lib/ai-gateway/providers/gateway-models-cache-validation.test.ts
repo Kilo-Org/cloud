@@ -104,17 +104,21 @@ describe('isValidOpenRouterModelId', () => {
   it('rejects all removed legacy aliases when absent from the catalog', async () => {
     await storeOpenRouterModels([textModel('openai/gpt-4o')]);
 
+    const accepted: string[] = [];
     for (const modelId of REMOVED_LEGACY_ALIASES) {
-      await expect(isValidOpenRouterModelId(modelId)).resolves.toBe(false);
+      if (await isValidOpenRouterModelId(modelId)) accepted.push(modelId);
     }
+    expect(accepted).toEqual([]);
   });
 
   it('rejects removed transcription aliases', async () => {
     await storeOpenRouterModels([textModel('openai/gpt-4o')]);
 
+    const accepted: string[] = [];
     for (const modelId of REMOVED_TRANSCRIPTION_ALIASES) {
-      await expect(isValidOpenRouterModelId(modelId)).resolves.toBe(false);
+      if (await isValidOpenRouterModelId(modelId)) accepted.push(modelId);
     }
+    expect(accepted).toEqual([]);
   });
 
   it('rejects other legacy aliases that are not retained', async () => {

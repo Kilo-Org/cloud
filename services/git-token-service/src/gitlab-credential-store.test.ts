@@ -14,6 +14,92 @@ import type { GitLabCredentialFence } from './gitlab-credential-service.js';
 const databaseUrl = process.env.GITHUB_IDENTITY_TEST_POSTGRES_URL;
 const now = '2026-07-13T12:00:00.000Z';
 
+describe('GitLab credential lookup bindings', () => {
+  const integrationId = '00000000-0000-4000-8000-000000000004';
+  const credentialRow = { id: 'credential-row' };
+  const grant = {
+    grant_id: '00000000-0000-4000-8000-000000000005',
+    subject_user_id: 'user-1',
+    organization_id: null,
+    provider_account_id: '77',
+    config_id: '00000000-0000-4000-8000-000000000006',
+    config_revision: 1,
+    projects: {
+      '42': {
+        credential_id: '00000000-0000-4000-8000-000000000007',
+        credential_version: 1,
+        token_digest: 'a'.repeat(64),
+      },
+    },
+  };
+
+  function storeFor(metadata: Record<string, unknown>) {
+    let selectCalls = 0;
+    const db = {
+      select: () => {
+        const index = selectCalls++;
+        return {
+          from: () => ({
+            where: () => ({
+              limit: async () => (index === 0 ? [credentialRow] : [{ selected: true }]),
+            }),
+          }),
+        };
+      },
+    };
+    const store = new DrizzleGitLabCredentialStore({} as never);
+    const internal = store as unknown as {
+      lookupService: { findGitLabIntegration: () => Promise<unknown> };
+      getDb: () => typeof db;
+    };
+    internal.lookupService = {
+      findGitLabIntegration: async () => ({
+        success: true,
+        integrationId,
+        integrationType: 'oauth',
+        accountId: '77',
+        accountLogin: 'fixture-login',
+        metadata,
+      }),
+    };
+    internal.getDb = () => db;
+    return store;
+  }
+
+  const request = {
+    actor: { userId: 'user-1' },
+    selector: { credential: 'project-exact' as const, integrationId, projectId: '42' },
+  };
+
+  it('reads the active grant for a non-workflow project read', async () => {
+    const store = storeFor({
+      gitlab_instance_url: 'https://gitlab.com',
+      uts_forge_grant: grant,
+    });
+
+    await expect(store.findCredential(request)).resolves.toMatchObject({
+      parent: {
+        forgeGrant: grant,
+        hasForgeGrantKey: true,
+        providerSubjectId: '77',
+        projectSelected: true,
+      },
+      credential: credentialRow,
+    });
+  });
+
+  it('keeps a tombstoned grant distinguishable from an absent one on non-workflow reads', async () => {
+    const store = storeFor({
+      gitlab_instance_url: 'https://gitlab.com',
+      uts_forge_grant: null,
+    });
+
+    const loaded = await store.findCredential(request);
+    expect(loaded?.parent.forgeGrant).toBeNull();
+    expect(loaded?.parent.hasForgeGrantKey).toBe(true);
+  });
+});
+
 /*
  * The last-use fence of an unenrolled GitLab release: the final conditional update must still see
  * no grant key on the integration and an enabled reviewer selecting the project, so an enrollment

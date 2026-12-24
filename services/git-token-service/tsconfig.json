@@ -4,9 +4,6 @@
     "lib": ["esnext"],
     "module": "esnext",
     "moduleResolution": "bundler",
-    "paths": {
-      "@kilocode/sts-contracts": ["../../packages/sts-contracts/src/index.ts"]
-    },
     "esModuleInterop": true,
     "forceConsistentCasingInFileNames": true,
     "strict": true,

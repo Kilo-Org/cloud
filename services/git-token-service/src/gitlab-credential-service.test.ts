@@ -166,7 +166,7 @@ describe('GitLabCredentialService', () => {
     });
   });
 
-  it('resolves a matching encrypted OAuth access token', async () => {
+  it('resolves a matching encrypted OAuth access token while a project binding is absent', async () => {
     const fixture = encryptedOAuthFixture();
     const store: GitLabCredentialStore = {
       findCredential: async () => ({
@@ -178,6 +178,8 @@ describe('GitLabCredentialService', () => {
           ownedByUserId: 'user-1',
           ownedByOrganizationId: null,
           providerBaseUrl: 'https://gitlab.example.com',
+          hasForgeGrantKey: true,
+          forgeGrant: null,
         },
         credential: {
           id: 'oauth-credential-1',
@@ -534,16 +536,42 @@ describe('GitLabCredentialService workflow grant reads', () => {
   } as const;
 
   it('releases the enabled project credential for the stored grant', async () => {
+    const fences: GitLabCredentialFence[] = [];
+    const service = serviceFor({}, async fence => {
+      fences.push(fence);
+      return true;
+    });
     await expect(
-      serviceFor().getCredential({ userId: 'user-1' }, project, grantId)
+      service.getCredential({ userId: 'user-1' }, project, grantId)
     ).resolves.toMatchObject({ status: 'available', token: 'glpat-project-secret' });
+    expect(fences).toHaveLength(1);
+    expect(fences[0]).toMatchObject({
+      credentialTable: 'access-token',
+      integrationId: 'integration-1',
+      credentialId: 'project-credential-1',
+      credentialVersion: 3,
+      workflow: { binding: grant },
+    });
+    expect(fences[0]?.unenrolledFallback).toBeUndefined();
   });
 
   it.each([
     ['another grant', {}, { userId: 'user-1' }, project, '2c5e1c9a-6a77-4a55-9a43-5c1d1e0f9b22'],
     ['no stored grant', { forgeGrant: null }, { userId: 'user-1' }, project, grantId],
-    ['a subject that is not the grant subject', {}, { userId: 'user-2' }, project, grantId],
-    ['another tenant', {}, { userId: 'user-1', orgId: otherOrg }, project, grantId],
+    [
+      'a subject that is not the grant subject',
+      { forgeGrant: { ...grant, subject_user_id: 'user-2' } },
+      { userId: 'user-1' },
+      project,
+      grantId,
+    ],
+    [
+      'another tenant',
+      { forgeGrant: { ...grant, organization_id: otherOrg } },
+      { userId: 'user-1' },
+      project,
+      grantId,
+    ],
     [
       'a project outside the grant',
       { forgeGrant: { ...grant, projects: {} } },
@@ -649,6 +677,7 @@ describe('GitLabCredentialService workflow grant reads', () => {
         unenrolledFallback: true,
       })
     ).resolves.toMatchObject({ status: 'available', token: 'glpat-project-secret' });
+    expect(fences[0]?.workflow).toBeUndefined();
     expect(fences[0]?.unenrolledFallback).toEqual({
       projectId: '42',
       ownerUserId: 'user-1',
@@ -701,14 +730,17 @@ describe('GitLabCredentialService workflow grant reads', () => {
   });
 
   it('allows an unexpired enrollment read while the binding is tombstoned', async () => {
+    const fences: GitLabCredentialFence[] = [];
+    const service = serviceFor({ forgeGrant: null, hasForgeGrantKey: true }, async fence => {
+      fences.push(fence);
+      return true;
+    });
     await expect(
-      serviceFor({ forgeGrant: null, hasForgeGrantKey: true }).getCredential(
-        { userId: 'user-1' },
-        project,
-        undefined,
-        { enrollment: true }
-      )
+      service.getCredential({ userId: 'user-1' }, project, undefined, { enrollment: true })
     ).resolves.toMatchObject({ status: 'available', token: 'glpat-project-secret' });
+    expect(fences).toHaveLength(1);
+    expect(fences[0]?.workflow).toBeUndefined();
+    expect(fences[0]?.unenrolledFallback).toBeUndefined();
   });
 
   it('validates the active binding and applies the workflow fence on non-workflow RPC reads', async () => {
@@ -722,9 +754,15 @@ describe('GitLabCredentialService workflow grant reads', () => {
       token: 'glpat-project-secret',
     });
     expect(fences[0]?.workflow?.binding).toEqual(grant);
+    expect(fences[0]?.unenrolledFallback).toBeUndefined();
 
     for (const parent of [
       { forgeGrant: { ...grant, provider_account_id: '99' }, hasForgeGrantKey: true },
+      { forgeGrant: { ...grant, subject_user_id: 'user-2' }, hasForgeGrantKey: true },
+      {
+        forgeGrant: { ...grant, organization_id: otherOrg },
+        hasForgeGrantKey: true,
+      },
       { forgeGrant: { ...grant, projects: {} }, hasForgeGrantKey: true },
       {
         forgeGrant: { ...grant, projects: { '42': { ...projectSource, credential_version: 2 } } },
@@ -763,6 +801,17 @@ describe('GitLabCredentialService workflow grant reads', () => {
       service.getCredential({ userId: 'bot-user', orgId: otherOrg }, project)
     ).resolves.toMatchObject({ status: 'available', token: 'glpat-project-secret' });
     expect(fences[0]?.workflow?.binding).toEqual(orgGrant);
+
+    for (const mismatchedOrgId of [null, '11111111-1111-4111-8111-111111111111']) {
+      await expect(
+        serviceFor({
+          forgeGrant: { ...orgGrant, organization_id: mismatchedOrgId },
+          hasForgeGrantKey: true,
+          ownedByUserId: null,
+          ownedByOrganizationId: otherOrg,
+        }).getCredential({ userId: 'bot-user', orgId: otherOrg }, project)
+      ).resolves.toEqual({ status: 'reconnect_required' });
+    }
   });
 
   it('releases and fences a never-enrolled project credential without an explicit fallback flag', async () => {

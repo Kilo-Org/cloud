@@ -89,7 +89,6 @@ export function SessionInfoDialog({
           if (sessionActive) return 15_000;
           const charges = query.state.data;
           if (!charges) return false;
-          if (charges.hasUnchargedUsage) return 15_000;
           const hasActiveRun = charges.runs.some(run => run.running || run.stoppedAt === null);
           return hasActiveRun ? 15_000 : false;
         },

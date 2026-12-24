@@ -296,7 +296,7 @@ describe('SessionInfoDialog compute charge polling', () => {
     mockSessionChargesOptions = undefined;
   });
 
-  it('stops polling a terminal session with no active run or uncharged usage', () => {
+  it('stops polling a terminal session with no active run', () => {
     const refetchInterval = renderSessionInfoQuery({ sessionActive: false });
     expect(refetchInterval?.({ state: { data: terminalCharges } })).toBe(false);
     expect(
@@ -314,7 +314,18 @@ describe('SessionInfoDialog compute charge polling', () => {
     ).toBe(false);
   });
 
-  it('keeps polling while a compute run is active or usage is uncharged', () => {
+  it('stops polling a terminal session with historical shadow-billed usage', () => {
+    const refetchInterval = renderSessionInfoQuery({ sessionActive: false });
+    expect(
+      refetchInterval?.({
+        state: {
+          data: { ...terminalCharges, hasUnchargedUsage: true },
+        },
+      })
+    ).toBe(false);
+  });
+
+  it('keeps polling while a compute run is active', () => {
     const refetchInterval = renderSessionInfoQuery({ sessionActive: false });
 
     expect(
@@ -335,14 +346,6 @@ describe('SessionInfoDialog compute charge polling', () => {
             ...terminalCharges,
             runs: [{ ...terminalRun, running: false, stoppedAt: null }],
           },
-        },
-      })
-    ).toBe(15_000);
-
-    expect(
-      refetchInterval?.({
-        state: {
-          data: { ...terminalCharges, hasUnchargedUsage: true },
         },
       })
     ).toBe(15_000);

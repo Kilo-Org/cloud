@@ -174,6 +174,29 @@ describe('MessageErrorBoundary — telemetry reporting', () => {
     expect(events[1]?.fingerprint).toEqual(events[0]?.fingerprint);
   });
 
+  it('scrubs tokens, URLs, and query values from the message fingerprint', async () => {
+    const boundary = await mountBoundaryInstance();
+
+    boundary.componentDidCatch(
+      new Error('GET https://api.example.com:8443/v1/items?token=hidden-value failed'),
+      { componentStack: 'a' }
+    );
+    boundary.componentDidCatch(new Error('Bearer abcdefghijklmnopqrstuvwxyz'), {
+      componentStack: 'b',
+    });
+    boundary.componentDidCatch(new Error('?hidden-query-only'), { componentStack: 'c' });
+
+    expect(events).toHaveLength(3);
+    expect(events[0]?.fingerprint).toEqual([
+      'agent-message-render',
+      'render_part',
+      'Error',
+      'GET <host><path> failed',
+    ]);
+    expect(events[1]?.fingerprint?.[3]).toBe('[redacted]');
+    expect(events[2]?.fingerprint?.[3]).toBe('unknown');
+  });
+
   it('groups repeated crashes of the same renderer under one fingerprint', async () => {
     const boundary = await mountBoundaryInstance();
 

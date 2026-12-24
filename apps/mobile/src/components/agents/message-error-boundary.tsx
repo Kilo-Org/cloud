@@ -4,6 +4,7 @@ import { View } from 'react-native';
 import { i18n } from '@/i18n';
 import { Text } from '@/components/ui/text';
 import { captureTelemetry } from '@/lib/telemetry/error-sink';
+import { fingerprintMessage as scrubFingerprintMessage } from '@/lib/telemetry/sentry-scrub';
 
 type Props = {
   children: ReactNode;
@@ -46,7 +47,8 @@ function fingerprintName(error: unknown): string {
 
 function fingerprintMessage(error: unknown): string {
   if (error instanceof Error && error.message.length > 0) {
-    return error.message;
+    const scrubbed = scrubFingerprintMessage(error.message);
+    return scrubbed.length > 0 ? scrubbed : UNKNOWN_FINGERPRINT_PART;
   }
   return UNKNOWN_FINGERPRINT_PART;
 }

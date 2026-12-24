@@ -480,6 +480,14 @@ export function scrubEvent<T>(event: T): T | null {
       e.tags = redactTokens(e.tags as Record<string, unknown> | undefined, 'tags');
     }
 
+    // App-set fingerprint entries are redacted too, so a boundary that places
+    // a raw message in the fingerprint still goes through this scrubber.
+    // Word-chain identifier keys stay readable so existing groupings keep
+    // their names.
+    if (Array.isArray(e.fingerprint)) {
+      e.fingerprint = e.fingerprint.map(f => (typeof f === 'string' ? redactString(f, true) : f));
+    }
+
     // Fingerprint fallback. Only fills a gap: an app-set fingerprint is kept.
     // It reads the unredacted message; the redaction below would not change
     // its result, but the fingerprint is the one copy that must stay stable.

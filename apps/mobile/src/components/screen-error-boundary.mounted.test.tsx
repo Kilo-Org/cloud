@@ -194,6 +194,25 @@ describe('ScreenErrorBoundary', () => {
     expect(retry).toHaveBeenCalledOnce();
   });
 
+  it('scrubs credentials, URLs, and query values from the message fingerprint', () => {
+    mount({
+      error: new Error('GET https://api.example.com:8443/v1/items?token=hidden-value failed'),
+      retry: vi.fn(),
+    });
+    mount({ error: new Error('Bearer abcdefghijklmnopqrstuvwxyz'), retry: vi.fn() });
+    mount({ error: new Error('?hidden-query-only'), retry: vi.fn() });
+
+    expect(events).toHaveLength(3);
+    expect(events[0]?.fingerprint).toEqual([
+      'agent-chat',
+      'render_screen',
+      'Error',
+      'GET <host><path> failed',
+    ]);
+    expect(events[1]?.fingerprint?.[3]).toBe('[redacted]');
+    expect(events[2]?.fingerprint?.[3]).toBe('unknown');
+  });
+
   it('reports one event per caught failure', () => {
     const error = new Error('route render failed');
 

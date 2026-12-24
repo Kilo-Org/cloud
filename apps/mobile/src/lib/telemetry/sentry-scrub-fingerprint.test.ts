@@ -99,6 +99,27 @@ describe('scrubEvent fingerprint fallback', () => {
     ]);
   });
 
+  it('redacts credential values in an app-set fingerprint while keeping identifier keys', () => {
+    const event: FallbackEvent = {
+      fingerprint: [
+        'agent-message-render',
+        'active-sessions-refresh-storm',
+        'Bearer abcdefghijklmnopqrstuvwxyz',
+        'request eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9 failed',
+        'share link /s/samplevalue failed',
+      ],
+      exception: { values: [{ type: 'Error', value: 'boom' }] },
+    };
+
+    expect(scrubEvent(event).fingerprint).toEqual([
+      'agent-message-render',
+      'active-sessions-refresh-storm',
+      '[redacted]',
+      'request [redacted] failed',
+      'share link /s/[redacted] failed',
+    ]);
+  });
+
   it('strips a query string and token-shaped runs from the fallback message', () => {
     const event = unhandledError(
       'GET /v1/latency?input=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9 failed'

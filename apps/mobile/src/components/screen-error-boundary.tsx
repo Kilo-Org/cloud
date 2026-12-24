@@ -14,6 +14,7 @@ import { useRefetchBeforeRemount } from '@/lib/hooks/use-refetch-before-remount'
 import { getRouteRecoveryScope } from '@/lib/navigation/route-recovery-scope';
 import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
 import { captureTelemetry } from '@/lib/telemetry/error-sink';
+import { fingerprintMessage } from '@/lib/telemetry/sentry-scrub';
 
 /** Where a route with no back stack lands: the authenticated stack's anchor. */
 const AUTHENTICATED_ENTRY_HREF = '/(app)/(tabs)' as Href;
@@ -44,7 +45,14 @@ function fingerprintPart(error: unknown, part: 'name' | 'message'): string {
     return UNKNOWN_FINGERPRINT_PART;
   }
   const value = error[part];
-  return value.length > 0 ? value : UNKNOWN_FINGERPRINT_PART;
+  if (value.length === 0) {
+    return UNKNOWN_FINGERPRINT_PART;
+  }
+  if (part === 'message') {
+    const scrubbed = fingerprintMessage(value);
+    return scrubbed.length > 0 ? scrubbed : UNKNOWN_FINGERPRINT_PART;
+  }
+  return value;
 }
 
 /**

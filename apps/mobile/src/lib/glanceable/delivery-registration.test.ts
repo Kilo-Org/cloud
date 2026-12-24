@@ -130,6 +130,7 @@ import {
   _setSessionTokenIdentityStoreForTests,
   readScopeTokenIdentitiesForAccount,
   readSessionTokenIdentities,
+  rememberSessionTokenIdentity,
 } from './session-token-identity';
 import { SESSION_TOKEN_IDENTITY_KEY } from './widget-store';
 import { registerSessionActivityToken } from './session-activity-tokens';
@@ -531,31 +532,51 @@ describe('delivery registerTokens', () => {
     });
     const firstWriteStarted = Promise.withResolvers<undefined>();
     const releaseFirstWrite = Promise.withResolvers<undefined>();
+    const firstWriteFinished = Promise.withResolvers<undefined>();
     let writeCount = 0;
     _setSessionTokenIdentityStoreForTests({
       getItemAsync: store.getItemAsync,
       setItemAsync: async (key: string, value: string) => {
         writeCount += 1;
-        if (writeCount === 1) {
+        const isFirstWrite = writeCount === 1;
+        if (isFirstWrite) {
           firstWriteStarted.resolve(undefined);
           await releaseFirstWrite.promise;
         }
         await store.setItemAsync(key, value);
+        if (isFirstWrite) {
+          firstWriteFinished.resolve(undefined);
+        }
       },
     });
     await setActiveUserId('u1');
 
-    const teardown = getGlanceableDelivery().unregisterTokens('scope');
+    /* A write from before the teardown is still in flight when the teardown
+       starts; hold it so its snapshot predates both retirements. */
+    rememberSessionTokenIdentity(
+      'session-other',
+      { userId: 'u2', organizationId: null },
+      'late-token'
+    );
     await firstWriteStarted.promise;
+
+    const teardown = getGlanceableDelivery().unregisterTokens('scope');
+    await vi.waitFor(() => {
+      expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalled();
+    });
+    // Let the teardown queue its own writes while the earlier one is still held.
+    await flushRegistration();
     releaseFirstWrite.resolve(undefined);
-    await teardown;
+    await Promise.all([firstWriteFinished.promise, teardown]);
 
     expect(values.get(SESSION_TOKEN_IDENTITY_KEY) ?? '').not.toContain('session-retire-token');
     expect(values.get(SESSION_TOKEN_IDENTITY_KEY) ?? '').not.toContain('scope-retire-token');
     expect(values.get(SESSION_TOKEN_IDENTITY_KEY) ?? '').toContain('scope-keep-token');
+    expect(values.get(SESSION_TOKEN_IDENTITY_KEY) ?? '').toContain('late-token');
 
     restartDelivery(store);
     expect(await readSessionTokenIdentities('session-mine', null)).toEqual([]);
+    expect(await readSessionTokenIdentities('session-other', null)).toEqual(['late-token']);
     expect(await readScopeTokenIdentitiesForAccount({ userId: 'u1' })).toEqual([]);
     expect(await readScopeTokenIdentitiesForAccount({ userId: 'u2' })).toEqual([
       'scope-keep-token',

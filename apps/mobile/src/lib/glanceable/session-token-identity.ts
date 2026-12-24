@@ -1,6 +1,8 @@
+/* eslint-disable max-lines -- one process-scoped identity store: hydration, write ordering, and account boundaries stay together */
 import { z } from 'zod';
 
 import {
+  _resetGatedValueQueueForTests,
   type GatedSecureStore,
   readGatedValueForUpdate,
   widgetSecureStore,
@@ -71,6 +73,9 @@ const scopeIdentities = new Map<string, readonly string[]>();
 
 /** The highest version issued here or read from the store, so a restart cannot repeat one. */
 let lastIssuedVersion = 0;
+
+/** Bumped on reset so work that outlives its simulated process does not run as the next one. */
+let writeGeneration = 0;
 
 function nextVersion(): number {
   lastIssuedVersion += 1;
@@ -153,9 +158,9 @@ function mergedIdentity(
   return { ...current, tokens: mergeTokens(persisted.tokens, current.tokens) };
 }
 
-async function loadFromStore(): Promise<boolean> {
+async function loadFromStore(generation: number): Promise<boolean> {
   const stored = await readStoredIdentities();
-  if (stored === null) {
+  if (stored === null || generation !== writeGeneration) {
     return false;
   }
   for (const [sessionId, persisted] of stored.sessions) {
@@ -178,13 +183,16 @@ let hydration: Promise<boolean> | null = null;
  * cannot be read now, which leaves the write for a later call.
  */
 function ensureHydrated(): Promise<boolean> {
-  hydration ??= (async () => {
-    const ready = await loadFromStore();
-    if (!ready) {
-      hydration = null;
-    }
-    return ready;
-  })();
+  if (hydration === null) {
+    const generation = writeGeneration;
+    hydration = (async () => {
+      const ready = await loadFromStore(generation);
+      if (!ready && generation === writeGeneration) {
+        hydration = null;
+      }
+      return ready;
+    })();
+  }
   return hydration;
 }
 
@@ -192,6 +200,7 @@ function ensureHydrated(): Promise<boolean> {
 let pendingWrite: Promise<void> = Promise.resolve();
 
 async function persist(): Promise<void> {
+  const generation = writeGeneration;
   const previous = pendingWrite;
   let release: () => void = () => undefined;
   pendingWrite = new Promise<void>(resolve => {
@@ -199,6 +208,9 @@ async function persist(): Promise<void> {
   });
   await previous;
   try {
+    if (generation !== writeGeneration) {
+      return;
+    }
     // Snapshot when this queued write runs, so it includes every mutation
     // queued before it and an earlier write cannot restore a retired one.
     const sessions = Object.fromEntries(identities);
@@ -214,7 +226,8 @@ async function persist(): Promise<void> {
 
 /** Persist the map once this process has read it; a failed read leaves memory authoritative. */
 async function persistWhenHydrated(): Promise<void> {
-  if (await ensureHydrated()) {
+  const generation = writeGeneration;
+  if ((await ensureHydrated()) && generation === writeGeneration) {
     await persist();
   }
 }
@@ -258,9 +271,10 @@ export async function rememberScopeTokenIdentity(
   account: SessionTokenAccount,
   token: string
 ): Promise<void> {
+  const generation = writeGeneration;
   const previous = scopeIdentities.get(account.userId) ?? [];
   scopeIdentities.set(account.userId, mergeTokens(previous, [token]));
-  if (await ensureHydrated()) {
+  if ((await ensureHydrated()) && generation === writeGeneration) {
     await persist();
   }
 }
@@ -269,7 +283,11 @@ export async function rememberScopeTokenIdentity(
 export async function readScopeTokenIdentitiesForAccount(
   account: SessionTokenAccount
 ): Promise<readonly string[]> {
+  const generation = writeGeneration;
   await ensureHydrated();
+  if (generation !== writeGeneration) {
+    return [];
+  }
   return scopeIdentities.get(account.userId) ?? [];
 }
 
@@ -278,7 +296,11 @@ export async function retireScopeTokenIdentities(
   account: SessionTokenAccount,
   failed: ReadonlySet<string>
 ): Promise<void> {
+  const generation = writeGeneration;
   const hydrated = await ensureHydrated();
+  if (generation !== writeGeneration) {
+    return;
+  }
   const tokens = scopeIdentities.get(account.userId);
   if (tokens === undefined) {
     return;
@@ -303,7 +325,11 @@ export async function readSessionTokenIdentity(
   sessionId: string,
   scope: SessionTokenScope | null
 ): Promise<{ readonly version: number; readonly tokens: readonly string[] } | null> {
+  const generation = writeGeneration;
   await ensureHydrated();
+  if (generation !== writeGeneration) {
+    return null;
+  }
   const identity = identities.get(sessionId);
   if (identity === undefined || (scope !== null && !belongsTo(identity, scope))) {
     return null;
@@ -328,7 +354,11 @@ export async function readSessionTokenIdentitiesForScope(account: SessionTokenAc
     readonly tokens: readonly string[];
   }[]
 > {
+  const generation = writeGeneration;
   await ensureHydrated();
+  if (generation !== writeGeneration) {
+    return [];
+  }
   const records: { sessionId: string; version: number; tokens: readonly string[] }[] = [];
   for (const [sessionId, identity] of identities) {
     if (identity.userId === account.userId) {
@@ -350,9 +380,10 @@ export function forgetSessionTokenIdentity(sessionId: string, version?: number):
   if (version !== undefined && current !== undefined && current.version !== version) {
     return;
   }
+  const generation = writeGeneration;
   identities.delete(sessionId);
   void (async () => {
-    if (!(await ensureHydrated())) {
+    if (!(await ensureHydrated()) || generation !== writeGeneration) {
       return;
     }
     // Hydration may have merged a newer record back in: retire only the version
@@ -375,7 +406,8 @@ export async function retireSessionTokenIdentities(
   account: SessionTokenAccount,
   failed: ReadonlySet<string>
 ): Promise<void> {
-  if (!(await ensureHydrated())) {
+  const generation = writeGeneration;
+  if (!(await ensureHydrated()) || generation !== writeGeneration) {
     return;
   }
   let changed = false;
@@ -411,4 +443,7 @@ export function _resetSessionTokenIdentityForTests(): void {
   scopeIdentities.clear();
   hydration = null;
   lastIssuedVersion = 0;
+  writeGeneration += 1;
+  pendingWrite = Promise.resolve();
+  _resetGatedValueQueueForTests(SESSION_TOKEN_IDENTITY_KEY);
 }

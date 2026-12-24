@@ -287,6 +287,55 @@ describe('session token identities', () => {
     expect(await readScopeTokenIdentitiesForAccount(account)).toEqual([]);
   });
 
+  it('starts the next process without waiting on a write left pending by the previous one', async () => {
+    const oldWriteStarted = Promise.withResolvers<undefined>();
+    const releaseOldWrite = Promise.withResolvers<undefined>();
+    const oldValues = new Map<string, string>([
+      [WIDGET_STORE_CLASS_MARKER.key, WIDGET_STORE_CLASS_MARKER.value],
+    ]);
+    _setSessionTokenIdentityStoreForTests({
+      getItemAsync: (key: string) => Promise.resolve(oldValues.get(key) ?? null),
+      setItemAsync: async (key: string, value: string) => {
+        oldWriteStarted.resolve(undefined);
+        await releaseOldWrite.promise;
+        oldValues.set(key, value);
+      },
+    });
+    rememberSessionTokenIdentity('session-old', CTX, 'old-token');
+    await oldWriteStarted.promise;
+    rememberSessionTokenIdentity('session-queued', CTX, 'queued-token');
+
+    const nextValues = new Map<string, string>([
+      [WIDGET_STORE_CLASS_MARKER.key, WIDGET_STORE_CLASS_MARKER.value],
+    ]);
+    let nextWriteCount = 0;
+    _resetSessionTokenIdentityForTests();
+    _setSessionTokenIdentityStoreForTests({
+      getItemAsync: (key: string) => Promise.resolve(nextValues.get(key) ?? null),
+      setItemAsync: async (key: string, value: string) => {
+        nextWriteCount += 1;
+        nextValues.set(key, value);
+        await Promise.resolve();
+      },
+    });
+
+    const nextWrite = rememberScopeTokenIdentity({ userId: 'user-1' }, 'next-token');
+    await new Promise<void>(resolve => {
+      setTimeout(resolve, 0);
+    });
+    expect(nextValues.get(SESSION_TOKEN_IDENTITY_KEY) ?? '').toContain('next-token');
+
+    releaseOldWrite.resolve(undefined);
+    await nextWrite;
+    await oldWriteStarted.promise;
+    await new Promise<void>(resolve => {
+      setTimeout(resolve, 0);
+    });
+    expect(nextWriteCount).toBe(1);
+    expect(nextValues.get(SESSION_TOKEN_IDENTITY_KEY) ?? '').not.toContain('queued-token');
+    expect(nextValues.get(SESSION_TOKEN_IDENTITY_KEY) ?? '').not.toContain('old-token');
+  });
+
   it('reads a version 1 record without a scopes field cleanly', async () => {
     stored.set(
       SESSION_TOKEN_IDENTITY_KEY,

@@ -504,11 +504,10 @@ describe('recomputeOrganizationBalances', () => {
         dryRun: true,
       });
       expect(result.success).toBe(true);
+      expect(findFirst).not.toHaveBeenCalled();
     } finally {
       findFirst.mockRestore();
     }
-
-    expect(findFirst).not.toHaveBeenCalled();
   });
 });
 

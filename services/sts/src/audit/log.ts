@@ -330,15 +330,13 @@ export class AuditLog {
   async appendBundleDelivery(
     stream: string,
     event: AuditEvent,
-    kv?: DurableObjectStorage['kv'],
     options?: {
       /** `bundleDeliveredKeyValuesJson(...)`, cached by the caller beside its bundle. */
       precomputedKeyValuesJson?: string;
       onCommit?: (seq: number, now: number) => void;
     }
   ): Promise<number> {
-    const store = kv ?? this.storage.kv;
-    const isDefaultKv = store === this.storage.kv;
+    const kv = this.storage.kv;
     let finalCheckpoint: number | undefined;
     let finalHasLiveSuffix: boolean | undefined;
     let insertedSeq = 0;
@@ -351,15 +349,12 @@ export class AuditLog {
         bundleDeliveredKeyValuesJson(projectBundleDeliveredKeys(event));
       insertedSeq = this.storage.transactionSync(() => {
         const now = Date.now();
-        const checkpoint =
-          isDefaultKv && this.#checkpoint !== undefined
-            ? this.#checkpoint
-            : (store.get<number>(BUNDLE_DELIVERED_KEY_CHECKPOINT) ?? 0);
-        if (isDefaultKv) this.#checkpoint = checkpoint;
+        const checkpoint = this.#checkpoint ?? kv.get<number>(BUNDLE_DELIVERED_KEY_CHECKPOINT) ?? 0;
+        this.#checkpoint = checkpoint;
         const inserted = insertAuditEvent(this.storage, eventJson, now);
         this.insertDeliveredKeysJson(inserted, valuesJson);
         finalCheckpoint = checkpoint;
-        finalHasLiveSuffix = isDefaultKv ? this.#hasLiveSuffix : undefined;
+        finalHasLiveSuffix = this.#hasLiveSuffix;
         // `seq` is autoincrement, so `checkpoint === inserted - 1` proves no unindexed row
         // exists below `inserted` without an extra SQL read on the steady-state hot path.
         let contiguous = checkpoint === inserted - 1;
@@ -375,18 +370,18 @@ export class AuditLog {
           contiguous = checkpoint === previousSeq;
         }
         if (contiguous) {
-          store.put(BUNDLE_DELIVERED_KEY_CHECKPOINT, inserted);
+          kv.put(BUNDLE_DELIVERED_KEY_CHECKPOINT, inserted);
           finalCheckpoint = inserted;
-          if (!(isDefaultKv && this.#hasLiveSuffix === false)) {
-            store.delete(BUNDLE_DELIVERED_KEY_LIVE_SUFFIX);
+          if (this.#hasLiveSuffix !== false) {
+            kv.delete(BUNDLE_DELIVERED_KEY_LIVE_SUFFIX);
           }
           finalHasLiveSuffix = false;
         } else {
-          const suffix = readLiveIndexedSuffix(store);
+          const suffix = readLiveIndexedSuffix(kv);
           if (suffix !== undefined && (suffix.end === inserted - 1 || suffix.end === previousSeq)) {
-            store.put(BUNDLE_DELIVERED_KEY_LIVE_SUFFIX, { start: suffix.start, end: inserted });
+            kv.put(BUNDLE_DELIVERED_KEY_LIVE_SUFFIX, { start: suffix.start, end: inserted });
           } else {
-            store.put(BUNDLE_DELIVERED_KEY_LIVE_SUFFIX, {
+            kv.put(BUNDLE_DELIVERED_KEY_LIVE_SUFFIX, {
               start: inserted,
               end: inserted,
             });
@@ -402,10 +397,8 @@ export class AuditLog {
     }
     this.#latestSeq = insertedSeq;
     this.#markValidated(insertedSeq);
-    if (isDefaultKv) {
-      if (finalCheckpoint !== undefined) this.#checkpoint = finalCheckpoint;
-      if (finalHasLiveSuffix !== undefined) this.#hasLiveSuffix = finalHasLiveSuffix;
-    }
+    if (finalCheckpoint !== undefined) this.#checkpoint = finalCheckpoint;
+    if (finalHasLiveSuffix !== undefined) this.#hasLiveSuffix = finalHasLiveSuffix;
     return insertedSeq;
   }
 
@@ -418,7 +411,6 @@ export class AuditLog {
    * `deliveryTailIndexed` keeps falling back to the capped scan (fail closed).
    */
   backfillDeliveredKeys(
-    kv: DurableObjectStorage['kv'],
     maxRows = 500,
     maxKeys = Number.POSITIVE_INFINITY
   ): { done: boolean; checkpoint: number; indexedKeys: number } {
@@ -428,14 +420,11 @@ export class AuditLog {
     if (maxKeys !== Number.POSITIVE_INFINITY && (!Number.isInteger(maxKeys) || maxKeys < 1)) {
       throw new RangeError('backfillDeliveredKeys maxKeys must be a positive integer');
     }
-    const isDefaultKv = kv === this.storage.kv;
+    const kv = this.storage.kv;
     let result: { done: boolean; checkpoint: number; indexedKeys: number };
     try {
       result = this.storage.transactionSync(() => {
-        const rawCheckpoint =
-          isDefaultKv && this.#checkpoint !== undefined
-            ? this.#checkpoint
-            : kv.get<number>(BUNDLE_DELIVERED_KEY_CHECKPOINT);
+        const rawCheckpoint = this.#checkpoint ?? kv.get<number>(BUNDLE_DELIVERED_KEY_CHECKPOINT);
         let checkpoint = rawCheckpoint ?? 0;
         let suffix = readLiveIndexedSuffix(kv);
         if (suffix !== undefined && suffix.start <= checkpoint) {
@@ -509,10 +498,8 @@ export class AuditLog {
       this.#invalidateCaches();
       throw error;
     }
-    if (isDefaultKv) {
-      this.#checkpoint = result.checkpoint;
-      this.#hasLiveSuffix = readLiveIndexedSuffix(kv) !== undefined;
-    }
+    this.#checkpoint = result.checkpoint;
+    this.#hasLiveSuffix = readLiveIndexedSuffix(kv) !== undefined;
     return result;
   }
 
@@ -745,12 +732,8 @@ export class AuditLog {
    * a retained row inside the claimed range that the match condition skipped (past the
    * watermark edge by age, `seq <= watermark AND created_at <= sinceMs`) is a hole.
    */
-  deliveryTailIndexed(
-    kv: DurableObjectStorage['kv'],
-    key: string,
-    sinceMs: number,
-    ownFolderOnly = false
-  ): DeliveryTail {
+  deliveryTailIndexed(key: string, sinceMs: number, ownFolderOnly = false): DeliveryTail {
+    const kv = this.storage.kv;
     const watermark = this.watermark();
     const newest = this.db
       .select({ seq: auditEvent.seq })

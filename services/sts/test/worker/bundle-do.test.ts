@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { bundleDeliveredEvent } from '../../src/audit/events';
 import {
   AuditLog,
+  BUNDLE_DELIVERED_KEY_CHECKPOINT,
   STALE_ALARM_GRACE_MS,
   bundleDeliveredKeyValuesJson,
   projectBundleDeliveredKeys,
@@ -3171,10 +3172,10 @@ describe('bundle delivered key index (B2-M01)', () => {
         .exec<{ key: string; atom: number }>('SELECT key, atom FROM json_each(?)', emptyJson)
         .toArray();
       const log = new AuditLog(state.storage, env.AUDIT_QUEUE);
-      await log.appendBundleDelivery('sts:staging:bundle:o11y', event, state.storage.kv, {
+      await log.appendBundleDelivery('sts:staging:bundle:o11y', event, {
         precomputedKeyValuesJson: valuesJson,
       });
-      await log.appendBundleDelivery('sts:staging:bundle:o11y', event, state.storage.kv, {
+      await log.appendBundleDelivery('sts:staging:bundle:o11y', event, {
         precomputedKeyValuesJson: valuesJson,
       });
       return { projected, expanded, emptyJson, emptyExpanded, attributes: event.data.attributes };
@@ -3340,8 +3341,8 @@ describe('bundle delivered key index (B2-M01)', () => {
         return cursor;
       }) as typeof state.storage.sql.exec);
       try {
-        const all = log.deliveryTailIndexed(state.storage.kv, 'HISTORY_KEY', cutoff);
-        const own = log.deliveryTailIndexed(state.storage.kv, 'HISTORY_KEY', cutoff, true);
+        const all = log.deliveryTailIndexed('HISTORY_KEY', cutoff);
+        const own = log.deliveryTailIndexed('HISTORY_KEY', cutoff, true);
         return {
           all,
           own,
@@ -3369,6 +3370,35 @@ describe('bundle delivered key index (B2-M01)', () => {
     for (const rowsRead of results.countCursors) {
       expect(rowsRead).toBeLessThan(50);
     }
+  });
+
+  it('persists the delivered-key checkpoint and serves the indexed tail from the log storage', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    const results = await runInDurableObject(stub, async (_instance, state) => {
+      const log = new AuditLog(state.storage, env.AUDIT_QUEUE);
+      const event = bundleDeliveredEvent({
+        environment: config.environment,
+        workload: 'o11y',
+        etag: 'storage-etag',
+        stale: false,
+        secrets: [{ name: 'STORAGE_KEY', version: 1, source: 'own' }],
+        missing: [],
+        run: null,
+      });
+      const seq = await log.appendBundleDelivery('sts:staging:bundle:o11y', event);
+      return {
+        seq,
+        storedCheckpoint: state.storage.kv.get<number>(BUNDLE_DELIVERED_KEY_CHECKPOINT),
+        tail: log.deliveryTailIndexed('STORAGE_KEY', Date.now() - 60_000),
+      };
+    });
+    expect(results.seq).toBe(1);
+    expect(results.storedCheckpoint).toBe(1);
+    expect(results.tail).toMatchObject({
+      deliveriesNamingKey: 1,
+      scannedAll: true,
+      producerHighSeq: 1,
+    });
   });
 
   it('adds the created_at index and bounds delivery-tail and lastEventAt reads over retained history', async () => {
@@ -3400,19 +3430,17 @@ describe('bundle delivered key index (B2-M01)', () => {
     });
     const results = await runInDurableObject(stub, (_instance, state) => {
       const log = new AuditLog(state.storage, env.AUDIT_QUEUE);
-      expect(log.backfillDeliveredKeys(state.storage.kv, 2_000, 10_000).done).toBe(true);
+      expect(log.backfillDeliveredKeys(2_000, 10_000).done).toBe(true);
       const indexNames = state.storage.sql
         .exec<{ name: string }>(
           "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'audit_event_created_at'"
         )
         .toArray();
-      const indexed = measureReads(state, () =>
-        log.deliveryTailIndexed(state.storage.kv, 'TAIL_KEY', cutoff)
-      );
+      const indexed = measureReads(state, () => log.deliveryTailIndexed('TAIL_KEY', cutoff));
       const fallback = measureReads(state, () => log.deliveryTail('TAIL_KEY', cutoff));
       const lastEvent = measureReads(state, () => log.lastEventAt());
       const emptyIndexed = measureReads(state, () =>
-        log.deliveryTailIndexed(state.storage.kv, 'TAIL_KEY', cutoff + 100)
+        log.deliveryTailIndexed('TAIL_KEY', cutoff + 100)
       );
       const emptyFallback = measureReads(state, () => log.deliveryTail('TAIL_KEY', cutoff + 100));
       const emptyLastEvent = measureReads(state, () => log.lastEventAt());
@@ -3492,14 +3520,12 @@ describe('bundle delivered key index (B2-M01)', () => {
     });
     const results = await runInDurableObject(stub, (_instance, state) => {
       const log = new AuditLog(state.storage, env.AUDIT_QUEUE);
-      expect(log.backfillDeliveredKeys(state.storage.kv, 1_000, 10_000).done).toBe(true);
-      const holeIndexed = measureReads(state, () =>
-        log.deliveryTailIndexed(state.storage.kv, 'TAIL_KEY', cutoff)
-      );
+      expect(log.backfillDeliveredKeys(1_000, 10_000).done).toBe(true);
+      const holeIndexed = measureReads(state, () => log.deliveryTailIndexed('TAIL_KEY', cutoff));
       const holeFallback = measureReads(state, () => log.deliveryTail('TAIL_KEY', cutoff));
       state.storage.sql.exec('UPDATE audit_watermark SET relayed_seq = 798 WHERE id = 1');
       const unrelayedIndexed = measureReads(state, () =>
-        log.deliveryTailIndexed(state.storage.kv, 'TAIL_KEY', cutoff + 100)
+        log.deliveryTailIndexed('TAIL_KEY', cutoff + 100)
       );
       const unrelayedFallback = measureReads(state, () =>
         log.deliveryTail('TAIL_KEY', cutoff + 100)
@@ -3891,10 +3917,10 @@ describe('bundle delivered key index (B2-M01)', () => {
         run: null,
       });
       for (let i = 0; i < 255; i += 1) {
-        await log.appendBundleDelivery('sts:staging:bundle:o11y', populated, state.storage.kv);
+        await log.appendBundleDelivery('sts:staging:bundle:o11y', populated);
       }
       for (let i = 0; i < 250; i += 1) {
-        await log.appendBundleDelivery('sts:staging:bundle:o11y', empty, state.storage.kv);
+        await log.appendBundleDelivery('sts:staging:bundle:o11y', empty);
       }
       // Verify directly via SQLite's cursor.rowsRead that backfillDeliveredKeys scans only the
       // 1 legacy row (seq 1) rather than walking the 505 live-indexed suffix rows.
@@ -3911,7 +3937,7 @@ describe('bundle delivered key index (B2-M01)', () => {
         return cursor;
       }) as typeof state.storage.sql.exec);
       try {
-        const res = log.backfillDeliveredKeys(state.storage.kv, 500, 1_000);
+        const res = log.backfillDeliveredKeys(500, 1_000);
         expect(res).toEqual({ done: true, checkpoint: 506, indexedKeys: 20 });
         expect(scanCursors).toHaveLength(1);
         // 1 legacy row + 1 B-tree range-termination probe at seq 2 (never walking the 505 live rows).
@@ -3945,7 +3971,7 @@ describe('bundle delivered key index (B2-M01)', () => {
         run: null,
       });
       for (let i = 0; i < 10; i += 1) {
-        await log.appendBundleDelivery('sts:staging:bundle:o11y', event, state.storage.kv);
+        await log.appendBundleDelivery('sts:staging:bundle:o11y', event);
       }
     });
     // Seq 12: simulated rollback writer inserts an unindexed row past suffix.end (11).

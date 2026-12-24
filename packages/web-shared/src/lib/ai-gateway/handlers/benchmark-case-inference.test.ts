@@ -5,6 +5,7 @@ import './benchmark-case-inference-test-env';
 
 import { rawClientIp } from '@kilocode/web-shared/lib/bouncer/inference';
 import { rebuildBenchmarkProxyRequest } from './benchmark-case-inference';
+import { LLM_PROXY_API_PATHS, parseLlmProxyPath } from './llm-proxy-request';
 
 /**
  * The rebuilt-request boundary of the benchmark gateway handler.
@@ -89,6 +90,20 @@ describe('benchmark gateway rebuilt proxy request', () => {
     expect(rebuildBenchmarkProxyRequest('messages', CASE_BODY, null).url).toBe(
       'https://ai-gateway.internal/api/v1/messages'
     );
+  });
+
+  it('parses each rebuilt proxy path back to its matching inference API', () => {
+    const cases = [
+      ['chat/completions', 'chat_completions'],
+      ['responses', 'responses'],
+      ['messages', 'messages'],
+    ] as const;
+
+    for (const [api, kind] of cases) {
+      const rebuilt = rebuildBenchmarkProxyRequest(api, CASE_BODY, null);
+      expect(new URL(rebuilt.url).pathname).toBe(LLM_PROXY_API_PATHS[kind]);
+      expect(parseLlmProxyPath(new URL(rebuilt.url))).toEqual({ kind });
+    }
   });
 
   it('carries the caller body through unchanged', async () => {

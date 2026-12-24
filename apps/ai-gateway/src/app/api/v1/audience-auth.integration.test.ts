@@ -348,6 +348,7 @@ describe('gateway models audience authentication', () => {
             host,
             'x-forwarded-host': host,
             'x-forwarded-for': '203.0.113.7',
+            'x-vercel-forwarded-for': '203.0.113.7',
             ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
           });
           // The URL and both host signals name the canonical endpoint, as a request that arrived

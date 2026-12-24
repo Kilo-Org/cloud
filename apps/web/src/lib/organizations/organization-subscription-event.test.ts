@@ -208,6 +208,35 @@ describe('handleSubscriptionEvent', () => {
     expect(purchases[0].subscription_status).toBe('active');
   });
 
+  test('changes the plan only once the subscription is active', async () => {
+    const planNow = async () => {
+      const [row] = await db
+        .select({ plan: organizations.plan })
+        .from(organizations)
+        .where(eq(organizations.id, testOrganization.id));
+      return row?.plan;
+    };
+    await db
+      .update(organizations)
+      .set({ plan: 'teams' })
+      .where(eq(organizations.id, testOrganization.id));
+    const metadata = { ...mockSubscription.metadata, planType: 'enterprise' };
+
+    for (const status of ['incomplete', 'past_due'] as const) {
+      await handleSubscriptionEvent(
+        { ...mockSubscription, metadata, status },
+        `test-plan-${status}-${testOrganization.id}`
+      );
+      expect(await planNow()).toBe('teams');
+    }
+
+    await handleSubscriptionEvent(
+      { ...mockSubscription, metadata },
+      `test-plan-active-${testOrganization.id}`
+    );
+    expect(await planNow()).toBe('enterprise');
+  });
+
   test('should always add user as owner regardless of event type', async () => {
     const newUser = await insertTestUser();
     const newOrganization = await createOrganization('New Organization');

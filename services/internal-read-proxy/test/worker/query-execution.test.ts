@@ -1,7 +1,12 @@
 import { Buffer } from 'node:buffer';
 import { internalReadProxyAuditSource, type AuditEvent } from '@kilocode/sts-contracts';
+import pg from 'pg';
 import { describe, expect, it, vi } from 'vitest';
-import { serializeCell } from '../../src/db/query';
+import {
+  executeReadOnlyQuery,
+  executeReadOnlyQueryEncoded,
+  serializeCell,
+} from '../../src/db/query';
 import type { ProxyConfig } from '../../src/env';
 import { buildQueryAuditEvent, runAdmittedQuery } from '../../src/query-execution';
 import { encodeRouteOutput } from '../../src/routes';
@@ -186,6 +191,37 @@ describe('runAdmittedQuery outcome audit', () => {
     expect(await response.json()).toEqual({ status: 'unauthorized' });
   });
 
+  it.each([200, 403])('answers %i by the authority re-check after execution', async status => {
+    const order: string[] = [];
+    const response = await runAdmittedQuery({
+      config,
+      service: 'sentry',
+      operation: 'release.get',
+      actor: { kind: 'user', id: 'admin-audit-test' },
+      auditTokenId: TOKEN_ID,
+      lease: { expiresAtMs: Date.now() + 45_000, admittedRecorded: true },
+      dispatch: {
+        kind: 'ready',
+        executor: async () => {
+          order.push('execute');
+          return encodeRouteOutput(payload);
+        },
+        requestAttributes: REQUEST_ATTRIBUTES,
+      },
+      recordAudit: async () => undefined,
+      releaseLease: async () => ({ outcomeRecorded: true, live: true }),
+      reverifyAuthority: async () => {
+        order.push('reverify');
+        return status === 200
+          ? { ok: true }
+          : { ok: false, refuse: async () => Response.json({ status: 'forbidden' }, { status }) };
+      },
+    });
+    expect(order).toEqual(['execute', 'reverify']);
+    expect(response.status).toBe(status);
+    expect(await response.json()).toEqual(status === 200 ? payload : { status: 'forbidden' });
+  });
+
   it('refuses output when liveness is uncertain on the fallback audit path', async () => {
     const executor = vi.fn(async () => encodeRouteOutput(payload));
     let calls = 0;
@@ -232,5 +268,213 @@ describe('runAdmittedQuery outcome audit', () => {
     });
     expect(harness.releaseLease).toHaveBeenCalledTimes(2);
     expect(harness.releaseLease.mock.calls[1]?.[0]).toBeNull();
+  });
+});
+
+type FakeField = { name: string; dataTypeID: number };
+type FakeRowSpec = { values: unknown[]; hasMore?: boolean };
+
+async function withFakePg<T>(
+  userFields: FakeField[],
+  rowSpecs: FakeRowSpec[],
+  run: () => Promise<T>
+): Promise<T> {
+  const origClient = pg.Client;
+  const allFields = [
+    ...userFields,
+    { name: '_irp_rn', dataTypeID: 23 },
+    { name: '_irp_ln', dataTypeID: 23 },
+    { name: '_irp_cm', dataTypeID: 20 },
+    { name: '_irp_mr', dataTypeID: 16 },
+  ];
+  class FakeClient {
+    on() {
+      return this;
+    }
+    async connect() {
+      return undefined;
+    }
+    async end() {
+      return undefined;
+    }
+    query(...args: unknown[]) {
+      const query = args[0];
+      if (query instanceof pg.Query) {
+        for (let idx = 0; idx < rowSpecs.length; idx += 1) {
+          const spec = rowSpecs[idx];
+          query.emit('row', [...spec.values, idx + 1, 0, 0, spec.hasMore ?? false], {
+            fields: allFields,
+          });
+        }
+        query.emit('end', { fields: allFields });
+      }
+      return Promise.resolve({ rows: [], fields: [] });
+    }
+  }
+  pg.Client = FakeClient as unknown as typeof pg.Client;
+  try {
+    return await run();
+  } finally {
+    pg.Client = origClient;
+  }
+}
+
+describe('executeReadOnlyQueryEncoded byte-identical streaming assembly', () => {
+  const fields: FakeField[] = [
+    { name: 'id', dataTypeID: 23 },
+    { name: 'txt', dataTypeID: 25 },
+  ];
+  const input = { sql: 'SELECT id, txt FROM t' };
+  const preNormalized = { ok: true as const, sql: 'SELECT id, txt FROM t' };
+
+  const cases: Array<{ name: string; rows: FakeRowSpec[] }> = [
+    { name: '0-row', rows: [] },
+    { name: '1-row', rows: [{ values: [1, 'hello'] }] },
+    {
+      name: 'multi-row with multi-byte UTF-8 and escaped strings',
+      rows: [
+        { values: [1, 'é 🚀'] },
+        { values: [2, 'quote " backslash \\ newline \n tab \t ctrl \u0001'] },
+        { values: [3, 'plain'] },
+      ],
+    },
+    {
+      name: 'truncated multi-row',
+      rows: [
+        { values: [1, 'first'] },
+        { values: [2, 'second'] },
+        { values: [3, 'lookahead'], hasMore: true },
+      ],
+    },
+    {
+      name: 'cap-truncated multi-row',
+      rows: [
+        { values: [1, 'a'.repeat(600_000)] },
+        { values: [2, 'b'.repeat(600_000)] },
+        { values: [3, 'c'.repeat(600_000)] },
+        { values: [4, 'd'.repeat(600_000)] },
+      ],
+    },
+  ];
+
+  for (const testCase of cases) {
+    it(`matches non-encoded output and cap decisions for ${testCase.name}`, async () => {
+      vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
+      try {
+        const plain = await withFakePg(fields, testCase.rows, () =>
+          executeReadOnlyQuery('postgres://u:p@localhost/db', input, { preNormalized })
+        );
+        const encoded = await withFakePg(fields, testCase.rows, () =>
+          executeReadOnlyQueryEncoded('postgres://u:p@localhost/db', input, { preNormalized })
+        );
+        expect(encoded.result.status).toBe('ok');
+        expect(plain.status).toBe('ok');
+        if (encoded.result.status !== 'ok' || plain.status !== 'ok') return;
+        expect(encoded.preEncodedBody).toBeDefined();
+        expect(encoded.result.rows).toEqual([]);
+        expect(encoded.result.rowCount).toBe(plain.rowCount);
+        expect(encoded.result.truncated).toBe(plain.truncated);
+        expect(encoded.result.columns).toEqual(plain.columns);
+        expect(encoded.result.durationMs).toBe(plain.durationMs);
+        const expected = JSON.stringify({ ...plain, durationMs: encoded.result.durationMs });
+        expect(new TextDecoder().decode(encoded.preEncodedBody)).toBe(expected);
+        expect(encoded.preEncodedBody).toEqual(new TextEncoder().encode(expected));
+      } finally {
+        vi.restoreAllMocks();
+      }
+    });
+  }
+
+  it('returns response_too_large identically for an oversized first row', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
+    try {
+      const oversizedRows: FakeRowSpec[] = [{ values: [1, 'x'.repeat(2_100_000)] }];
+      const plain = await withFakePg(fields, oversizedRows, () =>
+        executeReadOnlyQuery('postgres://u:p@localhost/db', input, { preNormalized })
+      );
+      const encoded = await withFakePg(fields, oversizedRows, () =>
+        executeReadOnlyQueryEncoded('postgres://u:p@localhost/db', input, { preNormalized })
+      );
+      expect(plain).toEqual({ status: 'response_too_large' });
+      expect(encoded.result).toEqual({ status: 'response_too_large' });
+      expect(encoded.preEncodedBody).toBeUndefined();
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('UTF-8 encodes every column and row fragment once without rescanning strings', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
+    const scanMarker = '__KWF_UTF8_SCAN__';
+    const scanFields: FakeField[] = [
+      { name: 'id', dataTypeID: 23 },
+      { name: `txt_${scanMarker}`, dataTypeID: 25 },
+    ];
+    const rowCount = 40;
+    const rows: FakeRowSpec[] = Array.from({ length: rowCount }, (_, idx) => ({
+      values: [idx, `${scanMarker} é🚀 "${'x'.repeat(1000)}"\n`],
+    }));
+    const origEncode = TextEncoder.prototype.encode;
+    const origCharCodeAt = String.prototype.charCodeAt;
+    let encodeCalls = 0;
+    let maxEncodeInputLength = 0;
+    let charCodeAtCalls = 0;
+    TextEncoder.prototype.encode = function countedEncode(this: TextEncoder, value?: string) {
+      encodeCalls += 1;
+      maxEncodeInputLength = Math.max(maxEncodeInputLength, value?.length ?? 0);
+      return origEncode.call(this, value);
+    } as typeof TextEncoder.prototype.encode;
+    String.prototype.charCodeAt = function countedCharCodeAt(this: string, index: number) {
+      if (this.includes(scanMarker)) {
+        charCodeAtCalls += 1;
+      }
+      return origCharCodeAt.call(this, index);
+    } as typeof String.prototype.charCodeAt;
+    let encoded: Awaited<ReturnType<typeof executeReadOnlyQueryEncoded>>;
+    try {
+      encoded = await withFakePg(scanFields, rows, () =>
+        executeReadOnlyQueryEncoded('postgres://u:p@localhost/db', input, { preNormalized })
+      );
+    } finally {
+      TextEncoder.prototype.encode = origEncode;
+      String.prototype.charCodeAt = origCharCodeAt;
+      vi.restoreAllMocks();
+    }
+    expect(encoded.result.status).toBe('ok');
+    if (encoded.result.status !== 'ok') return;
+    expect(encoded.result.rowCount).toBe(rowCount);
+    // No utf8ByteLength character scan on the encoded path.
+    expect(charCodeAtCalls).toBe(0);
+    // One encode for columns, one per row, and two numeric metadata chunks; never a full-body
+    // re-encode.
+    expect(encodeCalls).toBe(rowCount + 3);
+    // Largest single encode input is one row (plus escaping), never a joined response body.
+    expect(maxEncodeInputLength).toBeLessThan(5_000);
+  });
+
+  it('does not allocate per-row UTF-8 buffers in non-encoded mode', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
+    const rows: FakeRowSpec[] = [{ values: [1, 'alpha'] }, { values: [2, 'beta'] }];
+    const origEncode = TextEncoder.prototype.encode;
+    let encodeCalls = 0;
+    TextEncoder.prototype.encode = function countedEncode(this: TextEncoder, value?: string) {
+      encodeCalls += 1;
+      return origEncode.call(this, value);
+    } as typeof TextEncoder.prototype.encode;
+    try {
+      const plain = await withFakePg(fields, rows, () =>
+        executeReadOnlyQuery('postgres://u:p@localhost/db', input, { preNormalized })
+      );
+      expect(plain.status).toBe('ok');
+      if (plain.status !== 'ok') return;
+      expect(plain.rows).toEqual([
+        [1, 'alpha'],
+        [2, 'beta'],
+      ]);
+      expect(encodeCalls).toBe(0);
+    } finally {
+      TextEncoder.prototype.encode = origEncode;
+      vi.restoreAllMocks();
+    }
   });
 });

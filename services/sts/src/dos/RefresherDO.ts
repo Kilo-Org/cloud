@@ -58,7 +58,7 @@ import {
   type VersionedWorkloadBundle,
 } from '../types';
 import { doCapabilityRefused, mintDoCapability } from './capability-auth';
-import { ensureSchemaVersion, errorName } from './common';
+import { AlarmRuns, ensureSchemaVersion, errorName } from './common';
 import * as snapshots from './refresher/snapshots';
 import { bundleObjectName, getBundleStub } from './stubs';
 
@@ -550,7 +550,13 @@ export class RefresherDO extends DurableObject<Env> {
     if (stored !== null) await this.#pushAll(stored);
   }
 
-  async alarm(): Promise<void> {
+  readonly #alarmRuns = new AlarmRuns();
+
+  alarm(): Promise<void> {
+    return this.#alarmRuns.run(() => this.#runAlarm());
+  }
+
+  async #runAlarm(): Promise<void> {
     let relayFailed = false;
     try {
       await this.#audit.relay(this.#stream);

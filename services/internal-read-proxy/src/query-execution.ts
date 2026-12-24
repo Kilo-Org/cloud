@@ -90,6 +90,8 @@ type RunAdmittedQueryInput = {
   releaseLease: (
     outcomeEvent: AuditEvent | null
   ) => Promise<{ outcomeRecorded: boolean; live?: boolean }>;
+  /** Re-checks the caller's authority once a successful result is ready to disclose. */
+  reverifyAuthority?: () => Promise<{ ok: true } | { ok: false; refuse: () => Promise<Response> }>;
 };
 
 async function execute(
@@ -175,7 +177,7 @@ export async function runAdmittedQuery(input: RunAdmittedQueryInput): Promise<Re
 
     // The executor keeps only the encoded body and small audit/HTTP fields.
     const output = await execute(dispatch.executor, lease.expiresAtMs);
-    const { auditOk, deliver } = await auditAndRelease(
+    const completion = auditAndRelease(
       buildQueryAuditEvent(
         config,
         output.status === 'ok'
@@ -197,11 +199,19 @@ export async function runAdmittedQuery(input: RunAdmittedQueryInput): Promise<Re
         }
       )
     );
+    const [{ auditOk, deliver }, authority] = await Promise.all([
+      completion,
+      output.status === 'ok' && input.reverifyAuthority !== undefined
+        ? input.reverifyAuthority()
+        : undefined,
+    ]);
     // A token revoked (or generation-fenced) while the query ran loses its output even
     // though the outcome audit is durable.
     if (auditOk && output.status === 'ok' && !deliver) {
       return jsonResponse({ status: 'unauthorized' }, 401);
     }
+    // Access withdrawn while the query ran (or no longer provable) withholds the output too.
+    if (auditOk && authority?.ok === false) return await authority.refuse();
     return auditOk
       ? serviceResponse(output)
       : jsonResponse({ status: 'unavailable', retryAfterSeconds: 10 }, 503, 10);

@@ -249,8 +249,8 @@ import type {
   SecurityFindingAnalysis,
   SecurityFindingNotificationKind as SecurityFindingNotificationKindType,
   SecurityFindingNotificationStatus as SecurityFindingNotificationStatusType,
-  NormalizedOpenRouterResponse,
   OpenRouterModel,
+  StoredModelsByProvider,
   StripeSubscriptionStatus,
   ContributorChampionTier,
 } from './schema-types';
@@ -7583,7 +7583,7 @@ export type ContributorChampionSyncState = typeof contributor_champion_sync_stat
 
 export const modelsByProvider = pgTable('models_by_provider', {
   id: serial().notNull().primaryKey(),
-  data: jsonb('data').$type<NormalizedOpenRouterResponse>().notNull(),
+  data: jsonb('data').$type<StoredModelsByProvider>().notNull(),
 });
 
 export const ai_gateway_config = pgTable(
@@ -14464,6 +14464,12 @@ export type NewDeviceSessionRealtimeCloseRow = typeof device_session_realtime_cl
  * chat-identity cleanup still needs to run. Its deterministic `invitation_id`
  * is derived from `userId` so a retry of the same deletion cannot enqueue a
  * duplicate row.
+ *
+ * `purge_webhook_triggers` durably records the worker Trigger DO storage that
+ * an account erasure deleted from the registry, so a failed worker purge is
+ * retried instead of being lost. Its deterministic `invitation_id` is derived
+ * from `userId`, and the payload carries the trigger IDs captured before the
+ * registry rows were removed.
  */
 export type InviteEmailOutboxPayload = {
   invitationId: string;
@@ -14482,13 +14488,21 @@ export type BotIdentityLinkPurgeOutboxPayload = {
   userId: string;
 };
 
+export type WebhookTriggerErasureOutboxPayload = {
+  userId: string;
+  personalTriggerIds: string[];
+  organizationTriggers: { triggerId: string; organizationId: string }[];
+};
+
 export type ExternalSideEffectOutboxPayload =
   | InviteEmailOutboxPayload
-  | BotIdentityLinkPurgeOutboxPayload;
+  | BotIdentityLinkPurgeOutboxPayload
+  | WebhookTriggerErasureOutboxPayload;
 
 export type ExternalSideEffectOutboxOperation =
   | 'send_org_invite_email'
-  | 'purge_bot_identity_links';
+  | 'purge_bot_identity_links'
+  | 'purge_webhook_triggers';
 
 export const external_side_effect_outbox = pgTable(
   'external_side_effect_outbox',

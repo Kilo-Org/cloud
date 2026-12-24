@@ -88,4 +88,32 @@ describe('GET /api/profile', () => {
     expect(body.organizations?.map(({ id }) => id)).toEqual([organizationA.id, organizationB.id]);
     expect(body.selectedOrganizationId).toBe(organizationA.id);
   });
+
+  it('omits organizations when the signed organization is absent from the list', async () => {
+    authenticate(randomUUID());
+
+    const response = await GET(new NextRequest('https://example.test/api/profile'));
+
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      organizations?: ProfileOrganization[];
+      selectedOrganizationId?: string;
+    };
+    expect(body).not.toHaveProperty('organizations');
+    expect(body).not.toHaveProperty('selectedOrganizationId');
+  });
+
+  it('omits organizations when signed org is absent despite matching header', async () => {
+    authenticate(randomUUID(), organizationB.id);
+
+    const response = await GET(new NextRequest('https://example.test/api/profile'));
+
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      organizations?: ProfileOrganization[];
+      selectedOrganizationId?: string;
+    };
+    expect(body).not.toHaveProperty('organizations');
+    expect(body).not.toHaveProperty('selectedOrganizationId');
+  });
 });

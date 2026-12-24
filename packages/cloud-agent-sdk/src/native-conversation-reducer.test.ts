@@ -83,6 +83,14 @@ function random(seed: number) {
   };
 }
 
+function storedLength(value: unknown): number {
+  if (typeof value === 'string') return value.length;
+  if (typeof value !== 'object' || value === null) return 0;
+  let total = 0;
+  for (const [key, item] of Object.entries(value)) total += key.length + storedLength(item);
+  return total;
+}
+
 function startAnswer(messages: NativeSnapshotMessage[], seq: number) {
   const projection = projectNativeEvent(
     messages,
@@ -100,6 +108,620 @@ function startAnswer(messages: NativeSnapshotMessage[], seq: number) {
   expect(projection.changed).toBeUndefined();
   return projection.messages;
 }
+
+test('stops growing one part at its text limit', () => {
+  let messages = startAnswer([], 1);
+  const delta = 'x'.repeat(1024 * 1024 - 1);
+  for (let seq = 2; seq < 7; seq += 1)
+    messages = applyNativeEvent(
+      messages,
+      frame('session.text.delta', { assistantMessageID: 'msg_answer', ordinal: 0, delta }, seq)
+    );
+  expect(messages[0]?.message.content?.[0]?.text).toHaveLength(2 * 1024 * 1024);
+  expect(messages[0]?.incomplete).toBeUndefined();
+});
+
+test('stops growing streamed tool input at its limit', () => {
+  let messages = startAnswer([], 1);
+  const ids = { assistantMessageID: 'msg_answer', id: 'call_1' };
+  messages = applyNativeEvent(
+    messages,
+    frame('session.tool.input.started', { ...ids, name: 'write' }, 2)
+  );
+  const delta = 'x'.repeat(1024 * 1024);
+  for (let seq = 3; seq < 7; seq += 1)
+    messages = applyNativeEvent(
+      messages,
+      frame('session.tool.input.delta', { ...ids, delta }, seq)
+    );
+  expect(messages[0]?.message.content?.[0]?.state?.input).toHaveLength(2 * 1024 * 1024);
+  messages = applyNativeEvent(
+    messages,
+    frame('session.tool.input.ended', { ...ids, text: 'y'.repeat(3 * 1024 * 1024) }, 7)
+  );
+  expect(messages[0]?.message.content?.[0]?.state?.input).toHaveLength(2 * 1024 * 1024);
+});
+
+test('caps tool-called input and native data at the part limit', () => {
+  const ids = { assistantMessageID: 'msg_answer', id: 'call_1' };
+  const huge = 'x'.repeat(3 * 1024 * 1024);
+  let messages = applyNativeEvent(
+    startAnswer([], 1),
+    frame('session.tool.input.started', { ...ids, name: 'write' }, 2)
+  );
+  messages = applyNativeEvent(
+    messages,
+    frame('session.tool.called', { ...ids, input: { command: huge }, executed: true }, 3)
+  );
+  const called = messages[0]?.message.content?.[0];
+  const input = called?.state?.input as Record<string, unknown> | undefined;
+  const command = typeof input?.['command'] === 'string' ? input['command'] : '';
+  expect(command.length).toBeLessThanOrEqual(2 * 1024 * 1024);
+  expect(command.length).toBeGreaterThan(2 * 1024 * 1024 - 1024);
+
+  messages = applyNativeEvent(
+    startAnswer([], 1),
+    frame('session.tool.input.started', { ...ids, name: 'write' }, 2)
+  );
+  messages = applyNativeEvent(
+    messages,
+    frame(
+      'session.tool.called',
+      { ...ids, input: { command: 'pwd' }, executed: true, native: { call: huge } },
+      3
+    )
+  );
+  const withNative = messages[0]?.message.content?.[0];
+  const native = withNative?.['native'] as Record<string, unknown> | undefined;
+  expect(withNative?.state?.input).toEqual({ command: 'pwd' });
+  const call = typeof native?.['call'] === 'string' ? native['call'] : '';
+  expect(call.length).toBeLessThanOrEqual(2 * 1024 * 1024);
+  expect(call.length).toBeGreaterThan(2 * 1024 * 1024 - 1024);
+});
+
+test('caps ended text and reasoning text and native records at the part limit', () => {
+  const huge = 'x'.repeat(3 * 1024 * 1024);
+  let messages = startAnswer([], 1);
+  messages = applyNativeEvent(
+    messages,
+    frame('session.text.started', { assistantMessageID: 'msg_answer', ordinal: 0 }, 2)
+  );
+  messages = applyNativeEvent(
+    messages,
+    frame('session.text.ended', { assistantMessageID: 'msg_answer', ordinal: 0, text: huge }, 3)
+  );
+  expect(messages[0]?.message.content?.[0]?.text).toHaveLength(2 * 1024 * 1024);
+
+  messages = startAnswer([], 1);
+  messages = applyNativeEvent(
+    messages,
+    frame(
+      'session.reasoning.started',
+      { assistantMessageID: 'msg_answer', ordinal: 0, native: { trace: 'kept' } },
+      2
+    )
+  );
+  messages = applyNativeEvent(
+    messages,
+    frame(
+      'session.reasoning.ended',
+      { assistantMessageID: 'msg_answer', ordinal: 0, text: 'final', native: { huge } },
+      3
+    )
+  );
+  const reasoning = messages[0]?.message.content?.find(part => part.type === 'reasoning');
+  expect(reasoning?.text).toBe('final');
+  const native = reasoning?.['native'] as Record<string, unknown> | undefined;
+  const detail = typeof native?.['huge'] === 'string' ? native['huge'] : '';
+  expect(detail.length).toBeLessThanOrEqual(2 * 1024 * 1024);
+  expect(detail.length).toBeGreaterThan(2 * 1024 * 1024 - 1024);
+});
+
+test('bounds a replay-frontier reasoning ending with a huge native record', () => {
+  const huge = 'x'.repeat(3 * 1024 * 1024);
+  const messages = applyNativeEvent(
+    startAnswer([], 1),
+    frame(
+      'session.reasoning.ended',
+      { assistantMessageID: 'msg_answer', ordinal: 0, text: 'final', native: { huge } },
+      2
+    )
+  );
+  const part = messages[0]?.message.content?.[0];
+  expect(part?.type).toBe('reasoning');
+  expect(part?.text).toBe('final');
+  const native = part?.['native'] as Record<string, unknown> | undefined;
+  const detail = typeof native?.['huge'] === 'string' ? native['huge'] : '';
+  expect(detail.length).toBeLessThanOrEqual(2 * 1024 * 1024);
+  expect(detail.length).toBeGreaterThan(2 * 1024 * 1024 - 1024);
+  expect(storedLength(part)).toBeLessThanOrEqual(2 * 1024 * 1024);
+});
+
+test('bounds a replay-frontier reasoning start with a huge native record', () => {
+  const huge = 'x'.repeat(3 * 1024 * 1024);
+  const messages = applyNativeEvent(
+    startAnswer([], 1),
+    frame(
+      'session.reasoning.started',
+      { assistantMessageID: 'msg_answer', ordinal: 0, native: { huge } },
+      2
+    )
+  );
+  const part = messages[0]?.message.content?.[0];
+  expect(part?.type).toBe('reasoning');
+  const native = part?.['native'] as Record<string, unknown> | undefined;
+  const detail = typeof native?.['huge'] === 'string' ? native['huge'] : '';
+  expect(detail.length).toBeLessThanOrEqual(2 * 1024 * 1024);
+  expect(detail.length).toBeGreaterThan(2 * 1024 * 1024 - 1024);
+  expect(storedLength(part)).toBeLessThanOrEqual(2 * 1024 * 1024);
+});
+
+test('bounds a replay-frontier reasoning delta with a huge native record', () => {
+  const huge = 'x'.repeat(3 * 1024 * 1024);
+  const messages = applyNativeEvent(
+    startAnswer([], 1),
+    frame(
+      'session.reasoning.delta',
+      { assistantMessageID: 'msg_answer', ordinal: 0, delta: 'thinking', native: { huge } },
+      2
+    )
+  );
+  const part = messages[0]?.message.content?.[0];
+  expect(part?.type).toBe('reasoning');
+  expect(part?.text).toBe('thinking');
+  const native = part?.['native'] as Record<string, unknown> | undefined;
+  const detail = typeof native?.['huge'] === 'string' ? native['huge'] : '';
+  expect(detail.length).toBeLessThanOrEqual(2 * 1024 * 1024);
+  expect(detail.length).toBeGreaterThan(2 * 1024 * 1024 - 1024);
+  expect(storedLength(part)).toBeLessThanOrEqual(2 * 1024 * 1024);
+});
+
+test('caps tool progress metadata, terminal tool fields, and content update parts', () => {
+  const huge = 'x'.repeat(3 * 1024 * 1024);
+  const ids = { assistantMessageID: 'msg_answer', id: 'call_1' };
+  const begin = () => {
+    let messages = startAnswer([], 1);
+    messages = applyNativeEvent(
+      messages,
+      frame('session.tool.input.started', { ...ids, name: 'shell' }, 2)
+    );
+    return applyNativeEvent(
+      messages,
+      frame('session.tool.called', { ...ids, input: { command: 'pwd' }, executed: true }, 3)
+    );
+  };
+
+  let messages = begin();
+  messages = applyNativeEvent(
+    messages,
+    frame('session.tool.progress', { ...ids, metadata: { note: huge } }, 4)
+  );
+  let state = messages[0]?.message.content?.[0]?.state;
+  let metadata = state?.metadata as Record<string, unknown> | undefined;
+  let text = typeof metadata?.['note'] === 'string' ? metadata['note'] : '';
+  expect(text.length).toBeLessThanOrEqual(2 * 1024 * 1024);
+  expect(text.length).toBeGreaterThan(2 * 1024 * 1024 - 1024);
+
+  messages = begin();
+  messages = applyNativeEvent(
+    messages,
+    frame(
+      'session.tool.success',
+      { ...ids, executed: true, content: [{ type: 'text', text: huge }] },
+      4
+    )
+  );
+  state = messages[0]?.message.content?.[0]?.state;
+  const content = state?.content as Array<Record<string, unknown>> | undefined;
+  text = typeof content?.[0]?.['text'] === 'string' ? (content[0]?.['text'] as string) : '';
+  expect(text.length).toBeLessThanOrEqual(2 * 1024 * 1024);
+  expect(text.length).toBeGreaterThan(2 * 1024 * 1024 - 1024);
+
+  messages = begin();
+  messages = applyNativeEvent(
+    messages,
+    frame(
+      'session.tool.success',
+      { ...ids, executed: true, content: [], metadata: { note: huge } },
+      4
+    )
+  );
+  state = messages[0]?.message.content?.[0]?.state;
+  metadata = state?.metadata as Record<string, unknown> | undefined;
+  text = typeof metadata?.['note'] === 'string' ? metadata['note'] : '';
+  expect(text.length).toBeLessThanOrEqual(2 * 1024 * 1024);
+  expect(text.length).toBeGreaterThan(2 * 1024 * 1024 - 1024);
+
+  messages = begin();
+  messages = applyNativeEvent(
+    messages,
+    frame(
+      'session.tool.failed',
+      { ...ids, executed: true, error: { type: 'provider', message: huge } },
+      4
+    )
+  );
+  state = messages[0]?.message.content?.[0]?.state;
+  const failure = state?.error as Record<string, unknown> | undefined;
+  expect(failure?.['type']).toBe('provider');
+  text = typeof failure?.['message'] === 'string' ? failure['message'] : '';
+  expect(text.length).toBeLessThanOrEqual(2 * 1024 * 1024);
+  expect(text.length).toBeGreaterThan(2 * 1024 * 1024 - 1024);
+
+  messages = begin();
+  messages = applyNativeEvent(
+    messages,
+    frame(
+      'session.tool.success',
+      { ...ids, executed: true, content: [], native: { call: huge } },
+      4
+    )
+  );
+  const part = messages[0]?.message.content?.[0];
+  const native = part?.['native'] as Record<string, unknown> | undefined;
+  text = typeof native?.['call'] === 'string' ? native['call'] : '';
+  expect(text.length).toBeLessThanOrEqual(2 * 1024 * 1024);
+  expect(text.length).toBeGreaterThan(2 * 1024 * 1024 - 1024);
+
+  const updated = applyNativeEvent(
+    startAnswer([], 1),
+    frame(
+      'session.message.content.updated',
+      {
+        messageID: 'msg_answer',
+        content: [
+          { type: 'text', text: huge },
+          {
+            type: 'tool',
+            id: 'call_1',
+            name: 'shell',
+            time: { created: 1 },
+            state: { status: 'running', input: { command: huge }, metadata: {} },
+          },
+        ],
+      },
+      2
+    )
+  );
+  const parts = updated[0]?.message.content;
+  expect(parts).toHaveLength(2);
+  const partText = parts?.[0]?.text ?? '';
+  expect(partText.length).toBeLessThanOrEqual(2 * 1024 * 1024);
+  expect(partText.length).toBeGreaterThan(2 * 1024 * 1024 - 1024);
+  const input = parts?.[1]?.state?.input as Record<string, unknown> | undefined;
+  const command = typeof input?.['command'] === 'string' ? input['command'] : '';
+  expect(command.length).toBeLessThanOrEqual(2 * 1024 * 1024);
+  expect(command.length).toBeGreaterThan(2 * 1024 * 1024 - 1024);
+});
+
+test('drops an oversized terminal file entry but keeps earlier tool text', () => {
+  const ids = { assistantMessageID: 'msg_answer', id: 'call_1' };
+  let messages = startAnswer([], 1);
+  messages = applyNativeEvent(
+    messages,
+    frame('session.tool.input.started', { ...ids, name: 'read' }, 2)
+  );
+  messages = applyNativeEvent(
+    messages,
+    frame('session.tool.called', { ...ids, input: {}, executed: true }, 3)
+  );
+  const uri = `data:image/png;base64,${'a'.repeat(3_000_000)}`;
+  messages = applyNativeEvent(
+    messages,
+    frame(
+      'session.tool.success',
+      {
+        ...ids,
+        executed: true,
+        content: [
+          { type: 'text', text: 'summary' },
+          { type: 'file', uri, mime: 'image/png' },
+        ],
+      },
+      4
+    )
+  );
+  expect(messages[0]?.message.content?.[0]?.state?.content).toEqual([
+    { type: 'text', text: 'summary' },
+  ]);
+});
+
+test('bounds oversized error and non-record native fields in content update tool parts', () => {
+  const huge = 'x'.repeat(3 * 1024 * 1024);
+  const messages = startAnswer([], 1);
+  const withError = applyNativeEvent(
+    messages,
+    frame(
+      'session.message.content.updated',
+      {
+        messageID: 'msg_answer',
+        content: [
+          {
+            type: 'tool',
+            id: 'call_1',
+            name: 'read',
+            time: { created: 1 },
+            state: {
+              status: 'error',
+              input: {},
+              metadata: { note: huge },
+              content: [{ type: 'text', text: huge }],
+              error: { type: 'provider', message: huge },
+            },
+          },
+        ],
+      },
+      2
+    )
+  );
+  const errored = withError[0]?.message.content?.[0];
+  expect(storedLength(errored)).toBeLessThanOrEqual(2 * 1024 * 1024);
+  const state = errored?.state;
+  const error = state?.error as Record<string, unknown> | undefined;
+  expect(error?.['type']).toBe('provider');
+  const errorMessage = typeof error?.['message'] === 'string' ? error['message'] : '';
+  expect(errorMessage.length).toBeLessThanOrEqual(2 * 1024 * 1024);
+
+  for (const native of [huge, [huge]]) {
+    const updated = applyNativeEvent(
+      messages,
+      frame(
+        'session.message.content.updated',
+        {
+          messageID: 'msg_answer',
+          content: [
+            {
+              type: 'tool',
+              id: 'call_1',
+              name: 'read',
+              time: { created: 1 },
+              native,
+              state: { status: 'completed', input: {} },
+            },
+          ],
+        },
+        3
+      )
+    );
+    const part = updated[0]?.message.content?.[0];
+    expect(storedLength(part)).toBeLessThanOrEqual(2 * 1024 * 1024);
+    expect(part?.['native']).toBeDefined();
+  }
+});
+
+test('keeps later content update parts after an oversized file tool part', () => {
+  const uri = `data:image/png;base64,${'a'.repeat(3_000_000)}`;
+  const updated = applyNativeEvent(
+    startAnswer([], 1),
+    frame(
+      'session.message.content.updated',
+      {
+        messageID: 'msg_answer',
+        content: [
+          {
+            type: 'tool',
+            id: 'call_1',
+            name: 'read',
+            time: { created: 1 },
+            state: {
+              status: 'completed',
+              input: {},
+              content: [{ type: 'file', uri, mime: 'image/png' }],
+            },
+          },
+          { type: 'text', text: 'final answer' },
+        ],
+      },
+      2
+    )
+  );
+  const parts = updated[0]?.message.content;
+  expect(parts?.map(part => part.type)).toEqual(['tool', 'text']);
+  expect(parts?.[0]?.state?.content).toEqual([]);
+  expect(parts?.[1]?.text).toBe('final answer');
+});
+
+test('keeps a bounded terminal tool error when metadata is huge', () => {
+  const huge = 'x'.repeat(3 * 1024 * 1024);
+  const ids = { assistantMessageID: 'msg_answer', id: 'call_1' };
+  let messages = startAnswer([], 1);
+  messages = applyNativeEvent(
+    messages,
+    frame('session.tool.input.started', { ...ids, name: 'read' }, 2)
+  );
+  messages = applyNativeEvent(
+    messages,
+    frame('session.tool.called', { ...ids, input: {}, executed: true }, 3)
+  );
+  messages = applyNativeEvent(
+    messages,
+    frame(
+      'session.tool.failed',
+      {
+        ...ids,
+        executed: true,
+        metadata: { note: huge },
+        error: { type: 'provider', message: 'failed upstream' },
+      },
+      4
+    )
+  );
+  const state = messages[0]?.message.content?.[0]?.state;
+  expect(state?.status).toBe('error');
+  const error = state?.error as Record<string, unknown> | undefined;
+  expect(error?.['type']).toBe('provider');
+  expect(error?.['message']).toBe('failed upstream');
+  expect(storedLength(messages[0]?.message.content?.[0])).toBeLessThanOrEqual(2 * 1024 * 1024);
+});
+
+test('ignores content updates past the part limit and trims the transcript budget', () => {
+  const messages = startAnswer([], 1);
+  const tooMany = Array.from({ length: 4097 }, () => ({ type: 'text' as const, text: 'x' }));
+  const rejected = projectNativeEvent(
+    messages,
+    frame('session.message.content.updated', { messageID: 'msg_answer', content: tooMany }, 2)
+  );
+  expect(rejected.messages).toBe(messages);
+  expect(rejected.changed).toEqual([]);
+
+  const full = tooMany.slice(0, 4096);
+  const accepted = applyNativeEvent(
+    messages,
+    frame('session.message.content.updated', { messageID: 'msg_answer', content: full }, 3)
+  );
+  expect(accepted[0]?.message.content).toHaveLength(4096);
+
+  const large = 'x'.repeat(20 * 1024 * 1024);
+  let held: NativeSnapshotMessage[] = [];
+  for (let seq = 1; seq <= 3; seq += 1)
+    held = applyNativeEvent(held, frame('session.synthetic', { text: large }, seq));
+  const withAnswer = startAnswer(held, 4);
+  const trimmed = projectNativeEvent(
+    withAnswer,
+    frame(
+      'session.message.content.updated',
+      {
+        messageID: 'msg_answer',
+        content: Array.from({ length: 4 }, () => ({
+          type: 'text' as const,
+          text: 'y'.repeat(2 * 1024 * 1024),
+        })),
+      },
+      5
+    )
+  );
+  expect(trimmed.messages.map(item => item.seq)).toEqual([2, 3, 4]);
+  expect(trimmed.messages.at(-1)?.message.content).toHaveLength(4);
+  expect(trimmed.changed).toBeUndefined();
+});
+
+test('trims the oldest messages when deltas grow existing messages past the transcript budget', () => {
+  const answers = [1, 2, 3, 4, 5].map((index): NativeSnapshotMessage => ({
+    seq: index,
+    message: {
+      id: `msg_${index}`,
+      type: 'assistant',
+      time: { created: index },
+      content: [],
+    },
+  }));
+  let messages = answers;
+  const full = 'x'.repeat(2 * 1024 * 1024);
+  const partial = 'y'.repeat(1024 * 1024);
+  let seq = 10;
+  let trimmed = false;
+  for (const answer of answers) {
+    const assistantMessageID = answer.message.id;
+    for (let ordinal = 0; ordinal < 8; ordinal += 1) {
+      const before = messages.length;
+      const projection = projectNativeEvent(
+        messages,
+        frame(
+          'session.text.delta',
+          {
+            assistantMessageID,
+            ordinal,
+            delta: ordinal === 7 ? partial : full,
+          },
+          seq++
+        )
+      );
+      messages = projection.messages;
+      if (messages.length < before) {
+        trimmed = true;
+        expect(projection.changed).toBeUndefined();
+      }
+    }
+  }
+  expect(trimmed).toBe(true);
+  expect(messages.map(item => item.message.id)).toEqual(['msg_2', 'msg_3', 'msg_4', 'msg_5']);
+});
+
+test('trims the oldest messages when shell endings grow retained entries past the budget', () => {
+  const huge = 'x'.repeat(15 * 1024 * 1024);
+  let messages: NativeSnapshotMessage[] = [];
+  for (let index = 1; index <= 5; index += 1)
+    messages = applyNativeEvent(
+      messages,
+      frame(
+        'session.shell.started',
+        { shell: { id: `sh_${index}`, command: 'cat', status: 'running', metadata: {} } },
+        index
+      )
+    );
+  expect(messages).toHaveLength(5);
+  let seq = 10;
+  let trimmed = false;
+  for (let index = 1; index <= 5; index += 1) {
+    const before = messages.length;
+    const projection = projectNativeEvent(
+      messages,
+      frame(
+        'session.shell.ended',
+        {
+          shell: {
+            id: `sh_${index}`,
+            command: 'cat',
+            status: 'exited',
+            exit: 0,
+            metadata: {},
+          },
+          output: { text: huge },
+        },
+        seq++
+      )
+    );
+    messages = projection.messages;
+    if (messages.length < before) trimmed = true;
+  }
+  expect(trimmed).toBe(true);
+  expect(messages.map(item => item.message['shellID'])).toEqual(['sh_2', 'sh_3', 'sh_4', 'sh_5']);
+});
+
+test('drops content parts past the limit without reporting a gap', () => {
+  const started = startAnswer([], 1)[0];
+  if (!started) throw new Error('Expected an answer');
+  const full: NativeSnapshotMessage = {
+    ...started,
+    message: {
+      ...started.message,
+      content: Array.from({ length: 4096 }, () => ({ type: 'text' as const, text: 'x' })),
+    },
+  };
+  const ids = { assistantMessageID: 'msg_answer', id: 'call_1' };
+  for (const event of [
+    frame('session.text.started', { assistantMessageID: 'msg_answer', ordinal: 4096 }, 2),
+    frame('session.tool.input.started', { ...ids, name: 'write' }, 3),
+    frame('session.tool.input.ended', { ...ids, text: '{}' }, 4),
+  ])
+    expect(applyNativeEvent([full], event)).toEqual([full]);
+});
+
+test('stops growing one message at its content limit across parts', () => {
+  let messages = startAnswer([], 1);
+  const delta = 'x'.repeat(2 * 1024 * 1024);
+  for (let ordinal = 0; ordinal < 10; ordinal += 1)
+    messages = applyNativeEvent(
+      messages,
+      frame('session.text.delta', { assistantMessageID: 'msg_answer', ordinal, delta }, ordinal + 2)
+    );
+  const held = (messages[0]?.message.content ?? []).reduce(
+    (total, part) => total + (part.text?.length ?? 0),
+    0
+  );
+  expect(held).toBeLessThanOrEqual(16 * 1024 * 1024);
+  expect(held).toBeGreaterThan(15 * 1024 * 1024);
+});
+
+test('keeps the newest messages when live events exceed the transcript budget', () => {
+  // One shared string: the budget counts it per message.
+  const text = 'x'.repeat(20 * 1024 * 1024);
+  let held: NativeSnapshotMessage[] = [];
+  for (let seq = 1; seq <= 4; seq += 1)
+    held = applyNativeEvent(held, frame('session.synthetic', { text }, seq));
+  const messages = applyNativeEvent(held, frame('session.synthetic', { text: 'newest' }, 9));
+  expect(messages.map(item => item.seq)).toEqual([2, 3, 4, 9]);
+});
 
 test('every delta entry equals the validated reference over a randomized text, reasoning and tool sequence', () => {
   const next = random(20261122);

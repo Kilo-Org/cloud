@@ -1,4 +1,9 @@
-import { BoundedJsonTooLargeError, readBoundedJson, readBoundedRequestBytes } from './bounded-json';
+import {
+  BoundedJsonTooLargeError,
+  readBoundedFormData,
+  readBoundedJson,
+  readBoundedRequestBytes,
+} from './bounded-json';
 
 function requestWithBody(body: string, headers: Record<string, string> = {}): Request {
   return new Request('http://localhost:3000/api/auth/native/otp', {
@@ -104,6 +109,35 @@ describe('readBoundedJson', () => {
     controller.abort();
     await expect(pending).resolves.toBeUndefined();
     expect(cancelled).toBe(true);
+  });
+});
+
+describe('readBoundedFormData', () => {
+  const formRequest = (body: FormData | URLSearchParams | string) =>
+    new Request('http://localhost:3000/form', { method: 'POST', body });
+
+  it('parses multipart files and urlencoded fields inside the bound', async () => {
+    const form = new FormData();
+    form.set('path', 'src/a.ts');
+    form.set('file', new File(['content'], 'a.ts'));
+
+    const multipart = await readBoundedFormData(formRequest(form), 1024);
+    expect(multipart?.get('path')).toBe('src/a.ts');
+    const file = multipart?.get('file');
+    expect(file instanceof File ? await file.text() : null).toBe('content');
+
+    const urlencoded = await readBoundedFormData(
+      formRequest(new URLSearchParams({ state: 'token' })),
+      1024
+    );
+    expect(urlencoded?.get('state')).toBe('token');
+  });
+
+  it('refuses a form past the bound and resolves undefined for a body that is no form', async () => {
+    await expect(
+      readBoundedFormData(formRequest(new URLSearchParams({ state: 'x'.repeat(2048) })), 1024)
+    ).rejects.toBeInstanceOf(BoundedJsonTooLargeError);
+    await expect(readBoundedFormData(formRequest('plain text'), 1024)).resolves.toBeUndefined();
   });
 });
 

@@ -622,13 +622,15 @@ export async function refuseVerifiedLegacyGatewayOrganization(organizationId: st
 
 async function getGatewayLegacyAuth(headers: Headers) {
   const organizationHeader = requestedOrganizationId(headers);
-  const token =
-    organizationHeader === null ? null : extractBearerToken(headers.get('authorization'));
+  const token = extractBearerToken(headers.get('authorization'));
   if (token === null || token === 'anonymous') return getUserFromAuth(LEGACY_AUTH);
 
-  const auth = await getUserFromAuth({ ...LEGACY_AUTH, requestHeaders: headers });
-  if (!auth.user) return auth;
-  // The authorized payer can come from the signed token rather than the header.
+  const auth = await getUserFromAuth(
+    organizationHeader === null ? LEGACY_AUTH : { ...LEGACY_AUTH, requestHeaders: headers }
+  );
+  // The authorized payer can come from the signed token rather than the header, so a token that
+  // names an organization is held to its policy even when the header is omitted.
+  if (!auth.user || (organizationHeader === null && auth.organizationId === undefined)) return auth;
   return (await refuseVerifiedLegacyGatewayOrganization(auth.organizationId)) ?? auth;
 }
 

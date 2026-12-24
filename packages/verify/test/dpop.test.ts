@@ -1,14 +1,39 @@
 import { ACCESS_TOKEN_TYPE, STS_ISSUERS, serviceSubject } from '@kilocode/sts-contracts';
 import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   clearStsCache,
   computeDpopAth,
+  createDpopReplayCache,
   createVerifier,
   verifyDpopProof,
   verifyResourceDpopProof,
   type JwksSource,
 } from '../src';
+
+describe('createDpopReplayCache', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('refuses new proofs at capacity instead of forgetting a live one', () => {
+    vi.useFakeTimers();
+    const consume = createDpopReplayCache(2);
+    expect(consume('first', 0, 'key')).toBe(true);
+    expect(consume('second', 0, 'key')).toBe(true);
+    expect(consume('third', 0, 'key')).toBe(false);
+    expect(consume('first', 0, 'key')).toBe(false);
+    expect(consume('second', 0, 'key')).toBe(false);
+  });
+
+  it('reclaims expired entries', () => {
+    vi.useFakeTimers();
+    const consume = createDpopReplayCache(1);
+    expect(consume('first', 0, 'key')).toBe(true);
+    vi.advanceTimersByTime(60 * 60 * 1000);
+    expect(consume('second', 0, 'key')).toBe(true);
+  });
+});
 
 const ISSUER = STS_ISSUERS.development;
 const AUDIENCE = 'kilo-gateway';

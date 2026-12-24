@@ -375,7 +375,7 @@ describe('dataCollectionPolicyRejection', () => {
   ])('rejects a model the provider privacy rules out under %j', async provider => {
     jest.mocked(isDeniedByProviderPrivacy).mockResolvedValue(true);
 
-    const response = await dataCollectionPolicyRejection(model, provider);
+    const response = await dataCollectionPolicyRejection(model, provider, 'openrouter');
 
     expect(isDeniedByProviderPrivacy).toHaveBeenCalledWith(model, provider);
     expect(response?.status).toBe(400);
@@ -389,7 +389,7 @@ describe('dataCollectionPolicyRejection', () => {
     jest.mocked(isCustomLlm).mockResolvedValue(true);
     jest.mocked(isDeniedByProviderPrivacy).mockResolvedValue(true);
 
-    const response = await dataCollectionPolicyRejection(model, { zdr: true });
+    const response = await dataCollectionPolicyRejection(model, { zdr: true }, 'custom');
 
     expect(response?.status).toBe(400);
     await expect(response?.json()).resolves.toMatchObject({
@@ -404,11 +404,23 @@ describe('dataCollectionPolicyRejection', () => {
       jest.mocked(isDeniedByProviderPrivacy).mockResolvedValue(true);
 
       await expect(
-        dataCollectionPolicyRejection('private-a1b2c3d4e5/acme/coder-free', provider)
+        dataCollectionPolicyRejection('private-a1b2c3d4e5/acme/coder-free', provider, 'direct-byok')
       ).resolves.toBeNull();
       expect(isDeniedByProviderPrivacy).not.toHaveBeenCalled();
     }
   );
+
+  it('applies the policy to an owner-key model id that a Kilo gateway serves', async () => {
+    jest.mocked(isDeniedByProviderPrivacy).mockResolvedValue(true);
+
+    const response = await dataCollectionPolicyRejection(
+      'private-a1b2c3d4e5/acme/coder-free',
+      { data_collection: 'deny' },
+      'openrouter'
+    );
+
+    expect(response?.status).toBe(400);
+  });
 
   it.each<OpenRouterProviderConfig | undefined>([
     undefined,
@@ -419,7 +431,7 @@ describe('dataCollectionPolicyRejection', () => {
   ])('admits a model the provider privacy does not rule out under %j', async provider => {
     jest.mocked(isDeniedByProviderPrivacy).mockResolvedValue(false);
 
-    await expect(dataCollectionPolicyRejection(model, provider)).resolves.toBeNull();
+    await expect(dataCollectionPolicyRejection(model, provider, 'openrouter')).resolves.toBeNull();
   });
 });
 

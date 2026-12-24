@@ -100,8 +100,10 @@ vi.mock('@tanstack/react-query', () => ({
 vi.mock('@/lib/auth/auth-context', () => ({
   useAuth: () => ({ hasSession: true, token: 'token' }),
 }));
+const SCOPE = vi.hoisted(() => '00000000-0000-4000-8000-000000000001');
+
 vi.mock('expo-router', () => ({
-  useLocalSearchParams: () => ({ scope: 'org-drain' }),
+  useLocalSearchParams: () => ({ scope: SCOPE }),
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
 }));
 
@@ -216,7 +218,7 @@ function segmentedControl(renderer: TestRenderer.ReactTestRenderer, index: numbe
 
 beforeEach(() => {
   queries.connectivity = 'online';
-  queries.organizations.data = [{ organizationId: 'org-drain', organizationName: 'Drain Labs' }];
+  queries.organizations.data = [{ organizationId: SCOPE, organizationName: 'Drain Labs' }];
   queries.organizations.isFetching = false;
   queries.organizations.refetch.mockReset();
   queries.dashboard.data = dashboard;
@@ -257,7 +259,7 @@ describe('CodeReviewerAnalytics denied scope', () => {
     queries.dashboard.data = undefined;
     queries.dashboard.isError = true;
     queries.dashboard.error = denial;
-    rememberedNames.set('org-drain', 'Drain Labs');
+    rememberedNames.set(SCOPE, 'Drain Labs');
     const renderer = mountScreen();
 
     const denied = findByType(renderer.root, 'ScopeAccessDeniedScreenMock')[0];
@@ -607,7 +609,7 @@ describe('CodeReviewerAnalytics header', () => {
     expect(header?.props.subtitle).toBe('Drain Labs');
     // The screen remembers the name the membership read delivered, which is
     // what titles the denial once that membership is lost.
-    expect(rememberedNames.get('org-drain')).toBe('Drain Labs');
+    expect(rememberedNames.get(SCOPE)).toBe('Drain Labs');
 
     act(() => {
       renderer.unmount();

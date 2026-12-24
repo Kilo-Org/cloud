@@ -1,8 +1,9 @@
-import type {
-  ControlPlaneEventsNotification,
-  ControlPlaneRouteNotification,
-  ControlPlaneWrapperOutcome,
-  ControlPlaneWorkspaceStoppedPayload,
+import {
+  CONTROL_PLANE_MAX_BATCH_EVENTS,
+  type ControlPlaneEventsNotification,
+  type ControlPlaneRouteNotification,
+  type ControlPlaneWrapperOutcome,
+  type ControlPlaneWorkspaceStoppedPayload,
 } from '../../shared/control-plane-protocol.js';
 import type { WorktreeChangesReady } from '../worktree-changes-ready.js';
 
@@ -925,7 +926,8 @@ export function createSandboxNotificationDispatcher(options: {
         adjacent.attempts === 0 &&
         !adjacent.graceRetried &&
         adjacent.notification.kind === 'events' &&
-        notification.kind === 'events'
+        notification.kind === 'events' &&
+        adjacent.eventCount + entry.eventCount <= CONTROL_PLANE_MAX_BATCH_EVENTS
       ) {
         const combinedBytes = adjacent.bytes + (entry.bytes - entry.emptyBytes) + 1;
         if (bytes - adjacent.bytes + combinedBytes <= SANDBOX_NOTIFICATION_LIMITS.bytes) {

@@ -52,6 +52,7 @@ internal object SessionNotificationIdentity {
 
   private const val TAG_PREFIX = "followed-session:"
   private const val DATA_BASE = "kiloapp://active-agents/session/"
+  private const val AGGREGATE_DATA_BASE = "kiloapp://active-agents/aggregate/"
 
   /** The path segment that separates a session's ask from the session itself. */
   private const val ASK_SEGMENT = "/ask/"
@@ -72,6 +73,14 @@ internal object SessionNotificationIdentity {
    */
   fun askData(sessionId: String, approvalKey: String): String =
     sessionData(sessionId) + ASK_SEGMENT + encode(approvalKey)
+
+  /**
+   * The data URI that names one aggregate card's Approve for a specific session
+   * and permission. The aggregate prefix keeps it distinct from every followed
+   * session's record, so a newer ask on either card cannot rewrite the other.
+   */
+  fun aggregateAskData(sessionId: String, permissionId: String): String =
+    AGGREGATE_DATA_BASE + encode(sessionId) + ASK_SEGMENT + encode(permissionId)
 
   /** The notification id the earlier app version gave a session card. */
   fun legacyNotificationId(sessionId: String): Int =

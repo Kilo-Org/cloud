@@ -19,6 +19,10 @@ import { getEffectiveModelRestrictions } from '@/lib/organizations/model-restric
 import { applySnapshotChangesAndAudit } from '@/lib/providers/openrouter/sync-providers';
 import { providerInitialsUrl, VERCEL_LOGO_BASE } from '@/lib/providers/vercel-logo-url';
 import type { NormalizedOpenRouterResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
+import {
+  fromStoredModelsByProvider,
+  toStoredModelsByProvider,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/stored-catalog';
 import { buildOpenRouterSnapshot as buildSnapshot } from '@/tests/helpers/openrouter-snapshot.helper';
 
 function logAutoModelChangesForAllOrgs(
@@ -619,7 +623,7 @@ describe('model allow-list maintenance during snapshot sync', () => {
   const newSnapshot = buildSnapshot([{ slug: 'z-ai', models: ['z-ai/glm-5', 'z-ai/glm-5.1'] }]);
 
   async function syncCatalogChange() {
-    await db.insert(modelsByProvider).values({ data: oldSnapshot });
+    await db.insert(modelsByProvider).values({ data: toStoredModelsByProvider(oldSnapshot) });
     return applySnapshotChangesAndAudit({ providers: newSnapshot });
   }
 
@@ -757,7 +761,7 @@ describe('model allow-list maintenance during snapshot sync', () => {
       .set({ deleted_at: new Date().toISOString() })
       .where(eq(organizations.id, deleted.id));
 
-    await db.insert(modelsByProvider).values({ data: newSnapshot });
+    await db.insert(modelsByProvider).values({ data: toStoredModelsByProvider(newSnapshot) });
     await applySnapshotChangesAndAudit({ providers: newSnapshot });
 
     for (const org of [teams, deleted]) {
@@ -878,7 +882,7 @@ describe('model allow-list maintenance during snapshot sync', () => {
       { slug: 'other', models: ['z-ai/glm-5', 'z-ai/glm-5.1'] },
     ]);
 
-    await db.insert(modelsByProvider).values({ data: available });
+    await db.insert(modelsByProvider).values({ data: toStoredModelsByProvider(available) });
     const before = await getOrganizationById(org.id);
     await applySnapshotChangesAndAudit({ providers: lost });
     expect((await getOrganizationById(org.id))?.settings).toEqual(settings);
@@ -913,7 +917,7 @@ describe('model allow-list maintenance during snapshot sync', () => {
     const latestSnapshot = buildSnapshot([
       { slug: 'z-ai', models: ['z-ai/glm-4.0', 'z-ai/glm-5', 'z-ai/glm-5.1', 'z-ai/glm-6'] },
     ]);
-    await db.insert(modelsByProvider).values({ data: oldSnapshot });
+    await db.insert(modelsByProvider).values({ data: toStoredModelsByProvider(oldSnapshot) });
     const owner = await insertTestUser();
     const settings = {
       disable_new_models: true,
@@ -967,7 +971,7 @@ describe('model allow-list maintenance during snapshot sync', () => {
       .update(organizations)
       .set({ deleted_at: new Date().toISOString() })
       .where(eq(organizations.id, org.id));
-    await db.insert(modelsByProvider).values({ data: newSnapshot });
+    await db.insert(modelsByProvider).values({ data: toStoredModelsByProvider(newSnapshot) });
     await db.update(organizations).set({ deleted_at: null }).where(eq(organizations.id, org.id));
     await applySnapshotChangesAndAudit({ providers: newSnapshot });
     expect((await getOrganizationById(org.id))?.settings.model_allow_list).toEqual([
@@ -980,7 +984,7 @@ describe('model allow-list maintenance during snapshot sync', () => {
     expect(updated?.settings).toEqual({ model_deny_list: ['z-ai/glm-5'] });
   });
 
-  test('distinguishes explicit deny-all from individual denials covering the old catalog', async () => {
+  test('keeps an empty allow list as deny-all, with or without individual denials', async () => {
     const owner = await insertTestUser();
     const all = await createTestOrganization('Deny all', owner.id, 0, { model_allow_list: [] });
     const denied = ['z-ai/glm-4.0', 'z-ai/glm-5:free'];
@@ -988,7 +992,7 @@ describe('model allow-list maintenance during snapshot sync', () => {
       model_allow_list: [],
       model_deny_list: denied,
     });
-    await db.insert(modelsByProvider).values({ data: oldSnapshot });
+    await db.insert(modelsByProvider).values({ data: toStoredModelsByProvider(oldSnapshot) });
     await applySnapshotChangesAndAudit({
       providers: buildSnapshot([{ slug: 'z-ai', models: ['z-ai/glm-5'] }]),
     });
@@ -996,12 +1000,11 @@ describe('model allow-list maintenance during snapshot sync', () => {
     await applySnapshotChangesAndAudit({ providers: newSnapshot });
     expect((await getOrganizationById(all.id))?.settings).toEqual({ model_allow_list: [] });
     expect((await getOrganizationById(individual.id))?.settings).toEqual({
+      model_allow_list: [],
       model_deny_list: denied,
     });
     expect(await fetchAutoChangeLogs(all.id)).toHaveLength(0);
-    expect((await fetchAutoChangeLogs(individual.id)).map(log => log.message)).toEqual([
-      'Added models from provider z-ai: z-ai/glm-5.1',
-    ]);
+    expect(await fetchAutoChangeLogs(individual.id)).toHaveLength(0);
   });
 
   test('inherits the catalog on the first sync and subsequent catalog changes', async () => {
@@ -1046,7 +1049,7 @@ describe('model allow-list maintenance during snapshot sync', () => {
     const expanded = buildSnapshot([
       { slug: 'z-ai', models: ['z-ai/glm-4.0', 'z-ai/glm-5', 'z-ai/glm-5.1'] },
     ]);
-    await db.insert(modelsByProvider).values({ data: oldSnapshot });
+    await db.insert(modelsByProvider).values({ data: toStoredModelsByProvider(oldSnapshot) });
 
     await applySnapshotChangesAndAudit({ providers: expanded });
 
@@ -1113,7 +1116,7 @@ describe('model allow-list maintenance during snapshot sync', () => {
       const expanded = buildSnapshot([
         { slug: 'z-ai', models: ['z-ai/glm-4.0', 'z-ai/glm-5', 'z-ai/glm-5.1'] },
       ]);
-      await db.insert(modelsByProvider).values({ data: oldSnapshot });
+      await db.insert(modelsByProvider).values({ data: toStoredModelsByProvider(oldSnapshot) });
 
       const transaction = db.transaction.bind(db);
       const intercept = jest
@@ -1128,7 +1131,7 @@ describe('model allow-list maintenance during snapshot sync', () => {
 
       // The publication already committed the legacy pin before the audit failed.
       expect(await db.select({ data: modelsByProvider.data }).from(modelsByProvider)).toEqual([
-        { data: expanded },
+        { data: toStoredModelsByProvider(expanded) },
       ]);
       expect((await getOrganizationById(org.id))?.settings).toEqual({
         disable_new_models: true,
@@ -1154,7 +1157,7 @@ describe('model allow-list maintenance during snapshot sync', () => {
         .from(organizations)
         .where(eq(organizations.id, approved.id))
         .for('update');
-      await db.insert(modelsByProvider).values({ data: oldSnapshot });
+      await db.insert(modelsByProvider).values({ data: toStoredModelsByProvider(oldSnapshot) });
       await applySnapshotChangesAndAudit({
         providers: buildSnapshot([{ slug: 'z-ai', models: ['z-ai/glm-5'] }]),
       });
@@ -1199,7 +1202,7 @@ describe('model allow-list maintenance during snapshot sync', () => {
         .from(organizations)
         .where(eq(organizations.id, organizationId));
       const [{ data }] = await db.select({ data: modelsByProvider.data }).from(modelsByProvider);
-      const providers = buildModelIdToProviderSlugsIndex(data);
+      const providers = buildModelIdToProviderSlugsIndex(fromStoredModelsByProvider(data));
       const allowed = createAllowPredicateFromRestrictions(
         getEffectiveModelRestrictions(row),
         async modelId => providers.get(modelId) ?? new Set()
@@ -1209,7 +1212,7 @@ describe('model allow-list maintenance during snapshot sync', () => {
       await expect(allowed('z-ai/glm-6')).resolves.toBe(newModel);
     }
 
-    await db.insert(modelsByProvider).values({ data: oldSnapshot });
+    await db.insert(modelsByProvider).values({ data: toStoredModelsByProvider(oldSnapshot) });
     const before = await getOrganizationById(pinned.id);
     await applySnapshotChangesAndAudit({ providers: expanded });
     const afterAddition = await getOrganizationById(pinned.id);
@@ -1312,7 +1315,11 @@ describe('model allow-list maintenance during snapshot sync', () => {
     const denyAll = await createTestOrganization('Explicit deny-all', owner.id, 0, {
       model_allow_list: [],
     });
-    await db.insert(modelsByProvider).values({ data: initial });
+    const denyAllWithDenials = await createTestOrganization('Deny-all with denials', owner.id, 0, {
+      model_allow_list: [],
+      model_deny_list: ['z-ai/glm-6'],
+    });
+    await db.insert(modelsByProvider).values({ data: toStoredModelsByProvider(initial) });
     const before = await getOrganizationById(pinned.id);
 
     await applySnapshotChangesAndAudit({ providers: additionsOnly });
@@ -1320,6 +1327,10 @@ describe('model allow-list maintenance during snapshot sync', () => {
     const afterAddition = await getOrganizationById(pinned.id);
     expect(afterAddition?.settings).toEqual(settings);
     expect(afterAddition?.updated_at).toEqual(before?.updated_at);
+    expect((await getOrganizationById(denyAllWithDenials.id))?.settings).toEqual({
+      model_allow_list: [],
+      model_deny_list: ['z-ai/glm-6'],
+    });
 
     await applySnapshotChangesAndAudit({ providers: removals });
 
@@ -1353,7 +1364,7 @@ describe('applySnapshotChangesAndAudit (wiring)', () => {
     });
 
     const oldSnapshot = buildSnapshot([{ slug: 'z-ai', models: ['z-ai/glm-5'] }]);
-    await db.insert(modelsByProvider).values({ data: oldSnapshot });
+    await db.insert(modelsByProvider).values({ data: toStoredModelsByProvider(oldSnapshot) });
 
     const newSnapshot = buildSnapshot([{ slug: 'z-ai', models: ['z-ai/glm-5', 'z-ai/glm-5.1'] }]);
     const result = await applySnapshotChangesAndAudit({ providers: newSnapshot });
@@ -1367,7 +1378,7 @@ describe('applySnapshotChangesAndAudit (wiring)', () => {
     const remainingRows = await db
       .select({ id: modelsByProvider.id, data: modelsByProvider.data })
       .from(modelsByProvider);
-    expect(remainingRows).toEqual([{ id: result.id, data: newSnapshot }]);
+    expect(remainingRows).toEqual([{ id: result.id, data: toStoredModelsByProvider(newSnapshot) }]);
 
     const logs = await fetchAutoChangeLogs(enterpriseOrg.id);
     expect(logs).toHaveLength(1);
@@ -1380,7 +1391,7 @@ describe('applySnapshotChangesAndAudit (wiring)', () => {
     old.providers[0].icon = { url: `${VERCEL_LOGO_BASE}retained.png` };
     old.providers[1].icon = { url: `${VERCEL_LOGO_BASE}old.png` };
     old.providers[2].icon = { url: 'https://untrusted.invalid/icon.png' };
-    await db.insert(modelsByProvider).values({ data: old });
+    await db.insert(modelsByProvider).values({ data: toStoredModelsByProvider(old) });
 
     const next = buildSnapshot(slugs.map(slug => ({ slug, models: ['vendor/new'] })));
     for (const provider of next.providers)
@@ -1424,7 +1435,7 @@ describe('applySnapshotChangesAndAudit (wiring)', () => {
     });
 
     const initialSnapshot = buildSnapshot([{ slug: 'z-ai', models: ['z-ai/glm-5'] }]);
-    await db.insert(modelsByProvider).values({ data: initialSnapshot });
+    await db.insert(modelsByProvider).values({ data: toStoredModelsByProvider(initialSnapshot) });
 
     const nextSnapshotA = buildSnapshot([
       { slug: 'z-ai', models: ['z-ai/glm-5', 'z-ai/glm-5.1-a'] },

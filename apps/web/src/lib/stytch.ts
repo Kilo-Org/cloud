@@ -11,7 +11,6 @@ import { getFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detecti
 import { captureException } from '@sentry/nextjs';
 import { updateStytchValidation } from '@kilocode/web-shared/lib/customerInfo';
 import { domainIsRestrictedFromStytchFreeCredits } from './domainIsRestrictedFromStytchFreeCredits';
-import { grantCreditForCategory } from '@kilocode/web-shared/lib/promotionalCredits';
 import PostHogClient from '@kilocode/web-shared/lib/posthog';
 
 const NEXT_PUBLIC_STYTCH_PROJECT_ENV = getEnvVariable('NEXT_PUBLIC_STYTCH_PROJECT_ENV');
@@ -275,21 +274,13 @@ export async function saveFingerprints(
   return { kilo_free_tier_allowed, updatedValidation };
 }
 
-/**
- * Structured signup attribution. Discriminated union so each source can
- * carry its own payload (openclaw has none today; credit-campaign carries
- * the slug needed for DB lookup).
- */
-export type SignupSource =
-  | { kind: 'openclaw-security-advisor' }
-  | { kind: 'credit-campaign'; slug: string }
-  | null;
+/** Structured signup attribution; credit-campaign carries the slug needed for DB lookup. */
+export type SignupSource = { kind: 'credit-campaign'; slug: string } | null;
 
 /**
  * Handles signup promotion logic for users who pass both Turnstile and
  * Stytch validation. The automatic welcome credit was removed; this
- * function now only grants product-specific signup bonuses based on
- * `signupSource`.
+ * function now only grants signup campaign bonuses based on `signupSource`.
  */
 export async function handleSignupPromotion(
   user: User,
@@ -297,23 +288,6 @@ export async function handleSignupPromotion(
   signupSource: SignupSource = null
 ): Promise<void> {
   if (!passedValidations) return;
-
-  if (signupSource?.kind === 'openclaw-security-advisor') {
-    try {
-      await grantCreditForCategory(user, {
-        credit_category: 'openclaw-security-advisor-signup-bonus',
-        counts_as_selfservice: false,
-      });
-    } catch (error) {
-      captureException(sanitizeErrorForTelemetry(error, 'OpenClaw signup bonus credit grant'), {
-        tags: {
-          source: 'signup_promotion_credit_grant',
-          credit_category: 'openclaw-security-advisor-signup-bonus',
-        },
-        extra: { userId: user.id, signupSource },
-      });
-    }
-  }
 
   if (signupSource?.kind === 'credit-campaign') {
     const { grantCreditCampaignBonus } = await import('@/lib/credit-campaigns');

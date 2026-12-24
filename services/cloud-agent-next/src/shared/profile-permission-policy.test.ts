@@ -967,6 +967,127 @@ describe('narrowProfilePermission', () => {
     expect((composed['bash'] as Record<string, string>)['*']).toBe('deny');
     expect(resolve(session, composed, 'bash', 'gh pr diff 1')).toBe('deny');
   });
+
+  it('preserves a leading wildcard ask when a narrowed default-deny tool keeps a session allowance', () => {
+    const session: PermissionMap = {
+      bash: { '*': 'deny', 'git *': 'allow', 'git status': 'allow' },
+      read: 'allow',
+    };
+    const composed = narrowProfilePermission(session, {
+      '*': 'ask',
+      bash: { '*': 'deny', 'git status': 'allow' },
+    }) as PermissionMap;
+    expect(composed['*']).toBe('ask');
+    expect(resolve(session, composed, 'bash', 'git status')).toBe('allow');
+    expect(resolve(session, composed, 'bash', 'npm test')).toBe('deny');
+    expect(resolveWithToolGlobs(session, composed, 'read', 'readme.md')).toBe('ask');
+  });
+
+  it('preserves narrower agent exceptions when replaying a prior agent denial', () => {
+    const session: PermissionMap = {
+      bash: { 'git push': 'allow', '* status': 'allow', 'git*status': 'ask' },
+    };
+    const composed = narrowProfilePermission(session, {
+      bash: {
+        'git *': 'deny',
+        'git push': 'allow',
+        '* status': 'allow',
+      },
+    }) as PermissionMap;
+    expect(resolve(session, composed, 'bash', 'git push')).toBe('allow');
+    expect(resolve(session, composed, 'bash', 'git pull')).toBe('deny');
+  });
+
+  it('preserves a carried session denial when replaying a narrower agent exception', () => {
+    const session: PermissionMap = {
+      bash: {
+        'git push *': 'allow',
+        'git push --force': 'deny',
+        '* status': 'allow',
+        'git*status': 'ask',
+      },
+    };
+    const composed = narrowProfilePermission(session, {
+      bash: {
+        'git *': 'deny',
+        'git push *': 'allow',
+        '* status': 'allow',
+      },
+    }) as PermissionMap;
+    expect(resolve(session, composed, 'bash', 'git push --force')).toBe('deny');
+    expect(resolve(session, composed, 'bash', 'git push origin main')).toBe('ask');
+  });
+
+  it('preserves an overlapping session ask when replaying a prior agent denial', () => {
+    const session: PermissionMap = {
+      bash: {
+        '* status': 'allow',
+        '* status*': 'ask',
+        'git push *': 'allow',
+      },
+    };
+    const composed = narrowProfilePermission(session, {
+      bash: {
+        'git *': 'deny',
+        'git push *': 'allow',
+        '* status': 'allow',
+      },
+    }) as PermissionMap;
+    expect(resolve(session, composed, 'bash', 'git push statusx')).toBe('ask');
+    expect(resolve(session, composed, 'bash', 'git push origin main')).toBe('allow');
+    expect(resolve(session, composed, 'bash', 'git pull')).toBe('deny');
+  });
+
+  it('preserves a prior agent denial after replaying a narrower exception under a carried ask', () => {
+    const session: PermissionMap = {
+      bash: { '* status': 'allow', '* status*': 'ask', 'git push *': 'allow' },
+    };
+    const composed = narrowProfilePermission(session, {
+      bash: {
+        'npm *': 'deny',
+        'git *': 'deny',
+        'git push *': 'allow',
+        '* status': 'allow',
+      },
+    }) as PermissionMap;
+    expect(resolve(session, composed, 'bash', 'npm status')).toBe('deny');
+    expect(resolve(session, composed, 'bash', 'git push statusx')).toBe('ask');
+    expect(resolve(session, composed, 'bash', 'git push origin main')).toBe('allow');
+    expect(resolve(session, composed, 'bash', 'git pull')).toBe('deny');
+  });
+
+  it('preserves a carried session denial after replaying a narrower exception under a carried ask', () => {
+    const session: PermissionMap = {
+      bash: {
+        '* status': 'allow',
+        '* status*': 'ask',
+        'npm status': 'deny',
+        'git push *': 'allow',
+      },
+    };
+    const composed = narrowProfilePermission(session, {
+      bash: {
+        'git *': 'deny',
+        'git push *': 'allow',
+        '* status': 'allow',
+      },
+    }) as PermissionMap;
+    expect(resolve(session, composed, 'bash', 'npm status')).toBe('deny');
+    expect(resolve(session, composed, 'bash', 'git push statusx')).toBe('ask');
+    expect(resolve(session, composed, 'bash', 'git push origin main')).toBe('allow');
+  });
+
+  it('downgrades a narrower agent allowance when a carried session ask extends past a covering agent denial', () => {
+    const session: PermissionMap = {
+      bash: { 'git status': 'allow', '*': 'ask' },
+    };
+    const composed = narrowProfilePermission(session, {
+      bash: { 'git *': 'deny', 'git status': 'allow' },
+    }) as PermissionMap;
+    expect(composed['bash']).toEqual({ 'git *': 'deny', 'git status': 'ask' });
+    expect(resolve(session, composed, 'bash', 'git status')).toBe('ask');
+    expect(resolve(session, composed, 'bash', 'git push')).toBe('deny');
+  });
 });
 
 describe('wildcard tool keys', () => {

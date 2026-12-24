@@ -30,7 +30,7 @@ export { extractBearerToken } from './extract-bearer-token.js';
 
 export { sha256Hex, sha384Hex, sha512Hex } from './sha256.js';
 
-export { createErrorHandler } from './error-handler.js';
+export { createErrorHandler, redactErrorForLog } from './error-handler.js';
 
 export { createNotFoundHandler } from './not-found-handler.js';
 
@@ -361,6 +361,7 @@ export {
   getSecurityNotificationSeverityRankSql,
   meetsSecurityNotificationSeverityMinimumSql,
 } from './security-notification-policy-sql.js';
+export { getSecuritySeverityRankSql } from './security-severity-sql.js';
 
 export { honoExecutionCtx } from './sts-sender.js';
 export type { HonoExecutionContext, StsBinding } from './sts-sender.js';
@@ -398,6 +399,14 @@ export {
   extractLastAssistantText,
 } from '@kilocode/session-ingest-contracts';
 export type { SessionSnapshot, SessionMessage } from '@kilocode/session-ingest-contracts';
+
+export {
+  USAGE_INGEST_PRODUCER_BINDINGS,
+  USAGE_INGEST_QUEUES,
+  USAGE_INGEST_SELECTED_PAIR,
+  USAGE_INGEST_SELECTED_QUEUES,
+  USAGE_INGEST_WORKER_NAME,
+} from './usage-ingest-queues.js';
 
 export {
   FEATURE_HEADER,

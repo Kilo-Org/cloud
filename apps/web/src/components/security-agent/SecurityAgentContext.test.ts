@@ -1,5 +1,7 @@
-import { describe, expect, it } from '@jest/globals';
-import React from 'react';
+import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
+import { createRequire } from 'node:module';
+import React, { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
   canViewSecurityAgentAuditReport,
@@ -12,6 +14,7 @@ import {
   SecurityAgentProvider,
   shouldPollSecurityAgentCommandStatuses,
   shouldRunSecurityAgentCommandSuccessCallback,
+  useSecurityAgent,
   type SecurityAgentCommand,
 } from './SecurityAgentContext';
 import { getSecurityAgentHelpContent, getSecurityAgentNavItems } from './SecurityAgentLayout';
@@ -37,14 +40,37 @@ function createTrpcProcedure(path: string[]): unknown {
 }
 
 const mockTrpc = createTrpcProcedure([]);
-const mockUseQuery = jest.fn((options: { queryKey?: unknown[] }) => ({
-  data: undefined,
-  error: null,
-  isLoading: false,
-  isFetching: false,
-  refetch: jest.fn(async () => undefined),
-  options,
-}));
+let mockActiveCommands: SecurityAgentCommand[] = [];
+const mockRefetch = jest.fn(async () => undefined);
+const mockUseQuery = jest.fn((options: { queryKey?: unknown[] }) => {
+  const queryKey = options.queryKey ?? [];
+  const stringParts = queryKey.filter((part): part is string => typeof part === 'string');
+  const procedureName = stringParts[stringParts.length - 1];
+  return {
+    data:
+      procedureName === 'listActiveCommands'
+        ? mockActiveCommands.map(activeCommand => ({ ...activeCommand }))
+        : undefined,
+    error: null,
+    isLoading: false,
+    isFetching: false,
+    refetch: mockRefetch,
+    options,
+  };
+});
+
+type MockQueriesOptions = {
+  queries: Array<{ refetchInterval?: unknown }>;
+  combine?: (results: Array<{ data?: SecurityAgentCommand[] }>) => unknown;
+};
+const mockUseQueries = jest.fn((options: MockQueriesOptions) => {
+  const results: Array<{ data?: SecurityAgentCommand[] }> = options.queries.map(() => ({
+    data: undefined,
+  }));
+  return options.combine ? options.combine(results) : results;
+});
+const mockMutationResult = { mutate: jest.fn(), isPending: false };
+const mockQueryClient = { invalidateQueries: jest.fn(async () => undefined) };
 
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => mockTrpc,
@@ -52,9 +78,9 @@ jest.mock('@/lib/trpc/utils', () => ({
 
 jest.mock('@tanstack/react-query', () => ({
   useQuery: (options: { queryKey?: unknown[] }) => mockUseQuery(options),
-  useMutation: () => ({ mutate: jest.fn(), isPending: false }),
-  useQueries: () => [],
-  useQueryClient: () => ({ invalidateQueries: jest.fn(async () => undefined) }),
+  useMutation: () => mockMutationResult,
+  useQueries: (options: MockQueriesOptions) => mockUseQueries(options),
+  useQueryClient: () => mockQueryClient,
 }));
 
 function command(overrides: Partial<SecurityAgentCommand>): SecurityAgentCommand {
@@ -419,5 +445,141 @@ describe('SecurityAgentProvider queries', () => {
     );
     expect(queryKeys.some(queryKey => queryKey.includes('getOrphanedRepositories'))).toBe(false);
     expect(queryKeys.some(queryKey => queryKey.includes('getPermissionStatus'))).toBe(true);
+  });
+});
+
+type LinkedomModule = {
+  parseHTML: (
+    html: string,
+    options?: { location?: URL }
+  ) => {
+    window: Record<string, unknown> & {
+      Event: typeof Event;
+      MouseEvent: typeof MouseEvent;
+      HTMLElement: typeof HTMLElement;
+      Element: typeof Element;
+      Node: typeof Node;
+    };
+    document: Document;
+  };
+};
+
+function installDom() {
+  const requireFromHere = createRequire(__filename);
+  const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
+  const { window, document } = (requireFromNext('linkedom') as LinkedomModule).parseHTML(
+    '<!doctype html><html><body><div id="root"></div></body></html>',
+    { location: new URL('https://example.test/') }
+  );
+  const globals = globalThis as typeof globalThis & Record<string, unknown>;
+  const values = {
+    React,
+    window,
+    document,
+    HTMLElement: window.HTMLElement,
+    Element: window.Element,
+    Node: window.Node,
+    Event: window.Event,
+    MouseEvent: window.MouseEvent,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  const previous = new Map(Object.keys(values).map(name => [name, globals[name]]));
+  Object.assign(globals, values);
+  const container = document.getElementById('root');
+  if (!container) throw new Error('SecurityAgentContext test root missing');
+  return {
+    container: container as HTMLElement,
+    cleanup: () => previous.forEach((value, name) => (globals[name] = value)),
+  };
+}
+
+let consumerRenderCount = 0;
+let latestContext: ReturnType<typeof useSecurityAgent> | undefined;
+
+const Consumer = React.memo(function SecurityAgentContextConsumer() {
+  consumerRenderCount += 1;
+  latestContext = useSecurityAgent();
+  return React.createElement('span', null, latestContext.startingAnalysisIds.size);
+});
+
+describe('SecurityAgentProvider context stability', () => {
+  let root: Root | undefined;
+  let cleanupDom: (() => void) | undefined;
+
+  beforeEach(() => {
+    mockActiveCommands = [];
+    mockUseQuery.mockClear();
+    mockUseQueries.mockClear();
+    mockRefetch.mockClear();
+    consumerRenderCount = 0;
+    latestContext = undefined;
+  });
+
+  afterEach(() => {
+    if (root) act(() => root?.unmount());
+    root = undefined;
+    cleanupDom?.();
+    cleanupDom = undefined;
+  });
+
+  async function mountProvider() {
+    const dom = installDom();
+    cleanupDom = dom.cleanup;
+    root = createRoot(dom.container);
+    const rerender = async () => {
+      await act(async () => {
+        root?.render(
+          React.createElement(SecurityAgentProvider, {
+            organizationId: 'org-1',
+            organizationRole: 'owner',
+            children: React.createElement(Consumer),
+          })
+        );
+      });
+    };
+    await rerender();
+    return rerender;
+  }
+
+  it('keeps context and startingAnalysisIds stable across command poll updates', async () => {
+    mockActiveCommands = [command({ id: 'sync-command', commandType: 'sync', status: 'accepted' })];
+    const rerender = await mountProvider();
+    const firstContext = latestContext;
+
+    expect(firstContext).toBeDefined();
+    expect(consumerRenderCount).toBe(1);
+    const firstQueriesCall = mockUseQueries.mock.calls[mockUseQueries.mock.calls.length - 1]?.[0];
+    expect(firstQueriesCall).toBeDefined();
+    const firstQueries = firstQueriesCall!.queries;
+    expect(firstQueries).toHaveLength(1);
+    const firstRefetchInterval = firstQueries[0].refetchInterval;
+    const firstCombine = firstQueriesCall!.combine;
+
+    mockActiveCommands = [command({ id: 'sync-command', commandType: 'sync', status: 'running' })];
+    await rerender();
+
+    expect(latestContext).toBe(firstContext);
+    expect(latestContext?.startingAnalysisIds).toBe(firstContext?.startingAnalysisIds);
+    expect(consumerRenderCount).toBe(1);
+    const nextQueriesCall = mockUseQueries.mock.calls[mockUseQueries.mock.calls.length - 1]?.[0];
+    expect(nextQueriesCall?.queries).toBe(firstQueries);
+    expect(nextQueriesCall?.queries[0]?.refetchInterval).toBe(firstRefetchInterval);
+    expect(nextQueriesCall?.combine).toBe(firstCombine);
+
+    mockActiveCommands = [
+      command({ id: 'sync-command', commandType: 'sync', status: 'running' }),
+      command({
+        id: 'analysis-command',
+        commandType: 'start_analysis',
+        findingId: 'finding-1',
+        status: 'accepted',
+      }),
+    ];
+    await rerender();
+
+    expect(latestContext).not.toBe(firstContext);
+    expect(latestContext?.startingAnalysisIds).not.toBe(firstContext?.startingAnalysisIds);
+    expect([...(latestContext?.startingAnalysisIds ?? [])]).toEqual(['finding-1']);
+    expect(consumerRenderCount).toBe(2);
   });
 });

@@ -14,6 +14,12 @@ import {
  */
 export const SLASH_COMMAND_CATALOG_MAX_COMMANDS = 256;
 export const SLASH_COMMAND_CATALOG_MAX_SERIALIZED_BYTES = 512 * 1024;
+/**
+ * The ceilings no catalog passes. Skills may exceed the bounds above, so a session with many of
+ * them keeps offering all, but the catalog is one Durable Object value (2 MiB at most).
+ */
+export const SLASH_COMMAND_CATALOG_CEILING_COMMANDS = 1024;
+export const SLASH_COMMAND_CATALOG_CEILING_SERIALIZED_BYTES = 1024 * 1024;
 
 export {
   DEFAULT_SLASH_COMMANDS,
@@ -53,12 +59,11 @@ export function toSlashCommandInfo(raw: unknown): SlashCommandInfo | null {
 
 export type BoundedSlashCommandCatalog = {
   commands: SlashCommandInfo[];
-  /** Non-skill rows removed to bring the catalog back inside its bounds. */
+  /** Rows removed to bring the catalog back inside its bounds. */
   dropped: number;
   /**
    * True when the returned catalog still exceeds a bound because the skill rows
-   * alone are over it. Skills are never truncated, so the caller must report
-   * the full catalog instead of hiding skills silently.
+   * alone are over it. The caller must report it instead of hiding skills silently.
    */
   overLimit: boolean;
 };
@@ -77,30 +82,43 @@ export function slashCommandCatalogStatus(
 }
 
 /**
- * Bound a catalog to the shared limits without ever truncating a skill row.
+ * Bound a catalog to the shared limits, giving up skill rows last.
  *
- * Skill rows always survive: non-skill rows fill the remaining count budget in
- * their original order, and if the payload is still over the byte limit,
- * non-skill rows are dropped from the end. When only skill rows remain and the
- * payload is still over the byte limit the skills are kept anyway, so a skill
- * is never truncated; the result is flagged `overLimit` so the caller reports
- * the full catalog instead of hiding skills silently.
+ * Skill rows survive the shared limits: non-skill rows fill the remaining count
+ * budget in their original order, and if the payload is still over the byte
+ * limit, non-skill rows are dropped from the end. When only skill rows remain
+ * and the payload is still over the byte limit the skills are kept anyway, and
+ * the result is flagged `overLimit` so the caller reports it. Only a skill row
+ * past the catalog ceilings is dropped, and `dropped` counts it.
  */
 export function boundSlashCommandCatalog(commands: SlashCommandInfo[]): BoundedSlashCommandCatalog {
   const entries: { command: SlashCommandInfo; bytes: number }[] = [];
   let skillCount = 0;
-  for (const command of commands) {
-    if (command.source === 'skill') skillCount += 1;
-    entries.push({ command, bytes: serializedEntryBytes(command) });
+  // JSON array framing: `[]` is two bytes, and each comma between elements is one byte.
+  let skillBytes = 2;
+  const pastCeiling = new Set<number>();
+  for (const [index, command] of commands.entries()) {
+    const bytes = serializedEntryBytes(command);
+    entries.push({ command, bytes });
+    if (command.source !== 'skill') continue;
+    if (
+      skillCount >= SLASH_COMMAND_CATALOG_CEILING_COMMANDS ||
+      skillBytes + bytes + 1 > SLASH_COMMAND_CATALOG_CEILING_SERIALIZED_BYTES
+    ) {
+      pastCeiling.add(index);
+      continue;
+    }
+    skillCount += 1;
+    skillBytes += bytes + 1;
   }
 
   const countBudget = Math.max(0, SLASH_COMMAND_CATALOG_MAX_COMMANDS - skillCount);
   const kept = new Uint8Array(entries.length);
   let keptCount = 0;
   let nonSkillCount = 0;
-  // JSON array framing: `[]` is two bytes, and each comma between elements is one byte.
   let totalBytes = 2;
   for (const [index, entry] of entries.entries()) {
+    if (pastCeiling.has(index)) continue;
     if (entry.command.source !== 'skill') {
       if (nonSkillCount >= countBudget) continue;
       nonSkillCount += 1;
@@ -130,6 +148,29 @@ export function boundSlashCommandCatalog(commands: SlashCommandInfo[]): BoundedS
     overLimit:
       keptCount > SLASH_COMMAND_CATALOG_MAX_COMMANDS ||
       totalBytes > SLASH_COMMAND_CATALOG_MAX_SERIALIZED_BYTES,
+  };
+}
+
+/**
+ * Bound a catalog together with the session commands `commandsOrDefault` appends, so the status
+ * describes the list that is sent. The appended commands always stay: another non-skill row gives
+ * up its place, and when only skills are left the catalog is reported as over its limit.
+ */
+export function boundSessionSlashCommandCatalog(
+  commands: SlashCommandInfo[]
+): BoundedSlashCommandCatalog {
+  const own = boundSlashCommandCatalog(commands);
+  const present = new Set(own.commands);
+  const appended = commandsOrDefault(own.commands).filter(command => !present.has(command));
+  if (appended.length === 0) return own;
+  // Bounding drops rows from the end, so the appended rows lead here.
+  const together = boundSlashCommandCatalog([...appended, ...own.commands]);
+  const kept = new Set(together.commands);
+  const restored = appended.filter(command => !kept.has(command)).length;
+  return {
+    commands: [...own.commands.filter(command => kept.has(command)), ...appended],
+    dropped: own.dropped + together.dropped - restored,
+    overLimit: together.overLimit || restored > 0,
   };
 }
 

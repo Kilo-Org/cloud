@@ -326,11 +326,16 @@ export function botRuntimeDelegations(
           ) {
             return { status: 'invalid_grant' };
           }
+          // A lease publishes its revocation as `workflow_grant` under its own id, and that entry
+          // is written once per id. An id any earlier entry names can therefore never register
+          // again: its own later revocation would leave no feed entry behind.
           const {
             rows: [valid],
           } = await tx.execute<{ active: boolean }>(sql`
           select ${deadline}::timestamptz > clock_timestamp()
             and not exists (select 1 from ${revokedKeys} where ${revokedKeys.kid} = ${kid})
+            and not exists (select 1 from ${revocations}
+              where ${revocations.kind} = 'workflow_grant' and ${revocations.subjectId} = ${normalizedId})
             and not exists (select 1 from ${stops} where ${stops.id} = ${id}
               and ${stops.environment} = ${environment} and ${stops.expiresAt} > clock_timestamp()) as active
         `);

@@ -27,6 +27,7 @@ export const TerminalView = forwardRef<TerminalViewHandle, TerminalViewProps>(fu
     onTitleChange,
     onSelectionChange,
     onFontSizeChange,
+    onPasteRequest,
     onClosed,
     ...viewProps
   },
@@ -81,6 +82,7 @@ export const TerminalView = forwardRef<TerminalViewHandle, TerminalViewProps>(fu
           onFontSizeChange(event.nativeEvent.fontSize);
         })
       }
+      onPasteRequest={onPasteRequest}
       onClosed={
         onClosed &&
         (event => {

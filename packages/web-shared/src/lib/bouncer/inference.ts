@@ -6,6 +6,10 @@ import { after, NextResponse } from 'next/server';
 
 import { isCloudflareIP } from '@kilocode/web-shared/lib/cloudflare-ip';
 import {
+  firstForwardedHop,
+  platformForwardedFor,
+} from '@kilocode/web-shared/lib/http/forwarded-hop';
+import {
   isServerSideProductFeature,
   type FeatureValue,
 } from '@kilocode/web-shared/lib/feature-detection';
@@ -29,13 +33,15 @@ export const BOUNCER_DECIDE_TIMEOUT_MS = 1_000;
 const logBouncerVerdict = sentryLogger('bouncer', 'info');
 
 /**
- * The request's client address, read once from the platform's trusted boundary.
- * The gateway runs behind a proxy that sets `x-forwarded-for`, so only the first
- * hop can be the caller; later hops are proxies. Returns the raw value, which
- * may still carry a port, brackets, or a scope id.
+ * The request's client address, read once from the platform's trusted boundary; see
+ * {@link platformForwardedFor}. Only the first hop can be the caller; later hops are proxies.
+ * Returns the raw value, which may still carry a port, brackets, or a scope id.
  */
-export function rawClientIp(request: Pick<Request, 'headers'>): string | undefined {
-  return request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || undefined;
+export function rawClientIp(
+  request: Pick<Request, 'headers'>,
+  runtime?: Readonly<Record<string, string | undefined>>
+): string | undefined {
+  return firstForwardedHop(platformForwardedFor(request.headers, runtime)) ?? undefined;
 }
 
 /**
@@ -168,28 +174,24 @@ export function startBouncerDecide(
 
 /**
  * Maps a verdict to the gateway's rejection, or null to send the request upstream. Only
- * `enforced === true` rejects: a throttle code becomes a 429 with `retry-after` (ceil seconds) and
- * `retry-after-ms`, and `restricted` becomes a 403. Flags are internal: they are logged here and
- * never reach the client response.
+ * `enforced === true` rejects: `restricted` becomes a 403, and every other code, including one this
+ * build does not know, becomes a 429 with `retry-after` (ceil seconds) and `retry-after-ms`. Flags
+ * are internal: they are logged here and never reach the client response.
  */
 export function bouncerRejectionResponse(
   verdict: DecideResponse | null,
   requestId: string
 ): NextResponse | null {
-  if (!verdict) return null;
-  const rejects = verdict.enforced === true && verdict.code !== undefined;
+  if (!verdict?.enforced) return null;
   // Bouncer already logs every verdict with its flags; the gateway logs only the rejections it
   // applies, so shadow flags on most requests do not multiply the log volume.
-  if (rejects) {
-    logBouncerVerdict('[bouncer] decide verdict', {
-      requestId,
-      enforced: verdict.enforced,
-      code: verdict.code,
-      retryAfterMs: verdict.retryAfterMs,
-      flags: verdict.flags,
-    });
-  }
-  if (!rejects) return null;
+  logBouncerVerdict('[bouncer] decide verdict', {
+    requestId,
+    enforced: verdict.enforced,
+    code: verdict.code,
+    retryAfterMs: verdict.retryAfterMs,
+    flags: verdict.flags,
+  });
   if (verdict.code === 'restricted') {
     return NextResponse.json(
       {

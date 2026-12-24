@@ -75,6 +75,8 @@ export async function upsertCliSessionPullRequestReviewFromWebhook(
       .update(github_branch_pull_requests)
       .set({
         review_decision_pending: true,
+        // Releases a running batch's claim: its read can predate this review.
+        review_decision_fetching_at: null,
         pr_last_synced_at: sql`now()`,
         updated_at: sql`now()`,
       })

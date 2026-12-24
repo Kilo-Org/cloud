@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { createSetupCgroup } from './setup-cgroup.js';
 import {
   applyManagedWorkloadLimits,
   classifyWorkloadMembers,
@@ -324,6 +325,30 @@ describe('initializeControlWorkload', () => {
 
     expect(restartResult.placement?.parentDirectory).toBe(
       path.join(restartFixture.cgroupRoot, 'kilo-workloads')
+    );
+  });
+
+  it('admits unmanaged commands only on a host without a workload cgroup', () => {
+    const admission = (options: Parameters<typeof initializeControlWorkload>[0]) =>
+      createSetupCgroup(initializeControlWorkload(options))();
+    const delegated = (memoryMax: string) => {
+      const { write, options } = fixture('/');
+      write('/', 'cgroup.subtree_control', 'memory cpu\n');
+      write('/', 'memory.max', memoryMax);
+      return options;
+    };
+
+    expect(admission(delegated(String(MiB)))).toBe('unavailable');
+    expect(admission(delegated('not a limit'))).toBe('unavailable');
+
+    const undelegated = fixture('/system.slice/kilo-sandbox.service');
+    undelegated.write('/system.slice/kilo-sandbox.service', 'cgroup.subtree_control', '');
+    expect(admission(undelegated.options)).toBe('unmanaged');
+    const { options } = fixture('/');
+    expect(admission({ ...options, isCgroupMount: () => false })).toBe('unmanaged');
+    expect(admission({ ...options, platform: 'darwin' })).toBe('unmanaged');
+    expect(admission({ ...options, env: { [CONTROL_WORKLOAD_CGROUP_ENV]: '0' } })).toBe(
+      'unmanaged'
     );
   });
 

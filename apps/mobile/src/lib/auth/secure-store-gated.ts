@@ -57,11 +57,12 @@ export const LOCK_READABLE_METADATA_KEYS = [ACTIVE_USER_ID_KEY, ORGANIZATION_STO
 
 /**
  * Written with the class, after every item; its presence is what makes a `null`
- * mean "absent".
+ * mean "absent". Bump the value whenever a new item joins the upgrade, so an
+ * earlier marker cannot vouch for an item it never covered.
  */
 export const WIDGET_STORE_CLASS_MARKER = {
   key: 'widget-store-accessibility',
-  value: 'after-first-unlock',
+  value: 'after-first-unlock-v3',
 } as const;
 
 /**

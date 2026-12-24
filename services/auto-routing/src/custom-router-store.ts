@@ -31,6 +31,14 @@ type CacheEntry = {
 };
 
 const cache = new Map<string, CacheEntry>();
+// A caller names the router ID and slug, so misses are kept apart: a flood of unknown names evicts
+// other misses only, never a stored router definition.
+const missCache = new Map<string, CacheEntry>();
+
+function cachedEntry(key: string): CacheEntry | undefined {
+  return cache.get(key) ?? missCache.get(key);
+}
+
 type UnavailableModelsCacheEntry = {
   expiresAt: number;
   value: readonly string[];
@@ -42,6 +50,7 @@ let readSequence = 0;
 
 export function clearCustomRouterCache(): void {
   cache.clear();
+  missCache.clear();
   readSequence += 1;
   unavailableModelsCache = undefined;
 }
@@ -107,10 +116,12 @@ export function hasGatewayAlias(router: CustomRouterDefinition): boolean {
 
 function storeCached(key: string, entry: CacheEntry): void {
   cache.delete(key);
-  cache.set(key, entry);
-  if (cache.size > CUSTOM_ROUTER_CACHE_LIMIT) {
-    const oldest = cache.keys().next().value;
-    if (oldest !== undefined) cache.delete(oldest);
+  missCache.delete(key);
+  const target = entry.value === null ? missCache : cache;
+  target.set(key, entry);
+  if (target.size > CUSTOM_ROUTER_CACHE_LIMIT) {
+    const oldest = target.keys().next().value;
+    if (oldest !== undefined) target.delete(oldest);
   }
 }
 
@@ -119,7 +130,7 @@ function storeCached(key: string, entry: CacheEntry): void {
  * sequence assigned when its read started, so an older in-flight read cannot overwrite a newer one.
  */
 function storeRead(key: string, entry: CacheEntry, started: CacheEntry | undefined): void {
-  const existing = cache.get(key);
+  const existing = cachedEntry(key);
   if (existing !== undefined && existing !== started && existing.sequence > entry.sequence) return;
   storeCached(key, entry);
 }
@@ -128,7 +139,7 @@ async function cached(
   key: string,
   load: () => Promise<CustomRouterDefinition | null>
 ): Promise<CustomRouterDefinition | null> {
-  const started = cache.get(key);
+  const started = cachedEntry(key);
   const startedAt = Date.now();
   if (started && started.expiresAt > startedAt) return started.value;
   readSequence += 1;
@@ -206,7 +217,7 @@ function rememberObservation(
   sequence: number,
   started: CacheEntry | undefined
 ): void {
-  const hit = cache.get(key);
+  const hit = cachedEntry(key);
   if (hit !== undefined) {
     if (hit.observedAtMs !== null) {
       // Database time orders non-null observations; equal clock values fall back to start order.
@@ -251,7 +262,7 @@ export async function findServingCustomRouter(
   slug: string
 ): Promise<ServingCustomRouter | null> {
   const key = `${owner.type}:${owner.id}:${slug}`;
-  const started = cache.get(key);
+  const started = cachedEntry(key);
   const startedAt = Date.now();
   if (started && started.expiresAt > startedAt) {
     if (!started.value) return null;

@@ -78,12 +78,19 @@ function calculateCost_mUsd(usage: Usage, pricingTiers: ModelPricing): number {
   );
 }
 
+/** Token counts come from the upstream, so a negative or non-finite one prices as zero. */
+function pricedTokens(tokens: number): number {
+  return Number.isFinite(tokens) ? Math.max(0, tokens) : 0;
+}
+
 export function calculateTieredCost_mUsd(
   pricingTiers: ModelPricing,
   modelId: string,
   usage: JustTheCostsUsageStats
 ): number {
-  const uncachedInputTokens = usage.inputTokens - usage.cacheHitTokens - usage.cacheWriteTokens;
+  const cacheHitTokens = pricedTokens(usage.cacheHitTokens);
+  const cacheWriteTokens = pricedTokens(usage.cacheWriteTokens);
+  const uncachedInputTokens = pricedTokens(usage.inputTokens) - cacheHitTokens - cacheWriteTokens;
   // A model that keeps reporting impossible token counts would otherwise add one Sentry event per
   // usage, so the anomaly reports once per model per window.
   if (
@@ -101,10 +108,10 @@ export function calculateTieredCost_mUsd(
     calculateCost_mUsd(
       {
         uncachedInputTokens: Math.max(0, uncachedInputTokens),
-        totalOutputTokens: usage.outputTokens,
+        totalOutputTokens: pricedTokens(usage.outputTokens),
         reasoningTokens: usage.reasoningTokens ?? 0,
-        cacheHitTokens: usage.cacheHitTokens,
-        cacheWriteTokens: usage.cacheWriteTokens,
+        cacheHitTokens,
+        cacheWriteTokens,
       },
       pricingTiers
     )

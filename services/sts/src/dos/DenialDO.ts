@@ -25,7 +25,7 @@ import { DENIAL_FLUSH_PER_ALARM, RELAY_RETRY_MS } from '../constants';
 import * as schema from '../db/denial-schema';
 import { readConfig, type Env, type StsConfig } from '../env';
 import { doCapabilityRefused } from './capability-auth';
-import { ensureSchemaVersion, errorName } from './common';
+import { AlarmRuns, ensureSchemaVersion, errorName } from './common';
 
 type DenialDatabase = DrizzleSqliteDODatabase<typeof schema>;
 type DenialWindowRow = typeof schema.denialWindow.$inferSelect;
@@ -241,7 +241,13 @@ export class DenialDO extends DurableObject<Env> {
       .run();
   }
 
-  async alarm(): Promise<void> {
+  readonly #alarmRuns = new AlarmRuns();
+
+  alarm(): Promise<void> {
+    return this.#alarmRuns.run(() => this.#runAlarm());
+  }
+
+  async #runAlarm(): Promise<void> {
     this.#alarm.clear();
     const now = Date.now();
     let failed = !(await this.#flushClosedWindows(now));

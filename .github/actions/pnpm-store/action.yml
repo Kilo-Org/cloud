@@ -27,11 +27,18 @@ runs:
       if: ${{ startsWith(runner.name, 'kwf-spot-') }}
       shell: bash
       run: |
-        if [ -d /run/kwf-warm/pnpm-store ] && [ -w /run/kwf-warm/pnpm-store ]; then
+        WARM_STORE=""
+        if [ -d /home/runner/actions-runner/_work/.kwf-pnpm-store ] && [ -w /home/runner/actions-runner/_work/.kwf-pnpm-store ]; then
+          WARM_STORE="/home/runner/actions-runner/_work/.kwf-pnpm-store"
+        elif [ -d /run/kwf-warm/pnpm-store ] && [ -w /run/kwf-warm/pnpm-store ]; then
+          WARM_STORE="/run/kwf-warm/pnpm-store"
+        fi
+        if [ -n "$WARM_STORE" ]; then
+          echo "path=$WARM_STORE" >> "$GITHUB_OUTPUT"
           echo "available=true" >> "$GITHUB_OUTPUT"
-          if [ -f /run/kwf-warm/pnpm-store/.ready ]; then
-            used_pct=$(df -P /run/kwf-warm/pnpm-store | awk 'NR==2 {gsub(/%/, "", $5); print $5}')
-            if [ "${used_pct:-0}" -lt 70 ]; then
+          if [ -f "$WARM_STORE/.ready" ]; then
+            used_pct=$(df -P "$WARM_STORE" | awk 'NR==2 {gsub(/%/, "", $5); print $5}')
+            if [ "${used_pct:-0}" -lt 80 ]; then
               echo "populated=true" >> "$GITHUB_OUTPUT"
             fi
           fi
@@ -67,30 +74,41 @@ runs:
       shell: bash
       env:
         IS_WARM_SPOT: ${{ startsWith(runner.name, 'kwf-spot-') }}
+        WARM_STORE: ${{ steps.warm_store.outputs.path }}
         MAIN_CACHE_REFRESH: ${{ startsWith(runner.name, 'kwf-spot-') && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.job == 'build' && steps.main_cache.outputs.cache-hit != 'true' }}
       run: |
         USE_WARM_STORE=false
-        if [ "$IS_WARM_SPOT" = "true" ] && [ "$MAIN_CACHE_REFRESH" != "true" ] && [ -d /run/kwf-warm/pnpm-store ] && [ -w /run/kwf-warm/pnpm-store ]; then
-          used_pct=$(df -P /run/kwf-warm/pnpm-store | awk 'NR==2 {gsub(/%/, "", $5); print $5}')
-          if [ "${used_pct:-0}" -lt 70 ]; then
-            if [ ! -f /run/kwf-warm/pnpm-store/.ready ]; then
+        if [ "$IS_WARM_SPOT" = "true" ] && [ "$MAIN_CACHE_REFRESH" != "true" ] && [ -n "$WARM_STORE" ] && [ -d "$WARM_STORE" ] && [ -w "$WARM_STORE" ]; then
+          used_pct=$(df -P "$WARM_STORE" | awk 'NR==2 {gsub(/%/, "", $5); print $5}')
+          if [ "${used_pct:-0}" -lt 80 ]; then
+            if [ ! -f "$WARM_STORE/.ready" ]; then
               (
                 flock -x 9
-                if [ ! -f /run/kwf-warm/pnpm-store/.ready ]; then
-                  find /run/kwf-warm/pnpm-store/ -mindepth 1 -maxdepth 1 ! -name '.seed.lock' -exec rm -rf -- {} +
+                if [ ! -f "$WARM_STORE/.ready" ]; then
+                  find "$WARM_STORE/" -mindepth 1 -maxdepth 1 ! -name '.seed.lock' -exec rm -rf -- {} +
                   if [ -d "$GITHUB_WORKSPACE/node_modules/.pnpm-store" ]; then
-                    cp -an "$GITHUB_WORKSPACE/node_modules/.pnpm-store/." /run/kwf-warm/pnpm-store/
+                    src_dev=$(stat -c %d "$GITHUB_WORKSPACE/node_modules/.pnpm-store" 2>/dev/null || echo "")
+                    dst_dev=$(stat -c %d "$WARM_STORE" 2>/dev/null || echo "")
+                    if [ -n "$src_dev" ] && [ "$src_dev" = "$dst_dev" ]; then
+                      # Same filesystem (e.g. shared tmpfs under _work): hardlink so
+                      # seeding never doubles tmpfs RAM and OOM-kills small Spot runners.
+                      cp -al "$GITHUB_WORKSPACE/node_modules/.pnpm-store/." "$WARM_STORE/"
+                    else
+                      cp -an "$GITHUB_WORKSPACE/node_modules/.pnpm-store/." "$WARM_STORE/"
+                    fi
                   fi
-                  touch /run/kwf-warm/pnpm-store/.ready
+                  touch "$WARM_STORE/.ready"
                 fi
-              ) 9>/run/kwf-warm/pnpm-store/.seed.lock
+              ) 9>"$WARM_STORE/.seed.lock"
             fi
+            # Reclaim the restored workspace store once the warm store is ready.
+            rm -rf "$GITHUB_WORKSPACE/node_modules/.pnpm-store"
             USE_WARM_STORE=true
           fi
         fi
         if [ "$USE_WARM_STORE" = "true" ]; then
           {
-            echo "pnpm_config_store_dir=/run/kwf-warm/pnpm-store"
+            echo "pnpm_config_store_dir=$WARM_STORE"
             echo "pnpm_config_package_import_method=auto"
             echo "pnpm_config_side_effects_cache=false"
             echo "pnpm_config_fetch_retries=4"

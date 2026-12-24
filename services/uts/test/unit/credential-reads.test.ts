@@ -97,7 +97,7 @@ const db = {
   execute(query: unknown) {
     state.executes++;
     state.executed.push(compiled(query));
-    return Promise.resolve({ rows: [{ keys: [] }] });
+    return Promise.resolve({ rows: [{ keys: [], locked: true, fenced: false }] });
   },
   $with(_name: string) {
     return {
@@ -215,7 +215,8 @@ describe('readBotKeys', () => {
     );
 
     expect(result).toEqual({ outcome: 'listed', keys: [] });
-    expect(state.executes).toBe(1);
+    // The session row lock, the shared subject lock and the authority fence.
+    expect(state.executes).toBe(3);
     expect(state.queries).toBe(1);
     expect(state.shareLocks).toBe(0);
   });
@@ -251,7 +252,7 @@ describe('readBotKeys', () => {
     );
 
     expect(result).toEqual({ outcome: 'invalid_session' });
-    expect(state.executes).toBe(1);
+    expect(state.executes).toBe(3);
     expect(state.queries).toBe(1);
   });
 
@@ -271,7 +272,7 @@ describe('readBotKeys', () => {
     );
 
     expect(result).toEqual({ outcome: 'org_sso_required' });
-    expect(state.executes).toBe(1);
+    expect(state.executes).toBe(3);
     expect(state.queries).toBe(1);
   });
 });
@@ -402,7 +403,7 @@ describe('OIDC policy session validation', () => {
     };
   }
 
-  it('listOidcPolicies validates without a transaction, locks, or org_bot_keys scan', async () => {
+  it('listOidcPolicies validates, fences and lists in one transaction', async () => {
     const fake = recordingStore();
     fake.setHolderRows([{ selectedSsoConnection: null, selectedSsoOrganization: null }]);
     const account = identityStoreAccount(fake.store, fake.ports);
@@ -410,9 +411,10 @@ describe('OIDC policy session validation', () => {
     const result = await account.listOidcPolicies(SESSION);
 
     expect(result).toEqual({ outcome: 'listed', policies: [] });
-    expect(fake.calls.transactions).toBe(0);
+    expect(fake.calls.transactions).toBe(1);
     expect(fake.calls.shareLocks).toBe(0);
-    expect(fake.calls.executes).toBe(1);
+    // The session's SSO target, its row lock, the shared subject lock and the authority fence.
+    expect(fake.calls.executes).toBe(4);
   });
 
   it('createOidcPolicy checks the session before validating its policy input', async () => {
@@ -887,6 +889,18 @@ describe('OIDC policy membership authority fencing', () => {
     expect(fences[0]?.params).toContain(ACCOUNT);
     expect(fences[0]?.params).toContain(String(authorityVersion));
   }
+
+  it.each(['newer_operation', 'prepared_hold'] as const)(
+    'refuses the bot-key and policy lists retryably on a %s',
+    async mode => {
+      for (const list of ['listBotKeys', 'listOidcPolicies'] as const) {
+        const fake = fenceHarness({ authorityVersion: 7, mode });
+        await expectRetryableFence(fake.account[list](SESSION));
+        expectForwardedAuthorityFence(fake, 7);
+        expect(fake.calls).toMatchObject({ transactions: 1, commits: 0, rollbacks: 1 });
+      }
+    }
+  );
 
   it('createOidcPolicy rejects a newer subject operation with a retryable rollback and no writes', async () => {
     const fake = fenceHarness({ authorityVersion: 7, mode: 'newer_operation' });

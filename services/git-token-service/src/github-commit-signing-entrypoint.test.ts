@@ -3,6 +3,7 @@ import { testSts } from './sts-test-fixture';
 
 const serviceMocks = vi.hoisted(() => ({
   signCommitForUser: vi.fn(),
+  limit: vi.fn(),
 }));
 
 vi.mock('cloudflare:workers', () => ({
@@ -80,6 +81,7 @@ function createEntrypoint(): GitCommitSigningRPCEntrypoint {
     {
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       STS: testSts({ SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: KEY }),
+      COMMIT_SIGNING_RATE_LIMITER: { limit: serviceMocks.limit },
     } as never
   );
 }
@@ -96,6 +98,8 @@ function sign(
 }
 
 beforeEach(() => {
+  serviceMocks.limit.mockReset();
+  serviceMocks.limit.mockResolvedValue({ success: true });
   serviceMocks.signCommitForUser.mockReset();
   serviceMocks.signCommitForUser.mockResolvedValue({ ok: true, signature: 'signed-bytes' });
 });
@@ -119,6 +123,21 @@ describe('GitCommitSigningRPCEntrypoint.signGitCommit', () => {
       signingKeyVersion: signing.signingKeyVersion,
       commitBytes: COMMIT,
     });
+  });
+
+  it('spends one account quota across sandboxes and never signs past it', async () => {
+    serviceMocks.limit.mockResolvedValueOnce({ success: true });
+    serviceMocks.limit.mockResolvedValueOnce({ success: false });
+    const first = codec.issue(subject({ signing }));
+    const second = codec.issue(subject({ signing, outboundContainerId: 'container-2' }));
+
+    await expect(sign(first)).resolves.toMatchObject({ success: true });
+    await expect(sign(second, 'container-2')).resolves.toEqual({
+      success: false,
+      reason: 'quota_exceeded',
+    });
+    expect(serviceMocks.limit.mock.calls).toEqual([[{ key: 'user-1' }], [{ key: 'user-1' }]]);
+    expect(serviceMocks.signCommitForUser).toHaveBeenCalledOnce();
   });
 
   it('refuses a pre-key capability', async () => {

@@ -1,4 +1,4 @@
-import { and, eq, inArray, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, lte, ne, or, sql, type AnyColumn, type SQL } from 'drizzle-orm';
 import {
   user_deletion_requests,
   user_deletion_steps,
@@ -29,11 +29,49 @@ export type ClaimedDeletionTask = SelectedDeletionTask & {
   claimToken: string;
 };
 
-const CLAIMABLE_STATUSES = [
+export const CLAIMABLE_DELETION_STEP_STATUSES = [
   UserDeletionStepStatus.Pending,
   UserDeletionStepStatus.RetryWait,
   UserDeletionStepStatus.Running,
 ] as const;
+
+export function claimableDeletionStepSql(columns: {
+  status: AnyColumn;
+  availableAt: AnyColumn;
+  claimedUntil: AnyColumn;
+}): SQL {
+  return and(
+    inArray(columns.status, [...CLAIMABLE_DELETION_STEP_STATUSES]),
+    lte(columns.availableAt, sql`now()`),
+    or(
+      ne(columns.status, UserDeletionStepStatus.Running),
+      isNull(columns.claimedUntil),
+      lte(columns.claimedUntil, sql`now()`)
+    )
+  ) as SQL;
+}
+
+export function isClaimableDeletionStep(
+  step: {
+    status: string;
+    available_at: string | Date;
+    claimed_until: string | Date | null;
+  },
+  now = Date.now()
+): boolean {
+  if (!(CLAIMABLE_DELETION_STEP_STATUSES as readonly string[]).includes(step.status)) {
+    return false;
+  }
+  if (new Date(step.available_at).getTime() > now) return false;
+  if (
+    step.status === UserDeletionStepStatus.Running &&
+    step.claimed_until &&
+    new Date(step.claimed_until).getTime() > now
+  ) {
+    return false;
+  }
+  return true;
+}
 
 export async function selectNextTaskForRequest(params: {
   requestId: string;
@@ -113,17 +151,7 @@ async function pickNextTaskForRequest(
     .filter(step => {
       if (step.step_key === UserDeletionStepKey.CsaSupportDb) return false;
       if (params.excludeStepKeys?.includes(step.step_key)) return false;
-      if (!CLAIMABLE_STATUSES.includes(step.status as (typeof CLAIMABLE_STATUSES)[number])) {
-        return false;
-      }
-      if (new Date(step.available_at).getTime() > Date.now()) return false;
-      if (
-        step.status === UserDeletionStepStatus.Running &&
-        step.claimed_until &&
-        new Date(step.claimed_until).getTime() > Date.now()
-      ) {
-        return false;
-      }
+      if (!isClaimableDeletionStep(step)) return false;
       const entry = catalogEntryFor(request.catalog_version, step.step_key);
       if (request.status === UserDeletionRequestStatus.InProgress) {
         if (entry.phase === UserDeletionPhase.Finalize) return false;
@@ -151,15 +179,10 @@ async function pickNextTaskForRequest(
 function claimableStepWhere(stepId: string) {
   return and(
     eq(user_deletion_steps.id, stepId),
-    or(
-      inArray(user_deletion_steps.status, [
-        UserDeletionStepStatus.Pending,
-        UserDeletionStepStatus.RetryWait,
-      ]),
-      and(
-        eq(user_deletion_steps.status, UserDeletionStepStatus.Running),
-        sql`${user_deletion_steps.claimed_until} <= now()`
-      )
-    )
+    claimableDeletionStepSql({
+      status: user_deletion_steps.status,
+      availableAt: user_deletion_steps.available_at,
+      claimedUntil: user_deletion_steps.claimed_until,
+    })
   );
 }

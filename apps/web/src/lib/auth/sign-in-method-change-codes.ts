@@ -1,7 +1,9 @@
+import { EMAIL_CODE_POLICY_DEFAULTS } from '@kilocode/web-shared/lib/auth/email-code-policy';
+
 /** The number of digits in the code emailed before a sign-in method change. */
 export const SIGN_IN_METHOD_CHANGE_CODE_LENGTH = 6;
 /** How long an account stays locked after too many wrong codes. */
-export const SIGN_IN_METHOD_CHANGE_CODE_LOCKOUT_MINUTES = 15;
+export const SIGN_IN_METHOD_CHANGE_CODE_LOCKOUT_MINUTES = EMAIL_CODE_POLICY_DEFAULTS.lockoutMinutes;
 
 /**
  * The `upstreamCode` values with which `user.requestSignInMethodChangeCode`,
@@ -83,6 +85,16 @@ export const SIGN_IN_METHOD_CHANGE_ERROR_MESSAGES: Readonly<Record<string, strin
   [SIGN_IN_METHOD_CODE_SEND_FAILED_ERROR]: SIGN_IN_METHOD_CHANGE_REFUSAL_MESSAGES.codeSendFailed,
   [SIGN_IN_METHOD_COPY_PENDING_ERROR]: SIGN_IN_METHOD_CHANGE_REFUSAL_MESSAGES.copyPending,
 };
+
+/**
+ * The message for a page error code, or undefined for any other string. The code
+ * can come from the URL, where `__proto__` or `constructor` names an inherited value.
+ */
+export function signInMethodChangeErrorMessage(code: string): string | undefined {
+  return Object.hasOwn(SIGN_IN_METHOD_CHANGE_ERROR_MESSAGES, code)
+    ? SIGN_IN_METHOD_CHANGE_ERROR_MESSAGES[code]
+    : undefined;
+}
 
 const PAGE_ERROR_FOR_UPSTREAM_CODE: Readonly<Record<string, string>> = {
   [SIGN_IN_METHOD_CHANGE_REFUSAL_CODES.browserSessionRequired]:

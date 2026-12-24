@@ -207,6 +207,15 @@ type KiloPassCaller = {
       isBonusUnlocked: boolean;
       isBonusAvailableToUnlock: boolean;
       refillAt: string | null;
+      scheduledChange: {
+        id: string;
+        fromTier: KiloPassTier;
+        fromCadence: KiloPassCadence;
+        toTier: KiloPassTier;
+        toCadence: KiloPassCadence;
+        effectiveAt: string;
+        status: KiloPassScheduledChangeStatus;
+      } | null;
     } | null;
     isEligibleForFirstMonthPromo: boolean;
   }>;
@@ -907,6 +916,64 @@ describe('kiloPassRouter', () => {
         subscription: null,
         isEligibleForFirstMonthPromo: true,
       });
+    });
+
+    it('includes the scheduled change on an active Stripe subscription state', async () => {
+      freezeKiloPassClock('2026-07-14T12:00:00.000Z');
+      const stripeMock = getStripeMock();
+      const stripeSubscriptionId = `sub_get_state_scheduled_${crypto.randomUUID()}`;
+      const periodStartSeconds = Math.floor(Date.parse('2026-07-10T00:00:00.000Z') / 1000);
+      const periodEndSeconds = Math.floor(Date.parse('2026-08-10T00:00:00.000Z') / 1000);
+      stripeMock.subscriptions.retrieve.mockResolvedValue({
+        id: stripeSubscriptionId,
+        status: 'active',
+        items: {
+          data: [
+            {
+              current_period_start: periodStartSeconds,
+              current_period_end: periodEndSeconds,
+            },
+          ],
+        },
+      });
+
+      const user = await insertTestUser({
+        google_user_email: 'kilo-pass-get-state-scheduled@example.com',
+      });
+      await insertSubscription({
+        kiloUserId: user.id,
+        stripeSubscriptionId,
+        tier: KiloPassTier.Tier19,
+        cadence: KiloPassCadence.Monthly,
+        status: 'active',
+      });
+      const scheduledChangeId = crypto.randomUUID();
+      await db.insert(kilo_pass_scheduled_changes).values({
+        id: scheduledChangeId,
+        kilo_user_id: user.id,
+        stripe_subscription_id: stripeSubscriptionId,
+        from_tier: KiloPassTier.Tier19,
+        from_cadence: KiloPassCadence.Monthly,
+        to_tier: KiloPassTier.Tier49,
+        to_cadence: KiloPassCadence.Yearly,
+        stripe_schedule_id: `sched_get_state_${crypto.randomUUID()}`,
+        effective_at: '2026-07-20T00:00:00.000Z',
+        status: KiloPassScheduledChangeStatus.Active,
+      });
+
+      const caller = await createCallerForUser(user.id);
+      const result = await caller.kiloPass.getState();
+
+      expect(result.subscription?.scheduledChange).toEqual({
+        id: scheduledChangeId,
+        fromTier: KiloPassTier.Tier19,
+        fromCadence: KiloPassCadence.Monthly,
+        toTier: KiloPassTier.Tier49,
+        toCadence: KiloPassCadence.Yearly,
+        effectiveAt: '2026-07-20T00:00:00.000Z',
+        status: KiloPassScheduledChangeStatus.Active,
+      });
+      expect(stripeMock.subscriptionSchedules.retrieve).not.toHaveBeenCalled();
     });
 
     it('answers an ended pass from stored state without reading the provider', async () => {
@@ -2784,6 +2851,101 @@ describe('kiloPassRouter', () => {
         })
       );
       expect(withIssuanceQueryCount).toBe(withoutIssuanceQueryCount);
+    });
+
+    it('overlaps pure subscription DB reads with stripe.subscriptions.retrieve and reads kilocode_users once', async () => {
+      const stripeMock = getStripeMock();
+      const user = await insertTestUser({
+        google_user_email: 'kilo-pass-get-state-overlap-stripe@example.com',
+        kilo_pass_threshold: 19_000_000,
+        microdollars_used: 12_500_000,
+      });
+      const { id: subscriptionId } = await insertSubscription({
+        kiloUserId: user.id,
+        stripeSubscriptionId: 'sub_test_overlap_stripe_reads',
+        tier: KiloPassTier.Tier19,
+        cadence: KiloPassCadence.Monthly,
+        status: 'active',
+        currentStreakMonths: 1,
+        startedAt: '2026-01-01T00:00:00.000Z',
+      });
+      await insertBaseCreditsIssuance({
+        subscriptionId,
+        kiloUserId: user.id,
+        issueMonth: '2026-06-01',
+        stripeInvoiceId: 'in_test_overlap_stripe_base',
+        createdAt: '2026-06-02T00:00:00.000Z',
+        usageBaselineMicrodollars: 10_000_000,
+      });
+
+      const stripeGate = Promise.withResolvers<Record<string, unknown>>();
+      const stripeStarted = Promise.withResolvers<void>();
+      stripeMock.subscriptions.retrieve.mockImplementationOnce(async () => {
+        stripeStarted.resolve();
+        return stripeGate.promise;
+      });
+
+      const caller = await createCallerForUser(user.id);
+      const queriesWhileStripePending: string[] = [];
+      const allQueries: string[] = [];
+      const overlappedReadsIssued = Promise.withResolvers<void>();
+      let stripeResolved = false;
+      const clientQuery = Client.prototype.query;
+      const querySpy = jest.spyOn(Client.prototype, 'query').mockImplementation(function (
+        this: unknown,
+        ...args: unknown[]
+      ) {
+        const first = args[0];
+        const text =
+          typeof first === 'string'
+            ? first
+            : typeof first === 'object' && first !== null && 'text' in first
+              ? String(first.text ?? '')
+              : '';
+        allQueries.push(text);
+        if (!stripeResolved) {
+          queriesWhileStripePending.push(text);
+          if (
+            queriesWhileStripePending.some(q => q.includes('kilo_pass_issuance_items')) &&
+            queriesWhileStripePending.some(q => q.includes('"kilocode_users"'))
+          ) {
+            overlappedReadsIssued.resolve();
+          }
+        }
+        return Reflect.apply(clientQuery, this, args);
+      });
+
+      try {
+        const pending = caller.kiloPass.getState();
+        await Promise.all([stripeStarted.promise, overlappedReadsIssued.promise]);
+
+        expect(queriesWhileStripePending.some(q => q.includes('kilo_pass_issuance_items'))).toBe(
+          true
+        );
+        expect(queriesWhileStripePending.some(q => q.includes('"kilocode_users"'))).toBe(true);
+
+        stripeResolved = true;
+        stripeGate.resolve({
+          id: 'sub_test_overlap_stripe_reads',
+          status: 'active',
+          items: {
+            data: [
+              {
+                current_period_start: Math.floor(Date.parse('2026-06-01T00:00:00.000Z') / 1000),
+                current_period_end: Math.floor(Date.parse('2026-07-01T00:00:00.000Z') / 1000),
+              },
+            ],
+          },
+        });
+
+        const result = await pending;
+        expect(result.subscription?.currentPeriodUsageUsd).toBe(2.5);
+        expect(result.subscription?.isBonusAvailableToUnlock).toBe(true);
+        const userReads = allQueries.filter(q => q.includes('"kilocode_users"'));
+        expect(userReads).toHaveLength(1);
+      } finally {
+        querySpy.mockRestore();
+      }
     });
   });
 
@@ -6801,8 +6963,22 @@ describe('kiloPassRouter', () => {
       expect(getStripeMock().checkout.sessions.list).not.toHaveBeenCalled();
     });
 
+    /** The line items of an open session at the current price; reuse requires them. */
+    function currentPassLineItems(tier: KiloPassTier, cadence: KiloPassCadence) {
+      const { getStripePriceIdForKiloPass } = jest.requireActual<typeof KiloPassPriceIds>(
+        '@kilocode/web-shared/lib/kilo-pass/stripe-price-ids.server'
+      );
+      return {
+        data: [{ price: { id: getStripePriceIdForKiloPass({ tier, cadence }) } }],
+        has_more: false,
+      };
+    }
+
     it('reuses one open Stripe session for concurrent initial checkout requests', async () => {
       const stripeMock = getStripeMock();
+      stripeMock.checkout.sessions.listLineItems.mockResolvedValue(
+        currentPassLineItems(KiloPassTier.Tier19, KiloPassCadence.Monthly)
+      );
       const user = await insertTestUser({
         google_user_email: 'kilo-pass-create-session-concurrent@example.com',
       });
@@ -6917,6 +7093,9 @@ describe('kiloPassRouter', () => {
 
     it('finds an open Kilo Pass session on a later Stripe page', async () => {
       const stripeMock = getStripeMock();
+      stripeMock.checkout.sessions.listLineItems.mockResolvedValue(
+        currentPassLineItems(KiloPassTier.Tier19, KiloPassCadence.Monthly)
+      );
       const user = await insertTestUser({
         google_user_email: 'kilo-pass-create-session-paginated@example.com',
       });
@@ -7175,6 +7354,9 @@ describe('kiloPassRouter', () => {
 
     it('reuses an open checkout only when it captured the current paid credit terms', async () => {
       const stripeMock = getStripeMock();
+      stripeMock.checkout.sessions.listLineItems.mockResolvedValue(
+        currentPassLineItems(KiloPassTier.Tier49, KiloPassCadence.Yearly)
+      );
       const user = await insertTestUser({
         google_user_email: 'kilo-pass-create-session-terms@example.com',
       });

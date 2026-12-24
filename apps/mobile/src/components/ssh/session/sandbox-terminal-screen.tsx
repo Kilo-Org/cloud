@@ -85,6 +85,9 @@ export function SandboxTerminalScreen({
         }}
         onTitleChange={setShellTitle}
         onFontSizeChange={setFontSize}
+        onPasteRequest={() => {
+          void paste.pasteFromClipboard();
+        }}
       />
     );
 

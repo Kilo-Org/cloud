@@ -4,13 +4,14 @@ import { SlaDayCountSchema } from '@kilocode/app-shared/security-agent';
 import {
   SECURITY_SEVERITIES,
   SECURITY_SEVERITY_RANKS,
+  SecuritySeveritySchema,
   getSecuritySeverityRank,
   type SecuritySeverityRank,
 } from './security-severity';
 
 export const SECURITY_NOTIFICATION_SEVERITIES = SECURITY_SEVERITIES;
 
-export const SecurityNotificationSeveritySchema = z.enum(SECURITY_NOTIFICATION_SEVERITIES);
+export const SecurityNotificationSeveritySchema = SecuritySeveritySchema;
 export type SecurityNotificationSeverity = z.infer<typeof SecurityNotificationSeveritySchema>;
 
 export const SecurityNotificationWarningDaysSchema = SlaDayCountSchema;

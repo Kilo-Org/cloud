@@ -175,6 +175,7 @@ export function usePrMergeSubmit({
       method: autoMethod,
       commitTitle: titleRef.current.trim().length > 0 ? titleRef.current.trim() : undefined,
       commitMessage: messageRef.current.trim().length > 0 ? messageRef.current.trim() : undefined,
+      expectedHeadOid: headSha,
     };
   }
 

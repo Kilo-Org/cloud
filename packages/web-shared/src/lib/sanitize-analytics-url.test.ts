@@ -437,6 +437,21 @@ describe('sanitizeAnalyticsUrl', () => {
     }
   });
 
+  it.each([
+    ['/%73/share-secret', '/%73/:share_token'],
+    ['/%73hare/share-secret', '/%73hare/:share_id'],
+    ['/users/%61ccept-invite/invite-secret', '/users/%61ccept-invite/:token'],
+    ['/%75sers/accept%2dinvite/invite-secret', '/%75sers/accept%2dinvite/:token'],
+    ['/api/%64evice-auth/codes/FAKE-secret', '/api/%64evice-auth/codes/:code'],
+    ['/api/device-auth/c%6Fdes/FAKE-secret', '/api/device-auth/c%6Fdes/:code'],
+    ['/%2573hare/share-secret', '/%2573hare/:share_id'],
+  ])('redacts the token of a percent-encoded route name in %s', (path, expected) => {
+    expect(sanitizeAnalyticsPathname(path)).toBe(expected);
+    expect(sanitizeAnalyticsUrlValue(`https://app.kilo.ai${path}`)).toBe(
+      `https://app.kilo.ai${expected}`
+    );
+  });
+
   it('redacts capability paths in deeply encoded URL values', () => {
     for (let layers = 2; layers <= 5; layers++) {
       let callbackPath = '/users/accept-invite/invite-secret';

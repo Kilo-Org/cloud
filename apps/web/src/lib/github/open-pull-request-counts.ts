@@ -12,6 +12,8 @@ type OpenPullRequestCounts = {
   teamOpenPullRequests: number;
   externalOpenPullRequests: number;
   updatedAt: string;
+  /** Set when a repository holds more open pull requests than one read covers. */
+  truncated?: true;
 };
 
 export type { OpenPullRequestCounts };
@@ -445,15 +447,23 @@ type OpenPullRequestAuthorFields = {
   user: { login: string; type?: string | undefined } | null;
 };
 
+/** Anyone can open pull requests, so one read lists and inspects a bounded number of them. */
+export const MAX_OPEN_PULL_REQUEST_PAGES = 20;
+const MAX_INTERACTION_PULL_REQUESTS = 1_000;
+const OPEN_PULL_REQUEST_LISTING_BUDGET_MS = 30_000;
+const MAX_ORG_MEMBER_PAGES = 100;
+
 async function listOpenPullRequests<T extends OpenPullRequestAuthorFields>(options: {
   repo: RepoRef;
   includeDrafts: boolean;
   schema: z.ZodType<T[]>;
-}): Promise<T[]> {
+}): Promise<{ prs: T[]; truncated: boolean }> {
   const perPage = 100;
   const prs: T[] = [];
+  const deadlineAt = performance.now() + OPEN_PULL_REQUEST_LISTING_BUDGET_MS;
 
-  for (let page = 1; ; page += 1) {
+  for (let page = 1; page <= MAX_OPEN_PULL_REQUEST_PAGES; page += 1) {
+    if (page > 1 && performance.now() > deadlineAt) break;
     const url = new URL(
       `https://api.github.com/repos/${options.repo.owner}/${options.repo.name}/pulls`
     );
@@ -473,9 +483,10 @@ async function listOpenPullRequests<T extends OpenPullRequestAuthorFields>(optio
     }
 
     if (json.length < perPage) {
-      return prs;
+      return { prs, truncated: false };
     }
   }
+  return { prs, truncated: true };
 }
 
 async function classifyOpenPullRequests<T extends { user: OpenPullRequestAuthorFields['user'] }>(
@@ -556,6 +567,8 @@ async function fetchOrgMembers(org: string): Promise<Set<string>> {
     const logins = new Set<string>();
 
     for (let page = 1; ; page += 1) {
+      // A partial member list would report team pull requests as external.
+      if (page > MAX_ORG_MEMBER_PAGES) throw new Error('GitHub organization has too many members');
       const url = new URL(`https://api.github.com/orgs/${encodeURIComponent(org)}/members`);
       url.searchParams.set('per_page', String(perPage));
       url.searchParams.set('page', String(page));
@@ -1086,7 +1099,7 @@ export async function getKilocodeRepoOpenPullRequestCounts(options?: {
   }
 
   const promise = (async () => {
-    const prs = await listOpenPullRequests({
+    const { prs, truncated } = await listOpenPullRequests({
       repo,
       includeDrafts,
       schema: LIST_PULL_REQUESTS_RESPONSE_SCHEMA,
@@ -1098,6 +1111,7 @@ export async function getKilocodeRepoOpenPullRequestCounts(options?: {
       teamOpenPullRequests: classified.teamOpenPullRequests,
       externalOpenPullRequests: classified.externalOpenPullRequests,
       updatedAt: new Date().toISOString(),
+      ...(truncated ? { truncated } : {}),
     };
 
     if (shouldUseCache) {
@@ -1145,7 +1159,7 @@ async function getOpenPullRequestsSummaryForRepo(
   }
 
   const promise = (async () => {
-    const prs = await listOpenPullRequests({
+    const { prs, truncated: listTruncated } = await listOpenPullRequests({
       repo,
       includeDrafts,
       schema: LIST_PULL_REQUESTS_SUMMARY_RESPONSE_SCHEMA,
@@ -1179,11 +1193,12 @@ async function getOpenPullRequestsSummaryForRepo(
       }
     );
 
+    const truncated = listTruncated || externalListBase.length > MAX_INTERACTION_PULL_REQUESTS;
     const teamInteractions = await getTeamInteractionsForPullRequests({
       repo,
       repoId,
       orgMembers,
-      prNumbers: externalListBase.map(pr => pr.number),
+      prNumbers: externalListBase.slice(0, MAX_INTERACTION_PULL_REQUESTS).map(pr => pr.number),
       commentConcurrency: options.commentConcurrency,
       maxIssueCommentPages: options.maxIssueCommentPages,
       maxReviewCommentPages: options.maxReviewCommentPages,
@@ -1208,6 +1223,7 @@ async function getOpenPullRequestsSummaryForRepo(
       externalOpenPullRequests: classified.externalOpenPullRequests,
       externalOpenPullRequestsList,
       updatedAt: new Date().toISOString(),
+      ...(truncated ? { truncated } : {}),
     };
 
     if (shouldUseCache) {
@@ -1268,6 +1284,7 @@ export async function getKilocodeRepoOpenPullRequestsSummary(options?: {
     externalOpenPullRequests,
     externalOpenPullRequestsList,
     updatedAt: new Date().toISOString(),
+    ...(perRepoSummaries.some(summary => summary.truncated) ? { truncated: true as const } : {}),
   };
 }
 

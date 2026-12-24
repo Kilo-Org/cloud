@@ -1,4 +1,6 @@
+import { getIntegrationForOwner } from '@/lib/integrations/db/platform-integrations';
 import {
+  getGitLabRepositoryContext,
   formatGitLabRepositoriesForPrompt,
   type GitLabRepositoryContext,
 } from './gitlab-repository-context';
@@ -6,6 +8,40 @@ import {
   REPOSITORY_PROMPT_MAX_CHARACTERS,
   REPOSITORY_PROMPT_MAX_REPOSITORIES,
 } from './repository-prompt-budget';
+
+jest.mock('@/lib/integrations/db/platform-integrations', () => ({
+  getIntegrationForOwner: jest.fn(),
+}));
+
+describe('getGitLabRepositoryContext', () => {
+  const active = {
+    integration_status: 'active',
+    suspended_at: null,
+    auth_invalid_at: null,
+    platform_account_login: 'gitlab-user',
+    repository_access: 'selected',
+    repositories_synced_at: null,
+    repositories: [{ id: 7, name: 'secret', full_name: 'group/secret', private: true }],
+    metadata: null,
+  };
+
+  test.each([
+    { state: 'active', change: {}, expected: 'group/secret' },
+    { state: 'suspended', change: { suspended_at: '2026-01-01T00:00:00Z' }, expected: undefined },
+    {
+      state: 'auth-invalid',
+      change: { auth_invalid_at: '2026-01-01T00:00:00Z' },
+      expected: undefined,
+    },
+  ])('an $state integration exposes $expected', async ({ change, expected }) => {
+    jest.mocked(getIntegrationForOwner).mockResolvedValue({ ...active, ...change } as never);
+
+    const context = await getGitLabRepositoryContext({ type: 'user', id: 'user-1' });
+
+    expect(context.repositories?.[0]?.full_name).toBe(expected);
+    expect(context.accountLogin).toBe(expected ? 'gitlab-user' : null);
+  });
+});
 
 describe('formatGitLabRepositoriesForPrompt', () => {
   test('shows account, instance, and repository list when repos are available', () => {

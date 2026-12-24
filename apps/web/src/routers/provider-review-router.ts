@@ -265,6 +265,9 @@ const SubmitReviewInput = providerRefInput({
   // submit_review fingerprint already folds `comments`, so a review with a
   // different batch can never replay under the same key.
   comments: z.array(providerInlineCommentInput).max(100).optional(),
+  // The revision the reviewer saw. GitLab refuses the review when the head moved;
+  // Bitbucket has no head fence for a review, so it is not applied there.
+  expectedHeadSha: z.string().min(6).max(64).optional(),
   operationKey: operationKeySchema,
 });
 
@@ -1218,6 +1221,7 @@ export const providerReviewRouter = createTRPCRouter({
             event: input.event,
             body: input.body,
             comments: input.comments,
+            ...(input.expectedHeadSha ? { expectedHeadSha: input.expectedHeadSha } : {}),
           }),
           operationKey: input.operationKey,
           write: () =>
@@ -1229,6 +1233,7 @@ export const providerReviewRouter = createTRPCRouter({
               event: input.event,
               body: input.body,
               ...(input.comments ? { comments: input.comments } : {}),
+              ...(input.expectedHeadSha ? { expectedHeadSha: input.expectedHeadSha } : {}),
             }),
           reconcileAmbiguous: true,
         });

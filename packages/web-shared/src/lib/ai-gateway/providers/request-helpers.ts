@@ -41,6 +41,10 @@ export function removeChatCompletionsMessageNames(request: OpenRouterChatComplet
   }
 }
 
+export function isReasoningToggleDisabled(body: OpenRouterChatCompletionRequest) {
+  return body.enable_thinking === false || body.thinking?.type === 'disabled';
+}
+
 export function isReasoningExplicitlyDisabled(request: GatewayRequest) {
   if (request.kind === 'messages') {
     return request.body.thinking?.type === 'disabled';
@@ -57,11 +61,7 @@ export function isReasoningExplicitlyDisabled(request: GatewayRequest) {
   if (request.body.reasoning?.enabled === false) {
     return true;
   }
-  return (
-    getChatReasoningEffort(request.body) === 'none' ||
-    request.body.enable_thinking === false || // Alibaba
-    request.body.thinking?.type === 'disabled' // Bytedance
-  );
+  return getChatReasoningEffort(request.body) === 'none' || isReasoningToggleDisabled(request.body);
 }
 
 /**

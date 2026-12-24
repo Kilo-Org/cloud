@@ -17,7 +17,7 @@ import type { KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { KiloPassCadence } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { getMonthlyPriceUsd } from '@kilocode/web-shared/lib/kilo-pass/bonus';
 import { formatIsoDateString_UsaDateOnlyFormat } from '@/lib/utils';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 
 import { getTierName } from './utils';
@@ -48,18 +48,13 @@ export function KiloPassSubscriptionSettingsModal(props: SettingsModalProps) {
     onBeforeOpen: onClose,
   });
 
-  const scheduledChangeQuery = useQuery({
-    ...trpc.kiloPass.getScheduledChange.queryOptions(),
-    enabled: isOpen,
-  });
-
   const scheduleChange = useMutation(trpc.kiloPass.scheduleChange.mutationOptions());
   const cancelScheduledChange = useMutation(trpc.kiloPass.cancelScheduledChange.mutationOptions());
 
   const [isCancelingPendingChangeUntilRefetch, setIsCancelingPendingChangeUntilRefetch] =
     useState(false);
 
-  const scheduledChange = scheduledChangeQuery.data?.scheduledChange ?? null;
+  const scheduledChange = subscription.scheduledChange;
 
   const closeModal = () => {
     onClose();

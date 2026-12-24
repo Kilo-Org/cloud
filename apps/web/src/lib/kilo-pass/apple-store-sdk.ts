@@ -6,12 +6,14 @@ import {
 } from '@apple/app-store-server-library';
 import * as z from 'zod';
 
+import { APPLE_APP_BUNDLE_ID } from '@kilocode/web-shared/lib/config.server';
+import { resolveAppleAppBundleId } from '@kilocode/web-shared/lib/constants';
 import { getEnvVariable, requireEnv } from '@kilocode/web-shared/lib/dotenvx';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 
 import { APPLE_OFFICIAL_ROOT_CERTIFICATES_PEM } from './apple-root-certificates';
 
-export const APPLE_STORE_BUNDLE_ID = 'com.kilocode.kiloapp';
+export const APPLE_STORE_BUNDLE_ID = resolveAppleAppBundleId(APPLE_APP_BUNDLE_ID);
 
 type CachedValue<T> = {
   key: string;
@@ -81,7 +83,7 @@ export function createAppleStoreSignedDataVerifier(): SignedDataVerifier {
     getEnvVariable('APPLE_ROOT_CERTIFICATES_PEM').trim() || APPLE_OFFICIAL_ROOT_CERTIFICATES_PEM;
   const environment = getAppleEnvironment();
   const appAppleId = getAppleAppAppleId();
-  const key = JSON.stringify([pemBundle, environment, appAppleId ?? null]);
+  const key = JSON.stringify([pemBundle, environment, APPLE_STORE_BUNDLE_ID, appAppleId ?? null]);
   if (cachedSignedDataVerifier?.key === key) {
     return cachedSignedDataVerifier.value;
   }
@@ -105,7 +107,7 @@ export async function createAppleStoreServerApiClient(): Promise<AppStoreServerA
   const keyId = requireEnv('APPLE_IAP_KEY_ID', getEnvVariable('APPLE_IAP_KEY_ID'));
   const issuerId = requireEnv('APPLE_IAP_ISSUER_ID', getEnvVariable('APPLE_IAP_ISSUER_ID'));
   const environment = getAppleEnvironment();
-  const key = JSON.stringify([privateKey, keyId, issuerId, environment]);
+  const key = JSON.stringify([privateKey, keyId, issuerId, APPLE_STORE_BUNDLE_ID, environment]);
   if (cachedApiClient?.key === key) {
     return cachedApiClient.value;
   }

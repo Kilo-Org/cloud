@@ -45,7 +45,46 @@ describe('apple-store-sdk', () => {
       '-----BEGIN PRIVATE KEY-----\\nkey\\n-----END PRIVATE KEY-----';
     process.env.APPLE_IAP_KEY_ID = 'key-id';
     process.env.APPLE_IAP_ISSUER_ID = 'issuer-id';
+    delete process.env.APPLE_APP_BUNDLE_ID;
     jest.clearAllMocks();
+  });
+
+  it.each([undefined, ''])(
+    'defaults the store bundle ID to the shipped app ID when APPLE_APP_BUNDLE_ID is %j',
+    value => {
+      if (value !== undefined) process.env.APPLE_APP_BUNDLE_ID = value;
+      const { APPLE_STORE_BUNDLE_ID } = loadAppleStoreSdk();
+
+      expect(APPLE_STORE_BUNDLE_ID).toBe('com.kilocode.kiloapp');
+    }
+  );
+
+  it('uses APPLE_APP_BUNDLE_ID for the verifier, API client, and exported bundle ID', async () => {
+    process.env.APPLE_APP_BUNDLE_ID = 'com.kilocode.kiloapp.dev';
+    const {
+      APPLE_STORE_BUNDLE_ID,
+      createAppleStoreSignedDataVerifier,
+      createAppleStoreServerApiClient,
+    } = loadAppleStoreSdk();
+
+    expect(APPLE_STORE_BUNDLE_ID).toBe('com.kilocode.kiloapp.dev');
+    createAppleStoreSignedDataVerifier();
+    expect(mockSignedDataVerifier).toHaveBeenCalledWith(
+      expect.any(Array),
+      true,
+      'Sandbox',
+      'com.kilocode.kiloapp.dev',
+      1234567890
+    );
+
+    await createAppleStoreServerApiClient();
+    expect(mockAppStoreServerAPIClient).toHaveBeenCalledWith(
+      expect.any(String),
+      'key-id',
+      'issuer-id',
+      'com.kilocode.kiloapp.dev',
+      'Sandbox'
+    );
   });
 
   it.each([undefined, '', '  \n'])(

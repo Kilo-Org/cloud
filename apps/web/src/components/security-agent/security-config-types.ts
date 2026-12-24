@@ -10,15 +10,23 @@ import type {
   DependabotAlertsAvailability,
 } from '@/lib/security-agent/core/types';
 import type { SecuritySeverity } from '@kilocode/app-shared/security-agent';
+import type {
+  AnalysisMode,
+  AutoDismissConfidenceThreshold,
+  RepositorySelectionMode,
+} from '@kilocode/worker-utils/security-auto-analysis-policy';
 
-export type { AutoAnalysisMinSeverity, AutoRemediationMinSeverity };
+export type {
+  AnalysisMode,
+  AutoDismissConfidenceThreshold,
+  AutoAnalysisMinSeverity,
+  AutoRemediationMinSeverity,
+  RepositorySelectionMode,
+};
 
 export type SlaConfig = Record<SecuritySeverity, number>;
 
-export type AnalysisMode = 'auto' | 'shallow' | 'deep';
-export type AutoDismissConfidenceThreshold = 'high' | 'medium' | 'low';
 export type NotificationMinSeverity = SecuritySeverity;
-export type RepositorySelectionMode = 'all' | 'selected';
 
 export type SecurityRepository = {
   id: number;

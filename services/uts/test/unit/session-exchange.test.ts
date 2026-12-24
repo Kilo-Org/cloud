@@ -522,6 +522,52 @@ describe('personal authorization-code exchange authority fence', () => {
     expect(calls.some(call => call.text.includes('UPDATE uts.browser_sessions'))).toBe(false);
   });
 
+  it('refuses a recovery whose session a revocation ended before the subject lock', async () => {
+    const { tx, calls } = fakeTx(call => {
+      if (call.kind === 'select' && call.tables.includes('authorization_codes')) {
+        return [
+          {
+            code: codeRow,
+            session: projection,
+            at: AT,
+            handleNewerThanCode: false,
+            sessionLive: true,
+            handleMatches: true,
+          },
+        ];
+      }
+      if (call.kind === 'select') {
+        // The account is already unblocked again; only the revocation cutoff moved.
+        return [
+          {
+            sessionEnded: true,
+            accountActive: true,
+            accountHeld: false,
+            preparedHold: false,
+            stepAt: null,
+          },
+        ];
+      }
+      if (call.kind === 'insert') return [{ jti: ASSERTION.jti }];
+      if (call.text.includes('pg_try_advisory_xact_lock_shared')) {
+        return { rows: [{ locked: true }], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 0 };
+    });
+
+    await expect(
+      exchangeWebCode(
+        tx,
+        { ...codeInput, recovery: { subject: ACCOUNT, freshAfter: FRESH_AFTER } },
+        null
+      )
+    ).resolves.toEqual({ outcome: 'invalid_grant' });
+
+    const standing = calls.find(call => call.kind === 'select' && call.tables.includes('accounts'));
+    expect(standing?.projectionFields.sessionEnded).toContain('uts.revocations');
+    expect(calls.some(call => call.text.includes('UPDATE uts.authorization_codes'))).toBe(false);
+  });
+
   it('keeps an invalid recovery session invalid_grant without taking the subject lock', async () => {
     const { tx, calls } = fakeTx(call => {
       if (call.kind === 'select') return [];

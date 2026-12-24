@@ -5,6 +5,7 @@ import { classifyPermission, type PermissionState } from '@/lib/code-reviewer-st
 import { PERSONAL_SCOPE, type ReviewerPlatform } from '@/lib/code-reviewer-config';
 import { useOrganizationsList } from '@/lib/hooks/use-organizations-list';
 import { useSettledReplace } from '@/lib/navigation/settled-replace';
+import { encodeRouteSegment } from '@/lib/route-params';
 
 function isPersonal(scope: string) {
   return scope === PERSONAL_SCOPE;
@@ -48,7 +49,9 @@ export function useReviewerEditGuard(scope: string, platform: ReviewerPlatform) 
       // The bounce can run while the link's own navigation is still
       // transitioning, and a swap inside that commit crashes Android Fabric
       // with `addViewAt … already has a parent`.
-      settledRouter.replace(`/(app)/code-reviewer/${scope}/${platform}` as Href);
+      settledRouter.replace(
+        `/(app)/code-reviewer/${encodeRouteSegment(scope)}/${encodeRouteSegment(platform)}` as Href
+      );
     }
   }, [readOnly, settledRouter, scope, platform]);
 }

@@ -206,6 +206,10 @@ export const isDownloadResponse = (pause: DownloadResponsePause): boolean => {
   return !RENDERED_CONTENT_TYPES.has(mediaType);
 };
 
+/** Whether only the body says what this response is: Chrome sniffs a document that names no media type. */
+export const needsBodySniff = (pause: DownloadResponsePause): boolean =>
+  pause.redirect !== true && pause.mediaType === undefined && !isDownloadResponse(pause);
+
 /** The name a `Content-Disposition` asks for: `filename*` first, then the plain quoted or bare `filename`. */
 const dispositionName = (disposition: string): string | undefined => {
   const extended = /filename\*=(?:[^']*'[^']*')?([^;]+)/iu.exec(disposition)?.[1];

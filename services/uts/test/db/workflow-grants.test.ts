@@ -168,7 +168,20 @@ it('retires only the named Bitbucket grant, refuses the next mint and republishe
   await expect(
     grants.revokeBitbucketCodeReview({ ...revoke, grantId: unrelated.grantId })
   ).resolves.toEqual([]);
-  await expect(grants.mint(mint)).resolves.toMatchObject({ outcome: 'issued', subjectId: manager });
+  const bot = `bot-code-review-${ORG}`;
+  await expect(grants.mint(mint)).resolves.toEqual({ outcome: 'membership_denied' });
+  authorityFixture.member(bot, ORG, 'member');
+  await expect(grants.mint(mint)).resolves.toMatchObject({ outcome: 'issued', subjectId: bot });
+  const botTombstone = (operation: string, reason: string | null, version: number) =>
+    owner.query(
+      `INSERT INTO uts.subject_tombstones (subject, operation, reason, source_version, operation_id)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [bot, operation, reason, version, randomUUID()]
+    );
+  await botTombstone('revoke', 'access_block', 1);
+  await expect(grants.mint(mint)).resolves.toEqual({ outcome: 'account_inactive' });
+  await botTombstone('unblock', null, 2);
+  await expect(grants.mint(mint)).resolves.toMatchObject({ outcome: 'issued', subjectId: bot });
   authorityFixture.member(manager, ORG, 'member');
   await expect(grants.mint(mint)).resolves.toEqual({ outcome: 'membership_denied' });
   authorityFixture.member(manager, ORG, 'owner');
@@ -973,6 +986,7 @@ describe('uts.mint_workflow_token', () => {
       sso_organization_id: null,
     });
 
+    authorityFixture.member(`bot-code-review-${org}`, org, 'member');
     const pullRequestMint = {
       scope: BITBUCKET_CODE_REVIEW_SCOPES.pullRequest,
       purposes: ['git-forge'],

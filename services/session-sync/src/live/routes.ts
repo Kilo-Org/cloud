@@ -18,7 +18,7 @@ import { getRelayStub } from '../dos/SessionRelayDO';
 import type { Env } from '../env';
 import { ERROR_STATUS, errorBody, sessionIDSchema } from '../protocol';
 import { rateLimit } from '../rate-limit';
-import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
+import { readRequestJson } from '../request-body';
 import { LIVE_LIMITS } from './protocol';
 import {
   authorizeSocketTicket,
@@ -44,16 +44,11 @@ async function liveAuth(c: C) {
   return (await rateLimit(c.env.USER_REQUEST_LIMITER, auth.principal.userID)) ?? auth;
 }
 async function body(c: C, max: number): Promise<unknown> {
-  if (!c.req.raw.body) return error('invalid_request', 'A JSON body is required');
-  const read = await readBoundedStream(c.req.raw.body as ReadableStream<Uint8Array>, max);
-  if (!read.ok) return error('request_too_large', 'The request body is too large', 413);
-  try {
-    return JSON.parse(
-      new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(read.bytes)
-    );
-  } catch {
-    return error('invalid_request', 'The request body is not valid JSON');
-  }
+  const read = await readRequestJson(c.req.raw, max);
+  if (read.ok) return read.value;
+  if (read.error.code === 'request_too_large')
+    return error('request_too_large', 'The request body is too large', 413);
+  return json(errorBody(read.error), ERROR_STATUS[read.error.code]);
 }
 async function authorizeSession(
   env: Env,
@@ -194,8 +189,8 @@ live.post('/presence/ticket', async c => {
       const log = (async () => {
         console.warn({
           event: 'cloud_agent_presence_runner_denied',
-          code: 'rate_limited',
-          status: 429,
+          code: denied.status === 429 ? 'rate_limited' : 'service_overloaded',
+          status: denied.status,
           ...(await clientGeoContext(c.req.raw, { hashKey: await clientGeoHashKey(c.env) })),
         });
       })();

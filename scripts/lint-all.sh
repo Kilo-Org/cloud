@@ -22,18 +22,21 @@ set -euo pipefail
 #   web      apps/web
 #   packages every workspace not under services/ and not apps/web,
 #            apps/extension or apps/mobile
-#   services every lintable workspace under services/
+#   services-1 lintable workspaces under services/ sorting before services/h (C locale)
+#   services-2 lintable workspaces under services/ sorting at or after services/h (C locale)
+#   services   every lintable workspace under services/ (local convenience)
 # Otherwise the groups leave out apps/mobile: the kilo-app CI lint job runs
 # the same oxlint command whenever the app is affected. A full lint still
 # covers it here, because the kilo-app CI job does not run this script.
 # KILO_AFFECTED is the JSON printed by scripts/affected-workspaces.mjs.
 
+export LC_ALL=C
 PATH="node_modules/.bin:$PATH"
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 group=""
 case "${1:-}" in
-  --group) group="${2:?--group needs trpc, web, packages or services}" ;;
+  --group) group="${2:?--group needs trpc, web, packages, services-1, services-2 or services}" ;;
   "") ;;
   *) echo "Unknown option: $1" >&2; exit 1 ;;
 esac
@@ -54,6 +57,8 @@ in_group() {
     web) [[ "$1" == apps/web ]] ;;
     packages) [[ "$1" != apps/web && "$1" != apps/mobile && "$1" != apps/extension && "$1" != services/* ]] ;;
     services) [[ "$1" == services/* ]] ;;
+    services-1) [[ "$1" == services/* && "$1" < services/h ]] ;;
+    services-2) [[ "$1" == services/* && ! "$1" < services/h ]] ;;
     *) echo "Unknown group: $group" >&2; exit 1 ;;
   esac
 }

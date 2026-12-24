@@ -555,6 +555,48 @@ describe('mintBrowserToken browser session touch concurrency', () => {
   });
 });
 
+describe('browser session ended between the snapshot and the subject lock', () => {
+  it.each([
+    ['a stale session it would touch', true],
+    ['a fresh session', false],
+  ] as const)('refuses to mint from %s', async (_label, needsTouch) => {
+    const { db, queries } = database(query => {
+      if (isSnapshot(query)) return [snapshot(needsTouch)];
+      if (isTouchClaim(query)) return [[SESSION_ID, false, true]];
+      if (isShareLock(query)) return [[SESSION_ID, IDLE_DEADLINE, false, true]];
+      return undefined;
+    });
+
+    await expect(mintBrowserToken(db, input, null)).resolves.toEqual({
+      outcome: 'invalid_session',
+    });
+    const lock = queries.find(needsTouch ? isTouchClaim : isShareLock);
+    expect(lock?.text).toContain('uts.revocations');
+    expect(lock?.text).toContain('subject_cutoff.revoked_before');
+    expect(queries.some(isTouchUpdate)).toBe(false);
+    expect(queries.some(isAudit)).toBe(false);
+  });
+
+  it('refuses the preflight before any signer call, and keeps a hold retryable', async () => {
+    const preflight = (row: { fenced: boolean; ended: boolean }) =>
+      prepareBrowserToken(
+        database(query => {
+          if (isSnapshot(query)) return [snapshot(false)];
+          if (isFence(query)) return [row];
+          return undefined;
+        }).db,
+        input,
+        null
+      );
+    await expect(preflight({ fenced: false, ended: true })).resolves.toEqual({
+      outcome: 'invalid_session',
+    });
+    await expect(preflight({ fenced: true, ended: true })).rejects.toMatchObject({
+      failure: 'retryable',
+    });
+  });
+});
+
 describe('mintBrowserToken staff step-up purpose binding', () => {
   async function mintWithPurpose(scope: string, purpose: string | null) {
     const { db } = database(query => {

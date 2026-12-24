@@ -30,6 +30,7 @@ import { PLATFORM_CAPABILITIES, type ReviewerPlatform } from '@/lib/code-reviewe
 import { canConnectProvider } from '@/lib/code-reviewer-status';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
+import { encodeRouteSegment } from '@/lib/route-params';
 import { cn } from '@/lib/utils';
 import { selectReducedMotionEntrance, useMotionPolicy } from '@/lib/a11y/motion';
 import { useQueryBodyState } from '@/lib/hooks/use-query-body-state';
@@ -172,7 +173,9 @@ export function PlatformOverviewScreen({
   }
 
   const pushField = (field: string) => {
-    pushOnce(`/(app)/code-reviewer/${scope}/${platform}/${field}` as Href);
+    pushOnce(
+      `/(app)/code-reviewer/${encodeRouteSegment(scope)}/${encodeRouteSegment(platform)}/${encodeRouteSegment(field)}` as Href
+    );
   };
 
   // The classification owns the body state, so the rows are built from the
@@ -212,7 +215,9 @@ export function PlatformOverviewScreen({
           onOpenReviewMemory:
             platform === 'github'
               ? () => {
-                  pushOnce(`/(app)/code-reviewer/${scope}/review-memory` as Href);
+                  pushOnce(
+                    `/(app)/code-reviewer/${encodeRouteSegment(scope)}/review-memory` as Href
+                  );
                 }
               : undefined,
           onOpenCouncil:

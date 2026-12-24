@@ -196,6 +196,26 @@ describe('when the installed read fails', () => {
   });
 });
 
+it('denied-models refuses an oversized body before parsing it', async () => {
+  const response = await deniedModels(`Bearer ${ENV_SECRET}`, `"${'a'.repeat(2 * 1024 * 1024)}"`);
+  expect(response.status).toBe(413);
+});
+
+it('case inference refuses an oversized body before the proxy', async () => {
+  const { url, method, headers, body } = await caseInferenceRequest(ENV_SECRET);
+  const oversized = new Headers(headers);
+  oversized.set('content-length', String(1024 * 1024 * 1024));
+  const init: RequestInit & { duplex: 'half' } = {
+    method,
+    headers: oversized,
+    body,
+    duplex: 'half',
+  };
+  const response = await handleBenchmarkCaseInference(new Request(url, init));
+  expect(response.status).toBe(413);
+  expect(handleLlmProxyRequest).not.toHaveBeenCalled();
+});
+
 it('denied-models refuses a request without a bearer before reading the secret', async () => {
   installServerSecretRead(installedRead);
   const response = await deniedModels();

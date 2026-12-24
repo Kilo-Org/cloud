@@ -212,6 +212,7 @@ function createRuntime(options: {
   sandboxProvider?: KiloRuntimeOptions['sandboxProvider'];
   artifacts?: KiloRuntimeOptions['artifacts'];
   workloadIdentity?: KiloRuntimeOptions['workloadIdentity'];
+  secretEnvKeys?: KiloRuntimeOptions['secretEnvKeys'];
   spawnKilo?: KiloProcessSpawner;
   timers?: ControlPlaneTimers;
   onRestart?: KiloRuntimeOptions['onRestart'];
@@ -252,6 +253,7 @@ function createRuntime(options: {
     ...(options.sandboxProvider ? { sandboxProvider: options.sandboxProvider } : {}),
     ...(options.artifacts ? { artifacts: options.artifacts } : {}),
     ...(options.workloadIdentity ? { workloadIdentity: options.workloadIdentity } : {}),
+    ...(options.secretEnvKeys ? { secretEnvKeys: options.secretEnvKeys } : {}),
     ...(options.sampleMemory ? { sampleMemory: options.sampleMemory } : {}),
     onMemoryHold: info => options.memoryHolds?.push(info.held),
     onRestart: info => {
@@ -421,6 +423,27 @@ describe('prepareKiloFilesystem', () => {
     await runtime.ensure();
     expect(providers).toEqual(['aws-ec2']);
     expect(artifacts).toEqual([true]);
+    await runtime.shutdown();
+  });
+
+  it('passes secretEnvKeys to spawnKilo for startup stderr redaction', async () => {
+    const spawnedSecretKeys: Array<readonly string[] | undefined> = [];
+    const spawner = createSpawner();
+    const { runtime } = createRuntime({
+      spawner: {
+        ...spawner,
+        spawn: async input => {
+          spawnedSecretKeys.push(input.secretEnvKeys);
+          return spawner.spawn(input);
+        },
+      },
+      feed: createFeedFactory(),
+      scheduler: createScheduler(),
+      probe: createProbe(true),
+      secretEnvKeys: ['DATABASE_URL'],
+    });
+    await runtime.ensure();
+    expect(spawnedSecretKeys).toEqual([['DATABASE_URL']]);
     await runtime.shutdown();
   });
 
@@ -2885,6 +2908,36 @@ describe('createKiloRuntimes', () => {
     expect(runtimes.unavailable()).toBe(false);
   });
 
+  it('passes ensure secretEnvKeys into the created runtime spawn input', async () => {
+    const spawner = createSpawner();
+    let spawnedSecretKeys: readonly string[] | undefined;
+    const scheduler = createScheduler();
+    const feed = createFeedFactory();
+    const probe = createProbe(true);
+    const runtimes = createKiloRuntimes({
+      readSnapshot: async () => [],
+      timers: TEST_TIMERS,
+      pidfileDirectory: '/tmp/kilo-runtimes-test-pids',
+      scheduler: scheduler.scheduler,
+      spawnKilo: async input => {
+        spawnedSecretKeys = input.secretEnvKeys;
+        return spawner.spawn(input);
+      },
+      openFeed: feed.openFeed,
+      probeHealth: probe.probe,
+      readProcessStartTime: () => undefined,
+      log: () => undefined,
+    });
+    await runtimes.ensure({
+      key: 'dir',
+      directory: '/tmp/dir',
+      env: { DATABASE_URL: 'secret' },
+      secretEnvKeys: ['DATABASE_URL'],
+    });
+    expect(spawnedSecretKeys).toEqual(['DATABASE_URL']);
+    await runtimes.shutdown();
+  });
+
   it('carries the runtime key into onRestart, onUnavailable and onMemoryHold', async () => {
     const spawner = createSpawner();
     const scheduler = createScheduler();
@@ -2976,10 +3029,14 @@ describe('createKiloRuntimes', () => {
     const concurrent = await runtimes.ensure({ key: 'dir', directory: '/tmp/dir', env: {} });
     expect(concurrent).toBeDefined();
     expect(firstEnsureCalls).toBe(1);
+    const replacement = runtimes.get('dir');
+    expect(replacement).toBeDefined();
 
     releaseShutdown.resolve();
     await retire;
-    expect(runtimes.get('dir')).not.toBe(first);
+    // The retiring caller joins the replacement; a third runtime would orphan it.
+    expect(runtimes.get('dir')).toBe(replacement);
+    expect(created).toBe(2);
   });
 
   it('reports the port of each live Kilo server', async () => {

@@ -2,7 +2,13 @@ import { describe, expect, it } from 'vitest';
 
 import { computeSignalFingerprint } from '@kilocode/app-shared/observability';
 
-import { requestPrelude } from './telemetry';
+import {
+  actorLoopApl,
+  keySightingApl,
+  releaseDeltaApl,
+  requestPrelude,
+  routeFailureApl,
+} from './telemetry';
 
 import {
   boundEvidence,
@@ -27,6 +33,8 @@ import {
   classifyNoise,
   expandTrpcBatch,
   filterSignalRows,
+  isFailureStatus,
+  isSuccessStatus,
   normalizeRoute,
   servedKey,
   SignalEventRowSchema,
@@ -34,7 +42,6 @@ import {
 } from './noise-filters';
 import { createClosedEpisode } from './episode-machine';
 import { buildWebhookPayload } from './runner';
-import { releaseDeltaApl } from './telemetry';
 
 const T0 = 1_700_000_000_000;
 
@@ -81,6 +88,10 @@ describe('route normalization', () => {
     );
     expect(normalizeRoute('/invite/jane.doe@example.com/accept')).toBe('/invite/[email]/accept');
     expect(normalizeRoute('/invite/jane.doe%40example.com/accept')).toBe('/invite/[email]/accept');
+    expect(normalizeRoute('/api/users/550e8400-e29b-41d4-a716-44665544000%30/sessions')).toBe(
+      '/api/users/[id]/sessions'
+    );
+    expect(normalizeRoute('/api/orgs/%31%32%33%34%35/members')).toBe('/api/orgs/[id]/members');
     // Static and version segments pass through unchanged.
     expect(normalizeRoute('/v1/chat/completions')).toBe('/v1/chat/completions');
     expect(normalizeRoute('/api/trpc/auth.signIn')).toBe('/api/trpc/auth.signIn');
@@ -126,6 +137,66 @@ describe('route normalization', () => {
     expect(normalizeRoute('/storage/s3/buckets')).toBe('/storage/s3/buckets');
     expect(normalizeRoute('/users/accept-invite')).toBe('/users/accept-invite');
     expect(normalizeRoute('/.well-known/vercel/flags')).toBe('/.well-known/vercel/flags');
+  });
+
+  it('decodes allowlisted percent-encoded segments to their canonical route', () => {
+    expect(normalizeRoute('/github/%6cink')).toBe('/github/link');
+    expect(normalizeRoute('/api/%761/chat')).toBe('/api/v1/chat');
+    expect(normalizeRoute('/%2ewell-known/vercel/flags')).toBe('/.well-known/vercel/flags');
+    expect(normalizeRoute('/.well-known/%76ercel/flags')).toBe('/.well-known/vercel/flags');
+    expect(normalizeRoute('/api/%74rpc/auth.signIn')).toBe('/api/trpc/auth.signIn');
+    expect(expandTrpcBatch('/api/%74rpc/auth.signIn,auth.devicePoll?batch=1')).toEqual([
+      '/api/trpc/auth.signIn',
+      '/api/trpc/auth.devicePoll',
+    ]);
+    // Percent-encoded tRPC procedure names stay redacted verbatim.
+    expect(normalizeRoute('/api/trpc/auth%2EsignIn')).toBe('/api/trpc/[procedure]');
+    expect(normalizeRoute('/api/%74rpc/%61uth.signIn')).toBe('/api/trpc/[procedure]');
+    // Non-allowlisted encoded segments, including double encoding, stay redacted.
+    expect(normalizeRoute('/cb/a%2Fb/done')).toBe('/cb/[param]/done');
+    expect(normalizeRoute('/api/%252e%252e/users')).toBe('/api/[param]/users');
+    expect(normalizeRoute('/api/%5Bid%5D/users')).toBe('/api/[param]/users');
+    expect(normalizeRoute('/api/%E0%A4%A/users')).toBe('/api/[param]/users');
+    // Encoded variants are idempotent and share served keys.
+    for (const route of [
+      '/%2ewell-known/vercel/flags',
+      '/github/%6cink',
+      '/api/%74rpc/auth.signIn',
+    ]) {
+      const normalized = normalizeRoute(route);
+      expect(normalizeRoute(normalized)).toBe(normalized);
+    }
+    expect(servedKey('GET', normalizeRoute('/github/%6cink'))).toBe(
+      servedKey('GET', normalizeRoute('/github/link'))
+    );
+  });
+
+  it('filters percent-encoded well-known vercel probes as noise', () => {
+    expect(classifyNoise(row({ route: '/%2ewell-known/vercel/flags', status: 500 }))).toEqual({
+      noise: true,
+      reason: 'well_known_vercel',
+    });
+    expect(
+      filterSignalRows([
+        row({ route: '/%2ewell-known/vercel/flags', status: 500 }),
+        row({ route: '/github/%6cink', status: 500 }),
+      ]).map(r => r.route)
+    ).toEqual(['/github/link']);
+  });
+
+  it('merges percent-encoded route variants in detector aggregation', () => {
+    const canonical = { method: 'GET', okCount: 0, failCount: 10, failingActors: 3 };
+    const encoded = { ...canonical, failingActors: 5 };
+    const worked = new Set([servedKey('GET', '/github/link')]);
+    const [finding] = evaluateZeroSuccess(
+      [
+        { ...canonical, route: '/github/link' },
+        { ...encoded, route: '/github/%6cink' },
+      ],
+      { workedPrior7d: worked, windowMinutes: 15 }
+    );
+    expect(finding?.evidence).toMatchObject({ failCount: 20, distinctActors: 5 });
+    expect(finding?.evidence.route).toBe('/github/link');
   });
 
   it('splits tRPC batch paths into one route per procedure', () => {
@@ -953,6 +1024,27 @@ describe('aggregate evaluators', () => {
   it('excludes HTTP 415 in requestPrelude APL alongside 404 and 405', () => {
     const apl = requestPrelude(0, 60_000);
     expect(apl).toContain('status != 404 and status != 405 and status != 415');
+  });
+
+  it('counts a mixed tRPC batch (207) as neither success nor failure', () => {
+    const window = { startMs: 0, endMs: 60_000 };
+    for (const apl of [
+      routeFailureApl(window),
+      actorLoopApl(window),
+      keySightingApl(window),
+      releaseDeltaApl({ window, project: 'kilocode-app', deploymentIds: ['dpl_a'] }),
+    ]) {
+      expect(apl).toContain('(status >= 200 and status < 300 and status != 207) or status >= 400');
+    }
+    expect(isSuccessStatus(207)).toBe(false);
+    expect(isFailureStatus(207)).toBe(false);
+    expect(isSuccessStatus(200)).toBe(true);
+  });
+
+  it('bounds the routes one request can add', () => {
+    const apl = requestPrelude(0, 60_000);
+    expect(apl).toContain('mv-expand routeParts to typeof(string) limit 50');
+    expect(apl).toContain('where strlen(route) <= 256');
   });
 
   it('never sums actor counts of raw routes that normalize to one key', () => {

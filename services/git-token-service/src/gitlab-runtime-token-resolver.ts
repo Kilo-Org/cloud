@@ -9,6 +9,7 @@ import {
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import type { GitLabCapabilityCredentialSource } from './gitlab-session-capability.js';
 import { readBoundedJsonBody } from './lib/bounded-read.js';
+import { fetchGitLabInstance } from './lib/gitlab-instance-fetch.js';
 
 export type GetGitLabTokenParams = {
   userId: string;
@@ -236,10 +237,9 @@ async function lookupGitLabProjectId(
   const cached = cache.get(key);
   if (cached !== undefined) return cached;
   try {
-    const response = await fetch(
+    const response = await fetchGitLabInstance(
       `${match.instanceUrl}/api/v4/projects/${encodeURIComponent(match.projectPath)}`,
       {
-        redirect: 'manual',
         headers: { Authorization: `Bearer ${integrationToken}` },
         signal: AbortSignal.timeout(timeoutMs),
       }

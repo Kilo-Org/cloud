@@ -196,16 +196,26 @@ export function isBriefingVisible(report: BriefingReport, now = Date.now()): boo
     briefingHasActivity(report.scorecard)
   );
 }
-const PRIVATE_KEY_BLOCK = /-----BEGIN[^-]*PRIVATE KEY-----[\s\S]*?-----END[^-]*PRIVATE KEY-----/g;
+// A block whose end marker is missing (a truncated paste) runs to the end of the text.
+// The label also covers `PGP PRIVATE KEY BLOCK`.
+const PRIVATE_KEY_BLOCK =
+  /-----BEGIN[^-\n]{0,64}PRIVATE KEY[^-\n]{0,64}-----[\s\S]*?(?:-----END[^-\n]{0,64}PRIVATE KEY[^-\n]{0,64}-----|$)/g;
+// A key marker that is left once whole blocks are replaced, such as the tail of a block.
+const PRIVATE_KEY_MARKER = /-----(?:BEGIN|END)[^-\n]{0,64}PRIVATE KEY/;
 const BEARER_VALUE = /\bbearer\s+[^\s,;"}]+/gi;
 // A key name and its assignment separator. Key names are scanned on their own, apart
 // from the value they assign. `(?![=>])` keeps comparison operators and arrows from
 // being read as an assignment, and a quote between the name and the separator belongs
-// to a quoted key, bare or escaped (`{"password":`, `{\"password\":`).
+// to a quoted key, bare or escaped (`{"password":`, `{\"password\":`). The lookbehind
+// starts each match at the start of a name, so a name of any length is read whole and
+// the scan stays linear.
 const CREDENTIAL_KEY = new RegExp(
-  String.raw`([A-Za-z_$][\w$.-]{0,63})\\?["']?\s*(?::=|[:=])(?![=>])\s*`,
+  String.raw`(?<![\w$.-])([\w$.-]+)\\?["']?\s*(?::=|[:=])(?![=>])\s*`,
   'g'
 );
+// The header of a YAML block scalar (`password: |`), whose value is the indented lines
+// that follow it. Tags and anchors may precede the indicator.
+const YAML_BLOCK_HEADER = /^(?:[!&]\S*[ \t]+)*[|>][-+0-9]{0,2}[ \t]*(?:#[^\n]*)?(?=\r?\n)/;
 // The value a scanned key assigns, at the position the key ended. A quoted value may
 // escape a quote with a backslash, and it ends on its line. A shell command that
 // embeds JSON escapes the quotes themselves (`{\"password\":\"...\"}`), so a value may
@@ -254,6 +264,12 @@ const CREDENTIAL_VALUE_SHAPES: ReadonlyArray<readonly [RegExp, string]> = [
 ];
 const EMAIL_ADDRESS = /[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}/g;
 const URL_QUERY = /(https?:\/\/[^\s?]+)\?[^\s]+/g;
+// The userinfo of a URI of any scheme. An earlier pass may already have replaced part of
+// it with a placeholder, which contains a space.
+const URI_USERINFO = /([a-z][a-z0-9+.-]{0,31}:\/\/)(?:\[redacted [a-z]+\]|[^\s/?#"'<>])+@/gi;
+// Userinfo whose password holds an unescaped `/`, `?` or `#`, so its end is ambiguous. A
+// numeric port is not a password.
+const UNRESOLVED_URI_USERINFO = /:\/\/[^\s/?#@:]*:(?!\d+(?:[/?#\s]|$))[^\s"'<>]*@/;
 const REDACTION_PLACEHOLDER = /^\s*["']?\[redacted/;
 const REDACTED_CREDENTIAL = '[redacted credential]';
 // A token that continues a credential past the value screening replaces is treated as
@@ -270,12 +286,47 @@ const RESIDUAL_OPAQUE_TOKEN = new RegExp(
     String.raw`)$`
 );
 
+function lineIndent(text: string, lineStart: number): number {
+  let end = lineStart;
+  while (text[end] === ' ' || text[end] === '\t') end += 1;
+  return end - lineStart;
+}
+
 /**
- * The value that screening replaces for a credential key at `from`. An authorization
- * header carries an authentication scheme and its payload as one value, so it may
- * span whitespace.
+ * The end of the last line after `from` that is indented deeper than the line holding
+ * `keyStart`, or `from` when the next line is not. Blank lines do not end the run.
  */
-function credentialValue(name: string, text: string, from: number): string | undefined {
+function indentedBlockEnd(text: string, keyStart: number, from: number): number {
+  const indent = lineIndent(text, text.lastIndexOf('\n', keyStart) + 1);
+  let end = from;
+  let newline = text.indexOf('\n', from);
+  while (newline !== -1) {
+    const lineStart = newline + 1;
+    newline = text.indexOf('\n', lineStart);
+    const lineEnd = newline === -1 ? text.length : newline;
+    const depth = lineIndent(text, lineStart);
+    if (text.slice(lineStart + depth, lineEnd).trim() === '') continue;
+    if (depth <= indent) break;
+    end = lineEnd;
+  }
+  return end;
+}
+
+/**
+ * The value that screening replaces for a credential key at `from`. A YAML block scalar
+ * includes its indented lines. An authorization header carries an authentication scheme
+ * and its payload as one value, so it may span whitespace.
+ */
+function credentialValue(
+  name: string,
+  text: string,
+  keyStart: number,
+  from: number
+): string | undefined {
+  const block = YAML_BLOCK_HEADER.exec(text.slice(from))?.[0];
+  if (block !== undefined) {
+    return text.slice(from, indentedBlockEnd(text, keyStart, from + block.length));
+  }
   const pattern = splitCredentialKeyTokens(name).includes('authorization')
     ? HEADER_VALUE
     : ASSIGNMENT_VALUE;
@@ -293,11 +344,13 @@ function credentialAssignmentSites(
 ): Array<{ start: number; valueStart: number; value: string | undefined }> {
   const sites: Array<{ start: number; valueStart: number; value: string | undefined }> = [];
   for (const match of text.matchAll(CREDENTIAL_KEY)) {
-    const name = match[1];
+    const run = match[1] ?? '';
+    // Leading digits, dots and dashes (`--password=`) are not part of the name.
+    const name = run.replace(/^[^A-Za-z_$]+/, '');
     if (!name || !isCredentialKeyName(name)) continue;
-    const start = match.index ?? 0;
-    const valueStart = start + match[0].length;
-    sites.push({ start, valueStart, value: credentialValue(name, text, valueStart) });
+    const start = match.index + run.length - name.length;
+    const valueStart = match.index + match[0].length;
+    sites.push({ start, valueStart, value: credentialValue(name, text, start, valueStart) });
   }
   return sites;
 }
@@ -336,10 +389,21 @@ function briefingExcerptCarriesCredential(text: string): boolean {
   };
   const isOpaque = (tail: string): boolean =>
     RESIDUAL_OPAQUE_TOKEN.test((tail.split(/\s+/)[0] ?? '').split('=')[0] ?? '');
-  for (const { valueStart, value } of credentialAssignmentSites(text)) {
-    const tail = tailAfter(valueStart + (value?.length ?? 0));
-    if (tail === undefined) continue;
-    if (value === undefined || isOpaque(tail)) return true;
+  if (PRIVATE_KEY_MARKER.test(text.replace(PRIVATE_KEY_BLOCK, ''))) return true;
+  if (UNRESOLVED_URI_USERINFO.test(text.replace(URI_USERINFO, '$1'))) return true;
+  for (const { start, valueStart, value } of credentialAssignmentSites(text)) {
+    const valueEnd = valueStart + (value?.length ?? 0);
+    const tail = tailAfter(valueEnd);
+    if (tail !== undefined && (value === undefined || isOpaque(tail))) return true;
+    // A plain YAML value may continue on deeper-indented lines.
+    const continuation = text.slice(valueEnd, indentedBlockEnd(text, start, valueEnd));
+    if (
+      continuation
+        .split('\n')
+        .slice(1)
+        .some(line => isOpaque(line.trim()))
+    )
+      return true;
   }
   for (const { valueStart, value } of credentialFlagSites(text)) {
     const tail = tailAfter(valueStart + value.length);
@@ -392,6 +456,7 @@ export function redactBriefingExcerpt(
     .replace(PRIVATE_KEY_BLOCK, '[redacted key]')
     .replace(BEARER_VALUE, REDACTED_CREDENTIAL);
   redacted = redactCredentialAssignments(redactCredentialFlags(redacted));
+  redacted = redacted.replace(URI_USERINFO, '$1[redacted]@');
   for (const [shape, replacement] of CREDENTIAL_VALUE_SHAPES) {
     redacted = redacted.replace(shape, replacement);
   }

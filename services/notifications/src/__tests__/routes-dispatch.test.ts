@@ -112,6 +112,19 @@ describe('POST /internal/v1/dispatch', () => {
     expect(mockDispatchInternalPushCore).not.toHaveBeenCalled();
   });
 
+  it('returns 413 for an oversized body, declared or streamed', async () => {
+    const rawBody = JSON.stringify({ ...validLowBalanceBody, padding: 'x'.repeat(1024 * 1024) });
+    const declared = dispatchRequest({ secret: TEST_INTERNAL_SECRET, rawBody });
+    const streamed = { ...declared, body: new Blob([rawBody]).stream() };
+
+    for (const init of [declared, streamed]) {
+      const res = await SELF.fetch('https://example.com/internal/v1/dispatch', init);
+      expect(res.status).toBe(413);
+      expect(await res.json()).toEqual({ error: 'Body too large' });
+    }
+    expect(mockDispatchInternalPushCore).not.toHaveBeenCalled();
+  });
+
   it('returns 400 when body fails internalDispatchRequestSchema', async () => {
     const res = await SELF.fetch(
       'https://example.com/internal/v1/dispatch',

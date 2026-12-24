@@ -313,6 +313,7 @@ export function CloudAgentProvider({ children, userId, organizationId }: CloudAg
               { context: { skipBatch: true } }
             ),
       readCachedSnapshotPage: transcriptCache.read,
+      subscribeCachedSnapshotPage: transcriptCache.subscribe,
       writeCachedSnapshotPage: transcriptCache.write,
       invalidateCachedSnapshotPage: transcriptCache.invalidate,
 

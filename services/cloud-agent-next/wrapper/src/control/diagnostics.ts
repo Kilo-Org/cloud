@@ -243,10 +243,17 @@ export function createControlDiagnostics(options: Options): ControlDiagnostics {
         if (pending === batch) pending = undefined;
       } else if (transfer.status === 'ok' || transfer.status === 'rejected') {
         result = 'http_rejection';
-        if (transfer.statusCode === 401 || transfer.statusCode === 403) {
+        // HTTP 401 means the current grant needs renewal (or the control socket is
+        // disconnected so renewal is temporarily unavailable). Keep diagnostics
+        // active so the pending batch and newly buffered records upload once a
+        // fresh grant arrives. Only 403 is a permanent identity/scope failure.
+        if (transfer.statusCode === 403) {
           stopped = true;
           accepting = false;
-          if (timer) clearInterval(timer);
+          if (timer) {
+            clearInterval(timer);
+            timer = undefined;
+          }
           pending = undefined;
           records.length = 0;
         }

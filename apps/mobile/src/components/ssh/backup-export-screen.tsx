@@ -51,7 +51,10 @@ export function SshBackupExportScreen({ dev }: { dev?: string }) {
     setBusy(true);
     setFailed(false);
     try {
-      await shareSshBackup(backup.data, passphrase.current);
+      const outcome = await shareSshBackup(backup.data, passphrase.current);
+      if (outcome === 'cancelled') {
+        return;
+      }
       trackSshExport('completed', null);
     } catch (error) {
       trackSshExport('failed', sshBackupFailure(error));

@@ -559,7 +559,8 @@ export async function resolveProviderAndPolicy(
     const dataCollectionModel = await resolveOpenRouterModelAlias(model);
     const dataCollectionRejected = await dataCollectionPolicyRejection(
       dataCollectionModel,
-      request.body.provider
+      request.body.provider,
+      route.provider.type
     );
     if (dataCollectionRejected) return reject(dataCollectionRejected);
   }

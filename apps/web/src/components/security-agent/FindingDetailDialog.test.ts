@@ -141,6 +141,22 @@ describe('AttemptRecord', () => {
     expect(html).toContain('rel="noopener noreferrer"');
   });
 
+  it('renders shared status, origin, and validation evidence labels', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(AttemptRecord, {
+        attempt: attempt({
+          status: 'running',
+          origin: 'auto_policy',
+          validationEvidence: [{}],
+        }),
+      })
+    );
+
+    expect(html).toContain('In progress');
+    expect(html).toContain('Automatic policy');
+    expect(html).toContain('Validation check 1');
+  });
+
   it('never renders an anchor for unverified or non-pr_opened prUrl values', () => {
     for (const current of [
       attempt({ status: 'blocked' }),

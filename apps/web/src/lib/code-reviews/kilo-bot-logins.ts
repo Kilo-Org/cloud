@@ -44,15 +44,13 @@ export function isKiloGitHubBotLogin(login: string | undefined): boolean {
   return process.env.NODE_ENV === 'development' && normalized === DEV_GITHUB_BOT_SLUG;
 }
 
-/** Exact identity: a GitHub App bot account belonging to Kilo. */
-export function isKiloReviewBotAuthor(author: {
-  login: string;
-  type: string;
-  id?: number | null;
-}): boolean {
-  if (author.type !== 'Bot') return false;
-  if (isKiloGitHubBotLogin(author.login)) return true;
-  if (author.id == null) return false;
+/**
+ * Exact identity: a GitHub App bot account belonging to Kilo. This grants trust,
+ * so it reads only the immutable user id: a login slug can be renamed away and
+ * registered by another app.
+ */
+export function isKiloReviewBotAuthor(author: { type: string; id?: number | null }): boolean {
+  if (author.type !== 'Bot' || author.id == null) return false;
   const id = String(author.id);
   if (KILO_GITHUB_BOT_USER_IDS[id] === true) return true;
   return process.env.NODE_ENV === 'development' && id === DEV_GITHUB_BOT_USER_ID;

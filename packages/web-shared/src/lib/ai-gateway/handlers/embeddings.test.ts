@@ -929,7 +929,7 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
 
     expect(response.status).toBe(200);
     expect(getUpstreamBody().provider).toEqual({
-      only: ['openai', 'azure'],
+      only: ['openai'],
       ignore: ['azure'],
       order: ['openai', 'azure'],
       data_collection: 'deny',
@@ -951,6 +951,44 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
     await expect(response.json()).resolves.toMatchObject({
       error_type: ProxyErrorType.model_not_allowed,
     });
+    expect(mockedFetch).not.toHaveBeenCalled();
+  });
+
+  it('refuses an oversized body before proxying it', async () => {
+    const { handleEmbeddingsRequest } = await import('./embeddings');
+    const response = await handleEmbeddingsRequest(
+      makeRequest({}, { 'content-length': String(1024 * 1024 * 1024) })
+    );
+
+    expect(response.status).toBe(413);
+    expect(mockedFetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['an object', { text: 'hello' }],
+    ['a number', 7],
+    ['too many items', Array.from({ length: 2049 }, () => 'a')],
+  ])('refuses %s as the input before proxying it', async (_name, input) => {
+    const { handleEmbeddingsRequest } = await import('./embeddings');
+    const response = await handleEmbeddingsRequest(makeRequest({ input }));
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: { param: 'input' } });
+    expect(mockedFetch).not.toHaveBeenCalled();
+  });
+
+  it.each(['null', '7', '"text"'])('refuses the non-object JSON body %s', async body => {
+    const { handleEmbeddingsRequest } = await import('./embeddings');
+    const response = await handleEmbeddingsRequest(
+      new NextRequest('http://localhost:3000/api/gateway/embeddings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '127.0.0.1' },
+        body,
+      })
+    );
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error_type: ProxyErrorType.invalid_request });
     expect(mockedFetch).not.toHaveBeenCalled();
   });
 

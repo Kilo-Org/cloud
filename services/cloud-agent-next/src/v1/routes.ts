@@ -618,6 +618,7 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       if (claim?.kind === 'replay') {
         if (!stream) return replayResponse(claim);
         if (claim.resourceId === null) throw notFound('No such process');
+        await assertWorkspaceEntitled(c.env, auth.principal, handle.runtime?.workspace ?? null);
         return streamExec(handle.control, auth, claim.resourceId, {
           'idempotent-replayed': 'true',
         });
@@ -775,6 +776,7 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       try {
         await assertWorkspaceEntitled(c.env, auth.principal, handle.runtime?.workspace ?? null);
         await assertBillableBalance(c.env, auth.token, auth.principal.orgId);
+        await assertFactoryRequestLive(auth);
         const created = await createChat(
           c.env,
           auth,

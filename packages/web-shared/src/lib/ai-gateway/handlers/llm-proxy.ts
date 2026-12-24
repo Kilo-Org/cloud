@@ -37,18 +37,28 @@ import {
   findCustomLlm,
   isPublicCustomLlm,
   requiresCustomLlmDataConsent,
+  type CustomLlm,
 } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import {
   customLlmDataConsentUrl,
   getCustomLlmDataConsentDate,
 } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/data-consent';
-import { requestCountryCode } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/country-deny-list';
+import {
+  isCustomLlmServedInCountry,
+  requestCountryCode,
+} from '@kilocode/web-shared/lib/ai-gateway/custom-llm/country-deny-list';
+import { isEligibleForCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/access';
 import {
   invalidPathResponse,
   invalidRequestResponse,
   invalidTokenResponse,
   paidModelAuthRequiredResponse,
+  requestTooLargeResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
+import {
+  INFERENCE_BODY_LIMIT,
+  readRequestText,
+} from '@kilocode/web-shared/lib/ai-gateway/bounded-request-body';
 import { unknownModelResponse } from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
 import {
   modelDataConsentBotRefusedResponse,
@@ -271,7 +281,11 @@ export async function handleLlmProxyRequest(
     if (inStreamDebugMode) debugSaveProxyRequest(JSON.stringify(parsedBody));
     parsed = parseLlmProxyRequestBody(path, parsedBody, rawIpAddress);
   } else {
-    const bodyText = await request.text();
+    const bodyRead = await readRequestText(request, INFERENCE_BODY_LIMIT);
+    if (!bodyRead.ok) {
+      return bodyRead.reason === 'too_large' ? requestTooLargeResponse() : invalidRequestResponse();
+    }
+    const bodyText = bodyRead.value;
     requestBodyText = bodyText;
     failoverRequestBody = { bodyText };
     debugSaveProxyRequest(bodyText);
@@ -304,8 +318,24 @@ export async function handleLlmProxyRequest(
     }
   }
 
+  const mayUseCustomLlm = async (customLlm: CustomLlm) => {
+    if (!isCustomLlmServedInCountry(customLlm.definition, countryCode)) return false;
+    const caller = await callerPromise;
+    return (
+      caller.kind !== 'rejected' &&
+      (await isEligibleForCustomLlm(
+        customLlm,
+        caller.user,
+        caller.kind === 'signed-in' ? caller.organizationId : undefined
+      ))
+    );
+  };
   if (!isolated) {
-    const legacyResponse = await legacyModelResponse(requestedModelLowerCased, 'direct');
+    const legacyResponse = await legacyModelResponse(
+      requestedModelLowerCased,
+      'direct',
+      mayUseCustomLlm
+    );
     if (legacyResponse) return legacyResponse;
   }
 
@@ -383,29 +413,6 @@ export async function handleLlmProxyRequest(
       )
   );
   if (enkryptAdmission.kind === 'rejected') return enkryptAdmission.response;
-
-  // Like the bouncer decide, the guardrail scan overlaps routing work. Its blocking detectors are
-  // awaited just before the upstream call; log-only detectors are never awaited. Parts are
-  // extracted inside the promise so an extraction failure rejects the guardrail, failing closed.
-  const enkryptInput = enkryptAdmission.inputGuardrail;
-  const enkryptGuardrail =
-    enkryptInput === null
-      ? null
-      : startEnkryptInputGuardrail(
-          Promise.resolve(enkryptInput).then(() => ({
-            ...enkryptInput,
-            sessionId: headers.sessionId,
-            microdollarUsageId: usageId,
-            requestedModel: requestedModelLowerCased,
-            projectId,
-            // From the verified assignment only: no header can claim benchmark provenance.
-            benchmarkCase: Boolean(benchmark),
-            apiKind: requestBodyParsed.kind,
-            clientRequestId: headers.clientRequestId,
-            parts: extractRequestParts(requestBodyParsed),
-          })),
-          request.signal
-        );
 
   const logClientDisconnect = () => {
     // The request signal is forwarded to the upstream fetch and to the response
@@ -577,7 +584,11 @@ export async function handleLlmProxyRequest(
     );
   }
   if (effectiveModelIdLowerCased !== requestedModelLowerCased) {
-    const routedResponse = await legacyModelResponse(effectiveModelIdLowerCased, 'routed');
+    const routedResponse = await legacyModelResponse(
+      effectiveModelIdLowerCased,
+      'routed',
+      mayUseCustomLlm
+    );
     if (routedResponse) return routedResponse;
   }
   const autoModel = modelResolution.kind === 'routed' ? modelResolution.autoModel : null;
@@ -590,9 +601,6 @@ export async function handleLlmProxyRequest(
     getMaxTokens(requestBodyParsed),
     routingUsage?.routing_candidates
   );
-  if (enkryptGuardrail) {
-    providerMetadataCapture?.captureEnkryptReport(() => enkryptGuardrail.report());
-  }
   const providerPolicy = await resolveProviderAndPolicy({
     request: requestBodyParsed,
     model: effectiveModelIdLowerCased,
@@ -693,6 +701,33 @@ export async function handleLlmProxyRequest(
   const bouncerVerdict = await bouncerVerdictPromise;
   const bouncerRejection = bouncer.apply(bouncerVerdict, usageContext.bouncer);
   if (bouncerRejection) return bouncerRejection;
+
+  // The scan costs credits, so it starts only once no model, policy or bouncer check can refuse the
+  // request. Its blocking detectors are awaited before the upstream call; log-only detectors are
+  // never awaited. Parts are extracted inside the promise so an extraction failure rejects the
+  // guardrail, failing closed.
+  const enkryptInput = enkryptAdmission.inputGuardrail;
+  const enkryptGuardrail =
+    enkryptInput === null
+      ? null
+      : startEnkryptInputGuardrail(
+          Promise.resolve(enkryptInput).then(() => ({
+            ...enkryptInput,
+            sessionId: headers.sessionId,
+            microdollarUsageId: usageId,
+            requestedModel: requestedModelLowerCased,
+            projectId,
+            // From the verified assignment only: no header can claim benchmark provenance.
+            benchmarkCase: Boolean(benchmark),
+            apiKind: requestBodyParsed.kind,
+            clientRequestId: headers.clientRequestId,
+            parts: extractRequestParts(requestBodyParsed),
+          })),
+          request.signal
+        );
+  if (enkryptGuardrail) {
+    providerMetadataCapture?.captureEnkryptReport(() => enkryptGuardrail.report());
+  }
   const requestLogging = {
     usage_id: usageId,
     user: caller.kind === 'signed-in' ? caller.user : null,

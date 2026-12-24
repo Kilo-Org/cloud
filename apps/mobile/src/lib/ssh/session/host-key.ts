@@ -1,5 +1,5 @@
 import { type SshDatabase } from '../database';
-import { findKnownHost } from '../known-hosts';
+import { findKnownHosts } from '../known-hosts';
 
 /** The host key a server offered, as the connecting request reports it. */
 export type OfferedHostKey = {
@@ -11,19 +11,37 @@ export type OfferedHostKey = {
 export type HostKeyVerdict =
   | { readonly kind: 'trusted' }
   | { readonly kind: 'unknown' }
-  | { readonly kind: 'mismatch'; readonly knownFingerprintSha256: string };
+  | {
+      readonly kind: 'mismatch';
+      readonly knownAlgorithm: string;
+      readonly knownFingerprintSha256: string;
+    };
 
 /**
- * What the store says about an offered key. The comparison is per algorithm:
- * a server that starts offering a second key type is new for that type, while
- * a different key of a type the store already trusts is a changed host.
+ * What the store says about an offered key. A host the store has never pinned
+ * is unknown; once any key is pinned, every offered key must match a pinned
+ * algorithm and fingerprint, so a different or newly advertised algorithm is a
+ * changed host rather than a first connection.
  */
 export function judgeHostKey(db: SshDatabase, offered: OfferedHostKey): HostKeyVerdict {
-  const known = findKnownHost(db, offered.hostPattern, offered.algorithm);
-  if (known === null) {
+  const known = findKnownHosts(db, offered.hostPattern);
+  const [first] = known;
+  if (first === undefined) {
     return { kind: 'unknown' };
   }
-  return known.fingerprintSha256 === offered.fingerprintSha256
-    ? { kind: 'trusted' }
-    : { kind: 'mismatch', knownFingerprintSha256: known.fingerprintSha256 };
+  const sameAlgorithm = known.find(entry => entry.keyAlgorithm === offered.algorithm);
+  if (sameAlgorithm !== undefined) {
+    return sameAlgorithm.fingerprintSha256 === offered.fingerprintSha256
+      ? { kind: 'trusted' }
+      : {
+          kind: 'mismatch',
+          knownAlgorithm: sameAlgorithm.keyAlgorithm,
+          knownFingerprintSha256: sameAlgorithm.fingerprintSha256,
+        };
+  }
+  return {
+    kind: 'mismatch',
+    knownAlgorithm: first.keyAlgorithm,
+    knownFingerprintSha256: first.fingerprintSha256,
+  };
 }

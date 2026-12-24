@@ -8,6 +8,7 @@ import {
   SECURITY_FINDING_STATUSES,
   SECURITY_SEVERITIES,
   SecurityAutomationMinSeveritySchema,
+  SecuritySeveritySchema,
   getNextSecurityFindingsOffset,
   hasActiveSecurityFindingFilters,
   isSecurityFindingDbStatus,
@@ -252,6 +253,14 @@ describe('canonical security finding contracts', () => {
     expect(SECURITY_FINDING_DB_STATUSES).toEqual(['open', 'fixed', 'ignored']);
     expect(SECURITY_SEVERITIES).toEqual(['critical', 'high', 'medium', 'low']);
     expect(DEPENDABOT_ALERT_STATES).toEqual(['open', 'fixed', 'dismissed', 'auto_dismissed']);
+  });
+
+  it('keeps the severity schema aligned with the canonical severity list', () => {
+    expect(SecuritySeveritySchema.options).toEqual([...SECURITY_SEVERITIES]);
+    for (const severity of SECURITY_SEVERITIES) {
+      expect(SecuritySeveritySchema.safeParse(severity).success).toBe(true);
+    }
+    expect(SecuritySeveritySchema.safeParse('unknown').success).toBe(false);
   });
 
   it('exposes the canonical automation minimum-severity contract', () => {

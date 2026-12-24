@@ -1,8 +1,14 @@
+/* eslint-disable max-lines -- The history dialog rendering and its stable header slot live together */
 import { useVirtualizer } from '@tanstack/react-virtual';
+import { useAtomValue } from 'jotai';
 import { History, Trash2, X } from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
 import type { CSSProperties, JSX } from 'react';
-import { getStoredConversationTitle } from './agent-conversation-storage';
+import { conversationHistoryActionsAtom, conversationStoreAtom } from './agent-chat-atoms';
+import {
+  getSortedStoredConversationHistory,
+  getStoredConversationTitle,
+} from './agent-conversation-storage';
 import type { StoredAgentConversation } from './agent-conversation-storage';
 import { dismissLayer, useEscapeKey } from './use-dismiss';
 import type { StoredAgentConversationStore } from '@/src/shared/agent-conversation-tabs';
@@ -248,6 +254,81 @@ export const ConversationHistoryButton = ({
           activeConversationId={activeConversationId}
           conversations={conversations}
           conversationStore={conversationStore}
+          onClose={() => {
+            setIsOpen(false);
+          }}
+          onDeleteConversation={onDeleteConversation}
+          onOpenConversation={onOpenConversation}
+        />
+      ) : null}
+    </div>
+  );
+};
+
+const ConversationHistoryDialogFromStore = ({
+  onClose,
+  onDeleteConversation,
+  onOpenConversation,
+}: {
+  readonly onClose: () => void;
+  readonly onDeleteConversation: (conversationId: string) => void;
+  readonly onOpenConversation: (conversationId: string) => void;
+}): JSX.Element | null => {
+  const conversationStore = useAtomValue(conversationStoreAtom);
+  const conversations = useMemo(
+    () =>
+      conversationStore === undefined ? [] : getSortedStoredConversationHistory(conversationStore),
+    [conversationStore]
+  );
+
+  if (conversationStore === undefined) {
+    return null;
+  }
+
+  return (
+    <ConversationHistoryDialog
+      activeConversationId={conversationStore.activeConversationId}
+      conversations={conversations}
+      conversationStore={conversationStore}
+      onClose={onClose}
+      onDeleteConversation={onDeleteConversation}
+      onOpenConversation={onOpenConversation}
+    />
+  );
+};
+
+/*
+ * Stable header leaf: reads only the action callbacks until opened, then lets the
+ * dialog subscribe to the conversation store and sort history. Store updates
+ * (such as streamed text commits) never re-render the header or its ancestors.
+ */
+export const ConversationHistoryHeaderSlot = (): JSX.Element | null => {
+  const actions = useAtomValue(conversationHistoryActionsAtom);
+  const [isOpen, setIsOpen] = useState(false);
+
+  if (actions === undefined) {
+    return null;
+  }
+
+  const { onDeleteConversation, onOpenConversation } = actions;
+
+  return (
+    <div className="relative">
+      <button
+        aria-expanded={isOpen}
+        aria-label="History"
+        className="flex size-8 items-center justify-center rounded-md border border-border bg-surface-overlay text-foreground-on-secondary transition hover:bg-surface-hover outline-none focus-visible:ring-2 focus-visible:ring-brand-primary-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface-background"
+        onClick={() => {
+          setIsOpen(open => !open);
+        }}
+        title="History"
+        type="button"
+      >
+        <History aria-hidden="true" className="size-4" />
+      </button>
+
+      {isOpen ? (
+        <ConversationHistoryDialogFromStore
           onClose={() => {
             setIsOpen(false);
           }}

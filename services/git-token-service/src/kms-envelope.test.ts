@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { GcpFederatedBinding } from '@kilocode/encryption';
+import type { GcpFederatedBinding, GcpKmsDekCache } from '@kilocode/encryption';
 import {
   createGitTokenKmsDecrypter,
   createGitTokenKmsEncrypter,
@@ -45,6 +45,19 @@ describe('git-token-service KMS envelope factories', () => {
 describe('decryptGitTokenKmsEnvelope', () => {
   const aad = 'scm-oauth:v1:user-1';
 
+  function memoryDekCacheStore(): GcpKmsDekCache {
+    const entries = new Map<string, Uint8Array<ArrayBuffer>>();
+    return {
+      get: key => entries.get(key)?.slice(),
+      set: (key, dek) => {
+        entries.set(key, dek.slice());
+      },
+    };
+  }
+
+  const decryptCalls = (kms: ReturnType<typeof fakeKmsBinding>) =>
+    kms.calls.filter(call => call.url.endsWith(':decrypt')).length;
+
   it('opens an envelope sealed under the same AAD', async () => {
     const kms = fakeKmsBinding();
     const envelope = await kms.seal('gho_secret', aad);
@@ -70,6 +83,102 @@ describe('decryptGitTokenKmsEnvelope', () => {
       status: 'unreadable',
       proof: 'kms_rejected',
     });
+  });
+
+  it('reuses an unwrapped DEK from a shared store across per-call decrypters', async () => {
+    const kms = fakeKmsBinding();
+    const envelope = await kms.seal('payload-value', aad);
+    const env = { KMS_GCP: kms.binding };
+    const store = memoryDekCacheStore();
+
+    expect(await decryptGitTokenKmsEnvelope(env, envelope, aad, { dekCacheStore: store })).toEqual({
+      status: 'available',
+      plaintext: 'payload-value',
+    });
+    expect(await decryptGitTokenKmsEnvelope(env, envelope, aad, { dekCacheStore: store })).toEqual({
+      status: 'available',
+      plaintext: 'payload-value',
+    });
+
+    expect(decryptCalls(kms)).toBe(1);
+  });
+
+  it('misses the DEK cache when the AAD, key version, or wrapped DEK changes', async () => {
+    const kms = fakeKmsBinding();
+    const envelope = await kms.seal('payload-value', aad);
+    const secondEnvelope = await kms.seal('payload-value', aad);
+    const parsed = JSON.parse(envelope) as { kmsKeyVersionName: string };
+    const relabeledVersion = JSON.stringify({
+      ...parsed,
+      kmsKeyVersionName: parsed.kmsKeyVersionName.replace(
+        /\/cryptoKeyVersions\/\d+$/u,
+        '/cryptoKeyVersions/2'
+      ),
+    });
+    const env = { KMS_GCP: kms.binding };
+    const store = memoryDekCacheStore();
+
+    await decryptGitTokenKmsEnvelope(env, envelope, aad, { dekCacheStore: store });
+    await decryptGitTokenKmsEnvelope(env, envelope, aad, { dekCacheStore: store });
+    expect(decryptCalls(kms)).toBe(1);
+
+    expect(
+      await decryptGitTokenKmsEnvelope(env, envelope, `${aad}:refresh`, {
+        dekCacheStore: store,
+      })
+    ).toEqual({ status: 'unreadable', proof: 'kms_rejected' });
+    expect(
+      await decryptGitTokenKmsEnvelope(env, relabeledVersion, aad, { dekCacheStore: store })
+    ).toEqual({ status: 'available', plaintext: 'payload-value' });
+    expect(
+      await decryptGitTokenKmsEnvelope(env, secondEnvelope, aad, { dekCacheStore: store })
+    ).toEqual({ status: 'available', plaintext: 'payload-value' });
+
+    expect(decryptCalls(kms)).toBe(4);
+  });
+
+  it('authenticates locally on a warm DEK hit and never caches a tampered envelope', async () => {
+    const kms = fakeKmsBinding();
+    const envelope = await kms.seal('payload-value', aad);
+    const tampered = tamperKmsEnvelope(envelope);
+    const env = { KMS_GCP: kms.binding };
+    const tamperedFirstStore = memoryDekCacheStore();
+
+    expect(
+      await decryptGitTokenKmsEnvelope(env, tampered, aad, { dekCacheStore: tamperedFirstStore })
+    ).toEqual({ status: 'unreadable', proof: 'stored_envelope' });
+    expect(
+      await decryptGitTokenKmsEnvelope(env, envelope, aad, { dekCacheStore: tamperedFirstStore })
+    ).toEqual({ status: 'available', plaintext: 'payload-value' });
+    expect(decryptCalls(kms)).toBe(2);
+
+    const warmStore = memoryDekCacheStore();
+    expect(
+      await decryptGitTokenKmsEnvelope(env, envelope, aad, { dekCacheStore: warmStore })
+    ).toEqual({ status: 'available', plaintext: 'payload-value' });
+    const callsBeforeTamper = decryptCalls(kms);
+    expect(
+      await decryptGitTokenKmsEnvelope(env, tampered, aad, { dekCacheStore: warmStore })
+    ).toEqual({ status: 'unreadable', proof: 'stored_envelope' });
+    expect(decryptCalls(kms)).toBe(callsBeforeTamper);
+  });
+
+  it('validates the binding before consulting a warm DEK cache', async () => {
+    const kms = fakeKmsBinding();
+    const envelope = await kms.seal('payload-value', aad);
+    const env = { KMS_GCP: kms.binding };
+    const store = memoryDekCacheStore();
+
+    await decryptGitTokenKmsEnvelope(env, envelope, aad, { dekCacheStore: store });
+    expect(
+      await decryptGitTokenKmsEnvelope({ KMS_GCP: {} as GcpFederatedBinding }, envelope, aad, {
+        dekCacheStore: store,
+      })
+    ).toEqual({ status: 'configuration_error' });
+    expect(await decryptGitTokenKmsEnvelope({}, envelope, aad, { dekCacheStore: store })).toEqual({
+      status: 'configuration_error',
+    });
+    expect(decryptCalls(kms)).toBe(1);
   });
 
   it('maps a malformed KMS_GCP binding to a configuration error instead of throwing', async () => {

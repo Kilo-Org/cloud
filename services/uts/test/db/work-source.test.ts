@@ -18,6 +18,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { IdentityStore } from '../../src/db/client';
 import { handleWorkSourceRevoke } from '../../src/workflow-grants/work-source';
+import { identityStoreSubjects } from '../../src/subjects/store';
 import { revokeGitForgeGrant, workSources } from '../../src/workflow-grants/work-source-store';
 import { identityStoreWorkflowGrants } from '../../src/workflow-grants/store';
 
@@ -90,6 +91,23 @@ async function enroll(hash: Buffer, source = review, jti = randomUUID(), jkt = r
     subjectAudience: source.audience,
     target: source.target,
     principal: source.principal,
+  });
+}
+
+/** Web's removal of `subject` from `org`, through the subject store. */
+function removedFrom(org: string, subject: string) {
+  return identityStoreSubjects(new IdentityStore(app)).syncMembershipRemoval({
+    environment,
+    workload: 'web',
+    request: {
+      operation_id: randomUUID(),
+      subject,
+      actor: 'user:owner-1',
+      source_version: 7,
+      org_id: org,
+      change: 'removed',
+      notify: [],
+    },
   });
 }
 
@@ -380,6 +398,11 @@ it('derives the Webhook bot at the issuer from the enrolled organization', async
   authorityFixture.removeMember(bot, org);
   // The removed membership is refused live; no mirror trigger writes a local revocation.
   expect(await exchange(grant, source)).toMatchObject({ outcome: 'invalid_grant' });
+  // Web's removal event ends the bot's grant, which names the human authorizer as its account.
+  expect(await removedFrom(org, bot)).toMatchObject({
+    outcome: 'applied',
+    feedEntries: [expect.objectContaining({ kind: 'workflow_grant', id: grant })],
+  });
 });
 
 it('requires Web resolution of a Security organization principal and rechecks membership', async () => {
@@ -443,6 +466,25 @@ it('requires Web resolution of a Security organization principal and rechecks me
   authorityFixture.removeMember(resolved, org);
   expect(await exchange(grant, source, resolved, true)).toMatchObject({
     outcome: 'invalid_grant',
+  });
+
+  // The removed member's live token names only the grant, so its removal ends that grant. A member
+  // no token was minted for leaves it alone.
+  expect(await removedFrom(org, await insertAccount(owner))).toEqual({
+    outcome: 'already_applied',
+    feedEntries: [],
+  });
+  expect(await removedFrom(org, resolved)).toMatchObject({
+    outcome: 'applied',
+    feedEntries: [expect.objectContaining({ kind: 'workflow_grant', id: grant })],
+  });
+  const { rows } = await owner.query<{ id: string; status: string }>(
+    'SELECT id::text, status::text FROM uts.workflow_grants WHERE id = ANY($1::uuid[])',
+    [[root, grant]]
+  );
+  expect(Object.fromEntries(rows.map(row => [row.id, row.status]))).toEqual({
+    [root]: 'active',
+    [grant]: 'revoked',
   });
 });
 

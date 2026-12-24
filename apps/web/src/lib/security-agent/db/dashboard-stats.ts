@@ -10,6 +10,7 @@ import {
   isSecurityFindingDbStatus,
   isSecuritySeverity,
 } from '@kilocode/app-shared/security-agent';
+import { getSecuritySeverityRankSql } from '@kilocode/worker-utils/security-severity-sql';
 
 export type DashboardStats = {
   sla: {
@@ -317,13 +318,7 @@ export async function getDashboardStats(params: GetDashboardStatsParams): Promis
             END AS days_overdue
           FROM base
           ORDER BY
-            CASE severity
-              WHEN 'critical' THEN 0
-              WHEN 'high' THEN 1
-              WHEN 'medium' THEN 2
-              WHEN 'low' THEN 3
-              ELSE 4
-            END,
+            ${getSecuritySeverityRankSql(sql`severity`, { fallbackRank: 4 })},
             ${priorityDeadlineOrder},
             CASE
               WHEN analysis_status IS NULL OR analysis_status = 'failed' THEN 0

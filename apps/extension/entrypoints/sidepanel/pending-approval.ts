@@ -130,6 +130,9 @@ interface ActiveLock {
 // In-flight request locks keyed by store; cleanup invalidates ownership and waits for release.
 const activeLocks = new WeakMap<ApprovalStore, ActiveLock>();
 
+// In-flight reload-path decisions keyed by store. They own no lifecycle entry, so cleanup waits for them here.
+const directDecisions = new WeakMap<ApprovalStore, Set<Promise<ApprovalOutcome>>>();
+
 const clearLifecycleForEntry = (store: ApprovalStore, entry: PendingApprovalEntry): void => {
   const lifecycle = store.get(pendingLifecycleAtom);
   if (
@@ -175,17 +178,7 @@ export const settlePendingApproval = (
   finalizeEntry(store, entry, outcome);
 };
 
-/**
- * Drop any in-flight approval without a user decision.
- *
- * Clears the lifecycle atom to idle, cancels a request that still holds the
- * lock, and waits for any active settlement to finish before returning, so a
- * previous account's card, lock, and storage work cannot survive an account
- * switch. A pending approval resolves as aborted.
- */
-export const clearPendingApproval = async (
-  store: ApprovalStore = getDefaultStore()
-): Promise<void> => {
+const clearActiveLifecycle = async (store: ApprovalStore): Promise<void> => {
   const lifecycle = store.get(pendingLifecycleAtom);
   if (lifecycle.phase === 'idle') {
     return;
@@ -229,6 +222,31 @@ export const clearPendingApproval = async (
   ) {
     store.set(pendingLifecycleAtom, idleLifecycle);
     finalizeEntry(store, lifecycle.entry, { status: 'aborted' });
+  }
+};
+
+/**
+ * Drop any in-flight approval without a user decision.
+ *
+ * Clears the lifecycle atom to idle, cancels a request that still holds the
+ * lock, and waits for any active settlement and any reload-path decision to
+ * finish before returning, so a previous account's card, lock, and storage work
+ * cannot survive an account switch. A pending approval resolves as aborted.
+ */
+export const clearPendingApproval = async (
+  store: ApprovalStore = getDefaultStore()
+): Promise<void> => {
+  await clearActiveLifecycle(store);
+
+  const inFlight = directDecisions.get(store);
+  if (inFlight === undefined) {
+    return;
+  }
+
+  // A decision can start while an earlier one is awaited, so the set is drained rather than read once.
+  while (inFlight.size > 0) {
+    // eslint-disable-next-line no-await-in-loop -- each round waits for the decisions that joined during the last
+    await Promise.allSettled(inFlight);
   }
 };
 
@@ -394,7 +412,7 @@ export interface PendingDecisionOptions {
  * draft cleanup, so an abort or concurrent decision cannot interleave. If an
  * abort already claimed settlement, returns aborted without touching storage.
  * Without an active in-memory entry (the reload path), applies the decision
- * directly.
+ * directly and registers it so account cleanup waits for its storage writes.
  */
 // eslint-disable-next-line max-params -- The decision contract needs store, storage, kind, draft, and decision.
 export const decidePendingApproval = async (
@@ -430,9 +448,19 @@ export const decidePendingApproval = async (
     return { status: 'aborted' };
   }
   if (lifecycle.phase !== 'pending' || lifecycle.entry.kind !== kind) {
-    const outcome = await applyDecision();
-    options?.onOutcome?.(outcome);
-    return outcome;
+    // The outcome handler is part of the decision: it can touch storage too.
+    const decision = (async (): Promise<ApprovalOutcome> => {
+      const outcome = await applyDecision();
+      options?.onOutcome?.(outcome);
+      return outcome;
+    })();
+    const inFlight = directDecisions.get(store) ?? new Set<Promise<ApprovalOutcome>>();
+    directDecisions.set(store, inFlight.add(decision));
+    try {
+      return await decision;
+    } finally {
+      inFlight.delete(decision);
+    }
   }
 
   const { entry } = lifecycle;

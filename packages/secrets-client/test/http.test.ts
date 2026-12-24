@@ -404,6 +404,45 @@ describe('createHttpSecrets', () => {
     expect(invalidate.mock.calls).toEqual([['identity-1']]);
   });
 
+  it('recovers with the same identity token after an invalidation timeout and backoff', async () => {
+    let serve = false;
+    let refusedOnce = false;
+    const invalidate = vi.fn(async () => await new Promise<boolean>(() => {}));
+    const getIdentityToken = Object.assign(() => 'identity-token', { invalidate });
+    const fetchFn = vi.fn<typeof fetch>(async () => {
+      if (serve) return json(ok('recovered'));
+      if (!refusedOnce) {
+        refusedOnce = true;
+        return json({ status: 'denied', reason: 'identity_rejected' }, 401);
+      }
+      // Retries inside the first-load window fail at the transport, so only the first attempt
+      // registers a rejected token whose invalidation hangs.
+      throw new Error('STS unreachable');
+    });
+    const secrets = createHttpSecrets({ stsUrl: STS_URL, getIdentityToken, fetch: fetchFn });
+
+    const read = secrets.get(SECRET).catch((err: unknown) => err);
+    await advance(FIRST_LOAD_DEADLINE_MS / 1000);
+    const error = await read;
+    expect(error).toBeInstanceOf(SecretUnavailableError);
+    expect(error).toMatchObject({
+      reason: 'unavailable',
+      retryable: true,
+      code: 'upstream_unavailable',
+    });
+
+    // Once the backoff elapses, the same token must reach STS again rather than stay blocked.
+    serve = true;
+    await advance(PENDING_DENIAL_RETRY_MS / 1000);
+    const callsBeforeRecovery = fetchFn.mock.calls.length;
+    expect(await secrets.get(SECRET)).toBe('recovered');
+    expect(fetchFn).toHaveBeenCalledTimes(callsBeforeRecovery + 1);
+    expect(headersOf(fetchFn.mock.calls.at(-1)?.[1]).get('Authorization')).toBe(
+      'Bearer identity-token'
+    );
+    expect(invalidate).toHaveBeenCalledWith('identity-token');
+  });
+
   it('passes the second refused identity to the source before keeping the denial', async () => {
     let identities = 0;
     let invalidations = 0;
@@ -518,6 +557,65 @@ describe('createHttpSecrets', () => {
     await advance(2);
     expect(await secrets.get(SECRET)).toBe('fresh');
     expect(fetchFn).toHaveBeenCalledTimes(4);
+  });
+
+  it('refuses to resend a rejected identity token after its source confirmed the drop, then recovers with a fresh one', async () => {
+    let currentIdentity = 'rejected-identity';
+    const invalidate = vi.fn(async () => true);
+    const getIdentityToken = Object.assign(() => currentIdentity, { invalidate });
+    const authHeaders: (string | null)[] = [];
+    const fetchFn = vi.fn<typeof fetch>(async (_url, init) => {
+      const authorization = headersOf(init).get('Authorization');
+      authHeaders.push(authorization);
+      if (authHeaders.length === 1) return json(ok());
+      if (authHeaders.length === 2) {
+        return json({ status: 'denied', reason: 'identity_rejected' }, 401);
+      }
+      expect(authorization).toBe('Bearer fresh-identity');
+      return json(ok('fresh', ETAG_2));
+    });
+    const secrets = createHttpSecrets({ stsUrl: STS_URL, getIdentityToken, fetch: fetchFn });
+
+    expect(await secrets.get(SECRET)).toBe('ae-token');
+
+    await advance(301);
+    // The held bundle is revalidated. STS rejects the identity and the source confirms dropping
+    // it, but returns the same rejected token on the immediate retry.
+    await secrets.get(SECRET).catch(() => undefined);
+    const error = await secrets.get(SECRET).catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(SecretUnavailableError);
+    expect(error).toMatchObject({
+      reason: 'unavailable',
+      retryable: true,
+      code: 'upstream_unavailable',
+      cause: expect.any(PendingIdentityDenialError),
+    });
+    expect(authHeaders).toEqual(['Bearer rejected-identity', 'Bearer rejected-identity']);
+    expect(invalidate.mock.calls).toEqual([['rejected-identity']]);
+
+    // After the pending-denial backoff, attempts that still receive the rejected token fail
+    // retryably before any HTTP request, keeping the dropped bundle unservable.
+    await advance(PENDING_DENIAL_RETRY_MS / 1000);
+    const retrying = secrets.get(SECRET).catch((err: unknown) => err);
+    await advance(25);
+    const stillRejected = await retrying;
+    expect(stillRejected).toBeInstanceOf(SecretUnavailableError);
+    expect(stillRejected).toMatchObject({
+      reason: 'unavailable',
+      retryable: true,
+      code: 'upstream_unavailable',
+    });
+    expect(authHeaders).toEqual(['Bearer rejected-identity', 'Bearer rejected-identity']);
+
+    // Once the source yields a fresh identity, the bundle request carries it and recovers.
+    currentIdentity = 'fresh-identity';
+    await advance(120);
+    expect(await secrets.get(SECRET)).toBe('fresh');
+    expect(authHeaders).toEqual([
+      'Bearer rejected-identity',
+      'Bearer rejected-identity',
+      'Bearer fresh-identity',
+    ]);
   });
 
   it('keeps the held bundle when a retry that never saw identity_rejected fails in transport', async () => {

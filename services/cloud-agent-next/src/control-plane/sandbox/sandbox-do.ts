@@ -67,6 +67,7 @@ import { withTimeout } from '@kilocode/worker-utils';
 import { logRuntimeProxyReceipt } from '../../runtime-credential-proxy-receipt.js';
 
 import { drizzle } from 'drizzle-orm/durable-sqlite';
+import { assertDoCapability, doCapabilityArgs } from '../../do-capability.js';
 import { readCloudAgentNextSecret } from '../../secrets.js';
 import { cloudAgentEnvelopeKeys, type EnvelopeKeys } from '../../kms-envelope.js';
 import { type WorkspaceMcpBinding } from '../../cloud-agent-authority.js';
@@ -928,7 +929,20 @@ export class SandboxControlV2 extends DurableObject<Env> {
     );
   }
 
-  async deliver(payload: ControlPlaneDeliverPayload): Promise<ControlPlaneDeliverResult> {
+  /**
+   * The first rollout stage covers the calls that drive a running turn: `deliver`, `abort`,
+   * `answer` and `release`. The other RPCs still trust any caller that can bind this namespace.
+   * They must verify a capability too before a missing one can be refused.
+   */
+  private authorizeCall(method: string, capability: string | undefined): void {
+    assertDoCapability(this.env, 'SandboxControl', method, this.ctx.id.name, capability);
+  }
+
+  async deliver(
+    payload: ControlPlaneDeliverPayload,
+    capability?: string
+  ): Promise<ControlPlaneDeliverResult> {
+    this.authorizeCall('deliver', capability);
     await this.initialized;
     const parsed = controlPlaneDeliverPayloadSchema.parse(payload);
     return this.enqueue(() =>
@@ -979,7 +993,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
       : this.workspaceSnapshotIdleMs();
   }
 
-  async abort(payload: ControlPlaneSessionRefPayload): Promise<ControlPlaneDispatchResult> {
+  async abort(
+    payload: ControlPlaneSessionRefPayload,
+    capability?: string
+  ): Promise<ControlPlaneDispatchResult> {
+    this.authorizeCall('abort', capability);
     await this.initialized;
     const parsed = controlPlaneSessionRefPayloadSchema.parse(payload);
     return this.enqueue(() => {
@@ -1055,7 +1073,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
     });
   }
 
-  async answer(payload: ControlPlaneAnswerPayload): Promise<ControlPlaneDispatchResult> {
+  async answer(
+    payload: ControlPlaneAnswerPayload,
+    capability?: string
+  ): Promise<ControlPlaneDispatchResult> {
+    this.authorizeCall('answer', capability);
     await this.initialized;
     const parsed = controlPlaneAnswerPayloadSchema.parse(payload);
     return this.enqueue(async () => {
@@ -1089,7 +1111,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
     });
   }
 
-  async release(payload: ControlPlaneReleasePayload): Promise<void> {
+  async release(payload: ControlPlaneReleasePayload, capability?: string): Promise<void> {
+    this.authorizeCall('release', capability);
     await this.initialized;
     const parsed = controlPlaneReleasePayloadSchema.parse(payload);
     await this.enqueue(async () => {
@@ -1684,7 +1707,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
       const context = await this.awsEgressAdmission.identity.readContext();
       const installation = context.ec2?.config.installation;
       if (installation === undefined) return null;
-      const status = await this.env.AWS_STACK_PROXY.getByName(installation).status();
+      const status = await this.env.AWS_STACK_PROXY.getByName(installation).status(
+        ...doCapabilityArgs(this.env, 'AwsStackProxy', 'status', installation)
+      );
       if (!status.connected) return null;
       if (
         typeof status.protocolVersion !== 'number' ||

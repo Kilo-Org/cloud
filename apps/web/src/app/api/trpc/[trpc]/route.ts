@@ -1,4 +1,4 @@
-import { TRPCError, getErrorShape, transformTRPCResponse, type ProcedureType } from '@trpc/server';
+import { TRPCError, type ProcedureType } from '@trpc/server';
 import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
 import { UtsBrowserSessionRefusal, createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { KILO_API_UTS_REFUSAL_HEADERS } from '@kilocode/web-shared/lib/trpc/transport';
@@ -13,6 +13,7 @@ import {
   kiloApiUtsResponseMeta,
 } from '@/lib/trpc/kilo-api-uts-procedures';
 import { orgPendingInteractionsUtsPolicy } from '@/lib/trpc/org-pending-interactions-policy';
+import { boundTRPCRequest, trpcRequestErrorBody } from '@/lib/trpc/bounded-trpc-request';
 
 export const maxDuration = 800;
 
@@ -77,16 +78,7 @@ async function replaceJsonlContextRefusal(
   if (failure === undefined || failure.accept !== 'application/jsonl') return null;
   if (response.ok) return null;
   if (contextRefusalMeta(failure.error) === null) return null;
-  const config = rootRouter._def._config;
-  const shape = getErrorShape({
-    config,
-    error: failure.error,
-    type: failure.type,
-    path: undefined,
-    input: undefined,
-    ctx: undefined,
-  });
-  const body = JSON.stringify(transformTRPCResponse(config, { error: shape }));
+  const body = trpcRequestErrorBody(rootRouter, failure.error, failure.type);
   const headers = new Headers(response.headers);
   headers.delete('transfer-encoding');
   headers.delete('content-length');
@@ -95,7 +87,9 @@ async function replaceJsonlContextRefusal(
   return replacement;
 }
 
-const handler = async (req: Request): Promise<Response> => {
+const handler = async (incoming: Request): Promise<Response> => {
+  const req = await boundTRPCRequest(incoming, rootRouter);
+  if (req instanceof Response) return req;
   const contextFailures: ContextFailure[] = [];
   const response = await fetchRequestHandler({
     endpoint: '/api/trpc',

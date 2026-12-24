@@ -60,6 +60,23 @@ describe('handlePylonContact', () => {
     });
   });
 
+  it('deletes nothing when the search returns a contact without the target email', async () => {
+    const { request, step, context } = await setupContactRequest();
+    const fetchSpy = mockPylon({
+      contacts: [
+        { id: 'contact-1', email: 'User@Example.com' },
+        { id: 'contact-2', email: 'unrelated@example.com' },
+      ],
+    });
+
+    const outcome = await handlePylonContact({ request, step, context });
+    expect(outcome).toEqual({
+      kind: 'needs_attention',
+      errorCode: 'pylon_contact_lookup_incomplete',
+    });
+    expect(deletedContacts(fetchSpy)).toEqual([]);
+  });
+
   it('blocks when an extra email belongs to another Kilo user', async () => {
     await insertTestUser({ google_user_email: EXTRA_EMAIL });
     const { request, step, context } = await setupContactRequest();

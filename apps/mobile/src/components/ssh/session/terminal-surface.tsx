@@ -35,6 +35,7 @@ type TerminalSurfaceProps = Readonly<{
   onFontSizeChange?: (fontSize: number) => void;
   onLinkPress?: (url: string) => void;
   onTitleChange?: (title: string | null) => void;
+  onPasteRequest?: () => void;
   /** A closed shell: `error` is null for a clean remote exit. */
   onClosed?: (error: string | null) => void;
   /**
@@ -61,6 +62,7 @@ export function TerminalSurface({
   onSourceBound,
   onLinkPress,
   onTitleChange,
+  onPasteRequest,
   onClosed,
 }: TerminalSurfaceProps) {
   const theme = useMemo(() => TERMINAL_THEME, []);
@@ -82,6 +84,7 @@ export function TerminalSurface({
       onFontSizeChange={onFontSizeChange}
       onLinkPress={onLinkPress}
       onTitleChange={onTitleChange}
+      onPasteRequest={onPasteRequest}
       onClosed={notice => onClosed?.(notice.error)}
     />
   );

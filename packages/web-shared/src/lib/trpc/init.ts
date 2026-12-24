@@ -6,6 +6,7 @@ import {
   freshStaffSessionRefusal,
   getUserFromAuth,
   refreshUtsPasskeyVerifiedAt,
+  type GetAuthResponse,
 } from '@kilocode/web-shared/lib/user/server';
 import type {
   KiloApiUtsPolicy,
@@ -13,6 +14,7 @@ import type {
 } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import type { OrgPendingInteractionsGrant, UtsEnvironment } from '@kilocode/uts-contracts';
 import {
+  browserSessionReadEpoch,
   SessionCheckUnavailableError,
   type RequestSessionMintSession,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
@@ -166,6 +168,11 @@ export type TRPCContext = {
    * boundary: a procedure mints from it without re-reading the authority or the issuer.
    */
   utsBrowserSession?: RequestSessionMintSession;
+  /**
+   * The browser-session read epoch captured before this request's auth read, set only for a
+   * scoped UTS browser session. Unchanged later means nothing invalidated that read since.
+   */
+  utsBrowserSessionReadEpoch?: number;
   /** Set by the Web HTTP adapter only, after authenticating a scoped UTS browser session. */
   interactiveUtsBrowser?: true;
   /**
@@ -308,6 +315,11 @@ export type CreateTRPCContextOpts = {
   fromDb?: ModelStatsLoadClient;
   /** Derived from the parsed calls or an explicit REST scope, never a request header. */
   uts?: KiloApiUtsPolicy;
+  /**
+   * An authentication result the caller already resolved for this request. Ignored
+   * when `uts` is set, so UTS-scoped requests always run their scoped verification.
+   */
+  resolvedAuth?: GetAuthResponse;
 };
 
 function utsRefusalCode(status: number): TRPCError['code'] {
@@ -432,23 +444,26 @@ export function readContextAuth(opts: {
   info?: ControlPlaneRequestInfo;
   startedAt?: number;
   uts?: KiloApiUtsPolicy;
+  resolvedAuth?: GetAuthResponse;
 }) {
   return withControlPlaneBudget({
     path: controlPlanePathFromInfo(opts.info),
     type: controlPlaneTypeFromInfo(opts.info),
     headersList: opts.headersList,
     next: () =>
-      getUserFromAuth({
-        adminOnly: false,
-        requestHeaders: opts.headersList,
-        requestPathname: opts.requestPathname,
-        // A refused account still owns the session it is signing out of. The
-        // admission covers only the cleanup procedures (see
-        // admitsRefusedAccount), so every other call keeps the block refusal
-        // in contextAuthRefusal.
-        allowRefusedAccountSelfCleanup: admitsRefusedAccount(opts.info),
-        ...(opts.uts !== undefined && { uts: opts.uts }),
-      }),
+      opts.uts === undefined && opts.resolvedAuth !== undefined
+        ? Promise.resolve(opts.resolvedAuth)
+        : getUserFromAuth({
+            adminOnly: false,
+            requestHeaders: opts.headersList,
+            requestPathname: opts.requestPathname,
+            // A refused account still owns the session it is signing out of. The
+            // admission covers only the cleanup procedures (see
+            // admitsRefusedAccount), so every other call keeps the block refusal
+            // in contextAuthRefusal.
+            allowRefusedAccountSelfCleanup: admitsRefusedAccount(opts.info),
+            ...(opts.uts !== undefined && { uts: opts.uts }),
+          }),
     startedAt: opts.startedAt,
     surface: 'context',
   });
@@ -466,6 +481,7 @@ export function readContextAuth(opts: {
 export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<TRPCContext> => {
   const headersList = opts?.req?.headers ?? (await headers());
   const startedAt = performance.now();
+  const readEpoch = browserSessionReadEpoch();
   const {
     user,
     deviceSessionId,
@@ -500,6 +516,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     info: opts?.info,
     startedAt,
     uts: opts?.uts,
+    resolvedAuth: opts?.resolvedAuth,
   });
   if (utsRefusal !== undefined && authFailedResponse !== null) {
     throw new TRPCError({
@@ -545,7 +562,10 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     webSessionPepper: webSessionPepper ?? null,
     browserSessionFamily,
     ...(utsPasskeyVerifiedAt !== undefined && { utsPasskeyVerifiedAt }),
-    ...(scopedUtsBrowserSession === true && { scopedUtsBrowserSession }),
+    ...(scopedUtsBrowserSession === true && {
+      scopedUtsBrowserSession,
+      utsBrowserSessionReadEpoch: readEpoch,
+    }),
     ...(utsBrowserSession !== undefined && { utsBrowserSession }),
     userBearerFamily,
     ...(orgPendingInteractionsGrant !== undefined && { orgPendingInteractionsGrant }),

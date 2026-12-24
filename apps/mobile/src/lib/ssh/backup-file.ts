@@ -1,6 +1,8 @@
 import { File, Paths } from 'expo-file-system';
 
-import { shareLocalFile } from '@/lib/share-remote-file';
+import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
+import { type ShareCancelled, shareLocalFile } from '@/lib/share-remote-file';
 import { registerTempFile } from '@/lib/temp-file-registry';
 
 import { InvalidSshExportError, parseSshBackup, type SshBackup } from './backup-payload';
@@ -12,6 +14,16 @@ import { nativeErrorCode, sshPackage } from './native';
 export const MAX_SSH_BACKUP_BYTES = Math.ceil((16 * 1024 * 1024 * 4) / 3) + 64 * 1024;
 
 const utf8 = new TextDecoder();
+
+function deleteQuietly(file: File): void {
+  try {
+    if (file.exists) {
+      file.delete();
+    }
+  } catch {
+    // Best-effort: the copy belongs to an account that is already gone.
+  }
+}
 
 export type SshBackupFailure =
   | 'wrong_passphrase'
@@ -30,20 +42,44 @@ export function sshBackupFailure(error: unknown): SshBackupFailure {
   return 'unavailable';
 }
 
-export async function shareSshBackup(backup: SshBackup, passphrase: string): Promise<void> {
+export async function shareSshBackup(
+  backup: SshBackup,
+  passphrase: string
+): Promise<ShareCancelled | undefined> {
+  const epoch = currentAuthEpoch();
+  const isCurrent = (): boolean => isCurrentAuthEpoch(epoch) && !isSignOutActive();
+  if (!isCurrent()) {
+    return 'cancelled';
+  }
   const ssh = await sshPackage();
+  if (!isCurrent()) {
+    return 'cancelled';
+  }
   const armored = await ssh.encryptExport(JSON.stringify(backup), passphrase);
+  if (!isCurrent()) {
+    return 'cancelled';
+  }
   const file = new File(Paths.cache, `kilo-ssh-${new Date().toISOString().slice(0, 10)}.age`);
   try {
     await file.write(armored);
-    await shareLocalFile(file.uri, { mimeType: 'application/octet-stream' });
+    if (!isCurrent()) {
+      deleteQuietly(file);
+      return 'cancelled';
+    }
+    const outcome = await shareLocalFile(file.uri, { mimeType: 'application/octet-stream' });
+    if (outcome === 'cancelled') {
+      deleteQuietly(file);
+      return 'cancelled';
+    }
   } catch (error) {
-    if (file.exists) {
-      file.delete();
+    deleteQuietly(file);
+    if (!isCurrent()) {
+      return 'cancelled';
     }
     throw error;
   }
   registerTempFile(file.uri);
+  return undefined;
 }
 
 export async function openSshBackup(armored: string, passphrase: string): Promise<SshBackup> {

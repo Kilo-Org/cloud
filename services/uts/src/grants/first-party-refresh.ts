@@ -33,12 +33,8 @@ import {
   personalGrantSsoDecision,
   type PersonalGrantSso,
 } from './personal-sso';
-import {
-  consumeProof,
-  FIRST_PARTY_REFRESH_LIFETIMES,
-  readFirstPartyRefresh,
-  selectTokenScopes,
-} from './refresh-queries';
+import { FIRST_PARTY_REFRESH_LIFETIMES } from './refresh-lifetimes';
+import { consumeProof, readFirstPartyRefresh, selectTokenScopes } from './refresh-queries';
 import type {
   FirstPartyRefreshInput,
   FirstPartyRefreshResult,

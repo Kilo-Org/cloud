@@ -313,10 +313,16 @@ export async function replyToDiscussion(
  * once any discussion has committed, every failure reports the retryable
  * kind, so the router marks the ledger row reconcile_pending and a same-key
  * retry never re-posts the committed comments as duplicates.
+ *
+ * `expectedHeadSha` is the revision the reviewer saw: a moved head is refused
+ * before anything is written. An approval always sends a `sha` to GitLab, so
+ * commits pushed while the review is being written are never approved. Without
+ * the caller's fence that `sha` is the head read at the start of the submit.
  */
 export async function submitReview(
   target: GitLabMrTarget & {
     event: ProviderReviewEvent;
+    expectedHeadSha?: string;
     body?: string;
     comments?: ProviderReviewInlineComment[];
   } & GitLabMutationInput
@@ -327,6 +333,20 @@ export async function submitReview(
   const access = await targetAccess(target);
   let inlineCommitted = false;
   try {
+    let approvedSha: string | undefined;
+    if (target.event === 'approve' || target.expectedHeadSha) {
+      const mr = await fetchGitLabMergeRequest({
+        accessToken: access.accessToken,
+        projectId: access.projectPath,
+        mrIid: target.mrIid,
+        instanceUrl: access.instanceUrl,
+      });
+      if (target.expectedHeadSha) requireHeadShaFence(mr, target.expectedHeadSha);
+      if (target.event === 'approve' && mr.state !== 'opened') {
+        throw new GitLabReviewError('bad_request', 'The merge request is not open.');
+      }
+      approvedSha = target.expectedHeadSha ?? (mr.diff_refs?.head_sha || mr.sha);
+    }
     if (target.comments?.length) {
       await createInlineDiscussions(
         access,
@@ -341,6 +361,7 @@ export async function submitReview(
     if (target.event === 'approve') {
       await requestGitLabJson(access, `${mrPath(access, target.mrIid)}/approve`, {
         method: 'POST',
+        body: { sha: approvedSha },
       });
       if (target.body) {
         await createMRNote(

@@ -213,7 +213,13 @@ export default function InstructionsRoute() {
   if (!params) {
     return <InvalidRouteState backTo={'/(app)/code-reviewer' as Href} />;
   }
-  return <InstructionsScreen scope={params.scope} platform={params.platform} />;
+  return (
+    <InstructionsScreen
+      key={`${params.scope}:${params.platform}`}
+      scope={params.scope}
+      platform={params.platform}
+    />
+  );
 }
 
 function InstructionsScreen({

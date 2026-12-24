@@ -161,14 +161,31 @@ export const runIsolatedAgentProbe = (
       return 'one-time-code';
     }
 
+    // A password shown as text keeps the token its manager fills it by.
+    if (tokens.includes('current-password') || tokens.includes('new-password')) {
+      return 'password';
+    }
+
     if (tokens.some(token => token.startsWith('cc-'))) {
       return 'payment';
     }
 
     const name = (element.getAttribute('name') ?? '').toLowerCase();
 
-    return /(?:^|[-_])(?:cc|card)(?:[-_]|$)/u.test(name) || name === 'cardnumber'
-      ? 'payment'
+    if (/(?:^|[-_])(?:cc|card)(?:[-_]|$)/u.test(name) || name === 'cardnumber') {
+      return 'payment';
+    }
+
+    // Mirrors `classifyFormField` in `browser-agent-checks.ts`: only a field a person types text into, so a `show-password` checkbox or button stays an ordinary control.
+    const textEntry =
+      htmlNameOf(element) === 'textarea' ||
+      (htmlNameOf(element) === 'input' &&
+        ['', 'email', 'number', 'search', 'tel', 'text', 'url'].includes(type));
+    const id = (element.getAttribute('id') ?? '').toLowerCase();
+
+    return textEntry &&
+      [name, id].some(value => /passw(?:or)?d|passphrase|(?:^|[-_.])pwd(?:[-_.]|$)/u.test(value))
+      ? 'password'
       : null;
   };
   const isSensitiveField = (element: Element): boolean =>
@@ -442,7 +459,9 @@ export const runIsolatedAgentProbe = (
       frameIdOf(element)
     );
 
-    return JSON.stringify({ origin: location.origin, owners, parentFrameId, url: location.href });
+    // `location.origin` names the URL's origin even in a sandboxed document, whose own origin is opaque (`null`).
+    // oxlint-disable-next-line unicorn/prefer-global-this -- `window` is the page window passed into the probe
+    return JSON.stringify({ origin: window.origin, owners, parentFrameId, url: location.href });
   }
 
   if (kind === 'target') {
@@ -592,6 +611,40 @@ export const runIsolatedAgentProbe = (
 
       return out;
     };
+    const closedSlots = new Map<ShadowRoot, Map<Node, Element>>();
+    // `assignedSlot` names no slot inside a closed shadow root; the host's root still says which nodes each one shows.
+    const closedSlotOf = (node: Node): Element | null => {
+      const host = node.parentElement;
+      const shadow = host === null ? null : shadowRootOf(host);
+
+      if (shadow === null) {
+        return null;
+      }
+
+      let assigned = closedSlots.get(shadow);
+
+      if (assigned === undefined) {
+        assigned = new Map<Node, Element>();
+        closedSlots.set(shadow, assigned);
+
+        for (const slot of shadow.querySelectorAll('slot')) {
+          for (const shown of slot.assignedNodes()) {
+            assigned.set(shown, slot);
+          }
+        }
+      }
+
+      return assigned.get(node) ?? null;
+    };
+    // The element a node renders in: its slot, its parent, or the host of the shadow root it sits at the top of.
+    const renderedParentOf = (node: Node): Element | null => {
+      const slot =
+        (node as Node & { readonly assignedSlot?: Element | null }).assignedSlot ??
+        closedSlotOf(node);
+      const parent = node.parentNode as (ParentNode & { readonly host?: Element }) | null;
+
+      return slot ?? node.parentElement ?? parent?.host ?? null;
+    };
     const styles = new Map<Element, CSSStyleDeclaration>();
     const styleOf = (element: Element): CSSStyleDeclaration => {
       let style = styles.get(element);
@@ -629,7 +682,7 @@ export const runIsolatedAgentProbe = (
           break;
         }
 
-        node = node.parentElement;
+        node = renderedParentOf(node);
       }
 
       for (const ancestor of chain) {
@@ -664,7 +717,7 @@ export const runIsolatedAgentProbe = (
           break;
         }
 
-        node = node.parentElement;
+        node = renderedParentOf(node);
       }
 
       for (const ancestor of chain) {
@@ -694,7 +747,7 @@ export const runIsolatedAgentProbe = (
           break;
         }
 
-        node = node.parentElement;
+        node = renderedParentOf(node);
       }
 
       for (const ancestor of chain) {
@@ -811,21 +864,51 @@ export const runIsolatedAgentProbe = (
 
     const rootHidden = isHiddenRoot(root);
     const nonRendered = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'HEAD']);
+    const visible = new Set<string>();
+    const hiddenLabels = new Set<string>();
+    const roots: Node[] = [root];
+    // An attribute names an element without painting text, so only the element's own visibility decides it, never its colour.
+    const visitElement = (element: Element): void => {
+      const shadow = shadowRootOf(element);
+
+      if (shadow !== null) {
+        roots.push(shadow);
+      }
+
+      for (const attribute of ['aria-label', 'alt', 'title', 'placeholder']) {
+        const raw = element.getAttribute(attribute);
+        const text =
+          raw === null || raw.length < minCandidateLength
+            ? null
+            : boundedCollapse(raw, maxCandidateLength);
+
+        if (text !== null && candidateSet.has(text)) {
+          const hidden =
+            rootHidden || isHiddenRoot(element) || styleOf(element).visibility === 'hidden';
+
+          (hidden ? hiddenLabels : visible).add(text);
+        }
+      }
+    };
     const filter = {
       acceptNode: (node: Node): number => {
         if (node.nodeType !== 1) {
           return 1;
         }
 
-        return nonRendered.has(String(node.nodeName).toUpperCase()) ? 2 : 3;
+        if (nonRendered.has(String(node.nodeName).toUpperCase())) {
+          return 2;
+        }
+
+        // eslint-disable-next-line typescript/no-unsafe-type-assertion -- nodeType 1 is an Element
+        visitElement(node as Element);
+
+        return 3;
       },
     };
     const NO_WHITESPACE = /\S/u;
-    const walker = document.createTreeWalker(root, 5, filter);
-    let node: Node | null = walker.nextNode();
     let scannedTextNodes = 0;
     let truncated = false;
-    const visible = new Set<string>();
     const recordCandidate = (text: string, parent: Element | null): void => {
       if (rootHidden || (parent !== null && isHiddenElement(parent))) {
         if (!seen.has(text)) {
@@ -860,14 +943,29 @@ export const runIsolatedAgentProbe = (
       return seen.size >= candidateCount;
     };
 
-    while (node !== null) {
-      const raw = node.nodeType === 3 ? (node.textContent ?? '') : null;
+    let done = false;
 
-      if (raw !== null && visitTextNode(raw, node.parentElement)) {
-        break;
+    visitElement(root);
+
+    // The walk appends each shadow root it meets, so a component's content is read after the document that hosts it.
+    for (const walkRoot of roots) {
+      const walker = document.createTreeWalker(walkRoot, 5, filter);
+      let node: Node | null = done ? null : walker.nextNode();
+
+      while (node !== null && !done) {
+        const raw: string | null = node.nodeType === 3 ? (node.textContent ?? '') : null;
+
+        done = raw !== null && visitTextNode(raw, renderedParentOf(node));
+        node = done ? null : walker.nextNode();
       }
+    }
 
-      node = walker.nextNode();
+    // A label a visible element shares stays: the page shows that control to the human as well.
+    for (const label of hiddenLabels) {
+      if (!visible.has(label) && !seen.has(label)) {
+        seen.add(label);
+        HIDDEN.push(label);
+      }
     }
 
     if (truncated) {

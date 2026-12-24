@@ -16,6 +16,17 @@ const logRecords = vi.hoisted(() => ({
   entries: [] as { level: 'info' | 'warn' | 'error'; fields: Record<string, unknown> }[],
 }));
 
+function createSeededRandom(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let value = state;
+    value = Math.imul(value ^ (value >>> 15), value | 1);
+    value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
+    return ((value ^ (value >>> 14)) >>> 0) / 4_294_967_296;
+  };
+}
+
 vi.mock('./logger.js', () => ({
   logger: {
     withFields: (fields: Record<string, unknown>) => ({
@@ -45,6 +56,7 @@ describe('model validation', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    vi.restoreAllMocks();
     global.fetch = originalFetch;
   });
 
@@ -190,12 +202,23 @@ describe('model validation', () => {
     expect(logRecords.entries[0]?.fields).not.toHaveProperty('createdOnPlatform');
   });
 
-  it('retries transient validation failures twice with exponential backoff', async () => {
-    vi.useFakeTimers();
+  it('retries transient validation failures with seeded jittered exponential backoff', async () => {
+    vi.useFakeTimers({ now: 1_000 });
+    vi.spyOn(Math, 'random').mockImplementation(createSeededRandom(42));
+    const callTimes: number[] = [];
     fetchMock
-      .mockRejectedValueOnce(new Error('catalog unavailable'))
-      .mockResolvedValueOnce(new Response(null, { status: 503 }))
-      .mockResolvedValueOnce(Response.json({ valid: true }));
+      .mockImplementationOnce(async () => {
+        callTimes.push(Date.now());
+        throw new Error('catalog unavailable');
+      })
+      .mockImplementationOnce(async () => {
+        callTimes.push(Date.now());
+        return new Response(null, { status: 503 });
+      })
+      .mockImplementationOnce(async () => {
+        callTimes.push(Date.now());
+        return Response.json({ valid: true });
+      });
 
     const validation = assertKiloModelAvailable({
       env: officialEnv,
@@ -203,16 +226,16 @@ describe('model validation', () => {
       originalToken: 'stored-token',
       procedure: 'send',
     });
-
-    await vi.advanceTimersByTimeAsync(99);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    await vi.advanceTimersByTimeAsync(199);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    await vi.advanceTimersByTimeAsync(1);
+    await vi.runAllTimersAsync();
     await expect(validation).resolves.toBeUndefined();
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+
+    expect(callTimes).toHaveLength(3);
+    const firstDelayMs = callTimes[1]! - callTimes[0]!;
+    const secondDelayMs = callTimes[2]! - callTimes[1]!;
+    expect(firstDelayMs).toBeGreaterThanOrEqual(50);
+    expect(firstDelayMs).toBeLessThanOrEqual(100);
+    expect(secondDelayMs).toBeGreaterThanOrEqual(100);
+    expect(secondDelayMs).toBeLessThanOrEqual(200);
   });
 
   it('fails closed after exhausting retries for malformed validation responses', async () => {
@@ -254,6 +277,595 @@ describe('model validation', () => {
 
     await expect(validation).resolves.toBeUndefined();
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  describe('fault-injected retry and rate-limit resilience', () => {
+    it('retries injected timeout and 502 faults without recording a cooldown', async () => {
+      vi.useFakeTimers({ now: 2_000 });
+      vi.spyOn(Math, 'random').mockImplementation(createSeededRandom(1337));
+      const callTimes: number[] = [];
+      fetchMock
+        .mockImplementationOnce(async () => {
+          callTimes.push(Date.now());
+          throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+        })
+        .mockImplementationOnce(async () => {
+          callTimes.push(Date.now());
+          return new Response(null, { status: 502, headers: { 'Retry-After': '120' } });
+        })
+        .mockImplementationOnce(async () => {
+          callTimes.push(Date.now());
+          return Response.json({ valid: true });
+        });
+
+      const validation = assertKiloModelAvailable({
+        env: officialEnv,
+        submittedModel: 'available/model',
+        originalToken: 'stored-token',
+        procedure: 'send',
+      });
+      await vi.runAllTimersAsync();
+      await expect(validation).resolves.toBeUndefined();
+
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      const firstCall = fetchMock.mock.calls[0] as [string, RequestInit] | undefined;
+      expect(firstCall?.[1].signal).toBeInstanceOf(AbortSignal);
+      expect(callTimes).toHaveLength(3);
+      const firstDelayMs = callTimes[1]! - callTimes[0]!;
+      const secondDelayMs = callTimes[2]! - callTimes[1]!;
+      expect(firstDelayMs).toBeGreaterThanOrEqual(50);
+      expect(firstDelayMs).toBeLessThanOrEqual(100);
+      expect(secondDelayMs).toBeGreaterThanOrEqual(100);
+      expect(secondDelayMs).toBeLessThanOrEqual(200);
+
+      fetchMock.mockImplementation(async () => Response.json({ valid: true }));
+      await expect(
+        assertKiloModelAvailable({
+          env: officialEnv,
+          submittedModel: 'another/model',
+          originalToken: 'stored-token',
+          procedure: 'send',
+        })
+      ).resolves.toBeUndefined();
+      expect(fetchMock).toHaveBeenCalledTimes(4);
+    });
+
+    it('retries truncated validation bodies and fails closed', async () => {
+      vi.useFakeTimers();
+      vi.spyOn(Math, 'random').mockImplementation(createSeededRandom(2026));
+      fetchMock.mockImplementation(
+        async () =>
+          new Response('{"valid":tr', {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+      );
+
+      const errorPromise = assertKiloModelAvailable({
+        env: officialEnv,
+        submittedModel: 'available/model',
+        originalToken: 'stored-token',
+        procedure: 'send',
+      }).catch((error: unknown) => error);
+      await vi.runAllTimersAsync();
+      const error: unknown = await errorPromise;
+
+      expect(error).toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        cause: { error: 'MODEL_VALIDATION_UNAVAILABLE', retryable: true },
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    });
+
+    it('honors Retry-After delta-seconds and applies bounded positive jitter', async () => {
+      vi.useFakeTimers({ now: 10_000 });
+      vi.spyOn(Math, 'random').mockImplementation(createSeededRandom(42));
+      const callTimes: number[] = [];
+      fetchMock
+        .mockImplementationOnce(async () => {
+          callTimes.push(Date.now());
+          return new Response(null, { status: 429, headers: { 'Retry-After': '1' } });
+        })
+        .mockImplementationOnce(async () => {
+          callTimes.push(Date.now());
+          return Response.json({ valid: true });
+        });
+
+      const validation = assertKiloModelAvailable({
+        env: officialEnv,
+        submittedModel: 'available/model',
+        originalToken: 'stored-token',
+        procedure: 'send',
+      });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      await vi.runAllTimersAsync();
+      await expect(validation).resolves.toBeUndefined();
+
+      expect(callTimes).toHaveLength(2);
+      const delayMs = callTimes[1]! - callTimes[0]!;
+      expect(delayMs).toBeGreaterThan(1_000);
+      expect(delayMs).toBeLessThanOrEqual(1_100);
+    });
+
+    it('honors an RFC 9110 IMF-fixdate Retry-After header', async () => {
+      const now = Date.UTC(2026, 0, 1, 12, 0, 0);
+      vi.useFakeTimers({ now });
+      vi.spyOn(Math, 'random').mockImplementation(createSeededRandom(42));
+      const callTimes: number[] = [];
+      fetchMock
+        .mockImplementationOnce(async () => {
+          callTimes.push(Date.now());
+          return new Response(null, {
+            status: 429,
+            headers: { 'Retry-After': new Date(now + 2_000).toUTCString() },
+          });
+        })
+        .mockImplementationOnce(async () => {
+          callTimes.push(Date.now());
+          return Response.json({ valid: true });
+        });
+
+      const validation = assertKiloModelAvailable({
+        env: officialEnv,
+        submittedModel: 'available/model',
+        originalToken: 'stored-token',
+        procedure: 'send',
+      });
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      await vi.runAllTimersAsync();
+      await expect(validation).resolves.toBeUndefined();
+
+      expect(callTimes).toHaveLength(2);
+      const delayMs = callTimes[1]! - callTimes[0]!;
+      expect(delayMs).toBeGreaterThan(2_000);
+      expect(delayMs).toBeLessThanOrEqual(2_100);
+    });
+
+    it.each(['120', '999999999999999999999999999999'])(
+      'fails fast on oversized Retry-After (%s), clamps its cooldown to 30s, and recovers',
+      async retryAfter => {
+        vi.useFakeTimers({ now: 20_000 });
+        vi.spyOn(Math, 'random').mockImplementation(createSeededRandom(42));
+        fetchMock
+          .mockResolvedValueOnce(
+            new Response(null, { status: 429, headers: { 'Retry-After': retryAfter } })
+          )
+          .mockImplementationOnce(async () => Response.json({ valid: true }));
+
+        let leadSettled = false;
+        const lead = assertKiloModelAvailable({
+          env: officialEnv,
+          submittedModel: 'lead/model',
+          originalToken: 'stored-token',
+          procedure: 'send',
+        }).then(
+          () => {
+            leadSettled = true;
+            return undefined;
+          },
+          (error: unknown) => {
+            leadSettled = true;
+            return error;
+          }
+        );
+        await vi.advanceTimersByTimeAsync(0);
+        expect(leadSettled).toBe(true);
+        await expect(lead).resolves.toMatchObject({
+          code: 'SERVICE_UNAVAILABLE',
+          cause: { error: 'MODEL_VALIDATION_UNAVAILABLE', retryable: true },
+        });
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+
+        await vi.advanceTimersByTimeAsync(29_999);
+        await expect(
+          assertKiloModelAvailable({
+            env: officialEnv,
+            submittedModel: 'cooling/model',
+            originalToken: 'stored-token',
+            procedure: 'send',
+          })
+        ).rejects.toMatchObject({
+          code: 'SERVICE_UNAVAILABLE',
+          cause: { error: 'MODEL_VALIDATION_UNAVAILABLE', retryable: true },
+        });
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+
+        await vi.advanceTimersByTimeAsync(1);
+        await expect(
+          assertKiloModelAvailable({
+            env: officialEnv,
+            submittedModel: 'recovered/model',
+            originalToken: 'stored-token',
+            procedure: 'send',
+          })
+        ).resolves.toBeUndefined();
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+      }
+    );
+
+    it.each([
+      '+5',
+      '-1',
+      '1.5',
+      'soon',
+      '2026-01-01T00:00:00Z',
+      'Tue, 31 Feb 2026 00:00:00 GMT',
+      'Thu, 01 Jan 2026 24:00:00 GMT',
+      'Thu, 01 Jan 2026 12:60:00 GMT',
+      'Thu, 01 Jan 2026 12:00:60 GMT',
+    ])(
+      'ignores malformed Retry-After %s and retries with bounded jittered backoff',
+      async retryAfter => {
+        vi.useFakeTimers({ now: Date.UTC(2025, 11, 31, 23, 59, 0) });
+        vi.spyOn(Math, 'random').mockImplementation(createSeededRandom(42));
+        const callTimes: number[] = [];
+        fetchMock
+          .mockImplementationOnce(async () => {
+            callTimes.push(Date.now());
+            return new Response(null, { status: 429, headers: { 'Retry-After': retryAfter } });
+          })
+          .mockImplementationOnce(async () => {
+            callTimes.push(Date.now());
+            return Response.json({ valid: true });
+          });
+
+        const validation = assertKiloModelAvailable({
+          env: officialEnv,
+          submittedModel: 'available/model',
+          originalToken: 'stored-token',
+          procedure: 'send',
+        });
+        await vi.runAllTimersAsync();
+        await expect(validation).resolves.toBeUndefined();
+
+        expect(callTimes).toHaveLength(2);
+        const delayMs = callTimes[1]! - callTimes[0]!;
+        expect(delayMs).toBeGreaterThanOrEqual(50);
+        expect(delayMs).toBeLessThanOrEqual(100);
+      }
+    );
+
+    it('ignores malformed 503 Retry-After and does not record a cooldown', async () => {
+      vi.useFakeTimers({ now: 5_000 });
+      vi.spyOn(Math, 'random').mockImplementation(createSeededRandom(42));
+      fetchMock
+        .mockResolvedValueOnce(
+          new Response(null, { status: 503, headers: { 'Retry-After': 'not-a-date' } })
+        )
+        .mockResolvedValueOnce(Response.json({ valid: true }))
+        .mockResolvedValueOnce(Response.json({ valid: true }));
+
+      const first = assertKiloModelAvailable({
+        env: officialEnv,
+        submittedModel: 'first/model',
+        originalToken: 'stored-token',
+        procedure: 'send',
+      });
+      await vi.runAllTimersAsync();
+      await expect(first).resolves.toBeUndefined();
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+
+      await expect(
+        assertKiloModelAvailable({
+          env: officialEnv,
+          submittedModel: 'second/model',
+          originalToken: 'stored-token',
+          procedure: 'send',
+        })
+      ).resolves.toBeUndefined();
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    });
+
+    it('honors a 503 Retry-After and sheds uncached callers during its cooldown', async () => {
+      vi.useFakeTimers({ now: 5_000 });
+      vi.spyOn(Math, 'random').mockImplementation(createSeededRandom(42));
+      const callTimes: number[] = [];
+      fetchMock
+        .mockImplementationOnce(async () => {
+          callTimes.push(Date.now());
+          return new Response(null, { status: 503, headers: { 'Retry-After': '1' } });
+        })
+        .mockImplementationOnce(async () => {
+          callTimes.push(Date.now());
+          return Response.json({ valid: true });
+        });
+
+      const validation = assertKiloModelAvailable({
+        env: officialEnv,
+        submittedModel: 'lead/model',
+        originalToken: 'stored-token',
+        procedure: 'send',
+      });
+      await vi.advanceTimersByTimeAsync(10);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      await expect(
+        assertKiloModelAvailable({
+          env: officialEnv,
+          submittedModel: 'storm/model',
+          originalToken: 'stored-token',
+          procedure: 'send',
+        })
+      ).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        cause: { error: 'MODEL_VALIDATION_UNAVAILABLE', retryable: true },
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      await vi.runAllTimersAsync();
+      await expect(validation).resolves.toBeUndefined();
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(callTimes).toHaveLength(2);
+      const delayMs = callTimes[1]! - callTimes[0]!;
+      expect(delayMs).toBeGreaterThan(1_000);
+      expect(delayMs).toBeLessThanOrEqual(1_100);
+    });
+
+    it('sheds concurrent 429 callers during a cooldown and recovers after expiry', async () => {
+      vi.useFakeTimers({ now: 20_000 });
+      vi.spyOn(Math, 'random').mockImplementation(createSeededRandom(42));
+      fetchMock
+        .mockResolvedValueOnce(
+          new Response(null, { status: 429, headers: { 'Retry-After': '30' } })
+        )
+        .mockImplementation(async () => Response.json({ valid: true }));
+
+      const lead = assertKiloModelAvailable({
+        env: officialEnv,
+        submittedModel: 'lead/model',
+        originalToken: 'stored-token',
+        procedure: 'send',
+      }).then(
+        () => undefined,
+        (error: unknown) => error
+      );
+      await vi.runAllTimersAsync();
+      await expect(lead).resolves.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        cause: { error: 'MODEL_VALIDATION_UNAVAILABLE', retryable: true },
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      const stormResults = await Promise.all(
+        Array.from({ length: 25 }, (_, index) =>
+          assertKiloModelAvailable({
+            env: officialEnv,
+            submittedModel: `storm/model-${index}`,
+            originalToken: 'stored-token',
+            procedure: 'send',
+          }).then(
+            () => undefined,
+            (error: unknown) => error
+          )
+        )
+      );
+      for (const result of stormResults) {
+        expect(result).toMatchObject({
+          code: 'SERVICE_UNAVAILABLE',
+          cause: { error: 'MODEL_VALIDATION_UNAVAILABLE', retryable: true },
+        });
+      }
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(29_999);
+      await expect(
+        assertKiloModelAvailable({
+          env: officialEnv,
+          submittedModel: 'still-cooling/model',
+          originalToken: 'stored-token',
+          procedure: 'send',
+        })
+      ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(
+        assertKiloModelAvailable({
+          env: officialEnv,
+          submittedModel: 'recovered/model',
+          originalToken: 'stored-token',
+          procedure: 'send',
+        })
+      ).resolves.toBeUndefined();
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('bails woken retries when another caller records a newer cooldown', async () => {
+      vi.useFakeTimers({ now: 30_000 });
+      vi.spyOn(Math, 'random').mockImplementation(createSeededRandom(42));
+      const pendingResponses: Array<(response: Response) => void> = [];
+      fetchMock.mockImplementation(
+        () =>
+          new Promise<Response>(resolve => {
+            pendingResponses.push(resolve);
+          })
+      );
+
+      const firstError = assertKiloModelAvailable({
+        env: officialEnv,
+        submittedModel: 'first/model',
+        originalToken: 'stored-token',
+        procedure: 'send',
+      }).then(
+        () => undefined,
+        (error: unknown) => error
+      );
+      const secondError = assertKiloModelAvailable({
+        env: officialEnv,
+        submittedModel: 'second/model',
+        originalToken: 'stored-token',
+        procedure: 'send',
+      }).then(
+        () => undefined,
+        (error: unknown) => error
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(pendingResponses).toHaveLength(2);
+
+      pendingResponses[0]!(new Response(null, { status: 429, headers: { 'Retry-After': '1' } }));
+      await vi.advanceTimersByTimeAsync(100);
+      expect(pendingResponses).toHaveLength(2);
+
+      pendingResponses[1]!(new Response(null, { status: 429, headers: { 'Retry-After': '2' } }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(pendingResponses).toHaveLength(2);
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      await expect(firstError).resolves.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        cause: { error: 'MODEL_VALIDATION_UNAVAILABLE', retryable: true },
+      });
+      expect(pendingResponses).toHaveLength(2);
+
+      await vi.advanceTimersByTimeAsync(1_100);
+      expect(pendingResponses).toHaveLength(3);
+      pendingResponses[2]!(Response.json({ valid: true }));
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(secondError).resolves.toBeUndefined();
+      expect(pendingResponses).toHaveLength(3);
+    });
+
+    it('serves cached valid results before checking rate-limit cooldowns', async () => {
+      fetchMock
+        .mockResolvedValueOnce(Response.json({ valid: true }))
+        .mockResolvedValueOnce(
+          new Response(null, { status: 429, headers: { 'Retry-After': '30' } })
+        );
+
+      const cachedInput = {
+        env: officialEnv,
+        submittedModel: 'cached/model',
+        originalToken: 'stored-token',
+        procedure: 'start',
+      };
+      await assertKiloModelAvailable(cachedInput);
+      await expect(
+        assertKiloModelAvailable({ ...cachedInput, submittedModel: 'rate-limited/model' })
+      ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+      await expect(assertKiloModelAvailable(cachedInput)).resolves.toBeUndefined();
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('clears recorded rate-limit cooldowns with the validation cache', async () => {
+      vi.useFakeTimers({ now: 1_000 });
+      fetchMock
+        .mockResolvedValueOnce(
+          new Response(null, { status: 429, headers: { 'Retry-After': '30' } })
+        )
+        .mockImplementationOnce(async () => Response.json({ valid: true }));
+
+      const failed = assertKiloModelAvailable({
+        env: officialEnv,
+        submittedModel: 'first/model',
+        originalToken: 'stored-token',
+        procedure: 'send',
+      }).then(
+        () => undefined,
+        (error: unknown) => error
+      );
+      await vi.runAllTimersAsync();
+      await expect(failed).resolves.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      clearModelValidationCache();
+      const recovered = assertKiloModelAvailable({
+        env: officialEnv,
+        submittedModel: 'second/model',
+        originalToken: 'stored-token',
+        procedure: 'send',
+      }).then(
+        () => undefined,
+        (error: unknown) => error
+      );
+      await vi.runAllTimersAsync();
+      await expect(recovered).resolves.toBeUndefined();
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('bounds recorded rate-limit cooldowns and evicts the oldest endpoint', async () => {
+      vi.useFakeTimers({ now: 50_000 });
+      fetchMock.mockImplementation(
+        async () => new Response(null, { status: 429, headers: { 'Retry-After': '30' } })
+      );
+
+      for (let index = 0; index <= 500; index += 1) {
+        const failure = assertKiloModelAvailable({
+          env: { KILO_OPENROUTER_BASE: `https://catalog-${index}.test/api` } as Env,
+          submittedModel: 'available/model',
+          procedure: 'send',
+        }).then(
+          () => undefined,
+          (error: unknown) => error
+        );
+        await vi.runAllTimersAsync();
+        await expect(failure).resolves.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+        expect(fetchMock).toHaveBeenCalledTimes(index + 1);
+      }
+
+      fetchMock.mockImplementationOnce(async () => Response.json({ valid: true }));
+      const recovered = assertKiloModelAvailable({
+        env: { KILO_OPENROUTER_BASE: 'https://catalog-0.test/api' } as Env,
+        submittedModel: 'available/model',
+        procedure: 'send',
+      }).then(
+        () => undefined,
+        (error: unknown) => error
+      );
+      await vi.runAllTimersAsync();
+      await expect(recovered).resolves.toBeUndefined();
+      expect(fetchMock).toHaveBeenCalledTimes(502);
+
+      const stillCooling = assertKiloModelAvailable({
+        env: { KILO_OPENROUTER_BASE: 'https://catalog-500.test/api' } as Env,
+        submittedModel: 'available/model',
+        procedure: 'send',
+      }).then(
+        () => undefined,
+        (error: unknown) => error
+      );
+      await vi.runAllTimersAsync();
+      await expect(stillCooling).resolves.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+      expect(fetchMock).toHaveBeenCalledTimes(502);
+    });
+
+    it('keeps non-rate-limited 5xx retries jittered without recording a cooldown', async () => {
+      vi.useFakeTimers({ now: 2_000 });
+      vi.spyOn(Math, 'random').mockImplementation(createSeededRandom(1337));
+      fetchMock
+        .mockResolvedValueOnce(new Response(null, { status: 502 }))
+        .mockResolvedValueOnce(
+          new Response(null, { status: 502, headers: { 'Retry-After': '30' } })
+        )
+        .mockResolvedValueOnce(new Response(null, { status: 502 }))
+        .mockImplementationOnce(async () => Response.json({ valid: true }));
+
+      const failed = assertKiloModelAvailable({
+        env: officialEnv,
+        submittedModel: 'first/model',
+        originalToken: 'stored-token',
+        procedure: 'send',
+      }).then(
+        () => undefined,
+        (error: unknown) => error
+      );
+      await vi.runAllTimersAsync();
+      await expect(failed).resolves.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+
+      const next = assertKiloModelAvailable({
+        env: officialEnv,
+        submittedModel: 'second/model',
+        originalToken: 'stored-token',
+        procedure: 'send',
+      }).then(
+        () => undefined,
+        (error: unknown) => error
+      );
+      await vi.runAllTimersAsync();
+      await expect(next).resolves.toBeUndefined();
+      expect(fetchMock).toHaveBeenCalledTimes(4);
+    });
   });
 
   it('does not retry a definitive client error', async () => {
@@ -466,6 +1078,68 @@ describe('model validation', () => {
     await assertKiloModelAvailable({ ...input, createdOnPlatform: 'cli' });
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each<[string, string, string]>([
+    [' CLI ', '\tCli\n', 'cli'],
+    ['  Cloud-Agent-Web  ', 'CLOUD-AGENT-WEB', 'cloud-agent-web'],
+  ])(
+    'dispatches the normalized feature header and shares cache across variants of %s',
+    async (firstVariant, secondVariant, expectedFeature) => {
+      fetchMock.mockImplementation(() => Response.json({ valid: true }));
+      const input = {
+        env: officialEnv,
+        submittedModel: 'available/model',
+        originalToken: 'stored-token',
+        procedure: 'start',
+      };
+
+      await assertKiloModelAvailable({ ...input, createdOnPlatform: firstVariant });
+      await assertKiloModelAvailable({ ...input, createdOnPlatform: secondVariant });
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+      expect((init.headers as Headers).get('X-KiloCode-Feature')).toBe(expectedFeature);
+    }
+  );
+
+  it('falls back to cloud-agent for whitespace-only platform inputs and shares its cache', async () => {
+    fetchMock.mockImplementation(() => Response.json({ valid: true }));
+    const input = {
+      env: officialEnv,
+      submittedModel: 'available/model',
+      originalToken: 'stored-token',
+      procedure: 'start',
+    };
+
+    await assertKiloModelAvailable({ ...input, createdOnPlatform: '   ' });
+    await assertKiloModelAvailable({ ...input, createdOnPlatform: 'cloud-agent' });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect((init.headers as Headers).get('X-KiloCode-Feature')).toBe('cloud-agent');
+  });
+
+  it('dispatches the normalized feature header on scoped and anonymous fallback requests', async () => {
+    fetchMock
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(Response.json({ valid: true }));
+
+    await assertKiloModelAvailable({
+      env: officialEnv,
+      submittedModel: 'available/model',
+      originalToken: 'stored-token',
+      originalOrganizationId: 'stored-org',
+      createdOnPlatform: '  Cloud-Agent-Web  ',
+      procedure: 'send',
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const scopedHeaders = (fetchMock.mock.calls[0] as [string, RequestInit])[1].headers as Headers;
+    const fallbackHeaders = (fetchMock.mock.calls[1] as [string, RequestInit])[1]
+      .headers as Headers;
+    expect(scopedHeaders.get('X-KiloCode-Feature')).toBe('cloud-agent-web');
+    expect(fallbackHeaders.get('X-KiloCode-Feature')).toBe('cloud-agent-web');
   });
 
   it('isolates cached validation results by credential and organization', async () => {

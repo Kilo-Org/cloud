@@ -51,7 +51,7 @@ const extensionCi = workflow('extension-ci');
 const blacksmithCheckout = 'useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b';
 const mirrorCheckout = 'useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8';
 const blacksmithRunner =
-  /^(?:blacksmith-[a-z0-9-]+(?:;scheduling=[a-z]+)?|\$\{\{ (?:matrix\.workspace\.runner \|\| )?vars\.RUNNER_(?:DEFAULT|MEDIUM|LARGE)_LABEL \|\| 'blacksmith-[a-z0-9-]+' \}\}|\$\{\{ (?:github\.event_name == 'schedule' && 'blacksmith-[a-z0-9-]+;scheduling=flex'(?: \|\| \(\(github\.event_name == 'merge_group' \|\| \(github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\)\) && github\.repository == 'Kilo-Org\/cloud' && startsWith\(vars\.KWF_WARM_RUNNER_LABEL, 'kwf-'\) && fromJSON\(format\('\["self-hosted","\{0\}"\]', vars\.KWF_WARM_RUNNER_LABEL\)\)\))?|(?:inputs|matrix)\.worker == 'services\/auto-routing-benchmark' && 'blacksmith-[a-z0-9-]+') \|\| \(vars\.RUNNER_DEFAULT_LABEL \|\| 'blacksmith-[a-z0-9-]+'\) \}\}|\$\{\{ \(github\.event_name == 'merge_group' \|\| \(github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\)\) && github\.repository == 'Kilo-Org\/cloud' && (?:matrix\.workspace\.suite != 'python' && )?startsWith\(vars\.KWF_WARM_RUNNER_LABEL, 'kwf-'\) && fromJSON\(format\('\["self-hosted","\{0\}"\]', vars\.KWF_WARM_RUNNER_LABEL\)\)(?: \|\| \(github\.event_name == 'pull_request' && github\.repository == 'Kilo-Org\/cloud' && github\.event\.pull_request\.head\.repo\.full_name == 'Kilo-Org\/cloud' && (?:matrix\.workspace\.suite != 'python' && )?startsWith\(vars\.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\) && fromJSON\(format\('\["self-hosted","\{0\}"\]', vars\.KWF_PR_WARM_RUNNER_LABEL\)\)\))? \|\| \((?:matrix\.workspace\.runner \|\| )?vars\.RUNNER_(?:DEFAULT|MEDIUM|LARGE)_LABEL \|\| 'blacksmith-[a-z0-9-]+'\) \}\})$/;
+  /^(?:blacksmith-[a-z0-9-]+(?:;scheduling=[a-z]+)?|\$\{\{ (?:matrix\.workspace\.runner \|\| )?vars\.RUNNER_(?:DEFAULT|MEDIUM|LARGE)_LABEL \|\| 'blacksmith-[a-z0-9-]+' \}\}|\$\{\{ (?:github\.event_name == 'schedule' && 'blacksmith-[a-z0-9-]+;scheduling=flex'(?: \|\| \(\(github\.event_name == 'merge_group' \|\| \(github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\)\) && github\.repository == 'Kilo-Org\/cloud' && startsWith\(vars\.KWF_WARM_RUNNER_LABEL, 'kwf-'\) && fromJSON\(format\('\["self-hosted","\{0\}"\]', vars\.KWF_WARM_RUNNER_LABEL\)\)\))?|(?:inputs|matrix)\.worker == 'services\/auto-routing-benchmark' && 'blacksmith-[a-z0-9-]+') \|\| \(vars\.RUNNER_DEFAULT_LABEL \|\| 'blacksmith-[a-z0-9-]+'\) \}\}|\$\{\{ \(github\.event_name == 'merge_group' \|\| \(github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\)\) && github\.repository == 'Kilo-Org\/cloud' && (?:matrix\.workspace\.suite != 'python' && )?(?:startsWith\(vars\.KWF_WARM_RUNNER_LABEL, 'kwf-'\) && fromJSON\(format\('\["self-hosted","\{0\}"\]', vars\.KWF_WARM_RUNNER_LABEL\)\)|\(\(startsWith\(vars\.KWF_FAST_RUNNER_LABEL, 'kwf-'\) && fromJSON\(format\('\["self-hosted","\{0\}"\]', vars\.KWF_FAST_RUNNER_LABEL\)\)\) \|\| \(startsWith\(vars\.KWF_WARM_RUNNER_LABEL, 'kwf-'\) && fromJSON\(format\('\["self-hosted","\{0\}"\]', vars\.KWF_WARM_RUNNER_LABEL\)\)\)\))(?: \|\| \(github\.event_name == 'pull_request' && github\.repository == 'Kilo-Org\/cloud' && github\.event\.pull_request\.head\.repo\.full_name == 'Kilo-Org\/cloud' && (?:matrix\.workspace\.suite != 'python' && )?(?:startsWith\(vars\.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\) && fromJSON\(format\('\["self-hosted","\{0\}"\]', vars\.KWF_PR_WARM_RUNNER_LABEL\)\)|\(\(startsWith\(vars\.KWF_PR_FAST_RUNNER_LABEL, 'kwf-'\) && fromJSON\(format\('\["self-hosted","\{0\}"\]', vars\.KWF_PR_FAST_RUNNER_LABEL\)\)\) \|\| \(startsWith\(vars\.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\) && fromJSON\(format\('\["self-hosted","\{0\}"\]', vars\.KWF_PR_WARM_RUNNER_LABEL\)\)\)\))\))? \|\| \((?:matrix\.workspace\.runner \|\| )?vars\.RUNNER_(?:DEFAULT|MEDIUM|LARGE)_LABEL \|\| 'blacksmith-[a-z0-9-]+'\) \}\})$/;
 
 // The tests run synchronously (spawnSync, git, files), so concurrent node:test callbacks
 // cannot overlap them in one thread. Collect each registration and run the tests on a
@@ -233,13 +233,26 @@ test('workflows use Blacksmith and only reference valid local actions', () => {
   const workflows = readdirSync(workflowDirectory)
     .filter(file => /\.ya?ml$/.test(file))
     .toSorted();
+  const ubuntuAggregatorJobs = new Set([
+    'ci.yml:typecheck',
+    'ci.yml:lint',
+    'ci.yml:test',
+    'kilo-app-ci.yml:mobile-test-result',
+    'extension-ci.yml:e2e-chrome',
+  ]);
   for (const file of workflows) {
     const document = load(readFileSync(new URL(file, workflowDirectory), 'utf8'));
     for (const [name, job] of Object.entries(document.jobs)) {
       const location = `${file}:${name}`;
       const runner = job['runs-on'];
       const reuse = job.uses && runner === undefined;
-      if (!reuse && (typeof runner !== 'string' || !blacksmithRunner.test(runner))) {
+      const allowedUbuntuAggregator =
+        runner === 'ubuntu-latest' && ubuntuAggregatorJobs.has(location);
+      if (
+        !reuse &&
+        !allowedUbuntuAggregator &&
+        (typeof runner !== 'string' || !blacksmithRunner.test(runner))
+      ) {
         violations.push(`${location} runs-on: ${JSON.stringify(runner)}`);
       }
       const permissions = job.permissions ?? document.permissions;
@@ -942,16 +955,16 @@ test('change-detection gates keep blobs lazy with shallow CI checkouts', () => {
   // so they need every commit and keep the mirror off to stay within budget: a
   // shallow clone makes `git merge-base --is-ancestor` unresolvable there, which
   // for the deploy gate leaves target_sha empty and silently stops every
-  // deployment. The CI change detectors are read-only, use the mirror, and
-  // fetch a missing base commit lazily from a shallow blobless checkout. Every
-  // gate leaves blobs lazy because its diffs compare trees only.
+  // deployment. The CI change detectors are read-only and use the mirror.
+  // CI `changes` uses an unfiltered depth-2 checkout (avoiding a 24s+10s
+  // promisor blob fetch across 23k files); the other gates leave blobs lazy.
   const kiloAppCi = workflow('kilo-app-ci');
-  for (const [workflow, job, expectedDepth, expectedCheckout, mirrorFree] of [
-    [gate, 'check', 0, blacksmithCheckout, true],
-    [workers, 'detect-changes', 0, blacksmithCheckout, true],
-    [ci, 'changes', 2, mirrorCheckout, false],
-    [extensionCi, 'changes', 2, mirrorCheckout, false],
-    [kiloAppCi, 'mobile-changes', 2, mirrorCheckout, false],
+  for (const [workflow, job, expectedDepth, expectedCheckout, mirrorFree, expectedFilter] of [
+    [gate, 'check', 0, blacksmithCheckout, true, 'blob:none'],
+    [workers, 'detect-changes', 0, blacksmithCheckout, true, 'blob:none'],
+    [ci, 'changes', 2, mirrorCheckout, false, undefined],
+    [extensionCi, 'changes', 2, mirrorCheckout, false, 'blob:none'],
+    [kiloAppCi, 'mobile-changes', 2, mirrorCheckout, false, 'blob:none'],
   ]) {
     const name = `${workflow.name} ${job}`;
     const steps = workflow.jobs[job].steps;
@@ -965,7 +978,7 @@ test('change-detection gates keep blobs lazy with shallow CI checkouts', () => {
       assert.equal(checkout.env?.BLACKSMITH_VM_ID, undefined, `${name} uses the git mirror`);
     }
     assert.equal(checkout.with['fetch-depth'], expectedDepth, `${name} fetch-depth`);
-    assert.equal(checkout.with.filter, 'blob:none', `${name} must not download blobs up front`);
+    assert.equal(checkout.with.filter, expectedFilter, `${name} checkout filter`);
     assert.equal(checkout.with['persist-credentials'], false, `${name} never pushes`);
     assert.ok(
       workflow.jobs[job]['timeout-minutes'] >= 10,
@@ -8200,7 +8213,7 @@ test('the BYOC image release keeps baking and publication in separate roles', ()
       'aws:ResourceTag/kilo:image-layer': 'release',
     },
   });
-  assert.deepEqual(publication('s3:PutObject'), { Null: { 's3:if-none-match': 'false' } });
+  assert.deepEqual(publication('s3:PutObject'), { StringEquals: { 's3:if-none-match': '*' } });
   const publishScript = release.jobs.publish.steps.map(step => step.run ?? '').join('\n');
   assert.match(publishScript, /aws s3api put-object --if-none-match '\*'/);
   assert.doesNotMatch(publishScript, /aws s3 cp/);

@@ -102,10 +102,13 @@ const UUID = '11111111-2222-4333-8444-555555555555';
 const SANDBOX_URL = `file:///tmp/attachments/session-1/user-1/${UUID}/shot.png`;
 const DATA_URL = 'data:image/png;base64,QUJD';
 const UPDATED_AT = '2026-01-01T00:00:00.000Z';
-/** An R2 account id is the storage endpoint's only host label. */
-const R2_ACCOUNT = '0123456789abcdef0123456789abcdef';
+/** Kilo's R2 account id in the storage endpoint hostname. */
+const R2_ACCOUNT = ['e115', 'e769', 'bcdd', '4c3d', '66af', '59d3', '332c', 'b394'].join('');
 const ALLOWED_URL = `https://${R2_ACCOUNT}.r2.cloudflarestorage.com/attachments/f1.bin`;
 const SIGNED_URL = `https://${R2_ACCOUNT}.r2.cloudflarestorage.com/attachments/signed.png?X-Amz-Signature=abc`;
+const THIRD_PARTY_R2_URL = `https://${'0123'.repeat(
+  8
+)}.r2.cloudflarestorage.com/attachments/f1.bin`;
 
 type TrackedFile = (typeof fakeFs.files)[number];
 
@@ -412,6 +415,142 @@ describe('materializeArtifact', () => {
     expect(probeFetch.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
   });
 
+  it('rejects a stream that overflows the cap without writing the extra chunk', async () => {
+    let cancelled = false;
+    const downloadSignals: AbortSignal[] = [];
+    // A live oversized body still has bytes queued when the cap is crossed, so
+    // only cancelling the reader ends it; a stream that ends itself would make
+    // the cancel observation vacuous.
+    const chunks = [new Uint8Array(MAX_ARTIFACT_BYTES), new Uint8Array(1), new Uint8Array(1)];
+    let index = 0;
+    probeFetch.mockImplementation(async (_url, init) => {
+      if (init?.headers !== undefined) {
+        return new Response(null, { status: 200 });
+      }
+      if (init?.signal) {
+        downloadSignals.push(init.signal);
+      }
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          pull: controller => {
+            const chunk = chunks[index];
+            index += 1;
+            if (chunk) {
+              controller.enqueue(chunk);
+            } else {
+              controller.close();
+            }
+          },
+          cancel: () => {
+            cancelled = true;
+          },
+        }),
+        { status: 200 }
+      );
+    });
+    const { file, tracked } = target();
+
+    await expect(
+      materializeArtifact({ id: 'f1', mime: 'text/plain', url: ALLOWED_URL }, file)
+    ).resolves.toEqual({
+      ok: false,
+      reason: { cause: 'too-large', kind: 'terminal', status: null },
+    });
+    expect(tracked.streamed).toBe(MAX_ARTIFACT_BYTES);
+    expect(tracked.size).toBe(MAX_ARTIFACT_BYTES);
+    expect(tracked.deleted).toBe(true);
+    expect(tracked.aborted).toBe(true);
+    expect(cancelled).toBe(true);
+    expect(downloadSignals[0]?.aborted).toBe(true);
+  });
+
+  it('streams a multi-chunk artifact of exactly the cap', async () => {
+    let cancelled = false;
+    const downloadSignals: AbortSignal[] = [];
+    const chunks = [new Uint8Array(MAX_ARTIFACT_BYTES - 1), new Uint8Array(1)];
+    let index = 0;
+    probeFetch.mockImplementation(async (_url, init) => {
+      if (init?.headers !== undefined) {
+        return new Response('x', {
+          status: 206,
+          headers: {
+            'content-length': '1',
+            'content-range': `bytes 0-0/${MAX_ARTIFACT_BYTES}`,
+          },
+        });
+      }
+      if (init?.signal) {
+        downloadSignals.push(init.signal);
+      }
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          pull: controller => {
+            const chunk = chunks[index];
+            index += 1;
+            if (chunk) {
+              controller.enqueue(chunk);
+            } else {
+              controller.close();
+            }
+          },
+          cancel: () => {
+            cancelled = true;
+          },
+        }),
+        { status: 200, headers: { 'content-length': String(MAX_ARTIFACT_BYTES) } }
+      );
+    });
+    const { file, tracked } = target();
+
+    await expect(
+      materializeArtifact({ id: 'f1', mime: 'text/plain', url: ALLOWED_URL }, file)
+    ).resolves.toEqual({ ok: true, size: MAX_ARTIFACT_BYTES });
+    expect(tracked.created).toBe(true);
+    expect(tracked.streamed).toBe(MAX_ARTIFACT_BYTES);
+    expect(tracked.deleted).toBe(false);
+    expect(tracked.aborted).toBe(false);
+    expect(cancelled).toBe(false);
+    expect(downloadSignals[0]?.aborted).toBe(false);
+  });
+
+  it('rejects an oversized GET Content-Length before creating the target', async () => {
+    let cancelled = false;
+    const downloadSignals: AbortSignal[] = [];
+    probeFetch.mockImplementation(async (_url, init) => {
+      if (init?.headers !== undefined) {
+        return new Response(null, { status: 200 });
+      }
+      if (init?.signal) {
+        downloadSignals.push(init.signal);
+      }
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          pull: controller => {
+            controller.enqueue(new Uint8Array(1));
+            controller.close();
+          },
+          cancel: () => {
+            cancelled = true;
+          },
+        }),
+        { status: 200, headers: { 'content-length': String(MAX_ARTIFACT_BYTES + 1) } }
+      );
+    });
+    const { file, tracked } = target();
+
+    await expect(
+      materializeArtifact({ id: 'f1', mime: 'text/plain', url: ALLOWED_URL }, file)
+    ).resolves.toEqual({
+      ok: false,
+      reason: { cause: 'too-large', kind: 'terminal', status: null },
+    });
+    expect(tracked.created).toBe(false);
+    expect(tracked.streamed).toBe(0);
+    expect(tracked.writes).toEqual([]);
+    expect(cancelled).toBe(true);
+    expect(downloadSignals[0]?.aborted).toBe(true);
+  });
+
   it.each<ResponseInit>([
     { status: 206, headers: { 'content-length': '1' } },
     { status: 206, headers: { 'content-range': 'bytes 0-0/*' } },
@@ -452,6 +591,7 @@ describe('materializeArtifact', () => {
     ['a userinfo URL', `https://user:pw@${R2_ACCOUNT}.r2.cloudflarestorage.com/f1.bin`],
     ['a non-default port', `https://${R2_ACCOUNT}.r2.cloudflarestorage.com:8443/f1.bin`],
     ['an account-shaped but unlisted host', 'https://0123.r2.cloudflarestorage.com/f1.bin'],
+    ['a third-party R2 account', THIRD_PARTY_R2_URL],
     ['a lookalike suffix', `https://${R2_ACCOUNT}.r2.cloudflarestorage.com.outside.example/f1.bin`],
     ['a loopback URL', 'http://127.0.0.1:3000/local.png'],
     ['a LAN URL', 'http://192.168.1.10/local.png'],
@@ -628,6 +768,11 @@ describe('materializeArtifact', () => {
     ['a scheme-relative reference', '//outside.example/collect.png'],
     ['a local file', 'file:///etc/passwd'],
     ['userinfo on the storage host', `https://user:pw@${R2_ACCOUNT}.r2.cloudflarestorage.com/x`],
+    ['a third-party R2 account', THIRD_PARTY_R2_URL],
+    [
+      'a scheme-relative third-party R2 account',
+      `//${'0123'.repeat(8)}.r2.cloudflarestorage.com/x`,
+    ],
   ])('follows no redirect to %s and writes no file', async (_case, location) => {
     probeFetch.mockImplementation(async url =>
       url === ALLOWED_URL

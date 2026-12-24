@@ -18,6 +18,7 @@ import {
   UTS_PATS_MANAGE_SCOPE,
   UTS_PATS_PATH,
 } from '@kilocode/uts-contracts';
+import { canManageOrganization } from '@kilocode/app-shared/organizations';
 import { parseBotKey, parsePat } from '@kilocode/verify';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { findEffectiveOrganizationSsoStatus } from '@kilocode/worker-utils/organization-sso';
@@ -60,7 +61,6 @@ const UUID = z.uuid().regex(/^[0-9a-f-]{36}$/);
 const CREATE_BODY_BYTES = 4 * 1024;
 const ACCOUNT_RESPONSE_BYTES = 128 * 1024;
 const ACCOUNT_API_TIMEOUT_MS = 8_000;
-const ORG_ROLES = ['owner', 'admin'] as const;
 const ErrorSchema = z.object({
   error: z.string(),
   error_description: z.string().optional(),
@@ -415,7 +415,7 @@ export async function manageAccountCredential(
 
   if (target.kind === 'bot') {
     const rows = await loadEffectiveMembershipRowsWithOrganization(session.userId, target.orgId);
-    if (!effectiveMembershipRole(rows, ORG_ROLES))
+    if (!canManageOrganization(effectiveMembershipRole(rows) ?? undefined))
       return credentialError(403, 'credential_access_denied');
   }
 
@@ -546,8 +546,7 @@ export async function manageOrgOidcPolicies(
   const { session } = verified;
 
   const memberships = await loadEffectiveMembershipRowsWithOrganization(session.userId, orgId);
-  const role = effectiveMembershipRole(memberships);
-  if (role === null || !(ORG_ROLES as readonly string[]).includes(role)) {
+  if (!canManageOrganization(effectiveMembershipRole(memberships) ?? undefined)) {
     return credentialError(403, 'credential_access_denied');
   }
 

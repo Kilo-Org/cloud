@@ -490,6 +490,37 @@ export const CLOUDFLARE_DEPLOY_PERMISSION_GROUPS = {
     name: 'Workers AI Write',
     scope: 'account',
   },
+  // Read-only Cloudflare groups for OpenTofu infra plan & state import (ci-infra-* policies).
+  accessAppsAndPoliciesRead: {
+    id: '7ea222f6d5064cfa89ea366d7c1fee89',
+    name: 'Access: Apps and Policies Read',
+    scope: 'account',
+  },
+  d1Read: {
+    id: '192192df92ee43ac90f2aeeffce67e35',
+    name: 'D1 Read',
+    scope: 'account',
+  },
+  hyperdriveRead: {
+    id: '4d62ccf834df44808bc9283d65c4e4e9',
+    name: 'Hyperdrive Read',
+    scope: 'account',
+  },
+  queuesRead: {
+    id: '84a7755d54c646ca87cd50682a34bf7c',
+    name: 'Queues Read',
+    scope: 'account',
+  },
+  workersKvStorageRead: {
+    id: '8b47d2786a534c08a1f94ee8f9f599ef',
+    name: 'Workers KV Storage Read',
+    scope: 'account',
+  },
+  workersR2StorageRead: {
+    id: 'b4992e1108244f5d8bfbd5744320c2e1',
+    name: 'Workers R2 Storage Read',
+    scope: 'account',
+  },
 } as const satisfies Record<string, CloudflareDeployGroupPin>;
 
 export const CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID =

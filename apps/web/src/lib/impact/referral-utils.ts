@@ -1,4 +1,15 @@
 import { ImpactAdvocateProgramKey, ImpactReferralProduct } from '@kilocode/db/schema-types';
+import {
+  IMPACT_AFFILIATE_QUERY_PARAMS,
+  IMPACT_REFERRAL_QUERY_PARAMS,
+  IMPACT_UTM_QUERY_PARAMS,
+} from '@/lib/impact/query-params';
+
+export {
+  IMPACT_AFFILIATE_QUERY_PARAMS,
+  IMPACT_REFERRAL_QUERY_PARAMS,
+  IMPACT_UTM_QUERY_PARAMS,
+} from '@/lib/impact/query-params';
 
 export const IMPACT_OPAQUE_TRACKING_VALUE_MAX_LENGTH = 512;
 export const IMPACT_REFERRAL_TOUCH_VALIDITY_MS = 30 * 24 * 60 * 60 * 1000;
@@ -168,15 +179,17 @@ export function parseImpactReferralTouchFromUrl(
     typeof candidateUrl === 'string' ? new URL(candidateUrl, 'http://localhost') : candidateUrl;
   const searchParams = url.searchParams;
 
-  const hasReferralSignals = ['_saasquatch', 'rsCode', 'rsShareMedium', 'rsEngagementMedium'].some(
-    key => normalizeInput(searchParams.get(key))
+  const hasReferralSignals = Object.values(IMPACT_REFERRAL_QUERY_PARAMS).some(key =>
+    normalizeInput(searchParams.get(key))
   );
 
   if (!hasReferralSignals) {
     return null;
   }
 
-  const trackingValue = sanitizeOpaqueTrackingValue(searchParams.get('_saasquatch'));
+  const trackingValue = sanitizeOpaqueTrackingValue(
+    searchParams.get(IMPACT_REFERRAL_QUERY_PARAMS.trackingValue)
+  );
   const scope = resolveImpactReferralTouchScope(url);
 
   if (!scope) {
@@ -188,15 +201,19 @@ export function parseImpactReferralTouchFromUrl(
     opaqueTrackingValue: trackingValue.acceptedValue,
     trackingValueLength: trackingValue.originalLength,
     isTrackingValueAccepted: trackingValue.isAccepted,
-    rsCode: sanitizeMetadataValue(searchParams.get('rsCode')),
-    rsShareMedium: sanitizeMetadataValue(searchParams.get('rsShareMedium')),
-    rsEngagementMedium: sanitizeMetadataValue(searchParams.get('rsEngagementMedium')),
+    rsCode: sanitizeMetadataValue(searchParams.get(IMPACT_REFERRAL_QUERY_PARAMS.rsCode)),
+    rsShareMedium: sanitizeMetadataValue(
+      searchParams.get(IMPACT_REFERRAL_QUERY_PARAMS.rsShareMedium)
+    ),
+    rsEngagementMedium: sanitizeMetadataValue(
+      searchParams.get(IMPACT_REFERRAL_QUERY_PARAMS.rsEngagementMedium)
+    ),
     landingPath: landingPathFromUrl(url),
-    utmSource: sanitizeMetadataValue(searchParams.get('utm_source')),
-    utmMedium: sanitizeMetadataValue(searchParams.get('utm_medium')),
-    utmCampaign: sanitizeMetadataValue(searchParams.get('utm_campaign')),
-    utmTerm: sanitizeMetadataValue(searchParams.get('utm_term')),
-    utmContent: sanitizeMetadataValue(searchParams.get('utm_content')),
+    utmSource: sanitizeMetadataValue(searchParams.get(IMPACT_UTM_QUERY_PARAMS.source)),
+    utmMedium: sanitizeMetadataValue(searchParams.get(IMPACT_UTM_QUERY_PARAMS.medium)),
+    utmCampaign: sanitizeMetadataValue(searchParams.get(IMPACT_UTM_QUERY_PARAMS.campaign)),
+    utmTerm: sanitizeMetadataValue(searchParams.get(IMPACT_UTM_QUERY_PARAMS.term)),
+    utmContent: sanitizeMetadataValue(searchParams.get(IMPACT_UTM_QUERY_PARAMS.content)),
     touchedAt: now,
     expiresAt: new Date(now.getTime() + IMPACT_REFERRAL_TOUCH_VALIDITY_MS),
   };
@@ -211,7 +228,7 @@ export function parseImpactAffiliateTouchFromUrl(
     typeof candidateUrl === 'string' ? new URL(candidateUrl, 'http://localhost') : candidateUrl;
   const searchParams = url.searchParams;
   const trackingValue = sanitizeOpaqueTrackingValue(
-    trackingIdOverride ?? searchParams.get('im_ref')
+    trackingIdOverride ?? searchParams.get(IMPACT_AFFILIATE_QUERY_PARAMS.trackingId)
   );
 
   if (!trackingValue.acceptedValue && trackingValue.originalLength === 0) {
@@ -224,11 +241,11 @@ export function parseImpactAffiliateTouchFromUrl(
     trackingValueLength: trackingValue.originalLength,
     isTrackingValueAccepted: trackingValue.isAccepted,
     landingPath: landingPathFromUrl(url),
-    utmSource: sanitizeMetadataValue(searchParams.get('utm_source')),
-    utmMedium: sanitizeMetadataValue(searchParams.get('utm_medium')),
-    utmCampaign: sanitizeMetadataValue(searchParams.get('utm_campaign')),
-    utmTerm: sanitizeMetadataValue(searchParams.get('utm_term')),
-    utmContent: sanitizeMetadataValue(searchParams.get('utm_content')),
+    utmSource: sanitizeMetadataValue(searchParams.get(IMPACT_UTM_QUERY_PARAMS.source)),
+    utmMedium: sanitizeMetadataValue(searchParams.get(IMPACT_UTM_QUERY_PARAMS.medium)),
+    utmCampaign: sanitizeMetadataValue(searchParams.get(IMPACT_UTM_QUERY_PARAMS.campaign)),
+    utmTerm: sanitizeMetadataValue(searchParams.get(IMPACT_UTM_QUERY_PARAMS.term)),
+    utmContent: sanitizeMetadataValue(searchParams.get(IMPACT_UTM_QUERY_PARAMS.content)),
     touchedAt: now,
     expiresAt: new Date(now.getTime() + IMPACT_REFERRAL_TOUCH_VALIDITY_MS),
   };

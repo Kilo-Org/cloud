@@ -1,3 +1,4 @@
+/* eslint-disable max-lines, class-methods-use-this -- one mounted suite covers account-scoped pending-share ownership, cold-start restore, and the copy/switch races; the File mock mirrors the instance-only native File surface. */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { PENDING_SHARE_INTENT_TTL_MS } from '@/lib/pending-share-navigation';
@@ -31,17 +32,40 @@ vi.mock('expo-crypto', () => {
   };
 });
 
+const fileCopyGate = vi.hoisted(() => ({
+  hold: false,
+  pending: [] as (() => void)[],
+}));
+
 vi.mock('expo-file-system', () => ({
   // No cache copy exists in these cases, so the store never deletes one.
   File: class {
+    readonly size = 0;
+    uri: string;
     exists = false;
+    constructor(base: { uri: string } | string, name?: string) {
+      const baseUri = typeof base === 'string' ? base : base.uri;
+      this.uri = name === undefined ? baseUri : `${baseUri}/${name}`;
+    }
+    copy = async (): Promise<void> => {
+      if (fileCopyGate.hold) {
+        await new Promise<void>(resolve => {
+          fileCopyGate.pending.push(resolve);
+        });
+      }
+    };
   },
   Paths: { cache: { uri: 'file:///cache/' } },
 }));
 
 const shareIntentState = vi.hoisted(() => ({
   hasShareIntent: false,
-  shareIntent: { text: '', webUrl: null, meta: null, files: [] },
+  shareIntent: {
+    text: '',
+    webUrl: null as string | null,
+    meta: null as { title?: string } | null,
+    files: [] as { path: string; fileName: string; size?: number }[],
+  },
   error: null as Error | null,
   reset: vi.fn(),
 }));
@@ -206,6 +230,8 @@ beforeEach(() => {
   shareIntentState.shareIntent = { text: '', webUrl: null, meta: null, files: [] };
   shareIntentState.error = null;
   shareIntentState.reset.mockReset();
+  fileCopyGate.hold = false;
+  fileCopyGate.pending.length = 0;
   control = undefined;
 });
 
@@ -356,6 +382,69 @@ describe('usePendingShareIntake account scoping', () => {
     expect(shareIntentState.reset).toHaveBeenCalledTimes(1);
     expect(currentControl().pendingShareId).toBeNull();
     expect(kvStore.size).toBe(0);
+
+    unmount(renderer);
+  });
+
+  it('drops an in-flight share whose copy settles after the account boundary', async () => {
+    fileCopyGate.hold = true;
+    setShare('copy in flight');
+    shareIntentState.shareIntent = {
+      text: 'copy in flight',
+      webUrl: null,
+      meta: null,
+      files: [{ path: 'file:///incoming/photo.jpg', fileName: 'photo.jpg', size: 1 }],
+    };
+
+    const renderer = await mount('u1', true, true);
+    await vi.waitFor(() => {
+      expect(fileCopyGate.pending).toHaveLength(1);
+    });
+
+    // The boundary runs while the copy is still pending and the hook still
+    // renders the departing account, as a sign-out or direct switch does.
+    act(() => {
+      clearAccountStagedSharePayloads();
+    });
+    await act(async () => {
+      for (const release of fileCopyGate.pending.splice(0)) {
+        release();
+      }
+      await Promise.resolve();
+    });
+    await settle();
+
+    expect(currentControl().pendingShareId).toBeNull();
+    expect(kvStore.size).toBe(0);
+
+    // The next account signs in after the boundary: the dropped share must not
+    // open its gate and no draft may carry it across.
+    await rerender(renderer, { userId: 'u2', isShellReady: true, hasSession: true });
+    expect(shareIntentState.reset).toHaveBeenCalledTimes(1);
+    expect(currentControl().pendingShareId).toBeNull();
+    expect(kvStore.size).toBe(0);
+
+    unmount(renderer);
+  });
+
+  it('clears a share staged after the boundary before the next account opens the gate', async () => {
+    setShare('staged after boundary');
+
+    const renderer = await mount('u1', false, true);
+    act(() => {
+      clearAccountStagedSharePayloads();
+    });
+
+    // The old account's props are still rendered, so its share ingests after
+    // the boundary's synchronous clear.
+    await rerender(renderer, { userId: 'u1', isShellReady: true, hasSession: true });
+    const shareId = currentControl().pendingShareId;
+    expect(shareId).not.toBeNull();
+
+    await rerender(renderer, { userId: 'u2', isShellReady: true, hasSession: true });
+
+    expect(currentControl().pendingShareId).toBeNull();
+    expect(peekSharePayload(shareId ?? '')).toBeNull();
 
     unmount(renderer);
   });

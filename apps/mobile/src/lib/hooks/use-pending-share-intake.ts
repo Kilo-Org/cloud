@@ -11,8 +11,10 @@ import {
   shouldResetShareIntentOnAccountChange,
 } from '@/lib/pending-share-navigation';
 import {
+  clearAccountStagedSharePayloads,
   clearSharePayload,
   discardUnstoredSharePayload,
+  getShareAccountScopeRevision,
   getSharePersistUserId,
   loadPendingShareIdDraft,
   normalizeShareIntent,
@@ -127,6 +129,12 @@ export function usePendingShareIntake(input: {
     if (hasShareIntentRef.current) {
       discardedShareIntentRef.current = shareIntentRef.current;
     }
+    // Also release any pending slot or staged share that landed after the
+    // boundary's synchronous clear while this hook still saw the departing
+    // account, before the next account can open the gate on it.
+    pendingShareIdEpochRef.current += 1;
+    setPendingShareId(null);
+    clearAccountStagedSharePayloads();
   }, [userId, hasSession]);
 
   // Track when the current uningested share intent was first observed so a
@@ -156,24 +164,28 @@ export function usePendingShareIntake(input: {
 
     async function restoreShare() {
       const startEpoch = pendingShareIdEpochRef.current;
+      const startScopeRevision = getShareAccountScopeRevision();
       if (!userId) {
         return;
       }
       const pendingId = await loadPendingShareIdDraft(userId);
-      // `cancelled` is set by the cleanup below; the previous check narrows the
-      // fall-through path, but the variable is genuinely mutable.
-      // oxlint-disable-next-line typescript-eslint/no-unnecessary-condition
-      if (cancelled || pendingShareIdEpochRef.current !== startEpoch) {
+      // `cancelled` is set by the cleanup below, and the restore spans several
+      // awaits; each check also compares the epoch and account scope revision
+      // captured when this restore started.
+      const restoreStale = () =>
+        // oxlint-disable-next-line typescript-eslint/no-unnecessary-condition
+        cancelled ||
+        pendingShareIdEpochRef.current !== startEpoch ||
+        getShareAccountScopeRevision() !== startScopeRevision;
+      if (restoreStale()) {
         return;
       }
       await restoreSharePayloads(userId, pendingId);
-      // oxlint-disable-next-line typescript-eslint/no-unnecessary-condition
-      if (cancelled || pendingShareIdEpochRef.current !== startEpoch) {
+      if (restoreStale()) {
         return;
       }
       await restoreShareNavigation(userId, pendingId);
-      // oxlint-disable-next-line typescript-eslint/no-unnecessary-condition
-      if (cancelled || pendingShareIdEpochRef.current !== startEpoch) {
+      if (restoreStale()) {
         return;
       }
       if (
@@ -253,15 +265,20 @@ export function usePendingShareIntake(input: {
 
     const ingestShareIntent = async () => {
       try {
+        const scopeRevision = getShareAccountScopeRevision();
         const payload: SharePayload = await normalizeShareIntent(shareIntent);
         if (cancelled) {
           // Superseded mid-copy: never stored, so no lifecycle path can clean it.
           discardUnstoredSharePayload(payload);
           return;
         }
-        if (getSharePersistUserId() !== userId) {
-          // The account changed while the files were being copied; the share
-          // has no valid owner, so drop it instead of stamping the wrong one.
+        if (
+          getShareAccountScopeRevision() !== scopeRevision ||
+          getSharePersistUserId() !== userId
+        ) {
+          // An account boundary or account change landed while the files were
+          // being copied; the share has no valid owner, so drop it instead of
+          // staging it into the new scope.
           discardUnstoredSharePayload(payload);
           return;
         }

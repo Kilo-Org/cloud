@@ -962,6 +962,25 @@ describe('share payload account boundary', () => {
     }
   });
 
+  it('stops filling the store when an account boundary crosses during the read', async () => {
+    setSharePersistUserId('userA');
+    saveDraft('userA', SHARE_PAYLOADS_DRAFT_KEY, {
+      order: ['a-id'],
+      entries: { 'a-id': { text: 'draft-a', files: [], failedFiles: [] } },
+    });
+    await flushDraft('userA', SHARE_PAYLOADS_DRAFT_KEY);
+    __resetSharePayloadStoreForTests();
+    setSharePersistUserId('userA');
+
+    // The restore suspends on the draft read; the boundary runs before the
+    // hook's account prop changes, so the persist scope still names userA.
+    const restore = restoreSharePayloads('userA');
+    clearAccountStagedSharePayloads();
+    await restore;
+
+    expect(peekSharePayload('a-id')).toBeNull();
+  });
+
   it('stops filling the store when the account changes during the read', async () => {
     setSharePersistUserId('userA');
     saveDraft('userA', SHARE_PAYLOADS_DRAFT_KEY, {

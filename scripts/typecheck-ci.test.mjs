@@ -3318,6 +3318,8 @@ test('a group checks every workspace when the selection is a full check', t => {
     '--filter !kilo-app',
     '--filter !kilo-extension',
     ...packageGroups['packages-2'].map(name => `--filter !${name}`),
+    ...packageGroups['packages-3'].map(name => `--filter !${name}`),
+    ...packageGroups['packages-4'].map(name => `--filter !${name}`),
     'run typecheck',
   ].join(' ');
   const p1 = runTypecheck(t, {
@@ -3343,8 +3345,8 @@ test('a group checks every workspace when the selection is a full check', t => {
 
 test('a group typechecks the packages the selection names', t => {
   const packageGroups = packageTypecheckGroupsForRepository();
-  const group = packageGroups['packages-1'].includes('ai-gateway') ? 'packages-1' : 'packages-2';
-  const otherGroup = group === 'packages-1' ? 'packages-2' : 'packages-1';
+  const group = Object.keys(packageGroups).find(key => packageGroups[key].includes('ai-gateway'));
+  const otherGroup = Object.keys(packageGroups).find(key => key !== group);
   const result = runTypecheck(t, {
     root: true,
     group,

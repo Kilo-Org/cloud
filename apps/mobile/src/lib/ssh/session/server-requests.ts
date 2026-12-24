@@ -126,6 +126,7 @@ export function handlePrompts(request: KeyboardInteractiveRequest): void {
     name: request.name,
     instructions: request.instructions,
     prompts: request.prompts.map(prompt => ({ text: prompt.text, echo: prompt.echo })),
+    hostTarget: entry.connectAttemptTarget ?? null,
   };
   setPhase(entry, { kind: 'awaiting-prompts', prompts: entry.prompts });
 }

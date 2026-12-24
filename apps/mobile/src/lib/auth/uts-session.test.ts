@@ -514,7 +514,7 @@ describe('mobile UTS grant ownership', () => {
     const epoch = currentAuthEpoch();
     await persistMobileGrant(newSession(), new AbortController().signal);
     publishMobileGrant(newSession(), epoch);
-    const replacement = { ...newSession(), refreshToken: `kilo_rt_${'B'.repeat(65)}` };
+    const replacement = { ...newSession(), refreshToken: refreshToken.replaceAll('A', 'B') };
 
     await expect(
       persistMobileGrant(replacement, new AbortController().signal)

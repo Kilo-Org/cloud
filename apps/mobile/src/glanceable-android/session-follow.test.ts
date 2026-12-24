@@ -43,9 +43,11 @@ const mocks = vi.hoisted(() => ({
     }[]
   >(() => []),
   registerAndroidSessionToken: vi.fn(),
-  releaseAndroidSessionToken: vi.fn(async (_sessionId: string) => {
-    await Promise.resolve();
-  }),
+  releaseAndroidSessionToken: vi.fn(
+    async (_sessionId: string, _authToken?: (scope: string) => Promise<string | null>) => {
+      await Promise.resolve();
+    }
+  ),
   retryAndroidSessionTokens: vi.fn(async () => {
     await Promise.resolve();
   }),
@@ -317,6 +319,15 @@ describe('unfollowSession and endAllSessionCards', () => {
         .toSorted((a, b) => a.localeCompare(b))
     ).toEqual(['session-1', 'session-2']);
     expect(followedSessionCounts().running).toBe(0);
+  });
+
+  it('forwards the teardown provider to every ended session token release', () => {
+    followSession(RUNNING, CTX, NOW);
+    const provider = () => Promise.resolve('fixture-value');
+
+    endAllSessionCards(provider);
+
+    expect(mocks.releaseAndroidSessionToken).toHaveBeenCalledWith('session-1', provider);
   });
 });
 

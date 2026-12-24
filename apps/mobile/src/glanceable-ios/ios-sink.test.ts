@@ -245,12 +245,18 @@ const delivery = {
     subscriptions.add('scope');
     subscriptions.add('activity');
   }),
-  cleanupTokens: vi.fn((lifetime: 'scope' | 'activity') => {
-    subscriptions.delete('activity');
-    if (lifetime === 'scope') {
-      subscriptions.delete('scope');
+  cleanupTokens: vi.fn(
+    (
+      lifetime: 'scope' | 'activity',
+      _activityToken?: Promise<string | null>,
+      _authToken?: (scope: string) => Promise<string | null>
+    ) => {
+      subscriptions.delete('activity');
+      if (lifetime === 'scope') {
+        subscriptions.delete('scope');
+      }
     }
-  }),
+  ),
   unregisterTokens: vi.fn().mockImplementation(async () => {
     await Promise.resolve();
     subscriptions.clear();
@@ -400,6 +406,32 @@ describe('iosSink start and update', () => {
 
     expect(mockState.started.length).toBe(0);
     expect(delivery.registerTokens).not.toHaveBeenCalled();
+  });
+
+  it('forwards a teardown provider to the activity token cleanup on endImmediate', async () => {
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 0), CTX);
+    delivery.cleanupTokens.mockClear();
+    const provider = () => Promise.resolve('fixture-value');
+
+    iosSink.endImmediate(provider);
+
+    await vi.waitFor(() => {
+      expect(mockState.ended.length).toBe(1);
+    });
+    expect(delivery.cleanupTokens).toHaveBeenCalledWith('activity', expect.any(Promise), provider);
+  });
+
+  it('forwards a teardown provider when a terminal snapshot ends the card immediately', async () => {
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 0), CTX);
+    delivery.cleanupTokens.mockClear();
+    const provider = () => Promise.resolve('fixture-value');
+
+    iosSink.publish(snapshotFor([], 1, 'signed_out'), undefined, provider);
+
+    await vi.waitFor(() => {
+      expect(mockState.ended.length).toBe(1);
+    });
+    expect(delivery.cleanupTokens).toHaveBeenCalledWith('activity', expect.any(Promise), provider);
   });
 
   it('sets activityKitDenied and skips the start when ActivityKit is denied', () => {

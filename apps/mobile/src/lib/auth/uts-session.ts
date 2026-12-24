@@ -561,7 +561,9 @@ export async function persistMobileGrant(
   assertSignInNotCancelled(signal);
   const previous = await readRecord();
   if (previous !== null) {
+    assertSignInNotCancelled(signal);
     await clearRevokedRecord(previous.refreshToken, previous.key);
+    assertSignInNotCancelled(signal);
   }
   const { key, refreshToken } = session;
   // An abandoned staged record only carries a revocation obligation.

@@ -7,7 +7,11 @@ import {
 import { getSessionLiveActivity } from '@/glanceable-ios/session-live-activity';
 import { trpcClient } from '@/lib/trpc';
 
-import { getGlanceableDelivery, type GlanceableActivity } from './sink-registry';
+import {
+  type ActivityAuthTokenProvider,
+  getGlanceableDelivery,
+  type GlanceableActivity,
+} from './sink-registry';
 import { enqueueTokenMutation } from './token-mutation-queue';
 import {
   deleteActivityTokens,
@@ -256,7 +260,8 @@ export async function collectSessionScopeTokens(): Promise<void> {
  * unauthorized delete keeps the token for a tombstoned retry.
  */
 export async function unregisterSessionActivityToken(
-  activityToken?: Promise<string | null>
+  activityToken?: Promise<string | null>,
+  authToken?: ActivityAuthTokenProvider
 ): Promise<{ ok: boolean; tokens: string[] }> {
   const result = await enqueueTokenMutation(async () => {
     let token: string | null = null;
@@ -269,11 +274,17 @@ export async function unregisterSessionActivityToken(
       return { ok: true, tokens: [] };
     }
     sessionActivityTokens.add(token);
-    const authToken = await readUnregisterAuthToken();
-    if (authToken === null) {
+    const authTokenValue = await readUnregisterAuthToken(authToken);
+    if (authTokenValue === null) {
       return { ok: false, tokens: [token] };
     }
-    const failed = await deleteActivityTokens([token], authToken, [sessionActivityTokens]);
+    const failed = await deleteActivityTokens(
+      [token],
+      authTokenValue,
+      [sessionActivityTokens],
+      undefined,
+      authToken
+    );
     return { ok: failed.length === 0, tokens: failed };
   });
   return result;

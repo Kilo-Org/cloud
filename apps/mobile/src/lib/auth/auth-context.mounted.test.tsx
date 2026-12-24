@@ -281,7 +281,7 @@ beforeEach(() => {
   hoisted.state.refusedHandler = undefined;
   hoisted.restoreMobileGrant.mockResolvedValue(null);
   hoisted.hasActiveMobileGrant.mockReturnValue(false);
-  hoisted.retiringActivityAccessToken.mockResolvedValue('profile-token');
+  hoisted.retiringActivityAccessToken.mockResolvedValue('fixture-value');
   hoisted.awaitActivityCleanupSettled.mockResolvedValue(undefined);
   hoisted.writeSignedOutSnapshotAndEnd.mockReset();
   hoisted.persistMobileGrant.mockImplementation(
@@ -904,6 +904,112 @@ describe('AuthProvider account boundary', () => {
       'persist',
     ]);
     expect(hoisted.metadata.get(ACTIVE_USER_ID_KEY)).toBe('user-1');
+  });
+
+  it('transitions the incumbent to signed out when a direct switch is aborted after its surface is blanked', async () => {
+    const incumbent = {
+      ...session,
+      subject: { ...session.subject, userId: 'user-previous' },
+    };
+    hoisted.restoreMobileGrant.mockResolvedValueOnce(incumbent);
+    const auth = await mount();
+    hoisted.writeSignedOutSnapshotAndEnd.mockClear();
+    hoisted.metadata.set(ACTIVE_USER_ID_KEY, 'user-previous');
+    hoisted.hasActiveMobileGrant.mockReturnValue(true);
+    hoisted.clearActiveMobileGrant.mockImplementationOnce(() => {
+      hoisted.hasActiveMobileGrant.mockReturnValue(false);
+    });
+    const cleanup = Promise.withResolvers<undefined>();
+    const cleanupStarted = Promise.withResolvers<undefined>();
+    hoisted.awaitActivityCleanupSettled.mockImplementationOnce(async () => {
+      cleanupStarted.resolve(undefined);
+      await cleanup.promise;
+    });
+    const controller = new AbortController();
+
+    const signingIn = auth.signInWithUtsSession(session, controller.signal);
+    await cleanupStarted.promise;
+    expect(hoisted.writeSignedOutSnapshotAndEnd).toHaveBeenCalledTimes(1);
+    const rejection = expect(signingIn).rejects.toMatchObject({ code: 'superseded' });
+    controller.abort();
+    cleanup.resolve(undefined);
+    await act(async () => {
+      await rejection;
+    });
+
+    expect(hoisted.persistMobileGrant).not.toHaveBeenCalled();
+    expect(hoisted.retireMobileGrant).toHaveBeenCalledTimes(1);
+    expect(hoisted.clearActiveMobileGrant).toHaveBeenCalledTimes(1);
+    expect(hoisted.metadata.has(ACTIVE_USER_ID_KEY)).toBe(false);
+    await waitFor(() => captured?.hasSession === false);
+    expect(captured?.utsUserId).toBeUndefined();
+    expect(isSignOutActive()).toBe(true);
+  });
+
+  it('transitions the incumbent to signed out when the credential write fails after the account clears started', async () => {
+    const incumbent = {
+      ...session,
+      subject: { ...session.subject, userId: 'user-previous' },
+    };
+    hoisted.restoreMobileGrant.mockResolvedValueOnce(incumbent);
+    const auth = await mount();
+    hoisted.writeSignedOutSnapshotAndEnd.mockClear();
+    hoisted.metadata.set(ACTIVE_USER_ID_KEY, 'user-previous');
+    hoisted.hasActiveMobileGrant.mockReturnValue(true);
+    hoisted.clearActiveMobileGrant.mockImplementationOnce(() => {
+      hoisted.hasActiveMobileGrant.mockReturnValue(false);
+    });
+    hoisted.persistMobileGrant.mockImplementationOnce(
+      async (_session: unknown, _signal: unknown, prepare?: () => Promise<void>) => {
+        await prepare?.();
+        throw new Error('locked keychain');
+      }
+    );
+
+    await act(async () => {
+      await expect(
+        auth.signInWithUtsSession(session, new AbortController().signal)
+      ).rejects.toThrow('locked keychain');
+    });
+
+    expect(hoisted.writeSignedOutSnapshotAndEnd).toHaveBeenCalledTimes(1);
+    expect(hoisted.retireMobileGrant).toHaveBeenCalledTimes(1);
+    expect(hoisted.clearActiveMobileGrant).toHaveBeenCalledTimes(1);
+    expect(hoisted.metadata.has(ACTIVE_USER_ID_KEY)).toBe(false);
+    await waitFor(() => captured?.hasSession === false);
+    expect(captured?.utsUserId).toBeUndefined();
+    expect(isSignOutActive()).toBe(true);
+  });
+
+  it('leaves the incumbent session intact when a direct switch is aborted before any boundary work starts', async () => {
+    const incumbent = {
+      ...session,
+      subject: { ...session.subject, userId: 'user-previous' },
+    };
+    hoisted.restoreMobileGrant.mockResolvedValueOnce(incumbent);
+    const auth = await mount();
+    hoisted.writeSignedOutSnapshotAndEnd.mockClear();
+    hoisted.deleteAccountMetadata.mockClear();
+    hoisted.metadata.set(ACTIVE_USER_ID_KEY, 'user-previous');
+    hoisted.hasActiveMobileGrant.mockReturnValue(true);
+    const controller = new AbortController();
+    controller.abort();
+
+    await act(async () => {
+      await expect(auth.signInWithUtsSession(session, controller.signal)).rejects.toMatchObject({
+        code: 'superseded',
+      });
+    });
+
+    expect(hoisted.writeSignedOutSnapshotAndEnd).not.toHaveBeenCalled();
+    expect(hoisted.persistMobileGrant).not.toHaveBeenCalled();
+    expect(hoisted.retireMobileGrant).not.toHaveBeenCalled();
+    expect(hoisted.clearActiveMobileGrant).not.toHaveBeenCalled();
+    expect(hoisted.deleteAccountMetadata).not.toHaveBeenCalledWith(ACTIVE_USER_ID_KEY);
+    expect(hoisted.metadata.get(ACTIVE_USER_ID_KEY)).toBe('user-previous');
+    expect(captured?.hasSession).toBe(true);
+    expect(captured?.utsUserId).toBe('user-previous');
+    expect(isSignOutActive()).toBe(false);
   });
 
   it('leaves the signed-in surface intact when local retirement fails before staging', async () => {

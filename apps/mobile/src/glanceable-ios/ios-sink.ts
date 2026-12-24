@@ -35,6 +35,7 @@ import {
   whenGlanceableRestoresSettle,
 } from '@/lib/glanceable/persist';
 import {
+  type ActivityAuthTokenProvider,
   getGlanceableDelivery,
   type GlanceableSink,
   type GlanceableSinkContext,
@@ -445,10 +446,12 @@ function refreshActivity(): boolean {
  * yet dismissed. Only a terminal caller may set it: an idle end must never
  * touch a card whose dismissal is already sooner than its own window.
  */
+// eslint-disable-next-line max-params -- dismissal, props, terminal reach and the teardown auth provider
 function endNow(
   dismissMs: number | null = null,
   props: GlanceableLiveActivityProps | null = liveCard?.lastProps ?? null,
-  reachEnded = dismissMs === null
+  reachEnded = dismissMs === null,
+  authToken?: ActivityAuthTokenProvider
 ): Promise<void> | null {
   cancelPendingStart();
   const targets = new Map<string, Activity>();
@@ -474,7 +477,11 @@ function endNow(
     if (!endingActivities.has(id)) {
       const token = readEndingToken(instance);
       // Capture before end, and retire tokens before fresh work can register.
-      getGlanceableDelivery().cleanupTokens('activity', token);
+      if (authToken === undefined) {
+        getGlanceableDelivery().cleanupTokens('activity', token);
+      } else {
+        getGlanceableDelivery().cleanupTokens('activity', token, authToken);
+      }
       endingActivities.set(id, {
         id,
         instance,
@@ -502,7 +509,11 @@ function endNow(
     pending.push(scheduleEnd(ending));
   }
   if (dismissMs === null && endingActivities.size === 0) {
-    getGlanceableDelivery().cleanupTokens('activity');
+    if (authToken === undefined) {
+      getGlanceableDelivery().cleanupTokens('activity');
+    } else {
+      getGlanceableDelivery().cleanupTokens('activity', undefined, authToken);
+    }
   }
   return pending.length === 0 ? null : settleEnds(pending);
 }
@@ -754,7 +765,7 @@ export const iosSink: GlanceableSink = {
    * unfollow that changes nothing else. A background press omits it, because a
    * press must never raise a new card.
    */
-  publish(snapshot, ctx) {
+  publish(snapshot, ctx, authToken) {
     widgetPublishEpoch += 1;
     const publishEpoch = widgetPublishEpoch;
 
@@ -791,7 +802,7 @@ export const iosSink: GlanceableSink = {
       // `reachEnded`: work can go empty while an idle card is already counting
       // down its 10 minute window. That card is still on screen and still shows
       // the idle counts, so the terminal window has to reach it.
-      void endNow(immediate ? null : GLANCEABLE_TERMINAL_MS, contentState, true);
+      void endNow(immediate ? null : GLANCEABLE_TERMINAL_MS, contentState, true, authToken);
       return;
     }
     if (
@@ -918,8 +929,8 @@ export const iosSink: GlanceableSink = {
     submitLiveCardUpdate(liveCard, contentState, snapshot);
   },
 
-  endImmediate() {
-    void endNow();
+  endImmediate(authToken?: ActivityAuthTokenProvider) {
+    void endNow(undefined, undefined, undefined, authToken);
   },
 };
 

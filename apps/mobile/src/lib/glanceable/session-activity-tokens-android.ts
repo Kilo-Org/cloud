@@ -11,6 +11,7 @@ import {
   readSessionTokenIdentity,
   rememberSessionTokenIdentity,
 } from './session-token-identity';
+import { type ActivityAuthTokenProvider } from './sink-registry';
 import { enqueueTokenMutation } from './token-mutation-queue';
 import {
   deleteActivityTokens,
@@ -260,17 +261,19 @@ export function isAndroidSessionTokenPending(sessionId: string): boolean {
  * upsert may already have run ahead of this delete in the FIFO. Answers the
  * tokens this delete did not remove, which are the ones still naming a row.
  */
+// eslint-disable-next-line max-params -- session, tokens, generation and the teardown auth provider
 async function deleteSessionRow(
   sessionId: string,
   tokens: readonly string[],
-  generation: number
+  generation: number,
+  authProvider?: ActivityAuthTokenProvider
 ): Promise<readonly string[]> {
   let remaining: readonly string[] = tokens;
   await enqueueTokenMutation(async () => {
     if (generations.get(sessionId) !== generation) {
       return;
     }
-    const authToken = await readUnregisterAuthToken();
+    const authToken = await readUnregisterAuthToken(authProvider);
     if (authToken === null) {
       return;
     }
@@ -278,7 +281,8 @@ async function deleteSessionRow(
       [...tokens],
       authToken,
       [androidSessionActivityTokens],
-      sessionId
+      sessionId,
+      authProvider
     );
   });
   return remaining;
@@ -300,7 +304,10 @@ function isToken(value: string | null | undefined): value is string {
  * Only a process with no identity for the session falls back to the token it
  * reads now, exactly as before.
  */
-export async function releaseAndroidSessionToken(sessionId: string): Promise<void> {
+export async function releaseAndroidSessionToken(
+  sessionId: string,
+  authProvider?: ActivityAuthTokenProvider
+): Promise<void> {
   const generation = nextGeneration(sessionId);
   releasesInFlight.set(sessionId, (releasesInFlight.get(sessionId) ?? 0) + 1);
   pending.delete(sessionId);
@@ -319,7 +326,7 @@ export async function releaseAndroidSessionToken(sessionId: string): Promise<voi
     // token it reads now; a recorded token names the row that exists.
     const candidates = tokens.length > 0 ? tokens : [await readNow].filter(token => isToken(token));
     if (candidates.length > 0) {
-      const remaining = await deleteSessionRow(sessionId, candidates, generation);
+      const remaining = await deleteSessionRow(sessionId, candidates, generation, authProvider);
       /* A re-follow during the delete owns the session now: its identity is not
          the one this release meant to retire, so it stays recorded. */
       if (

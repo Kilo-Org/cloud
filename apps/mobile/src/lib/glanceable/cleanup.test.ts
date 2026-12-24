@@ -15,6 +15,7 @@ import {
   isGlanceableOrgLost,
   planOrgFenceAction,
   republishLastSnapshotStale,
+  subscribeGlanceableTerminalEnd,
   writeLostOrgSnapshotAndEnd,
   writePrivacySnapshotAndEnd,
   writeSignedOutSnapshotAndEnd,
@@ -122,15 +123,36 @@ describe('cleanup', () => {
     }
   });
 
-  it('forwards a scoped auth provider to the scope token cleanup', () => {
+  it('forwards a scoped auth provider to scope cleanup and every terminal end', () => {
     const previous = getGlanceableDelivery();
     const cleanupTokens = vi.fn<GlanceableDelivery['cleanupTokens']>();
     setGlanceableDelivery({ ...previous, cleanupTokens });
-    const provider = () => Promise.resolve('teardown-token');
+    const publishAuthTokens: (((scope: string) => Promise<string | null>) | undefined)[] = [];
+    const endAuthTokens: (((scope: string) => Promise<string | null>) | undefined)[] = [];
+    const sink: GlanceableSink = {
+      publish(_snapshot, _ctx, authToken) {
+        publishAuthTokens.push(authToken);
+      },
+      startOrUpdate() {
+        // The terminal blank does not start a card.
+      },
+      endImmediate(authToken) {
+        endAuthTokens.push(authToken);
+      },
+    };
+    const terminalEnd = vi.fn<(authToken?: (scope: string) => Promise<string | null>) => void>();
+    registerGlanceableSink(sink);
+    const unsubscribeEnd = subscribeGlanceableTerminalEnd(terminalEnd);
+    const provider = () => Promise.resolve('fixture-value');
     try {
       writeSignedOutSnapshotAndEnd(provider);
       expect(cleanupTokens).toHaveBeenCalledWith('scope', undefined, provider);
+      expect(publishAuthTokens).toEqual([provider]);
+      expect(endAuthTokens).toEqual([provider]);
+      expect(terminalEnd).toHaveBeenCalledExactlyOnceWith(provider);
     } finally {
+      unsubscribeEnd();
+      unregisterGlanceableSink(sink);
       setGlanceableDelivery(previous);
     }
   });

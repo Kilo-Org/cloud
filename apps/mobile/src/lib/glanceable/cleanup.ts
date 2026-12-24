@@ -115,9 +115,11 @@ function buildTerminalSnapshot(status: 'signed_out' | 'privacy'): GlanceableAgen
  * work goes empty, which must not end a followed card, so these ends hang off
  * the terminal blank alone.
  */
-const terminalEnds = new Set<() => void>();
+const terminalEnds = new Set<(authToken?: ActivityAuthTokenProvider) => void>();
 
-export function subscribeGlanceableTerminalEnd(end: () => void): () => void {
+export function subscribeGlanceableTerminalEnd(
+  end: (authToken?: ActivityAuthTokenProvider) => void
+): () => void {
   terminalEnds.add(end);
   return () => {
     terminalEnds.delete(end);
@@ -147,25 +149,40 @@ function writeTerminalAndEnd(
   }
   // The newest session's title belongs to the ending scope too.
   resetSurfaceExtras();
+  const { authToken } = options;
   // The scope cleanup also deletes the followed session card tokens.
   const delivery = getGlanceableDelivery();
-  if (options.authToken === undefined) {
+  if (authToken === undefined) {
     delivery.cleanupTokens('scope');
   } else {
-    delivery.cleanupTokens('scope', undefined, options.authToken);
+    delivery.cleanupTokens('scope', undefined, authToken);
   }
   // Write the snapshot first, then end: the surface shows the terminal copy
   // before the native activity ends. The 8 s terminal window is skipped —
   // logout, account switch, org switch, and confirmed lost org must blank at
   // once.
   forEachSink('terminal_publish', sink => {
-    sink.publish(snapshot);
+    if (authToken === undefined) {
+      sink.publish(snapshot);
+    } else {
+      sink.publish(snapshot, undefined, authToken);
+    }
   });
   forEachSink('terminal_end', sink => {
-    sink.endImmediate();
+    if (authToken === undefined) {
+      sink.endImmediate();
+    } else {
+      sink.endImmediate(authToken);
+    }
   });
   for (const end of terminalEnds) {
-    guardSink('terminal_end', end);
+    guardSink('terminal_end', () => {
+      if (authToken === undefined) {
+        end();
+      } else {
+        end(authToken);
+      }
+    });
   }
   return snapshot;
 }

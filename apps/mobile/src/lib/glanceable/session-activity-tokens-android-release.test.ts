@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { WIDGET_STORE_CLASS_MARKER } from '@/lib/auth/secure-store-gated';
+import { PROFILE_SCOPE } from '@/lib/auth/uts-config';
 
 import {
   _resetAndroidSessionTokensForTests,
@@ -25,7 +26,8 @@ import { SESSION_TOKEN_IDENTITY_KEY } from './widget-store';
 
 const mocks = vi.hoisted(() => ({
   register: vi.fn<(input: Record<string, unknown>) => Promise<{ success: boolean }>>(),
-  unregister: vi.fn<(input: Record<string, unknown>) => Promise<{ success: boolean }>>(),
+  unregister:
+    vi.fn<(input: Record<string, unknown>, options?: unknown) => Promise<{ success: boolean }>>(),
   lookup: vi.fn(),
   deviceToken: 'ExponentPushToken[device]' as string | null,
 }));
@@ -96,6 +98,38 @@ beforeEach(() => {
 });
 
 describe('releasing a row written by an earlier process', () => {
+  it('scopes a release to the supplied teardown provider', async () => {
+    await registerAndroidSessionToken(FOLLOW);
+    await vi.waitFor(() => {
+      expect(stored.get(SESSION_TOKEN_IDENTITY_KEY)).toContain('ExponentPushToken[device]');
+    });
+    mocks.unregister.mockClear();
+    mocks.lookup.mockClear();
+    const provider = vi.fn((_scope: string) => Promise.resolve('fixture-value'));
+
+    await releaseAndroidSessionToken('session-1', provider);
+
+    expect(provider).toHaveBeenCalledExactlyOnceWith(PROFILE_SCOPE);
+    expect(mocks.lookup).toHaveBeenCalledWith(
+      expect.objectContaining({ activityTokens: expect.any(Array) }),
+      expect.objectContaining({
+        context: expect.objectContaining({
+          skipBatch: true,
+          mobileActivityTeardown: provider,
+        }),
+      })
+    );
+    expect(mocks.unregister).toHaveBeenCalledWith(
+      expect.objectContaining({ registrations: expect.any(Array) }),
+      expect.objectContaining({
+        context: expect.objectContaining({
+          skipBatch: true,
+          mobileActivityTeardown: provider,
+        }),
+      })
+    );
+  });
+
   it('deletes the row the previous process wrote after Expo rotated the token', async () => {
     await registerAndroidSessionToken(FOLLOW);
     // The token the upsert was sent with, kept on disk for the next process.

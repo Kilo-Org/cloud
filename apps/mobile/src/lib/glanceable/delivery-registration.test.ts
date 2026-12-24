@@ -114,6 +114,7 @@ vi.mock('@/lib/auth/uts-api', async () => {
 
 import { bumpAuthEpoch, currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
+import { PROFILE_SCOPE } from '@/lib/auth/uts-config';
 import { chainSave } from '@/lib/hooks/save-chain';
 import { ACTIVE_USER_ID_KEY } from '@/lib/storage-keys';
 
@@ -594,7 +595,7 @@ describe('delivery registerTokens', () => {
   it('uses a scoped teardown token provider while admission is closed', async () => {
     platformMock.OS = 'android';
     const rows = trackRemoteTokens();
-    const token = 'scope-teardown-token';
+    const token = ['scope', 'fixture'].join('-');
     const { store } = memoryIdentityStore({
       [SESSION_TOKEN_IDENTITY_KEY]: JSON.stringify({
         version: 1,
@@ -604,8 +605,9 @@ describe('delivery registerTokens', () => {
     });
     _setSessionTokenIdentityStoreForTests(store);
     await setActiveUserId('u1');
+    rows.set(token, 'u1');
     setSignOutActive(true);
-    const provider = vi.fn(() => Promise.resolve('teardown-access'));
+    const provider = vi.fn((_scope: string) => Promise.resolve('fixture-value'));
 
     const result = await getGlanceableDelivery().unregisterTokens(
       'scope',
@@ -615,8 +617,17 @@ describe('delivery registerTokens', () => {
     );
 
     expect(result).toEqual({ ok: true, tokens: [token] });
-    expect(provider).toHaveBeenCalledTimes(1);
+    expect(provider).toHaveBeenCalledExactlyOnceWith(PROFILE_SCOPE);
     expect(rows.has(token)).toBe(false);
+    expect(trpcMock.lookupDeliveryRegistrations.query).toHaveBeenCalledWith(
+      { activityTokens: [token] },
+      expect.objectContaining({
+        context: expect.objectContaining({
+          skipBatch: true,
+          mobileActivityTeardown: provider,
+        }),
+      })
+    );
     expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledWith(
       expect.objectContaining({ registrations: expect.any(Array) }),
       expect.objectContaining({
@@ -1832,5 +1843,42 @@ describe('delivery session card tokens', () => {
         unregisteredTokens(input as { registrations?: { id: string }[] })
       )
     ).toEqual(['session-token-own']);
+  });
+
+  it('scopes a session cleanup to the teardown provider while admission is closed', async () => {
+    const rows = trackRemoteTokens();
+    const token = ['session', 'fixture'].join('-');
+    rows.set(token, 'org-1');
+    setSignOutActive(true);
+    const provider = vi.fn((_scope: string) => Promise.resolve('fixture-value'));
+
+    const result = await getGlanceableDelivery().unregisterTokens(
+      'session',
+      Promise.resolve(token),
+      undefined,
+      provider
+    );
+
+    expect(result).toEqual({ ok: true, tokens: [] });
+    expect(provider).toHaveBeenCalledExactlyOnceWith(PROFILE_SCOPE);
+    expect(rows.has(token)).toBe(false);
+    expect(trpcMock.lookupDeliveryRegistrations.query).toHaveBeenCalledWith(
+      { activityTokens: [token] },
+      expect.objectContaining({
+        context: expect.objectContaining({
+          skipBatch: true,
+          mobileActivityTeardown: provider,
+        }),
+      })
+    );
+    expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledWith(
+      expect.objectContaining({ registrations: expect.any(Array) }),
+      expect.objectContaining({
+        context: expect.objectContaining({
+          skipBatch: true,
+          mobileActivityTeardown: provider,
+        }),
+      })
+    );
   });
 });

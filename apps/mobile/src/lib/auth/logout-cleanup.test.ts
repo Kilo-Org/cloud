@@ -314,7 +314,7 @@ describe('unregisterActivityTokensAndTombstone', () => {
   });
 
   it('forwards a scoped auth provider to the delivery teardown', async () => {
-    const provider = vi.fn(() => Promise.resolve('teardown-token'));
+    const provider = vi.fn(() => Promise.resolve('fixture-value'));
 
     await unregisterActivityTokensAndTombstone('scope', undefined, provider);
 

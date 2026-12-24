@@ -271,7 +271,7 @@ const delivery: GlanceableDelivery = {
   ) {
     if (lifetime === 'session') {
       // A session card end retires its own token only; the aggregate card keeps its registration.
-      return unregisterSessionActivityToken(activityToken);
+      return unregisterSessionActivityToken(activityToken, authToken);
     }
     const includeScope = lifetime !== 'activity';
     // Capture the in-memory scope owner synchronously before clearing it, and

@@ -1,6 +1,7 @@
 import { type MobileRouter } from '@kilocode/trpc/mobile';
 import { createTRPCClient } from '@trpc/client';
-import { expect, it, vi } from 'vitest';
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
+import { beforeEach, expect, it, vi } from 'vitest';
 
 import { bumpAuthEpoch, currentAuthEpoch } from './auth-epoch';
 import { setSignOutActive } from './sign-out-state';
@@ -16,6 +17,11 @@ vi.mock('./uts-session', () => ({ mobileAccessToken: deps.mobileAccessToken }));
 vi.mock('./secure-store', () => ({ getItemAsync: deps.getStoredValue }));
 vi.mock('@/lib/config', () => ({ WEB_BASE_URL: 'http://localhost:3000' }));
 vi.mock('@/lib/client-metadata', () => ({ buildClientMetadataHeaders: () => ({}) }));
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  setSignOutActive(false);
+});
 
 it('never batches different scopes or dispatches unsupported tRPC procedures', async () => {
   const client = createTRPCClient<MobileRouter>({
@@ -132,8 +138,9 @@ it('authorizes only the activity teardown procedures with a scoped provider whil
   const client = createTRPCClient<MobileRouter>({
     links: [createMobileUtsTrpcLink(deps.fetch, new Set())],
   });
+  const deliveryScope = KILO_API_UTS_SCOPES.deliveryManage;
   deps.fetch.mockResolvedValue(Response.json({ result: { data: { success: true } } }));
-  deps.mobileAccessToken.mockResolvedValue('ordinary-credential');
+  deps.mobileAccessToken.mockResolvedValue('fixture-value');
   const provider = vi.fn((scope: string) => Promise.resolve(`teardown:${scope}`));
   const epoch = currentAuthEpoch();
   const teardownContext = {
@@ -146,13 +153,31 @@ it('authorizes only the activity teardown procedures with a scoped provider whil
       teardownContext
     );
 
-    expect(provider).toHaveBeenCalledWith('kilo-api:delivery.manage');
+    expect(provider).toHaveBeenCalledWith(deliveryScope);
     expect(deps.mobileAccessToken).not.toHaveBeenCalled();
     expect(deps.fetch).toHaveBeenCalledWith(
       expect.stringContaining('user.unregisterActivityToken'),
       expect.objectContaining({
         headers: expect.objectContaining({
-          Authorization: ['Bearer', 'teardown:kilo-api:delivery.manage'].join(' '),
+          Authorization: ['Bearer', ['teardown', deliveryScope].join(':')].join(' '),
+        }),
+      })
+    );
+
+    provider.mockClear();
+    deps.fetch.mockClear();
+    deps.fetch.mockResolvedValue(Response.json({ result: { data: { activity: [] } } }));
+    await client.user.lookupDeliveryRegistrations.query(
+      { activityTokens: ['reg:token:'] },
+      teardownContext
+    );
+    expect(provider).toHaveBeenCalledExactlyOnceWith(deliveryScope);
+    expect(deps.mobileAccessToken).not.toHaveBeenCalled();
+    expect(deps.fetch).toHaveBeenCalledWith(
+      expect.stringContaining('user.lookupDeliveryRegistrations'),
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          Authorization: ['Bearer', ['teardown', deliveryScope].join(':')].join(' '),
         }),
       })
     );

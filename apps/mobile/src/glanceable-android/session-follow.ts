@@ -20,6 +20,7 @@ import {
   retryAndroidSessionTokens,
   setAndroidSessionScope,
 } from '@/lib/glanceable/session-activity-tokens-android';
+import { type ActivityAuthTokenProvider } from '@/lib/glanceable/sink-registry';
 
 import { buildSessionNotificationCard } from './session-notification-card';
 import {
@@ -123,11 +124,13 @@ function render(content: SessionLiveActivityContentState, ctx: SessionFollowCont
  * path runs through this, so no ended follow leaves a row the server keeps
  * pushing to. Resolves once the delete settled, for the headless callers.
  */
-async function endFollow(sessionId: string): Promise<void> {
+async function endFollow(sessionId: string, authToken?: ActivityAuthTokenProvider): Promise<void> {
   if (followed.delete(sessionId)) {
     emit();
   }
-  await releaseAndroidSessionToken(sessionId);
+  await (authToken === undefined
+    ? releaseAndroidSessionToken(sessionId)
+    : releaseAndroidSessionToken(sessionId, authToken));
 }
 
 /** Re-post the stored card of one followed session (after an Approve). */
@@ -272,13 +275,13 @@ export function dismissFinishedSessionCard(sessionId: string): void {
  * End every followed notification: sign-out, an account or organization change,
  * a lost organization, and the in-app switch turned off.
  */
-export function endAllSessionCards(): void {
+export function endAllSessionCards(authToken?: ActivityAuthTokenProvider): void {
   // The native prune also cancels the finished cards still in their window.
   pruneSessionCards([]);
   // `endFollow` deletes its entry before its first await, which a Map
   // iteration allows.
   for (const sessionId of followed.keys()) {
-    void endFollow(sessionId);
+    void endFollow(sessionId, authToken);
   }
 }
 

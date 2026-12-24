@@ -22,9 +22,15 @@ export type GlanceableSink = {
   /**
    * Re-render from a snapshot the publisher already wrote. A sink that can
    * raise a card may take `ctx` and use it for the token registration of that
-   * card; omit it when the caller must never raise a card.
+   * card; omit it when the caller must never raise a card. A terminal blank
+   * passes the teardown token provider so a frame that ends the surface retires
+   * its tokens with the leaving grant.
    */
-  publish(snapshot: GlanceableAgentsSnapshot, ctx?: GlanceableSinkContext): void;
+  publish(
+    snapshot: GlanceableAgentsSnapshot,
+    ctx?: GlanceableSinkContext,
+    authToken?: ActivityAuthTokenProvider
+  ): void;
   /** Owns native terminal dismissal; await submission, never schedule a later JS end. */
   waitForNativeTerminal?(): Promise<void>;
   /**
@@ -34,7 +40,8 @@ export type GlanceableSink = {
    * finishing before the card is posted. A synchronous surface omits it.
    */
   waitForNativeStart?(): Promise<void>;
-  endImmediate(): void;
+  /** Ends the surface at once; a teardown may scope its token cleanup to the leaving grant. */
+  endImmediate(authToken?: ActivityAuthTokenProvider): void;
   startOrUpdate(snapshot: GlanceableAgentsSnapshot, ctx: GlanceableSinkContext): void;
 };
 

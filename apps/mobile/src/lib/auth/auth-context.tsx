@@ -409,6 +409,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
     // full teardown.
     await chainSave('auth-transition', async () => {
       let restoreUtsFences: (() => void) | undefined = undefined;
+      let boundaryStarted = false;
       try {
         const epochAtStart = currentAuthEpoch();
         assertSignInCurrent(signal, epochAtStart);
@@ -420,6 +421,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         // Close admission before any await. The retiring-grant token keeps only the
         // leaving account's activity-token unregister authorized while it is closed.
         setSignOutActive(true);
+        boundaryStarted = true;
         await blankGlanceableSurfaceBestEffort(epochAtStart);
         assertSignInCurrent(signal, epochAtStart);
         if (activeGrant) {
@@ -494,6 +496,46 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       } catch (error) {
         // The clears can have moved the epoch; the tree must not keep the old one.
         setAuthEpoch(currentAuthEpoch());
+        if (boundaryStarted) {
+          // The leaving account's surface or state was already torn down. Never
+          // leave the tree showing it signed in over a blanked or cleared device:
+          // finish retiring it and show the signed-out state instead.
+          restoreUtsFences = undefined;
+          isSignedOutReference.current = true;
+          setRestoreFailed(false);
+          setIsLoading(false);
+          setSignOutActive(true);
+          beginAuthenticatedOwner();
+          clearAccountBoundPendingDeepLink();
+          setCurrentDeepLinkUserId(null);
+          setActiveSshAccountUserId(null);
+          setToken(undefined);
+          setUtsUserId(undefined);
+          setSessionEnded(false);
+          const retirement = retireMobileGrant().catch(() => undefined);
+          bumpAuthEpoch();
+          setAuthEpoch(currentAuthEpoch());
+          await Promise.allSettled([
+            retirement,
+            deleteAccountMetadata(ACTIVE_USER_ID_KEY),
+            deleteAccountBoundMetadata(),
+            deleteAccountMetadata(PENDING_DEEP_LINK_KEY),
+            clearCacheScopeForSignOut(readCachedUserId(queryClient)),
+            clearChatsForSignOut(readCachedUserId(queryClient)),
+            clearSshSessions(),
+            clearSessionAttentionForSignOut(),
+            clearToolSummaryTranslations(),
+            clearAccountTelemetry(),
+            clearSessionScopedStateBounded(),
+          ]);
+          clearAccountPreferences();
+          forgetRemoteMcp();
+          clearRemoteMcpServers();
+          queryClient.clear();
+          if (hasActiveMobileGrant()) {
+            clearActiveMobileGrant();
+          }
+        }
         // A grant that could not be published must not keep minting: revoke it and
         // delete its signing key, so the next attempt starts from nothing.
         const { discardMobileSession } = await import('@/lib/auth/uts-login');

@@ -30,7 +30,10 @@ import {
   persistGlanceableSink,
   restorePersistedGlanceable,
 } from '@/lib/glanceable/persist';
-import { registerGlanceableSink } from '@/lib/glanceable/sink-registry';
+import {
+  type ActivityAuthTokenProvider,
+  registerGlanceableSink,
+} from '@/lib/glanceable/sink-registry';
 import { glanceableTranslate } from '@/lib/glanceable/translate';
 
 import { renderActiveAgentsWidget, WIDGET_NAME } from './active-agents-widget';
@@ -53,7 +56,7 @@ registerGlanceableSink(persistGlanceableSink);
  * The two session-follow entries this file calls. The module loads on demand:
  * a widget redraw must not carry the notification graph.
  */
-type SessionFollowLazy = { endAllSessionCards: () => void };
+type SessionFollowLazy = { endAllSessionCards: (authToken?: ActivityAuthTokenProvider) => void };
 
 type SessionFollowStorageLazy = { restoreFollowedSessionCardsFromStorage: () => Promise<boolean> };
 
@@ -69,8 +72,8 @@ function sessionFollowStorage(): SessionFollowStorageLazy {
 
 // A sign-out, an account change, or a privacy lock blanks every surface; the
 // followed session notifications are not snapshot sinks, so they end here.
-subscribeGlanceableTerminalEnd(() => {
-  sessionFollow().endAllSessionCards();
+subscribeGlanceableTerminalEnd(authToken => {
+  sessionFollow().endAllSessionCards(authToken);
 });
 
 // A Live Update the permission blocked starts once the user grants it, which

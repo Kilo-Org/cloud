@@ -15,12 +15,14 @@ import {
   browserSsoProof,
   decideDomainAuthority,
   decideOrganizationSsoPolicy,
+  NO_SSO_PROOF,
   type EffectiveOrganizationSsoPolicy,
   type OrganizationSsoInput,
   type OrganizationSsoRow,
   type SsoAuthorityRow,
   type SsoPolicyMisconfigurationReason,
   type SsoDomainAuthority,
+  type SsoProof,
 } from '@kilocode/app-shared/organizations/sso-policy';
 import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import {
@@ -684,29 +686,25 @@ export async function assertOrganizationSso(
   fromDb: DrizzleConnection = db
 ): Promise<void> {
   const sso = ctx.utsInteractiveSso;
-  if (ctx.userBearerFamily !== 'uts' || sso === undefined) {
-    // Browser credentials carry verified SSO provenance instead of a bearer
-    // `amr`: enforce the target organization's live policy against it. A
-    // non-SSO organization admits every browser credential.
-    if (ctx.browserSso === undefined) return;
-    let policy: EffectiveOrganizationSsoPolicy;
+  const isUts = ctx.userBearerFamily === 'uts';
+  if (isUts && sso !== undefined) {
+    let admitted: boolean;
     try {
-      policy = await resolveEffectiveOrganizationSsoPolicy(organizationId, fromDb);
+      admitted = await admitsInteractiveOrganizationCredential(fromDb, {
+        organizationId,
+        amr: sso.amr,
+        ...(ctx.signedOrganizationId !== undefined && {
+          tokenOrganizationId: ctx.signedOrganizationId,
+        }),
+        ...(sso.ssoOrganizationId !== undefined && { ssoOrganizationId: sso.ssoOrganizationId }),
+      });
     } catch {
       throw new TRPCError({
         code: 'SERVICE_UNAVAILABLE',
         message: 'Organization SSO policy is unavailable',
       });
     }
-    if (
-      !admitsSsoPolicy(
-        policy,
-        browserSsoProof({
-          kiloSourceOrganizationId: ctx.browserSso.ssoOrganizationId,
-          workosOrganizationId: ctx.browserSso.workosOrganizationId,
-        })
-      )
-    ) {
+    if (!admitted) {
       throw new TRPCError({
         code: 'FORBIDDEN',
         message: 'This organization requires SSO sign-in',
@@ -714,23 +712,31 @@ export async function assertOrganizationSso(
     }
     return;
   }
-  let admitted: boolean;
-  try {
-    admitted = await admitsInteractiveOrganizationCredential(fromDb, {
-      organizationId,
-      amr: sso.amr,
-      ...(ctx.signedOrganizationId !== undefined && {
-        tokenOrganizationId: ctx.signedOrganizationId,
-      }),
-      ...(sso.ssoOrganizationId !== undefined && { ssoOrganizationId: sso.ssoOrganizationId }),
+  let proof: SsoProof;
+  if (ctx.browserSso !== undefined) {
+    // Browser credentials carry verified SSO provenance instead of a bearer
+    // `amr`: enforce the target organization's live policy against it.
+    proof = browserSsoProof({
+      kiloSourceOrganizationId: ctx.browserSso.ssoOrganizationId,
+      workosOrganizationId: ctx.browserSso.workosOrganizationId,
     });
+  } else if (isUts && typeof ctx.signedOrganizationId === 'string') {
+    // An org-scoped non-interactive UTS bearer keeps its grant-based admission.
+    return;
+  } else {
+    // Every other credential without verified provenance proves no SSO sign-in.
+    proof = NO_SSO_PROOF;
+  }
+  let policy: EffectiveOrganizationSsoPolicy;
+  try {
+    policy = await resolveEffectiveOrganizationSsoPolicy(organizationId, fromDb);
   } catch {
     throw new TRPCError({
       code: 'SERVICE_UNAVAILABLE',
       message: 'Organization SSO policy is unavailable',
     });
   }
-  if (!admitted) {
+  if (!admitsSsoPolicy(policy, proof)) {
     throw new TRPCError({
       code: 'FORBIDDEN',
       message: 'This organization requires SSO sign-in',

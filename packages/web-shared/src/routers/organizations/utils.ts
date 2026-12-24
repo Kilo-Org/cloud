@@ -72,6 +72,7 @@ import {
   admitsSsoPolicy,
   browserSsoProof,
   interactiveSsoProof,
+  NO_SSO_PROOF,
   type SsoProof,
 } from '@kilocode/app-shared/organizations/sso-policy';
 
@@ -1028,21 +1029,27 @@ export async function assertOrganizationsSso(
 ): Promise<void> {
   if (organizationIds.length === 0) return;
   const sso = ctx.utsInteractiveSso;
+  const isUts = ctx.userBearerFamily === 'uts';
   let proof: SsoProof;
-  if (ctx.userBearerFamily === 'uts' && sso !== undefined) {
+  if (isUts && sso !== undefined) {
     proof = interactiveSsoProof({
       amr: sso.amr,
       tokenOrganizationId: ctx.signedOrganizationId,
       workosOrganizationId: sso.ssoOrganizationId,
     });
-  } else {
+  } else if (ctx.browserSso !== undefined) {
     // Browser credentials: one live policy read for the batch, enforced
     // against the session's verified SSO provenance per organization.
-    if (ctx.browserSso === undefined) return;
     proof = browserSsoProof({
       kiloSourceOrganizationId: ctx.browserSso.ssoOrganizationId,
       workosOrganizationId: ctx.browserSso.workosOrganizationId,
     });
+  } else if (isUts && typeof ctx.signedOrganizationId === 'string') {
+    // An org-scoped non-interactive UTS bearer keeps its grant-based admission.
+    return;
+  } else {
+    // Every other credential without verified provenance proves no SSO sign-in.
+    proof = NO_SSO_PROOF;
   }
   const canonicalIds = organizationIds.map(organizationId => organizationId.toLowerCase());
   let policies: Map<string, EffectiveOrganizationSsoPolicy>;

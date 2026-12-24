@@ -201,6 +201,53 @@ describe('organization SSO policy', () => {
     }
   });
 
+  test('rejects a legacy non-UTS bearer without SSO provenance on an SSO-required organization', async () => {
+    const organization = await createOrganization({ name: 'Legacy Bearer SSO Organization' }, [
+      'legacy-bearer.example',
+    ]);
+
+    await expect(
+      assertOrganizationSso({ userBearerFamily: undefined }, organization.id)
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  test('admits a legacy non-UTS bearer without SSO provenance to a non-SSO organization', async () => {
+    const organization = await createOrganization({ name: 'Open Organization' });
+
+    await expect(
+      assertOrganizationSso({ userBearerFamily: undefined }, organization.id)
+    ).resolves.toBeUndefined();
+  });
+
+  test('rejects an unwrapped personal non-interactive UTS bearer on an SSO-required organization', async () => {
+    const organization = await createOrganization({ name: 'Personal UTS SSO Organization' }, [
+      'personal-uts.example',
+    ]);
+
+    await expect(
+      assertOrganizationSso({ userBearerFamily: 'uts' }, organization.id)
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      assertOrganizationSso(
+        { userBearerFamily: 'uts' },
+        (await createOrganization({ name: 'Open Personal UTS Organization' })).id
+      )
+    ).resolves.toBeUndefined();
+  });
+
+  test('keeps grant-based admission for an org-scoped non-interactive UTS bearer', async () => {
+    const organization = await createOrganization({ name: 'Org-Scoped UTS SSO Organization' }, [
+      'org-scoped-uts.example',
+    ]);
+
+    await expect(
+      assertOrganizationSso(
+        { userBearerFamily: 'uts', signedOrganizationId: organization.id },
+        organization.id
+      )
+    ).resolves.toBeUndefined();
+  });
+
   test("reads the claiming organization's WorkOS binding", async () => {
     const organization = await createOrganization(
       { name: 'Bound SSO Organization', external_org_id: 'org_sso_policy_fixture' },

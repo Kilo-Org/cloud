@@ -2514,6 +2514,47 @@ describe('organization credential binding', () => {
     ).resolves.toBeUndefined();
   });
 
+  test('refuses a legacy non-UTS bearer without SSO provenance in a batch', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    const openOrganization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+    const legacyCtx = { ...utsCtx(user), userBearerFamily: undefined, browserSso: undefined };
+
+    await expect(ensureOrganizationsAccess(legacyCtx, [organization.id])).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    await expect(
+      ensureOrganizationsAccess(legacyCtx, [openOrganization.id])
+    ).resolves.toBeUndefined();
+  });
+
+  test('refuses an unwrapped personal non-interactive UTS bearer in a batch', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    const openOrganization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+
+    await expect(ensureOrganizationsAccess(utsCtx(user), [organization.id])).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    await expect(
+      ensureOrganizationsAccess(utsCtx(user), [openOrganization.id])
+    ).resolves.toBeUndefined();
+  });
+
+  test('keeps grant-based admission for an org-scoped non-interactive UTS bearer in a batch', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+
+    await expect(
+      ensureOrganizationsAccess(utsCtx(user, { signedOrganizationId: organization.id }), [
+        organization.id,
+      ])
+    ).resolves.toBeUndefined();
+  });
+
   test('the support-aware resolver binds the signed organization before the staff branch', async () => {
     const admin = await insertTestUser({ is_admin: true });
     const signed = await ownedOrganization(admin.id);

@@ -1138,6 +1138,9 @@ describe('deep-link-launch', () => {
       needsConsent: false,
       onConsentRoute: false,
       onConsentReviewRoute: false,
+      appUnlocked: true,
+      isSigningOut: false,
+      accountBlocked: false,
     } as const;
 
     it('navigates exactly once once the shell is ready', () => {
@@ -1166,6 +1169,9 @@ describe('deep-link-launch', () => {
         { needsConsent: true },
         { inAuthGroup: true },
         { onConsentRoute: true, onConsentReviewRoute: false },
+        { appUnlocked: false },
+        { isSigningOut: true },
+        { accountBlocked: true },
       ];
       for (const gate of notReady) {
         expect(isShellReadyForShare({ ...ready, ...gate })).toBe(false);

@@ -27,6 +27,35 @@ const PaginationInput = z.object({
   limit: z.union(PAGE_SIZE_OPTIONS.map(size => z.literal(size))).default(DEFAULT_PAGE_SIZE),
 });
 
+export function buildNewUsersPerDayQuery(startDate: Date) {
+  const windowStart = sql`DATE_TRUNC('day', ${startDate.toISOString()}::timestamptz)`;
+  const firstRequestDate = sql`first_request_date`;
+
+  return db
+    .select({
+      date: sql<string>`first_request_date`,
+      newUsers: sql<number>`COUNT(*)`,
+    })
+    .from(
+      sql`(
+        SELECT ${bot_requests.created_by},
+               DATE(MIN(${bot_requests.created_at})) AS first_request_date
+        FROM ${bot_requests}
+        WHERE ${bot_requests.created_at} >= ${windowStart}
+          AND NOT EXISTS (
+            SELECT 1
+            FROM ${bot_requests} AS prior
+            WHERE prior.created_by = ${bot_requests.created_by}
+              AND prior.created_at < ${windowStart}
+          )
+        GROUP BY ${bot_requests.created_by}
+      ) AS first_requests`
+    )
+    .where(sql`${firstRequestDate} >= DATE(${startDate.toISOString()})`)
+    .groupBy(firstRequestDate)
+    .orderBy(firstRequestDate);
+}
+
 export const adminBotRequestsRouter = createTRPCRouter({
   weeklyActiveUsers: adminProcedure.input(DaysInput).query(async ({ input }) => {
     const startDate = new Date();
@@ -52,22 +81,7 @@ export const adminBotRequestsRouter = createTRPCRouter({
     const startDate = new Date();
     startDate.setDate(startDate.getDate() - input.days);
 
-    const result = await db
-      .select({
-        date: sql<string>`first_request_date`,
-        newUsers: sql<number>`COUNT(*)`,
-      })
-      .from(
-        sql`(
-          SELECT ${bot_requests.created_by},
-                 DATE(MIN(${bot_requests.created_at})) AS first_request_date
-          FROM ${bot_requests}
-          GROUP BY ${bot_requests.created_by}
-        ) AS first_requests`
-      )
-      .where(sql`first_request_date >= DATE(${startDate.toISOString()})`)
-      .groupBy(sql`first_request_date`)
-      .orderBy(sql`first_request_date`);
+    const result = await buildNewUsersPerDayQuery(startDate);
 
     return result.map(row => ({
       date: String(row.date),

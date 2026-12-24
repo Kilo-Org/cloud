@@ -12950,6 +12950,9 @@ export const bot_requests = pgTable(
   table => [
     index('IDX_bot_requests_created_at').on(table.created_at),
     index('IDX_bot_requests_created_by').on(table.created_by),
+    index('IDX_bot_requests_created_by_created_at')
+      .on(table.created_by, table.created_at)
+      .concurrently(),
     index('IDX_bot_requests_organization_id').on(table.organization_id),
     index('IDX_bot_requests_platform_integration_id').on(table.platform_integration_id),
     index('IDX_bot_requests_status').on(table.status),

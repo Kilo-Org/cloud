@@ -61,6 +61,7 @@ import {
   type BYOKApiKeyResponse,
   type BYOKKeyTestResult,
 } from '@/lib/byok/types';
+import { getCachedByokSupportedModels } from '@/lib/byok/supported-models-cache';
 import { isUniqueViolation } from '@/lib/db-errors';
 import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
 import {
@@ -582,7 +583,7 @@ async function listDirectModels(
   );
 }
 
-async function fetchCatalogModeSupportedModels(): Promise<ModelsByProvider> {
+async function loadCatalogModeSupportedModels(): Promise<ModelsByProvider> {
   const openRouterModelMetadata = await getOpenRouterModelsMetadataFromDatabase();
   const result: ModelsByProvider = {};
   for (const provider of DIRECT_BYOK_PROVIDERS) {
@@ -598,6 +599,10 @@ async function fetchCatalogModeSupportedModels(): Promise<ModelsByProvider> {
     );
   }
   return result;
+}
+
+async function fetchCatalogModeSupportedModels(): Promise<ModelsByProvider> {
+  return getCachedByokSupportedModels('catalogMode', loadCatalogModeSupportedModels);
 }
 
 /** The models a direct provider serves under its own prefixed ids. */
@@ -712,7 +717,7 @@ async function fetchGatewayChatModels({
   );
 }
 
-async function fetchSupportedModels(): Promise<ModelsByProvider> {
+async function loadSupportedModels(): Promise<ModelsByProvider> {
   const metadata = await readGatewayModelMetadata();
   const { vercelModelMetadata, openRouterModelMetadata } = metadata;
   const result = await fetchGatewayChatModels(metadata);
@@ -768,6 +773,10 @@ async function fetchSupportedModels(): Promise<ModelsByProvider> {
   }
 
   return result;
+}
+
+async function fetchSupportedModels(): Promise<ModelsByProvider> {
+  return getCachedByokSupportedModels('supported', loadSupportedModels);
 }
 
 /** The direct model listed as `modelId`, under its prefixed id or the catalog id it serves. */

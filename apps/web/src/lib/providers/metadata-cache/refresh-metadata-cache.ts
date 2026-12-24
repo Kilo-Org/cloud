@@ -39,6 +39,7 @@ import {
 } from '@/lib/byok/private-provider-models-dev';
 import { directByokMetadataSources } from '@/lib/providers/direct-byok/sync-direct-byok';
 import { parseIsoTimestamp } from '@/lib/providers/sync-state';
+import { invalidateByokSupportedModelsCache } from '@/lib/byok/supported-models-cache';
 
 const SOURCE_CONCURRENCY = 4;
 const PROVIDER_MODELS_CONCURRENCY = 3;
@@ -169,6 +170,7 @@ async function writeMetadataBatch(batch: RefreshedMetadataEntry[]): Promise<void
         updated_at: sql`now()`,
       },
     });
+  invalidateByokSupportedModelsCache();
   if (batch.some(entry => entry.url === modelsDevCatalogSource.url)) {
     invalidateModelsDevCatalogCache();
     invalidateModelsDevProviderSummariesCache();

@@ -41,6 +41,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/openrouter', () => ({
 }));
 
 import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
+import { invalidateByokSupportedModelsCache } from '@/lib/byok/supported-models-cache';
 import type * as ByokDataKeyCache from '@kilocode/web-shared/lib/ai-gateway/byok/data-key-cache';
 import type * as GatewayModelsCache from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import {
@@ -135,6 +136,10 @@ describe('BYOK Router', () => {
   let otherOrgOwner: User;
   let organizationA: Organization;
   let organizationB: Organization;
+
+  beforeEach(() => {
+    invalidateByokSupportedModelsCache();
+  });
 
   beforeAll(async () => {
     ownerUser = await insertTestUser({

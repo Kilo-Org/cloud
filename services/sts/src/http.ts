@@ -440,9 +440,15 @@ let signedSnapshotCache:
  * workerd ties a promise to the request that created it, so a follower awaiting the
  * owner's promise stalls when the owner ends first. The first miss for a key stamps the
  * marker and makes the DO call; concurrent followers for the same key poll briefly for
- * the cache the owner fills, then make their own call rather than strand.
+ * the cache the owner fills. If the owner fails or outlives the poll window, one follower
+ * takes over and the rest answer retryable 503 instead of each making their own call.
  */
-let signedSnapshotInFlight: { key: string; startedAt: number; ownerDone: boolean } | null = null;
+let signedSnapshotInFlight: {
+  key: string;
+  startedAt: number;
+  ownerDone: boolean;
+  takeover: boolean;
+} | null = null;
 
 /** Follower poll delays between cache checks while an owner builds the snapshot (465 ms max). */
 const JWKS_SNAPSHOT_FOLLOWER_DELAYS_MS = [15, 30, 60, 120, 240] as const;
@@ -491,6 +497,16 @@ async function jwksSnapshot(env: Env, config: StsConfig): Promise<Response> {
       const filled = readCache();
       if (filled !== null) return snapshotResponse(filled);
       const marker = signedSnapshotInFlight;
+      // A replacement owner took over the same key: keep polling for its fill, but remember
+      // this cohort already spent its one takeover so it cannot fan out if the replacement fails.
+      if (
+        marker !== null &&
+        marker !== inFlightAtArrival &&
+        marker.key === cacheKey &&
+        !marker.ownerDone
+      ) {
+        inFlightAtArrival.takeover = true;
+      }
       if (
         marker?.key !== cacheKey ||
         marker.ownerDone ||
@@ -501,11 +517,20 @@ async function jwksSnapshot(env: Env, config: StsConfig): Promise<Response> {
     }
     const filled = readCache();
     if (filled !== null) return snapshotResponse(filled);
+    // At most one follower per polling cohort takes over; leave a different active owner
+    // alone rather than overwrite its marker, and send the rest to retryable 503.
+    if (
+      inFlightAtArrival.takeover ||
+      (signedSnapshotInFlight !== null && signedSnapshotInFlight !== inFlightAtArrival)
+    ) {
+      return unavailableResponse();
+    }
+    inFlightAtArrival.takeover = true;
   }
 
   // Owner path: stamp the marker before the first await so concurrent followers see it.
   // A stalled predecessor's marker is replaced; its `finally` clears only its own stamp.
-  const marker = { key: cacheKey, startedAt: Date.now(), ownerDone: false };
+  const marker = { key: cacheKey, startedAt: Date.now(), ownerDone: false, takeover: false };
   signedSnapshotInFlight = marker;
   try {
     const result = await callWithDeadline(

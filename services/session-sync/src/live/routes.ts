@@ -189,8 +189,8 @@ live.post('/presence/ticket', async c => {
       const log = (async () => {
         console.warn({
           event: 'cloud_agent_presence_runner_denied',
-          code: 'rate_limited',
-          status: 429,
+          code: denied.status === 429 ? 'rate_limited' : 'service_overloaded',
+          status: denied.status,
           ...(await clientGeoContext(c.req.raw, { hashKey: await clientGeoHashKey(c.env) })),
         });
       })();

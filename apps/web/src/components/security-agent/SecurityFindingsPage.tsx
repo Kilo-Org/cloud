@@ -3,7 +3,7 @@
 import { useEffect, useReducer, useRef } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, ExternalLink } from 'lucide-react';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -18,12 +18,12 @@ import { DismissFindingDialog, type DismissReason } from './DismissFindingDialog
 import { FindingDetailDialog } from './FindingDetailDialog';
 import { SecurityFindingsCard } from './SecurityFindingsCard';
 import type { SecurityFindingWithRemediation } from '@/lib/security-agent/db/security-remediation';
-import {
-  getEffectiveRemediationStatus,
-  isActiveRemediationStatus,
-} from '@kilocode/app-shared/security-agent';
 import { useSecurityAgent } from './SecurityAgentContext';
 import { tryReserveManualAnalysisCapacity } from './manual-analysis-admission-copy';
+import {
+  getActiveVisibleFindingIds,
+  useScopedFindingStatusPolling,
+} from './security-findings-polling';
 
 const PAGE_SIZE = 10;
 const EMPTY_FINDINGS: SecurityFindingWithRemediation[] = [];
@@ -158,6 +158,7 @@ export function SecurityFindingsPage() {
     gitHubError,
   } = useSecurityAgent();
   const trpc = useTRPC();
+  const queryClient = useQueryClient();
   const router = useRouter();
   const searchParams = useSearchParams();
   const [state, dispatch] = useReducer(pageReducer, searchParams, createInitialPageState);
@@ -199,19 +200,6 @@ export function SecurityFindingsPage() {
         })
       : trpc.securityAgent.listFindings.queryOptions(findingsQueryParams)),
     enabled: findingsEnabled,
-    refetchInterval: query => {
-      const result = query.state.data;
-      if (!result) return false;
-      const hasActiveAnalysis =
-        (result.runningCount ?? 0) > 0 ||
-        result.findings.some(
-          finding => finding.analysis_status === 'pending' || finding.analysis_status === 'running'
-        );
-      const hasActiveRemediation = result.findings.some(finding =>
-        isActiveRemediationStatus(getEffectiveRemediationStatus(finding.remediationSummary))
-      );
-      return hasActiveAnalysis || hasActiveRemediation ? 5000 : false;
-    },
   });
 
   const { data: statsData } = useQuery({
@@ -235,6 +223,52 @@ export function SecurityFindingsPage() {
   });
 
   const findings = findingsData?.findings ?? EMPTY_FINDINGS;
+  const activeVisibleFindingIds = getActiveVisibleFindingIds(findings);
+  const findingStatusesQueryOptions =
+    activeVisibleFindingIds.length > 0
+      ? isOrg
+        ? trpc.organizations.securityAgent.getFindingStatuses.queryOptions({
+            organizationId: organizationId ?? '',
+            findingIds: activeVisibleFindingIds,
+          })
+        : trpc.securityAgent.getFindingStatuses.queryOptions({
+            findingIds: activeVisibleFindingIds,
+          })
+      : null;
+
+  useScopedFindingStatusPolling({
+    activeIds: activeVisibleFindingIds,
+    findings,
+    enabled: findingsEnabled,
+    queryOptions: findingStatusesQueryOptions,
+    onInvalidate: invalidation => {
+      if (isOrg) {
+        const ownerInput = { organizationId: organizationId ?? '' };
+        if (invalidation.listFindings) {
+          void queryClient.invalidateQueries({
+            queryKey: trpc.organizations.securityAgent.listFindings.queryKey(ownerInput),
+          });
+        }
+        if (invalidation.stats) {
+          void queryClient.invalidateQueries({
+            queryKey: trpc.organizations.securityAgent.getStats.queryKey(ownerInput),
+          });
+        }
+        return;
+      }
+      if (invalidation.listFindings) {
+        void queryClient.invalidateQueries({
+          queryKey: trpc.securityAgent.listFindings.queryKey(),
+        });
+      }
+      if (invalidation.stats) {
+        void queryClient.invalidateQueries({
+          queryKey: trpc.securityAgent.getStats.queryKey(),
+        });
+      }
+    },
+  });
+
   const findingsById = new Map(findings.map(finding => [finding.id, finding]));
   const serverRunningCount = findingsData?.runningCount ?? 0;
   let optimisticAdditional = 0;

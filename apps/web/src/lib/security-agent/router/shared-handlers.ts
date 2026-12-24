@@ -29,6 +29,7 @@ import {
 import {
   listSecurityFindings,
   getSecurityFindingById,
+  getSecurityFindingStatuses,
   getSecurityFindingsSummary,
   getLastSyncTime as getLastSyncTimeDb,
   getOrphanedRepositoriesWithFindingCounts,
@@ -115,6 +116,7 @@ import {
   TriggerSyncInputSchema,
   DismissFindingInputSchema,
   GetFindingInputSchema,
+  GetFindingStatusesInputSchema,
   SetEnabledInputSchema,
   StartAnalysisInputSchema,
   StartRemediationInputSchema,
@@ -131,6 +133,7 @@ import {
   type TriggerSyncInput,
   type DismissFindingInput,
   type GetFindingInput,
+  type GetFindingStatusesInput,
   type SetEnabledInput,
   type StartAnalysisInput,
   type StartRemediationInput,
@@ -1791,6 +1794,24 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
           config,
           isAgentEnabled: configWithStatus?.isEnabled ?? false,
           repoFullNamesInScope: getRepoFullNamesInScope(owner, integration, config),
+        });
+      },
+    },
+
+    getFindingStatuses: {
+      inputSchema: GetFindingStatusesInputSchema,
+      handler: async ({
+        ctx,
+        input: rawInput,
+      }: {
+        ctx: TRPCContext;
+        input: GetFindingStatusesInput & TExtra;
+      }) => {
+        const input = rawInput;
+        const securityOwner = deps.resolveSecurityOwner(ctx, input);
+        return getSecurityFindingStatuses({
+          owner: securityOwner,
+          findingIds: input.findingIds,
         });
       },
     },

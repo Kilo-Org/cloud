@@ -36,6 +36,7 @@ import {
   browseMcpCatalog,
   findMcpCatalogMatch,
   resolveMcpCatalogItem,
+  type McpCatalogItem,
   type McpCatalogSource,
 } from '@/lib/organizations/guardrails/catalog';
 import {
@@ -60,6 +61,9 @@ import { requireGuardrailsOrganization } from '@/lib/organizations/require-guard
 import { isUniqueViolation } from '@/lib/db-errors';
 
 export const MAX_ORGANIZATION_GUARDRAILS = 500;
+
+/** Caps one addMany batch's catalog lookups well below the tRPC route's 800s maxDuration. */
+const CATALOG_LOOKUP_BUDGET_MS = 120_000;
 
 /** Serializes guardrail creation per organization so the count/insert cap check is atomic. */
 export function organizationGuardrailLockKey(organizationId: string): string {
@@ -268,24 +272,37 @@ async function resolveAddInput(input: z.infer<typeof AddInputSchema>): Promise<{
   };
 }
 
-async function loadCatalogItem(source: McpCatalogSource, sourceId: string) {
-  let item;
+type CatalogResolution =
+  | { kind: 'ok'; item: McpCatalogItem }
+  | { kind: 'missing' }
+  | { kind: 'unavailable'; error: unknown };
+
+async function resolveCatalogItem(
+  source: McpCatalogSource,
+  sourceId: string
+): Promise<CatalogResolution> {
   try {
-    item = await resolveMcpCatalogItem({ source, sourceId });
+    const item = await resolveMcpCatalogItem({ source, sourceId });
+    return item ? { kind: 'ok', item } : { kind: 'missing' };
   } catch (error) {
-    captureException(error, { tags: { source: 'organization-mcp-guardrails-catalog' } });
+    return { kind: 'unavailable', error };
+  }
+}
+
+async function loadCatalogItem(source: McpCatalogSource, sourceId: string) {
+  const result = await resolveCatalogItem(source, sourceId);
+  if (result.kind === 'ok') return result.item;
+  if (result.kind === 'unavailable') {
+    captureException(result.error, { tags: { source: 'organization-mcp-guardrails-catalog' } });
     throw new TRPCError({
       code: 'BAD_GATEWAY',
       message: 'The registry couldn’t be reached. Try again.',
     });
   }
-  if (!item) {
-    throw new TRPCError({
-      code: 'NOT_FOUND',
-      message: 'That server isn’t listed in the registry anymore.',
-    });
-  }
-  return item;
+  throw new TRPCError({
+    code: 'NOT_FOUND',
+    message: 'That server isn’t listed in the registry anymore.',
+  });
 }
 
 async function findGuardrail(
@@ -406,6 +423,102 @@ type PreparedAdd = {
 };
 
 const MAX_CATALOG_LOOKUP_CONCURRENCY = 6;
+const CATALOG_LOOKUP_TIMED_OUT = Symbol('catalog-lookup-timed-out');
+const CATALOG_TIMEOUT_MESSAGE = 'The registry took too long to respond. Try again.';
+
+type CatalogLookupRequest = { source: McpCatalogSource; sourceId: string };
+
+type CatalogLookupEntry =
+  | { key: string; ok: true; item: McpCatalogItem }
+  | { key: string; ok: false; code: string; message: string };
+
+function startCatalogDeadline(budgetMs: number) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let expired = false;
+  const promise = new Promise<typeof CATALOG_LOOKUP_TIMED_OUT>(resolve => {
+    timer = setTimeout(() => {
+      expired = true;
+      resolve(CATALOG_LOOKUP_TIMED_OUT);
+    }, budgetMs);
+  });
+  return {
+    promise,
+    isExpired: () => expired,
+    clear: () => {
+      if (timer !== undefined) clearTimeout(timer);
+    },
+  };
+}
+
+/**
+ * Resolves a batch's unique catalog requests under one shared deadline, so a slow
+ * registry cannot outlast the route. Remaining lookups become BAD_GATEWAY outcomes,
+ * and upstream failures are reported once for the batch rather than once per entry.
+ */
+async function lookupCatalogRequests(
+  requests: readonly (readonly [string, CatalogLookupRequest])[],
+  budgetMs: number = CATALOG_LOOKUP_BUDGET_MS
+): Promise<CatalogLookupEntry[]> {
+  if (requests.length === 0) return [];
+  const deadline = startCatalogDeadline(budgetMs);
+  let firstUpstreamError: unknown;
+  let failedLookups = 0;
+  let timedOutLookups = 0;
+  try {
+    const entries = await mapWithConcurrency(
+      requests,
+      MAX_CATALOG_LOOKUP_CONCURRENCY,
+      async ([key, request]): Promise<CatalogLookupEntry> => {
+        if (deadline.isExpired()) {
+          timedOutLookups += 1;
+          return { key, ok: false, code: 'BAD_GATEWAY', message: CATALOG_TIMEOUT_MESSAGE };
+        }
+        const resolution = await Promise.race([
+          resolveCatalogItem(request.source, request.sourceId),
+          deadline.promise,
+        ]);
+        if (resolution === CATALOG_LOOKUP_TIMED_OUT) {
+          timedOutLookups += 1;
+          return { key, ok: false, code: 'BAD_GATEWAY', message: CATALOG_TIMEOUT_MESSAGE };
+        }
+        if (resolution.kind === 'ok') return { key, ok: true, item: resolution.item };
+        if (resolution.kind === 'missing') {
+          return {
+            key,
+            ok: false,
+            code: 'NOT_FOUND',
+            message: 'That server isn’t listed in the registry anymore.',
+          };
+        }
+        failedLookups += 1;
+        if (failedLookups === 1) firstUpstreamError = resolution.error;
+        return {
+          key,
+          ok: false,
+          code: 'BAD_GATEWAY',
+          message: 'The registry couldn’t be reached. Try again.',
+        };
+      }
+    );
+    if (failedLookups > 0 || timedOutLookups > 0) {
+      captureException(
+        firstUpstreamError ??
+          new Error(`MCP catalog lookups exceeded the ${budgetMs}ms batch budget.`),
+        {
+          tags: { source: 'organization-mcp-guardrails-catalog' },
+          extra: {
+            failedLookups,
+            timedOutLookups,
+            totalLookups: requests.length,
+          },
+        }
+      );
+    }
+    return entries;
+  } finally {
+    deadline.clear();
+  }
+}
 
 async function mapWithConcurrency<T, R>(
   items: readonly T[],
@@ -433,7 +546,10 @@ function failureFromError(error: TRPCError): AddManyOutcome {
   return { ok: false, code: error.code, message: error.message };
 }
 
-async function prepareAddMany(items: readonly unknown[]): Promise<{
+export async function prepareAddMany(
+  items: readonly unknown[],
+  options: { catalogLookupBudgetMs?: number } = {}
+): Promise<{
   outcomes: (AddManyOutcome | undefined)[];
   prepared: PreparedAdd[];
 }> {
@@ -486,23 +602,9 @@ async function prepareAddMany(items: readonly unknown[]): Promise<{
     }
   });
 
-  const catalogEntries = await mapWithConcurrency(
+  const catalogEntries = await lookupCatalogRequests(
     [...registryRequests.entries()],
-    MAX_CATALOG_LOOKUP_CONCURRENCY,
-    async ([key, request]) => {
-      try {
-        return {
-          key,
-          ok: true as const,
-          item: await loadCatalogItem(request.source, request.sourceId),
-        };
-      } catch (error) {
-        if (error instanceof TRPCError) {
-          return { key, ok: false as const, code: error.code, message: error.message };
-        }
-        throw error;
-      }
-    }
+    options.catalogLookupBudgetMs
   );
   const catalogByKey = new Map(catalogEntries.map(entry => [entry.key, entry] as const));
 

@@ -67,18 +67,27 @@ export function closeAfterResponseWithUnreadBody(
   let drainExceeded = false;
   let responseFinished = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let stallTimer: ReturnType<typeof setTimeout> | undefined;
   let cleanedUp = false;
 
-  const armTimer = () => {
+  const armPostFinishGrace = () => {
     if (cleanedUp || timer !== undefined) return;
     timer = setTimeout(forceDestroy, UNREAD_SOCKET_CLOSE_GRACE_MS);
     timer.unref?.();
+  };
+
+  const armBackpressureStallTimer = () => {
+    if (cleanedUp || stallTimer !== undefined) return;
+    // Bound a non-reading client that keeps uploading past the drain cap before response finish.
+    stallTimer = setTimeout(forceDestroy, 15_000);
+    stallTimer.unref?.();
   };
 
   const cleanup = () => {
     if (cleanedUp) return;
     cleanedUp = true;
     clearTimeout(timer);
+    clearTimeout(stallTimer);
     socket.removeListener('data', onData);
     socket.removeListener('end', onPeerEnd);
     socket.removeListener('finish', forceDestroy);
@@ -109,26 +118,24 @@ export function closeAfterResponseWithUnreadBody(
     drained += Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(chunk);
     if (drained > UNREAD_SOCKET_MAX_DRAIN_BYTES) {
       drainExceeded = true;
-      if (responseFinished) {
-        destroyWhenFlushed();
-      } else {
-        // Stop draining unread upload bytes without tearing down the socket while the response is
-        // still streaming to the client.
-        socket.pause();
-      }
+      // Stop reading unread upload bytes into userland without immediately RSTing the socket; let
+      // the bounded grace window finish delivering the response before destroying the socket.
+      socket.pause();
+      if (!responseFinished) armBackpressureStallTimer();
     }
   };
 
   const onResponseFinish = () => {
     if (cleanedUp || socket.destroyed) return;
     responseFinished = true;
-    armTimer();
-    if (socket.readableEnded || drainExceeded) {
+    clearTimeout(stallTimer);
+    armPostFinishGrace();
+    if (socket.readableEnded) {
       destroyWhenFlushed();
       return;
     }
     if (!socket.writableEnded) socket.end();
-    socket.resume();
+    if (!drainExceeded) socket.resume();
   };
 
   // Drain bounded unread upload bytes while the response streams so backpressured clients do not

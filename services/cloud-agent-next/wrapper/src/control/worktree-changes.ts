@@ -753,7 +753,7 @@ async function collectWorktree(
       }
       let recoveryBudgetBytes = MAX_WORKTREE_CHANGES_BYTES - encodedBytes({ files: recoveryFiles });
       for (const record of recoveryRecords) {
-        if (!record) break;
+        if (!record) continue;
         if (record.diff.status !== 'available') continue;
         const cost = PATCH_FIELD_PREFIX_BYTES + encodedBytes(record.diff.patch);
         if (cost <= recoveryBudgetBytes) recoveryBudgetBytes -= cost;

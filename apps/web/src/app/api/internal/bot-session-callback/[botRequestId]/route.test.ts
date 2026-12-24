@@ -116,6 +116,7 @@ jest.mock('@/lib/bot/platform-helpers', () => {
     getPlatformIntegrationById: (...args: unknown[]) => mockGetPlatformIntegration(...args),
     isBotUserAccountAvailable: jest.fn(() => true),
     canKiloUserAccessPlatformIntegration: jest.fn(async () => true),
+    startBotAccessOrganizationRoleLookup: jest.fn(),
   };
 });
 jest.mock('@/lib/bot', () => {
@@ -147,6 +148,7 @@ import {
   PlatformIntegrationUnavailableError,
   canKiloUserAccessPlatformIntegration,
   isBotUserAccountAvailable,
+  startBotAccessOrganizationRoleLookup,
 } from '@/lib/bot/platform-helpers';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { captureException } from '@sentry/nextjs';
@@ -245,6 +247,8 @@ describe('completed callback continuation', () => {
     jest
       .mocked(findUserById)
       .mockResolvedValue({ id: 'user-1' } as Awaited<ReturnType<typeof findUserById>>);
+    jest.mocked(startBotAccessOrganizationRoleLookup).mockReset();
+    jest.mocked(startBotAccessOrganizationRoleLookup).mockReturnValue(undefined);
     jest.mocked(runBotAgent).mockReset();
     jest.mocked(runBotAgent).mockResolvedValue({
       finalText: 'Bot synthesized response',
@@ -464,6 +468,179 @@ describe('completed callback continuation', () => {
     );
     expect(mockPost).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(mockPost.mock.calls)).not.toContain('PRIVATE FINAL SUMMARY');
+  });
+
+  test('starts organization role lookup and message fetch while the user lookup is pending', async () => {
+    addSession();
+    mockGetPlatformIntegration.mockResolvedValue({
+      id: platformIntegrationId,
+      platform: 'github',
+      owned_by_organization_id: 'org-1',
+    });
+    let resolveRole!: (value: null) => void;
+    jest.mocked(startBotAccessOrganizationRoleLookup).mockReturnValue(
+      new Promise<null>(resolve => {
+        resolveRole = resolve;
+      })
+    );
+    const mockFetchMessage = jest.fn(async () => ({
+      id: 'original-message',
+      author: { userName: 'requester', fullName: 'Requester', isBot: false, isMe: false },
+    }));
+    const bot = jest.requireMock<{ bot: PlatformBot<'github'> }>('@/lib/bot').bot;
+    jest.mocked(bot.thread).mockReturnValue({
+      id: 'thread',
+      post: mockPost,
+      startTyping: mockThreadStartTyping,
+      adapter: { fetchMessage: mockFetchMessage },
+    } as unknown as ReturnType<typeof bot.thread>);
+    let resolveUser!: (value: Awaited<ReturnType<typeof findUserById>>) => void;
+    jest.mocked(findUserById).mockReturnValue(
+      new Promise<Awaited<ReturnType<typeof findUserById>>>(resolve => {
+        resolveUser = resolve;
+      })
+    );
+
+    const botRequestId = '00000000-0000-4000-8000-000000000001';
+    const token = await botCallbackToken(botRequestId);
+    const request = new NextRequest(`https://example.test/callback?currentStep=1`, {
+      method: 'POST',
+      headers: { 'X-Bot-Callback-Token': token, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        status: 'completed',
+        cloudAgentSessionId: 'session-1',
+        executionId: 'execution-1',
+        lastAssistantMessageText: 'genuine final summary',
+      }),
+    });
+    const { POST } = await import('./route');
+    expect((await POST(request, { params: Promise.resolve({ botRequestId }) })).status).toBe(200);
+    const callbackPromise = Promise.all(afterCallbacks.splice(0).map(callback => callback()));
+
+    try {
+      for (let i = 0; i < 50 && mockFetchMessage.mock.calls.length === 0; i++) {
+        await new Promise(resolve => setImmediate(resolve));
+      }
+      expect(startBotAccessOrganizationRoleLookup).toHaveBeenCalledWith(
+        expect.objectContaining({ owned_by_organization_id: 'org-1' }),
+        'user-1'
+      );
+      expect(mockFetchMessage).toHaveBeenCalledWith('thread', 'message-1');
+      expect(runBotAgent).not.toHaveBeenCalled();
+    } finally {
+      resolveRole(null);
+      resolveUser({ id: 'user-1' } as Awaited<ReturnType<typeof findUserById>>);
+      await callbackPromise;
+    }
+  });
+
+  test('continues with the fallback author when the early message fetch rejects', async () => {
+    addSession();
+    const mockFetchMessage = jest.fn(async () => {
+      throw new Error('provider auth context unavailable');
+    });
+    const bot = jest.requireMock<{ bot: PlatformBot<'github'> }>('@/lib/bot').bot;
+    jest.mocked(bot.thread).mockReturnValue({
+      id: 'thread',
+      post: mockPost,
+      startTyping: mockThreadStartTyping,
+      adapter: { fetchMessage: mockFetchMessage },
+    } as unknown as ReturnType<typeof bot.thread>);
+
+    await deliver({ lastAssistantMessageText: 'genuine final summary' });
+
+    expect(mockFetchMessage).toHaveBeenCalledTimes(1);
+    expect(runBotAgent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        callbackSourceMessage: undefined,
+        message: expect.objectContaining({
+          author: expect.objectContaining({ fullName: 'Cloud Agent Callback' }),
+        }),
+      })
+    );
+  });
+
+  test('discards an early fetched message and skips the agent when access is revoked', async () => {
+    addSession();
+    jest.mocked(canKiloUserAccessPlatformIntegration).mockResolvedValueOnce(false);
+    const mockFetchMessage = jest.fn(async () => ({
+      id: 'original-message',
+      author: { userName: 'requester', fullName: 'Requester', isBot: false, isMe: false },
+    }));
+    const bot = jest.requireMock<{ bot: PlatformBot<'github'> }>('@/lib/bot').bot;
+    jest.mocked(bot.thread).mockReturnValue({
+      id: 'thread',
+      post: mockPost,
+      startTyping: mockThreadStartTyping,
+      adapter: { fetchMessage: mockFetchMessage },
+    } as unknown as ReturnType<typeof bot.thread>);
+
+    await deliver({ lastAssistantMessageText: 'genuine final summary' });
+
+    expect(mockFetchMessage).toHaveBeenCalledTimes(1);
+    expect(runBotAgent).not.toHaveBeenCalled();
+    expect(mockUpdateValues).toContainEqual(
+      expect.objectContaining({
+        status: 'error',
+        error_message:
+          'Your Kilo account can no longer continue this request. Mention Kilo again to reconnect your account.',
+      })
+    );
+    expect(JSON.stringify(mockPost.mock.calls)).not.toContain('genuine final summary');
+  });
+
+  test('fails cleanly for a missing user when the early role lookup rejects', async () => {
+    addSession();
+    jest.mocked(findUserById).mockResolvedValueOnce(undefined);
+    jest.mocked(startBotAccessOrganizationRoleLookup).mockImplementationOnce(async () => {
+      throw new Error('role lookup failed');
+    });
+
+    await deliver({ lastAssistantMessageText: 'genuine final summary' });
+
+    expect(runBotAgent).not.toHaveBeenCalled();
+    expect(mockUpdateValues).toContainEqual(
+      expect.objectContaining({
+        status: 'error',
+        error_message:
+          'Your Kilo account can no longer continue this request. Mention Kilo again to reconnect your account.',
+      })
+    );
+  });
+
+  test.each([
+    ['at MAX_ITERATIONS', MAX_ITERATIONS],
+    ['for failed callbacks', 1],
+    ['for interrupted callbacks', 1],
+    ['with a failed sibling', 1],
+  ])('does not fetch the original message %s', async (label, currentStep) => {
+    addSession();
+    if (label === 'with a failed sibling') {
+      const failed = addSession('session-2');
+      failed.status = 'failed';
+      failed.error_message = 'sibling failed';
+    }
+    const mockFetchMessage = jest.fn(async () => ({
+      id: 'original-message',
+      author: { userName: 'requester', fullName: 'Requester', isBot: false, isMe: false },
+    }));
+    const bot = jest.requireMock<{ bot: PlatformBot<'github'> }>('@/lib/bot').bot;
+    jest.mocked(bot.thread).mockReturnValue({
+      id: 'thread',
+      post: mockPost,
+      startTyping: mockThreadStartTyping,
+      adapter: { fetchMessage: mockFetchMessage },
+    } as unknown as ReturnType<typeof bot.thread>);
+    const payload =
+      label === 'for failed callbacks'
+        ? { status: 'failed', errorMessage: 'execution failed' }
+        : label === 'for interrupted callbacks'
+          ? { status: 'interrupted', errorMessage: 'execution interrupted' }
+          : { lastAssistantMessageText: 'genuine final summary' };
+
+    await deliver(payload, currentStep);
+
+    expect(mockFetchMessage).not.toHaveBeenCalled();
   });
 
   test('does not publish failed sibling errors when access is revoked', async () => {

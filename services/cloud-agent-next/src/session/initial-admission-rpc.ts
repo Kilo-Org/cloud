@@ -1,9 +1,12 @@
 import { TRPCError } from '@trpc/server';
 import { UNCONFIRMED_INITIAL_ADMISSION_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
+import { isDurableObjectRetryDeadline, withCallScope } from '@kilocode/worker-utils';
 import type { SandboxSessionV2 } from '../control-plane/session/session-do.js';
 import { logger } from '../logger.js';
 import { confirmedTransientCloudflareErrorKind } from '../shared/sentry.js';
 import { createDOReplayBudget } from '../utils/do-replay-budget.js';
+
+export const INITIAL_ADMISSION_RPC_TIMEOUT_MS = 30_000;
 
 type AdmissionStub = Pick<SandboxSessionV2, 'createSessionWithInitialAdmission'>;
 type AdmissionInput = Parameters<AdmissionStub['createSessionWithInitialAdmission']>[0];
@@ -33,23 +36,30 @@ export async function createWithInitialAdmissionReplay(
   input: AdmissionInput,
   signal?: AbortSignal,
   utsPrepareBearer?: string,
-  sidebarAdmission?: string
+  sidebarAdmission?: string,
+  timeoutMs: number = INITIAL_ADMISSION_RPC_TIMEOUT_MS
 ) {
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || !Number.isFinite(Date.now() + timeoutMs)) {
+    throw new RangeError('Initial admission RPC timeoutMs must be a positive finite number');
+  }
+  const deadlineAt = Date.now() + timeoutMs;
   const admit = () => admitOnce(getStub(), input, utsPrepareBearer, sidebarAdmission);
   try {
-    return await admit();
+    if (signal?.aborted) signal.throwIfAborted();
+    return await withCallScope({ deadlineAt, ...(signal === undefined ? {} : { signal }) }, admit);
   } catch (firstError) {
     const rejectedAt = Date.now();
     const cfKind = confirmedTransientCloudflareErrorKind(firstError);
     const fields = { event: 'initial_admission_rpc', cfKind };
-    if (cfKind === undefined || signal?.aborted) {
-      logger
-        .withFields({ ...fields, outcome: 'not_replayed' })
-        .warn('Initial admission unconfirmed');
+    const cancelled = signal?.aborted === true;
+    const timedOut = isDurableObjectRetryDeadline(firstError);
+    if (cfKind === undefined || cancelled || timedOut) {
+      const outcome = cancelled ? 'cancelled' : timedOut ? 'timed_out' : 'not_replayed';
+      logger.withFields({ ...fields, outcome }).warn('Initial admission unconfirmed');
       throw unconfirmedAdmission(firstError);
     }
 
-    const replay = await createDOReplayBudget(signal).replay(admit, rejectedAt);
+    const replay = await createDOReplayBudget(signal, deadlineAt).replay(admit, rejectedAt);
     const replayFields = { ...fields, addedWaitMs: replay.addedWaitMs };
     if (replay.outcome !== 'recovered') {
       logger

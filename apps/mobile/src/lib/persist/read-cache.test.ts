@@ -1087,7 +1087,10 @@ describe('cold-start restore and takeover', () => {
     if (hint.kind !== 'pending') {
       throw new Error('Expected a pending cold-start hint lookup');
     }
-    await expect(hint.promise).resolves.toBe('00000000-0000-4000-8000-000000000001');
+    await expect(hint.promise).resolves.toEqual({
+      kind: 'resolved',
+      userId: '00000000-0000-4000-8000-000000000001',
+    });
     await restorePromise;
 
     expect(kv.getItem).not.toHaveBeenCalled();
@@ -1114,7 +1117,7 @@ describe('cold-start restore and takeover', () => {
     if (hint.kind !== 'pending') {
       throw new Error('Expected a pending cold-start hint lookup');
     }
-    await expect(hint.promise).resolves.toBeNull();
+    await expect(hint.promise).resolves.toEqual({ kind: 'resolved', userId: null });
     await restorePromise;
     expect(takeOverColdStartHint()).toEqual({ kind: 'none' });
   });
@@ -1134,7 +1137,7 @@ describe('cold-start restore and takeover', () => {
 
       expect(kvMock.getItem).not.toHaveBeenCalled();
       expect(takeOverColdStartRestore()).toBeNull();
-      expect(takeOverColdStartHint()).toEqual({ kind: 'none' });
+      expect(takeOverColdStartHint()).toEqual({ kind: 'unresolved' });
 
       // A late resolution after the bound is ignored: ownership already
       // settled as unresolved and the restore must not start hydrating.

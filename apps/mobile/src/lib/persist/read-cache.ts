@@ -391,10 +391,15 @@ export function createReadCachePersister(options: ReadCachePersisterOptions): Pe
 
 // ── Cold-start restore ─────────────────────────────────────────────────────
 
+export type ColdStartHintResolution =
+  | { kind: 'resolved'; userId: string | null }
+  | { kind: 'unresolved' };
+
 export type ColdStartHintLookup =
   | { kind: 'none' }
   | { kind: 'resolved'; userId: string }
-  | { kind: 'pending'; promise: Promise<string | null> };
+  | { kind: 'unresolved' }
+  | { kind: 'pending'; promise: Promise<ColdStartHintResolution> };
 
 type ColdStartHintControl = {
   taken: boolean;
@@ -405,7 +410,12 @@ type ColdStartHintControl = {
 type ColdStartHintState =
   | { kind: 'none' }
   | { kind: 'resolved'; userId: string }
-  | { kind: 'pending'; promise: Promise<string | null>; control: ColdStartHintControl };
+  | { kind: 'unresolved' }
+  | {
+      kind: 'pending';
+      promise: Promise<ColdStartHintResolution>;
+      control: ColdStartHintControl;
+    };
 
 let coldStartGeneration = 0;
 let coldStartRestoredScope: string | null = null;
@@ -459,22 +469,32 @@ export async function restorePersistedCacheOnColdStart(queryClient: QueryClient)
     clearedAll: false,
     clearedUsers: new Set<string>(),
   };
-  const hintPromise = (async (): Promise<string | null> => {
-    const { promise: timeout, resolve: resolveTimeout } = Promise.withResolvers<null>();
+  const hintPromise = (async (): Promise<ColdStartHintResolution> => {
+    const { promise: timeout, resolve: resolveTimeout } = Promise.withResolvers<'timeout'>();
     const timeoutId = setTimeout(() => {
-      resolveTimeout(null);
+      resolveTimeout('timeout');
     }, COLD_START_HINT_TIMEOUT_MS);
     try {
       // The identity hint read is retried on a transient keychain rejection: a
       // rejected read must not abandon the restore, or the profile's cached
       // identity is never hydrated and the first foreground refetch has nothing
       // to render. The wait is also bounded: a keychain read that never settles
-      // resolves as unresolved ownership instead of holding startup, hydration,
+      // reports unresolved ownership instead of holding startup, hydration,
       // or the account-switch cleanup chain indefinitely.
-      const resolvedHintUserId = await Promise.race([
-        readStoredValueWithRetry(ACTIVE_USER_ID_KEY),
-        timeout,
+      const readResult = await Promise.race([
+        readStoredValueWithRetry(ACTIVE_USER_ID_KEY).then(userId => ({
+          kind: 'read' as const,
+          userId,
+        })),
+        timeout.then(() => ({ kind: 'timeout' as const })),
       ]);
+      if (readResult.kind === 'timeout') {
+        if (coldStartHint.kind === 'pending' && coldStartHint.control === pendingControl) {
+          coldStartHint = pendingControl.taken ? { kind: 'none' } : { kind: 'unresolved' };
+        }
+        return { kind: 'unresolved' };
+      }
+      const resolvedHintUserId = readResult.userId;
       if (
         !resolvedHintUserId ||
         !isCurrentAuthEpoch(epoch) ||
@@ -484,19 +504,19 @@ export async function restorePersistedCacheOnColdStart(queryClient: QueryClient)
         if (coldStartHint.kind === 'pending' && coldStartHint.control === pendingControl) {
           coldStartHint = { kind: 'none' };
         }
-        return null;
+        return { kind: 'resolved', userId: null };
       }
       if (coldStartHint.kind === 'pending' && coldStartHint.control === pendingControl) {
         coldStartHint = pendingControl.taken
           ? { kind: 'none' }
           : { kind: 'resolved', userId: resolvedHintUserId };
       }
-      return resolvedHintUserId;
+      return { kind: 'resolved', userId: resolvedHintUserId };
     } catch {
       if (coldStartHint.kind === 'pending' && coldStartHint.control === pendingControl) {
-        coldStartHint = { kind: 'none' };
+        coldStartHint = pendingControl.taken ? { kind: 'none' } : { kind: 'unresolved' };
       }
-      return null;
+      return { kind: 'unresolved' };
     } finally {
       clearTimeout(timeoutId);
     }
@@ -505,7 +525,8 @@ export async function restorePersistedCacheOnColdStart(queryClient: QueryClient)
   let hintUserId: string | null = null;
   let completed = false;
   try {
-    const resolvedHintUserId = await hintPromise;
+    const hintResolution = await hintPromise;
+    const resolvedHintUserId = hintResolution.kind === 'resolved' ? hintResolution.userId : null;
     hintUserId = resolvedHintUserId;
     if (generation !== coldStartGeneration || !resolvedHintUserId || !isCurrentAuthEpoch(epoch)) {
       return;
@@ -588,8 +609,8 @@ export function takeOverColdStartRestore(): string | null {
  * Hands over the cold-start identity hint lookup to the authenticated mount.
  * Returns a resolved user id when the SecureStore read already settled, a
  * pending lookup promise when the SecureStore read is still in flight at
- * takeover, or `{ kind: 'none' }` when no lookup is active or it was already
- * claimed.
+ * takeover, `{ kind: 'unresolved' }` when the lookup timed out or failed, or
+ * `{ kind: 'none' }` when no lookup is active or it was already claimed.
  */
 export function takeOverColdStartHint(): ColdStartHintLookup {
   if (coldStartHint.kind === 'none') {
@@ -599,6 +620,10 @@ export function takeOverColdStartHint(): ColdStartHintLookup {
     const { userId } = coldStartHint;
     coldStartHint = { kind: 'none' };
     return { kind: 'resolved', userId };
+  }
+  if (coldStartHint.kind === 'unresolved') {
+    coldStartHint = { kind: 'none' };
+    return { kind: 'unresolved' };
   }
   if (coldStartHint.control.taken) {
     return { kind: 'none' };
@@ -666,6 +691,11 @@ export async function clearCacheScopeForSignOut(knownUserId: string | null): Pro
     coldStartHint.kind === 'resolved' &&
     (knownUserId === null || coldStartHint.userId === knownUserId)
   ) {
+    coldStartHint = { kind: 'none' };
+    hintCleared = true;
+  } else if (coldStartHint.kind === 'unresolved' && knownUserId === null) {
+    // Sign-out with no known identity clears every cache scope and the shared
+    // translation cache, so the unresolved lookup no longer needs a follow-up.
     coldStartHint = { kind: 'none' };
     hintCleared = true;
   }

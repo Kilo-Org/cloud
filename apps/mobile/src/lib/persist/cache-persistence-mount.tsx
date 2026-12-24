@@ -9,6 +9,7 @@ import { clearScope } from '@/lib/persist/encrypted-kv';
 import {
   clearCacheScopeForAccount,
   COLD_START_HINT_TIMEOUT_MS,
+  type ColdStartHintResolution,
   createReadCachePersister,
   readCacheScope,
   recordActiveReadCacheUser,
@@ -29,16 +30,17 @@ const CACHE_CLEANUP_CHAIN_KEY = 'cache-persistence-account-cleanup';
 
 /**
  * Waits for a pending cold-start hint lookup no longer than
- * {@link COLD_START_HINT_TIMEOUT_MS}. A lookup that never settles resolves as
+ * {@link COLD_START_HINT_TIMEOUT_MS}. A lookup that never settles reports
  * unresolved ownership so the cleanup chain slot and translation barrier always
  * release instead of blocking hydration and persistence indefinitely.
  */
 async function resolvePendingHintLookup(
-  pendingHintLookup: Promise<string | null>
-): Promise<string | null> {
-  const { promise: timeout, resolve: resolveTimeout } = Promise.withResolvers<null>();
+  pendingHintLookup: Promise<ColdStartHintResolution>
+): Promise<ColdStartHintResolution> {
+  const { promise: timeout, resolve: resolveTimeout } =
+    Promise.withResolvers<ColdStartHintResolution>();
   const timeoutId = setTimeout(() => {
-    resolveTimeout(null);
+    resolveTimeout({ kind: 'unresolved' });
   }, COLD_START_HINT_TIMEOUT_MS);
   try {
     return await Promise.race([pendingHintLookup, timeout]);
@@ -80,6 +82,7 @@ export function CachePersistenceMount() {
     const previousUserId = recordActiveReadCacheUser(activeUserId);
     const coldStartHint = takeOverColdStartHint();
     const accountsToClear = new Set<string>();
+    let ownershipUnresolved = coldStartHint.kind === 'unresolved';
     if (previousUserId !== null && previousUserId !== activeUserId) {
       accountsToClear.add(previousUserId);
     }
@@ -110,7 +113,8 @@ export function CachePersistenceMount() {
       queryClient.clear();
     }
 
-    const needsCleanupNow = accountsToClear.size > 0 || mismatchedRestoredScope;
+    const needsCleanupNow =
+      accountsToClear.size > 0 || mismatchedRestoredScope || ownershipUnresolved;
     const needsOwnershipResolution = needsCleanupNow || pendingHintLookup !== null;
     if (needsOwnershipResolution) {
       // Arm the translation barrier synchronously: when a mismatch is already
@@ -142,21 +146,28 @@ export function CachePersistenceMount() {
           await chainSave(CACHE_CLEANUP_CHAIN_KEY, async () => {
             try {
               if (pendingHintLookup !== null) {
-                const resolvedHintUserId = await resolvePendingHintLookup(pendingHintLookup);
-                if (resolvedHintUserId !== null && resolvedHintUserId !== activeUserId) {
-                  accountsToClear.add(resolvedHintUserId);
+                const hintResolution = await resolvePendingHintLookup(pendingHintLookup);
+                if (hintResolution.kind === 'unresolved') {
+                  ownershipUnresolved = true;
+                } else if (
+                  hintResolution.userId !== null &&
+                  hintResolution.userId !== activeUserId
+                ) {
+                  accountsToClear.add(hintResolution.userId);
                 }
               }
-              if (accountsToClear.size === 0 && !mismatchedRestoredScope) {
+              if (accountsToClear.size === 0 && !mismatchedRestoredScope && !ownershipUnresolved) {
                 return;
               }
               const translationReset = immediateTranslationReset ?? startTranslationMemoryReset();
               await Promise.all([
-                Promise.all(
-                  [...accountsToClear].map(async account => {
-                    await clearCacheScopeForAccount(account);
-                  })
-                ),
+                ownershipUnresolved
+                  ? clearCacheScopeForAccount(null)
+                  : Promise.all(
+                      [...accountsToClear].map(async account => {
+                        await clearCacheScopeForAccount(account);
+                      })
+                    ),
                 (async () => {
                   if (mismatchedRestoredScope) {
                     try {

@@ -292,6 +292,6 @@ async function subscribeToSshEvents(): Promise<void> {
   ssh.addSshListener('onKeyboardInteractive', handlePrompts);
   ssh.addSshListener('onDisconnect', handleDisconnect);
   ssh.addSshListener('onForwardError', notice => {
-    handleForwardError(notice.sessionId);
+    void handleForwardError(notice.sessionId);
   });
 }

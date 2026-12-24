@@ -18,6 +18,7 @@ type SessionForwards = {
 };
 
 const sessions = new Map<string, SessionForwards>();
+const pendingStops = new Map<string, Map<string, Promise<void>>>();
 const listeners = new Set<() => void>();
 let snapshot: ReadonlyMap<string, ReadonlyMap<string, ForwardStatus>> = new Map();
 let clearGeneration = 0;
@@ -85,6 +86,17 @@ export async function startForward(
   const starting: ForwardStatus = { kind: 'starting' };
   const generation = clearGeneration;
   setStatus(sessionId, forward.id, starting);
+  const pending = pendingStops.get(sessionId)?.get(forward.id);
+  if (pending) {
+    await pending;
+  }
+  if (
+    generation !== clearGeneration ||
+    sessions.get(sessionId) !== entry ||
+    entry.statuses.get(forward.id) !== starting
+  ) {
+    return;
+  }
   try {
     const ssh = await sshPackage();
     const config = {
@@ -102,7 +114,7 @@ export async function startForward(
       sessions.get(sessionId) !== entry ||
       entry.statuses.get(forward.id) !== starting
     ) {
-      await stopQuietly(handle);
+      await trackStop(sessionId, forward.id, handle);
       return;
     }
     entry.handles.set(forward.id, handle);
@@ -126,9 +138,15 @@ export async function stopForward(sessionId: string, forwardId: string): Promise
   const handle = entry?.handles.get(forwardId);
   entry?.handles.delete(forwardId);
   setStatus(sessionId, forwardId, STOPPED);
+  const stops: Promise<void>[] = [];
   if (handle) {
-    await stopQuietly(handle);
+    stops.push(trackStop(sessionId, forwardId, handle));
   }
+  const pending = pendingStops.get(sessionId)?.get(forwardId);
+  if (pending) {
+    stops.push(pending);
+  }
+  await Promise.all(stops);
 }
 
 export async function stopForwardEverywhere(forwardId: string): Promise<void> {
@@ -159,21 +177,31 @@ export async function autoStartForwards(
 
 /**
  * The package reported a forward failure on a native session. The event names
- * no forward, so every listener of that connection is marked failed: the
- * session-level failure is what took them down.
+ * no forward, so every listener of that connection is marked failed and its
+ * native handle is stopped: a non-fatal per-connection error leaves the
+ * listener active until we close it.
  */
-export function handleForwardError(nativeSessionId: string): void {
-  const entry = [...sessions.values()].find(item => item.nativeSessionId === nativeSessionId);
-  if (entry === undefined) {
+export async function handleForwardError(nativeSessionId: string): Promise<void> {
+  const found = [...sessions.entries()].find(
+    ([, item]) => item.nativeSessionId === nativeSessionId
+  );
+  if (found === undefined) {
     return;
   }
-  entry.handles.clear();
+  const [sessionId, entry] = found;
+  const stops: Promise<void>[] = [];
   for (const [forwardId, status] of entry.statuses) {
     if (status.kind === 'listening' || status.kind === 'starting') {
       entry.statuses.set(forwardId, { kind: 'failed', code: 'Forwarding' });
+      const handle = entry.handles.get(forwardId);
+      if (handle !== undefined) {
+        entry.handles.delete(forwardId);
+        stops.push(trackStop(sessionId, forwardId, handle));
+      }
     }
   }
   publish();
+  await Promise.all(stops);
 }
 
 /** A listener that survived a JavaScript reload, already paired with its row. */
@@ -220,12 +248,18 @@ async function stopById(nativeForwardId: string): Promise<void> {
 /** Ends every listener of the session and forgets its state. */
 export async function resetSessionForwards(sessionId: string): Promise<void> {
   const entry = sessions.get(sessionId);
+  const pending = [...(pendingStops.get(sessionId)?.values() ?? [])];
   if (entry === undefined) {
+    await Promise.all(pending);
     return;
   }
+  const handles = [...entry.handles.entries()];
+  entry.handles.clear();
   sessions.delete(sessionId);
   publish();
-  await Promise.all([...entry.handles.values()].map(handle => stopQuietly(handle)));
+  const stops = handles.map(([forwardId, handle]) => trackStop(sessionId, forwardId, handle));
+  stops.push(...pending);
+  await Promise.all(stops);
 }
 
 /**
@@ -235,17 +269,46 @@ export async function resetSessionForwards(sessionId: string): Promise<void> {
  */
 export async function clearAllSessionForwards(): Promise<void> {
   clearGeneration += 1;
-  const handles: Forward[] = [];
-  for (const entry of sessions.values()) {
-    for (const handle of entry.handles.values()) {
-      handles.push(handle);
+  const stops: Promise<void>[] = [];
+  for (const [sessionId, entry] of sessions) {
+    for (const [forwardId, handle] of entry.handles) {
+      stops.push(trackStop(sessionId, forwardId, handle));
     }
+  }
+  for (const byForward of pendingStops.values()) {
+    stops.push(...byForward.values());
   }
   if (sessions.size > 0) {
     sessions.clear();
     publish();
   }
-  await Promise.all(handles.map(handle => stopQuietly(handle)));
+  await Promise.all(stops);
+}
+
+function trackStop(sessionId: string, forwardId: string, handle: Forward): Promise<void> {
+  let byForward = pendingStops.get(sessionId);
+  if (byForward === undefined) {
+    byForward = new Map();
+    pendingStops.set(sessionId, byForward);
+  }
+  const previous = byForward.get(forwardId);
+  const stop = (async () => {
+    if (previous !== undefined) {
+      await previous;
+    }
+    await stopQuietly(handle);
+  })();
+  byForward.set(forwardId, stop);
+  void (async () => {
+    await stop;
+    if (byForward.get(forwardId) === stop) {
+      byForward.delete(forwardId);
+      if (byForward.size === 0) {
+        pendingStops.delete(sessionId);
+      }
+    }
+  })();
+  return stop;
 }
 
 async function stopQuietly(handle: Forward): Promise<void> {

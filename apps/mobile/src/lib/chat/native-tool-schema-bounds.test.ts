@@ -11,15 +11,19 @@ const tool = (parameters: JsonSchema, name = 'tool') => ({
 });
 
 function nestedObject(depth: number, propertyName = 'n'): JsonSchema {
-  let schema: JsonSchema = { type: 'string' };
-  for (let i = 0; i < depth; i += 1) {
-    schema = {
+  let inner: unknown = { type: 'string' };
+  for (let i = 0; i < depth - 1; i += 1) {
+    inner = {
       type: 'object',
-      properties: { [propertyName]: schema },
+      properties: { [propertyName]: inner },
       required: [propertyName],
     };
   }
-  return schema;
+  return {
+    type: 'object',
+    properties: { [propertyName]: inner },
+    required: [propertyName],
+  };
 }
 
 describe('native tool schema bounds', () => {
@@ -41,7 +45,7 @@ describe('native tool schema bounds', () => {
   });
 
   it('omits schemas exceeding node count, path name length, choice count, or raw byte limits', () => {
-    const properties: Record<string, JsonSchema> = {};
+    const properties: Record<string, unknown> = {};
     for (let i = 0; i < NATIVE_TOOL_SCHEMA_LIMITS.maxNodes; i += 1) {
       properties[`p${i}`] = { type: 'boolean' };
     }
@@ -75,8 +79,7 @@ describe('native tool schema bounds', () => {
     const oversizedRaw = tool(
       {
         type: 'object',
-        description: hugeDescription,
-        properties: { q: { type: 'string' } },
+        properties: { q: { type: 'string', description: hugeDescription } },
         required: ['q'],
       },
       'huge_raw'

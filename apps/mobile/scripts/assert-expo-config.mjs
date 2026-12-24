@@ -65,6 +65,10 @@ const BLOCKED_PERMISSIONS = [
 // FINE_LOCATION, AD_ID), so the evaluated array is never exactly this list.
 const REQUESTED_PERMISSIONS = ['android.permission.ACCESS_NOTIFICATION_POLICY'];
 const SENTRY_PLUGIN = '@sentry/react-native/expo';
+// Keys that expose the app's Documents directory read-write in the iOS Files
+// app and Finder. Internal state (the persistence database and downloaded model
+// files loaded into native code) lives there, so both must stay disabled.
+const FILE_SHARING_INFO_PLIST_KEYS = ['UIFileSharingEnabled', 'LSSupportsOpeningDocumentsInPlace'];
 const BUILD_PROPERTIES_PLUGIN = 'expo-build-properties';
 const NOTIFICATIONS_PLUGIN = 'expo-notifications';
 // The Android channel Firebase falls back to when an FCM message omits
@@ -346,6 +350,12 @@ check(
   config.ios?.infoPlist?.[NON_EXEMPT_ENCRYPTION_KEY] === true,
   `ios.infoPlist.${NON_EXEMPT_ENCRYPTION_KEY} must be true`
 );
+for (const key of FILE_SHARING_INFO_PLIST_KEYS) {
+  check(
+    !config.ios?.infoPlist?.[key],
+    `ios.infoPlist.${key} must not be enabled (it exposes the app's Documents directory read-write)`
+  );
+}
 
 const blockedPermissions = config.android?.blockedPermissions ?? [];
 check(

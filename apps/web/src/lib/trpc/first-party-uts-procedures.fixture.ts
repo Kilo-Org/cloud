@@ -459,6 +459,7 @@ export const FIRST_PARTY_UTS_PROCEDURES: Readonly<
     'kilo-api:webhooks.read': [
       'webhookTriggers.get',
       'webhookTriggers.list',
+      'webhookTriggers.listPage',
       'webhookTriggers.listRequests',
     ],
     'kilo-api:webhooks.write': [

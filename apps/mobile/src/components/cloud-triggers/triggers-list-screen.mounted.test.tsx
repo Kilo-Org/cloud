@@ -1,3 +1,4 @@
+/* oxlint-disable max-lines -- the row contract and paginated list harness share one FlashList mock */
 /**
  * The triggers list row: what it offers, and only when it can be used.
  *
@@ -10,7 +11,7 @@
  * accessible node, and the press beside it opens the trigger's detail screen.
  */
 
-import { createElement, type ElementType } from 'react';
+import { createElement, type ElementType, type ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
@@ -63,6 +64,38 @@ const setActive = vi.hoisted(() => ({
   variables: { triggerId: 'trigger-a' },
   mutate: vi.fn(),
 }));
+const listState = vi.hoisted(() => ({
+  hasNextPage: false,
+  isFetchingNextPage: false,
+  isFetchNextPageError: false,
+  fetchNextPage: vi.fn(),
+}));
+
+vi.mock('@shopify/flash-list', async () => {
+  const React = await import('react');
+  return {
+    FlashList: (props: {
+      data: readonly unknown[];
+      renderItem: (info: { item: unknown; index: number }) => ReactNode;
+      keyExtractor?: (item: unknown) => string;
+      ListHeaderComponent?: ReactNode;
+      ListFooterComponent?: ReactNode;
+    }) =>
+      React.createElement(
+        'FlashList',
+        props,
+        props.ListHeaderComponent,
+        ...props.data.map((item, index) =>
+          React.createElement(
+            React.Fragment,
+            { key: props.keyExtractor ? props.keyExtractor(item) : String(index) },
+            props.renderItem({ item, index })
+          )
+        ),
+        props.ListFooterComponent
+      ),
+  };
+});
 
 vi.mock('react-native', () => ({
   Pressable: 'Pressable',
@@ -92,9 +125,13 @@ vi.mock('@/lib/cloud-triggers/copy-webhook-url', () => ({ copyWebhookUrl }));
 vi.mock('@/lib/cloud-triggers/use-cloud-triggers', () => ({
   useCloudTriggers: () => ({
     isPending: false,
-    isError: false,
+    isError: listState.isFetchNextPageError,
     isFetching: false,
-    data: rows,
+    data: { pages: [{ rows, nextCursor: null }], pageParams: [undefined] },
+    hasNextPage: listState.hasNextPage,
+    isFetchingNextPage: listState.isFetchingNextPage,
+    isFetchNextPageError: listState.isFetchNextPageError,
+    fetchNextPage: listState.fetchNextPage,
     refetch: vi.fn(),
   }),
   useTriggerMutations: () => ({
@@ -106,7 +143,11 @@ vi.mock('@/components/organization/organization-boundary', () => ({
 }));
 vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
 vi.mock('@/components/screen-header', () => ({ ScreenHeader: 'ScreenHeader' }));
-vi.mock('@/components/tab-screen', () => ({ TabScreenScrollView: 'ScrollView' }));
+vi.mock('@/components/tab-screen', () => ({
+  TabScreenScrollView: 'ScrollView',
+  useTabBarBottomPadding: () => 0,
+}));
+vi.mock('@/lib/screen-insets', () => ({ useSideInsetMarginStyle: () => undefined }));
 vi.mock('@/components/empty-state', () => ({
   EmptyState: 'EmptyState',
   StateAction: 'StateAction',
@@ -123,7 +164,20 @@ vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('@/components/ui/switch', () => ({ Switch: 'Switch' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/components/ui/section', () => ({ Section: 'Section' }));
-vi.mock('@/components/ui/row-group', () => ({ RowGroup: 'RowGroup' }));
+vi.mock('@/components/ui/row-group', async () => {
+  const React = await import('react');
+  return {
+    RowGroup: 'RowGroup',
+    RowGroupItem: (props: { children?: ReactNode }) =>
+      React.createElement('RowGroupItem', props, props.children),
+    rowGroupPosition: ({ first, last }: { first: boolean; last: boolean }) => {
+      if (first) {
+        return last ? 'only' : 'first';
+      }
+      return last ? 'last' : 'middle';
+    },
+  };
+});
 vi.mock('@/components/ui/row-skeleton', () => ({ RowSkeleton: 'RowSkeleton' }));
 vi.mock('@/components/ui/icon-tile', () => ({ IconTile: 'IconTile' }));
 vi.mock('@/components/ui/row-chevron', () => ({ RowChevron: 'RowChevron' }));
@@ -151,6 +205,10 @@ afterEach(() => {
   copyWebhookUrl.mockClear();
   router.push.mockClear();
   setActive.mutate.mockClear();
+  listState.hasNextPage = false;
+  listState.isFetchingNextPage = false;
+  listState.isFetchNextPageError = false;
+  listState.fetchNextPage.mockClear();
 });
 
 describe('TriggersListScreen rows', () => {
@@ -269,5 +327,62 @@ describe('TriggersListScreen rows', () => {
       (first.props.onValueChange as (next: boolean) => void)(false);
     });
     expect(setActive.mutate).toHaveBeenCalledWith({ triggerId: 'trigger-a', isActive: false });
+  });
+
+  it('renders rows through the virtualized FlashList with grouped cell positions', async () => {
+    const root = await mount();
+    const list = root.findByType('FlashList' as ElementType);
+    const groupedCells = root.findAll(node => Object.is(node.type, 'RowGroupItem' as ElementType));
+
+    expect(list.props.data).toHaveLength(2);
+    expect(groupedCells).toHaveLength(2);
+    expect(groupedCells.map(node => node.props.position)).toEqual(['first', 'last']);
+    expect(groupedCells.every(node => node.props.leadingTile === true)).toBe(true);
+  });
+
+  it('requests the next page at the end only while more pages can load', async () => {
+    listState.hasNextPage = true;
+    let root = await mount();
+    let list = root.findByType('FlashList' as ElementType);
+    act(() => {
+      (list.props.onEndReached as () => void)();
+    });
+    expect(listState.fetchNextPage).toHaveBeenCalledTimes(1);
+
+    act(() => renderer?.unmount());
+    renderer = undefined;
+    listState.fetchNextPage.mockClear();
+    listState.isFetchNextPageError = true;
+    root = await mount();
+    list = root.findByType('FlashList' as ElementType);
+    act(() => {
+      (list.props.onEndReached as () => void)();
+    });
+    expect(listState.fetchNextPage).not.toHaveBeenCalled();
+  });
+
+  it('offers a retry footer after the next page fails', async () => {
+    listState.hasNextPage = true;
+    listState.isFetchNextPageError = true;
+    const root = await mount();
+    expect(root.findAll(node => Object.is(node.type, 'FlashList' as ElementType))).toHaveLength(1);
+    const retry = root.findAll(
+      node =>
+        Object.is(node.type, 'Button' as ElementType) &&
+        node.findAll(
+          child =>
+            Object.is(child.type, TEXT) &&
+            child.props.children === i18n.t('common.retryLoadingMore')
+        ).length > 0
+    );
+    expect(retry).toHaveLength(1);
+    const retryButton = retry[0];
+    if (!retryButton) {
+      throw new Error('expected a retry button');
+    }
+    act(() => {
+      (retryButton.props.onPress as () => void)();
+    });
+    expect(listState.fetchNextPage).toHaveBeenCalledTimes(1);
   });
 });

@@ -109,7 +109,7 @@ export function TriggerCreateScreen({ organizationId }: TriggerCreateScreenProps
     }
     try {
       const created = await create.mutateAsync(input);
-      void queryClient.invalidateQueries(trpc.webhookTriggers.list.pathFilter());
+      void queryClient.invalidateQueries(trpc.webhookTriggers.listPage.pathFilter());
       if (!attempt.succeed()) {
         return;
       }

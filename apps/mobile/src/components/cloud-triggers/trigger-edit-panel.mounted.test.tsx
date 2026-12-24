@@ -56,7 +56,7 @@ vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     webhookTriggers: {
       update: { mutationOptions: () => ({ mutationFn: () => Promise.resolve(undefined) }) },
-      list: { pathFilter: () => ({ queryKey: ['webhookTriggers', 'list'] }) },
+      listPage: { pathFilter: () => ({ queryKey: ['webhookTriggers', 'listPage'] }) },
       get: { queryKey: () => ['webhookTriggers', 'get'] },
     },
   }),

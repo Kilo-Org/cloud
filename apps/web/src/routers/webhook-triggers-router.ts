@@ -36,7 +36,7 @@ import {
   type EnvironmentResponse,
 } from '@kilocode/cloud-agent-profile';
 import { TRPCError } from '@trpc/server';
-import { and, desc, eq, isNotNull, isNull } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, isNotNull, isNull, or } from 'drizzle-orm';
 import pLimit from 'p-limit';
 import * as z from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -596,6 +596,140 @@ async function readOrganizationExecutionUserIds(
   return new Map(entries);
 }
 
+type TriggerListInput = {
+  organizationId?: string;
+  targetType?: z.infer<typeof webhookTriggerTargetSchema>;
+  activationMode?: 'webhook' | 'scheduled';
+  withEditability?: boolean;
+};
+
+type ParsedTriggerListCursor = { createdAt: string; id: string };
+
+const TRIGGER_LIST_CURSOR_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// `Date.parse` accepts strings such as "1" as timestamps, so the input must also
+// match the ISO-8601 / PostgreSQL timestamp forms the cursor emits.
+const TRIGGER_LIST_CURSOR_TIMESTAMP =
+  /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}(?::?\d{2})?)?$/;
+
+function parseTriggerListCursor(cursor: string): ParsedTriggerListCursor {
+  const separator = cursor.indexOf('|');
+  const createdAt = separator === -1 ? '' : cursor.slice(0, separator);
+  const id = separator === -1 ? '' : cursor.slice(separator + 1);
+  if (
+    !createdAt ||
+    !TRIGGER_LIST_CURSOR_UUID.test(id) ||
+    !TRIGGER_LIST_CURSOR_TIMESTAMP.test(createdAt) ||
+    !Number.isFinite(Date.parse(createdAt))
+  ) {
+    throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid trigger list cursor' });
+  }
+  return { createdAt, id };
+}
+
+async function readTriggerListRows(
+  userId: string,
+  input: TriggerListInput,
+  options?: { limit?: number; cursor?: ParsedTriggerListCursor }
+) {
+  const ownerFilter = input.organizationId
+    ? eq(cloud_agent_webhook_triggers.organization_id, input.organizationId)
+    : and(
+        eq(cloud_agent_webhook_triggers.user_id, userId),
+        isNull(cloud_agent_webhook_triggers.organization_id)
+      );
+  const filters = [ownerFilter];
+  if (input.targetType) {
+    filters.push(eq(cloud_agent_webhook_triggers.target_type, input.targetType));
+  }
+  if (input.activationMode) {
+    filters.push(eq(cloud_agent_webhook_triggers.activation_mode, input.activationMode));
+  }
+  const cursor = options?.cursor;
+  if (cursor) {
+    const cursorFilter = or(
+      gt(cloud_agent_webhook_triggers.created_at, cursor.createdAt),
+      and(
+        eq(cloud_agent_webhook_triggers.created_at, cursor.createdAt),
+        gt(cloud_agent_webhook_triggers.id, cursor.id)
+      )
+    );
+    if (cursorFilter) {
+      filters.push(cursorFilter);
+    }
+  }
+
+  const query = db
+    .select({
+      id: cloud_agent_webhook_triggers.id,
+      triggerId: cloud_agent_webhook_triggers.trigger_id,
+      targetType: cloud_agent_webhook_triggers.target_type,
+      githubRepo: cloud_agent_webhook_triggers.github_repo,
+      kiloclawInstanceId: cloud_agent_webhook_triggers.kiloclaw_instance_id,
+      isActive: cloud_agent_webhook_triggers.is_active,
+      activationMode: cloud_agent_webhook_triggers.activation_mode,
+      cronExpression: cloud_agent_webhook_triggers.cron_expression,
+      cronTimezone: cloud_agent_webhook_triggers.cron_timezone,
+      createdAt: cloud_agent_webhook_triggers.created_at,
+      updatedAt: cloud_agent_webhook_triggers.updated_at,
+    })
+    .from(cloud_agent_webhook_triggers)
+    .where(and(...filters))
+    .orderBy(asc(cloud_agent_webhook_triggers.created_at), asc(cloud_agent_webhook_triggers.id));
+  const triggers = options?.limit === undefined ? await query : await query.limit(options.limit);
+  return triggers.map(trigger => ({
+    ...trigger,
+    inboundUrl: buildInboundUrl(
+      input.organizationId ? undefined : userId,
+      input.organizationId,
+      trigger.triggerId
+    ),
+  }));
+}
+
+type TriggerListUrlRow = Awaited<ReturnType<typeof readTriggerListRows>>[number];
+
+async function projectTriggerListRows(params: {
+  rows: TriggerListUrlRow[];
+  userId: string;
+  actorRole: OrganizationRole | undefined;
+  organizationId: string | undefined;
+  withEditability: boolean | undefined;
+}) {
+  const { rows, userId, actorRole, organizationId, withEditability } = params;
+  // One row shape for every branch: a caller's type must not depend on the
+  // scope or the flag, or a cache write of one list cannot accept another.
+  type ProjectedTriggerListRow = TriggerListUrlRow & {
+    canEdit: boolean | null;
+    canEditReason: WebhookTriggerEditRestriction | null;
+  };
+  const projectRow = (
+    row: TriggerListUrlRow,
+    canEdit: boolean | null,
+    canEditReason: WebhookTriggerEditRestriction | null
+  ): ProjectedTriggerListRow => ({ ...row, canEdit, canEditReason });
+
+  if (organizationId === undefined) {
+    return rows.map(row => projectRow(row, true, null));
+  }
+  if (withEditability !== true) {
+    return rows.map(row => projectRow(row, null, null));
+  }
+
+  // KiloClaw Chat triggers cannot carry a creator execution identity, so only
+  // the remaining rows need a worker lookup.
+  const lookupTriggerIds = rows
+    .filter(row => row.targetType !== 'kiloclaw_chat')
+    .map(row => row.triggerId);
+  const executionUserIds = await readOrganizationExecutionUserIds(organizationId, lookupTriggerIds);
+
+  return rows.map(row => {
+    const executionUserId =
+      row.targetType === 'kiloclaw_chat' ? null : (executionUserIds.get(row.triggerId) ?? null);
+    const editability = triggerEditability(actorRole, executionUserId, userId);
+    return projectRow(row, editability.canEdit, editability.canEditReason);
+  });
+}
+
 async function getOrganizationTriggerExecutionUserId(
   organizationId: string,
   triggerId: string,
@@ -956,85 +1090,60 @@ export const webhookTriggersRouter = createTRPCRouter({
         actorRole = await resolveTriggerViewerRole(ctx, input.organizationId);
       }
 
-      const ownerFilter = input.organizationId
-        ? eq(cloud_agent_webhook_triggers.organization_id, input.organizationId)
-        : and(
-            eq(cloud_agent_webhook_triggers.user_id, userId),
-            isNull(cloud_agent_webhook_triggers.organization_id)
-          );
-      const filters = [ownerFilter];
-      if (input.targetType) {
-        filters.push(eq(cloud_agent_webhook_triggers.target_type, input.targetType));
-      }
-      if (input.activationMode)
-        filters.push(eq(cloud_agent_webhook_triggers.activation_mode, input.activationMode));
-      const whereClause = and(...filters);
-
-      const triggers = await db
-        .select({
-          id: cloud_agent_webhook_triggers.id,
-          triggerId: cloud_agent_webhook_triggers.trigger_id,
-          targetType: cloud_agent_webhook_triggers.target_type,
-          githubRepo: cloud_agent_webhook_triggers.github_repo,
-          kiloclawInstanceId: cloud_agent_webhook_triggers.kiloclaw_instance_id,
-          isActive: cloud_agent_webhook_triggers.is_active,
-          activationMode: cloud_agent_webhook_triggers.activation_mode,
-          cronExpression: cloud_agent_webhook_triggers.cron_expression,
-          cronTimezone: cloud_agent_webhook_triggers.cron_timezone,
-          createdAt: cloud_agent_webhook_triggers.created_at,
-          updatedAt: cloud_agent_webhook_triggers.updated_at,
-        })
-        .from(cloud_agent_webhook_triggers)
-        .where(whereClause)
-        .orderBy(cloud_agent_webhook_triggers.created_at);
-
-      const rows = triggers.map(trigger => ({
-        ...trigger,
-        inboundUrl: buildInboundUrl(
-          input.organizationId ? undefined : userId,
-          input.organizationId,
-          trigger.triggerId
-        ),
-      }));
-
-      // One row shape for every branch: a caller's type must not depend on the
-      // scope or the flag, or a cache write of one list cannot accept another.
-      type ProjectedTriggerListRow = (typeof rows)[number] & {
-        canEdit: boolean | null;
-        canEditReason: WebhookTriggerEditRestriction | null;
-      };
-      const projectRow = (
-        row: (typeof rows)[number],
-        canEdit: boolean | null,
-        canEditReason: WebhookTriggerEditRestriction | null
-      ): ProjectedTriggerListRow => ({ ...row, canEdit, canEditReason });
-
-      const organizationId = input.organizationId;
-      const readsEditability = organizationId !== undefined && input.withEditability === true;
-
-      if (organizationId === undefined) {
-        return rows.map(row => projectRow(row, true, null));
-      }
-      if (!readsEditability) {
-        return rows.map(row => projectRow(row, null, null));
-      }
-
-      // KiloClaw Chat triggers cannot carry a creator execution identity, so
-      // only the remaining rows need a worker lookup.
-      const lookupTriggerIds = rows
-        .filter(row => row.targetType !== 'kiloclaw_chat')
-        .map(row => row.triggerId);
-      const executionUserIds = await readOrganizationExecutionUserIds(
-        organizationId,
-        lookupTriggerIds
-      );
-
-      return rows.map(row => {
-        const executionUserId =
-          row.targetType === 'kiloclaw_chat' ? null : (executionUserIds.get(row.triggerId) ?? null);
-        const editability = triggerEditability(actorRole, executionUserId, userId);
-        return projectRow(row, editability.canEdit, editability.canEditReason);
+      const rows = await readTriggerListRows(userId, input);
+      return projectTriggerListRows({
+        rows,
+        userId,
+        actorRole,
+        organizationId: input.organizationId,
+        withEditability: input.withEditability,
       });
+    }),
+
+  /**
+   * List one bounded page of triggers with a deterministic `(created_at, id)`
+   * keyset cursor. The mobile list reads this instead of `list` so the database
+   * scan, response rows, and editability lookup stay proportional to one page.
+   */
+  listPage: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.webhooksRead })
+    .input(
+      z.object({
+        organizationId: z.string().uuid().optional(),
+        targetType: webhookTriggerTargetSchema.optional(),
+        activationMode: z.enum(['webhook', 'scheduled']).optional(),
+        withEditability: z.boolean().optional(),
+        limit: z.number().int().min(1).max(100).default(25),
+        cursor: z.string().optional(),
+      })
+    )
+    .query(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
+      const userId = ctx.user.id;
+
+      let actorRole: OrganizationRole | undefined;
+      if (input.organizationId) {
+        actorRole = await resolveTriggerViewerRole(ctx, input.organizationId);
+      }
+
+      const cursor = input.cursor === undefined ? undefined : parseTriggerListCursor(input.cursor);
+      const fetched = await readTriggerListRows(userId, input, {
+        limit: input.limit + 1,
+        cursor,
+      });
+      const hasMore = fetched.length > input.limit;
+      const rows = hasMore ? fetched.slice(0, input.limit) : fetched;
+      const lastRow = rows.at(-1);
+      const nextCursor = hasMore && lastRow ? `${lastRow.createdAt}|${lastRow.id}` : null;
+      const projected = await projectTriggerListRows({
+        rows,
+        userId,
+        actorRole,
+        organizationId: input.organizationId,
+        withEditability: input.withEditability,
+      });
+
+      return { rows: projected, nextCursor };
     }),
 
   /**

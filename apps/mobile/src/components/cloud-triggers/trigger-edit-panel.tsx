@@ -63,7 +63,7 @@ export function TriggerEditPanel({
   const save = useMutation(
     trpc.webhookTriggers.update.mutationOptions({
       onSuccess: () => {
-        void queryClient.invalidateQueries(trpc.webhookTriggers.list.pathFilter());
+        void queryClient.invalidateQueries(trpc.webhookTriggers.listPage.pathFilter());
       },
     })
   );

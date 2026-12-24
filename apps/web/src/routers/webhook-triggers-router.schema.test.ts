@@ -3068,6 +3068,79 @@ describe('webhook trigger list editability', () => {
     expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null });
     expect(rows[1]).toMatchObject({ canEdit: false, canEditReason: 'creator_run' });
   });
+
+  it('pages a bounded list and scopes editability lookups to the returned page', async () => {
+    const pageRows = [
+      { ...listRow, id: '00000000-0000-4000-8000-000000000010', triggerId: 'trigger-a' },
+      {
+        ...listRow,
+        id: '00000000-0000-4000-8000-000000000011',
+        triggerId: 'trigger-b',
+        targetType: 'kiloclaw_chat',
+        createdAt: '2026-01-02T00:00:00.000Z',
+      },
+    ];
+    mockSelectWhere.mockResolvedValue([
+      ...pageRows,
+      {
+        ...listRow,
+        id: '00000000-0000-4000-8000-000000000012',
+        triggerId: 'trigger-c',
+        createdAt: '2026-01-03T00:00:00.000Z',
+      },
+    ]);
+
+    const page = await createCaller({ user }).listPage({
+      organizationId,
+      limit: 2,
+      withEditability: true,
+    });
+
+    expect(page.rows).toHaveLength(2);
+    expect(page.rows.map(row => row.triggerId)).toEqual(['trigger-a', 'trigger-b']);
+    expect(page.nextCursor).toBe(`2026-01-02T00:00:00.000Z|00000000-0000-4000-8000-000000000011`);
+    expect(mockGetOrgWorkerTriggerExecutionUserIds).toHaveBeenCalledTimes(1);
+    expect(mockGetOrgWorkerTriggerExecutionUserIds).toHaveBeenCalledWith(organizationId, [
+      'trigger-a',
+    ]);
+  });
+
+  it('returns no next cursor when the page has no remaining rows', async () => {
+    mockSelectWhere.mockResolvedValue([listRow]);
+
+    const page = await createCaller({ user }).listPage({
+      organizationId,
+      limit: 2,
+      withEditability: true,
+    });
+
+    expect(page.rows).toEqual([expect.objectContaining({ triggerId: 'trigger-id' })]);
+    expect(page.nextCursor).toBeNull();
+  });
+
+  it('rejects a malformed keyset cursor as a bad request', async () => {
+    for (const cursor of [
+      'not-a-composite-cursor',
+      '1|00000000-0000-4000-8000-000000000011',
+      'foo 1|00000000-0000-4000-8000-000000000011',
+    ]) {
+      await expect(createCaller({ user }).listPage({ cursor })).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+      });
+    }
+    expect(mockSelectWhere).not.toHaveBeenCalled();
+  });
+
+  it('accepts the composite cursor emitted by the previous page', async () => {
+    mockSelectWhere.mockResolvedValue([listRow]);
+
+    await expect(
+      createCaller({ user }).listPage({
+        limit: 2,
+        cursor: `${listRow.createdAt}|${listRow.id}`,
+      })
+    ).resolves.toMatchObject({ rows: [expect.objectContaining({ triggerId: 'trigger-id' })] });
+  });
 });
 
 describe('webhookTriggersRouter signed organization scope', () => {
@@ -3089,6 +3162,7 @@ describe('webhookTriggersRouter signed organization scope', () => {
     { name: 'listChatTargets', input: {}, organizationInput: { organizationId } },
     { name: 'capabilities', input: {}, organizationInput: { organizationId } },
     { name: 'list', input: {}, organizationInput: { organizationId } },
+    { name: 'listPage', input: {}, organizationInput: { organizationId } },
     {
       name: 'get',
       input: { triggerId: 'trigger-id' },

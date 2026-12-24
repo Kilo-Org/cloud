@@ -7,7 +7,13 @@
  * the detail screen never disagree about what a trigger is.
  */
 
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  type InfiniteData,
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { toast } from 'sonner-native';
 
 import { i18n } from '@/i18n';
@@ -25,6 +31,9 @@ function triggerScope(organizationId: string | undefined): { organizationId?: st
   return organizationId === undefined ? {} : { organizationId };
 }
 
+/** Rows requested per page; matches the server's default page bound. */
+const TRIGGER_LIST_PAGE_SIZE = 25;
+
 /**
  * The list input. Every screen here manages the Cloud Agent target only, so a
  * legacy KiloClaw trigger is never listed as a row this form cannot save. The
@@ -36,13 +45,24 @@ function triggerListInput(organizationId: string | undefined) {
     ...triggerScope(organizationId),
     targetType: 'cloud_agent' as const,
     withEditability: true,
+    limit: TRIGGER_LIST_PAGE_SIZE,
   };
 }
 
+type TriggerListPage = {
+  rows: CloudTriggerListRow[];
+  nextCursor: string | null;
+};
+
+type TriggerListInfiniteData = InfiniteData<TriggerListPage, string | null>;
+
 export function useCloudTriggers(organizationId: string | undefined, enabled: boolean) {
   const trpc = useTRPC();
-  return useQuery(
-    trpc.webhookTriggers.list.queryOptions(triggerListInput(organizationId), { enabled })
+  return useInfiniteQuery(
+    trpc.webhookTriggers.listPage.infiniteQueryOptions(triggerListInput(organizationId), {
+      enabled,
+      getNextPageParam: page => page.nextCursor ?? undefined,
+    })
   );
 }
 
@@ -89,12 +109,12 @@ export function useTriggerMutations(triggerId: string | null, organizationId: st
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const scope = triggerScope(organizationId);
-  const listKey = trpc.webhookTriggers.list.queryKey(triggerListInput(organizationId));
+  const listKey = trpc.webhookTriggers.listPage.infiniteQueryKey(triggerListInput(organizationId));
   // One key per list, so a rollback knows whether a newer toggle has landed since.
   const listGenerationKey = `webhook-triggers-list:${organizationId ?? 'personal'}`;
 
   const settleList = () => {
-    void queryClient.invalidateQueries(trpc.webhookTriggers.list.pathFilter());
+    void queryClient.invalidateQueries(trpc.webhookTriggers.listPage.pathFilter());
   };
 
   const setActive = useMutation(
@@ -102,13 +122,21 @@ export function useTriggerMutations(triggerId: string | null, organizationId: st
       onMutate: async input => {
         await queryClient.cancelQueries({ queryKey: listKey });
         const generation = nextMutationGeneration(listGenerationKey);
-        const previous = queryClient.getQueryData<CloudTriggerListRow[]>(listKey);
-        queryClient.setQueryData<CloudTriggerListRow[]>(listKey, rows =>
-          rows?.map(row =>
-            row.triggerId === input.triggerId
-              ? { ...row, isActive: input.isActive ?? row.isActive }
-              : row
-          )
+        const previous = queryClient.getQueryData<TriggerListInfiniteData>(listKey);
+        queryClient.setQueryData<TriggerListInfiniteData>(listKey, data =>
+          data
+            ? {
+                ...data,
+                pages: data.pages.map(page => ({
+                  ...page,
+                  rows: page.rows.map(row =>
+                    row.triggerId === input.triggerId
+                      ? { ...row, isActive: input.isActive ?? row.isActive }
+                      : row
+                  ),
+                })),
+              }
+            : data
         );
         return { generation, previous };
       },

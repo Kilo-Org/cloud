@@ -129,11 +129,14 @@ it('does not publish a setting outcome as a locked unlock failure', async () => 
   await transition('background');
   const auth = Promise.withResolvers<unknown>();
   native.authenticateAsync.mockReturnValueOnce(auth.promise);
-  await transition('active', BACKGROUND_LOCK_MS);
+  // Register the waiter while backgrounded past the deadline so it observes
+  // the foreground lock transition itself, rather than the settled snapshot
+  // after the unlock attempt starts.
+  vi.spyOn(Date, 'now').mockReturnValue(Date.now() + BACKGROUND_LOCK_MS);
+  const pending = waitForAppUnlock();
+  await transition('active');
   expect(state().status).toBe('locked');
   expect(getAppLockSnapshot()).toEqual({ status: 'locked', unlockOutcome: null });
-
-  const pending = waitForAppUnlock();
   expect(await Promise.race([pending, Promise.resolve('pending')])).toBe('pending');
   await finish(auth, SUCCESS);
   expect(await pending).toBe(true);

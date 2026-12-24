@@ -86,6 +86,24 @@ async function softDeleteOrganization(organizationId: string): Promise<void> {
   `);
 }
 
+async function insertServiceAccount(
+  organizationId: string,
+  kiloUserId: string,
+  options: { status?: 'active' | 'suspended'; deleted?: boolean } = {}
+): Promise<void> {
+  await client.db.execute(sql`
+    INSERT INTO organization_service_accounts (
+      organization_id, kilo_user_id, name, status, deleted_at
+    ) VALUES (
+      ${organizationId},
+      ${kiloUserId},
+      'Org Membership Test Account',
+      ${options.status ?? 'active'},
+      ${options.deleted ? sql`now()` : null}
+    )
+  `);
+}
+
 /**
  * Reads the role and checks that the boolean helper reports the same answer, so
  * both entry points apply one rule.
@@ -172,5 +190,42 @@ describe('findEffectiveOrganizationMemberRole', () => {
     const organizationId = await insertOrganization();
 
     await expectEffectiveRole({ kiloUserId, organizationId }, null);
+  });
+
+  it('returns the role for an active, non-deleted service account', async () => {
+    const kiloUserId = await insertUser();
+    const organizationId = await insertOrganization();
+    await insertMembership(organizationId, kiloUserId, 'member');
+    await insertServiceAccount(organizationId, kiloUserId);
+
+    await expectEffectiveRole({ kiloUserId, organizationId }, 'member');
+  });
+
+  it('returns null for a suspended service account with a membership row', async () => {
+    const kiloUserId = await insertUser();
+    const organizationId = await insertOrganization();
+    await insertMembership(organizationId, kiloUserId, 'member');
+    await insertServiceAccount(organizationId, kiloUserId, { status: 'suspended' });
+
+    await expectEffectiveRole({ kiloUserId, organizationId }, null);
+  });
+
+  it('returns null for a soft-deleted service account with a membership row', async () => {
+    const kiloUserId = await insertUser();
+    const organizationId = await insertOrganization();
+    await insertMembership(organizationId, kiloUserId, 'owner');
+    await insertServiceAccount(organizationId, kiloUserId, { deleted: true });
+
+    await expectEffectiveRole({ kiloUserId, organizationId }, null);
+  });
+
+  it('returns null for a suspended parent service account inheriting access', async () => {
+    const kiloUserId = await insertUser();
+    const parentOrganizationId = await insertOrganization();
+    const childOrganizationId = await insertOrganization(parentOrganizationId);
+    await insertMembership(parentOrganizationId, kiloUserId, 'owner');
+    await insertServiceAccount(parentOrganizationId, kiloUserId, { status: 'suspended' });
+
+    await expectEffectiveRole({ kiloUserId, organizationId: childOrganizationId }, null);
   });
 });

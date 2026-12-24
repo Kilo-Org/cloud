@@ -1,9 +1,22 @@
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
   findEffectiveOrganizationMemberRole,
   hasOrganizationAccess,
 } from './organization-membership.js';
+
+function renderSql(fragment: unknown) {
+  return new PgDialect().sqlToQuery(fragment as SQL).sql;
+}
+
+function expectInactiveServiceAccountPredicate(sqlText: string) {
+  expect(sqlText).toContain('NOT EXISTS');
+  expect(sqlText).toContain('"organization_service_accounts" AS "inactive_service_account"');
+  expect(sqlText).toContain(`"inactive_service_account"."status" <> 'active'`);
+  expect(sqlText).toContain('"inactive_service_account"."deleted_at" is not null');
+}
 
 type MembershipFixture = { kind: 'member' } | { kind: 'non-member' } | { kind: 'soft-deleted' };
 
@@ -16,8 +29,8 @@ function createMembershipDb(fixture: MembershipFixture) {
         [];
 
   const limit = vi.fn(async () => rows);
-  const where = vi.fn(() => ({ limit }));
-  const innerJoin = vi.fn(() => ({ where }));
+  const where = vi.fn((_condition?: unknown) => ({ limit }));
+  const innerJoin = vi.fn((_table?: unknown, _condition?: unknown) => ({ where }));
   const from = vi.fn(() => ({ innerJoin }));
   const select = vi.fn(() => ({ from }));
 
@@ -44,6 +57,30 @@ describe('findEffectiveOrganizationMemberRole', () => {
     expect(db.leftJoin).toHaveBeenCalledTimes(3);
     expect(db.limit).toHaveBeenCalledWith(1);
   });
+
+  it('excludes suspended and deleted service accounts from direct and inherited joins', async () => {
+    const limit = vi.fn(async () => []);
+    const where = vi.fn((_condition?: unknown) => ({ limit }));
+    const leftJoin = vi.fn(
+      (_table?: unknown, _condition?: unknown): { leftJoin: unknown; where: unknown } => ({
+        leftJoin,
+        where,
+      })
+    );
+    const from = vi.fn(() => ({ leftJoin }));
+    const select = vi.fn(() => ({ from }));
+    const db = { select, from, leftJoin, where, limit };
+
+    await findEffectiveOrganizationMemberRole(db as never, {
+      kiloUserId: 'usr_1',
+      organizationId: 'org_1',
+    });
+
+    const directJoin = db.leftJoin.mock.calls[0]?.[1];
+    const inheritedJoin = db.leftJoin.mock.calls[2]?.[1];
+    expectInactiveServiceAccountPredicate(renderSql(directJoin));
+    expectInactiveServiceAccountPredicate(renderSql(inheritedJoin));
+  });
 });
 
 describe('hasOrganizationAccess', () => {
@@ -59,6 +96,7 @@ describe('hasOrganizationAccess', () => {
     expect(db.innerJoin).toHaveBeenCalledOnce();
     expect(db.where).toHaveBeenCalledOnce();
     expect(db.limit).toHaveBeenCalledWith(1);
+    expectInactiveServiceAccountPredicate(renderSql(db.where.mock.calls[0]?.[0]));
   });
 
   it('returns false when the user has no membership row', async () => {
@@ -80,5 +118,16 @@ describe('hasOrganizationAccess', () => {
         organizationId: 'org_deleted',
       })
     ).resolves.toBe(false);
+  });
+
+  it('excludes suspended and soft-deleted service accounts in the lookup predicate', async () => {
+    const db = createMembershipDb({ kind: 'member' });
+
+    await hasOrganizationAccess(db as never, {
+      kiloUserId: 'usr_1',
+      organizationId: 'org_1',
+    });
+
+    expectInactiveServiceAccountPredicate(renderSql(db.where.mock.calls[0]?.[0]));
   });
 });

@@ -9,7 +9,6 @@ import { isNull } from 'drizzle-orm';
 import type { WorkerDb } from '@kilocode/db/client';
 import type { SessionSummary } from '@kilocode/worker-utils/session-sync-internal-contract';
 import {
-  CLI_SESSION_VERSION_BY_RUNTIME_HARNESS,
   isDefaultSessionTitle,
   sessionIdSchema,
   type LatestRunFailureKind,
@@ -322,6 +321,7 @@ export async function readHostedSessionRow(
     .select({
       totalCostMicrodollars: cli_sessions_v2.total_cost_microdollars,
       title: cli_sessions_v2.title,
+      version: cli_sessions_v2.version,
     })
     .from(cli_sessions_v2)
     .where(
@@ -346,7 +346,9 @@ export async function readHostedSessionRow(
     row: {
       session_id: summary.sessionID,
       kilo_user_id: userId,
-      version: CLI_SESSION_VERSION_BY_RUNTIME_HARNESS.kilo2,
+      // The summary does not carry the runtime harness: keep the recorded row's version, or
+      // leave it unknown (`0`) so callers check the actual transcript source.
+      version: legacy?.version ?? 0,
       title: resolvedTitle,
       public_id: shared?.publicId ?? null,
       parent_session_id: null,

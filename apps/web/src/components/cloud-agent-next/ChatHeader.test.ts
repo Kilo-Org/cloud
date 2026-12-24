@@ -26,6 +26,14 @@ jest.mock('@/lib/trpc/utils', () => ({
     cliSessionsV2: {
       get: { queryOptions: () => ({ queryKey: ['cli-session'] }) },
     },
+    cloudAgentNext: {
+      getSessionMessagesPage: { queryOptions: () => ({ queryKey: ['session-messages'] }) },
+    },
+    organizations: {
+      cloudAgentNext: {
+        getSessionMessagesPage: { queryOptions: () => ({ queryKey: ['session-messages'] }) },
+      },
+    },
     computeBilling: {
       sessionCharges: { queryOptions: () => ({ queryKey: ['compute-session-charges'] }) },
       rates: { queryOptions: () => ({ queryKey: ['compute-rates'] }) },

@@ -306,6 +306,55 @@ describe('hosted list and search tenant scope', () => {
     });
   });
 
+  it('keeps the recorded v1 harness version in the hosted detail read', async () => {
+    await db
+      .update(cli_sessions_v2)
+      .set({ version: 1 })
+      .where(eq(cli_sessions_v2.session_id, ORG_SESSION));
+    mockLookupSummary.mockImplementation(
+      async (scope: { userId: string }, identity: { sessionId?: string }) =>
+        identity.sessionId === ORG_SESSION && scope.userId === user.id
+          ? {
+              ok: true,
+              value: summary(
+                ORG_SESSION,
+                ORG_CLOUD,
+                { type: 'organization', id: organization.id },
+                'Session Sync org title'
+              ),
+            }
+          : { ok: true, value: null }
+    );
+    const caller = await createCallerForUser(user.id);
+
+    await expect(caller.cliSessionsV2.get({ session_id: ORG_SESSION })).resolves.toMatchObject({
+      version: 1,
+    });
+  });
+
+  it('leaves the version unknown when a hosted session has no legacy row', async () => {
+    await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, ORG_SESSION));
+    mockLookupSummary.mockImplementation(
+      async (scope: { userId: string }, identity: { sessionId?: string }) =>
+        identity.sessionId === ORG_SESSION && scope.userId === user.id
+          ? {
+              ok: true,
+              value: summary(
+                ORG_SESSION,
+                ORG_CLOUD,
+                { type: 'organization', id: organization.id },
+                'Session Sync org title'
+              ),
+            }
+          : { ok: true, value: null }
+    );
+    const caller = await createCallerForUser(user.id);
+
+    await expect(caller.cliSessionsV2.get({ session_id: ORG_SESSION })).resolves.toMatchObject({
+      version: 0,
+    });
+  });
+
   it('pages a merged list across both sources without a legacy row for the hosted chats', async () => {
     const localA = 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa';
     const localB = 'ses_bbbbbbbbbbbbbbbbbbbbbbbbbb';

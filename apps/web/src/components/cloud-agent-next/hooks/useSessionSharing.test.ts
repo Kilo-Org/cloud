@@ -2,32 +2,39 @@ import { describe, expect, it } from '@jest/globals';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
-const mockQueryOptionsCalls: unknown[] = [];
+const mockMetadataInputs: unknown[] = [];
+const mockHistoryInputs: unknown[] = [];
 const mockQueries: Array<{ queryKey: unknown[]; retry?: number }> = [];
-let mockQueryResult: { data?: { version?: number }; isError: boolean } = { isError: false };
+let mockSessionResult: { data?: { version?: number }; isError: boolean } = { isError: false };
+let mockHistoryResult: {
+  data?: { source?: { version: 'v1' | 'v2' } } | null;
+  isError: boolean;
+} = { isError: false };
 
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
     cliSessionsV2: {
       get: {
         queryOptions: (input: unknown) => {
-          mockQueryOptionsCalls.push(input);
+          mockMetadataInputs.push(input);
           return { queryKey: ['cliSessionsV2.get', input] };
         },
       },
     },
     cloudAgentNext: {
       getSessionMessagesPage: {
-        queryOptions: () => {
-          throw new Error('session history must not be queried');
+        queryOptions: (input: unknown) => {
+          mockHistoryInputs.push(input);
+          return { queryKey: ['cloudAgentNext.getSessionMessagesPage', input] };
         },
       },
     },
     organizations: {
       cloudAgentNext: {
         getSessionMessagesPage: {
-          queryOptions: () => {
-            throw new Error('organization session history must not be queried');
+          queryOptions: (input: unknown) => {
+            mockHistoryInputs.push(input);
+            return { queryKey: ['organizations.cloudAgentNext.getSessionMessagesPage', input] };
           },
         },
       },
@@ -39,7 +46,7 @@ jest.mock('@tanstack/react-query', () => ({
   skipToken: { skipToken: true },
   useQuery: (options: { queryKey: unknown[]; retry?: number }) => {
     mockQueries.push(options);
-    return mockQueryResult;
+    return options.queryKey[0] === 'cliSessionsV2.get' ? mockSessionResult : mockHistoryResult;
   },
 }));
 
@@ -57,10 +64,54 @@ describe('useSessionSharing', () => {
   it.each([
     { label: 'personal', organizationId: undefined },
     { label: 'organization', organizationId: 'org_synthetic' },
-  ])('checks $label workspace sharing via cliSessionsV2.get metadata', ({ organizationId }) => {
-    mockQueryOptionsCalls.length = 0;
+  ])(
+    'checks $label workspace sharing via cliSessionsV2.get metadata without history',
+    ({ organizationId }) => {
+      mockMetadataInputs.length = 0;
+      mockHistoryInputs.length = 0;
+      mockQueries.length = 0;
+      mockSessionResult = { data: { version: 1 }, isError: false };
+      mockHistoryResult = { isError: false };
+
+      expect(
+        renderSharing({
+          kiloSessionId: 'ses_synthetic',
+          cloudAgentSessionId: 'workspace_synthetic',
+          organizationId,
+          enabled: true,
+        })
+      ).toBe('enabled');
+      expect(mockMetadataInputs).toEqual([{ session_id: 'ses_synthetic' }]);
+      expect(mockHistoryInputs).toEqual([skipToken]);
+      expect(mockQueries[0]).toEqual({
+        queryKey: ['cliSessionsV2.get', { session_id: 'ses_synthetic' }],
+        retry: 1,
+      });
+    }
+  );
+
+  it('disables sharing for v2 sessions even when a refetch errors', () => {
+    mockSessionResult = { data: { version: 2 }, isError: true };
+    mockHistoryResult = { isError: false };
+
+    expect(
+      renderSharing({
+        kiloSessionId: 'ses_synthetic',
+        cloudAgentSessionId: 'workspace_synthetic',
+        enabled: true,
+      })
+    ).toBe('Sharing is not available for Kilo v2 sessions.');
+  });
+
+  it.each([
+    { label: 'personal', organizationId: undefined },
+    { label: 'organization', organizationId: 'org_synthetic' },
+  ])('falls back to history when $label session version is unknown', ({ organizationId }) => {
+    mockMetadataInputs.length = 0;
+    mockHistoryInputs.length = 0;
     mockQueries.length = 0;
-    mockQueryResult = { data: { version: 1 }, isError: false };
+    mockSessionResult = { data: { version: 0 }, isError: false };
+    mockHistoryResult = { data: { source: { version: 'v1' } }, isError: false };
 
     expect(
       renderSharing({
@@ -70,15 +121,20 @@ describe('useSessionSharing', () => {
         enabled: true,
       })
     ).toBe('enabled');
-    expect(mockQueryOptionsCalls).toEqual([{ session_id: 'ses_synthetic' }]);
-    expect(mockQueries[0]).toEqual({
-      queryKey: ['cliSessionsV2.get', { session_id: 'ses_synthetic' }],
-      retry: 1,
-    });
+    expect(mockHistoryInputs).toEqual([
+      {
+        sessionId: 'workspace_synthetic',
+        kiloSessionId: 'ses_synthetic',
+        limit: 1,
+        ...(organizationId === undefined ? {} : { organizationId }),
+      },
+    ]);
+    expect(mockQueries[1]?.retry).toBe(1);
   });
 
-  it('disables sharing for v2 sessions even when a refetch errors', () => {
-    mockQueryResult = { data: { version: 2 }, isError: true };
+  it('blocks an unconfirmed session whose fallback history is v2', () => {
+    mockSessionResult = { data: { version: 0 }, isError: false };
+    mockHistoryResult = { data: { source: { version: 'v2' } }, isError: false };
 
     expect(
       renderSharing({
@@ -87,6 +143,32 @@ describe('useSessionSharing', () => {
         enabled: true,
       })
     ).toBe('Sharing is not available for Kilo v2 sessions.');
+  });
+
+  it('enables an unconfirmed session whose fallback history has no registration', () => {
+    mockSessionResult = { data: { version: 0 }, isError: false };
+    mockHistoryResult = { data: null, isError: false };
+
+    expect(
+      renderSharing({
+        kiloSessionId: 'ses_synthetic',
+        cloudAgentSessionId: 'workspace_synthetic',
+        enabled: true,
+      })
+    ).toBe('enabled');
+  });
+
+  it('does not enable an unconfirmed session when the fallback history read fails', () => {
+    mockSessionResult = { data: { version: 0 }, isError: false };
+    mockHistoryResult = { isError: true };
+
+    expect(
+      renderSharing({
+        kiloSessionId: 'ses_synthetic',
+        cloudAgentSessionId: 'workspace_synthetic',
+        enabled: true,
+      })
+    ).toContain('could not be checked');
   });
 
   it.each([
@@ -115,16 +197,18 @@ describe('useSessionSharing', () => {
       cloudAgentSessionId: 'agent_synthetic',
     },
   ])('skips the query when $label', props => {
-    mockQueryOptionsCalls.length = 0;
+    mockMetadataInputs.length = 0;
+    mockHistoryInputs.length = 0;
     mockQueries.length = 0;
-    mockQueryResult = { isError: false };
+    mockSessionResult = { isError: false };
+    mockHistoryResult = { isError: false };
 
     renderSharing({
       kiloSessionId: props.kiloSessionId,
       cloudAgentSessionId: props.cloudAgentSessionId,
       enabled: props.enabled,
     });
-    expect(mockQueryOptionsCalls).toEqual([skipToken]);
-    expect(mockQueries[0]?.queryKey).toEqual(['cliSessionsV2.get', skipToken]);
+    expect(mockMetadataInputs).toEqual([skipToken]);
+    expect(mockHistoryInputs).toEqual([skipToken]);
   });
 });

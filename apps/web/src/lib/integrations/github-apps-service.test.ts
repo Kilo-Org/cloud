@@ -676,7 +676,13 @@ describe('listRepositories', () => {
 });
 
 describe('listBranches', () => {
-  const widgets = { id: 501, name: 'widgets', full_name: 'acme/widgets', private: true };
+  const widgets = {
+    id: 501,
+    name: 'widgets',
+    full_name: 'acme/widgets',
+    private: true,
+    created_at: '2026-01-01T00:00:00Z',
+  };
 
   beforeEach(() => {
     mockFetchGitHubBranches.mockReset();

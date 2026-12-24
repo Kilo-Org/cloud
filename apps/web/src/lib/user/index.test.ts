@@ -1161,7 +1161,7 @@ describe('User', () => {
         google_user_image_url: 'https://lh3.googleusercontent.com/a/before',
         hosted_domain: 'before.example.com',
       });
-      const originalUpdate = db.update.bind(db);
+      const originalUpdate = (Reflect.get(db, 'update') as typeof db.update).bind(db);
       const updateSpy = jest.spyOn(db, 'update');
       updateSpy.mockImplementationOnce(table => {
         const update = originalUpdate(table);

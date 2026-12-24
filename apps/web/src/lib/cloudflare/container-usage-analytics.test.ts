@@ -652,7 +652,7 @@ describe('queryContainerUsageAnalytics', () => {
 
   it('stops reading an oversized response at the byte limit', async () => {
     let pulled = 0;
-    const cancel = jest.fn();
+    const cancel = jest.fn<(reason?: unknown) => void>();
     const endless = new ReadableStream<Uint8Array>({
       pull(controller) {
         pulled += 1;

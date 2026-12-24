@@ -36,7 +36,10 @@ const mockFetchOpenPullRequests = jest.fn<Promise<OpenPullRequest[]>, unknown[]>
 const mockFetchOpenPullRequestByNumber = jest.fn<Promise<OpenPullRequest | null>, unknown[]>();
 const mockFindExistingReview = jest.fn<Promise<any>, unknown[]>();
 const mockFindActiveReviews = jest.fn<Promise<string[]>, unknown[]>();
-const mockListAttempts = jest.fn<Promise<Array<{ id: string }>>, unknown[]>();
+const mockListAttempts = jest.fn<
+  Promise<Array<{ id: string; cli_session_id?: string | null }>>,
+  unknown[]
+>();
 const mockRetryFailedCodeReview = jest.fn<Promise<RetryOutcome>, unknown[]>();
 const mockGetSessionUsageFromBilling = jest.fn<Promise<unknown>, unknown[]>();
 const mockGetBotUserId = jest.fn<Promise<string | null>, unknown[]>();

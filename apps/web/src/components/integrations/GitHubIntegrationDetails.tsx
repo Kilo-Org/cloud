@@ -630,7 +630,7 @@ function GitHubIntegrationDetailsContent({
     return (
       <div className="space-y-6">
         {loadingCard}
-        <GitHubIdentityCard />
+        <GitHubIdentityCard key="github-identity" />
       </div>
     );
   }
@@ -1006,7 +1006,7 @@ function GitHubIntegrationDetailsContent({
         // The identity link round trip completes on the full web app (its
         // callback requires a web session), so the shell does not offer it.
         appReturnPath ? null : (
-          <GitHubIdentityCard isInstalled={Boolean(isInstalled)} />
+          <GitHubIdentityCard key="github-identity" isInstalled={Boolean(isInstalled)} />
         )
       ) : (
         !appReturnPath && (

@@ -148,12 +148,27 @@ jest.mock('./DevAddGitHubInstallationCard', () => ({ DevAddGitHubInstallationCar
 jest.mock('./OrganizationGitHubInstallations', () => ({
   OrganizationGitHubInstallations: () => null,
 }));
-jest.mock('./GitHubIdentityCard', () => ({
-  GitHubIdentityCard: (props: { isInstalled?: boolean }) => {
-    mockIdentityCardProps.push(props);
-    return React.createElement('div', { 'data-github-identity-card': 'true' });
-  },
-}));
+jest.mock('./GitHubIdentityCard', () => {
+  const react = jest.requireActual<typeof React>('react');
+  return {
+    GitHubIdentityCard: (props: { isInstalled?: boolean }) => {
+      mockIdentityCardProps.push(props);
+      const [count, setCount] = react.useState(0);
+      return react.createElement(
+        'div',
+        { 'data-github-identity-card': 'true' },
+        react.createElement(
+          'button',
+          {
+            'data-github-identity-increment': 'true',
+            onClick: () => setCount(value => value + 1),
+          },
+          `identity-count:${count}`
+        )
+      );
+    },
+  };
+});
 jest.mock('@/components/shared/ModelCombobox', () => ({ ModelCombobox: () => null }));
 jest.mock('@/components/ui/button', () => ({
   Button: (props: Record<string, unknown> & { children?: React.ReactNode }) => {
@@ -432,6 +447,44 @@ describe('GitHubIntegrationDetails loading state', () => {
     const html = renderGated({ organizationId: 'organization-id' });
     expect(html).not.toContain('data-github-identity-card');
     expect(mockIdentityCardProps).toHaveLength(0);
+  });
+
+  test('preserves the mounted GitHubIdentityCard instance when loading finishes', () => {
+    const dom = installInteractiveDom();
+    try {
+      const root = createRoot(dom.container);
+      try {
+        mockInstallationData = undefined;
+        mockInstallationIsLoading = true;
+        act(() => {
+          root.render(React.createElement(GitHubIntegrationDetails, {}));
+        });
+        const increment = () => {
+          const button = dom.container.querySelector<HTMLButtonElement>(
+            '[data-github-identity-increment]'
+          );
+          if (!button) throw new Error('GitHubIdentityCard increment control missing');
+          act(() => {
+            button.click();
+          });
+        };
+        increment();
+        expect(dom.container.textContent).toContain('identity-count:1');
+
+        mockInstallationData = activeInstallation;
+        mockInstallationIsLoading = false;
+        act(() => {
+          root.render(React.createElement(GitHubIntegrationDetails, {}));
+        });
+        expect(dom.container.textContent).toContain('identity-count:1');
+        increment();
+        expect(dom.container.textContent).toContain('identity-count:2');
+      } finally {
+        act(() => root.unmount());
+      }
+    } finally {
+      dom.cleanup();
+    }
   });
 
   test('keeps GitHubIdentityCard unmounted on mismatch and fromApp outcome landings', () => {

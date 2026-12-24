@@ -45,9 +45,10 @@ interface PatternGroup {
 
 const QUANTIFIER = /^(?:[*+?]|\{(?<min>\d+)(?<range>,(?<max>\d*))?\})\??/u;
 const GROUP_START = /^\((?:\?(?:[:=!]|<[=!]|<[^>]*>|[a-z-]*:))?/u;
-const ATOM = /^(?:\\.|\[(?:[^\]\\]|\\.)*\]|.)/su;
+const ATOM = /^(?:\\u[\da-fA-F]{4}|\\x[\da-fA-F]{2}|\\c[a-zA-Z]|\\.|\[(?:[^\]\\]|\\.)*\]|.)/su;
 /** Only a unicode pattern has `\p{…}` and `\u{…}`; elsewhere they are a letter and its repeat. */
-const UNICODE_ATOM = /^(?:\\[pPu]\{[^}]*\}|\\.|\[(?:[^\]\\]|\\.)*\]|.)/su;
+const UNICODE_ATOM =
+  /^(?:\\[pPu]\{[^}]*\}|\\u[\da-fA-F]{4}|\\x[\da-fA-F]{2}|\\c[a-zA-Z]|\\.|\[(?:[^\]\\]|\\.)*\]|.)/su;
 const BACKREFERENCE = /^\\[1-9k]/u;
 
 const quantifierRange = (quantifier: RegExpExecArray): QuantifierRange => {

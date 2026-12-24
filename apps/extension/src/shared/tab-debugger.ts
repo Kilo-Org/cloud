@@ -920,7 +920,8 @@ const isGuardedEvalEnvelope = (value: unknown): value is GuardedEvalEnvelope =>
 
 const runGuardedEval = async (
   code: string,
-  expectedOrigin: string
+  expectedOrigin: string,
+  world: string
 ): Promise<GuardedEvalEnvelope> => {
   try {
     const pageLocation =
@@ -929,7 +930,10 @@ const runGuardedEval = async (
     // A local file's `location.origin` is `null`, and its grant names every file at once.
     const urlOrigin = pageLocation?.protocol === 'file:' ? 'file://' : pageLocation?.origin;
     // A child frame runs under its own origin, whatever its url spells: a srcdoc frame inherits its parent's and a sandboxed one has none. The tab's own document is granted by url.
-    const documentOrigin = globalThis.self === globalThis.top ? urlOrigin : globalThis.origin;
+    // The page can replace `origin` in its own world, but not `window`, `top` or `location`: there a child frame's url has to name the origin as well.
+    const urlDecides =
+      globalThis.window === globalThis.top || (world === 'MAIN' && urlOrigin !== expectedOrigin);
+    const documentOrigin = urlDecides ? urlOrigin : globalThis.origin;
     if (documentOrigin !== expectedOrigin) {
       return {
         error: `Origin mismatch: expected ${expectedOrigin}, got ${String(documentOrigin)}.`,
@@ -1314,7 +1318,7 @@ export const evalInTabWithScripting = async ({
               world,
             })
           : scriptingApi.executeScript({
-              args: [code, normalizedExpectedOrigin],
+              args: [code, normalizedExpectedOrigin, world],
               func: runGuardedEval,
               target,
               world,

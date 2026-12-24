@@ -934,9 +934,7 @@ const closedShadowRootsOf = (documentNode: unknown): readonly number[] => {
       // A hosted frame's `contentDocument` is left out: that frame has a probe of its own.
       for (const list of [node['children'], node['shadowRoots']]) {
         if (Array.isArray(list)) {
-          for (const child of list as readonly unknown[]) {
-            pending.push(child);
-          }
+          pending.push(...(list as readonly unknown[]));
         }
       }
     }

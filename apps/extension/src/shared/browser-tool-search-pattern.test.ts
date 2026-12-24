@@ -39,6 +39,13 @@ describe('search patterns', () => {
     expect(matches(String.raw`^((\d{2}){2}-){2}\d{4}$`, 'u', '1234-5678-9012')).toBe(true);
   });
 
+  it('counts a character escape as the one character it is', () => {
+    for (const flags of ['', 'u']) {
+      expect(matches(String.raw`^(\u0061){400}$`, flags, 'a'.repeat(400))).toBe(true);
+      expect(matches(String.raw`^(\x61){600}$`, flags, 'a'.repeat(600))).toBe(true);
+    }
+  });
+
   it('refuses more unbounded repeats than the work bound allows, however many', () => {
     for (const count of [4, 170, 240]) {
       expect(compileSearchPattern(`${'a*'.repeat(count)}b`, 'u')).toStrictEqual(refused);

@@ -20,7 +20,7 @@ const pageWith = ({
   topLevel,
 }: PageGlobals): BrowserScriptingApi => ({
   executeScript: async details => {
-    const self = {};
+    const window = {};
     const run = new Function(
       'globalThis',
       'document',
@@ -31,7 +31,7 @@ const pageWith = ({
     return [
       {
         result: await run(
-          { origin, self, top: topLevel ? self : {} },
+          { origin, top: topLevel ? window : {}, window },
           { location: { origin: locationOrigin, protocol } },
           details.args
         ),
@@ -40,12 +40,17 @@ const pageWith = ({
   },
 });
 
-const evalIn = (globals: PageGlobals, expectedOrigin = 'https://a.test') =>
+const evalIn = (
+  globals: PageGlobals,
+  expectedOrigin = 'https://a.test',
+  world: 'ISOLATED' | 'MAIN' = 'ISOLATED'
+) =>
   evalInTabWithScripting({
     code: 'return 7;',
     expectedOrigin,
     scriptingApi: pageWith(globals),
     tabId: 1,
+    world,
   });
 
 describe('the origin an injected script is guarded by', () => {
@@ -59,6 +64,19 @@ describe('the origin an injected script is guarded by', () => {
     await expect(
       evalIn({ locationOrigin: 'https://a.test', origin: 'null', topLevel: false })
     ).resolves.toMatchObject({ ok: false });
+  });
+
+  it('trusts no origin a child frame can write itself in the page world', async () => {
+    const granted = 'https://a.test';
+    const inPage = (locationOrigin: string, origin: string) =>
+      evalIn({ locationOrigin, origin, topLevel: false }, granted, 'MAIN');
+
+    // The document replaced its own `window.origin` with the granted one.
+    await expect(inPage('https://evil.test', granted)).resolves.toMatchObject({ ok: false });
+    await expect(inPage('null', granted)).resolves.toMatchObject({ ok: false });
+    // A sandboxed document of the granted url has no origin.
+    await expect(inPage(granted, 'null')).resolves.toMatchObject({ ok: false });
+    await expect(inPage(granted, granted)).resolves.toStrictEqual({ ok: true, value: 7 });
   });
 
   it('names a local file by its scheme, and refuses the page that replaced one', async () => {

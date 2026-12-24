@@ -2844,20 +2844,22 @@ describe('page scripts of an agent on the scripting backend', () => {
   const createOriginlessSession = (url: string) => {
     const expectedOrigins: (string | undefined)[] = [];
     const scriptingApi: BrowserScriptingApi = {
-      executeScript: async details => {
+      executeScript: details => {
         const [kind, expectedOrigin] = details.args;
         const isProbe = details.func.name === 'runIsolatedAgentProbe';
 
         expectedOrigins.push(...(isProbe ? [] : [expectedOrigin]));
 
-        return isProbe && kind === 'frame'
-          ? [
-              {
-                frameId: 0,
-                result: JSON.stringify({ origin: 'null', owners: [], parentFrameId: null, url }),
-              },
-            ]
-          : [];
+        return Promise.resolve(
+          isProbe && kind === 'frame'
+            ? [
+                {
+                  frameId: 0,
+                  result: JSON.stringify({ origin: 'null', owners: [], parentFrameId: null, url }),
+                },
+              ]
+            : []
+        );
       },
     };
 
@@ -2999,10 +3001,41 @@ describe('the buffered history of a child frame', () => {
     expect(historyOf(session)).toStrictEqual(['pay-doc', 'from main']);
   });
 
+  it('takes the log entries that name no frame but one of its origins', async () => {
+    const { debuggerApi, navigate, session } = await startEvilFrame();
+    const log = (text: string, url: string, networkRequestId?: string) => {
+      debuggerApi.emitEvent(7, 'Log.entryAdded', {
+        entry: { level: 'error', networkRequestId, text, url },
+      });
+    };
+
+    log('failed evil request', `${SHOP_ORIGIN}/api`, 'evil-api');
+    log('evil script', `${evil}/app.js`);
+    log('pay script loaded by evil', `${PAY_ORIGIN}/app.js`);
+    log('shop script', `${SHOP_ORIGIN}/app.js`);
+    navigate('l-pay', PAY_ORIGIN);
+
+    expect(historyOf(session)).toStrictEqual(['from main', 'shop script']);
+  });
+
+  it('goes when the frame returns from a document whose origin was never reported', async () => {
+    const { debuggerApi, navigate, request, session } = await startEvilFrame();
+
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: { id: 'child', loaderId: 'l-pay', parentId: 'main', url: `${PAY_ORIGIN}/` },
+    });
+    request('pay-api', 'l-pay', 'XHR');
+    navigate('l-evil-again', evil);
+
+    expect(historyOf(session)).toStrictEqual(['from main']);
+  });
+
   it('goes when the frame moves to another renderer process', async () => {
     const { debuggerApi, navigate, request, session } = await startEvilFrame();
 
     request('pay-doc', 'l-pay', 'Document');
+    // A later request without a loader does not hide which document is on its way.
+    request('unnamed-doc', '', 'Document');
     debuggerApi.emitEvent(7, 'Page.frameDetached', { frameId: 'child', reason: 'swap' });
     debuggerApi.emitEvent(7, 'Target.attachedToTarget', {
       sessionId: 'child-session',

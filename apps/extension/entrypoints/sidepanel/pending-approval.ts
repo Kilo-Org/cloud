@@ -239,9 +239,12 @@ export const clearPendingApproval = async (
   await clearActiveLifecycle(store);
 
   const inFlight = directDecisions.get(store);
+  if (inFlight === undefined) {
+    return;
+  }
 
   // A decision can start while an earlier one is awaited, so the set is drained rather than read once.
-  while (inFlight !== undefined && inFlight.size > 0) {
+  while (inFlight.size > 0) {
     // eslint-disable-next-line no-await-in-loop -- each round waits for the decisions that joined during the last
     await Promise.allSettled(inFlight);
   }

@@ -1259,8 +1259,7 @@ const browserTakeScreenshotHandler: BrowserReadActionHandler = async (arguments_
     // The contract's default is a CSS-pixel image: `css` renders the viewport at 1 pixel per CSS pixel even on a 2x
     // Tab, and only `device` returns the tab's own pixels.
     const requestedScale = scale ?? 'css';
-    const pageClip =
-      fullPage === true ? await fullPageClip(deps, geometry?.scale ?? 1) : undefined;
+    const pageClip = fullPage === true ? await fullPageClip(deps, geometry?.scale ?? 1) : undefined;
     const data = await readScreenshotData(deps, {
       clip,
       clipScale,

@@ -140,6 +140,18 @@ const isSensitiveUrlParameter = (rawName: string): boolean => {
 /** URLs carried inside URL parameters are followed this deep; past it a value that may hold another is replaced. */
 const MAX_NESTED_URL_DEPTH = 4;
 
+/** Decodes like a browser reads a query: a malformed escape stays as it is and hides none of the valid ones. */
+const decodeUrlText = (text: string): string => {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    // Every character a URL is split at, and every sensitive name, is ASCII.
+    return text.replaceAll(/%([0-7][\da-f])/giu, (_escape: string, hex: string) =>
+      String.fromCodePoint(Number.parseInt(hex, 16))
+    );
+  }
+};
+
 /** A parameter's value can be a URL of its own, spelled plainly or percent-encoded, so values are read the same way. */
 const redactUrlAt = (url: string, depth: number): string => {
   if (depth > MAX_NESTED_URL_DEPTH) {
@@ -162,15 +174,10 @@ const redactUrlAt = (url: string, depth: number): string => {
     return redacted;
   }
 
-  try {
-    const decoded = decodeURIComponent(redacted);
+  const decoded = decodeUrlText(redacted);
 
-    // Encoding the replaced text again would hide the mask, so an encoded value goes whole.
-    return redactUrlAt(decoded, depth + 1) === decoded ? redacted : BODY_MASK;
-  } catch {
-    // A malformed escape is not a URL the page could follow.
-    return redacted;
-  }
+  // Encoding the replaced text again would hide the mask, so an encoded value goes whole.
+  return decoded === redacted || redactUrlAt(decoded, depth + 1) === decoded ? redacted : BODY_MASK;
 };
 
 /**
@@ -303,71 +310,106 @@ const jsonKeyText = (raw: string): string => {
   }
 };
 
-/** The index of the first character at or after `start` that `stops` names; a backslash hides the one after it. */
-const scanJsonText = (text: string, start: number, stops: string): number => {
+/** The index of the first non-space at or after `start`. Any white space counts: this text is not valid JSON anyway. */
+const skipSpace = (text: string, start: number): number => {
   let index = start;
 
-  while (index < text.length && !stops.includes(text[index] ?? '')) {
-    index += text[index] === '\\' ? 2 : 1;
-  }
-
-  return Math.min(index, text.length);
-};
-
-const skipJsonSpace = (text: string, start: number): number => {
-  let index = start;
-
-  while (index < text.length && ' \t\r\n'.includes(text[index] ?? '')) {
+  while (/\s/u.test(text[index] ?? '')) {
     index += 1;
   }
 
   return index;
 };
 
+const backslashesBefore = (text: string, index: number): number => {
+  let start = index;
+
+  while (text[start - 1] === '\\') {
+    start -= 1;
+  }
+
+  return index - start;
+};
+
+/** The end of a string whose opening quote is at `opening`. In text that was escaped once more, both its quotes carry backslashes. */
+const jsonStringEnd = (text: string, opening: number): number => {
+  const depth = backslashesBefore(text, opening);
+
+  for (
+    let quote = text.indexOf('"', opening + 1);
+    quote !== -1;
+    quote = text.indexOf('"', quote + 1)
+  ) {
+    const backslashes = backslashesBefore(text, quote);
+
+    if (depth === 0 ? backslashes % 2 === 0 : backslashes <= depth) {
+      return quote + 1;
+    }
+  }
+
+  return text.length;
+};
+
 /** Where the JSON value at `start` ends. A container is not walked: it ends with the text, so nothing in it survives. */
 const jsonValueEnd = (text: string, start: number): number => {
-  const first = text[start];
+  let index = start;
+
+  while (text[index] === '\\') {
+    index += 1;
+  }
+
+  const first = text[index];
 
   if (first === '{' || first === '[') {
     return text.length;
   }
 
-  return first === '"'
-    ? Math.min(scanJsonText(text, start + 1, '"') + 1, text.length)
-    : scanJsonText(text, start, ',}] \t\r\n');
+  if (first === '"') {
+    return jsonStringEnd(text, index);
+  }
+
+  while (index < text.length && !/[,}\]\s]/u.test(text[index] ?? '')) {
+    index += 1;
+  }
+
+  return index;
 };
 
 /**
  * Replaces the values of sensitive keys in text that looks like JSON but could
  * not be walked: a body nested past the walk, a truncated one, or one record
  * per line. A key is the text between two neighbouring quotes that a colon
- * follows, so a stray quote cannot hide the next key, and the scan reads each
- * character once.
+ * follows, so a stray quote cannot hide the next key. A quote behind a backslash
+ * can end a key too, because the text can be JSON that was escaped once more,
+ * but it does not split a key that ends at a plain one. The scan reads each
+ * character a fixed number of times.
  */
 const redactJsonText = (text: string): RedactedBody | undefined => {
   const parts: string[] = [];
   let copied = 0;
-  let opening = scanJsonText(text, 0, '"');
+  /** What follows the last quote of any kind, and the last one no backslash escapes. */
+  let afterQuote = 0;
+  let afterPlainQuote = 0;
+  let quote = text.indexOf('"');
 
-  while (opening < text.length) {
-    const closing = scanJsonText(text, opening + 1, '"');
-    const colon = skipJsonSpace(text, closing + 1);
-    const isSensitiveKey =
-      text[colon] === ':' &&
-      matchesAnyFragment(
-        jsonKeyText(text.slice(opening + 1, closing)),
-        REPLACED_BODY_KEY_FRAGMENTS
-      );
+  while (quote !== -1) {
+    const escaped = backslashesBefore(text, quote) % 2 === 1;
+    const key = escaped ? text.slice(afterQuote, quote - 1) : text.slice(afterPlainQuote, quote);
+    const colon = skipSpace(text, quote + 1);
 
-    if (isSensitiveKey) {
-      const start = skipJsonSpace(text, colon + 1);
+    if (text[colon] === ':' && matchesAnyFragment(jsonKeyText(key), REPLACED_BODY_KEY_FRAGMENTS)) {
+      const start = skipSpace(text, colon + 1);
 
       parts.push(text.slice(copied, start), `"${BODY_MASK}"`);
       copied = jsonValueEnd(text, start);
-      opening = scanJsonText(text, copied, '"');
+      afterQuote = copied;
+      afterPlainQuote = copied;
     } else {
-      opening = closing;
+      afterQuote = quote + 1;
+      afterPlainQuote = escaped ? afterPlainQuote : quote + 1;
     }
+
+    quote = text.indexOf('"', afterQuote);
   }
 
   return parts.length === 0

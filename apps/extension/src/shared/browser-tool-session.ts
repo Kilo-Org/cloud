@@ -764,6 +764,7 @@ const executionContextDestroyedParamsSchema = z.object({
 const logEntryAddedParamsSchema = z.object({
   entry: z.object({
     level: z.string().optional(),
+    networkRequestId: z.string().optional(),
     text: z.string(),
     timestamp: z.number().optional(),
     url: z.string().optional(),
@@ -2122,8 +2123,14 @@ export const createBrowserToolSession = ({
     }
 
     const { entry } = parsed.data;
+    // The entry names no frame, but a failed load names its request, and that belongs to one.
+    const frameId =
+      entry.networkRequestId === undefined
+        ? undefined
+        : networkById.get(entry.networkRequestId)?.frameId;
 
     pushConsoleMessage({
+      ...(frameId === undefined ? {} : { frameId }),
       level: entry.level ?? 'log',
       text: truncateText(entry.text),
       ...(entry.timestamp === undefined ? {} : { timestamp: entry.timestamp }),
@@ -2228,11 +2235,17 @@ export const createBrowserToolSession = ({
    * A child frame now shows another document. Unless that document has the
    * origin of the one before it, the frame's buffered entries go: a grant for
    * the new origin says nothing about what the old one logged and requested.
-   * The requests that loaded the new document stay.
+   * The requests that loaded the new document stay. A console entry that names
+   * no frame is judged by its url's origin, so one that names either origin goes
+   * as well, unless the tab's own document can have written it.
    */
   const replaceFrameDocument = (
     frameId: string,
-    next: { readonly loaderId: string | undefined; readonly sameOrigin: boolean }
+    next: {
+      readonly loaderId: string | undefined;
+      readonly origin: string | undefined;
+      readonly sameOrigin: boolean;
+    }
   ): void => {
     for (const [requestId, request] of networkById) {
       if (request.frameId === frameId) {
@@ -2251,11 +2264,24 @@ export const createBrowserToolSession = ({
       return;
     }
 
+    const mainOrigin =
+      mainDocumentOrigin ??
+      normalizeDocumentOrigin(
+        mainFrameId === undefined ? undefined : frameOrigins.get(mainFrameId)
+      );
+    const frameSpans = new Set([normalizeDocumentOrigin(frameOrigins.get(frameId)), next.origin]);
+    const outlivesFrame = (message: BrowserConsoleMessage): boolean => {
+      if (message.frameId !== undefined) {
+        return message.frameId !== frameId;
+      }
+
+      const origin = toBrowserOrigin(message.url);
+
+      return origin === undefined || origin === mainOrigin || !frameSpans.has(origin);
+    };
     const earlier = consoleBuffer.length - readConsoleMessages().length;
-    const keptEarlier = consoleBuffer
-      .slice(0, earlier)
-      .filter(message => message.frameId !== frameId);
-    const keptSince = consoleBuffer.slice(earlier).filter(message => message.frameId !== frameId);
+    const keptEarlier = consoleBuffer.slice(0, earlier).filter(message => outlivesFrame(message));
+    const keptSince = consoleBuffer.slice(earlier).filter(message => outlivesFrame(message));
 
     consoleBuffer.splice(0, consoleBuffer.length, ...keptEarlier, ...keptSince);
     consoleMessagesSinceNavigation = keptSince.length;
@@ -2274,7 +2300,7 @@ export const createBrowserToolSession = ({
         request.failure === undefined &&
         meta?.committed !== true
       ) {
-        pending = meta?.loaderId;
+        pending = meta?.loaderId ?? pending;
       }
     }
 
@@ -2552,18 +2578,23 @@ export const createBrowserToolSession = ({
       );
 
     if (frame.id !== undefined && (sessionId !== undefined || frame.parentId !== undefined)) {
+      const origin = normalizeDocumentOrigin(frame.securityOrigin) ?? toBrowserOrigin(frame.url);
+
       replaceFrameDocument(frame.id, {
         loaderId: frameLoaderId,
-        sameOrigin: sameDocumentOrigin(
-          normalizeDocumentOrigin(frameOrigins.get(frame.id)),
-          normalizeDocumentOrigin(frame.securityOrigin) ?? toBrowserOrigin(frame.url)
-        ),
+        origin,
+        sameOrigin: sameDocumentOrigin(normalizeDocumentOrigin(frameOrigins.get(frame.id)), origin),
       });
     }
 
-    if (frame.id !== undefined && frame.securityOrigin !== undefined) {
-      // The browser computes a frame's origin — an `about:blank` child of a cross-origin frame inherits that frame's — and reports it here.
-      frameOrigins.set(frame.id, frame.securityOrigin);
+    if (frame.id !== undefined) {
+      if (frame.securityOrigin === undefined) {
+        // The origin of the document that left says nothing about this one, and a url does not prove one: the next change counts as cross-origin.
+        frameOrigins.delete(frame.id);
+      } else {
+        // The browser computes a frame's origin — an `about:blank` child of a cross-origin frame inherits that frame's — and reports it here.
+        frameOrigins.set(frame.id, frame.securityOrigin);
+      }
     }
 
     if (sessionId !== undefined) {
@@ -2849,7 +2880,11 @@ export const createBrowserToolSession = ({
     const { targetId } = parsed.data.targetInfo;
 
     // The frame moved to another renderer process, which only a document of another site makes it do.
-    replaceFrameDocument(targetId, { loaderId: pendingFrameLoaderId(targetId), sameOrigin: false });
+    replaceFrameDocument(targetId, {
+      loaderId: pendingFrameLoaderId(targetId),
+      origin: toBrowserOrigin(parsed.data.targetInfo.url),
+      sameOrigin: false,
+    });
     retiredFrameIds.delete(targetId);
     childFrames.set(targetId, {
       sessionId: parsed.data.sessionId,

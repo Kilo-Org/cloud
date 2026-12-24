@@ -67,6 +67,17 @@ describe('url redaction', () => {
     expect(redactSensitiveUrl(`https://a.test/${'?a='.repeat(50_000)}SYN?b`)).not.toContain('SYN');
   });
 
+  it('reads the valid escapes around a malformed one', () => {
+    const nested = encodeURIComponent('https://b.test/?token=SYN_SECRET#');
+
+    expect(redactSensitiveUrl(`https://a.test/?next=${nested}%ZZ`)).toBe(
+      'https://a.test/?next=[REDACTED]'
+    );
+    expect(redactSensitiveUrl('https://a.test/?q=100%ZZ%20off')).toBe(
+      'https://a.test/?q=100%ZZ%20off'
+    );
+  });
+
   it('drops the user and password a url carries', () => {
     const userinfo = ['SYN_USER', 'SYN_SECRET'].join(':');
 
@@ -264,6 +275,15 @@ describe('body redaction', () => {
     expect(redactSensitiveBody('{"a":"b"c","token":"SYN_A"')).toBe(
       '{"a":"b"c","token":"[REDACTED]"'
     );
+  });
+
+  it.each([
+    [String.raw`{\"password":"SYN_A","n":1}`, String.raw`{\"password":"[REDACTED]","n":1}`],
+    [String.raw`{\"password\":\"SYN_A\",\"n\":1}`, String.raw`{\"password\":"[REDACTED]",\"n\":1}`],
+    [String.raw`{"token\"x":"SYN_A","n":1,}`, String.raw`{"token\"x":"[REDACTED]","n":1,}`],
+    ['{"password"\f:\u00A0"SYN_A"}', '{"password"\f:\u00A0"[REDACTED]"}'],
+  ])('finds the sensitive key of malformed %s', (body, printed) => {
+    expect(redactSensitiveBody(body)).toBe(printed);
   });
 
   it('replaces listed keys in JSON text that does not parse', () => {

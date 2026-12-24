@@ -3015,6 +3015,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           kiloSessionId,
           sandboxId,
         },
+        timeoutMs: this.sessionTimers().scopeResolutionMs,
       });
     } catch (error) {
       return classifyRuntimeProxyFenceError(error) === 'deny'
@@ -3469,6 +3470,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
               ...(purpose === undefined ? {} : { purpose }),
             },
             correlation: { sessionId: metadata.identity.sessionId, kiloSessionId, sandboxId },
+            timeoutMs: this.sessionTimers().scopeResolutionMs,
           });
           verifiedAllocationId = result?.verifiedAllocationId;
           // The fence is the Sandbox DO's authenticated view of the live runtime incarnation: the

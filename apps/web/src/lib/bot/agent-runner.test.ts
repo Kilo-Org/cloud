@@ -585,6 +585,28 @@ it('revalidates the Linear link with a fresh user before minting a workflow toke
   expect(result.startedCloudAgentSession).toBe(false);
 });
 
+it('mints a Linear workflow token from the freshly revalidated user', async () => {
+  const freshUser = {
+    id: 'user-1',
+    web_session_pepper: 'fresh-web-pepper',
+    api_token_pepper: 'fresh-api-pepper',
+  } as User;
+  jest.mocked(findUserById).mockResolvedValueOnce(freshUser);
+  jest
+    .mocked(assertLinearBotLinkAuthorized)
+    .mockResolvedValueOnce({} as never)
+    .mockResolvedValueOnce({} as never);
+  jest.mocked(generateCloudAgentWorkflowToken).mockClear();
+
+  const result = await runBotAgent(runParams('linear'));
+
+  expect(result.startedCloudAgentSession).toBe(false);
+  expect(generateCloudAgentWorkflowToken).toHaveBeenCalledWith(
+    freshUser,
+    expect.objectContaining({ tokenSource: 'kilo-bot' })
+  );
+});
+
 describe('Cloud Agent launch token', () => {
   function launchParams() {
     const params: Parameters<typeof runBotAgent>[0] = runParams();

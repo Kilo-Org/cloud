@@ -463,6 +463,7 @@ This tool returns an acknowledgement immediately. The final Cloud Agent result w
           });
 
           let cloudAgentToken: string;
+          let workflowUser = params.user;
           try {
             if (linearAuthorizationResultPromise) {
               let freshUser: User | null | undefined;
@@ -495,6 +496,7 @@ This tool returns an acknowledgement immediately. The final Cloud Agent result w
                   (await promptReconnect()) || postedReconnectPromptToThread;
                 return { response: error.message };
               }
+              workflowUser = freshUser;
             }
             cloudAgentToken =
               (await botCloudAgentToken({
@@ -506,7 +508,7 @@ This tool returns an acknowledgement immediately. The final Cloud Agent result w
                 operation: 'launch',
               })) ??
               (await generateCloudAgentWorkflowToken(
-                await prepareCloudAgentWorkflowUser(params.user),
+                await prepareCloudAgentWorkflowUser(workflowUser),
                 {
                   organizationId: owner.type === 'org' ? owner.id : undefined,
                   tokenSource: 'kilo-bot',

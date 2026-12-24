@@ -17,7 +17,7 @@ import {
   browserSessionPepperBinding,
   isBrowserSessionBindingCurrent,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
-import { unlinkKiloUser } from '@/lib/bot-identity';
+import { botIdentityRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 
 /**
@@ -28,14 +28,18 @@ export const LINEAR_LINK_AUTHORIZATION_TTL_MS = 90 * 24 * 60 * 60 * 1000;
 
 const LINEAR_LINK_AUTHORIZATION_KEY_PREFIX = 'linear-link-authorization:v1:';
 const CHAT_SDK_CACHE_KEY_PREFIX = 'chat-sdk:cache:';
-const COMPARE_AND_DELETE_SCRIPT = `
-local deleted = 0
-for i = 1, #KEYS do
-  if redis.call('GET', KEYS[i]) == ARGV[i] then
-    deleted = deleted + redis.call('DEL', KEYS[i])
-  end
+const CLEAR_LINK_SCRIPT = `
+local auth = redis.call('GET', KEYS[1])
+if ARGV[2] == '1' then
+  if auth ~= false then return 0 end
+else
+  if auth ~= ARGV[1] then return 0 end
+  redis.call('DEL', KEYS[1])
 end
-return deleted
+if ARGV[3] == '1' and redis.call('GET', KEYS[2]) == ARGV[4] then
+  redis.call('DEL', KEYS[2])
+end
+return 1
 `;
 
 const browserSsoSchema = z.object({
@@ -146,13 +150,6 @@ async function deleteRawStateValueIfUnchanged(
   expectedRaw: string
 ): Promise<boolean> {
   const rawKey = rawStateKey(key);
-  if (typeof client.eval === 'function') {
-    const deleted = await client.eval(COMPARE_AND_DELETE_SCRIPT, {
-      keys: [rawKey],
-      arguments: [expectedRaw],
-    });
-    return (typeof deleted === 'number' ? deleted : Number(deleted) || 0) > 0;
-  }
   const del = client.del;
   if (typeof del !== 'function') return false;
   if (typeof client.get !== 'function' && typeof client.mGet !== 'function') return false;
@@ -173,30 +170,60 @@ function storedValuesEqual(left: unknown, right: unknown): boolean {
   return false;
 }
 
-async function clearAuthorizationRecord(
+async function clearLogicalAuthorizationRecord(
   state: StateAdapter,
   key: string,
-  rejectedValue: unknown,
-  snapshot: RawSnapshot
-): Promise<boolean> {
+  rejectedValue: unknown
+): Promise<void> {
+  if (rejectedValue === null) return;
   try {
-    if (snapshot.mode === 'raw') {
-      if (snapshot.raw === null) {
-        if (rejectedValue !== null) return false;
-        return (await readRawStateValue(snapshot.client, key)) === null;
-      }
-      if (rejectedValue === null) return false;
-      return await deleteRawStateValueIfUnchanged(snapshot.client, key, snapshot.raw);
-    }
-    if (snapshot.mode !== 'logical') return false;
-    if (rejectedValue === null) return (await state.get<unknown>(key)) === null;
     const current = await state.get<unknown>(key);
-    if (!storedValuesEqual(current, rejectedValue)) return false;
+    if (!storedValuesEqual(current, rejectedValue)) return;
     await state.delete(key);
-    return true;
   } catch {
     // Clearing a rejected record is best effort; the refusal still stands.
-    return false;
+  }
+}
+
+async function clearRawLinearLink(
+  state: StateAdapter,
+  client: RawStateClient,
+  authorizationKey: string,
+  identityKey: string,
+  subject: string,
+  snapshotRaw: string | null,
+  rejectedValue: unknown
+): Promise<void> {
+  if ((snapshotRaw === null) !== (rejectedValue === null)) return;
+  const rejectedAbsent = snapshotRaw === null;
+  try {
+    if (typeof client.eval === 'function') {
+      let identityExpectedRaw: string | null = null;
+      try {
+        const rawIdentity = await readRawStateValue(client, identityKey);
+        if (rawIdentity !== null && (await state.get<string>(identityKey)) === subject) {
+          identityExpectedRaw = rawIdentity;
+        }
+      } catch {
+        // Leave an unreadable identity mapping untouched.
+      }
+      await client.eval(CLEAR_LINK_SCRIPT, {
+        keys: [rawStateKey(authorizationKey), rawStateKey(identityKey)],
+        arguments: [
+          snapshotRaw ?? '',
+          rejectedAbsent ? '1' : '0',
+          identityExpectedRaw === null ? '0' : '1',
+          identityExpectedRaw ?? '',
+        ],
+      });
+      return;
+    }
+    // Without an atomic script, clear only the authorization record; the
+    // identity mapping may already belong to a concurrent re-link.
+    if (rejectedAbsent || snapshotRaw === null) return;
+    await deleteRawStateValueIfUnchanged(client, authorizationKey, snapshotRaw);
+  } catch {
+    // Clearing a rejected record is best effort; the refusal still stands.
   }
 }
 
@@ -209,13 +236,21 @@ async function clearStaleLinearLink(
   rejectedValue: unknown,
   snapshot: RawSnapshot
 ): Promise<void> {
-  const cleared = await clearAuthorizationRecord(state, authorizationKey, rejectedValue, snapshot);
-  if (!cleared) return;
-  await unlinkKiloUser(
-    state,
-    { platform: PLATFORM.LINEAR, teamId: organizationId, userId: providerAccountId },
-    subject
-  );
+  if (snapshot.mode === 'raw') {
+    const identityKey = botIdentityRedisKey(PLATFORM.LINEAR, organizationId, providerAccountId);
+    await clearRawLinearLink(
+      state,
+      snapshot.client,
+      authorizationKey,
+      identityKey,
+      subject,
+      snapshot.raw,
+      rejectedValue
+    );
+    return;
+  }
+  if (snapshot.mode !== 'logical') return;
+  await clearLogicalAuthorizationRecord(state, authorizationKey, rejectedValue);
 }
 
 export async function recordLinearBotLinkAuthorization(params: {
@@ -380,6 +415,9 @@ export async function assertLinearBotLinkAuthorized(
   try {
     policy = await resolveLinearLinkSsoPolicy(ownerOrganizationId, user.google_user_email);
   } catch {
+    throw new LinearBotLinkAuthorizationUnavailableError();
+  }
+  if (policy?.status === 'misconfigured') {
     throw new LinearBotLinkAuthorizationUnavailableError();
   }
   if (

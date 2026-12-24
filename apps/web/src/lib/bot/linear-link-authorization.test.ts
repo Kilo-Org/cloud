@@ -62,6 +62,52 @@ function createMemoryState(): MemoryState {
   };
 }
 
+function createRawLinkState(initialRaw: Record<string, string>) {
+  const rawValues = new Map(Object.entries(initialRaw));
+  const client = {
+    get: async (rawKey: string) => rawValues.get(rawKey) ?? null,
+    eval: async (
+      _script: string,
+      input: { keys: string[]; arguments: string[] }
+    ): Promise<number> => {
+      const auth = rawValues.get(input.keys[0]!) ?? null;
+      const [expectedAuth, requiresAbsent, deleteIdentity, identityExpected] = input.arguments;
+      if (requiresAbsent === '1') {
+        if (auth !== null) return 0;
+      } else {
+        if (auth !== expectedAuth) return 0;
+        rawValues.delete(input.keys[0]!);
+      }
+      if (deleteIdentity === '1' && rawValues.get(input.keys[1]!) === identityExpected) {
+        rawValues.delete(input.keys[1]!);
+      }
+      return 1;
+    },
+    del: async (keys: string[]) => {
+      for (const key of keys) rawValues.delete(key);
+    },
+  };
+  const state = {
+    get: jest.fn(async (key: string) => {
+      const raw = rawValues.get(`chat-sdk:cache:${key}`);
+      if (raw === undefined) return null;
+      try {
+        return JSON.parse(raw);
+      } catch {
+        return raw;
+      }
+    }),
+    set: jest.fn(async (key: string, value: unknown) => {
+      rawValues.set(`chat-sdk:cache:${key}`, JSON.stringify(value));
+    }),
+    delete: jest.fn(async (key: string) => {
+      rawValues.delete(`chat-sdk:cache:${key}`);
+    }),
+    getClient: async () => client,
+  };
+  return { state, rawValues };
+}
+
 async function record(
   state: MemoryState,
   overrides: Partial<Parameters<typeof recordLinearBotLinkAuthorization>[0]> = {}
@@ -221,13 +267,15 @@ describe('Linear bot link authorization', () => {
       providerAccountId: LINEAR_USER_ID,
     });
     const rawKey = `chat-sdk:cache:${key}`;
+    const identityKey = botIdentityRedisKey('linear', LINEAR_ORGANIZATION_ID, LINEAR_USER_ID);
+    const identityRawKey = `chat-sdk:cache:${identityKey}`;
     const expectedRaw = JSON.stringify(stored);
     let currentRaw = expectedRaw;
     const evalCalls: { keys: string[]; arguments: string[] }[] = [];
     const stateWithClient = {
       ...state,
       getClient: async () => ({
-        get: async () => currentRaw,
+        get: async (requested: string) => (requested === rawKey ? currentRaw : null),
         eval: async (_script: string, input: { keys: string[]; arguments: string[] }) => {
           evalCalls.push(input);
           currentRaw = JSON.stringify({ ...stored, userId: 'relinked-user' });
@@ -244,8 +292,101 @@ describe('Linear bot link authorization', () => {
         now: 1_000 + LINEAR_LINK_AUTHORIZATION_TTL_MS,
       })
     ).rejects.toBeInstanceOf(LinearBotLinkReconnectRequired);
-    expect(evalCalls).toEqual([{ keys: [rawKey], arguments: [expectedRaw] }]);
+    expect(evalCalls).toEqual([
+      { keys: [rawKey, identityRawKey], arguments: [expectedRaw, '0', '0', ''] },
+    ]);
     expect(state.values.size).toBe(1);
+  });
+
+  test('clears the authorization record and identity mapping in one conditional transition', async () => {
+    const memoryState = createMemoryState();
+    const stored = await record(memoryState);
+    const key = linearLinkAuthorizationKey({
+      integrationId: INTEGRATION_ID,
+      organizationId: LINEAR_ORGANIZATION_ID,
+      providerAccountId: LINEAR_USER_ID,
+    });
+    const rawKey = `chat-sdk:cache:${key}`;
+    const identityKey = botIdentityRedisKey('linear', LINEAR_ORGANIZATION_ID, LINEAR_USER_ID);
+    const identityRawKey = `chat-sdk:cache:${identityKey}`;
+    const { state, rawValues } = createRawLinkState({
+      [rawKey]: JSON.stringify(stored),
+      [identityRawKey]: USER_ID,
+    });
+
+    await expect(
+      assertAuthorized(state as unknown as MemoryState, {
+        now: 1_000 + LINEAR_LINK_AUTHORIZATION_TTL_MS,
+      })
+    ).rejects.toBeInstanceOf(LinearBotLinkReconnectRequired);
+    expect(rawValues.size).toBe(0);
+  });
+
+  test('keeps a fresh same-user link when a stale check resolves concurrently', async () => {
+    const memoryState = createMemoryState();
+    const stored = await record(memoryState);
+    const key = linearLinkAuthorizationKey({
+      integrationId: INTEGRATION_ID,
+      organizationId: LINEAR_ORGANIZATION_ID,
+      providerAccountId: LINEAR_USER_ID,
+    });
+    const rawKey = `chat-sdk:cache:${key}`;
+    const identityKey = botIdentityRedisKey('linear', LINEAR_ORGANIZATION_ID, LINEAR_USER_ID);
+    const identityRawKey = `chat-sdk:cache:${identityKey}`;
+    const { state, rawValues } = createRawLinkState({
+      [rawKey]: JSON.stringify(stored),
+      [identityRawKey]: USER_ID,
+    });
+    const freshRecord = { ...stored, expiresAt: stored.expiresAt + 1_000 };
+    const client = await state.getClient();
+    const runScript = client.eval;
+    client.eval = async (script, input) => {
+      rawValues.set(rawKey, JSON.stringify(freshRecord));
+      rawValues.set(identityRawKey, USER_ID);
+      return await runScript(script, input);
+    };
+
+    await expect(
+      assertAuthorized(state as unknown as MemoryState, {
+        now: 1_000 + LINEAR_LINK_AUTHORIZATION_TTL_MS,
+      })
+    ).rejects.toBeInstanceOf(LinearBotLinkReconnectRequired);
+    expect(rawValues.get(rawKey)).toBe(JSON.stringify(freshRecord));
+    expect(rawValues.get(identityRawKey)).toBe(USER_ID);
+  });
+
+  test('keeps a fresh same-user link when a stale check observed no record', async () => {
+    const key = linearLinkAuthorizationKey({
+      integrationId: INTEGRATION_ID,
+      organizationId: LINEAR_ORGANIZATION_ID,
+      providerAccountId: LINEAR_USER_ID,
+    });
+    const rawKey = `chat-sdk:cache:${key}`;
+    const identityKey = botIdentityRedisKey('linear', LINEAR_ORGANIZATION_ID, LINEAR_USER_ID);
+    const identityRawKey = `chat-sdk:cache:${identityKey}`;
+    const { state, rawValues } = createRawLinkState({ [identityRawKey]: USER_ID });
+    const freshRecord = {
+      userId: USER_ID,
+      integrationId: INTEGRATION_ID,
+      organizationId: LINEAR_ORGANIZATION_ID,
+      browserSessionPepperBinding: 'fresh-web-pepper-binding',
+      apiTokenPepperBinding: 'fresh-api-pepper-binding',
+      browserSso: {},
+      expiresAt: 1_000 + LINEAR_LINK_AUTHORIZATION_TTL_MS,
+    };
+    const client = await state.getClient();
+    const runScript = client.eval;
+    client.eval = async (script, input) => {
+      rawValues.set(rawKey, JSON.stringify(freshRecord));
+      rawValues.set(identityRawKey, USER_ID);
+      return await runScript(script, input);
+    };
+
+    await expect(assertAuthorized(state as unknown as MemoryState)).rejects.toBeInstanceOf(
+      LinearBotLinkReconnectRequired
+    );
+    expect(rawValues.get(rawKey)).toBe(JSON.stringify(freshRecord));
+    expect(rawValues.get(identityRawKey)).toBe(USER_ID);
   });
 
   test('leaves an identity mapping that points to another Kilo user', async () => {
@@ -258,6 +399,31 @@ describe('Linear bot link authorization', () => {
       assertAuthorized(state, { now: 1_000 + LINEAR_LINK_AUTHORIZATION_TTL_MS })
     ).rejects.toBeInstanceOf(LinearBotLinkReconnectRequired);
     expect(state.values.get(identityKey)).toBe('another-user');
+  });
+
+  test('keeps a raw identity mapping that points to another Kilo user', async () => {
+    const memoryState = createMemoryState();
+    const stored = await record(memoryState);
+    const key = linearLinkAuthorizationKey({
+      integrationId: INTEGRATION_ID,
+      organizationId: LINEAR_ORGANIZATION_ID,
+      providerAccountId: LINEAR_USER_ID,
+    });
+    const rawKey = `chat-sdk:cache:${key}`;
+    const identityKey = botIdentityRedisKey('linear', LINEAR_ORGANIZATION_ID, LINEAR_USER_ID);
+    const identityRawKey = `chat-sdk:cache:${identityKey}`;
+    const { state, rawValues } = createRawLinkState({
+      [rawKey]: JSON.stringify(stored),
+      [identityRawKey]: 'another-user',
+    });
+
+    await expect(
+      assertAuthorized(state as unknown as MemoryState, {
+        now: 1_000 + LINEAR_LINK_AUTHORIZATION_TTL_MS,
+      })
+    ).rejects.toBeInstanceOf(LinearBotLinkReconnectRequired);
+    expect(rawValues.has(rawKey)).toBe(false);
+    expect(rawValues.get(identityRawKey)).toBe('another-user');
   });
 
   test('clears only a still-matching rejected record', async () => {
@@ -345,6 +511,43 @@ describe('Linear bot link authorization', () => {
     await expect(assertAuthorized(state)).rejects.toBeInstanceOf(
       LinearBotLinkAuthorizationUnavailableError
     );
+  });
+
+  test('reports a misconfigured organization policy as unavailable and keeps the link', async () => {
+    const state = createMemoryState();
+    await record(state);
+    mockResolveEffectiveOrganizationSsoPolicy.mockResolvedValueOnce({
+      status: 'misconfigured',
+      organizationId: KILO_ORGANIZATION_ID,
+      reason: 'ambiguous_domain',
+    });
+
+    await expect(assertAuthorized(state)).rejects.toBeInstanceOf(
+      LinearBotLinkAuthorizationUnavailableError
+    );
+    expect(state.values.size).toBe(1);
+  });
+
+  test('reports a misconfigured account domain policy as unavailable and keeps the link', async () => {
+    const state = createMemoryState();
+    await record(state);
+    mockResolveSsoAuthorityForDomain.mockResolvedValueOnce({
+      status: 'misconfigured',
+      domain: 'example.com',
+      reason: 'ambiguous_domain',
+    });
+
+    await expect(
+      assertAuthorized(state, {
+        ownerOrganizationId: null,
+        user: {
+          web_session_pepper: 'web-pepper',
+          api_token_pepper: 'api-pepper',
+          google_user_email: 'user@example.com',
+        },
+      })
+    ).rejects.toBeInstanceOf(LinearBotLinkAuthorizationUnavailableError);
+    expect(state.values.size).toBe(1);
   });
 
   test('evaluates the account domain policy for a personal integration', async () => {

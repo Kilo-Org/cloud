@@ -151,6 +151,17 @@ describe('KiloPassSubscriptionPage prefetch', () => {
       '/users/sign_in?callbackPath=/subscriptions/kilo-pass'
     );
     expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
+    expect(mockCreateTRPCOptionsProxy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ctx: {
+          user: { id: 'user-1' },
+          preloadedKiloPassState: {
+            userId: 'user-1',
+            state: { paymentProvider: KiloPassPaymentProvider.Stripe },
+          },
+        },
+      })
+    );
     expect(hydratedQueryData(page, ['kiloPass', 'state'])).toEqual(STATE_DATA);
     expect(hydratedQueryData(page, ['kiloPass', 'creditHistory'])).toEqual(CREDITS_DATA);
     expect(hydratedQueryData(page, ['kiloPass', 'scheduledChange'])).toEqual(SCHEDULED_DATA);

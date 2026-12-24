@@ -1,5 +1,9 @@
 import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
-import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  baseProcedure,
+  createTRPCRouter,
+  type TRPCContext,
+} from '@kilocode/web-shared/lib/trpc/init';
 import { assertSignedOrganizationScope } from '@kilocode/web-shared/routers/organizations/utils';
 import { getPaidCreditTerms } from '@kilocode/web-shared/lib/paidCreditPolicy.server';
 import type { PaidCreditTerms } from '@kilocode/web-shared/lib/paidCreditPolicy';
@@ -1662,6 +1666,16 @@ const personalKiloPassProcedure = baseProcedure.use(({ ctx, next }) => {
   return next();
 });
 
+export async function resolveKiloPassStateForQuery(
+  ctx: Pick<TRPCContext, 'user' | 'preloadedKiloPassState'>
+): Promise<KiloPassSubscriptionState | null> {
+  const preloaded = ctx.preloadedKiloPassState;
+  if (preloaded && preloaded.userId === ctx.user.id) {
+    return preloaded.state;
+  }
+  return getKiloPassStateForUser(db, ctx.user.id);
+}
+
 export const kiloPassRouter = createTRPCRouter({
   getPurchasePresentation: personalKiloPassProcedure
     .input(GetPurchasePresentationInputSchema)
@@ -1829,7 +1843,7 @@ export const kiloPassRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .output(GetStateOutputSchema)
     .query(async ({ ctx }) => {
-      const subscriptionBase = await getKiloPassStateForUser(db, ctx.user.id);
+      const subscriptionBase = await resolveKiloPassStateForQuery(ctx);
       if (!subscriptionBase) {
         return {
           subscription: null,
@@ -2648,7 +2662,7 @@ export const kiloPassRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .output(GetScheduledChangeOutputSchema)
     .query(async ({ ctx }) => {
-      const subscription = await getKiloPassStateForUser(db, ctx.user.id);
+      const subscription = await resolveKiloPassStateForQuery(ctx);
       if (!subscription) {
         return { scheduledChange: null };
       }
@@ -2971,7 +2985,7 @@ export const kiloPassRouter = createTRPCRouter({
     .input(CursorInputSchema)
     .output(billingHistoryResponseSchema)
     .query(async ({ ctx, input }) => {
-      const subscription = await getKiloPassStateForUser(db, ctx.user.id);
+      const subscription = await resolveKiloPassStateForQuery(ctx);
       if (!subscription) {
         return { entries: [], hasMore: false, cursor: null };
       }
@@ -3003,7 +3017,7 @@ export const kiloPassRouter = createTRPCRouter({
     .input(CursorInputSchema)
     .output(KiloPassCreditHistoryResponseSchema)
     .query(async ({ ctx, input }) => {
-      const subscription = await getKiloPassStateForUser(db, ctx.user.id);
+      const subscription = await resolveKiloPassStateForQuery(ctx);
       if (!subscription) {
         throw new TRPCError({
           code: 'BAD_REQUEST',

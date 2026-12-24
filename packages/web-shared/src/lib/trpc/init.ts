@@ -22,6 +22,7 @@ import { initTRPC, TRPCError } from '@trpc/server';
 import type { ProcedureType } from '@trpc/server';
 import type { User } from '@kilocode/db/schema';
 import type { OrganizationAccess } from '@kilocode/web-shared/lib/admin/support-access';
+import type { KiloPassSubscriptionState } from '@kilocode/web-shared/lib/kilo-pass/state';
 import {
   cloudAgentAuthorityProcedureKind,
   cloudAgentAuthorityProcedures,
@@ -301,6 +302,14 @@ export type TRPCContext = {
    * which it must after a write invalidation.
    */
   fromDb?: ModelStatsLoadClient;
+  /**
+   * Subscription state a page already read from Postgres for this user, so
+   * prefetched Kilo Pass queries reuse it instead of repeating the read.
+   */
+  preloadedKiloPassState?: {
+    userId: string;
+    state: KiloPassSubscriptionState | null;
+  };
 };
 
 /**

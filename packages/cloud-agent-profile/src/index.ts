@@ -429,6 +429,7 @@ export {
   deleteEnvironment,
   getEnvironment,
   getEnvironments,
+  getEnvironmentNames,
   getEnvironmentAllocation,
   listEnvironments,
   listEnvironmentsForOwner,

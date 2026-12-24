@@ -1363,6 +1363,31 @@ export async function getEnvironments(
   return responses;
 }
 
+/**
+ * Fetch only the names of multiple owned environments in one batched query.
+ * Returns a map keyed by environment id; ids that are not owned are omitted.
+ */
+export async function getEnvironmentNames(
+  db: WorkerDb,
+  environmentIds: readonly string[],
+  owner: EnvironmentOwner
+): Promise<Map<string, string>> {
+  const uniqueIds = [...new Set(environmentIds)];
+  if (uniqueIds.length === 0) return new Map();
+
+  const environments = await db
+    .select({ id: cloud_agent_environments.id, name: cloud_agent_environments.name })
+    .from(cloud_agent_environments)
+    .where(
+      and(
+        inArray(cloud_agent_environments.id, uniqueIds),
+        buildEnvironmentOwnershipCondition(owner)
+      )
+    );
+
+  return new Map(environments.map(environment => [environment.id, environment.name]));
+}
+
 async function summarizeEnvironments(
   db: WorkerDb,
   environments: CloudAgentEnvironment[]

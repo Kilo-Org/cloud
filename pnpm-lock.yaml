@@ -4108,6 +4108,15 @@ importers:
 
   services/security-auto-analysis:
     dependencies:
+      '@ai-sdk/anthropic':
+        specifier: 4.0.15
+        version: 4.0.15(zod@4.6.7)
+      '@ai-sdk/openai':
+        specifier: 4.0.15
+        version: 4.0.15(zod@4.6.7)
+      '@ai-sdk/openai-compatible':
+        specifier: 3.0.11
+        version: 3.0.11(zod@4.6.7)
       '@kilocode/db':
         specifier: workspace:*
         version: link:../../packages/db
@@ -4129,6 +4138,9 @@ importers:
       '@kilocode/worker-utils':
         specifier: workspace:*
         version: link:../../packages/worker-utils
+      ai:
+        specifier: 7.0.29
+        version: 7.0.29(zod@4.6.7)
       drizzle-orm:
         specifier: 0.45.4
         version: 0.45.4(@cloudflare/workers-types@5.20261210.1(patch_hash=44174c56682c4da22e92726ad75b09993d6429a956a6b188545c12c5413ffdef))(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
@@ -4788,6 +4800,12 @@ packages:
 
   '@ai-sdk/openai-compatible@3.0.11':
     resolution: {integrity: sha512-PKLyt5PfjV2maWJPZpm3W29vCc+BbyqSPAcghXhl+iIxzFNjpGPa6UD/8J0b9l7w/lJCZKuhcef9q+Gp5WqUvw==}
+    engines: {node: '>=22'}
+    peerDependencies:
+      zod: 4.6.7
+
+  '@ai-sdk/openai@4.0.15':
+    resolution: {integrity: sha512-JpTLQp5RUbRcs5nOyPEu5NRdxZLUnD/uCyT3qzy26D+iunCeL7KJV58ER9kwisAKnTjWravfNblaQNiWr20M9A==}
     engines: {node: '>=22'}
     peerDependencies:
       zod: 4.6.7
@@ -22781,6 +22799,12 @@ snapshots:
       zod: 4.6.7
 
   '@ai-sdk/openai-compatible@3.0.11(zod@4.6.7)':
+    dependencies:
+      '@ai-sdk/provider': 4.0.3
+      '@ai-sdk/provider-utils': 5.0.10(zod@4.6.7)
+      zod: 4.6.7
+
+  '@ai-sdk/openai@4.0.15(zod@4.6.7)':
     dependencies:
       '@ai-sdk/provider': 4.0.3
       '@ai-sdk/provider-utils': 5.0.10(zod@4.6.7)

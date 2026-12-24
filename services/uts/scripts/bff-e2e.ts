@@ -65,6 +65,7 @@ import {
 } from 'jose';
 import pg from 'pg';
 import { z } from 'zod';
+import { DEV_FEED_STOP_PATH, DEV_MAIL_PATH } from '../src/dev-paths';
 import { dpopKey } from './dpop';
 import { localDatabaseUrl } from './e2e-store';
 
@@ -153,7 +154,7 @@ async function emailSignIn(email: string): Promise<void> {
     formPost({ email, return_to: '/signin/done' })
   );
   check(started.status === 200, `email start ${started.status}`);
-  const mail = await fetch(`${base}/__dev/mail?to=${encodeURIComponent(email)}`);
+  const mail = await fetch(`${base}${DEV_MAIL_PATH}?to=${encodeURIComponent(email)}`);
   const { code } = z.object({ code: z.string() }).parse(await mail.json());
   keep(code);
   const signedIn = await browse('/signin/email/code', formPost({ email, code }));
@@ -370,7 +371,7 @@ async function refreshStatus(grant: DeviceGrant): Promise<number> {
 /** Wakes both feed objects: a one-second stop loads each one and starts its backfill alarm. */
 async function stopFeeds(seconds: number) {
   for (const feed of [0, 1]) {
-    const response = await fetch(`${base}/__dev/feed/stop`, {
+    const response = await fetch(`${base}${DEV_FEED_STOP_PATH}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ feed, seconds }),

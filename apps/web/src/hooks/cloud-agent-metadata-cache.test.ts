@@ -548,6 +548,7 @@ it('starts combined profile and settings cache invalidations concurrently and aw
   const trpc = createTRPCOptionsProxy<RootRouter>({ client: trpcClient, queryClient });
   const expectedKeys = [
     trpc.agentProfiles.get.queryKey({ profileId: 'profile-1', organizationId: 'org-1' }),
+    trpc.agentProfiles.overview.queryKey({ profileId: 'profile-1', organizationId: 'org-1' }),
     trpc.agentProfiles.listCombined.queryKey(),
     trpc.agentProfiles.list.queryKey({ organizationId: 'org-1' }),
     trpc.agentProfiles.list.queryKey({ organizationId: undefined }),

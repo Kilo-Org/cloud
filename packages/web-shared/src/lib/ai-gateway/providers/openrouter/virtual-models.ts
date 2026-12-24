@@ -8,6 +8,7 @@ import type {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
 import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import type { OrganizationDataRegion } from '@kilocode/db/schema-types';
+import { isLatestAliasId } from '@kilocode/web-shared/lib/ai-gateway/latest-model-aliases';
 import type { GatewayModelMap } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 
 /**
@@ -74,11 +75,42 @@ function toVirtualSnapshotModel(
   };
 }
 
+/** Lists an alias under each provider that serves its target. Returns whether any provider does. */
+function listUnderAliasTarget(
+  providerModelData: ProviderModels,
+  alias: { id: string; name: string; description?: string },
+  aliasTargetSlug: string
+): boolean {
+  const slug = normalizeModelId(alias.id);
+  const variant = alias.id.slice(slug.length + 1);
+  let isListed = false;
+  for (const { models } of providerModelData) {
+    const target = models.find(model => getSnapshotModelVariantId(model) === aliasTargetSlug);
+    if (!target) continue;
+    models.push({
+      ...target,
+      slug,
+      name: alias.name,
+      description: alias.description ?? target.description,
+      // Policy enrichment mutates endpoints. Keep each alias independent of its target.
+      endpoint: target.endpoint
+        ? { ...target.endpoint, variant: variant || null }
+        : target.endpoint,
+    });
+    isListed = true;
+  }
+  return isListed;
+}
+
 /**
  * Adds gateway catalog models that are missing from every provider's model
  * list. A latest alias (`~vendor/family-latest`) is listed under each provider
  * that serves its alias target, so provider allow lists and routing treat it
  * like the target. Anything else goes to `VIRTUAL_PROVIDER`.
+ *
+ * `catalogModels` only has text-output models. Aliases of other models, such as
+ * System One models, come from `storedModels` and are listed only under the
+ * providers of their target.
  */
 export function injectVirtualModels(params: {
   providerModelData: ProviderModels;
@@ -104,9 +136,8 @@ export function injectVirtualModels(params: {
   const virtualModels: SnapshotModel[] = [];
 
   for (const catalogModel of catalogModels) {
-    const modelId = normalizeModelId(catalogModel.id);
-    const isAlias = catalogModel.id.startsWith('~');
-    const snapshotId = isAlias ? catalogModel.id : modelId;
+    const isAlias = isLatestAliasId(catalogModel.id);
+    const snapshotId = isAlias ? catalogModel.id : normalizeModelId(catalogModel.id);
     if (
       snapshotModelIds.has(snapshotId) ||
       catalogModel.id.endsWith(':batch') ||
@@ -117,29 +148,25 @@ export function injectVirtualModels(params: {
     snapshotModelIds.add(snapshotId);
 
     const aliasTargetSlug = isAlias ? storedModels[catalogModel.id]?.alias_target?.slug : undefined;
-    let isListedUnderAliasTarget = false;
-    if (aliasTargetSlug) {
-      const variant = catalogModel.id.slice(modelId.length + 1);
-      for (const { models } of providerModelData) {
-        const target = models.find(model => getSnapshotModelVariantId(model) === aliasTargetSlug);
-        if (!target) continue;
-        models.push({
-          ...target,
-          slug: modelId,
-          name: catalogModel.name,
-          description: catalogModel.description,
-          // Policy enrichment mutates endpoints. Keep each alias independent of its target.
-          endpoint: target.endpoint
-            ? { ...target.endpoint, variant: variant || null }
-            : target.endpoint,
-        });
-        isListedUnderAliasTarget = true;
-      }
-    }
-
-    if (!isListedUnderAliasTarget) {
+    if (
+      !aliasTargetSlug ||
+      !listUnderAliasTarget(providerModelData, catalogModel, aliasTargetSlug)
+    ) {
       virtualModels.push(toVirtualSnapshotModel(catalogModel, 'openrouter'));
     }
+  }
+
+  for (const { id, name, alias_target } of Object.values(storedModels)) {
+    if (
+      !isLatestAliasId(id) ||
+      !alias_target ||
+      snapshotModelIds.has(id) ||
+      id.endsWith(':batch') ||
+      unavailableModelIds.has(id)
+    ) {
+      continue;
+    }
+    listUnderAliasTarget(providerModelData, { id, name }, alias_target.slug);
   }
 
   for (const { model, inferenceRegions } of vercelRouters) {

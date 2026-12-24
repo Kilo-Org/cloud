@@ -80,6 +80,16 @@ describe('AttachmentChipErrorBoundary', () => {
     expect(events[0]?.fingerprint?.slice(0, 2)).toEqual(['agent-attachments', 'render_chip']);
   });
 
+  it('keeps a token in the error text out of the fingerprint', async () => {
+    const opaque = ['abcdefghij', 'klmnopqrst'].join('');
+    function LeakingChip(): never {
+      throw new TypeError(`cannot read ${opaque}`);
+    }
+    await mount(<LeakingChip />);
+
+    expect(events[0]?.fingerprint?.slice(2)).toEqual(['TypeError', 'cannot read [redacted]']);
+  });
+
   it('removes the attachment that could not render', async () => {
     const removed: string[] = [];
     const renderer = await mount(<ThrowingChip />, id => {

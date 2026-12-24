@@ -3,14 +3,13 @@ import { Globe } from '@/components/ui/icons';
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
 import { useTranslation } from 'react-i18next';
 
-import { SelectableText } from '@/components/ui/selectable-text';
-
 import { FixedPartRow } from '../fixed-part-row';
 import { MonoScrollBlock } from '../mono-scroll-block';
 import { useOpenPartDetail } from '../open-part-detail-context';
 import { toolPartHasDetails } from '../tool-card-display';
 import { toolStatusLabel } from '../tool-status-label';
 import { useToolDisplay } from '../use-tool-display';
+import { ToolErrorText } from './tool-error-text';
 
 /**
  * Sheet body for a websearch/codesearch/webfetch tool part: the output block
@@ -25,7 +24,7 @@ export function WebSearchToolCardBody({ part }: Readonly<{ part: ToolPart }>) {
   return (
     <View className="gap-2">
       {output ? <MonoScrollBlock content={output} textClassName="text-foreground" /> : null}
-      {error ? <SelectableText className="text-xs text-destructive">{error}</SelectableText> : null}
+      <ToolErrorText error={error} />
     </View>
   );
 }

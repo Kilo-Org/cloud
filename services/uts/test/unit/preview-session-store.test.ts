@@ -147,6 +147,43 @@ describe('preview session SSO verification', () => {
     expect(joinedSql).toContain('"accounts"."revoked_before"');
   });
 
+  it('skips the duplicate ticket identifier query when given a prefetched binding', async () => {
+    const { db, queries } = database(query => {
+      if (isInspectJoinedSelect(query)) return [inspectRowValues(CONNECTION, WORKOS_ORG)];
+      return fenceResponder(query);
+    });
+
+    const owner = await inspectPreviewEntry(db, HASH, RESOURCE, authority, undefined, undefined, {
+      accountId: ACCOUNT,
+      orgId: ORG,
+    });
+
+    expect(owner).toEqual({ userId: ACCOUNT, organizationId: ORG });
+    expect(queries.filter(isTicketIdentifierSelect)).toHaveLength(0);
+    expect(queries.filter(isInspectJoinedSelect)).toHaveLength(1);
+    expect(queries.filter(isSubjectLock)).toHaveLength(1);
+    expect(queries.filter(isFenceProbe)).toHaveLength(1);
+    const lock = queries.findIndex(isSubjectLock);
+    const joined = queries.findIndex(isInspectJoinedSelect);
+    expect(lock).toBeLessThan(joined);
+  });
+
+  it('rejects a joined inspect row that does not match the prefetched binding', async () => {
+    const { db, queries } = database(query => {
+      if (isInspectJoinedSelect(query)) return [inspectRowValues(CONNECTION, WORKOS_ORG)];
+      return fenceResponder(query);
+    });
+
+    await expect(
+      inspectPreviewEntry(db, HASH, RESOURCE, authority, undefined, undefined, {
+        accountId: 'oauth/other-user',
+        orgId: ORG,
+      })
+    ).resolves.toBeNull();
+    expect(queries.filter(isTicketIdentifierSelect)).toHaveLength(0);
+    expect(queries.filter(isInspectJoinedSelect)).toHaveLength(1);
+  });
+
   it('surfaces the retryable authority hold before reading mutable session state', async () => {
     const { db, queries } = database(query => {
       if (isTicketIdentifierSelect(query)) return [[ACCOUNT, ORG]];

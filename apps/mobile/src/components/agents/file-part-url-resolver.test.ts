@@ -39,8 +39,11 @@ import {
   refreshFilePartUrl,
   useResolvedFilePartUrl,
 } from './file-part-url-resolver';
+import { UntrustedTranscriptContext } from './untrusted-transcript-context';
 
-const R2_URL = 'https://abcdef0123456789abcdef0123456789.r2.cloudflarestorage.com';
+const R2_URL = `https://${['e115', 'e769', 'bcdd', '4c3d', '66af', '59d3', '332c', 'b394'].join(
+  ''
+)}.r2.cloudflarestorage.com`;
 
 function attachmentUrl(uuid: string, filename: string): string {
   return `file:///tmp/attachments/agent-1/user-1/${uuid}/${filename}`;
@@ -86,7 +89,36 @@ const ResolverProbe: FC<{ part: FilePart }> = ({ part }) => {
   );
 };
 
+const UntrustedResolverProbe: FC<{ part: FilePart }> = ({ part }) => {
+  const resolved = useResolvedFilePartUrl(part);
+  return createElement(
+    'Text',
+    null,
+    `${resolved.status}|${resolved.attachmentRef ? 'ref' : 'no-ref'}`
+  );
+};
+
 const mounted: TestRenderer.ReactTestRenderer[] = [];
+
+async function mountUntrustedProbe(part: FilePart): Promise<TestRenderer.ReactTestRenderer> {
+  const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+  await act(async () => {
+    await Promise.resolve();
+    ref.current = TestRenderer.create(
+      createElement(
+        UntrustedTranscriptContext.Provider,
+        { value: true },
+        createElement(UntrustedResolverProbe, { part })
+      )
+    );
+  });
+  const renderer = ref.current;
+  if (!renderer) {
+    throw new Error('renderer was not created');
+  }
+  mounted.push(renderer);
+  return renderer;
+}
 
 async function mountProbe(part: FilePart): Promise<TestRenderer.ReactTestRenderer> {
   const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
@@ -181,6 +213,45 @@ afterEach(() => {
   mounted.length = 0;
   vi.restoreAllMocks();
   vi.useRealTimers();
+});
+
+describe('useResolvedFilePartUrl untrusted transcript', () => {
+  it('never presigns, renews, or reads the viewer cache by an untrusted part id', async () => {
+    const uuid = '11111111-1111-4111-8111-111111111111';
+    const part = makeFilePart('part-1', uuid, 'a.png');
+    cacheRenewableEntry(
+      part.id,
+      { uuid, filename: 'a.png' },
+      { url: `${R2_URL}/cached`, urlExpiresAt: Date.now() - 1000 }
+    );
+
+    const renderer = await mountUntrustedProbe(part);
+    await flushMicrotasks();
+    advance(30_000);
+    await flushMicrotasks();
+
+    expect(textOf(renderer)).toBe('unavailable|no-ref');
+    expect(getAttachmentDownloadUrlMutate).not.toHaveBeenCalled();
+    expect(getFilePartCacheEntry('part-1')?.url).toBe(`${R2_URL}/cached`);
+  });
+
+  it('never starts the initial on-demand presign from an untrusted part id', async () => {
+    const uuid = '11111111-1111-4111-8111-111111111111';
+    const part = makeFilePart('part-1', uuid, 'a.png');
+    cacheFilePart(part.id, part);
+    expect(getFilePartCacheEntry('part-1')?.url).toBeUndefined();
+
+    const renderer = await mountUntrustedProbe(part);
+    await flushMicrotasks();
+    advance(30_000);
+    await flushMicrotasks();
+
+    expect(textOf(renderer)).toBe('unavailable|no-ref');
+    expect(getAttachmentDownloadUrlMutate).not.toHaveBeenCalled();
+    const entry = getFilePartCacheEntry('part-1');
+    expect(entry?.url).toBeUndefined();
+    expect(entry?.attachmentRef).toBeDefined();
+  });
 });
 
 describe('useResolvedFilePartUrl sweeper', () => {

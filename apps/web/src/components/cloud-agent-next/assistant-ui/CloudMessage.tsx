@@ -20,7 +20,6 @@ import {
 import { getAssistantErrorMessage, isAssistantInterruptError } from '../message-error';
 import { getDeliveryBadge } from '../delivery-badge';
 import { isCompactionPart, isFilePart, isTextPart } from '../types';
-import { getVisibleAssistantParts } from '../message-presentation';
 import { parseWorktreeReviewMessage } from '../worktree-review';
 import { parseRuntimeContinuation } from '../runtime-continuation';
 import { RuntimeContinuationCard } from '../RuntimeContinuationCard';
@@ -60,7 +59,7 @@ export function CloudMessage({ child = false }: { child?: boolean }) {
   const files = parts.filter(isFilePart);
   const imageCount = files.filter(part => part.mime.startsWith('image/')).length;
   const badge = getDeliveryBadge(presentation.deliveryState, { sending: presentation.isSending });
-  const hasAssistantContent = getVisibleAssistantParts(parts).length > 0;
+  const hasAssistantContent = presentation.visibleParts.length > 0;
   const visible = child || isUser || hasAssistantContent || showError;
 
   return (
@@ -105,7 +104,7 @@ export function CloudMessage({ child = false }: { child?: boolean }) {
               {errorMessage && errorMessage !== 'Context compaction failed' && (
                 <p className="text-destructive text-sm">{errorMessage}</p>
               )}
-              {(isUser ? parts : getVisibleAssistantParts(parts)).map((part, index) =>
+              {presentation.visibleParts.map((part, index) =>
                 isCompactionPart(part) || isCompactionSummaryPart(part) ? null : (
                   <CloudMessagePartByIndex key={part.id} index={index} />
                 )
@@ -178,7 +177,7 @@ export function CloudMessage({ child = false }: { child?: boolean }) {
                   {interrupted ? 'Interrupted' : 'Failed'}
                 </span>
               )}
-              {getVisibleAssistantParts(parts).some(isTextPart) && (
+              {presentation.visibleParts.some(isTextPart) && (
                 <div
                   className={cn(
                     'mt-1 flex items-center gap-2 opacity-0 transition-opacity motion-reduce:transition-none group-focus-within/msg:opacity-100 group-hover/msg:opacity-100',

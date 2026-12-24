@@ -15,8 +15,10 @@ import {
   type WebMirrorImportRequest,
   type WorkosRelinkRequest,
 } from '@kilocode/uts-contracts';
-import { IdentityStoreError, type IdentityStore } from '../db/client';
+import { sql } from 'drizzle-orm';
+import { IdentityStoreError, statementFailure, type IdentityStore, type UtsDb } from '../db/client';
 import type { FeedEntry } from '../revocation/entries';
+import { lockSubject } from './authority-locks';
 import type { ImportContinuity } from './import-continuity';
 import type { OrgAuthority, SsoAuthority } from '../sso-authority/ports';
 import { ssoAuthorityForConnection, ssoAuthorityForOrganization } from '../sso-authority/ports';
@@ -157,6 +159,12 @@ export type AuthorityHoldInput = Caller &
 
 export type SubjectStore = {
   applyOperation(input: OperationInput): Promise<OperationRow>;
+  /**
+   * Applies ordered subject operations in bounded transactions. Each transaction locks its
+   * subjects up front in deterministic order; within it a subject's error rolls back only that
+   * subject while the others commit, and the first error is thrown once those commits finish.
+   */
+  applyOperations(inputs: readonly OperationInput[]): Promise<OperationRow[]>;
   importAccount(input: ImportInput): Promise<ImportRow>;
   reconcileWebAccount(
     request: WebMirrorImportRequest,
@@ -188,6 +196,55 @@ export type SubjectAuthorityPorts = { sso?: SsoAuthority | null };
 
 const MIRROR_READINESS_EXPIRED = Symbol('Web authority readiness expired during copy');
 
+/** Operations one transaction applies at most: a chunk stays inside its 10-second bound. */
+export const OPERATIONS_CHUNK_SIZE = 8;
+
+type SubjectOperations = {
+  subject: string;
+  entries: { index: number; input: OperationInput }[];
+};
+
+type OperationsChunk = SubjectOperations[];
+
+/**
+ * Groups each subject's operations so they share one savepoint, then packs the groups into
+ * chunks of at most `OPERATIONS_CHUNK_SIZE` operations so a large email lookup's batch never
+ * shares one unbounded transaction. Groups larger than one chunk are split.
+ */
+function operationChunks(inputs: readonly OperationInput[]): OperationsChunk[] {
+  const groups = new Map<string, SubjectOperations>();
+  for (const [index, input] of inputs.entries()) {
+    let group = groups.get(input.subject);
+    if (group === undefined) {
+      group = { subject: input.subject, entries: [] };
+      groups.set(input.subject, group);
+    }
+    group.entries.push({ index, input });
+  }
+  const units: SubjectOperations[] = [];
+  for (const group of groups.values()) {
+    for (let start = 0; start < group.entries.length; start += OPERATIONS_CHUNK_SIZE)
+      units.push({
+        subject: group.subject,
+        entries: group.entries.slice(start, start + OPERATIONS_CHUNK_SIZE),
+      });
+  }
+  const chunks: OperationsChunk[] = [];
+  let chunk: OperationsChunk = [];
+  let size = 0;
+  for (const unit of units) {
+    if (chunk.length !== 0 && size + unit.entries.length > OPERATIONS_CHUNK_SIZE) {
+      chunks.push(chunk);
+      chunk = [];
+      size = 0;
+    }
+    chunk.push(unit);
+    size += unit.entries.length;
+  }
+  if (chunk.length !== 0) chunks.push(chunk);
+  return chunks;
+}
+
 /** Every subject statement over one identity-store connection. */
 export function identityStoreSubjects(
   store: IdentityStore,
@@ -196,19 +253,88 @@ export function identityStoreSubjects(
   requireFreshHold = false,
   ports: SubjectAuthorityPorts = {}
 ): SubjectStore {
+  const transaction = <Result>(work: (tx: UtsDb) => PromiseLike<Result>): Promise<Result> =>
+    store.transaction(work);
+  const applyOperationInTransaction = async (
+    tx: UtsDb,
+    input: OperationInput,
+    recordedFeedEntries?: Set<string>,
+    subjectLocked = false
+  ) => {
+    const result = await applySubjectOperation(
+      tx,
+      input,
+      'credential',
+      recordedFeedEntries,
+      subjectLocked
+    );
+    if (input.workload === 'web' && input.operation !== 'unblock' && 'feedEntries' in result)
+      await advanceWebInvalidationFloor(tx, input.subject, input.sourceVersion, input.operationId);
+    return result;
+  };
   return {
-    applyOperation: input =>
-      store.transaction(async tx => {
-        const result = await applySubjectOperation(tx, input);
-        if (input.workload === 'web' && input.operation !== 'unblock' && 'feedEntries' in result)
-          await advanceWebInvalidationFloor(
-            tx,
-            input.subject,
-            input.sourceVersion,
-            input.operationId
-          );
-        return result;
-      }),
+    applyOperation: input => transaction(tx => applyOperationInTransaction(tx, input)),
+    applyOperations: async inputs => {
+      if (inputs.length === 0) return [];
+      const rows: OperationRow[] = new Array<OperationRow>(inputs.length);
+      let firstFailure: { error: unknown } | undefined;
+      for (const chunk of operationChunks(inputs)) {
+        const subjects = [...new Set(chunk.map(group => group.subject))].sort();
+        try {
+          const chunkFailure = await transaction(async tx => {
+            // Lock every subject in deterministic order before any operation writes: each
+            // revocation write takes the global feed lock, so a later subject lock must never be
+            // acquired while that lock is held.
+            for (const subject of subjects) await lockSubject(tx, subject);
+            const recordedFeedEntries = new Set<string>();
+            if (subjects.length === 1) {
+              for (const group of chunk)
+                for (const { index, input } of group.entries)
+                  rows[index] = await applyOperationInTransaction(
+                    tx,
+                    input,
+                    recordedFeedEntries,
+                    true
+                  );
+              return undefined;
+            }
+            let chunkFailure: { error: unknown } | undefined;
+            for (const group of chunk) {
+              await tx.execute(sql`SAVEPOINT subject_operation`);
+              const subjectFeedEntries = new Set(recordedFeedEntries);
+              try {
+                const groupRows: { index: number; row: OperationRow }[] = [];
+                for (const { index, input } of group.entries)
+                  groupRows.push({
+                    index,
+                    row: await applyOperationInTransaction(tx, input, subjectFeedEntries, true),
+                  });
+                await tx.execute(sql`RELEASE SAVEPOINT subject_operation`);
+                for (const key of subjectFeedEntries) recordedFeedEntries.add(key);
+                for (const { index, row } of groupRows) rows[index] = row;
+              } catch (error) {
+                // Restores this subject alone; a connection lost during rollback throws and rolls
+                // back the whole chunk.
+                await tx.execute(sql`ROLLBACK TO SAVEPOINT subject_operation`);
+                await tx.execute(sql`RELEASE SAVEPOINT subject_operation`);
+                // Savepoint failures return normally from the transaction callback, so convert
+                // statement failures here before they can escape past `rethrowDrizzleError`.
+                // Non-statement errors keep the existing per-subject isolation behavior.
+                chunkFailure ??= { error: statementFailure(error) ?? error };
+              }
+            }
+            return chunkFailure;
+          });
+          if (chunkFailure !== undefined) firstFailure ??= chunkFailure;
+        } catch (error) {
+          // A single-subject chunk has no per-subject savepoint, so its error rejects the
+          // transaction; keep running the remaining chunks and rethrow the first failure.
+          firstFailure ??= { error };
+        }
+      }
+      if (firstFailure !== undefined) throw firstFailure.error;
+      return rows;
+    },
     async reconcileWebAccount(request, environment, rpId) {
       // The bulk writer admits the same providers as the guided bulk import: refuse an
       // out-of-list provider before any continuity read, for live snapshots only.
@@ -286,7 +412,7 @@ export function identityStoreSubjects(
         };
       }
       try {
-        return await store.transaction(async tx => {
+        return await transaction(async tx => {
           if (bulk && (await freshReadiness(tx, environment)).length === 0)
             return { outcome: 'not_ready' };
           const result = await reconcileWebAccount(tx, request, environment, rpId, authority);
@@ -352,9 +478,7 @@ export function identityStoreSubjects(
       if (authoritySettled.status === 'rejected') throw authoritySettled.reason;
       const authority = authoritySettled.value;
       try {
-        return await store.transaction(tx =>
-          importAccountRows(tx, input, bulk, { required, authority })
-        );
+        return await transaction(tx => importAccountRows(tx, input, bulk, { required, authority }));
       } catch (error) {
         const aborted = abortedImport(error);
         if (aborted) return aborted;
@@ -378,7 +502,7 @@ export function identityStoreSubjects(
       const required = policyOf(requiredSettled.value);
       if (unmirroredSettled.status === 'rejected') throw unmirroredSettled.reason;
       const unmirrored = unmirroredSettled.value;
-      return await store.transaction(async tx => {
+      return await transaction(async tx => {
         const result = await syncPrimaryEmail(tx, input, required, unmirrored);
         if (input.workload === 'web' && input.move === 'unconfirmed' && 'feedEntries' in result)
           await advanceWebInvalidationFloor(
@@ -408,7 +532,7 @@ export function identityStoreSubjects(
       if (requiredSettled.status === 'rejected') throw requiredSettled.reason;
       const unmirrored = unmirroredSettled.value;
       const required = requiredSettled.value;
-      return await store.transaction(async tx => {
+      return await transaction(async tx => {
         const result = await syncCredentialRemoval(
           tx,
           input,
@@ -438,7 +562,7 @@ export function identityStoreSubjects(
         ports.sso ?? null,
         input.request.primary_email
       );
-      return await store.transaction(async tx => {
+      return await transaction(async tx => {
         const result = await syncCredentialReset(
           tx,
           input,
@@ -468,7 +592,7 @@ export function identityStoreSubjects(
               connectionId
             );
       try {
-        return await store.transaction(async tx => {
+        return await transaction(async tx => {
           const result = await syncWorkosRelink(tx, input, connection);
           if ('feedEntries' in result)
             await advanceWebInvalidationFloor(
@@ -493,7 +617,7 @@ export function identityStoreSubjects(
     },
 
     // A membership change moves no account authority Web copies, so it advances no floor.
-    syncMembershipRemoval: input => store.transaction(tx => syncMembershipRemoval(tx, input)),
+    syncMembershipRemoval: input => transaction(tx => syncMembershipRemoval(tx, input)),
 
     authorityHold: input => authorityHold(store, input, requireFreshHold),
     cancelHold: input => cancelHold(store, input),

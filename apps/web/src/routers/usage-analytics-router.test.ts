@@ -37,6 +37,7 @@ import {
   UsageAnalyticsFiltersSchema,
   usageAnalyticsRouter,
 } from './usage-analytics-router';
+import { assertTimeseriesRowLimit, TIMESERIES_QUERY_LIMIT } from './timeseries-limits';
 
 const createCaller = createCallerFactory(usageAnalyticsRouter);
 
@@ -1557,6 +1558,61 @@ describe('scopes', () => {
     ).resolves.toBe(6);
   });
 
+  test('account type intersects with included and excluded user filters', async () => {
+    const bot = await insertTestUser({ is_bot: true });
+    await db
+      .insert(organization_memberships)
+      .values({ organization_id: orgA.id, kilo_user_id: bot.id, role: 'member' });
+    await orgUsage(bot, orgA, 256);
+
+    const scope = { organizationId: orgA.id, viewAs: 'org-wide' as const };
+    await expect(
+      summaryRequests({ ...scope, accountType: 'bots', userIds: [bot.id] })
+    ).resolves.toBe(256);
+    await expect(
+      summaryRequests({ ...scope, accountType: 'bots', userIds: [other.id] })
+    ).resolves.toBe(0);
+    await expect(
+      summaryRequests({ ...scope, accountType: 'bots', excludedUserIds: [other.id] })
+    ).resolves.toBe(256);
+    await expect(
+      summaryRequests({ ...scope, accountType: 'people', userIds: [other.id] })
+    ).resolves.toBe(8);
+    await expect(
+      summaryRequests({ ...scope, accountType: 'people', excludedUserIds: [other.id] })
+    ).resolves.toBe(2);
+    await expect(
+      summaryRequests({
+        organizationIds: [orgA.id, orgB.id],
+        accountType: 'bots',
+        excludedUserIds: [user.id],
+      })
+    ).resolves.toBe(256);
+  });
+
+  test('resolves bots across every organization regardless of order', async () => {
+    const memberBot = await insertTestUser({ is_bot: true });
+    const productBot = await insertTestUser({
+      id: productBotUserId(orgB.id, 'code-review'),
+      is_bot: true,
+    });
+    await db
+      .insert(organization_memberships)
+      .values({ organization_id: orgB.id, kilo_user_id: memberBot.id, role: 'member' });
+    await orgUsage(memberBot, orgB, 256);
+    await orgUsage(productBot, orgB, 512);
+
+    await expect(
+      summaryRequests({ organizationIds: [orgA.id, orgB.id], accountType: 'bots' })
+    ).resolves.toBe(256 + 512);
+    await expect(
+      breakdownOf('user', { organizationIds: [orgA.id, orgB.id], accountType: 'bots' })
+    ).resolves.toEqual({ [memberBot.id]: 256, [productBot.id]: 512 });
+    await expect(
+      summaryRequests({ organizationIds: [orgA.id, orgB.id], accountType: 'people' })
+    ).resolves.toBe(2 + 4 + 8);
+  });
+
   test('breakdown keys are the text user and organization ids', async () => {
     await expect(
       breakdownOf('user', { organizationId: orgA.id, viewAs: 'org-wide' })
@@ -2092,6 +2148,29 @@ describe('input validation', () => {
         groupBy: ['provider', 'inferenceProvider', 'project', 'feature'],
       }).success
     ).toBe(false);
+  });
+
+  test('bounds the timeseries window per granularity', () => {
+    const accepts = (granularity: string, startDate: string) =>
+      TimeseriesInputSchema.safeParse({
+        ...baseInput,
+        metric: 'cost',
+        granularity,
+        startDate,
+        endDate: '2026-01-01T00:00:00.000Z',
+      }).success;
+
+    expect(accepts('hour', '2025-10-01T00:00:00.000Z')).toBe(true);
+    expect(accepts('hour', '2025-01-01T00:00:00.000Z')).toBe(false);
+    expect(accepts('day', '2025-01-01T00:00:00.000Z')).toBe(true);
+    expect(accepts('day', '2020-01-01T00:00:00.000Z')).toBe(false);
+    expect(accepts('month', '2020-01-01T00:00:00.000Z')).toBe(true);
+    expect(accepts('month', '2000-01-01T00:00:00.000Z')).toBe(false);
+  });
+
+  test('refuses a timeseries answer past the row cap', () => {
+    expect(() => assertTimeseriesRowLimit(TIMESERIES_QUERY_LIMIT - 1)).not.toThrow();
+    expect(() => assertTimeseriesRowLimit(TIMESERIES_QUERY_LIMIT)).toThrow('Too many data points');
   });
 
   test('requires an ordered date window on every procedure', async () => {

@@ -160,7 +160,7 @@ async function verifyWith(
   const claims = StaffClaimsSchema.safeParse(result.claims);
   if (!claims.success) return { ok: false, kind: 'rejected' };
   // The approve scope requires an approval decision binding; the base scope allows either no
-  // binding (non-write routes and unbound rollout tokens) or a blind-write digest binding.
+  // binding (non-write routes) or a blind-write digest binding (required by execute-write).
   const binding = claims.data.decision_binding;
   if (staffScopeRequiresDecisionBinding(claims.data.scope)) {
     if (binding === undefined || binding.action === SECRET_CRUD_EXECUTE_WRITE_ACTION) {

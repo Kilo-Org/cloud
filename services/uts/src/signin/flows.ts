@@ -6,6 +6,7 @@ import {
   UTS_DEVICE_VERIFICATION_PATH,
   UTS_OAUTH_PROVIDERS,
   UTS_PASSKEYS_PAGE_PATH,
+  UTS_SIGN_IN_FLOW_LIFETIME_SECONDS,
   UTS_SIGNED_IN_PATH,
   UTS_SIGNUP_PATH,
   UTS_SSO_CALLBACK_PATH,
@@ -364,7 +365,7 @@ export function flowCookieName(stateHash: Uint8Array): string {
 }
 
 /** A flow cookie lives as long as the flow. */
-const FLOW_MAX_AGE_SECONDS = 600;
+const FLOW_MAX_AGE_SECONDS = UTS_SIGN_IN_FLOW_LIFETIME_SECONDS;
 
 export function flowCookie(name: string, binder: string): string {
   return `${name}=${binder}; Path=/; Max-Age=${FLOW_MAX_AGE_SECONDS}; Secure; HttpOnly; SameSite=None`;

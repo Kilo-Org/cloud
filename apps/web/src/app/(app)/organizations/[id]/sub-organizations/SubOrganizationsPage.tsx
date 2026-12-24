@@ -14,6 +14,7 @@ import {
 import { OrganizationPageHeader } from '@/components/organizations/OrganizationPageHeader';
 import { defaultGranularityForPeriod, periodToDateRange } from '@/components/usage-analytics/hooks';
 import { PERIOD_LABELS, type PeriodOption } from '@/components/usage-analytics/types';
+import { ORGANIZATION_ROLES } from '@kilocode/app-shared/organizations';
 import {
   Select,
   SelectContent,
@@ -63,7 +64,7 @@ export function SubOrganizationsPage({
   });
 
   const peopleFilters = useMemo<Parameters<typeof useSubOrganizationPeople>[1]>(() => {
-    const role = searchParams.get('role');
+    const role = ORGANIZATION_ROLES.find(candidate => candidate === searchParams.get('role'));
     const status = searchParams.get('status');
     const assignment = searchParams.get('assignment');
     const sort = searchParams.get('sort');
@@ -75,10 +76,7 @@ export function SubOrganizationsPage({
         subOrganizationId && /^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(subOrganizationId)
           ? subOrganizationId
           : undefined,
-      role:
-        role === 'owner' || role === 'admin' || role === 'billing_manager' || role === 'member'
-          ? role
-          : undefined,
+      role,
       status: status === 'accepted' || status === 'pending' ? status : undefined,
       assignment: assignment === 'assigned' || assignment === 'unassigned' ? assignment : undefined,
       sortBy: sort === 'parentRole' || sort === 'membershipCount' ? sort : ('identity' as const),

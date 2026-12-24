@@ -11,10 +11,12 @@ import {
   getStripeInvoiceChargeId,
 } from '@kilocode/web-shared/lib/stripe-invoice-payments';
 import { captureException } from '@sentry/nextjs';
-import { db, auto_deleted_at } from '@kilocode/web-shared/lib/drizzle';
+import { db, auto_deleted_at, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { withSeatUpdateLock } from '@/lib/stripe/seat-update-lock';
 import type { User, PaymentMethod, Organization } from '@kilocode/db/schema';
 import {
   credit_transactions,
+  kilo_pass_audit_log,
   kilo_pass_issuance_items,
   kilo_pass_issuances,
   kilo_pass_org_agreements,
@@ -232,7 +234,22 @@ async function resolveAdverseChargeInvoice(
   return getStripeChargeInvoice(client, charge);
 }
 
-async function restorePersonalKiloPassThresholdAfterWonDispute(
+/** Whether `invoice.paid` granted nothing because the payment was reversed at that moment. */
+async function wereKiloPassCreditsWithheld(invoiceId: string): Promise<boolean> {
+  const withheld = await db.query.kilo_pass_audit_log.findFirst({
+    columns: { id: true },
+    where: and(
+      eq(kilo_pass_audit_log.stripe_invoice_id, invoiceId),
+      eq(kilo_pass_audit_log.action, KiloPassAuditLogAction.BaseCreditsIssued),
+      eq(kilo_pass_audit_log.result, KiloPassAuditLogResult.SkippedIdempotent),
+      sql`${kilo_pass_audit_log.payload_json}->>'outcome' = 'adverse_payment_recorded'`
+    ),
+  });
+  return withheld !== undefined;
+}
+
+async function restorePersonalKiloPassAfterWonDispute(
+  eventId: string,
   disputeCharge: DisputeChargeWithInvoice | null
 ): Promise<void> {
   if (!disputeCharge) return;
@@ -240,6 +257,12 @@ async function restorePersonalKiloPassThresholdAfterWonDispute(
   const client = await getStripeClient();
   const invoice = await getStripeChargeInvoice(client, disputeCharge);
   if (!invoice?.id || classifyKiloPassInvoice(invoice) !== 'personal') return;
+
+  // Stripe does not send `invoice.paid` again, so the won dispute grants the credits
+  // that event withheld. The handler issues each invoice's credits at most once.
+  if (await wereKiloPassCreditsWithheld(invoice.id)) {
+    await handleKiloPassInvoicePaid({ eventId, invoice, stripe: client });
+  }
 
   const subscriptionReference = invoice.parent?.subscription_details?.subscription;
   const stripeSubscriptionId =
@@ -455,6 +478,15 @@ async function resolveBouncerCreditOwner(params: {
     orgId: family?.payerRootOrganizationId ?? organization.id,
     trustedOrganization: family?.payerTrustedOrganization,
   };
+}
+
+/**
+ * Whether the `invoice.paid` event reports this invoice's payment to bouncer. The
+ * charge event reports every other payment, including Checkout top-ups, whose
+ * invoice Stripe creates only as a receipt.
+ */
+function isReportedByInvoicePaid(invoice: Stripe.Invoice): boolean {
+  return invoice.parent?.subscription_details != null || isKiloOwnedAutoTopUpInvoice(invoice);
 }
 
 /** A credit event without its payer: `reportWebhookCreditEvent` resolves the payer. */
@@ -877,7 +909,8 @@ export async function ensurePaymentMethodStored(
   kiloUserId: string,
   paymentMethod: Stripe.PaymentMethod,
   headers: FraudDetectionHeaders = EmptyFraudDetectionHeaders,
-  organizationId?: Organization['id']
+  organizationId?: Organization['id'],
+  options: { preserveExisting?: boolean } = {}
 ): Promise<PaymentMethod | null> {
   const { http_user_agent: _http_user_agent, ...headersWithoutUserAgent } = headers;
 
@@ -901,6 +934,20 @@ export async function ensurePaymentMethodStored(
   };
 
   try {
+    if (options.preserveExisting) {
+      // Replay recovery: fill in a missing row without reviving a deleted
+      // payment method or overwriting details written by a newer event.
+      const inserted = await db
+        .insert(payment_methods)
+        .values(newPaymentMethod)
+        .onConflictDoNothing({
+          target: [payment_methods.user_id, payment_methods.stripe_id],
+        })
+        .returning();
+      if (inserted[0]) logExceptInTest('Payment method attached and saved');
+      return inserted[0] ?? null;
+    }
+
     const upserted = await db
       .insert(payment_methods)
       .values(newPaymentMethod)
@@ -1018,42 +1065,64 @@ async function handleAutoTopUpSetup(
     ? parseInt(paymentIntent.metadata.amountCents, 10)
     : 5000;
 
-  await db
-    .insert(auto_top_up_configs)
-    .values({
-      owned_by_user_id: user.id,
-      stripe_payment_method_id: paymentMethodId,
-      amount_cents: amountCents,
-      disabled_reason: null,
-    })
-    .onConflictDoUpdate({
-      target: auto_top_up_configs.owned_by_user_id,
-      set: {
-        stripe_payment_method_id: paymentMethodId,
-        amount_cents: amountCents,
-        disabled_reason: null,
-      },
-      // `owned_by_user_id` uniqueness is enforced by a partial unique index.
-      // Include the predicate so Postgres can match the conflict target.
-      targetWhere: sql`${auto_top_up_configs.owned_by_user_id} IS NOT NULL`,
-    });
-  invalidatePaymentMethodInfoCache(paymentMethodId);
-
-  // Enable auto-top-up for the user
-  await db
-    .update(kilocode_users)
-    .set({
-      auto_top_up_enabled: true,
-    })
-    .where(eq(kilocode_users.id, user.id));
-
-  // Credit the initial payment to the user's balance
+  // Credit the initial payment to the user's balance. The setup mutations run
+  // inside the same transaction as the credit insert, and only when the payment
+  // has not been recorded yet, so replays cannot re-enable disabled auto-top-up
+  // or overwrite newer settings.
   const setupTopUpOk = await processTopUp(user, creditAmountInCents, config, {
     serviceFeeCents: emailAmounts.serviceFeeCents,
     grossPaidCents: emailAmounts.grossPaidCents,
     paidCredit: emailAmounts.paidCredit,
+    // Lock the owner before the config row, matching account deletion and the
+    // auto-top-up toggle and dispute writers. Credit expiration reconciliation
+    // locks the same owner row inside this transaction.
+    beforeCreditTransaction: async tx => {
+      await tx
+        .select({ id: kilocode_users.id })
+        .from(kilocode_users)
+        .where(eq(kilocode_users.id, user.id))
+        .for('no key update')
+        .limit(1);
+      await tx
+        .select({ id: auto_top_up_configs.id })
+        .from(auto_top_up_configs)
+        .where(eq(auto_top_up_configs.owned_by_user_id, user.id))
+        .for('update')
+        .limit(1);
+    },
+    onCreditTransactionInserted: async tx => {
+      await tx
+        .insert(auto_top_up_configs)
+        .values({
+          owned_by_user_id: user.id,
+          stripe_payment_method_id: paymentMethodId,
+          amount_cents: amountCents,
+          disabled_reason: null,
+        })
+        .onConflictDoUpdate({
+          target: auto_top_up_configs.owned_by_user_id,
+          set: {
+            stripe_payment_method_id: paymentMethodId,
+            amount_cents: amountCents,
+            disabled_reason: null,
+          },
+          // `owned_by_user_id` uniqueness is enforced by a partial unique index.
+          // Include the predicate so Postgres can match the conflict target.
+          targetWhere: sql`${auto_top_up_configs.owned_by_user_id} IS NOT NULL`,
+        });
+
+      // Enable auto-top-up for the user
+      await tx
+        .update(kilocode_users)
+        .set({
+          auto_top_up_enabled: true,
+        })
+        .where(eq(kilocode_users.id, user.id));
+    },
   });
-  if (!setupTopUpOk) {
+  if (setupTopUpOk) {
+    invalidatePaymentMethodInfoCache(paymentMethodId);
+  } else {
     sentryLogger('stripe', 'info')('Auto-topup-setup already registered or failed to insert', {
       kilo_user_id: user.id,
       ...config,
@@ -1065,7 +1134,8 @@ async function handleOrgAutoTopUpSetup(
   organizationId: string,
   kiloUserId: string,
   paymentIntent: Stripe.PaymentIntent,
-  config: StripeConfig
+  config: StripeConfig,
+  tx: DrizzleTransaction
 ) {
   logExceptInTest(
     `Processing org-auto-topup-setup for organization ${organizationId} from payment intent ${paymentIntent.id}`
@@ -1097,7 +1167,7 @@ async function handleOrgAutoTopUpSetup(
       : undefined
   );
 
-  await db
+  await tx
     .insert(auto_top_up_configs)
     .values({
       owned_by_organization_id: organizationId,
@@ -1118,9 +1188,8 @@ async function handleOrgAutoTopUpSetup(
       },
       targetWhere: sql`${auto_top_up_configs.owned_by_organization_id} IS NOT NULL`,
     });
-  invalidatePaymentMethodInfoCache(paymentMethodId);
 
-  await db
+  await tx
     .update(organizations)
     .set({
       auto_top_up_enabled: true,
@@ -1167,6 +1236,18 @@ export async function handleSuccessfulChargeWithPayment(
 
   // process organization top-ups if its an org toup first as the flow is much less complex
   if (organizationId) {
+    // Only the two Checkout flows are credited here. An auto top-up invoice is credited by
+    // `invoice.paid` under its charge id, so crediting its charge too would pay twice.
+    if (
+      paymentIntent.metadata.type !== STRIPE_CHECKOUT_TOP_UP_METADATA_TYPE &&
+      paymentIntent.metadata.type !== ORG_AUTO_TOP_UP_SETUP_METADATA_TYPE
+    ) {
+      warnExceptInTest(
+        'Organization charge is not a Checkout top-up; skipping credit.',
+        getSafeStripeChargeLogContext(charge, paymentIntent)
+      );
+      return;
+    }
     if (!kiloUserId) {
       sentryLogger('stripe', 'warning')('Org top-up missing kiloUserId in PaymentIntent metadata', {
         payment_intent_id: paymentIntent.id,
@@ -1193,35 +1274,68 @@ export async function handleSuccessfulChargeWithPayment(
     if (!settlement.shouldCredit) {
       return;
     }
-    await processTopupForOrganization(
+    const isOrgAutoTopUpSetup = paymentIntent.metadata.type === ORG_AUTO_TOP_UP_SETUP_METADATA_TYPE;
+    const didInsertCreditTransaction = await processTopupForOrganization(
       kiloUserId,
       organizationId,
       settlement.principalMinor,
       config,
       {
-        isAutoTopUp: paymentIntent.metadata.type === ORG_AUTO_TOP_UP_SETUP_METADATA_TYPE,
+        isAutoTopUp: isOrgAutoTopUpSetup,
         serviceFeeCents: settlement.chargedFeeMinor,
         grossPaidCents: settlement.grossPaidMinor,
         paidCredit: settlement.paidCredit,
+        ...(isOrgAutoTopUpSetup
+          ? {
+              // Lock the owner before the config row, matching account deletion
+              // and the org auto-top-up toggle and dispute writers. Credit
+              // expiration reconciliation locks the same organization row.
+              beforeCreditTransaction: async (tx: DrizzleTransaction) => {
+                await tx
+                  .select({ id: organizations.id })
+                  .from(organizations)
+                  .where(eq(organizations.id, organizationId))
+                  .for('no key update')
+                  .limit(1);
+                await tx
+                  .select({ id: auto_top_up_configs.id })
+                  .from(auto_top_up_configs)
+                  .where(eq(auto_top_up_configs.owned_by_organization_id, organizationId))
+                  .for('update')
+                  .limit(1);
+              },
+              onCreditTransactionInserted: async (tx: DrizzleTransaction) => {
+                await handleOrgAutoTopUpSetup(
+                  organizationId,
+                  kiloUserId,
+                  paymentIntent,
+                  config,
+                  tx
+                );
+              },
+            }
+          : {}),
       }
     );
 
-    if (paymentIntent.metadata.type === ORG_AUTO_TOP_UP_SETUP_METADATA_TYPE) {
-      await handleOrgAutoTopUpSetup(organizationId, kiloUserId, paymentIntent, config);
-    }
-
-    // Save payment method for organization (for future auto-top-ups)
+    // Save payment method for organization (for future auto-top-ups). Replays
+    // recover a missing row without reviving a deleted payment method or
+    // overwriting newer details.
     const paymentMethodId =
       typeof paymentIntent.payment_method === 'string'
         ? paymentIntent.payment_method
         : paymentIntent.payment_method?.id;
+    if (isOrgAutoTopUpSetup && paymentMethodId) {
+      invalidatePaymentMethodInfoCache(paymentMethodId);
+    }
     if (paymentMethodId) {
       const paymentMethod = await client.paymentMethods.retrieve(paymentMethodId);
       await ensurePaymentMethodStored(
         kiloUserId,
         paymentMethod,
         EmptyFraudDetectionHeaders,
-        organizationId
+        organizationId,
+        { preserveExisting: !didInsertCreditTransaction }
       );
     }
     return;
@@ -1531,11 +1645,11 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
     case 'charge.succeeded': {
       const paymentIntent = await handleSuccessfulCharge(event);
       const charge = event.data.object;
-      // One payment is reported once: a charge tied to an invoice is reported by the
-      // `invoice.paid` case below, and a standalone charge (the top-up and auto-top-up setup
+      // One payment is reported once: a subscription or auto-top-up invoice is reported by the
+      // `invoice.paid` case below, and every other charge (the top-up and auto-top-up setup
       // charges this handler credits) is reported here.
       const chargeInvoice = await getStripeChargeInvoice(await getStripeClient(), charge);
-      if (!chargeInvoice) {
+      if (!chargeInvoice || !isReportedByInvoicePaid(chargeInvoice)) {
         await reportWebhookCreditEvent(
           {
             kiloUserId: paymentIntent.metadata.kiloUserId,
@@ -1614,8 +1728,8 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
       const client = await getStripeClient();
 
       // Bouncer: one `charge.succeeded` per invoice-backed payment (subscription invoices and
-      // auto top-up invoices). A one-time checkout charge has no invoice and is reported by the
-      // `charge.succeeded` case above, so gating on the invoice kind keeps one payment to one event.
+      // auto top-up invoices). A one-time checkout charge is reported by the `charge.succeeded`
+      // case above, so gating on the invoice kind keeps one payment to one event.
       let settledInvoiceChargeId: string | null | undefined;
       const resolveSettledInvoiceChargeId = async (): Promise<string | null> => {
         if (settledInvoiceChargeId === undefined) {
@@ -1623,9 +1737,7 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
         }
         return settledInvoiceChargeId;
       };
-      const isSubscriptionInvoice = invoice.parent?.subscription_details != null;
-      const isAutoTopUpInvoice = isKiloOwnedAutoTopUpInvoice(invoice);
-      if (invoice.amount_paid > 0 && (isSubscriptionInvoice || isAutoTopUpInvoice)) {
+      if (isReportedByInvoicePaid(invoice) && invoice.amount_paid > 0) {
         const subscriptionMetadata = invoice.parent?.subscription_details?.metadata;
         const invoiceChargeId = await resolveSettledInvoiceChargeId();
         await reportWebhookCreditEvent(
@@ -1935,7 +2047,7 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
         event.type === 'charge.dispute.closed' &&
         (dispute.status === 'won' || dispute.status === 'warning_closed')
       ) {
-        await restorePersonalKiloPassThresholdAfterWonDispute(disputeCharge);
+        await restorePersonalKiloPassAfterWonDispute(event.id, disputeCharge);
       }
 
       // Bouncer: a won dispute clears the payer's fraud history. `charge.dispute.closed` is the
@@ -1986,6 +2098,7 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
           eventId: event.id,
           eventType: event.type,
           adverseEvent: 'refund',
+          fullyRefunded: charge.refunded,
           stripeChargeId: charge.id,
         });
         const referralAdverseCharge = await getAffiliateDisputeChargeContext(charge.id, invoice);
@@ -3057,10 +3170,10 @@ export async function handleUpdateSeatCount(
     }
   }
 
-  // Serialize concurrent seat quantity updates for the same subscription.
-  // The advisory lock covers only the Stripe subscription update. Fee preview,
-  // assessment writes, invoiceItems.create, finalize, and pay stay outside it
-  // so the lock does not hold a pooled connection across extra Stripe IO.
+  // Serialize concurrent seat quantity updates for the same subscription with an
+  // in-process FIFO queue, a Redis lock, and a dedicated-pool Postgres advisory
+  // lock. Fee preview, assessment writes, invoiceItems.create, finalize, and pay
+  // stay outside it so the primary pool never serves lock connections.
   const pendingFeeItemId = await stagePreparedOrganizationKiloPassServiceFeeItem({
     prepared,
     stripe: feeDeps.stripe,
@@ -3068,8 +3181,7 @@ export async function handleUpdateSeatCount(
   let updatedSubscription: Stripe.Subscription;
   let invoiceObj: Stripe.Invoice | null;
   try {
-    const locked = await db.transaction(async tx => {
-      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${subscriptionStripeId}))`);
+    const locked = await withSeatUpdateLock(subscriptionStripeId, async () => {
       if (scheduleToRelease) await releaseCancellationSchedule(scheduleToRelease);
       const updated = await client.subscriptions.update(
         subscriptionStripeId,

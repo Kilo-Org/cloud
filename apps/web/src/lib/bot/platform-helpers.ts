@@ -8,15 +8,13 @@ import {
   type PlatformIntegration,
   type User,
 } from '@kilocode/db';
+import { ORGANIZATION_SESSION_ACCESS_ROLES } from '@kilocode/app-shared/organizations';
 import { findOrganizationMemberRole } from '@kilocode/worker-utils/account-access';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isPlatformIntegrationHealthy } from '@/lib/integrations/core/health';
 
-export const BOT_ACCESS_ORGANIZATION_ROLES: readonly OrganizationRole[] = [
-  'owner',
-  'admin',
-  'member',
-];
+export const BOT_ACCESS_ORGANIZATION_ROLES: readonly OrganizationRole[] =
+  ORGANIZATION_SESSION_ACCESS_ROLES;
 
 type BotUserAvailability = Pick<
   User,

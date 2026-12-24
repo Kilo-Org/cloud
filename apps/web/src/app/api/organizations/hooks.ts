@@ -706,7 +706,12 @@ export function useOrganizationProvidersAndModelsSummary(
   return useQuery(
     trpc.organizations.settings.getProvidersAndModelsSummary.queryOptions(
       { organizationId },
-      options
+      {
+        ...options,
+        trpc: { context: { skipBatch: true } },
+        retry: retryTransientAccountQuery,
+        retryDelay: accountQueryRetryDelay,
+      }
     )
   );
 }

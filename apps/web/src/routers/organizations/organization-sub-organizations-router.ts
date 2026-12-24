@@ -18,6 +18,7 @@ import { captureException } from '@sentry/nextjs';
 import {
   ORGANIZATION_BILLING_ROLES,
   ORGANIZATION_MANAGE_ROLES,
+  inviteConsumesSeat,
 } from '@kilocode/app-shared/organizations';
 import { SSO_POLICY_MISCONFIGURATION_REASONS } from '@kilocode/app-shared/organizations/sso-policy';
 import { and, asc, count, desc, eq, gt, inArray, isNull, ne, or, sql, sum } from 'drizzle-orm';
@@ -26,6 +27,7 @@ import * as z from 'zod';
 import { processOrganizationExpirationsBatch } from '@kilocode/web-shared/lib/creditExpiration';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { resolveEffectiveOrganizationSsoPolicies } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { isSeatConsumingRoleSql } from '@kilocode/web-shared/lib/organizations/seat-roles';
 import {
   OrganizationPlanSchema,
   OrganizationRoleSchema,
@@ -341,7 +343,7 @@ function buildInvitationCountMaps(rows: Awaited<ReturnType<typeof getInvitationC
   const seated = new Map<string, number>();
   for (const row of rows) {
     pending.set(row.organizationId, (pending.get(row.organizationId) ?? 0) + row.count);
-    if (row.role !== 'billing_manager') {
+    if (inviteConsumesSeat(row.role)) {
       seated.set(row.organizationId, (seated.get(row.organizationId) ?? 0) + row.count);
     }
   }
@@ -518,7 +520,7 @@ export const organizationSubOrganizationsRouter = createTRPCRouter({
           row.organizationId,
           (memberCounts.get(row.organizationId) ?? 0) + row.count
         );
-        if (row.role !== 'billing_manager') {
+        if (inviteConsumesSeat(row.role)) {
           seatedMemberCounts.set(
             row.organizationId,
             (seatedMemberCounts.get(row.organizationId) ?? 0) + row.count
@@ -771,7 +773,7 @@ export const organizationSubOrganizationsRouter = createTRPCRouter({
             )::int AS member_count,
             count(*) FILTER (WHERE events.status = 'pending')::int AS pending_invitation_count,
             count(*) FILTER (
-              WHERE events.status = 'pending' AND events.role <> 'billing_manager'
+              WHERE events.status = 'pending' AND ${isSeatConsumingRoleSql(sql`events.role`)}
             )::int AS seated_invitation_count,
             COALESCE(
               jsonb_agg(
@@ -955,7 +957,7 @@ export const organizationSubOrganizationsRouter = createTRPCRouter({
             .where(
               and(
                 inArray(organization_memberships.organization_id, childIds),
-                ne(organization_memberships.role, 'billing_manager'),
+                isSeatConsumingRoleSql(organization_memberships.role),
                 eq(kilocode_users.is_bot, false)
               )
             )

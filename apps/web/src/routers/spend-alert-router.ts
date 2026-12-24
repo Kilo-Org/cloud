@@ -15,6 +15,7 @@ import {
   spendAlertWindowHoursSchema,
 } from '@kilocode/app-shared/organizations';
 import {
+  assertSignedOrganizationScope,
   assertSignedOrganizationTarget,
   organizationAccessRole,
   resolveOrganizationAccessAndFetchOrg,
@@ -242,6 +243,7 @@ export const spendAlertRouter = createTRPCRouter({
     .input(GetInputSchema)
     .output(SpendAlertOutputSchema)
     .query(async ({ input, ctx }): Promise<SpendAlertOutput> => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
       if (!input.organizationId) {
         const scope: SpendAlertScope = { type: 'personal', userId: ctx.user.id };
         const [pushStatus, settings] = await Promise.all([
@@ -292,6 +294,7 @@ export const spendAlertRouter = createTRPCRouter({
     .input(SaveInputSchema)
     .output(SpendAlertOutputSchema)
     .mutation(async ({ input, ctx }): Promise<SpendAlertOutput> => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
       let scope: SpendAlertScope;
       let scopeName: string;
 

@@ -13,6 +13,7 @@ import {
   KILO_API_WATCH_CATALOG_SCOPE,
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
+  INTERNAL_BOT_ORGANIZATION_ROLES,
   UTS_FEED_HTTPS_WORKLOADS,
   matchesInternalBotGrant,
   resourceOriginOf,
@@ -146,7 +147,7 @@ export async function authorizeBotCatalog(request: Request, route: CatalogRoute)
             kiloUserId: bot.userId,
             organizationId: bot.organizationId,
           }),
-          inArray(organization_memberships.role, ['owner', 'member'])
+          inArray(organization_memberships.role, INTERNAL_BOT_ORGANIZATION_ROLES)
         )
       )
       .limit(1);

@@ -252,9 +252,8 @@ export function createSecrets(transport: BundleTransport, options: SecretsOption
         cache.bundle.etag !== bundle.etag
       ) {
         cache = {
-          phase: 'ready',
+          ...cache,
           bundle: { ...cache.bundle, receivedAt: Date.now() - CACHE_TTL_MS },
-          fetch: { state: 'idle' },
         };
       }
       return;

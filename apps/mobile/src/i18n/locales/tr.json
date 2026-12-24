@@ -2470,7 +2470,12 @@
       "discardReviewTitle": "Bu inceleme silinsin mi?",
       "discardReviewMessage": "Yorumlarınız kaybolacak.",
       "readOnlyReason": "Bu oturumda Cloud Agent yok, bu yüzden inceleme yorumları kapalı.",
-      "noAgentModelReason": "Bu oturumda incelemeyi alacak bir ajan ve model yok."
+      "noAgentModelReason": "Bu oturumda incelemeyi alacak bir ajan ve model yok.",
+      "commentVerifying": "Bu yorum en son diff ile karşılaştırılıyor…",
+      "commentUnapplied": "Bu yorum artık en son diff ile eşleşmiyor. Göndermeden önce kaldır veya güncelle.",
+      "commentUnverified": "Bu yorum en son diff ile karşılaştırılamadı.",
+      "commentsNotApplied": "Göndermeden önce artık en son diff ile eşleşmeyen yorumları kaldır veya güncelle.",
+      "commentsUnverified": "Tüm yorumlar en son diff ile karşılaştırılamadı. Göndermeden önce tekrar dene."
     },
     "autoApprove": {
       "title": "Otomatik onayla",
@@ -5354,6 +5359,7 @@
       "outputLimit": "Komut, uygulamanın belleğinde tutabileceğinden daha fazla çıktı üretti. Çıktıyı bir dosyaya yönlendirin veya komutun kapsamını daraltın",
       "bindTaken": "Bu adres zaten bu host üzerindeki başka bir yönlendirme tarafından yönlendiriliyor.",
       "invalidPort": "1 ile 65535 arasında bir port kullanın",
+      "invalidCharacters": "Bu alan kullanılamayan karakterler içeriyor.",
       "jumpCycle": "O host zaten bu host üzerinden atlıyor."
     },
     "import": {

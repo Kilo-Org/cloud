@@ -77,6 +77,7 @@ import {
   canManageOrganizationBilling,
   type OrganizationRole,
 } from '@kilocode/app-shared/organizations';
+import { isSeatConsumingRoleSql } from '@kilocode/web-shared/lib/organizations/seat-roles';
 import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
 import { hasVisibleText } from '@kilocode/app-shared/text';
 import { KILO_PASS_TIERS, KiloPassTier } from '@kilocode/app-shared/commerce';
@@ -149,11 +150,15 @@ import {
   unbindDirectorySubOrganization,
 } from '@/lib/scim/directory-sync';
 import { isUniqueViolation } from '@/lib/db-errors';
-import { MAX_PAGE_NUMBER } from '@kilocode/web-shared/types/pagination';
+import {
+  DEFAULT_PAGE_SIZE,
+  MAX_PAGE_NUMBER,
+  MAX_PAGE_SIZE,
+} from '@kilocode/web-shared/types/pagination';
 
 export const OrganizationListInputSchema = z.object({
   page: z.number().int().min(1).max(MAX_PAGE_NUMBER).default(1),
-  limit: z.number().int().min(1).max(100).default(25),
+  limit: z.number().int().min(1).max(MAX_PAGE_SIZE).default(DEFAULT_PAGE_SIZE),
   sortBy: z
     .enum([
       'name',
@@ -1322,7 +1327,7 @@ export const organizationAdminRouter = createTRPCRouter({
       };
     }),
 
-  clearKiloPassPaymentReview: adminProcedure
+  clearKiloPassPaymentReview: creditManagerProcedure
     .meta({
       adminAudit: {
         kind: 'declarative',
@@ -2221,7 +2226,7 @@ export const organizationAdminRouter = createTRPCRouter({
           organization_memberships,
           and(
             eq(organizations.id, organization_memberships.organization_id),
-            ne(organization_memberships.role, 'billing_manager')
+            isSeatConsumingRoleSql(organization_memberships.role)
           )
         )
         .leftJoin(
@@ -2373,7 +2378,7 @@ export const organizationAdminRouter = createTRPCRouter({
             organization_memberships,
             and(
               eq(organizations.id, organization_memberships.organization_id),
-              ne(organization_memberships.role, 'billing_manager')
+              isSeatConsumingRoleSql(organization_memberships.role)
             )
           )
           .leftJoin(

@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- review verification wiring shares the header state suite. */
 // The session changes header draws the capture time on its eyebrow line. This
 // suite pins where that line comes from: reserved with a placeholder bar while
 // a read is pending, reserved and blank after a read fails — the label can only
@@ -164,6 +165,7 @@ beforeEach(() => {
     reviewOpen: false,
     sent: false,
     sending: false,
+    commentStatuses: new Map(),
     reviewBlock: null,
     initialCommentText: '',
     setReviewOpen: vi.fn(),
@@ -175,6 +177,7 @@ beforeEach(() => {
     sendReview: vi.fn(),
     discardReview: vi.fn(),
     removeComment: vi.fn(),
+    retryVerification: vi.fn(),
   };
 });
 
@@ -322,5 +325,49 @@ describe('session changes header eyebrow', () => {
     expect(header.reserveEyebrow).toBe(false);
     expect(header.eyebrowPlaceholder).toBeUndefined();
     renderer.unmount();
+  });
+});
+
+describe('session changes review verification wiring', () => {
+  it('resets open file state when the session id changes in place', () => {
+    const renderer = renderScreen();
+    try {
+      const body = renderer.root.findByType('SessionChangesBody');
+      act(() => {
+        (body.props.onOpenFile as (file: { path: string }) => void)({ path: 'src/app.ts' });
+      });
+      expect(headerProps(renderer).title).toBe('src/app.ts');
+
+      act(() => {
+        renderer.update(createElement(SessionChangesScreen, { sessionId: 'ses-2' }));
+      });
+      expect(headerProps(renderer).title).toBe('common.changes');
+    } finally {
+      renderer.unmount();
+    }
+  });
+
+  it('passes per-comment verification states and the retry action to the review sheet', () => {
+    const retry = vi.fn();
+    state.review = {
+      ...state.review,
+      reviewOpen: true,
+      commentStatuses: new Map([['comment-1', 'unverified']]),
+      retryVerification: retry,
+    };
+    const renderer = renderScreen();
+    try {
+      const sheet = renderer.root.findByProps({ visible: true });
+      const props = sheet.props as {
+        commentStatuses: ReadonlyMap<string, string>;
+        onRetryVerification: () => void;
+      };
+      expect(props.commentStatuses.get('comment-1')).toBe('unverified');
+      expect(typeof props.onRetryVerification).toBe('function');
+      props.onRetryVerification();
+      expect(retry).toHaveBeenCalledTimes(1);
+    } finally {
+      renderer.unmount();
+    }
   });
 });

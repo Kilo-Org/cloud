@@ -16,31 +16,42 @@ function limiter(limit: number) {
   };
 }
 
-function harness({ sender = 100, trigger = 100 } = {}) {
+type CaptureResult =
+  | { success: true; requestId: string }
+  | { success: false; error: string; issues?: string[] };
+
+function harness({
+  sender = 100,
+  trigger = 100,
+  captureResult = { success: true, requestId: 'request-1' },
+}: {
+  sender?: number;
+  trigger?: number;
+  captureResult?: CaptureResult;
+} = {}) {
   const idFromName = vi.fn((name: string) => name);
+  const getAuthConfig = vi.fn(async () => null);
+  const captureRequest = vi.fn(async () => captureResult);
   const env = {
     INBOUND_SENDER_RATE_LIMITER: limiter(sender),
     INBOUND_TRIGGER_RATE_LIMITER: limiter(trigger),
     TRIGGER_DO: {
       idFromName,
-      get: () => ({
-        getAuthConfig: async () => null,
-        captureRequest: async () => ({ success: true, requestId: 'request-1' }),
-      }),
+      get: () => ({ getAuthConfig, captureRequest }),
     },
   } as unknown as Env;
   const app = new Hono<HonoContext>();
   app.route('/inbound', inbound);
   const post = (path: string, address = '192.0.2.1') =>
     app.fetch(
-      new Request(`http://localhost/inbound/${path}`, {
+      new Request(`https://example.test/inbound/${path}`, {
         method: 'POST',
         headers: { 'CF-Connecting-IP': address },
         body: '{}',
       }),
       env
     );
-  return { idFromName, post };
+  return { idFromName, getAuthConfig, captureRequest, post };
 }
 
 describe('inbound webhook admission', () => {
@@ -54,6 +65,20 @@ describe('inbound webhook admission', () => {
     const { idFromName, post } = harness();
     expect((await post(path)).status).toBe(404);
     expect(idFromName).not.toHaveBeenCalled();
+  });
+
+  it('performs no preflight auth RPC and captures in a single Durable Object call', async () => {
+    const { getAuthConfig, captureRequest, post } = harness();
+
+    expect((await post('user/user-1/trigger-1')).status).toBe(200);
+    expect(getAuthConfig).not.toHaveBeenCalled();
+    expect(captureRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it('maps Unauthorized from captureRequest to 401', async () => {
+    const { post } = harness({ captureResult: { success: false, error: 'Unauthorized' } });
+
+    expect((await post('user/user-1/trigger-1')).status).toBe(401);
   });
 
   it('accepts UUID and encoded OAuth owners', async () => {

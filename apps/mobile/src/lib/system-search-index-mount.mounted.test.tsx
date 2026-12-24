@@ -1,6 +1,6 @@
 /* eslint-disable require-await -- the mocks settle without awaiting because they resolve immediately */
 import { QueryClient } from '@tanstack/react-query';
-import { createElement } from 'react';
+import { createElement, Fragment, type ReactElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -119,8 +119,17 @@ let renderer: TestRenderer.ReactTestRenderer | undefined = undefined;
 async function mountSync(): Promise<Mounted> {
   vi.resetModules();
   const { SystemSearchIndexMount } = await import('@/lib/system-search-index-mount');
+  const { AppLockStatusPublisher } = await import('@/components/app-lock-status-publisher');
+  // The app root publishes the lock status before the signed-in shell's effects.
+  const tree = (): ReactElement =>
+    createElement(
+      Fragment,
+      null,
+      createElement(AppLockStatusPublisher),
+      createElement(SystemSearchIndexMount)
+    );
   act(() => {
-    renderer = TestRenderer.create(createElement(SystemSearchIndexMount));
+    renderer = TestRenderer.create(tree());
   });
   await act(async () => {
     // The sync awaits its own run queue on the unlock edge.
@@ -128,7 +137,7 @@ async function mountSync(): Promise<Mounted> {
   });
   const rerender = async (): Promise<void> => {
     await act(async () => {
-      renderer?.update(createElement(SystemSearchIndexMount));
+      renderer?.update(tree());
       await Promise.resolve();
     });
   };
@@ -274,6 +283,37 @@ describe('the App Intents catalog and the privacy lock', () => {
     expect(nativeBridge.replaceNativeSessionCatalog).toHaveBeenCalledWith([
       { id: 'sess-1', title: 'Fix login bug' },
     ]);
+    mounted.unmount();
+  });
+
+  it('writes nothing until the previous account’s clear has settled', async () => {
+    const mounted = await mountSync();
+    const { trackDeviceClear } = await import('@/lib/auth/device-clear-gate');
+    const clear = Promise.withResolvers<undefined>();
+    const clearing = trackDeviceClear(clear.promise);
+    nativeSearch.indexedSystemSearchFingerprints.mockClear();
+
+    seedSession('Next account');
+    await act(async () => {
+      for (const listener of appState.listeners) {
+        listener('active');
+      }
+      await new Promise<void>(resolve => {
+        setTimeout(resolve, 0);
+      });
+    });
+    expect(nativeSearch.indexedSystemSearchFingerprints).not.toHaveBeenCalled();
+    expect(nativeBridge.replaceNativeSessionCatalog).not.toHaveBeenCalled();
+
+    await act(async () => {
+      clear.resolve(undefined);
+      await clearing;
+      await vi.waitFor(() => {
+        expect(nativeBridge.replaceNativeSessionCatalog).toHaveBeenCalledWith([
+          { id: 'sess-1', title: 'Next account' },
+        ]);
+      });
+    });
     mounted.unmount();
   });
 

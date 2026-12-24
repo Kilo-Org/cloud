@@ -5,6 +5,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { LoadingCard } from '@/components/LoadingCard';
 import { ErrorCard } from '@/components/ErrorCard';
 import { Settings } from 'lucide-react';
+import { Button } from '@/components/ui/button';
 import { CardLinkFooter } from '@/components/ui/card.client';
 import { ChevronRight } from 'lucide-react';
 import { CondensedProviderAndModelsList } from '@/components/models/CondensedProviderAndModelsList';
@@ -61,15 +62,26 @@ export function OrganizationProvidersAndModelsConfigurationCard({
         </CardTitle>
       </CardHeader>
       <CardDescription className="mb-6 px-6">
-        {modelCount === undefined ? (
-          summary.isError ? (
-            'Could not load available models'
-          ) : (
-            'Loading available models…'
-          )
+        {summary.isError ? (
+          <span className="inline-flex items-center gap-2">
+            {modelCount === undefined
+              ? 'Could not load available models'
+              : 'Could not load providers.'}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void summary.refetch()}
+              disabled={summary.isFetching}
+            >
+              Retry
+            </Button>
+          </span>
+        ) : modelCount === undefined ? (
+          'Loading available models…'
         ) : (
           <>
-            {summary.isError || providersUnavailable
+            {providersUnavailable
               ? 'Could not load providers. '
               : `${providerCount} ${providerCount === 1 ? 'provider' : 'providers'} and `}
             <button

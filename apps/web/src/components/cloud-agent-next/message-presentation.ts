@@ -139,6 +139,34 @@ export function shouldRenderToolPart(part: ToolPart): boolean {
   return part.tool !== 'todowrite' || part.state.status === 'completed';
 }
 
+function isNonAsciiWhitespaceCode(code: number): boolean {
+  return (
+    code === 0xa0 ||
+    code === 0x1680 ||
+    (code >= 0x2000 && code <= 0x200a) ||
+    code === 0x2028 ||
+    code === 0x2029 ||
+    code === 0x202f ||
+    code === 0x205f ||
+    code === 0x3000 ||
+    code === 0xfeff
+  );
+}
+
+function hasNonWhitespace(text: string): boolean {
+  for (let index = 0; index < text.length; index++) {
+    const code = text.charCodeAt(index);
+    if (code === 32) continue;
+    if (code > 32 && code < 0xa0) return true;
+    if (code >= 0xa0) {
+      if (!isNonAsciiWhitespaceCode(code)) return true;
+      continue;
+    }
+    if (code < 9 || code > 13) return true;
+  }
+  return false;
+}
+
 export function getVisibleAssistantParts(parts: Part[]): Part[] {
   return parts.filter(part => {
     switch (part.type) {
@@ -149,7 +177,7 @@ export function getVisibleAssistantParts(parts: Part[]): Part[] {
       case 'reasoning':
         return shouldRenderReasoningPart(part);
       case 'text':
-        return part.text.trim() !== '';
+        return hasNonWhitespace(part.text);
       case 'tool':
         return shouldRenderToolPart(part);
       default:

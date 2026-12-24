@@ -9,6 +9,7 @@
  */
 
 import type { User } from '@kilocode/db/schema';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { INTERNAL_BOT_ORGANIZATION_ROLES } from '@kilocode/uts-contracts';
 import { INTERNAL_BOT_USER_ID_PREFIX } from './types';
 
@@ -32,7 +33,7 @@ export function internalBotAccountIssue(
 ): InternalBotAccountIssue | null {
   if (!user.id.startsWith(INTERNAL_BOT_USER_ID_PREFIX)) return 'not-an-internal-bot-id';
   if (user.is_bot !== true) return 'not-a-bot';
-  if (user.blocked_at !== null || user.blocked_reason !== null) return 'blocked';
+  if (isBlockedAccount(user)) return 'blocked';
   if (typeof user.api_token_pepper !== 'string' || user.api_token_pepper.trim().length === 0) {
     return 'missing-api-token-pepper';
   }

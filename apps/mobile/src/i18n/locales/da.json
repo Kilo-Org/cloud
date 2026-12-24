@@ -3032,7 +3032,12 @@
       "discardReviewTitle": "Kassér dette review?",
       "discardReviewMessage": "Dine kommentarer går tabt.",
       "readOnlyReason": "Denne session har ingen Cloud Agent, så review-kommentarer er slået fra.",
-      "noAgentModelReason": "Denne session har ingen agent og model, der kan modtage et review."
+      "noAgentModelReason": "Denne session har ingen agent og model, der kan modtage et review.",
+      "commentVerifying": "Kontrollerer denne kommentar mod den nyeste diff…",
+      "commentUnapplied": "Denne kommentar matcher ikke længere den nyeste diff. Fjern den, eller opdatér den, før du sender.",
+      "commentUnverified": "Kunne ikke kontrollere denne kommentar mod den nyeste diff.",
+      "commentsNotApplied": "Fjern eller opdatér kommentarer, der ikke længere matcher den nyeste diff, før du sender.",
+      "commentsUnverified": "Kunne ikke kontrollere alle kommentarer mod den nyeste diff. Prøv igen, før du sender."
     },
     "autoApprove": {
       "title": "Automatisk godkendelse",
@@ -5354,6 +5359,7 @@
       "outputLimit": "Kommandoen genererede mere output, end appen kan rumme. Omdiriger outputtet til en fil, eller begræns kommandoen",
       "bindTaken": "Den adresse videresendes allerede af en anden videresendelse på denne vært.",
       "invalidPort": "Brug en port fra 1 til 65535",
+      "invalidCharacters": "Dette felt indeholder tegn, der ikke kan bruges.",
       "jumpCycle": "Den vært går allerede gennem denne."
     },
     "import": {

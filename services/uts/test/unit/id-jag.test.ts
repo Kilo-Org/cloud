@@ -411,10 +411,21 @@ describe('ID-JAG JWT bearer grant', () => {
       { resource: [GATEWAY_RESOURCE, resourceOfAudience(UTS_ACCOUNT_AUDIENCE)] },
     ],
     ['a scope without gateway inference', { scope: 'openid' }],
+    ['a numeric scope', { scope: 42 }],
+    ['an object scope', { scope: { value: 'kilo-gateway:inference' } }],
+    ['a scope list with a non-string', { scope: ['kilo-gateway:inference', 42] }],
   ])('refuses an ID-JAG with %s', async (_name, claims) => {
     const { result, minted } = await exchange(await idJag(claims));
     expect(result).toMatchObject({ ok: false, status: 400, error: 'invalid_grant' });
     expect(minted).toEqual([]);
+  });
+
+  it.each<[string, unknown]>([
+    ['a whitespace-delimited scope', '  openid\tkilo-gateway:inference   '],
+    ['an array scope', ['openid', 'kilo-gateway:inference']],
+  ])('accepts an ID-JAG with %s', async (_name, scope) => {
+    const { result } = await exchange(await idJag({ scope }));
+    expect(result).toMatchObject({ ok: true, accessToken: 'minted-token' });
   });
 
   it('records the DPoP proof and refuses its replay with invalid_dpop_proof', async () => {

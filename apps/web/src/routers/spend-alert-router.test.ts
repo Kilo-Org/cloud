@@ -179,6 +179,20 @@ const VALID_RULES = [
   },
 ];
 
+type SignedCredentialScope = {
+  signedOrganizationId?: string;
+  utsSignedOrganizationId?: string;
+  utsPersonalScopeOnly?: true;
+};
+
+async function createScopedCaller(user: User, scope: SignedCredentialScope) {
+  const [{ createCallerFactory }, { rootRouter }] = await Promise.all([
+    import('@kilocode/web-shared/lib/trpc/init'),
+    import('@/routers/root-router'),
+  ]);
+  return createCallerFactory(rootRouter)({ user, ...scope });
+}
+
 describe('spendAlertRouter', () => {
   let owner: User;
   let billingManager: User;
@@ -548,5 +562,106 @@ describe('spendAlertRouter', () => {
     expect(after.pushChannelBlocked).toBe(false);
 
     await db.delete(user_push_tokens).where(eq(user_push_tokens.user_id, viewer.id));
+  });
+
+  it('rejects organization-bound credentials that omit organizationId before touching the database', async () => {
+    for (const scope of [
+      { signedOrganizationId: organization.id },
+      { utsSignedOrganizationId: organization.id },
+    ]) {
+      const caller = await createScopedCaller(billingManager, scope);
+
+      const getInstrumented = instrumentDb();
+      try {
+        await expect(caller.spendAlerts.get({})).rejects.toMatchObject({ code: 'FORBIDDEN' });
+        expect(getInstrumented.events).toHaveLength(0);
+      } finally {
+        getInstrumented.restore();
+      }
+
+      const saveInstrumented = instrumentDb();
+      try {
+        await expect(
+          caller.spendAlerts.save({ enabled: false, rules: VALID_RULES })
+        ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+        expect(saveInstrumented.events).toHaveLength(0);
+      } finally {
+        saveInstrumented.restore();
+      }
+    }
+  });
+
+  it('rejects organization-bound credentials targeting another organization before touching the database', async () => {
+    const otherOrganizationId = crypto.randomUUID();
+    for (const scope of [
+      { signedOrganizationId: organization.id },
+      { utsSignedOrganizationId: organization.id },
+    ]) {
+      const caller = await createScopedCaller(billingManager, scope);
+
+      const getInstrumented = instrumentDb();
+      try {
+        await expect(
+          caller.spendAlerts.get({ organizationId: otherOrganizationId })
+        ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+        expect(getInstrumented.events).toHaveLength(0);
+      } finally {
+        getInstrumented.restore();
+      }
+
+      const saveInstrumented = instrumentDb();
+      try {
+        await expect(
+          caller.spendAlerts.save({
+            organizationId: otherOrganizationId,
+            enabled: true,
+            rules: VALID_RULES,
+          })
+        ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+        expect(saveInstrumented.events).toHaveLength(0);
+      } finally {
+        saveInstrumented.restore();
+      }
+    }
+  });
+
+  it('allows a matching signed organization scope for authorized billing roles', async () => {
+    for (const scope of [
+      { signedOrganizationId: organization.id },
+      { utsSignedOrganizationId: organization.id },
+    ]) {
+      const caller = await createScopedCaller(billingManager, scope);
+
+      const saved = await caller.spendAlerts.save({
+        organizationId: organization.id.toUpperCase(),
+        enabled: true,
+        rules: VALID_RULES,
+      });
+      expect(saved).toMatchObject({ scope: 'organization', canManage: true });
+
+      const fetched = await caller.spendAlerts.get({
+        organizationId: organization.id.toUpperCase(),
+      });
+      expect(fetched).toMatchObject({ scope: 'organization', canManage: true });
+    }
+  });
+
+  it('lets personal-only credentials use personal scope but rejects organization scope', async () => {
+    const caller = await createScopedCaller(owner, { utsPersonalScopeOnly: true });
+
+    await expect(caller.spendAlerts.get({ organizationId: organization.id })).rejects.toMatchObject(
+      { code: 'FORBIDDEN' }
+    );
+    await expect(
+      caller.spendAlerts.save({
+        organizationId: organization.id,
+        enabled: true,
+        rules: VALID_RULES,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    const saved = await caller.spendAlerts.save({ enabled: true, rules: VALID_RULES });
+    expect(saved).toMatchObject({ scope: 'personal', canManage: true });
+    await expect(caller.spendAlerts.get({})).resolves.toMatchObject({ scope: 'personal' });
   });
 });

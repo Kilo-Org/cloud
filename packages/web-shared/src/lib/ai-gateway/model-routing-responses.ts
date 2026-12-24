@@ -131,9 +131,11 @@ export function modelNotAllowedResponse() {
   );
 }
 
-export function classifierNotAllowedResponse() {
-  const error =
-    "Your organization's model, provider or data collection settings do not allow the Auto classifier, so routing cannot be previewed.";
+/** `region` is the organization's inference region, which can also be why nothing classifies. */
+export function classifierNotAllowedResponse(region: OrganizationDataRegion | null) {
+  const error = region
+    ? `No Auto classifier is available in your organization's inference region (${ORGANIZATION_DATA_REGION_NAMES[region]}) under its current settings, so routing cannot be previewed.`
+    : "Your organization's model, provider or data collection settings do not allow the Auto classifier, so routing cannot be previewed.";
   return NextResponse.json(
     {
       error,

@@ -636,7 +636,7 @@ export function clearActiveMobileGrant(): void {
  * Stages a durable `revoking` record for a grant still held in memory and attempts its
  * revocation. A failed revocation keeps the record so a later launch or sign-in retries it.
  */
-async function retireHeldGrant(held: Active): Promise<void> {
+async function retireHeldGrant(held: Active, onLocallyRetired?: () => void): Promise<void> {
   const { refreshToken, key } = held.session;
   const nativeKey = nativeWidgetKeySchema.safeParse(key).data;
   let staged = false;
@@ -685,6 +685,7 @@ async function retireHeldGrant(held: Active): Promise<void> {
   } finally {
     dropActiveMobileGrant();
   }
+  onLocallyRetired?.();
   const RESTAGE_BACKOFF_MS = [250, 500, 1000, 2000, 5000] as const;
 
   async function attemptRestage(): Promise<'staged' | 'superseded' | 'retry'> {
@@ -743,7 +744,12 @@ async function retireHeldGrant(held: Active): Promise<void> {
   }
 }
 
-export async function retireMobileGrant(): Promise<void> {
+/**
+ * Retires the grant for a sign-out. `onLocallyRetired` runs exactly once, when this device can no
+ * longer use the grant and before the remote revocation starts: everything the leaving account
+ * shows outside the app goes blank there, so a slow network or a killed process cannot keep it.
+ */
+export async function retireMobileGrant(onLocallyRetired?: () => void): Promise<void> {
   await purgeRetiredStagingGrant();
   let record: z.infer<typeof recordSchema> | null = null;
   try {
@@ -767,10 +773,11 @@ export async function retireMobileGrant(): Promise<void> {
     }
     const held = active;
     if (held !== undefined) {
-      await retireHeldGrant(held);
+      await retireHeldGrant(held, onLocallyRetired);
     } else {
       await deleteStoredValue(storeKey(), storageOptions());
       clearActiveMobileGrant();
+      onLocallyRetired?.();
     }
     return;
   }
@@ -778,9 +785,10 @@ export async function retireMobileGrant(): Promise<void> {
   if (!refreshToken) {
     const held = active;
     if (held !== undefined) {
-      await retireHeldGrant(held);
+      await retireHeldGrant(held, onLocallyRetired);
     } else {
       clearActiveMobileGrant();
+      onLocallyRetired?.();
     }
     return;
   }
@@ -794,6 +802,7 @@ export async function retireMobileGrant(): Promise<void> {
     storageOptions()
   );
   clearActiveMobileGrant();
+  onLocallyRetired?.();
   // If the network is down, the durable retirement cannot restore the account.
   // The next sign-in retries revocation before it can replace this record.
   await clearRevokedRecord(refreshToken, record?.key).catch(() => undefined);

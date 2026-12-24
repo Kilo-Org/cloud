@@ -8,6 +8,12 @@ import { createPartSubscriptions } from './part-subscriptions';
 
 const CACHE_DIR_NAME = 'tool-card-images';
 
+/** The largest attachment written to disk: 25 MiB, the cap a remote share has. */
+const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
+/** What the attachments cached by one process may take together. */
+const MAX_CACHE_BYTES = 200 * 1024 * 1024;
+export const MAX_CACHED_ATTACHMENTS = 300;
+
 /** part ids currently writing or already written this process lifetime */
 const inFlightOrDone = new Set<string>();
 /** part ids whose write attempt failed on this device and may not be
@@ -19,6 +25,9 @@ const pendingPartIds = new Set<string>();
 
 /** Reactive map of partId → file:// URI, updated only after a successful write. */
 const urisByPartId = new Map<string, string>();
+/** The recorded files, least recently used first, with the bytes each one holds. */
+const cachedFiles = new Map<string, { file: File; bytes: number }>();
+let cachedBytes = 0;
 const subscriptions = createPartSubscriptions();
 /** Bumped by every reset; a write that started before a reset mutates nothing
  *  into the next generation — no URI, no pending or dedupe marks, no failure
@@ -26,6 +35,8 @@ const subscriptions = createPartSubscriptions();
 let cacheGeneration = 0;
 
 let cacheDirectory: Directory | undefined = undefined;
+/** Whether this process has looked for files an earlier one left behind. */
+let leftoversChecked = false;
 
 /**
  * The external-store snapshot of one part, encoded as a string so React can
@@ -55,11 +66,64 @@ function ensureCacheDirectory(): Directory {
   if (!cacheDirectory) {
     const directory = new Directory(Paths.cache, CACHE_DIR_NAME);
     directory.create({ idempotent: true, intermediates: true });
+    // Once, before the first write: a later sweep would take this process's files.
+    if (!leftoversChecked) {
+      leftoversChecked = true;
+      dropOversizedLeftovers(directory);
+    }
     // Assign only after create() returns: a directory whose creation threw must
     // not be memoized, or every later attachment would inherit the failure.
     cacheDirectory = directory;
   }
   return cacheDirectory;
+}
+
+/**
+ * Files from an earlier process are reused by name but not counted by this one,
+ * so a directory already past the cap starts over.
+ */
+function dropOversizedLeftovers(directory: Directory): void {
+  try {
+    let bytes = 0;
+    for (const entry of directory.list()) {
+      if (entry instanceof File) {
+        bytes += entry.size;
+      }
+    }
+    if (bytes > MAX_CACHE_BYTES) {
+      directory.delete();
+      directory.create({ idempotent: true, intermediates: true });
+    }
+  } catch {
+    // Best-effort cache hygiene; the caller's own write reports a real failure.
+  }
+}
+
+/** Record one file and drop the least recently used ones past the cache's caps. */
+function recordCachedFile(partId: string, file: File, bytes: number): void {
+  cachedFiles.set(partId, { file, bytes });
+  cachedBytes += bytes;
+  for (const [oldId, old] of cachedFiles) {
+    if (cachedFiles.size <= MAX_CACHED_ATTACHMENTS && cachedBytes <= MAX_CACHE_BYTES) {
+      return;
+    }
+    cachedFiles.delete(oldId);
+    cachedBytes -= old.bytes;
+    urisByPartId.delete(oldId);
+    // The part may be cached again when a later pass delivers its payload.
+    inFlightOrDone.delete(oldId);
+    bestEffortDelete(old.file);
+    emitChange(oldId);
+  }
+}
+
+/** Move a part a card just mounted for to the recently used end. */
+function touchCachedFile(partId: string): void {
+  const cached = cachedFiles.get(partId);
+  if (cached !== undefined) {
+    cachedFiles.delete(partId);
+    cachedFiles.set(partId, cached);
+  }
 }
 
 /**
@@ -188,6 +252,10 @@ function tempFilenameFor(finalName: string): string {
  * derived via `getSafeCacheFilename`. When absent (images), the legacy
  * `partId.extensionForImageMime(mime)` naming is used. The partId→uri map and
  * first-wins dedupe are unchanged.
+ *
+ * An attachment past {@link MAX_ATTACHMENT_BYTES} is never written, and the
+ * least recently used files go once the cache passes its own caps, so a session
+ * cannot fill the device.
  */
 export function cacheToolAttachment(
   partId: string,
@@ -208,6 +276,11 @@ export function cacheToolAttachment(
     inFlightOrDone.delete(partId);
     return;
   }
+  const expectedBytes = base64DecodedByteLength(payload);
+  if (expectedBytes > MAX_ATTACHMENT_BYTES) {
+    inFlightOrDone.delete(partId);
+    return;
+  }
 
   const generation = cacheGeneration;
   pendingPartIds.add(partId);
@@ -221,7 +294,6 @@ export function cacheToolAttachment(
       // interrupted legacy write, or a file left by an older version that wrote
       // straight at the final name, is truncated and must be rewritten instead
       // of published.
-      const expectedBytes = base64DecodedByteLength(payload);
       const file = new File(directory, finalName);
       if (!file.exists || file.size !== expectedBytes) {
         tempFile = new File(directory, tempFilenameFor(finalName));
@@ -245,6 +317,7 @@ export function cacheToolAttachment(
       pendingPartIds.delete(partId);
       // The dedupe mark stays: a written part is never written again.
       urisByPartId.set(partId, file.uri);
+      recordCachedFile(partId, file, expectedBytes);
       emitChange(partId);
     } catch {
       // A failed attempt latches the part id: the next pass performs no
@@ -320,12 +393,21 @@ export function isToolCardImagePending(partId: string): boolean {
  * render forever and a card mounted before its write lands never shows the
  * image.
  */
-export function useToolCardImageUri(partId: string): string | undefined {
+export function useToolCardImageUri(partId: string, enabled = true): string | undefined {
   const subscribe = useCallback(
-    (listener: () => void) => subscriptions.subscribe(partId, listener),
-    [partId]
+    (listener: () => void) => {
+      if (!enabled) {
+        return () => undefined;
+      }
+      touchCachedFile(partId);
+      return subscriptions.subscribe(partId, listener);
+    },
+    [partId, enabled]
   );
-  const getSnapshot = useCallback(() => snapshotForPart(partId), [partId]);
+  const getSnapshot = useCallback(
+    () => (enabled ? snapshotForPart(partId) : SNAPSHOT_NONE),
+    [partId, enabled]
+  );
   const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   return snapshot.startsWith(SNAPSHOT_URI_PREFIX)
     ? snapshot.slice(SNAPSHOT_URI_PREFIX.length)
@@ -356,7 +438,10 @@ export function clearToolCardImageCache(): void {
   // `tempWriteCounter` stays process-monotonic: temp names are unique per
   // attempt, so a leftover temp can never collide with a later one.
   urisByPartId.clear();
+  cachedFiles.clear();
+  cachedBytes = 0;
   cacheDirectory = undefined;
+  leftoversChecked = false;
   subscriptions.notifyAll();
 }
 
@@ -367,6 +452,9 @@ export function __resetToolCardImageCacheForTests(): void {
   pendingPartIds.clear();
   failedPartIds.clear();
   urisByPartId.clear();
+  cachedFiles.clear();
+  cachedBytes = 0;
   cacheDirectory = undefined;
+  leftoversChecked = false;
   subscriptions.notifyAll();
 }

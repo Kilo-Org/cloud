@@ -18,6 +18,7 @@ import {
 } from './tool-card-attachments';
 import { isToolCardImagePending, useToolCardImageUri } from './tool-card-image-cache';
 import { getFilename } from './tool-card-utils';
+import { useIsUntrustedTranscript } from './untrusted-transcript-context';
 
 const toolInputFilePathSchema = z.object({ filePath: z.string() });
 
@@ -50,8 +51,9 @@ function ToolCardImageAttachment({
   onImageError,
 }: Readonly<ToolCardImageAttachmentsProps & { label: string }>) {
   const { t } = useTranslation();
-  const uri = useToolCardImageUri(part.id);
-  const pending = isToolCardImagePending(part.id);
+  const untrusted = useIsUntrustedTranscript();
+  const uri = useToolCardImageUri(part.id, !untrusted);
+  const pending = !untrusted && isToolCardImagePending(part.id);
   const [aspectRatio, setAspectRatio] = useState<number | undefined>(undefined);
   const [failedUri, setFailedUri] = useState<string | undefined>(undefined);
   const failed = imageFailed ?? failedUri === uri;

@@ -1,6 +1,7 @@
 import 'server-only';
 import {
   BOUNCER_APP_SCOPES,
+  BOUNCER_STS_ORIGIN,
   BouncerStsConfigError,
   type BouncerCaller,
   type BouncerScope,
@@ -86,7 +87,7 @@ export type BouncerAuth = {
 };
 
 /** The only origin a token goes to: production Bouncer, the only Bouncer that accepts one. */
-export const BOUNCER_STS_ORIGIN = 'https://bouncer.kiloapps.io';
+export { BOUNCER_STS_ORIGIN };
 /** Design 3.1: a caller reads its token within 250 ms of its own. */
 export const BOUNCER_TOKEN_WAIT_MS = 250;
 /**

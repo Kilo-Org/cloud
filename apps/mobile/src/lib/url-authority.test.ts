@@ -1,15 +1,76 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { isAllowedArtifactUrl, resolveAllowedRedirectTarget } from './url-authority';
+import {
+  isAllowedArtifactUrl,
+  isPublicHttpsUrl,
+  resolveAllowedRedirectTarget,
+} from './url-authority';
 
-const R2_HOST = 'abcdef0123456789abcdef0123456789.r2.cloudflarestorage.com';
+const R2_HOST = `${['e115', 'e769', 'bcdd', '4c3d', '66af', '59d3', '332c', 'b394'].join(
+  ''
+)}.r2.cloudflarestorage.com`;
 const R2_URL = `https://${R2_HOST}`;
 const ARTIFACT_DEV_ORIGIN_ENV = 'EXPO_PUBLIC_ARTIFACT_DEV_ORIGIN';
 const DEV_ORIGIN = 'http://example.test:8099';
 
+const THIRD_PARTY_R2_HOST = `${'0123'.repeat(8)}.r2.cloudflarestorage.com`;
+const THIRD_PARTY_R2_URL = `https://${THIRD_PARTY_R2_HOST}`;
+
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
+});
+
+describe('isPublicHttpsUrl', () => {
+  it.each([
+    'https://example.com/a.pdf',
+    'https://files.example.com:8443/a.pdf',
+    'https://смр.example/a',
+    'https://1.1.1.1/a',
+    'https://172.32.0.1/a',
+    'https://[2606:4700:4700::1111]/a',
+  ])('accepts the public host in %s', url => {
+    expect(isPublicHttpsUrl(url)).toBe(true);
+  });
+
+  it.each([
+    'http://example.com/a',
+    'https://user@example.com/a',
+    'https://localhost/a',
+    'https://intranet/a',
+    'https://nas.local/a',
+    'https://metadata.google.internal/a',
+    'https://metadata.google.internal./a',
+    'https://127.0.0.1/a',
+    'https://10.1.2.3/a',
+    'https://172.31.255.255/a',
+    'https://192.168.0.1/a',
+    'https://169.254.169.254/latest',
+    'https://100.64.0.1/a',
+    'https://255.255.255.255/a',
+    'https://2130706433/a',
+    'https://0x7f.1/a',
+    'https://0177.0.0.1/a',
+    'https://１２７.0.0.1/a',
+    'https://127。0。0。1/a',
+    'https://[::1]/a',
+    'https://[::ffff:127.0.0.1]/a',
+    'https://[64:ff9b::7f00:1]/a',
+    'https://[2002:7f00:1::]/a',
+    'https://[2001:db8::1]/a',
+    'https://[fd00::1]/a',
+    'https://[fe80::1]/a',
+    'https://127.0.0.\u00AD1/a',
+    'https://127.0.0.1\u00AD/a',
+    'https://127.0.0.\u200B1/a',
+    'https://nas.local\u2060/a',
+    'https://nas.local\u1806/a',
+    'https://169.254.169.254\u1806/a',
+    'https://nas.lo\uFE0Fcal/a',
+    'https://nas.lo\u{E0001}cal/a',
+  ])('refuses %j', url => {
+    expect(isPublicHttpsUrl(url)).toBe(false);
+  });
 });
 
 describe('resolveAllowedRedirectTarget', () => {
@@ -55,6 +116,35 @@ describe('resolveAllowedRedirectTarget', () => {
         '../other/b.bin',
         isAllowed
       )
+    ).toBeNull();
+  });
+});
+
+describe('isAllowedArtifactUrl storage origin', () => {
+  it('accepts only Kilo\u2019s pinned R2 origin over https', () => {
+    expect(isAllowedArtifactUrl(`${R2_URL}/a.png`)).toBe(true);
+    expect(isAllowedArtifactUrl(`${R2_URL}:443/a.png`)).toBe(true);
+    expect(isAllowedArtifactUrl(`https://${R2_HOST.toUpperCase()}/a.png`)).toBe(true);
+  });
+
+  it.each<[string, string]>([
+    ['a third-party R2 account', `${THIRD_PARTY_R2_URL}/a.png`],
+    ['a subdomain of the pinned origin', `https://sub.${R2_HOST}/a.png`],
+    ['a lookalike suffix', `https://${R2_HOST}.outside.example/a.png`],
+    ['cleartext http', `http://${R2_HOST}/a.png`],
+    ['a non-default port', `https://${R2_HOST}:8443/a.png`],
+    ['userinfo', `https://user@${R2_HOST}/a.png`],
+  ])('rejects %s', (_label, url) => {
+    expect(isAllowedArtifactUrl(url)).toBe(false);
+  });
+
+  it('rejects redirects to third-party R2 accounts but allows relative redirects', () => {
+    expect(resolveAllowedRedirectTarget(`${R2_URL}/a.bin`, 'b.bin')).toBe(`${R2_URL}/b.bin`);
+    expect(
+      resolveAllowedRedirectTarget(`${R2_URL}/a.bin`, `${THIRD_PARTY_R2_URL}/b.bin`)
+    ).toBeNull();
+    expect(
+      resolveAllowedRedirectTarget(`${R2_URL}/a.bin`, `//${THIRD_PARTY_R2_HOST}/b.bin`)
     ).toBeNull();
   });
 });

@@ -1186,6 +1186,265 @@ describe('WorkspaceProcesses.exec fault-injection resilience', () => {
     }
   );
 
+  it.each(['exit', 'lost'] as const)(
+    'ignores alias output after replay rekeying and cleans up the rekeyed collector after %s',
+    async outcome => {
+      const { db, addProcess } = await sqliteFixture();
+      const serverPid = 'p-rekeyed';
+      const aliasPid = 'p-rekey-alias';
+      const idempotencyKey = 'idem-rekey-cleanup';
+      const requestSha256 = 'sha-rekey-cleanup';
+      addProcess({
+        pid: serverPid,
+        status: 'running',
+        allocationGeneration: 'alloc-1',
+        idempotencyKey,
+        requestSha256,
+        updatedAt: Date.now(),
+      });
+      const h = createExecHarness({ db });
+      const execution = observeExec(
+        h.processes.exec({
+          processId: aliasPid,
+          argv: ['echo'],
+          idempotencyKey,
+          requestSha256,
+          timeoutMs: 60_000,
+        })
+      );
+      await waitFor(
+        () =>
+          creditFrames(h.sent).some(
+            frame => frame.type === 'sandbox.process.credit' && frame.processId === serverPid
+          ),
+        'replayed exec did not credit the started process'
+      );
+      expect(h.startCalls).toHaveLength(0);
+
+      const creditsAfterStart = creditFrames(h.sent).length;
+      h.processes.acceptOutput(
+        {
+          type: 'sandbox.process.output',
+          processId: aliasPid,
+          seq: 0,
+          stream: 'stdout',
+          data: Buffer.from('from-alias').toString('base64'),
+        },
+        h.socket
+      );
+      expect(creditFrames(h.sent)).toHaveLength(creditsAfterStart);
+
+      h.processes.acceptOutput(
+        {
+          type: 'sandbox.process.output',
+          processId: serverPid,
+          seq: 1,
+          stream: 'stdout',
+          data: Buffer.from('kept').toString('base64'),
+        },
+        h.socket
+      );
+      expect(creditFrames(h.sent)).toHaveLength(creditsAfterStart + 1);
+
+      if (outcome === 'exit') {
+        recordSandboxProcessExit(db, {
+          pid: serverPid,
+          exitCode: 0,
+          signal: null,
+          timedOut: false,
+          error: null,
+          endedAt: Date.now(),
+        });
+        h.processes.acceptExit(exitFrame(serverPid));
+      } else {
+        await deliverHeartbeat(db, h.processes, h.state, []);
+      }
+
+      await waitFor(() => execution.isSettled(), `replayed exec did not settle after ${outcome}`);
+      const result = await execution.promise;
+      if (outcome === 'exit') {
+        expect(result).toMatchObject({
+          ok: true,
+          processId: serverPid,
+          exitCode: 0,
+          stdout: 'kept',
+          stderr: '',
+          truncated: true,
+        });
+      } else {
+        expect(result).toMatchObject({
+          ok: false,
+          processId: serverPid,
+          exitCode: null,
+          stdout: 'kept',
+          stderr: '',
+          truncated: true,
+          error: { code: 'terminal_result_missing', retryable: true },
+        });
+      }
+
+      const creditsAfterFinish = creditFrames(h.sent).length;
+      for (const processId of [serverPid, aliasPid]) {
+        h.processes.acceptOutput(
+          {
+            type: 'sandbox.process.output',
+            processId,
+            seq: 2,
+            stream: 'stdout',
+            data: Buffer.from('stale').toString('base64'),
+          },
+          h.socket
+        );
+      }
+      expect(creditFrames(h.sent)).toHaveLength(creditsAfterFinish);
+    }
+  );
+
+  it('cleans up the rekeyed collector when credit fails after rekeying', async () => {
+    const { db, addProcess } = await sqliteFixture();
+    const serverPid = 'p-credit-error';
+    const aliasPid = 'p-credit-alias';
+    const idempotencyKey = 'idem-credit-error';
+    const requestSha256 = 'sha-credit-error';
+    addProcess({
+      pid: serverPid,
+      status: 'running',
+      allocationGeneration: 'alloc-1',
+      idempotencyKey,
+      requestSha256,
+      updatedAt: Date.now(),
+    });
+    const h = createExecHarness({
+      db,
+      onAllocationRead: readIndex => {
+        if (readIndex === 2) throw new Error('injected send credit failure');
+      },
+    });
+
+    await expect(
+      h.processes.exec({
+        processId: aliasPid,
+        argv: ['echo'],
+        idempotencyKey,
+        requestSha256,
+        timeoutMs: 60_000,
+      })
+    ).rejects.toThrow('injected send credit failure');
+    expect(creditFrames(h.sent)).toHaveLength(0);
+
+    for (const processId of [serverPid, aliasPid]) {
+      h.processes.acceptOutput(
+        {
+          type: 'sandbox.process.output',
+          processId,
+          seq: 0,
+          stream: 'stdout',
+          data: Buffer.from('stale').toString('base64'),
+        },
+        h.socket
+      );
+    }
+    expect(creditFrames(h.sent)).toHaveLength(0);
+  });
+
+  it('settles concurrent original and alias-replayed waiters when the process is marked lost', async () => {
+    const { db } = await sqliteFixture();
+    const h = createExecHarness({ db });
+    const processId = 'p-concurrent-lost';
+    const aliasPid = 'p-concurrent-alias';
+    const request = {
+      argv: ['echo'],
+      idempotencyKey: 'idem-concurrent-loss',
+      requestSha256: 'sha-concurrent-loss',
+      timeoutMs: 60_000,
+    };
+    const original = observeExec(h.processes.exec({ ...request, processId }));
+    await waitFor(
+      () =>
+        readSandboxProcess(db, processId)?.status === 'running' &&
+        creditFrames(h.sent).length === 1,
+      'original exec did not start'
+    );
+
+    h.processes.acceptOutput(
+      {
+        type: 'sandbox.process.output',
+        processId,
+        seq: 0,
+        stream: 'stdout',
+        data: Buffer.from('early-').toString('base64'),
+      },
+      h.socket
+    );
+    expect(creditFrames(h.sent)).toHaveLength(2);
+
+    const replayed = observeExec(h.processes.exec({ ...request, processId: aliasPid }));
+    await waitFor(
+      () => creditFrames(h.sent).length === 3,
+      'alias replay did not credit the started process'
+    );
+    expect(creditFrames(h.sent).map(frame => frame.processId)).toEqual([
+      processId,
+      processId,
+      processId,
+    ]);
+
+    h.processes.acceptOutput(
+      {
+        type: 'sandbox.process.output',
+        processId,
+        seq: 1,
+        stream: 'stdout',
+        data: Buffer.from('shared').toString('base64'),
+      },
+      h.socket
+    );
+    expect(creditFrames(h.sent)).toHaveLength(4);
+
+    await deliverHeartbeat(db, h.processes, h.state, []);
+    await waitFor(
+      () => original.isSettled() && replayed.isSettled(),
+      'lost process left a concurrent exec waiter hanging'
+    );
+    const [originalResult, replayedResult] = await Promise.all([
+      original.promise,
+      replayed.promise,
+    ]);
+    expect(originalResult).toMatchObject({
+      ok: false,
+      processId,
+      exitCode: null,
+      stdout: 'early-shared',
+      stderr: '',
+      truncated: false,
+      error: { code: 'terminal_result_missing', retryable: true },
+    });
+    expect(replayedResult).toMatchObject({
+      ok: false,
+      processId,
+      exitCode: null,
+      stdout: 'shared',
+      stderr: '',
+      truncated: true,
+      error: { code: 'terminal_result_missing', retryable: true },
+    });
+
+    const creditsAfterSettlement = creditFrames(h.sent).length;
+    for (const pid of [processId, aliasPid]) {
+      h.processes.acceptOutput(
+        {
+          type: 'sandbox.process.output',
+          processId: pid,
+          seq: 2,
+          stream: 'stdout',
+          data: Buffer.from('stale').toString('base64'),
+        },
+        h.socket
+      );
+    }
+    expect(creditFrames(h.sent)).toHaveLength(creditsAfterSettlement);
+  });
+
   it('does not let a conflicting concurrent retry evict the first waiter', async () => {
     const { db } = await sqliteFixture();
     const h = createExecHarness({ db });
@@ -1315,6 +1574,99 @@ describe('WorkspaceProcesses.exec fault-injection resilience', () => {
       });
       expect(result.stdout.length).toBe(acceptedFrames * chunkBytes);
     }
+  });
+
+  it('keeps independent limits and credit return when a replayed collector attaches mid-stream', async () => {
+    const { db } = await sqliteFixture();
+    const h = createExecHarness({ db });
+    const input = {
+      processId: 'p-asymmetric',
+      argv: ['echo'],
+      idempotencyKey: 'idem-asymmetric',
+      requestSha256: 'sha-asymmetric',
+      timeoutMs: 60_000,
+    };
+    const first = observeExec(h.processes.exec(input));
+    await waitFor(
+      () =>
+        readSandboxProcess(db, 'p-asymmetric')?.status === 'running' &&
+        creditFrames(h.sent).length === 1,
+      'first asymmetric exec did not start'
+    );
+
+    const chunkBytes = SANDBOX_PROCESS_OUTPUT_CHUNK_BYTES;
+    const acceptedFrames = (1024 * 1024) / chunkBytes;
+    const leadingFrames = 4;
+    const send = (seq: number, fill: string) => {
+      h.processes.acceptOutput(
+        {
+          type: 'sandbox.process.output',
+          processId: 'p-asymmetric',
+          seq,
+          stream: 'stdout',
+          data: Buffer.alloc(chunkBytes, fill).toString('base64'),
+        },
+        h.socket
+      );
+    };
+
+    for (let seq = 0; seq < leadingFrames; seq += 1) send(seq, 'a');
+    expect(creditFrames(h.sent)).toHaveLength(1 + leadingFrames);
+
+    const second = observeExec(h.processes.exec(input));
+    await waitFor(
+      () => creditFrames(h.sent).length === 2 + leadingFrames,
+      'replayed asymmetric exec did not start'
+    );
+    const secondAttachCredits = creditFrames(h.sent).length;
+
+    let sentFrames = leadingFrames;
+    for (let seq = leadingFrames; seq < acceptedFrames; seq += 1) {
+      send(seq, 'b');
+      sentFrames += 1;
+      expect(creditFrames(h.sent)).toHaveLength(secondAttachCredits + sentFrames - leadingFrames);
+    }
+
+    // The initial collector is now full; the replayed collector still has its own window.
+    send(sentFrames, 'c');
+    sentFrames += 1;
+    expect(creditFrames(h.sent)).toHaveLength(secondAttachCredits + sentFrames - leadingFrames);
+
+    for (let seq = sentFrames; seq < leadingFrames + acceptedFrames; seq += 1) {
+      send(seq, 'c');
+      sentFrames += 1;
+      expect(creditFrames(h.sent)).toHaveLength(secondAttachCredits + sentFrames - leadingFrames);
+    }
+
+    // Both collectors are full, so further frames are accepted by neither and earn no credit.
+    const creditsAtSaturation = creditFrames(h.sent).length;
+    send(sentFrames, 'z');
+    expect(creditFrames(h.sent)).toHaveLength(creditsAtSaturation);
+
+    recordSandboxProcessExit(db, {
+      pid: 'p-asymmetric',
+      exitCode: 0,
+      signal: null,
+      timedOut: false,
+      error: null,
+      endedAt: Date.now(),
+    });
+    h.processes.acceptExit(exitFrame('p-asymmetric'));
+
+    await waitFor(
+      () => first.isSettled() && second.isSettled(),
+      'asymmetric collectors did not all settle'
+    );
+    const [firstResult, secondResult] = await Promise.all([first.promise, second.promise]);
+    expect(firstResult).toMatchObject({ ok: true, truncated: true, exitCode: 0 });
+    expect(secondResult).toMatchObject({ ok: true, truncated: true, exitCode: 0 });
+    expect(firstResult.stdout.length).toBe(acceptedFrames * chunkBytes);
+    expect(secondResult.stdout.length).toBe(acceptedFrames * chunkBytes);
+    expect(firstResult.stdout.startsWith('aaaa')).toBe(true);
+    expect(firstResult.stdout.includes('z')).toBe(false);
+    expect(secondResult.stdout.startsWith('bbbb')).toBe(true);
+    expect(secondResult.stdout.includes('a')).toBe(false);
+    expect(secondResult.stdout.includes('z')).toBe(false);
   });
 
   it('settles immediately when the process row is deleted before the waiter starts', async () => {

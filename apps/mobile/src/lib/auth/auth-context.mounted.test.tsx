@@ -7,9 +7,31 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthProvider, useAuth } from './auth-context';
 import { bumpAuthEpoch, currentAuthEpoch } from './auth-epoch';
 import { isSignOutActive, setSignOutActive } from '@/lib/auth/sign-out-state';
+import {
+  clearAccountBoundPendingDeepLink,
+  setCurrentDeepLinkUserId,
+  setPendingDeepLink,
+} from '@/lib/deep-link-launch';
 import { chainSave } from '@/lib/hooks/save-chain';
+import { clearToolSummaryTranslationsForSignOut } from '@/lib/persist/tool-summary-translation-cache';
+import { discardPostHog } from '@/lib/analytics/posthog';
+import { clearPendingConsentOutcome } from '@/lib/consent';
+import { resetAppsFlyerState } from '@/lib/appsflyer';
+import { clearCacheScopeForSignOut } from '@/lib/persist/read-cache';
+import { clearSessionAttentionForSignOut } from '@/lib/session-attention';
+import { clearTelemetryDecision } from '@/lib/telemetry/controller';
+import { deferEventUntilConsentDecision } from '@/lib/telemetry/deferred-event';
+import { clearSentryUser } from '@/lib/sentry-context';
+import { purgePostHogPersistence } from '@/lib/telemetry/posthog-storage';
+import { clearToolSummaryTranslationMemoryForSignOut } from '@/lib/tool-summary-translation/tool-summary-translation-runtime';
 import { writeOrganizationSelection } from '@/lib/organization-selection-storage';
-import { ORGANIZATION_PERSONAL_STORAGE_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
+import {
+  ACTIVE_USER_ID_KEY,
+  LIVE_SESSION_FILTERS_KEY,
+  ORGANIZATION_PERSONAL_STORAGE_KEY,
+  ORGANIZATION_STORAGE_KEY,
+  SESSION_FILTERS_KEY,
+} from '@/lib/storage-keys';
 
 const hoisted = vi.hoisted(() => {
   class ProtectedDataUnavailableError extends Error {}
@@ -22,7 +44,10 @@ const hoisted = vi.hoisted(() => {
     restoreMobileGrant: vi.fn(),
     persistMobileGrant: vi.fn(),
     publishMobileGrant: vi.fn(),
-    retireMobileGrant: vi.fn(),
+    retireMobileGrant: vi.fn<(onLocallyRetired?: () => void) => Promise<void>>(),
+    writeSignedOutSnapshotAndEnd: vi.fn<() => void>(),
+    clearSessionScopedState: vi.fn<() => Promise<void>>(),
+    clearToolSummaryTranslationPreference: vi.fn<() => void>(),
     setMobileGrantRefusedHandler: vi.fn((handler: (epoch: number) => Promise<void>) => {
       state.refusedHandler = handler;
       return () => {
@@ -34,11 +59,7 @@ const hoisted = vi.hoisted(() => {
     clearSshSessions: vi.fn(() => Promise.resolve(undefined)),
     setActiveSshAccountUserId: vi.fn(),
     flushLastPostHogEvent: vi.fn(() => Promise.resolve(undefined)),
-    sessionScoped: {
-      clearSessionScopedState: vi.fn(),
-      clearSystemSearchIndexOnSignedOutLaunch: vi.fn(),
-      waitForSessionScopedStateClears: vi.fn<() => Promise<void>>(() => Promise.resolve(undefined)),
-    },
+    takeLaunchUrl: vi.fn<() => string | null>(),
     protectedData: {
       available: true,
       whenAvailable: vi.fn(() => Promise.resolve(undefined)),
@@ -86,7 +107,6 @@ vi.mock('@/lib/chat/remote-mcp-store', () => ({ clearRemoteMcpServers: vi.fn() }
 vi.mock('@/lib/consent', () => ({ clearPendingConsentOutcome: vi.fn() }));
 vi.mock('@/lib/appsflyer', () => ({
   resetAppsFlyerState: vi.fn(),
-  trackEvent: vi.fn(),
 }));
 vi.mock('@/lib/deep-link-launch', () => ({
   clearAccountBoundPendingDeepLink: vi.fn(),
@@ -95,9 +115,11 @@ vi.mock('@/lib/deep-link-launch', () => ({
   setPendingDeepLink: vi.fn(),
 }));
 vi.mock('@kilocode/app-shared/universal-links', () => ({
-  resolveIncomingUrl: () => null,
+  resolveIncomingUrl: (url: string) => url,
 }));
-vi.mock('@/lib/glanceable/cleanup', () => ({ writeSignedOutSnapshotAndEnd: vi.fn() }));
+vi.mock('@/lib/glanceable/cleanup', () => ({
+  writeSignedOutSnapshotAndEnd: hoisted.writeSignedOutSnapshotAndEnd,
+}));
 vi.mock('@/lib/auth/legacy-upgrade-retire', () => ({
   tombstoneLegacyUpgradePushRegistration: vi.fn(() => Promise.resolve(undefined)),
 }));
@@ -147,9 +169,12 @@ vi.mock('@/lib/hooks/use-reasoning-preference', () => ({
 vi.mock('@/lib/hooks/use-hide-thinking-preference', () => ({
   clearHideThinkingPreference: vi.fn(),
 }));
-vi.mock('@/lib/auth/session-scoped-state', () => hoisted.sessionScoped);
+vi.mock('@/lib/auth/session-scoped-state', () => ({
+  clearSessionScopedState: hoisted.clearSessionScopedState,
+  clearSystemSearchIndexOnSignedOutLaunch: vi.fn(),
+}));
 vi.mock('@/lib/native-launcher-surfaces', () => ({
-  takeAccountIndependentLaunchUrl: () => null,
+  takeAccountIndependentLaunchUrl: hoisted.takeLaunchUrl,
 }));
 vi.mock('@/lib/credits/use-store-credit-purchase', () => ({
   resetPurchaseErrorToastDedup: vi.fn(),
@@ -167,14 +192,11 @@ vi.mock('@/lib/persist/tool-summary-translation-cache', () => ({
 vi.mock('@/lib/tool-summary-translation/tool-summary-translation-runtime', () => ({
   clearToolSummaryTranslationMemoryForSignOut: vi.fn(() => Promise.resolve(undefined)),
 }));
+vi.mock('@/lib/tool-summary-translation/tool-summary-translation-preference', () => ({
+  clearToolSummaryTranslationPreference: hoisted.clearToolSummaryTranslationPreference,
+}));
 vi.mock('@/lib/session-attention', () => ({
   clearSessionAttentionForSignOut: vi.fn(() => Promise.resolve(undefined)),
-}));
-vi.mock('@/lib/pr-review/recent-prs', () => ({
-  clearRecentPrs: vi.fn(() => Promise.resolve(undefined)),
-}));
-vi.mock('@/lib/pr-review/viewed-files', () => ({
-  clearViewedFiles: vi.fn(() => Promise.resolve(undefined)),
 }));
 vi.mock('@/lib/ssh/session/teardown', () => ({
   clearSshSessions: hoisted.clearSshSessions,
@@ -183,6 +205,11 @@ vi.mock('@/lib/ssh/session/owner', () => ({
   setActiveSshAccountUserId: hoisted.setActiveSshAccountUserId,
 }));
 vi.mock('@/lib/telemetry/controller', () => ({ clearTelemetryDecision: vi.fn() }));
+vi.mock('@/lib/telemetry/deferred-event', () => ({
+  deferEventUntilConsentDecision: vi.fn(),
+  flushDeferredEvent: vi.fn(),
+  discardDeferredEvent: vi.fn(),
+}));
 vi.mock('@/lib/sentry-context', () => ({ clearSentryUser: vi.fn() }));
 vi.mock('@/lib/telemetry/posthog-storage', () => ({ purgePostHogPersistence: vi.fn() }));
 vi.mock('react-native', () => ({ Platform: { OS: 'ios' } }));
@@ -235,9 +262,13 @@ beforeEach(() => {
       await prepare?.();
     }
   );
-  hoisted.retireMobileGrant.mockResolvedValue(undefined);
+  hoisted.retireMobileGrant.mockImplementation(async onLocallyRetired => {
+    onLocallyRetired?.();
+    await Promise.resolve();
+  });
+  hoisted.clearSessionScopedState.mockResolvedValue(undefined);
   hoisted.flushLastPostHogEvent.mockResolvedValue(undefined);
-  hoisted.sessionScoped.waitForSessionScopedStateClears.mockResolvedValue(undefined);
+  hoisted.takeLaunchUrl.mockReturnValue(null);
 });
 
 afterEach(() => {
@@ -324,9 +355,7 @@ describe('AuthProvider durable session-scoped clear awaiting', () => {
   it('waits for durable session-scoped clears before sign-out completes', async () => {
     const auth = await mount();
     const gate = Promise.withResolvers<undefined>();
-    hoisted.sessionScoped.waitForSessionScopedStateClears.mockImplementationOnce(
-      () => gate.promise
-    );
+    hoisted.clearSessionScopedState.mockImplementationOnce(() => gate.promise);
     let settled = false;
 
     const signingOut = (async () => {
@@ -334,8 +363,7 @@ describe('AuthProvider durable session-scoped clear awaiting', () => {
       settled = true;
     })();
     await vi.waitFor(() => {
-      expect(hoisted.sessionScoped.clearSessionScopedState).toHaveBeenCalledTimes(1);
-      expect(hoisted.sessionScoped.waitForSessionScopedStateClears).toHaveBeenCalledTimes(1);
+      expect(hoisted.clearSessionScopedState).toHaveBeenCalledTimes(1);
     });
     expect(settled).toBe(false);
 
@@ -350,7 +378,7 @@ describe('AuthProvider durable session-scoped clear awaiting', () => {
     const auth = await mount();
     const gate = Promise.withResolvers<undefined>();
     const events: string[] = [];
-    hoisted.sessionScoped.waitForSessionScopedStateClears.mockImplementationOnce(async () => {
+    hoisted.clearSessionScopedState.mockImplementationOnce(async () => {
       await gate.promise;
       events.push('cleared');
     });
@@ -367,8 +395,7 @@ describe('AuthProvider durable session-scoped clear awaiting', () => {
       settled = true;
     })();
     await vi.waitFor(() => {
-      expect(hoisted.sessionScoped.clearSessionScopedState).toHaveBeenCalledTimes(1);
-      expect(hoisted.sessionScoped.waitForSessionScopedStateClears).toHaveBeenCalledTimes(1);
+      expect(hoisted.clearSessionScopedState).toHaveBeenCalledTimes(1);
     });
     expect(settled).toBe(false);
     // Admission stays closed while the previous account's durable clears settle:
@@ -385,8 +412,9 @@ describe('AuthProvider durable session-scoped clear awaiting', () => {
     expect(events).toEqual(['cleared', 'persisted']);
     expect(hoisted.publishMobileGrant).toHaveBeenCalledExactlyOnceWith(session, expect.any(Number));
     expect(isSignOutActive()).toBe(false);
-    expect(hoisted.sessionScoped.clearSessionScopedState.mock.invocationCallOrder[0]).toBeLessThan(
-      hoisted.publishMobileGrant.mock.invocationCallOrder[0] ?? 0
+    // The clear drops the parked Quick Action, so it is read before.
+    expect(hoisted.takeLaunchUrl.mock.invocationCallOrder[0]).toBeLessThan(
+      hoisted.clearSessionScopedState.mock.invocationCallOrder[0] ?? 0
     );
   });
 });
@@ -497,5 +525,240 @@ describe('AuthProvider organization-selection cleanup', () => {
     expect(oldSaveScheduled).toBe(true);
     expect(hoisted.metadata.has(ORGANIZATION_STORAGE_KEY)).toBe(false);
     expect(hoisted.metadata.has(ORGANIZATION_PERSONAL_STORAGE_KEY)).toBe(false);
+  });
+});
+
+describe('AuthProvider account boundary', () => {
+  it('drops the previous account’s session filters and preferences on a direct switch', async () => {
+    const auth = await mount();
+    hoisted.metadata.set(SESSION_FILTERS_KEY, 'previous');
+    hoisted.metadata.set(LIVE_SESSION_FILTERS_KEY, 'previous');
+
+    await act(async () => {
+      await auth.signInWithUtsSession(session, new AbortController().signal);
+    });
+
+    expect(hoisted.metadata.has(SESSION_FILTERS_KEY)).toBe(false);
+    expect(hoisted.metadata.has(LIVE_SESSION_FILTERS_KEY)).toBe(false);
+    expect(hoisted.clearToolSummaryTranslationPreference).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops the previous account’s translated tool text before the new grant is stored', async () => {
+    const auth = await mount();
+    const events: string[] = [];
+    vi.mocked(clearToolSummaryTranslationMemoryForSignOut).mockImplementationOnce(async () => {
+      await Promise.resolve();
+      events.push('memory');
+      throw new Error('drain failed');
+    });
+    vi.mocked(clearToolSummaryTranslationsForSignOut).mockImplementationOnce(async () => {
+      await Promise.resolve();
+      events.push('stored');
+    });
+    hoisted.persistMobileGrant.mockImplementationOnce(
+      async (_session: unknown, _signal: unknown, prepare?: () => Promise<void>) => {
+        await prepare?.();
+        events.push('persisted');
+      }
+    );
+
+    await act(async () => {
+      await auth.signInWithUtsSession(session, new AbortController().signal);
+    });
+
+    expect(events).toEqual(['memory', 'stored', 'persisted']);
+  });
+
+  it('clears leaving-account attention, cache, telemetry, and ownership before persisting the incoming grant', async () => {
+    const auth = await mount();
+    const events: string[] = [];
+    const push = (name: string) => {
+      events.push(name);
+    };
+    const pushAsync = (name: string) => async () => {
+      await Promise.resolve();
+      push(name);
+    };
+
+    vi.mocked(clearSessionAttentionForSignOut).mockImplementationOnce(
+      pushAsync('session-attention')
+    );
+    vi.mocked(clearCacheScopeForSignOut).mockImplementationOnce(pushAsync('cache-scope'));
+    vi.mocked(clearTelemetryDecision).mockImplementationOnce(() => {
+      push('telemetry-decision');
+    });
+    vi.mocked(clearPendingConsentOutcome).mockImplementationOnce(() => {
+      push('pending-consent');
+    });
+    vi.mocked(clearSentryUser).mockImplementationOnce(() => {
+      push('sentry');
+    });
+    vi.mocked(resetAppsFlyerState).mockImplementationOnce(() => {
+      push('appsflyer');
+    });
+    vi.mocked(discardPostHog).mockImplementationOnce(pushAsync('posthog-discard'));
+    vi.mocked(purgePostHogPersistence).mockImplementationOnce(() => {
+      push('posthog-purge');
+    });
+    vi.mocked(clearAccountBoundPendingDeepLink).mockImplementationOnce(() => {
+      push('deep-link-clear');
+    });
+    vi.mocked(setCurrentDeepLinkUserId)
+      .mockImplementationOnce(() => {
+        push('deep-link-user-clear');
+      })
+      .mockImplementationOnce(() => undefined);
+    hoisted.setActiveSshAccountUserId
+      .mockImplementationOnce(() => {
+        push('ssh-owner-clear');
+      })
+      .mockImplementationOnce(() => undefined);
+    vi.mocked(deferEventUntilConsentDecision).mockImplementationOnce(() => {
+      push('login-event');
+    });
+    hoisted.persistMobileGrant.mockImplementationOnce(
+      async (_session: unknown, _signal: unknown, prepare?: () => Promise<void>) => {
+        await prepare?.();
+        push('persisted');
+      }
+    );
+
+    await act(async () => {
+      await auth.signInWithUtsSession(session, new AbortController().signal);
+    });
+
+    const persistedAt = events.indexOf('persisted');
+    expect(persistedAt).toBeGreaterThan(-1);
+    for (const name of [
+      'session-attention',
+      'cache-scope',
+      'telemetry-decision',
+      'pending-consent',
+      'sentry',
+      'appsflyer',
+      'posthog-discard',
+      'posthog-purge',
+      'deep-link-clear',
+      'deep-link-user-clear',
+      'ssh-owner-clear',
+    ]) {
+      const index = events.indexOf(name);
+      expect(index, name).toBeGreaterThan(-1);
+      expect(index, name).toBeLessThan(persistedAt);
+    }
+    expect(events.indexOf('login-event')).toBeGreaterThan(persistedAt);
+    expect(events.indexOf('login-event')).toBeGreaterThan(events.indexOf('posthog-purge'));
+    expect(clearSessionAttentionForSignOut).toHaveBeenCalledTimes(1);
+    expect(clearCacheScopeForSignOut).toHaveBeenCalledTimes(1);
+    expect(clearAccountBoundPendingDeepLink).toHaveBeenCalledTimes(1);
+    expect(setCurrentDeepLinkUserId).toHaveBeenCalledWith(null);
+    expect(hoisted.publishMobileGrant).toHaveBeenCalledTimes(1);
+  });
+
+  it('fences the leaving account’s queued writes before the clears run', async () => {
+    const auth = await mount();
+    const epoch = currentAuthEpoch();
+    const epochsAtClear: number[] = [];
+    hoisted.clearSessionScopedState.mockImplementationOnce(() => {
+      epochsAtClear.push(currentAuthEpoch());
+      return Promise.resolve();
+    });
+
+    await act(async () => {
+      await auth.signInWithUtsSession(session, new AbortController().signal);
+    });
+
+    expect(epochsAtClear).toHaveLength(1);
+    expect(epochsAtClear).not.toContain(epoch);
+  });
+
+  it('opens a parked Quick Action after a sign-in that follows a failed one', async () => {
+    const auth = await mount();
+    hoisted.takeLaunchUrl.mockReturnValueOnce('kiloapp:///cloud/sessions/new');
+    hoisted.persistMobileGrant.mockImplementationOnce(
+      async (_session: unknown, _signal: unknown, prepare?: () => Promise<void>) => {
+        await prepare?.();
+        throw new Error('keychain refused');
+      }
+    );
+
+    await act(async () => {
+      await expect(
+        auth.signInWithUtsSession(session, new AbortController().signal)
+      ).rejects.toThrow('keychain refused');
+    });
+    expect(setPendingDeepLink).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await auth.signInWithUtsSession(session, new AbortController().signal);
+    });
+    expect(setPendingDeepLink).toHaveBeenCalledExactlyOnceWith(
+      'kiloapp:///cloud/sessions/new',
+      'universal-link'
+    );
+  });
+
+  it('stops waiting for a clear that never answers', async () => {
+    const auth = await mount();
+    const started = Promise.withResolvers<undefined>();
+    const unanswered = Promise.withResolvers<undefined>();
+    hoisted.clearSessionScopedState.mockImplementationOnce(() => {
+      started.resolve(undefined);
+      return unanswered.promise;
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await act(async () => {
+        const signingIn = auth.signInWithUtsSession(session, new AbortController().signal);
+        await started.promise;
+        await vi.advanceTimersByTimeAsync(5000);
+        await signingIn;
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(hoisted.publishMobileGrant).toHaveBeenCalledTimes(1);
+  });
+
+  it('blanks the glanceable surface while the leaving account can still be named', async () => {
+    const auth = await mount();
+    hoisted.metadata.set(ACTIVE_USER_ID_KEY, 'user-previous');
+    const namedAtBlank: (string | undefined)[] = [];
+    hoisted.writeSignedOutSnapshotAndEnd.mockReset();
+    hoisted.writeSignedOutSnapshotAndEnd.mockImplementation(() => {
+      namedAtBlank.push(hoisted.metadata.get(ACTIVE_USER_ID_KEY));
+    });
+
+    await act(async () => {
+      await auth.signInWithUtsSession(session, new AbortController().signal);
+    });
+
+    expect(namedAtBlank).toEqual(['user-previous']);
+  });
+
+  it('blanks the glanceable surface at sign-out before the remote revocation answers', async () => {
+    const auth = await mount();
+    hoisted.writeSignedOutSnapshotAndEnd.mockClear();
+    const revocation = Promise.withResolvers<undefined>();
+    const retired = Promise.withResolvers<undefined>();
+    hoisted.retireMobileGrant.mockImplementationOnce(async onLocallyRetired => {
+      onLocallyRetired?.();
+      retired.resolve(undefined);
+      await revocation.promise;
+    });
+
+    const signingOut = auth.signOut();
+    await retired.promise;
+    expect(hoisted.writeSignedOutSnapshotAndEnd).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      revocation.resolve(undefined);
+      await signingOut;
+    });
+  });
+
+  it('blanks the glanceable surface again when the app starts signed out', async () => {
+    await mount();
+    expect(hoisted.writeSignedOutSnapshotAndEnd).toHaveBeenCalledTimes(1);
   });
 });

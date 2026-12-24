@@ -1,5 +1,6 @@
 import {
   checkoutLockPool,
+  seatUpdateLockPool,
   cleanupDbForTest,
   pool,
   db,
@@ -57,6 +58,21 @@ describe('drizzle', () => {
       try {
         const res = await client.query("SELECT current_setting('application_name') AS name");
         expect(res.rows[0]?.name).toBe('kilocode-web-checkout-lock');
+      } finally {
+        client.release();
+      }
+    });
+
+    it('uses a dedicated seat-update-lock pool with its own application name', async () => {
+      expect(seatUpdateLockPool).not.toBe(pool);
+      expect(seatUpdateLockPool).not.toBe(checkoutLockPool);
+      expect(seatUpdateLockPool.options.application_name).toBe('kilocode-web-seat-update-lock');
+      // Bounded auxiliary pool: the primary pool keeps its own connection envelope.
+      expect(seatUpdateLockPool.options.max).toBe(2);
+      const client = await seatUpdateLockPool.connect();
+      try {
+        const res = await client.query("SELECT current_setting('application_name') AS name");
+        expect(res.rows[0]?.name).toBe('kilocode-web-seat-update-lock');
       } finally {
         client.release();
       }
@@ -126,11 +142,17 @@ describe('drizzle', () => {
       expect(shouldExitOnPoolError('checkout-lock', 'production')).toBe(false);
     });
 
+    it('does not exit on a seat-update-lock pool error outside test mode', () => {
+      // A seat update fails per request while the primary pool keeps serving the instance.
+      expect(shouldExitOnPoolError('seat-update-lock', 'production')).toBe(false);
+    });
+
     it('never exits in test mode, so pool.end() cleanup cannot kill the runner', () => {
       expect(shouldExitOnPoolError('primary', 'test')).toBe(false);
       expect(shouldExitOnPoolError('replica', 'test')).toBe(false);
       expect(shouldExitOnPoolError('tagged-writer', 'test')).toBe(false);
       expect(shouldExitOnPoolError('checkout-lock', 'test')).toBe(false);
+      expect(shouldExitOnPoolError('seat-update-lock', 'test')).toBe(false);
     });
   });
 

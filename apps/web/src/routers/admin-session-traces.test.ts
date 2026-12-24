@@ -470,6 +470,30 @@ describe('admin.sessionTraces authorization', () => {
     expect(audit?.metadata).toEqual({ sessionId: session.session_id });
   });
 
+  test('resolveCloudAgentSession prefers a v2 session over a legacy v1 row with the same id', async () => {
+    const owner = await insertTestUser();
+    const viewer = await insertAdmin({ can_view_sessions: true });
+    const cloudAgentSessionId = `agent_${crypto.randomUUID()}`;
+    const v2SessionId = `ses_${crypto.randomUUID()}`;
+    await db.insert(cli_sessions_v2).values({
+      session_id: v2SessionId,
+      kilo_user_id: owner.id,
+      cloud_agent_session_id: cloudAgentSessionId,
+    });
+    await db.insert(cliSessions).values({
+      kilo_user_id: owner.id,
+      title: 'Shadowing v1 session',
+      cloud_agent_session_id: cloudAgentSessionId,
+    });
+
+    const caller = await createSessionCallerForUser(viewer.id);
+    await expect(
+      caller.admin.sessionTraces.resolveCloudAgentSession({
+        cloud_agent_session_id: cloudAgentSessionId,
+      })
+    ).resolves.toEqual({ session_id: v2SessionId });
+  });
+
   test('a session viewer can resolve and read v2 metadata and messages', async () => {
     const owner = await insertTestUser();
     const viewer = await insertAdmin({ can_view_sessions: true });
@@ -479,6 +503,11 @@ describe('admin.sessionTraces authorization', () => {
       session_id: sessionId,
       kilo_user_id: owner.id,
       cloud_agent_session_id: cloudAgentSessionId,
+      briefing_excerpt: {
+        messageId: 'message-1',
+        completedAt: '2026-01-01T00:00:00.000Z',
+        text: 'briefing quotes the conversation',
+      },
     });
 
     const caller = await createSessionCallerForUser(viewer.id);
@@ -491,10 +520,10 @@ describe('admin.sessionTraces authorization', () => {
         cloud_agent_session_id: cloudAgentSessionId,
       })
     ).resolves.toEqual({ session_id: sessionId });
-    await expect(caller.admin.sessionTraces.get({ session_id: sessionId })).resolves.toMatchObject({
-      session_id: sessionId,
-      user: { id: owner.id },
-    });
+    const metadata = await caller.admin.sessionTraces.get({ session_id: sessionId });
+    expect(metadata).toMatchObject({ session_id: sessionId, user: { id: owner.id } });
+    expect(metadata).not.toHaveProperty('briefing_excerpt');
+    expect(metadata).not.toHaveProperty('live_summary');
     await expect(
       caller.admin.sessionTraces.getApiConversationHistory({ session_id: sessionId })
     ).resolves.toEqual({ history: null });

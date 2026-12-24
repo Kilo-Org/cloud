@@ -6,7 +6,15 @@ import { user_model_preferences } from '@kilocode/db/schema';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { getAvailableModelsForOrganization } from '@kilocode/web-shared/lib/organizations/organization-models';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  assertSignedOrganizationScope,
+  ensureOrganizationAccess,
+} from '@kilocode/web-shared/routers/organizations/utils';
+
+const personalProcedure = baseProcedure.use(({ ctx, next }) => {
+  assertSignedOrganizationScope(ctx, undefined);
+  return next();
+});
 
 const lastSelectedInput = z.object({
   model: z.string().min(1),
@@ -62,6 +70,7 @@ export const modelPreferencesRouter = createTRPCRouter({
     .input(getInput)
     .query(async ({ ctx, input }) => {
       const organizationId = input?.organizationId;
+      assertSignedOrganizationScope(ctx, organizationId);
       if (organizationId) {
         await ensureOrganizationAccess(ctx, organizationId);
       }
@@ -89,7 +98,7 @@ export const modelPreferencesRouter = createTRPCRouter({
       };
     }),
 
-  setLastSelected: baseProcedure
+  setLastSelected: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.modelPreferencesWrite })
     .input(lastSelectedInput)
     .mutation(async ({ ctx, input }) => {
@@ -109,7 +118,7 @@ export const modelPreferencesRouter = createTRPCRouter({
       return { success: true };
     }),
 
-  clearLastSelected: baseProcedure
+  clearLastSelected: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.modelPreferencesWrite })
     .mutation(async ({ ctx }) => {
       await db
@@ -122,7 +131,7 @@ export const modelPreferencesRouter = createTRPCRouter({
       return { success: true };
     }),
 
-  addFavorite: baseProcedure
+  addFavorite: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.modelPreferencesWrite })
     .input(modelIdInput)
     .mutation(async ({ ctx, input }) => {
@@ -140,7 +149,7 @@ export const modelPreferencesRouter = createTRPCRouter({
       return { success: true };
     }),
 
-  removeFavorite: baseProcedure
+  removeFavorite: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.modelPreferencesWrite })
     .input(modelIdInput)
     .mutation(async ({ ctx, input }) => {
@@ -157,7 +166,7 @@ export const modelPreferencesRouter = createTRPCRouter({
       return { success: true };
     }),
 
-  setFavorites: baseProcedure
+  setFavorites: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.modelPreferencesWrite })
     .input(setFavoritesInput)
     .mutation(async ({ ctx, input }) => {

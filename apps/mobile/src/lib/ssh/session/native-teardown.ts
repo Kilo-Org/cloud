@@ -59,17 +59,17 @@ export function trackInFlightConnect<T>(promise: Promise<T>): Promise<T> {
  * settle, repeating while new connects are added. Any connect that outlives
  * this cap is still closed by `abandonOpened` when its attempt settles.
  */
-export function drainInFlightConnects(timeoutMs = 2000): Promise<void> {
+export function drainInFlightConnects(timeoutMs = 2000): Promise<boolean> {
   return drainInFlightRound(Date.now() + timeoutMs);
 }
 
-async function drainInFlightRound(deadline: number): Promise<void> {
+async function drainInFlightRound(deadline: number): Promise<boolean> {
   if (inFlightConnects.size === 0) {
-    return;
+    return true;
   }
   const remaining = deadline - Date.now();
   if (remaining <= 0) {
-    return;
+    return false;
   }
   const pending = Promise.allSettled(inFlightConnects);
   const { promise: timeout, resolve } = Promise.withResolvers<undefined>();
@@ -81,7 +81,7 @@ async function drainInFlightRound(deadline: number): Promise<void> {
   } finally {
     clearTimeout(timerId);
   }
-  await drainInFlightRound(deadline);
+  return drainInFlightRound(deadline);
 }
 
 /** Waits for any in-flight SSH teardown pass to finish before reading or opening native sessions. */
@@ -100,34 +100,49 @@ export async function waitForSshClear(): Promise<void> {
  */
 function orderSessionsForDisconnect(sessions: readonly SessionInfo[]): string[] {
   const byId = new Map(sessions.map(session => [session.sessionId, session]));
-  const referencedAsHop = new Set<string>();
-  for (const session of sessions) {
-    if (session.viaSessionId !== null) {
-      referencedAsHop.add(session.viaSessionId);
+  const dependentCounts = new Map<string, number>();
+  for (const sessionId of byId.keys()) {
+    dependentCounts.set(sessionId, 0);
+  }
+  for (const session of byId.values()) {
+    const via = session.viaSessionId;
+    if (via !== null && via !== session.sessionId && byId.has(via)) {
+      dependentCounts.set(via, (dependentCounts.get(via) ?? 0) + 1);
     }
   }
+
   const ordered: string[] = [];
-  const visited = new Set<string>();
-
-  const visit = (sessionId: string): void => {
-    if (visited.has(sessionId)) {
-      return;
-    }
-    visited.add(sessionId);
-    ordered.push(sessionId);
-    const via = byId.get(sessionId)?.viaSessionId ?? null;
-    if (via !== null && byId.has(via)) {
-      visit(via);
-    }
-  };
-
-  for (const session of sessions) {
-    if (!referencedAsHop.has(session.sessionId)) {
-      visit(session.sessionId);
+  const emitted = new Set<string>();
+  const queue: string[] = [];
+  for (const [sessionId, count] of dependentCounts) {
+    if (count === 0) {
+      queue.push(sessionId);
     }
   }
-  for (const session of sessions) {
-    visit(session.sessionId);
+
+  let index = 0;
+  while (index < queue.length) {
+    const sessionId = queue[index];
+    index += 1;
+    if (sessionId !== undefined && !emitted.has(sessionId)) {
+      emitted.add(sessionId);
+      ordered.push(sessionId);
+      const via = byId.get(sessionId)?.viaSessionId ?? null;
+      if (via !== null && via !== sessionId && byId.has(via)) {
+        const remaining = (dependentCounts.get(via) ?? 0) - 1;
+        dependentCounts.set(via, remaining);
+        if (remaining === 0 && !emitted.has(via)) {
+          queue.push(via);
+        }
+      }
+    }
+  }
+
+  // Malformed cyclic references still disconnect every unique session once.
+  for (const sessionId of byId.keys()) {
+    if (!emitted.has(sessionId)) {
+      ordered.push(sessionId);
+    }
   }
   return ordered;
 }

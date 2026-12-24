@@ -119,7 +119,7 @@ function SuspendedPostHogPageView() {
 
 function IdentifyUser() {
   const posthog = usePostHog();
-  const { status, email, name } = useBrowserViewer();
+  const { status, kiloUserId } = useBrowserViewer();
   const previousStatusRef = useRef<string | undefined>(undefined);
 
   useEffect(() => {
@@ -128,9 +128,9 @@ function IdentifyUser() {
 
     const previousStatus = previousStatusRef.current;
 
-    if (status === 'authenticated' && email) {
+    if (status === 'authenticated' && kiloUserId) {
       // identify links the anonymous ID and reloads flags when the identity changes.
-      posthog.identify(email, { email, name });
+      posthog.identify(kiloUserId);
     } else if (status === 'unauthenticated' && previousStatus === 'authenticated') {
       // Reset PostHog identification only when transitioning from authenticated to unauthenticated (logout)
       posthog.reset();
@@ -138,7 +138,7 @@ function IdentifyUser() {
 
     // Update the previous status for the next render
     previousStatusRef.current = status;
-  }, [email, name, status, posthog]);
+  }, [kiloUserId, status, posthog]);
 
   return null; // This component doesn't render anything
 }

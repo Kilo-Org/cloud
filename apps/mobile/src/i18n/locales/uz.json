@@ -3032,7 +3032,12 @@
       "discardReviewTitle": "Bu sharh bekor qilinsinmi?",
       "discardReviewMessage": "Izohlaringiz yo'qoladi.",
       "readOnlyReason": "Bu seansda Cloud Agent yo'q, shuning uchun sharh izohlari o'chirilgan.",
-      "noAgentModelReason": "Bu seansda sharhni qabul qiladigan agent va model yo'q."
+      "noAgentModelReason": "Bu seansda sharhni qabul qiladigan agent va model yo'q.",
+      "commentVerifying": "Ushbu izoh so'nggi diff bilan tekshirilmoqda…",
+      "commentUnapplied": "Bu izoh endi so'nggi diffga mos kelmaydi. Yuborishdan oldin uni o'chiring yoki yangilang.",
+      "commentUnverified": "Ushbu izohni so'nggi diff bilan tekshirib bo'lmadi.",
+      "commentsNotApplied": "Yuborishdan oldin so'nggi diffga endi mos kelmaydigan izohlarni o'chiring yoki yangilang.",
+      "commentsUnverified": "Barcha izohlarni so'nggi diff bilan tekshirib bo'lmadi. Yuborishdan oldin qayta urinib ko'ring."
     },
     "autoApprove": {
       "title": "Avtomatik tasdiqlash",
@@ -5354,6 +5359,7 @@
       "outputLimit": "Buyruq ilova sig‘dira oladiganidan ko‘proq chiqish ma’lumotini hosil qildi. Chiqish ma’lumotini faylga yo‘naltiring yoki buyruq qamrovini toraytiring",
       "bindTaken": "O‘sha manzil allaqachon shu hostdagi boshqa yo‘naltirish tomonidan yo‘naltirilgan.",
       "invalidPort": "1 dan 65535 gacha portdan foydalaning",
+      "invalidCharacters": "Bu maydonda foydalanib bo‘lmaydigan belgilar bor.",
       "jumpCycle": "O‘sha host allaqachon shu host orqali o‘tadi."
     },
     "import": {

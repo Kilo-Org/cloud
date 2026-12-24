@@ -5,9 +5,10 @@ import { join } from 'node:path';
 import { decodeJwt, generateKeyPair, SignJWT } from 'jose';
 import { z } from 'zod';
 import { authDir, stsOrigin, utsOrigin } from '../../../dev/local/auth/paths';
+import { DEV_ACCOUNT_ID, DEV_SIGN_PATH } from '../src/dev-paths';
 import { dpopKey } from './dpop';
 
-const account = { id: 'dev:uts-local', email: 'local-developer@example.test' };
+const account = { id: DEV_ACCOUNT_ID, email: 'local-developer@example.test' };
 const eventService = 'http://localhost:8809';
 const scope = 'event-service:events.subscribe';
 const localKey = (name: string) =>
@@ -124,5 +125,5 @@ assert.equal(
   (await post(`${eventService}/connect-ticket`, 'not-a-uts-access-token', {})).status,
   401
 );
-assert.equal((await post(`${utsOrigin}/__dev/sign`, web, {})).status, 404);
+assert.equal((await post(`${utsOrigin}${DEV_SIGN_PATH}`, web, {})).status, 404);
 console.log('legacy user bearer: 401; raw signing route: 404');

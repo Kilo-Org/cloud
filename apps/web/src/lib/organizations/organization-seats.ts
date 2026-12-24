@@ -15,7 +15,8 @@ import {
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { eq, and, count, gt, isNull, ne, sql } from 'drizzle-orm';
+import { isSeatConsumingRoleSql } from '@kilocode/web-shared/lib/organizations/seat-roles';
+import { eq, and, count, gt, isNull, sql } from 'drizzle-orm';
 import * as z from 'zod';
 import type Stripe from 'stripe';
 import {
@@ -97,7 +98,7 @@ async function getOrganizationSeatUsageInternal(
     .where(
       and(
         eq(organization_memberships.organization_id, organizationId),
-        ne(organization_memberships.role, 'billing_manager'),
+        isSeatConsumingRoleSql(organization_memberships.role),
         eq(kilocode_users.is_bot, false)
       )
     );
@@ -107,7 +108,7 @@ async function getOrganizationSeatUsageInternal(
     .where(
       and(
         eq(organization_invitations.organization_id, organizationId),
-        ne(organization_invitations.role, 'billing_manager'),
+        isSeatConsumingRoleSql(organization_invitations.role),
         isNull(organization_invitations.accepted_at),
         gt(organization_invitations.expires_at, sql`NOW()`)
       )
@@ -412,7 +413,11 @@ async function handleSubscriptionEventInternal(
       return;
     }
 
-    const plan = getPlanTypeFromSubscription(subscription);
+    // An unpaid subscription must not change the plan; the event that activates it does.
+    const plan =
+      !isSubscriptionEnded && isSubscriptionActive
+        ? getPlanTypeFromSubscription(subscription)
+        : null;
     if (plan !== null) {
       await bumpOrganizationGroupPolicyRevision(tx, meta.organizationId, meta.kiloUserId);
       await tx.update(organizations).set({ plan }).where(eq(organizations.id, meta.organizationId));
@@ -434,16 +439,16 @@ async function handleSubscriptionEventInternal(
 
     // Sync from the active seat purchases to handle out-of-order subscription events
     // and delayed cancellations that overlap a replacement subscription.
-    const { seatCount: maxSeatsForSubPeriod, latestPeriodPurchaseCount } =
+    const { seatCount: derivedSeatCount, latestPeriodPurchaseCount } =
       await syncOrganizationSeatCount(tx, meta.organizationId);
     logExceptInTest(
-      `setting seatCount to ${maxSeatsForSubPeriod} for organization ${meta.organizationId}`
+      `setting seatCount to ${derivedSeatCount} for organization ${meta.organizationId}`
     );
 
     // send subscription updated email event..we only want to log and email if this
     // is the first seat purchase in the time period. e.g. we don't send emails when they update seats mid-month
     if (!isCreation && latestPeriodPurchaseCount === 1) {
-      handleSubscriptionUpdatedNonEssential(meta, maxSeatsForSubPeriod);
+      handleSubscriptionUpdatedNonEssential(meta, derivedSeatCount);
     }
   });
 

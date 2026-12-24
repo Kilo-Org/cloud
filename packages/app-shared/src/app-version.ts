@@ -109,3 +109,14 @@ export const APP_VERSION_MAX_LENGTH = 32;
 export function isAppVersion(value: string | null | undefined): value is string {
   return value != null && APP_VERSION_PATTERN.test(value);
 }
+
+/** Header carrying the per-call request id the server logs on its timing line. */
+export const REQUEST_ID_HEADER = 'x-kilo-request-id';
+
+/** The accepted request id shape: bounded ASCII slug characters. */
+export const REQUEST_ID_PATTERN = /^[A-Za-z0-9._:-]{1,64}$/;
+
+/** Whether a header value has the request id shape. */
+export function isRequestId(value: string | null | undefined): value is string {
+  return value != null && REQUEST_ID_PATTERN.test(value);
+}

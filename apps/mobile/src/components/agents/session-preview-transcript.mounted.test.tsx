@@ -5,8 +5,15 @@ import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
+import { publishRemoteMcpViews } from '@/lib/chat/remote-mcp-surface';
+import {
+  clearToolSummaryTranslationMemory,
+  setConfig,
+} from '@/lib/tool-summary-translation/tool-summary-translation-runtime';
 
 import { SessionPreviewTranscript } from './session-preview-transcript';
+
+const TRANSLATION_MODEL = { id: 'kilo-auto/small', name: 'Auto Small' };
 
 const { requestMock, readMock, writeMock } = vi.hoisted(() => ({
   requestMock: vi.fn(),
@@ -209,6 +216,25 @@ function makeBashPart(id: string, command: string, output: string): ToolPart {
   };
 }
 
+function makeMcpToolPart(id: string, tool: string): ToolPart {
+  return {
+    id,
+    sessionID: 's1',
+    messageID: 'm1',
+    type: 'tool',
+    callID: `call-${id}`,
+    tool,
+    state: {
+      status: 'completed',
+      input: { series: [1, 2, 3] },
+      output: 'chart data',
+      title: tool,
+      metadata: {},
+      time: { start: 1, end: 2 },
+    },
+  };
+}
+
 function makeAssistantMessage(id: string, parts: Part[]): StoredMessage {
   return {
     info: {
@@ -236,7 +262,8 @@ function makeAssistantMessage(id: string, parts: Part[]): StoredMessage {
 
 function transcriptElement(
   messages: StoredMessage[],
-  emptyPlacement?: 'center' | 'static'
+  emptyPlacement?: 'center' | 'static',
+  untrusted?: boolean
 ): ReactElement {
   return createElement(SessionPreviewTranscript, {
     sessionId: 's1',
@@ -246,6 +273,7 @@ function transcriptElement(
     error: undefined,
     onRetry: () => undefined,
     emptyPlacement,
+    untrusted,
   });
 }
 
@@ -253,11 +281,12 @@ const mounted: TestRenderer.ReactTestRenderer[] = [];
 
 function mountTranscript(
   messages: StoredMessage[],
-  emptyPlacement?: 'center' | 'static'
+  emptyPlacement?: 'center' | 'static',
+  untrusted?: boolean
 ): TestRenderer.ReactTestRenderer {
   const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
   act(() => {
-    ref.current = TestRenderer.create(transcriptElement(messages, emptyPlacement));
+    ref.current = TestRenderer.create(transcriptElement(messages, emptyPlacement, untrusted));
   });
   const renderer = ref.current;
   if (!renderer) {
@@ -308,12 +337,44 @@ afterEach(() => {
       renderer.unmount();
     });
   }
+  publishRemoteMcpViews(new Map());
+  setConfig({ enabled: false, model: TRANSLATION_MODEL });
+  clearToolSummaryTranslationMemory();
   requestMock.mockClear();
   readMock.mockClear();
   writeMock.mockClear();
 });
 
+async function settleTranslation(): Promise<void> {
+  await act(async () => {
+    for (let i = 0; i < 5; i += 1) {
+      // eslint-disable-next-line no-await-in-loop -- real time for the batch window, then the settling request
+      await new Promise<void>(resolve => {
+        setTimeout(resolve, 20);
+      });
+    }
+  });
+}
+
 describe('SessionPreviewTranscript part detail', () => {
+  it('does not mount an MCP App view for a tool name a Quick Chat server published', () => {
+    publishRemoteMcpViews(
+      new Map([
+        [
+          'mcp_alpha_chart',
+          { serverId: 'alpha', serverToolName: 'chart', resourceUri: 'ui://alpha/chart.html' },
+        ],
+      ])
+    );
+    const renderer = mountTranscript([
+      makeAssistantMessage('m1', [makeMcpToolPart('chart-1', 'mcp_alpha_chart')]),
+    ]);
+
+    expect(renderer.root.findAll(node => (node.type as string) === 'McpAppToolCard')).toHaveLength(
+      0
+    );
+  });
+
   it('opens the part detail sheet from a tool row press', () => {
     const renderer = mountTranscript([
       makeAssistantMessage('m1', [makeBashPart('bash-1', COMMAND, OUTPUT)]),
@@ -335,6 +396,34 @@ describe('SessionPreviewTranscript part detail', () => {
 
     // The read-only sheet shows the completed bash output.
     expect(sheetOutput(renderer)).toHaveLength(1);
+  });
+});
+
+describe('SessionPreviewTranscript untrusted transcript', () => {
+  it('does not translate tool labels in an untrusted transcript', async () => {
+    requestMock.mockResolvedValue(['Traduit']);
+    readMock.mockResolvedValue([]);
+    writeMock.mockResolvedValue(undefined);
+    setConfig({ enabled: true, model: TRANSLATION_MODEL });
+    clearToolSummaryTranslationMemory();
+
+    mountTranscript([
+      makeAssistantMessage('m1', [makeBashPart('trusted-1', 'trusted-command', OUTPUT)]),
+    ]);
+    mountTranscript(
+      [makeAssistantMessage('m2', [makeBashPart('untrusted-1', 'untrusted-command', OUTPUT)])],
+      undefined,
+      true
+    );
+
+    await settleTranslation();
+
+    expect(requestMock).toHaveBeenCalled();
+    const requested = requestMock.mock.calls.flatMap(
+      call => (call[0] as { texts: readonly string[] }).texts
+    );
+    expect(requested).toContain('trusted-command');
+    expect(requested).not.toContain('untrusted-command');
   });
 });
 

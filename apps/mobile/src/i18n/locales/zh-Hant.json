@@ -2439,7 +2439,12 @@
       "discardReviewTitle": "要捨棄此審查嗎？",
       "discardReviewMessage": "你的留言將會遺失。",
       "readOnlyReason": "此工作階段沒有 Cloud Agent，因此無法留下審查留言。",
-      "noAgentModelReason": "此工作階段沒有可接收審查的 agent 和模型。"
+      "noAgentModelReason": "此工作階段沒有可接收審查的 agent 和模型。",
+      "commentVerifying": "正在比對這則註解與最新的差異…",
+      "commentUnapplied": "這則註解已與最新的差異不符。傳送前請先移除或更新。",
+      "commentUnverified": "無法比對這則註解與最新的差異。",
+      "commentsNotApplied": "傳送前，請移除或更新已與最新差異不符的註解。",
+      "commentsUnverified": "無法比對所有註解與最新的差異。傳送前請重試。"
     },
     "autoApprove": {
       "title": "自動核准",
@@ -5267,6 +5272,7 @@
       "outputLimit": "此命令產生的輸出超過應用程式的記憶體上限，請將輸出重新導向至檔案，或縮小命令的執行範圍",
       "bindTaken": "該位址已由這台主機上的另一個轉送進行轉送。",
       "invalidPort": "請使用 1 到 65535 的連接埠",
+      "invalidCharacters": "此欄位包含無法使用的字元。",
       "jumpCycle": "該主機已透過這台主機跳轉。"
     },
     "import": {

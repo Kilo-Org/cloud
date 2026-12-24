@@ -41,13 +41,8 @@ describe('parseLauncherCommand', () => {
       'mcp-server-foo',
       '>=1.2.0-rc.1',
     ],
-    [
-      ['uvx', '--from=mcp-server-foo==1.2.0rc1.post1', 'foo-cmd'],
-      'pypi',
-      'mcp-server-foo',
-      '>=1.2.0-rc.1.post.1',
-    ],
-    [['uvx', '--from=mcp-server-foo==1.2.3post1', 'foo-cmd'], 'pypi', 'mcp-server-foo', '>=1.2.3'],
+    [['uvx', '--from=mcp-server-foo==1.2.0rc1.post1', 'foo-cmd'], 'pypi', 'mcp-server-foo', null],
+    [['uvx', '--from=mcp-server-foo==1.2.3post1', 'foo-cmd'], 'pypi', 'mcp-server-foo', null],
     [
       ['uvx', '--from=mcp-server-foo==1.2.3-rc.1', 'foo-cmd'],
       'pypi',

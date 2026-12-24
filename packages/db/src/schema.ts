@@ -3288,12 +3288,13 @@ export const microdollar_usage_v2 = pgTable(
   },
   table => [
     primaryKey({ columns: [table.id, table.created_at] }),
-    // Organization request logs use a leaf-local (organization_numeric_id, created_at)
-    // index so existing partitions can be indexed concurrently. See usage-partitions.ts.
     index('IDX_microdollar_usage_v2_created_at').using('brin', table.created_at),
     index('IDX_microdollar_usage_v2_user_created_at')
       .on(table.user_numeric_id, table.created_at)
       .where(isNotNull(table.user_numeric_id)),
+    index('IDX_microdollar_usage_v2_org_numeric_created_at')
+      .on(table.organization_numeric_id, table.created_at)
+      .where(isNotNull(table.organization_numeric_id)),
     index('IDX_microdollar_usage_v2_session')
       .on(table.session_numeric_id)
       .where(isNotNull(table.session_numeric_id)),
@@ -10112,6 +10113,18 @@ export const security_findings = pgTable(
     index('idx_security_findings_status').on(table.status),
     index('idx_security_findings_package').on(table.package_name),
     index('idx_security_findings_sla_due_at').on(table.sla_due_at),
+    index('idx_security_findings_org_fixed_at')
+      .on(table.owned_by_organization_id, table.fixed_at.desc())
+      .concurrently()
+      .where(
+        sql`${table.status} = 'fixed' AND ${table.fixed_at} IS NOT NULL AND ${table.owned_by_organization_id} IS NOT NULL`
+      ),
+    index('idx_security_findings_user_fixed_at')
+      .on(table.owned_by_user_id, table.fixed_at.desc())
+      .concurrently()
+      .where(
+        sql`${table.status} = 'fixed' AND ${table.fixed_at} IS NOT NULL AND ${table.owned_by_user_id} IS NOT NULL`
+      ),
     // Agent session indexes
     index('idx_security_findings_session_id').on(table.session_id),
     index('idx_security_findings_cli_session_id').on(table.cli_session_id),
@@ -15317,13 +15330,45 @@ export type NewAutoRoutingCustomRouter = typeof auto_routing_custom_routers.$inf
  */
 export type SupportAccessActionClass = 'support_read' | 'support_write';
 export type SupportAccessGrantKind = 'standard' | 'emergency';
-export type SupportAccessGrantStatus =
-  | 'pending'
-  | 'active'
-  | 'expired'
-  | 'denied'
-  | 'revoked'
-  | 'cancelled';
+export const SUPPORT_ACCESS_GRANT_STATUSES = [
+  'pending',
+  'active',
+  'expired',
+  'denied',
+  'revoked',
+  'cancelled',
+] as const;
+export type SupportAccessGrantStatus = (typeof SUPPORT_ACCESS_GRANT_STATUSES)[number];
+export const OPEN_SUPPORT_ACCESS_GRANT_STATUSES = [
+  'pending',
+  'active',
+] as const satisfies readonly SupportAccessGrantStatus[];
+
+const SUPPORT_ACCESS_GRANT_STATUS_SET: ReadonlySet<SupportAccessGrantStatus> = new Set(
+  SUPPORT_ACCESS_GRANT_STATUSES
+);
+
+function supportAccessGrantStatusLiterals(statuses: readonly SupportAccessGrantStatus[]): string {
+  if (statuses.length === 0) {
+    throw new Error('Support access grant status list must not be empty');
+  }
+  return statuses
+    .map(status => {
+      if (!SUPPORT_ACCESS_GRANT_STATUS_SET.has(status)) {
+        throw new Error(`Unknown support access grant status: ${String(status)}`);
+      }
+      return `'${status.replaceAll("'", "''")}'`;
+    })
+    .join(', ');
+}
+
+/** Emits a validated literal IN predicate so PostgreSQL can match partial indexes. */
+export function supportAccessGrantStatusInSql(
+  column: AnyPgColumn,
+  statuses: readonly SupportAccessGrantStatus[]
+): SQL {
+  return sql`${column} IN (${sql.raw(supportAccessGrantStatusLiterals(statuses))})`;
+}
 
 export const support_access_grants = pgTable(
   'support_access_grants',
@@ -15372,7 +15417,7 @@ export const support_access_grants = pgTable(
     ),
     check(
       'support_access_grants_status_check',
-      sql`${table.status} IN ('pending', 'active', 'expired', 'denied', 'revoked', 'cancelled')`
+      supportAccessGrantStatusInSql(table.status, SUPPORT_ACCESS_GRANT_STATUSES)
     ),
     check(
       'support_access_grants_reason_length_check',
@@ -15429,7 +15474,7 @@ export const support_access_grants = pgTable(
     ),
     uniqueIndex('UQ_support_access_grants_open')
       .on(table.actor_kilo_user_id, table.organization_id, table.action_class)
-      .where(sql`${table.status} IN ('pending', 'active')`),
+      .where(supportAccessGrantStatusInSql(table.status, OPEN_SUPPORT_ACCESS_GRANT_STATUSES)),
     index('IDX_support_access_grants_actor_org_expires')
       .on(table.actor_kilo_user_id, table.organization_id, table.expires_at)
       .where(sql`${table.status} = 'active'`),

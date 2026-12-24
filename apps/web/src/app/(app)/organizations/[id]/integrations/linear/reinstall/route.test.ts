@@ -1,12 +1,22 @@
 import { beforeEach, describe, expect, test } from '@jest/globals';
 import { NextRequest } from 'next/server';
+import { TRPCError } from '@trpc/server';
 import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 
+const mockAssertOrganizationSso = jest.fn(
+  async (_context: unknown, _organizationId: unknown) => undefined
+);
+
 jest.mock('@kilocode/web-shared/lib/user/server');
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
+  ...jest.requireActual<object>('@kilocode/web-shared/lib/organizations/organization-sso-policy'),
+  assertOrganizationSso: (context: unknown, organizationId: unknown) =>
+    mockAssertOrganizationSso(context, organizationId),
+}));
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
   ensureMemberOrganizationAccess: jest.fn(),
 }));
@@ -18,7 +28,7 @@ const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
 const mockedEnsureMemberOrganizationAccess = jest.mocked(ensureMemberOrganizationAccess);
 const mockedRequireActiveSubscriptionOrTrial = jest.mocked(requireActiveSubscriptionOrTrial);
 
-const USER_ID = '034489e8-19e0-4479-9d69-2edad719e847';
+const USER_ID = '00000000-0000-4000-8000-000000000001';
 const ORG_ID = 'org-linear-123';
 
 function makeRequest() {
@@ -53,6 +63,40 @@ describe('GET /organizations/[id]/integrations/linear/reinstall', () => {
       isReadOnly: false,
       daysRemaining: 30,
     });
+    mockAssertOrganizationSso.mockResolvedValue(undefined);
+  });
+
+  test('redirects with error=sso_required when the organization SSO policy denies the session', async () => {
+    mockAssertOrganizationSso.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'This organization requires SSO sign-in' })
+    );
+
+    const response = await callReinstall();
+
+    const url = new URL(response.headers.get('location') ?? '');
+    expect(`${url.pathname}${url.search}`).toBe(
+      `/organizations/${ORG_ID}/integrations/linear?error=sso_required`
+    );
+    expect(mockAssertOrganizationSso).toHaveBeenCalledWith(
+      expect.objectContaining({ browserSso: {} }),
+      ORG_ID
+    );
+    expect(mockedRequireActiveSubscriptionOrTrial).not.toHaveBeenCalled();
+  });
+
+  test('fails closed without redirecting to OAuth connect when the SSO policy lookup is unavailable', async () => {
+    mockAssertOrganizationSso.mockRejectedValueOnce(
+      new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Organization SSO policy is unavailable',
+      })
+    );
+
+    const response = await callReinstall();
+
+    const url = new URL(response.headers.get('location') ?? '');
+    expect(url.pathname).not.toBe('/api/integrations/linear/connect');
+    expect(mockedRequireActiveSubscriptionOrTrial).not.toHaveBeenCalled();
   });
 
   test('rejects an organization billing manager from reinstalling Linear', async () => {
@@ -95,5 +139,9 @@ describe('GET /organizations/[id]/integrations/linear/reinstall', () => {
       `/api/integrations/linear/connect?organizationId=${ORG_ID}`
     );
     expect(mockedRequireActiveSubscriptionOrTrial).toHaveBeenCalledWith(ORG_ID);
+    expect(mockAssertOrganizationSso).toHaveBeenCalledWith(
+      expect.objectContaining({ browserSso: {} }),
+      ORG_ID
+    );
   });
 });

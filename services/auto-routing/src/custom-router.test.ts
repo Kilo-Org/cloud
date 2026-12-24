@@ -835,6 +835,14 @@ describe('public custom router decide', () => {
 
   it.each([
     { allowedClassifiers: {} },
+    // Without its key the worker classifies nothing in a region, whatever else is permitted.
+    {
+      allowedClassifiers: { 'test/classifier': { model: 'test/classifier' } },
+      regionalClassifiers: {
+        region: 'eu',
+        models: { 'test/classifier': { model: 'test/classifier', only: ['host-a'] } },
+      },
+    },
     { allowedClassifiers: { 'other/classifier': { model: 'other/classifier' } } },
     {},
   ])('serves the fallback without sending the prompt under %j', async policy => {

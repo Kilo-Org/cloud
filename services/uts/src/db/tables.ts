@@ -15,6 +15,7 @@ import {
   UTS_OIDC_MAX_TTL_SECONDS,
   UTS_OIDC_MIN_TTL_SECONDS,
   UTS_PASSKEY_CHALLENGE_LIFETIME_SECONDS,
+  UTS_SIGN_IN_FLOW_LIFETIME_SECONDS,
   UTS_SIGN_IN_PROVIDERS,
   UTS_TICKET_LIFETIME_SECONDS,
   UTS_TICKET_PURPOSES,
@@ -779,6 +780,9 @@ export const thirdPartyConsents = uts.table(
     ),
     index('third_party_consents_account_idx')
       .using('btree', table.accountId)
+      .where(sql`(status = 'active'::uts.credential_status)`),
+    index('third_party_consents_account_granted_idx')
+      .using('btree', table.accountId, table.grantedAt.desc().nullsLast(), table.id)
       .where(sql`(status = 'active'::uts.credential_status)`),
     // third_party_consents_active_key uses NULLS NOT DISTINCT (custom SQL) over account_id,
     // client_id, org_id, scopes, selected_sso_activation, service_account_id and resources.
@@ -2085,7 +2089,7 @@ export const signInFlows = uts.table(
     ),
     check(
       'sign_in_flows_lifetime',
-      sql`((expires_at > created_at) AND (expires_at <= (created_at + '00:10:00'::interval)))`
+      sql`((expires_at > created_at) AND (expires_at <= (created_at + ${clockIntervalBound(UTS_SIGN_IN_FLOW_LIFETIME_SECONDS)})))`
     ),
     check(
       'sign_in_flows_intent_shape',

@@ -277,7 +277,6 @@ async function requireExportableOrganization(
   organizationId: string
 ): Promise<void> {
   assertSignedOrganizationTarget(ctx, organizationId);
-  await assertOrganizationSso(ctx, organizationId);
   const { rows } = await db.execute<{ allowed: number }>(sql`
     SELECT 1 AS allowed
     WHERE ${organizationExportAccess({
@@ -291,6 +290,8 @@ async function requireExportableOrganization(
       message: 'You do not have permission to export this organization',
     });
   }
+  // After membership, so an outsider never learns whether the organization enforces SSO.
+  await assertOrganizationSso(ctx, organizationId);
 }
 
 /**
@@ -462,18 +463,24 @@ async function requireDownloadableExport(
   if (!record.organization_id) throw notFound;
   // The authorization denial is collapsed to the same NOT_FOUND as a miss, deliberately.
   // `requireExportableOrganization` distinguishes "no such organization" from "you lack
-  // the role", which is right where the caller named the organization themselves. Here
-  // they named an export id, and letting UNAUTHORIZED through would confirm that id
-  // exists. That is the enumeration this function's uniform NOT_FOUND exists to prevent.
+  // the role" and "your sign-in is not admitted here", which is right where the caller
+  // named the organization themselves. Here they named an export id, and letting either
+  // denial through would confirm that id exists. That is the enumeration this function's
+  // uniform NOT_FOUND exists to prevent.
   //
-  // Only that denial collapses. A connection drop or statement timeout inside the check
+  // Only those denials collapse. A connection drop or statement timeout inside the check
   // is not a verdict about this caller, and reporting it as NOT_FOUND would tell someone
   // their export had vanished while the failure never reached Sentry. An outage would
   // read as missing data.
   try {
     await requireExportableOrganization(ctx, record.organization_id);
   } catch (error) {
-    if (error instanceof TRPCError && error.code === 'UNAUTHORIZED') throw notFound;
+    if (
+      error instanceof TRPCError &&
+      (error.code === 'UNAUTHORIZED' || error.code === 'FORBIDDEN')
+    ) {
+      throw notFound;
+    }
     throw error;
   }
   return 'organization';

@@ -39,6 +39,11 @@ import {
   type BitbucketWorkspaceGrantSnapshotRow,
 } from '@/lib/integrations/platforms/bitbucket/workspace-access-token-repository-cache';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import {
+  classifyProviderHttpStatus,
+  classifyProviderTrpcErrorCode,
+  extractProviderHttpStatus,
+} from './error-mapping';
 
 /**
  * The account that owns the review context. Bitbucket Cloud is supported in
@@ -95,59 +100,46 @@ export class BitbucketApiStatusError extends ProviderApiStatusError {
  * reconnect; 403 is a real refusal of the workspace's access to this pull
  * request.
  */
+const BITBUCKET_UNEXPECTED_ERROR_MESSAGE = 'Bitbucket returned an unexpected error.';
+
+const BITBUCKET_STATUS_MESSAGES: Record<ProviderReviewErrorKind, string> = {
+  not_found:
+    'The Bitbucket pull request or repository was not found, or you do not have access to it.',
+  reconnect: 'Your Bitbucket connection is no longer valid. Reconnect Bitbucket and try again.',
+  forbidden: 'Your Bitbucket workspace access does not allow this action on this pull request.',
+  stale_head: BITBUCKET_STALE_HEAD_REASON,
+  bad_request: 'Bitbucket rejected this request.',
+  too_large: BITBUCKET_UNEXPECTED_ERROR_MESSAGE,
+  retryable: 'Bitbucket is temporarily unavailable. Try again.',
+};
+
+const BITBUCKET_TRPC_MESSAGES: Record<ProviderReviewErrorKind, string> = {
+  not_found: 'Bitbucket integration not found.',
+  reconnect: 'Your Bitbucket connection is no longer valid. Reconnect Bitbucket and try again.',
+  forbidden: BITBUCKET_UNEXPECTED_ERROR_MESSAGE,
+  stale_head: BITBUCKET_UNEXPECTED_ERROR_MESSAGE,
+  bad_request: BITBUCKET_UNEXPECTED_ERROR_MESSAGE,
+  too_large: BITBUCKET_UNEXPECTED_ERROR_MESSAGE,
+  retryable: 'Could not resolve your Bitbucket credentials.',
+};
+
 export function classifyBitbucketStatus(status: number): BitbucketReviewError {
-  if (status === 404) {
-    return new BitbucketReviewError(
-      'not_found',
-      'The Bitbucket pull request or repository was not found, or you do not have access to it.'
-    );
-  }
-  if (status === 401) {
-    return new BitbucketReviewError(
-      'reconnect',
-      'Your Bitbucket connection is no longer valid. Reconnect Bitbucket and try again.'
-    );
-  }
-  if (status === 403) {
-    return new BitbucketReviewError(
-      'forbidden',
-      'Your Bitbucket workspace access does not allow this action on this pull request.'
-    );
-  }
-  if (status === 409) {
-    return new BitbucketReviewError('stale_head', BITBUCKET_STALE_HEAD_REASON);
-  }
-  if (status === 400 || status === 405 || status === 422) {
-    return new BitbucketReviewError('bad_request', 'Bitbucket rejected this request.');
-  }
-  if (status === 429 || status >= 500) {
-    return new BitbucketReviewError(
-      'retryable',
-      'Bitbucket is temporarily unavailable. Try again.'
-    );
-  }
-  return new BitbucketReviewError('retryable', 'Bitbucket returned an unexpected error.');
+  const kind = classifyProviderHttpStatus(status);
+  const transient = status === 429 || status >= 500;
+  const message =
+    kind === 'retryable' && !transient
+      ? BITBUCKET_UNEXPECTED_ERROR_MESSAGE
+      : BITBUCKET_STATUS_MESSAGES[kind];
+  return new BitbucketReviewError(kind, message);
 }
 
 function classifyTrpcError(code: TRPCError['code']): BitbucketReviewError {
-  switch (code) {
-    case 'NOT_FOUND':
-      return new BitbucketReviewError('not_found', 'Bitbucket integration not found.');
-    case 'UNAUTHORIZED':
-      // The workspace credential was refused: the connection must be
-      // re-established. The member's organization access is intact.
-      return new BitbucketReviewError(
-        'reconnect',
-        'Your Bitbucket connection is no longer valid. Reconnect Bitbucket and try again.'
-      );
-    case 'SERVICE_UNAVAILABLE':
-      return new BitbucketReviewError(
-        'retryable',
-        'Bitbucket credentials are temporarily unavailable.'
-      );
-    default:
-      return new BitbucketReviewError('retryable', 'Could not resolve your Bitbucket credentials.');
-  }
+  const kind = classifyProviderTrpcErrorCode(code);
+  const message =
+    code === 'SERVICE_UNAVAILABLE'
+      ? 'Bitbucket credentials are temporarily unavailable.'
+      : BITBUCKET_TRPC_MESSAGES[kind];
+  return new BitbucketReviewError(kind, message);
 }
 
 /**
@@ -165,16 +157,16 @@ export function classifyBitbucketError(error: unknown): BitbucketReviewError {
     return classifyBitbucketStatus(error.status);
   }
   if (error instanceof Error) {
-    const status = error.message.match(/:\s*(\d{3})\b/);
-    if (status?.[1]) {
-      return classifyBitbucketStatus(Number(status[1]));
+    const status = extractProviderHttpStatus(error.message);
+    if (status !== null) {
+      return classifyBitbucketStatus(status);
     }
     if (isNetworkFailure(error)) {
       return new BitbucketReviewError('retryable', 'Could not reach Bitbucket. Please try again.');
     }
   }
   logExceptInTest('[bitbucket-authorization] Unclassified Bitbucket failure:', error);
-  return new BitbucketReviewError('retryable', 'Bitbucket returned an unexpected error.');
+  return new BitbucketReviewError('retryable', BITBUCKET_UNEXPECTED_ERROR_MESSAGE);
 }
 
 /** The connected workspace identity of the organization integration. */

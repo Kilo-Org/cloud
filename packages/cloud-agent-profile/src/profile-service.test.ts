@@ -152,6 +152,7 @@ describe('profile listing queries', () => {
       agentCount: 4,
       kiloCommandCount: 5,
       instructionCount: 6,
+      lastUsedAt: '2026-04-30 01:16:12.945+00',
     };
     const { db, queries } = createSelectTestDb([summaryRow]);
 
@@ -164,6 +165,7 @@ describe('profile listing queries', () => {
       agentCount: 4,
       kiloCommandCount: 5,
       instructionCount: 6,
+      lastUsedAt: '2026-04-30T01:16:12.945Z',
     });
 
     expect(queries).toHaveLength(1);
@@ -176,6 +178,30 @@ describe('profile listing queries', () => {
         `where "${table}"."profile_id" = "agent_environment_profiles"."id"`
       );
     }
+    expect(rendered).toContain('cli_sessions_v2');
+    expect(rendered).toContain('max(coalesce("cli_sessions_v2"."last_activity_at"');
+    expect(rendered).toContain(
+      `where "cli_sessions_v2"."profile_id" = "agent_environment_profiles"."id"`
+    );
+  });
+
+  test('getProfileOverview reports null lastUsedAt when no session uses the profile', async () => {
+    const summaryRow = {
+      ...metadataRow,
+      varCount: 0,
+      commandCount: 0,
+      mcpServerCount: 0,
+      skillCount: 0,
+      agentCount: 0,
+      kiloCommandCount: 0,
+      instructionCount: 0,
+      lastUsedAt: null,
+    };
+    const { db } = createSelectTestDb([summaryRow]);
+
+    await expect(getProfileOverview(db, metadataRow.id, OWNER)).resolves.toMatchObject({
+      lastUsedAt: null,
+    });
   });
 
   test('getProfileOverview throws NOT_FOUND when the profile is absent or unowned', async () => {

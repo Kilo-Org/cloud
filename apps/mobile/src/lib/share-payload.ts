@@ -4,7 +4,12 @@ import * as Crypto from 'expo-crypto';
 import { File, Paths } from 'expo-file-system';
 import { type ShareIntent } from 'expo-share-intent';
 
+import {
+  AGENT_ATTACHMENT_MAX_BYTES,
+  AGENT_ATTACHMENT_MAX_FILES,
+} from '@/lib/agent-attachments/constants';
 import { type AgentAttachmentCandidate } from '@/lib/agent-attachments/use-agent-attachment-upload';
+import { classifyAttachment } from '@/lib/agent-attachments/validate';
 import type * as DraftsModule from '@/lib/persist/drafts';
 import { captureTelemetry } from '@/lib/telemetry/error-sink';
 import { registerTempFile } from '@/lib/temp-file-registry';
@@ -36,6 +41,11 @@ export const SHARE_TEXT_MAX_CHARS = CLOUD_AGENT_PROMPT_MAX_LENGTH;
 
 export const SHARE_PAYLOAD_MAX_ENTRIES = 5;
 
+/** The files one share copies: the attachment limit, and one more to show it was passed. */
+const SHARE_MAX_COPIES = AGENT_ATTACHMENT_MAX_FILES + 1;
+/** The bytes one share copies: every attachment at its own size limit. */
+const SHARE_MAX_COPY_BYTES = AGENT_ATTACHMENT_MAX_FILES * AGENT_ATTACHMENT_MAX_BYTES;
+
 type ShareIntentLike = Pick<ShareIntent, 'text' | 'webUrl' | 'meta' | 'files'>;
 
 type CopyToCache = (args: { from: string; fileName: string }) => Promise<string>;
@@ -63,8 +73,15 @@ const accountStagedClearListeners = new Set<(droppedIds: readonly ShareId[]) => 
 // Signed-in user id that scopes durable persistence. When null, every
 // persist/clear helper no-ops (DEC-01 account scope): a share captured while
 // signed out stays in-memory only so a same-process login can still open the
-// gate. `_layout.tsx` sets this on identity transitions.
+// gate. The pending-share intake hook sets this as the account resolves.
 let sharePersistUserId: string | null = null;
+
+// Advances synchronously at every account boundary, before the boundary's
+// async clears run. Work that started under the previous account (an in-flight
+// share copy or a cold-start restore) compares this after its awaits so it
+// cannot land in the store after the boundary's snapshot was cleared, even
+// while the hook's account prop has not re-rendered yet.
+let shareAccountScopeRevision = 0;
 
 /** Sets the signed-in user id that scopes share persistence (null = signed out). */
 export function setSharePersistUserId(userId: string | null): void {
@@ -74,6 +91,11 @@ export function setSharePersistUserId(userId: string | null): void {
 /** Current persist-scoped user id, shared with share-navigation. */
 export function getSharePersistUserId(): string | null {
   return sharePersistUserId;
+}
+
+/** Current account scope revision; see {@link clearAccountStagedSharePayloads}. */
+export function getShareAccountScopeRevision(): number {
+  return shareAccountScopeRevision;
 }
 
 function defaultDeleteCachedFile(uri: string): void {
@@ -345,13 +367,14 @@ export async function restoreSharePayloads(
   if (!userId) {
     return;
   }
+  const scopeRevision = shareAccountScopeRevision;
   const { loadDraft, SHARE_PAYLOADS_DRAFT_KEY, isSharePayloadsDraft } = await getDrafts();
   const draft = await loadDraft(userId, SHARE_PAYLOADS_DRAFT_KEY, isSharePayloadsDraft);
 
   // The identity can change while the draft read is in flight, and a restore
-  // belongs to the account it started for. When the persist scope moved, this
-  // read returns without filling the store.
-  if (sharePersistUserId !== userId) {
+  // belongs to the account it started for. When the persist scope moved or an
+  // account boundary crossed, this read returns without filling the store.
+  if (sharePersistUserId !== userId || shareAccountScopeRevision !== scopeRevision) {
     return;
   }
 
@@ -423,6 +446,9 @@ export async function restoreSharePayloads(
  * holding one pending id can tell whether its slot still names a staged entry.
  */
 export function clearAccountStagedSharePayloads(): void {
+  // Advance the scope revision before any early return: an account boundary
+  // fences in-flight captures and restores even when nothing was staged yet.
+  shareAccountScopeRevision += 1;
   const dropped = [...payloads].filter(([, entry]) => entry.stagedUserId !== null);
   const droppedIds: ShareId[] = [];
   for (const [id, entry] of dropped) {
@@ -516,6 +542,7 @@ export function __resetSharePayloadStoreForTests(): void {
   deleteCachedFile = defaultDeleteCachedFile;
   checkFileExists = defaultFileExists;
   sharePersistUserId = null;
+  shareAccountScopeRevision = 0;
 }
 
 /** Test-only: replace the cache-file delete implementation. */
@@ -551,17 +578,77 @@ async function defaultCopyToCache(args: { from: string; fileName: string }): Pro
   return destination.uri;
 }
 
+/**
+ * The file's bytes on disk, or `fallback` when they cannot be measured: the file
+ * system answers zero for that as well as for an empty file.
+ */
+function sizeOnDisk(uri: string, fallback: number | null): number | null {
+  try {
+    const measured = new File(uri).size;
+    return measured > 0 ? measured : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+/**
+ * The shared file's size, or the one the sharing app declares when it cannot be
+ * measured. Null when neither is a size a file can have.
+ */
+function sharedFileSize(file: { path: string; size?: number | null }): number | null {
+  const claimed = file.size ?? -1;
+  return sizeOnDisk(file.path, Number.isFinite(claimed) && claimed >= 0 ? claimed : null);
+}
+
+/** Whether the composer can attach the file, so its copy counts toward the file limit. */
+function isAttachable(name: string, size: number | null): boolean {
+  // A size nobody knows is not a refusal; the gate measures the copy.
+  return classifyAttachment({ name, size: size ?? 1 }).ok;
+}
+
+/**
+ * Turns one share into a payload, copying its files into the cache one at a time.
+ *
+ * Another app picks the files, so the copies are bounded: at most
+ * {@link SHARE_MAX_COPIES} attempts, failed ones included, and
+ * {@link SHARE_MAX_COPY_BYTES} bytes. One copy past the attachment limit lets the
+ * gate say that only the first files attach. A file that is refused here for any
+ * other reason is named in `failedFiles`. The source can hide its size or declare
+ * a wrong one, so each copy is measured too, and one past the budget is deleted.
+ */
 export async function normalizeShareIntent(
   shareIntent: ShareIntentLike,
   copyToCache: CopyToCache = defaultCopyToCache
 ): Promise<SharePayload> {
   const text = composeShareText(shareIntent);
-  const incomingFiles = shareIntent.files ?? [];
-  const outcomes = await Promise.all(
-    incomingFiles.map(async file => {
-      const name = file.fileName || 'shared-file';
+  const files: AgentAttachmentCandidate[] = [];
+  const failedFiles: string[] = [];
+  const pastCopyLimit: string[] = [];
+  let bytesLeft = SHARE_MAX_COPY_BYTES;
+  let attempts = 0;
+  let attachable = 0;
+  for (const file of shareIntent.files ?? []) {
+    const name = file.fileName || 'shared-file';
+    const size = sharedFileSize(file);
+    if (attempts >= SHARE_MAX_COPIES) {
+      pastCopyLimit.push(name);
+    } else if (size !== null && size > bytesLeft) {
+      failedFiles.push(name);
+    } else {
+      bytesLeft -= size ?? 0;
+      attempts += 1;
       try {
+        // eslint-disable-next-line no-await-in-loop -- one copy at a time bounds the disk and memory a share takes at once
         const uri = await copyToCache({ from: file.path, fileName: name });
+        const copySize = sizeOnDisk(uri, size);
+        // The size known before the copy is already charged.
+        const uncharged = Math.max((copySize ?? 0) - (size ?? 0), 0);
+        if (uncharged > bytesLeft) {
+          // eslint-disable-next-line no-await-in-loop -- the refused copy leaves the disk before the next one starts
+          await deleteCachedFile(uri);
+          throw new Error('The copy is larger than the share may still use');
+        }
+        bytesLeft -= uncharged;
         const candidate: AgentAttachmentCandidate = { name, uri };
         if (file.mimeType) {
           candidate.mimeType = file.mimeType;
@@ -569,22 +656,21 @@ export async function normalizeShareIntent(
         if (file.size != null) {
           candidate.size = file.size;
         }
-        return { ok: true as const, candidate };
+        files.push(candidate);
+        if (isAttachable(name, copySize)) {
+          attachable += 1;
+        }
       } catch {
         // Drop only this file; text and other successful copies still count.
         // Name is kept so the gate preview can surface the silent loss.
-        return { ok: false as const, name };
+        failedFiles.push(name);
       }
-    })
-  );
-  const files: AgentAttachmentCandidate[] = [];
-  const failedFiles: string[] = [];
-  for (const outcome of outcomes) {
-    if (outcome.ok) {
-      files.push(outcome.candidate);
-    } else {
-      failedFiles.push(outcome.name);
     }
+  }
+  // The gate already says that only the first files attach when enough of the
+  // copies can. Otherwise the rest would disappear without a word.
+  if (attachable <= AGENT_ATTACHMENT_MAX_FILES) {
+    failedFiles.push(...pastCopyLimit);
   }
 
   // A share whose copies all failed is a recoverable outcome, not an error:

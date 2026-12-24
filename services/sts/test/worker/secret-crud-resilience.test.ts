@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ACCESS_TOKEN_ALGORITHM,
   ACCESS_TOKEN_TYPE,
+  SECRET_CRUD_EXECUTE_WRITE_ACTION,
   STS_SECRET_CRUD,
   STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
   STS_SECRET_CRUD_APPROVE,
@@ -24,6 +25,7 @@ import { InfisicalClient } from '../../src/infisical/client';
 import { SecretCrudDO } from '../../src/dos/SecretCrudDO';
 import { getSecretCrudStub } from '../../src/dos/stubs';
 import { loadPolicies } from '../../src/policy/load';
+import { sha256Hex } from '../../src/secret-crud/gates';
 import { handleSecretCrudRequest } from '../../src/secret-crud/http';
 import { serveSecretCrud, type SecretCrudDeps } from '../../src/secret-crud/serve';
 import type { StaffIdentity } from '../../src/secret-crud/staff-token';
@@ -66,6 +68,22 @@ const staff = (sub: string, scope: string = STS_SECRET_CRUD.scope): StaffIdentit
   authTimeSeconds: Math.floor(NOW / 1000) - 30,
   amr: ['passkey'],
 });
+
+/** Staff identity whose decision binding authorizes one exact blind write. */
+async function executeWriteStaff(
+  sub: string,
+  requestId: string,
+  value: string
+): Promise<StaffIdentity> {
+  return {
+    ...staff(sub),
+    decisionBinding: {
+      action: SECRET_CRUD_EXECUTE_WRITE_ACTION,
+      request_id: requestId,
+      value_sha256: await sha256Hex(value),
+    },
+  };
+}
 
 function deps(overrides: Partial<SecretCrudDeps> = {}): SecretCrudDeps {
   return {
@@ -1383,7 +1401,7 @@ describe('secret-crud distributed resilience', () => {
             value: 'deadline-bounded-value',
             acknowledgeDuplicateOfShared: false,
           },
-          staff('requester-serve'),
+          await executeWriteStaff('requester-serve', requestId, 'deadline-bounded-value'),
           d
         )
       ).resolves.toEqual({ status: 'unavailable', retryAfterSeconds: 30 });
@@ -1720,7 +1738,7 @@ describe('secret-crud distributed resilience', () => {
           value: 'pre-mutation-deadline-value',
           acknowledgeDuplicateOfShared: false,
         },
-        staff('requester-serve'),
+        await executeWriteStaff('requester-serve', requestId, 'pre-mutation-deadline-value'),
         d
       )
     ).resolves.toEqual({ status: 'unavailable', retryAfterSeconds: 30 });
@@ -1768,7 +1786,7 @@ describe('secret-crud distributed resilience', () => {
           value: 'entitlement-overrun-value',
           acknowledgeDuplicateOfShared: false,
         },
-        staff('requester-serve'),
+        await executeWriteStaff('requester-serve', requestId, 'entitlement-overrun-value'),
         d
       )
     ).resolves.toEqual({ status: 'unavailable', retryAfterSeconds: 30 });
@@ -1815,7 +1833,7 @@ describe('secret-crud distributed resilience', () => {
           value: 'entitlement-timeout-value',
           acknowledgeDuplicateOfShared: false,
         },
-        staff('requester-serve'),
+        await executeWriteStaff('requester-serve', requestId, 'entitlement-timeout-value'),
         d
       )
     ).resolves.toEqual({ status: 'unavailable', retryAfterSeconds: 30 });
@@ -1870,7 +1888,7 @@ describe('secret-crud distributed resilience', () => {
             value: 'claim-rpc-failure-value',
             acknowledgeDuplicateOfShared: false,
           },
-          staff('requester-serve'),
+          await executeWriteStaff('requester-serve', requestId, 'claim-rpc-failure-value'),
           d
         )
       ).resolves.toEqual({ status: 'unavailable', retryAfterSeconds: 30 });
@@ -1970,7 +1988,7 @@ describe('secret-crud distributed resilience', () => {
           value: 'settlement-window-write-value',
           acknowledgeDuplicateOfShared: false,
         },
-        staff('requester-serve'),
+        await executeWriteStaff('requester-serve', requestId, 'settlement-window-write-value'),
         d
       )
     ).resolves.toMatchObject({
@@ -2211,7 +2229,7 @@ describe('secret-crud distributed resilience', () => {
             value: 'delayed-shared-read-value',
             acknowledgeDuplicateOfShared: false,
           },
-          staff('requester-serve'),
+          await executeWriteStaff('requester-serve', requestId, 'delayed-shared-read-value'),
           d
         )
       ).resolves.toEqual({ status: 'unavailable', retryAfterSeconds: 30 });
@@ -2292,7 +2310,7 @@ describe('secret-crud distributed resilience', () => {
             value: 'delayed-mutation-value',
             acknowledgeDuplicateOfShared: false,
           },
-          staff('requester-serve'),
+          await executeWriteStaff('requester-serve', requestId, 'delayed-mutation-value'),
           d
         )
       ).resolves.toEqual({ status: 'unavailable', retryAfterSeconds: 30 });
@@ -2382,7 +2400,7 @@ describe('secret-crud distributed resilience', () => {
           value: 'still-entitled-cleanup-value',
           acknowledgeDuplicateOfShared: false,
         },
-        staff('requester-serve'),
+        await executeWriteStaff('requester-serve', requestId, 'still-entitled-cleanup-value'),
         d
       )
     ).resolves.toEqual({ status: 'unavailable', retryAfterSeconds: 30 });
@@ -2643,7 +2661,7 @@ describe('secret-crud distributed resilience', () => {
           value: 'cleanup-fallback-value',
           acknowledgeDuplicateOfShared: false,
         },
-        staff('requester-serve'),
+        await executeWriteStaff('requester-serve', requestId, 'cleanup-fallback-value'),
         d
       )
     ).resolves.toEqual({ status: 'unavailable', retryAfterSeconds: 30 });

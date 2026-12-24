@@ -17,6 +17,8 @@ type ResolvedVersion = {
   synthetic: boolean;
 };
 
+type Pep440Release = ResolvedVersion & { isPostRelease: boolean };
+
 type EncodedRelease = { version: string; extra: string[] };
 
 export const PEP440_VERSION =
@@ -124,11 +126,12 @@ function formatRelease(release: EncodedRelease): string {
 
 /**
  * Maps common PEP 440 spellings onto semver so one comparator can enforce both
- * ecosystems. Post releases compare as their release and dev releases as a
- * prerelease. A pre or dev release of a four-part version cannot be ordered
- * after encoding and is rejected.
+ * ecosystems. Dev releases compare as a prerelease. A pre or dev release of a
+ * four-part version cannot be ordered after encoding and is rejected. Semver has
+ * no place for a post release above its release, so the result names the release
+ * and marks it; a caller that enforces a policy must refuse it.
  */
-function pep440ToSemver(input: string): ResolvedVersion | null {
+function pep440ToSemver(input: string): Pep440Release | null {
   const match = PEP440_VERSION.exec(input.trim());
   if (!match) return null;
   const [, epoch, releaseText, preLabel, preNumber, postLabel, postNumber, postDash, devNumber] =
@@ -149,14 +152,17 @@ function pep440ToSemver(input: string): ResolvedVersion | null {
     prerelease.push(numericIdentifier(preNumber));
   }
   if (synthetic && prerelease.length > 0) return null;
-  if ((postLabel !== undefined || postDash !== undefined) && prerelease.length > 0) {
+  const isPostRelease = postLabel !== undefined || postDash !== undefined;
+  if (isPostRelease && prerelease.length > 0) {
     prerelease.push('post', numericIdentifier(postNumber ?? postDash));
   }
 
   const identifiers = synthetic ? release.extra : prerelease;
-  if (identifiers.length === 0) return { version: release.version, synthetic: false };
+  if (identifiers.length === 0) {
+    return { version: release.version, synthetic: false, isPostRelease };
+  }
   const version = valid(`${release.version}-${identifiers.join('.')}`);
-  return version === null ? null : { version, synthetic };
+  return version === null ? null : { version, synthetic, isPostRelease };
 }
 
 function resolveVersion(input: string, ecosystem: McpPackageEcosystem): ResolvedVersion | null {
@@ -164,7 +170,8 @@ function resolveVersion(input: string, ecosystem: McpPackageEcosystem): Resolved
   if (trimmed === '') return null;
   if (ecosystem === 'pypi') {
     const pypi = pep440ToSemver(trimmed);
-    if (pypi !== null) return pypi;
+    // Matching `1.2.3.post1` as `1.2.3` would let it through a pin on `1.2.3`.
+    if (pypi !== null) return pypi.isPostRelease ? null : pypi;
   }
   const version = valid(trimmed, { loose: true });
   return version === null ? null : { version, synthetic: false };
@@ -172,8 +179,8 @@ function resolveVersion(input: string, ecosystem: McpPackageEcosystem): Resolved
 
 /**
  * The version a client resolved and is about to run. Loose parsing accepts
- * ecosystem spellings such as `1.2.0rc1`; PyPI also maps PEP 440 post/dev and
- * four-part spellings onto semver.
+ * ecosystem spellings such as `1.2.0rc1`; PyPI also maps PEP 440 dev and
+ * four-part spellings onto semver, and refuses post releases.
  */
 export function resolvePackageVersion(
   input: string,

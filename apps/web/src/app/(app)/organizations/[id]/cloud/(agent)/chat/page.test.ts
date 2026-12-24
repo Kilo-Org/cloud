@@ -189,7 +189,14 @@ describe('OrganizationCloudChatPage', () => {
       user: { ...member, role: 'member' },
       authFailedResponse: null,
     };
-    const loader = async () => null;
+    const prefetched = {
+      session_id: 'ses_12345678901234567890123456',
+      kilo_user_id: member.id,
+      organization_id: organization.id,
+      cloud_agent_session_id: null,
+      cloud_agent_worktree_id: null,
+      parent_session_id: null,
+    } as never;
     mockGetServerComponentAuth.mockResolvedValue(resolvedAuth as never);
     mockAuth.mockResolvedValue({
       success: true,
@@ -199,7 +206,7 @@ describe('OrganizationCloudChatPage', () => {
         access: { kind: 'member', role: 'member' },
       },
     });
-    mockRedirectToSessionScope.mockResolvedValue(loader as never);
+    mockRedirectToSessionScope.mockResolvedValue(prefetched);
 
     const element = await OrganizationCloudChatPage({
       params: Promise.resolve({ id: organization.id }),
@@ -234,6 +241,6 @@ describe('OrganizationCloudChatPage', () => {
     expect(
       (prefetch as React.ReactElement<{ resolvedAuth?: unknown; prefetchedSession?: unknown }>)
         .props.prefetchedSession
-    ).toBe(loader);
+    ).toBe(prefetched);
   });
 });

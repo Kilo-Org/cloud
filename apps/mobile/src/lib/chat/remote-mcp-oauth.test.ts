@@ -4,17 +4,25 @@ import { authorizationCodeOf, signInRemoteMcpServer } from './remote-mcp-oauth';
 import { remoteMcpOAuthProvider } from './remote-mcp-oauth-provider';
 import { type StoredRemoteMcpServer } from './remote-mcp-store';
 
+const authEpoch = vi.hoisted(() => ({ value: 0, signOutActive: false }));
+vi.mock('@/lib/auth/auth-epoch', () => ({ currentAuthEpoch: () => authEpoch.value }));
+vi.mock('@/lib/auth/sign-out-state', () => ({ isSignOutActive: () => authEpoch.signOutActive }));
+
 const {
   expoFetchMock,
   globalFetchMock,
+  listRemoteMcpServers,
   openRemoteMcpAuthorization,
   readRemoteMcpOAuth,
+  whenRemoteMcpServersLoaded,
   writeRemoteMcpOAuth,
 } = vi.hoisted(() => ({
   expoFetchMock: vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(),
   globalFetchMock: vi.fn(),
+  listRemoteMcpServers: vi.fn<() => StoredRemoteMcpServer[]>(),
   openRemoteMcpAuthorization: vi.fn<(url: string) => Promise<string | null>>(),
   readRemoteMcpOAuth: vi.fn<(id: string, url: string) => Promise<object | undefined>>(),
+  whenRemoteMcpServersLoaded: vi.fn<() => Promise<void>>(),
   writeRemoteMcpOAuth: vi.fn<(owner: object, patch: object) => Promise<void>>(),
 }));
 
@@ -22,6 +30,7 @@ vi.mock('expo-crypto', () => ({ randomUUID: () => 'state-1' }));
 vi.mock('expo/fetch', () => ({ fetch: expoFetchMock }));
 vi.mock('./remote-mcp-oauth-browser', () => ({ openRemoteMcpAuthorization }));
 vi.mock('./remote-mcp-oauth-store', () => ({ readRemoteMcpOAuth, writeRemoteMcpOAuth }));
+vi.mock('./remote-mcp-store', () => ({ listRemoteMcpServers, whenRemoteMcpServersLoaded }));
 
 const SERVER = { id: 'remote', url: 'https://remote.example/mcp' };
 const SIGN_IN_SERVER: StoredRemoteMcpServer = {
@@ -69,11 +78,15 @@ function oauthEndpointResponse(pathname: string): Response {
 }
 
 beforeEach(() => {
+  authEpoch.value = 0;
+  authEpoch.signOutActive = false;
   expoFetchMock.mockReset();
   globalFetchMock.mockReset();
   vi.stubGlobal('fetch', globalFetchMock);
   openRemoteMcpAuthorization.mockReset();
+  listRemoteMcpServers.mockReset().mockReturnValue([SIGN_IN_SERVER]);
   readRemoteMcpOAuth.mockReset().mockResolvedValue(undefined);
+  whenRemoteMcpServersLoaded.mockReset().mockResolvedValue(undefined);
   writeRemoteMcpOAuth.mockReset().mockResolvedValue(undefined);
 });
 
@@ -183,6 +196,158 @@ describe('the provider a sign-in runs with', () => {
 
     expect(await remoteMcpOAuthProvider(SERVER).clientInformation()).toEqual({
       client_id: 'stored',
+    });
+  });
+});
+
+describe('the provider for an inactive server', () => {
+  const stored = {
+    url: SERVER.url,
+    tokens: { access_token: 'access', token_type: 'Bearer' },
+    client: { client_id: 'stored' },
+    verifier: 'verifier',
+  };
+  const inactiveServers: { state: string; servers: StoredRemoteMcpServer[] }[] = [
+    { state: 'disabled', servers: [{ ...SIGN_IN_SERVER, enabled: false }] },
+    { state: 'removed', servers: [] },
+    {
+      state: 'moved to another endpoint',
+      servers: [{ ...SIGN_IN_SERVER, url: 'https://other.example/mcp' }],
+    },
+    {
+      state: 'no longer using OAuth',
+      servers: [{ ...SIGN_IN_SERVER, auth: { type: 'none' } }],
+    },
+  ];
+
+  it.each(inactiveServers)(
+    'returns, redirects, and saves nothing when the server is $state',
+    async ({ servers }) => {
+      listRemoteMcpServers.mockReturnValue(servers);
+      readRemoteMcpOAuth.mockResolvedValue(stored);
+      const authorize = vi.fn<(url: URL) => Promise<string | null>>();
+      const provider = remoteMcpOAuthProvider(SERVER, { state: 'state-1', authorize });
+
+      expect(await provider.tokens()).toBeUndefined();
+      expect(await provider.clientInformation()).toBeUndefined();
+      await expect(provider.codeVerifier()).rejects.toThrow('No PKCE verifier is saved');
+      await provider.redirectToAuthorization(new URL('https://auth.example/authorize'));
+
+      await provider.saveTokens({ access_token: 'new', token_type: 'Bearer' });
+      await provider.saveClientInformation?.({ client_id: 'new', redirect_uris: [] });
+      await provider.saveCodeVerifier('new-verifier');
+      await provider.invalidateCredentials?.('all');
+
+      expect(authorize).not.toHaveBeenCalled();
+      expect(writeRemoteMcpOAuth).not.toHaveBeenCalled();
+    }
+  );
+
+  it('does not return or save registered sign-in client information while disabled', async () => {
+    const signIn = remoteMcpOAuthProvider(SERVER, { state: 'state-1', authorize: vi.fn() });
+    await signIn.saveClientInformation?.({ client_id: 'fresh', redirect_uris: [] });
+
+    listRemoteMcpServers.mockReturnValue([{ ...SIGN_IN_SERVER, enabled: false }]);
+    writeRemoteMcpOAuth.mockClear();
+
+    expect(await signIn.clientInformation()).toBeUndefined();
+    await signIn.saveClientInformation?.({ client_id: 'later', redirect_uris: [] });
+
+    expect(writeRemoteMcpOAuth).not.toHaveBeenCalled();
+  });
+
+  it('re-checks the server after reading stored credentials', async () => {
+    readRemoteMcpOAuth.mockImplementation(() => {
+      listRemoteMcpServers.mockReturnValue([]);
+      return Promise.resolve(stored);
+    });
+    const provider = remoteMcpOAuthProvider(SERVER);
+
+    expect(await provider.tokens()).toBeUndefined();
+
+    listRemoteMcpServers.mockReturnValue([SIGN_IN_SERVER]);
+    expect(await provider.clientInformation()).toBeUndefined();
+
+    listRemoteMcpServers.mockReturnValue([SIGN_IN_SERVER]);
+    await expect(provider.codeVerifier()).rejects.toThrow('No PKCE verifier is saved');
+  });
+
+  it('waits for the server list to load before reading stored state', async () => {
+    let loaded = false;
+    let started = false;
+    const loadGate: { resolve: () => void } = { resolve: () => undefined };
+    whenRemoteMcpServersLoaded.mockImplementation(() => {
+      started = true;
+      return new Promise<void>(resolve => {
+        loadGate.resolve = () => {
+          resolve();
+        };
+      });
+    });
+    listRemoteMcpServers.mockImplementation(() => (loaded ? [SIGN_IN_SERVER] : []));
+    readRemoteMcpOAuth.mockResolvedValue(stored);
+    const provider = remoteMcpOAuthProvider(SERVER);
+
+    const pending = provider.tokens();
+    expect(started).toBe(true);
+
+    loaded = true;
+    loadGate.resolve();
+
+    expect(await pending).toEqual(stored.tokens);
+  });
+
+  it('stops reading and saving credentials after the auth epoch changes', async () => {
+    listRemoteMcpServers.mockReturnValue([SIGN_IN_SERVER]);
+    readRemoteMcpOAuth.mockResolvedValue(stored);
+    const provider = remoteMcpOAuthProvider(SERVER);
+
+    expect(await provider.tokens()).toEqual(stored.tokens);
+
+    authEpoch.value += 1;
+    expect(await provider.tokens()).toBeUndefined();
+    expect(await provider.clientInformation()).toBeUndefined();
+    await expect(provider.codeVerifier()).rejects.toThrow('No PKCE verifier is saved');
+    writeRemoteMcpOAuth.mockClear();
+    await provider.saveTokens({ access_token: 'new', token_type: 'Bearer' });
+    expect(writeRemoteMcpOAuth).not.toHaveBeenCalled();
+  });
+
+  it('stops reading and saving credentials once sign-out starts before the auth epoch changes', async () => {
+    listRemoteMcpServers.mockReturnValue([SIGN_IN_SERVER]);
+    readRemoteMcpOAuth.mockResolvedValue(stored);
+    const provider = remoteMcpOAuthProvider(SERVER);
+
+    expect(await provider.tokens()).toEqual(stored.tokens);
+
+    authEpoch.signOutActive = true;
+    expect(await provider.tokens()).toBeUndefined();
+    expect(await provider.clientInformation()).toBeUndefined();
+    await expect(provider.codeVerifier()).rejects.toThrow('No PKCE verifier is saved');
+    writeRemoteMcpOAuth.mockClear();
+    await provider.saveTokens({ access_token: 'new', token_type: 'Bearer' });
+    expect(writeRemoteMcpOAuth).not.toHaveBeenCalled();
+  });
+
+  it('reads and saves credentials for an enabled OAuth server at the same endpoint', async () => {
+    listRemoteMcpServers.mockReturnValue([
+      { ...SIGN_IN_SERVER, url: 'https://Remote.Example:443/mcp/' },
+    ]);
+    readRemoteMcpOAuth.mockResolvedValue(stored);
+    const provider = remoteMcpOAuthProvider(SERVER);
+
+    expect(await provider.tokens()).toEqual(stored.tokens);
+    expect(await provider.clientInformation()).toEqual(stored.client);
+    expect(await provider.codeVerifier()).toBe('verifier');
+
+    await provider.saveTokens({ access_token: 'next', token_type: 'Bearer' });
+    await provider.invalidateCredentials?.('tokens');
+
+    expect(writeRemoteMcpOAuth).toHaveBeenCalledWith(expect.objectContaining(SERVER), {
+      tokens: { access_token: 'next', token_type: 'Bearer' },
+    });
+    expect(writeRemoteMcpOAuth).toHaveBeenLastCalledWith(expect.objectContaining(SERVER), {
+      tokens: undefined,
     });
   });
 });

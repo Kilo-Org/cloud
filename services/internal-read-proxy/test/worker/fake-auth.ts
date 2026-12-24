@@ -1,3 +1,9 @@
+import {
+  INTERNAL_READ_PROXY_PATHS,
+  InternalReadProxyMintRequestSchema,
+  internalReadProxyMintBindingTarget,
+  type InternalReadProxyMintBindingInput,
+} from '@kilocode/sts-contracts';
 import type { Route } from '@kilocode/verify';
 import { vi } from 'vitest';
 import type { AuthDeps } from '../../src/auth';
@@ -68,4 +74,40 @@ export function fakeAuthDeps(overrides: Partial<AuthDeps> = {}, subject = 'admin
     })),
     ...overrides,
   };
+}
+
+/** `deps` whose UTS staff token carries the `read_proxy_mint` binding for exactly `input`. */
+export function withMintBinding(
+  deps: AuthDeps,
+  input: InternalReadProxyMintBindingInput
+): AuthDeps {
+  return {
+    ...deps,
+    verifier: {
+      ...deps.verifier,
+      verify: async (credential, route, ctx) => {
+        const result = await deps.verifier.verify(credential, route, ctx);
+        if (!result.ok || result.credential !== 'access_token' || result.issuerKind !== 'uts') {
+          return result;
+        }
+        return {
+          ...result,
+          claims: {
+            ...result.claims,
+            decision_binding: {
+              action: 'read_proxy_mint',
+              ...(await internalReadProxyMintBindingTarget(input)),
+            },
+          },
+        };
+      },
+    },
+  };
+}
+
+/** `withMintBinding` for a valid mint request; `deps` unchanged for every other path or body. */
+export function withMintBindingFor(deps: AuthDeps, path: string, body: unknown): AuthDeps {
+  if (path !== INTERNAL_READ_PROXY_PATHS.tokensMint) return deps;
+  const parsed = InternalReadProxyMintRequestSchema.safeParse(body);
+  return parsed.success ? withMintBinding(deps, parsed.data) : deps;
 }

@@ -3,7 +3,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { device_sessions, device_refresh_tokens, kilocode_users } from '@kilocode/db/schema';
 import type { User } from '@kilocode/db/schema';
-import { eq, and, isNull, gte, lt, ne, sql, getTableColumns } from 'drizzle-orm';
+import { eq, and, isNull, gte, ne, sql, getTableColumns } from 'drizzle-orm';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
@@ -959,16 +959,34 @@ export async function revokeDeviceSession(
   return true;
 }
 
+/** Rows one expired refresh-token delete statement removes at most. */
+export const DEVICE_REFRESH_TOKEN_CLEANUP_BATCH_SIZE = 1_000;
+/** Delete statements one refresh-token cleanup run issues at most. */
+export const DEVICE_REFRESH_TOKEN_CLEANUP_MAX_BATCHES = 10;
+
 /**
- * Delete refresh tokens whose expiry has passed. Expired tokens are refused
- * before any other check, so removing them changes no rotation outcome.
+ * Delete refresh tokens whose expiry has passed in bounded, indexed batches.
+ * Expired tokens are refused before any other check, so removing them changes
+ * no rotation outcome.
  * @returns the number of deleted rows.
  */
 export async function cleanupExpiredDeviceRefreshTokens(): Promise<number> {
-  const deleted = await db
-    .delete(device_refresh_tokens)
-    .where(lt(device_refresh_tokens.expires_at, new Date().toISOString()))
-    .returning({ token_hash: device_refresh_tokens.token_hash });
-
-  return deleted.length;
+  const cutoff = new Date().toISOString();
+  let deleted = 0;
+  for (let batch = 0; batch < DEVICE_REFRESH_TOKEN_CLEANUP_MAX_BATCHES; batch += 1) {
+    const result = await db.execute(sql`
+      DELETE FROM ${device_refresh_tokens}
+      WHERE token_hash = ANY (ARRAY(
+        SELECT token_hash FROM ${device_refresh_tokens}
+        WHERE expires_at < ${cutoff}::timestamptz
+        ORDER BY expires_at ASC
+        LIMIT ${DEVICE_REFRESH_TOKEN_CLEANUP_BATCH_SIZE}
+        FOR UPDATE SKIP LOCKED
+      ))
+    `);
+    const batchDeleted = result.rowCount ?? 0;
+    deleted += batchDeleted;
+    if (batchDeleted < DEVICE_REFRESH_TOKEN_CLEANUP_BATCH_SIZE) break;
+  }
+  return deleted;
 }

@@ -4,8 +4,12 @@ import type { NextRequest } from 'next/server';
 
 import { saveUsageRelatedDataLocally } from '@kilocode/web-shared/lib/ai-gateway/processUsage';
 import {
+  LLM_USAGE_WRITE_PATH,
+  USAGE_WRITE_SOURCE_HEADER,
+  USAGE_WRITE_SOURCES,
   USAGE_WRITER_OVERLOADED_ERROR,
   UsageRecordRequestSchema,
+  isUsageWriteSource,
   type UsageRecordResponse,
 } from '@kilocode/usage-contracts';
 import { queueWriterAdmission } from '@kilocode/web-shared/lib/ai-gateway/usage-writer-admission';
@@ -44,7 +48,7 @@ const QUEUE_ADMISSION_MAX_WAIT_MS = 250;
 const DEPENDENCY_UNAVAILABLE_RETRY_AFTER_SECONDS = 30;
 
 export async function POST(request: NextRequest): Promise<Response> {
-  const unauthorized = await authorizeUsageRecordRequest(request, '/api/internal/usage/record');
+  const unauthorized = await authorizeUsageRecordRequest(request, LLM_USAGE_WRITE_PATH);
   if (unauthorized) return unauthorized;
 
   // Phase timings, paired with the in-process pool gauges, are what identified that
@@ -108,9 +112,9 @@ export async function POST(request: NextRequest): Promise<Response> {
 
   const { core, metadata, prior_microdollar_usage, posthog_distinct_id, bouncer_usage_event } =
     parsed.data;
-  const source = request.headers.get('x-usage-write-source');
+  const source = request.headers.get(USAGE_WRITE_SOURCE_HEADER);
   const admission =
-    source === 'queue'
+    source === USAGE_WRITE_SOURCES.QUEUE
       ? await queueWriterAdmission.acquire(source, core.id, {
           maxWaitMs: QUEUE_ADMISSION_MAX_WAIT_MS,
           signal: request.signal,
@@ -137,7 +141,7 @@ export async function POST(request: NextRequest): Promise<Response> {
       bouncer_usage_event ?? null,
       {
         entrypoint: 'writer_endpoint',
-        writer_caller: source === 'queue' || source === 'region_handoff' ? source : 'unknown',
+        writer_caller: isUsageWriteSource(source) ? source : 'unknown',
       }
     );
   } catch (error) {

@@ -91,5 +91,6 @@ resource "cloudflare_queue" "all" {
 
   lifecycle {
     prevent_destroy = true
+    ignore_changes  = all
   }
 }

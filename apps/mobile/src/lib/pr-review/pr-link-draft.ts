@@ -5,7 +5,7 @@
  */
 export const prLinkDraft = { text: '' };
 
-/** Drop the draft at an account boundary so the next account starts empty. */
+/** Drops the draft at the account boundary: the link belongs to the account that typed it. */
 export function clearPrLinkDraft(): void {
   prLinkDraft.text = '';
 }

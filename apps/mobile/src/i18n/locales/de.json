@@ -2470,7 +2470,12 @@
       "discardReviewTitle": "Dieses Review verwerfen?",
       "discardReviewMessage": "Deine Kommentare gehen verloren.",
       "readOnlyReason": "Diese Sitzung hat keinen Cloud Agent, daher sind Review-Kommentare deaktiviert.",
-      "noAgentModelReason": "Diese Sitzung hat keinen Agenten und kein Modell, das ein Review empfangen kann."
+      "noAgentModelReason": "Diese Sitzung hat keinen Agenten und kein Modell, das ein Review empfangen kann.",
+      "commentVerifying": "Dieser Kommentar wird mit dem neuesten Diff abgeglichen…",
+      "commentUnapplied": "Dieser Kommentar passt nicht mehr zum neuesten Diff. Entferne oder aktualisiere ihn, bevor du sendest.",
+      "commentUnverified": "Dieser Kommentar konnte nicht mit dem neuesten Diff abgeglichen werden.",
+      "commentsNotApplied": "Entferne oder aktualisiere Kommentare, die nicht mehr zum neuesten Diff passen, bevor du sendest.",
+      "commentsUnverified": "Nicht alle Kommentare konnten mit dem neuesten Diff abgeglichen werden. Versuche es erneut, bevor du sendest."
     },
     "autoApprove": {
       "title": "Automatisch genehmigen",
@@ -5354,6 +5359,7 @@
       "outputLimit": "Der Befehl hat mehr Ausgabe erzeugt, als die App speichern kann. Leite die Ausgabe in eine Datei um oder grenze den Befehl ein",
       "bindTaken": "Diese Lauschadresse wird bereits von einer anderen Weiterleitung auf diesem Host verwendet.",
       "invalidPort": "Verwende einen Port von 1 bis 65535",
+      "invalidCharacters": "Dieses Feld enthält Zeichen, die nicht verwendet werden können.",
       "jumpCycle": "Dieser Host springt bereits über diesen."
     },
     "import": {

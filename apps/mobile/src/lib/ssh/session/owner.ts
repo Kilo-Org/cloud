@@ -28,6 +28,8 @@ let preRuntimeLoad: Promise<string | null> | null = null;
 let preRuntimeVerified = false;
 let currentOwnerState: OwnerState = { kind: 'unknown' };
 let ownerMutationVersion = 0;
+let clearGeneration = 0;
+let verifiedClearGeneration = 0;
 let mirrorTail: Promise<void> = Promise.resolve();
 
 function normalizeUserId(userId: string | null | undefined): string | null {
@@ -48,6 +50,33 @@ function readCurrentState(): OwnerState {
 
 function isPreRuntimeVerified(): boolean {
   return preRuntimeVerified;
+}
+
+/**
+ * Claims the latest clear generation for a verification pass. A pass started
+ * before the current clear (or any call without a known generation while a
+ * clear is still pending) cannot verify ownership, so an account switch cannot
+ * publish an incoming owner while a prior teardown is unverified.
+ */
+function claimOwnerVerification(expectedClearGeneration?: number): boolean {
+  if (expectedClearGeneration === undefined) {
+    return verifiedClearGeneration === clearGeneration;
+  }
+  if (expectedClearGeneration !== clearGeneration) {
+    return false;
+  }
+  verifiedClearGeneration = clearGeneration;
+  return true;
+}
+
+/** Returns the current clear generation for a rehydration pass to fence on. */
+export function captureSshSessionOwnerClearGeneration(): number {
+  return clearGeneration;
+}
+
+/** Returns whether no clear has started since `generation` was captured. */
+export function isSshSessionOwnerClearCurrent(generation: number): boolean {
+  return generation === clearGeneration;
 }
 
 /** Updates the currently signed-in account id used to stamp new SSH sessions. */
@@ -191,9 +220,14 @@ export function clearCurrentSshSessionOwner(): Promise<void> {
 /**
  * Clears both the live and pre-runtime SSH session owner synchronously at an
  * account boundary and deletes the durable mirror in FIFO order so an
- * in-flight write can never outlive a clear.
+ * in-flight write can never outlive a clear. A stale pass from an older clear
+ * generation is ignored, and while a clear pass is pending the owner stays
+ * unverified until that pass completes.
  */
-export function clearSshSessionOwner(): Promise<void> {
+export function clearSshSessionOwner(expectedClearGeneration?: number): Promise<void> {
+  if (!claimOwnerVerification(expectedClearGeneration)) {
+    return Promise.resolve();
+  }
   ownerMutationVersion += 1;
   preRuntimeVerified = true;
   preRuntimeOwnerState = { kind: 'known', userId: null };
@@ -202,10 +236,55 @@ export function clearSshSessionOwner(): Promise<void> {
 }
 
 /**
+ * Starts an account-boundary clear whose durable mirror cleanup is deferred
+ * until native teardown is verified. Synchronously invalidates verification
+ * and forgets the owner in memory so an incoming account cannot overwrite
+ * `SSH_SESSION_OWNER_KEY` while prior-account native sessions may survive.
+ * Returns a token that only the latest clear pass can complete.
+ */
+export function beginSshSessionOwnerClear(): number {
+  ownerMutationVersion += 1;
+  clearGeneration += 1;
+  const token = clearGeneration;
+  preRuntimeVerified = false;
+  preRuntimeOwnerState = { kind: 'known', userId: null };
+  currentOwnerState = { kind: 'known', userId: null };
+  return token;
+}
+
+/**
+ * Completes a clear pass once native teardown is verified: marks ownership
+ * verified and deletes or flushes the durable mirror for the current runtime
+ * owner. A superseded pass is a no-op so it can never verify ownership after
+ * a newer clear has started.
+ */
+export function completeSshSessionOwnerClear(token: number): Promise<void> {
+  if (!claimOwnerVerification(token)) {
+    return Promise.resolve();
+  }
+  preRuntimeVerified = true;
+  const current = readCurrentState();
+  if (current.kind !== 'known') {
+    return Promise.resolve();
+  }
+  const version = ownerMutationVersion;
+  if (current.userId === null) {
+    return chainMirror(deleteOwnerMirror);
+  }
+  const targetUserId = current.userId;
+  return chainMirror(() => writeOwnerMirror(targetUserId, version));
+}
+
+/**
  * Marks initial pre-runtime ownership verification/teardown complete and
  * flushes any deferred current-runtime owner write or delete to SecureStore.
+ * A stale pass from an older clear generation is ignored, and while a clear
+ * pass is pending verification waits for that pass to complete.
  */
-export function markPreRuntimeSshOwnerVerified(): Promise<void> {
+export function markPreRuntimeSshOwnerVerified(expectedClearGeneration?: number): Promise<void> {
+  if (!claimOwnerVerification(expectedClearGeneration)) {
+    return Promise.resolve();
+  }
   preRuntimeVerified = true;
   const current = readCurrentState();
   if (current.kind !== 'known') {

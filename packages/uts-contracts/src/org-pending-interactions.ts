@@ -5,6 +5,7 @@ import {
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
 } from './scopes';
+import { SubjectSchema } from './subjects';
 import type { UtsAccessTokenClaims } from './token';
 
 export type OrgPendingInteractionsScope =
@@ -12,11 +13,34 @@ export type OrgPendingInteractionsScope =
   | typeof KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE;
 
 const canonicalId = z.uuid().refine(id => id === id.toLowerCase());
-const grantIdentity = z.object({
-  sub: z.string().min(1).max(255),
-  sid: canonicalId,
-  org: canonicalId,
+
+/** Canonical five-field pending-interactions grant identity for the mobile client. */
+export const MobileOrgPendingInteractionsGrantSchema = z.strictObject({
+  subject: SubjectSchema,
+  grantId: canonicalId,
+  organizationId: canonicalId,
+  clientId: z.literal(KILO_MOBILE_CLIENT_ID),
+  scope: z.literal(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE),
 });
+
+/** Canonical five-field pending-interactions grant identity for an MCP CIMD client. */
+export const McpOrgPendingInteractionsGrantSchema = z.strictObject({
+  subject: SubjectSchema,
+  grantId: canonicalId,
+  organizationId: canonicalId,
+  clientId: z
+    .string()
+    .max(2048)
+    .refine(isClientIdMetadataDocumentUrl, 'a canonical Client ID Metadata Document URL'),
+  scope: z.literal(KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE),
+});
+
+export const OrgPendingInteractionsGrantSchema = z.discriminatedUnion('scope', [
+  MobileOrgPendingInteractionsGrantSchema,
+  McpOrgPendingInteractionsGrantSchema,
+]);
+
+export type OrgPendingInteractionsGrant = z.infer<typeof OrgPendingInteractionsGrantSchema>;
 
 type CallerClaims = Pick<
   UtsAccessTokenClaims,
@@ -25,22 +49,18 @@ type CallerClaims = Pick<
   bot_user?: unknown;
 };
 
-export type OrgPendingInteractionsGrant = {
-  subject: string;
-  grantId: string;
-  organizationId: string;
-  clientId: string;
-  scope: OrgPendingInteractionsScope;
-};
-
 export function orgPendingInteractionsGrant(
   claims: CallerClaims
 ): OrgPendingInteractionsGrant | null {
   if (claims.bot_user !== undefined) return null;
   const { scope, client_id: clientId, act, req } = claims;
+  let schema:
+    | typeof MobileOrgPendingInteractionsGrantSchema
+    | typeof McpOrgPendingInteractionsGrantSchema;
   switch (scope) {
     case KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE:
       if (clientId !== KILO_MOBILE_CLIENT_ID || act !== undefined || req !== undefined) return null;
+      schema = MobileOrgPendingInteractionsGrantSchema;
       break;
     case KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE: {
       if (
@@ -50,19 +70,18 @@ export function orgPendingInteractionsGrant(
         req !== UTS_TOKEN_EXCHANGE_ACTOR
       )
         return null;
-      if (!isClientIdMetadataDocumentUrl(clientId)) return null;
+      schema = McpOrgPendingInteractionsGrantSchema;
       break;
     }
     default:
       return null;
   }
-  const identity = grantIdentity.safeParse(claims);
-  if (!identity.success) return null;
-  return {
-    subject: identity.data.sub,
-    grantId: identity.data.sid,
-    organizationId: identity.data.org,
+  const identity = schema.safeParse({
+    subject: claims.sub,
+    grantId: claims.sid,
+    organizationId: claims.org,
     clientId,
     scope,
-  };
+  });
+  return identity.success ? identity.data : null;
 }

@@ -8,8 +8,12 @@ import {
   pushDataSchema,
 } from './push-data';
 import { spendAlertRuleKindSchema } from '@kilocode/app-shared/organizations';
+import { securityFindingNotificationKindSchema } from '@kilocode/app-shared/security-agent';
 import { refineSpendAlertScope, spendAlertScopeShape } from './spend-alert-scope';
 
+// Internal worker routes shared by the web client and the notifications worker.
+export const NOTIFICATIONS_DISPATCH_PATH = '/internal/v1/dispatch';
+export const NOTIFICATIONS_GLANCEABLE_REFRESH_PATH = '/internal/v1/glanceable-refresh';
 // The pre-localized copy a producer may attach to a push.
 // Old producers omit these; remove the optionals when every producer sends keys.
 const i18nCopyFields = {
@@ -430,7 +434,7 @@ export const internalDispatchSecurityFindingRequestSchema = z.object({
   recipientUserId: nonEmptyStringSchema,
   notificationId: nonEmptyStringSchema,
   ...securityFindingPayloadShape,
-  notificationKind: z.enum(['new_finding', 'sla_warning', 'sla_breach']),
+  notificationKind: securityFindingNotificationKindSchema,
   severity: nonEmptyStringSchema,
   repoFullName: nonEmptyStringSchema,
   title: nonEmptyStringSchema,

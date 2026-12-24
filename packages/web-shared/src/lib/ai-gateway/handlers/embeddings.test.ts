@@ -11,6 +11,7 @@ import type {
 import { resolveOrganizationMemberModelDecision } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
 import { getEmbeddingProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/get-provider';
 import { withOpenRouterTrainingPolicy } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/training-policy';
+import type { OpenRouterProviderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import type { NonChatKiloCreditsFallbackRefused } from '@kilocode/web-shared/lib/ai-gateway/providers/non-chat-routes';
 import {
   createUserOpenRouterProvider,
@@ -736,12 +737,33 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
     expect(withOpenRouterTrainingPolicy).toHaveBeenCalledWith(
       'openrouter',
       model,
-      expect.objectContaining({ data_collection: 'allow' })
+      expect.objectContaining({ data_collection: 'allow' }),
+      { data_collection: 'allow', zdr: true }
     );
     expect(getUpstreamBody().provider).toEqual({
       data_collection: 'deny',
       zdr: true,
       sort: 'latency',
+    });
+  });
+
+  it('gives the training policy the preferences of a personal request', async () => {
+    const provider: OpenRouterProviderConfig = { data_collection: 'deny', ignore: ['openai'] };
+    jest
+      .mocked(withOpenRouterTrainingPolicy)
+      .mockResolvedValueOnce({ ignore: ['openai', 'provisional'] });
+    const { handleEmbeddingsRequest } = await import('./embeddings');
+    const response = await handleEmbeddingsRequest(makeRequest({ provider }));
+    expect(response.status).toBe(200);
+    expect(withOpenRouterTrainingPolicy).toHaveBeenCalledWith(
+      'openrouter',
+      model,
+      undefined,
+      provider
+    );
+    expect(getUpstreamBody().provider).toEqual({
+      data_collection: 'deny',
+      ignore: ['openai', 'provisional'],
     });
   });
 

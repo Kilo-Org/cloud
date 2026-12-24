@@ -258,12 +258,16 @@ export function listFilePartCacheEntries(): readonly {
  * a post-mount write (e.g. an on-demand presign) re-renders that part's
  * subscribers; a write for another part does not wake them.
  */
-export function useFilePartCache(partId: string): FilePartCacheEntry | undefined {
+export function useFilePartCache(partId: string, enabled = true): FilePartCacheEntry | undefined {
   const subscribe = useCallback(
-    (listener: () => void) => subscriptions.subscribe(partId, listener),
-    [partId]
+    (listener: () => void) =>
+      enabled ? subscriptions.subscribe(partId, listener) : () => undefined,
+    [partId, enabled]
   );
-  const getSnapshot = useCallback(() => entriesByPartId.get(partId), [partId]);
+  const getSnapshot = useCallback(
+    () => (enabled ? entriesByPartId.get(partId) : undefined),
+    [partId, enabled]
+  );
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 

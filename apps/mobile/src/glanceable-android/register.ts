@@ -1,4 +1,3 @@
-import { type TOptions } from 'i18next';
 import { AppState, Linking } from 'react-native';
 import {
   getWidgetInfo,
@@ -28,28 +27,27 @@ import {
 import {
   getAuthenticatedGlanceableScopeKey,
   getGlanceableSnapshotForSignedInScope,
+  persistGlanceableSink,
   restorePersistedGlanceable,
 } from '@/lib/glanceable/persist';
 import { registerGlanceableSink } from '@/lib/glanceable/sink-registry';
-import { getSurfaceExtras, setSurfaceExtras } from '@/lib/glanceable/surface-extras';
 import { glanceableTranslate } from '@/lib/glanceable/translate';
-import { runWidgetApprove } from '@/lib/glanceable/widget-actions';
 
 import { renderActiveAgentsWidget, WIDGET_NAME } from './active-agents-widget';
 import { getCurrentWidgetProps } from './widget-render';
-import { androidSink, handleAppStateActive, refreshPostedCardAction } from './android-sink';
+import { androidSink, handleAppStateActive } from './android-sink';
 import { formatGlanceableAgo, formatGlanceableClock, isWidgetRtl } from './count-format';
-import { getStoredWidgetSnapshot, isDeviceLocked, setWidgetSnapshot } from './live-update';
+import { getStoredWidgetSnapshot, setWidgetSnapshot } from './live-update';
 import {
   type AndroidWidgetProps,
   buildCurrentWidgetProps,
   buildGenericWidgetProps,
 } from './widget-props';
 
-// Register the Android sink at import time. The main-app import of the local
-// live-update module loads this file, so the sink subscribes before any widget
-// render. No React dependency here: the publisher is plain state.
+// Register the Android sink and persist mirror at import time: headless refresh
+// skips the foreground graph, so terminal responses still reach the persist sink.
 registerGlanceableSink(androidSink);
+registerGlanceableSink(persistGlanceableSink);
 
 /**
  * The two session-follow entries this file calls. The module loads on demand:
@@ -107,9 +105,7 @@ subscribeLiveActivityEnabled(() => {
   liveUpdateAllowed = next;
 });
 
-function translate(key: string, options?: TOptions): string {
-  return glanceableTranslate(key, options);
-}
+const translate = glanceableTranslate;
 
 /**
  * Switch i18n to the user's language before a headless render or press.
@@ -126,74 +122,14 @@ export async function applyWidgetLanguage(): Promise<void> {
 }
 
 /**
- * The one custom click action the widget emits; New agent and the body are
- * `OPEN_URI` deep links the host handles without JS.
+ * A cached widget view can still dispatch the retired one-tap approve click
+ * action. Treat it as an ordinary tap on the widget: redraw without an approve
+ * control and open the app so the user can review the request there.
  */
-const APPROVE_CLICK_ACTION = 'approve';
+const LEGACY_APPROVE_CLICK_ACTION = 'approve';
 
-/** Where an Approve with nothing to answer lands: the agents list the body tap opens. */
+/** Where the retired approve action and the body tap land: the agents list. */
 const OPEN_AGENTS_URI = 'kiloapp:///cloud/sessions';
-
-/**
- * Run the in-place Approve and redraw the widget the user is looking at. The
- * request goes out with its progress line already drawn, and the redraw after
- * it re-reads native storage: a successful approve republishes the tray through
- * the sink, which writes the new snapshot there (see `runWidgetApprove`). A
- * custom clickAction itself never opens the app — it launches a headless task —
- * but an approve that cannot complete in place hands the user to the app
- * instead of dead-ending on the widget.
- */
-async function handleWidgetApprove(
-  task: Pick<WidgetTaskHandlerProps, 'renderWidget' | 'widgetInfo' | 'clickActionData'>,
-  currentProps: () => AndroidWidgetProps
-): Promise<void> {
-  const { renderWidget, widgetInfo } = task;
-  // A lock-screen tap must not run headless approval behind the keyguard. Hand
-  // it to the app instead, without flashing the Approving state or settling on
-  // a failure line; a host that cannot start the Activity stays settled.
-  if (isDeviceLocked()) {
-    try {
-      await Linking.openURL(OPEN_AGENTS_URI);
-    } catch {
-      // A host that cannot start the Activity leaves the settled widget on
-      // screen; the task itself must not fail on the open.
-    }
-    return;
-  }
-  const draw = () => {
-    renderWidget(renderActiveAgentsWidget(currentProps(), widgetInfo, isWidgetRtl()));
-  };
-  setSurfaceExtras({ ...getSurfaceExtras(), actionFeedback: 'approving' });
-  draw();
-  const approvalKey = task.clickActionData?.approvalKey;
-  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- untyped native click payload
-  const result = await runWidgetApprove(typeof approvalKey === 'string' ? approvalKey : null);
-  setSurfaceExtras({
-    ...getSurfaceExtras(),
-    // The failure line is Approve's own retry copy, and Approve stays offered;
-    // the body tap still opens Kilo.
-    actionFeedback: result.kind === 'failed' ? 'couldNotApprove' : null,
-  });
-  draw();
-  refreshPostedCardAction();
-  // Nothing to act on, the agent asked a free-form question the widget must
-  // never invent an answer to, or Biometric App Lock requires authenticating in
-  // the app: open the agents list. A failed call stays on the widget, whose
-  // retry row and body tap remain offered.
-  if (
-    result.kind === 'none' ||
-    result.kind === 'no-permission' ||
-    result.kind === 'stale' ||
-    result.kind === 'locked'
-  ) {
-    try {
-      await Linking.openURL(OPEN_AGENTS_URI);
-    } catch {
-      // A host that cannot start the Activity leaves the settled widget on
-      // screen; the task itself must not fail on the open.
-    }
-  }
-}
 
 /**
  * Redraw a placed widget. Registered from the app entry, which loads this
@@ -299,11 +235,15 @@ export async function handleWidgetTask(task: WidgetTaskHandlerProps): Promise<vo
           getHomeWidgetDataForSnapshot(snapshot)
         );
   };
-  if (widgetAction === 'WIDGET_CLICK' && clickAction === APPROVE_CLICK_ACTION) {
-    await handleWidgetApprove(task, currentProps);
-    return;
-  }
   renderWidget(renderActiveAgentsWidget(currentProps(), widgetInfo, isWidgetRtl()));
+  if (widgetAction === 'WIDGET_CLICK' && clickAction === LEGACY_APPROVE_CLICK_ACTION) {
+    try {
+      await Linking.openURL(OPEN_AGENTS_URI);
+    } catch {
+      // A host that cannot start the Activity leaves the settled widget on
+      // screen; the task itself must not fail on the open.
+    }
+  }
 }
 
 /** The WorkManager payload; `response` stays raw for `applyHomeWidgetResponse` to decode. */

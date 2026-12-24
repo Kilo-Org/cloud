@@ -1,12 +1,19 @@
 import { describe, expect, test } from '@jest/globals';
+import { sql, type SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 
+import { PRODUCT_BOT_TYPES, productBotUserId } from '@kilocode/uts-contracts';
 import {
   planRollupSegments,
+  resolveBotNumericIds,
   rollupReadCoverage,
+  scopeConditions,
   splitAtBuiltEnd,
+  type NumericIds,
   type RollupSegment,
 } from '@/lib/usage-analytics/query';
 import { USAGE_HOURLY_START } from '@/lib/usage-hourly-rollup';
+import { UsageAnalyticsFiltersSchema } from '@/routers/usage-analytics-schemas';
 
 const HOUR_MS = 60 * 60 * 1000;
 const NOW_MS = Date.parse('2026-12-15T12:30:00.000Z');
@@ -169,5 +176,201 @@ describe('planRollupSegments', () => {
     const window = { start: '2026-11-10T00:00:00.000Z', end: '2026-11-10T00:00:00.000Z' };
 
     expect(planRollupSegments(window, new Set(['2026-11-10']))).toEqual([]);
+  });
+});
+
+const ORG_A = '00000000-0000-4000-8000-000000000001';
+const ORG_B = '00000000-0000-4000-8000-000000000002';
+
+function filtersOf(overrides: Record<string, unknown> = {}) {
+  return UsageAnalyticsFiltersSchema.parse({
+    startDate: '2026-11-10T00:00:00.000Z',
+    endDate: '2026-11-11T00:00:00.000Z',
+    granularity: 'day',
+    ...overrides,
+  });
+}
+
+function idsOf(overrides: Partial<NumericIds> = {}): NumericIds {
+  return {
+    users: new Map([
+      ['user-1', 11],
+      ['user-2', 12],
+    ]),
+    organizations: new Map([
+      [ORG_A, 1],
+      [ORG_B, 2],
+    ]),
+    ...overrides,
+  };
+}
+
+function renderConditions(conditions: SQL[]): { sql: string; params: unknown[] } {
+  const query = new PgDialect().sqlToQuery(sql.join(conditions, sql` AND `));
+  const flatten = (value: unknown): unknown[] => {
+    if (Array.isArray(value)) return value.flatMap(flatten);
+    if (value && typeof value === 'object' && 'value' in value) {
+      return flatten((value as { value: unknown }).value);
+    }
+    return [value];
+  };
+  return { sql: query.sql, params: flatten(query.params) };
+}
+
+function countMatches(text: string, pattern: RegExp): number {
+  return text.match(pattern)?.length ?? 0;
+}
+
+describe('scopeConditions account type', () => {
+  test('intersects bots with included users', () => {
+    const conditions = scopeConditions(
+      filtersOf({
+        organizationId: ORG_A,
+        viewAs: 'org-wide',
+        accountType: 'bots',
+        userIds: ['user-1'],
+      }),
+      'user-1',
+      idsOf({ bots: [21, 22] })
+    );
+
+    expect(conditions).not.toBeNull();
+    const rendered = renderConditions(conditions!);
+    expect(countMatches(rendered.sql, /u\.user_numeric_id = ANY/g)).toBe(2);
+    expect(rendered.params).toEqual(expect.arrayContaining([11, 21, 22]));
+  });
+
+  test('intersects bots and people with excluded users', () => {
+    const botsConditions = scopeConditions(
+      filtersOf({
+        organizationId: ORG_A,
+        viewAs: 'org-wide',
+        accountType: 'bots',
+        excludedUserIds: ['user-2'],
+      }),
+      'user-1',
+      idsOf({ bots: [21, 22] })
+    );
+    const peopleConditions = scopeConditions(
+      filtersOf({
+        organizationId: ORG_A,
+        viewAs: 'org-wide',
+        accountType: 'people',
+        excludedUserIds: ['user-2'],
+      }),
+      'user-1',
+      idsOf({ bots: [21, 22] })
+    );
+
+    expect(botsConditions).not.toBeNull();
+    expect(peopleConditions).not.toBeNull();
+    const botsRendered = renderConditions(botsConditions!);
+    const peopleRendered = renderConditions(peopleConditions!);
+    expect(countMatches(botsRendered.sql, /u\.user_numeric_id = ANY/g)).toBe(1);
+    expect(countMatches(botsRendered.sql, /u\.user_numeric_id <> ALL/g)).toBe(1);
+    expect(botsRendered.params).toEqual(expect.arrayContaining([12, 21, 22]));
+    expect(countMatches(peopleRendered.sql, /u\.user_numeric_id <> ALL/g)).toBe(2);
+    expect(peopleRendered.params).toEqual(expect.arrayContaining([12, 21, 22]));
+  });
+
+  test('intersects account type with user filters in a multi-organization scope', () => {
+    const conditions = scopeConditions(
+      filtersOf({
+        organizationIds: [ORG_A, ORG_B],
+        accountType: 'people',
+        excludedUserIds: ['user-2'],
+      }),
+      'user-1',
+      idsOf({ bots: [21] })
+    );
+
+    expect(conditions).not.toBeNull();
+    const rendered = renderConditions(conditions!);
+    expect(countMatches(rendered.sql, /u\.organization_numeric_id = ANY/g)).toBe(1);
+    expect(countMatches(rendered.sql, /u\.user_numeric_id <> ALL/g)).toBe(2);
+    expect(rendered.params).toEqual(expect.arrayContaining([1, 2, 12, 21]));
+  });
+
+  test('requires resolved bots in organization-wide and multi-organization scopes', () => {
+    const ids = idsOf();
+    expect(() =>
+      scopeConditions(
+        filtersOf({ organizationId: ORG_A, viewAs: 'org-wide', accountType: 'bots' }),
+        'user-1',
+        ids
+      )
+    ).toThrow('An account type filter needs resolved bot accounts');
+    expect(() =>
+      scopeConditions(
+        filtersOf({ organizationIds: [ORG_A, ORG_B], accountType: 'people' }),
+        'user-1',
+        ids
+      )
+    ).toThrow('An account type filter needs resolved bot accounts');
+  });
+
+  test('accepts an empty resolved bot list', () => {
+    expect(() =>
+      scopeConditions(
+        filtersOf({ organizationId: ORG_A, viewAs: 'org-wide', accountType: 'bots' }),
+        'user-1',
+        idsOf({ bots: [] })
+      )
+    ).not.toThrow();
+    expect(
+      scopeConditions(
+        filtersOf({ organizationId: ORG_A, viewAs: 'org-wide', accountType: 'bots' }),
+        'user-1',
+        idsOf({ bots: [] })
+      )
+    ).toBeNull();
+    expect(
+      scopeConditions(
+        filtersOf({ organizationId: ORG_A, viewAs: 'org-wide', accountType: 'people' }),
+        'user-1',
+        idsOf({ bots: [] })
+      )
+    ).not.toBeNull();
+  });
+
+  test('ignores a missing bot list for single-user scopes', () => {
+    const ids = idsOf();
+    expect(scopeConditions(filtersOf({ accountType: 'bots' }), 'user-1', ids)).not.toBeNull();
+    expect(
+      scopeConditions(
+        filtersOf({ organizationId: ORG_A, viewAs: 'self', accountType: 'bots' }),
+        'user-1',
+        ids
+      )
+    ).not.toBeNull();
+  });
+});
+
+describe('resolveBotNumericIds', () => {
+  test('resolves bots across every organization regardless of order', async () => {
+    const queries: unknown[] = [];
+    const fakeDb = {
+      execute: async (query: unknown) => {
+        queries.push(query);
+        return { rows: [{ numeric_id: 21 }, { numeric_id: 22 }] };
+      },
+    };
+
+    await expect(resolveBotNumericIds(fakeDb as never, [ORG_A, ORG_B])).resolves.toEqual([21, 22]);
+
+    expect(queries).toHaveLength(1);
+    const rendered = new PgDialect().sqlToQuery(queries[0] as SQL);
+    const flatten = (value: unknown): unknown[] => {
+      if (Array.isArray(value)) return value.flatMap(flatten);
+      if (value && typeof value === 'object' && 'value' in value) {
+        return flatten((value as { value: unknown }).value);
+      }
+      return [value];
+    };
+    const params = flatten(rendered.params);
+    expect(params).toEqual(expect.arrayContaining([ORG_A, ORG_B]));
+    for (const type of PRODUCT_BOT_TYPES) {
+      expect(params).toContain(productBotUserId(ORG_B, type));
+    }
   });
 });

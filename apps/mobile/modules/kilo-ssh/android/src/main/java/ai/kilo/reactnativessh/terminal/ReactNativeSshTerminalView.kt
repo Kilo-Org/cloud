@@ -169,9 +169,9 @@ class ReactNativeSshTerminalView(context: Context, appContext: AppContext) : Exp
     }
   }
 
-  fun sendText(text: String) {
+  fun paste(text: String) {
     onMain {
-      session.write(text)
+      session.emulator?.paste(text)
     }
   }
 

@@ -32,6 +32,7 @@ export type CloudMessagePresentation = {
   messageIds: readonly string[];
   sources: readonly StoredMessage[];
   parts: readonly CloudPartPresentation[];
+  visibleParts: readonly Part[];
   segments: readonly CloudProjectedSegment[];
   displayTimestamp: number;
   isStreaming: boolean;

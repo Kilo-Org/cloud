@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from '@jest/globals';
 import { modelsByProvider } from '@kilocode/db/schema';
-import { OpenRouterSearchResponse } from '@kilocode/db/schema-types';
+import { OpenRouterProvidersResponse, OpenRouterSearchResponse } from '@kilocode/db/schema-types';
 import { toStoredModelsByProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/stored-catalog';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -163,7 +163,10 @@ test('the snapshot excludes Contributor from both warnings and restricts only ma
   // The public catalog and other deployed versions read the stored names.
   expect(catalog?.providers.find(p => p.slug === 'mistral')).toMatchObject({
     dataPolicy: { training: false, retainsPrompts: false },
-    models: [{ endpoint: { data_policy: { training: false, retainsPrompts: false } } }],
+    models: [alias, id].map(slug => ({
+      slug,
+      endpoint: { data_policy: { training: false, retainsPrompts: false } },
+    })),
   });
   expect((await getModelNonTrainingProviderSlugsIndex()).get(id)).toEqual(new Set(['mistral']));
 
@@ -356,5 +359,83 @@ test('an explicit non-training card can still retain prompts even when Contribut
   expect(openRouterModelPolicy(id, [safe, card], provider, inventory, routes)).toEqual({
     restricted: true,
     retention: { zdr: false },
+  });
+});
+
+test('a provisional provider guarantees nothing and is ignored by requests that deny training or retention', async () => {
+  const parsed = OpenRouterProvidersResponse.parse([
+    {
+      ...provider,
+      dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
+      isProvisional: true,
+    },
+  ]);
+  const [provisional] = Array.isArray(parsed) ? parsed : parsed.data;
+  const safeCard = {
+    ...card,
+    endpoint: {
+      ...card.endpoint,
+      provider_slug: 'mistral/zdr',
+      data_policy: { noTraining: true, zdr: true },
+    },
+  };
+  const snapshot = await renderProviders({
+    providerModelData: [{ provider: provisional, models: [safeCard, card] }],
+    openRouterModels: inventory,
+    zdrRoutes: routes,
+    openRouterCatalogModels: [],
+    customLlms: [],
+    vercelModelIdOverrides: new Map(),
+    vercelModels: {
+      'mistral/mistral-5-nano': {
+        id: 'mistral/mistral-5-nano',
+        name: 'Nano',
+        endpoints: [{ provider_name: 'mistral', has_no_training: true, has_zdr: true }],
+      },
+    },
+  });
+
+  expect(snapshot.providers[0].dataPolicy).toMatchObject({ noTraining: false, zdr: false });
+  expect(mistralEndpoint(snapshot)?.data_policy).toEqual({ noTraining: false, zdr: false });
+  expect(snapshot.openRouterDenyDataCollection).toEqual([]);
+  expect(snapshot.openRouterProvisionalProviders).toEqual(['mistral']);
+  expect(buildDataCollectionRequiredModelIds(snapshot)).toContain(id);
+
+  await db.insert(modelsByProvider).values({
+    data: toStoredModelsByProvider({
+      ...snapshot,
+      openRouterDenyDataCollection: [{ id: 'mixed/model', mixedProviders: [], since: 0 }],
+    }),
+  });
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 3_600_000);
+  const apply = (
+    preferences?: OpenRouterProviderConfig,
+    callerPreferences?: OpenRouterProviderConfig,
+    model = 'other/model'
+  ) => withOpenRouterTrainingPolicy('openrouter', model, preferences, callerPreferences);
+
+  expect(await apply({ data_collection: 'deny', ignore: ['other', 'mistral'] })).toEqual({
+    data_collection: 'deny',
+    ignore: ['other', 'mistral'],
+  });
+  expect(await apply({ zdr: true })).toEqual({ zdr: true, ignore: ['mistral'] });
+  expect(await apply(undefined, { data_collection: 'deny', ignore: ['other'] })).toEqual({
+    ignore: ['other', 'mistral'],
+  });
+  expect(await apply({ data_collection: 'allow' })).toEqual({ data_collection: 'allow' });
+  expect(await apply()).toBeUndefined();
+  expect(await apply(undefined, undefined, 'mixed/model')).toEqual({ data_collection: 'deny' });
+  expect(await withOpenRouterTrainingPolicy('vercel', id, { data_collection: 'deny' })).toEqual({
+    data_collection: 'deny',
+  });
+  expect(await getModelsByProviderSnapshot()).not.toHaveProperty('openRouterProvisionalProviders');
+
+  clock.mockReturnValue(Date.now() + 60_000);
+  jest.spyOn(readDb, 'select').mockImplementation(() => {
+    throw new Error('unavailable');
+  });
+  expect(await apply({ data_collection: 'deny' })).toEqual({
+    data_collection: 'deny',
+    ignore: ['mistral'],
   });
 });

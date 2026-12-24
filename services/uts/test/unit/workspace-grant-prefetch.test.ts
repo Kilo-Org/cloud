@@ -1,4 +1,4 @@
-import { KILO_WEB_CLIENT_ID } from '@kilocode/uts-contracts';
+import { KILO_WEB_CLIENT_ID, UTS_RUNTIME_DELEGATION_ACTOR } from '@kilocode/uts-contracts';
 import { WORKSPACE_PARENT_SCOPE } from '@kilocode/worker-utils/workspace-sidebar-grant';
 import { WORKTREE_CHAT_SCOPE } from '@kilocode/worker-utils/worktree-runtime-grant';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -692,14 +692,33 @@ describe('workspace grant prefetch', () => {
       tokens: ['signed_jwt'],
     }));
 
+    const verifyStartedAt = Math.floor(Date.now() / 1000);
     const response = await handleWorktreeRuntimeGrant(
       post({ action: 'issue', binding, admission: 'token' }),
       { ...deps(), sign }
     );
+    const verifyFinishedAt = Math.floor(Date.now() / 1000);
 
     expect(response.status).toBe(200);
+    expect(mocks.verifySubject).toHaveBeenCalledTimes(1);
+    expect(mocks.verifySubject).toHaveBeenCalledWith(
+      'token',
+      expect.any(Object),
+      expect.any(Object),
+      UTS_RUNTIME_DELEGATION_ACTOR,
+      expect.any(Number)
+    );
+    const verifyNow = mocks.verifySubject.mock.calls[0]?.[4];
+    expect(verifyNow).toBeGreaterThanOrEqual(verifyStartedAt);
+    expect(verifyNow).toBeLessThanOrEqual(verifyFinishedAt);
     const claims = sign.mock.calls[0]?.[1];
     expect(claims).toHaveLength(1);
     expect(SignableClaimsSchema.safeParse(claims?.[0]).success).toBe(true);
+    expect(claims?.[0]).toMatchObject({
+      aud: UTS_RUNTIME_DELEGATION_ACTOR,
+      client_id: UTS_RUNTIME_DELEGATION_ACTOR,
+      act: { sub: UTS_RUNTIME_DELEGATION_ACTOR },
+      req: UTS_RUNTIME_DELEGATION_ACTOR,
+    });
   });
 });

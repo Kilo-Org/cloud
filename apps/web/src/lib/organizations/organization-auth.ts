@@ -289,8 +289,21 @@ export async function getAuthorizedOrgContext(
       surface: auditSurface,
     });
     const browserSessionSsoRequired = restContext.browserSso !== undefined;
+    // Legacy Kilo API bearer tokens carry no browser-session provenance. Unless
+    // the credential is a verified non-interactive one, evaluate the target
+    // organization's live SSO policy with no SSO proof so the request fails
+    // closed instead of returning early.
+    const legacyHumanBearer =
+      auth.userBearerFamily !== 'uts' &&
+      restContext.browserSso === undefined &&
+      !user.is_bot &&
+      auth.botId === undefined &&
+      auth.cloudAgentAuthority === undefined &&
+      auth.internalApiUse !== true &&
+      auth.credential !== 'service_assertion';
+    const ssoContext = legacyHumanBearer ? { ...restContext, browserSso: {} } : restContext;
     try {
-      await assertOrganizationSso(restContext, targetOrganizationId, db);
+      await assertOrganizationSso(ssoContext, targetOrganizationId, db);
       return null;
     } catch (error) {
       if (error instanceof TRPCError && error.code === 'FORBIDDEN') {

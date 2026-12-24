@@ -1,3 +1,4 @@
+import { SESSION_SYNC_PRODUCTION_ORIGIN } from '@kilocode/sts-contracts';
 import { decodeJwt, SignJWT } from 'jose';
 import { z } from 'zod';
 import { RUNTIME_CREDENTIAL_PROXY_AUDIENCE } from './internal-service-token-audiences';
@@ -7,7 +8,7 @@ import {
 } from './runtime-authorization-contract';
 import { sha256Hex } from './sha256';
 
-export const CLOUD_AGENT_SESSION_SYNC_ORIGIN = 'https://session-sync.kiloapps.io';
+export const CLOUD_AGENT_SESSION_SYNC_ORIGIN = SESSION_SYNC_PRODUCTION_ORIGIN;
 export const SESSION_TRANSCRIPT_TOKEN_SCHEME = 'SessionTranscript';
 export const SESSION_TRANSCRIPT_TOKEN_AUDIENCE = 'session-sync:transcript';
 export const SESSION_TRANSCRIPT_TOKEN_ISSUER = 'kilo-web';

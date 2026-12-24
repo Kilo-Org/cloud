@@ -3152,7 +3152,12 @@
       "discardReviewTitle": "Atmesti šį review?",
       "discardReviewMessage": "Jūsų komentarai bus prarasti.",
       "readOnlyReason": "Šioje sesijoje nėra Cloud Agent, todėl review komentarai išjungti.",
-      "noAgentModelReason": "Šioje sesijoje nėra agento ir modelio, kurie galėtų gauti review."
+      "noAgentModelReason": "Šioje sesijoje nėra agento ir modelio, kurie galėtų gauti review.",
+      "commentVerifying": "Tikrinama, ar šis komentaras atitinka naujausius pakeitimus…",
+      "commentUnapplied": "Šis komentaras nebeatitinka naujausių pakeitimų. Prieš siųsdami pašalinkite jį arba atnaujinkite.",
+      "commentUnverified": "Nepavyko patikrinti, ar šis komentaras atitinka naujausius pakeitimus.",
+      "commentsNotApplied": "Prieš siųsdami pašalinkite arba atnaujinkite komentarus, kurie nebeatitinka naujausių pakeitimų.",
+      "commentsUnverified": "Nepavyko patikrinti, ar visi komentarai atitinka naujausius pakeitimus. Prieš siųsdami bandykite dar kartą."
     },
     "autoApprove": {
       "title": "Automatinis tvirtinimas",
@@ -5542,6 +5547,7 @@
       "outputLimit": "Komanda sugeneravo daugiau išvesties, nei programa gali sutalpinti atmintyje. Nukreipkite išvestį į failą arba susiaurinkite komandos apimtį",
       "bindTaken": "Šis adresas jau peradresuojamas kitu šio hosto peradresavimu.",
       "invalidPort": "Naudokite prievadą nuo 1 iki 65535",
+      "invalidCharacters": "Šiame lauke yra simbolių, kurių negalima naudoti.",
       "jumpCycle": "Tas hostas jau jungiasi per šį."
     },
     "import": {

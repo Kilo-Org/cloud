@@ -102,10 +102,13 @@ const UUID = '11111111-2222-4333-8444-555555555555';
 const SANDBOX_URL = `file:///tmp/attachments/session-1/user-1/${UUID}/shot.png`;
 const DATA_URL = 'data:image/png;base64,QUJD';
 const UPDATED_AT = '2026-01-01T00:00:00.000Z';
-/** An R2 account id is the storage endpoint's only host label. */
-const R2_ACCOUNT = '0123456789abcdef0123456789abcdef';
+/** Kilo's R2 account id in the storage endpoint hostname. */
+const R2_ACCOUNT = ['e115', 'e769', 'bcdd', '4c3d', '66af', '59d3', '332c', 'b394'].join('');
 const ALLOWED_URL = `https://${R2_ACCOUNT}.r2.cloudflarestorage.com/attachments/f1.bin`;
 const SIGNED_URL = `https://${R2_ACCOUNT}.r2.cloudflarestorage.com/attachments/signed.png?X-Amz-Signature=abc`;
+const THIRD_PARTY_R2_URL = `https://${'0123'.repeat(
+  8
+)}.r2.cloudflarestorage.com/attachments/f1.bin`;
 
 type TrackedFile = (typeof fakeFs.files)[number];
 
@@ -588,6 +591,7 @@ describe('materializeArtifact', () => {
     ['a userinfo URL', `https://user:pw@${R2_ACCOUNT}.r2.cloudflarestorage.com/f1.bin`],
     ['a non-default port', `https://${R2_ACCOUNT}.r2.cloudflarestorage.com:8443/f1.bin`],
     ['an account-shaped but unlisted host', 'https://0123.r2.cloudflarestorage.com/f1.bin'],
+    ['a third-party R2 account', THIRD_PARTY_R2_URL],
     ['a lookalike suffix', `https://${R2_ACCOUNT}.r2.cloudflarestorage.com.outside.example/f1.bin`],
     ['a loopback URL', 'http://127.0.0.1:3000/local.png'],
     ['a LAN URL', 'http://192.168.1.10/local.png'],
@@ -764,6 +768,11 @@ describe('materializeArtifact', () => {
     ['a scheme-relative reference', '//outside.example/collect.png'],
     ['a local file', 'file:///etc/passwd'],
     ['userinfo on the storage host', `https://user:pw@${R2_ACCOUNT}.r2.cloudflarestorage.com/x`],
+    ['a third-party R2 account', THIRD_PARTY_R2_URL],
+    [
+      'a scheme-relative third-party R2 account',
+      `//${'0123'.repeat(8)}.r2.cloudflarestorage.com/x`,
+    ],
   ])('follows no redirect to %s and writes no file', async (_case, location) => {
     probeFetch.mockImplementation(async url =>
       url === ALLOWED_URL
@@ -793,6 +802,32 @@ describe('materializeArtifact', () => {
     ).resolves.toEqual({ ok: false, reason: { cause: 'missing', kind: 'terminal', status: null } });
     expect(probeFetch.mock.calls.length).toBeLessThanOrEqual(12);
     expect(tracked.created).toBe(false);
+  });
+
+  it('stops a body that grows past the size cap without declaring a length', async () => {
+    const chunk = new Uint8Array(1024 * 1024);
+    probeFetch.mockImplementation(async (_url, init) =>
+      init?.headers === undefined
+        ? new Response(
+            new ReadableStream<Uint8Array>({
+              pull: controller => {
+                controller.enqueue(chunk);
+              },
+            }),
+            { status: 200 }
+          )
+        : new Response(null, { status: 200 })
+    );
+    const { file, tracked } = target();
+
+    await expect(
+      materializeArtifact({ id: 'f1', mime: 'text/plain', url: ALLOWED_URL }, file)
+    ).resolves.toEqual({
+      ok: false,
+      reason: { cause: 'too-large', kind: 'terminal', status: null },
+    });
+    expect(tracked.streamed).toBeLessThanOrEqual(MAX_ARTIFACT_BYTES);
+    expect(tracked.aborted).toBe(true);
   });
 
   it('gives up on a body that never completes, and leaves no bytes behind', async () => {

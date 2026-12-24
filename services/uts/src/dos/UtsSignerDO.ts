@@ -1,6 +1,9 @@
+import { TOKEN_CLOCK_SKEW_SECONDS } from '@kilocode/sts-contracts';
 import {
   signerOfOidcKid,
   type SignerPublicKeys,
+  UTS_ACCESS_TOKEN_TYPE,
+  UTS_ID_TOKEN_JWT_TYPE,
   UTS_LOGOUT_TOKEN_JWT_TYPE,
   UTS_MAX_TOKENS_PER_CALL,
 } from '@kilocode/uts-contracts';
@@ -13,11 +16,9 @@ import {
   SignableIdTokenBaseClaimsSchema,
   SignableIdTokenClaimsSchema,
   SignableLogoutTokenClaimsSchema,
-  UTS_ID_TOKEN_TYPE,
   UTS_MAX_ID_TOKEN_LIFETIME_SECONDS,
   UTS_MAX_LOGOUT_TOKEN_LIFETIME_SECONDS,
   UTS_MAX_TOKEN_LIFETIME_SECONDS,
-  UTS_TOKEN_TYPE,
   type SignableClaims,
 } from '../keys/claims';
 import {
@@ -68,9 +69,6 @@ const STATE_KEY = 'signer-state';
 
 /** How long a transiently unloaded signer waits before its alarm retries the cold-start load. */
 export const SIGNER_ALARM_RETRY_MS = 30_000;
-
-/** Design 7 allows 60 seconds of clock skew on `iat`. */
-const IAT_SKEW_SECONDS = 60;
 
 export type SignRefusal =
   | 'unauthorized'
@@ -146,7 +144,7 @@ type AdmissionOptions<Claims extends AdmissibleClaims> = {
 const ID_TOKEN = {
   method: 'signIdToken',
   schema: SignableIdTokenClaimsSchema,
-  typ: UTS_ID_TOKEN_TYPE,
+  typ: UTS_ID_TOKEN_JWT_TYPE,
   maxLifetimeSeconds: UTS_MAX_ID_TOKEN_LIFETIME_SECONDS,
 } as const;
 
@@ -265,7 +263,7 @@ async function signWith(loaded: Loaded, claims: SignableClaims): Promise<string>
   return await new SignJWT(claims)
     .setProtectedHeader({
       alg: loaded.state.current.publicJwk.alg,
-      typ: UTS_TOKEN_TYPE,
+      typ: UTS_ACCESS_TOKEN_TYPE,
       kid: loaded.state.current.kid,
     })
     .sign(loaded.signingKey);
@@ -442,7 +440,7 @@ export class UtsSignerDO extends DurableObject<Env> {
     const idClaims = SignableIdTokenClaimsSchema.parse({ ...idAdmission.claims, at_hash });
     const kid = phase.state.current.kid;
     const idToken = await new SignJWT(idClaims)
-      .setProtectedHeader({ alg: idPublicJwk.alg, typ: UTS_ID_TOKEN_TYPE, kid: idKid })
+      .setProtectedHeader({ alg: idPublicJwk.alg, typ: UTS_ID_TOKEN_JWT_TYPE, kid: idKid })
       .sign(idRing.signingKey);
     return await this.#withPublishedKey(
       idKid === kid ? kid : [kid, idKid],
@@ -694,7 +692,7 @@ export class UtsSignerDO extends DurableObject<Env> {
     if (options.environment !== undefined && checked.env !== options.environment) {
       return { status: 'refused', reason: 'environment_mismatch' };
     }
-    if (Math.abs(checked.iat - nowSeconds) > IAT_SKEW_SECONDS) {
+    if (Math.abs(checked.iat - nowSeconds) > TOKEN_CLOCK_SKEW_SECONDS) {
       return { status: 'refused', reason: 'issued_at_out_of_range' };
     }
     // An `iat` inside the backward skew allows an `exp` after `iat` that is already past; a

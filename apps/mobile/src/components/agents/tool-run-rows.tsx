@@ -11,6 +11,7 @@ import { buildToolRunCountLabel, buildToolRunLabel, buildToolRunRows } from './s
 import { getToolRowIcon } from './tool-row-icon';
 import { toolStatusLabel } from './tool-status-label';
 import { ToolSummaryTranslationScope } from './tool-summary-translation-scope';
+import { useIsUntrustedTranscript } from './untrusted-transcript-context';
 import { useToolDisplay } from './use-tool-display';
 
 /**
@@ -67,15 +68,16 @@ export function ToolOneLineRow({
  */
 export function CondensedToolRunRow({ parts }: Readonly<{ parts: readonly ToolPart[] }>) {
   const { t } = useTranslation();
+  const untrusted = useIsUntrustedTranscript();
   const openToolRun = useOpenToolRun();
   const rows = buildToolRunRows(parts);
   const last = rows.at(-1);
   // A one-part run never reaches this component from a transcript, so the
   // translation request is skipped there rather than made for a row that its
-  // own single-part path renders.
+  // own single-part path renders. A public transcript never translates.
   const translation = useToolSummaryTranslation(
     last?.label ?? '',
-    parts.length > 1 && last?.translatable === true
+    parts.length > 1 && last?.translatable === true && !untrusted
   );
 
   if (parts.length === 1) {

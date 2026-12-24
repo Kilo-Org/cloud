@@ -25,8 +25,11 @@ import { cleanupExpiredBrowserAuthorityRows } from '@kilocode/web-shared/lib/uts
 import { retireGitHubForgeGrants } from '@/lib/integrations/platforms/github/forge-grant';
 import { pruneProviderOAuthAttempts } from '@/lib/integrations/provider-oauth-attempts';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
+import { runBoundedStages } from '@/lib/run-bounded-stages';
 
 export const maxDuration = 300;
+
+const CLEANUP_STAGE_CONCURRENCY = 4;
 
 /**
  * Cron job endpoint to cleanup expired device authorization requests
@@ -50,87 +53,128 @@ export async function GET(request: Request) {
   });
 
   try {
-    const deletedCount = await cleanupExpiredDeviceAuthRequests();
+    let deletedCount = 0;
+    let refreshTokensDeleted = 0;
+    let challengesDeleted = 0;
+    let pendingAuthLinksDeleted = 0;
+    let passkeyRowsDeleted = { challenges: 0, tickets: 0, managementAuthorizations: 0 };
+    let accessCodesDeleted = 0;
+    let installStatesDeleted = 0;
+    let handoffTokensDeleted = 0;
+    let stepUpDeleted = { challenges: 0, proofs: 0 };
+    let revokedSessionsDeleted = 0;
+    let signoutAttemptsDeleted = 0;
+
+    const outcomes = await runBoundedStages(
+      [
+        async () => {
+          deletedCount = await cleanupExpiredDeviceAuthRequests();
+        },
+        async () => {
+          refreshTokensDeleted = await cleanupExpiredDeviceRefreshTokens();
+        },
+        async () => {
+          challengesDeleted = await cleanupExpiredAdmissionChallenges();
+        },
+        async () => {
+          pendingAuthLinksDeleted = await cleanupExpiredPendingAuthLinks();
+        },
+        async () => {
+          await cleanupExpiredBrowserAuthorityRows(new Date());
+        },
+        async () => {
+          await retireGitHubForgeGrants();
+        },
+        async () => {
+          await pruneProviderOAuthAttempts();
+        },
+        async () => {
+          passkeyRowsDeleted = await cleanupExpiredPasskeyRows();
+        },
+        async () => {
+          accessCodesDeleted = await cleanupExpiredAccessCodes();
+        },
+        async () => {
+          installStatesDeleted = await cleanupExpiredInstallStates();
+        },
+        async () => {
+          handoffTokensDeleted = await cleanupExpiredAppShellHandoffTokens();
+        },
+        async () => {
+          stepUpDeleted = await cleanupExpiredSessionStepUpRows();
+        },
+        async () => {
+          revokedSessionsDeleted = await cleanupExpiredWebSessionRevocations();
+        },
+        async () => {
+          signoutAttemptsDeleted = await cleanupExpiredWebSessionSignOutAttempts();
+        },
+        async () => {
+          try {
+            await cleanupExpiredDesktopProvenance();
+          } catch {
+            console.warn(
+              JSON.stringify({
+                event: 'desktop_poll_token_provenance_failed',
+                operation: 'sweep',
+                count: 1,
+              })
+            );
+          }
+        },
+        async () => {
+          await flushPendingBotGrantRevocations();
+        },
+      ],
+      CLEANUP_STAGE_CONCURRENCY
+    );
+
+    const firstFailure = outcomes.find(
+      (outcome): outcome is PromiseRejectedResult => outcome.status === 'rejected'
+    );
+    if (firstFailure) throw firstFailure.reason;
+
     sentryLogger('cron', 'info')(`Cleaned up ${deletedCount} expired device auth requests`);
-
-    const refreshTokensDeleted = await cleanupExpiredDeviceRefreshTokens();
     sentryLogger('cron', 'info')(`Cleaned up ${refreshTokensDeleted} expired refresh tokens`);
-
-    const challengesDeleted = await cleanupExpiredAdmissionChallenges();
     sentryLogger('cron', 'info')(`Cleaned up ${challengesDeleted} expired admission challenges`);
-
-    const pendingAuthLinksDeleted = await cleanupExpiredPendingAuthLinks();
     sentryLogger(
       'cron',
       'info'
     )(`Cleaned up ${pendingAuthLinksDeleted} expired pending auth links`);
-
-    await cleanupExpiredBrowserAuthorityRows(new Date());
-    await retireGitHubForgeGrants();
-    await pruneProviderOAuthAttempts();
-    const passkeyRowsDeleted = await cleanupExpiredPasskeyRows();
     sentryLogger(
       'cron',
       'info'
     )(`Cleaned up ${passkeyRowsDeleted.challenges} expired passkey challenges`);
-
     sentryLogger(
       'cron',
       'info'
     )(`Cleaned up ${passkeyRowsDeleted.tickets} expired passkey sign-in tickets`);
-
     sentryLogger(
       'cron',
       'info'
     )(
       `Cleaned up ${passkeyRowsDeleted.managementAuthorizations} expired passkey management authorizations`
     );
-
-    const accessCodesDeleted = await cleanupExpiredAccessCodes();
     sentryLogger('cron', 'info')(`Cleaned up ${accessCodesDeleted} expired access codes`);
-
-    const installStatesDeleted = await cleanupExpiredInstallStates();
     sentryLogger('cron', 'info')(`Cleaned up ${installStatesDeleted} expired install states`);
-
-    const handoffTokensDeleted = await cleanupExpiredAppShellHandoffTokens();
     sentryLogger(
       'cron',
       'info'
     )(`Cleaned up ${handoffTokensDeleted} expired or consumed app-shell hand-off tokens`);
-
-    const stepUpDeleted = await cleanupExpiredSessionStepUpRows();
     sentryLogger(
       'cron',
       'info'
     )(
       `Cleaned up ${stepUpDeleted.challenges} expired step-up challenges and ${stepUpDeleted.proofs} proofs`
     );
-
-    const revokedSessionsDeleted = await cleanupExpiredWebSessionRevocations();
     sentryLogger(
       'cron',
       'info'
     )(`Cleaned up ${revokedSessionsDeleted} expired revoked web sessions`);
-
-    const signoutAttemptsDeleted = await cleanupExpiredWebSessionSignOutAttempts();
     sentryLogger(
       'cron',
       'info'
     )(`Cleaned up ${signoutAttemptsDeleted} expired web session sign-out attempts`);
-
-    try {
-      await cleanupExpiredDesktopProvenance();
-    } catch {
-      console.warn(
-        JSON.stringify({
-          event: 'desktop_poll_token_provenance_failed',
-          operation: 'sweep',
-          count: 1,
-        })
-      );
-    }
-
-    await flushPendingBotGrantRevocations();
 
     emitScheduledJobEvent(
       buildScheduledJobSuccessEvent(run, {

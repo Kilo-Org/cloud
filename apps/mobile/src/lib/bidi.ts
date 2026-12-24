@@ -8,6 +8,32 @@
 export const LTR_ISOLATE_OPEN = '\u2066';
 export const LTR_ISOLATE_CLOSE = '\u2069';
 
+/** Embeddings, overrides and their pop (U+202A-U+202E); copy never needs one. */
+const BIDI_EMBEDDINGS = /[\u202A-\u202E]/gu;
+const BIDI_ISOLATES = /[\u2066-\u2069]/gu;
+
+/**
+ * Keep the direction controls inside `text` from acting outside its isolate. An
+ * override or embedding is dropped, a close with no open before it is dropped,
+ * and an open left without a close gets one. Balanced isolates stay, because a
+ * caller can wrap a run that already isolates one of its own values.
+ */
+function containBidiControls(text: string): string {
+  let depth = 0;
+  const contained = text.replaceAll(BIDI_EMBEDDINGS, '').replaceAll(BIDI_ISOLATES, control => {
+    if (control !== LTR_ISOLATE_CLOSE) {
+      depth += 1;
+      return control;
+    }
+    if (depth === 0) {
+      return '';
+    }
+    depth -= 1;
+    return control;
+  });
+  return contained + LTR_ISOLATE_CLOSE.repeat(depth);
+}
+
 /**
  * Wrap text that is interpolated into a translated sentence so it renders as
  * an inline run in its own direction: Unicode first-strong isolate (U+2068)
@@ -17,7 +43,7 @@ export const LTR_ISOLATE_CLOSE = '\u2069';
  * punctuation.
  */
 export function isolateBidiText(text: string): string {
-  return `\u2068${text}${LTR_ISOLATE_CLOSE}`;
+  return `\u2068${containBidiControls(text)}${LTR_ISOLATE_CLOSE}`;
 }
 
 /**
@@ -30,5 +56,38 @@ export function isolateBidiText(text: string): string {
  * `5 / 1`.
  */
 export function isolateLtrBidiText(text: string): string {
-  return `${LTR_ISOLATE_OPEN}${text}${LTR_ISOLATE_CLOSE}`;
+  return `${LTR_ISOLATE_OPEN}${containBidiControls(text)}${LTR_ISOLATE_CLOSE}`;
+}
+
+// Every Unicode Bidi_Control character: ALM (U+061C), LRM/RLM (U+200E/200F),
+// the explicit embedding/override marks (U+202A–U+202E), and the isolate marks
+// (U+2066–U+2069). Any of them can reorder otherwise LTR code in a diff, so
+// rendered source text replaces them with visible escapes.
+const BIDI_CONTROL_PATTERN = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
+
+// Fixed ASCII digit table rather than a locale-aware case call: code point
+// markers are notation, not language text, so they must not depend on the
+// device locale.
+const HEX_DIGITS = '0123456789ABCDEF';
+
+export function formatCodePointMarker(codePoint: number): string {
+  let value = codePoint;
+  let digits = '';
+  do {
+    digits = HEX_DIGITS.charAt(value % 16) + digits;
+    value = Math.floor(value / 16);
+  } while (value > 0);
+  return `<U+${digits.padStart(4, '0')}>`;
+}
+
+/**
+ * Replace Unicode bidirectional control characters with a visible `<U+XXXX>`
+ * marker. Apply this after syntax tokenization so token boundaries still come
+ * from the original source, and before text reaches a rendered `Text` or an
+ * accessibility label.
+ */
+export function escapeBidiControls(text: string): string {
+  return text.replace(BIDI_CONTROL_PATTERN, char =>
+    formatCodePointMarker(char.codePointAt(0) ?? 0)
+  );
 }

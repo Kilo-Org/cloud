@@ -8,12 +8,15 @@ import {
   APP_VERSION_PATTERN,
   KNOWN_PLATFORMS,
   MOBILE_CLIENT,
+  REQUEST_ID_HEADER,
+  REQUEST_ID_PATTERN,
   appPlatformForOs,
   compareAppVersions,
   isAppVersion,
   isAppVersionAtLeast,
   isKnownPlatform,
   isMobileClient,
+  isRequestId,
   isVersionBelow,
 } from './app-version';
 
@@ -108,5 +111,16 @@ describe('mobile app metadata contract', () => {
     expect(isAppVersion('1.0.13-beta')).toBe(false);
     expect(isAppVersion('')).toBe(false);
     expect(isAppVersion(null)).toBe(false);
+  });
+
+  it('owns the request id header name and validation shape', () => {
+    expect(REQUEST_ID_HEADER).toBe('x-kilo-request-id');
+    expect(isRequestId('2f1c0d3e-4a5b-6789:00.11_a')).toBe(true);
+    expect(REQUEST_ID_PATTERN.test('2f1c0d3e-4a5b-6789:00.11_a')).toBe(true);
+    expect(isRequestId('req 123')).toBe(false);
+    expect(isRequestId('req/123')).toBe(false);
+    expect(isRequestId('a'.repeat(65))).toBe(false);
+    expect(isRequestId('')).toBe(false);
+    expect(isRequestId(null)).toBe(false);
   });
 });

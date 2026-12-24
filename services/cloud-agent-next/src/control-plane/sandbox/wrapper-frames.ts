@@ -18,7 +18,6 @@ import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
 import { commandFailureDiagnostic } from '../../sandbox-control/command-failure-diagnostic.js';
 import {
   CONTROL_PLANE_PROTOCOL_VERSION,
-  controlPlaneWrapperFrameSchema,
   type ControlPlaneCommandFailure,
   type ControlPlaneRouteSpec,
   type ControlPlaneWrapperFrame,
@@ -78,7 +77,12 @@ import { createWorkspaceHistoryReader, readWorkspaceHistorySessions } from './wo
 import { getPgDb } from '../../db/pg.js';
 import { serveTransferGrant } from './transfer-grants.js';
 import { type ProviderHelloAdmission, type ProviderHelloDecision } from './provider-lifecycle.js';
-import { type PendingRequests } from './control-requests.js';
+import {
+  toDecodedWrapperMessage,
+  validateWrapperFrame,
+  type DecodedWrapperMessage,
+  type PendingRequests,
+} from './control-requests.js';
 import {
   failPendingWorkspaceRestore,
   failWorkspaceSnapshotStart,
@@ -139,21 +143,15 @@ export function handleSandboxDataFrame(
   db: FrameDatabase,
   owners: Pick<FrameOwners, 'io' | 'processes'>,
   ws: WebSocket,
-  message: string | ArrayBuffer
+  message: DecodedWrapperMessage | string | ArrayBuffer
 ): boolean {
-  let parsed: unknown;
-  try {
-    const text = typeof message === 'string' ? message : new TextDecoder().decode(message);
-    parsed = JSON.parse(text);
-  } catch {
-    return false;
-  }
-  if (!isRecord(parsed)) return false;
-  const type = parsed.type;
+  const decoded = toDecodedWrapperMessage(message);
+  if (!decoded.ok || !isRecord(decoded.value)) return false;
+  const type = decoded.value.type;
   if (type !== 'sandbox.process.output' && type !== 'sandbox.file.data') return false;
-  const frame = controlPlaneWrapperFrameSchema.safeParse(parsed);
-  if (!frame.success) return false;
-  const data = frame.data;
+  const validation = validateWrapperFrame(decoded);
+  if (!validation.ok) return false;
+  const data = validation.frame;
   if (data.type === 'sandbox.file.data') {
     owners.io.acceptData(data);
     return true;
@@ -177,7 +175,7 @@ export async function handleWrapperFrame(
   db: FrameDatabase,
   owners: FrameOwners,
   ws: WebSocket,
-  message: string | ArrayBuffer
+  message: DecodedWrapperMessage | string | ArrayBuffer
 ): Promise<ProviderHelloAdmission | void> {
   if (ws.readyState !== WebSocket.OPEN) return;
   const deadline = owners.wrapper.attachment(ws)?.helloDeadlineAt;
@@ -186,13 +184,9 @@ export async function handleWrapperFrame(
     await platform.reschedule();
     return;
   }
-  let parsedMessage: unknown;
-  try {
-    const text = typeof message === 'string' ? message : new TextDecoder().decode(message);
-    parsedMessage = JSON.parse(text);
-  } catch {
-    return;
-  }
+  const decoded = toDecodedWrapperMessage(message);
+  if (!decoded.ok) return;
+  const parsedMessage = decoded.value;
   if (isLegacyWrapperFrame(parsedMessage)) {
     ws.close(1008, 'Unsupported protocol');
     return;
@@ -206,9 +200,9 @@ export async function handleWrapperFrame(
     ws.close(1008, 'Unsupported protocol');
     return;
   }
-  const result = controlPlaneWrapperFrameSchema.safeParse(parsedMessage);
-  if (!result.success) return;
-  const frame = result.data;
+  const validation = validateWrapperFrame(decoded);
+  if (!validation.ok) return;
+  const frame = validation.frame;
   const attachment = owners.wrapper.attachment(ws);
 
   if (frame.type === 'hello') {

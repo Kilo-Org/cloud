@@ -15,10 +15,43 @@ jest.mock('@kilocode/worker-utils/scheduled-job-observability', () => ({
   emitScheduledJobEvent: jest.fn(),
 }));
 
+const mockR2Objects = new Map<string, string>();
+const mockR2Send = jest.fn(
+  async (command: {
+    constructor: { name: string };
+    input: {
+      Bucket: string;
+      Key?: string;
+      Body?: string;
+      Delete?: { Objects?: { Key?: string }[] };
+    };
+  }) => {
+    const name = command.constructor.name;
+    if (name === 'PutObjectCommand' && command.input.Key !== undefined) {
+      mockR2Objects.set(command.input.Key, command.input.Body ?? '');
+    }
+    if (name === 'DeleteObjectsCommand') {
+      for (const object of command.input.Delete?.Objects ?? []) {
+        if (object.Key !== undefined) mockR2Objects.delete(object.Key);
+      }
+    }
+    return {};
+  }
+);
+
+jest.mock('@kilocode/web-shared/lib/r2/create-client', () => {
+  const actual = jest.requireActual('@kilocode/web-shared/lib/r2/create-client');
+  return { ...actual, createR2Client: jest.fn(() => ({ send: mockR2Send })) };
+});
+
 import { ai_gateway_request_logging_opt_ins, api_request_log_2 } from '@kilocode/db/schema';
 import { getRequestLoggingOptIns } from '@kilocode/web-shared/lib/ai-gateway/request-logging-opt-ins';
 import { db, sql } from '@kilocode/web-shared/lib/drizzle';
 import { emitScheduledJobEvent } from '@kilocode/worker-utils/scheduled-job-observability';
+import {
+  apiRequestLogBlobKey,
+  uploadApiRequestLogBlob,
+} from '@kilocode/web-shared/lib/r2/api-request-log';
 import { GET, maxDuration } from './route';
 
 const mockEmitScheduledJobEvent = jest.mocked(emitScheduledJobEvent);
@@ -69,7 +102,7 @@ type FakeBatch = {
 };
 
 function mockBatches(
-  selectRows: (call: number) => { id: string }[],
+  selectRows: (call: number) => { id: string; created_at: string }[],
   rowCount: number
 ): { transaction: jest.SpyInstance; batches: FakeBatch[] } {
   const dialect = new PgDialect();
@@ -107,6 +140,7 @@ function mockBatches(
 describe('GET /api/cron/cleanup-api-request-log', () => {
   beforeEach(async () => {
     jest.clearAllMocks();
+    mockR2Objects.clear();
     await db.delete(api_request_log_2).where(sql`true`);
     await db.delete(ai_gateway_request_logging_opt_ins).where(sql`true`);
   });
@@ -211,6 +245,23 @@ describe('GET /api/cron/cleanup-api-request-log', () => {
     expect(remaining[0].id).toBe(recent.id);
   });
 
+  it('deletes stored blobs for expired rows and preserves recent blobs', async () => {
+    const expired = await insertApiRequestLogRecord(daysAgo(45));
+    const recent = await insertApiRequestLogRecord(daysAgo(29));
+    const expiredKey = apiRequestLogBlobKey(expired);
+    const recentKey = apiRequestLogBlobKey(recent);
+    const blob = { request: { model: 'test/model' }, response: null, error: null };
+    expect(await uploadApiRequestLogBlob(expiredKey, blob)).toBeNull();
+    expect(await uploadApiRequestLogBlob(recentKey, blob)).toBeNull();
+
+    const response = await GET(makeRequest({ authorization: 'Bearer cron-secret' }));
+
+    expect(response.status).toBe(200);
+    expect((await response.json()).deletedCount).toBe(1);
+    expect(mockR2Objects.has(expiredKey)).toBe(false);
+    expect(mockR2Objects.has(recentKey)).toBe(true);
+  });
+
   it('still enforces log retention when persisted opt-in state cannot be parsed', async () => {
     await insertApiRequestLogRecord(daysAgo(45));
     const recent = await insertApiRequestLogRecord(daysAgo(1));
@@ -282,7 +333,10 @@ describe('GET /api/cron/cleanup-api-request-log', () => {
   });
 
   it('stops at the per-run batch cap and reports remaining rows', async () => {
-    const ids = Array.from({ length: BATCH_SIZE + 1 }, () => ({ id: crypto.randomUUID() }));
+    const ids = Array.from({ length: BATCH_SIZE + 1 }, () => ({
+      id: crypto.randomUUID(),
+      created_at: daysAgo(45),
+    }));
     const { transaction, batches } = mockBatches(() => ids, BATCH_SIZE);
 
     try {
@@ -303,7 +357,10 @@ describe('GET /api/cron/cleanup-api-request-log', () => {
   });
 
   it('stops once the time budget is spent and reports remaining rows', async () => {
-    const ids = Array.from({ length: BATCH_SIZE + 1 }, () => ({ id: crypto.randomUUID() }));
+    const ids = Array.from({ length: BATCH_SIZE + 1 }, () => ({
+      id: crypto.randomUUID(),
+      created_at: daysAgo(45),
+    }));
     const { transaction } = mockBatches(() => ids, BATCH_SIZE);
     const startedAt = Date.now();
     const now = jest

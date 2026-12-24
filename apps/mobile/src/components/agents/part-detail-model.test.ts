@@ -184,6 +184,19 @@ const errorState: Extract<ToolPart['state'], { status: 'error' }> = {
 };
 
 describe('shouldCenterPartDetail', () => {
+  it.each(['read', 'write', 'edit', 'bash', 'unknown-tool'])(
+    'reads a %s part that arrived without an input as one with no arguments',
+    tool => {
+      const missing = JSON.parse('{"input":null}') as { input: Record<string, unknown> };
+      const withoutInput = makeToolPart({ tool, state: { ...completedState, ...missing } });
+      const withNoArguments = makeToolPart({ tool, state: { ...completedState, input: {} } });
+
+      expect(shouldCenterPartDetail(withoutInput, false)).toBe(
+        shouldCenterPartDetail(withNoArguments, false)
+      );
+    }
+  );
+
   it('never centers a reasoning part', () => {
     expect(shouldCenterPartDetail(makeReasoningPart(''), false)).toBe(false);
   });

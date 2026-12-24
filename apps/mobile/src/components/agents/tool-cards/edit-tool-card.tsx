@@ -5,16 +5,16 @@ import { type ToolPart } from '@kilocode/cloud-agent-sdk';
 import { useTranslation } from 'react-i18next';
 import { z } from 'zod';
 
-import { SelectableText } from '@/components/ui/selectable-text';
-
 import { FixedPartRow } from '../fixed-part-row';
 import { MonoScrollBlock } from '../mono-scroll-block';
 import { useOpenPartDetail } from '../open-part-detail-context';
 import { toolPartHasDetails } from '../tool-card-display';
+import { toolPartInput } from '../tool-part-input';
 import { toolStatusLabel } from '../tool-status-label';
 import { buildToolDiffModel } from '../tool-diff-model';
 import { ToolDiffPreview } from '../tool-diff-preview';
 import { useToolDisplay } from '../use-tool-display';
+import { ToolErrorText } from './tool-error-text';
 
 const optionalStringSchema = z.string().optional();
 
@@ -49,7 +49,7 @@ function EditFallbackBody({
  * pending/running status line live in `ToolPartDetailBody`.
  */
 export function EditToolCardBody({ part }: Readonly<{ part: ToolPart }>) {
-  const input = part.state.input;
+  const input = toolPartInput(part);
   const oldString = optionalStringSchema.safeParse(input.oldString).data ?? '';
   const newString = optionalStringSchema.safeParse(input.newString).data ?? '';
 
@@ -67,7 +67,7 @@ export function EditToolCardBody({ part }: Readonly<{ part: ToolPart }>) {
   return (
     <View className="gap-2">
       {body}
-      {error ? <SelectableText className="text-xs text-destructive">{error}</SelectableText> : null}
+      <ToolErrorText error={error} />
     </View>
   );
 }

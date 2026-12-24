@@ -2,7 +2,7 @@ import {
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
 } from '@kilocode/uts-contracts';
-import { and, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull, or, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import {
   ACCOUNT_USER_CODE_MAX_FAILURES,
@@ -29,6 +29,7 @@ import {
   browserSessions,
   previewSessions,
   refreshGrants,
+  revocations,
   runtimeDelegations,
   sandboxGrants,
   sessionIngestRuntimeParents,
@@ -666,6 +667,156 @@ export async function workSourceChain(db: UtsDb, grantId: string) {
           primaryEmail: row.parentPrimaryEmail,
         },
       ];
+}
+
+export type WorkSourceExchangeBinding = {
+  accountId: string;
+  orgId: string | null;
+  ssoConnectionId: string | null;
+  primaryEmail: string | null;
+};
+
+export type WorkSourceExchangeGrant = {
+  orgId: string | null;
+  principal: string;
+  ssoConnectionId: string | null;
+  ssoOrganizationId: string | null;
+};
+
+export type WorkSourceExchangeCandidate = {
+  source: WorkSourceExchangeGrant & { parentGrantId: string | null; root: string | null };
+  parent: WorkSourceExchangeGrant | null;
+  chain: WorkSourceExchangeBinding[];
+};
+
+type WorkSourceExchangeRule = {
+  purpose: string;
+  source: string;
+  subjectAudience: string;
+  principal: string;
+  targetScope: string;
+};
+
+/**
+ * The matching child and parent exchange rows and their authority bindings, read in one
+ * auto-commit query before any authority call, external callback or transaction. A missing,
+ * revoked or mismatched grant answers null so the exchange fails fast with `invalid_grant`.
+ */
+export async function workSourceExchangeCandidate(
+  db: UtsDb,
+  input: {
+    environment: string;
+    grantId: string;
+    actor: string;
+    target: string;
+    rule: WorkSourceExchangeRule;
+  }
+): Promise<WorkSourceExchangeCandidate | null> {
+  const { environment, grantId, actor, target, rule } = input;
+  const grant = workflowGrants;
+  const source = workSources;
+  const parentMatches = and(
+    eq(parentGrant.requestingWorkload, actor),
+    eq(parentGrant.status, 'active'),
+    eq(parentGrant.purpose, rule.purpose),
+    eq(parentWorkSource.kind, 'root'),
+    eq(parentWorkSource.environment, environment),
+    sql`${rule.targetScope} = any(${parentGrant.allowedScopes})`,
+    eq(parentAccounts.status, 'active'),
+    sql`(${parentAccounts.revokedBefore} is null or ${parentAccounts.revokedBefore} < ${parentGrant.createdAt})`,
+    sql`not exists (select 1 from ${revocations}
+      where ${revocations.kind} = 'subject' and ${revocations.subjectId} = ${parentGrant.accountId}
+        and ${revocations.revokedBefore} >= ${parentGrant.createdAt})`
+  );
+  const [row] = await db
+    .select({
+      accountId: grant.accountId,
+      orgId: grant.orgId,
+      principal: source.principal,
+      parentGrantId: source.parentGrantId,
+      root: parentWorkSource.target,
+      ...effectiveSsoBinding(grant),
+      primaryEmail: accounts.primaryEmail,
+      parentAccountId: parentGrant.accountId,
+      parentOrgId: parentGrant.orgId,
+      parentPrincipal: parentWorkSource.principal,
+      parentSsoConnectionId: sql<
+        string | null
+      >`COALESCE(${parentWorkSource.ssoConnectionId}, ${parentGrant.ssoConnectionId})`,
+      parentSsoOrganizationId: sql<
+        string | null
+      >`COALESCE(${parentWorkSource.ssoOrganizationId}, ${parentGrant.ssoOrganizationId})`,
+      parentPrimaryEmail: parentAccounts.primaryEmail,
+    })
+    .from(grant)
+    .innerJoin(source, eq(source.grantId, grant.id))
+    .innerJoin(accounts, eq(accounts.id, grant.accountId))
+    .leftJoin(parentGrant, eq(parentGrant.id, source.parentGrantId))
+    .leftJoin(parentWorkSource, eq(parentWorkSource.grantId, parentGrant.id))
+    .leftJoin(parentAccounts, eq(parentAccounts.id, parentGrant.accountId))
+    .where(
+      and(
+        eq(grant.id, grantId.toLowerCase()),
+        eq(grant.requestingWorkload, actor),
+        eq(grant.status, 'active'),
+        eq(source.environment, environment),
+        eq(grant.purpose, rule.purpose),
+        eq(source.kind, rule.source),
+        eq(source.audience, rule.subjectAudience),
+        eq(source.target, target),
+        eq(source.principal, rule.principal),
+        sql`${source.kind} <> 'root'`,
+        sql`(${grant.purpose} not in ('security-auto-analysis', 'code-review') or ${source.parentGrantId} is not null)`,
+        sql`${rule.targetScope} = any(${grant.allowedScopes})`,
+        eq(accounts.status, 'active'),
+        sql`(${accounts.revokedBefore} is null or ${accounts.revokedBefore} < ${grant.createdAt})`,
+        sql`not exists (select 1 from ${revocations}
+          where ${revocations.kind} = 'subject' and ${revocations.subjectId} = ${grant.accountId}
+            and ${revocations.revokedBefore} >= ${grant.createdAt})`,
+        or(isNull(source.parentGrantId), parentMatches)
+      )
+    );
+  if (row === undefined) return null;
+  const chain: WorkSourceExchangeBinding[] = [
+    {
+      accountId: row.accountId,
+      orgId: row.orgId,
+      ssoConnectionId: row.ssoConnectionId,
+      primaryEmail: row.primaryEmail,
+    },
+  ];
+  const sourceGrant: WorkSourceExchangeGrant = {
+    orgId: row.orgId,
+    principal: row.principal,
+    ssoConnectionId: row.ssoConnectionId,
+    ssoOrganizationId: row.ssoOrganizationId,
+  };
+  if (row.parentGrantId === null) {
+    return {
+      source: { ...sourceGrant, parentGrantId: null, root: null },
+      parent: null,
+      chain,
+    };
+  }
+  if (row.parentAccountId === null || row.parentPrincipal === null || row.root === null) {
+    return null;
+  }
+  chain.push({
+    accountId: row.parentAccountId,
+    orgId: row.parentOrgId,
+    ssoConnectionId: row.parentSsoConnectionId,
+    primaryEmail: row.parentPrimaryEmail,
+  });
+  return {
+    source: { ...sourceGrant, parentGrantId: row.parentGrantId, root: row.root },
+    parent: {
+      orgId: row.parentOrgId,
+      principal: row.parentPrincipal,
+      ssoConnectionId: row.parentSsoConnectionId,
+      ssoOrganizationId: row.parentSsoOrganizationId,
+    },
+    chain,
+  };
 }
 
 /** The primary address of an account, read before the transaction that settles its mailbox. */

@@ -59,6 +59,32 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe('classifier usage route', () => {
+  it('records OpenRouter without a region and Vercel with the pinned region', async () => {
+    const plain = await buildClassifierUsage(payload, identity, costUsd, createdAt);
+    expect(plain.core).toMatchObject({ provider: 'openrouter', inference_provider: null });
+    expect(plain.metadata.inference_region).toBeNull();
+
+    const regionalClassifiers = {
+      region: 'eu' as const,
+      models: { 'test/classifier': { model: 'test/classifier', only: ['vertex'] } },
+    };
+    const regional = await buildClassifierUsage(
+      { ...payload, regionalClassifiers },
+      identity,
+      costUsd,
+      createdAt,
+      'vertex'
+    );
+    expect(regional.core).toMatchObject({
+      provider: 'vercel',
+      inference_provider: 'vertex',
+      cost: 13,
+    });
+    expect(regional.metadata.inference_region).toBe('eu');
+  });
+});
+
 describe('classifier usage identity', () => {
   it('produces a stable UUID per call independently of delivery time', async () => {
     const first = await buildClassifierUsage(payload, identity, costUsd, createdAt);

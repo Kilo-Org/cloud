@@ -33,6 +33,7 @@ import {
   registerGlanceableSink,
   unregisterGlanceableSink,
 } from './sink-registry';
+import { getSurfaceExtras, setSurfaceExtras } from './surface-extras';
 import {
   _flushWaitingAskMirrorForTests,
   _resetWaitingAskForTests,
@@ -116,6 +117,14 @@ describe('cleanup', () => {
     } finally {
       unregisterGlanceableSink(sink);
     }
+  });
+
+  it('drops the session title the surfaces draw beside the snapshot', () => {
+    setSurfaceExtras({ newestSessionTitle: 'Private title', actionFeedback: 'approving' });
+
+    writeSignedOutSnapshotAndEnd();
+
+    expect(getSurfaceExtras()).toEqual({ newestSessionTitle: null, actionFeedback: null });
   });
 
   it('ends the recorded ask with the account it named', async () => {

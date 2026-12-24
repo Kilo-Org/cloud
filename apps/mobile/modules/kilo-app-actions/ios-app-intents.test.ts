@@ -252,6 +252,19 @@ describe('the Swift action URLs', () => {
       expect(intents, `${field} is not sent`).toContain(`"${field}"`);
     }
   });
+
+  it('refuses StartAgent before dispatch while App Lock is engaged', () => {
+    const body = swiftStruct('StartAgentIntent');
+    const lockCheck = body.indexOf('if KiloSessionCatalogStore.isLocked() {');
+    const refusal = body.indexOf('throw Self.reported(.refused(message: nil, retryable: true))');
+    const bridge = body.indexOf(
+      '.result(value: try await KiloAppActionBridge.shared.perform(payload: payload))'
+    );
+
+    expect(lockCheck).toBeGreaterThan(-1);
+    expect(refusal).toBeGreaterThan(lockCheck);
+    expect(bridge).toBeGreaterThan(refusal);
+  });
 });
 
 describe('the session entity catalog', () => {

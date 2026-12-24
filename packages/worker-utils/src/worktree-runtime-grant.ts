@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { referencedKiloSessionIdSchema as kiloSession } from '@kilocode/session-ingest-contracts';
+import { UTS_RUNTIME_DELEGATION_ACTOR } from '@kilocode/sts-contracts/service-names';
 import {
   grantSubjectSchema as subject,
   grantUuidSchema as uuid,
@@ -9,7 +10,7 @@ import {
 
 export const WORKTREE_CHAT_SCOPE = 'cloud-agent-next:worktrees.chat.create';
 export const WORKTREE_RUNTIME_SCOPE = 'cloud-agent-next:worktrees.runtime';
-export const WORKTREE_GRANT_ACTOR = 'cloud-agent-next';
+export const WORKTREE_GRANT_ACTOR = UTS_RUNTIME_DELEGATION_ACTOR;
 export const WORKTREE_GRANT_PATH = '/internal/worktree-runtime-grants';
 export const WORKTREE_GRANT_TOKEN_SECONDS = 120;
 export const WORKTREE_GRANT_MAX_SECONDS = 24 * 60 * 60;

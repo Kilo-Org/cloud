@@ -64,24 +64,21 @@ import {
   repositoryExcludedBaseBranchesInputSchema,
   storedExclusionFieldsForWrite,
 } from '@/lib/code-reviews/core/branch-exclusion-config';
+import {
+  customInstructionsField,
+  focusAreasField,
+  manuallyAddedRepositoriesField,
+  MAX_SELECTED_REPOSITORIES,
+  modelSlugField,
+} from '@/routers/code-review-input-bounds';
 
 const PlatformSchema = z.enum(PERSONAL_REVIEW_PLATFORMS).default('github');
-
-const ManuallyAddedRepositoryInputSchema = z.object({
-  id: z.number(),
-  name: z.string(),
-  full_name: z.string(),
-  private: z.boolean(),
-});
 
 // Personal integrations are GitHub/GitLab only, so override repo IDs are numeric.
 const RepositoryModelOverrideInputSchema = z.object({
   repositoryId: z.number(),
   repoFullName: z.string().max(511),
-  // Keep in sync with RepositoryModelOverrideSchema.model_slug (canonical storage),
-  // so an over-long slug is rejected at save time rather than failing the config's
-  // canonical parse on read.
-  modelSlug: z.string().max(512),
+  modelSlug: modelSlugField,
   thinkingEffort: agentVariantSchema.nullable().optional(),
 });
 
@@ -90,10 +87,6 @@ const RepositoryModelOverrideInputSchema = z.object({
 // via first-match, so duplicates would silently pick one. Mirrors the duplicate
 // rejection already applied to Bitbucket selectedRepositoryIds.
 const MAX_REPOSITORY_MODEL_OVERRIDES = 1000;
-
-// Bound the selected repository ids so a caller cannot grow the config JSONB
-// or fan out unbounded GitLab webhook-sync requests.
-const MAX_SELECTED_REPOSITORIES = 1000;
 
 function rejectDuplicateRepositoryModelOverrides(
   overrides: Array<{ repositoryId: number | string; repoFullName: string }>,
@@ -118,13 +111,13 @@ const SaveReviewConfigInputSchema = z
   .object({
     platform: PlatformSchema,
     reviewStyle: z.enum(REVIEW_STYLES),
-    focusAreas: z.array(z.string()),
-    customInstructions: z.string().optional(),
-    modelSlug: z.string(),
+    focusAreas: focusAreasField,
+    customInstructions: customInstructionsField.optional(),
+    modelSlug: modelSlugField,
     thinkingEffort: agentVariantSchema.nullable().optional(),
     repositorySelectionMode: z.enum(['all', 'selected']).optional(),
     selectedRepositoryIds: z.array(z.number().int()).max(MAX_SELECTED_REPOSITORIES).optional(),
-    manuallyAddedRepositories: z.array(ManuallyAddedRepositoryInputSchema).optional(),
+    manuallyAddedRepositories: manuallyAddedRepositoriesField.optional(),
     repositoryModelOverrides: z
       .array(RepositoryModelOverrideInputSchema)
       .max(MAX_REPOSITORY_MODEL_OVERRIDES)
@@ -163,9 +156,9 @@ const PatchReviewConfigInputSchema = z
   .object({
     platform: PlatformSchema,
     reviewStyle: z.enum(REVIEW_STYLES).optional(),
-    focusAreas: z.array(z.string()).optional(),
-    customInstructions: z.string().optional(),
-    modelSlug: z.string().optional(),
+    focusAreas: focusAreasField.optional(),
+    customInstructions: customInstructionsField.optional(),
+    modelSlug: modelSlugField.optional(),
     thinkingEffort: agentVariantSchema.nullable().optional(),
     repositorySelectionMode: z.enum(['all', 'selected']).optional(),
     selectedRepositoryIds: z.array(z.number().int()).max(MAX_SELECTED_REPOSITORIES).optional(),
@@ -176,7 +169,7 @@ const PatchReviewConfigInputSchema = z
         remove: z.array(z.number().int()).max(500),
       })
       .optional(),
-    manuallyAddedRepositories: z.array(ManuallyAddedRepositoryInputSchema).optional(),
+    manuallyAddedRepositories: manuallyAddedRepositoriesField.optional(),
     repositoryModelOverrides: z
       .array(RepositoryModelOverrideInputSchema)
       .max(MAX_REPOSITORY_MODEL_OVERRIDES)

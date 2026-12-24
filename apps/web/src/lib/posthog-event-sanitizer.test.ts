@@ -209,6 +209,77 @@ describe('sanitizePostHogEvent', () => {
     });
   });
 
+  it('drops raw identity canaries from event and person properties without mutating the input', () => {
+    const emailCanary = 'canary.identity.email@example.invalid';
+    const nameCanary = 'Canary Identity Name Marker';
+    const input = {
+      uuid: 'test-event',
+      event: '$identify',
+      properties: {
+        email: emailCanary,
+        $email: emailCanary,
+        name: nameCanary,
+        $name: nameCanary,
+        distinct_id: 'opaque-account-marker-4e8a1c',
+        plan: 'pro',
+        $set: {
+          email: emailCanary,
+          name: nameCanary,
+          plan: 'pro',
+          profile: { email: emailCanary, name: nameCanary, role: 'owner' },
+        },
+        $set_once: {
+          $email: emailCanary,
+          $name: nameCanary,
+          tier: 'free',
+          profile: { email: emailCanary, name: nameCanary, label: 'primary' },
+        },
+      },
+      $set: {
+        email: emailCanary,
+        $email: emailCanary,
+        name: nameCanary,
+        $name: nameCanary,
+        plan: 'pro',
+        nested: { email: emailCanary, name: nameCanary, keep: true },
+      },
+      $set_once: {
+        email: emailCanary,
+        name: nameCanary,
+        tier: 'free',
+        nested: [{ email: emailCanary, name: nameCanary, keep: true }],
+      },
+    };
+    const snapshot = JSON.parse(JSON.stringify(input)) as typeof input;
+
+    const sanitized = sanitizePostHogEvent(input);
+    const serialized = JSON.stringify(sanitized);
+
+    expect(serialized).not.toContain(emailCanary);
+    expect(serialized).not.toContain(nameCanary);
+    expect(sanitized.properties).toEqual({
+      distinct_id: 'opaque-account-marker-4e8a1c',
+      plan: 'pro',
+      $set: {
+        plan: 'pro',
+        profile: { role: 'owner' },
+      },
+      $set_once: {
+        tier: 'free',
+        profile: { label: 'primary' },
+      },
+    });
+    expect(sanitized.$set).toEqual({
+      plan: 'pro',
+      nested: { keep: true },
+    });
+    expect(sanitized.$set_once).toEqual({
+      tier: 'free',
+      nested: [{ keep: true }],
+    });
+    expect(input).toEqual(snapshot);
+  });
+
   it('preserves unrelated route events with the existing query sanitization', () => {
     const event = sanitizePostHogEvent({
       uuid: 'test-event',

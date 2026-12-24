@@ -21,7 +21,7 @@ import {
   AuditLog,
   BUNDLE_DELIVERED_KEY_CHECKPOINT,
   bundleDeliveredKeyValuesJson,
-  type BundleDeliveredKeyProjection,
+  projectBundleDeliveredSecrets,
   type DeliveryTail,
 } from '../audit/log';
 import { computeBundleEtagWithKey, importEtagKey } from '../bundle/etag';
@@ -102,10 +102,11 @@ type CachedOpened = {
   delivered: Readonly<Record<string, BundleSecret>>;
   auditSecrets: AuditSecret[];
   /**
-   * `bundleDeliveredKeyValuesJson(projectedKeysOf(auditSecrets))`, serialized once beside the
-   * opened bundle and reused by every delivery of it. The cache key (`iv`/`etag`/`policyHash`,
-   * cleared on every content-changing write) is its invalidation: a new row generation, ETag or
-   * policy hash opens a fresh copy. Event id, time, stale flag and run stay dynamic per delivery.
+   * `bundleDeliveredKeyValuesJson(projectBundleDeliveredSecrets(auditSecrets))`, serialized once
+   * beside the opened bundle and reused by every delivery of it. The cache key
+   * (`iv`/`etag`/`policyHash`, cleared on every content-changing write) is its invalidation: a
+   * new row generation, ETag or policy hash opens a fresh copy. Event id, time, stale flag and
+   * run stay dynamic per delivery.
    */
   deliveredKeyValuesJson: string;
 };
@@ -118,29 +119,6 @@ function auditSecretsOf(secrets: BundleSecrets): AuditSecret[] {
     source: secret.source,
     sharedTarget: secret.sharedTarget,
   }));
-}
-
-/**
- * The delivered-key projection for `auditSecrets`, mirroring `projectBundleDeliveredKeys` on the
- * event `bundleDeliveredEvent` builds from them: a direct shared fallback or a group entry is
- * not own-folder, a `sharedTarget` reference contributes its target as not own-folder, and
- * duplicate keys merge with own-folder winning.
- */
-function projectedKeysOf(auditSecrets: readonly AuditSecret[]): BundleDeliveredKeyProjection[] {
-  const merged = new Map<string, 0 | 1>();
-  const add = (key: string, ownFolder: 0 | 1): void => {
-    merged.set(key, merged.get(key) === 1 || ownFolder === 1 ? 1 : 0);
-  };
-  for (const secret of auditSecrets) {
-    add(
-      secret.name,
-      secret.sharedTarget === undefined && (secret.source === 'shared' || secret.source === 'group')
-        ? 0
-        : 1
-    );
-    if (secret.sharedTarget !== undefined) add(secret.sharedTarget, 0);
-  }
-  return [...merged].map(([key, ownFolder]) => ({ key, ownFolder }));
 }
 
 /** The caller-facing copy of `secrets`: values and versions only. */
@@ -454,7 +432,7 @@ export class BundleDO extends DurableObject<Env> {
       throw new Error('sts do capability refused');
     }
     const kv = this.ctx.storage.kv;
-    const tail = this.#audit.deliveryTailIndexed(kv, key, sinceMs, ownFolderOnly);
+    const tail = this.#audit.deliveryTailIndexed(key, sinceMs, ownFolderOnly);
     // Stamped on every delivery append and never pruned with the audit rows, so an
     // idle workload can prove its own silence across the whole 720 h proof window.
     let producerLastEventAt = kv.get<number>('producer_last_event_at') ?? null;
@@ -625,7 +603,7 @@ export class BundleDO extends DurableObject<Env> {
     }
 
     let auditSecrets: AuditSecret[];
-    let deliveredKeyValuesJson: string;
+    let deliveredKeyValuesJson: string | undefined;
     let missing: string[];
     let delivered: Readonly<Record<string, BundleSecret>>;
     if (served.kind === 'stored') {
@@ -643,7 +621,6 @@ export class BundleDO extends DurableObject<Env> {
       delivered = opened.delivered;
     } else {
       auditSecrets = auditSecretsOf(served.secrets);
-      deliveredKeyValuesJson = bundleDeliveredKeyValuesJson(projectedKeysOf(auditSecrets));
       missing = served.missing;
       delivered = deliveredOf(served.secrets);
     }
@@ -697,7 +674,6 @@ export class BundleDO extends DurableObject<Env> {
           missing,
           run: parsedRun,
         }),
-        kv,
         {
           precomputedKeyValuesJson: deliveredKeyValuesJson,
           onCommit: (_seq, now) => {
@@ -921,7 +897,6 @@ export class BundleDO extends DurableObject<Env> {
     if (this.#backfillPending) {
       try {
         const result = this.#audit.backfillDeliveredKeys(
-          this.ctx.storage.kv,
           DELIVERED_KEY_BACKFILL_ROWS,
           DELIVERED_KEY_BACKFILL_KEYS_PER_ALARM
         );
@@ -1352,7 +1327,9 @@ export class BundleDO extends DurableObject<Env> {
         missing: row.missing,
         delivered: deliveredOf(secrets),
         auditSecrets,
-        deliveredKeyValuesJson: bundleDeliveredKeyValuesJson(projectedKeysOf(auditSecrets)),
+        deliveredKeyValuesJson: bundleDeliveredKeyValuesJson(
+          projectBundleDeliveredSecrets(auditSecrets)
+        ),
       };
       // A write committed while the decrypt was in flight holds newer content: serve this
       // row's copy to this caller, but never let it replace the newer cache.
@@ -1417,7 +1394,7 @@ export class BundleDO extends DurableObject<Env> {
     if (existing !== undefined) return await existing;
     const pending = (async (): Promise<'recorded' | 'throttled' | 'failed'> => {
       let auditSecrets: AuditSecret[];
-      let deliveredKeyValuesJson: string;
+      let deliveredKeyValuesJson: string | undefined;
       let missing: string[];
       if (served.kind === 'stored') {
         const opened = await this.#open(row);
@@ -1427,7 +1404,6 @@ export class BundleDO extends DurableObject<Env> {
         missing = opened.missing;
       } else {
         auditSecrets = auditSecretsOf(served.secrets);
-        deliveredKeyValuesJson = bundleDeliveredKeyValuesJson(projectedKeysOf(auditSecrets));
         missing = served.missing;
       }
       if (Date.now() - this.#lastRevalidationAuditedAt(etag) < REVALIDATION_AUDIT_INTERVAL_MS) {
@@ -1446,7 +1422,6 @@ export class BundleDO extends DurableObject<Env> {
             missing,
             run,
           }),
-          kv,
           {
             precomputedKeyValuesJson: deliveredKeyValuesJson,
             onCommit: (_seq, commitNow) => {

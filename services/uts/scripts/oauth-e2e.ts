@@ -20,6 +20,7 @@ import { TokenResponseSchema, UTS_ENDPOINTS } from '@kilocode/uts-contracts';
 import pg from 'pg';
 import { z } from 'zod';
 import { maintainRows } from '../src/audit/outbox';
+import { DEV_ACCOUNT_ID } from '../src/dev-paths';
 import { IdentityStore } from '../src/db/client';
 import { identityStoreGrants } from '../src/grants/store';
 import { devOrgsDirectory, devSsoAuthority } from '../src/sso-authority/dev-resolver';
@@ -41,7 +42,7 @@ for (const url of [adminUrl, appUrl]) {
 }
 
 const issuer = UTS_ENDPOINTS.development.issuer;
-const ACCOUNT = 'dev:uts-local';
+const ACCOUNT = DEV_ACCOUNT_ID;
 const THIRD_PARTY = `https://client.example.com/${randomUUID()}`;
 const CALLBACK = 'http://127.0.0.1:4100/callback';
 const secrets: string[] = [];

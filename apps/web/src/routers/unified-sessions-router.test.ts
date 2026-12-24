@@ -126,6 +126,23 @@ describe('unifiedSessionsRouter organization scope', () => {
   });
 });
 
+describe('unifiedSessionsRouter input bounds', () => {
+  it('refuses unbounded search, offset and filter input', async () => {
+    const user = await insertTestUser();
+    const caller = unifiedSessionsRouter.createCaller({ user, headersList: new Headers() });
+    const oversized = [
+      { search_string: 'x'.repeat(257) },
+      { search_string: 'x', offset: 1_000_000 },
+      { search_string: 'x', gitUrl: Array.from({ length: 101 }, () => 'https://a.test/b') },
+      { search_string: 'x', gitUrl: 'x'.repeat(2049) },
+      { search_string: 'x', createdOnPlatform: Array.from({ length: 101 }, () => 'cli') },
+    ];
+    for (const input of oversized) {
+      await expect(caller.search(input)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    }
+  });
+});
+
 describe('unifiedSessionsRouter unfiltered SSO policy enforcement', () => {
   type Scope = 'personal' | 'nonSso' | 'direct' | 'parent' | 'child' | 'misconfigured';
   const scopes: Scope[] = ['personal', 'nonSso', 'direct', 'parent', 'child', 'misconfigured'];

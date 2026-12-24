@@ -17,7 +17,7 @@ import {
   enqueueSshClear,
   rejectHostKeyQuietlySync,
 } from './native-teardown';
-import { clearSshSessionOwner } from './owner';
+import { beginSshSessionOwnerClear, completeSshSessionOwnerClear } from './owner';
 import { clearSessions, sessionById } from './session-store';
 
 type ForwardInfo = SshPackage.ForwardInfo;
@@ -74,14 +74,13 @@ export function clearSshSessions(): Promise<void> {
   clearSshFileCaches();
   resetKeyAccess();
   clearCreatedKeyId();
-  const ownerTeardown = clearSshSessionOwner();
+  const ownerClearToken = beginSshSessionOwnerClear();
 
   return enqueueSshClear(async () => {
-    await Promise.all([
-      forwardsTeardown,
-      ownerTeardown,
-      disconnectTrackedAndRegistry(tracked, openingIds),
-    ]);
+    const verified = await disconnectTrackedAndRegistry(tracked, openingIds, forwardsTeardown);
+    if (verified) {
+      await completeSshSessionOwnerClear(ownerClearToken);
+    }
   });
 }
 
@@ -105,11 +104,13 @@ async function loadSshPackage(): Promise<typeof SshPackage | null> {
 
 async function disconnectTrackedAndRegistry(
   tracked: readonly TrackedSessionHandles[],
-  openingIds: readonly string[]
-): Promise<void> {
+  openingIds: readonly string[],
+  forwardsTeardown: Promise<void>
+): Promise<boolean> {
   const ssh = await loadSshPackage();
   if (ssh === null) {
-    return;
+    await forwardsTeardown;
+    return false;
   }
 
   for (const item of tracked) {
@@ -125,7 +126,6 @@ async function disconnectTrackedAndRegistry(
   }
 
   const seen = new Set<string>();
-  const disconnected = new Set<string>();
   const openingChain = openingIds.filter(nativeId => !seen.has(nativeId));
   for (const nativeId of openingChain) {
     seen.add(nativeId);
@@ -139,32 +139,32 @@ async function disconnectTrackedAndRegistry(
           uniqueChain.push(nativeId);
         }
       }
-      await disconnectSequentially(ssh, uniqueChain, disconnected);
+      await disconnectSequentially(ssh, uniqueChain);
     }),
-    disconnectSequentially(ssh, openingChain, disconnected),
+    disconnectSequentially(ssh, openingChain),
   ]);
 
-  await drainInFlightConnects();
+  let verified = await drainInFlightConnects();
+  await forwardsTeardown;
 
   // Sweep the native registry to disconnect any sessions or forwards that were
   // not tracked in JS (e.g. surviving a JS reload, unmatched hosts, or a
-  // signed-out launch against a kept-alive process).
+  // signed-out launch against a kept-alive process). Even when a prior step
+  // could not be verified, still attempt the best-effort sweep.
   let registryForwards: ForwardInfo[] = [];
   try {
     registryForwards = await ssh.listForwards();
   } catch {
-    // Best-effort: continue with session sweep.
+    verified = false;
   }
 
   let registrySessions: SessionInfo[] = [];
   try {
     registrySessions = await ssh.listSessions();
   } catch {
-    // Best-effort: tracked handles were already disconnected above.
+    verified = false;
   }
 
-  const remainingSessions = registrySessions.filter(
-    session => !disconnected.has(session.sessionId)
-  );
-  await disconnectNativeSessions(remainingSessions, registryForwards, ssh);
+  const disconnectedAll = await disconnectNativeSessions(registrySessions, registryForwards, ssh);
+  return verified && disconnectedAll;
 }

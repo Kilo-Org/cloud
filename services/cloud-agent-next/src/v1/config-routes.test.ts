@@ -2,7 +2,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Context } from 'hono';
 import { TRPCError } from '@trpc/server';
 import type * as ProfileModule from '@kilocode/cloud-agent-profile';
+import type {
+  AwsNetworkSecretStore,
+  EnvironmentOwner,
+  NetworkSecretWrites,
+} from '@kilocode/cloud-agent-profile';
 import type * as OperationLedgerModule from '@kilocode/db/operation-ledger';
+import type { AwsNetworkSecretRef } from '@kilocode/worker-utils/network-secrets';
 import type * as ConfigSupportModule from './config-support.js';
 import type * as IdempotencyModule from './idempotency.js';
 import type { HonoContext } from '../hono-context.js';
@@ -71,6 +77,49 @@ const {
 const { profileHandlers: rawProfileHandlers } = await import('./profiles.js');
 const { claimIdempotency: claimIdempotencyActual } =
   await vi.importActual<typeof IdempotencyModule>('./idempotency.js');
+const { networkSecretWrites: networkSecretWritesActual } = await vi.importActual<
+  typeof ProfileModule
+>('@kilocode/cloud-agent-profile');
+
+const AWS_INSTALLATION = '00000000-0000-4000-8000-000000000002';
+
+function installInMemoryAwsNetworkSecrets() {
+  const parameters = new Map<string, { value: string; version: number }>();
+  let nextParameter = 0;
+  const put = vi.fn(
+    async (
+      value: string,
+      previous: AwsNetworkSecretRef | undefined
+    ): Promise<AwsNetworkSecretRef> => {
+      const parameter =
+        previous?.parameter ??
+        `/kilo/${AWS_INSTALLATION}/secrets/00000000-0000-4000-8000-${String(
+          100 + ++nextParameter
+        ).padStart(12, '0')}`;
+      const version = (parameters.get(parameter)?.version ?? 0) + 1;
+      parameters.set(parameter, { value, version });
+      return { installation: AWS_INSTALLATION, parameter, version };
+    }
+  );
+  const remove = vi.fn(async (names: readonly string[]) => {
+    for (const name of names) parameters.delete(name);
+  });
+  const store: AwsNetworkSecretStore = { put, remove };
+  profile.networkSecretWrites.mockImplementation(
+    (_aws: AwsNetworkSecretStore, owner: EnvironmentOwner) =>
+      networkSecretWritesActual(store, owner)
+  );
+  return { store, parameters, put, remove };
+}
+
+function parameterForValue(
+  parameters: ReadonlyMap<string, { value: string; version: number }>,
+  value: string
+): string {
+  const parameter = [...parameters].find(([, stored]) => stored.value === value)?.[0];
+  if (parameter === undefined) throw new Error(`No stored parameter for ${value}`);
+  return parameter;
+}
 
 const personal = { principal: { userId: 'user-1', orgId: null } } as unknown as V1Auth;
 const organization = {
@@ -309,11 +358,7 @@ beforeEach(() => {
     complete: vi.fn().mockResolvedValue(undefined),
     fail: vi.fn().mockResolvedValue(undefined),
   });
-  profile.networkSecretWrites.mockReturnValue({
-    put: vi.fn(),
-    retire: vi.fn(),
-    settle: async (_db: unknown, write: () => Promise<unknown>) => write(),
-  });
+  installInMemoryAwsNetworkSecrets();
   profile.readEnvironmentReference.mockResolvedValue({
     environmentId: environmentResponse.id,
     owner: { type: 'user', id: 'user-1' },
@@ -1370,12 +1415,12 @@ describe('idempotent create takeover races', () => {
     repository: { platform: 'github' as const, repoFullName: 'o/r' },
   };
 
-  function raceContext(path: 'environments' | 'profiles', key = 'race-key') {
+  function raceContext(path: 'environments' | 'profiles', key = 'race-key', body?: unknown) {
     return context(
       `https://x.test/v1/${path}`,
       {},
       personal,
-      path === 'environments' ? createBody : { name: 'default' },
+      body ?? (path === 'environments' ? createBody : { name: 'default' }),
       {},
       { 'idempotency-key': key }
     );
@@ -1391,7 +1436,7 @@ describe('idempotent create takeover races', () => {
     return Object.assign(new Error('duplicate key'), { code: '23505' });
   }
 
-  function setupEnvironmentRace() {
+  function setupEnvironmentRace(options: { networkSecrets?: boolean } = {}) {
     const ledger = installRaceLedger();
     useActualIdempotency();
     const committed = new Map<string, typeof environmentReference>();
@@ -1409,18 +1454,34 @@ describe('idempotent create takeover races', () => {
       return { id };
     };
     profile.createEnvironment
-      .mockImplementationOnce(async (_tx: unknown, _enc: unknown, input: { id?: string }) => {
-        const id = input.id ?? '';
-        originalStarted.resolve(id);
-        await originalGate.promise;
-        return commitRow(id);
-      })
-      .mockImplementationOnce(async (_tx: unknown, _enc: unknown, input: { id?: string }) => {
-        const id = input.id ?? '';
-        takeoverStarted.resolve(id);
-        await takeoverGate.promise;
-        return commitRow(id);
-      });
+      .mockImplementationOnce(
+        async (
+          _tx: unknown,
+          _enc: unknown,
+          input: { id?: string },
+          writes: NetworkSecretWrites | undefined
+        ) => {
+          const id = input.id ?? '';
+          if (options.networkSecrets) await writes?.put('original-secret-value', undefined);
+          originalStarted.resolve(id);
+          await originalGate.promise;
+          return commitRow(id);
+        }
+      )
+      .mockImplementationOnce(
+        async (
+          _tx: unknown,
+          _enc: unknown,
+          input: { id?: string },
+          writes: NetworkSecretWrites | undefined
+        ) => {
+          const id = input.id ?? '';
+          if (options.networkSecrets) await writes?.put('takeover-secret-value', undefined);
+          takeoverStarted.resolve(id);
+          await takeoverGate.promise;
+          return commitRow(id);
+        }
+      );
     return { ledger, originalGate, takeoverGate, originalStarted, takeoverStarted };
   }
 
@@ -1542,6 +1603,124 @@ describe('idempotent create takeover races', () => {
     expect(await retry.json()).toEqual({ id: originalId });
   });
 
+  const awsEnvironmentBody = {
+    ...createBody,
+    sandboxAllocation: 'aws-ec2-8g',
+    networkSecrets: [
+      {
+        key: 'API_TOKEN',
+        value: 'network-secret-value',
+        allowedHosts: ['api.example.com'],
+        locations: ['header'],
+      },
+    ],
+  };
+
+  it('rolls back the takeover network secret parameter when the original commits first', async () => {
+    capabilities.mockResolvedValue({
+      enabled: true,
+      options: [
+        { allocation: { provider: { id: 'aws-ec2', account: 'byoc' }, instanceType: 'm7i.large' } },
+      ],
+    });
+    const aws = installInMemoryAwsNetworkSecrets();
+    const { ledger, originalGate, takeoverGate, originalStarted, takeoverStarted } =
+      setupEnvironmentRace({ networkSecrets: true });
+
+    const original = environmentHandlers['POST /v1/environments'](
+      raceContext('environments', 'race-key', awsEnvironmentBody)
+    );
+    const originalId = await originalStarted.promise;
+    const takeover = environmentHandlers['POST /v1/environments'](
+      raceContext('environments', 'race-key', awsEnvironmentBody)
+    );
+    const takeoverId = await takeoverStarted.promise;
+    expect(takeoverId).toBe(originalId);
+
+    const originalParameter = parameterForValue(aws.parameters, 'original-secret-value');
+    const takeoverParameter = parameterForValue(aws.parameters, 'takeover-secret-value');
+    expect(originalParameter).not.toBe(takeoverParameter);
+
+    originalGate.resolve(undefined);
+    const originalError = await failure(original);
+    expect(originalError.status).toBe(409);
+    expect(originalError.code).toBe('idempotency_in_progress');
+    expect(originalError.options.retryable).toBe(true);
+
+    takeoverGate.resolve(undefined);
+    const response = await takeover;
+    expect(response.status).toBe(201);
+    expect(response.headers.get('location')).toBe(`/v1/environments/${originalId}`);
+    expect(await response.json()).toEqual({ id: originalId });
+    expect(ledger.status()).toBe('completed');
+    expect(ledger.settlesForToken(ledger.takeoverToken())).toEqual(['completed']);
+    expect(aws.remove).toHaveBeenCalledTimes(1);
+    expect(aws.remove).toHaveBeenCalledWith([takeoverParameter]);
+    expect(aws.parameters.has(takeoverParameter)).toBe(false);
+    expect(aws.parameters.has(originalParameter)).toBe(true);
+
+    const retry = await environmentHandlers['POST /v1/environments'](
+      raceContext('environments', 'race-key', awsEnvironmentBody)
+    );
+    expect(retry.status).toBe(201);
+    expect(retry.headers.get('idempotent-replayed')).toBe('true');
+    expect(retry.headers.get('location')).toBe(`/v1/environments/${originalId}`);
+    expect(await retry.json()).toEqual({ id: originalId });
+  });
+
+  it('rolls back the stale original network secret parameter when the takeover commits first', async () => {
+    capabilities.mockResolvedValue({
+      enabled: true,
+      options: [
+        { allocation: { provider: { id: 'aws-ec2', account: 'byoc' }, instanceType: 'm7i.large' } },
+      ],
+    });
+    const aws = installInMemoryAwsNetworkSecrets();
+    const { ledger, originalGate, takeoverGate, originalStarted, takeoverStarted } =
+      setupEnvironmentRace({ networkSecrets: true });
+
+    const original = environmentHandlers['POST /v1/environments'](
+      raceContext('environments', 'race-key', awsEnvironmentBody)
+    );
+    const originalId = await originalStarted.promise;
+    const takeover = environmentHandlers['POST /v1/environments'](
+      raceContext('environments', 'race-key', awsEnvironmentBody)
+    );
+    const takeoverId = await takeoverStarted.promise;
+    expect(takeoverId).toBe(originalId);
+
+    const originalParameter = parameterForValue(aws.parameters, 'original-secret-value');
+    const takeoverParameter = parameterForValue(aws.parameters, 'takeover-secret-value');
+    expect(originalParameter).not.toBe(takeoverParameter);
+
+    takeoverGate.resolve(undefined);
+    const response = await takeover;
+    expect(response.status).toBe(201);
+    expect(response.headers.get('location')).toBe(`/v1/environments/${originalId}`);
+    expect(await response.json()).toEqual({ id: originalId });
+    expect(ledger.status()).toBe('completed');
+    expect(ledger.settlesForToken(ledger.takeoverToken())).toEqual(['completed']);
+
+    originalGate.resolve(undefined);
+    const originalError = await failure(original);
+    expect(originalError.status).toBe(409);
+    expect(originalError.code).toBe('idempotency_in_progress');
+    expect(originalError.options.retryable).toBe(true);
+    expect(ledger.status()).toBe('completed');
+    expect(aws.remove).toHaveBeenCalledTimes(1);
+    expect(aws.remove).toHaveBeenCalledWith([originalParameter]);
+    expect(aws.parameters.has(originalParameter)).toBe(false);
+    expect(aws.parameters.has(takeoverParameter)).toBe(true);
+
+    const retry = await environmentHandlers['POST /v1/environments'](
+      raceContext('environments', 'race-key', awsEnvironmentBody)
+    );
+    expect(retry.status).toBe(201);
+    expect(retry.headers.get('idempotent-replayed')).toBe('true');
+    expect(retry.headers.get('location')).toBe(`/v1/environments/${originalId}`);
+    expect(await retry.json()).toEqual({ id: originalId });
+  });
+
   it('keeps a genuine environment duplicate conflict and fails the claim', async () => {
     const complete = vi.fn().mockResolvedValue(undefined);
     const fail = vi.fn().mockResolvedValue(undefined);
@@ -1561,6 +1740,81 @@ describe('idempotent create takeover races', () => {
     );
     expect(error.status).toBe(409);
     expect(error.code).toBe('environment_exists');
+    expect(complete).not.toHaveBeenCalled();
+    expect(fail).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects post-unique-violation recovery when the resolved owner id differs', async () => {
+    const complete = vi.fn().mockResolvedValue(undefined);
+    const fail = vi.fn().mockResolvedValue(undefined);
+    claimIdempotency.mockResolvedValue({
+      kind: 'fresh',
+      resourceId: environmentReference.environmentId,
+      isNew: false,
+      complete,
+      fail,
+    });
+    profile.readEnvironmentReference.mockResolvedValueOnce(null).mockResolvedValueOnce({
+      ...environmentReference,
+      owner: { type: 'user', id: 'user-2' },
+    });
+    profile.createEnvironment.mockReset();
+    profile.createEnvironment.mockRejectedValue(uniqueKeyError());
+
+    const error = await failure(
+      environmentHandlers['POST /v1/environments'](raceContext('environments'))
+    );
+    expect(error.status).toBe(409);
+    expect(error.code).toBe('environment_exists');
+    expect(complete).not.toHaveBeenCalled();
+    expect(fail).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects post-unique-violation recovery when the resolved owner type differs', async () => {
+    const complete = vi.fn().mockResolvedValue(undefined);
+    const fail = vi.fn().mockResolvedValue(undefined);
+    claimIdempotency.mockResolvedValue({
+      kind: 'fresh',
+      resourceId: environmentReference.environmentId,
+      isNew: false,
+      complete,
+      fail,
+    });
+    profile.readEnvironmentReference.mockResolvedValueOnce(null).mockResolvedValueOnce({
+      ...environmentReference,
+      owner: { type: 'organization', id: 'user-1' },
+    });
+    profile.createEnvironment.mockReset();
+    profile.createEnvironment.mockRejectedValue(uniqueKeyError());
+
+    const error = await failure(
+      environmentHandlers['POST /v1/environments'](raceContext('environments'))
+    );
+    expect(error.status).toBe(409);
+    expect(error.code).toBe('environment_exists');
+    expect(complete).not.toHaveBeenCalled();
+    expect(fail).toHaveBeenCalledTimes(1);
+  });
+
+  it('propagates a database error from post-unique-violation recovery without completing the claim', async () => {
+    const complete = vi.fn().mockResolvedValue(undefined);
+    const fail = vi.fn().mockResolvedValue(undefined);
+    claimIdempotency.mockResolvedValue({
+      kind: 'fresh',
+      resourceId: environmentReference.environmentId,
+      isNew: false,
+      complete,
+      fail,
+    });
+    profile.readEnvironmentReference
+      .mockResolvedValueOnce(null)
+      .mockRejectedValueOnce(new Error('database unavailable'));
+    profile.createEnvironment.mockReset();
+    profile.createEnvironment.mockRejectedValue(uniqueKeyError());
+
+    await expect(
+      environmentHandlers['POST /v1/environments'](raceContext('environments'))
+    ).rejects.toThrow('database unavailable');
     expect(complete).not.toHaveBeenCalled();
     expect(fail).toHaveBeenCalledTimes(1);
   });
@@ -1657,6 +1911,90 @@ describe('idempotent create takeover races', () => {
     expect(retry.headers.get('idempotent-replayed')).toBe('true');
     expect(retry.headers.get('location')).toBe(`/v1/profiles/${originalId}`);
     expect(await retry.json()).toEqual({ id: originalId });
+  });
+
+  it('returns retryable in-progress for a stale profile attempt after takeover fills the owner cap', async () => {
+    const { ledger, originalGate, takeoverGate, originalStarted, takeoverStarted } =
+      setupProfileRace({ remainingSlots: 1 });
+
+    const original = profileHandlers['POST /v1/profiles'](raceContext('profiles'));
+    const originalId = await originalStarted.promise;
+    const takeover = profileHandlers['POST /v1/profiles'](raceContext('profiles'));
+    const takeoverId = await takeoverStarted.promise;
+    expect(takeoverId).toBe(originalId);
+
+    takeoverGate.resolve(undefined);
+    const response = await takeover;
+    expect(response.status).toBe(201);
+    expect(response.headers.get('location')).toBe(`/v1/profiles/${originalId}`);
+    expect(await response.json()).toEqual({ id: originalId });
+    expect(ledger.status()).toBe('completed');
+    expect(ledger.settlesForToken(ledger.takeoverToken())).toEqual(['completed']);
+
+    originalGate.resolve(undefined);
+    const originalError = await failure(original);
+    expect(originalError.status).toBe(409);
+    expect(originalError.code).toBe('idempotency_in_progress');
+    expect(originalError.options.retryable).toBe(true);
+    expect(ledger.status()).toBe('completed');
+
+    const retry = await profileHandlers['POST /v1/profiles'](raceContext('profiles'));
+    expect(retry.status).toBe(201);
+    expect(retry.headers.get('idempotent-replayed')).toBe('true');
+    expect(retry.headers.get('location')).toBe(`/v1/profiles/${originalId}`);
+    expect(await retry.json()).toEqual({ id: originalId });
+  });
+
+  it('propagates a database error from post-unique-violation profile recovery without completing the claim', async () => {
+    const complete = vi.fn().mockResolvedValue(undefined);
+    const fail = vi.fn().mockResolvedValue(undefined);
+    claimIdempotency.mockResolvedValue({
+      kind: 'fresh',
+      resourceId: profileResponse.id,
+      isNew: false,
+      complete,
+      fail,
+    });
+    profile.profileExistsForOwner
+      .mockResolvedValueOnce(false)
+      .mockRejectedValueOnce(new Error('database unavailable'));
+    profile.createProfileWithContent.mockReset();
+    profile.createProfileWithContent.mockRejectedValue(uniqueKeyError());
+
+    await expect(profileHandlers['POST /v1/profiles'](raceContext('profiles'))).rejects.toThrow(
+      'database unavailable'
+    );
+    expect(profile.profileExistsForOwner).toHaveBeenCalledTimes(2);
+    expect(profile.createProfileWithContent).toHaveBeenCalledTimes(1);
+    expect(complete).not.toHaveBeenCalled();
+    expect(fail).toHaveBeenCalledTimes(1);
+  });
+
+  it('propagates a database error from post-precondition-failed profile recovery without completing the claim', async () => {
+    const complete = vi.fn().mockResolvedValue(undefined);
+    const fail = vi.fn().mockResolvedValue(undefined);
+    claimIdempotency.mockResolvedValue({
+      kind: 'fresh',
+      resourceId: profileResponse.id,
+      isNew: false,
+      complete,
+      fail,
+    });
+    profile.profileExistsForOwner
+      .mockResolvedValueOnce(false)
+      .mockRejectedValueOnce(new Error('database unavailable'));
+    profile.createProfileWithContent.mockReset();
+    profile.createProfileWithContent.mockRejectedValue(
+      new TRPCError({ code: 'PRECONDITION_FAILED', message: 'Profile limit reached' })
+    );
+
+    await expect(profileHandlers['POST /v1/profiles'](raceContext('profiles'))).rejects.toThrow(
+      'database unavailable'
+    );
+    expect(profile.profileExistsForOwner).toHaveBeenCalledTimes(2);
+    expect(profile.createProfileWithContent).toHaveBeenCalledTimes(1);
+    expect(complete).not.toHaveBeenCalled();
+    expect(fail).toHaveBeenCalledTimes(1);
   });
 
   it('keeps a genuine profile duplicate conflict and fails the claim', async () => {

@@ -379,6 +379,47 @@ function compositePositionQueries(input: {
   };
 }
 
+/**
+ * A composite keyset page over the primary key's text columns, in key order. Used by
+ * tables whose key is a composite of text identifiers rather than a single `id` or a
+ * numeric journal position. The scope column is the single subject predicate; any key
+ * column not covered by that predicate is also selected so its cursor can round-trip
+ * without being emitted as a field.
+ */
+function compositeTextPageQuery(input: {
+  table: string;
+  columns: readonly string[];
+  keyColumns: readonly string[];
+  scope: keyof typeof SCOPE_COLUMNS;
+}): SourceQueryDefinition {
+  const columns = [...new Set(input.columns)].join(', ');
+  const key = input.keyColumns.join(', ');
+  const keyPlaceholders = input.keyColumns.map((_, index) => `$${index + 2}::text`).join(', ');
+  const limitPlaceholder = `$${input.keyColumns.length + 2}`;
+  return {
+    query: `SELECT ${columns}
+FROM ${input.table}
+WHERE ${SCOPE_COLUMNS[input.scope]} = $1
+  AND ($2::text IS NULL OR (${key}) > (${keyPlaceholders}))
+ORDER BY ${input.keyColumns.map(column => `${input.table}.${column}`).join(', ')}
+LIMIT ${limitPlaceholder}`,
+    scope: ownerScopePredicate(input.scope),
+    table: input.table,
+    columns: [...new Set(input.columns)],
+  };
+}
+
+function compositeTextQueries(input: {
+  table: string;
+  columns: readonly string[];
+  keyColumns: readonly string[];
+}): Record<ExportSubject['type'], SourceQueryDefinition> {
+  return {
+    user: compositeTextPageQuery({ ...input, scope: 'user' }),
+    organization: compositeTextPageQuery({ ...input, scope: 'organization' }),
+  };
+}
+
 /** No sync metadata in the projection, by request. See `messageQueries` below. */
 const projectQueries = subjectPageQueries({
   table: 'app_builder_projects',
@@ -418,6 +459,101 @@ const messageQueries = subjectPageQueries({
 const cliSessionQueries = compositePositionQueries({
   table: 'cli_sessions',
   columns: ['session_id', 'title', 'git_url', 'git_branch'],
+});
+
+/** A PostgreSQL text array as JSON text, or a plain string when already flattened. */
+function warehouseTextArray(value: unknown): string | null {
+  if (Array.isArray(value)) {
+    return JSON.stringify(value.map(item => (typeof item === 'string' ? item : String(item))));
+  }
+  return warehouseText(value);
+}
+
+function optionalTimestamp(value: unknown, field: string): string | null {
+  return value === null || value === undefined ? null : nullableTimestamp(value, field);
+}
+
+/**
+ * Every exported field of a v2 session, paired with its column reader. The two owner
+ * columns (`kilo_user_id`, `organization_id`) are omitted from the returned fields. The
+ * primary key `(session_id, kilo_user_id)` is the keyset cursor; `kilo_user_id` is read
+ * only to carry that cursor and is never emitted.
+ */
+const CLI_SESSIONS_V2_FIELDS: Record<string, (value: unknown) => string | number | boolean | null> =
+  {
+    session_id: warehouseText,
+    version: warehouseIntegerText,
+    title: warehouseText,
+    public_id: warehouseText,
+    parent_session_id: warehouseText,
+    profile_id: warehouseText,
+    cloud_agent_session_id: warehouseText,
+    cloud_agent_session_scope_id: warehouseText,
+    cloud_agent_worktree_id: warehouseText,
+    ingest_scope_revision: warehouseText,
+    created_on_platform: warehouseText,
+    git_url: warehouseText,
+    git_branch: warehouseText,
+    platform: warehouseText,
+    pr_url: warehouseText,
+    pr_number: warehouseIntegerText,
+    pr_head_ref: warehouseText,
+    pr_head_sha: warehouseText,
+    pr_link_verified_at: value => optionalTimestamp(value, 'pr_link_verified_at'),
+    status: warehouseText,
+    status_updated_at: value => optionalTimestamp(value, 'status_updated_at'),
+    status_transition_id: warehouseText,
+    last_activity_at: value => optionalTimestamp(value, 'last_activity_at'),
+    total_cost_microdollars: warehouseIntegerText,
+    live_summary: jsonValue,
+    briefing_excerpt: jsonValue,
+    briefing_excerpt_scope_changed_at: value =>
+      optionalTimestamp(value, 'briefing_excerpt_scope_changed_at'),
+    created_at: value => optionalTimestamp(value, 'created_at'),
+    updated_at: value => optionalTimestamp(value, 'updated_at'),
+  };
+
+const CLI_SESSIONS_V2_KEY_COLUMNS = ['session_id', 'kilo_user_id'] as const;
+
+const CLI_SESSIONS_V2_COLUMNS = [
+  ...Object.keys(CLI_SESSIONS_V2_FIELDS),
+  ...CLI_SESSIONS_V2_KEY_COLUMNS,
+];
+
+const cliSessionsV2Queries = compositeTextQueries({
+  table: 'cli_sessions_v2',
+  columns: CLI_SESSIONS_V2_COLUMNS,
+  keyColumns: CLI_SESSIONS_V2_KEY_COLUMNS,
+});
+
+/**
+ * Every exported field of a closed turn. The owner columns are omitted; the composite
+ * primary key `(kilo_user_id, session_id, turn_message_id)` is the keyset cursor.
+ */
+const SESSION_CLOSED_TURNS_FIELDS: Record<
+  string,
+  (value: unknown) => string | number | boolean | null
+> = {
+  session_id: warehouseText,
+  turn_message_id: warehouseText,
+  closed_at: value => optionalTimestamp(value, 'closed_at'),
+  reason: warehouseText,
+  requested_model: jsonValue,
+  auto: warehouseBoolean,
+  continuation_message_ids: warehouseTextArray,
+};
+
+const SESSION_CLOSED_TURNS_KEY_COLUMNS = ['kilo_user_id', 'session_id', 'turn_message_id'] as const;
+
+const SESSION_CLOSED_TURNS_COLUMNS = [
+  ...Object.keys(SESSION_CLOSED_TURNS_FIELDS),
+  ...SESSION_CLOSED_TURNS_KEY_COLUMNS,
+];
+
+const sessionClosedTurnsQueries = compositeTextQueries({
+  table: 'session_closed_turns',
+  columns: SESSION_CLOSED_TURNS_COLUMNS,
+  keyColumns: SESSION_CLOSED_TURNS_KEY_COLUMNS,
 });
 
 /**
@@ -1454,6 +1590,12 @@ const MESSAGE_PAGE_SIZE = 500;
 const API_REQUEST_LOG_PAGE_SIZE = 10;
 
 /**
+ * v2 session rows each carry a session-ingest transcript read, which can be large and is
+ * fetched one row at a time, so the page is kept small for the same reason request logs are.
+ */
+const CLI_SESSIONS_V2_PAGE_SIZE = 10;
+
+/**
  * `metadata` carries the whole result set of a search, not a single value. The widest
  * source measured here, and with little spread between its typical and worst rows. Raised
  * the least of the four, being the one whose rows are genuinely large rather than
@@ -1592,6 +1734,18 @@ type CliSessionRow = {
   git_branch: string | null;
   most_significant_position: string;
   least_significant_position: string;
+};
+
+type CliSessionV2Row = {
+  session_id: string;
+  kilo_user_id: string;
+  fields: { field: string; value: string | number | boolean | null }[];
+};
+type SessionClosedTurnRow = {
+  kilo_user_id: string;
+  session_id: string;
+  turn_message_id: string;
+  fields: { field: string; value: string | number | boolean | null }[];
 };
 type SystemPromptRow = {
   system_prompt_prefix_id: string;
@@ -1800,6 +1954,12 @@ function jsonValue(value: unknown): string | null {
   return JSON.stringify(value);
 }
 
+export type SessionTranscriptRequest = {
+  sessionId: string;
+  kiloUserId: string;
+  organizationId?: string;
+};
+
 /**
  * One database, deliberately. The export used to read the primary as well, for profile
  * columns the warehouse did not carry; those columns are no longer returned, so the
@@ -1810,10 +1970,16 @@ export type SourceAdapterQueries = {
   warehouseQuery: ReplicaQuery;
   /** Reads an API request log payload from R2, or null when the object is absent. */
   readApiRequestLogBlob?: (key: string) => Promise<string | null>;
+  /**
+   * Reads a v2 session transcript from session-ingest, or null when the session has no
+   * transcript or has been retired. Service and authentication failures reject so the
+   * source fails rather than silently dropping transcripts.
+   */
+  readSessionTranscript?: (input: SessionTranscriptRequest) => Promise<string | null>;
 };
 
 export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapter[] {
-  const { warehouseQuery, readApiRequestLogBlob } = queries;
+  const { warehouseQuery, readApiRequestLogBlob, readSessionTranscript } = queries;
 
   return [
     {
@@ -1944,6 +2110,99 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
           nextCursor: nextKeyCursor(rows, input.limit, row => [
             row.most_significant_position,
             row.least_significant_position,
+          ]),
+        };
+      },
+    },
+    {
+      name: 'cli_sessions_v2',
+      warehouseTable: 'cli_sessions_v2',
+      pageSize: CLI_SESSIONS_V2_PAGE_SIZE,
+      async readPage(input): Promise<SourcePage> {
+        const [afterSession, afterUser] = keyCursorValues(input.cursor, 2);
+        const rows: CliSessionV2Row[] = await warehouseQuery(
+          cliSessionsV2Queries[input.subject.type].query,
+          [subjectScopeValue(input.subject), afterSession, afterUser, input.limit]
+        ).then(result =>
+          result.map(row => ({
+            session_id: requiredString(row.session_id, 'session_id'),
+            kilo_user_id: requiredString(row.kilo_user_id, 'kilo_user_id'),
+            fields: Object.entries(CLI_SESSIONS_V2_FIELDS).map(([field, read]) => ({
+              field,
+              value: read(row[field]),
+            })),
+          }))
+        );
+        const records: ExportRecord[] = [];
+        for (const row of rows) {
+          // `session_id` is only unique per owner; include the owner so an organization export
+          // keeps distinct rows' fields and transcripts apart.
+          const id = `${row.session_id}.${row.kilo_user_id}`;
+          for (const field of row.fields) {
+            records.push({
+              source: 'cli_sessions_v2',
+              id,
+              field: field.field,
+              value: field.value,
+            });
+          }
+          const transcript = readSessionTranscript
+            ? await readSessionTranscript({
+                sessionId: row.session_id,
+                kiloUserId: row.kilo_user_id,
+                ...(input.subject.type === 'organization'
+                  ? { organizationId: input.subject.organizationId }
+                  : {}),
+              })
+            : null;
+          records.push({
+            source: 'cli_sessions_v2',
+            id,
+            field: 'transcript',
+            value: transcript ?? null,
+          });
+        }
+        return {
+          records,
+          nextCursor: nextKeyCursor(rows, input.limit, row => [row.session_id, row.kilo_user_id]),
+        };
+      },
+    },
+    {
+      name: 'session_closed_turns',
+      warehouseTable: 'session_closed_turns',
+      async readPage(input): Promise<SourcePage> {
+        const [afterUser, afterSession, afterTurn] = keyCursorValues(input.cursor, 3);
+        const rows: SessionClosedTurnRow[] = await warehouseQuery(
+          sessionClosedTurnsQueries[input.subject.type].query,
+          [subjectScopeValue(input.subject), afterUser, afterSession, afterTurn, input.limit]
+        ).then(result =>
+          result.map(row => ({
+            kilo_user_id: requiredString(row.kilo_user_id, 'kilo_user_id'),
+            session_id: requiredString(row.session_id, 'session_id'),
+            turn_message_id: requiredString(row.turn_message_id, 'turn_message_id'),
+            fields: Object.entries(SESSION_CLOSED_TURNS_FIELDS).map(([field, read]) => ({
+              field,
+              value: read(row[field]),
+            })),
+          }))
+        );
+        return {
+          records: rows.flatMap(row => {
+            // `(kilo_user_id, session_id, turn_message_id)` is the table primary key; two owners
+            // can share both ids, so include the owner to keep organization records distinct.
+            const id = `${row.kilo_user_id}.${row.session_id}.${row.turn_message_id}`;
+            return row.fields.map(field => ({
+              source: 'session_closed_turns',
+              id,
+              field: field.field,
+              value: field.value,
+            }));
+          }),
+          nextCursor: nextKeyCursor(rows, input.limit, row => [
+            row.kilo_user_id,
+            row.session_id,
+            row.turn_message_id,
           ]),
         };
       },
@@ -3039,6 +3298,10 @@ const warehouseSourceDefinitions = {
   messageOrgQuery: messageQueries.organization,
   cliSessionUserQuery: cliSessionQueries.user,
   cliSessionOrgQuery: cliSessionQueries.organization,
+  cliSessionsV2UserQuery: cliSessionsV2Queries.user,
+  cliSessionsV2OrgQuery: cliSessionsV2Queries.organization,
+  sessionClosedTurnsUserQuery: sessionClosedTurnsQueries.user,
+  sessionClosedTurnsOrgQuery: sessionClosedTurnsQueries.organization,
   cloudAgentCodeReviewUserQuery: cloudAgentCodeReviewQueries.user,
   cloudAgentCodeReviewOrgQuery: cloudAgentCodeReviewQueries.organization,
   cloudAgentFeedbackUserQuery: cloudAgentFeedbackQueries.user,

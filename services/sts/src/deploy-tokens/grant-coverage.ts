@@ -61,12 +61,10 @@ export function normalizeDeployGrantCoverage(
 }
 
 /**
- * The canonical text whose SHA-256 fingerprints a grant's compiled coverage. Mirrors the
- * deploy-grant portion of `dynamicKey` in `policy/load.ts` (which also carries the non-privilege
- * fields) and must stay byte-stable for stored fingerprints.
+ * The optional suffix both fingerprint paths append after the grant's base lists, shared so the
+ * coverage hash and the policy snapshot hash cannot drift apart. Must stay byte-stable.
  */
-export function deployGrantCoverageSource(grant: CloudflareDeployGrant): string {
-  const coverage = normalizeDeployGrantCoverage(grant);
+export function deployGrantCoverageTail(coverage: NormalizedDeployGrantCoverage): string {
   const tags =
     coverage.scriptTags === undefined ? '' : `:tags:${JSON.stringify(coverage.scriptTags)}`;
   const routesByScript =
@@ -82,7 +80,17 @@ export function deployGrantCoverageSource(grant: CloudflareDeployGrant): string 
       ? ''
       : `:zonesByScript:${JSON.stringify(coverage.zonesByScript)}`;
   const allScripts = coverage.allowAllScripts ? ':allScripts' : '';
+  return `${tags}${allScripts}${routesByScript}${groupsByScript}${zonesByScript}`;
+}
+
+/**
+ * The canonical text whose SHA-256 fingerprints a grant's compiled coverage. Mirrors the
+ * deploy-grant portion of `dynamicKey` in `policy/load.ts` (which also carries the non-privilege
+ * fields) and must stay byte-stable for stored fingerprints.
+ */
+export function deployGrantCoverageSource(grant: CloudflareDeployGrant): string {
+  const coverage = normalizeDeployGrantCoverage(grant);
   // JSON tuples, never a delimiter join: a group name may embed `+id:scope:name` text, and an
   // unescaped join would read it back as separate groups.
-  return `${JSON.stringify(coverage.permissionGroups)}:${JSON.stringify(coverage.zones)}:${JSON.stringify(coverage.intendedScripts)}:${JSON.stringify(coverage.intendedRoutes)}${tags}${allScripts}${routesByScript}${groupsByScript}${zonesByScript}`;
+  return `${JSON.stringify(coverage.permissionGroups)}:${JSON.stringify(coverage.zones)}:${JSON.stringify(coverage.intendedScripts)}:${JSON.stringify(coverage.intendedRoutes)}${deployGrantCoverageTail(coverage)}`;
 }

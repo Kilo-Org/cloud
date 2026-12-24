@@ -40,6 +40,10 @@ export const TOOL_SUMMARY_TRANSLATION_CACHE_CAP = 200;
 export const TOOL_SUMMARY_TRANSLATION_SCOPE_CLEAR_TIMEOUT_MS = 1000;
 
 const ITEM_KEY_PREFIX = 'tt:';
+/** Longest source summary text a stored entry may carry. */
+export const TOOL_SUMMARY_TRANSLATION_MAX_TEXT_LENGTH = 500;
+/** Longest translated summary a stored entry may carry. */
+export const TOOL_SUMMARY_TRANSLATION_MAX_TRANSLATION_LENGTH = 2000;
 
 export type CachedToolSummaryTranslation = {
   itemId: string;
@@ -57,8 +61,8 @@ const cachedToolSummaryTranslationSchema = z.object({
   itemId: z.string(),
   language: z.string(),
   modelId: z.string(),
-  text: z.string(),
-  translation: z.string(),
+  text: z.string().max(TOOL_SUMMARY_TRANSLATION_MAX_TEXT_LENGTH),
+  translation: z.string().max(TOOL_SUMMARY_TRANSLATION_MAX_TRANSLATION_LENGTH),
   storedAt: z.number(),
 });
 

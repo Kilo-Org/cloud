@@ -72,3 +72,41 @@ export function confirmAndOpenMarkdownLink(href: string, { label }: { label?: st
     { cancelable: true }
   );
 }
+
+let viewLinkConfirmOpen = false;
+
+/**
+ * Opens a link an MCP Apps view asked for. The request comes from the server's
+ * own page and carries no proof of a tap, so every request asks the person and
+ * a trusted host does not skip it. Only `https` opens, and a view that asks
+ * again while the question is up gets no second one.
+ */
+export function confirmAndOpenViewLink(href: string): void {
+  const host = /^https:\/\//i.test(href) ? formatLinkHost(href) : null;
+  if (host === null) {
+    toast.error(i18n.t('agentChat.markdownLink.invalidLink'));
+    return;
+  }
+  if (viewLinkConfirmOpen) {
+    return;
+  }
+  viewLinkConfirmOpen = true;
+  const settle = () => {
+    viewLinkConfirmOpen = false;
+  };
+  Alert.alert(
+    i18n.t('agentChat.markdownLink.hostConfirmTitle'),
+    i18n.t('agentChat.markdownLink.hostConfirmMessage', { host }),
+    [
+      { text: i18n.t('common.cancel'), style: 'cancel', onPress: settle },
+      {
+        text: i18n.t('agentChat.markdownLink.open'),
+        onPress: () => {
+          settle();
+          void openExternalUrl(href, { retryOnError: true });
+        },
+      },
+    ],
+    { cancelable: true, onDismiss: settle }
+  );
+}

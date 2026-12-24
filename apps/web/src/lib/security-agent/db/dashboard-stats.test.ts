@@ -265,4 +265,54 @@ describe('getDashboardStats', () => {
     expect(repoScoped.mttr.bySeverity.medium).toMatchObject({ count: 1 });
     expect(repoScoped.analysis.total).toBe(1);
   });
+
+  it('bounds MTTR to the recent fixed-at window and sample cap while keeping fixed status counts', async () => {
+    const user = await insertTestUser();
+    const now = Date.now();
+    const day = 24 * 60 * 60 * 1000;
+    const rows: NewSecurityFinding[] = [
+      finding(user.id, 'mttr-outside-window', {
+        severity: 'critical',
+        status: 'fixed',
+        fixed_at: new Date(now - 180 * day).toISOString(),
+        first_detected_at: new Date(now - 200 * day).toISOString(),
+      }),
+    ];
+
+    // The 1,001 recent high findings exceed the 1,000-row sample cap. The
+    // oldest one would skew the average if it were included.
+    for (let i = 0; i <= 1000; i++) {
+      const fixedAt = now - (i + 1) * 60 * 1000;
+      const daysToFix = i === 1000 ? 800 : 1;
+      rows.push(
+        finding(user.id, `mttr-sample-${i}`, {
+          severity: 'high',
+          status: 'fixed',
+          fixed_at: new Date(fixedAt).toISOString(),
+          first_detected_at: new Date(fixedAt - daysToFix * day).toISOString(),
+        })
+      );
+    }
+    await db.insert(security_findings).values(rows);
+
+    const result = await getDashboardStats({
+      owner: { userId: user.id },
+      slaEnabled: true,
+      slaConfig,
+    });
+
+    // Findings outside the rolling window and beyond the sample cap still
+    // appear in status.fixed, but they do not affect MTTR.
+    expect(result.status.fixed).toBe(1002);
+    expect(result.mttr.bySeverity.critical).toMatchObject({
+      count: 0,
+      avgDays: null,
+      medianDays: null,
+    });
+    expect(result.mttr.bySeverity.high).toMatchObject({
+      count: 1000,
+      avgDays: 1,
+      medianDays: 1,
+    });
+  });
 });

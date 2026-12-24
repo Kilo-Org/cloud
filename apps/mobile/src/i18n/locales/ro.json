@@ -3092,7 +3092,12 @@
       "discardReviewTitle": "Renunți la această revizuire?",
       "discardReviewMessage": "Comentariile tale se vor pierde.",
       "readOnlyReason": "Această sesiune nu are Cloud Agent, deci comentariile de revizuire sunt dezactivate.",
-      "noAgentModelReason": "Această sesiune nu are un agent și un model care să primească o revizuire."
+      "noAgentModelReason": "Această sesiune nu are un agent și un model care să primească o revizuire.",
+      "commentVerifying": "Se verifică acest comentariu față de cel mai recent diff…",
+      "commentUnapplied": "Acest comentariu nu mai corespunde celui mai recent diff. Elimină-l sau actualizează-l înainte de a-l trimite.",
+      "commentUnverified": "Nu s-a putut verifica acest comentariu față de cel mai recent diff.",
+      "commentsNotApplied": "Elimină sau actualizează comentariile care nu mai corespund celui mai recent diff înainte de a le trimite.",
+      "commentsUnverified": "Nu s-au putut verifica toate comentariile față de cel mai recent diff. Încearcă din nou înainte de a trimite."
     },
     "autoApprove": {
       "title": "Aprobare automată",
@@ -5448,6 +5453,7 @@
       "outputLimit": "Comanda a generat mai multe date decât poate păstra aplicația în memorie. Redirecționează ieșirea către un fișier sau restrânge comanda",
       "bindTaken": "Acea adresă este deja redirecționată de o altă redirecționare pe această gazdă.",
       "invalidPort": "Folosește un port de la 1 la 65535",
+      "invalidCharacters": "Acest câmp conține caractere care nu pot fi folosite.",
       "jumpCycle": "Acea gazdă trece deja prin aceasta."
     },
     "import": {

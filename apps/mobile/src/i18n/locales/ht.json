@@ -3032,7 +3032,12 @@
       "discardReviewTitle": "Abandone revizyon sa a?",
       "discardReviewMessage": "Kòmantè ou yo ap pèdi.",
       "readOnlyReason": "Sesyon sa a pa gen Cloud Agent, kidonk kòmantè revizyon yo dezaktive.",
-      "noAgentModelReason": "Sesyon sa a pa gen agent ak modèl pou resevwa yon revizyon."
+      "noAgentModelReason": "Sesyon sa a pa gen agent ak modèl pou resevwa yon revizyon.",
+      "commentVerifying": "N ap verifye kòmantè sa a ak dènye diff la…",
+      "commentUnapplied": "Kòmantè sa a pa koresponn ak dènye diff la ankò. Retire li oswa mete l ajou anvan ou voye l.",
+      "commentUnverified": "Nou pa t ka verifye kòmantè sa a ak dènye diff la.",
+      "commentsNotApplied": "Retire oswa mete ajou kòmantè ki pa koresponn ak dènye diff la anvan ou voye.",
+      "commentsUnverified": "Nou pa t ka verifye tout kòmantè yo ak dènye diff la. Eseye ankò anvan ou voye."
     },
     "autoApprove": {
       "title": "Apwobasyon otomatik",
@@ -5354,6 +5359,7 @@
       "outputLimit": "Kòmandman an pwodui plis rezilta pase sa aplikasyon an ka kenbe nan memwa. Redirije rezilta yo nan yon fichye oswa limite kòmandman an",
       "bindTaken": "Adrès sa a deja pase atravè yon lòt redireksyon sou menm ot sa a.",
       "invalidPort": "Itilize yon pò soti 1 rive 65535",
+      "invalidCharacters": "Jaden sa a gen karaktè ki pa ka itilize.",
       "jumpCycle": "Ot sa a deja pase atravè ot sa a."
     },
     "import": {

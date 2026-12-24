@@ -1,5 +1,6 @@
 import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { and, count, desc, eq, ilike, or, sql, type SQL } from 'drizzle-orm';
+import { captureException } from '@sentry/nextjs';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 
@@ -46,6 +47,7 @@ import {
   getCodingPlanPrice,
   isCodingPlanDisabledForNewSignups,
 } from '@/lib/coding-plans/pricing';
+import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   addAdminAuditMetadata,
@@ -571,6 +573,17 @@ function adminSubscriptionStatusFilter(
   return eq(coding_plan_subscriptions.status, status);
 }
 
+/** Reports an unexpected failure and answers without its text, which can name internal services. */
+function unexpectedCodingPlanError(error: unknown, operation: string): TRPCError {
+  captureException(sanitizeErrorForTelemetry(error), {
+    tags: { area: 'coding-plans', operation },
+  });
+  return new TRPCError({
+    code: 'INTERNAL_SERVER_ERROR',
+    message: 'We could not complete this Coding Plan request. Please try again.',
+  });
+}
+
 export const codingPlansRouter = createTRPCRouter({
   catalog: baseProcedure.query(async ({ ctx }) => {
     assertSignedOrganizationScope(ctx, undefined);
@@ -776,7 +789,7 @@ export const codingPlansRouter = createTRPCRouter({
         if (message.includes('already has a live subscription')) {
           throw new TRPCError({ code: 'CONFLICT', message });
         }
-        throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message });
+        throw unexpectedCodingPlanError(error, 'subscribe');
       }
     }),
 
@@ -794,7 +807,7 @@ export const codingPlansRouter = createTRPCRouter({
         if (message.includes('not currently accepting new signups')) {
           throw new TRPCError({ code: 'FORBIDDEN', message });
         }
-        throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message });
+        throw unexpectedCodingPlanError(error, 'request-availability-notification');
       }
     }),
 
@@ -809,7 +822,7 @@ export const codingPlansRouter = createTRPCRouter({
         if (message.includes('No active subscription')) {
           throw new TRPCError({ code: 'NOT_FOUND', message });
         }
-        throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message });
+        throw unexpectedCodingPlanError(error, 'cancel');
       }
     }),
 
@@ -907,7 +920,7 @@ export const codingPlansRouter = createTRPCRouter({
         if (message.includes('No live subscription')) {
           throw new TRPCError({ code: 'NOT_FOUND', message });
         }
-        throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message });
+        throw unexpectedCodingPlanError(error, 'admin-terminate');
       }
     }),
 
@@ -928,7 +941,7 @@ export const codingPlansRouter = createTRPCRouter({
         if (message.includes('No active subscription')) {
           throw new TRPCError({ code: 'NOT_FOUND', message });
         }
-        throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message });
+        throw unexpectedCodingPlanError(error, 'admin-cancel');
       }
     }),
 
@@ -959,7 +972,7 @@ export const codingPlansRouter = createTRPCRouter({
         if (message.includes('No active subscription')) {
           throw new TRPCError({ code: 'NOT_FOUND', message });
         }
-        throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message });
+        throw unexpectedCodingPlanError(error, 'admin-extend');
       }
     }),
 

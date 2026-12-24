@@ -375,6 +375,39 @@ export async function cancelPendingInstallation(owner: Owner, integrationId: str
   return { success: true };
 }
 
+const REPOSITORY_FULL_NAME_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+
+/**
+ * An installation token reads any public repository, so the repository must be
+ * one this integration lists. A cached snapshot can be stale, so a miss is
+ * decided by a fresh listing.
+ */
+async function assertIntegrationListsRepository(
+  integration: PlatformIntegration,
+  installationId: string,
+  repositoryFullName: string,
+  purpose: 'workflow' | 'agent'
+): Promise<void> {
+  const wanted = repositoryFullName.toLowerCase();
+  if (REPOSITORY_FULL_NAME_PATTERN.test(repositoryFullName)) {
+    if (integration.repositories?.some(repo => repo.full_name.toLowerCase() === wanted)) return;
+    const repositories = await readListingWithinBudget(() =>
+      fetchGitHubRepositories(
+        installationId,
+        integration.github_app_type || 'standard',
+        integration.id,
+        purpose
+      )
+    );
+    await updateRepositoriesForIntegration(integration.id, repositories);
+    if (repositories.some(repo => repo.full_name.toLowerCase() === wanted)) return;
+  }
+  throw new TRPCError({
+    code: 'NOT_FOUND',
+    message: 'This repository is not available to the connected GitHub installation',
+  });
+}
+
 /**
  * List branches for a repository accessible by an integration
  * Always fetches fresh from GitHub (no caching)
@@ -415,6 +448,7 @@ export async function listBranches(
 
   const appType = integration.github_app_type || 'standard';
   const installationId = integration.platform_installation_id;
+  await assertIntegrationListsRepository(integration, installationId, repositoryFullName, purpose);
   const branches = await readListingWithinBudget(() =>
     fetchGitHubBranches(installationId, repositoryFullName, appType, integration.id, purpose)
   );

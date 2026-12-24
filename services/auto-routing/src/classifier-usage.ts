@@ -62,7 +62,8 @@ export async function buildClassifierUsage(
   payload: MirrorPayload,
   identity: ClassifierUsageIdentity,
   costUsd: number,
-  createdAt: string
+  createdAt: string,
+  inferenceProvider?: string
 ): Promise<UsageRecordRequest> {
   const hash = await sha256Hex(
     JSON.stringify([
@@ -77,6 +78,7 @@ export async function buildClassifierUsage(
   const id = deterministicUuidV7(requestStartMilliseconds(identity.requestStart), hash);
   const cost = Math.round(costUsd * 1_000_000);
   const spendWatch = identity.bouncerSpendWatch;
+  const region = payload.regionalClassifiers?.region ?? null;
   const requestedModel = clean(identity.requestedModel.toLowerCase());
   return buildDefaultedLlmUsageRecord({
     id,
@@ -86,6 +88,8 @@ export async function buildClassifierUsage(
     organizationId: payload.organizationId ?? null,
     model: AUTO_ROUTING_CLASSIFIER_MODEL,
     requestedModel,
+    provider: region ? 'vercel' : 'openrouter',
+    inferenceProvider,
     metadata: {
       http_user_agent: cleanBoundedMetadata(payload.userAgent),
       api_kind: payload.input.apiKind,
@@ -95,6 +99,7 @@ export async function buildClassifierUsage(
       parent_session_id: clean(payload.parentSessionId ?? null),
       mode: cleanBoundedMetadata(payload.mode),
       auto_model: requestedModel,
+      inference_region: region,
     },
     bouncerUsageEvent: spendWatch
       ? {
@@ -131,12 +136,13 @@ export async function recordClassifierUsage(
   payload: MirrorPayload,
   identity: ClassifierUsageIdentity,
   costUsd: number | null | undefined,
-  createdAt: string
+  createdAt: string,
+  inferenceProvider?: string
 ): Promise<void> {
   if (costUsd == null) return;
   let usage: UsageRecordRequest;
   try {
-    usage = await buildClassifierUsage(payload, identity, costUsd, createdAt);
+    usage = await buildClassifierUsage(payload, identity, costUsd, createdAt, inferenceProvider);
   } catch (error) {
     if (!(error instanceof ZodError)) throw error;
     for (const issue of error.issues) {

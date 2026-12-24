@@ -545,6 +545,61 @@ describe('account boundary', () => {
     expect(reviewConfigCache?.selectedRepositoryIds).toEqual([9, 10]);
     expect(toastErrorMock).not.toHaveBeenCalled();
   });
+
+  it('does not send a queued delta save after the auth epoch advances', async () => {
+    const { deltaOptions } = getToggleRepo(PERSONAL_SCOPE, 'github');
+    const staleEpoch = currentAuthEpoch();
+    bumpAuthEpoch();
+
+    await expect(
+      deltaOptions.mutationFn?.({
+        add: [3],
+        remove: [],
+        optimisticSelection: [1, 2, 3],
+        authEpoch: staleEpoch,
+      })
+    ).rejects.toThrow();
+    expect(personalPatchMutateMock).not.toHaveBeenCalled();
+  });
+
+  it('does not send a queued delta save while sign-out is active', async () => {
+    const { deltaOptions } = getToggleRepo(PERSONAL_SCOPE, 'github');
+    setSignOutActive(true);
+
+    await expect(
+      deltaOptions.mutationFn?.({
+        add: [3],
+        remove: [],
+        optimisticSelection: [1, 2, 3],
+        authEpoch: currentAuthEpoch(),
+      })
+    ).rejects.toThrow();
+    expect(personalPatchMutateMock).not.toHaveBeenCalled();
+  });
+
+  it('does not write the GitLab warning when the epoch advances during the delta save', async () => {
+    const gate = Promise.withResolvers<unknown>();
+    orgPatchMutateMock.mockReturnValueOnce(gate.promise);
+    const { deltaOptions } = getToggleRepo('org_42', 'gitlab');
+    const epoch = currentAuthEpoch();
+
+    const pending = deltaOptions.mutationFn?.({
+      add: [3],
+      remove: [],
+      optimisticSelection: [3],
+      authEpoch: epoch,
+    });
+    expect(orgPatchMutateMock).toHaveBeenCalledTimes(1);
+
+    bumpAuthEpoch();
+    gate.resolve({ success: true, webhookSync: { errors: ['repo 3 webhook sync failed'] } });
+
+    await expect(pending).rejects.toThrow();
+    expect(setQueryDataMock).not.toHaveBeenCalledWith(
+      ['codeReviewerGitLabWebhookWarning', 'org_42', 'gitlab'],
+      true
+    );
+  });
 });
 
 describe('useSaveReviewConfigDelta mutationFn payload shape', () => {

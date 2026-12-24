@@ -23,7 +23,7 @@ import { WebMcpSettings } from './web-mcp-settings';
 import { WorkflowSettings } from './workflow-settings';
 
 const iconButtonClassName =
-  'flex size-8 items-center justify-center rounded-md border border-border bg-surface-overlay text-foreground-on-secondary transition hover:bg-surface-hover outline-none focus-visible:ring-2 focus-visible:ring-brand-primary-ring ring-offset-2 ring-offset-surface-background';
+  'flex size-11 items-center justify-center rounded-md bg-transparent text-foreground transition hover:bg-surface-hover active:bg-surface-selected outline-none focus-visible:ring-2 focus-visible:ring-brand-primary-ring ring-offset-2 ring-offset-surface-background motion-reduce:transition-none';
 
 const ANALYTICS_SAVE_ERROR_MESSAGE = "Couldn't save the setting. Try again.";
 const FIREFOX_USAGE_DATA_BLOCKED_HINT = 'Firefox is blocking usage data collection.';
@@ -295,13 +295,13 @@ export const SignedOutHeaderActions = (): JSX.Element => {
 };
 
 export const ShellHeader = ({ children }: { children?: ReactNode }): JSX.Element => (
-  <div className="border-b border-border bg-surface-background px-4 py-3">
-    <div className="flex min-w-0 items-center justify-between gap-3">
+  <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-border bg-surface-background px-4">
+    <div className="flex min-w-0 items-center gap-2">
       <KiloLogo className="size-8 shrink-0 text-brand-primary" />
-      <span className="sr-only">Kilo</span>
-      {children}
+      <span className="type-heading text-foreground">Kilo</span>
     </div>
-  </div>
+    {children}
+  </header>
 );
 
 export const Shell = ({ children }: { children: ReactNode }): JSX.Element => (

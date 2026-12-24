@@ -229,7 +229,8 @@ async function fetchGitLab(
   url: string,
   init?: RequestInit,
   budget?: GitLabListingBudget,
-  redirectCount = 0
+  redirectCount = 0,
+  sameOriginRedirectsOnly = false
 ): Promise<Response> {
   const response = await fetchGitLabOnce(
     url,
@@ -253,12 +254,30 @@ async function fetchGitLab(
   }
 
   const redirectUrl = new URL(location, url).toString();
+  if (sameOriginRedirectsOnly && new URL(redirectUrl).origin !== new URL(url).origin) {
+    throw new GitLabInstanceUrlError(
+      'The GitLab instance redirects to another host. Enter the final instance URL instead.'
+    );
+  }
   return fetchGitLab(
     redirectUrl,
     buildRedirectRequestInit(init, response.status, url, redirectUrl),
     budget,
-    redirectCount + 1
+    redirectCount + 1,
+    sameOriginRedirectsOnly
   );
+}
+
+/**
+ * Reads an instance URL that a caller without a stored connection supplied. The
+ * read stays on the named origin, so it cannot be steered to other hosts, and
+ * `signal` bounds every hop together.
+ */
+function fetchUntrustedGitLabInstance(
+  url: string,
+  init: RequestInit & { signal: AbortSignal }
+): Promise<Response> {
+  return fetchGitLab(url, init, undefined, 0, true);
 }
 
 /**
@@ -2610,14 +2629,17 @@ export async function validateGitLabInstance(
   }
 
   try {
-    const response = await fetchGitLab(buildGitLabUrl(normalizedUrl, '/api/v4/version'), {
-      method: 'GET',
-      headers: {
-        Accept: 'application/json',
-      },
-      redirect: 'manual',
-      signal: AbortSignal.timeout(10000),
-    });
+    const response = await fetchUntrustedGitLabInstance(
+      buildGitLabUrl(normalizedUrl, '/api/v4/version'),
+      {
+        method: 'GET',
+        headers: {
+          Accept: 'application/json',
+        },
+        redirect: 'manual',
+        signal: AbortSignal.timeout(10000),
+      }
+    );
 
     if (!response.ok) {
       if (response.status === 401 || response.status === 403) {
@@ -3042,7 +3064,8 @@ export async function getProjectAccessToken(
   accessToken: string,
   projectId: string | number,
   tokenId: number,
-  instanceUrl: string = DEFAULT_GITLAB_URL
+  instanceUrl: string = DEFAULT_GITLAB_URL,
+  signal?: AbortSignal
 ): Promise<GitLabProjectAccessToken | null> {
   const encodedProjectId =
     typeof projectId === 'string' ? encodeURIComponent(projectId) : projectId;
@@ -3053,6 +3076,7 @@ export async function getProjectAccessToken(
       headers: {
         Authorization: `Bearer ${accessToken}`,
       },
+      ...(signal === undefined ? {} : { signal }),
     }
   );
 
@@ -3426,6 +3450,21 @@ export type GitLabPATValidationResult = {
   warnings?: string[];
 };
 
+function patValidationFetchFailure(
+  error: unknown,
+  deadline: AbortSignal
+): GitLabPATValidationResult {
+  if (error instanceof GitLabInstanceUrlError) return { valid: false, error: error.message };
+  // The transport can report an elapsed deadline as an AbortError, so ask the signal.
+  if (deadline.aborted) {
+    return {
+      valid: false,
+      error: 'Connection timed out. Please verify the URL is accessible.',
+    };
+  }
+  throw error;
+}
+
 export async function validatePersonalAccessToken(
   token: string,
   instanceUrl: string = DEFAULT_GITLAB_URL
@@ -3444,23 +3483,20 @@ export async function validatePersonalAccessToken(
     };
   }
 
+  // One deadline covers both reads and every redirect hop.
+  const signal = AbortSignal.timeout(GITLAB_REQUEST_TIMEOUT_MS);
+
   // /api/v4/personal_access_tokens/self requires GitLab 14.0+
   let tokenInfoResponse: Response;
   try {
-    tokenInfoResponse = await fetchGitLab(tokenInfoUrl, {
+    tokenInfoResponse = await fetchUntrustedGitLabInstance(tokenInfoUrl, {
       headers: {
         Authorization: `Bearer ${token}`,
       },
+      signal,
     });
   } catch (error) {
-    if (error instanceof GitLabInstanceUrlError) {
-      return {
-        valid: false,
-        error: error.message,
-      };
-    }
-
-    throw error;
+    return patValidationFetchFailure(error, signal);
   }
 
   if (!tokenInfoResponse.ok) {
@@ -3551,20 +3587,14 @@ export async function validatePersonalAccessToken(
 
   let userResponse: Response;
   try {
-    userResponse = await fetchGitLab(userUrl, {
+    userResponse = await fetchUntrustedGitLabInstance(userUrl, {
       headers: {
         Authorization: `Bearer ${token}`,
       },
+      signal,
     });
   } catch (error) {
-    if (error instanceof GitLabInstanceUrlError) {
-      return {
-        valid: false,
-        error: error.message,
-      };
-    }
-
-    throw error;
+    return patValidationFetchFailure(error, signal);
   }
 
   if (!userResponse.ok) {

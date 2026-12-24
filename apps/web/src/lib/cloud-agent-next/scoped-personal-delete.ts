@@ -3,7 +3,15 @@ import { createHash } from 'node:crypto';
 import { TRPCClientError } from '@trpc/client';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
-import { createScopedCloudAgentClient, type ScopedBrowserContext } from './scoped-browser-client';
+import {
+  createScopedCloudAgentClient,
+  staleBrowserSession,
+  type ScopedBrowserContext,
+} from './scoped-browser-client';
+import {
+  assertCurrentBrowserAuthority,
+  resolveScopedBrowserSession,
+} from './scoped-browser-session';
 
 const HOSTED_WORKSPACE_SESSION_DELETE_SCOPE =
   'cloud-agent-next:hosted-workspace-sessions.delete-personal';
@@ -43,6 +51,20 @@ function unavailable(message: string) {
   return () => new TRPCError({ code: 'SERVICE_UNAVAILABLE', message });
 }
 
+/**
+ * Mints a destructive grant only while the primary authority still names this browser session: a
+ * sign-out or a reissued binding that landed after the auth boundary must block the deletion.
+ */
+async function createDeletionClient(
+  ctx: ScopedBrowserContext,
+  scope: typeof HOSTED_WORKSPACE_SESSION_DELETE_SCOPE | typeof SESSION_DELETE_SCOPE,
+  message: string
+) {
+  const errors = { stale: staleBrowserSession, unavailable: unavailable(message) };
+  await assertCurrentBrowserAuthority(resolveScopedBrowserSession(ctx, errors), errors);
+  return createScopedCloudAgentClient(ctx, { scope }, errors.unavailable);
+}
+
 function parseOutput<T>(schema: z.ZodType<T>, value: unknown, message: string): T {
   const parsed = schema.safeParse(value);
   if (!parsed.success) throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message });
@@ -69,10 +91,10 @@ export async function deleteScopedHostedWorkspaceSession(
   ctx: ScopedBrowserContext,
   input: { workspaceId: string; sessionId: string; kiloSessionId: string; operationKey: string }
 ) {
-  const client = await createScopedCloudAgentClient(
+  const client = await createDeletionClient(
     ctx,
-    { scope: HOSTED_WORKSPACE_SESSION_DELETE_SCOPE },
-    unavailable('Cloud Agent workspace session deletion is unavailable')
+    HOSTED_WORKSPACE_SESSION_DELETE_SCOPE,
+    'Cloud Agent workspace session deletion is unavailable'
   );
   const result = await client
     .mutation('deleteHostedWorkspaceSession', input)
@@ -89,10 +111,10 @@ export async function deleteScopedSession(
   ctx: ScopedBrowserContext,
   input: { sessionId: string; kiloSessionId: string }
 ) {
-  const client = await createScopedCloudAgentClient(
+  const client = await createDeletionClient(
     ctx,
-    { scope: SESSION_DELETE_SCOPE },
-    unavailable('Cloud Agent session deletion is unavailable')
+    SESSION_DELETE_SCOPE,
+    'Cloud Agent session deletion is unavailable'
   );
   const result = await client.mutation('deleteSession', input).catch(mapDeletionError);
   return parseOutput(

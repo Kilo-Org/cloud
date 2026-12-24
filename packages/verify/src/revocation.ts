@@ -3,7 +3,8 @@ import {
   FEED_HEAD_TYPE,
   FEED_INLINE_LIST_MAX_BYTES,
   FEED_MAX_FUTURE_MS,
-  FEED_SHARD_COUNT,
+  FeedHeadPayloadShape,
+  RevocationListWireShape,
   UTS_FEED_KID_PREFIX,
 } from '@kilocode/sts-contracts';
 import { base64url } from 'jose';
@@ -22,6 +23,12 @@ import {
 } from './flight';
 import { decodeJws, hasJwsExtension, verifySignature, type DecodedJws } from './jws';
 import { withTimeoutSignal } from './timeout';
+import type {
+  RevocationFeedHeadAnswer,
+  RevocationFeedSource,
+} from '@kilocode/sts-contracts/service-names';
+
+export type { RevocationFeedHeadAnswer, RevocationFeedSource };
 
 export {
   FEED_HEAD_TYPE,
@@ -66,34 +73,16 @@ export const FEED_MAX_RETRY_MS = 30_000;
 const FEED_WHOLE_LIST_FALLBACK_RESERVE_MS = 1_500;
 
 /**
- * The payload of a signed feed head (design 5.6): when a feed object signed it, as a JWT
- * NumericDate in seconds, and the base64url SHA-256 of the list bytes it covers. `shards`, when
- * the producer serves them, names the same list per shard; `list_hash` stays required, so a
- * head from a producer that signals no shards (or a rollback build) is read exactly as before.
+ * The payload of a signed feed head (design 5.6), derived from the canonical field shape shared
+ * with the producer. Loose so a reader tolerates keys a later producer adds.
  */
-export const FeedHeadPayloadSchema = z.looseObject({
-  iat: z.number().int().nonnegative(),
-  list_hash: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
-  rev: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
-  shards: z
-    .array(z.string().regex(/^[A-Za-z0-9_-]{43}$/))
-    .length(FEED_SHARD_COUNT)
-    .optional(),
-});
+export const FeedHeadPayloadSchema = z.looseObject(FeedHeadPayloadShape);
 
-/** The list as UTS serves it: UTF-8 JSON. Times are JWT NumericDates in seconds. */
-export const RevocationListWireSchema = z.looseObject({
-  /** Per subject: tokens issued at or before this time are revoked. */
-  revoked_before: z.record(z.string().min(1), z.number().int().nonnegative()),
-  /** Revoked grant and session ids, as carried in a token's `sid`. */
-  revoked_sids: z.array(z.string().min(1)),
-  /** Signing key ids removed in an emergency rotation. */
-  revoked_kids: z.array(z.string().min(1)),
-  /** Revoked PAT ids; an entry overrides every PAT cache layer. */
-  revoked_pat_ids: z.array(z.string().min(1)),
-  /** Blocked accounts, by subject. */
-  blocked_accounts: z.array(z.string().min(1)),
-});
+/**
+ * The list as UTS serves it: UTF-8 JSON, derived from the canonical field shape shared with the
+ * producer. Loose so a reader tolerates keys a later producer adds.
+ */
+export const RevocationListWireSchema = z.looseObject(RevocationListWireShape);
 export type RevocationListWire = z.infer<typeof RevocationListWireSchema>;
 
 /**
@@ -115,36 +104,6 @@ export type RevocationList = {
   revokedKids: ReadonlySet<string>;
   revokedPatIds: ReadonlySet<string>;
   blockedAccounts: ReadonlySet<string>;
-};
-
-/**
- * The UTS revocation feed (phase 3 implements the transport: a service binding on Workers, HTTPS
- * on Vercel and Fly). It returns raw bytes; the library verifies them. Any rejection is a failed
- * fetch.
- */
-export type RevocationFeedSource = {
-  /**
-   * The current head: a compact JWS, `typ` `FEED_HEAD_TYPE`, signed under a feed `kid`.
-   * `heldListHash`, when given, is the hash of the list already held verified: a source that
-   * already holds the changed list locally may answer `{ head, list }` with that list beside
-   * the head, and the library verifies it against the head's hash exactly as a fetched list.
-   * A source that cannot answers the head alone, as every earlier source does.
-   */
-  head(
-    signal: AbortSignal,
-    heldListHash?: string
-  ): Promise<string | { head: string; list?: Uint8Array<ArrayBuffer> }>;
-  /** The list bytes whose SHA-256 is `listHash` (cacheable by that hash). */
-  list(listHash: string, signal: AbortSignal): Promise<Uint8Array<ArrayBuffer>>;
-  /**
-   * The list bytes for every hash in `listHashes`, in the same order, from one batched read:
-   * a sharded refresh fetches all changed shard lists in one feed-object call. The library
-   * verifies every returned list against its hash exactly as a single `list` read.
-   */
-  lists(
-    listHashes: readonly string[],
-    signal: AbortSignal
-  ): Promise<readonly Uint8Array<ArrayBuffer>[]>;
 };
 
 /** Looks up a feed key of the UTS key set by `kid`; null when the set holds none under it. */

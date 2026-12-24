@@ -3,9 +3,13 @@ import { z } from 'zod';
 
 import { ABUSE_CLASSIFICATION, type KiloOrganizationId } from './schema-types';
 import {
+  LLM_USAGE_WRITE_PATH,
   RoutingUsageMetadataSchema,
+  USAGE_WRITE_SOURCE_HEADER,
+  USAGE_WRITE_SOURCES,
   UsageRecordRequestSchema,
   UsageRecordResponseSchema,
+  isUsageWriteSource,
   toUsageRecordWireBody,
 } from './index';
 
@@ -511,5 +515,26 @@ describe('UsageRecordResponseSchema', () => {
     const response = validResponse();
     response.result.createdAt = '2026-04-29 01:16:12.945+00';
     expect(UsageRecordResponseSchema.safeParse(response).success).toBe(true);
+  });
+});
+
+describe('usage-write wire contract', () => {
+  test('pins the primary LLM usage-write path', () => {
+    expect(LLM_USAGE_WRITE_PATH).toBe('/api/internal/usage/record');
+  });
+
+  test('pins the usage-write source header and values', () => {
+    expect(USAGE_WRITE_SOURCE_HEADER).toBe('x-usage-write-source');
+    expect(USAGE_WRITE_SOURCES).toEqual({ QUEUE: 'queue', REGION_HANDOFF: 'region_handoff' });
+  });
+
+  test('isUsageWriteSource accepts only the known wire values', () => {
+    expect(isUsageWriteSource('queue')).toBe(true);
+    expect(isUsageWriteSource('region_handoff')).toBe(true);
+    expect(isUsageWriteSource(null)).toBe(false);
+    expect(isUsageWriteSource(undefined)).toBe(false);
+    expect(isUsageWriteSource('')).toBe(false);
+    expect(isUsageWriteSource('unknown')).toBe(false);
+    expect(isUsageWriteSource('QUEUE')).toBe(false);
   });
 });

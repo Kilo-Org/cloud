@@ -3032,7 +3032,12 @@
       "discardReviewTitle": "Ungependa kutupa review hii?",
       "discardReviewMessage": "Maoni yako yatapotea.",
       "readOnlyReason": "Kipindi hiki hakina Cloud Agent, kwa hivyo maoni ya review yamezimwa.",
-      "noAgentModelReason": "Kipindi hiki hakina agent na modeli ya kupokea review."
+      "noAgentModelReason": "Kipindi hiki hakina agent na modeli ya kupokea review.",
+      "commentVerifying": "Inakagua maoni haya dhidi ya tofauti ya hivi karibuni…",
+      "commentUnapplied": "Maoni haya hayalingani tena na tofauti ya hivi karibuni. Ondoa au sasisha kabla ya kutuma.",
+      "commentUnverified": "Imeshindikana kukagua maoni haya dhidi ya tofauti ya hivi karibuni.",
+      "commentsNotApplied": "Ondoa au sasisha maoni ambayo hayalingani tena na tofauti ya hivi karibuni kabla ya kutuma.",
+      "commentsUnverified": "Imeshindikana kukagua maoni yote dhidi ya tofauti ya hivi karibuni. Jaribu tena kabla ya kutuma."
     },
     "autoApprove": {
       "title": "Kuidhinisha kiotomatiki",
@@ -5354,6 +5359,7 @@
       "outputLimit": "Amri imetoa matokeo mengi kuliko kumbukumbu ya programu inavyoweza kubeba. Elekeza matokeo kwenye faili au punguza wigo wa amri",
       "bindTaken": "Anwani hiyo tayari inapitishwa na kipitisho kingine kwenye mwenyeji huyu.",
       "invalidPort": "Tumia bandari kuanzia 1 hadi 65535",
+      "invalidCharacters": "Sehemu hii ina herufi ambazo haziwezi kutumika.",
       "jumpCycle": "Mwenyeji huyo tayari anaruka kupitia huyu."
     },
     "import": {

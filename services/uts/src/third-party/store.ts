@@ -934,7 +934,7 @@ function identityStoreThirdPartyWithRunner(
               ...(cursor === null || cursor === undefined
                 ? []
                 : [
-                    sql`(${consents.grantedAt} < ${cursor.grantedAt}::timestamptz OR (${consents.grantedAt} = ${cursor.grantedAt}::timestamptz AND ${consents.consentId} > ${cursor.consentId}::uuid))`,
+                    sql`(${consents.grantedAt} <= ${cursor.grantedAt}::timestamptz AND (${consents.grantedAt} < ${cursor.grantedAt}::timestamptz OR ${consents.consentId} > ${cursor.consentId}::uuid))`,
                   ])
             )
           )

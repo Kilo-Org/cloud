@@ -16,8 +16,11 @@ import {
 import { claudeBillingLinkTakesRequests } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/routing';
 import {
   findCustomLlm,
+  findPartnerCustomLlm,
   type CustomLlm,
+  type PartnerCustomLlm,
 } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
+import { partnerCustomLlmDefinition } from '@kilocode/web-shared/tests/helpers/custom-llm.helper';
 import {
   gatewaySettingsIneligibleCandidates,
   kiloRouteIneligibleCandidates,
@@ -63,6 +66,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog', (
     '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog'
   ),
   findCustomLlm: jest.fn(async () => null),
+  findPartnerCustomLlm: jest.fn(async () => null),
 }));
 jest.mock('./providers/openrouter/models-by-provider-index.server', () => ({
   ...jest.requireActual<object>('./providers/openrouter/models-by-provider-index.server'),
@@ -255,6 +259,7 @@ function mockProviderModels(rewrites: Record<string, string | null>, providerId 
 
 beforeEach(() => {
   jest.mocked(findCustomLlm).mockReset().mockResolvedValue(null);
+  jest.mocked(findPartnerCustomLlm).mockReset().mockResolvedValue(null);
   jest
     .mocked(getCachedVercelLanguageModelEndpointsForModel)
     .mockReset()
@@ -1008,6 +1013,50 @@ describe('gatewaySettingsIneligibleCandidates', () => {
         await expect(offIneligible([CLAUDE_US_ONLY, GPT_BEDROCK_EU_ONLY])).resolves.toEqual([
           GPT_BEDROCK_EU_ONLY,
         ]);
+      });
+    });
+
+    describe('a partner', () => {
+      function mockPartner(modelId: string, baseUrl = 'https://upstream.example.com/v1') {
+        const partner = {
+          public_id: modelId,
+          encrypted_api_key: null,
+          definition: partnerCustomLlmDefinition('acme', { base_url: baseUrl }),
+        } as PartnerCustomLlm;
+        jest
+          .mocked(findPartnerCustomLlm)
+          .mockImplementation(async id => (id === modelId ? partner : null));
+      }
+
+      it('keeps a model Vercel does not serve when its upstream is not OpenRouter', async () => {
+        mockPartner(OPENROUTER_ONLY);
+
+        await expect(offIneligible([OPENROUTER_ONLY])).resolves.toEqual([]);
+      });
+
+      it('does not keep the model when its upstream is on OpenRouter', async () => {
+        mockPartner(OPENROUTER_ONLY, 'https://eu.openrouter.ai/api/v1');
+
+        await expect(offIneligible([OPENROUTER_ONLY])).resolves.toEqual([OPENROUTER_ONLY]);
+      });
+
+      it('does not keep the model when a region is set', async () => {
+        mockPartner(OPENROUTER_ONLY);
+
+        await expect(ineligible([OPENROUTER_ONLY], { region: 'eu' })).resolves.toEqual([
+          OPENROUTER_ONLY,
+        ]);
+      });
+
+      it.each<[string, Partial<GatewaySettingsRouting>]>([
+        ['the API is not one it serves', { apiKind: 'messages' }],
+        ['the request ignores its provider', { requestProvider: { ignore: ['acme'] } }],
+      ])('does not keep the model when %s', async (_name, overrides) => {
+        mockPartner(OPENROUTER_ONLY);
+
+        await expect(
+          ineligible([OPENROUTER_ONLY], { region: null, ...overrides })
+        ).resolves.toEqual([OPENROUTER_ONLY]);
       });
     });
 

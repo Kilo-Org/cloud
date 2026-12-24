@@ -225,11 +225,15 @@ also drops `none` from an effort list. An effort list yields one variant per acc
   `public.require_data_consent`. Consent requires acceptance of the model's data terms. Use
   the OpenRouter provider slug in `inference_providers` when one exists; an unknown slug becomes
   a synthesized provider. Organization model and provider allow lists apply to public models.
+- **Provider slugs** in `inference_providers` and `inference_provider` must not name a BYOK-only
+  provider such as `synthetic` (`getDirectByokProviderListings`); the admin page rejects them.
 - **`country_deny_list`** (uppercase ISO alpha-2 codes) hides the model from and refuses it to
   requests from those countries.
 - **Partner:** `partner: { inference_provider }` plus `pricing`, without `public`,
   `organization_ids`, `group_ids`, or `country_deny_list`. The `public_id` is the existing
-  OpenRouter catalog id it serves, which the admin page requires. Kilo-paid requests try an
+  OpenRouter catalog id it serves, which the admin page requires. When some provider already
+  lists the model, the provider sync also lists it under `inference_provider`, so use the OpenRouter provider slug when one exists; an unknown
+  slug becomes a synthesized provider. Kilo-paid requests try an
   eligible partner first (`resolvePartnerRoute` in `providers/get-provider.ts` lists the skip
   reasons) and fall back to the regular route on an unsuccessful status, unless the client went
   away or the time budget is spent, so an upstream rejection shows up only as a fallback in the

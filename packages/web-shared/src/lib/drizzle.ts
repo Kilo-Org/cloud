@@ -349,7 +349,7 @@ const sharedPoolConfig: Partial<pg.PoolConfig> = {
   idleTimeoutMillis,
 };
 
-type PoolKind = 'primary' | 'replica' | 'tagged-writer' | 'checkout-lock';
+type PoolKind = 'primary' | 'replica' | 'tagged-writer' | 'checkout-lock' | 'seat-update-lock';
 
 // A total table over every pool kind, so adding a new kind fails to compile
 // until someone decides whether its death should end the instance.
@@ -358,6 +358,7 @@ const EXIT_ON_POOL_ERROR: Record<PoolKind, boolean> = {
   replica: false,
   'tagged-writer': false,
   'checkout-lock': false,
+  'seat-update-lock': false,
 };
 
 // Primary pool - writes go here; script runs (IS_SCRIPT) connect to POSTGRES_SCRIPT_URL
@@ -393,6 +394,16 @@ const checkoutLockPoolConfig = {
   application_name: `${appName}-checkout-lock`,
 };
 
+// Session-level advisory locks held across the Stripe calls of an organization seat update
+// would otherwise occupy primary-pool connections. Like the checkout lock pool, this auxiliary
+// pool keeps those connections off the primary pool, opens them only while a seat update runs,
+// and caps at two connections so seat updates stay within the same connection envelope.
+const seatUpdateLockPoolConfig = {
+  ...sharedPoolConfig,
+  max: 2,
+  application_name: `${appName}-seat-update-lock`,
+};
+
 /**
  * Whether an idle-client pool error should terminate the process. Pure and
  * exported so it can be unit-tested without a database, like `selectReplicaUrls`
@@ -418,6 +429,9 @@ const checkoutLockPoolConfig = {
  * write-only blip becomes a whole-instance outage.
  *
  * A dead *checkout-lock* pool does not either. Checkouts fail per request while the
+ * primary pool and the rest of the instance keep serving traffic.
+ *
+ * A dead *seat-update-lock* pool does not either. Seat updates fail per request while the
  * primary pool and the rest of the instance keep serving traffic.
  *
  * In test mode nothing exits: `pool.end()` during cleanup emits idle-client
@@ -455,6 +469,12 @@ const POOL_ERROR_LISTENERS: Record<PoolKind, (error: Error) => void> = {
       process.exit(-1);
     }
   },
+  'seat-update-lock': error => {
+    logPoolError('seat-update-lock', error);
+    if (shouldExitOnPoolError('seat-update-lock')) {
+      process.exit(-1);
+    }
+  },
 };
 
 /** The connections this module exports, built from the environment or read from STS. */
@@ -462,6 +482,7 @@ type Databases = {
   pool: pg.Pool;
   taggedWriterPool: pg.Pool;
   checkoutLockPool: pg.Pool;
+  seatUpdateLockPool: pg.Pool;
   db: DrizzleClient['db'];
   taggedWriterDb: DrizzleClient['db'];
   readDb: DrizzleClient['db'];
@@ -494,6 +515,12 @@ function environmentDatabases(postgresUrl: string): Databases {
     logger: queryLogger,
     onPoolError: POOL_ERROR_LISTENERS['checkout-lock'],
   });
+  const seatUpdateLock = createDrizzleClient({
+    connectionString: postgresUrl,
+    poolConfig: seatUpdateLockPoolConfig,
+    logger: queryLogger,
+    onPoolError: POOL_ERROR_LISTENERS['seat-update-lock'],
+  });
 
   const replicaUrls = getReplicaUrls(postgresUrl);
   const usesSeparateReplica = replicaUrls[0] !== postgresUrl;
@@ -508,7 +535,13 @@ function environmentDatabases(postgresUrl: string): Databases {
       )
     : [primary];
   const replicaPools = usesSeparateReplica ? replicas.map(replica => replica.pool) : [];
-  const pools = [primary.pool, taggedWriter.pool, checkoutLock.pool, ...replicaPools];
+  const pools = [
+    primary.pool,
+    taggedWriter.pool,
+    checkoutLock.pool,
+    seatUpdateLock.pool,
+    ...replicaPools,
+  ];
 
   // Attach pools to ensure idle connections close before suspension
   // Skip in test environment as it interferes with Jest's cleanup
@@ -521,6 +554,7 @@ function environmentDatabases(postgresUrl: string): Databases {
     pool: primary.pool,
     taggedWriterPool: taggedWriter.pool,
     checkoutLockPool: checkoutLock.pool,
+    seatUpdateLockPool: seatUpdateLock.pool,
     db: primary.db,
     taggedWriterDb: taggedWriter.db,
     readDb: createReadDb(replicas.map(replica => replica.db)),
@@ -778,8 +812,8 @@ function euReplicaGroup(
  * URL is never read. EU slots resolve together (`euReplicaGroup`).
  */
 function secretDatabases(): Databases {
-  // The primary, tagged-writer and checkout-lock pools share one URL selection; a failed
-  // one is forgotten.
+  // The primary, tagged-writer, checkout-lock and seat-update-lock pools share one URL
+  // selection; a failed one is forgotten.
   let primaryUrl: Promise<string> | null = null;
   const sharedPrimaryUrl = (): Promise<string> => {
     primaryUrl ??= primaryUrlOnFirstUse().then(
@@ -800,6 +834,9 @@ function secretDatabases(): Databases {
   const checkoutLock = lazyDatabase(checkoutLockPoolConfig, async () =>
     openPool('checkout-lock', await sharedPrimaryUrl(), checkoutLockPoolConfig)
   );
+  const seatUpdateLock = lazyDatabase(seatUpdateLockPoolConfig, async () =>
+    openPool('seat-update-lock', await sharedPrimaryUrl(), seatUpdateLockPoolConfig)
+  );
 
   const slots = readReplicaSlots();
   warnUnknownDisabledReplicas(slots.unknownDisabled);
@@ -819,12 +856,13 @@ function secretDatabases(): Databases {
     const index = euSlots.indexOf(slot);
     return lazyDatabase(replicaPoolConfig, () => euGroup.poolFor(index));
   });
-  const lazyDatabases = [primary, taggedWriter, checkoutLock, ...replicas];
+  const lazyDatabases = [primary, taggedWriter, checkoutLock, seatUpdateLock, ...replicas];
 
   return {
     pool: primary.pool,
     taggedWriterPool: taggedWriter.pool,
     checkoutLockPool: checkoutLock.pool,
+    seatUpdateLockPool: seatUpdateLock.pool,
     db: primary.db,
     taggedWriterDb: taggedWriter.db,
     readDb: createReadDb(replicas.map(replica => replica.db)),
@@ -860,6 +898,11 @@ export const taggedWriterDb = databases.taggedWriterDb;
  * lock across external Stripe calls cannot occupy the primary pool's connections.
  */
 export const checkoutLockPool = databases.checkoutLockPool;
+/**
+ * The session advisory lock for organization Stripe seat updates. Kept apart from `pool` so
+ * holding a lock across external Stripe calls cannot occupy the primary pool's connections.
+ */
+export const seatUpdateLockPool = databases.seatUpdateLockPool;
 export const usesSeparateReplica = databases.usesSeparateReplica;
 
 // Pool observability is handled centrally by /api/cron/db-pool-metrics,

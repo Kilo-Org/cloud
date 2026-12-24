@@ -27,6 +27,16 @@ export const ingestItems = sqliteTable(
     index('ingest_items_inline_message_id_idx')
       .on(table.id)
       .where(sql`${table.item_type} = 'message' AND ${table.item_data_r2_key} IS NULL`),
+    // Message history paging seeks messages in id order and checks the item_id prefix straight
+    // from the index, avoiding temp B-tree sorts and scans past intervening part rows.
+    index('ingest_items_item_type_id_item_id_idx').on(table.item_type, table.id, table.item_id),
+    // Recent-message reads scan messages in descending ingest order without walking past
+    // intervening part and metadata rows.
+    index('ingest_items_item_type_ingested_at_id_idx').on(
+      table.item_type,
+      table.ingested_at,
+      table.id
+    ),
   ]
 );
 

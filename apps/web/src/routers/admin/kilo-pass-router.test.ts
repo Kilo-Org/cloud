@@ -1,5 +1,6 @@
 import { describe, expect, it, beforeAll, beforeEach, afterEach, jest } from '@jest/globals';
 import type Stripe from 'stripe';
+import type * as Sentry from '@sentry/nextjs';
 
 import { db, cleanupDbForTest } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -43,6 +44,11 @@ jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
   };
   return { getStripeClient: async () => stripeMock, __stripeMock: stripeMock };
 });
+
+jest.mock('@sentry/nextjs', () => ({
+  ...jest.requireActual<typeof Sentry>('@sentry/nextjs'),
+  captureException: jest.fn(),
+}));
 
 type AnyMock = ReturnType<typeof jest.fn>;
 type StripeMock = {
@@ -572,7 +578,7 @@ describe('admin.kiloPass.cancelAndRefundKiloPassBulk', () => {
     // First user: succeeds. Second user: throws on stripe cancel. Third user: succeeds.
     stripeMock.subscriptions.cancel
       .mockResolvedValueOnce({})
-      .mockRejectedValueOnce(new Error('Stripe boom'))
+      .mockRejectedValueOnce(new Error('Stripe boom for bulk-seq-2@example.com'))
       .mockResolvedValueOnce({});
     stripeMock.invoices.list.mockResolvedValue({ data: [{ id: 'in_x' }] });
     stripeMock.invoicePayments.list.mockResolvedValue({
@@ -641,6 +647,12 @@ describe('admin.kiloPass.cancelAndRefundKiloPassBulk', () => {
     // refund, which is recorded as a failure with the error's code.
     const audits = await refundAuditRows();
     expect(audits.map(row => row.target_id).sort()).toEqual([u1.id, u3.id].sort());
+    const { captureException } = jest.requireMock<typeof Sentry>('@sentry/nextjs');
+    const [captured, hint] = jest.mocked(captureException).mock.calls.at(-1) ?? [];
+    const report = `${String(captured)} ${JSON.stringify(hint)}`;
+    expect(report).toContain('Stripe boom');
+    expect(report).not.toContain('bulk-seq-2@example.com');
+    expect(report).not.toContain(u2.id);
     const failures = await refundAuditRows('failure');
     expect(failures).toEqual([
       expect.objectContaining({

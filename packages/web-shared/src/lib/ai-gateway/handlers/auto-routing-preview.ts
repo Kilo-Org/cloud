@@ -251,12 +251,13 @@ export async function prepareAutoRoutingPreview(request: Request) {
       plan: account.plan,
       settings: account.settings,
     });
-    // The classifier itself uses Kilo's OpenRouter credential, regardless of the candidate.
+    // The classifier uses Kilo's OpenRouter credential, regardless of the candidate, except in an
+    // inference region, where the worker decides whether it can classify.
     const classifierRefusal = gatewaySettingsRejection(gatewaySettings, {
       provider: { type: 'openrouter', apiUrl: OPENROUTER_SYSTEM_ONE_URL },
       userByok: null,
     });
-    if (classifierRefusal) {
+    if (classifierRefusal && !gatewaySettings.dataRegion) {
       classifierRefusal.headers.set('cache-control', 'no-store');
       return { kind: 'error', response: classifierRefusal } as const;
     }
@@ -316,7 +317,7 @@ export async function prepareAutoRoutingPreview(request: Request) {
         evaluateClassifiers({
           policy: callerPolicy,
           privacy: classifierProvider,
-          openRouterDisabled: gatewaySettings.openRouterDisabled,
+          ...gatewaySettings,
         })
       ),
     ]);
@@ -366,6 +367,7 @@ export async function prepareAutoRoutingPreview(request: Request) {
       organizationId: organizationId ?? null,
       ...(classifierProvider && { classifierProvider }),
       ...(classifiers.allowed && { allowedClassifiers: classifiers.allowed }),
+      ...(classifiers.regional && { regionalClassifiers: classifiers.regional }),
       ...(bouncerSpendWatch && { bouncerSpendWatch }),
       ...(deniedModelIds.size && { routingPolicy: { deniedModelIds: [...deniedModelIds] } }),
       ...(promptTokensEstimate > 0 && { constraints: { promptTokensEstimate } }),
@@ -377,7 +379,7 @@ export async function prepareAutoRoutingPreview(request: Request) {
       if (!classifiers.conclusive) {
         return { kind: 'error', response: previewError(503, 'preview_unavailable') } as const;
       }
-      const response = classifierNotAllowedResponse();
+      const response = classifierNotAllowedResponse(gatewaySettings.dataRegion);
       response.headers.set('cache-control', 'no-store');
       return { kind: 'error', response } as const;
     }

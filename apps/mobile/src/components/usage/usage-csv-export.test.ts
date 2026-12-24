@@ -18,6 +18,7 @@ const fsState = vi.hoisted(() => ({
     delete: ReturnType<typeof vi.fn>;
   }[],
   failWrite: false,
+  failDelete: false,
 }));
 
 vi.mock('expo-file-system', () => {
@@ -33,7 +34,11 @@ vi.mock('expo-file-system', () => {
       }
       return Promise.resolve();
     });
-    delete = vi.fn(() => undefined);
+    delete = vi.fn(() => {
+      if (fsState.failDelete) {
+        throw new Error('delete failed');
+      }
+    });
 
     constructor(_directory: unknown, name: string) {
       this.uri = `file:///cache/${name}`;
@@ -62,7 +67,7 @@ vi.mock('@/lib/temp-file-registry', () => ({
   registerTempFile: tempState.registerTempFile,
 }));
 
-const ROWS: UsageTableRow[] = [
+const ROWS: [UsageTableRow, UsageTableRow] = [
   {
     datetime: '2026-12-18T12:00:00.000Z',
     dimensions: { model: '=SUM(A1)' },
@@ -89,9 +94,32 @@ const ROWS: UsageTableRow[] = [
 
 const labelForDimensionValue = (_dimension: string, value: string) => value;
 
+const exportCsv = (
+  overrides: Partial<Parameters<typeof exportUsageTableCsv>[0]> = {}
+): ReturnType<typeof exportUsageTableCsv> =>
+  exportUsageTableCsv({
+    rows: ROWS,
+    groupBy: ['model'],
+    granularity: 'day',
+    range: '7d',
+    filename: 'usage-test.csv',
+    labelForDimensionValue,
+    ...overrides,
+  });
+const buildCsv = (
+  overrides: Partial<Parameters<typeof buildUsageTableCsv>[0]> = {}
+): ReturnType<typeof buildUsageTableCsv> =>
+  buildUsageTableCsv({
+    rows: ROWS,
+    groupBy: [],
+    granularity: 'day',
+    labelForDimensionValue,
+    ...overrides,
+  });
 beforeEach(() => {
   fsState.files = [];
   fsState.failWrite = false;
+  fsState.failDelete = false;
   setSignOutActive(false);
   shareState.shareLocalFile.mockReset();
   shareState.shareLocalFile.mockResolvedValue(undefined);
@@ -101,7 +129,6 @@ beforeEach(() => {
 afterEach(() => {
   setSignOutActive(false);
 });
-
 describe('escapeCsvField', () => {
   it.each(['=1+1', '+cmd', '-2', '@SUM', '\tfoo', '\rfoo', ' =1+1', '  +cmd', '\n@SUM'])(
     'neutralizes the spreadsheet formula prefix in %j',
@@ -123,30 +150,55 @@ describe('escapeCsvField', () => {
 
 describe('buildUsageTableCsv', () => {
   it('emits headers, decimal USD cost, raw counts and formula-safe cells', () => {
-    const csv = buildUsageTableCsv({
-      rows: ROWS,
-      groupBy: ['model'],
-      granularity: 'day',
-      labelForDimensionValue,
-    });
+    const csv = buildCsv({ groupBy: ['model'] });
     const lines = csv.split('\n');
     expect(lines[0]).toBe('Date,Model,Cost (USD),Requests,Input Tokens,Output Tokens');
     expect(lines[1]).toBe("2026-12-18,'=SUM(A1),1.5,2,3,4");
     expect(lines[2]).toBe('2026-12-17,"a,""b""",0.00001,1,0,0');
   });
-
   it('keeps sub-cent costs as decimal USD without exponent notation', () => {
-    const subCent = ROWS[1];
-    if (subCent === undefined) {
-      throw new Error('fixture row missing');
-    }
-    const csv = buildUsageTableCsv({
-      rows: [subCent],
-      groupBy: [],
-      granularity: 'day',
-      labelForDimensionValue,
-    });
+    const csv = buildCsv({ rows: [ROWS[1]] });
     expect(csv.split('\n')[1]).toBe('2026-12-17,0.00001,1,0,0');
+  });
+
+  it.each([
+    ['hour', 'Hour', '2026-12-18T12:00:00.000Z'],
+    ['week', 'Week', '2026-12-18'],
+    ['month', 'Month', '2026-12'],
+  ] as const)('formats %s granularity', (granularity, header, stamp) => {
+    const csv = buildCsv({ rows: [ROWS[0]], granularity });
+    expect(csv).toBe(
+      `${header},Cost (USD),Requests,Input Tokens,Output Tokens\n${stamp},1.5,2,3,4`
+    );
+  });
+
+  it('skips labels for missing or empty dimensions', () => {
+    const label = vi.fn((_dimension: string, value: string) => value);
+    const rows: UsageTableRow[] = [
+      { ...ROWS[0], dimensions: { model: 'gpt-5' } },
+      { ...ROWS[0], dimensions: { model: '', user: 'alice' } },
+    ];
+    const csv = buildCsv({ rows, groupBy: ['model', 'user'], labelForDimensionValue: label });
+    expect(csv).toBe(
+      'Date,Model,User,Cost (USD),Requests,Input Tokens,Output Tokens\n2026-12-18,gpt-5,,1.5,2,3,4\n2026-12-18,,alice,1.5,2,3,4'
+    );
+    expect(label.mock.calls).toEqual([
+      ['model', 'gpt-5'],
+      ['user', 'alice'],
+    ]);
+  });
+
+  it('escapes custom header labels', () => {
+    const labels = {
+      datetime: () => 'Time,Stamp',
+      dimension: () => 'Mod"el',
+      cost: '=Cost',
+      requests: 'Req\nCount',
+      inputTokens: '+Input',
+      outputTokens: '@Output',
+    };
+    const csv = buildCsv({ rows: [], groupBy: ['model'], labels });
+    expect(csv).toBe('"Time,Stamp","Mod""el",\'=Cost,"Req\nCount",\'+Input,\'@Output');
   });
 });
 
@@ -171,14 +223,7 @@ describe('buildUsageCsvFilename', () => {
 
 describe('exportUsageTableCsv', () => {
   it('writes to a unique cache file, shares the CSV, registers it and keeps it on success', async () => {
-    await exportUsageTableCsv({
-      rows: ROWS,
-      groupBy: ['model'],
-      granularity: 'day',
-      range: '7d',
-      filename: 'usage-test.csv',
-      labelForDimensionValue,
-    });
+    await exportCsv();
     expect(fsState.files).toHaveLength(1);
     const uri = fsState.files[0]?.uri;
     expect(uri).toMatch(/^file:\/\/\/cache\/usage-test-[a-z0-9]+\.csv$/);
@@ -189,26 +234,10 @@ describe('exportUsageTableCsv', () => {
   });
 
   it('gives each export attempt a distinct file so a failure cannot remove an earlier share', async () => {
-    await exportUsageTableCsv({
-      rows: ROWS,
-      groupBy: ['model'],
-      granularity: 'day',
-      range: '7d',
-      filename: 'usage-test.csv',
-      labelForDimensionValue,
-    });
+    await exportCsv();
     const first = fsState.files[0];
     shareState.shareLocalFile.mockRejectedValueOnce(new Error('share failed'));
-    await expect(
-      exportUsageTableCsv({
-        rows: ROWS,
-        groupBy: ['model'],
-        granularity: 'day',
-        range: '7d',
-        filename: 'usage-test.csv',
-        labelForDimensionValue,
-      })
-    ).rejects.toThrow('share failed');
+    await expect(exportCsv()).rejects.toThrow('share failed');
     const second = fsState.files[1];
     expect(second?.uri).not.toBe(first?.uri);
     expect(first?.delete).not.toHaveBeenCalled();
@@ -217,48 +246,58 @@ describe('exportUsageTableCsv', () => {
 
   it('deletes the file and rethrows when sharing fails', async () => {
     shareState.shareLocalFile.mockRejectedValueOnce(new Error('share failed'));
-    await expect(
-      exportUsageTableCsv({
-        rows: ROWS,
-        groupBy: [],
-        granularity: 'day',
-        range: '7d',
-        filename: 'usage-fail.csv',
-        labelForDimensionValue,
-      })
-    ).rejects.toThrow('share failed');
+    await expect(exportCsv({ groupBy: [], filename: 'usage-fail.csv' })).rejects.toThrow(
+      'share failed'
+    );
     expect(fsState.files[0]?.delete).toHaveBeenCalledTimes(1);
     expect(tempState.registerTempFile).not.toHaveBeenCalled();
   });
 
   it('deletes the file and rethrows when writing fails', async () => {
     fsState.failWrite = true;
-    await expect(
-      exportUsageTableCsv({
-        rows: ROWS,
-        groupBy: [],
-        granularity: 'day',
-        range: '7d',
-        filename: 'usage-write-fail.csv',
-        labelForDimensionValue,
-      })
-    ).rejects.toThrow('write failed');
+    await expect(exportCsv({ groupBy: [], filename: 'usage-write-fail.csv' })).rejects.toThrow(
+      'write failed'
+    );
     expect(fsState.files[0]?.delete).toHaveBeenCalledTimes(1);
     expect(shareState.shareLocalFile).not.toHaveBeenCalled();
   });
 
+  it('suppresses a delete failure and rethrows the write error when cleaning up', async () => {
+    fsState.failWrite = true;
+    fsState.failDelete = true;
+    await expect(
+      exportCsv({ groupBy: [], filename: 'usage-write-delete-fail.csv' })
+    ).rejects.toThrow('write failed');
+    expect(fsState.files[0]?.delete).toHaveBeenCalledTimes(1);
+    expect(shareState.shareLocalFile).not.toHaveBeenCalled();
+    expect(tempState.registerTempFile).not.toHaveBeenCalled();
+  });
+
+  it('suppresses a delete failure and rethrows the share error when cleaning up', async () => {
+    shareState.shareLocalFile.mockRejectedValueOnce(new Error('share failed'));
+    fsState.failDelete = true;
+    await expect(
+      exportCsv({ groupBy: [], filename: 'usage-share-delete-fail.csv' })
+    ).rejects.toThrow('share failed');
+    expect(fsState.files[0]?.delete).toHaveBeenCalledTimes(1);
+    expect(tempState.registerTempFile).not.toHaveBeenCalled();
+  });
+
+  it('suppresses a delete failure and resolves cancelled when sharing is cancelled', async () => {
+    shareState.shareLocalFile.mockResolvedValueOnce('cancelled');
+    fsState.failDelete = true;
+    await expect(
+      exportCsv({ groupBy: [], filename: 'usage-cancel-delete-fail.csv' })
+    ).resolves.toBe('cancelled');
+    expect(fsState.files[0]?.delete).toHaveBeenCalledTimes(1);
+    expect(tempState.registerTempFile).not.toHaveBeenCalled();
+  });
+
   it('deletes the file and does not register it when sharing is cancelled by an account change', async () => {
     shareState.shareLocalFile.mockResolvedValueOnce('cancelled');
-    await expect(
-      exportUsageTableCsv({
-        rows: ROWS,
-        groupBy: [],
-        granularity: 'day',
-        range: '7d',
-        filename: 'usage-cancel.csv',
-        labelForDimensionValue,
-      })
-    ).resolves.toBe('cancelled');
+    await expect(exportCsv({ groupBy: [], filename: 'usage-cancel.csv' })).resolves.toBe(
+      'cancelled'
+    );
     expect(fsState.files[0]?.delete).toHaveBeenCalledTimes(1);
     expect(tempState.registerTempFile).not.toHaveBeenCalled();
   });
@@ -268,32 +307,16 @@ describe('exportUsageTableCsv', () => {
       setSignOutActive(true);
       return Promise.resolve(undefined);
     });
-    await expect(
-      exportUsageTableCsv({
-        rows: ROWS,
-        groupBy: [],
-        granularity: 'day',
-        range: '7d',
-        filename: 'usage-open.csv',
-        labelForDimensionValue,
-      })
-    ).resolves.toBeUndefined();
+    await expect(exportCsv({ groupBy: [], filename: 'usage-open.csv' })).resolves.toBeUndefined();
     expect(fsState.files[0]?.delete).not.toHaveBeenCalled();
     expect(tempState.registerTempFile).toHaveBeenCalledWith(fsState.files[0]?.uri);
   });
 
   it('stops before writing when a sign-out is already pending', async () => {
     setSignOutActive(true);
-    await expect(
-      exportUsageTableCsv({
-        rows: ROWS,
-        groupBy: [],
-        granularity: 'day',
-        range: '7d',
-        filename: 'usage-signing-out.csv',
-        labelForDimensionValue,
-      })
-    ).resolves.toBe('cancelled');
+    await expect(exportCsv({ groupBy: [], filename: 'usage-signing-out.csv' })).resolves.toBe(
+      'cancelled'
+    );
     expect(fsState.files).toHaveLength(0);
     expect(shareState.shareLocalFile).not.toHaveBeenCalled();
     expect(tempState.registerTempFile).not.toHaveBeenCalled();

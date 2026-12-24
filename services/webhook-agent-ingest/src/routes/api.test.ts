@@ -190,7 +190,10 @@ function existingConfig(
   };
 }
 
-function createRouteHarness(initialConfig: StoredConfig | null) {
+function createRouteHarness(
+  initialConfig: StoredConfig | null,
+  executionUserIdsByTrigger?: Record<string, string | null | 'error'>
+) {
   const config = initialConfig;
   const configure = vi.fn(async () => ({ success: true }));
   const getConfig = vi.fn(async () => config);
@@ -212,6 +215,7 @@ function createRouteHarness(initialConfig: StoredConfig | null) {
     return { success: true };
   });
   const getConfigForResponse = vi.fn(async () => config);
+  const getExecutionUserId = vi.fn(async (): Promise<string | null> => null);
   const idFromName = vi.fn((name: string) => name);
   const invokeScheduled = vi.fn(async (): Promise<ScheduledInvocation> => ({
     success: true,
@@ -227,14 +231,33 @@ function createRouteHarness(initialConfig: StoredConfig | null) {
     deleteTrigger,
     updateConfig,
     getConfigForResponse,
+    getExecutionUserId,
     invokeScheduled,
   };
+  const get = executionUserIdsByTrigger
+    ? vi.fn((doKey: string) => {
+        const triggerId = doKey.slice(doKey.lastIndexOf('/') + 1);
+        const executionUserId = executionUserIdsByTrigger[triggerId];
+        if (executionUserId === 'error') {
+          return {
+            ...stub,
+            getExecutionUserId: vi.fn(async () => {
+              throw new Error('Durable Object unavailable');
+            }),
+          };
+        }
+        return {
+          ...stub,
+          getExecutionUserId: vi.fn(async () => executionUserId ?? null),
+        };
+      })
+    : vi.fn(() => stub);
   const env = {
     STS_ENVIRONMENT: 'production',
     STS_RESOURCE_ORIGIN: 'https://webhook-agent.test',
     TRIGGER_DO: {
       idFromName,
-      get: vi.fn(() => stub),
+      get,
     },
   } as unknown as Env;
 
@@ -245,6 +268,7 @@ function createRouteHarness(initialConfig: StoredConfig | null) {
     exists,
     getConfig,
     getConfigForResponse,
+    getExecutionUserId,
     getRequest,
     idFromName,
     invokeScheduled,
@@ -870,5 +894,84 @@ describe('standard pattern configuration', () => {
       ],
     ]);
     expect(TriggerConfigUpdateInput.safeParse({ bodySchema }).success).toBe(false);
+  });
+});
+
+describe('organization trigger execution identity batch route', () => {
+  const path = '/org/org-1/triggers/execution-identities';
+
+  function batchRequest(env: Env, triggerIds: unknown, authenticated = true) {
+    return apiRequest(
+      path,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ triggerIds }),
+      },
+      env,
+      authenticated
+    );
+  }
+
+  it('returns deduplicated execution identities for requested organization triggers', async () => {
+    const { env, getExecutionUserId, idFromName } = createRouteHarness(null);
+    getExecutionUserId.mockResolvedValueOnce('user-1');
+
+    const response = await batchRequest(env, ['trigger-a', 'trigger-a']);
+
+    expect(response.status).toBe(200);
+    expect(idFromName).toHaveBeenCalledTimes(1);
+    expect(idFromName).toHaveBeenCalledWith('org/org-1/trigger-a');
+    expect(getExecutionUserId).toHaveBeenCalledOnce();
+    expect(await response.json()).toMatchObject({
+      success: true,
+      data: { executionUserIds: { 'trigger-a': 'user-1' } },
+    });
+  });
+
+  it('isolates a failing trigger object and still answers for the rest', async () => {
+    const logSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { env } = createRouteHarness(null, {
+      'trigger-a': 'user-1',
+      'trigger-b': 'error',
+      'trigger-c': null,
+    });
+
+    const response = await batchRequest(env, ['trigger-a', 'trigger-b', 'trigger-c']);
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      success: true,
+      data: {
+        executionUserIds: {
+          'trigger-a': 'user-1',
+          'trigger-b': null,
+          'trigger-c': null,
+        },
+      },
+    });
+    logSpy.mockRestore();
+  });
+
+  it.each([
+    ['more than 100 IDs', Array.from({ length: 101 }, (_, index) => `trigger-${index}`)],
+    ['an ID containing a slash', ['org/other']],
+    ['an empty ID', ['']],
+  ])('rejects %s before touching a trigger object', async (_label, triggerIds) => {
+    const { env, idFromName } = createRouteHarness(null);
+
+    const response = await batchRequest(env, triggerIds);
+
+    expect(response.status).toBe(400);
+    expect(idFromName).not.toHaveBeenCalled();
+  });
+
+  it('requires internal authentication', async () => {
+    const { env, idFromName } = createRouteHarness(null);
+
+    const response = await batchRequest(env, ['trigger-a'], false);
+
+    expect(response.status).toBe(401);
+    expect(idFromName).not.toHaveBeenCalled();
   });
 });

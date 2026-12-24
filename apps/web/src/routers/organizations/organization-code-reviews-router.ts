@@ -116,26 +116,25 @@ import {
   repositoryExcludedBaseBranchesInputSchema,
   storedExclusionFieldsForWrite,
 } from '@/lib/code-reviews/core/branch-exclusion-config';
+import {
+  customInstructionsField,
+  focusAreasField,
+  manuallyAddedRepositoriesField,
+  MAX_SELECTED_REPOSITORIES,
+  modelSlugField,
+  organizationRepositoryIdField,
+  organizationRepositoryIdsField,
+} from '@/routers/code-review-input-bounds';
 
 const PlatformSchema = z.enum(CODE_REVIEW_PLATFORMS).default('github');
-
-const ManuallyAddedRepositoryInputSchema = z.object({
-  id: z.number(),
-  name: z.string(),
-  full_name: z.string(),
-  private: z.boolean(),
-});
 
 // Repository IDs are numeric for GitHub/GitLab and UUID strings for Bitbucket, so
 // the override ID is a union here; per-platform validation happens against the
 // validated `selectedRepositoryIds` at save time.
 const RepositoryModelOverrideInputSchema = z.object({
-  repositoryId: z.union([z.number(), z.string()]),
+  repositoryId: organizationRepositoryIdField,
   repoFullName: z.string().max(511),
-  // Keep in sync with RepositoryModelOverrideSchema.model_slug (canonical storage),
-  // so an over-long slug is rejected at save time rather than failing the config's
-  // canonical parse on read.
-  modelSlug: z.string().max(512),
+  modelSlug: modelSlugField,
   thinkingEffort: agentVariantSchema.nullable().optional(),
 });
 
@@ -167,13 +166,13 @@ function rejectDuplicateRepositoryModelOverrides(
 const SaveReviewConfigInputSchema = OrganizationIdInputSchema.extend({
   platform: PlatformSchema,
   reviewStyle: z.enum(REVIEW_STYLES),
-  focusAreas: z.array(z.string()),
-  customInstructions: z.string().optional(),
-  modelSlug: z.string(),
+  focusAreas: focusAreasField,
+  customInstructions: customInstructionsField.optional(),
+  modelSlug: modelSlugField,
   thinkingEffort: agentVariantSchema.nullable().optional(),
   repositorySelectionMode: z.enum(['all', 'selected']).optional(),
-  selectedRepositoryIds: z.array(z.union([z.number(), z.string()])).optional(),
-  manuallyAddedRepositories: z.array(ManuallyAddedRepositoryInputSchema).optional(),
+  selectedRepositoryIds: organizationRepositoryIdsField.optional(),
+  manuallyAddedRepositories: manuallyAddedRepositoriesField.optional(),
   repositoryModelOverrides: z
     .array(RepositoryModelOverrideInputSchema)
     .max(MAX_REPOSITORY_MODEL_OVERRIDES)
@@ -192,7 +191,7 @@ const SaveReviewConfigInputSchema = OrganizationIdInputSchema.extend({
   // `null`/absent leaves council unset. Persisted only for entitled orgs (checked in the handler).
   council: CodeReviewCouncilConfigSchema.nullable().optional(),
   // Per-repository council opt-in: repos (by platform id) that run council on automated reviews.
-  councilEnabledRepositoryIds: z.array(z.union([z.number(), z.string()])).optional(),
+  councilEnabledRepositoryIds: organizationRepositoryIdsField.optional(),
   // Compute allocation this platform's reviews run on. `null` clears to the
   // dedicated Kilo review container; omission preserves the stored value.
   sandboxAllocation: sandboxAllocationSchema.nullable().optional(),
@@ -214,20 +213,20 @@ const SaveReviewConfigInputSchema = OrganizationIdInputSchema.extend({
 const PatchReviewConfigInputSchema = OrganizationIdInputSchema.extend({
   platform: PlatformSchema,
   reviewStyle: z.enum(REVIEW_STYLES).optional(),
-  focusAreas: z.array(z.string()).optional(),
-  customInstructions: z.string().optional(),
-  modelSlug: z.string().optional(),
+  focusAreas: focusAreasField.optional(),
+  customInstructions: customInstructionsField.optional(),
+  modelSlug: modelSlugField.optional(),
   thinkingEffort: agentVariantSchema.nullable().optional(),
   repositorySelectionMode: z.enum(['all', 'selected']).optional(),
-  selectedRepositoryIds: z.array(z.union([z.number(), z.string()])).optional(),
+  selectedRepositoryIds: organizationRepositoryIdsField.optional(),
   // Compatibility: selectedRepositoryIds full-array input kept for web save and mobile clients before delta support; remove when web and all shipped mobile clients send deltas.
   selectedRepositoryDelta: z
     .object({
-      add: z.array(z.union([z.number(), z.string()])).max(500),
-      remove: z.array(z.union([z.number(), z.string()])).max(500),
+      add: z.array(organizationRepositoryIdField).max(500),
+      remove: z.array(organizationRepositoryIdField).max(500),
     })
     .optional(),
-  manuallyAddedRepositories: z.array(ManuallyAddedRepositoryInputSchema).optional(),
+  manuallyAddedRepositories: manuallyAddedRepositoriesField.optional(),
   repositoryModelOverrides: z
     .array(RepositoryModelOverrideInputSchema)
     .max(MAX_REPOSITORY_MODEL_OVERRIDES)
@@ -244,7 +243,7 @@ const PatchReviewConfigInputSchema = OrganizationIdInputSchema.extend({
   autoResolveFixedThreads: z.boolean().optional(),
   gateThreshold: z.enum(GATE_THRESHOLDS).optional(),
   council: CodeReviewCouncilConfigSchema.nullable().optional(),
-  councilEnabledRepositoryIds: z.array(z.union([z.number(), z.string()])).optional(),
+  councilEnabledRepositoryIds: organizationRepositoryIdsField.optional(),
   // Compute allocation this platform's reviews run on. `null` clears to the
   // dedicated Kilo review container; omission preserves the stored value.
   // Every catalog key is accepted so a retired one is refused with the
@@ -1221,6 +1220,15 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           input.selectedRepositoryIds !== undefined || input.selectedRepositoryDelta !== undefined;
         const mergedSelectedRepositoryIds: Array<number | string> =
           selectedRepositoryIdsFromDelta ?? merged.selectedRepositoryIds ?? [];
+        if (
+          patchesSelection &&
+          new Set(mergedSelectedRepositoryIds).size > MAX_SELECTED_REPOSITORIES
+        ) {
+          throw new TRPCError({
+            code: 'BAD_REQUEST',
+            message: `At most ${MAX_SELECTED_REPOSITORIES} repositories can be selected.`,
+          });
+        }
         const effectiveSelectedRepositoryIds: Array<number | string> = patchesSelection
           ? requireRepositoryIdsForPlatform(platform, mergedSelectedRepositoryIds)
           : mergedSelectedRepositoryIds;

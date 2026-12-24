@@ -12,7 +12,7 @@ import {
   scheduleSend,
 } from '@/lib/hooks/repo-selection-senders';
 import { useReviewerBillingRefusal } from '@/lib/hooks/reviewer-refusal';
-import { chainSave } from '@/lib/hooks/save-chain';
+import { chainAccountSave } from '@/lib/hooks/account-save-chain';
 import { settleReviewerWrite } from '@/lib/hooks/reviewer-settled-refresh';
 import { trpcClient } from '@/lib/trpc';
 
@@ -41,10 +41,13 @@ function useSaveReviewConfigDelta(scope: string, platform: ReviewerPlatform) {
   return useMutation({
     // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
     mutationFn: (vars: RepoSelectionSaveVars) =>
-      chainSave(saveChainKey, async () => {
+      chainAccountSave(saveChainKey, async () => {
         // The personal schema only accepts numeric repository IDs (bitbucket,
         // the only string-ID platform, is org-only). Same narrowing as
         // useSaveReviewConfig's full-array path.
+        if (!isRepoSelectionEpochCurrent(vars.authEpoch)) {
+          throw new Error('Repository selection save belongs to an inactive account');
+        }
         const gitlabAutoConfigure =
           platform === 'gitlab' ? ({ autoConfigureWebhooks: true } as const) : ({} as const);
         const result = isPersonal(scope)
@@ -62,6 +65,9 @@ function useSaveReviewConfigDelta(scope: string, platform: ReviewerPlatform) {
               selectedRepositoryDelta: { add: vars.add, remove: vars.remove },
               ...gitlabAutoConfigure,
             });
+        if (!isRepoSelectionEpochCurrent(vars.authEpoch)) {
+          throw new Error('Repository selection save belongs to an inactive account');
+        }
         if (!result.success) {
           throw new Error(i18n.t('codeReviewer.configSaveFailed'));
         }

@@ -30,6 +30,7 @@ import {
   ImpactReferralProduct,
   ImpactReferralRewardKind,
   ImpactReferralRewardStatus,
+  getImpactAdvocateProgramKeyForProduct,
 } from '@kilocode/db/schema-types';
 
 /**
@@ -282,7 +283,7 @@ function buildImpactAdvocateRewardRedemptionValues(
     beneficiary_user_id: reward.beneficiaryUserId,
     state: ImpactAdvocateRewardRedemptionState.Queued,
     request_payload: {
-      programKey: ImpactAdvocateProgramKey.KiloPass,
+      programKey: getImpactAdvocateProgramKeyForProduct(reward.product),
       lookup: {
         accountId,
         userId: accountId,

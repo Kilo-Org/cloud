@@ -109,6 +109,16 @@ export function invalidateDeviceSession(deviceSessionId: string): void {
   inFlight.delete(deviceSessionId);
 }
 
+/** Drop every cached answer for a user whose sessions were just revoked together. */
+export function invalidateDeviceSessionsForUser(kiloUserId: string): void {
+  for (const [sessionId, entry] of entries) {
+    if (entry.userId === kiloUserId) entries.delete(sessionId);
+  }
+  for (const [sessionId, pending] of inFlight) {
+    if (pending.userId === kiloUserId) inFlight.delete(sessionId);
+  }
+}
+
 export function resetDeviceSessionCacheForTest(): void {
   entries.clear();
   inFlight.clear();

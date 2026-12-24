@@ -4,6 +4,9 @@ import { captureException } from '@sentry/nextjs';
 import type { UsageRecordInsertResult } from './processUsage.types';
 import { postUsageRegionHandoff, prepareUsageRegionHandoff } from './usage-region-handoff';
 import {
+  LLM_USAGE_WRITE_PATH,
+  USAGE_WRITE_SOURCE_HEADER,
+  USAGE_WRITE_SOURCES,
   UsageRecordResponseSchema,
   toUsageRecordWireBody,
   type UsageRecordRequest,
@@ -13,8 +16,6 @@ import {
  * `APP_URL` keeps `/api/internal/*` on the web app beside the primary. This is the
  * direct handoff, not queue ingress. See packages/web-shared/AGENTS.md, “Usage transport”.
  */
-
-const USAGE_RECORD_PATH = '/api/internal/usage/record';
 
 /**
  * Keep the attempt budget above the writer's normal tail latency and below its
@@ -58,7 +59,7 @@ export async function recordUsageInPrimaryRegion(
 ): Promise<RemoteUsageRecordOutcome> {
   // The mint wait is taken out of the first attempt's budget, so the whole handoff stays
   // within the attempts' timeouts.
-  const prepared = await prepareUsageRegionHandoff(USAGE_RECORD_PATH);
+  const prepared = await prepareUsageRegionHandoff(LLM_USAGE_WRITE_PATH);
   if (prepared.kind === 'unavailable') {
     return { kind: 'unavailable', reason: prepared.reason };
   }
@@ -74,7 +75,7 @@ export async function recordUsageInPrimaryRegion(
         handoff,
         body,
         timeoutMs: attempt === 1 ? firstAttemptTimeoutMs : ATTEMPT_TIMEOUT_MS,
-        headers: { 'x-usage-write-source': 'region_handoff' },
+        headers: { [USAGE_WRITE_SOURCE_HEADER]: USAGE_WRITE_SOURCES.REGION_HANDOFF },
       });
 
       if (!response.ok) {

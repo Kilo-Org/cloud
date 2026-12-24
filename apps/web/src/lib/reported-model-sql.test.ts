@@ -17,6 +17,7 @@ test('Usage SQL and the gateway agree on routed IDs, snapshots, variants and fal
     ['~typesafe/jev-latest', 'typesafe-ai/jev-1.16.0'],
     ['openrouter/free', 'nvidia/nemotron-3.5-super-vl-20261015:free'],
     ['openrouter/auto', 'gpt-5.4-mini-2026-03-17'],
+    ['vercel/future', 'openai/gpt-6.2-sol'],
     ['typesafe/jev-router', 'claude-opus-5-5'],
     ['nvidia/switchyard', 'anthropic/claude-haiku-5-20260101'],
     ['openrouter/auto', 'vendor/Custom-ID-20260101'],

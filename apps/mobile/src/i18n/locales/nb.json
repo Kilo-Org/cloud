@@ -3032,7 +3032,12 @@
       "discardReviewTitle": "Forkaste denne gjennomgangen?",
       "discardReviewMessage": "Kommentarene dine går tapt.",
       "readOnlyReason": "Denne økten har ingen Cloud Agent, så kommentarer i gjennomgangen er slått av.",
-      "noAgentModelReason": "Denne økten har ingen agent og modell som kan motta en gjennomgang."
+      "noAgentModelReason": "Denne økten har ingen agent og modell som kan motta en gjennomgang.",
+      "commentVerifying": "Sjekker denne kommentaren mot den nyeste diffen …",
+      "commentUnapplied": "Denne kommentaren samsvarer ikke lenger med den nyeste diffen. Fjern eller oppdater den før du sender.",
+      "commentUnverified": "Kunne ikke sjekke denne kommentaren mot den nyeste diffen.",
+      "commentsNotApplied": "Fjern eller oppdater kommentarer som ikke lenger samsvarer med den nyeste diffen, før du sender.",
+      "commentsUnverified": "Kunne ikke sjekke alle kommentarene mot den nyeste diffen. Prøv igjen før du sender."
     },
     "autoApprove": {
       "title": "Automatisk godkjenning",
@@ -5354,6 +5359,7 @@
       "outputLimit": "Kommandoen produserte mer utdata enn appen har plass til i minnet. Omdiriger utdataene til en fil eller avgrens kommandoen",
       "bindTaken": "Denne adressen videresendes allerede av en annen videresending på denne verten.",
       "invalidPort": "Bruk en port fra 1 til 65535",
+      "invalidCharacters": "Dette feltet inneholder tegn som ikke kan brukes.",
       "jumpCycle": "Den verten hopper allerede via denne."
     },
     "import": {

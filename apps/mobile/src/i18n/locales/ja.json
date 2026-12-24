@@ -2438,7 +2438,12 @@
       "discardReviewTitle": "このレビューを破棄しますか？",
       "discardReviewMessage": "コメントは失われます。",
       "readOnlyReason": "このセッションには Cloud Agent がないため、レビューコメントは無効です。",
-      "noAgentModelReason": "このセッションにはレビューを受け取る agent とモデルがありません。"
+      "noAgentModelReason": "このセッションにはレビューを受け取る agent とモデルがありません。",
+      "commentVerifying": "このコメントを最新の差分と照合しています…",
+      "commentUnapplied": "このコメントは最新の差分と一致しなくなりました。送信する前に削除するか更新してください。",
+      "commentUnverified": "このコメントを最新の差分と照合できませんでした。",
+      "commentsNotApplied": "最新の差分と一致しなくなったコメントは、送信する前に削除するか更新してください。",
+      "commentsUnverified": "すべてのコメントを最新の差分と照合できませんでした。送信する前に再試行してください。"
     },
     "autoApprove": {
       "title": "自動承認",
@@ -5267,6 +5272,7 @@
       "outputLimit": "コマンドの出力がアプリのメモリ上限を超えました。出力をファイルにリダイレクトするか、コマンドの対象を絞り込んでください",
       "bindTaken": "その待ち受けアドレスはすでにこのホストの別の転送で使用されています。",
       "invalidPort": "1〜65535のポートを指定してください",
+      "invalidCharacters": "このフィールドには使用できない文字が含まれています。",
       "jumpCycle": "そのホストはすでにこのホストを経由しています。"
     },
     "import": {

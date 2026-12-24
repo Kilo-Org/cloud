@@ -17,6 +17,7 @@ import jwt from 'jsonwebtoken';
 import type {
   createWorkerTrigger as createWorkerTriggerType,
   getWorkerTrigger as getWorkerTriggerType,
+  getOrgWorkerTriggerExecutionUserIds as getOrgWorkerTriggerExecutionUserIdsType,
   updateWorkerTrigger as updateWorkerTriggerType,
   deleteWorkerTrigger as deleteWorkerTriggerType,
   invokeWorkerScheduledTrigger as invokeWorkerScheduledTriggerType,
@@ -70,6 +71,8 @@ jest.mock('@/lib/auth/cloud-agent-workflow-user', () => ({
 
 const mockCreateWorkerTrigger = jest.fn<typeof createWorkerTriggerType>();
 const mockGetWorkerTrigger = jest.fn<typeof getWorkerTriggerType>();
+const mockGetOrgWorkerTriggerExecutionUserIds =
+  jest.fn<typeof getOrgWorkerTriggerExecutionUserIdsType>();
 const mockUpdateWorkerTrigger = jest.fn<typeof updateWorkerTriggerType>();
 const mockDeleteWorkerTrigger = jest.fn<typeof deleteWorkerTriggerType>();
 const mockInvokeWorkerScheduledTrigger = jest.fn<typeof invokeWorkerScheduledTriggerType>();
@@ -155,6 +158,7 @@ jest.mock('@/lib/webhook-agent/webhook-agent-client', () => ({
     new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Webhook triggers are unavailable' }),
   createWorkerTrigger: mockCreateWorkerTrigger,
   getWorkerTrigger: mockGetWorkerTrigger,
+  getOrgWorkerTriggerExecutionUserIds: mockGetOrgWorkerTriggerExecutionUserIds,
   updateWorkerTrigger: mockUpdateWorkerTrigger,
   deleteWorkerTrigger: mockDeleteWorkerTrigger,
   invokeWorkerScheduledTrigger: mockInvokeWorkerScheduledTrigger,
@@ -2455,6 +2459,28 @@ describe('webhook trigger request listing', () => {
     expect(mockDbUpdate).not.toHaveBeenCalled();
   });
 
+  it("refuses an organization member the captured requests of another user's trigger", async () => {
+    const organizationId = '00000000-0000-4000-8000-000000000003';
+    mockGetWorkerTrigger.mockResolvedValue({
+      found: true,
+      config: { ...triggerConfig, executionUserId: 'another-user' },
+    });
+    await expect(
+      createCaller({ user }).listRequests({ triggerId: 'trigger-id', organizationId })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(mockListWorkerRequests).not.toHaveBeenCalled();
+
+    for (const executionUserId of [user.id, null]) {
+      mockGetWorkerTrigger.mockResolvedValue({
+        found: true,
+        config: { ...triggerConfig, executionUserId },
+      });
+      await expect(
+        createCaller({ user }).listRequests({ triggerId: 'trigger-id', organizationId })
+      ).resolves.toEqual([]);
+    }
+  });
+
   it('does not delete the PostgreSQL record when the worker reports a missing trigger', async () => {
     mockListWorkerRequests.mockResolvedValueOnce({
       success: false,
@@ -2731,7 +2757,90 @@ describe('webhook trigger list editability', () => {
     jest.clearAllMocks();
     mockSelectWhere.mockResolvedValue([listRow]);
     mockEnsureOrganizationAccess.mockResolvedValue('member');
+    mockGetOrgWorkerTriggerExecutionUserIds.mockResolvedValue({
+      supported: true,
+      executionUserIds: new Map([['trigger-id', null]]),
+    });
     mockGetWorkerTrigger.mockResolvedValue({ found: true, config: triggerConfig });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('marks personal rows writable without any worker request', async () => {
+    const rows = await createCaller({ user }).list({ withEditability: true });
+
+    expect(rows).toEqual([expect.objectContaining({ canEdit: true, canEditReason: null })]);
+    expect(mockGetOrgWorkerTriggerExecutionUserIds).not.toHaveBeenCalled();
+    expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
+  });
+
+  it('performs no worker request for empty organization lists', async () => {
+    mockSelectWhere.mockResolvedValue([]);
+
+    const rows = await createCaller({ user }).list({ organizationId, withEditability: true });
+
+    expect(rows).toEqual([]);
+    expect(mockGetOrgWorkerTriggerExecutionUserIds).not.toHaveBeenCalled();
+    expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
+  });
+
+  it('performs no worker request for organization lists of only KiloClaw Chat triggers', async () => {
+    mockSelectWhere.mockResolvedValue([{ ...listRow, targetType: 'kiloclaw_chat' }]);
+
+    const rows = await createCaller({ user }).list({ organizationId, withEditability: true });
+
+    expect(rows).toEqual([expect.objectContaining({ canEdit: true, canEditReason: null })]);
+    expect(mockGetOrgWorkerTriggerExecutionUserIds).not.toHaveBeenCalled();
+    expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
+  });
+
+  it('reads execution identities for multiple rows in one batched worker lookup', async () => {
+    mockSelectWhere.mockResolvedValue([
+      listRow,
+      { ...listRow, id: '00000000-0000-4000-8000-000000000004', triggerId: 'other-trigger' },
+    ]);
+    mockGetOrgWorkerTriggerExecutionUserIds.mockResolvedValue({
+      supported: true,
+      executionUserIds: new Map([
+        ['trigger-id', null],
+        ['other-trigger', 'another-user'],
+      ]),
+    });
+
+    const rows = await createCaller({ user }).list({ organizationId, withEditability: true });
+
+    expect(mockGetOrgWorkerTriggerExecutionUserIds).toHaveBeenCalledTimes(1);
+    expect(mockGetOrgWorkerTriggerExecutionUserIds).toHaveBeenCalledWith(organizationId, [
+      'trigger-id',
+      'other-trigger',
+    ]);
+    expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null });
+    expect(rows[1]).toMatchObject({ canEdit: false, canEditReason: 'creator_run' });
+  });
+
+  it('falls back to per-trigger worker reads for workers without the batch endpoint', async () => {
+    mockSelectWhere.mockResolvedValue([
+      listRow,
+      { ...listRow, id: '00000000-0000-4000-8000-000000000004', triggerId: 'other-trigger' },
+    ]);
+    mockGetOrgWorkerTriggerExecutionUserIds.mockResolvedValue({ supported: false });
+    mockGetWorkerTrigger
+      .mockResolvedValueOnce({ found: true, config: { ...triggerConfig, executionUserId: null } })
+      .mockResolvedValueOnce({
+        found: true,
+        config: { ...triggerConfig, executionUserId: 'another-user' },
+      });
+
+    const rows = await createCaller({ user }).list({ organizationId, withEditability: true });
+
+    expect(mockGetOrgWorkerTriggerExecutionUserIds).toHaveBeenCalledTimes(1);
+    expect(mockGetWorkerTrigger).toHaveBeenCalledTimes(2);
+    expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null });
+    expect(rows[1]).toMatchObject({ canEdit: false, canEditReason: 'creator_run' });
   });
 
   it('marks a personal row writable without reading the worker', async () => {
@@ -2749,9 +2858,9 @@ describe('webhook trigger list editability', () => {
   });
 
   it("refuses another member's run-as-creator trigger and names the reason", async () => {
-    mockGetWorkerTrigger.mockResolvedValue({
-      found: true,
-      config: { ...triggerConfig, executionUserId: 'another-user' },
+    mockGetOrgWorkerTriggerExecutionUserIds.mockResolvedValue({
+      supported: true,
+      executionUserIds: new Map([['trigger-id', 'another-user']]),
     });
 
     const rows = await createCaller({ user }).list({ organizationId, withEditability: true });
@@ -2762,9 +2871,9 @@ describe('webhook trigger list editability', () => {
   });
 
   it('refuses owners and admins writing another members run-as-creator trigger', async () => {
-    mockGetWorkerTrigger.mockResolvedValue({
-      found: true,
-      config: { ...triggerConfig, executionUserId: 'another-user' },
+    mockGetOrgWorkerTriggerExecutionUserIds.mockResolvedValue({
+      supported: true,
+      executionUserIds: new Map([['trigger-id', 'another-user']]),
     });
     for (const role of ['owner', 'admin'] as const) {
       mockEnsureOrganizationAccess.mockResolvedValueOnce(role);
@@ -2775,9 +2884,9 @@ describe('webhook trigger list editability', () => {
 
   it('allows the creator to write their run-as-creator trigger', async () => {
     mockEnsureOrganizationAccess.mockResolvedValueOnce('member');
-    mockGetWorkerTrigger.mockResolvedValueOnce({
-      found: true,
-      config: { ...triggerConfig, executionUserId: user.id },
+    mockGetOrgWorkerTriggerExecutionUserIds.mockResolvedValue({
+      supported: true,
+      executionUserIds: new Map([['trigger-id', user.id]]),
     });
     const rows = await createCaller({ user }).list({ organizationId, withEditability: true });
     expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null });
@@ -2810,19 +2919,43 @@ describe('webhook trigger list editability', () => {
     ]);
   });
 
-  it('keeps a role-permitted row writable when the worker cannot answer', async () => {
-    mockGetWorkerTrigger.mockResolvedValue({ found: 'error', error: 'Unavailable', status: 503 });
+  it('keeps a role-permitted row writable when the worker batch request fails', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    mockGetOrgWorkerTriggerExecutionUserIds.mockRejectedValue(new Error('fetch failed'));
 
     const rows = await createCaller({ user }).list({ organizationId, withEditability: true });
 
     expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null });
+    expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
   });
 
-  it("keeps the rest of the list when one row's worker read rejects", async () => {
+  it("keeps the rest of the list when one row's worker identity is missing", async () => {
     mockSelectWhere.mockResolvedValue([
       listRow,
       { ...listRow, id: '00000000-0000-4000-8000-000000000004', triggerId: 'other-trigger' },
     ]);
+    mockGetOrgWorkerTriggerExecutionUserIds.mockResolvedValue({
+      supported: true,
+      executionUserIds: new Map([
+        ['trigger-id', null],
+        ['other-trigger', 'another-user'],
+      ]),
+    });
+
+    const rows = await createCaller({ user }).list({ organizationId, withEditability: true });
+
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null });
+    expect(rows[1]).toMatchObject({ canEdit: false, canEditReason: 'creator_run' });
+  });
+
+  it("keeps the rest of the list when a fallback row's worker read rejects", async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    mockSelectWhere.mockResolvedValue([
+      listRow,
+      { ...listRow, id: '00000000-0000-4000-8000-000000000004', triggerId: 'other-trigger' },
+    ]);
+    mockGetOrgWorkerTriggerExecutionUserIds.mockResolvedValue({ supported: false });
     mockGetWorkerTrigger.mockRejectedValueOnce(new Error('fetch failed')).mockResolvedValueOnce({
       found: true,
       config: { ...triggerConfig, executionUserId: 'another-user' },

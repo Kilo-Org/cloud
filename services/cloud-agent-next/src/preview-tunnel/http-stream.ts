@@ -35,6 +35,8 @@ type RequestBodySink = {
   sendRequestEnd(): boolean;
   /** Resets the stream and settles its acknowledgement immediately. */
   failRequestBody(): void;
+  /** Registers the pipeline teardown to run when the stream stops accepting request bytes. */
+  setRequestBodyAbort(abort: (() => void) | null): void;
 };
 
 /** The longest delay setTimeout accepts without overflowing a signed 32-bit timer. */
@@ -69,6 +71,7 @@ export class HttpTunnelStream implements TunnelStream {
   private backstop: ReturnType<typeof setTimeout> | null = null;
   private expiryTimer: ReturnType<typeof setTimeout> | null = null;
   private releaseSlot: (() => void) | null = null;
+  private requestBodyAbort: (() => void) | null = null;
 
   constructor(
     readonly id: number,
@@ -129,6 +132,11 @@ export class HttpTunnelStream implements TunnelStream {
     this.tunnel.send({ type: 'reset', stream: this.id, code: 'cancelled' });
     this.ack.fail();
     this.failLocally('unavailable');
+  }
+
+  setRequestBodyAbort(abort: (() => void) | null): void {
+    this.requestBodyAbort = abort;
+    if (abort !== null && this.done) this.closeRequestBody();
   }
 
   onFrame(frame: PreviewTunnelFrame): string | null {
@@ -203,6 +211,7 @@ export class HttpTunnelStream implements TunnelStream {
   }
 
   private onReset(code: PreviewTunnelResetCode): void {
+    this.closeRequestBody();
     if (this.ended) return;
     this.settleHead({ ok: false, failure: failureForReset(code) });
     this.body?.fail(new Error('The preview server reset the stream'));
@@ -212,7 +221,7 @@ export class HttpTunnelStream implements TunnelStream {
   private failLocally(failure: PreviewTunnelFailure): void {
     if (this.ended && this.body !== null) {
       // A completed response still owns its slot while the browser retains its data.
-      this.gate.fail(streamClosed());
+      this.closeRequestBody();
       return;
     }
     this.settleHead({ ok: false, failure });
@@ -278,11 +287,18 @@ export class HttpTunnelStream implements TunnelStream {
     this.clearBackstop();
     this.clearExpiry();
     this.settleHead({ ok: false, failure: 'unavailable' });
-    this.gate.fail(streamClosed());
+    this.closeRequestBody();
     this.tunnel.finish(this.id);
     const release = this.releaseSlot;
     this.releaseSlot = null;
     release?.();
+  }
+
+  private closeRequestBody(): void {
+    this.gate.fail(streamClosed());
+    const abort = this.requestBodyAbort;
+    this.requestBodyAbort = null;
+    abort?.();
   }
 }
 
@@ -297,6 +313,7 @@ export class RequestBodyPipeline {
   private started = false;
   private sink: RequestBodySink | null = null;
   private activeSink: RequestBodySink | null = null;
+  private abortSink: RequestBodySink | null = null;
   private reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
   private sinkWaiters: Array<() => void> = [];
   /** Coalesced bytes sent before the first acknowledgement, capped at one window. */
@@ -318,7 +335,8 @@ export class RequestBodyPipeline {
       this.started = true;
       this.activeSink = sink;
       this.sink = sink;
-      void this.pump();
+      this.registerAbort(sink);
+      if (!this.aborted && !this.errored) void this.pump();
       return;
     }
     const replay = this.replay;
@@ -327,7 +345,10 @@ export class RequestBodyPipeline {
     this.clearReplay();
     this.buffering = false;
     this.activeSink = sink;
-    void this.replayAndAttach(sink, replay, replayBytes, endSent);
+    this.registerAbort(sink);
+    if (!this.aborted && !this.errored) {
+      void this.replayAndAttach(sink, replay, replayBytes, endSent);
+    }
   }
 
   acknowledged(): void {
@@ -336,6 +357,7 @@ export class RequestBodyPipeline {
   }
 
   detach(): void {
+    this.clearAbort();
     this.sink = null;
     this.activeSink = null;
   }
@@ -345,13 +367,30 @@ export class RequestBodyPipeline {
     this.aborted = true;
     this.sink = null;
     this.activeSink = null;
+    this.clearAbort();
     this.clearReplay();
     this.wakeSinkWaiters();
     const reader = this.reader;
     if (reader !== null) void reader.cancel().catch(() => undefined);
   }
 
+  private registerAbort(sink: RequestBodySink): void {
+    this.clearAbort();
+    this.abortSink = sink;
+    sink.setRequestBodyAbort(() => {
+      if (this.abortSink !== sink) return;
+      this.abort();
+    });
+  }
+
+  private clearAbort(): void {
+    const sink = this.abortSink;
+    this.abortSink = null;
+    sink?.setRequestBodyAbort(null);
+  }
+
   private async pump(): Promise<void> {
+    if (this.aborted || this.errored) return;
     if (this.body !== null) {
       const reader = this.body.getReader();
       this.reader = reader;
@@ -394,6 +433,7 @@ export class RequestBodyPipeline {
     const sink = this.activeSink ?? this.sink;
     this.sink = null;
     this.activeSink = null;
+    this.clearAbort();
     this.clearReplay();
     sink?.failRequestBody();
     await reader.cancel(error).catch(() => undefined);
@@ -406,6 +446,7 @@ export class RequestBodyPipeline {
     const target = sink ?? this.activeSink ?? this.sink;
     this.sink = null;
     this.activeSink = null;
+    this.clearAbort();
     this.clearReplay();
     target?.failRequestBody();
     const reader = this.reader;

@@ -74,7 +74,46 @@ describe('Cloud message projection', () => {
       ['p2', 'b'],
     ]);
     expect(row.presentation.sources).toEqual([a, b]);
+    expect(row.presentation.visibleParts).toEqual([a.parts[0], b.parts[0]]);
+    expect(row.presentation.visibleParts[0]).toBe(a.parts[0]);
     expect(a.parts).toHaveLength(1);
+  });
+
+  it('exposes source parts as visibleParts for user messages', () => {
+    const prompt: StoredMessage = {
+      info: {
+        id: 'user-1',
+        role: 'user',
+        sessionID: 'ses-fixture',
+        time: { created: 1 },
+        agent: 'code',
+        model: { providerID: 'fixture', modelID: 'fixture' },
+      },
+      parts: [
+        { id: 'step', type: 'step-start', sessionID: 'ses-fixture', messageID: 'user-1' },
+        text('whitespace', 'user-1', '  \n\t '),
+        text('prompt-part', 'user-1', '  Keep surrounding spaces  '),
+      ],
+    };
+    const [row] = createCloudMessageProjector()({
+      messages: [prompt],
+      isStreaming: false,
+    });
+
+    expect(row.presentation.visibleParts).toEqual(prompt.parts);
+    row.presentation.visibleParts.forEach((part, index) => expect(part).toBe(prompt.parts[index]));
+    expect(row.message.content).toHaveLength(3);
+    expect(row.message.content[0]).toEqual({
+      type: 'data',
+      id: 'step',
+      name: 'cloud-part',
+      data: prompt.parts[0],
+    });
+    expect(row.message.content[1]).toMatchObject({ type: 'text', text: '  \n\t ' });
+    expect(row.message.content[2]).toMatchObject({
+      type: 'text',
+      text: '  Keep surrounding spaces  ',
+    });
   });
 
   it('retains stable rows and parts during streaming, and invalidates only changed metadata', () => {

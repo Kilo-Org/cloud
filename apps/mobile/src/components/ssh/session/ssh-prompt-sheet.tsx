@@ -64,7 +64,14 @@ export function SshPromptSheet({ sessionId }: Readonly<{ sessionId: string }>) {
       );
     }
     case 'awaiting-prompts': {
-      return <PromptsForm sessionId={sessionId} phase={phase} />;
+      return (
+        <PromptsForm
+          sessionId={sessionId}
+          phase={phase}
+          hostTarget={session?.target ?? ''}
+          hostLabel={session?.label ?? ''}
+        />
+      );
     }
     case 'connecting':
     case 'connected':
@@ -216,12 +223,25 @@ function SecretForm({
 function PromptsForm({
   sessionId,
   phase,
+  hostTarget,
+  hostLabel,
 }: Readonly<{
   sessionId: string;
   phase: Extract<SshSessionPhase, { kind: 'awaiting-prompts' }>;
+  /** The session's client-verified `user@host:port`. */
+  hostTarget: string;
+  /** The stored host's label, used when no target is available. */
+  hostLabel: string;
 }>) {
   const { t } = useTranslation();
   const answers = useRef<string[]>(phase.prompts.prompts.map(() => ''));
+  const serverName = phase.prompts.name.trim();
+  const serverInstructions = phase.prompts.instructions.trim();
+  // The title is client chrome and never comes from the server. The eyebrow
+  // names the hop the client actually connected to, so a prompt from a jump
+  // host or a compromised target cannot masquerade as another server.
+  const attribution = phase.prompts.hostTarget ?? (hostTarget || hostLabel);
+  const hasServerContent = serverName.length > 0 || serverInstructions.length > 0;
 
   function submit() {
     submitPrompts(
@@ -237,7 +257,8 @@ function PromptsForm({
   return (
     <PickerSheet
       topInset="android-window-top"
-      title={phase.prompts.name.trim() || t('ssh.session.promptTitle')}
+      title={t('ssh.session.promptTitle')}
+      eyebrow={attribution}
       doneLabel={t('ssh.session.promptsSubmit')}
       onDone={submit}
       onCancel={cancel}
@@ -247,9 +268,19 @@ function PromptsForm({
       }}
     >
       <View className="gap-4 px-4 pt-2">
-        {phase.prompts.instructions.trim().length === 0 ? null : (
-          <Text className="text-sm text-muted-foreground">{phase.prompts.instructions}</Text>
-        )}
+        {hasServerContent ? (
+          <Card padding="none">
+            <View className="gap-1 p-3">
+              <Text variant="caption">{attribution}</Text>
+              {serverName.length === 0 ? null : (
+                <Text className="text-sm font-medium">{serverName}</Text>
+              )}
+              {serverInstructions.length === 0 ? null : (
+                <Text className="text-sm text-muted-foreground">{serverInstructions}</Text>
+              )}
+            </View>
+          </Card>
+        ) : null}
         {phase.prompts.prompts.map((prompt, index) => {
           const label =
             prompt.text.trim().replace(/:$/, '') ||

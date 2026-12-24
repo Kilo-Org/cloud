@@ -139,7 +139,7 @@ describe.each([172, 360])('headless Home widget at %d dp', width => {
     const rendered = await runWidgetTask(handleWidgetTask, width);
     const text = collectText(rendered.light);
     expect(text).toEqual(expect.arrayContaining(['2', 'Needs input']));
-    expect(collectControls(rendered.light)).toEqual(['Approve', 'New agent']);
+    expect(collectControls(rendered.light)).toEqual(['New agent']);
     expect(text).not.toContain('0');
     expect(text.some(line => line.startsWith('Checked'))).toBe(true);
     expect(rendered.light.props).toMatchObject({
@@ -199,78 +199,26 @@ describe.each([172, 360])('headless Home widget at %d dp', width => {
     expect(collectText(rendered.light)).not.toContain('Needs input');
   });
 
-  it('draws progress before approving and settles without opening an Activity', async () => {
-    mocks.runWidgetApprove.mockResolvedValue({ kind: 'approved' });
+  it('redraws without an approve control and opens the app for a cached click', async () => {
     const { handleWidgetTask } = await registerAfterRestart(snapshotFor());
     const renders = await runWidgetClickTask(handleWidgetTask, width, 'approve');
-    expect(mocks.runWidgetApprove).toHaveBeenCalledTimes(1);
-    expect(renders).toHaveLength(2);
-    // Small shows the in-flight dots in the Approve slot; Medium's pill reads "Approving…".
-    if (width >= 266) {
-      expect(collectText(renders[0]?.light)).toContain('Approving…');
-    }
-    expect(collectControls(renders[0]?.light)).not.toContain('Approve');
-    expect(collectControls(renders[1]?.light)).toContain('Approve');
-    expect(mocks.linking.openURL).not.toHaveBeenCalled();
-  });
-
-  it('keeps a retry control and failure copy when approval fails', async () => {
-    mocks.runWidgetApprove.mockResolvedValue({ kind: 'failed' });
-    const { handleWidgetTask } = await registerAfterRestart(snapshotFor());
-    const renders = await runWidgetClickTask(handleWidgetTask, width, 'approve');
-    const last = renders.at(-1)?.light;
-    expect(collectText(last)).toContain(
-      width >= 266 ? "Couldn't approve. Tap Approve to try again." : 'Could not approve'
-    );
-    expect(collectControls(last)).toEqual(['Approve', 'New agent']);
-    expect(mocks.linking.openURL).not.toHaveBeenCalled();
-  });
-
-  it.each(['none', 'no-permission'])('opens agents when approval cannot answer %s', async kind => {
-    mocks.runWidgetApprove.mockResolvedValue({ kind });
-    const { handleWidgetTask } = await registerAfterRestart(snapshotFor());
-    await runWidgetClickTask(handleWidgetTask, width, 'approve');
-    expect(mocks.linking.openURL).toHaveBeenCalledWith('kiloapp:///cloud/sessions');
-  });
-
-  it('hands a locked-device approve to the app without running headless approval', async () => {
-    mocks.native.isDeviceLocked.mockReturnValue(true);
-    const { handleWidgetTask } = await registerAfterRestart(snapshotFor());
-    const renders = await runWidgetClickTask(handleWidgetTask, width, 'approve');
-    expect(renders).toEqual([]);
     expect(mocks.runWidgetApprove).not.toHaveBeenCalled();
+    expect(renders).toHaveLength(1);
+    const rendered = renders[0]?.light;
+    expect(collectControls(rendered)).toEqual(['New agent']);
+    expect(collectText(rendered)).toEqual(expect.arrayContaining(['2', 'Needs input']));
+    expect(rendered?.props).toMatchObject({
+      clickActionData: { uri: 'kiloapp:///cloud/sessions' },
+    });
     expect(mocks.linking.openURL).toHaveBeenCalledWith('kiloapp:///cloud/sessions');
   });
 
-  it('stays settled when a locked-device handoff cannot open an Activity', async () => {
-    mocks.native.isDeviceLocked.mockReturnValue(true);
+  it('stays settled when a cached approve click cannot open an Activity', async () => {
     mocks.linking.openURL.mockRejectedValueOnce(new Error('no activity'));
     const { handleWidgetTask } = await registerAfterRestart(snapshotFor());
-    await expect(runWidgetClickTask(handleWidgetTask, width, 'approve')).resolves.toEqual([]);
-    expect(mocks.runWidgetApprove).not.toHaveBeenCalled();
-  });
-
-  it('hands off to the app without approving when the device lock check throws', async () => {
-    mocks.native.isDeviceLocked.mockImplementation(() => {
-      throw new Error('keyguard unavailable');
-    });
-    const { handleWidgetTask } = await registerAfterRestart(snapshotFor());
     const renders = await runWidgetClickTask(handleWidgetTask, width, 'approve');
-    expect(renders).toEqual([]);
+    expect(renders).toHaveLength(1);
     expect(mocks.runWidgetApprove).not.toHaveBeenCalled();
-    expect(mocks.linking.openURL).toHaveBeenCalledWith('kiloapp:///cloud/sessions');
-  });
-
-  it('opens the app without failure copy when approval requires Biometric App Lock', async () => {
-    mocks.runWidgetApprove.mockResolvedValue({ kind: 'locked' });
-    const { handleWidgetTask } = await registerAfterRestart(snapshotFor());
-    const renders = await runWidgetClickTask(handleWidgetTask, width, 'approve');
-    const last = renders.at(-1)?.light;
-    expect(collectText(last)).not.toContain(
-      width >= 266 ? "Couldn't approve. Tap Approve to try again." : 'Could not approve'
-    );
-    expect(collectControls(last)).toContain('Approve');
-    expect(mocks.linking.openURL).toHaveBeenCalledWith('kiloapp:///cloud/sessions');
   });
 });
 
@@ -410,19 +358,12 @@ it('updates native widget membership without trying to draw a deleted widget', a
   expect(renderWidget).not.toHaveBeenCalled();
 });
 
-it('rereads the newly published tray after approval instead of reusing the tapped snapshot', async () => {
+it('keeps a cached approve click on the redraw path with only the New agent control', async () => {
   const { handleWidgetTask } = await registerAfterRestart(snapshotFor());
-  const home = await import('@/lib/glanceable/home-widget-data');
-  const { androidSink } = await import('./android-sink');
-  const approved = { ...snapshotFor([{ status: 'busy' }]), revision: 2 };
-  // eslint-disable-next-line require-await -- mock returning a resolved promise
-  mocks.runWidgetApprove.mockImplementation(async () => {
-    home.rememberHomeWidgetSnapshot(approved);
-    androidSink.publish(approved);
-    return { kind: 'approved' };
-  });
   const renders = await runWidgetClickTask(handleWidgetTask, 172, 'approve');
-  expect(collectText(renders.at(-1)?.light)).toEqual(expect.arrayContaining(['1', 'Working']));
-  expect(collectText(renders.at(-1)?.light)).not.toContain('Needs input');
-  expect(collectControls(renders.at(-1)?.light)).not.toContain('Approve');
+  const last = renders.at(-1)?.light;
+  expect(collectControls(last)).toEqual(['New agent']);
+  expect(collectText(last)).not.toContain('Approving…');
+  expect(mocks.runWidgetApprove).not.toHaveBeenCalled();
+  expect(mocks.linking.openURL).toHaveBeenCalledWith('kiloapp:///cloud/sessions');
 });

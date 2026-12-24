@@ -80,6 +80,11 @@ function parseSecret(secret: unknown): string | null {
   return parsed.success ? parsed.data : null;
 }
 
+/** Rows one expired pending-link delete statement removes at most. */
+export const PENDING_AUTH_LINK_CLEANUP_BATCH_SIZE = 1_000;
+/** Delete statements one expired-pending-link cleanup run issues at most. */
+export const PENDING_AUTH_LINK_CLEANUP_MAX_BATCHES = 10;
+
 /**
  * Deletes the rows no sign-in can use again: ones that lapsed more than a day
  * ago, so a completion in flight is never cut short.
@@ -90,9 +95,22 @@ function parseSecret(secret: unknown): string | null {
  * creation that only needed its own insert.
  */
 export async function cleanupExpiredPendingAuthLinks(): Promise<number> {
-  const result = await db
-    .delete(pending_auth_links)
-    .where(sql`${pending_auth_links.expires_at} < NOW() - INTERVAL '1 day'`);
+  let deleted = 0;
+  for (let batch = 0; batch < PENDING_AUTH_LINK_CLEANUP_MAX_BATCHES; batch += 1) {
+    const result = await db.execute(sql`
+      DELETE FROM ${pending_auth_links}
+      WHERE id = ANY (ARRAY(
+        SELECT id FROM ${pending_auth_links}
+        WHERE expires_at < NOW() - INTERVAL '1 day'
+        ORDER BY expires_at ASC
+        LIMIT ${PENDING_AUTH_LINK_CLEANUP_BATCH_SIZE}
+        FOR UPDATE SKIP LOCKED
+      ))
+    `);
+    const batchDeleted = result.rowCount ?? 0;
+    deleted += batchDeleted;
+    if (batchDeleted < PENDING_AUTH_LINK_CLEANUP_BATCH_SIZE) break;
+  }
   await settleExpiredUtsAuthHandoffs();
   // Expiring a receipt removes its staged data, not the last unresolved mailbox fence.
   // Keep only the newest expired fence per linked method until a newer proof supersedes it.
@@ -119,7 +137,7 @@ export async function cleanupExpiredPendingAuthLinks(): Promise<number> {
     ) AND ${uts_auth_import_handoffs.settlement} IS NULL AND ${uts_auth_import_handoffs.expires_at} <= now()
   `);
 
-  return result.rowCount ?? 0;
+  return deleted;
 }
 
 export async function createPendingLink(params: {

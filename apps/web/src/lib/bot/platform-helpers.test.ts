@@ -16,8 +16,10 @@ jest.mock('@kilocode/worker-utils/account-access', () => ({
   findOrganizationMemberRole: (...args: unknown[]) => mockFindOrganizationMemberRole(...args),
 }));
 
+import { ORGANIZATION_SESSION_ACCESS_ROLES } from '@kilocode/app-shared/organizations';
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
 import {
+  BOT_ACCESS_ORGANIZATION_ROLES,
   canKiloUserAccessPlatformIntegration,
   getPlatformIntegration,
   getPlatformIntegrationByBotUserId,
@@ -226,6 +228,10 @@ describe('platform helpers', () => {
 
     expect(result).toBeNull();
     expect(mockLimit).not.toHaveBeenCalled();
+  });
+
+  it('derives bot access roles from the canonical session access roles', () => {
+    expect(BOT_ACCESS_ORGANIZATION_ROLES).toBe(ORGANIZATION_SESSION_ACCESS_ROLES);
   });
 
   describe('canKiloUserAccessPlatformIntegration', () => {

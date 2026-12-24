@@ -212,6 +212,7 @@ export async function provisionMicrodollarUsagePartitions(
           if (await isMicrodollarUsagePartitionAttached(tx, name)) return;
 
           const leaf = sql`"public".${sql.identifier(name)}`;
+          // INCLUDING ALL copies the parent's indexes, which ATTACH then links to the parent.
           await tx.execute(sql`
             CREATE TABLE ${leaf} (LIKE "public"."microdollar_usage_v2" INCLUDING ALL)
             WITH (
@@ -221,11 +222,6 @@ export async function provisionMicrodollarUsagePartitions(
               autovacuum_vacuum_cost_delay = 20,
               autovacuum_analyze_scale_factor = 0.01
             )
-          `);
-          // Build the leaf-local index while the table is empty and unattached.
-          await tx.execute(sql`
-            CREATE INDEX ${sql.identifier(`${name}_org_numeric_created_at_idx`)}
-            ON ${leaf} (organization_numeric_id, created_at) WHERE organization_numeric_id IS NOT NULL
           `);
           // Partition bounds are DDL literals; both values are generated UTC ISO strings.
           await tx.execute(sql`

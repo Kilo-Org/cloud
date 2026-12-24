@@ -26,6 +26,8 @@ import type {
   GitLabCredentialStore,
 } from './gitlab-credential-service.js';
 
+const providerPlatform = 'gitlab';
+
 function liveUserCondition(db: WorkerDb, userId: string) {
   return exists(
     db
@@ -49,6 +51,29 @@ function liveOrganizationMembershipCondition(db: WorkerDb, organizationId: strin
         )
       )
   );
+}
+
+function gitLabProjectSelectedSql(projectId: string) {
+  const numericProjectId = Number(projectId);
+  return Number.isSafeInteger(numericProjectId)
+    ? sql<boolean>`(
+        (${agent_configs.config} -> 'selected_repository_ids') @> jsonb_build_array(${numericProjectId}::numeric)
+        OR (${agent_configs.config} -> 'selected_repository_ids') @> jsonb_build_array(${numericProjectId}::text)
+        OR (${agent_configs.config} -> 'manually_added_repositories') @> jsonb_build_array(jsonb_build_object('id', ${numericProjectId}::numeric))
+        OR (${agent_configs.config} -> 'manually_added_repositories') @> jsonb_build_array(jsonb_build_object('id', ${numericProjectId}::text))
+      )`
+    : sql`FALSE`;
+}
+
+function forgeGrantState(metadata: unknown): 'absent' | 'tombstone' | 'live' | 'invalid' {
+  if (!hasGitLabForgeGrantKey(metadata)) return 'absent';
+  if (readGitLabForgeGrantBinding(metadata) !== null) return 'live';
+  if (typeof metadata === 'object' && metadata !== null && !Array.isArray(metadata)) {
+    return (metadata as Record<string, unknown>)[GITLAB_FORGE_GRANT_METADATA_KEY] === null
+      ? 'tombstone'
+      : 'invalid';
+  }
+  return 'invalid';
 }
 
 function liveGitLabIntegrationCondition(
@@ -164,15 +189,7 @@ export function buildGitLabAccessTokenFenceConditions(db: WorkerDb, fence: GitLa
   }
   const unenrolled = fence.unenrolledFallback;
   if (unenrolled) {
-    const projectId = Number(unenrolled.projectId);
-    const selected = Number.isSafeInteger(projectId)
-      ? sql<boolean>`(
-          (${agent_configs.config} -> 'selected_repository_ids') @> jsonb_build_array(${projectId}::numeric)
-          OR (${agent_configs.config} -> 'selected_repository_ids') @> jsonb_build_array(${projectId}::text)
-          OR (${agent_configs.config} -> 'manually_added_repositories') @> jsonb_build_array(jsonb_build_object('id', ${projectId}::numeric))
-          OR (${agent_configs.config} -> 'manually_added_repositories') @> jsonb_build_array(jsonb_build_object('id', ${projectId}::text))
-        )`
-      : sql`FALSE`;
+    const selected = gitLabProjectSelectedSql(unenrolled.projectId);
     conditions.push(
       exists(
         db
@@ -225,7 +242,70 @@ export function buildGitLabAccessTokenFenceConditions(db: WorkerDb, fence: GitLa
       );
     }
   }
-  if (!workflow && !unenrolled) {
+  const enrollment = fence.enrollmentRead;
+  if (enrollment) {
+    const metadata = platform_integrations.metadata;
+    const grantMetadata = sql`${metadata}->${GITLAB_FORGE_GRANT_METADATA_KEY}::text`;
+    const selected = gitLabProjectSelectedSql(enrollment.projectId);
+    const binding = enrollment.binding;
+    // Postgres compares jsonb values structurally: a live binding must be unchanged and the
+    // retired state must be the exact null tombstone, never an absent or malformed value.
+    const bindingCondition = binding
+      ? sql<boolean>`${grantMetadata} = ${JSON.stringify(binding)}::jsonb`
+      : sql<boolean>`${grantMetadata} = 'null'::jsonb`;
+    conditions.push(
+      exists(
+        db
+          .select({ id: platform_integrations.id })
+          .from(platform_integrations)
+          .where(
+            and(
+              eq(platform_integrations.id, fence.integrationId),
+              eq(platform_integrations.platform, providerPlatform),
+              eq(platform_integrations.integration_status, 'active'),
+              isNull(platform_integrations.suspended_at),
+              isNull(platform_integrations.auth_invalid_at),
+              enrollment.providerAccountId === null
+                ? isNull(platform_integrations.platform_account_id)
+                : eq(platform_integrations.platform_account_id, enrollment.providerAccountId),
+              bindingCondition,
+              enrollment.ownerOrgId === null
+                ? and(
+                    eq(platform_integrations.owned_by_user_id, enrollment.ownerUserId ?? ''),
+                    isNull(platform_integrations.owned_by_organization_id)
+                  )
+                : and(
+                    eq(platform_integrations.owned_by_organization_id, enrollment.ownerOrgId),
+                    isNull(platform_integrations.owned_by_user_id)
+                  )
+            )
+          )
+      ),
+      exists(
+        db
+          .select({ id: agent_configs.id })
+          .from(agent_configs)
+          .where(
+            and(
+              eq(agent_configs.agent_type, 'code_review'),
+              eq(agent_configs.platform, providerPlatform),
+              eq(agent_configs.is_enabled, true),
+              enrollment.ownerOrgId === null
+                ? eq(agent_configs.owned_by_user_id, enrollment.ownerUserId ?? '')
+                : eq(agent_configs.owned_by_organization_id, enrollment.ownerOrgId),
+              selected
+            )
+          )
+      ),
+      liveUserCondition(db, fence.actor.userId)
+    );
+    if (enrollment.ownerOrgId !== null) {
+      conditions.push(
+        liveOrganizationMembershipCondition(db, enrollment.ownerOrgId, fence.actor.userId)
+      );
+    }
+  }
+  if (!workflow && !unenrolled && !enrollment) {
     conditions.push(
       liveGitLabIntegrationCondition(db, fence.integrationId, fence.actor),
       liveUserCondition(db, fence.actor.userId)
@@ -343,8 +423,9 @@ export class DrizzleGitLabCredentialStore implements GitLabCredentialStore {
         providerBaseUrl,
         providerSubjectId: integration.accountId,
         providerSubjectLogin: integration.accountLogin,
-        ...(input.workflowGrantId !== undefined && {
+        ...(input.selector.credential === 'project-exact' && {
           forgeGrant: readGitLabForgeGrantBinding(integration.metadata),
+          forgeGrantState: forgeGrantState(integration.metadata),
         }),
         hasForgeGrantKey: hasGitLabForgeGrantKey(integration.metadata),
         ...(projectSelected === undefined ? {} : { projectSelected }),

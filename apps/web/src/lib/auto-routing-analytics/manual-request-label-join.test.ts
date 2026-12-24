@@ -203,6 +203,7 @@ test('rejects classifiers, real and unresolved aliases, and blank aliases withou
       null,
       '',
       'openrouter/auto',
+      'vercel/future',
       '~a/latest',
       'kilo-auto/efficient',
       'typesafe/jev-router',

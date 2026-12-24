@@ -3,6 +3,7 @@ import {
   type GatewayModel,
   type ReasoningOption,
 } from '@kilocode/db/schema-types';
+import { VERCEL_ROUTER_MODEL_PREFIX } from '@kilocode/web-shared/lib/ai-gateway/model-rewrite-exempt';
 import type {
   GatewayModelMap,
   GatewayModelWithEndpoints,
@@ -37,9 +38,12 @@ export type VercelOnlyNonChatModel = Pick<VercelOnlyModel, 'id' | 'name' | 'stor
 /** The endpoints besides chat on which Kilo serves models that only Vercel has. */
 export type VercelOnlyNonChatModelType = 'embedding' | 'evaluation';
 
-/** Whether the model picks another model per request, such as `vercel/auto`. */
-export function isVercelRouterModel(model: Pick<GatewayModel, 'kind'>): boolean {
-  return model.kind === 'router';
+/**
+ * Whether the model picks another model per request, such as `vercel/auto`. Like `openrouter/`, the
+ * `vercel/` namespace is reserved for the gateway's own routers.
+ */
+export function isVercelRouterModel(model: Pick<GatewayModel, 'id' | 'kind'>): boolean {
+  return model.kind === 'router' || model.id.startsWith(VERCEL_ROUTER_MODEL_PREFIX);
 }
 
 function getModelPrefix(modelId: string): string | undefined {
@@ -68,7 +72,9 @@ function getVercelOnlyModelName(
 ): string {
   const prefix = getModelPrefix(id);
   // Vercel calls its own router `Auto`, which is also what Kilo calls its routers.
-  if (prefix === 'vercel') return `Vercel ${storedModel.name}`;
+  if (id.startsWith(VERCEL_ROUTER_MODEL_PREFIX)) {
+    return storedModel.name.includes('Vercel') ? storedModel.name : `Vercel ${storedModel.name}`;
+  }
   const vendorName = prefix === undefined ? undefined : vendorNames.get(prefix);
   return vendorName ? `${vendorName}: ${storedModel.name}` : storedModel.name;
 }

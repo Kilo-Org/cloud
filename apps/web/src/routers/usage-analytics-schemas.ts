@@ -201,10 +201,32 @@ export const SummaryOutputSchema = z.object({
 });
 export type SummaryOutput = z.infer<typeof SummaryOutputSchema>;
 
-export const TimeseriesInputSchema = UsageAnalyticsFiltersSchema.extend({
-  metric: MetricSchema,
-  splitBy: DimensionSchema.optional(),
-});
+/** Longest window per granularity. Buckets grow with the span, so finer ones get shorter windows. */
+const MAX_TIMESERIES_SPAN_DAYS: Record<Granularity, number> = {
+  hour: 93,
+  day: 3 * 366,
+  week: 10 * 366,
+  month: 10 * 366,
+};
+
+export const refineTimeseriesSpan = <
+  T extends z.ZodType<{ startDate: string; endDate: string; granularity: Granularity }>,
+>(
+  schema: T
+) =>
+  schema.refine(
+    input =>
+      Date.parse(input.endDate) - Date.parse(input.startDate) <=
+      MAX_TIMESERIES_SPAN_DAYS[input.granularity] * 86_400_000,
+    { message: 'Date range is too long for this granularity', path: ['endDate'] }
+  );
+
+export const TimeseriesInputSchema = refineTimeseriesSpan(
+  UsageAnalyticsFiltersSchema.extend({
+    metric: MetricSchema,
+    splitBy: DimensionSchema.optional(),
+  })
+);
 
 const TimeseriesPointSchema = z.object({
   datetime: z.string(),

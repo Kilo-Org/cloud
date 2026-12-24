@@ -97,6 +97,7 @@ function presentationFor(
       messageId: source.info.id,
       source: part,
     })),
+    visibleParts: source.parts,
     segments: [],
     displayTimestamp: 2,
     isStreaming: false,
@@ -143,13 +144,12 @@ describe('CloudMessage assistant copy text', () => {
     );
 
     expect(mockCapturedGetText).toBeDefined();
-    // Render only performs the two visibility checks (visibility gate + text-part check);
-    // it does not join/trim assistant text.
-    expect(accesses).toBe(parts.length * 2);
+    // Render reuses projected visibleParts and does not reread assistant text for visibility.
+    expect(accesses).toBe(0);
 
     const copied = mockCapturedGetText!();
     expect(copied).toBe('First answer\n\nSecond answer');
     // Invoking the getter performs fresh text accesses rather than returning a precomputed string.
-    expect(accesses).toBe(parts.length * 3);
+    expect(accesses).toBe(parts.length);
   });
 });

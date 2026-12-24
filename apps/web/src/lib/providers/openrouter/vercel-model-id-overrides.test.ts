@@ -62,6 +62,46 @@ describe('buildVercelModelIdOverrides', () => {
     ).resolves.toEqual([{ openrouter_model_id: 'vendor/short', vercel_model_id: 'vendor/b' }]);
   });
 
+  it('picks the lexicographically smallest ID on equal-length ties regardless of catalog order', async () => {
+    const openrouter = [
+      { id: 'vendor/zz', canonical_model_id: 'vendor/canonical' },
+      { id: 'vendor/aa', canonical_model_id: 'vendor/canonical' },
+    ];
+    const vercel = [
+      { id: 'vendor/zy', canonical_model_id: 'vendor/canonical' },
+      { id: 'vendor/ay', canonical_model_id: 'vendor/canonical' },
+    ];
+
+    await expect(
+      build(catalog({ openrouter, vercel }), ['vendor/zz', 'vendor/aa'], ['vendor/zy', 'vendor/ay'])
+    ).resolves.toEqual([{ openrouter_model_id: 'vendor/aa', vercel_model_id: 'vendor/ay' }]);
+    await expect(
+      build(
+        catalog({ openrouter: [...openrouter].reverse(), vercel: [...vercel].reverse() }),
+        ['vendor/aa', 'vendor/zz'],
+        ['vendor/ay', 'vendor/zy']
+      )
+    ).resolves.toEqual([{ openrouter_model_id: 'vendor/aa', vercel_model_id: 'vendor/ay' }]);
+  });
+
+  it('prefers the ID equal to the canonical ID over a shorter alias', async () => {
+    await expect(
+      build(
+        catalog({
+          openrouter: [
+            { id: 'vendor/x', canonical_model_id: 'vendor/canonical' },
+            { id: 'vendor/canonical', canonical_model_id: 'vendor/canonical' },
+          ],
+          vercel: [{ id: 'vendor/renamed', canonical_model_id: 'vendor/canonical' }],
+        }),
+        ['vendor/x', 'vendor/canonical'],
+        ['vendor/renamed']
+      )
+    ).resolves.toEqual([
+      { openrouter_model_id: 'vendor/canonical', vercel_model_id: 'vendor/renamed' },
+    ]);
+  });
+
   it('matches free variants with free variants of the same canonical model', async () => {
     await expect(
       build(

@@ -299,6 +299,20 @@ describe('shared session read failure', () => {
   });
 });
 
+describe('shared session transcript boundary', () => {
+  it('marks the public transcript untrusted', () => {
+    query.data = repoSession('main');
+    const renderer = renderScreen();
+
+    const transcripts = renderer.root.findAll(node =>
+      Object.is(node.type, 'SessionPreviewTranscript')
+    );
+    expect(transcripts).toHaveLength(1);
+    expect(transcripts[0]?.props.untrusted).toBe(true);
+    renderer.unmount();
+  });
+});
+
 describe('shared session subtitle', () => {
   it('shows the decoded branch, not the stored percent-encoded one', () => {
     query.data = repoSession('fix/%E8%AB%8B%E6%B1%82%E6%9B%B8');

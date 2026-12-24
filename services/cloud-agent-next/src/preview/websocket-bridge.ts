@@ -102,7 +102,9 @@ const UPSTREAM_CLOSE_DRAIN_MS = 5_000;
 
 /** Decides whether frames may still cross a relay; a close decision ends both sockets. */
 export type SocketRelayGate = {
-  check(): Promise<{ action: 'allow' } | { action: 'close'; closeCode: number; reason: string }>;
+  check(
+    signal?: AbortSignal
+  ): Promise<{ action: 'allow' } | { action: 'close'; closeCode: number; reason: string }>;
   /** How often the gate also runs while no frame crosses. */
   intervalMs: number;
 };
@@ -133,8 +135,10 @@ export function relaySockets(
   let expiryTimer: ReturnType<typeof setTimeout> | undefined;
   let recheckTimer: ReturnType<typeof setInterval> | undefined;
   let upstreamCloseTimer: ReturnType<typeof setTimeout> | undefined;
+  const abort = new AbortController();
   const finish = () => {
     closed = true;
+    abort.abort();
     clearTimeout(expiryTimer);
     clearInterval(recheckTimer);
     clearTimeout(upstreamCloseTimer);
@@ -161,7 +165,7 @@ export function relaySockets(
   if (gate !== undefined) {
     mayForward = async () => {
       if (closed) return false;
-      const result = await gate.check();
+      const result = await gate.check(abort.signal);
       if (closed) return false;
       if (result.action === 'close') {
         closeBoth(result.closeCode, result.reason);

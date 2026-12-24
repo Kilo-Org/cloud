@@ -110,9 +110,20 @@ export function createHttpSecrets(options: HttpSecretsOptions): Secrets {
           inFlightInvalidations.set(token, active);
         }
         active.add(pending.promise);
-        // Evict this tracking entry if `sourceInvalidate` hangs past the attempt deadline.
+        // Evict this tracking entry if `sourceInvalidate` hangs past the attempt deadline, and
+        // clear an unconfirmed rejection once no invalidation for the token remains active so a
+        // later attempt that receives the same token can still reach STS.
         const release = () => {
           removeInFlight(token, pending.promise);
+          const current = rejectedTokens.get(token);
+          if (
+            myRecord !== undefined &&
+            current === myRecord &&
+            !myRecord.confirmedDrop &&
+            !inFlightInvalidations.has(token)
+          ) {
+            rejectedTokens.delete(token);
+          }
           pending.resolve();
         };
         const expiry = clearableTimeout(deadline - Date.now());

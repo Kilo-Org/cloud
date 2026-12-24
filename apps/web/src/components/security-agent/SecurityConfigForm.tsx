@@ -13,7 +13,6 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import { useOrganizationModels } from '@/components/cloud-agent/hooks/useOrganizationModels';
-import type { ModelOption } from '@/components/shared/ModelCombobox';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -35,7 +34,6 @@ import {
   DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL,
   DEFAULT_SECURITY_AGENT_REMEDIATION_MODEL,
   DEFAULT_SECURITY_AGENT_TRIAGE_MODEL,
-  SECURITY_AGENT_MODELS,
 } from '@/lib/security-agent/core/constants';
 import {
   AgentStatusSection,
@@ -193,21 +191,6 @@ function useSettingsTabTracking(enabled: boolean, initialTab: SettingsTab) {
   };
 }
 
-const SECURITY_AGENT_DEFAULT_MODEL_OPTIONS: ModelOption[] = SECURITY_AGENT_MODELS.map(model => ({
-  id: model.id,
-  name: model.name,
-  isFree: model.free,
-}));
-
-function withSecurityAgentDefaultModels(models: ModelOption[]) {
-  const seenModelIds = new Set<string>();
-  return [...SECURITY_AGENT_DEFAULT_MODEL_OPTIONS, ...models].filter(model => {
-    if (seenModelIds.has(model.id)) return false;
-    seenModelIds.add(model.id);
-    return true;
-  });
-}
-
 type LocalConfigState = {
   draft: SecurityConfigFormState;
   serverBaseline: SecurityConfigFormState;
@@ -270,7 +253,6 @@ export function SecurityConfigForm({
     }));
   };
   const { modelOptions, isLoadingModels } = useOrganizationModels(organizationId);
-  const securityAgentModelOptions = withSecurityAgentDefaultModels(modelOptions);
   const hasChanges = !configsMatch(state, initialConfig);
   const saveDisabled = !hasChanges || isSaving;
   const repositoryCount =
@@ -469,11 +451,7 @@ export function SecurityConfigForm({
           />
           {enabled && (
             <>
-              <ModelSection
-                {...stateProps}
-                models={securityAgentModelOptions}
-                isLoading={isLoadingModels}
-              />
+              <ModelSection {...stateProps} models={modelOptions} isLoading={isLoadingModels} />
               <AnalysisModeSection {...stateProps} />
             </>
           )}

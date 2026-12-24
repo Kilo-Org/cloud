@@ -12,20 +12,21 @@ import {
  * keys), 6.1-6.2 (service tokens) and 7 (verification).
  */
 
-export { MlDsa87PublicJwkSchema } from './service-names';
+import {
+  ACCESS_TOKEN_ALGORITHM,
+  ACCESS_TOKEN_ALGORITHMS,
+  ACCESS_TOKEN_TYPE,
+  isAccessTokenType,
+  MlDsa87PublicJwkSchema,
+} from './service-names';
 
-/** Keep signing EdDSA until all readers accept both algorithms. */
-export const ACCESS_TOKEN_ALGORITHM = 'EdDSA';
-export const ACCESS_TOKEN_ALGORITHMS = [ACCESS_TOKEN_ALGORITHM, 'ML-DSA-87'] as const;
-/** JWS `typ` of every access token (RFC 9068 section 2.1). */
-export const ACCESS_TOKEN_TYPE = 'at+jwt';
-
-/** RFC 9068 section 4: `at+jwt` or `application/at+jwt`, compared case-insensitively. */
-export function isAccessTokenType(typ: unknown): typ is string {
-  return (
-    typeof typ === 'string' && typ.toLowerCase().replace(/^application\//, '') === ACCESS_TOKEN_TYPE
-  );
-}
+export {
+  ACCESS_TOKEN_ALGORITHM,
+  ACCESS_TOKEN_ALGORITHMS,
+  ACCESS_TOKEN_TYPE,
+  isAccessTokenType,
+  MlDsa87PublicJwkSchema,
+};
 
 /**
  * STS stops waiting for the token signer after this long and answers `unavailable`. A mint signs at

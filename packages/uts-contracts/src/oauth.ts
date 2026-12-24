@@ -1,6 +1,9 @@
-import { EVENT_SERVICE_PRODUCTION_ORIGIN } from '@kilocode/sts-contracts';
+import {
+  CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN,
+  EVENT_SERVICE_PRODUCTION_ORIGIN,
+  SESSION_SYNC_PRODUCTION_ORIGIN,
+} from '@kilocode/sts-contracts';
 import { z } from 'zod';
-import { CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN } from '@kilocode/sts-contracts';
 import { UTS_ENDPOINTS, type UtsEnvironment } from './environment';
 import {
   LATENCY_INGEST_AUDIENCE,
@@ -136,7 +139,7 @@ export const UTS_RESOURCE_ORIGINS: Readonly<
     [UTS_ENDPOINTS.production.issuer]: UTS_ACCOUNT_AUDIENCE,
     'https://auto-routing.kiloapps.io': AUTO_ROUTING_UTS_AUDIENCE,
     'https://ai-attribution.kiloapps.io': AI_ATTRIBUTION_AUDIENCE,
-    'https://session-sync.kiloapps.io': 'session-sync',
+    [SESSION_SYNC_PRODUCTION_ORIGIN]: 'session-sync',
     'https://notifications.kiloapps.io': 'notifications',
     [EVENT_SERVICE_PRODUCTION_ORIGIN]: 'event-service',
     [LATENCY_INGEST_PRODUCTION_ORIGIN]: LATENCY_INGEST_AUDIENCE,

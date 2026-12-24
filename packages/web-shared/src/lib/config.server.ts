@@ -1,4 +1,5 @@
 import { AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN } from '@kilocode/auto-routing-contracts';
+import { BOUNCER_STS_ORIGIN } from '@kilocode/web-shared/lib/bouncer/sts-auth-contract';
 import { APP_URL, DEFAULT_APPLE_APP_BUNDLE_ID } from '@kilocode/web-shared/lib/constants';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { KILO_ORGANIZATION_ID } from '@kilocode/app-shared/organizations';
@@ -186,7 +187,7 @@ export const BOUNCER_URL =
   getEnvVariable('BOUNCER_URL') ||
   (process.env.VERCEL_ENV === 'production' ||
   (process.env.VERCEL_ENV !== 'preview' && process.env.NODE_ENV === 'production')
-    ? 'https://bouncer.kiloapps.io'
+    ? BOUNCER_STS_ORIGIN
     : null);
 
 /**

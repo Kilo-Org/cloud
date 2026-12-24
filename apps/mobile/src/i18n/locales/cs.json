@@ -3152,7 +3152,12 @@
       "discardReviewTitle": "Zahodit tuto revizi?",
       "discardReviewMessage": "Vaše komentáře budou ztraceny.",
       "readOnlyReason": "Tato relace nemá Cloud Agent, takže komentáře k revizi jsou vypnuté.",
-      "noAgentModelReason": "Tato relace nemá agenta ani model, který by revizi přijal."
+      "noAgentModelReason": "Tato relace nemá agenta ani model, který by revizi přijal.",
+      "commentVerifying": "Kontroluje se tento komentář oproti nejnovějšímu diffu…",
+      "commentUnapplied": "Tento komentář už neodpovídá nejnovějšímu diffu. Před odesláním ho odstraňte nebo aktualizujte.",
+      "commentUnverified": "Tento komentář se nepodařilo zkontrolovat oproti nejnovějšímu diffu.",
+      "commentsNotApplied": "Před odesláním odstraňte nebo aktualizujte komentáře, které už neodpovídají nejnovějšímu diffu.",
+      "commentsUnverified": "Nepodařilo se zkontrolovat všechny komentáře oproti nejnovějšímu diffu. Před odesláním to zkuste znovu."
     },
     "autoApprove": {
       "title": "Automatické schvalování",
@@ -5542,6 +5547,7 @@
       "outputLimit": "Příkaz vygeneroval více výstupu, než se vejde do paměti aplikace. Přesměrujte výstup do souboru nebo omezte rozsah příkazu",
       "bindTaken": "Tuto adresu už přesměrovává jiné přesměrování na tomto hostiteli.",
       "invalidPort": "Použijte port od 1 do 65535",
+      "invalidCharacters": "Toto pole obsahuje znaky, které nelze použít.",
       "jumpCycle": "Tento hostitel už přes tento přeskakuje."
     },
     "import": {

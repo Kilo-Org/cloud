@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   liveHandleAuthorityTarget: vi.fn(),
   handleAccountId: vi.fn(),
   workSourceChain: vi.fn(),
+  workSourceExchangeCandidate: vi.fn(),
   admitWorkflowAuthorizer: vi.fn(),
 }));
 
@@ -30,6 +31,7 @@ vi.mock('../../src/sso-authority/prefetch', () => ({
   liveHandleAuthorityTarget: mocks.liveHandleAuthorityTarget,
   handleAccountId: mocks.handleAccountId,
   workSourceChain: mocks.workSourceChain,
+  workSourceExchangeCandidate: mocks.workSourceExchangeCandidate,
 }));
 
 vi.mock('../../src/workflow-grants/store', () => ({

@@ -65,6 +65,7 @@ import { splashContentScale } from '@/components/splash-reveal';
 import { announceForA11y, requestA11yFocus } from '@/lib/a11y/announce';
 import { MotionProvider } from '@/lib/a11y/motion';
 import { isAppLandingSegments } from '@/lib/agent-attachments/picker-launch-restore';
+import { useAppUnlocked } from '@/lib/app-unlock-status-context';
 import { useAuth } from '@/lib/auth/auth-context';
 import { useBlockedAccountFromAccountRead } from '@/lib/auth/account-blocked-read';
 import {
@@ -155,7 +156,6 @@ import {
 import { shouldRepairRestoredRoute } from '@/lib/last-route-repair';
 import { lastRouteHrefFrom } from '@/lib/last-route-recordable';
 import { useRecordLastRoute } from '@/lib/hooks/use-record-last-route';
-import { setSharePersistUserId } from '@/lib/share-payload';
 import { captureSystemSearchLaunch } from '@/lib/system-search-route';
 import { setSentryContext } from '@/lib/sentry-context';
 import { initSentry } from '@/lib/sentry-init';
@@ -301,6 +301,7 @@ function RootLayoutNav({
   const accountUserId = userId ?? offlineUserId ?? undefined;
   const identityLoading = userIdLoading && offlineUserId === null;
   const identityError = otherAccount || (userIdError && offlineUserId === null);
+  const appUnlocked = useAppUnlocked();
   const blockedAccountExplanation = useSyncExternalStore(
     subscribeBlockedAccount,
     getBlockedAccountExplanation
@@ -406,13 +407,6 @@ function RootLayoutNav({
   // retryable error surface.
   usePendingDeepLinkRestore({ authLoading, restoreFailed });
 
-  // Scope share persistence to the current account (DEC-01): null while signed
-  // out, so a share captured signed out never persists (in-memory only, and a
-  // same-process login can still open the gate).
-  useEffect(() => {
-    setSharePersistUserId(userId ?? null);
-  }, [userId]);
-
   // Reactive hydration version so the relaunch repair below re-runs when the
   // restart read settles (a restored record lands, or reads as absent).
   const lastRouteHydratedVersion = useSyncExternalStore(
@@ -483,9 +477,12 @@ function RootLayoutNav({
   const onConsentReviewRoute = onConsentRoute && consentModeForSearchParam(mode) === 'review';
   const onGateRoute = (segments as readonly string[]).includes('share-gate');
 
-  // One memoised gate object feeds both the shell-readiness check and the
-  // bootstrap decision, so the two never restate the guards differently.
-  const shellGate = useMemo<ShellReadyForShareInput>(
+  // One memoised gate object carries the shared bootstrap guards, so the
+  // shell-readiness check and the bootstrap decision never restate them
+  // differently. The shell-only overlay guards are composed below, keeping the
+  // decision identity stable across App Lock, sign-out, and blocked-account
+  // transitions.
+  const bootstrapGate = useMemo(
     () => ({
       hasToken: hasSession,
       isLoading,
@@ -515,8 +512,22 @@ function RootLayoutNav({
       onConsentReviewRoute,
     ]
   );
+  const accountBlocked = blockedAccountExplanation !== null;
+  const shellGate = useMemo<ShellReadyForShareInput>(
+    () => ({
+      ...bootstrapGate,
+      appUnlocked,
+      isSigningOut,
+      accountBlocked,
+    }),
+    [bootstrapGate, appUnlocked, isSigningOut, accountBlocked]
+  );
   const isShellReady = isShellReadyForShare(shellGate);
-  const { pendingShareId, releasePendingShare } = usePendingShareIntake({ userId, isShellReady });
+  const { pendingShareId, releasePendingShare } = usePendingShareIntake({
+    userId: accountUserId,
+    hasSession,
+    isShellReady,
+  });
 
   useEffect(() => {
     let cancelled = false;
@@ -609,12 +620,12 @@ function RootLayoutNav({
   const decision = useMemo(
     () =>
       resolveBootstrapDecision({
-        ...shellGate,
+        ...bootstrapGate,
         onLegalRoute,
         languageReloadFailed,
         restoreFailed,
       }),
-    [shellGate, onLegalRoute, languageReloadFailed, restoreFailed]
+    [bootstrapGate, onLegalRoute, languageReloadFailed, restoreFailed]
   );
 
   // The one-dispatch latch for the sign-out login redirect. The decision comes

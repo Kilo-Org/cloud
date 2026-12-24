@@ -30,6 +30,7 @@ import {
 } from '@kilocode/uts-contracts';
 import pg from 'pg';
 import { z } from 'zod';
+import { DEV_ACCOUNT_ID, DEV_AUTHORITY_FIXTURE_PATH } from '../src/dev-paths';
 import { isLoopbackHost } from './connection';
 import { dpopKey } from './dpop';
 import { lookupInferencePatId } from './e2e-store';
@@ -41,7 +42,7 @@ if (!isLoopbackHost(new URL(adminUrl))) {
 }
 
 const issuer = UTS_ENDPOINTS.development.issuer;
-const ACCOUNT = 'dev:uts-local';
+const ACCOUNT = DEV_ACCOUNT_ID;
 const ORG = randomUUID();
 const CALLBACK = 'http://127.0.0.1:4100/callback';
 const secrets: string[] = [];
@@ -163,7 +164,7 @@ async function api(path: string, token: string, init: { method?: string; json?: 
  * answer the membership and role it gates an organization-bound scope on.
  */
 async function seedRole(role: 'admin' | 'member') {
-  const response = await fetch(new URL('/__dev/authority/organizations', base), {
+  const response = await fetch(new URL(DEV_AUTHORITY_FIXTURE_PATH, base), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify([{ id: ORG, members: [{ appUserId: ACCOUNT, role }] }]),

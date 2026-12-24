@@ -114,6 +114,7 @@
       "kind": "worker-binding"
     },
     "secrets": [
+      "AI_GATEWAY_PROVIDER_API_KEY",
       "AUTO_ROUTING_DECISION_SECRET",
       "NEXTAUTH_SECRET",
       "O11Y_CF_AE_API_TOKEN",
@@ -3208,7 +3209,11 @@
       "kind": "worker-binding"
     },
     "secrets": [
-      "FACTORY_CSRF_KEY"
+      "FACTORY_CSRF_KEY",
+      "FACTORY_GITHUB_APP_PRIVATE_KEY"
+    ],
+    "localOnlySecrets": [
+      "FACTORY_GITHUB_APP_PRIVATE_KEY"
     ],
     "scopes": [
       "github-egress-rest:factory"
@@ -3996,6 +4001,7 @@
     ],
     "scopes": [
       "web:user-data-exports.ready",
+      "session-ingest:user-data-export.read",
       "uts-feed:revocation.read"
     ]
   },

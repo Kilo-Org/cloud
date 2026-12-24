@@ -7,9 +7,10 @@
 // contract's refusal for an input that names no destination.
 
 import { useRouter } from 'expo-router';
-import { useEffect, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { toast } from 'sonner-native';
 
+import { useAppUnlocked } from '@/lib/app-unlock-status-context';
 import { announceTrialRefusal } from '@/lib/refusal-toast';
 import { type SessionAttentionHydration } from '@/lib/session-attention';
 import { useBillingAction, useCanManageBilling } from '@/lib/trial-refusal';
@@ -69,9 +70,12 @@ export function usePendingAppAction({
   // The same predicate `billingAction` resolves, read beside it so the copy a
   // trial refusal announces on this surface matches the step it offers.
   const canManageBilling = useCanManageBilling();
+  const appUnlocked = useAppUnlocked();
+  const appUnlockedRef = useRef(appUnlocked);
+  appUnlockedRef.current = appUnlocked;
   const pendingAppAction = useSyncExternalStore(subscribePendingAppAction, getPendingAppAction);
   useEffect(() => {
-    if (pendingAppAction === null) {
+    if (pendingAppAction === null || !appUnlocked) {
       return;
     }
     // Wait for the live list to settle before answering "the one waiting
@@ -103,6 +107,9 @@ export function usePendingAppAction({
     if (request.action === 'StartAgent') {
       void (async () => {
         const result = await dispatchAppActionRequest(request);
+        if (!appUnlockedRef.current) {
+          return;
+        }
         if (!result.ok && result.code !== 'start-cancelled') {
           // The OS path maps the member sentence because it cannot read a
           // role, so a trial refusal's copy is re-derived at announce time
@@ -126,6 +133,7 @@ export function usePendingAppAction({
     }
   }, [
     pendingAppAction,
+    appUnlocked,
     orgLoaded,
     isLoading,
     isError,

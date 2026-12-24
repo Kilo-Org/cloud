@@ -12,6 +12,7 @@ resource "cloudflare_d1_database" "pages_auth" {
 
   lifecycle {
     prevent_destroy = true
+    ignore_changes  = all
   }
 }
 
@@ -26,6 +27,7 @@ resource "cloudflare_d1_database" "pages_usage" {
 
   lifecycle {
     prevent_destroy = true
+    ignore_changes  = all
   }
 }
 
@@ -40,6 +42,7 @@ resource "cloudflare_d1_database" "pages_auth_enam" {
 
   lifecycle {
     prevent_destroy = true
+    ignore_changes  = all
   }
 }
 
@@ -54,6 +57,7 @@ resource "cloudflare_d1_database" "pages_usage_enam" {
 
   lifecycle {
     prevent_destroy = true
+    ignore_changes  = all
   }
 }
 
@@ -69,5 +73,6 @@ resource "cloudflare_r2_bucket" "pages_assets" {
 
   lifecycle {
     prevent_destroy = true
+    ignore_changes  = all
   }
 }

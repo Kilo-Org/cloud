@@ -149,13 +149,19 @@ export async function mapModelIdToVercel(modelId: string): Promise<string> {
 /**
  * The Vercel model ID for a Kilo model ID, along with the admin overrides that produced it.
  * Routing callers need both: the ID to name the model and the overrides to reverse it.
+ * Catalog passes may pass overrides they already loaded so every model in the pass uses one
+ * snapshot instead of reading the cached overrides per model.
  */
 export async function resolveVercelModelId(
-  modelId: string
+  modelId: string,
+  overrides?: VercelModelIdOverrides | Promise<VercelModelIdOverrides>
 ): Promise<{ vercelModelId: string; overrides: VercelModelIdOverrides }> {
-  const [resolvedModelId, overrides] = await Promise.all([
+  const [resolvedModelId, resolvedOverrides] = await Promise.all([
     modelId.startsWith('~') ? resolveOpenRouterModelAlias(modelId) : modelId,
-    getVercelModelIdOverrides(),
+    overrides ?? getVercelModelIdOverrides(),
   ]);
-  return { vercelModelId: mapResolvedModelIdToVercel(resolvedModelId, overrides), overrides };
+  return {
+    vercelModelId: mapResolvedModelIdToVercel(resolvedModelId, resolvedOverrides),
+    overrides: resolvedOverrides,
+  };
 }

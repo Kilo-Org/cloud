@@ -353,13 +353,16 @@ import { validateProviderHello } from './provider-lifecycle.js';
 import { providerSupports } from '@kilocode/worker-utils/sandbox-provider-capabilities';
 import {
   createPendingRequests,
+  decodeWrapperMessage,
   requestKilo,
   requestTerminal,
   requestWorktreeCapture,
   requestWorktreeGit,
   resolveControlReply,
   scanPreviewServices,
+  type DecodedWrapperMessage,
 } from './control-requests.js';
+import { isRecord } from '../../shared/kilo-event.js';
 
 import { readSentryIdentity, sentryIdentityFromBilling } from '../../sentry-identity.js';
 import {
@@ -405,6 +408,13 @@ import {
   type CredentialOwners,
   type RuntimeProxyHandleBinding,
 } from './route-credentials.js';
+
+function isSandboxDataFrameMessage(decoded: DecodedWrapperMessage): boolean {
+  if (!decoded.ok || !isRecord(decoded.value)) return false;
+  return (
+    decoded.value.type === 'sandbox.process.output' || decoded.value.type === 'sandbox.file.data'
+  );
+}
 
 export class SandboxControlV2 extends DurableObject<Env> {
   static {
@@ -2525,20 +2535,22 @@ export class SandboxControlV2 extends DurableObject<Env> {
     return this.inLogContext(async () => {
       await this.initialized;
       if (this.owners.status.is(ws)) return;
+      const decoded = decodeWrapperMessage(message);
       // Bulk data frames never enter the serial lifecycle queue: a long stdout or
       // file transfer must not delay a heartbeat, a grant renewal or a prepare.
       // The bound socket is resolved from the durable allocation and attachment,
       // not an in-memory field that a hibernation clears.
       if (
+        isSandboxDataFrameMessage(decoded) &&
         this.owners.wrapper.bound(await this.owners.allocation.read()) === ws &&
-        handleSandboxDataFrame(this.db, this.allOwners, ws, message)
+        handleSandboxDataFrame(this.db, this.allOwners, ws, decoded)
       )
         return;
       // Resolve an outstanding control request before the serial queue so the
       // queued request that awaits it cannot block its own reply.
-      resolveControlReply(this.owners.pending, ws, message);
+      resolveControlReply(this.owners.pending, ws, decoded);
       const admission = await this.enqueue(() =>
-        handleWrapperFrame(this.platform, this.ctx.storage, this.db, this.allOwners, ws, message)
+        handleWrapperFrame(this.platform, this.ctx.storage, this.db, this.allOwners, ws, decoded)
       );
       if (!admission) return;
       try {

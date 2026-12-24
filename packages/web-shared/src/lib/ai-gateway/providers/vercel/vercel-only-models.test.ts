@@ -414,6 +414,7 @@ describe('routers', () => {
         kind: 'router',
         pricing: undefined,
       }),
+      'vercel/future': storedModel('vercel/future', { name: 'Vercel Future', pricing: undefined }),
       'vendor/no-pricing': storedModel('vendor/no-pricing', { pricing: undefined }),
     });
 
@@ -425,6 +426,7 @@ describe('routers', () => {
         name: 'Vercel Auto',
         pricing: { prompt: '-1', completion: '-1' },
       }),
+      expect.objectContaining({ id: 'vercel/future', name: 'Vercel Future' }),
     ]);
   });
 });

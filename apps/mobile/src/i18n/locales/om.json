@@ -3032,7 +3032,12 @@
       "discardReviewTitle": "Gamaaggama kana dhiisuu?",
       "discardReviewMessage": "Yaadonni kee ni badu.",
       "readOnlyReason": "Yeroon kun Cloud Agent hin qabu, kanaaf yaadni gamaaggamaa cufameera.",
-      "noAgentModelReason": "Yeroon kun agent fi moodeela gamaaggama fudhatu hin qabu."
+      "noAgentModelReason": "Yeroon kun agent fi moodeela gamaaggama fudhatu hin qabu.",
+      "commentVerifying": "Yaada kana garaagarummaa haaraa waliin sakatta'aa jira…",
+      "commentUnapplied": "Yaadni kun garaagarummaa haaraa waliin amma hin walsimu. Erguun dura isa haqi yookaan isa haaromsi.",
+      "commentUnverified": "Yaada kana garaagarummaa haaraa waliin sakatta'uu hin danda'amne.",
+      "commentsNotApplied": "Erguun dura yaadaawwan garaagarummaa haaraa waliin amma hin walsimne haqi yookaan haaromsi.",
+      "commentsUnverified": "Yaadaawwan hunda garaagarummaa haaraa waliin sakatta'uu hin danda'amne. Erguun dura deebi'ii yaali."
     },
     "autoApprove": {
       "title": "Eeyyama ofumaan",
@@ -5354,6 +5359,7 @@
       "outputLimit": "Ajajichi bu'aa appilikeeshinichi qabachuu danda'u caalu uume. Bu'aa isaa gara faayiliitti dabarsi yookaan ajajicha daangeessi",
       "bindTaken": "Teessoon dhaggeeffannaa sun dabarsa biraatiin hostii kana irratti duraan dabarfamaa jira.",
       "invalidPort": "Port 1 hanga 65535 fayyadami",
+      "invalidCharacters": "Dirreen kun qubee fayyadamuu hin dandeenye qaba.",
       "jumpCycle": "Hostiin sun duraan kana keessa darbaa jira."
     },
     "import": {

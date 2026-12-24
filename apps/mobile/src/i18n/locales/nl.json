@@ -2470,7 +2470,12 @@
       "discardReviewTitle": "Deze review verwijderen?",
       "discardReviewMessage": "Je opmerkingen gaan verloren.",
       "readOnlyReason": "Deze sessie heeft geen Cloud Agent, dus reviewopmerkingen zijn uitgeschakeld.",
-      "noAgentModelReason": "Deze sessie heeft geen agent en model om een review te ontvangen."
+      "noAgentModelReason": "Deze sessie heeft geen agent en model om een review te ontvangen.",
+      "commentVerifying": "Deze opmerking wordt gecontroleerd aan de hand van de nieuwste diff…",
+      "commentUnapplied": "Deze opmerking komt niet meer overeen met de nieuwste diff. Verwijder deze of werk deze bij voordat je verzendt.",
+      "commentUnverified": "Deze opmerking kon niet worden gecontroleerd aan de hand van de nieuwste diff.",
+      "commentsNotApplied": "Verwijder of werk opmerkingen bij die niet meer overeenkomen met de nieuwste diff voordat je verzendt.",
+      "commentsUnverified": "Niet alle opmerkingen konden worden gecontroleerd aan de hand van de nieuwste diff. Probeer het opnieuw voordat je verzendt."
     },
     "autoApprove": {
       "title": "Automatisch goedkeuren",
@@ -5354,6 +5359,7 @@
       "outputLimit": "De opdracht heeft meer uitvoer geproduceerd dan de app kan verwerken. Leid de uitvoer om naar een bestand of beperk de opdracht",
       "bindTaken": "Dat adres is al in gebruik door een andere doorschakeling op deze host.",
       "invalidPort": "Gebruik een poort van 1 tot 65535",
+      "invalidCharacters": "Dit veld bevat tekens die niet kunnen worden gebruikt.",
       "jumpCycle": "Die host springt al via deze host."
     },
     "import": {

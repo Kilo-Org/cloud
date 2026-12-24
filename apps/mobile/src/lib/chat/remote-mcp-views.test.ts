@@ -1,5 +1,6 @@
+/* eslint-disable max-lines -- one suite keeps the view resolution, its document reader and open bridge against one fake store and SDK harness. */
 import { Effect } from 'effect';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { type Tool } from '@kilocode/harness-sdk';
 import {
@@ -27,8 +28,10 @@ const world = vi.hoisted(() => ({
     readonly server: RemoteMcpServer;
     readonly deps: RemoteMcpClientDeps;
     readonly options: { readonly tools: readonly string[] };
+    readonly app: { readonly close: ReturnType<typeof vi.fn<() => Promise<void>>> };
   }[],
   listeners: [] as (() => void)[],
+  mutationListeners: [] as (() => void)[],
   /** Never resolves: these tests answer the stored list as already read. */
   loaded: Promise.withResolvers<undefined>(),
 }));
@@ -37,9 +40,11 @@ vi.mock('./remote-mcp-store', () => ({
   listRemoteMcpServers: () => world.servers,
   subscribeRemoteMcpServers: (listener: () => void) => {
     world.listeners.push(listener);
-    return () => {
-      world.listeners = world.listeners.filter(current => current !== listener);
-    };
+    return () => world.listeners.splice(world.listeners.indexOf(listener), 1);
+  },
+  subscribeRemoteMcpServerMutations: (listener: () => void) => {
+    world.mutationListeners.push(listener);
+    return () => world.mutationListeners.splice(world.mutationListeners.indexOf(listener), 1);
   },
   getRemoteMcpServersHasLoaded: () => true,
   whenRemoteMcpServersLoaded: async () => {
@@ -90,8 +95,9 @@ vi.mock('@kilocode/harness-sdk/plugins/remote-mcp', () => ({
     deps: RemoteMcpClientDeps,
     options: { tools: readonly string[] }
   ) => {
-    world.apps.push({ server: held, deps, options });
-    return { marker: 'the bridge' };
+    const app = { close: vi.fn(() => Promise.resolve()) };
+    world.apps.push({ server: held, deps, options, app });
+    return { marker: 'the bridge', close: app.close };
   },
 }));
 
@@ -103,6 +109,12 @@ const { mcpCallResultOf } = await import('./remote-mcp-call-results');
 const { remoteServerView } = await import('./remote-mcp-surface');
 
 const chart = viewTool('mcp_alpha_chart', 'chart', 'ui://alpha/chart.html');
+
+function emit(listeners: readonly (() => void)[]): void {
+  for (const listener of listeners) {
+    listener();
+  }
+}
 
 /** The same model tool name from another server, reading that server's document. */
 const betaChart = viewTool('mcp_alpha_chart', 'chart', 'ui://beta/chart.html');
@@ -135,6 +147,10 @@ function answering(text: string, meta: Readonly<Record<string, unknown>> | undef
     });
 }
 
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
 beforeEach(() => {
   world.servers = [];
   world.calls.length = 0;
@@ -165,9 +181,7 @@ describe('the view a tool carries', () => {
     expect(remoteServerView('mcp_alpha_chart')).toBeDefined();
 
     world.servers = [{ ...alpha, enabled: false }];
-    for (const listener of world.listeners) {
-      listener();
-    }
+    emit(world.listeners);
 
     expect(remoteServerView('mcp_alpha_chart')).toBeUndefined();
   });
@@ -192,9 +206,7 @@ describe('the view a tool carries', () => {
     await ensureRemoteMcp(place);
 
     world.servers = [{ ...alpha, enabled: false }, beta];
-    for (const listener of world.listeners) {
-      listener();
-    }
+    emit(world.listeners);
 
     expect(remoteServerView('mcp_alpha_chart')).toEqual({
       serverId: 'beta',
@@ -252,6 +264,13 @@ describe('the document a view is drawn from', () => {
     expect(await readRemoteMcpView(view)).toEqual({ kind: 'tooLarge' });
   });
 
+  it('counts bytes, not characters, against the cap', async () => {
+    answering('я'.repeat(MAX_VIEW_BYTES / 2 + 1), undefined);
+    const view = await discoveredWithChart();
+
+    expect(await readRemoteMcpView(view)).toEqual({ kind: 'tooLarge' });
+  });
+
   it('is drawn when the document is exactly at the cap', async () => {
     answering('x'.repeat(MAX_VIEW_BYTES), undefined);
     const view = await discoveredWithChart();
@@ -266,7 +285,7 @@ describe('the bridge a view calls back through', () => {
   it('is opened with the names the server calls its tools by', async () => {
     const view = await discoveredWithChart();
 
-    expect(openRemoteMcpApp(view, {})).toEqual({ marker: 'the bridge' });
+    expect(openRemoteMcpApp(view, {})).toMatchObject({ marker: 'the bridge' });
     expect(world.apps[0]?.options.tools).toEqual(['chart']);
     expect(world.apps[0]?.deps.onCallFailure).toBeDefined();
   });
@@ -276,6 +295,64 @@ describe('the bridge a view calls back through', () => {
     world.servers = [];
 
     expect(openRemoteMcpApp(view, {})).toBeUndefined();
+  });
+
+  it('closes its bridge and refuses calls once the server is disabled', async () => {
+    const alpha = server({ id: 'alpha' });
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}'));
+    try {
+      const view = await discoveredWithChart();
+      openRemoteMcpApp(view, {});
+      const opened = world.apps[0];
+      if (opened === undefined) {
+        throw new Error('the bridge was not opened');
+      }
+      world.servers = [{ ...alpha, enabled: false }];
+      emit(world.listeners);
+
+      await expect(
+        opened.deps.fetch('https://alpha.example/mcp', { method: 'POST' })
+      ).rejects.toMatchObject({ kind: 'unauthorized' });
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(opened.app.close).toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('closes all bridges when the connection is forgotten', async () => {
+    const view = await discoveredWithChart();
+    openRemoteMcpApp(view, {});
+    const opened = world.apps[0];
+    if (opened === undefined) {
+      throw new Error('the bridge was not opened');
+    }
+
+    forgetRemoteMcp();
+
+    expect(opened.app.close).toHaveBeenCalled();
+  });
+
+  it('closes its bridge when disable and enable coalesce before a write lands', async () => {
+    const alpha = server({ id: 'alpha' });
+    const view = await discoveredWithChart();
+    openRemoteMcpApp(view, {});
+    const opened = world.apps[0];
+    if (opened === undefined) {
+      throw new Error('the bridge was not opened');
+    }
+
+    world.servers = [{ ...alpha, enabled: false }];
+    emit(world.mutationListeners);
+    world.servers = [alpha];
+    emit(world.mutationListeners);
+    emit(world.listeners);
+
+    expect(opened.app.close).toHaveBeenCalled();
+    expect(remoteServerView('mcp_alpha_chart')).toBeUndefined();
+    await expect(
+      opened.deps.fetch('https://alpha.example/mcp', { method: 'POST' })
+    ).rejects.toMatchObject({ kind: 'unauthorized' });
   });
 });
 

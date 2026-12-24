@@ -75,6 +75,8 @@ export const prObservationsSchema = z.object({
   threadsComplete: z.boolean().optional(),
   unavailable: z.array(prUnavailableReasonSchema).optional(),
   mergeability: prMergeabilitySchema.optional(),
+  /** GitHub's time of the last close, which orders a late `reopened` delivery against it. */
+  closedAt: prObservationTimestampSchema.optional(),
   summary: prObservationStoredSummarySchema.optional(),
 });
 export type PrObservations = z.infer<typeof prObservationsSchema>;

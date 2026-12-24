@@ -1174,6 +1174,35 @@ describe('deleteFindingsByRepository', () => {
   });
 });
 
+describe('foreign findings', () => {
+  it('answers a foreign finding exactly like an absent one', async () => {
+    const findingId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const handlers = createOrganizationTrackingHandlers();
+    const answers = async () => [
+      await handlers.getFinding
+        .handler({ ctx: context, input: { id: findingId, organizationId: 'org-1' } })
+        .catch((error: unknown) => error),
+      await handlers.getAnalysis
+        .handler({ ctx: context, input: { findingId, organizationId: 'org-1' } })
+        .catch((error: unknown) => error),
+    ];
+
+    mockGetSecurityFindingById.mockResolvedValue({
+      id: findingId,
+      owned_by_organization_id: 'org-2',
+    });
+    const foreign = await answers();
+    mockGetSecurityFindingById.mockResolvedValue(null);
+    const absent = await answers();
+
+    expect(foreign).toEqual(absent);
+    expect(foreign).toEqual([
+      expect.objectContaining({ code: 'NOT_FOUND', message: 'Security finding not found' }),
+      expect.objectContaining({ code: 'NOT_FOUND', message: 'Security finding not found' }),
+    ]);
+  });
+});
+
 describe('getAnalysis', () => {
   it('returns current finding state with analysis and remediation data', async () => {
     const findingId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';

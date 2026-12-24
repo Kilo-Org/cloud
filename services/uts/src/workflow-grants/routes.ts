@@ -45,6 +45,7 @@ import { accountHeld, invalidClient, invalidSession, orgDenied } from '../bff/re
 import type { HandleWindows } from '../bff/limits';
 import {
   accountOnlyRefusal,
+  orgScopeRefusal,
   workflowGrantScopeRefusal,
   type ScopeRegistry,
 } from '../scopes/policy';
@@ -384,9 +385,13 @@ export async function handleWorkflowTokenRequest(
     return oauthError('access_denied', 403, stored.outcome);
   }
   // A stored grant may predate the consent check, so refuse an account-only scope bound to an
-  // organization before signing, as the ordinary token endpoint does.
+  // organization, or one that cannot be bound to the stored organization, before signing, as the
+  // ordinary token endpoint does.
   if (accountOnlyRefusal([scope], stored.orgId, deps.scopes) !== null) {
     return oauthError('invalid_scope', 400, 'the scope is account-only');
+  }
+  if (orgScopeRefusal([scope], stored.orgId, undefined, deps.scopes) !== null) {
+    return oauthError('invalid_scope', 400, 'the scope cannot be bound to this organization');
   }
   const subject = stored.subjectId;
   if (

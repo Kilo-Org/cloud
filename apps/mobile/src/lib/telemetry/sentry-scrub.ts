@@ -13,17 +13,16 @@
  * dropping fields this walker isn't meant to know about. The scrubbers must
  * therefore accept and return opaque values. */
 
+import {
+  redactNamedText,
+  redactUrlText,
+  scrubBreadcrumbData,
+  scrubSpanData,
+} from '@/lib/telemetry/sentry-scrub-attributes';
+import { redactString, redactTokens, redactValue } from '@/lib/telemetry/sentry-redact';
 import { scrubRequest } from '@/lib/telemetry/sentry-scrub-request';
-import { redactSharePaths, scrubUrl } from '@/lib/telemetry/sentry-url-policy';
 
-/**
- * The URL form telemetry carries: {@link scrubUrl}, with a long opaque run
- * replaced by `[redacted]` and an app-set word-chain identifier
- * (`session.list`, `/api/auth/native/token`) kept readable.
- */
-export function redactUrlText(url: unknown): string {
-  return redactString(scrubUrl(url), true);
-}
+export { redactNamedText, redactUrlText, scrubSpanData };
 
 /** A `scheme://host[:port]` origin. */
 const URL_ORIGIN_PATTERN = /\b[a-z][\da-z+.-]*:\/\/[^\s/]+/giu;
@@ -72,147 +71,6 @@ function stripVolatileValues(message: string): string {
     .replace(QUERY_FRAGMENT_PATTERN, '');
 }
 
-/** One run of 20+ consecutive base64url characters (A-Z a-z 0-9 - _). */
-const TOKEN_RUN_PATTERN = /[A-Za-z0-9_-]{20,}/g;
-
-/** A chain of lowercase words: `agent-message-render`, `render_part`. */
-const LOWERCASE_WORD_CHAIN_PATTERN = /^[a-z]+(?:[-_][a-z]+)+$/;
-
-/**
- * A camelCase or CapitalizedWords chain: tRPC's `getSessionMessagesPage`,
- * React's `MessageErrorBoundary`.
- */
-const CAMEL_CASE_WORD_CHAIN_PATTERN = /^[A-Za-z][a-z]+(?:[A-Z][a-z]+)+$/;
-
-/** A chain of uppercase words: tRPC's `INTERNAL_SERVER_ERROR` code. */
-const UPPERCASE_WORD_CHAIN_PATTERN = /^[A-Z]+(?:_[A-Z]+)+$/;
-
-/** True when a token-shaped run is a word chain, i.e. maybe a name. */
-function isIdentifierRun(run: string): boolean {
-  return (
-    LOWERCASE_WORD_CHAIN_PATTERN.test(run) ||
-    CAMEL_CASE_WORD_CHAIN_PATTERN.test(run) ||
-    UPPERCASE_WORD_CHAIN_PATTERN.test(run)
-  );
-}
-
-/**
- * The exact event paths whose own value is a contractually app-set identifier
- * rather than payload data: the `error.subsystem`, `error.operation`,
- * `trpc.procedure`, `trpc.code`, `auth.cause` and `auth.branch` tags the app
- * writes (code names such as `refresh_token_absent` or
- * `cliSessionsV2.getSessionMessagesPage`), the two `credits.store-error-*` tags
- * that carry a store SDK failure's slugged name and code
- * (`purchase-verification-finish-failed`), the `turbo_module.method` tag the
- * Sentry SDK writes, and the React `componentStack` the render boundary
- * attaches as a direct `extra` field. Each entry is `<section>.<field>` for one
- * of the maps {@link scrubEvent} walks.
- *
- * The exemption is keyed on the full path, never on a bare property name: a
- * `componentStack` or `error.subsystem` nested inside another object is payload
- * data, and a word-chain secret there (`my-super-secret-prod-token`) must be
- * redacted like anywhere else. The shape alone is not proof a run is safe.
- * `auth.route` stays out: its value is a request path, not a code name.
- */
-const IDENTIFIER_PATHS = new Set([
-  'extra.componentStack',
-  'tags.error.subsystem',
-  'tags.error.operation',
-  'tags.trpc.procedure',
-  'tags.trpc.code',
-  'tags.auth.cause',
-  'tags.auth.branch',
-  'tags.credits.store-error-name',
-  'tags.credits.store-error-code',
-  'tags.turbo_module.method',
-]);
-
-/** True when a value reached through `path` is an app-set identifier field. */
-function isIdentifierPath(path: readonly (string | number)[]): boolean {
-  if (path.length !== 2) {
-    return false;
-  }
-  const [section, field] = path;
-  return (
-    typeof section === 'string' &&
-    typeof field === 'string' &&
-    IDENTIFIER_PATHS.has(`${section}.${field}`)
-  );
-}
-
-/**
- * Redact every token-shaped run inside one string, keeping the rest of the
- * string so a diagnostic that embeds a long identifier stays readable.
- *
- * A run is 20+ consecutive base64url characters. At an identifier path a run
- * that is a chain of words is a name, not a credential: without that, the app's
- * `agent-message-render` tags, tRPC procedure names, and React's
- * `MessageErrorBoundary` component names are delivered as `[redacted]`, and
- * they are the only copy of the diagnostic the app sends. A random token or a
- * JWT is not a word chain, so it is redacted at an identifier path too.
- * Everywhere else a run is redacted on shape alone. A `Bearer ` prefix names
- * the whole value a credential, so it redacts whole. A share-link credential
- * ({@link redactSharePaths}) is redacted at every path.
- */
-function redactString(value: string, keepIdentifiers: boolean): string {
-  if (value.startsWith('Bearer ')) {
-    return '[redacted]';
-  }
-  return redactSharePaths(value).replace(TOKEN_RUN_PATTERN, run =>
-    keepIdentifiers && isIdentifierRun(run) ? run : '[redacted]'
-  );
-}
-
-/**
- * Redact token-shaped runs at any depth in a value tree, returning a scrubbed
- * copy. `path` is the key (or array index) route from the walked map's root, and
- * decides the exemption for a string: only an exact
- * {@link IDENTIFIER_PATHS} route keeps word-chain runs. `seen` maps each
- * visited object to its scrubbed copy, so a repeated or aliased reference
- * resolves to that copy rather than the original (returning the original would
- * leak its unredacted values) and a cycle is bounded.
- */
-function redactValue(
-  value: unknown,
-  seen: WeakMap<object, unknown>,
-  path: readonly (string | number)[]
-): unknown {
-  if (typeof value === 'string') {
-    return redactString(value, isIdentifierPath(path));
-  }
-  if (value === null || typeof value !== 'object') {
-    return value;
-  }
-  if (seen.has(value)) {
-    return seen.get(value);
-  }
-  if (Array.isArray(value)) {
-    const result: unknown[] = [];
-    seen.set(value, result);
-    for (let index = 0; index < value.length; index += 1) {
-      result.push(redactValue(value[index], seen, [...path, index]));
-    }
-    return result;
-  }
-  const result: Record<string, unknown> = {};
-  seen.set(value, result);
-  for (const [key, item] of Object.entries(value)) {
-    result[key] = redactValue(item, seen, [...path, key]);
-  }
-  return result;
-}
-
-/** Redact every token-shaped value at any depth in a key-value map. */
-function redactTokens(
-  map: Record<string, unknown> | undefined | null,
-  section: string
-): Record<string, unknown> | undefined {
-  if (map == null) {
-    return undefined;
-  }
-  return redactValue(map, new WeakMap(), [section]) as Record<string, unknown>;
-}
-
 /**
  * The context key the network reporter stores parsed tRPC error metadata under
  * (see `network-errors.ts`). The value is app-attached, so {@link scrubEvent}
@@ -225,7 +83,7 @@ function redactTokens(
 export const NETWORK_BODY_CONTEXT = 'network.body';
 
 /** Context names whose value is app-attached payload and must be allow-listed. */
-const PAYLOAD_CONTEXT_NAMES: readonly string[] = [NETWORK_BODY_CONTEXT];
+const PAYLOAD_CONTEXT_NAMES: ReadonlySet<string> = new Set([NETWORK_BODY_CONTEXT]);
 
 /** The app-attached `network` context (see `network-errors.ts`). */
 const NETWORK_CONTEXT = 'network';
@@ -373,6 +231,27 @@ export function fingerprintMessage(message: string): string {
   return redactString(stripVolatileValues(message.slice(0, FINGERPRINT_MESSAGE_LIMIT)), false);
 }
 
+/** Fallback fingerprint part for a throw that carries no name or message. */
+const UNKNOWN_FINGERPRINT_PART = 'unknown';
+
+/**
+ * The name and message parts of an app-set fingerprint, redacted and
+ * length-bounded. {@link scrubEvent} keeps an app-set fingerprint as it is, so
+ * every render boundary must build its parts here and never from the raw error.
+ *
+ * React hands `componentDidCatch` the raw thrown value, which is not
+ * necessarily an `Error`: a non-Error throw groups under one stable signature.
+ */
+export function errorFingerprintParts(error: unknown): [name: string, message: string] {
+  if (!(error instanceof Error)) {
+    return [UNKNOWN_FINGERPRINT_PART, UNKNOWN_FINGERPRINT_PART];
+  }
+  return [
+    redactString(error.name.slice(0, FINGERPRINT_MESSAGE_LIMIT), true) || UNKNOWN_FINGERPRINT_PART,
+    fingerprintMessage(error.message) || UNKNOWN_FINGERPRINT_PART,
+  ];
+}
+
 /**
  * The fallback fingerprint for an event that sets none: the exception class
  * plus its message with the volatile values removed and token-shaped runs
@@ -392,23 +271,15 @@ function fallbackFingerprint(event: Record<string, unknown>): string[] | undefin
   return [stringField(exception, 'type') ?? 'Error', fingerprintMessage(message)];
 }
 
-/** Scrub exception messages and their attached contexts in one pass. */
-function scrubExceptions(exception: Record<string, unknown>, contexts: unknown): void {
+/** Scrub exception messages in one pass. */
+function scrubExceptions(exception: Record<string, unknown>): void {
   const values = exception.values;
   if (!Array.isArray(values)) {
     return;
   }
-  const ctx =
-    contexts != null && typeof contexts === 'object'
-      ? (contexts as Record<string, unknown>)
-      : undefined;
   for (const value of values) {
     if (value != null && typeof value === 'object') {
       const entry = value as Record<string, unknown>;
-      const type = entry.type;
-      if (ctx !== undefined && typeof type === 'string' && type.length > 0 && type in ctx) {
-        ctx[type] = redactValue(ctx[type], new WeakMap(), []);
-      }
       if (typeof entry.value === 'string') {
         entry.value = redactString(entry.value, false);
       }
@@ -416,21 +287,93 @@ function scrubExceptions(exception: Record<string, unknown>, contexts: unknown):
   }
 }
 
+/** The trace context fields that correlate spans and must survive scrubbing. */
+const TRACE_CORRELATION_FIELDS: ReadonlySet<string> = new Set([
+  'trace_id',
+  'span_id',
+  'parent_span_id',
+]);
+
+/**
+ * Rebuild a response context from its safe fields alone: a scrubbed URL, a
+ * numeric status code, and a numeric body size. Headers, cookies, bodies, and
+ * every other field are dropped.
+ */
+function scrubResponseContext(value: unknown): Record<string, unknown> {
+  const result: Record<string, unknown> = {};
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return result;
+  }
+  const response = value as Record<string, unknown>;
+  if ('url' in response) {
+    result.url = redactUrlText(response.url);
+  }
+  if (typeof response.status_code === 'number') {
+    result.status_code = response.status_code;
+  }
+  if (typeof response.body_size === 'number') {
+    result.body_size = response.body_size;
+  }
+  return result;
+}
+
+/**
+ * Scrub a trace context: keep the correlation identifiers, scrub the
+ * description as a named text, scrub `data` as an attribute map, and walk every
+ * other field through {@link redactValue}.
+ */
+function scrubTraceContext(value: unknown): unknown {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return redactValue(value, new WeakMap(), ['contexts', 'trace']);
+  }
+  const trace = value as Record<string, unknown>;
+  const result: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(trace)) {
+    if (TRACE_CORRELATION_FIELDS.has(key)) {
+      result[key] = item;
+    } else if (key === 'data') {
+      result[key] =
+        item !== null && typeof item === 'object' && !Array.isArray(item)
+          ? scrubSpanData(item as Record<string, unknown>)
+          : redactValue(item, new WeakMap(), ['trace', key]);
+    } else if (typeof item === 'string') {
+      result[key] = redactNamedText(item);
+    } else {
+      result[key] = redactValue(item, new WeakMap(), ['trace', key]);
+    }
+  }
+  return result;
+}
+
+/** Redact a caller-supplied fingerprint in place, bounding each part. */
+function scrubFingerprint(fingerprint: unknown[]): void {
+  for (let index = 0; index < fingerprint.length; index += 1) {
+    const part = fingerprint[index];
+    fingerprint[index] =
+      typeof part === 'string'
+        ? redactString(part, true).slice(0, FINGERPRINT_MESSAGE_LIMIT)
+        : redactValue(part, new WeakMap(), ['fingerprint', index]);
+  }
+}
+
 /**
  * Scrub a Sentry event before it is sent.
  *
- * - Reduces request URL, contexts.response URL, and contexts.network URL with
- *   {@link scrubUrl}.
+ * - Reduces `request.url`, `contexts.response.url`, and `contexts.network.url`
+ *   with {@link redactUrlText}.
  * - Rebuilds `request` from its method, URL, and allowlisted string headers
  *   alone ({@link scrubRequest}).
  * - Deletes `user.email`, `user.username`, and `user.ip_address`.
- * - Rebuilds the app's payload context ({@link NETWORK_BODY_CONTEXT}) from its
- *   allow-listed fields alone and token-redacts every string it keeps, so
- *   response-body text outside that list never leaves the device.
+ * - Rebuilds `contexts.response` from its safe fields alone, scrubs
+ *   `contexts.trace` while keeping its correlation identifiers, rebuilds the
+ *   app's metadata context ({@link NETWORK_BODY_CONTEXT}) from its allow-listed
+ *   fields alone, and uses {@link scrubNetworkContext} for `contexts.network`.
+ *   Every other context entry is token-redacted through {@link redactValue}.
  * - Redacts token-shaped runs (20+ base64url chars, or any `Bearer ` value) at
- *   any depth in `event.extra`, `event.tags`, and exception-name contexts.
- *   The `network` context uses {@link scrubNetworkContext}, with app-set
- *   identifiers preserved through {@link NETWORK_IDENTIFIER_FIELDS}.
+ *   any depth in `event.extra` and `event.tags`.
+ * - Scrubs `event.transaction` as named text.
+ * - Redacts caller-supplied `event.fingerprint` entries, bounding each string
+ *   part, while keeping app-set word-chain identifiers readable.
  * - Redacts exception messages and `event.message`.
  * - Gives an event with no fingerprint the fallback {@link fallbackFingerprint},
  *   so a volatile build path, host, or port inside the message or the stack
@@ -448,21 +391,24 @@ export function scrubEvent<T>(event: T): T | null {
       e.request = scrubRequest(e.request as Record<string, unknown>);
     }
 
+    if (typeof e.transaction === 'string') {
+      e.transaction = redactNamedText(e.transaction);
+    }
+
     if (e.contexts != null && typeof e.contexts === 'object') {
       const ctx = e.contexts as Record<string, unknown>;
-      if (ctx.response != null && typeof ctx.response === 'object') {
-        const resp = ctx.response as Record<string, unknown>;
-        if ('url' in resp) {
-          resp.url = scrubUrl(resp.url);
+      for (const [name, value] of Object.entries(ctx)) {
+        if (name === 'response') {
+          ctx[name] = scrubResponseContext(value);
+        } else if (name === 'trace') {
+          ctx[name] = scrubTraceContext(value);
+        } else if (PAYLOAD_CONTEXT_NAMES.has(name)) {
+          ctx[name] = scrubPayload(value);
+        } else if (name === NETWORK_CONTEXT) {
+          ctx[name] = scrubNetworkContext(value);
+        } else {
+          ctx[name] = redactValue(value, new WeakMap(), ['contexts', name]);
         }
-      }
-      for (const name of PAYLOAD_CONTEXT_NAMES) {
-        if (name in ctx) {
-          ctx[name] = scrubPayload(ctx[name]);
-        }
-      }
-      if (NETWORK_CONTEXT in ctx) {
-        ctx[NETWORK_CONTEXT] = scrubNetworkContext(ctx[NETWORK_CONTEXT]);
       }
     }
 
@@ -489,11 +435,14 @@ export function scrubEvent<T>(event: T): T | null {
         e.fingerprint = fallback;
       }
     }
+    if (Array.isArray(e.fingerprint)) {
+      scrubFingerprint(e.fingerprint);
+    }
 
     // The exception messages and event.message carry the same text the issue
     // view shows, so both go through the same redaction as the fingerprint.
     if (e.exception != null && typeof e.exception === 'object') {
-      scrubExceptions(e.exception as Record<string, unknown>, e.contexts);
+      scrubExceptions(e.exception as Record<string, unknown>);
     }
     if (typeof e.message === 'string') {
       e.message = redactString(e.message, false);
@@ -512,8 +461,11 @@ export function scrubEvent<T>(event: T): T | null {
  * Scrub a Sentry breadcrumb before it is attached.
  *
  * - Returns `null` for `console` breadcrumbs (they carry prompt/response text).
- * - Reduces `breadcrumb.data.url` with {@link scrubUrl}, and redacts share-link
- *   credentials in the message and every other string `data` field.
+ * - Scrubs `breadcrumb.data` recursively: URL fields through
+ *   {@link redactUrlText}, query/fragment/header attributes dropped, other
+ *   strings token-redacted, and nested objects and arrays through
+ *   {@link redactValue}.
+ * - Redacts tokens, share-link credentials and embedded queries in the message.
  * - Leaves navigation and fetch breadcrumbs otherwise intact.
  */
 export function scrubBreadcrumb<T>(breadcrumb: T): T | null {
@@ -529,17 +481,10 @@ export function scrubBreadcrumb<T>(breadcrumb: T): T | null {
     }
 
     if (typeof b.message === 'string') {
-      b.message = redactSharePaths(b.message);
+      b.message = redactString(b.message, false);
     }
     if (b.data != null && typeof b.data === 'object') {
-      const data = b.data as Record<string, unknown>;
-      for (const [key, value] of Object.entries(data)) {
-        if (key === 'url') {
-          data.url = scrubUrl(value);
-        } else if (typeof value === 'string') {
-          data[key] = redactSharePaths(value);
-        }
-      }
+      b.data = scrubBreadcrumbData(b.data as Record<string, unknown>);
     }
 
     return breadcrumb;

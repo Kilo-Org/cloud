@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { GIT_TOKEN_RPC_METHODS } from '@kilocode/sts-contracts';
 import {
   GITHUB_INSTALLATION_LOGIN_REPAIR_INCOMPLETE,
   GITHUB_INSTALLATION_TOKEN_REJECTED,
@@ -143,6 +144,23 @@ describe('authorityReceipt', () => {
         durationMs: 1,
       });
       expect(record.reason).toBe(reason);
+    }
+  });
+
+  it('accepts every canonical Git token RPC method and runtime credential proxy operation', async () => {
+    const operations = [
+      ...Object.keys(GIT_TOKEN_RPC_METHODS),
+      'resolveRuntimeCredentialProxyGrant',
+      'getRuntimeCredentialProxyFence',
+    ];
+    for (const operation of operations) {
+      const record = await authorityReceipt({
+        operation,
+        outcome: 'allowed',
+        workload: 'git-token-service',
+        durationMs: 1,
+      });
+      expect(record.operation).toBe(operation);
     }
   });
 

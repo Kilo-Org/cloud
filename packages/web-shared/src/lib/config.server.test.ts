@@ -1,5 +1,6 @@
 import { describe, it, expect, jest } from '@jest/globals';
 import { GATEWAY_PRODUCTION_SECRET_NAMES } from './ai-gateway/production-secret-names';
+import { BOUNCER_STS_ORIGIN } from './bouncer/sts-auth-contract';
 import type * as ConfigServer from './config.server';
 import {
   isAdminStepUpEnabled,
@@ -253,6 +254,88 @@ describe('Gateway credentials at configuration import', () => {
     withConfig(configEnv(overrides), config => {
       for (const name of legacyExports) expect(config[name]).toBe(`test-${name}`);
     });
+  });
+});
+
+describe('BOUNCER_URL', () => {
+  const contractSpecifier = '@kilocode/web-shared/lib/bouncer/sts-auth-contract';
+
+  function withConfigEnv(
+    overrides: Partial<NodeJS.ProcessEnv>,
+    use: (config: typeof ConfigServer) => void
+  ): void {
+    const replacement = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      BOUNCER_URL: undefined,
+      VERCEL_ENV: undefined,
+      VERCEL_TARGET_ENV: undefined,
+      NODE_ENV: 'test',
+      ...overrides,
+    });
+    try {
+      jest.isolateModules(() => use(jest.requireActual('./config.server')));
+    } finally {
+      replacement.restore();
+    }
+  }
+
+  it('keeps an explicit BOUNCER_URL in every environment', () => {
+    const explicit = 'https://bouncer-staging.example.test';
+    for (const env of [production, { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' }, {}]) {
+      withConfigEnv({ ...env, BOUNCER_URL: explicit, NODE_ENV: 'production' }, config => {
+        expect(config.BOUNCER_URL).toBe(explicit);
+      });
+    }
+  });
+
+  it('defaults to the canonical production origin in production', () => {
+    withConfigEnv({ ...production }, config => {
+      expect(config.BOUNCER_URL).toBe(BOUNCER_STS_ORIGIN);
+    });
+    withConfigEnv({ VERCEL_ENV: 'production' }, config => {
+      expect(config.BOUNCER_URL).toBe(BOUNCER_STS_ORIGIN);
+    });
+    withConfigEnv({ NODE_ENV: 'production' }, config => {
+      expect(config.BOUNCER_URL).toBe(BOUNCER_STS_ORIGIN);
+    });
+  });
+
+  it('has no default on a preview deployment or outside production', () => {
+    withConfigEnv(
+      { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'production', NODE_ENV: 'production' },
+      config => {
+        expect(config.BOUNCER_URL).toBeNull();
+      }
+    );
+    withConfigEnv({ NODE_ENV: 'development' }, config => {
+      expect(config.BOUNCER_URL).toBeNull();
+    });
+  });
+
+  it('derives the URL default and the STS origin guard from one canonical origin', async () => {
+    const drifted = 'https://bouncer-drift.example.test';
+    jest.resetModules();
+    jest.doMock(contractSpecifier, () => ({
+      ...jest.requireActual<object>(contractSpecifier),
+      BOUNCER_STS_ORIGIN: drifted,
+    }));
+    const replacement = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      BOUNCER_URL: undefined,
+      VERCEL_ENV: 'production',
+      VERCEL_TARGET_ENV: 'production',
+      NODE_ENV: 'production',
+    });
+    try {
+      const config = await import('./config.server');
+      const stsAuth = await import('./bouncer/sts-auth');
+      expect(stsAuth.BOUNCER_STS_ORIGIN).toBe(drifted);
+      expect(config.BOUNCER_URL).toBe(stsAuth.BOUNCER_STS_ORIGIN);
+    } finally {
+      replacement.restore();
+      jest.dontMock(contractSpecifier);
+      jest.resetModules();
+    }
   });
 });
 

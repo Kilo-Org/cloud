@@ -4,6 +4,8 @@ import type { NextRequest } from 'next/server';
 import {
   EXA_USAGE_WRITE_PATH,
   USAGE_CLASS_LIMIT_HEADER,
+  USAGE_WRITE_SOURCE_HEADER,
+  USAGE_WRITE_SOURCES,
   USAGE_WRITER_OVERLOADED_ERROR,
   ExaUsageRecordSchema,
   ExaUsageWriteResponseSchema,
@@ -54,8 +56,8 @@ export async function POST(request: NextRequest): Promise<Response> {
   const record = parsed.data;
 
   const admission =
-    request.headers.get('x-usage-write-source') === 'queue'
-      ? await taggedWriterAdmission.acquire('queue', record.id, {
+    request.headers.get(USAGE_WRITE_SOURCE_HEADER) === USAGE_WRITE_SOURCES.QUEUE
+      ? await taggedWriterAdmission.acquire(USAGE_WRITE_SOURCES.QUEUE, record.id, {
           maxWaitMs: QUEUE_ADMISSION_MAX_WAIT_MS,
           signal: request.signal,
         })

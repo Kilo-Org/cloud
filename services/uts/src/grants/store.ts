@@ -529,25 +529,34 @@ export function identityStoreGrants(
     },
 
     async exchangeHomeWidget(input) {
-      const parent = await store.drizzle(db => grantBindingByToken(db, input.parentTokenHash));
-      if (bindingReachesAuthority(parent, input.orgId)) release?.();
+      // Canonicalize the requested organization before authority reads and the statement so a
+      // case variant of a stored uuid never reaches an outbound lookup or the audit attributes.
+      const orgId = input.orgId?.toLowerCase() ?? null;
+      const canonicalInput = { ...input, orgId };
+      const parent = await store.drizzle(db =>
+        grantBindingByToken(db, canonicalInput.parentTokenHash)
+      );
+      if (bindingReachesAuthority(parent, orgId)) release?.();
       const [authority, personal, sessionSso] = await Promise.all([
         parent === null
           ? Promise.resolve<OrgAuthorityAnswer | null>(null)
           : resolveOrgAuthorityOrNull(
               ports,
               parent.accountId,
-              parent.orgId ?? input.orgId,
+              parent.orgId ?? orgId,
               // The widget exchange's one scope is the mobile selected-organization scope, so its
               // proof is required even under an optional policy.
               {
-                requireSsoAuthority: input.scope === KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+                requireSsoAuthority:
+                  canonicalInput.scope === KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
               }
             ),
         personalSsoOf(parent),
         sessionSsoOf(parent),
       ]);
-      return store.transaction(tx => exchangeWidget(tx, input, authority, sessionSso, personal));
+      return store.transaction(tx =>
+        exchangeWidget(tx, canonicalInput, authority, sessionSso, personal)
+      );
     },
 
     consumeJti: use => store.drizzle(db => consumeJtiUse(db, use)),

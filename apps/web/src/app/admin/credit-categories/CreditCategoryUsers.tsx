@@ -19,11 +19,10 @@ import { UserTablePagination } from '../components/UserTablePagination';
 import { UserSearchInput } from '../components/UserSearchInput';
 import { UserAvatarLink } from '../components/UserAvatarLink';
 import type { SortConfig, SortableField } from '@/types/admin';
-import type { PageSize } from '@kilocode/web-shared/types/pagination';
 import {
-  DEFAULT_PAGE_SIZE,
-  MAX_PAGE_NUMBER,
-  PAGE_SIZE_OPTIONS,
+  parsePageNumber,
+  parsePageSize,
+  type PageSize,
 } from '@kilocode/web-shared/types/pagination';
 import { formatMicrodollars } from '@/lib/admin-utils';
 import { formatIsoDateTime_IsoOrderNoSeconds } from '@/lib/utils';
@@ -77,14 +76,8 @@ export function CreditCategoryUsersTable({ creditCategoryKey }: CreditCategoryUs
   const [isSearching, setIsSearching] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [tableState, setTableState] = useState(() => {
-    const requestedPage = Number(searchParams.get('page') ?? '');
-    const page =
-      Number.isInteger(requestedPage) && requestedPage > 0 && requestedPage <= MAX_PAGE_NUMBER
-        ? requestedPage
-        : 1;
-    const pageSize =
-      PAGE_SIZE_OPTIONS.find(option => option === Number(searchParams.get('limit') ?? '')) ??
-      DEFAULT_PAGE_SIZE;
+    const page = parsePageNumber(searchParams.get('page'));
+    const pageSize = parsePageSize(searchParams.get('limit'));
     const search = searchParams.get('search') || '';
     const sortBy = (searchParams.get('sortBy') || 'created_at') as SortableField;
     const sortOrder = searchParams.get('sortOrder') || 'desc';

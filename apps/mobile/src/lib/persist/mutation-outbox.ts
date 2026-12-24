@@ -3,6 +3,7 @@ import * as z from 'zod';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { chainSave } from '@/lib/hooks/save-chain';
 import * as encryptedKv from '@/lib/persist/encrypted-kv';
+import { reportableError } from '@/lib/telemetry/reportable-error';
 
 /**
  * Persisted mutation outbox over the encrypted SQLCipher KV store (P1-E-40c).
@@ -73,7 +74,9 @@ function reportOutboxFailure(
   operation: 'read' | 'write' | 'remove' | 'list',
   fingerprint?: string
 ): void {
-  Sentry.captureException(error, {
+  // A storage error quotes the statement and its bound parameters, and one of
+  // those parameters is the queued mutation.
+  Sentry.captureException(reportableError(error), {
     level: 'warning',
     tags: { 'error.subsystem': 'mutation-outbox', 'error.operation': operation },
     ...(fingerprint ? { fingerprint: [fingerprint] } : {}),

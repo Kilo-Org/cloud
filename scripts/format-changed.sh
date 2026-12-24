@@ -42,8 +42,12 @@ fi
 changed=$(git diff --name-only "$base" --diff-filter=ACMR -- \
   '*.js' \
   '*.jsx' \
+  '*.mjs' \
+  '*.cjs' \
   '*.ts' \
   '*.tsx' \
+  '*.mts' \
+  '*.cts' \
   '*.json' \
   '*.css' \
   '*.md')

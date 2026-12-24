@@ -5,7 +5,14 @@ import {
   STS_WEB_USAGE_RECORD_CLASSIFIER,
   STS_WEB_USAGE_RECORD_REGION_HANDOFF,
 } from '@kilocode/sts-contracts';
-import { ENKRYPT_USAGE_WRITE_PATH, EXA_USAGE_WRITE_PATH } from '@kilocode/usage-contracts';
+import {
+  ENKRYPT_USAGE_WRITE_PATH,
+  EXA_USAGE_WRITE_PATH,
+  LLM_USAGE_WRITE_PATH,
+  USAGE_WRITE_SOURCE_HEADER,
+  USAGE_WRITE_SOURCES,
+  type UsageWriteSource,
+} from '@kilocode/usage-contracts';
 import { observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
 import {
   authorizeInternalApiRequest,
@@ -17,7 +24,7 @@ import {
 } from '@/lib/internal-api-auth';
 
 const USAGE_RECORD_PATHS = [
-  '/api/internal/usage/record',
+  LLM_USAGE_WRITE_PATH,
   ENKRYPT_USAGE_WRITE_PATH,
   EXA_USAGE_WRITE_PATH,
 ] as const;
@@ -38,13 +45,13 @@ function usageRecordRoute(path: UsageRecordPath): string {
  * carry (null: the header is absent). A scope authorizes only that writer's own writes: the queue
  * scope never admits a region handoff, and no other scope can claim queue admission.
  */
-type RecordGrant = ServiceGrant & { source: string | null };
+type RecordGrant = ServiceGrant & { source: UsageWriteSource | null };
 
 const QUEUE: RecordGrant = {
   scope: STS_USAGE_RECORD.scope,
   workload: 'usage-ingest',
   caller: 'usage-ingest',
-  source: 'queue',
+  source: USAGE_WRITE_SOURCES.QUEUE,
 };
 
 /**
@@ -55,13 +62,13 @@ const QUEUE: RecordGrant = {
  * their scopes to. The queue grant comes first: it carries nearly all of the traffic.
  */
 const RECORD_GRANTS: Record<UsageRecordPath, readonly [RecordGrant, ...RecordGrant[]]> = {
-  '/api/internal/usage/record': [
+  [LLM_USAGE_WRITE_PATH]: [
     QUEUE,
     {
       scope: STS_WEB_USAGE_RECORD_REGION_HANDOFF.scope,
       workload: 'ai-gateway',
       caller: 'ai-gateway',
-      source: 'region_handoff',
+      source: USAGE_WRITE_SOURCES.REGION_HANDOFF,
     },
     {
       scope: STS_WEB_USAGE_RECORD_CLASSIFIER.scope,
@@ -112,7 +119,7 @@ function log(event: string, fields: Record<string, unknown>): void {
  * refusal names: the source is checked after the token, against the grant the token matched.
  */
 function grantsFor(request: Request, path: UsageRecordPath): readonly RecordGrant[] {
-  const source = request.headers.get('x-usage-write-source');
+  const source = request.headers.get(USAGE_WRITE_SOURCE_HEADER);
   const grants = RECORD_GRANTS[path];
   return [
     ...grants.filter(grant => grant.source === source),
@@ -143,7 +150,7 @@ async function authorizeServiceToken(
     return checked.response;
   }
   const { grant } = checked;
-  if (request.headers.get('x-usage-write-source') !== grant.source) {
+  if (request.headers.get(USAGE_WRITE_SOURCE_HEADER) !== grant.source) {
     log('usage_record_auth_refused', {
       path,
       status: 403,

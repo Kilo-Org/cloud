@@ -21,21 +21,38 @@ export async function GET(request: Request) {
 
   try {
     const result = await cleanupWatchPrData();
+    const timedOutWithoutDeletions =
+      result.timedOut && result.deletedActivityCount + result.deletedWatchCount === 0;
 
-    emitScheduledJobEvent(
-      buildScheduledJobSuccessEvent(run, {
-        deleted_pr_watch_activity_count: result.deletedActivityCount,
-        deleted_pr_watch_count: result.deletedWatchCount,
-        retention_days: watchPrRetentionDays,
-        cutoff: result.cutoff,
-      })
+    if (timedOutWithoutDeletions) {
+      emitScheduledJobEvent(
+        buildScheduledJobFailureEvent(
+          run,
+          new Error('cleanup_pr_watches_timed_out_without_deletions')
+        )
+      );
+    } else {
+      emitScheduledJobEvent(
+        buildScheduledJobSuccessEvent(run, {
+          deleted_pr_watch_activity_count: result.deletedActivityCount,
+          deleted_pr_watch_count: result.deletedWatchCount,
+          retention_days: watchPrRetentionDays,
+          cutoff: result.cutoff,
+          batches_run: result.batchesRun,
+          has_more: result.hasMore,
+          timed_out: result.timedOut,
+        })
+      );
+    }
+
+    return NextResponse.json(
+      {
+        ...result,
+        retentionDays: watchPrRetentionDays,
+        timestamp: new Date().toISOString(),
+      },
+      { status: timedOutWithoutDeletions ? 500 : 200 }
     );
-
-    return NextResponse.json({
-      ...result,
-      retentionDays: watchPrRetentionDays,
-      timestamp: new Date().toISOString(),
-    });
   } catch (error) {
     emitScheduledJobEvent(buildScheduledJobFailureEvent(run, error));
     throw error;

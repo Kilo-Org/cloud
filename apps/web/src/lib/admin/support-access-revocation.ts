@@ -2,14 +2,12 @@ import 'server-only';
 
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import {
+  OPEN_SUPPORT_ACCESS_GRANT_STATUSES,
   support_access_grant_events,
   support_access_grants,
   type SupportAccessGrantKind,
-  type SupportAccessGrantStatus,
 } from '@kilocode/db/schema';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-
-const OPEN_STATUSES: SupportAccessGrantStatus[] = ['pending', 'active'];
 
 export type RevokedSupportGrant = {
   id: string;
@@ -69,7 +67,7 @@ export async function revokeOpenSupportGrantsForActors(
     .where(
       and(
         inArray(support_access_grants.actor_kilo_user_id, params.actorKiloUserIds),
-        inArray(support_access_grants.status, OPEN_STATUSES),
+        inArray(support_access_grants.status, [...OPEN_SUPPORT_ACCESS_GRANT_STATUSES]),
         params.grantKind === undefined
           ? undefined
           : eq(support_access_grants.grant_kind, params.grantKind)

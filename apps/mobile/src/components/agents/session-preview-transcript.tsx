@@ -11,6 +11,7 @@ import { MessageBubble } from './message-bubble';
 import { PartDetailSheetHost } from './part-detail-sheet-host';
 import { SessionMessageList } from './session-message-list';
 import { SessionSkeletonMessages } from './session-detail-skeleton';
+import { UntrustedTranscriptContext } from './untrusted-transcript-context';
 
 // Message rows carry no preview state, so the renderer lives at module scope
 // and is never recreated per render — the same contract as `quick-chat-screen`.
@@ -29,6 +30,12 @@ export type SessionPreviewTranscriptState = {
   /** The failed read's error; undefined before the first failure. */
   error: unknown;
   onRetry: () => void;
+  /**
+   * True when the transcript comes from a public share link. Authenticated
+   * lookups (attachment presigning, tool-summary translation, and viewer-owned
+   * attachment caches) stay off inside the subtree.
+   */
+  untrusted?: boolean;
   /**
    * Where an empty transcript sits. The default `'static'` keeps the card's
    * reserved layout, so the state cannot move the card it renders in; `'center'`
@@ -56,6 +63,7 @@ export function SessionPreviewTranscript({
   error,
   onRetry,
   emptyPlacement = 'static',
+  untrusted = false,
 }: Readonly<SessionPreviewTranscriptState>) {
   const { t } = useTranslation();
   const empty = messages.length === 0;
@@ -93,18 +101,20 @@ export function SessionPreviewTranscript({
     );
   }
   return (
-    <PartDetailSheetHost messages={messages}>
-      <SessionMessageList<StoredMessage>
-        sessionId={sessionId}
-        items={messages}
-        keyExtractor={message => message.info.id}
-        hasOlderMessages={false}
-        isLoadingOlderMessages={false}
-        olderMessagesError={null}
-        olderMessagesOmittedItemCount={0}
-        onLoadOlderMessages={noopLoadOlderMessages}
-        renderItem={renderItem}
-      />
-    </PartDetailSheetHost>
+    <UntrustedTranscriptContext.Provider value={untrusted}>
+      <PartDetailSheetHost messages={messages}>
+        <SessionMessageList<StoredMessage>
+          sessionId={sessionId}
+          items={messages}
+          keyExtractor={message => message.info.id}
+          hasOlderMessages={false}
+          isLoadingOlderMessages={false}
+          olderMessagesError={null}
+          olderMessagesOmittedItemCount={0}
+          onLoadOlderMessages={noopLoadOlderMessages}
+          renderItem={renderItem}
+        />
+      </PartDetailSheetHost>
+    </UntrustedTranscriptContext.Provider>
   );
 }

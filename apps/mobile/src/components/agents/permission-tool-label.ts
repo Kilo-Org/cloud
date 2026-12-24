@@ -67,9 +67,10 @@ function stripNamespace(permission: string): string {
 /**
  * The localized permission subject for interpolation into
  * `agentChat.permissionCard.allowQuestion`. An unknown id — one a newer CLI
- * sends before this app knows it — is escaped and bidi-isolated without
- * `capitalize`ing it, so code never forces English casing onto text the
- * catalog owns.
+ * sends before this app knows it — is never `capitalize`d, so code never forces
+ * English casing onto text the catalog owns. It is untrusted text a person
+ * approves, so its invisible characters are spelled out and its direction is
+ * pinned, as the card does for the command and the patterns.
  */
 export function permissionToolLabel(permission: string): string {
   const stripped = stripNamespace(permission);

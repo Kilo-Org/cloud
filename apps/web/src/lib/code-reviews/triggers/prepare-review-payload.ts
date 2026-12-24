@@ -307,7 +307,9 @@ export async function prepareReviewPayload(
         if (
           !cachedRepository ||
           !repositoryUuid ||
-          !selectedRepositoryIds.includes(repositoryUuid) ||
+          !selectedRepositoryIds.some(
+            id => typeof id === 'string' && normalizeBitbucketUuid(id) === repositoryUuid
+          ) ||
           repositorySegments.length !== 2 ||
           repositorySegments[0] !== workspace.slug ||
           !repositorySlug.success ||

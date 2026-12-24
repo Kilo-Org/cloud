@@ -6,7 +6,7 @@ import {
 } from './workspace-integration-eligibility';
 
 const organizationId = '11111111-1111-4111-8111-111111111111';
-const workspaceUuid = '22222222-2222-4222-8222-222222222222';
+const workspaceUuid = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 
 function integration(overrides: Partial<PlatformIntegration> = {}): PlatformIntegration {
   return {

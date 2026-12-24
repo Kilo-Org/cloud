@@ -2101,6 +2101,31 @@ secrets: [APP_ONE_SECRET]
       );
     });
 
+    it('enforces the shared 4-64 character Vercel id suffix bounds', () => {
+      const source = (teamId: string, projectId: string) =>
+        vercel({ environments: '[production]', vercelEnvironments: '[production]' })
+          .replace('team_Acme1', teamId)
+          .replace('prj_Web1', projectId);
+
+      for (const [teamId, projectId] of [
+        ['team_abc', 'prj_Web1'],
+        ['team_Acme1', 'prj_abc'],
+        ['team_' + 'a'.repeat(65), 'prj_Web1'],
+        ['team_Acme1', 'prj_' + 'a'.repeat(65)],
+      ]) {
+        expectThrow({ 'web.yaml': source(teamId, projectId) }, 'does not match the policy schema');
+      }
+
+      const loaded = loadPolicies({
+        'web.yaml': source('team_' + 'a'.repeat(64), 'prj_' + 'a'.repeat(64)),
+      });
+      expect(loaded.get('production', 'web')?.identity).toMatchObject({
+        kind: 'vercel-oidc',
+        teamId: 'team_' + 'a'.repeat(64),
+        projectId: 'prj_' + 'a'.repeat(64),
+      });
+    });
+
     it('binds one workload per Vercel project id', () => {
       expectThrow(
         {

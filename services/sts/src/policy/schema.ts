@@ -274,6 +274,12 @@ export type VercelEnvironment = z.infer<typeof VercelEnvironmentSchema>;
 
 export { VERCEL_ISSUER_PREFIX };
 
+/** The canonical Vercel identifier body: 4-64 alphanumeric characters after the prefix. */
+export const VERCEL_ID_BODY_PATTERN = '[A-Za-z0-9]{4,64}';
+export const VERCEL_TEAM_ID_PATTERN = new RegExp(`^team_${VERCEL_ID_BODY_PATTERN}$`);
+export const VERCEL_PROJECT_ID_PATTERN = new RegExp(`^prj_${VERCEL_ID_BODY_PATTERN}$`);
+export const VERCEL_PROJECT_NAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,99}$/;
+
 /**
  * Vercel function tokens after the custom-audience exchange (https://vercel.com/docs/oidc/reference).
  * The issuer is the team slug form `https://oidc.vercel.com/<teamSlug>`, the form the proof run
@@ -284,9 +290,9 @@ export { VERCEL_ISSUER_PREFIX };
 export const VercelIdentitySchema = z.strictObject({
   kind: z.literal('vercel-oidc'),
   teamSlug: SlugSchema,
-  teamId: z.string().regex(/^team_[A-Za-z0-9]{1,64}$/),
-  projectId: z.string().regex(/^prj_[A-Za-z0-9]{1,64}$/),
-  projectName: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,99}$/),
+  teamId: z.string().regex(VERCEL_TEAM_ID_PATTERN),
+  projectId: z.string().regex(VERCEL_PROJECT_ID_PATTERN),
+  projectName: z.string().regex(VERCEL_PROJECT_NAME_PATTERN),
   environments: z.tuple([VercelEnvironmentSchema]),
 });
 

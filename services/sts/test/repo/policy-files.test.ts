@@ -625,6 +625,40 @@ describe('vercel target registry cross-validation', () => {
     expect(vercelIdentityProblems(vercelIdentitySources())).toEqual([]);
   });
 
+  it('scans workflow identifiers with the shared 4-64 character suffix bounds', () => {
+    const source = [
+      'team_id=ignored',
+      'team_abc ignored',
+      'prj_abc ignored',
+      'team_' + 'a'.repeat(65) + ' ignored',
+      'prj_' + 'a'.repeat(65) + ' ignored',
+      'team_' + 'a'.repeat(4),
+      'prj_' + 'a'.repeat(64),
+    ].join('\n');
+    expect(findVercelIdentifiers(source)).toEqual([
+      'team_' + 'a'.repeat(4),
+      'prj_' + 'a'.repeat(64),
+    ]);
+  });
+
+  it('rejects target and policy identities outside the shared 4-64 character suffix bounds', () => {
+    const base = vercelIdentitySources();
+    for (const target of [
+      { field: 'teamId', value: 'team_abc' },
+      { field: 'projectId', value: 'prj_abc' },
+      { field: 'teamId', value: 'team_' + 'a'.repeat(65) },
+      { field: 'projectId', value: 'prj_' + 'a'.repeat(65) },
+    ]) {
+      const problems = vercelIdentityProblems({
+        ...base,
+        targets: base.targets.map(item => ({ ...item, [target.field]: target.value })),
+      });
+      expect(problems).toEqual(
+        expect.arrayContaining([expect.stringContaining(`invalid ${target.field}`)])
+      );
+    }
+  });
+
   it('reports registry, policy, env, action and workflow drift', () => {
     const base = vercelIdentitySources();
     const gateway = base.targets.find(target => target.projectName === 'kilocode-ai-gateway');

@@ -1,7 +1,7 @@
 /* eslint-disable import/max-dependencies, max-lines, react/immutability -- one release panel composes its lifecycle, stores and signed-in surface; its ref mirrors each transition for async callbacks */
 import { browser, storage } from '#imports';
 import { useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, Loader2 } from 'lucide-react';
+import { AlertTriangle, ClipboardCheck, Layers, Loader2, ShieldCheck } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { JSX } from 'react';
 import { utsCredential } from '@/src/shared/account-credential';
@@ -91,6 +91,15 @@ const actionButtonBaseClassName =
 const primaryButtonClassName = `${actionButtonBaseClassName} w-full border-transparent bg-brand-primary font-semibold text-brand-primary-foreground hover:bg-brand-primary-hover`;
 const secondaryButtonClassName = `${actionButtonBaseClassName} border-border bg-surface-overlay text-foreground-on-secondary hover:bg-surface-hover`;
 const TRANSIENT_RECHECK_MS = 30_000;
+const SIGNED_OUT_DETAIL =
+  'Inspect the active tab, run approval-gated workflows, and continue in Cloud Agent sessions.';
+const SIGN_IN_EXPECTATION =
+  'Sign-in opens a browser window and returns you to the side panel when complete.';
+const ONBOARDING_CAPABILITIES = [
+  { Icon: ShieldCheck, label: 'Inspect the active tab in safe read-only mode' },
+  { Icon: ClipboardCheck, label: 'Run reusable site workflows with approval' },
+  { Icon: Layers, label: 'Switch between browser chat and Cloud Agent sessions' },
+] as const;
 
 /* Sign-out is not an `operate` step: it runs through the barrier, never this request path. */
 async function operate(
@@ -218,6 +227,7 @@ interface Content {
   action?: JSX.Element;
   detail?: string | undefined;
   heading: string;
+  onboarding?: boolean;
   tone: PhaseTone;
 }
 
@@ -290,11 +300,12 @@ function phaseContent({
             }}
             variant="primary"
           >
-            Sign in
+            Sign in with Kilo
           </ActionButton>
         ),
-        detail: failure ?? 'Connect your Kilo account to use the browser agent.',
+        detail: failure ?? SIGNED_OUT_DETAIL,
         heading: 'Sign in to Kilo',
+        onboarding: failure === undefined,
         tone: failure === undefined ? 'resting' : 'error',
       };
     }
@@ -972,7 +983,7 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
     );
   }
 
-  const { action, detail, heading, tone } = phaseContent({
+  const { action, detail, heading, onboarding, tone } = phaseContent({
     reset,
     resume,
     retryCleanup,
@@ -1014,7 +1025,26 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
                 <p className="type-body break-words text-foreground-muted">{detail}</p>
               )}
             </div>
+            {onboarding === true ? (
+              <ul
+                aria-label="Kilo browser capabilities"
+                className="flex flex-col gap-2.5 border-t border-border pt-4"
+              >
+                {ONBOARDING_CAPABILITIES.map(({ Icon, label }) => (
+                  <li
+                    className="type-body flex items-start gap-2.5 text-foreground-muted"
+                    key={label}
+                  >
+                    <Icon aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+                    <span>{label}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
             {action}
+            {onboarding === true ? (
+              <p className="type-label text-foreground-muted">{SIGN_IN_EXPECTATION}</p>
+            ) : null}
           </div>
         </section>
       </div>

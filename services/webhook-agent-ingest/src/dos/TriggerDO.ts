@@ -152,6 +152,8 @@ export type ScheduledInvocationResult =
 
 type ConfigureInput = {
   executionUserId?: string;
+  registryRowId?: string;
+  registryCreatedAt?: string;
   utsWorkGrantId?: string | null;
   targetType?: WebhookTriggerTarget;
   cloudAgentSessionId?: string;
@@ -343,6 +345,30 @@ export class TriggerDO extends DurableObject<Env> {
     ) {
       throw new Error('The target chat is immutable after creation');
     }
+    const registryRowId =
+      z.string().min(1).optional().parse(configOverrides.registryRowId) ??
+      existing?.registry_row_id ??
+      null;
+    const registryCreatedAt =
+      z.string().min(1).optional().parse(configOverrides.registryCreatedAt) ??
+      existing?.registry_created_at ??
+      null;
+    if (
+      existing &&
+      existing.registry_row_id &&
+      registryRowId &&
+      existing.registry_row_id !== registryRowId
+    ) {
+      // A newer registry row owns this trigger ID. Do not let a delayed create
+      // from the previous row replace the newer configuration.
+      const previousCreatedAt = existing.registry_created_at
+        ? Date.parse(existing.registry_created_at)
+        : Number.NaN;
+      const incomingCreatedAt = registryCreatedAt ? Date.parse(registryCreatedAt) : Number.NaN;
+      if (!(incomingCreatedAt > previousCreatedAt)) {
+        throw new Error('Trigger was superseded by a newer configuration');
+      }
+    }
 
     const config: TriggerConfig = {
       triggerId,
@@ -382,6 +408,8 @@ export class TriggerDO extends DurableObject<Env> {
       user_id: config.userId,
       org_id: config.orgId,
       execution_user_id: config.executionUserId,
+      registry_row_id: registryRowId,
+      registry_created_at: registryCreatedAt,
       uts_work_grant_id: config.utsWorkGrantId,
       created_at: config.createdAt,
       is_active: config.isActive ? 1 : 0,
@@ -1537,7 +1565,17 @@ export class TriggerDO extends DurableObject<Env> {
       .run();
   }
 
-  async deleteTrigger(): Promise<{ success: boolean }> {
+  async deleteTrigger(expectedRegistryRowId?: string): Promise<{ success: boolean }> {
+    if (expectedRegistryRowId && !this.schemaDropped) {
+      const existing = this.db
+        .select({ registryRowId: triggerConfigTable.registry_row_id })
+        .from(triggerConfigTable)
+        .limit(1)
+        .get();
+      if (existing?.registryRowId && existing.registryRowId !== expectedRegistryRowId) {
+        return { success: true };
+      }
+    }
     // The alarm is its own key: cancel it before the wipe. `deleteAll()` also drops the SQLite
     // tables and Drizzle's migration table, so arm the lazy re-migration instead of migrating
     // here, which would recreate an empty database and keep it with the object forever. The

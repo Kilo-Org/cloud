@@ -2779,7 +2779,10 @@ export async function anonymizeCloudUserData(
   // this transaction: a rejected or rolled-back erasure leaves worker storage
   // untouched, and a post-commit purge failure is retried from the outbox.
   const personalWebhookTriggers = await tx
-    .select({ triggerId: cloud_agent_webhook_triggers.trigger_id })
+    .select({
+      id: cloud_agent_webhook_triggers.id,
+      triggerId: cloud_agent_webhook_triggers.trigger_id,
+    })
     .from(cloud_agent_webhook_triggers)
     .where(eq(cloud_agent_webhook_triggers.user_id, userId));
   const organizationWebhookTriggers = await tx
@@ -2809,6 +2812,13 @@ export async function anonymizeCloudUserData(
     await enqueueWebhookTriggerErasure(tx, {
       userId,
       personalTriggerIds: personalWebhookTriggers.map(trigger => trigger.triggerId),
+      ...(personalWebhookTriggers.length > 0
+        ? {
+            personalTriggerRegistryIds: Object.fromEntries(
+              personalWebhookTriggers.map(trigger => [trigger.triggerId, trigger.id])
+            ),
+          }
+        : {}),
       organizationTriggers: organizationTriggerErasures,
     });
   }

@@ -14,6 +14,7 @@ import m0011 from './0011_skip_if_running.sql';
 import m0012 from './0012_requests_created_at_index.sql';
 import m0013 from './0013_requests_status_created_at_id_index.sql';
 import m0014 from './0014_requests_idempotency_key.sql';
+import m0015 from './0015_registry_identity.sql';
 
 export default {
   journal,
@@ -33,5 +34,6 @@ export default {
     m0012,
     m0013,
     m0014,
+    m0015,
   },
 };

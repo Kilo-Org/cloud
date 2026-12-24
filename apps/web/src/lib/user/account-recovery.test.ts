@@ -7,6 +7,8 @@ import {
   kilocode_users,
   magic_link_tokens,
   openai_chatgpt_connections,
+  organization_membership_removals,
+  organization_memberships,
   passkey_credentials,
   passkey_management_authorizations,
   passkey_sign_in_tickets,
@@ -698,16 +700,25 @@ describe('personal webhook triggers during recovery', () => {
           sql`${external_side_effect_outbox.payload}->>'userId' = ${user.id}`
         )
       );
-    expect(markers.map(marker => marker.payload)).toEqual([
-      {
-        userId: user.id,
-        personalTriggerIds: [],
-        organizationTriggers: [],
-        deleteOrganizationTriggers: [
-          { triggerId: 'recovery-org-creator', organizationId: organization.id },
-        ],
-      },
-    ]);
+    expect(markers).toHaveLength(1);
+    expect(markers[0]?.payload).toMatchObject({
+      userId: user.id,
+      personalTriggerIds: [],
+      organizationTriggers: [],
+      resolveOrganizationTriggers: expect.arrayContaining([
+        expect.objectContaining({
+          triggerId: 'recovery-org-creator',
+          organizationId: organization.id,
+          registryId: expect.any(String),
+        }),
+        expect.objectContaining({
+          triggerId: 'recovery-org-bot',
+          organizationId: organization.id,
+          registryId: expect.any(String),
+        }),
+      ]),
+    });
+    expect(markers[0]?.payload).not.toHaveProperty('deleteOrganizationTriggers');
     await db.delete(external_side_effect_outbox).where(
       inArray(
         external_side_effect_outbox.id,
@@ -721,7 +732,7 @@ describe('personal webhook triggers during recovery', () => {
       );
   });
 
-  it('leaves triggers and recovery state untouched when identity lookup fails', async () => {
+  it('defers organization trigger resolution when the worker is unavailable', async () => {
     const { user } = await insertRecoverableAccount({ withEmailMethod: true });
     const organization = await createTestOrganization(
       `Recovery creator lookup ${randomUUID()}`,
@@ -742,10 +753,12 @@ describe('personal webhook triggers during recovery', () => {
       executionUserIds: new Map(),
       failedTriggerIds: ['recovery-org-creator-lookup'],
     });
-
-    await expect(withAuthority(() => resetAccountToMagicLink(user.id))).rejects.toThrow(
-      'Failed to read trigger execution identity'
-    );
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await expect(withAuthority(() => resetAccountToMagicLink(user.id))).resolves.not.toBeNull();
+    } finally {
+      warn.mockRestore();
+    }
 
     expect(
       await db
@@ -757,11 +770,169 @@ describe('personal webhook triggers during recovery', () => {
       .select({ webSessionPepper: kilocode_users.web_session_pepper })
       .from(kilocode_users)
       .where(eq(kilocode_users.id, user.id));
-    expect(after?.webSessionPepper).toBe(before?.webSessionPepper);
+    expect(after?.webSessionPepper).not.toBe(before?.webSessionPepper);
     expect(mockDeleteWorkerTrigger).not.toHaveBeenCalled();
+    const markers = await db
+      .select({
+        id: external_side_effect_outbox.id,
+        payload: external_side_effect_outbox.payload,
+      })
+      .from(external_side_effect_outbox)
+      .where(
+        and(
+          eq(external_side_effect_outbox.operation, 'purge_webhook_triggers'),
+          sql`${external_side_effect_outbox.payload}->>'userId' = ${user.id}`
+        )
+      );
+    expect(markers).toHaveLength(1);
+    expect(markers[0]?.payload).toMatchObject({
+      userId: user.id,
+      resolveOrganizationTriggers: [
+        expect.objectContaining({
+          triggerId: 'recovery-org-creator-lookup',
+          organizationId: organization.id,
+        }),
+      ],
+    });
+    await db.delete(external_side_effect_outbox).where(
+      inArray(
+        external_side_effect_outbox.id,
+        markers.map(marker => marker.id)
+      )
+    );
     await db
       .delete(cloud_agent_webhook_triggers)
       .where(eq(cloud_agent_webhook_triggers.trigger_id, 'recovery-org-creator-lookup'));
+  });
+
+  it('removes creator triggers in organizations the user no longer belongs to', async () => {
+    const { user } = await insertRecoverableAccount({ withEmailMethod: true });
+    const organization = await createTestOrganization(
+      `Recovery former organization ${randomUUID()}`,
+      user.id,
+      0
+    );
+    await db.insert(cloud_agent_webhook_triggers).values({
+      trigger_id: 'recovery-left-org-creator',
+      organization_id: organization.id,
+      execution_user_id: user.id,
+      github_repo: 'owner/repo',
+    });
+    await db
+      .delete(organization_memberships)
+      .where(
+        and(
+          eq(organization_memberships.organization_id, organization.id),
+          eq(organization_memberships.kilo_user_id, user.id)
+        )
+      );
+
+    await expect(withAuthority(() => resetAccountToMagicLink(user.id))).resolves.not.toBeNull();
+
+    expect(
+      await db
+        .select({ triggerId: cloud_agent_webhook_triggers.trigger_id })
+        .from(cloud_agent_webhook_triggers)
+        .where(eq(cloud_agent_webhook_triggers.organization_id, organization.id))
+    ).toEqual([]);
+    expect(mockGetOrgWorkerTriggerExecutionUserIds).not.toHaveBeenCalled();
+    expect(mockDeleteWorkerTrigger).toHaveBeenCalledWith(
+      undefined,
+      organization.id,
+      'recovery-left-org-creator',
+      expect.objectContaining({ expectedRegistryRowId: expect.any(String) })
+    );
+  });
+
+  it('resolves legacy creator triggers in organizations the user no longer belongs to', async () => {
+    const { user } = await insertRecoverableAccount({ withEmailMethod: true });
+    const organization = await createTestOrganization(
+      `Recovery legacy former organization ${randomUUID()}`,
+      user.id,
+      0
+    );
+    await db.insert(cloud_agent_webhook_triggers).values({
+      trigger_id: 'recovery-left-org-legacy',
+      organization_id: organization.id,
+      github_repo: 'owner/repo',
+    });
+    await db
+      .delete(organization_memberships)
+      .where(
+        and(
+          eq(organization_memberships.organization_id, organization.id),
+          eq(organization_memberships.kilo_user_id, user.id)
+        )
+      );
+    mockGetOrgWorkerTriggerExecutionUserIds.mockResolvedValueOnce({
+      supported: true,
+      executionUserIds: new Map([['recovery-left-org-legacy', user.id]]),
+    });
+
+    await expect(withAuthority(() => resetAccountToMagicLink(user.id))).resolves.not.toBeNull();
+
+    expect(
+      await db
+        .select({ triggerId: cloud_agent_webhook_triggers.trigger_id })
+        .from(cloud_agent_webhook_triggers)
+        .where(eq(cloud_agent_webhook_triggers.organization_id, organization.id))
+    ).toEqual([]);
+    expect(mockGetOrgWorkerTriggerExecutionUserIds).toHaveBeenCalledWith(
+      organization.id,
+      ['recovery-left-org-legacy'],
+      expect.objectContaining({ budgetMs: expect.any(Number) })
+    );
+    expect(mockDeleteWorkerTrigger).toHaveBeenCalledWith(
+      undefined,
+      organization.id,
+      'recovery-left-org-legacy',
+      expect.objectContaining({ expectedRegistryRowId: expect.any(String) })
+    );
+  });
+
+  it('resolves legacy creator triggers recorded in an organization removal', async () => {
+    const { user } = await insertRecoverableAccount({ withEmailMethod: true });
+    const owner = await insertTestUser();
+    const organization = await createTestOrganization(
+      `Recovery removed member organization ${randomUUID()}`,
+      owner.id,
+      0
+    );
+    await db.insert(cloud_agent_webhook_triggers).values({
+      trigger_id: 'recovery-removed-member-legacy',
+      organization_id: organization.id,
+      github_repo: 'owner/repo',
+    });
+    await db.insert(organization_membership_removals).values({
+      organization_id: organization.id,
+      kilo_user_id: user.id,
+      removed_by: owner.id,
+      previous_role: 'member',
+    });
+    mockGetOrgWorkerTriggerExecutionUserIds.mockResolvedValueOnce({
+      supported: true,
+      executionUserIds: new Map([['recovery-removed-member-legacy', user.id]]),
+    });
+
+    await expect(withAuthority(() => resetAccountToMagicLink(user.id))).resolves.not.toBeNull();
+
+    expect(
+      await db
+        .select({ triggerId: cloud_agent_webhook_triggers.trigger_id })
+        .from(cloud_agent_webhook_triggers)
+        .where(eq(cloud_agent_webhook_triggers.organization_id, organization.id))
+    ).toEqual([]);
+    expect(mockGetOrgWorkerTriggerExecutionUserIds).toHaveBeenCalledWith(
+      organization.id,
+      ['recovery-removed-member-legacy'],
+      expect.objectContaining({ budgetMs: expect.any(Number) })
+    );
+    expect(mockDeleteWorkerTrigger).toHaveBeenCalledWith(
+      undefined,
+      organization.id,
+      'recovery-removed-member-legacy',
+      expect.objectContaining({ expectedRegistryRowId: expect.any(String) })
+    );
   });
 
   it('closes revoked device sessions before best-effort worker cleanup', async () => {
@@ -835,16 +1006,18 @@ describe('personal webhook triggers during recovery', () => {
     }
     expect(markers.map(marker => marker.payload)).toEqual(
       expect.arrayContaining([
-        {
+        expect.objectContaining({
           userId: user.id,
           personalTriggerIds: ['recovery-failed-a'],
+          personalTriggerRegistryIds: { 'recovery-failed-a': expect.any(String) },
           organizationTriggers: [],
-        },
-        {
+        }),
+        expect.objectContaining({
           userId: user.id,
           personalTriggerIds: ['recovery-failed-b'],
+          personalTriggerRegistryIds: { 'recovery-failed-b': expect.any(String) },
           organizationTriggers: [],
-        },
+        }),
       ])
     );
     await db.delete(external_side_effect_outbox).where(

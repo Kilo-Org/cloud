@@ -529,9 +529,8 @@ export async function getWebhookTriggerRegistryId(
 }
 
 /**
- * Whether a trigger with this ID is still registered to its owner. Durable
- * cleanup checks this before touching worker state so a trigger recreated
- * with the same ID is not removed.
+ * Whether a trigger with this ID is registered to its owner. Callers that need
+ * to address the row should use `getWebhookTriggerRegistryId` instead.
  */
 export async function isWebhookTriggerRegistered(
   database: SideEffectOutboxDatabase,
@@ -539,6 +538,16 @@ export async function isWebhookTriggerRegistered(
   triggerId: string
 ): Promise<boolean> {
   return (await getWebhookTriggerRegistryId(database, owner, triggerId)) !== null;
+}
+
+/** Removes one registry row by its captured identity, never a recreated row. */
+export async function deleteWebhookTriggerRegistryRow(
+  database: SideEffectOutboxDatabase,
+  registryId: string
+): Promise<void> {
+  await database
+    .delete(cloud_agent_webhook_triggers)
+    .where(eq(cloud_agent_webhook_triggers.id, registryId));
 }
 
 export async function getWebhookTriggerErasure(

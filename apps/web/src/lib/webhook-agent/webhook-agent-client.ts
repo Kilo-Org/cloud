@@ -70,6 +70,11 @@ export type WorkerRequestOptions = {
   tolerateNonJsonNotFound?: boolean;
 };
 
+export type DeleteWorkerTriggerOptions = WorkerRequestOptions & {
+  /** Only remove worker state configured for this registry row identity. */
+  expectedRegistryRowId?: string;
+};
+
 const triggerConfigResponseSchema = z
   .object({
     triggerId: z.string(),
@@ -99,6 +104,10 @@ function parseTriggerConfigResponse(value: unknown): TriggerConfigResponse | nul
  */
 export type CreateTriggerInput = {
   executionUserId?: string;
+  /** Registry row that owns this creation; older workers ignore it. */
+  registryRowId?: string;
+  /** Creation timestamp used to reject a stale write after a newer creation. */
+  registryCreatedAt?: string;
   targetType?: WebhookTriggerTarget;
   cloudAgentSessionId?: string;
   kiloclawInstanceId?: string;
@@ -488,6 +497,11 @@ export async function getOrgWorkerTriggerExecutionUserIds(
   for (let i = 0; i < uniqueTriggerIds.length; i += EXECUTION_IDENTITY_BATCH_SIZE) {
     chunks.push(uniqueTriggerIds.slice(i, i + EXECUTION_IDENTITY_BATCH_SIZE));
   }
+  const totalBudgetMs = Math.min(
+    CONTROL_PLANE_UPSTREAM_BUDGET_MS,
+    options?.budgetMs ?? CONTROL_PLANE_UPSTREAM_BUDGET_MS
+  );
+  const deadlineAt = Date.now() + totalBudgetMs;
 
   const controller = new AbortController();
   const callerSignal = options?.signal;
@@ -524,11 +538,17 @@ export async function getOrgWorkerTriggerExecutionUserIds(
             }
             throw controller.signal.reason;
           }
+          const remainingBudgetMs = deadlineAt - Date.now();
+          if (remainingBudgetMs <= 0) {
+            const error = new Error('Webhook agent trigger identity lookup deadline exceeded');
+            stopRemainingChunks('failed', error);
+            return { kind: 'failed', error };
+          }
           try {
             const result = await workerFetch<unknown>(
               path,
               { method: 'POST', body: JSON.stringify({ triggerIds: chunk }) },
-              requestOptions
+              { ...requestOptions, budgetMs: remainingBudgetMs }
             );
             if (!result.success) {
               if (result.status === 404) {
@@ -640,10 +660,14 @@ export async function deleteWorkerTrigger(
   userId: string | undefined,
   organizationId: string | undefined,
   triggerId: string,
-  options?: WorkerRequestOptions
+  options?: DeleteWorkerTriggerOptions
 ): Promise<{ success: boolean; error?: string }> {
   const namespace = buildNamespace(userId, organizationId);
-  const path = buildTriggerPath(namespace, triggerId);
+  const basePath = buildTriggerPath(namespace, triggerId);
+  const expectedRegistryRowId = options?.expectedRegistryRowId;
+  const path = expectedRegistryRowId
+    ? `${basePath}?expectedRegistryId=${encodeURIComponent(expectedRegistryRowId)}`
+    : basePath;
 
   const result = await workerFetch<{ message: string }>(path, { method: 'DELETE' }, options);
 

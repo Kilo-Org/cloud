@@ -442,6 +442,24 @@ describe('webhook agent client non-JSON error responses', () => {
       updateWorkerTrigger('user-1', undefined, 'trigger', { isActive: false })
     ).rejects.toThrow(SyntaxError);
   });
+
+  it('scopes a delete to the expected registry row identity', async () => {
+    const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ success: true, data: { message: 'deleted' } }), {
+        status: 200,
+      })
+    );
+
+    await expect(
+      deleteWorkerTrigger('user-1', undefined, 'trigger', {
+        expectedRegistryRowId: 'registry-row-1',
+      })
+    ).resolves.toEqual({ success: true });
+
+    expect(String(fetchSpy.mock.calls[0]?.[0])).toContain(
+      '/triggers/user/user-1/trigger?expectedRegistryId=registry-row-1'
+    );
+  });
 });
 
 describe('scheduled trigger invocation', () => {
@@ -842,6 +860,15 @@ describe('webhook agent client execution identity batches', () => {
     await expect(getOrgWorkerTriggerExecutionUserIds('org-1', ['trigger-a'])).rejects.toThrow(
       'Unavailable'
     );
+  });
+
+  it('stops before issuing chunks once the shared budget is exhausted', async () => {
+    const fetchSpy = jest.spyOn(global, 'fetch');
+
+    await expect(
+      getOrgWorkerTriggerExecutionUserIds('org-1', ['trigger-a'], { budgetMs: 0 })
+    ).rejects.toThrow('deadline exceeded');
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 
   it('performs no request for an empty ID list', async () => {

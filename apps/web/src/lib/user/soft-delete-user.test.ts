@@ -610,6 +610,7 @@ describe('User', () => {
       expect(markers[0]?.payload).toEqual({
         userId: user.id,
         personalTriggerIds: ['failed-purge-trigger'],
+        personalTriggerRegistryIds: { 'failed-purge-trigger': expect.any(String) },
         organizationTriggers: [],
       });
       await db

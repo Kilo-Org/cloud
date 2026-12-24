@@ -1795,6 +1795,96 @@ describe('TriggerDO', () => {
     ).resolves.toEqual([]);
   });
 
+  describe('registry identity', () => {
+    it('rejects a stale create after a newer registry row configured the trigger', async () => {
+      const triggerId = 'registry-superseded';
+      const stub = env.TRIGGER_DO.get(
+        env.TRIGGER_DO.idFromName(`${testUserNamespace}/${triggerId}`)
+      );
+      const baseConfig = {
+        githubRepo: 'owner/repo',
+        mode: 'code',
+        model: 'model-1',
+        promptTemplate: 'fresh configuration',
+      };
+      await stub.configure(testUserNamespace, triggerId, {
+        ...baseConfig,
+        registryRowId: 'registry-new',
+        registryCreatedAt: '2026-02-01T00:00:00.000Z',
+      });
+      await runInDurableObject(stub, async instance => {
+        await expect(
+          instance.configure(testUserNamespace, triggerId, {
+            ...baseConfig,
+            promptTemplate: 'stale configuration',
+            registryRowId: 'registry-old',
+            registryCreatedAt: '2026-01-01T00:00:00.000Z',
+          })
+        ).rejects.toThrow('superseded');
+      });
+      expect((await stub.getConfig())?.promptTemplate).toBe('fresh configuration');
+    });
+
+    it('allows a newer registry row to replace a previous configuration', async () => {
+      const triggerId = 'registry-replaced';
+      const stub = env.TRIGGER_DO.get(
+        env.TRIGGER_DO.idFromName(`${testUserNamespace}/${triggerId}`)
+      );
+      const baseConfig = {
+        githubRepo: 'owner/repo',
+        mode: 'code',
+        model: 'model-1',
+      };
+      await stub.configure(testUserNamespace, triggerId, {
+        ...baseConfig,
+        promptTemplate: 'first configuration',
+        registryRowId: 'registry-first',
+        registryCreatedAt: '2026-01-01T00:00:00.000Z',
+      });
+      await stub.configure(testUserNamespace, triggerId, {
+        ...baseConfig,
+        promptTemplate: 'second configuration',
+        registryRowId: 'registry-second',
+        registryCreatedAt: '2026-02-01T00:00:00.000Z',
+      });
+      expect((await stub.getConfig())?.promptTemplate).toBe('second configuration');
+    });
+
+    it('keeps worker state configured for a different registry row when deleting', async () => {
+      const triggerId = 'registry-delete-guard';
+      const stub = env.TRIGGER_DO.get(
+        env.TRIGGER_DO.idFromName(`${testUserNamespace}/${triggerId}`)
+      );
+      await stub.configure(testUserNamespace, triggerId, {
+        githubRepo: 'owner/repo',
+        mode: 'code',
+        model: 'model-1',
+        promptTemplate: 'current configuration',
+        registryRowId: 'registry-current',
+        registryCreatedAt: '2026-02-01T00:00:00.000Z',
+      });
+      await expect(stub.deleteTrigger('registry-old')).resolves.toEqual({ success: true });
+      expect((await stub.getConfig())?.promptTemplate).toBe('current configuration');
+      await expect(stub.deleteTrigger('registry-current')).resolves.toEqual({ success: true });
+      expect(await stub.getConfig()).toBeNull();
+    });
+
+    it('removes worker state without a registry row identity when a delete names an expected row', async () => {
+      const triggerId = 'registry-legacy-delete';
+      const stub = env.TRIGGER_DO.get(
+        env.TRIGGER_DO.idFromName(`${testUserNamespace}/${triggerId}`)
+      );
+      await stub.configure(testUserNamespace, triggerId, {
+        githubRepo: 'owner/repo',
+        mode: 'code',
+        model: 'model-1',
+        promptTemplate: 'legacy configuration',
+      });
+      await expect(stub.deleteTrigger('registry-next')).resolves.toEqual({ success: true });
+      expect(await stub.getConfig()).toBeNull();
+    });
+  });
+
   describe('deleteTrigger', () => {
     it('should delete all trigger data', async () => {
       const id = env.TRIGGER_DO.idFromName(`${testUserNamespace}/${testTriggerId}`);

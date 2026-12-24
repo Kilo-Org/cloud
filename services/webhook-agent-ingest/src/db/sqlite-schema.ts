@@ -61,6 +61,8 @@ export const triggerConfig = sqliteTable('trigger_config', {
   user_id: text('user_id'),
   org_id: text('org_id'),
   execution_user_id: text('execution_user_id'),
+  registry_row_id: text('registry_row_id'),
+  registry_created_at: text('registry_created_at'),
   created_at: text('created_at').notNull(),
   is_active: integer('is_active').notNull().default(1),
   uts_work_grant_id: text('uts_work_grant_id'),

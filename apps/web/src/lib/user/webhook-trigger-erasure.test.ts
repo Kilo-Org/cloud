@@ -11,8 +11,9 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: {} }));
 jest.mock('@kilocode/db/external-side-effect-outbox', () => ({
   claimDueWebhookTriggerErasures: jest.fn(),
   deleteWebhookTriggerErasure: jest.fn(),
+  deleteWebhookTriggerRegistryRow: jest.fn(),
   getWebhookTriggerErasure: jest.fn(),
-  isWebhookTriggerRegistered: jest.fn(),
+  getWebhookTriggerRegistryId: jest.fn(),
   markInviteEmailFailed: jest.fn(),
   markInviteEmailRetry: jest.fn(),
   reclaimStaleWebhookTriggerErasures: jest.fn(),
@@ -29,8 +30,9 @@ jest.mock('@/lib/webhook-agent/webhook-agent-client', () => ({
 const {
   claimDueWebhookTriggerErasures,
   deleteWebhookTriggerErasure,
+  deleteWebhookTriggerRegistryRow,
   getWebhookTriggerErasure,
-  isWebhookTriggerRegistered,
+  getWebhookTriggerRegistryId,
   markInviteEmailFailed,
   markInviteEmailRetry,
   reclaimStaleWebhookTriggerErasures,
@@ -51,8 +53,9 @@ const {
 
 const claim = jest.mocked(claimDueWebhookTriggerErasures);
 const deleteMarker = jest.mocked(deleteWebhookTriggerErasure);
+const deleteRegistryRow = jest.mocked(deleteWebhookTriggerRegistryRow);
 const getMarker = jest.mocked(getWebhookTriggerErasure);
-const registered = jest.mocked(isWebhookTriggerRegistered);
+const getRegistryId = jest.mocked(getWebhookTriggerRegistryId);
 const markFailed = jest.mocked(markInviteEmailFailed);
 const markRetry = jest.mocked(markInviteEmailRetry);
 const reclaim = jest.mocked(reclaimStaleWebhookTriggerErasures);
@@ -94,7 +97,8 @@ describe('dispatchQueuedWebhookTriggerErasures', () => {
     rearm.mockResolvedValue([]);
     claim.mockResolvedValue([]);
     deleteMarker.mockResolvedValue(undefined);
-    registered.mockResolvedValue(false);
+    deleteRegistryRow.mockResolvedValue(undefined);
+    getRegistryId.mockResolvedValue(null);
     markFailed.mockResolvedValue(null);
     markRetry.mockResolvedValue({ outcome: 'retried', row: makeRow(1) });
     releaseClaim.mockResolvedValue(null);
@@ -115,6 +119,7 @@ describe('dispatchQueuedWebhookTriggerErasures', () => {
 
     expect(deleteWorker).toHaveBeenCalledWith('synthetic-user-1', undefined, 'personal-trigger-1', {
       budgetMs: expect.any(Number),
+      expectedRegistryRowId: expect.any(String),
     });
     expect(updateWorker).toHaveBeenCalledWith(
       undefined,
@@ -218,7 +223,8 @@ describe('flushWebhookTriggerErasureForUser', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     deleteMarker.mockResolvedValue(undefined);
-    registered.mockResolvedValue(false);
+    deleteRegistryRow.mockResolvedValue(undefined);
+    getRegistryId.mockResolvedValue(null);
     deleteWorker.mockResolvedValue({ success: true });
     updateWorker.mockResolvedValue({ success: true });
   });
@@ -230,6 +236,7 @@ describe('flushWebhookTriggerErasureForUser', () => {
 
     expect(deleteWorker).toHaveBeenCalledWith('synthetic-user-1', undefined, 'personal-trigger-1', {
       budgetMs: expect.any(Number),
+      expectedRegistryRowId: expect.any(String),
     });
     expect(updateWorker).toHaveBeenCalledTimes(1);
     expect(deleteMarker).toHaveBeenCalledWith(expect.anything(), 'synthetic-user-1');
@@ -263,11 +270,11 @@ describe('flushWebhookTriggerErasureForUser', () => {
       organizationTriggers: [],
     };
     getMarker.mockResolvedValueOnce(makeRow(1, recreatedPayload));
-    registered.mockResolvedValueOnce(true);
+    getRegistryId.mockResolvedValueOnce('recreated-row-1');
 
     await flushWebhookTriggerErasureForUser('synthetic-user-1');
 
-    expect(registered).toHaveBeenCalledWith(
+    expect(getRegistryId).toHaveBeenCalledWith(
       expect.anything(),
       { userId: 'synthetic-user-1' },
       'recreated-trigger'
@@ -312,7 +319,7 @@ describe('flushWebhookTriggerErasureForUser', () => {
       ],
     };
     getMarker.mockResolvedValueOnce(makeRow(1, organizationPayload));
-    registered.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    getRegistryId.mockResolvedValueOnce(null).mockResolvedValueOnce('recreated-organization-row');
 
     await flushWebhookTriggerErasureForUser('synthetic-user-1');
 
@@ -321,10 +328,130 @@ describe('flushWebhookTriggerErasureForUser', () => {
       undefined,
       'synthetic-organization-1',
       'organization-trigger-1',
-      expect.any(Object)
+      expect.objectContaining({ expectedRegistryRowId: expect.any(String) })
     );
     expect(updateWorker).not.toHaveBeenCalled();
     expect(deleteMarker).toHaveBeenCalled();
+  });
+
+  test('removes only the captured registry row and passes its identity to the worker', async () => {
+    const identifiedPayload: WebhookTriggerErasureOutboxPayload = {
+      userId: 'synthetic-user-1',
+      personalTriggerIds: ['personal-trigger-1'],
+      personalTriggerRegistryIds: { 'personal-trigger-1': 'captured-row-1' },
+      organizationTriggers: [],
+    };
+    getMarker.mockResolvedValueOnce(makeRow(1, identifiedPayload));
+    getRegistryId.mockResolvedValueOnce('captured-row-1').mockResolvedValueOnce(null);
+
+    await flushWebhookTriggerErasureForUser('synthetic-user-1');
+
+    expect(deleteRegistryRow).toHaveBeenCalledWith(expect.anything(), 'captured-row-1');
+    expect(deleteWorker).toHaveBeenCalledWith(
+      'synthetic-user-1',
+      undefined,
+      'personal-trigger-1',
+      expect.objectContaining({ expectedRegistryRowId: 'captured-row-1' })
+    );
+    expect(deleteMarker).toHaveBeenCalled();
+  });
+
+  test('resolves legacy organization triggers and removes matching rows', async () => {
+    const legacyPayload: WebhookTriggerErasureOutboxPayload = {
+      userId: 'synthetic-user-1',
+      personalTriggerIds: [],
+      organizationTriggers: [],
+      resolveOrganizationTriggers: [
+        {
+          triggerId: 'legacy-trigger',
+          organizationId: 'synthetic-organization-1',
+          registryId: 'legacy-row-1',
+        },
+      ],
+    };
+    getMarker.mockResolvedValueOnce(makeRow(1, legacyPayload));
+    getRegistryId
+      .mockResolvedValueOnce('legacy-row-1')
+      .mockResolvedValueOnce('legacy-row-1')
+      .mockResolvedValueOnce(null);
+    getOrgExecutionUserIds.mockResolvedValueOnce({
+      supported: true,
+      executionUserIds: new Map([['legacy-trigger', 'synthetic-user-1']]),
+    });
+
+    await flushWebhookTriggerErasureForUser('synthetic-user-1');
+
+    expect(getRegistryId).toHaveBeenCalledWith(
+      expect.anything(),
+      { organizationId: 'synthetic-organization-1' },
+      'legacy-trigger'
+    );
+    expect(deleteRegistryRow).toHaveBeenCalledWith(expect.anything(), 'legacy-row-1');
+    expect(deleteWorker).toHaveBeenCalledWith(
+      undefined,
+      'synthetic-organization-1',
+      'legacy-trigger',
+      expect.objectContaining({ expectedRegistryRowId: 'legacy-row-1' })
+    );
+    expect(deleteMarker).toHaveBeenCalled();
+  });
+
+  test('skips a personal trigger replaced by a different registry row', async () => {
+    const identifiedPayload: WebhookTriggerErasureOutboxPayload = {
+      userId: 'synthetic-user-1',
+      personalTriggerIds: ['personal-trigger-1'],
+      personalTriggerRegistryIds: { 'personal-trigger-1': 'captured-row-1' },
+      organizationTriggers: [],
+    };
+    getMarker.mockResolvedValueOnce(makeRow(1, identifiedPayload));
+    getRegistryId.mockResolvedValueOnce('recreated-row-1');
+
+    await flushWebhookTriggerErasureForUser('synthetic-user-1');
+
+    expect(deleteRegistryRow).not.toHaveBeenCalled();
+    expect(deleteWorker).not.toHaveBeenCalled();
+    expect(deleteMarker).toHaveBeenCalled();
+  });
+
+  test('skips a legacy organization trigger replaced by a different registry row', async () => {
+    const legacyPayload: WebhookTriggerErasureOutboxPayload = {
+      userId: 'synthetic-user-1',
+      personalTriggerIds: [],
+      organizationTriggers: [],
+      resolveOrganizationTriggers: [
+        {
+          triggerId: 'legacy-trigger',
+          organizationId: 'synthetic-organization-1',
+          registryId: 'legacy-row-1',
+        },
+      ],
+    };
+    getMarker.mockResolvedValueOnce(makeRow(1, legacyPayload));
+    getRegistryId.mockResolvedValueOnce('recreated-row-1');
+
+    await flushWebhookTriggerErasureForUser('synthetic-user-1');
+
+    expect(getOrgExecutionUserIds).not.toHaveBeenCalled();
+    expect(deleteRegistryRow).not.toHaveBeenCalled();
+    expect(deleteWorker).not.toHaveBeenCalled();
+    expect(deleteMarker).toHaveBeenCalled();
+  });
+
+  test('stops before starting cleanup after the deadline has passed', async () => {
+    const multiPayload: WebhookTriggerErasureOutboxPayload = {
+      userId: 'synthetic-user-1',
+      personalTriggerIds: ['personal-trigger-1', 'personal-trigger-2'],
+      organizationTriggers: [],
+    };
+    getMarker.mockResolvedValueOnce(makeRow(1, multiPayload));
+
+    await expect(
+      flushWebhookTriggerErasureForUser('synthetic-user-1', { deadlineMs: Date.now() - 1 })
+    ).rejects.toThrow('deadline exceeded');
+
+    expect(getRegistryId).not.toHaveBeenCalled();
+    expect(deleteWorker).not.toHaveBeenCalled();
+    expect(deleteMarker).not.toHaveBeenCalled();
   });
 });
 
@@ -369,6 +496,17 @@ describe('findOrganizationTriggersExecutingAsUser', () => {
     await expect(
       findOrganizationTriggersExecutingAsUser('org-1', ['trigger-a'], 'user-1')
     ).rejects.toThrow('Failed to read trigger execution identity for trigger-a');
+  });
+
+  test('fails when a batch response omits a requested trigger identity', async () => {
+    getOrgExecutionUserIds.mockResolvedValueOnce({
+      supported: true,
+      executionUserIds: new Map([['trigger-a', 'user-1']]),
+    });
+
+    await expect(
+      findOrganizationTriggersExecutingAsUser('org-1', ['trigger-a', 'trigger-b'], 'user-1')
+    ).rejects.toThrow('Failed to read trigger execution identity for trigger-b');
   });
 
   test('falls back to per-trigger reads when the worker lacks the batch endpoint', async () => {

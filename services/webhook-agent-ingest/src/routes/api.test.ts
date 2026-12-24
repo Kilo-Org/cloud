@@ -814,6 +814,37 @@ describe('request routes for paused triggers', () => {
     expect(getRequest).not.toHaveBeenCalled();
     expect(deleteTrigger).toHaveBeenCalledOnce();
   });
+
+  it('passes the expected registry row to the Durable Object delete', async () => {
+    const { deleteTrigger, env } = createRouteHarness(null);
+
+    const response = await apiRequest(
+      `/triggers/user/user-1/${TRIGGER_ID}?expectedRegistryId=registry-row-1`,
+      { method: 'DELETE' },
+      env
+    );
+
+    expect(response.status).toBe(200);
+    expect(deleteTrigger).toHaveBeenCalledWith('registry-row-1');
+  });
+
+  it('rejects a superseded create with conflict', async () => {
+    const { configure, env } = createRouteHarness(null);
+    configure.mockRejectedValueOnce(new Error('Trigger was superseded by a newer configuration'));
+
+    const response = await requestTrigger(env, 'POST', {
+      githubRepo: 'owner/repo',
+      mode: 'code',
+      model: 'model-1',
+      promptTemplate: 'Run task',
+    });
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      success: false,
+      error: 'Trigger was superseded by a newer configuration',
+    });
+  });
 });
 
 describe('optional profile and body schema configuration', () => {

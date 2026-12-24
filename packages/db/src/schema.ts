@@ -6845,6 +6845,8 @@ export const cloud_agent_webhook_triggers = pgTable(
     organization_id: uuid('organization_id').references(() => organizations.id, {
       onDelete: 'cascade',
     }),
+    /** Organization trigger creator identity projected from the worker config. */
+    execution_user_id: text('execution_user_id'),
     target_type: text('target_type').notNull().default('cloud_agent'),
     cloud_agent_session_id: text('cloud_agent_session_id'),
     // KiloClaw Chat target: which instance to send messages to
@@ -14501,17 +14503,33 @@ export type BotIdentityLinkPurgeOutboxPayload = {
   userId: string;
 };
 
+export type WebhookTriggerErasureOrganizationTarget = {
+  triggerId: string;
+  organizationId: string;
+  /** Registry row captured with this cleanup; absent on older markers. */
+  registryId?: string;
+};
+
 export type WebhookTriggerErasureOutboxPayload = {
   userId: string;
   personalTriggerIds: string[];
-  organizationTriggers: { triggerId: string; organizationId: string }[];
+  /** Registry row identities captured alongside `personalTriggerIds`, keyed by trigger ID. */
+  personalTriggerRegistryIds?: Record<string, string>;
+  organizationTriggers: WebhookTriggerErasureOrganizationTarget[];
   /**
    * Organization triggers whose execution identity was the erased user. These
    * are removed from the worker; `organizationTriggers` are kept and have only
    * their profile reference cleared. Optional for markers written before this
    * field existed.
    */
-  deleteOrganizationTriggers?: { triggerId: string; organizationId: string }[];
+  deleteOrganizationTriggers?: WebhookTriggerErasureOrganizationTarget[];
+  /**
+   * Organization triggers whose execution identity must be resolved by the
+   * worker before deciding whether to remove them. Legacy registry rows without
+   * a projected execution identity enter this path instead of worker RPCs
+   * running inside the erasure transaction.
+   */
+  resolveOrganizationTriggers?: WebhookTriggerErasureOrganizationTarget[];
 };
 
 export type ExternalSideEffectOutboxPayload =

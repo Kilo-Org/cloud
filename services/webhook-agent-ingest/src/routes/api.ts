@@ -210,6 +210,8 @@ export const TriggerConfigInput = z
     targetType: webhookTriggerTargetSchema.default('cloud_agent'),
     cloudAgentSessionId: triggerChatIdSchema.optional(),
     executionUserId: z.string().min(1).optional(),
+    registryRowId: z.string().min(1).optional(),
+    registryCreatedAt: z.string().min(1).optional(),
     kiloclawInstanceId: z.string().uuid().optional(),
     githubRepo: z.string().trim().min(1, 'githubRepo is required').optional(),
     mode: z.string().trim().min(1, 'mode is required').optional(),
@@ -513,6 +515,13 @@ async function handleCreateTrigger(
       201
     );
   } catch (error) {
+    if (error instanceof Error && error.message.startsWith('Trigger was superseded')) {
+      logger.warn('Rejected superseded trigger configuration', {
+        namespace,
+        triggerId,
+      });
+      return c.json(resError(error.message), 409);
+    }
     if (
       error instanceof Error &&
       (error.message.startsWith('Webhook auth') || error.message.startsWith('Execution user'))
@@ -731,11 +740,13 @@ async function handleGetRequest(
 
 async function handleDeleteTrigger(c: RouteContext, namespace: string, triggerId: string) {
   const doKey = buildDOKey(namespace, triggerId);
+  const expectedRegistryId = c.req.query('expectedRegistryId') || undefined;
 
   try {
-    // Always wipe storage, even when the config is already absent: orphaned captured
-    // requests or auth state must not survive an erasure.
-    const result = await triggerStub(c, doKey).deleteTrigger();
+    // Wipe storage even when the config is already absent: orphaned captured
+    // requests or auth state must not survive an erasure. A delete scoped to
+    // an expected registry row leaves a newer configuration untouched.
+    const result = await triggerStub(c, doKey).deleteTrigger(expectedRegistryId);
 
     if (!result.success) {
       return c.json(resError('Failed to delete trigger'), 500);

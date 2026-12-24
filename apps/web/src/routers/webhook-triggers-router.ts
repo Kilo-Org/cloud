@@ -131,9 +131,10 @@ async function isAccountCredentialCurrent(ctx: TRPCContext): Promise<boolean> {
 }
 
 /**
- * Removes worker and registry state from a trigger creation that completed
- * after the requesting credential was reset. If the worker cleanup fails, a
- * durable marker retries it.
+ * Removes worker and registry state from a trigger creation that must not
+ * survive, either because its credential was reset or because the worker
+ * outcome was ambiguous. If the worker cleanup cannot complete now, a durable
+ * marker retries it and is never dropped silently.
  */
 async function discardTriggerCreatedForReset(params: {
   userId: string;
@@ -141,7 +142,7 @@ async function discardTriggerCreatedForReset(params: {
   triggerId: string;
   dbRecordId: string;
 }): Promise<void> {
-  console.warn('Trigger creation completed after its credential was reset', {
+  console.warn('Discarding superseded trigger creation', {
     triggerId: params.triggerId,
   });
   const owner = params.organizationId
@@ -154,11 +155,18 @@ async function discardTriggerCreatedForReset(params: {
         {
           userId: params.userId,
           personalTriggerIds: params.organizationId ? [] : [params.triggerId],
+          ...(!params.organizationId
+            ? { personalTriggerRegistryIds: { [params.triggerId]: params.dbRecordId } }
+            : {}),
           organizationTriggers: [],
           ...(params.organizationId
             ? {
                 deleteOrganizationTriggers: [
-                  { triggerId: params.triggerId, organizationId: params.organizationId },
+                  {
+                    triggerId: params.triggerId,
+                    organizationId: params.organizationId,
+                    registryId: params.dbRecordId,
+                  },
                 ],
               }
             : {}),
@@ -170,6 +178,7 @@ async function discardTriggerCreatedForReset(params: {
         triggerId: params.triggerId,
         error: error instanceof Error ? error.message : String(error),
       });
+      throw error;
     }
   };
   const removeRegistryRow = async (): Promise<boolean> => {
@@ -187,6 +196,7 @@ async function discardTriggerCreatedForReset(params: {
     }
   };
   let rowRemoved = await removeRegistryRow();
+  if (!rowRemoved) rowRemoved = await removeRegistryRow();
   let registeredId: string | null;
   try {
     registeredId = await getWebhookTriggerRegistryId(db, owner, params.triggerId);
@@ -195,23 +205,24 @@ async function discardTriggerCreatedForReset(params: {
       triggerId: params.triggerId,
       error: error instanceof Error ? error.message : String(error),
     });
-    // Without a fresh registry read, deleting worker state could remove a
-    // trigger recreated under the same ID. Defer so retry rechecks the row.
-    if (rowRemoved) await queueCleanup();
+    // Without a fresh registry read, deleting worker state could leave a
+    // listed trigger without worker configuration. Defer to the durable path.
+    await queueCleanup();
     return;
   }
-  if (registeredId !== null && registeredId !== params.dbRecordId) {
+  if (!rowRemoved || registeredId === params.dbRecordId) {
+    // The registry row is still present, so worker state must stay consistent
+    // until the durable cleanup removes the captured row and then the worker.
+    await queueCleanup();
     return;
-  }
-  if (!rowRemoved && registeredId === params.dbRecordId) {
-    rowRemoved = await removeRegistryRow();
   }
   let workerCleaned = false;
   try {
     const result = await deleteWorkerTrigger(
       params.organizationId ? undefined : params.userId,
       params.organizationId,
-      params.triggerId
+      params.triggerId,
+      { expectedRegistryRowId: params.dbRecordId }
     );
     workerCleaned = result.success;
   } catch (error) {
@@ -220,9 +231,7 @@ async function discardTriggerCreatedForReset(params: {
       error: error instanceof Error ? error.message : String(error),
     });
   }
-  if (!workerCleaned && (rowRemoved || registeredId === null)) {
-    await queueCleanup();
-  }
+  if (!workerCleaned) await queueCleanup();
 }
 
 export const WebhookTriggerCreateInput = z
@@ -504,6 +513,7 @@ async function cleanupOrphanDbRecord(dbTriggerId: string, triggerId: string): Pr
  */
 function triggerRegistryProjection(config: TriggerConfigResponse) {
   return {
+    ...(config.executionUserId !== undefined ? { execution_user_id: config.executionUserId } : {}),
     target_type: config.targetType,
     cloud_agent_session_id: config.cloudAgentSessionId ?? null,
     kiloclaw_instance_id: config.kiloclawInstanceId ?? null,
@@ -1417,6 +1427,7 @@ export const webhookTriggersRouter = createTRPCRouter({
             trigger_id: input.triggerId,
             user_id: input.organizationId ? null : userId,
             organization_id: input.organizationId ?? null,
+            execution_user_id: input.organizationId && input.runAsCreator ? userId : null,
             target_type: input.targetType,
             cloud_agent_session_id: input.cloudAgentSessionId ?? null,
             activation_mode: input.activationMode,
@@ -1452,6 +1463,8 @@ export const webhookTriggersRouter = createTRPCRouter({
             targetType: input.targetType,
             cloudAgentSessionId: input.cloudAgentSessionId,
             executionUserId: input.runAsCreator ? userId : undefined,
+            registryRowId: dbRecord.id,
+            registryCreatedAt: dbRecord.created_at,
             kiloclawInstanceId: input.kiloclawInstanceId,
             githubRepo: input.githubRepo,
             mode: input.mode,
@@ -1472,14 +1485,19 @@ export const webhookTriggersRouter = createTRPCRouter({
           }
         );
       } catch (error) {
-        // Network error or JSON parse error - rollback DB
+        // Network error or JSON parse error - the worker may have applied the
+        // configuration before the response was lost, so clean up through the
+        // durable path rather than only rolling back the registry row.
         console.error('Worker request failed with exception, rolling back DB', {
           triggerId: input.triggerId,
           error: error instanceof Error ? error.message : String(error),
         });
-        await db
-          .delete(cloud_agent_webhook_triggers)
-          .where(eq(cloud_agent_webhook_triggers.id, dbRecord.id));
+        await discardTriggerCreatedForReset({
+          userId,
+          organizationId: input.organizationId,
+          triggerId: input.triggerId,
+          dbRecordId: dbRecord.id,
+        });
         throw new TRPCError({
           code: 'INTERNAL_SERVER_ERROR',
           message: 'Failed to create trigger - worker unavailable',
@@ -1493,9 +1511,18 @@ export const webhookTriggersRouter = createTRPCRouter({
           error: workerResult.error,
           status: workerResult.status,
         });
-        await db
-          .delete(cloud_agent_webhook_triggers)
-          .where(eq(cloud_agent_webhook_triggers.id, dbRecord.id));
+        if (workerResult.status >= 500) {
+          await discardTriggerCreatedForReset({
+            userId,
+            organizationId: input.organizationId,
+            triggerId: input.triggerId,
+            dbRecordId: dbRecord.id,
+          });
+        } else {
+          await db
+            .delete(cloud_agent_webhook_triggers)
+            .where(eq(cloud_agent_webhook_triggers.id, dbRecord.id));
+        }
         if (workerResult.isConflict) {
           throw new TRPCError({
             code: 'CONFLICT',

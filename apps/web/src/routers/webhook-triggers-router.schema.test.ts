@@ -6,6 +6,10 @@ import type { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
 import { organization_audit_logs, type User } from '@kilocode/db/schema';
 import type { CloudAgentNextClient } from '@/lib/cloud-agent-next/cloud-agent-client';
 import type * as OrganizationsUtilsModule from '@kilocode/web-shared/routers/organizations/utils';
+import type {
+  enqueueWebhookTriggerErasure as enqueueWebhookTriggerErasureType,
+  getWebhookTriggerRegistryId as getWebhookTriggerRegistryIdType,
+} from '@kilocode/db/external-side-effect-outbox';
 import type { adminWebhookTriggersRouter as AdminWebhookTriggersRouter } from './admin-webhook-triggers-router';
 import type { getWebhookRequestLogs } from '@/lib/webhook-request-logs';
 import { webhookTriggerModeSchema } from '@/lib/webhook-trigger-validation';
@@ -38,6 +42,16 @@ import {
 const mockEnsureOrganizationAccess =
   jest.fn<typeof OrganizationsUtilsModule.ensureOrganizationAccess>();
 const mockGetWebhookRequestLogs = jest.fn<typeof getWebhookRequestLogs>();
+const mockEnqueueWebhookTriggerErasure = jest.fn<typeof enqueueWebhookTriggerErasureType>(
+  async () => undefined
+);
+const mockGetWebhookTriggerRegistryId = jest.fn<typeof getWebhookTriggerRegistryIdType>(
+  async () => null
+);
+jest.mock('@kilocode/db/external-side-effect-outbox', () => ({
+  enqueueWebhookTriggerErasure: mockEnqueueWebhookTriggerErasure,
+  getWebhookTriggerRegistryId: mockGetWebhookTriggerRegistryId,
+}));
 jest.mock('@/lib/webhook-request-logs', () => ({
   getWebhookRequestLogs: mockGetWebhookRequestLogs,
 }));
@@ -791,8 +805,143 @@ describe('webhook trigger variant inputs', () => {
       message: 'Session is no longer current',
     });
     expect(mockCreateWorkerTrigger).toHaveBeenCalledTimes(1);
-    expect(mockDeleteWorkerTrigger).toHaveBeenCalledWith(user.id, undefined, 'trigger-id');
+    expect(mockDeleteWorkerTrigger).toHaveBeenCalledWith(
+      user.id,
+      undefined,
+      'trigger-id',
+      expect.objectContaining({
+        expectedRegistryRowId: '00000000-0000-4000-8000-000000000002',
+      })
+    );
     expect(mockDbDelete).toHaveBeenCalled();
+  });
+
+  it('deletes worker state only after its registry row is gone', async () => {
+    const sessionUser = {
+      ...user,
+      web_session_pepper: 'old-web-session-pepper',
+      api_token_pepper: 'old-api-token-pepper',
+    } as User;
+    mockSelectAccountCredential
+      .mockResolvedValueOnce([
+        { webSessionPepper: 'old-web-session-pepper', apiTokenPepper: 'old-api-token-pepper' },
+      ])
+      .mockResolvedValueOnce([
+        { webSessionPepper: 'new-web-session-pepper', apiTokenPepper: 'new-api-token-pepper' },
+      ]);
+    mockGetWebhookTriggerRegistryId.mockResolvedValueOnce('00000000-0000-4000-8000-000000000099');
+    mockDeleteWorkerTrigger.mockResolvedValueOnce({ success: true });
+
+    await expect(createCaller({ user: sessionUser }).create(createInput)).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+      message: 'Session is no longer current',
+    });
+    expect(mockDeleteWorkerTrigger).toHaveBeenCalledWith(
+      user.id,
+      undefined,
+      'trigger-id',
+      expect.objectContaining({
+        expectedRegistryRowId: '00000000-0000-4000-8000-000000000002',
+      })
+    );
+  });
+
+  it('queues durable cleanup when the late registry row cannot be removed', async () => {
+    const sessionUser = {
+      ...user,
+      web_session_pepper: 'old-web-session-pepper',
+      api_token_pepper: 'old-api-token-pepper',
+    } as User;
+    mockSelectAccountCredential
+      .mockResolvedValueOnce([
+        { webSessionPepper: 'old-web-session-pepper', apiTokenPepper: 'old-api-token-pepper' },
+      ])
+      .mockResolvedValueOnce([
+        { webSessionPepper: 'new-web-session-pepper', apiTokenPepper: 'new-api-token-pepper' },
+      ]);
+    mockDbDelete
+      .mockImplementationOnce(() => {
+        throw new Error('database unavailable');
+      })
+      .mockImplementationOnce(() => {
+        throw new Error('database unavailable');
+      });
+    mockGetWebhookTriggerRegistryId.mockResolvedValueOnce('00000000-0000-4000-8000-000000000002');
+
+    await expect(createCaller({ user: sessionUser }).create(createInput)).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
+    expect(mockDeleteWorkerTrigger).not.toHaveBeenCalled();
+    expect(mockEnqueueWebhookTriggerErasure).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        userId: user.id,
+        personalTriggerIds: ['trigger-id'],
+        personalTriggerRegistryIds: {
+          'trigger-id': '00000000-0000-4000-8000-000000000002',
+        },
+      }),
+      expect.any(String)
+    );
+  });
+
+  it('queues cleanup when the late registry read fails after removing the row', async () => {
+    const sessionUser = {
+      ...user,
+      web_session_pepper: 'old-web-session-pepper',
+      api_token_pepper: 'old-api-token-pepper',
+    } as User;
+    mockSelectAccountCredential
+      .mockResolvedValueOnce([
+        { webSessionPepper: 'old-web-session-pepper', apiTokenPepper: 'old-api-token-pepper' },
+      ])
+      .mockResolvedValueOnce([
+        { webSessionPepper: 'new-web-session-pepper', apiTokenPepper: 'new-api-token-pepper' },
+      ]);
+    mockGetWebhookTriggerRegistryId.mockRejectedValueOnce(new Error('read unavailable'));
+
+    await expect(createCaller({ user: sessionUser }).create(createInput)).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
+    expect(mockDeleteWorkerTrigger).not.toHaveBeenCalled();
+    expect(mockEnqueueWebhookTriggerErasure).toHaveBeenCalled();
+  });
+
+  it('runs the durable discard path when the worker outcome is ambiguous', async () => {
+    mockCreateWorkerTrigger.mockRejectedValueOnce(new Error('response timeout'));
+    mockDeleteWorkerTrigger.mockResolvedValueOnce({ success: false, error: 'worker unavailable' });
+
+    await expect(createCaller({ user }).create(createInput)).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'Failed to create trigger - worker unavailable',
+    });
+    expect(mockDeleteWorkerTrigger).toHaveBeenCalledWith(
+      user.id,
+      undefined,
+      'trigger-id',
+      expect.objectContaining({
+        expectedRegistryRowId: '00000000-0000-4000-8000-000000000002',
+      })
+    );
+    expect(mockEnqueueWebhookTriggerErasure).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        personalTriggerIds: ['trigger-id'],
+        personalTriggerRegistryIds: {
+          'trigger-id': '00000000-0000-4000-8000-000000000002',
+        },
+      }),
+      expect.any(String)
+    );
+  });
+
+  it('propagates a failure to queue the only durable cleanup', async () => {
+    mockCreateWorkerTrigger.mockRejectedValueOnce(new Error('response timeout'));
+    mockDeleteWorkerTrigger.mockResolvedValueOnce({ success: false, error: 'worker unavailable' });
+    mockEnqueueWebhookTriggerErasure.mockRejectedValueOnce(new Error('outbox unavailable'));
+
+    await expect(createCaller({ user }).create(createInput)).rejects.toThrow('outbox unavailable');
+    expect(mockEnqueueWebhookTriggerErasure).toHaveBeenCalled();
   });
 
   it('writes nothing when the webhook agent worker is not configured', async () => {

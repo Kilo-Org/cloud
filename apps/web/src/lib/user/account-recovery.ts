@@ -4,7 +4,9 @@ import {
   cloud_agent_webhook_triggers,
   kilocode_users,
   magic_link_tokens,
+  organization_membership_removals,
   organization_memberships,
+  organizations,
   passkey_credentials,
   pending_auth_links,
   platform_bot_grants,
@@ -37,7 +39,6 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import { evictBotInferenceTokens } from '@/lib/bot/inference-token-cache';
 import {
-  findOrganizationTriggersExecutingAsUser,
   flushWebhookTriggerErasureForUser,
   WEBHOOK_TRIGGER_ERASURE_CLEANUP_BUDGET_MS,
 } from '@/lib/user/webhook-trigger-erasure';
@@ -255,57 +256,11 @@ export async function resetAccountToMagicLink(
     });
     // Webhook and scheduled triggers authenticate through the worker rather
     // than user sessions or pre-reset API tokens, so they would outlive the
-    // recovery and mint fresh tokens from the rotated pepper. Personal
-    // triggers are owned by this account; organization triggers are removed
-    // only when the worker reports that they execute as this user. Delete
-    // them here and queue their worker cleanup in the same transaction.
-    const candidateOrganizationTriggers = await tx
-      .select({
-        id: cloud_agent_webhook_triggers.id,
-        triggerId: cloud_agent_webhook_triggers.trigger_id,
-        organizationId: cloud_agent_webhook_triggers.organization_id,
-      })
-      .from(cloud_agent_webhook_triggers)
-      .innerJoin(
-        organization_memberships,
-        eq(organization_memberships.organization_id, cloud_agent_webhook_triggers.organization_id)
-      )
-      .where(
-        and(
-          eq(organization_memberships.kilo_user_id, kiloUserId),
-          isNotNull(cloud_agent_webhook_triggers.organization_id)
-        )
-      );
-    const candidatesByOrganization = new Map<string, { id: string; triggerId: string }[]>();
-    for (const row of candidateOrganizationTriggers) {
-      const organizationId = row.organizationId;
-      if (!organizationId) continue;
-      const rows = candidatesByOrganization.get(organizationId) ?? [];
-      rows.push({ id: row.id, triggerId: row.triggerId });
-      candidatesByOrganization.set(organizationId, rows);
-    }
-    const organizationTriggerDeadlineMs = Date.now() + WEBHOOK_TRIGGER_ERASURE_CLEANUP_BUDGET_MS;
-    const deletedOrganizationTriggers: { triggerId: string; organizationId: string }[] = [];
-    for (const [organizationId, rows] of candidatesByOrganization) {
-      const matches = await findOrganizationTriggersExecutingAsUser(
-        organizationId,
-        rows.map(row => row.triggerId),
-        kiloUserId,
-        { deadlineMs: organizationTriggerDeadlineMs }
-      );
-      if (matches.length === 0) continue;
-      const matchingTriggerIds = new Set(matches.map(match => match.triggerId));
-      const idsToDelete = rows
-        .filter(row => matchingTriggerIds.has(row.triggerId))
-        .map(row => row.id);
-      const deleted = await tx
-        .delete(cloud_agent_webhook_triggers)
-        .where(inArray(cloud_agent_webhook_triggers.id, idsToDelete))
-        .returning({ triggerId: cloud_agent_webhook_triggers.trigger_id });
-      for (const row of deleted) {
-        deletedOrganizationTriggers.push({ triggerId: row.triggerId, organizationId });
-      }
-    }
+    // recovery and mint fresh tokens from the rotated pepper. Remove the
+    // registry rows here and queue worker cleanup in the same transaction.
+    // Organization triggers are matched by their projected creator identity,
+    // independent of current membership. Legacy rows without that projection
+    // are resolved by the durable worker cleanup path after commit.
     const deletedPersonalTriggers = await tx
       .delete(cloud_agent_webhook_triggers)
       .where(
@@ -314,18 +269,106 @@ export async function resetAccountToMagicLink(
           isNull(cloud_agent_webhook_triggers.organization_id)
         )
       )
-      .returning({ triggerId: cloud_agent_webhook_triggers.trigger_id });
+      .returning({
+        id: cloud_agent_webhook_triggers.id,
+        triggerId: cloud_agent_webhook_triggers.trigger_id,
+      });
+    const deletedOrganizationTriggers = await tx
+      .delete(cloud_agent_webhook_triggers)
+      .where(
+        and(
+          isNotNull(cloud_agent_webhook_triggers.organization_id),
+          eq(cloud_agent_webhook_triggers.execution_user_id, kiloUserId)
+        )
+      )
+      .returning({
+        id: cloud_agent_webhook_triggers.id,
+        triggerId: cloud_agent_webhook_triggers.trigger_id,
+        organizationId: cloud_agent_webhook_triggers.organization_id,
+      });
+    const membershipOrganizations = await tx
+      .select({ organizationId: organization_memberships.organization_id })
+      .from(organization_memberships)
+      .where(eq(organization_memberships.kilo_user_id, kiloUserId));
+    const removedOrganizations = await tx
+      .select({ organizationId: organization_membership_removals.organization_id })
+      .from(organization_membership_removals)
+      .where(eq(organization_membership_removals.kilo_user_id, kiloUserId));
+    const createdOrganizations = await tx
+      .select({ organizationId: organizations.id })
+      .from(organizations)
+      .where(eq(organizations.created_by_kilo_user_id, kiloUserId));
+    const legacyCandidateOrganizations = [
+      ...new Set(
+        [...membershipOrganizations, ...removedOrganizations, ...createdOrganizations].map(
+          row => row.organizationId
+        )
+      ),
+    ];
+    const legacyOrganizationTriggers =
+      legacyCandidateOrganizations.length > 0
+        ? await tx
+            .select({
+              id: cloud_agent_webhook_triggers.id,
+              triggerId: cloud_agent_webhook_triggers.trigger_id,
+              organizationId: cloud_agent_webhook_triggers.organization_id,
+            })
+            .from(cloud_agent_webhook_triggers)
+            .where(
+              and(
+                isNotNull(cloud_agent_webhook_triggers.organization_id),
+                isNull(cloud_agent_webhook_triggers.execution_user_id),
+                inArray(cloud_agent_webhook_triggers.organization_id, legacyCandidateOrganizations)
+              )
+            )
+        : [];
+    const deletedOrganizationTargets = deletedOrganizationTriggers.flatMap(trigger =>
+      trigger.organizationId === null
+        ? []
+        : [
+            {
+              triggerId: trigger.triggerId,
+              organizationId: trigger.organizationId,
+              registryId: trigger.id,
+            },
+          ]
+    );
+    const legacyOrganizationTargets = legacyOrganizationTriggers.flatMap(trigger =>
+      trigger.organizationId === null
+        ? []
+        : [
+            {
+              triggerId: trigger.triggerId,
+              organizationId: trigger.organizationId,
+              registryId: trigger.id,
+            },
+          ]
+    );
+    const hasWebhookTriggerCleanup =
+      deletedPersonalTriggers.length > 0 ||
+      deletedOrganizationTargets.length > 0 ||
+      legacyOrganizationTargets.length > 0;
     let webhookTriggerErasureOutboxId: string | undefined;
-    if (deletedPersonalTriggers.length > 0 || deletedOrganizationTriggers.length > 0) {
+    if (hasWebhookTriggerCleanup) {
       webhookTriggerErasureOutboxId = randomUUID();
       await enqueueWebhookTriggerErasure(
         tx,
         {
           userId: kiloUserId,
           personalTriggerIds: deletedPersonalTriggers.map(trigger => trigger.triggerId),
+          ...(deletedPersonalTriggers.length > 0
+            ? {
+                personalTriggerRegistryIds: Object.fromEntries(
+                  deletedPersonalTriggers.map(trigger => [trigger.triggerId, trigger.id])
+                ),
+              }
+            : {}),
           organizationTriggers: [],
-          ...(deletedOrganizationTriggers.length > 0
-            ? { deleteOrganizationTriggers: deletedOrganizationTriggers }
+          ...(deletedOrganizationTargets.length > 0
+            ? { deleteOrganizationTriggers: deletedOrganizationTargets }
+            : {}),
+          ...(legacyOrganizationTargets.length > 0
+            ? { resolveOrganizationTriggers: legacyOrganizationTargets }
             : {}),
         },
         webhookTriggerErasureOutboxId

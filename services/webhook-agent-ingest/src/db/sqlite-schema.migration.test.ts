@@ -155,6 +155,42 @@ describe('trigger config migrations', () => {
       db.close();
     }
   });
+
+  it('adds nullable registry identity columns while preserving existing configurations', async () => {
+    const db = new DatabaseSync(':memory:');
+    try {
+      for (const filename of [
+        '0000_lumpy_loners.sql',
+        '0001_dear_tombstone.sql',
+        '0002_first_mephisto.sql',
+        '0003_sparkling_kate_bishop.sql',
+        '0004_bumpy_firebird.sql',
+        '0005_open_morph.sql',
+        '0006_noisy_daredevil.sql',
+        '0007_fresh_manta.sql',
+        '0008_existing_chat_target.sql',
+        '0009_callback_capability.sql',
+        '0010_automation_runtime_claim.sql',
+        '0011_skip_if_running.sql',
+        '0012_requests_created_at_index.sql',
+        '0013_requests_status_created_at_id_index.sql',
+        '0014_requests_idempotency_key.sql',
+      ]) {
+        await executeMigration(db, filename);
+      }
+      insertLegacyRows(db, true);
+      const before = db.prepare('SELECT * FROM trigger_config ORDER BY trigger_id').all() as Row[];
+
+      await executeMigration(db, '0015_registry_identity.sql');
+      const after = db.prepare('SELECT * FROM trigger_config ORDER BY trigger_id').all() as Row[];
+
+      expect(after).toEqual(
+        before.map(row => ({ ...row, registry_row_id: null, registry_created_at: null }))
+      );
+    } finally {
+      db.close();
+    }
+  });
 });
 
 describe('requests status and created_at covering index', () => {

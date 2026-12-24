@@ -241,6 +241,8 @@ test('workflows use Blacksmith and only reference valid local actions', () => {
     'extension-ci.yml:e2e-chrome',
     'kilo-mcp-catalog.yml:catalog-pr-result',
   ]);
+  const fastAggregatorRunner =
+    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('[\"self-hosted\",\"{0}\"]', vars.KWF_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('[\"self-hosted\",\"{0}\"]', vars.KWF_WARM_RUNNER_LABEL)))) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('[\"self-hosted\",\"{0}\"]', vars.KWF_PR_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('[\"self-hosted\",\"{0}\"]', vars.KWF_PR_WARM_RUNNER_LABEL))))) || 'ubuntu-latest' }}";
   for (const file of workflows) {
     const document = load(readFileSync(new URL(file, workflowDirectory), 'utf8'));
     for (const [name, job] of Object.entries(document.jobs)) {
@@ -248,7 +250,8 @@ test('workflows use Blacksmith and only reference valid local actions', () => {
       const runner = job['runs-on'];
       const reuse = job.uses && runner === undefined;
       const allowedUbuntuAggregator =
-        runner === 'ubuntu-latest' && ubuntuAggregatorJobs.has(location);
+        ubuntuAggregatorJobs.has(location) &&
+        (runner === 'ubuntu-latest' || runner === fastAggregatorRunner);
       if (
         !reuse &&
         !allowedUbuntuAggregator &&

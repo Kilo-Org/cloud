@@ -22,7 +22,10 @@ import {
   type SsoPolicyMisconfigurationReason,
   type SsoDomainAuthority,
 } from '@kilocode/app-shared/organizations/sso-policy';
-import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
+import {
+  normalizeSsoDomain,
+  ssoDomainStoredForms,
+} from '@kilocode/app-shared/organizations/sso-domain';
 import {
   db,
   type DrizzleConnection,
@@ -33,6 +36,16 @@ export * from '@kilocode/app-shared/organizations/sso-policy';
 
 /** ASCII-only normalized domains whose PostgreSQL `lower()` matches JavaScript `toLowerCase()`. */
 export const ASCII_SSO_DOMAIN = /^[a-z0-9.-]+$/;
+
+/**
+ * Whether an ASCII normalized domain can be matched by exact SQL on stored domains without
+ * consulting legacy Unicode rows: punycode labels can have a legacy Unicode spelling.
+ */
+export function isInlineSsoDomain(domain: string): boolean {
+  return (
+    ASCII_SSO_DOMAIN.test(domain) && !domain.split('.').some(label => label.startsWith('xn--'))
+  );
+}
 
 /** Maps live organization claim rows for `normalizedDomain` into one `SsoDomainAuthority`. */
 export function domainAuthorityFromClaims(
@@ -75,10 +88,17 @@ function domainClaimProjection() {
 }
 
 function liveDomainClaimPredicate(domains: readonly string[]) {
+  const storedForms = [...new Set(domains.flatMap(domain => ssoDomainStoredForms(domain)))];
+  if (storedForms.length === 0) return sql`false`;
   return and(
-    inArray(organization_sso_domains.domain, [...domains]),
+    inArray(organization_sso_domains.domain, storedForms),
     isNull(organizations.deleted_at)
   );
+}
+
+/** The canonical domain key a stored claim row answers for. */
+function authorityDomainKey(row: Pick<SsoAuthorityRow, 'domain' | 'matchedDomain'>): string {
+  return normalizeSsoDomain(row.domain) ?? row.matchedDomain;
 }
 
 function organizationStreamVersionJoin(
@@ -213,8 +233,7 @@ export async function resolveSsoAuthoritySnapshotForDomain(
     parentOrganizationId: row.parentOrganizationId,
     workosOrganizationId: row.workosOrganizationId,
   }));
-  // Bucket by PostgreSQL's own lowercase, matching `resolveSsoAuthoritiesForDomains`.
-  const matches = claims.filter(claim => claim.matchedDomain === normalizedDomain);
+  const matches = claims.filter(claim => authorityDomainKey(claim) === normalizedDomain);
   const authority = domainAuthorityFromClaims(normalizedDomain, matches);
   if (authority.status === 'not_required') {
     return { status: 'not_required', domain: normalizedDomain };
@@ -263,14 +282,14 @@ export async function resolveSsoAuthoritiesForDomains(
   if (rawByNormalized.size === 0) return authorities;
 
   const rows = await loadLiveDomainAuthorities([...rawByNormalized.keys()], dbOrTx);
-  // Bucket by PostgreSQL's own lowercase of the stored domain: the same expression the query
-  // matched with, so a database case mapping that differs from the JavaScript one cannot split
-  // or merge authorities that this read answered for.
+  // Bucket by the canonical form of the stored domain so legacy Unicode rows and canonical
+  // punycode rows answer for the same normalized domain.
   const matchesByDomain = new Map<string, SsoAuthorityRow[]>();
   for (const row of rows) {
-    const matches = matchesByDomain.get(row.matchedDomain) ?? [];
+    const key = authorityDomainKey(row);
+    const matches = matchesByDomain.get(key) ?? [];
     matches.push(row);
-    matchesByDomain.set(row.matchedDomain, matches);
+    matchesByDomain.set(key, matches);
   }
   for (const [normalized, raws] of rawByNormalized) {
     const authority = domainAuthorityFromClaims(normalized, matchesByDomain.get(normalized) ?? []);
@@ -350,12 +369,13 @@ function buildAuthoritiesByDomain(
   const authoritiesByDomain = new Map<string, SsoAuthorityRow[]>();
   const seenAuthorityDomains = new Set<string>();
   const addAuthority = (authority: SsoAuthorityRow) => {
-    if (!normalizedDomains.has(authority.matchedDomain)) return;
+    const key = authorityDomainKey(authority);
+    if (!normalizedDomains.has(key)) return;
     if (seenAuthorityDomains.has(authority.domain)) return;
     seenAuthorityDomains.add(authority.domain);
-    const matches = authoritiesByDomain.get(authority.matchedDomain) ?? [];
+    const matches = authoritiesByDomain.get(key) ?? [];
     matches.push(authority);
-    authoritiesByDomain.set(authority.matchedDomain, matches);
+    authoritiesByDomain.set(key, matches);
   };
   for (const row of rows) {
     for (const authority of row.authorityRows) addAuthority(authority);

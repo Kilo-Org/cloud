@@ -9,8 +9,8 @@ import {
 import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import { isGmailDomain } from '@kilocode/web-shared/lib/auth/constants';
 import {
-  ASCII_SSO_DOMAIN,
   domainAuthorityFromClaims,
+  isInlineSsoDomain,
   type SsoAuthorityRow,
   type SsoDomainAuthority,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
@@ -50,8 +50,9 @@ export function ssoAuthorityForUser(
     };
   // Verify PostgreSQL's own `lower(substring(...))` matched the exact JS-normalized ASCII
   // domain (catches Unicode characters such as U+212A Kelvin `K` that JS lowercases to ASCII
-  // `k` while PostgreSQL C collation leaves unchanged).
-  if (domain.trim() !== domain || !ASCII_SSO_DOMAIN.test(domain) || sqlDomain !== normalized)
+  // `k` while PostgreSQL C collation leaves unchanged). Punycode domains fall back so a legacy
+  // Unicode claim row is still matched.
+  if (domain.trim() !== domain || !isInlineSsoDomain(domain) || sqlDomain !== normalized)
     return undefined;
   return domainAuthorityFromClaims(
     normalized,

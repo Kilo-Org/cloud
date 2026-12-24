@@ -16,8 +16,8 @@ import {
   getLowerDomainFromEmail,
 } from '@kilocode/web-shared/lib/email-address';
 import {
-  ASCII_SSO_DOMAIN,
   domainAuthorityFromClaims,
+  isInlineSsoDomain,
   resolveSsoAuthorityForDomain,
   type SsoAuthorityRow,
   type SsoDomainAuthority,
@@ -173,12 +173,13 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
       const domain = getLowerDomainFromEmail(getDeliveredEmailAddress(owner.google_user_email));
       const normalizedDomain = domain === null ? null : normalizeSsoDomain(domain);
       // Trust the inline lateral only when PostgreSQL derived the exact same ASCII domain
-      // as JS (guards U+212A Kelvin-sign folding and non-space whitespace differences).
+      // as JS (guards U+212A Kelvin-sign folding and non-space whitespace differences) and
+      // the domain has no punycode label that could also be stored as legacy Unicode.
       const ssoRequired =
         normalizedDomain !== null &&
         normalizedDomain === domain &&
         owner.sso_domain === normalizedDomain &&
-        ASCII_SSO_DOMAIN.test(normalizedDomain)
+        isInlineSsoDomain(normalizedDomain)
           ? domainAuthorityFromClaims(
               normalizedDomain,
               (owner.sso_claims ?? []).filter(claim => claim.matchedDomain === normalizedDomain)
@@ -254,7 +255,9 @@ export async function deliverSnapshot(
   const domain = getLowerDomainFromEmail(snapshot.primary_email);
   const normalizedDomain = domain === null ? null : normalizeSsoDomain(domain);
   const inlineSsoDomain =
-    normalizedDomain !== null && ASCII_SSO_DOMAIN.test(normalizedDomain) ? normalizedDomain : null;
+    normalizedDomain !== null && normalizedDomain === domain && isInlineSsoDomain(normalizedDomain)
+      ? normalizedDomain
+      : null;
 
   // Precompute the deletion-fence HMAC outside each snapshot read so periodic STS secret
   // revalidation never blocks inside a check or the locked compensation writer, while

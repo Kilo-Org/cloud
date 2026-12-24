@@ -13,7 +13,10 @@ import {
   type SsoAuthorityRow,
   type SsoProof,
 } from '@kilocode/app-shared/organizations/sso-policy';
-import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
+import {
+  normalizeSsoDomain,
+  ssoDomainStoredForms,
+} from '@kilocode/app-shared/organizations/sso-domain';
 import { and, eq, inArray, isNull, sql, type SQLWrapper } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import {
@@ -36,7 +39,8 @@ async function loadLiveDomainAuthorities(
   db: OrganizationSsoDb,
   domains: readonly string[]
 ): Promise<SsoAuthorityRow[]> {
-  if (domains.length === 0) return [];
+  const storedForms = [...new Set(domains.flatMap(domain => ssoDomainStoredForms(domain)))];
+  if (storedForms.length === 0) return [];
 
   return db
     .select({
@@ -49,8 +53,12 @@ async function loadLiveDomainAuthorities(
     .from(organization_sso_domains)
     .innerJoin(organizations, eq(organizations.id, organization_sso_domains.organization_id))
     .where(
-      and(inArray(organization_sso_domains.domain, [...domains]), isNull(organizations.deleted_at))
+      and(inArray(organization_sso_domains.domain, storedForms), isNull(organizations.deleted_at))
     );
+}
+
+function authorityDomainKey(row: Pick<SsoAuthorityRow, 'domain' | 'matchedDomain'>): string {
+  return normalizeSsoDomain(row.domain) ?? row.matchedDomain;
 }
 
 export function organizationSsoDomainsSql(organizationId: SQLWrapper) {
@@ -147,12 +155,13 @@ async function effectivePolicyForRows(
   const authoritiesByDomain = new Map<string, SsoAuthorityRow[]>();
   const seenAuthorityDomains = new Set<string>();
   const addAuthority = (authority: SsoAuthorityRow) => {
-    if (!normalizedDomains.has(authority.matchedDomain)) return;
+    const key = authorityDomainKey(authority);
+    if (!normalizedDomains.has(key)) return;
     if (seenAuthorityDomains.has(authority.domain)) return;
     seenAuthorityDomains.add(authority.domain);
-    const matches = authoritiesByDomain.get(authority.matchedDomain) ?? [];
+    const matches = authoritiesByDomain.get(key) ?? [];
     matches.push(authority);
-    authoritiesByDomain.set(authority.matchedDomain, matches);
+    authoritiesByDomain.set(key, matches);
   };
   if (preloadedAuthorities) {
     for (const organization of organizationRows) {

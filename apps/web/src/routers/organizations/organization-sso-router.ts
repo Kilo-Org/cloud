@@ -16,8 +16,9 @@ import { GenerateLinkIntent } from '@workos-inc/node';
 import * as z from 'zod';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { organization_sso_domains, organizations } from '@kilocode/db/schema';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { OrganizationSSODomainSchema } from '@kilocode/web-shared/lib/organizations/company-domain';
+import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import type { OrganizationSsoConfigView } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import {
@@ -473,10 +474,14 @@ export const organizationSsoRouter = createTRPCRouter({
         }
 
         const claimedDomains = await readSsoDomains(tx, organizationId);
-        if (
-          claimedDomains.length >= MAX_SSO_DOMAINS_PER_ORGANIZATION &&
-          !claimedDomains.includes(domain)
-        ) {
+        const storedDomainKey = (value: string) =>
+          normalizeSsoDomain(value) ?? value.trim().toLowerCase();
+        // An organization that already holds this domain in a legacy Unicode spelling is
+        // idempotent here rather than inserting a second equivalent claim.
+        if (claimedDomains.some(claimed => storedDomainKey(claimed) === storedDomainKey(domain))) {
+          return;
+        }
+        if (claimedDomains.length >= MAX_SSO_DOMAINS_PER_ORGANIZATION) {
           throw new TRPCError({
             code: 'BAD_REQUEST',
             message: `An organization can claim at most ${MAX_SSO_DOMAINS_PER_ORGANIZATION} SSO domains`,
@@ -484,12 +489,17 @@ export const organizationSsoRouter = createTRPCRouter({
         }
 
         // The whole set the organization would record, because every domain on an enforced
-        // organization's sign-in is one WorkOS must have verified.
+        // organization's sign-in is one WorkOS must have verified. Compare canonical domains so
+        // a legacy Unicode claim matches its verified punycode spelling.
+        const verifiedDomains = new Set(
+          provider?.verifiedDomains.map(domain => storedDomainKey(domain)) ?? []
+        );
+        const requiredVerifiedDomains = new Set(
+          [...claimedDomains, domain].map(claimed => storedDomainKey(claimed))
+        );
         if (
           provider &&
-          ![...new Set([...claimedDomains, domain])].every(claimed =>
-            provider.verifiedDomains.includes(claimed)
-          )
+          ![...requiredVerifiedDomains].every(claimed => verifiedDomains.has(claimed))
         ) {
           throw new TRPCError({
             code: 'PRECONDITION_FAILED',
@@ -586,8 +596,14 @@ export const organizationSsoRouter = createTRPCRouter({
 
         await lockSsoDomainAuthorities(tx, [domain]);
         const claimedDomains = await readSsoDomains(tx, organizationId);
-        const remainingDomains = claimedDomains.filter(claimed => claimed !== domain);
-        if (claimedDomains.includes(domain) && remainingDomains.length > 0) {
+        const removalKey = normalizeSsoDomain(domain);
+        const domainsToRemove = claimedDomains.filter(claimed =>
+          removalKey === null ? claimed === domain : normalizeSsoDomain(claimed) === removalKey
+        );
+        const remainingDomains = claimedDomains.filter(
+          claimed => !domainsToRemove.includes(claimed)
+        );
+        if (domainsToRemove.length > 0 && remainingDomains.length > 0) {
           const ineligible = await findIneligibleHumanMembersForSsoDomains(tx, {
             organizationId,
             allowedDomains: remainingDomains,
@@ -600,12 +616,13 @@ export const organizationSsoRouter = createTRPCRouter({
             });
           }
         }
+        if (domainsToRemove.length === 0) return;
         const removed = await tx
           .delete(organization_sso_domains)
           .where(
             and(
               eq(organization_sso_domains.organization_id, organizationId),
-              eq(organization_sso_domains.domain, domain)
+              inArray(organization_sso_domains.domain, domainsToRemove)
             )
           )
           .returning({ domain: organization_sso_domains.domain });

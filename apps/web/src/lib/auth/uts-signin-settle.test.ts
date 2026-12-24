@@ -245,6 +245,23 @@ it('retries when the live WorkOS organization binding rotates during delivery', 
   expect(mockDeliverAccountImport).toHaveBeenCalledTimes(1);
 });
 
+it('uses the canonical authority resolver for punycode email domains', async () => {
+  mockResolveSsoAuthority.mockResolvedValue({
+    status: 'required',
+    domain: 'xn--mnchen-3ya.test',
+    sourceOrganizationId: APP_ORGANIZATION_ID,
+    workosOrganizationId: WORKOS_ORGANIZATION_ID,
+  });
+  mockExecute.mockResolvedValue({
+    rows: [{ ...evaluationRow('xn--mnchen-3ya.test', WORKOS_ORGANIZATION_ID), sso_claims: null }],
+  });
+  await expect(deliverSnapshot(SUBJECT, snapshotFor('xn--mnchen-3ya.test'))).resolves.toEqual({
+    outcome: 'ready',
+    accountId: SUBJECT,
+  });
+  expect(mockResolveSsoAuthority).toHaveBeenCalled();
+});
+
 it.each([
   ['matching', WORKOS_ORGANIZATION_ID, 'ready'],
   ['mismatched', 'org_superseded', 'retry'],

@@ -69,8 +69,8 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { lockOrganizationGroupPolicy } from '@kilocode/web-shared/lib/organizations/group-policies/organization-group-policies.server';
 import {
-  ASCII_SSO_DOMAIN,
   domainAuthorityFromClaims,
+  isInlineSsoDomain,
   resolveSsoAuthorityForDomain,
   type SsoAuthorityRow,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
@@ -780,7 +780,7 @@ async function reconcileWorkosSignIn(
         const inlineSsoDomain =
           normalizedInputDomain !== null &&
           normalizedInputDomain === input.domain &&
-          ASCII_SSO_DOMAIN.test(normalizedInputDomain)
+          isInlineSsoDomain(normalizedInputDomain)
             ? normalizedInputDomain
             : null;
         const { rows: checkRows } = await tx.execute<{

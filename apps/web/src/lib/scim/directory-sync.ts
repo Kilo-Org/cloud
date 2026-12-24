@@ -30,6 +30,7 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import { lockAndFindConflictingPrimaryMailbox } from '@kilocode/web-shared/lib/mailbox-claim';
 import { getLowerDomainFromEmail, normalizeEmail } from '@kilocode/web-shared/lib/email-address';
+import { ssoDomainStoredForms } from '@kilocode/app-shared/organizations/sso-domain';
 import { createHash, randomUUID } from 'node:crypto';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import {
@@ -391,10 +392,9 @@ async function adoptDirectoryOrganization(
     .where(
       and(
         unboundRootFilters,
-        inArray(
-          organization_sso_domains.domain,
-          domains.map(domain => domain.trim().toLowerCase())
-        )
+        inArray(organization_sso_domains.domain, [
+          ...new Set(domains.flatMap(domain => ssoDomainStoredForms(domain))),
+        ])
       )
     )
     .groupBy(organizations.id)

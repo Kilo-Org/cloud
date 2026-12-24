@@ -43,8 +43,8 @@ import {
   getLowerDomainFromEmail,
 } from '@kilocode/web-shared/lib/email-address';
 import {
-  ASCII_SSO_DOMAIN,
   domainAuthorityFromClaims,
+  isInlineSsoDomain,
   resolveSsoAuthoritiesForDomains,
   type SsoAuthorityRow,
   type SsoDomainAuthority,
@@ -847,7 +847,7 @@ async function readSnapshotRows(
     if (
       normalized !== null &&
       normalized === domain &&
-      ASCII_SSO_DOMAIN.test(domain) &&
+      isInlineSsoDomain(domain) &&
       sqlDomainByUser.get(userId) === domain
     ) {
       const authority = domainAuthorityFromClaims(

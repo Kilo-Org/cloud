@@ -49,7 +49,7 @@ function edgeSnapshotRow() {
   return {
     id: EDGE_SNAPSHOT_ORGANIZATION_ID,
     deletedAt: null,
-    domains: ['example.οΣ'],
+    domains: ['example.οσ'],
     parentOrganizationId: null,
     parentId: null,
     parentDeletedAt: null,
@@ -67,8 +67,8 @@ function edgeSnapshotRow() {
 
 const edgeAuthorityRow = {
   id: EDGE_SNAPSHOT_ORGANIZATION_ID,
-  domain: 'example.ος',
-  matchedDomain: 'example.ος',
+  domain: 'example.οσ',
+  matchedDomain: 'example.οσ',
   parentOrganizationId: null,
   workosOrganizationId: EDGE_SNAPSHOT_WORKOS_ORGANIZATION_ID,
 };
@@ -78,7 +78,7 @@ const expectedEdgeSnapshot = {
   organizationId: EDGE_SNAPSHOT_ORGANIZATION_ID,
   source: 'self',
   sourceOrganizationId: EDGE_SNAPSHOT_ORGANIZATION_ID,
-  domains: ['example.ος'],
+  domains: ['example.xn--0xai'],
   workosOrganizationId: EDGE_SNAPSHOT_WORKOS_ORGANIZATION_ID,
   orgName: 'Mixed Case Snapshot',
   organizationAuthorityVersion: 777,
@@ -643,32 +643,54 @@ describe('organization SSO policy', () => {
     ).rejects.toMatchObject({ cause: { code: '23505' } });
   });
 
-  test('keeps a claim matched by the database lowercase authoritative over JavaScript folding', async () => {
+  test('keeps a legacy unicode claim authoritative for equivalent unicode and punycode input', async () => {
     const organization = await createOrganization({ name: 'Greek Case Organization' }, [
       'example.οσ',
     ]);
 
-    // PostgreSQL lower() maps the final sigma to σ (example.οσ), while JavaScript maps it to ς
-    // (example.ος). The claim matches the query through the database expression, so it stays
-    // authoritative; bucketing by a JavaScript fold would drop it.
-    const authorities = await resolveSsoAuthoritiesForDomains(['Example.Οσ']);
-    expect(authorities.get('Example.Οσ')).toEqual({
+    const required = {
       status: 'required',
-      domain: 'example.οσ',
+      domain: 'example.xn--0xai',
       sourceOrganizationId: organization.id,
       workosOrganizationId: null,
+    };
+    const authorities = await resolveSsoAuthoritiesForDomains(['Example.Οσ', 'example.xn--0xai']);
+    expect(authorities.get('Example.Οσ')).toEqual(required);
+    expect(authorities.get('example.xn--0xai')).toEqual(required);
+    await expect(resolveSsoAuthorityForDomain('example.xn--0xai')).resolves.toEqual(required);
+    await expect(resolveEffectiveOrganizationSsoPolicy(organization.id)).resolves.toEqual({
+      status: 'required',
+      organizationId: organization.id,
+      source: 'self',
+      sourceOrganizationId: organization.id,
+      domains: ['example.xn--0xai'],
     });
+  });
+
+  test('matches a punycode-stored claim to equivalent unicode input', async () => {
+    const organization = await createOrganization({ name: 'Punycode Greek Organization' }, [
+      'example.xn--0xai',
+    ]);
+
+    const authorities = await resolveSsoAuthoritiesForDomains(['Example.Οσ', 'example.xn--0xai']);
+    const required = {
+      status: 'required',
+      domain: 'example.xn--0xai',
+      sourceOrganizationId: organization.id,
+      workosOrganizationId: null,
+    };
+    expect(authorities.get('Example.Οσ')).toEqual(required);
+    expect(authorities.get('example.xn--0xai')).toEqual(required);
   });
 
   test('resolves a fallback authority when normalization changes the stored domain', async () => {
     const organizationId = '00000000-0000-0000-0000-000000000001';
-    // PostgreSQL lower() maps the final sigma of 'example.οΣ' to σ, while JavaScript
-    // lowercases it to the final ς. The inline read cannot answer for the
-    // JavaScript-normalized domain, so the fallback looks up 'example.ος' directly.
+    // The stored legacy Unicode domain is not the canonical ASCII punycode form, so the inline
+    // read cannot answer for the normalized domain and the fallback reads the equivalent row.
     const authorityRow = {
       id: organizationId,
-      domain: 'example.ος',
-      matchedDomain: 'example.ος',
+      domain: 'example.οσ',
+      matchedDomain: 'example.οσ',
       parentOrganizationId: null,
       workosOrganizationId: 'org_sso_policy_mixed_case',
     };
@@ -677,7 +699,7 @@ describe('organization SSO policy', () => {
         {
           id: organizationId,
           deletedAt: null,
-          domains: ['example.οΣ'],
+          domains: ['example.οσ'],
           parentOrganizationId: null,
           parentId: null,
           parentDeletedAt: null,
@@ -714,7 +736,7 @@ describe('organization SSO policy', () => {
         organizationId,
         source: 'self',
         sourceOrganizationId: organizationId,
-        domains: ['example.ος'],
+        domains: ['example.xn--0xai'],
         workosOrganizationId: 'org_sso_policy_mixed_case',
       });
       expect(select).toHaveBeenCalledTimes(2);

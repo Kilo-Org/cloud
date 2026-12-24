@@ -15,6 +15,11 @@ import {
   botCloudAgentToken,
   BotCloudAgentReconnectRequired,
 } from '@/lib/bot/cloud-agent-authorization';
+import {
+  assertLinearBotLinkAuthorized,
+  LinearBotLinkReconnectRequired,
+} from '@/lib/bot/linear-link-authorization';
+import { unlinkKiloUser, type PlatformIdentity } from '@/lib/bot-identity';
 import { getBotState } from '@/lib/bot/state';
 import { isBotUserAccountAvailable } from '@/lib/bot/platform-helpers';
 import spawnCloudAgentSession, {
@@ -217,6 +222,38 @@ export async function runBotAgent(params: RunBotAgentParams): Promise<BotAgentCo
   const sourceMessage = params.rawMessage ?? params.callbackSourceMessage;
   const chatPlatform = params.thread.adapter.name;
   const botPlatform = await getBotPlatform(params.thread.adapter);
+  const linearTeamId = params.platformIntegration.platform_installation_id;
+  const linearUserId = sourceMessage?.author.userId ?? params.message.author.userId;
+  const linearLinkIdentity: PlatformIdentity | null =
+    linearTeamId && linearUserId
+      ? { platform: 'linear', teamId: linearTeamId, userId: linearUserId }
+      : null;
+  const isLinearLinkReconnectRequired = (error: unknown): error is Error =>
+    typeof LinearBotLinkReconnectRequired === 'function' &&
+    error instanceof LinearBotLinkReconnectRequired;
+  const assertLinearLinkAuthorized = async (): Promise<void> => {
+    if (params.platformIntegration.platform !== 'linear') return;
+    const state = getBotState();
+    try {
+      await assertLinearBotLinkAuthorized({
+        state,
+        ...(linearLinkIdentity ? { identity: linearLinkIdentity } : {}),
+        kiloUserId: params.user.id,
+        platformIntegration: params.platformIntegration,
+      });
+    } catch (error) {
+      if (
+        isLinearLinkReconnectRequired(error) &&
+        !(error as { linkUnlinked?: boolean }).linkUnlinked &&
+        linearLinkIdentity &&
+        state &&
+        typeof (state as { delete?: unknown }).delete === 'function'
+      ) {
+        await unlinkKiloUser(state, linearLinkIdentity);
+      }
+      throw error;
+    }
+  };
   let reconnectPromptPromise: Promise<boolean> | undefined;
   const promptReconnect = (): Promise<boolean> => {
     if (!sourceMessage) return Promise.resolve(false);
@@ -339,6 +376,21 @@ export async function runBotAgent(params: RunBotAgentParams): Promise<BotAgentCo
     };
   }
   const authorization = authorizationResult.value;
+  if (!authorization && params.platformIntegration.platform === 'linear') {
+    try {
+      await assertLinearLinkAuthorized();
+    } catch (error) {
+      if (!isLinearLinkReconnectRequired(error)) throw error;
+      const postedToThread = await promptReconnect();
+      return {
+        finalText: reconnectReply(error, postedToThread),
+        replyAlreadyPosted: postedToThread,
+        startedCloudAgentSession: false,
+        collectedSteps: params.initialSteps ?? [],
+        responseTimeMs: Date.now() - startedAt,
+      };
+    }
+  }
   const provider = createOpenAICompatible({
     name: 'kilo-gateway',
     ...(authorization ?? {
@@ -422,15 +474,19 @@ This tool returns an acknowledgement immediately. The final Cloud Agent result w
 
           let cloudAgentToken: string;
           try {
+            const utsCloudAgentToken = await botCloudAgentToken({
+              platform: params.platformIntegration.platform,
+              integrationId: params.platformIntegration.id,
+              providerAccountId: sourceMessage?.author.userId,
+              subject: params.user.id,
+              organizationId: params.platformIntegration.owned_by_organization_id,
+              operation: 'launch',
+            });
+            if (!utsCloudAgentToken && params.platformIntegration.platform === 'linear') {
+              await assertLinearLinkAuthorized();
+            }
             cloudAgentToken =
-              (await botCloudAgentToken({
-                platform: params.platformIntegration.platform,
-                integrationId: params.platformIntegration.id,
-                providerAccountId: sourceMessage?.author.userId,
-                subject: params.user.id,
-                organizationId: params.platformIntegration.owned_by_organization_id,
-                operation: 'launch',
-              })) ??
+              utsCloudAgentToken ??
               (await generateCloudAgentWorkflowToken(
                 await prepareCloudAgentWorkflowUser(params.user),
                 {
@@ -441,7 +497,10 @@ This tool returns an acknowledgement immediately. The final Cloud Agent result w
                 }
               ));
           } catch (error) {
-            if (error instanceof BotCloudAgentReconnectRequired) {
+            if (
+              error instanceof BotCloudAgentReconnectRequired ||
+              isLinearLinkReconnectRequired(error)
+            ) {
               postedReconnectPromptToThread =
                 (await promptReconnect()) || postedReconnectPromptToThread;
               return { response: error.message };

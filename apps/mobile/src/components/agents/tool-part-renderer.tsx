@@ -1,7 +1,7 @@
 import { type StoredMessage, type ToolPart } from '@kilocode/cloud-agent-sdk';
 import { type ReactNode } from 'react';
 
-import { remoteServerView } from '@/lib/chat/remote-mcp-surface';
+import { type RemoteMcpToolView } from '@/lib/chat/remote-mcp-state';
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
 
 import {
@@ -33,6 +33,7 @@ type ToolPartRendererProps = {
   renderPart?: RenderPartFn;
   onOpenChildSession?: OpenChildSession;
   modelOptions?: SessionModelOption[];
+  resolveRemoteMcpView?: (toolName: string) => RemoteMcpToolView | undefined;
 };
 
 export function ToolPartRenderer({
@@ -41,6 +42,7 @@ export function ToolPartRenderer({
   renderPart,
   onOpenChildSession,
   modelOptions,
+  resolveRemoteMcpView,
 }: Readonly<ToolPartRendererProps>) {
   if (part.tool === 'plan_exit' || part.tool === 'plan_enter') {
     return null;
@@ -118,7 +120,8 @@ export function ToolPartRenderer({
       // A tool whose server attached an MCP Apps view draws that view under its
       // row, once the call has an answer to hand it. Every other tool, and every
       // call still running or failed, keeps the row it has always had.
-      const view = part.state.status === 'completed' ? remoteServerView(part.tool) : undefined;
+      const view =
+        part.state.status === 'completed' ? resolveRemoteMcpView?.(part.tool) : undefined;
       card =
         view === undefined ? (
           <GenericToolCard part={part} />

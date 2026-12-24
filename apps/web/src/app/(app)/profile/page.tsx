@@ -25,7 +25,7 @@ import { SurveyCredits } from '@/components/SurveyCredits';
 import { RedeemPromoCode } from '@/components/profile/RedeemPromoCode';
 import { AutoTopUpToggle } from '@/components/payment/AutoTopUpToggle';
 import { SupportCard } from '@/components/support/SupportCard';
-import { getUserOrganizationsWithSeats } from '@kilocode/web-shared/lib/organizations/organizations';
+import { getRequestUserOrganizationsWithSeats } from '@/lib/organizations/server-component-organizations';
 import { PageLayout } from '@/components/PageLayout';
 import { ProfileOrganizationsSection } from '@/components/profile/ProfileOrganizationsSection';
 import { ProfileKiloPassSection } from '@/components/profile/ProfileKiloPassSection';
@@ -136,7 +136,7 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
     generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays }),
     summarizeUserPayments(user.id),
     getOAuthDisplayNames(user.id),
-    getUserOrganizationsWithSeats(user.id),
+    getRequestUserOrganizationsWithSeats(user.id),
     getContributorChampionProfileBadgeForUser({ userId: user.id }),
     kiloPassPrefetch,
   ]);

@@ -13,7 +13,8 @@ import type { NoOrganizationsState as NoOrganizationsStateComponent } from './No
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
-const mockGetUserFromAuthOrRedirect = jest.fn<(url: string) => Promise<{ id: string }>>();
+const mockGetServerComponentUserOrRedirect =
+  jest.fn<(url: string) => Promise<{ user: { id: string } }>>();
 const mockGetUserOrganizationsWithSeats = jest.fn<(userId: string) => Promise<unknown>>();
 const mockCaptureException = jest.fn<(error: unknown, context?: unknown) => void>();
 
@@ -64,12 +65,13 @@ jest.mock('next/link', () => {
   };
 });
 
-jest.mock('@kilocode/web-shared/lib/user/server', () => ({
-  getUserFromAuthOrRedirect: (url: string) => mockGetUserFromAuthOrRedirect(url),
+jest.mock('@/lib/auth/server-component-auth', () => ({
+  getServerComponentUserOrRedirect: (url: string) => mockGetServerComponentUserOrRedirect(url),
 }));
 
-jest.mock('@kilocode/web-shared/lib/organizations/organizations', () => ({
-  getUserOrganizationsWithSeats: (userId: string) => mockGetUserOrganizationsWithSeats(userId),
+jest.mock('@/lib/organizations/server-component-organizations', () => ({
+  getRequestUserOrganizationsWithSeats: (userId: string) =>
+    mockGetUserOrganizationsWithSeats(userId),
 }));
 
 jest.mock('@sentry/nextjs', () => ({
@@ -121,7 +123,7 @@ const longNamedOrg: OrganizationCardOrg = {
 
 beforeEach(() => {
   jest.clearAllMocks();
-  mockGetUserFromAuthOrRedirect.mockResolvedValue({ id: 'user-1' });
+  mockGetServerComponentUserOrRedirect.mockResolvedValue({ user: { id: 'user-1' } });
   mockGetUserOrganizationsWithSeats.mockResolvedValue([ownerOrg]);
   mockCaptureException.mockReturnValue(undefined);
 });
@@ -440,7 +442,7 @@ describe('OrganizationsPage', () => {
   it('renders the page heading, single primary CTA, and organizations list', async () => {
     const markup = renderToStaticMarkup(await OrganizationsPage());
 
-    expect(mockGetUserFromAuthOrRedirect).toHaveBeenCalledWith('/users/sign_in');
+    expect(mockGetServerComponentUserOrRedirect).toHaveBeenCalledWith('/users/sign_in');
     expect(mockGetUserOrganizationsWithSeats).toHaveBeenCalledWith('user-1');
     expect(markup).toContain('<h1');
     expect(markup).toContain('type-title');

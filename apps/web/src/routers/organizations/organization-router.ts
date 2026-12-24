@@ -33,8 +33,8 @@ import {
   createOrganization,
   getOrganizationById,
   getOrganizationMembers,
-  getUserOrganizationsWithSeats,
 } from '@kilocode/web-shared/lib/organizations/organizations';
+import { getRequestUserOrganizationsWithSeats } from '@/lib/organizations/server-component-organizations';
 import { getOrCreateStripeCustomerIdForOrganization } from '@/lib/organizations/organization-billing';
 import { toClientOrganization } from '@/lib/organizations/client-organization';
 import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
@@ -259,7 +259,7 @@ export const organizationsRouter = createTRPCRouter({
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Organization listing is not delegated' });
     }
     const { user } = opts.ctx;
-    const directOrganizations = await getUserOrganizationsWithSeats(user.id);
+    const directOrganizations = await getRequestUserOrganizationsWithSeats(user.id);
     const eligibleParents = directOrganizations.filter(
       org => org.role === 'owner' || org.role === 'billing_manager'
     );

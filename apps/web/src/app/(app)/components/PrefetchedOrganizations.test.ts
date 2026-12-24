@@ -8,6 +8,7 @@ import {
 } from '@tanstack/react-query';
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
 import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
+import { getServerComponentAuth } from '@/lib/auth/server-component-auth';
 import * as Sentry from '@sentry/nextjs';
 import {
   ORGANIZATIONS_PREFETCH_TIMEOUT_MS,
@@ -20,6 +21,7 @@ import {
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
 jest.mock('@kilocode/web-shared/lib/trpc/init', () => ({ createTRPCContext: jest.fn() }));
+jest.mock('@/lib/auth/server-component-auth', () => ({ getServerComponentAuth: jest.fn() }));
 jest.mock('@/routers/root-router', () => ({ rootRouter: {} }));
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 jest.mock('@trpc/tanstack-react-query', () => ({
@@ -49,17 +51,21 @@ function hydratedQueryData(node: React.ReactNode, key: readonly unknown[]): unkn
 }
 
 describe('PrefetchedOrganizations user seed', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
   it.each(['signed-in', 'signed-out', 'context-failed', 'org-prefetch-failed'] as const)(
     'only seeds a resolved user: %s',
     async state => {
       const user = { id: 'user-1' };
+      const auth = { user: state === 'signed-out' ? null : user };
       const context = jest.mocked(createTRPCContext);
+      jest.mocked(getServerComponentAuth).mockResolvedValueOnce(auth as never);
       if (state === 'context-failed')
         context.mockRejectedValueOnce(new Error('Transient context failure'));
-      else
-        context.mockResolvedValueOnce({ user: state === 'signed-out' ? null : user } as Awaited<
-          ReturnType<typeof createTRPCContext>
-        >);
+      else if (state !== 'signed-out')
+        context.mockResolvedValueOnce({ user } as Awaited<ReturnType<typeof createTRPCContext>>);
       if (state === 'org-prefetch-failed') {
         jest.mocked(createTRPCOptionsProxy).mockImplementationOnce(() => {
           throw new Error('Organization prefetch failed');
@@ -76,6 +82,12 @@ describe('PrefetchedOrganizations user seed', () => {
       expect(queryClient.getQueryData(['user'])).toEqual(
         state === 'signed-in' || state === 'org-prefetch-failed' ? user : undefined
       );
+      if (state === 'signed-out') {
+        expect(context).not.toHaveBeenCalled();
+        expect(createTRPCOptionsProxy).not.toHaveBeenCalled();
+      } else {
+        expect(context).toHaveBeenCalledWith({ resolvedAuth: auth });
+      }
       if (state === 'context-failed') {
         const fetchUser = jest.fn().mockResolvedValue(user);
         await expect(
@@ -91,6 +103,7 @@ describe('PrefetchedOrganizations user seed', () => {
 describe('PrefetchedOrganizations prefetch bounds', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    jest.mocked(getServerComponentAuth).mockResolvedValue({ user: { id: 'user-1' } } as never);
   });
 
   afterEach(() => {
@@ -148,6 +161,29 @@ describe('PrefetchedOrganizations prefetch bounds', () => {
     await jest.advanceTimersByTimeAsync(0);
     expect(createTRPCOptionsProxy).not.toHaveBeenCalled();
     expect(Sentry.captureException).not.toHaveBeenCalled();
+  });
+
+  it('skips context creation when the deadline elapses while resolving auth', async () => {
+    jest.useFakeTimers();
+    type ResolvedAuth = Awaited<ReturnType<typeof getServerComponentAuth>>;
+    let resolveAuth!: (auth: ResolvedAuth) => void;
+    jest.mocked(getServerComponentAuth).mockReturnValueOnce(
+      new Promise<ResolvedAuth>(resolve => {
+        resolveAuth = resolve;
+      })
+    );
+
+    const prefetch = PrefetchedOrganizations({
+      children: React.createElement('span', null, 'app shell'),
+    });
+    await jest.advanceTimersByTimeAsync(ORGANIZATIONS_PREFETCH_TIMEOUT_MS);
+    await prefetch;
+    expect(createTRPCContext).not.toHaveBeenCalled();
+
+    resolveAuth({ user: { id: 'user-1' } } as ResolvedAuth);
+    await jest.advanceTimersByTimeAsync(0);
+    expect(createTRPCContext).not.toHaveBeenCalled();
+    expect(createTRPCOptionsProxy).not.toHaveBeenCalled();
   });
 
   it('queries organizations at most once when the prefetch fails', async () => {

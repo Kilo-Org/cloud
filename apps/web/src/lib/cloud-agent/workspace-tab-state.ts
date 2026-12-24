@@ -1,6 +1,6 @@
 import 'server-only';
 
-import { cli_sessions_v2, cloud_agent_worktrees } from '@kilocode/db/schema';
+import { cloud_agent_worktrees } from '@kilocode/db/schema';
 import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { baseProcedure } from '@kilocode/web-shared/lib/trpc/init';
@@ -8,15 +8,20 @@ import {
   assertSignedOrganizationScope,
   ensureOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
-import { activeOrganizationAccessSql } from '@kilocode/worker-utils/organization-membership';
 import { TRPCError } from '@trpc/server';
-import { and, eq, inArray, isNull, sql, type SQL } from 'drizzle-orm';
+import { and, inArray, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import { queueWorkspaceUpdates } from './session-events';
 import {
   workspaceTabImportLimits,
   workspaceTabSessionIdSchema as sessionIdSchema,
 } from './workspace-tab-contract';
+import {
+  readWorkspaceRootMemberships,
+  workspaceOpenTabOrderSql,
+  workspaceRootMembershipSql,
+  workspaceScopeSql,
+} from './worktree-session-manifest';
 
 const scopeSchema = z.object({ organizationId: z.uuid().toLowerCase().nullable() });
 
@@ -59,36 +64,8 @@ type TabUpdate = Pick<
 >;
 type TabExpressions = { [Key in keyof Required<TabUpdate>]: SQL<string[]> };
 
-function ownerScope(
-  table: typeof cloud_agent_worktrees | typeof cli_sessions_v2,
-  scope: WorkspaceTabScope
-) {
-  return and(
-    eq(table.kilo_user_id, scope.userId),
-    scope.organizationId === null
-      ? isNull(table.organization_id)
-      : eq(table.organization_id, scope.organizationId)
-  );
-}
-
 function writableWorkspace(scope: WorkspaceTabScope, worktreeId?: string) {
-  return and(
-    ownerScope(cloud_agent_worktrees, scope),
-    worktreeId === undefined ? undefined : eq(cloud_agent_worktrees.worktree_id, worktreeId),
-    isNull(cloud_agent_worktrees.deletion_started_at),
-    isNull(cloud_agent_worktrees.deletion_completed_at),
-    activeOrganizationAccessSql(cloud_agent_worktrees.organization_id, scope.userId)
-  );
-}
-
-function rootMembership(scope: WorkspaceTabScope, sessionId: string | SQL) {
-  return sql`exists (
-    select 1 from ${cli_sessions_v2}
-    where ${ownerScope(cli_sessions_v2, scope)}
-      and ${cli_sessions_v2.cloud_agent_worktree_id} = ${cloud_agent_worktrees.worktree_id}
-      and ${cli_sessions_v2.session_id} = ${sessionId}
-      and ${cli_sessions_v2.parent_session_id} is null
-  )`;
+  return workspaceScopeSql(scope, worktreeId);
 }
 
 function textArray(values: readonly string[]): SQL<string[]> {
@@ -96,18 +73,6 @@ function textArray(values: readonly string[]): SQL<string[]> {
     values.map(value => sql`${value}`),
     sql`, `
   )}]::text[]`;
-}
-
-function openTabOrder(scope: WorkspaceTabScope): SQL<string[]> {
-  return sql`array(
-    select ${cli_sessions_v2.session_id} from ${cli_sessions_v2}
-    where ${ownerScope(cli_sessions_v2, scope)}
-      and ${cli_sessions_v2.cloud_agent_worktree_id} = ${cloud_agent_worktrees.worktree_id}
-      and ${cli_sessions_v2.parent_session_id} is null
-      and not (${cli_sessions_v2.session_id} = any(${cloud_agent_worktrees.closed_session_ids}))
-    order by array_position(${cloud_agent_worktrees.tab_order}, ${cli_sessions_v2.session_id}) nulls last,
-      ${cli_sessions_v2.created_at}, ${cli_sessions_v2.session_id}
-  )`;
 }
 
 async function updateTabs(
@@ -130,7 +95,7 @@ async function updateTabs(
       .where(
         and(
           writableWorkspace(scope, worktreeId),
-          ...sessionIds.map(sessionId => rootMembership(scope, sessionId))
+          ...sessionIds.map(sessionId => workspaceRootMembershipSql(scope, sessionId))
         )
       )
       .returning({ worktreeId: cloud_agent_worktrees.worktree_id });
@@ -171,7 +136,10 @@ export async function reopenWorkspaceTab(
       })
       .from(cloud_agent_worktrees)
       .where(
-        and(writableWorkspace(scope, input.worktreeId), rootMembership(scope, input.sessionId))
+        and(
+          writableWorkspace(scope, input.worktreeId),
+          workspaceRootMembershipSql(scope, input.sessionId)
+        )
       )
       .for('update');
     if (!workspace) return null;
@@ -184,10 +152,13 @@ export async function reopenWorkspaceTab(
         closed_session_ids: sql`array_remove(${cloud_agent_worktrees.closed_session_ids}, ${input.sessionId})`,
         tab_order: sql`case when ${input.sessionId} = any(${cloud_agent_worktrees.tab_order})
           then ${cloud_agent_worktrees.tab_order}
-          else ${openTabOrder(scope)} || ${textArray([input.sessionId])} end`,
+          else ${workspaceOpenTabOrderSql(scope)} || ${textArray([input.sessionId])} end`,
       })
       .where(
-        and(writableWorkspace(scope, input.worktreeId), rootMembership(scope, input.sessionId))
+        and(
+          writableWorkspace(scope, input.worktreeId),
+          workspaceRootMembershipSql(scope, input.sessionId)
+        )
       )
       .returning({ worktreeId: cloud_agent_worktrees.worktree_id });
     return { worktreeIds: rows.map(row => row.worktreeId) };
@@ -203,7 +174,9 @@ export function reorderWorkspaceTab(
   input: z.infer<typeof reorderWorkspaceTabInputSchema>,
   fromDb: WorkspaceTabDatabase = db
 ) {
-  const remaining = sql<string[]>`array_remove(${openTabOrder(scope)}, ${input.sessionId})`;
+  const remaining = sql<string[]>`array_remove(
+    ${workspaceOpenTabOrderSql(scope)}, ${input.sessionId}
+  )`;
   const tabOrder =
     input.beforeSessionId === null
       ? sql<string[]>`${remaining} || ${textArray([input.sessionId])}`
@@ -241,7 +214,9 @@ export function replaceWorkspaceTab(
   if (input.oldSessionId === input.newSessionId) {
     return reopenWorkspaceTab(scope, { ...input, sessionId: input.newSessionId }, fromDb);
   }
-  const withoutNew = sql<string[]>`array_remove(${openTabOrder(scope)}, ${input.newSessionId})`;
+  const withoutNew = sql<string[]>`array_remove(
+    ${workspaceOpenTabOrderSql(scope)}, ${input.newSessionId}
+  )`;
   return updateTabs(
     scope,
     input.worktreeId,
@@ -266,28 +241,7 @@ export async function importWorkspaceTabs(
     ...new Set([...input.closedSessionIds, ...Object.values(input.sessionOrderByWorktree).flat()]),
   ];
   if (allIds.length === 0) return { worktreeIds: [] };
-  const memberships = await fromDb
-    .select({
-      sessionId: cli_sessions_v2.session_id,
-      worktreeId: cli_sessions_v2.cloud_agent_worktree_id,
-    })
-    .from(cli_sessions_v2)
-    .innerJoin(
-      cloud_agent_worktrees,
-      eq(cloud_agent_worktrees.worktree_id, cli_sessions_v2.cloud_agent_worktree_id)
-    )
-    .where(
-      and(
-        ownerScope(cli_sessions_v2, scope),
-        ownerScope(cloud_agent_worktrees, scope),
-        isNull(cli_sessions_v2.parent_session_id),
-        isNull(cloud_agent_worktrees.deletion_started_at),
-        isNull(cloud_agent_worktrees.deletion_completed_at),
-        activeOrganizationAccessSql(cloud_agent_worktrees.organization_id, scope.userId),
-        inArray(cli_sessions_v2.session_id, allIds)
-      )
-    );
-  const membershipById = new Map(memberships.map(row => [row.sessionId, row.worktreeId]));
+  const membershipById = await readWorkspaceRootMemberships(fromDb, scope, allIds);
   const groups = new Map<string, { closed: string[]; order: string[] }>();
   const group = (worktreeId: string) => {
     let value = groups.get(worktreeId);
@@ -321,7 +275,7 @@ export async function importWorkspaceTabs(
   const unseenMembers = (ids: SQL<string[]>) => sql<string[]>`array(
     select value from unnest(${ids}) with ordinality as imported(value, ordinal)
     where not (value = any(${cloud_agent_worktrees.closed_session_ids} || ${cloud_agent_worktrees.tab_order}))
-      and ${rootMembership(scope, sql`imported.value`)}
+      and ${workspaceRootMembershipSql(scope, sql`imported.value`)}
     order by ordinal
   )`;
   const rows = await fromDb.transaction(async tx => {

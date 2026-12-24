@@ -6,6 +6,7 @@ import {
   workspacePullRequestScopeSql,
 } from '@kilocode/db';
 import {
+  cli_sessions_v2,
   cloud_agent_session_runs,
   cloud_agent_worktrees,
   github_branch_pull_requests,
@@ -38,6 +39,7 @@ import { z } from 'zod';
  */
 
 type Database = Pick<WorkerDb, 'select' | 'selectDistinctOn'>;
+type SelectDatabase = Pick<WorkerDb, 'select'>;
 
 export type WorkspaceScope = { userId: string; organizationId: string | null };
 
@@ -76,19 +78,159 @@ function manifestContainsSessionValue(key: string, value: string): SQL {
   return sql`${cloud_agent_worktrees.session_manifest} @> ${probe}::jsonb`;
 }
 
+function organizationScopeSql(
+  table: typeof cloud_agent_worktrees | typeof cli_sessions_v2,
+  scope: WorkspaceScope
+): SQL {
+  return (
+    scope.organizationId === null
+      ? isNull(table.organization_id)
+      : and(
+          eq(table.organization_id, scope.organizationId),
+          // PostgreSQL stays the authority on live organization membership.
+          activeOrganizationAccessSql(table.organization_id, scope.userId) as SQL
+        )
+  ) as SQL;
+}
+
+function ownerScopeSql(
+  table: typeof cloud_agent_worktrees | typeof cli_sessions_v2,
+  scope: WorkspaceScope
+): SQL {
+  return and(eq(table.kilo_user_id, scope.userId), organizationScopeSql(table, scope)) as SQL;
+}
+
+/** Owner, tenant, and live membership scope for a workspace row, without the deletion guard. */
+export function workspaceOwnerScopeSql(scope: WorkspaceScope): SQL {
+  return ownerScopeSql(cloud_agent_worktrees, scope);
+}
+
+/** Owner, tenant, live membership, and not-deleting scope for a workspace row. */
+export function workspaceScopeSql(scope: WorkspaceScope, worktreeId?: string): SQL {
+  return and(
+    workspaceOwnerScopeSql(scope),
+    isNull(cloud_agent_worktrees.deletion_started_at),
+    isNull(cloud_agent_worktrees.deletion_completed_at),
+    worktreeId === undefined ? undefined : eq(cloud_agent_worktrees.worktree_id, worktreeId)
+  ) as SQL;
+}
+
 function scopeConditions(scope: WorkspaceScope): SQL[] {
   return [
     eq(cloud_agent_worktrees.kilo_user_id, scope.userId),
-    scope.organizationId === null
-      ? isNull(cloud_agent_worktrees.organization_id)
-      : (and(
-          eq(cloud_agent_worktrees.organization_id, scope.organizationId),
-          // PostgreSQL stays the authority on live organization membership.
-          activeOrganizationAccessSql(cloud_agent_worktrees.organization_id, scope.userId) as SQL
-        ) as SQL),
+    organizationScopeSql(cloud_agent_worktrees, scope),
     isNull(cloud_agent_worktrees.deletion_started_at),
     isNull(cloud_agent_worktrees.deletion_completed_at),
   ];
+}
+
+function workspaceManifestIsNonEmptySql(): SQL {
+  return sql`(case
+    when jsonb_typeof(${cloud_agent_worktrees.session_manifest}) = 'array'
+      then jsonb_array_length(${cloud_agent_worktrees.session_manifest}) > 0
+    else false
+  end)`;
+}
+
+/** True when the workspace manifest holds an entry for the given Kilo session id. */
+export function workspaceManifestHasSessionSql(sessionId: string | SQL): SQL {
+  return sql<boolean>`exists (
+    select 1 from jsonb_array_elements(
+      case
+        when jsonb_typeof(${cloud_agent_worktrees.session_manifest}) = 'array'
+          then ${cloud_agent_worktrees.session_manifest}
+        else '[]'::jsonb
+      end
+    ) as manifest_entry
+    where manifest_entry->>'sessionId' = ${sessionId}
+  )`;
+}
+
+/**
+ * Legacy rows may prove workspace membership only while the workspace registry row is absent or
+ * its manifest is empty, and only when the registry row is live and agrees on owner and tenant.
+ */
+export function legacyWorkspaceFallbackAllowedSql(): SQL {
+  return sql`(
+    ${activeOrganizationAccessSql(cli_sessions_v2.organization_id, cli_sessions_v2.kilo_user_id) as SQL}
+    and not exists (
+      select 1 from ${cloud_agent_worktrees}
+      where ${cloud_agent_worktrees.worktree_id} = ${cli_sessions_v2.cloud_agent_worktree_id}
+        and (
+          ${cloud_agent_worktrees.deletion_started_at} is not null
+          or ${cloud_agent_worktrees.deletion_completed_at} is not null
+          or ${cloud_agent_worktrees.kilo_user_id} is distinct from ${cli_sessions_v2.kilo_user_id}
+          or ${cloud_agent_worktrees.organization_id} is distinct from ${cli_sessions_v2.organization_id}
+          or (case
+            when jsonb_typeof(${cloud_agent_worktrees.session_manifest}) = 'array'
+              then jsonb_array_length(${cloud_agent_worktrees.session_manifest}) > 0
+            else false
+          end)
+          or not ${
+            activeOrganizationAccessSql(
+              cloud_agent_worktrees.organization_id,
+              cloud_agent_worktrees.kilo_user_id
+            ) as SQL
+          }
+        )
+    )
+  )`;
+}
+
+/** Scope predicates for a legacy chat row where the manifest-first rule still allows fallback. */
+export function legacyWorkspaceSessionScopeSql(scope: WorkspaceScope): SQL {
+  return and(ownerScopeSql(cli_sessions_v2, scope), legacyWorkspaceFallbackAllowedSql()) as SQL;
+}
+
+function legacyRootExistsSql(scope: WorkspaceScope, sessionId: string | SQL): SQL {
+  return sql`exists (
+    select 1 from ${cli_sessions_v2}
+    where ${cli_sessions_v2.session_id} = ${sessionId}
+      and ${cli_sessions_v2.cloud_agent_worktree_id} = ${cloud_agent_worktrees.worktree_id}
+      and ${ownerScopeSql(cli_sessions_v2, scope)}
+      and ${cli_sessions_v2.parent_session_id} is null
+  )`;
+}
+
+/**
+ * Root chat membership of the workspace row in scope: a non-empty manifest is authoritative and
+ * the legacy session rows are consulted only for a workspace whose manifest is still empty.
+ */
+export function workspaceRootMembershipSql(scope: WorkspaceScope, sessionId: string | SQL): SQL {
+  return sql`(
+    ${workspaceScopeSql(scope)}
+    and case
+      when ${workspaceManifestIsNonEmptySql()}
+        then ${workspaceManifestHasSessionSql(sessionId)}
+      else ${legacyRootExistsSql(scope, sessionId)}
+    end
+  )`;
+}
+
+/**
+ * The open tab order of the workspace row in scope. A non-empty manifest is ordered by the stored
+ * tab order, then manifest creation time and session id; an empty manifest keeps the legacy order.
+ */
+export function workspaceOpenTabOrderSql(scope: WorkspaceScope): SQL<string[]> {
+  return sql<string[]>`case
+    when ${workspaceManifestIsNonEmptySql()} then array(
+      select manifest_entry->>'sessionId'
+      from jsonb_array_elements(${cloud_agent_worktrees.session_manifest}) as manifest_entry
+      where manifest_entry->>'sessionId' is not null
+        and not ((manifest_entry->>'sessionId') = any(${cloud_agent_worktrees.closed_session_ids}))
+      order by array_position(${cloud_agent_worktrees.tab_order}, manifest_entry->>'sessionId') nulls last,
+        coalesce(manifest_entry->>'createdAt', ''), manifest_entry->>'sessionId'
+    )
+    else array(
+      select ${cli_sessions_v2.session_id} from ${cli_sessions_v2}
+      where ${ownerScopeSql(cli_sessions_v2, scope)}
+        and ${cli_sessions_v2.cloud_agent_worktree_id} = ${cloud_agent_worktrees.worktree_id}
+        and ${cli_sessions_v2.parent_session_id} is null
+        and not (${cli_sessions_v2.session_id} = any(${cloud_agent_worktrees.closed_session_ids}))
+      order by array_position(${cloud_agent_worktrees.tab_order}, ${cli_sessions_v2.session_id}) nulls last,
+        ${cli_sessions_v2.created_at}, ${cli_sessions_v2.session_id}
+    )
+  end`;
 }
 
 /**
@@ -183,7 +325,7 @@ export type ManifestWorkspaceRow = Pick<
  * the workspace placement fields.
  */
 export async function readManifestWorkspacesForSessions(
-  database: Database,
+  database: SelectDatabase,
   scope: WorkspaceScope,
   ids: readonly string[]
 ): Promise<ManifestWorkspaceRow[]> {
@@ -402,6 +544,117 @@ export async function findManifestWorkspaceForSession(
       manifest,
     },
   };
+}
+
+export type WorkspaceChatSource = {
+  kiloSessionId: string;
+  cloudAgentSessionId: string | null;
+  worktreeId: string | null;
+  manifest: WorktreeSessionManifestEntry[] | null;
+};
+
+async function findLegacyWorkspaceChatSource(
+  database: Database,
+  scope: WorkspaceScope,
+  match: { sessionId: string } | { cloudAgentSessionId: string }
+): Promise<WorkspaceChatSource | null> {
+  const [row] = await database
+    .select({
+      kiloSessionId: cli_sessions_v2.session_id,
+      cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
+      worktreeId: cli_sessions_v2.cloud_agent_worktree_id,
+    })
+    .from(cli_sessions_v2)
+    .where(
+      and(
+        legacyWorkspaceSessionScopeSql(scope),
+        'sessionId' in match
+          ? eq(cli_sessions_v2.session_id, match.sessionId)
+          : eq(cli_sessions_v2.cloud_agent_session_id, match.cloudAgentSessionId)
+      )
+    )
+    .limit(1);
+  return row === undefined ? null : { ...row, manifest: null };
+}
+
+/** Manifest-first lookup of a chat by Kilo session id, with legacy fallback for empty manifests. */
+export async function findWorkspaceChatForSession(
+  database: Database,
+  scope: WorkspaceScope,
+  sessionId: string
+): Promise<WorkspaceChatSource | null> {
+  const placement = await findManifestWorkspaceForSession(database, scope, sessionId);
+  if (placement !== null) {
+    return {
+      kiloSessionId: sessionId,
+      cloudAgentSessionId: placement.cloudAgentSessionId,
+      worktreeId: placement.worktreeId,
+      manifest: placement.workspace.manifest,
+    };
+  }
+  return findLegacyWorkspaceChatSource(database, scope, { sessionId });
+}
+
+/** Manifest-first lookup of a chat by Cloud Agent runtime id, with legacy fallback. */
+export async function findWorkspaceChatForCloudAgentSession(
+  database: Database,
+  scope: WorkspaceScope,
+  cloudAgentSessionId: string
+): Promise<WorkspaceChatSource | null> {
+  const placement = await findManifestWorkspaceForCloudAgentSession(
+    database,
+    scope,
+    cloudAgentSessionId
+  );
+  if (placement !== null) {
+    return {
+      kiloSessionId: placement.sessionId,
+      cloudAgentSessionId,
+      worktreeId: placement.worktreeId,
+      manifest: null,
+    };
+  }
+  return findLegacyWorkspaceChatSource(database, scope, { cloudAgentSessionId });
+}
+
+/** Map each requested root session id to its workspace using manifest-first membership. */
+export async function readWorkspaceRootMemberships(
+  database: SelectDatabase,
+  scope: WorkspaceScope,
+  sessionIds: readonly string[]
+): Promise<Map<string, string>> {
+  const ids = [...new Set(sessionIds)];
+  if (ids.length === 0) return new Map();
+  const wanted = new Set(ids);
+  const memberships = new Map<string, string>();
+  const manifestWorkspaces = await readManifestWorkspacesForSessions(database, scope, ids);
+  for (const workspace of manifestWorkspaces) {
+    for (const entry of workspace.manifest) {
+      if (wanted.has(entry.sessionId)) memberships.set(entry.sessionId, workspace.worktreeId);
+    }
+  }
+  const remaining = ids.filter(id => !memberships.has(id));
+  if (remaining.length === 0) return memberships;
+  const legacyRows = await database
+    .select({
+      sessionId: cli_sessions_v2.session_id,
+      worktreeId: cli_sessions_v2.cloud_agent_worktree_id,
+    })
+    .from(cli_sessions_v2)
+    .where(
+      and(
+        legacyWorkspaceSessionScopeSql(scope),
+        isNull(cli_sessions_v2.parent_session_id),
+        isNotNull(cli_sessions_v2.cloud_agent_worktree_id),
+        inArray(cli_sessions_v2.session_id, remaining)
+      )
+    );
+  for (const row of legacyRows) {
+    if (row.worktreeId !== null && !memberships.has(row.sessionId)) {
+      memberships.set(row.sessionId, row.worktreeId);
+    }
+  }
+  return memberships;
 }
 
 /** The workspace that owns a Cloud Agent runtime id. */

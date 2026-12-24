@@ -65,6 +65,25 @@ async function workspace(count = 4, organizationId: string | null = null) {
   return { worktreeId, sessionIds };
 }
 
+async function manifestWorkspace(count = 3) {
+  const worktreeId: `worktree_${string}` = `worktree_${randomUUID()}`;
+  const sessionIds = Array.from(
+    { length: count },
+    () => `ses_${randomUUID().replaceAll('-', '').slice(0, 26)}`
+  );
+  await db.insert(cloud_agent_worktrees).values({
+    worktree_id: worktreeId,
+    kilo_user_id: scope.userId,
+    organization_id: null,
+    session_manifest: sessionIds.map((sessionId, index) => ({
+      sessionId,
+      cloudAgentSessionId: `workspace_${randomUUID()}`,
+      createdAt: new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString(),
+    })),
+  });
+  return { worktreeId, sessionIds };
+}
+
 async function state(worktreeId: string) {
   const [row] = await db
     .select({
@@ -236,6 +255,91 @@ describe('workspace tab persistence', () => {
     expect(result.worktreeIds).toHaveLength(fixtures.length);
     expect((await state(fixtures[0].worktreeId)).closed).toEqual([fixtures[0].sessionId]);
     expect((await state(fixtures[500].worktreeId)).closed).toEqual([fixtures[500].sessionId]);
+  });
+
+  it('mutates and orders tabs for a manifest-only workspace without legacy rows', async () => {
+    const {
+      worktreeId,
+      sessionIds: [a, b, c],
+    } = await manifestWorkspace(3);
+    expect(
+      await db
+        .select()
+        .from(cli_sessions_v2)
+        .where(eq(cli_sessions_v2.cloud_agent_worktree_id, worktreeId))
+    ).toHaveLength(0);
+    await closeWorkspaceTab(scope, input(worktreeId, b));
+    expect(await state(worktreeId)).toEqual({ closed: [b], order: [] });
+    await reopenWorkspaceTab(scope, input(worktreeId, b));
+    expect((await state(worktreeId)).order).toEqual([a, c, b]);
+    await reorderWorkspaceTab(scope, { ...input(worktreeId, c), beforeSessionId: a });
+    expect((await state(worktreeId)).order).toEqual([c, a, b]);
+    await replaceWorkspaceTab(scope, {
+      organizationId: null,
+      worktreeId,
+      oldSessionId: a,
+      newSessionId: b,
+    });
+    const replaced = await state(worktreeId);
+    expect(replaced.closed).toEqual([a]);
+    expect(replaced.order).toEqual([c, b]);
+  });
+
+  it('imports tab state for manifest-only workspaces', async () => {
+    const first = await manifestWorkspace(2);
+    const second = await manifestWorkspace(1);
+    await importWorkspaceTabs(scope, {
+      organizationId: null,
+      closedSessionIds: [first.sessionIds[1]],
+      sessionOrderByWorktree: {
+        [first.worktreeId]: [first.sessionIds[0], first.sessionIds[1]],
+        [second.worktreeId]: second.sessionIds,
+      },
+    });
+    expect(await state(first.worktreeId)).toEqual({
+      closed: [first.sessionIds[1]],
+      order: [first.sessionIds[0]],
+    });
+    expect(await state(second.worktreeId)).toEqual({ closed: [], order: second.sessionIds });
+  });
+
+  it('does not treat legacy rows outside a non-empty manifest as workspace members', async () => {
+    const {
+      worktreeId,
+      sessionIds: [a, b],
+    } = await workspace(2);
+    await db
+      .update(cloud_agent_worktrees)
+      .set({
+        session_manifest: [
+          {
+            sessionId: a,
+            cloudAgentSessionId: `workspace_${randomUUID()}`,
+            createdAt: '2026-01-01T00:00:00.000Z',
+          },
+        ],
+      })
+      .where(eq(cloud_agent_worktrees.worktree_id, worktreeId));
+    await expect(closeWorkspaceTab(scope, input(worktreeId, b))).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+    await closeWorkspaceTab(scope, input(worktreeId, a));
+    expect((await state(worktreeId)).closed).toEqual([a]);
+  });
+
+  it('rejects manifest-only mutations after workspace deletion starts', async () => {
+    const {
+      worktreeId,
+      sessionIds: [sessionId],
+    } = await manifestWorkspace(1);
+    await db
+      .update(cloud_agent_worktrees)
+      .set({ deletion_started_at: new Date().toISOString() })
+      .where(eq(cloud_agent_worktrees.worktree_id, worktreeId));
+    await expect(closeWorkspaceTab(scope, input(worktreeId, sessionId))).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+    expect((await state(worktreeId)).closed).toEqual([]);
   });
 
   it('does not restore a deleted chat when a tab write waits for workspace deletion locking', async () => {

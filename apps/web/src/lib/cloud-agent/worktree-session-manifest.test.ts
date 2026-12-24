@@ -4,8 +4,12 @@
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import {
+  legacyWorkspaceSessionScopeSql,
   readManifestWorkspacesForSessions,
   readWorkspacePullRequests,
+  workspaceOpenTabOrderSql,
+  workspaceRootMembershipSql,
+  workspaceScopeSql,
 } from './worktree-session-manifest';
 
 const USER_ID = 'user-1';
@@ -104,6 +108,55 @@ describe('readManifestWorkspacesForSessions', () => {
         manifest,
       },
     ]);
+  });
+});
+
+describe('workspace membership helpers', () => {
+  it('keeps the manifest authoritative behind owner, organization, and deletion guards', () => {
+    const query = new PgDialect().sqlToQuery(
+      workspaceRootMembershipSql({ userId: USER_ID, organizationId: ORGANIZATION_ID }, SESSION_ID)
+    );
+    expect(query.sql).toContain('"cloud_agent_worktrees"."kilo_user_id" =');
+    expect(query.sql).toContain('"cloud_agent_worktrees"."organization_id" =');
+    expect(query.sql).toContain('"active_member_membership"."organization_id"');
+    expect(query.sql).toContain('"cloud_agent_worktrees"."deletion_started_at" is null');
+    expect(query.sql).toContain('"cloud_agent_worktrees"."deletion_completed_at" is null');
+    expect(query.sql).toContain('jsonb_array_length');
+    expect(query.sql).toContain('manifest_entry');
+    expect(query.sql).toContain('"cli_sessions_v2"."session_id"');
+    expect(query.params).toContain(SESSION_ID);
+  });
+
+  it('blocks legacy fallback for deleting, foreign-owner, and non-empty-manifest workspaces', () => {
+    const query = new PgDialect().sqlToQuery(
+      legacyWorkspaceSessionScopeSql({ userId: USER_ID, organizationId: ORGANIZATION_ID })
+    );
+    expect(query.sql).toContain('"cli_sessions_v2"."kilo_user_id" =');
+    expect(query.sql).toContain('"active_member_membership"."organization_id"');
+    expect(query.sql).toContain('"deletion_started_at" is not null');
+    expect(query.sql).toContain('"deletion_completed_at" is not null');
+    expect(query.sql).toContain('jsonb_array_length');
+  });
+
+  it('orders open tabs from a non-empty manifest and falls back only when it is empty', () => {
+    const query = new PgDialect().sqlToQuery(
+      workspaceOpenTabOrderSql({ userId: USER_ID, organizationId: null })
+    );
+    expect(query.sql).toContain('jsonb_array_length');
+    expect(query.sql).toContain('manifest_entry');
+    expect(query.sql).toContain('array_position');
+    expect(query.sql).toContain('"cli_sessions_v2"."created_at"');
+    expect(query.sql).toContain('"closed_session_ids"');
+  });
+
+  it('scopes workspace rows to owner, tenant, active membership, and not deleting', () => {
+    const query = new PgDialect().sqlToQuery(
+      workspaceScopeSql({ userId: USER_ID, organizationId: ORGANIZATION_ID }, 'worktree_1')
+    );
+    expect(query.sql).toContain('"cloud_agent_worktrees"."worktree_id" =');
+    expect(query.sql).toContain('"deletion_started_at" is null');
+    expect(query.sql).toContain('"deletion_completed_at" is null');
+    expect(query.sql).toContain('"active_member_membership"."organization_id"');
   });
 });
 

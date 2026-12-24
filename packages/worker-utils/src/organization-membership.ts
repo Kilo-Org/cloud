@@ -4,7 +4,11 @@ import {
   ORGANIZATION_SESSION_ACCESS_ROLES,
 } from '@kilocode/app-shared/organizations';
 import type { WorkerDb } from '@kilocode/db/client';
-import { organization_memberships, organizations } from '@kilocode/db/schema';
+import {
+  organization_memberships,
+  organization_service_accounts,
+  organizations,
+} from '@kilocode/db/schema';
 import type { OrganizationRole } from '@kilocode/db/schema-types';
 import { and, eq, inArray, isNotNull, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { alias, type AnyPgColumn } from 'drizzle-orm/pg-core';
@@ -51,6 +55,40 @@ export function liveOrganizationCondition(organization: OrganizationColumns): SQ
   return isNull(organization.deleted_at);
 }
 
+/**
+ * Conditions that keep organization service accounts out of membership decisions unless their
+ * `organization_service_accounts` row is active, live, and scoped to the same organization.
+ * `bot-sa-*` identities without such a row fail closed. The correlated lookups use the unique
+ * `kilo_user_id` index and add no bind parameters.
+ */
+export function activeServiceAccountMembershipCondition(
+  membership: Pick<OrganizationMembershipColumns, 'kilo_user_id' | 'organization_id'>
+): SQL {
+  return sql`(
+    NOT EXISTS (
+      SELECT 1
+      FROM ${organization_service_accounts} AS sa_guard
+      WHERE sa_guard.kilo_user_id = ${membership.kilo_user_id}
+        AND (
+          sa_guard.organization_id <> ${membership.organization_id}
+          OR sa_guard.status <> 'active'
+          OR sa_guard.deleted_at IS NOT NULL
+        )
+    )
+    AND (
+      ${membership.kilo_user_id} NOT LIKE 'bot-sa-%'
+      OR EXISTS (
+        SELECT 1
+        FROM ${organization_service_accounts} AS sa_guard_active
+        WHERE sa_guard_active.kilo_user_id = ${membership.kilo_user_id}
+          AND sa_guard_active.organization_id = ${membership.organization_id}
+          AND sa_guard_active.status = 'active'
+          AND sa_guard_active.deleted_at IS NULL
+      )
+    )
+  )`;
+}
+
 /** The caller holds a membership row in the organization. */
 function membershipCondition(
   membership: OrganizationMembershipColumns,
@@ -60,7 +98,8 @@ function membershipCondition(
   return (
     and(
       eq(membership.organization_id, organizationIdColumn),
-      eq(membership.kilo_user_id, kiloUserId)
+      eq(membership.kilo_user_id, kiloUserId),
+      activeServiceAccountMembershipCondition(membership)
     ) ?? sql`false`
   );
 }
@@ -86,7 +125,8 @@ export function inheritedParentMembershipJoinCondition(
     and(
       eq(membership.organization_id, targetOrganization.parent_organization_id),
       eq(membership.kilo_user_id, kiloUserId),
-      inArray(membership.role, ORGANIZATION_PARENT_ACCESS_ROLES)
+      inArray(membership.role, ORGANIZATION_PARENT_ACCESS_ROLES),
+      activeServiceAccountMembershipCondition(membership)
     ) ?? sql`false`
   );
 }

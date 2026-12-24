@@ -24,6 +24,7 @@ import {
   canManageOrganization,
   canManageOrganizationBilling,
 } from '@kilocode/app-shared/organizations';
+import { activeServiceAccountMembershipCondition } from '@kilocode/worker-utils/organization-membership';
 import {
   type OrganizationRole,
   type UserOrganizationWithSeats,
@@ -130,7 +131,11 @@ function invitationTokenMatches(inviteToken: string) {
 
 /** A user's membership in an organization that is not soft-deleted. */
 function userMembershipInLiveOrganization(userId: User['id']) {
-  return and(eq(organization_memberships.kilo_user_id, userId), isNull(organizations.deleted_at));
+  return and(
+    eq(organization_memberships.kilo_user_id, userId),
+    isNull(organizations.deleted_at),
+    activeServiceAccountMembershipCondition(organization_memberships)
+  );
 }
 
 export async function getOrganizationById(

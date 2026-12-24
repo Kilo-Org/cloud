@@ -1,8 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import { organization_memberships, organizations } from '@kilocode/db/schema';
 
 import {
+  activeServiceAccountMembershipCondition,
+  directOrganizationMembershipCondition,
   findEffectiveOrganizationMemberRole,
   hasOrganizationAccess,
+  inheritedParentMembershipJoinCondition,
 } from './organization-membership.js';
 
 type MembershipFixture = { kind: 'member' } | { kind: 'non-member' } | { kind: 'soft-deleted' };
@@ -43,6 +48,51 @@ describe('findEffectiveOrganizationMemberRole', () => {
     expect(db.select).toHaveBeenCalledOnce();
     expect(db.leftJoin).toHaveBeenCalledTimes(3);
     expect(db.limit).toHaveBeenCalledWith(1);
+  });
+});
+
+describe('active service account membership guard', () => {
+  it('renders literal service-account status and identity checks without bind parameters', () => {
+    const query = new PgDialect().sqlToQuery(
+      activeServiceAccountMembershipCondition(organization_memberships)
+    );
+    const normalizedSql = query.sql.replace(/\s+/g, ' ');
+
+    expect(query.params).toEqual([]);
+    expect(normalizedSql).toContain('SELECT 1 FROM "organization_service_accounts" AS sa_guard');
+    expect(normalizedSql).toContain(
+      'sa_guard.kilo_user_id = "organization_memberships"."kilo_user_id"'
+    );
+    expect(normalizedSql).toContain(
+      'sa_guard.organization_id <> "organization_memberships"."organization_id"'
+    );
+    expect(normalizedSql).toContain("sa_guard.status <> 'active'");
+    expect(normalizedSql).toContain('sa_guard.deleted_at IS NOT NULL');
+    expect(normalizedSql).toContain(
+      '"organization_memberships"."kilo_user_id" NOT LIKE \'bot-sa-%\''
+    );
+    expect(normalizedSql).toContain(
+      'sa_guard_active.organization_id = "organization_memberships"."organization_id"'
+    );
+    expect(normalizedSql).toContain("sa_guard_active.status = 'active'");
+    expect(normalizedSql).toContain('sa_guard_active.deleted_at IS NULL');
+  });
+
+  it('guards direct and inherited membership predicates', () => {
+    const dialect = new PgDialect();
+    const direct = dialect.sqlToQuery(
+      directOrganizationMembershipCondition({
+        organizationId: 'org_1',
+        kiloUserId: 'bot-sa-1',
+      })
+    );
+    const inherited = dialect.sqlToQuery(
+      inheritedParentMembershipJoinCondition(organization_memberships, organizations, 'bot-sa-1')
+    );
+
+    expect(direct.sql).toContain('FROM "organization_service_accounts" AS sa_guard');
+    expect(direct.params).toEqual(['org_1', 'bot-sa-1']);
+    expect(inherited.sql).toContain('FROM "organization_service_accounts" AS sa_guard');
   });
 });
 

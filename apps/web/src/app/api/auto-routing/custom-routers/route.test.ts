@@ -1109,6 +1109,50 @@ describe('/api/auto-routing/custom-routers', () => {
       }
     );
 
+    test.each(['register', 'remove'] as const)(
+      'serializes a paid start against a concurrent client-entry %s',
+      async action => {
+        const local = clientEntry('qwen3:8b');
+        await create(routerBody({ entries: [gateway(SONNET), local] }));
+        const startEntered = Promise.withResolvers<void>();
+        const releaseStart = Promise.withResolvers<void>();
+        const pendingStart = withLockedCustomRouterBenchmarkSubject(
+          { owner: { type: 'user', id: user.id }, slug: 'coding' },
+          async () => {
+            startEntered.resolve();
+            await releaseStart.promise;
+            return 'started';
+          }
+        );
+        await startEntered.promise;
+        const pendingMutation =
+          action === 'register'
+            ? registerClientEntry(
+                request('/user/coding/client-entries', {
+                  method: 'POST',
+                  body: { entry: clientEntry('qwen3:14b') },
+                }),
+                params('user', 'coding')
+              )
+            : removeClientEntry(
+                request('/user/coding/client-entries?provider=ollama&model=qwen3%3A8b', {
+                  method: 'DELETE',
+                }),
+                params('user', 'coding')
+              );
+
+        const whileStartHeld = await Promise.race([
+          pendingMutation.then(() => 'done' as const),
+          new Promise<'waiting'>(resolve => setTimeout(() => resolve('waiting'), 200)),
+        ]);
+        expect(whileStartHeld).toBe('waiting');
+
+        releaseStart.resolve();
+        await expect(pendingStart).resolves.toBe('started');
+        expect((await pendingMutation).status).toBe(200);
+      }
+    );
+
     test('does not apply a risky edit to a router recreated while its old pool pauses', async () => {
       await create(routerBody({ entries: [gateway(SONNET), gateway(FLASH)] }));
       const [original] = await db.select().from(auto_routing_custom_routers);

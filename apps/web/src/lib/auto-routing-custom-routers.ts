@@ -1034,11 +1034,20 @@ async function findRouterRow(
   return row;
 }
 
-const ROUTER_BENCHMARK_FENCE_TTL_MS = 60_000;
-const ROUTER_BENCHMARK_FENCE_WAIT_MS = 35_000;
+const ROUTER_BENCHMARK_FENCE_TTL_MS = 120_000;
+const ROUTER_BENCHMARK_FENCE_RENEW_MS = 20_000;
+const ROUTER_BENCHMARK_FENCE_WAIT_MS = 70_000;
 const ROUTER_BENCHMARK_FENCE_RETRY_MS = 25;
 const ROUTER_BENCHMARK_FENCE_RETRY_MAX_MS = 1_000;
 const ROUTER_BENCHMARK_FENCE_READ_ATTEMPTS = 3;
+const ROUTER_BENCHMARK_FENCE_UNAVAILABLE_ATTEMPTS = 3;
+
+function routerFenceBusyError(): CustomRouterApiError {
+  return new CustomRouterApiError(
+    'internal_error',
+    'This pool is busy with a running benchmark. Try again.'
+  );
+}
 
 function routerFenceRetryDelayMs(baseMs: number): number {
   // Jitter keeps contended operations from polling Redis in lockstep.
@@ -1065,23 +1074,45 @@ end
 return 0
 `;
 
+// Renews the lease only while this operation still owns it, so a holder that outlives the
+// initial TTL keeps the fence past the Worker call and its recovery pause.
+const FENCE_RENEW_SCRIPT = `
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  return redis.call('PEXPIRE', KEYS[1], ARGV[2])
+end
+return 0
+`;
+
 const routerBenchmarkFenceTails = new Map<string, Promise<void>>();
 
-async function acquireLocalRouterFence(routerId: string): Promise<() => void> {
+async function acquireLocalRouterFence(routerId: string, deadline: number): Promise<() => void> {
   const previous = routerBenchmarkFenceTails.get(routerId) ?? Promise.resolve();
-  let release!: () => void;
-  const held = new Promise<void>(resolve => {
-    release = resolve;
-  });
-  const tail = previous.then(() => held);
+  const gate = Promise.withResolvers<void>();
+  const tail = previous.then(() => gate.promise);
   routerBenchmarkFenceTails.set(routerId, tail);
-  await previous;
-  return () => {
-    release();
+  void tail.then(() => {
     if (routerBenchmarkFenceTails.get(routerId) === tail) {
       routerBenchmarkFenceTails.delete(routerId);
     }
-  };
+  });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) throw routerFenceBusyError();
+    const acquired = await Promise.race([
+      previous.then(() => true),
+      new Promise<false>(resolve => {
+        timer = setTimeout(() => resolve(false), remaining);
+      }),
+    ]);
+    if (!acquired) throw routerFenceBusyError();
+    return () => gate.resolve();
+  } catch (error) {
+    gate.resolve();
+    throw error;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 async function acquireRedisRouterFence(
@@ -1102,6 +1133,16 @@ async function acquireRedisRouterFence(
     );
     return 'unavailable';
   }
+}
+
+async function renewRedisRouterFence(routerId: string, token: string): Promise<boolean> {
+  const redis = await getRedisClient();
+  const result = await redis.eval(
+    FENCE_RENEW_SCRIPT,
+    [autoRoutingCustomRouterBenchmarkLockRedisKey(routerId)],
+    [token, ROUTER_BENCHMARK_FENCE_TTL_MS]
+  );
+  return Number(result) === 1;
 }
 
 async function releaseRedisRouterFence(routerId: string, token: string): Promise<void> {
@@ -1127,34 +1168,68 @@ export async function withRouterBenchmarkFence<T>(
   routerId: string,
   run: () => Promise<T>
 ): Promise<T> {
-  const releaseLocal = await acquireLocalRouterFence(routerId);
+  const deadline = performance.now() + ROUTER_BENCHMARK_FENCE_WAIT_MS;
+  const releaseLocal = await acquireLocalRouterFence(routerId, deadline);
   const token = randomUUID();
+  let leaseHeld = false;
+  let stopped = false;
+  let renewTimer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const deadline = performance.now() + ROUTER_BENCHMARK_FENCE_WAIT_MS;
     let contended = false;
+    let unavailableAttempts = 0;
     let retryMs = ROUTER_BENCHMARK_FENCE_RETRY_MS;
     for (;;) {
       const acquisition = await acquireRedisRouterFence(routerId, token);
-      if (acquisition === 'acquired') break;
-      // With Redis unreachable from the start, the local queue still orders this instance and
-      // the caller verifies the primary row after admission. Once another instance is known to
-      // hold the lease, a transient Redis error fails closed instead of admitting a second
-      // holder.
-      if (acquisition === 'unavailable' && !contended) break;
-      if (acquisition === 'locked') contended = true;
-      const remaining = deadline - performance.now();
-      if (remaining <= 0) {
-        throw new CustomRouterApiError(
-          'internal_error',
-          'This pool is busy with a running benchmark. Try again.'
-        );
+      if (acquisition === 'acquired') {
+        leaseHeld = true;
+        break;
       }
+      if (acquisition === 'locked') {
+        contended = true;
+        unavailableAttempts = 0;
+      } else {
+        unavailableAttempts++;
+        // A transient failure before any contention is retried before falling back: a timed-out
+        // acquire may hide another instance's live lease. Only a persistent outage from the
+        // start permits the local queue fallback; once contention was observed, fail closed.
+        if (!contended && unavailableAttempts >= ROUTER_BENCHMARK_FENCE_UNAVAILABLE_ATTEMPTS) {
+          break;
+        }
+      }
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) throw routerFenceBusyError();
       const delay = Math.min(remaining, routerFenceRetryDelayMs(retryMs));
       await new Promise(resolve => setTimeout(resolve, delay));
       retryMs = Math.min(ROUTER_BENCHMARK_FENCE_RETRY_MAX_MS, retryMs * 2);
     }
+    if (leaseHeld) {
+      const scheduleRenew = () => {
+        renewTimer = setTimeout(() => {
+          void (async () => {
+            if (stopped) return;
+            try {
+              if (!(await renewRedisRouterFence(routerId, token))) {
+                warnExceptInTest(
+                  JSON.stringify({ type: 'custom_router_benchmark_fence_lost', routerId })
+                );
+                return;
+              }
+            } catch {
+              warnExceptInTest(
+                JSON.stringify({ type: 'custom_router_benchmark_fence_renew_failed', routerId })
+              );
+            }
+            if (!stopped) scheduleRenew();
+          })();
+        }, ROUTER_BENCHMARK_FENCE_RENEW_MS);
+        renewTimer.unref?.();
+      };
+      scheduleRenew();
+    }
     return await run();
   } finally {
+    stopped = true;
+    if (renewTimer !== undefined) clearTimeout(renewTimer);
     // An unavailable acquire may still have set the key before its reply was lost; releasing by
     // token is a no-op when another operation holds it.
     await releaseRedisRouterFence(routerId, token);
@@ -1206,11 +1281,56 @@ export async function loadCustomRouterBenchmarkSubject(params: {
 }
 
 /**
+ * Checks whether the pool changed while a paid start was in flight and, if it did, pauses any
+ * admitted request before refusing the start. Recovery runs after `startPaidBenchmark` succeeded
+ * or failed because a timeout or lost reply may already have admitted a chargeable request; a 404
+ * from the pause is not proof that nothing is running during a mixed-version rollout, so only a
+ * confirmed pause is accepted here.
+ */
+async function pauseChangedPoolAfterStart(
+  owner: CustomRouterOwner,
+  row: AutoRoutingCustomRouter,
+  subject: CustomRouterBenchmarkSubject
+): Promise<'unchanged' | 'changed' | 'deleted'> {
+  const after = await maybeFindRouterRow(db, owner, subject.router.slug);
+  const changed =
+    after === undefined ||
+    after.id !== row.id ||
+    customRouterPoolVersion(toCustomRouterDefinition(after)) !== subject.poolVersion;
+  if (!changed) return 'unchanged';
+  let paused: Awaited<ReturnType<typeof pausePoolBenchmark>> | null = null;
+  try {
+    paused = await pausePoolBenchmark({
+      ownerType: owner.type,
+      ownerId: owner.id,
+      routerId: row.id,
+    });
+  } catch (error) {
+    captureException(error, { tags: { source: 'auto_routing_start_pool_changed_pause' } });
+  }
+  if (!paused || !paused.ok) {
+    if (paused && !paused.ok) {
+      captureException(new Error(paused.error.message), {
+        tags: { source: 'auto_routing_start_pool_changed_pause' },
+        extra: { status: paused.status, code: paused.error.code },
+      });
+    }
+    throw new TRPCError({
+      code: 'BAD_GATEWAY',
+      message:
+        'The pool changed while the benchmark was starting, and the running request could not be stopped. Check this pool’s benchmark progress before trying again.',
+    });
+  }
+  return after === undefined ? 'deleted' : 'changed';
+}
+
+/**
  * Serializes a paid start against risky pool edits and deletes on the same router through the
  * non-DB per-router benchmark fence. No transaction, connection, or advisory lock is held across
  * the Worker call. The row `run` acts on is read from the primary after admission to the fence,
- * and if the pool changed or was deleted while the call was in flight, the admitted request is
- * paused and refused.
+ * and if the pool changed or was deleted while the call was in flight, any admitted request is
+ * paused and refused — including when the call itself failed after the Worker may have admitted
+ * it (a timeout or lost reply).
  */
 export async function withLockedCustomRouterBenchmarkSubject<T>(
   params: { owner: CustomRouterOwner; slug: string },
@@ -1218,41 +1338,23 @@ export async function withLockedCustomRouterBenchmarkSubject<T>(
 ): Promise<T> {
   return withRouterBenchmarkFenceForSlug(params.owner, params.slug, async row => {
     const subject = benchmarkSubjectFromRow(row);
-    const result = await run(subject);
-    const after = await maybeFindRouterRow(db, params.owner, params.slug);
-    const changed =
-      after === undefined ||
-      after.id !== row.id ||
-      customRouterPoolVersion(toCustomRouterDefinition(after)) !== subject.poolVersion;
-    if (!changed) return result;
-    let paused: Awaited<ReturnType<typeof pausePoolBenchmark>> | null = null;
+    let outcome: { ok: true; value: T } | { ok: false; error: unknown };
     try {
-      paused = await pausePoolBenchmark({
-        ownerType: params.owner.type,
-        ownerId: params.owner.id,
-        routerId: row.id,
-      });
+      outcome = { ok: true, value: await run(subject) };
     } catch (error) {
-      captureException(error, { tags: { source: 'auto_routing_start_pool_changed_pause' } });
+      outcome = { ok: false, error };
     }
-    if (!paused || (!paused.ok && paused.status !== 404)) {
-      if (paused && !paused.ok) {
-        captureException(new Error(paused.error.message), {
-          tags: { source: 'auto_routing_start_pool_changed_pause' },
-          extra: { status: paused.status, code: paused.error.code },
-        });
-      }
+    const recovery = await pauseChangedPoolAfterStart(params.owner, row, subject);
+    if (recovery === 'deleted') throw routerNotFound();
+    if (recovery === 'changed') {
       throw new TRPCError({
-        code: 'BAD_GATEWAY',
+        code: 'CONFLICT',
         message:
-          'The pool changed while the benchmark was starting, and the running request could not be stopped. Check this pool’s benchmark progress before trying again.',
+          'The pool changed while the benchmark was starting. Check this pool’s benchmark progress before trying again.',
       });
     }
-    if (!after) throw routerNotFound();
-    throw new TRPCError({
-      code: 'CONFLICT',
-      message: 'The pool changed while the benchmark was starting. Nothing was charged; try again.',
-    });
+    if (!outcome.ok) throw outcome.error;
+    return outcome.value;
   });
 }
 
@@ -1563,6 +1665,19 @@ async function commitValidatedUpdate(params: {
     // commits, so no confirmed request keeps measuring a pool that lost a model. Additions
     // change nothing in flight and start no work.
     if (requiresPauseBeforeEdit(latest, applyUpdate(latest, input))) {
+      // Confirm under the writer locks that the fence still matches the validated row before
+      // stopping live work, so drift that raced the pre-fence validation returns to revalidate
+      // without pausing the owner's benchmark.
+      const stillCurrent = await db.transaction(async tx => {
+        await lockAliasPromotionWrite(tx);
+        await lockOwner(tx, owner);
+        const locked = await findRouterRow(tx, owner, slug);
+        return (
+          locked.id === current.id &&
+          customRouterPoolVersion(toCustomRouterDefinition(locked)) === currentVersion
+        );
+      });
+      if (!stillCurrent) return null;
       await pausePoolBeforeMutation(owner, latest.id);
     }
     try {
@@ -1735,40 +1850,44 @@ export async function registerClientEntryCore(
       // that carries no new link validates nothing.
       await validateLinkedEntries([incoming], planned.baseRouter, planned.entries);
 
-      const router = await db.transaction(async tx => {
-        await lockAliasPromotionWrite(tx);
-        await lockOwner(tx, owner);
-        const current = await findRouter(tx, owner, slug);
-        if (incoming.measuredAs !== undefined && current.baseRouter !== planned.baseRouter) {
-          // The link was checked against the base router read before the lock, and a concurrent
-          // save changed it. No locked state proves the link for the new difficulty, and the
-          // lookup that would is the one that must stay outside this transaction, so the caller
-          // registers again.
-          throw new CustomRouterApiError(
-            'invalid_request',
-            'baseRouter: The benchmark difficulty changed while this request was in flight. Try again.'
+      const router = await withRouterBenchmarkFenceForSlug(owner, slug, () =>
+        db.transaction(async tx => {
+          await lockAliasPromotionWrite(tx);
+          await lockOwner(tx, owner);
+          const current = await findRouter(tx, owner, slug);
+          if (incoming.measuredAs !== undefined && current.baseRouter !== planned.baseRouter) {
+            // The link was checked against the base router read before the lock, and a concurrent
+            // save changed it. No locked state proves the link for the new difficulty, and the
+            // lookup that would is the one that must stay outside this transaction, so the caller
+            // registers again.
+            throw new CustomRouterApiError(
+              'invalid_request',
+              'baseRouter: The benchmark difficulty changed while this request was in flight. Try again.'
+            );
+          }
+          const index = current.entries.findIndex(
+            existing => customRouterEntryKey(existing) === key
           );
-        }
-        const index = current.entries.findIndex(existing => customRouterEntryKey(existing) === key);
-        if (index === -1 && current.entries.length >= MAX_CUSTOM_ROUTER_ENTRIES) {
-          throw new CustomRouterApiError(
-            'invalid_request',
-            `A custom router can include at most ${MAX_CUSTOM_ROUTER_ENTRIES} models`
-          );
-        }
-        // Re-registering refreshes capabilities and pricing; a stored link stays unless the CLI
-        // sends a new one. The web editor clears links.
-        const storedLink = index === -1 ? undefined : current.entries[index]?.measuredAs;
-        const entry =
-          incoming.measuredAs === undefined && storedLink !== undefined
-            ? { ...incoming, measuredAs: storedLink }
-            : incoming;
-        const entries =
-          index === -1
-            ? [...current.entries, entry]
-            : current.entries.map((existing, i) => (i === index ? entry : existing));
-        return saveRouter(tx, { ...current, entries });
-      });
+          if (index === -1 && current.entries.length >= MAX_CUSTOM_ROUTER_ENTRIES) {
+            throw new CustomRouterApiError(
+              'invalid_request',
+              `A custom router can include at most ${MAX_CUSTOM_ROUTER_ENTRIES} models`
+            );
+          }
+          // Re-registering refreshes capabilities and pricing; a stored link stays unless the CLI
+          // sends a new one. The web editor clears links.
+          const storedLink = index === -1 ? undefined : current.entries[index]?.measuredAs;
+          const entry =
+            incoming.measuredAs === undefined && storedLink !== undefined
+              ? { ...incoming, measuredAs: storedLink }
+              : incoming;
+          const entries =
+            index === -1
+              ? [...current.entries, entry]
+              : current.entries.map((existing, i) => (i === index ? entry : existing));
+          return saveRouter(tx, { ...current, entries });
+        })
+      );
 
       return { router: await toSummary(router, true) };
     }
@@ -1801,22 +1920,24 @@ export async function removeClientEntryCore(
       slug,
     },
     async owner => {
-      const router = await db.transaction(async tx => {
-        await lockAliasPromotionWrite(tx);
-        await lockOwner(tx, owner);
-        const current = await findRouter(tx, owner, slug);
-        if (!current.entries.some(entry => customRouterEntryKey(entry) === key)) return current;
-        if (current.defaultEntryKey === key) {
-          throw new CustomRouterApiError(
-            'invalid_request',
-            'Choose another default member before removing this entry'
-          );
-        }
-        return saveRouter(tx, {
-          ...current,
-          entries: current.entries.filter(entry => customRouterEntryKey(entry) !== key),
-        });
-      });
+      const router = await withRouterBenchmarkFenceForSlug(owner, slug, () =>
+        db.transaction(async tx => {
+          await lockAliasPromotionWrite(tx);
+          await lockOwner(tx, owner);
+          const current = await findRouter(tx, owner, slug);
+          if (!current.entries.some(entry => customRouterEntryKey(entry) === key)) return current;
+          if (current.defaultEntryKey === key) {
+            throw new CustomRouterApiError(
+              'invalid_request',
+              'Choose another default member before removing this entry'
+            );
+          }
+          return saveRouter(tx, {
+            ...current,
+            entries: current.entries.filter(entry => customRouterEntryKey(entry) !== key),
+          });
+        })
+      );
 
       return { router: await toSummary(router, true) };
     }

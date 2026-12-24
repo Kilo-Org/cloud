@@ -285,11 +285,12 @@ describe('benchmarkRequestErrorCopy', () => {
     expect(copy.description).not.toContain('benchmark again');
   });
 
-  it('asks for a fresh estimate when the pool outgrew the quote', () => {
+  it('asks for a fresh estimate when the pool outgrew the quote without claiming no charge', () => {
     const copy = benchmarkRequestErrorCopy(clientError('CONFLICT', 'The pool changed.'));
     expect(copy.title).toBe('This estimate is no longer valid');
     expect(copy.retryable).toBe(false);
-    expect(copy.description).toContain('Nothing was charged');
+    expect(copy.description).toContain('fresh estimate');
+    expect(copy.description).not.toContain('Nothing was charged');
   });
 
   it('offers the same request again after a timeout or a busy service', () => {

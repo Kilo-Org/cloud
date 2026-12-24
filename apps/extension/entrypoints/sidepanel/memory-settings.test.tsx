@@ -189,12 +189,17 @@ describe('memory settings auto-approve toggle', () => {
     await waitFor(() => {
       expect(settleFirstSave).toHaveLength(1);
     });
+    // Both scopes must be captured by their clicks, while the first save is still running.
+    expect(mockCaptureScope).toHaveBeenCalledTimes(2);
+    // eslint-disable-next-line vitest/prefer-called-times -- current linter requires CalledOnce; avoiding contradiction
+    expect(mockSave).toHaveBeenCalledOnce();
+    expect(mockSave.mock.calls[0]?.[2]).toBe(firstScope);
+
     settleFirstSave[0]?.();
     await waitFor(() => {
       expect(mockSave).toHaveBeenCalledTimes(2);
     });
 
-    expect(mockSave.mock.calls[0]?.[2]).toBe(firstScope);
     expect(mockSave.mock.calls[1]?.[2]).toBe(secondScope);
   });
 

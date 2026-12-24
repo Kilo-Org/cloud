@@ -2164,6 +2164,34 @@ describe('turn resubmission', () => {
     expect(h.frames).toMatchObject([{ type: 'session.events', sessionId: SESSION_ID }]);
   });
 
+  it('keeps a child with its parent when the parent moves to another runtime key mid-turn', async () => {
+    const childId = 'ses_bbbbbbbbbbbbbbbbbbbbbbbbbb';
+    const routeB = routeSpec({
+      sessionId: 'workspace_b',
+      kiloSessionId: 'ses_cccccccccccccccccccccccccc',
+    });
+    const h = createHarness();
+    h.registerRoute(routeSpec());
+    h.registerRoute(routeB);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    h.manager.submit(routeB.sessionId, promptPayload('m2'));
+    await settle();
+    // The live turn stays on the shared runtime; only the sibling's route still names it.
+    h.registerRoute(routeSpec({ runtimeIsolation: 'per-session' }));
+    h.manager.observeKiloEvent(
+      kiloEvent('session.created', { info: { id: childId, parentID: KILO_SESSION } }, DIRECTORY)
+    );
+    h.frames.length = 0;
+    h.manager.observeKiloEvent(
+      kiloEvent(
+        'message.updated',
+        { info: { id: 'child-message', sessionID: childId, role: 'assistant' } },
+        DIRECTORY
+      )
+    );
+    expect(h.frames).toMatchObject([{ type: 'session.events', sessionId: SESSION_ID }]);
+  });
+
   it('does not adopt a child that the runtime of another route announces', async () => {
     const childId = 'ses_bbbbbbbbbbbbbbbbbbbbbbbbbb';
     const routeB = routeSpec({

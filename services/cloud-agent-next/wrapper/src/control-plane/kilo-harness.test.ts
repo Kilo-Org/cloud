@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'bun:test';
+import { describe, expect, it, spyOn } from 'bun:test';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -408,6 +408,27 @@ describe('Kilo harness', () => {
       expect(f.stops).toEqual([sessionId, 'child']);
     } finally {
       await fsp.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('bounds a release whose directory lookup hangs', async () => {
+    const f = fixture();
+    f.client.children = async () => [{ id: 'child', directory: '/stalled' }];
+    const realpath = spyOn(fsp, 'realpath').mockImplementation(
+      () => new Promise<never>(() => undefined)
+    );
+    try {
+      expect(
+        await f.harness.release({
+          sessionId,
+          directory,
+          signal: new AbortController().signal,
+          deadlineMs: 10,
+        })
+      ).toMatchObject({ ok: false, sessions: 1 });
+      expect(f.aborts).toEqual([sessionId]);
+    } finally {
+      realpath.mockRestore();
     }
   });
 

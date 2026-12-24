@@ -125,6 +125,8 @@ type ProcessState = {
   exit: SandboxProcessExit | null;
   timer: ReturnType<typeof setTimeout> | null;
   killTimer: ReturnType<typeof setTimeout> | null;
+  /** Forgets the completed process; it holds this state until it is cleared. */
+  forgetTimer: ReturnType<typeof setTimeout> | null;
   detached: boolean;
   pumps: Promise<void>[];
   outputAbort: AbortController;
@@ -442,6 +444,7 @@ export class SandboxExec {
       exit: null,
       timer: null,
       killTimer: null,
+      forgetTimer: null,
       detached: frame.detached === true,
       pumps: [],
       outputAbort: new AbortController(),
@@ -1010,11 +1013,9 @@ export class SandboxExec {
     // Move the entry to the end, so completed entries stay in exit order.
     this.processes.delete(state.processId);
     this.processes.set(state.processId, state);
+    state.forgetTimer = setTimeout(() => this.forget(state.processId), 5 * 60_000);
+    state.forgetTimer.unref?.();
     this.dropOldestExits();
-    const cleanup = setTimeout(() => {
-      if (this.processes.get(state.processId) === state) this.forget(state.processId);
-    }, 5 * 60_000);
-    cleanup.unref?.();
   }
 
   private dropOldestExits(): void {
@@ -1076,6 +1077,7 @@ export class SandboxExec {
   forget(processId: string): void {
     const state = this.processes.get(processId);
     if (state === undefined || !state.exited) return;
+    if (state.forgetTimer !== null) clearTimeout(state.forgetTimer);
     this.processes.delete(processId);
     this.totalRingBytes -= state.ringBytes;
     try {
@@ -1095,7 +1097,10 @@ export class SandboxExec {
     while (this.liveProcesses > 0 && Date.now() < deadline) {
       await new Promise(resolve => setTimeout(resolve, 25));
     }
-    for (const state of this.processes.values()) this.closeRing(state);
+    for (const state of this.processes.values()) {
+      if (state.forgetTimer !== null) clearTimeout(state.forgetTimer);
+      this.closeRing(state);
+    }
     this.processes.clear();
     this.totalRingBytes = 0;
     if (this.ringRoot !== null) {

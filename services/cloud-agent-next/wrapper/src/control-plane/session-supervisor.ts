@@ -498,22 +498,24 @@ export function createSessionSupervisor(options: SessionSupervisorOptions) {
         const record = session(item.id, item.directory);
         if (record.revision > observedThrough || record.execution?.activity === 'stopping')
           continue;
-        record.parentID = item.parentID;
         const runningParts = item.messages
           .flatMap(m => m.parts)
           .some(part => part.tool?.status === 'running' || part.tool?.status === 'pending');
         if (item.status === 'idle' && !runningParts) {
+          record.parentID = item.parentID;
           finish(record);
           continue;
         }
-        const knownExecution = record.execution !== undefined;
-        const execution = start(record);
-        execution.status = item.status;
-        if (item.interactions.length > MAX_EXECUTION_INTERACTIONS) {
+        const interactions = new Map(item.interactions.map(request => [request.id, request]));
+        if (interactions.size > MAX_EXECUTION_INTERACTIONS) {
           options.onObservationFailure('activity_capacity');
           return;
         }
-        execution.interactions = new Map(item.interactions.map(request => [request.id, request]));
+        record.parentID = item.parentID;
+        const knownExecution = record.execution !== undefined;
+        const execution = start(record);
+        execution.status = item.status;
+        execution.interactions = interactions;
         const partIds = new Set<string>();
         for (const message of item.messages) {
           const { id, role, time } = message;

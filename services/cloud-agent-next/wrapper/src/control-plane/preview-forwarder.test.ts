@@ -66,6 +66,30 @@ describe('preview forwarder listener probe', () => {
   );
 });
 
+it('treats a loopback connect that closes without an error as not listening', async () => {
+  const connect = spyOn(net, 'connect').mockImplementation(() => {
+    const socket = new net.Socket();
+    queueMicrotask(() => socket.emit('close', false));
+    return socket;
+  });
+  try {
+    const forwarder = createPreviewForwarder({
+      refusedPorts: () => [],
+      headTimeoutMs: 60_000,
+      socketTimeoutMs: 1_000,
+    });
+    expect(
+      await forwarder.fetch({
+        ...request(),
+        method: 'POST',
+        body: new ReadableStream<Uint8Array>(),
+      })
+    ).toEqual({ ok: false, reason: 'not_listening' });
+  } finally {
+    connect.mockRestore();
+  }
+});
+
 describe('preview forwarder connection refusal detection', () => {
   it.each(['ConnectionRefused', 'FailedToOpenSocket', 'ECONNREFUSED'])(
     'falls back to ::1 when 127.0.0.1 refuses with %s',

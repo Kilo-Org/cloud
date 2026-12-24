@@ -126,10 +126,13 @@ function accepts(host: LoopbackHost, port: number, signal: AbortSignal): Promise
       finish();
       reject(new PreviewDeadlineError());
     };
-    socket.on('error', () => {
+    // A connect can end with a close and no error; the first event settles the probe.
+    const onFailure = (): void => {
       finish();
       resolve(false);
-    });
+    };
+    socket.on('error', onFailure);
+    socket.once('close', onFailure);
     socket.once('connect', () => {
       finish();
       resolve(true);

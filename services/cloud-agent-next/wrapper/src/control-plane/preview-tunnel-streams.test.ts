@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'bun:test';
 import {
   PREVIEW_TUNNEL_WS_ID_BASE,
+  encodePreviewTunnelFrame,
   type PreviewTunnelFrame,
 } from '../../../src/shared/preview-tunnel-protocol.js';
 import {
+  HttpWrapperStream,
   PREVIEW_SOCKET_MAX_BUFFERED_BYTES,
   PREVIEW_TUNNEL_MAX_BUFFERED_BYTES,
+  PREVIEW_TUNNEL_MAX_HTTP_BUFFERED_BYTES,
   WebSocketWrapperStream,
 } from './preview-tunnel-streams.js';
 
@@ -56,6 +59,50 @@ async function openStream() {
   return { socket, sent, finished, tunnel, stream };
 }
 
+describe('preview HTTP stream on a tunnel that does not drain', () => {
+  async function respond(buffered: { beforeHead: number; afterHead: number }) {
+    const sent: PreviewTunnelFrame[] = [];
+    const finished: number[] = [];
+    let bufferedBytes = buffered.beforeHead;
+    const stream = new HttpWrapperStream(
+      1,
+      { port: 3000, method: 'GET', path: '/', headers: [] },
+      {
+        send: frame => {
+          sent.push(frame);
+          if (frame.type === 'head') bufferedBytes = buffered.afterHead;
+          return true;
+        },
+        bufferedBytes: () => bufferedBytes,
+        finish: id => finished.push(id),
+      },
+      {
+        fetch: async () => ({ ok: true, value: new Response('body') }),
+        openSocket: async () => ({ ok: false, reason: 'invalid' }),
+      }
+    );
+    await stream.start();
+    return { sent, finished };
+  }
+
+  it('relays a response while the tunnel has room', async () => {
+    const { sent, finished } = await respond({ beforeHead: 0, afterHead: 0 });
+    expect(sent.map(frame => frame.type)).toEqual(['head', 'data', 'end']);
+    expect(finished).toEqual([1]);
+  });
+
+  it('resets instead of sending a head or a body frame over the HTTP bound', async () => {
+    const full = PREVIEW_TUNNEL_MAX_HTTP_BUFFERED_BYTES;
+    const head = await respond({ beforeHead: full, afterHead: full });
+    expect(head.sent).toEqual([{ type: 'reset', stream: 1, code: 'busy' }]);
+    expect(head.finished).toEqual([1]);
+
+    const body = await respond({ beforeHead: 0, afterHead: full });
+    expect(body.sent).toMatchObject([{ type: 'head' }, { type: 'reset', code: 'bad_response' }]);
+    expect(body.finished).toEqual([1]);
+  });
+});
+
 describe('preview WebSocket stream', () => {
   it('ends only its own stream when the dev server socket refuses a message', async () => {
     const { socket, sent, finished, stream } = await openStream();
@@ -97,12 +144,14 @@ describe('preview WebSocket stream', () => {
 
   it('closes the stream when the tunnel does not drain', async () => {
     const { socket, sent, finished, tunnel } = await openStream();
-    tunnel.bufferedBytes = PREVIEW_TUNNEL_MAX_BUFFERED_BYTES;
+    const frame: PreviewTunnelFrame = { type: 'ws_text', stream: STREAM, text: 'ok' };
+    tunnel.bufferedBytes =
+      PREVIEW_TUNNEL_MAX_BUFFERED_BYTES - encodePreviewTunnelFrame(frame).byteLength;
     socket.dispatchEvent(new MessageEvent('message', { data: 'ok' }));
-    expect(sent).toEqual([{ type: 'ws_text', stream: STREAM, text: 'ok' }]);
+    expect(sent).toEqual([frame]);
 
-    tunnel.bufferedBytes += 1;
-    socket.dispatchEvent(new MessageEvent('message', { data: 'flood' }));
+    // One byte more than the room that is left.
+    socket.dispatchEvent(new MessageEvent('message', { data: 'ok!' }));
     expect(sent.slice(1)).toMatchObject([{ type: 'ws_close', stream: STREAM, code: 1013 }]);
     expect(socket.closeCode).toBe(1013);
     expect(finished).toEqual([STREAM]);

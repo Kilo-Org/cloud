@@ -1,4 +1,6 @@
 import {
+  PREVIEW_TUNNEL_FRAME_HEADER_BYTES,
+  PREVIEW_TUNNEL_JSON_MAX_BYTES,
   PREVIEW_TUNNEL_MAX_HTTP_STREAMS,
   PREVIEW_TUNNEL_WINDOW_BYTES,
   PREVIEW_TUNNEL_WS_MESSAGE_MAX_BYTES,
@@ -26,11 +28,23 @@ import type { PreviewForwarder, PreviewForwardFailure } from './preview-forwarde
 /** Messages one dev server socket can leave unread before its stream closes. */
 export const PREVIEW_SOCKET_MAX_BUFFERED_BYTES = 4 * PREVIEW_TUNNEL_WS_MESSAGE_MAX_BYTES;
 /**
- * Unsent tunnel bytes at which a WebSocket stream closes. Every HTTP stream can
- * fill its credit window first, so HTTP traffic alone never reaches the bound.
+ * Unsent tunnel bytes an HTTP head or body frame can reach: one full head and
+ * one full credit window for each stream. Frames of streams that already ended
+ * count too, so a stream that would go over the bound resets.
+ */
+export const PREVIEW_TUNNEL_MAX_HTTP_BUFFERED_BYTES =
+  PREVIEW_TUNNEL_MAX_HTTP_STREAMS * (PREVIEW_TUNNEL_JSON_MAX_BYTES + PREVIEW_TUNNEL_WINDOW_BYTES);
+/**
+ * Unsent tunnel bytes a WebSocket message can reach. HTTP stops below it, so
+ * HTTP traffic alone always leaves room for WebSocket messages.
  */
 export const PREVIEW_TUNNEL_MAX_BUFFERED_BYTES =
-  PREVIEW_TUNNEL_MAX_HTTP_STREAMS * PREVIEW_TUNNEL_WINDOW_BYTES + PREVIEW_SOCKET_MAX_BUFFERED_BYTES;
+  PREVIEW_TUNNEL_MAX_HTTP_BUFFERED_BYTES + PREVIEW_SOCKET_MAX_BUFFERED_BYTES;
+
+/** Whether a frame with this payload keeps the unsent tunnel bytes within `maxBytes`. */
+function fitsTunnel(port: TunnelStreamPort, payloadBytes: number, maxBytes: number): boolean {
+  return port.bufferedBytes() + PREVIEW_TUNNEL_FRAME_HEADER_BYTES + payloadBytes <= maxBytes;
+}
 
 /** What a stream needs from its tunnel. `send` is false when the tunnel is gone. */
 export type TunnelStreamPort = {
@@ -135,6 +149,12 @@ export class HttpWrapperStream implements WrapperTunnelStream {
       void response.body?.cancel().catch(() => undefined);
       return this.reset('bad_response');
     }
+    if (
+      !fitsTunnel(this.port, PREVIEW_TUNNEL_JSON_MAX_BYTES, PREVIEW_TUNNEL_MAX_HTTP_BUFFERED_BYTES)
+    ) {
+      void response.body?.cancel().catch(() => undefined);
+      return this.reset('busy');
+    }
     const head = { status: response.status, headers: headerList(response.headers) };
     try {
       if (!this.port.send({ type: 'head', stream: this.id, head })) return this.finish();
@@ -146,6 +166,9 @@ export class HttpWrapperStream implements WrapperTunnelStream {
     if (body !== null) {
       try {
         await pumpBody(body, this.gate, bytes => {
+          if (!fitsTunnel(this.port, bytes.byteLength, PREVIEW_TUNNEL_MAX_HTTP_BUFFERED_BYTES)) {
+            throw new Error('Preview tunnel is too slow');
+          }
           if (!this.port.send({ type: 'data', stream: this.id, bytes })) {
             throw new Error('Preview tunnel closed');
           }
@@ -274,7 +297,8 @@ export class WebSocketWrapperStream implements WrapperTunnelStream {
 
   private relayUp(data: string | ArrayBuffer): void {
     if (this.done) return;
-    if (this.port.bufferedBytes() > PREVIEW_TUNNEL_MAX_BUFFERED_BYTES) {
+    const bytes = typeof data === 'string' ? Buffer.byteLength(data) : data.byteLength;
+    if (!fitsTunnel(this.port, bytes, PREVIEW_TUNNEL_MAX_BUFFERED_BYTES)) {
       this.closeBoth(1013, 'Preview client is too slow');
       return;
     }

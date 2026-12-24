@@ -1856,22 +1856,15 @@ export function createTurnManager(deps: TurnManagerDeps) {
   }
 
   /**
-   * The route that owns a newly announced child session. `session.created` is the
-   * one event a route may adopt: the child is not tracked yet, and the runtime
-   * that emitted it is authoritative, because its reported parent may name
-   * another route in the same worktree. Every other event is attributed only
-   * through a session that is already tracked. `createdParentId` is the parent
-   * the announcement reports; a child of an unknown parent is not adopted.
+   * The route that owns a child announced by a runtime that does not serve the
+   * reported parent. `session.created` is the one event a route may adopt: the
+   * child is not tracked yet, and the runtime that emitted it is authoritative,
+   * because its reported parent may name another route in the same worktree.
+   * Every other event is attributed only through a session that is already tracked.
    */
-  function emittingRoute(key: string | undefined, createdParentId: string): TurnRoute | undefined {
+  function emittingRoute(key: string | undefined): TurnRoute | undefined {
     if (key === undefined) return undefined;
-    const direct = routes.get(key);
-    if (direct !== undefined) return direct;
-    const knownRoot = resolveRootKiloSession(createdParentId);
-    const knownSessionId = knownRoot === undefined ? undefined : turnByKiloSession.get(knownRoot);
-    const knownRoute = knownSessionId === undefined ? undefined : routes.get(knownSessionId);
-    if (knownRoute?.runtimeKey === key) return knownRoute;
-    return sessionlessOwner(key);
+    return routes.get(key) ?? sessionlessOwner(key);
   }
 
   function onKiloError(turn: Turn, properties: Record<string, unknown>): void {
@@ -2148,9 +2141,11 @@ export function createTurnManager(deps: TurnManagerDeps) {
       );
       return;
     }
-    const owner =
-      emittingRoute(event.runtimeKey, child.parentId)?.kiloSessionId ??
-      (servesRuntime(parentRoot, event.runtimeKey) ? parentRoot : undefined);
+    // The parent owns the child while its route or live turn uses this runtime,
+    // even when a sibling has the only turn whose route still names the key.
+    const owner = servesRuntime(parentRoot, event.runtimeKey)
+      ? parentRoot
+      : emittingRoute(event.runtimeKey)?.kiloSessionId;
     const tracked = resolveRootKiloSession(child.childId);
     // A session keeps its first owner. Moving it would send its events and
     // permission requests to another Cloud session.

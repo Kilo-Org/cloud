@@ -106,8 +106,12 @@ jest.mock('@/components/ui/confirm', () => ({
   useConfirm: () => jest.fn(),
 }));
 
+const mockUseOrganizationWithMembers = jest.fn((..._args: unknown[]) => {
+  throw new Error('useOrganizationWithMembers must not be called');
+});
+
 jest.mock('@/app/api/organizations/hooks', () => ({
-  useOrganizationWithMembers: () => ({ data: { name: 'Acme', plan: 'teams' } }),
+  useOrganizationWithMembers: (...args: unknown[]) => mockUseOrganizationWithMembers(...args),
 }));
 
 const subscriptionData = {
@@ -146,8 +150,10 @@ describe('SeatsDetail', () => {
     });
   });
 
-  function render() {
-    return renderToStaticMarkup(React.createElement(SeatsDetail, { organizationId: 'org-1' }));
+  function render(props: Partial<React.ComponentProps<typeof SeatsDetail>> = {}) {
+    return renderToStaticMarkup(
+      React.createElement(SeatsDetail, { organizationId: 'org-1', ...props })
+    );
   }
 
   test('queries billing history unbatched while subscription details stay batched', () => {
@@ -168,6 +174,22 @@ describe('SeatsDetail', () => {
 
     expect(html).toContain('Subscription details');
     expect(html).not.toContain('Loading subscription...');
+  });
+
+  test('renders organization name and plan from props without loading organization members', () => {
+    const html = render({ organizationName: 'Acme', organizationPlan: 'enterprise' });
+
+    expect(html).toContain('<div class="font-medium break-all">Acme</div>');
+    expect(html).toContain('<div class="font-medium break-all">Enterprise</div>');
+    expect(mockUseOrganizationWithMembers).not.toHaveBeenCalled();
+  });
+
+  test('defaults organization name and plan when props are omitted', () => {
+    const html = render();
+
+    expect(html).toContain('<div class="font-medium break-all">Organization</div>');
+    expect(html).toContain('<div class="font-medium break-all">Teams</div>');
+    expect(mockUseOrganizationWithMembers).not.toHaveBeenCalled();
   });
 
   test('loads additional billing history pages unbatched', async () => {

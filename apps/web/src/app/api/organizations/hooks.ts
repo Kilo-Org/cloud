@@ -244,10 +244,18 @@ export function useSetChildMemberships() {
 
 export function useUpdateOrganizationName() {
   const trpc = useTRPC();
-  const onSuccess = useInvalidateOrganizationAndMembers();
+  const invalidateOrganizationAndMembers = useInvalidateOrganizationAndMembers();
+  const queryClient = useQueryClient();
   return useMutation(
     trpc.organizations.update.mutationOptions({
-      onSuccess,
+      onSuccess: (result, variables) => {
+        invalidateOrganizationAndMembers(result, variables);
+        void queryClient.invalidateQueries({
+          queryKey: trpc.githubApps.listOrganizationInstallations.queryKey({
+            organizationId: variables.organizationId,
+          }),
+        });
+      },
     })
   );
 }
@@ -413,9 +421,13 @@ export function useUpdateKiloEncrypt() {
 export function useUpdateGitHubEgressEnabled() {
   const trpc = useTRPC();
   const invalidate = useInvalidateAllOrganizationData();
+  const queryClient = useQueryClient();
   return useMutation(
     trpc.organizations.admin.updateGitHubEgressEnabled.mutationOptions({
-      onSuccess: () => {
+      onSuccess: (_, { organizationId }) => {
+        void queryClient.invalidateQueries({
+          queryKey: trpc.githubApps.listOrganizationInstallations.queryKey({ organizationId }),
+        });
         void invalidate();
       },
     })

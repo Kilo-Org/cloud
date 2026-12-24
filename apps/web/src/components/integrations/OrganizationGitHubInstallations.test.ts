@@ -4,8 +4,12 @@ import { OrganizationGitHubInstallations } from './OrganizationGitHubInstallatio
 
 let mockRole: 'workflow' | 'agent_only' | null | undefined = 'workflow';
 let mockStatus = 'connected';
+let mockGithubAppType: 'standard' | 'lite' = 'standard';
 let mockEgressEnabled: boolean | undefined;
 let mockSearchParams = new URLSearchParams();
+const mockUseOrganizationWithMembers = jest.fn((..._args: unknown[]) => {
+  throw new Error('useOrganizationWithMembers must not be called');
+});
 const previousReact = Reflect.get(globalThis, 'React');
 beforeAll(() => Object.assign(globalThis, { React }));
 afterAll(() => {
@@ -15,14 +19,24 @@ afterAll(() => {
 
 jest.mock('next/navigation', () => ({ useSearchParams: () => mockSearchParams }));
 jest.mock('@/app/api/organizations/hooks', () => ({
-  useOrganizationWithMembers: () => ({
-    data: { name: 'Test org', settings: { github_egress_enabled: mockEgressEnabled } },
-  }),
+  useOrganizationWithMembers: (...args: unknown[]) => mockUseOrganizationWithMembers(...args),
 }));
 jest.mock('@/lib/hooks/use-openrouter-models', () => ({
   useModelSelectorList: () => ({ data: { data: [] }, isLoading: false }),
 }));
 jest.mock('@/components/ui/confirm', () => ({ useConfirm: () => jest.fn() }));
+jest.mock('@/components/ui/dropdown-menu', () => {
+  const R = jest.requireActual<typeof React>('react');
+  const PassThrough = ({ children }: { children?: React.ReactNode }) =>
+    R.createElement('div', null, children);
+  return {
+    DropdownMenu: PassThrough,
+    DropdownMenuContent: PassThrough,
+    DropdownMenuItem: PassThrough,
+    DropdownMenuSeparator: PassThrough,
+    DropdownMenuTrigger: PassThrough,
+  };
+});
 jest.mock('@/components/shared/ModelCombobox', () => ({
   ModelCombobox: ({ helperText, disabled }: { helperText: string; disabled: boolean }) =>
     React.createElement(
@@ -58,12 +72,18 @@ jest.mock('@tanstack/react-query', () => ({
     data:
       fixture === 'listOrganizationInstallations'
         ? {
+            organization: {
+              name: 'Test org',
+              githubAppType: mockGithubAppType,
+              githubEgressEnabled: mockEgressEnabled,
+            },
             connectionManagementEnabled: true,
             canManageConnections: true,
             canInstallAdditional: false,
             installations: [
               {
                 id: 'installation-1',
+                installationId: 'installation-1',
                 accountLogin: 'acme',
                 status: mockStatus,
                 connectionRole: mockRole,
@@ -84,6 +104,8 @@ jest.mock('@tanstack/react-query', () => ({
 
 beforeEach(() => {
   mockSearchParams = new URLSearchParams();
+  mockGithubAppType = 'standard';
+  mockEgressEnabled = undefined;
 });
 
 test.each([true, false, undefined])(
@@ -95,8 +117,28 @@ test.each([true, false, undefined])(
     );
     const addresses = html.match(/<li[^>]*>\d+\.\d+\.\d+\.\d+<\/li>/g) ?? [];
     expect(addresses).toHaveLength(enabled ? 2 : 0);
+    expect(mockUseOrganizationWithMembers).not.toHaveBeenCalled();
   }
 );
+
+test('uses the lite GitHub App name from the installations response', () => {
+  const previousLiteAppName = process.env.NEXT_PUBLIC_GITHUB_LITE_APP_NAME;
+  process.env.NEXT_PUBLIC_GITHUB_LITE_APP_NAME = 'FixtureLiteApp';
+  try {
+    mockGithubAppType = 'lite';
+    const html = renderToStaticMarkup(
+      React.createElement(OrganizationGitHubInstallations, { organizationId: 'org-1' })
+    );
+    expect(html).toContain('https://github.com/apps/FixtureLiteApp/installations/installation-1');
+    expect(mockUseOrganizationWithMembers).not.toHaveBeenCalled();
+  } finally {
+    if (previousLiteAppName === undefined) {
+      delete process.env.NEXT_PUBLIC_GITHUB_LITE_APP_NAME;
+    } else {
+      process.env.NEXT_PUBLIC_GITHUB_LITE_APP_NAME = previousLiteAppName;
+    }
+  }
+});
 
 test('workflow model help remains scoped to GitHub bot usage', () => {
   mockRole = 'workflow';

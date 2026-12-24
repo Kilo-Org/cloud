@@ -1267,6 +1267,7 @@ describe('queued outbox dispatch locking and batching', () => {
     expect(executed[1]?.sql).toContain(
       'WHEN v.set_response_status_code THEN v.response_status_code ELSE report.response_status_code'
     );
+    expect(executed[1]?.sql).toContain('updated_at = now()');
     expect(mockFindFirst).not.toHaveBeenCalled();
     expect(sendImpactConversionPayload).toHaveBeenCalledTimes(4);
     expect(mockUpdateSet).not.toHaveBeenCalled();

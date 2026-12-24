@@ -1414,7 +1414,8 @@ async function persistImpactConversionReportCompletions(
         response_status_code = CASE
           WHEN v.set_response_status_code THEN v.response_status_code ELSE report.response_status_code
         END,
-        response_payload = v.response_payload
+        response_payload = v.response_payload,
+        updated_at = now()
     FROM (
       VALUES ${sql.join(values, sql`, `)}
     ) AS v(

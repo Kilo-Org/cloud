@@ -2,7 +2,9 @@ import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { webhookBodySchema } from '@kilocode/worker-utils/webhook-body-validation';
 import {
   existingChatWorkspaceSettingsError,
+  hashWebhookSecret,
   hasExistingChatWorkspaceSettings,
+  normalizeAuthHeader,
   skipIfRunningUnsupported,
   supportsSkipIfRunning,
   triggerChatIdRequired,
@@ -376,11 +378,58 @@ async function cleanupOrphanDbRecord(dbTriggerId: string, triggerId: string): Pr
     .where(eq(cloud_agent_webhook_triggers.id, dbTriggerId));
 }
 
+type DbTriggerRow = typeof cloud_agent_webhook_triggers.$inferSelect;
+
 /**
- * The PostgreSQL row is an ownership/listing index. Its configuration columns are
- * projections written only from an authoritative worker trigger config response.
+ * Build the worker-compatible trigger config from a canonical PostgreSQL row.
+ * Legacy rows (prompt_template IS NULL) return null and keep reading from TriggerDO.
  */
-function triggerRegistryProjection(config: TriggerConfigResponse) {
+export function webhookTriggerConfigFromRow(row: DbTriggerRow): TriggerConfigResponse | null {
+  if (row.prompt_template == null) return null;
+  const webhookAuthConfigured =
+    row.webhook_auth_header != null && row.webhook_auth_secret_hash != null;
+  return {
+    triggerId: row.trigger_id,
+    namespace: row.organization_id ? `org/${row.organization_id}` : `user/${row.user_id}`,
+    userId: row.user_id,
+    orgId: row.organization_id,
+    executionUserId: row.execution_user_id,
+    createdAt: row.created_at,
+    isActive: row.is_active,
+    targetType: webhookTriggerTargetSchema.parse(row.target_type),
+    cloudAgentSessionId: row.cloud_agent_session_id,
+    kiloclawInstanceId: row.kiloclaw_instance_id,
+    githubRepo: row.github_repo,
+    mode: row.mode,
+    model: row.model,
+    variant: row.variant ?? undefined,
+    sandboxAllocation:
+      row.sandbox_allocation == null
+        ? undefined
+        : sandboxAllocationSchema.parse(row.sandbox_allocation),
+    environmentId: row.environment_id,
+    promptTemplate: row.prompt_template,
+    profileId: row.profile_id,
+    bodySchema: row.body_schema ?? null,
+    autoCommit: row.auto_commit ?? undefined,
+    condenseOnComplete: row.condense_on_complete ?? undefined,
+    skipIfRunning: row.skip_if_running ?? undefined,
+    webhookAuthHeader: webhookAuthConfigured ? (row.webhook_auth_header ?? undefined) : undefined,
+    webhookAuthConfigured,
+    activationMode: row.activation_mode === 'scheduled' ? 'scheduled' : 'webhook',
+    cronExpression: row.cron_expression,
+    cronTimezone: row.cron_timezone ?? 'UTC',
+  };
+}
+
+/**
+ * The PostgreSQL row is canonical for configuration. These fields are projected
+ * from an authoritative trigger config response (worker response or canonical row).
+ */
+function triggerRegistryProjection(
+  config: TriggerConfigResponse,
+  webhookAuthSecretHash: string | null
+) {
   return {
     target_type: config.targetType,
     cloud_agent_session_id: config.cloudAgentSessionId ?? null,
@@ -391,17 +440,31 @@ function triggerRegistryProjection(config: TriggerConfigResponse) {
     github_repo: config.githubRepo,
     is_active: config.isActive,
     profile_id: config.profileId ?? null,
+    execution_user_id: config.executionUserId ?? null,
+    mode: config.mode,
+    model: config.model,
+    variant: config.variant ?? null,
+    sandbox_allocation: config.sandboxAllocation ?? null,
+    environment_id: config.environmentId ?? null,
+    prompt_template: config.promptTemplate,
+    body_schema: config.bodySchema ?? null,
+    auto_commit: config.autoCommit ?? null,
+    condense_on_complete: config.condenseOnComplete ?? null,
+    skip_if_running: config.skipIfRunning ?? null,
+    webhook_auth_header: config.webhookAuthConfigured ? (config.webhookAuthHeader ?? null) : null,
+    webhook_auth_secret_hash: config.webhookAuthConfigured ? webhookAuthSecretHash : null,
   };
 }
 
 async function projectTriggerRegistry(
   dbTriggerId: string,
-  config: TriggerConfigResponse
+  config: TriggerConfigResponse,
+  webhookAuthSecretHash: string | null
 ): Promise<void> {
   await db
     .update(cloud_agent_webhook_triggers)
     .set({
-      ...triggerRegistryProjection(config),
+      ...triggerRegistryProjection(config, webhookAuthSecretHash),
       updated_at: new Date().toISOString(),
     })
     .where(eq(cloud_agent_webhook_triggers.id, dbTriggerId));
@@ -411,8 +474,10 @@ async function readLiveTriggerConfig(
   userId: string | undefined,
   organizationId: string | undefined,
   triggerId: string,
-  dbTriggerId: string
+  dbTrigger: DbTriggerRow
 ): Promise<TriggerConfigResponse> {
+  const canonical = webhookTriggerConfigFromRow(dbTrigger);
+  if (canonical) return canonical;
   const result = await getWorkerTrigger(userId, organizationId, triggerId);
   if (result.found === 'error') {
     throw new TRPCError({
@@ -421,10 +486,24 @@ async function readLiveTriggerConfig(
     });
   }
   if (!result.found) {
-    await cleanupOrphanDbRecord(dbTriggerId, triggerId);
+    await cleanupOrphanDbRecord(dbTrigger.id, triggerId);
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Trigger not found' });
   }
   return result.config;
+}
+
+/** Compute the canonical secret hash for an update from input plus the existing row. */
+async function resolveUpdatedWebhookSecretHash(
+  dbTrigger: DbTriggerRow,
+  input: { webhookAuth?: { header?: string | null; secret?: string | null } },
+  config: TriggerConfigResponse
+): Promise<string | null> {
+  if (!config.webhookAuthConfigured) return null;
+  if (input.webhookAuth?.secret === null || input.webhookAuth?.header === null) return null;
+  if (typeof input.webhookAuth?.secret === 'string') {
+    return await hashWebhookSecret(input.webhookAuth.secret.trim());
+  }
+  return dbTrigger.webhook_auth_secret_hash ?? null;
 }
 
 async function readProjectedTriggerConfig(
@@ -599,9 +678,12 @@ async function readOrganizationExecutionUserIds(
 async function getOrganizationTriggerExecutionUserId(
   organizationId: string,
   triggerId: string,
-  dbTriggerId: string,
+  dbTrigger: DbTriggerRow,
   options?: { cleanupOnMissing?: boolean }
 ): Promise<string | null> {
+  if (dbTrigger.prompt_template != null) {
+    return dbTrigger.execution_user_id ?? null;
+  }
   const result = await getWorkerTrigger(undefined, organizationId, triggerId);
   if (result.found === 'error') {
     throw new TRPCError({
@@ -611,7 +693,7 @@ async function getOrganizationTriggerExecutionUserId(
   }
   if (!result.found) {
     if (options?.cleanupOnMissing !== false) {
-      await cleanupOrphanDbRecord(dbTriggerId, triggerId);
+      await cleanupOrphanDbRecord(dbTrigger.id, triggerId);
     }
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Trigger not found' });
   }
@@ -981,6 +1063,8 @@ export const webhookTriggersRouter = createTRPCRouter({
           activationMode: cloud_agent_webhook_triggers.activation_mode,
           cronExpression: cloud_agent_webhook_triggers.cron_expression,
           cronTimezone: cloud_agent_webhook_triggers.cron_timezone,
+          promptTemplate: cloud_agent_webhook_triggers.prompt_template,
+          executionUserId: cloud_agent_webhook_triggers.execution_user_id,
           createdAt: cloud_agent_webhook_triggers.created_at,
           updatedAt: cloud_agent_webhook_triggers.updated_at,
         })
@@ -1019,15 +1103,26 @@ export const webhookTriggersRouter = createTRPCRouter({
         return rows.map(row => projectRow(row, null, null));
       }
 
-      // KiloClaw Chat triggers cannot carry a creator execution identity, so
-      // only the remaining rows need a worker lookup.
-      const lookupTriggerIds = rows
-        .filter(row => row.targetType !== 'kiloclaw_chat')
-        .map(row => row.triggerId);
-      const executionUserIds = await readOrganizationExecutionUserIds(
-        organizationId,
-        lookupTriggerIds
-      );
+      // Canonical rows expose execution_user_id directly; only legacy rows and
+      // KiloClaw Chat rows (which cannot carry an identity) skip the worker.
+      const executionUserIds = new Map<string, string | null>();
+      const lookupTriggerIds: string[] = [];
+      for (const row of rows) {
+        if (row.promptTemplate != null) {
+          executionUserIds.set(row.triggerId, row.executionUserId ?? null);
+        } else if (row.targetType !== 'kiloclaw_chat') {
+          lookupTriggerIds.push(row.triggerId);
+        }
+      }
+      if (lookupTriggerIds.length > 0) {
+        const legacyExecutionUserIds = await readOrganizationExecutionUserIds(
+          organizationId,
+          lookupTriggerIds
+        );
+        for (const [triggerId, executionUserId] of legacyExecutionUserIds) {
+          executionUserIds.set(triggerId, executionUserId);
+        }
+      }
 
       return rows.map(row => {
         const executionUserId =
@@ -1069,11 +1164,18 @@ export const webhookTriggersRouter = createTRPCRouter({
         actorRole !== undefined &&
         TRIGGER_WRITE_ROLES.includes(actorRole);
 
-      const workerRequest = getWorkerTrigger(
-        input.organizationId ? undefined : userId,
-        input.organizationId,
-        input.triggerId
-      );
+      const canonicalConfig = webhookTriggerConfigFromRow(dbTrigger);
+      // Canonical webhook triggers need no TriggerDO round-trip. Scheduled
+      // triggers still merge the DO-owned runtime schedule timestamps.
+      const needsWorkerRuntime = canonicalConfig?.activationMode === 'scheduled';
+      const workerRequest =
+        canonicalConfig && !needsWorkerRuntime
+          ? Promise.resolve(null)
+          : getWorkerTrigger(
+              input.organizationId ? undefined : userId,
+              input.organizationId,
+              input.triggerId
+            );
       const capabilitiesRequest =
         readsCapabilities && input.organizationId
           ? resolveTriggerSandboxCapabilities(
@@ -1097,25 +1199,44 @@ export const webhookTriggersRouter = createTRPCRouter({
         capabilitiesRequest,
       ]);
 
-      if (workerResult.found === false) {
-        // Worker confirmed 404 - keep DB record for investigation
-        throw new TRPCError({
-          code: 'NOT_FOUND',
-          message: 'Trigger not found',
-        });
-      }
+      let activeConfig: TriggerConfigResponse;
+      if (canonicalConfig) {
+        activeConfig = canonicalConfig;
+        if (needsWorkerRuntime && workerResult?.found === true) {
+          activeConfig = {
+            ...canonicalConfig,
+            lastScheduledAt: workerResult.config.lastScheduledAt,
+            nextScheduledAt: workerResult.config.nextScheduledAt,
+          };
+        } else if (needsWorkerRuntime && workerResult?.found === 'error') {
+          console.error('Worker returned error for schedule runtime fields', {
+            triggerId: input.triggerId,
+            error: workerResult.error,
+            status: workerResult.status,
+          });
+        }
+      } else {
+        if (!workerResult || workerResult.found === false) {
+          // Worker confirmed 404 - keep DB record for investigation
+          throw new TRPCError({
+            code: 'NOT_FOUND',
+            message: 'Trigger not found',
+          });
+        }
 
-      if (workerResult.found === 'error') {
-        // Transient error - don't delete DB record, just fail the request
-        console.error('Worker returned error for get', {
-          triggerId: input.triggerId,
-          error: workerResult.error,
-          status: workerResult.status,
-        });
-        throw new TRPCError({
-          code: 'INTERNAL_SERVER_ERROR',
-          message: 'Failed to fetch trigger configuration',
-        });
+        if (workerResult.found === 'error') {
+          // Transient error - don't delete DB record, just fail the request
+          console.error('Worker returned error for get', {
+            triggerId: input.triggerId,
+            error: workerResult.error,
+            status: workerResult.status,
+          });
+          throw new TRPCError({
+            code: 'INTERNAL_SERVER_ERROR',
+            message: 'Failed to fetch trigger configuration',
+          });
+        }
+        activeConfig = workerResult.config;
       }
 
       const inboundUrl = buildInboundUrl(
@@ -1124,7 +1245,7 @@ export const webhookTriggersRouter = createTRPCRouter({
         input.triggerId
       );
 
-      const executionUserId = workerResult.config.executionUserId ?? null;
+      const executionUserId = activeConfig.executionUserId ?? null;
       // A trigger of the viewer's own is always theirs to change.
       const { canEdit, canEditReason } = input.organizationId
         ? triggerEditability(actorRole, executionUserId, userId)
@@ -1135,7 +1256,7 @@ export const webhookTriggersRouter = createTRPCRouter({
           TRIGGER_WRITE_ROLES.includes(actorRole) &&
           (!executionUserId || executionUserId === userId);
 
-      const result: typeof workerResult.config & {
+      const result: TriggerConfigResponse & {
         inboundUrl: string;
         canEdit: boolean;
         canEditReason: WebhookTriggerEditRestriction | null;
@@ -1144,7 +1265,7 @@ export const webhookTriggersRouter = createTRPCRouter({
         sandboxSelection?: SandboxSelectionCapabilities;
         capabilitiesError?: boolean;
       } = {
-        ...workerResult.config,
+        ...activeConfig,
         inboundUrl,
         canEdit,
         canEditReason,
@@ -1279,7 +1400,15 @@ export const webhookTriggersRouter = createTRPCRouter({
       // Without a worker the insert below could only be rolled back, so nothing is written.
       if (!isWebhookAgentConfigured()) throw webhookTriggersUnavailable();
 
-      // Insert into PostgreSQL first - unique constraint is source of truth
+      const canonicalWebhookAuth = input.webhookAuth
+        ? {
+            header: normalizeAuthHeader(input.webhookAuth.header),
+            secretHash: await hashWebhookSecret(input.webhookAuth.secret.trim()),
+          }
+        : null;
+
+      // Insert into PostgreSQL first - unique constraint is source of truth.
+      // The full canonical configuration is persisted alongside the registry fields.
       let dbRecord: typeof cloud_agent_webhook_triggers.$inferSelect;
       try {
         const [inserted] = await db
@@ -1297,6 +1426,19 @@ export const webhookTriggersRouter = createTRPCRouter({
             profile_id: input.profileId ?? null,
             cron_expression: input.cronExpression ?? null,
             cron_timezone: input.cronTimezone ?? 'UTC',
+            execution_user_id: input.runAsCreator ? userId : null,
+            mode: input.mode ?? null,
+            model: input.model ?? null,
+            variant: input.variant ?? null,
+            sandbox_allocation: input.sandboxAllocation ?? null,
+            environment_id: input.environmentId ?? null,
+            prompt_template: input.promptTemplate,
+            body_schema: input.bodySchema ?? null,
+            auto_commit: input.autoCommit ?? null,
+            condense_on_complete: input.condenseOnComplete ?? null,
+            skip_if_running: input.skipIfRunning ?? null,
+            webhook_auth_header: canonicalWebhookAuth?.header ?? null,
+            webhook_auth_secret_hash: canonicalWebhookAuth?.secretHash ?? null,
           })
           .returning();
         dbRecord = inserted;
@@ -1386,7 +1528,11 @@ export const webhookTriggersRouter = createTRPCRouter({
         dbRecord.id,
         workerResult.config
       );
-      await projectTriggerRegistry(dbRecord.id, authoritativeConfig);
+      await projectTriggerRegistry(
+        dbRecord.id,
+        authoritativeConfig,
+        canonicalWebhookAuth?.secretHash ?? null
+      );
 
       const inboundUrl = buildInboundUrl(
         input.organizationId ? undefined : userId,
@@ -1429,7 +1575,7 @@ export const webhookTriggersRouter = createTRPCRouter({
         input.organizationId ? undefined : userId,
         input.organizationId,
         input.triggerId,
-        dbTrigger.id
+        dbTrigger
       );
       const liveTargetType = liveConfig.targetType;
       const liveActivationMode = liveConfig.activationMode;
@@ -1581,7 +1727,11 @@ export const webhookTriggersRouter = createTRPCRouter({
         dbTrigger.id,
         workerResult.config
       );
-      await projectTriggerRegistry(dbTrigger.id, updatedConfig);
+      await projectTriggerRegistry(
+        dbTrigger.id,
+        updatedConfig,
+        await resolveUpdatedWebhookSecretHash(dbTrigger, input, updatedConfig)
+      );
 
       if (input.organizationId && executionUserId && executionUserId !== userId) {
         await createAuditLog({
@@ -1624,7 +1774,7 @@ export const webhookTriggersRouter = createTRPCRouter({
         const executionUserId = await getOrganizationTriggerExecutionUserId(
           input.organizationId,
           input.triggerId,
-          dbTrigger.id
+          dbTrigger
         );
         assertCanRunAsExecutionUser(executionUserId, userId);
       }
@@ -1695,7 +1845,7 @@ export const webhookTriggersRouter = createTRPCRouter({
         const executionUserId = await getOrganizationTriggerExecutionUserId(
           input.organizationId,
           input.triggerId,
-          dbTrigger.id
+          dbTrigger
         );
         assertCanDeleteExecutionUserTrigger(executionUserId, userId, actorRole);
       }
@@ -1745,7 +1895,7 @@ export const webhookTriggersRouter = createTRPCRouter({
         executionUserId = await getOrganizationTriggerExecutionUserId(
           input.organizationId,
           input.triggerId,
-          dbTrigger.id,
+          dbTrigger,
           // A read-only query keeps the DB record for investigation on worker 404, like `get`.
           { cleanupOnMissing: false }
         );
@@ -1795,7 +1945,7 @@ export const webhookTriggersRouter = createTRPCRouter({
         const executionUserId = await getOrganizationTriggerExecutionUserId(
           input.organizationId,
           input.triggerId,
-          dbTrigger.id,
+          dbTrigger,
           { cleanupOnMissing: false }
         );
         assertCanViewExecutionUserLogs(executionUserId, userId);
@@ -1861,7 +2011,7 @@ export const webhookTriggersRouter = createTRPCRouter({
         const executionUserId = await getOrganizationTriggerExecutionUserId(
           input.organizationId,
           input.triggerId,
-          dbTrigger.id,
+          dbTrigger,
           { cleanupOnMissing: false }
         );
         assertCanViewExecutionUserLogs(executionUserId, userId);
@@ -1930,7 +2080,7 @@ export const webhookTriggersRouter = createTRPCRouter({
         const executionUserId = await getOrganizationTriggerExecutionUserId(
           input.organizationId,
           input.triggerId,
-          dbTrigger.id,
+          dbTrigger,
           { cleanupOnMissing: false }
         );
         assertCanViewExecutionUserLogs(executionUserId, ctx.user.id);

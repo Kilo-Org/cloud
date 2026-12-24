@@ -29,6 +29,9 @@ vi.mock('@kilocode/worker-utils/cloud-agent-session-access', async importOrigina
 // they are pure and side-effect-free.
 const mockFindActiveSandboxIdForInstance =
   vi.fn<(db: unknown, instanceId: string, userId: string) => Promise<string | null>>();
+const mockLookupWebhookTriggerConfig = vi.fn<
+  (db: unknown, namespace: string, triggerId: string) => Promise<unknown>
+>(async () => ({ status: 'legacy' }));
 const mockPostMessageAsUser =
   vi.fn<(params: PostMessageAsUserParams, auth?: string) => Promise<PostMessageAsUserResult>>();
 const { mockMintToken } = vi.hoisted(() => ({ mockMintToken: vi.fn() }));
@@ -41,6 +44,8 @@ vi.mock('./services/token-minting-service.js', async importOriginal => {
 vi.mock('./db/queries', () => ({
   findActiveSandboxIdForInstance: (db: unknown, instanceId: string, userId: string) =>
     mockFindActiveSandboxIdForInstance(db, instanceId, userId),
+  lookupWebhookTriggerConfig: (db: unknown, namespace: string, triggerId: string) =>
+    mockLookupWebhookTriggerConfig(db, namespace, triggerId),
   getWorkerDb: () => ({}),
 }));
 
@@ -131,7 +136,7 @@ describe('existing Cloud Agent chat delivery', () => {
     };
     const stub = {
       getRequest: async () => ({ ...request }),
-      getConfig: async () =>
+      getConfig: vi.fn(async () =>
         makeTriggerConfig({
           targetType: 'cloud_agent_chat',
           cloudAgentSessionId: chatId,
@@ -139,7 +144,10 @@ describe('existing Cloud Agent chat delivery', () => {
           model: 'kilo/fake-deterministic',
           variant: 'high',
           promptTemplate: '{{method}} {{body}} {{scheduledTime}}',
-        }),
+        })
+      ),
+      failUnclaimedRequest: vi.fn(async () => ({ failed: true })),
+      failRequest: vi.fn(async () => ({ success: true })),
       updateRequest: vi.fn(async (_id: string, patch: Record<string, unknown>) => {
         if (typeof patch.process_status === 'string') request.processStatus = patch.process_status;
         if (typeof patch.cloud_agent_session_id === 'string')
@@ -181,9 +189,47 @@ describe('existing Cloud Agent chat delivery', () => {
 
   beforeEach(() => {
     vi.mocked(checkWorkspaceChatTarget).mockReset().mockResolvedValue(null);
+    mockLookupWebhookTriggerConfig.mockReset().mockResolvedValue({ status: 'legacy' });
     mockMintToken
       .mockReset()
       .mockResolvedValue({ token: 'test-token', userId: 'user-1', isBot: false });
+  });
+
+  it('uses canonical PostgreSQL config without reading TriggerDO SQLite', async () => {
+    mockLookupWebhookTriggerConfig.mockResolvedValueOnce({
+      status: 'canonical',
+      config: makeTriggerConfig({
+        targetType: 'cloud_agent_chat',
+        cloudAgentSessionId: chatId,
+        mode: 'code',
+        model: 'kilo/fake-deterministic',
+        variant: 'high',
+        promptTemplate: '{{method}} {{body}} {{scheduledTime}}',
+      }),
+    });
+    const h = harness();
+    await h.deliver();
+    expect(mockLookupWebhookTriggerConfig).toHaveBeenCalledWith({}, 'user/user-1', 'trigger-1');
+    expect(h.stub.getConfig).not.toHaveBeenCalled();
+    expect(h.sendCalls).toHaveLength(1);
+    expect(h.ack).toHaveBeenCalledOnce();
+  });
+
+  it('rejects an orphaned TriggerDO trigger missing from PostgreSQL', async () => {
+    mockLookupWebhookTriggerConfig.mockResolvedValueOnce({ status: 'missing' });
+    const h = harness();
+    await h.deliver();
+    expect(h.stub.getConfig).not.toHaveBeenCalled();
+    expect(h.sendCalls).toHaveLength(0);
+    expect(h.stub.failUnclaimedRequest).toHaveBeenCalledWith(
+      'req-1',
+      expect.objectContaining({
+        process_status: 'failed',
+        error_message: 'Trigger configuration not found - trigger may have been deleted',
+      }),
+      null
+    );
+    expect(h.ack).toHaveBeenCalledOnce();
   });
 
   it.each([

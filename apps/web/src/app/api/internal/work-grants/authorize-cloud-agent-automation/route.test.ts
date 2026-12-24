@@ -298,6 +298,31 @@ it('admits a personal webhook trigger for an OAuth user ID containing a slash an
   });
 });
 
+it('admits a canonical PostgreSQL webhook trigger without a worker round-trip', async () => {
+  authorizeRuntimeAdmission();
+  const owner = await insertTestUser();
+  await db.insert(triggers).values({
+    trigger_id: 'canonical-trigger',
+    user_id: owner.id,
+    target_type: 'cloud_agent',
+    github_repo: 'acme/repo',
+    is_active: true,
+    prompt_template: 'Run task',
+    mode: 'code',
+    model: 'model',
+  });
+  const source = personalSource(owner.id, 'canonical-trigger');
+  mockGetWorkerTrigger.mockRejectedValue(new Error('worker should not be called'));
+  const response = await postAdmission({
+    source,
+    phase: 'prepare',
+    cloudAgentSessionId: await automationWorkspaceId(source),
+    repository: { platform: 'github', identity: 'acme/repo' },
+  });
+  expect(response.status).toBe(204);
+  expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
+});
+
 it('admits creator and org-bot webhook triggers with the organization/trigger unique index', async () => {
   authorizeRuntimeAdmission();
   const owner = await insertTestUser();

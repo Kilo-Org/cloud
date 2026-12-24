@@ -1,10 +1,18 @@
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import {
+  cloud_agent_webhook_triggers,
   kilocode_users,
   kiloclaw_instances,
   organizations,
   organization_memberships,
 } from '@kilocode/db/schema';
+import type { TriggerConfig } from '../dos/TriggerDO';
+import {
+  supportsSkipIfRunning,
+  triggerChatIdSchema,
+  webhookTriggerTargetSchema,
+} from '@kilocode/worker-utils/webhook-trigger-target';
+import { sandboxAllocationSchema } from '@kilocode/worker-utils/sandbox-allocation';
 import {
   BOT_EMAIL_DOMAIN,
   WEBHOOK_BOT_TYPE,
@@ -115,6 +123,91 @@ export type CreatorExecutionAuthorization = {
   user: UserForToken | null;
   isDirectMember: boolean;
 };
+
+export type WebhookTriggerDeliveryLookup =
+  | { status: 'missing' }
+  | { status: 'legacy' }
+  | { status: 'canonical'; config: TriggerConfig };
+
+/**
+ * Resolve a webhook delivery target against the canonical PostgreSQL registry.
+ *
+ * A missing row means the TriggerDO trigger is orphaned (deleted from
+ * PostgreSQL) and must not execute. A row with prompt_template IS NULL is a
+ * legacy trigger whose configuration still lives only in TriggerDO SQLite.
+ */
+export async function lookupWebhookTriggerConfig(
+  db: WorkerDb,
+  namespace: string,
+  triggerId: string
+): Promise<WebhookTriggerDeliveryLookup> {
+  const separator = namespace.indexOf('/');
+  if (separator < 0) return { status: 'missing' };
+  const scope = namespace.slice(0, separator);
+  const ownerId = namespace.slice(separator + 1);
+  if (!ownerId) return { status: 'missing' };
+
+  const ownerFilter =
+    scope === 'user'
+      ? and(
+          eq(cloud_agent_webhook_triggers.user_id, ownerId),
+          isNull(cloud_agent_webhook_triggers.organization_id)
+        )
+      : scope === 'org'
+        ? eq(cloud_agent_webhook_triggers.organization_id, ownerId)
+        : undefined;
+  if (!ownerFilter) return { status: 'missing' };
+
+  const rows = await db
+    .select()
+    .from(cloud_agent_webhook_triggers)
+    .where(and(eq(cloud_agent_webhook_triggers.trigger_id, triggerId), ownerFilter))
+    .limit(1);
+
+  const row = rows[0];
+  if (!row) return { status: 'missing' };
+  if (row.prompt_template == null) return { status: 'legacy' };
+
+  const targetType = webhookTriggerTargetSchema.parse(row.target_type);
+  return {
+    status: 'canonical',
+    config: {
+      triggerId: row.trigger_id,
+      namespace,
+      userId: row.user_id,
+      orgId: row.organization_id,
+      executionUserId: row.execution_user_id,
+      createdAt: row.created_at,
+      isActive: row.is_active,
+      targetType,
+      cloudAgentSessionId:
+        row.cloud_agent_session_id == null
+          ? null
+          : triggerChatIdSchema.parse(row.cloud_agent_session_id),
+      kiloclawInstanceId: row.kiloclaw_instance_id,
+      githubRepo: row.github_repo,
+      mode: row.mode,
+      model: row.model,
+      variant: row.variant ?? undefined,
+      sandboxAllocation:
+        row.sandbox_allocation == null
+          ? undefined
+          : sandboxAllocationSchema.parse(row.sandbox_allocation),
+      environmentId: row.environment_id,
+      promptTemplate: row.prompt_template,
+      profileId: row.profile_id,
+      bodySchema: row.body_schema ?? null,
+      autoCommit: row.auto_commit ?? undefined,
+      condenseOnComplete: row.condense_on_complete ?? undefined,
+      skipIfRunning: row.skip_if_running === true && supportsSkipIfRunning(targetType),
+      webhookAuthHeader: row.webhook_auth_header ?? undefined,
+      webhookAuthSecretHash: row.webhook_auth_secret_hash ?? undefined,
+      activationMode: row.activation_mode === 'scheduled' ? 'scheduled' : 'webhook',
+      cronExpression: row.cron_expression,
+      cronTimezone: row.cron_timezone ?? 'UTC',
+    },
+  };
+}
 
 /**
  * Resolve organization existence, the creator user's state, and direct organization membership

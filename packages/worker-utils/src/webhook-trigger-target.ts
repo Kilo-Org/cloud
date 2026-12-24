@@ -44,6 +44,22 @@ export function hasExistingChatWorkspaceSettings(
 export const existingChatWorkspaceSettingsError =
   'An existing chat uses its workspace settings. Do not specify a repository, profile, environment, sandbox, or KiloClaw instance.';
 
+/** Canonical webhook auth header normalization shared by web and worker writers. */
+export function normalizeAuthHeader(header: string): string {
+  return header.trim().toLowerCase();
+}
+
+/** Canonical SHA-256 hex digest for webhook auth secrets shared by web and worker writers. */
+export async function hashWebhookSecret(secret: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(secret));
+  const view = new Uint8Array(digest);
+  let hex = '';
+  for (const byte of view) {
+    hex += byte.toString(16).padStart(2, '0');
+  }
+  return hex;
+}
+
 export {
   MIN_CRON_INTERVAL_MS,
   validateCronExpression,

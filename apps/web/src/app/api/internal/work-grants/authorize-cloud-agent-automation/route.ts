@@ -110,6 +110,13 @@ export async function POST(request: Request): Promise<Response> {
     if (unbound && cloudAgentSessionId !== workspace) return outcome(403);
 
     let linkOrTrigger: Promise<boolean>;
+    let canonicalTriggerPromise: Promise<{
+      executionUserId: string | null;
+      isActive: boolean;
+      targetType: string;
+      cloudAgentSessionId: string | null;
+      githubRepo: string | null;
+    } | null> = Promise.resolve(null);
     let workerTrigger: {
       userId: string | undefined;
       organizationId: string | undefined;
@@ -149,11 +156,19 @@ export async function POST(request: Request): Promise<Response> {
       const continuesAnotherWorkspace = phase === 'continue' && cloudAgentSessionId !== workspace;
       if (continuesAnotherWorkspace && source.scope === 'cloud-agent-next:webhook.org-bot.execute')
         return outcome(403);
-      linkOrTrigger = (async () => {
-        // PostgreSQL owns uniqueness/listings only. Every behavioral attribute comes
-        // from the live Trigger DO configuration below.
+      const triggerLookup = (async () => {
+        // Canonical PostgreSQL rows supply behavior directly; legacy rows with
+        // prompt_template IS NULL still read the live Trigger DO config below.
         const [trigger] = await db
-          .select({ id: triggers.id })
+          .select({
+            id: triggers.id,
+            promptTemplate: triggers.prompt_template,
+            executionUserId: triggers.execution_user_id,
+            isActive: triggers.is_active,
+            targetType: triggers.target_type,
+            cloudAgentSessionId: triggers.cloud_agent_session_id,
+            githubRepo: triggers.github_repo,
+          })
           .from(triggers)
           .where(
             and(
@@ -164,8 +179,22 @@ export async function POST(request: Request): Promise<Response> {
             )
           )
           .limit(1);
-        return trigger !== undefined;
+        return {
+          exists: trigger !== undefined,
+          canonical:
+            trigger && trigger.promptTemplate != null
+              ? {
+                  executionUserId: trigger.executionUserId,
+                  isActive: trigger.isActive,
+                  targetType: trigger.targetType,
+                  cloudAgentSessionId: trigger.cloudAgentSessionId,
+                  githubRepo: trigger.githubRepo,
+                }
+              : null,
+        };
       })();
+      linkOrTrigger = triggerLookup.then(result => result.exists);
+      canonicalTriggerPromise = triggerLookup.then(result => result.canonical);
       workerTrigger = {
         userId: source.organizationId === null ? source.subject : undefined,
         organizationId: source.organizationId ?? undefined,
@@ -177,11 +206,13 @@ export async function POST(request: Request): Promise<Response> {
       };
     }
 
-    const [payerResult, membershipResult, linkOrTriggerResult] = await Promise.allSettled([
-      findUserById(source.subject),
-      hasActiveOrganizationMembership(source),
-      linkOrTrigger,
-    ] as const);
+    const [payerResult, membershipResult, linkOrTriggerResult, canonicalTriggerResult] =
+      await Promise.allSettled([
+        findUserById(source.subject),
+        hasActiveOrganizationMembership(source),
+        linkOrTrigger,
+        canonicalTriggerPromise,
+      ] as const);
     const payer = unwrapSettled(payerResult);
     if (!payer || payer.blocked_at !== null || payer.blocked_reason !== null) return outcome(403);
     if (source.scope === 'cloud-agent-next:webhook.org-bot.execute') {
@@ -191,23 +222,46 @@ export async function POST(request: Request): Promise<Response> {
     }
     if (!unwrapSettled(membershipResult)) return outcome(403);
     if (!unwrapSettled(linkOrTriggerResult)) return outcome(403);
+    const canonicalTrigger = unwrapSettled(canonicalTriggerResult);
     if (workerTrigger !== null) {
-      const worker = await getWorkerTrigger(
-        workerTrigger.userId,
-        workerTrigger.organizationId,
-        workerTrigger.triggerId,
-        { budgetMs: WORKER_TRIGGER_ADMISSION_BUDGET_MS, signal: request.signal }
-      );
-      if (worker.found === 'error') return outcome(503);
-      if (!worker.found) return outcome(403);
-      const config = worker.config;
+      let config: {
+        isActive: boolean;
+        executionUserId: string | null;
+        targetType: string;
+        cloudAgentSessionId: string | null;
+        githubRepo: string | null;
+      };
+      if (canonicalTrigger) {
+        config = {
+          isActive: canonicalTrigger.isActive,
+          executionUserId: canonicalTrigger.executionUserId,
+          targetType: canonicalTrigger.targetType,
+          cloudAgentSessionId: canonicalTrigger.cloudAgentSessionId,
+          githubRepo: canonicalTrigger.githubRepo,
+        };
+      } else {
+        const worker = await getWorkerTrigger(
+          workerTrigger.userId,
+          workerTrigger.organizationId,
+          workerTrigger.triggerId,
+          { budgetMs: WORKER_TRIGGER_ADMISSION_BUDGET_MS, signal: request.signal }
+        );
+        if (worker.found === 'error') return outcome(503);
+        if (!worker.found) return outcome(403);
+        config = {
+          isActive: worker.config.isActive,
+          executionUserId: worker.config.executionUserId ?? null,
+          targetType: worker.config.targetType,
+          cloudAgentSessionId: worker.config.cloudAgentSessionId ?? null,
+          githubRepo: worker.config.githubRepo,
+        };
+      }
       if (!config.isActive) return outcome(403);
-      if ((config.executionUserId ?? null) !== workerTrigger.expectedExecutionUserId)
-        return outcome(403);
+      if (config.executionUserId !== workerTrigger.expectedExecutionUserId) return outcome(403);
       if (workerTrigger.chatSessionId !== null) {
         if (
           config.targetType !== 'cloud_agent_chat' ||
-          (config.cloudAgentSessionId ?? null) !== workerTrigger.chatSessionId
+          config.cloudAgentSessionId !== workerTrigger.chatSessionId
         )
           return outcome(403);
       } else if (config.targetType !== 'cloud_agent') {

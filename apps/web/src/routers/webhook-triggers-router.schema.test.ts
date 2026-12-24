@@ -82,6 +82,7 @@ const mockListWorkerRequests = jest.fn<typeof listWorkerRequestsType>();
 const mockGetWorkerRequestDetails = jest.fn<typeof getWorkerRequestDetailsType>();
 const mockIsWebhookAgentConfigured = jest.fn(() => true);
 const mockDbInsert = jest.fn();
+const mockDbInsertValues = jest.fn();
 const mockDbUpdate = jest.fn();
 const mockDbUpdateSet = jest.fn();
 const mockDbDelete = jest.fn();
@@ -131,15 +132,18 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => {
         }),
       }),
       insert: mockDbInsert.mockImplementation(() => ({
-        values: () => ({
-          returning: () =>
-            Promise.resolve([
-              {
-                id: '00000000-0000-4000-8000-000000000002',
-                created_at: '2026-01-01T00:00:00.000Z',
-              },
-            ]),
-        }),
+        values: (values: unknown) => {
+          mockDbInsertValues(values);
+          return {
+            returning: () =>
+              Promise.resolve([
+                {
+                  id: '00000000-0000-4000-8000-000000000002',
+                  created_at: '2026-01-01T00:00:00.000Z',
+                },
+              ]),
+          };
+        },
       })),
       update: mockDbUpdate.mockImplementation(() => ({
         set: (values: unknown) => {
@@ -1859,6 +1863,163 @@ describe('webhook trigger variant inputs', () => {
       })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     expect(mockUpdateWorkerTrigger).not.toHaveBeenCalled();
+  });
+});
+
+describe('canonical PostgreSQL trigger configuration', () => {
+  const canonicalRow = {
+    id: '00000000-0000-4000-8000-000000000002',
+    trigger_id: 'trigger-id',
+    user_id: user.id,
+    organization_id: null,
+    target_type: 'cloud_agent',
+    cloud_agent_session_id: null,
+    kiloclaw_instance_id: null,
+    activation_mode: 'webhook',
+    cron_expression: null,
+    cron_timezone: 'UTC',
+    github_repo: 'worker/repo',
+    is_active: true,
+    profile_id: null,
+    execution_user_id: null,
+    mode: 'code',
+    model: 'model',
+    variant: 'high',
+    sandbox_allocation: 'isolated-standard',
+    environment_id: null,
+    prompt_template: 'Run task',
+    body_schema: { type: 'object' },
+    auto_commit: true,
+    condense_on_complete: false,
+    skip_if_running: true,
+    webhook_auth_header: 'x-webhook-secret',
+    webhook_auth_secret_hash: 'a'.repeat(64),
+    created_at: '2026-01-01T00:00:00.000Z',
+    updated_at: '2026-01-01T00:00:00.000Z',
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockSelectWhere.mockResolvedValue([canonicalRow]);
+  });
+
+  it('reads canonical trigger configuration from PostgreSQL without a worker round-trip', async () => {
+    const result = await createCaller({ user }).get({ triggerId: 'trigger-id' });
+    expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      triggerId: 'trigger-id',
+      targetType: 'cloud_agent',
+      githubRepo: 'worker/repo',
+      mode: 'code',
+      model: 'model',
+      variant: 'high',
+      sandboxAllocation: 'isolated-standard',
+      promptTemplate: 'Run task',
+      bodySchema: { type: 'object' },
+      autoCommit: true,
+      condenseOnComplete: false,
+      skipIfRunning: true,
+      webhookAuthHeader: 'x-webhook-secret',
+      webhookAuthConfigured: true,
+    });
+  });
+
+  it('persists the full canonical configuration on create', async () => {
+    mockCreateWorkerTrigger.mockResolvedValueOnce({
+      success: true,
+      inboundUrl: 'https://inbound',
+      config: {
+        ...triggerConfig,
+        githubRepo: 'worker/repo',
+        variant: 'high',
+        autoCommit: true,
+        condenseOnComplete: false,
+        skipIfRunning: true,
+        webhookAuthHeader: 'x-webhook-secret',
+        webhookAuthConfigured: true,
+      },
+    });
+    await createCaller({ user }).create({
+      ...createInput,
+      variant: 'high',
+      autoCommit: true,
+      condenseOnComplete: false,
+      skipIfRunning: true,
+      webhookAuth: { header: ' X-Webhook-Secret ', secret: creatorSecret },
+    });
+    expect(mockDbInsertValues).toHaveBeenCalledWith(
+      expect.objectContaining({
+        execution_user_id: null,
+        mode: 'code',
+        model: 'model',
+        variant: 'high',
+        sandbox_allocation: null,
+        environment_id: null,
+        prompt_template: 'Run task',
+        body_schema: null,
+        auto_commit: true,
+        condense_on_complete: false,
+        skip_if_running: true,
+        webhook_auth_header: 'x-webhook-secret',
+        webhook_auth_secret_hash: expect.stringMatching(/^[0-9a-f]{64}$/),
+      })
+    );
+    expect(mockDbUpdateSet).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        execution_user_id: null,
+        mode: 'code',
+        model: 'model',
+        variant: 'high',
+        sandbox_allocation: null,
+        prompt_template: 'Run task',
+        auto_commit: true,
+        condense_on_complete: false,
+        skip_if_running: true,
+        webhook_auth_header: 'x-webhook-secret',
+        webhook_auth_secret_hash: expect.stringMatching(/^[0-9a-f]{64}$/),
+      })
+    );
+  });
+
+  it('persists canonical configuration on update without a worker config read', async () => {
+    mockUpdateWorkerTrigger.mockResolvedValueOnce({
+      success: true,
+      config: {
+        ...triggerConfig,
+        githubRepo: 'worker/repo',
+        model: 'updated-model',
+        variant: 'low',
+        autoCommit: false,
+        condenseOnComplete: true,
+        skipIfRunning: false,
+        webhookAuthHeader: 'x-webhook-secret',
+        webhookAuthConfigured: true,
+      },
+    });
+    await createCaller({ user }).update({
+      triggerId: 'trigger-id',
+      model: 'updated-model',
+      variant: 'low',
+      sandboxAllocation: null,
+      autoCommit: false,
+      condenseOnComplete: true,
+      skipIfRunning: false,
+    });
+    expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
+    expect(mockDbUpdateSet).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        mode: 'code',
+        model: 'updated-model',
+        variant: 'low',
+        sandbox_allocation: null,
+        prompt_template: 'Run task',
+        auto_commit: false,
+        condense_on_complete: true,
+        skip_if_running: false,
+        webhook_auth_header: 'x-webhook-secret',
+        webhook_auth_secret_hash: canonicalRow.webhook_auth_secret_hash,
+      })
+    );
   });
 });
 

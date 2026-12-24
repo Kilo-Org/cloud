@@ -1,12 +1,14 @@
 import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
 import { STS_CLOUDFLARE_DEPLOY_TOKEN_HTTP_PATH } from '@kilocode/sts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { resolveWorkloadSecrets, type FolderCopy } from '../../src/bundle/resolve';
 import { CLOUDFLARE_DEPLOY_PINS } from '../../src/constants';
 import { deployTokenPolicies } from '../../src/dos/DeployTokenDO';
 import { handleRequest } from '../../src/http';
 import { IdentityVerifier, type VerifyOutcome } from '../../src/identity/verify';
 import { policyIndex } from '../../src/policy';
 import { bundleFolder, cloudflareDeployGrant, policyFileProblems } from '../../src/policy/schema';
+import { checkProductionWriteTarget } from '../../src/secret-crud/gates';
 import { createProvider, providerFetch, signToken, type TestProvider } from './support';
 import { env } from './test-env';
 
@@ -244,7 +246,7 @@ describe('shipped factory worker-binding policies', () => {
   it.each([
     {
       workload: 'factory',
-      secrets: ['FACTORY_CSRF_KEY'],
+      secrets: ['FACTORY_CSRF_KEY', 'FACTORY_GITHUB_APP_PRIVATE_KEY'],
       audiences: ['github-egress-rest'],
       scopes: ['github-egress-rest:factory'],
     },
@@ -273,4 +275,47 @@ describe('shipped factory worker-binding policies', () => {
       expect(policyIndex.get('development', workload)).toBeNull();
     }
   );
+
+  it('grants the GitHub App private key to factory alone', () => {
+    const holders = policyIndex
+      .forEnvironment('production')
+      .filter(policy => policy.secrets.includes('FACTORY_GITHUB_APP_PRIVATE_KEY'))
+      .map(policy => policy.workload);
+    expect(holders).toEqual(['factory']);
+  });
+
+  it('serves the GitHub App private key only from the factory folder', () => {
+    const name = 'FACTORY_GITHUB_APP_PRIVATE_KEY';
+    const policy = policyIndex.get('production', 'factory');
+    if (policy === null) throw new Error('factory is not served in production');
+    const { path } = bundleFolder(policy);
+    const row = (folder: string) => ({
+      path: folder,
+      name,
+      value: `synthetic:${folder}`,
+      id: `${folder}/${name}`,
+      version: 1,
+    });
+    const resolve = (entries: FolderCopy['entries']) =>
+      resolveWorkloadSecrets(
+        path,
+        [name],
+        { entries, refused: [] },
+        { entries: [row('/shared')], refused: [] },
+        policy.aliases,
+        policy.localOnlySecrets
+      );
+
+    expect(resolve([row(path)])).toMatchObject({
+      missing: [],
+      secrets: { [name]: { value: `synthetic:${path}`, source: 'own' } },
+    });
+    expect(resolve([])).toMatchObject({ missing: [name], secrets: {} });
+    expect(
+      checkProductionWriteTarget(policyIndex.forEnvironment('production'), path, name)
+    ).toEqual({ ok: true });
+    expect(
+      checkProductionWriteTarget(policyIndex.forEnvironment('production'), '/shared', name)
+    ).toMatchObject({ ok: false });
+  });
 });

@@ -89,7 +89,7 @@ import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-util
 import { fetchUpstream } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
 import { parseTraceContext } from '@kilocode/ai-gateway-secure-proxy-contracts';
 
-type RequestProviderPrivacy = Pick<OpenRouterProviderConfig, 'data_collection' | 'zdr'>;
+type RequestProviderPrivacy = Pick<OpenRouterProviderConfig, 'data_collection' | 'zdr' | 'ignore'>;
 
 export type ParsedUsageRequest<Body> = {
   kind: 'parsed';
@@ -434,7 +434,8 @@ export async function handleUsageEndpointRequest<Body>(
     providerOverrides: await withOpenRouterTrainingPolicy(
       provider.type,
       requestedModelLowerCased,
-      organizationProvider
+      organizationProvider,
+      parsed.requestProvider
     ),
     organizationSettings,
     dataRegion,

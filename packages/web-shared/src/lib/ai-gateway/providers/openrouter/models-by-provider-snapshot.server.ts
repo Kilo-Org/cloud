@@ -25,8 +25,12 @@ export const getModelsByProviderSnapshot = createCachedFetch<StoredModelsByProvi
       // window instead of being pinned as `null` for the whole TTL.
       throw new Error('No models_by_provider snapshot row');
     }
-    // The routing index is not part of the public or organization-filtered catalog.
-    const { openRouterDenyDataCollection: _internal, ...catalog } = snapshot;
+    // The routing rules are not part of the public or organization-filtered catalog.
+    const {
+      openRouterDenyDataCollection: _restrictions,
+      openRouterProvisionalProviders: _provisional,
+      ...catalog
+    } = snapshot;
     return catalog;
   },
   MODELS_BY_PROVIDER_SNAPSHOT_TTL_MS,

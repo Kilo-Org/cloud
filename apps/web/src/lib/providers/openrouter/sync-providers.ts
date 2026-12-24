@@ -237,6 +237,15 @@ function applyOpenRouterPolicies(
   const mixedProvidersByModel = new Map<string, string[]>();
   for (const data of providerModelData) {
     const { provider, models } = data;
+    if (provider.isProvisional) {
+      provider.dataPolicy = { ...provider.dataPolicy, noTraining: false, zdr: false };
+      for (const { endpoint } of models) {
+        if (!endpoint) continue;
+        delete endpoint.provider_slug;
+        endpoint.data_policy = { noTraining: false, zdr: false };
+      }
+      continue;
+    }
     const mixed = new Set<string>();
     for (const [id, cards] of Map.groupBy(models, getSnapshotModelVariantId)) {
       const { restricted, retention } = openRouterModelPolicy(
@@ -463,6 +472,9 @@ export async function renderProviders(params: {
       mixedProviders,
       since,
     })),
+    openRouterProvisionalProviders: params.providerModelData
+      .filter(({ provider }) => provider.isProvisional)
+      .map(({ provider }) => provider.slug),
     total_providers: sortedProviders.length,
     total_models: totalModels,
     generated_at: new Date(since).toISOString(),

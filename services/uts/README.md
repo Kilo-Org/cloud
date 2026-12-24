@@ -13,11 +13,21 @@ The issuer, key set URL and local ports of each environment live in
 
 ## Mint Worker
 
-- `GET /.well-known/oauth-authorization-server` serves RFC 8414 metadata: `issuer` and `jwks_uri`
-  (on the feed Worker) always; the authorization, token, revocation and introspection endpoints
-  once the environment binds the identity store (`IDENTITY_STORE`); the device grant once
-  `DEVICE_USER_CODE_KEY` is set. An endpoint joins the document when it answers, so no listed
-  endpoint returns 404.
+- `GET` and `HEAD` `/.well-known/oauth-authorization-server` (RFC 8414) and
+  `/.well-known/openid-configuration` (OIDC Discovery 1.0) serve metadata while `IDENTITY_STORE`
+  is bound; without it both answer `503` with `Retry-After`. Both list `issuer`, the feed Worker's
+  `jwks_uri`, the authorization, token, revocation and registration endpoints, pushed
+  authorization requests (`/par`), and standard members; they omit `introspection_endpoint` (and
+  `dpop_signing_alg_values_supported`) because `/introspect` serves first-party DPoP clients only.
+  The device grant is listed once `DEVICE_USER_CODE_KEY` is valid; `private_key_jwt` while
+  `kilo-web`'s key set is valid; `attest_jwt_client_auth` (and its signing algorithms) once
+  attestation is ready, with `challenge_endpoint` only while the nonce key is also on; and
+  `jwt-bearer` when the trust-policy store is wired. The OIDC discovery document adds the OpenID
+  Provider members: `userinfo_endpoint`, `end_session_endpoint`, public subject type, ID Token
+  signing algorithms, supported claims, `prompt_values_supported`, and Back-Channel Logout support.
+  Responses carry `Cache-Control: public, max-age=300`, or `no-store` while the device-secret
+  bundle is unavailable. An endpoint joins the document when it answers, so no listed endpoint
+  returns 404.
 - A browser navigation to `/authorize` that fails before its redirect URI is trusted, and a
   browser request to an unknown path, receive the Kilo-styled HTML pages (`src/signin/pages.ts`)
   at the same status (`src/http-negotiation.ts` reads `Sec-Fetch-Mode: navigate` or an `Accept`
@@ -408,6 +418,9 @@ audit row. It mints only scopes the registry allows `kilo-cli`.
 | `POST /revoke` | RFC 7009; supports `none`, `private_key_jwt` (`kilo-web`, single-use assertion, `400 invalid_client` on failure), and `attest_jwt_client_auth` client auth; revokes the grant or family and writes the feed entry; unknown, expired, already-revoked, or another-client tokens all answer 200 without revoking (writing a denied audit row for cross-client attempts); an access token is `unsupported_token_type` | `handleRevoke` (`src/oauth/revoke.ts`), `revokeRefresh` (`src/grants/third-party-refresh.ts`) |
 | `POST /introspect` | RFC 7662 for refresh credentials, to their own client (first party with a DPoP proof); `active: false` for anything else | `introspectRefresh` (`src/grants/first-party-refresh.ts`) (no audit row) |
 | `POST /register` | RFC 7591 loopback-only public dynamic client registration: JSON only (`<= 8 KiB`), `token_endpoint_auth_method: "none"`, `1..8` canonical `http:` loopback `redirect_uris` (`127.0.0.1`, `[::1]`, `localhost`, `<= 512` chars each), `authorization_code` (+ optional `refresh_token`), no wildcard CORS, rate-limited per `/24` or `/48` (10/min) and per isolate (60/min). Mints `https://uts.kiloapps.io/oauth/dcr/<uuid>` with `cache_seconds = 300`; unconsented rows prune after ~24h | `handleClientRegistration` (`src/third-party/register.ts`) |
+| `GET`/`HEAD` `/.well-known/openid-configuration` | OIDC Discovery 1.0 metadata: the RFC 8414 document plus OpenID Provider members (`userinfo_endpoint`, `end_session_endpoint`, ID Token algorithms, supported claims, prompt values, Back-Channel Logout); `405` for other methods, `503` while `IDENTITY_STORE` is unbound, and `Cache-Control: no-store` while the device-secret bundle is unavailable | `openIdProviderMetadata` (`src/metadata/authorization-server.ts`) |
+| `GET`/`POST` `/userinfo` | OIDC Core 5.3; requires `Authorization: Bearer` with a `uts`-audience access token carrying `uts:openid` or `uts:openid.email`, issued to an active third-party client and live grant family; one read-only statement also checks the account is active and not revoked, the family/client are active and unexpired, and the signing key is live; `uts:openid` returns only `sub`, while `uts:openid.email` adds `email` and `email_verified` (true only when a sign-in method proved the primary address), with no profile claims; refused calls are rate-limited per writer and reads per account (`120/min` each per isolate); `405` for other methods, `503` without `IDENTITY_STORE`, CORS for GET/POST | `handleUserinfo`, `identityStoreUserinfo` (`src/oauth/userinfo.ts`) |
+| `GET`/`HEAD`/`POST` `/logout` | OIDC RP-Initiated Logout 1.0: accepts `id_token_hint`, `client_id`, `post_logout_redirect_uri`, `state`; `post_logout_redirect_uri` fails closed unless registered for the named client (CIMD `post_logout_redirect_uris`, else `redirect_uris`, or a pre-registered id's loopback callback), and a hint/client mismatch is refused with a page, never a redirect; a GET with a session cookie shows a same-origin confirmation form carrying a session-bound `logout_binding`, and a cross-site POST turns into a GET; an accepted POST ends the browser session, publishes feed entries, clears the cookie, and kicks immediate Back-Channel Logout `logout+jwt` delivery; without a session, first-party and pre-registered client returns redirect, while discovered client returns show the signed-out page; `405` for other methods | `handleEndSession` (`src/oauth/end-session.ts`) |
 
 A registered public first-party client may authorize up to 48 of its registered scopes through
 `/authorize` or `/device_authorization`. The browser authorization still holds at most eight
@@ -1186,7 +1199,15 @@ organization a request names against the subject itself.
   ai-attribution (org owners and members), session sync, notifications, events and chat. The
   account API serves only session-bound scopes, and refuses a token without `sid`. The mint gives
   each access token its scope's registered maximum lifetime when shorter than 10 minutes (5
-  minutes for the export and disconnect scopes).
+  minutes for the export and disconnect scopes). The internal OIDC scopes `uts:openid` and
+  `uts:openid.email` are third-party-only (`allowedClients: [third_party]`) and are not
+  first-party, PAT-eligible, session-bound or delegable. Clients request the wire words `openid`
+  and `email`: `oidcScopeOfWire` maps `openid` to `uts:openid` and `openid email` (in either
+  order) to `uts:openid.email`, `wireScopeOf` names the reverse, and `grantCoversScope` lets
+  `uts:openid.email` cover `uts:openid`; `email` without `openid` or a repeated OIDC word is
+  invalid, and the unserved standard words `profile`, `offline_access`, `address` and `phone` are
+  ignored. `uts:openid` releases only `sub`; `uts:openid.email` adds `email` and
+  `email_verified` to the ID Token and `/userinfo` (`oidcClaimsOf`), with no profile claims.
 - First-party clients are `UTS_FIRST_PARTY_CLIENTS` in `@kilocode/uts-contracts`: `kilo-cli` (public
   native, loopback `/callback`), `kilo-pi` (public native, loopback `/callback`), `kilo-web`, the web
   BFF (confidential, `private_key_jwt`, redirect URIs `<app origin>/api/auth/uts/callback` per

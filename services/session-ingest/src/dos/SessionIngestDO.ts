@@ -2400,6 +2400,16 @@ export class SessionIngestDO extends DurableObject<Env> {
     return this.buildSessionExportStream({ upToMessageId });
   }
 
+  /**
+   * Stream the full stored session for a user-data export, or null when this object has never
+   * stored a session. Unlike `getAllStream`, a missing or uninitialized object is absent rather
+   * than an empty transcript; a stored session with no messages still yields a stream.
+   */
+  async getStoredExportStream(): Promise<ReadableStream<Uint8Array> | null> {
+    if (!this.hasStoredSchema()) return null;
+    return this.buildSessionExportStream({});
+  }
+
   /** Include later messages using the same session-info projection as snapshot shares. */
   async getLiveSharedSessionStream(): Promise<ReadableStream<Uint8Array>> {
     if (!this.hasStoredSchema()) return emptySessionExportStream();

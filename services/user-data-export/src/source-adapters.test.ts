@@ -410,6 +410,8 @@ describe('warehouse availability probe', () => {
       'app_builder_projects',
       'app_builder_messages',
       'cli_sessions',
+      'cli_sessions_v2',
+      'session_closed_turns',
       'cloud_agent_code_reviews',
       'cloud_agent_feedback',
       'user_feedback',
@@ -484,6 +486,8 @@ describe('source adapters', () => {
       'app_builder_projects',
       'app_builder_messages',
       'cli_sessions',
+      'cli_sessions_v2',
+      'session_closed_turns',
       'cloud_agent_code_reviews',
       'cloud_agent_feedback',
       'user_feedback',
@@ -657,6 +661,8 @@ describe('source adapters', () => {
     'app_builder_projects',
     'app_builder_messages',
     'cli_sessions',
+    'cli_sessions_v2',
+    'session_closed_turns',
     'system_prompt_prefix',
     'microdollar_usage_metadata',
   ])('scopes %s to the organization for an organization subject', async name => {
@@ -3350,5 +3356,245 @@ describe('api request log export', () => {
         'kilo_user_id',
       ])
     );
+  });
+});
+
+describe('v2 sessions and closed turns export', () => {
+  const SESSION_ROW = {
+    session_id: 'ses_alpha',
+    kilo_user_id: 'owner-user',
+    version: 2,
+    title: 'CANARY_SESSION_METADATA_PII',
+    public_id: null,
+    parent_session_id: null,
+    profile_id: null,
+    cloud_agent_session_id: null,
+    cloud_agent_session_scope_id: null,
+    cloud_agent_worktree_id: null,
+    ingest_scope_revision: null,
+    created_on_platform: 'cli',
+    git_url: 'https://example.invalid/repo.git',
+    git_branch: 'main',
+    platform: null,
+    pr_url: null,
+    pr_number: null,
+    pr_head_ref: null,
+    pr_head_sha: null,
+    pr_link_verified_at: null,
+    status: 'idle',
+    status_updated_at: null,
+    status_transition_id: null,
+    last_activity_at: null,
+    total_cost_microdollars: null,
+    live_summary: null,
+    briefing_excerpt: null,
+    briefing_excerpt_scope_changed_at: null,
+    created_at: '2026-01-01T00:00:00.000Z',
+    updated_at: '2026-01-01T00:00:00.000Z',
+  };
+
+  const CLOSED_TURN_ROW = {
+    kilo_user_id: 'owner-user',
+    session_id: 'ses_alpha',
+    turn_message_id: 'msg_turn_1',
+    closed_at: '2026-01-01T01:00:00.000Z',
+    reason: 'completed',
+    requested_model: { providerID: 'example', modelID: 'model-a' },
+    auto: true,
+    continuation_message_ids: ['msg_follow_1'],
+  };
+
+  function sessionHarness(options: {
+    rows?: Record<string, unknown>[];
+    transcript?: (input: {
+      sessionId: string;
+      kiloUserId: string;
+      organizationId?: string;
+    }) => Promise<string | null>;
+  }) {
+    const calls: Call[] = [];
+    const transcriptCalls: {
+      sessionId: string;
+      kiloUserId: string;
+      organizationId?: string;
+    }[] = [];
+    const warehouseQuery: ReplicaQuery = async (text, values) => {
+      calls.push({ text, values });
+      return options.rows ?? [];
+    };
+    const readSessionTranscript = options.transcript
+      ? async (input: { sessionId: string; kiloUserId: string; organizationId?: string }) => {
+          transcriptCalls.push(input);
+          return options.transcript!(input);
+        }
+      : undefined;
+    const adapters = createSourceAdapters({
+      warehouseQuery,
+      ...(readSessionTranscript ? { readSessionTranscript } : {}),
+    });
+    return { adapters, calls, transcriptCalls };
+  }
+
+  it('pages cli_sessions_v2 on its primary key for both subjects and embeds transcripts', async () => {
+    const { adapters, calls, transcriptCalls } = sessionHarness({
+      rows: [SESSION_ROW],
+      transcript: async () => '{"events":[{"text":"CANARY_TRANSCRIPT_PII"}]}',
+    });
+    const adapter = requireAdapter(adapters, 'cli_sessions_v2');
+
+    const userPage = await adapter.readPage?.({
+      ...READ_PAGE_INPUT,
+      cursor: { key: ['ses_prev', 'owner-user'] },
+      limit: 1,
+    });
+    const orgPage = await adapter.readPage?.(ORG_READ_PAGE_INPUT);
+
+    expect(calls[0].text).toContain('WHERE kilo_user_id = $1');
+    expect(calls[0].text).toContain(
+      'AND ($2::text IS NULL OR (session_id, kilo_user_id) > ($2::text, $3::text))'
+    );
+    expect(calls[0].values).toEqual(['owner-user', 'ses_prev', 'owner-user', 1]);
+    expect(calls[1].text).toContain('WHERE organization_id = $1');
+    expect(calls[1].text).not.toContain('WHERE kilo_user_id');
+    expect(calls[1].values).toEqual(['org-1', null, null, 100]);
+
+    expect(transcriptCalls).toEqual([
+      { sessionId: 'ses_alpha', kiloUserId: 'owner-user' },
+      { sessionId: 'ses_alpha', kiloUserId: 'owner-user', organizationId: 'org-1' },
+    ]);
+    const fields = userPage?.records.map(record => record.field) ?? [];
+    expect(fields).toContain('title');
+    expect(fields).toContain('transcript');
+    expect(fields).not.toContain('kilo_user_id');
+    expect(fields).not.toContain('organization_id');
+    expect(userPage?.records.every(record => record.id === 'ses_alpha.owner-user')).toBe(true);
+    expect(userPage?.records.find(record => record.field === 'transcript')?.value).toBe(
+      '{"events":[{"text":"CANARY_TRANSCRIPT_PII"}]}'
+    );
+    expect(userPage?.nextCursor).toEqual({ key: ['ses_alpha', 'owner-user'] });
+    expect(orgPage?.nextCursor).toBeNull();
+  });
+
+  it('keeps cli_sessions_v2 records distinct when owners share a session id', async () => {
+    const { adapters } = sessionHarness({
+      rows: [
+        { ...SESSION_ROW, kilo_user_id: 'owner-a', title: 'first' },
+        { ...SESSION_ROW, kilo_user_id: 'owner-b', title: 'second' },
+      ],
+      transcript: async () => null,
+    });
+
+    const page = await requireAdapter(adapters, 'cli_sessions_v2').readPage?.(ORG_READ_PAGE_INPUT);
+
+    expect(new Set(page?.records.map(record => record.id))).toEqual(
+      new Set(['ses_alpha.owner-a', 'ses_alpha.owner-b'])
+    );
+    expect(page?.records.find(record => record.field === 'title')?.id).toBe('ses_alpha.owner-a');
+  });
+
+  it('emits null for a missing or retired transcript and rejects on a read error', async () => {
+    const missing = sessionHarness({ rows: [SESSION_ROW], transcript: async () => null });
+    const missingPage = await requireAdapter(missing.adapters, 'cli_sessions_v2').readPage?.(
+      READ_PAGE_INPUT
+    );
+    expect(missingPage?.records.find(record => record.field === 'transcript')?.value).toBeNull();
+
+    const noReader = sessionHarness({ rows: [SESSION_ROW] });
+    const noReaderPage = await requireAdapter(noReader.adapters, 'cli_sessions_v2').readPage?.(
+      READ_PAGE_INPUT
+    );
+    expect(noReaderPage?.records.find(record => record.field === 'transcript')?.value).toBeNull();
+
+    const failing = sessionHarness({
+      rows: [SESSION_ROW],
+      transcript: async () => {
+        throw new Error('CANARY_TRANSCRIPT_READ_ERROR_PII');
+      },
+    });
+    await expect(
+      requireAdapter(failing.adapters, 'cli_sessions_v2').readPage?.(READ_PAGE_INPUT)
+    ).rejects.toThrow('CANARY_TRANSCRIPT_READ_ERROR_PII');
+  });
+
+  it('pages session_closed_turns on its full primary key and omits owner columns', async () => {
+    const { adapters, calls } = sessionHarness({ rows: [CLOSED_TURN_ROW] });
+    const adapter = requireAdapter(adapters, 'session_closed_turns');
+
+    const userPage = await adapter.readPage?.({
+      ...READ_PAGE_INPUT,
+      cursor: { key: ['owner-user', 'ses_prev', 'msg_prev'] },
+      limit: 1,
+    });
+    const orgPage = await adapter.readPage?.(ORG_READ_PAGE_INPUT);
+
+    expect(calls[0].text).toContain('WHERE kilo_user_id = $1');
+    expect(calls[0].text).toContain(
+      'AND ($2::text IS NULL OR (kilo_user_id, session_id, turn_message_id) > ($2::text, $3::text, $4::text))'
+    );
+    expect(calls[0].values).toEqual(['owner-user', 'owner-user', 'ses_prev', 'msg_prev', 1]);
+    expect(calls[1].text).toContain('WHERE organization_id = $1');
+    expect(calls[1].text).not.toContain('WHERE kilo_user_id');
+    expect(calls[1].values).toEqual(['org-1', null, null, null, 100]);
+
+    const fields = userPage?.records.map(record => record.field) ?? [];
+    expect(fields).toContain('reason');
+    expect(fields).toContain('requested_model');
+    expect(fields).toContain('continuation_message_ids');
+    expect(fields).not.toContain('kilo_user_id');
+    expect(fields).not.toContain('organization_id');
+    expect(userPage?.records.every(record => record.id === 'owner-user.ses_alpha.msg_turn_1')).toBe(
+      true
+    );
+    expect(
+      userPage?.records.find(record => record.field === 'continuation_message_ids')?.value
+    ).toBe('["msg_follow_1"]');
+    expect(userPage?.nextCursor).toEqual({ key: ['owner-user', 'ses_alpha', 'msg_turn_1'] });
+    expect(orgPage?.nextCursor).toBeNull();
+  });
+
+  it('keeps session_closed_turns records distinct across owners', async () => {
+    const { adapters } = sessionHarness({
+      rows: [
+        { ...CLOSED_TURN_ROW, kilo_user_id: 'owner-a', reason: 'first' },
+        { ...CLOSED_TURN_ROW, kilo_user_id: 'owner-b', reason: 'second' },
+      ],
+    });
+
+    const page = await requireAdapter(adapters, 'session_closed_turns').readPage?.(
+      ORG_READ_PAGE_INPUT
+    );
+
+    expect(new Set(page?.records.map(record => record.id))).toEqual(
+      new Set(['owner-a.ses_alpha.msg_turn_1', 'owner-b.ses_alpha.msg_turn_1'])
+    );
+    expect(page?.records.find(record => record.field === 'reason')?.id).toBe(
+      'owner-a.ses_alpha.msg_turn_1'
+    );
+  });
+
+  it('probes organization_id only for organization subjects and kilo_user_id for both', () => {
+    const { adapters } = harness();
+    const requirement = (subject: 'user' | 'organization', table: string) =>
+      warehouseRequirements(adapters, subject).find(item => item.table === table);
+
+    for (const table of ['cli_sessions_v2', 'session_closed_turns']) {
+      expect(requirement('user', table)?.requiredColumns).toContain('kilo_user_id');
+      expect(requirement('user', table)?.requiredColumns).not.toContain('organization_id');
+      expect(requirement('organization', table)?.requiredColumns).toEqual(
+        expect.arrayContaining(['kilo_user_id', 'organization_id'])
+      );
+    }
+    for (const definition of [
+      sourceQueryDefinitions.cliSessionsV2UserQuery,
+      sourceQueryDefinitions.cliSessionsV2OrgQuery,
+      sourceQueryDefinitions.sessionClosedTurnsUserQuery,
+      sourceQueryDefinitions.sessionClosedTurnsOrgQuery,
+    ]) {
+      const required = requirement(
+        definition.scope === 'organization_id = $1' ? 'organization' : 'user',
+        definition.table
+      )?.requiredColumns;
+      expect(required).toEqual(expect.arrayContaining([...definition.columns]));
+    }
   });
 });

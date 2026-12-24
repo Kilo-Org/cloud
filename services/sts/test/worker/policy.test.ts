@@ -2470,6 +2470,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'session-ingest:active-sessions.read': ['web'],
     'session-ingest:session-rename.notify': ['web'],
     'session-ingest:workspace-updates.notify': ['web'],
+    'session-ingest:user-data-export.read': ['user-data-export'],
     'security-sync:manual-sync.enqueue': ['web'],
     'security-sync:dismiss-finding.enqueue': ['web'],
     'security-auto-analysis:internal.call': ['web'],

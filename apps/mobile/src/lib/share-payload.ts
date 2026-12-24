@@ -4,7 +4,12 @@ import * as Crypto from 'expo-crypto';
 import { File, Paths } from 'expo-file-system';
 import { type ShareIntent } from 'expo-share-intent';
 
+import {
+  AGENT_ATTACHMENT_MAX_BYTES,
+  AGENT_ATTACHMENT_MAX_FILES,
+} from '@/lib/agent-attachments/constants';
 import { type AgentAttachmentCandidate } from '@/lib/agent-attachments/use-agent-attachment-upload';
+import { classifyAttachment } from '@/lib/agent-attachments/validate';
 import type * as DraftsModule from '@/lib/persist/drafts';
 import { captureTelemetry } from '@/lib/telemetry/error-sink';
 import { registerTempFile } from '@/lib/temp-file-registry';
@@ -35,6 +40,11 @@ export type SharePayload = {
 export const SHARE_TEXT_MAX_CHARS = CLOUD_AGENT_PROMPT_MAX_LENGTH;
 
 export const SHARE_PAYLOAD_MAX_ENTRIES = 5;
+
+/** The files one share copies: the attachment limit, and one more to show it was passed. */
+const SHARE_MAX_COPIES = AGENT_ATTACHMENT_MAX_FILES + 1;
+/** The bytes one share copies: every attachment at its own size limit. */
+const SHARE_MAX_COPY_BYTES = AGENT_ATTACHMENT_MAX_FILES * AGENT_ATTACHMENT_MAX_BYTES;
 
 type ShareIntentLike = Pick<ShareIntent, 'text' | 'webUrl' | 'meta' | 'files'>;
 
@@ -551,16 +561,52 @@ async function defaultCopyToCache(args: { from: string; fileName: string }): Pro
   return destination.uri;
 }
 
+/** The file's bytes on disk; the size the sharing app declares is only its claim. */
+function sharedFileSize(file: { path: string; size?: number | null }): number {
+  const declared = file.size ?? 0;
+  try {
+    // Null for a source the file system cannot measure.
+    const measured: number | null = new File(file.path).size;
+    return Math.max(declared, measured ?? 0);
+  } catch {
+    return declared;
+  }
+}
+
+/** Whether the composer can attach the file, so its copy counts toward the file limit. */
+function isAttachable(candidate: AgentAttachmentCandidate): boolean {
+  // A size nobody reported is not a refusal; the gate measures the copy.
+  return classifyAttachment({ name: candidate.name, size: candidate.size ?? 1 }).ok;
+}
+
+/**
+ * Turns one share into a payload, copying its files into the cache one at a time.
+ *
+ * Another app picks the files, so the copies are bounded: at most
+ * {@link SHARE_MAX_COPIES} files and {@link SHARE_MAX_COPY_BYTES} bytes. One copy
+ * past the attachment limit lets the gate say that only the first files attach. A
+ * file that is refused here for any other reason is named in `failedFiles`.
+ */
 export async function normalizeShareIntent(
   shareIntent: ShareIntentLike,
   copyToCache: CopyToCache = defaultCopyToCache
 ): Promise<SharePayload> {
   const text = composeShareText(shareIntent);
-  const incomingFiles = shareIntent.files ?? [];
-  const outcomes = await Promise.all(
-    incomingFiles.map(async file => {
-      const name = file.fileName || 'shared-file';
+  const files: AgentAttachmentCandidate[] = [];
+  const failedFiles: string[] = [];
+  const pastCopyLimit: string[] = [];
+  let bytesLeft = SHARE_MAX_COPY_BYTES;
+  for (const file of shareIntent.files ?? []) {
+    const name = file.fileName || 'shared-file';
+    const size = sharedFileSize(file);
+    if (files.length >= SHARE_MAX_COPIES) {
+      pastCopyLimit.push(name);
+    } else if (size > bytesLeft) {
+      failedFiles.push(name);
+    } else {
+      bytesLeft -= size;
       try {
+        // eslint-disable-next-line no-await-in-loop -- one copy at a time bounds the disk and memory a share takes at once
         const uri = await copyToCache({ from: file.path, fileName: name });
         const candidate: AgentAttachmentCandidate = { name, uri };
         if (file.mimeType) {
@@ -569,22 +615,18 @@ export async function normalizeShareIntent(
         if (file.size != null) {
           candidate.size = file.size;
         }
-        return { ok: true as const, candidate };
+        files.push(candidate);
       } catch {
         // Drop only this file; text and other successful copies still count.
         // Name is kept so the gate preview can surface the silent loss.
-        return { ok: false as const, name };
+        failedFiles.push(name);
       }
-    })
-  );
-  const files: AgentAttachmentCandidate[] = [];
-  const failedFiles: string[] = [];
-  for (const outcome of outcomes) {
-    if (outcome.ok) {
-      files.push(outcome.candidate);
-    } else {
-      failedFiles.push(outcome.name);
     }
+  }
+  // The gate already says that only the first files attach when enough of the
+  // copies can. Otherwise the rest would disappear without a word.
+  if (files.filter(isAttachable).length <= AGENT_ATTACHMENT_MAX_FILES) {
+    failedFiles.push(...pastCopyLimit);
   }
 
   // A share whose copies all failed is a recoverable outcome, not an error:

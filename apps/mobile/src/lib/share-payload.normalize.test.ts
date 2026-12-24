@@ -1,5 +1,9 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import {
+  AGENT_ATTACHMENT_MAX_BYTES,
+  AGENT_ATTACHMENT_MAX_FILES,
+} from './agent-attachments/constants';
 import { normalizeShareIntent } from './share-payload';
 
 vi.mock('expo-crypto', () => {
@@ -14,11 +18,16 @@ vi.mock('expo-crypto', () => {
 
 const expoFileSystemMock = vi.hoisted(() => {
   const files = new Map<string, string>();
+  /** Real sizes of shared sources, by path. */
+  const sizes = new Map<string, number>();
   const File = vi.fn(function FileMock(_base: unknown, ...rest: unknown[]) {
     const uri =
       rest.length > 0 ? `${(_base as { uri: string }).uri}/${String(rest[0])}` : String(_base);
     return {
       uri,
+      get size() {
+        return sizes.get(uri) ?? null;
+      },
       get exists() {
         return files.has(uri);
       },
@@ -34,6 +43,7 @@ const expoFileSystemMock = vi.hoisted(() => {
     };
   });
   return {
+    sizes,
     File,
     Paths: { cache: { uri: 'file:///cache' } },
   };
@@ -185,5 +195,90 @@ describe('normalizeShareIntent partial copy failures', () => {
     );
 
     expect(payload).toEqual({ text: '', files: [], failedFiles: ['shared-file'] });
+  });
+});
+
+function sharedFile(fileName: string, size: number | null) {
+  return {
+    fileName,
+    mimeType: 'application/octet-stream',
+    path: `file:///share/${fileName}`,
+    size,
+    width: null,
+    height: null,
+    duration: null,
+  };
+}
+
+describe('normalizeShareIntent bounds', () => {
+  const copied: string[] = [];
+  const copyToCache = async ({ fileName }: { fileName: string }) => {
+    await Promise.resolve();
+    copied.push(fileName);
+    return `file:///cache/${fileName}`;
+  };
+  const share = (files: ReturnType<typeof sharedFile>[]) => ({
+    text: '',
+    webUrl: null,
+    meta: null,
+    files,
+  });
+
+  beforeEach(() => {
+    copied.length = 0;
+    expoFileSystemMock.sizes.clear();
+  });
+
+  it('copies one file past the attachment limit and no more', async () => {
+    const files = Array.from({ length: 500 }, (_, index) => sharedFile(`${index}.txt`, 1));
+
+    const payload = await normalizeShareIntent(share(files), copyToCache);
+
+    expect(copied).toHaveLength(AGENT_ATTACHMENT_MAX_FILES + 1);
+    expect(payload.files).toHaveLength(AGENT_ATTACHMENT_MAX_FILES + 1);
+    expect(payload.failedFiles).toEqual([]);
+  });
+
+  it('names the files it left out when the copied ones do not reach the limit', async () => {
+    const refused = Array.from({ length: AGENT_ATTACHMENT_MAX_FILES + 1 }, (_, index) =>
+      sharedFile(`${index}.exe`, 1)
+    );
+
+    const payload = await normalizeShareIntent(
+      share([...refused, sharedFile('notes.txt', 1)]),
+      copyToCache
+    );
+
+    expect(copied).not.toContain('notes.txt');
+    expect(payload.failedFiles).toEqual(['notes.txt']);
+  });
+
+  it('refuses a file larger than the whole share may copy, whatever size it declares', async () => {
+    const budget = AGENT_ATTACHMENT_MAX_FILES * AGENT_ATTACHMENT_MAX_BYTES;
+    expoFileSystemMock.sizes.set('file:///share/huge.bin', budget + 1);
+
+    const payload = await normalizeShareIntent(
+      share([sharedFile('huge.bin', 1), sharedFile('small.txt', 1)]),
+      copyToCache
+    );
+
+    expect(copied).toEqual(['small.txt']);
+    expect(payload.failedFiles).toEqual(['huge.bin']);
+  });
+
+  it('copies one file at a time', async () => {
+    let running = 0;
+    let most = 0;
+    await normalizeShareIntent(
+      share([sharedFile('a.txt', 1), sharedFile('b.txt', 1), sharedFile('c.txt', 1)]),
+      async ({ fileName }) => {
+        running += 1;
+        most = Math.max(most, running);
+        await Promise.resolve();
+        running -= 1;
+        return `file:///cache/${fileName}`;
+      }
+    );
+    expect(most).toBe(1);
   });
 });

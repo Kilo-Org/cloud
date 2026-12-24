@@ -21,6 +21,7 @@ import { hasVisibleComposerText } from '@/lib/composer-text';
 import { parseProviderPrUrl } from '@/lib/pr-review/provider-pr-url';
 import { providerPrRoutePath } from '@/lib/pr-review/provider-pr-ref';
 import { type SessionAttentionHydration, shouldShowNeedsInput } from '@/lib/session-attention';
+import { isAddressableStoredSessionId } from '@/lib/session-id-shape';
 
 /** The four actions, in the order the OS surfaces list them. */
 export const APP_ACTION_IDS = [
@@ -382,7 +383,10 @@ function buildRequest(id: AppActionId, read: FieldReader): AppActionRequest | nu
   }
   if (id === 'OpenSession') {
     const sessionId = nonBlank(read('sessionId'));
-    return sessionId === null ? null : { action: 'OpenSession', sessionId };
+    // The id becomes a route segment, so only a value a session can have opens.
+    return sessionId === null || !isAddressableStoredSessionId(sessionId)
+      ? null
+      : { action: 'OpenSession', sessionId };
   }
   if (id === 'OpenPullRequest') {
     const pullRequest = nonBlank(read('pullRequest'));

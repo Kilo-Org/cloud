@@ -9,7 +9,7 @@ import {
   setSessionCatalogLockBestEffort,
   setSessionCatalogVisibleBestEffort,
 } from '@/lib/app-actions/session-catalog';
-import { isCatalogPublishAllowed, setAppLockStatus } from '@/lib/app-lock-state';
+import { isAppUnlocked, setAppLockStatus } from '@/lib/app-lock-state';
 import { BACKGROUND_LOCK_MS, useAppUnlock } from '@/lib/app-unlock-context';
 import { queryClient } from '@/lib/query-client';
 import {
@@ -45,7 +45,7 @@ async function applyIndexUpdate(update: SystemSearchIndexUpdate): Promise<void> 
  * so the device keeps the titles a saved shortcut resolves against.
  */
 function applySessionCatalog(sessions: readonly SessionCatalogEntry[]): Promise<boolean> {
-  if (!isCatalogPublishAllowed()) {
+  if (!isAppUnlocked()) {
     return Promise.resolve(false);
   }
   return replaceNativeSessionCatalog(sessions);

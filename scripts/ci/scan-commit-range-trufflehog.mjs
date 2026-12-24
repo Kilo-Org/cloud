@@ -169,6 +169,17 @@ export function parseNumstatZ(raw) {
 
 const COMMIT_METADATA_FILE = '.trufflehog-commit-metadata.txt';
 
+// Drizzle writes a full copy of the database schema into `meta/NNNN_snapshot.json`
+// for each migration. The generated files contain schema identifiers only, but
+// identifiers such as `platform_integrations` near `gitlab` column and constraint
+// names trip the GitLab detector and fail every PR that adds a migration.
+const GENERATED_MIGRATION_SNAPSHOT_PATH =
+  /(?:^|\/)(?:drizzle|migrations)\/meta\/\d+_snapshot\.json$/;
+
+export function isGeneratedMigrationSnapshot(relPath) {
+  return GENERATED_MIGRATION_SNAPSHOT_PATH.test(relPath);
+}
+
 export function scanCommitRange(args) {
   const baseSha = git(args.repoDir, ['rev-parse', args.base]).trim();
   const headSha = git(args.repoDir, ['rev-parse', args.head]).trim();
@@ -233,6 +244,7 @@ export function scanCommitRange(args) {
       ]);
       const files = parseNumstatZ(raw);
       for (const { path: relPath, binary } of files) {
+        if (isGeneratedMigrationSnapshot(relPath)) continue;
         let target = join(scanDir, relPath);
         const needsFlush =
           hasPathCollision(scanDir, relPath) ||

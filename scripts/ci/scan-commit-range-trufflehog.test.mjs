@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import {
   extractAddedDiffLines,
+  isGeneratedMigrationSnapshot,
   parseNumstatZ,
   scanCommitRange,
 } from './scan-commit-range-trufflehog.mjs';
@@ -41,6 +42,20 @@ test('parseNumstatZ parses text and binary entries', () => {
     { path: 'src/app.ts', binary: false },
     { path: 'assets/blob.bin', binary: true },
   ]);
+});
+
+test('isGeneratedMigrationSnapshot matches only Drizzle migration snapshot paths', () => {
+  assert.equal(
+    isGeneratedMigrationSnapshot('packages/db/src/migrations/meta/0562_snapshot.json'),
+    true
+  );
+  assert.equal(isGeneratedMigrationSnapshot('apps/mobile/drizzle/meta/0001_snapshot.json'), true);
+  assert.equal(
+    isGeneratedMigrationSnapshot('packages/db/src/migrations/meta/_journal.json'),
+    false
+  );
+  assert.equal(isGeneratedMigrationSnapshot('packages/db/src/snapshot.json'), false);
+  assert.equal(isGeneratedMigrationSnapshot('src/meta/0562_snapshot.json'), false);
 });
 
 test('extractAddedDiffLines strips leading + and omits diff headers and - removals', () => {
@@ -124,6 +139,56 @@ process.exit(0);
   assert.ok(batches[1].includes('pkg/item/child.ts'));
   assert.ok(batches[1].includes('bin/data.bin'));
   assert.ok(batches[2].includes('bin/data.bin'));
+});
+
+test('scanCommitRange skips generated Drizzle migration snapshots', t => {
+  const repo = makeRepo(t);
+  const base = commitFile(repo, 'src/init.ts', 'export const x = 1;\n', 'init');
+  commitFile(
+    repo,
+    'packages/db/src/migrations/meta/0562_snapshot.json',
+    '{\n  "x": "platform_integrations",\n  "y": "gitlab",\n  "z": "platform_integrations"\n}\n',
+    'add snapshot'
+  );
+  const head = commitFile(repo, 'src/app.ts', 'export const app = 1;\n', 'add app');
+
+  const binDir = mkdtempSync(join(tmpdir(), 'th-fake-bin-'));
+  t.after(() => rmSync(binDir, { recursive: true, force: true }));
+  const logFile = join(binDir, 'calls.log');
+  const fakeBin = join(binDir, 'trufflehog');
+  writeFileSync(
+    fakeBin,
+    `#!/usr/bin/env node
+const fs = require('node:fs');
+const path = require('node:path');
+function walk(dir, base = '') {
+  let out = [];
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    const rel = base ? base + '/' + e.name : e.name;
+    if (e.isDirectory()) out = out.concat(walk(path.join(dir, e.name), rel));
+    else out.push(rel);
+  }
+  return out;
+}
+fs.appendFileSync(${JSON.stringify(logFile)}, JSON.stringify(walk(process.cwd()).sort()) + '\\n');
+process.exit(0);
+`,
+    { mode: 0o755 }
+  );
+
+  const rc = scanCommitRange({
+    repoDir: repo,
+    base,
+    head,
+    excludePaths: '',
+    results: 'verified,unknown',
+    noVerification: true,
+    trufflehogBin: fakeBin,
+  });
+  assert.equal(rc, 0);
+  const files = JSON.parse(execFileSync('cat', [logFile], { encoding: 'utf8' }).trim());
+  assert.ok(files.includes('src/app.ts'));
+  assert.ok(!files.includes('packages/db/src/migrations/meta/0562_snapshot.json'));
 });
 
 test('scanCommitRange achieves full parity with real trufflehog (multi-line PEM, secret deletion, commit message, anchored exclude)', t => {

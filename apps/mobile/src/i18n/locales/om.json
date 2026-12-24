@@ -5354,6 +5354,7 @@
       "outputLimit": "Ajajichi bu'aa appilikeeshinichi qabachuu danda'u caalu uume. Bu'aa isaa gara faayiliitti dabarsi yookaan ajajicha daangeessi",
       "bindTaken": "Teessoon dhaggeeffannaa sun dabarsa biraatiin hostii kana irratti duraan dabarfamaa jira.",
       "invalidPort": "Port 1 hanga 65535 fayyadami",
+      "invalidCharacters": "Dirreen kun qubee fayyadamuu hin dandeenye qaba.",
       "jumpCycle": "Hostiin sun duraan kana keessa darbaa jira."
     },
     "import": {

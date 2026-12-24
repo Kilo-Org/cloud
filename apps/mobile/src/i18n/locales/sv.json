@@ -5354,6 +5354,7 @@
       "outputLimit": "Kommandot genererade mer utdata än appen kan hantera. Omdirigera utdata till en fil eller begränsa kommandot",
       "bindTaken": "Den adressen vidarebefordras redan av en annan vidarebefordran på den här värden.",
       "invalidPort": "Använd en port från 1 till 65535",
+      "invalidCharacters": "Det här fältet innehåller tecken som inte kan användas.",
       "jumpCycle": "Den värden hoppar redan via den här."
     },
     "import": {

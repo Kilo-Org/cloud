@@ -13,7 +13,7 @@ export type HostFormField =
   | 'tmuxSessionName';
 
 /** What a field says when its value is refused. */
-export type HostFormErrorKind = 'required' | 'invalidPort';
+export type HostFormErrorKind = 'required' | 'invalidPort' | 'invalidCharacters';
 
 export type HostFormIssue = Readonly<{ field: HostFormField; kind: HostFormErrorKind }>;
 
@@ -92,9 +92,15 @@ export function validateHostInput(input: SshHostInput): HostFormIssue[] {
     return issues;
   }
   for (const field of FORM_FIELDS) {
-    const refused = parsed.error.issues.some(issue => issue.path[0] === field);
-    if (refused) {
-      issues.push({ field, kind: field === 'port' ? 'invalidPort' : 'required' });
+    const fieldIssues = parsed.error.issues.filter(issue => issue.path[0] === field);
+    if (fieldIssues.length > 0) {
+      let kind: HostFormErrorKind = 'required';
+      if (field === 'port') {
+        kind = 'invalidPort';
+      } else if (fieldIssues.some(issue => issue.code === 'custom')) {
+        kind = 'invalidCharacters';
+      }
+      issues.push({ field, kind });
     }
   }
   return issues;

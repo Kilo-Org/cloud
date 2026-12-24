@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { type SshDatabase } from './database';
 import { forwardInputSchema, listForwards } from './forwards';
 import { hostInputSchema, listHosts } from './hosts';
+import { hasControlChars } from './shell-quote';
 import { keyInputSchema, listKeys } from './keys';
 import { jumpChainsEnd, MAX_IMPORT_ROWS } from './import-limits';
 import { hostKeySchema, listKnownHosts } from './known-hosts';
@@ -36,10 +37,16 @@ export class InvalidSshExportError extends Error {
 }
 
 export function readSshBackup(db: SshDatabase): SshBackup {
+  const hosts = listHosts(db);
+  for (const host of hosts) {
+    if (host.tmuxSessionName !== null && hasControlChars(host.tmuxSessionName)) {
+      host.tmuxSessionName = null;
+    }
+  }
   return {
     format: 'kilo-ssh',
     version: 1,
-    hosts: listHosts(db),
+    hosts,
     keys: listKeys(db),
     knownHosts: listKnownHosts(db),
     snippets: listSnippets(db),

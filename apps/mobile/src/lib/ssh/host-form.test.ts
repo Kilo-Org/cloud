@@ -69,7 +69,9 @@ describe('tmux session name validation', () => {
       tmuxSessionName: 'work\u0003session',
     };
 
-    expect(validateHostInput(input).map(issue => issue.field)).toContain('tmuxSessionName');
+    expect(validateHostInput(input)).toEqual([
+      { field: 'tmuxSessionName', kind: 'invalidCharacters' },
+    ]);
   });
 
   it('accepts a printable session name', () => {
@@ -80,6 +82,15 @@ describe('tmux session name validation', () => {
     };
 
     expect(validateHostInput(input)).toEqual([]);
+  });
+
+  it('still reports a missing value as required', () => {
+    const input = {
+      ...toHostInput(hostFormValuesOf(hostOf('a', null))),
+      label: '',
+    };
+
+    expect(validateHostInput(input)).toEqual([{ field: 'label', kind: 'required' }]);
   });
 });
 

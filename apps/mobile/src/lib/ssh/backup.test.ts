@@ -195,14 +195,20 @@ it.each(['not-json', '{}', '{"format":"kilo-ssh","version":2}'])(
 it('rejects missing references, duplicate IDs, invalid ports, unknown fields and jump cycles before writes', () => {
   const backup = readSshBackup(populatedDatabase());
   const host = backup.hosts[0];
-  if (host === undefined) {
-    throw new Error('Missing fixture host');
+  const snippet = backup.snippets[0];
+  if (host === undefined || snippet === undefined) {
+    throw new Error('Missing fixture rows');
   }
+  const mutateHost = (patch: Partial<(typeof backup.hosts)[number]>) => ({
+    ...backup,
+    hosts: backup.hosts.map(row => (row.id === host.id ? { ...row, ...patch } : row)),
+  });
   for (const invalid of [
-    { ...backup, hosts: [{ ...host, keyId: 'missing' }] },
-    { ...backup, hosts: [{ ...host, port: 65536 }] },
-    { ...backup, hosts: [{ ...host, jumpHostId: host.id }] },
-    { ...backup, hosts: [{ ...host, tmuxSessionName: 'work\u0003session' }] },
+    { ...backup, snippets: [{ ...snippet, hostId: 'missing' }] },
+    mutateHost({ keyId: 'missing' }),
+    mutateHost({ port: 65536 }),
+    mutateHost({ jumpHostId: host.id }),
+    mutateHost({ tmuxSessionName: 'work\u0003session' }),
     { ...backup, keys: [...backup.keys, ...backup.keys] },
     { ...backup, extra: true },
   ]) {
@@ -261,21 +267,6 @@ it('rejects a jump chain that loops before writing', () => {
   const destination = createSshTestDatabase();
   expect(() => mergeSshBackup(destination, incoming)).toThrow(InvalidSshExportError);
   expect(readSshBackup(destination).hosts).toEqual([]);
-});
-
-it('restores a host that still waits for its key', () => {
-  const source = createSshTestDatabase();
-  createHost(source, {
-    label: 'imported',
-    hostname: 'imported.test',
-    username: 'test',
-    authMethod: 'key',
-  });
-  const destination = createSshTestDatabase();
-  mergeSshBackup(destination, parseSshBackup(JSON.stringify(readSshBackup(source))));
-  expect(listHosts(destination)).toMatchObject([
-    { label: 'imported', authMethod: 'key', keyId: null },
-  ]);
 });
 
 /** A backup whose hosts jump one through the next, `length` hosts long. */

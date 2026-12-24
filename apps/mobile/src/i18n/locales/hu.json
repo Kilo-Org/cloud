@@ -5354,6 +5354,7 @@
       "outputLimit": "A parancs több kimenetet generált, mint amennyit az alkalmazás memóriája képes tárolni. Irányítsa át a kimenetet egy fájlba, vagy szűkítse a parancs hatókörét",
       "bindTaken": "Ezt a címet már egy másik továbbítás használja ezen a gazdagépen.",
       "invalidPort": "1 és 65535 közötti portot használj",
+      "invalidCharacters": "Ez a mező olyan karaktereket tartalmaz, amelyek nem használhatók.",
       "jumpCycle": "Az a gazdagép már ezen a gazdagépen keresztül ugrik."
     },
     "import": {

@@ -5542,6 +5542,7 @@
       "outputLimit": "Príkaz vytvoril viac výstupu, než aplikácia dokáže uchovať v pamäti. Presmerujte výstup do súboru alebo obmedzte rozsah príkazu",
       "bindTaken": "Táto adresa je už presmerovaná iným presmerovaním na tomto hostiteľovi.",
       "invalidPort": "Použite port od 1 do 65535",
+      "invalidCharacters": "Toto pole obsahuje znaky, ktoré sa nedajú použiť.",
       "jumpCycle": "Tento hostiteľ už prechádza cez tohto."
     },
     "import": {

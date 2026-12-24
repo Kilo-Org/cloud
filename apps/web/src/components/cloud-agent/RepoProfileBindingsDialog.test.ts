@@ -63,6 +63,8 @@ jest.mock('@/hooks/useCloudAgentProfiles', () => ({
   useRepoBindings: () => ({ data: [], isLoading: false }),
   useBindRepoMutation: () => ({ mutate: jest.fn() }),
   useUnbindRepoMutation: () => ({ mutate: jest.fn() }),
+  useProfileMetadata: () => ({ data: [] }),
+  useCombinedProfileMetadata: () => ({ data: undefined }),
   useProfiles: () => ({ data: [] }),
   useCombinedProfiles: () => ({ data: undefined }),
 }));

@@ -5,7 +5,7 @@ import { Trash2, X } from 'lucide-react';
 import { toast } from 'sonner';
 import type { SelectableSandboxAllocation } from '@kilocode/worker-utils/sandbox-allocation';
 import { Button } from '@/components/ui/button';
-import { useCombinedProfiles, useProfiles } from '@/hooks/useCloudAgentProfiles';
+import { useCombinedProfileMetadata, useProfileMetadata } from '@/hooks/useCloudAgentProfiles';
 import {
   useRemoveRepositorySettingsMutation,
   useSetRepositorySettingsMutation,
@@ -54,8 +54,11 @@ export function RepositoryOverridesSection({
   const remove = useRemoveRepositorySettingsMutation(organizationId);
   const [draft, setDraft] = useState<RepositoryOption | null>(null);
 
-  const personalProfiles = useProfiles({ organizationId: undefined, enabled: !organizationId });
-  const combinedProfiles = useCombinedProfiles({
+  const personalProfiles = useProfileMetadata({
+    organizationId: undefined,
+    enabled: !organizationId,
+  });
+  const combinedProfiles = useCombinedProfileMetadata({
     organizationId: organizationId ?? '',
     enabled: !!organizationId,
   });

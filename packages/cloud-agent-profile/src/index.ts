@@ -16,10 +16,12 @@ export type {
   ProfileResponse,
   ProfileResponseWithOwner,
   ProfileMetadata,
+  ProfileMetadataWithOwner,
   ProfileSummary,
   ProfileSummaryWithOwner,
   ProfileOverview,
   CombinedProfilesResult,
+  CombinedProfileMetadataResult,
 } from './types';
 export { MASKED_SECRET_VALUE } from './types';
 
@@ -63,6 +65,7 @@ export {
   MAX_OWNER_PROFILES,
   profileOwnerTypeSchema,
   profileMetadataSchema,
+  profileMetadataWithOwnerSchema,
   profileSummarySchema,
   profileSummaryWithOwnerSchema,
   profileOverviewSchema,
@@ -79,6 +82,7 @@ export {
   profileResponseSchema,
   profileResponseWithOwnerSchema,
   combinedProfilesResultSchema,
+  combinedProfileMetadataResultSchema,
 } from './contracts/profiles';
 
 // Canonical environment and profile transport contracts

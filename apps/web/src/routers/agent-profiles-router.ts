@@ -27,6 +27,7 @@ import {
 } from '@kilocode/cloud-agent-profile/import';
 import { StoredAgentConfigSchema } from '@kilocode/db/schema-types';
 import {
+  combinedProfileMetadataResultSchema,
   combinedProfilesResultSchema,
   createProfileBodySchema,
   profileAgentResponseSchema as ProfileAgentResponseSchema,
@@ -35,6 +36,7 @@ import {
   profileInstructionResponseSchema as ProfileInstructionResponseSchema,
   profileKiloCommandResponseSchema as ProfileKiloCommandResponseSchema,
   profileMcpServerResponseSchema as ProfileMcpServerResponseSchema,
+  profileMetadataSchema as ProfileMetadataSchema,
   profileOverviewSchema as ProfileOverviewSchema,
   profileResponseSchema as ProfileResponseSchema,
   profileSkillResponseSchema as ProfileSkillResponseSchema,
@@ -233,6 +235,18 @@ export const agentProfilesRouter = createTRPCRouter({
     }),
 
   /**
+   * List profile metadata without collection counts.
+   */
+  listMetadata: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesRead })
+    .input(z.object({ organizationId: z.uuid().optional() }))
+    .output(z.array(ProfileMetadataSchema))
+    .query(async ({ ctx, input }) => {
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'read');
+      return profileService.listProfileMetadata(db, owner);
+    }),
+
+  /**
    * List both org and personal profiles when in org context.
    * Returns profiles grouped by owner type with effective default resolution.
    * Personal default takes precedence over org default.
@@ -253,6 +267,41 @@ export const agentProfilesRouter = createTRPCRouter({
         organizationDelegated
           ? []
           : profileService.listProfiles(db, { type: 'user', id: ctx.user.id }),
+      ]);
+
+      const effectiveDefaultId = profileService.resolveEffectiveDefaultProfileId({
+        personalDefaultProfileId: personalProfiles.find(p => p.isDefault)?.id ?? null,
+        organizationDefaultProfileId: orgProfiles.find(p => p.isDefault)?.id ?? null,
+        includePersonalDefault: !organizationDelegated,
+      });
+
+      return {
+        orgProfiles: orgProfiles.map(p => ({ ...p, ownerType: 'organization' as const })),
+        personalProfiles: personalProfiles.map(p => ({ ...p, ownerType: 'user' as const })),
+        effectiveDefaultId,
+      };
+    }),
+
+  /**
+   * List org and personal profile metadata without collection counts.
+   * Personal default takes precedence over org default.
+   */
+  listCombinedMetadata: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesRead })
+    .input(z.object({ organizationId: z.uuid() }))
+    .output(combinedProfileMetadataResultSchema)
+    .query(async ({ ctx, input }) => {
+      await ensureOrganizationAccess(ctx, input.organizationId);
+
+      // An organization-delegated credential reads only its organization's
+      // collection: the personal collection is another tenant's data.
+      const organizationDelegated =
+        ctx.signedOrganizationId !== undefined || ctx.utsSignedOrganizationId !== undefined;
+      const [orgProfiles, personalProfiles] = await Promise.all([
+        profileService.listProfileMetadata(db, { type: 'organization', id: input.organizationId }),
+        organizationDelegated
+          ? []
+          : profileService.listProfileMetadata(db, { type: 'user', id: ctx.user.id }),
       ]);
 
       const effectiveDefaultId = profileService.resolveEffectiveDefaultProfileId({

@@ -55,6 +55,8 @@ export const FIRST_PARTY_UTS_PROCEDURES: Readonly<
       'agentProfiles.kiloCommands',
       'agentProfiles.list',
       'agentProfiles.listCombined',
+      'agentProfiles.listCombinedMetadata',
+      'agentProfiles.listMetadata',
       'agentProfiles.listRepoBindings',
       'agentProfiles.mcpServers',
       'agentProfiles.overview',

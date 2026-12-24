@@ -3,9 +3,9 @@
 import { useMemo } from 'react';
 import { appliesRepoBindings, resolveProfileLayers } from '@kilocode/cloud-agent-profile';
 import {
-  useCombinedProfiles,
+  useCombinedProfileMetadata,
   useProfile,
-  useProfiles,
+  useProfileMetadata,
   useRepoBindings,
 } from './useCloudAgentProfiles';
 
@@ -24,8 +24,8 @@ export function useEnvironmentProfiles({
   environment?: { repositories?: unknown } | null;
   enabled?: boolean;
 }) {
-  const personal = useProfiles({ enabled: enabled && !organizationId });
-  const combined = useCombinedProfiles({
+  const personal = useProfileMetadata({ enabled: enabled && !organizationId });
+  const combined = useCombinedProfileMetadata({
     organizationId: organizationId ?? '',
     enabled: enabled && !!organizationId,
   });

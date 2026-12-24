@@ -78,8 +78,20 @@ export function closeAfterResponseWithUnreadBody(
 
   const armBackpressureStallTimer = () => {
     if (cleanedUp || stallTimer !== undefined) return;
-    // Bound a non-reading client that keeps uploading past the drain cap before response finish.
-    stallTimer = setTimeout(forceDestroy, 15_000);
+    // Only destroy a pre-finish connection if outbound writes stop making progress for 15 s.
+    let lastBytesWritten = socket.bytesWritten;
+    const checkProgress = () => {
+      stallTimer = undefined;
+      if (cleanedUp || responseFinished || socket.destroyed) return;
+      if (socket.bytesWritten > lastBytesWritten) {
+        lastBytesWritten = socket.bytesWritten;
+        stallTimer = setTimeout(checkProgress, 15_000);
+        stallTimer.unref?.();
+        return;
+      }
+      forceDestroy();
+    };
+    stallTimer = setTimeout(checkProgress, 15_000);
     stallTimer.unref?.();
   };
 

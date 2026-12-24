@@ -115,7 +115,7 @@ export function acceptAuthorizedTls(
           return;
         }
         const upstream = await transport.forward(outbound, admitted.policy);
-        if (outbound.body !== null && !request.readableEnded) {
+        if (upstream.status >= 400 && outbound.body !== null && !request.readableEnded) {
           closeAfterResponseWithUnreadBody(request, response);
         }
         sendHttpResponse(upstream, response, signal);

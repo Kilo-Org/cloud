@@ -36,6 +36,8 @@ const INITIAL_PERSON_INFO_URL_KEYS = new Set(['r', 'u']);
 
 const IDENTITY_PROPERTY_KEYS = new Set(['email', '$email', 'name', '$name']);
 
+const EMAIL_REDACTION = '[redacted-email]';
+
 const URL_STOP_CHAR = /[\s"'<>`]/;
 const URL_WHITESPACE_CHAR = /[ \t\r\n]/;
 const URL_CONTROL_WHITESPACE_CHAR = /[\t\n\r]/;
@@ -632,8 +634,125 @@ function sanitizeEmbeddedUrls(value: string, from = 0, depth = 0): string {
   return cursor < value.length ? `${result}${value.slice(cursor)}` : result;
 }
 
+function isEmailLocalCharCode(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 37 ||
+    code === 43 ||
+    code === 45 ||
+    code === 46 ||
+    code === 95
+  );
+}
+
+function isEmailDomainLabelCharCode(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 45
+  );
+}
+
+function isAsciiLetterCode(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function matchEmailTldEnd(value: string, start: number): number | null {
+  let index = start;
+  while (index < value.length && isAsciiLetterCode(value.charCodeAt(index))) index++;
+  return index - start >= 2 ? index : null;
+}
+
+function matchEmailDomainEnd(value: string, start: number): number | null {
+  let index = start;
+  let groups = 0;
+  while (index < value.length) {
+    let labelEnd = index;
+    while (labelEnd < value.length && isEmailDomainLabelCharCode(value.charCodeAt(labelEnd))) {
+      labelEnd++;
+    }
+    if (labelEnd === index || labelEnd >= value.length || value.charCodeAt(labelEnd) !== 46) {
+      break;
+    }
+    index = labelEnd + 1;
+    groups++;
+  }
+  if (groups === 0) return null;
+
+  let tldStart = index;
+  let remainingGroups = groups;
+  while (remainingGroups > 0) {
+    const tldEnd = matchEmailTldEnd(value, tldStart);
+    if (tldEnd !== null) return tldEnd;
+    if (remainingGroups === 1) break;
+    let groupStart = tldStart - 2;
+    while (groupStart > start && isEmailDomainLabelCharCode(value.charCodeAt(groupStart - 1))) {
+      groupStart--;
+    }
+    tldStart = groupStart;
+    remainingGroups--;
+  }
+  return null;
+}
+
+function redactEmailAddresses(value: string): string {
+  if (!value.includes('@') && !value.includes('%40')) return value;
+
+  const length = value.length;
+  let index = 0;
+  let copiedUntil = 0;
+  let result = '';
+
+  while (index < length) {
+    while (index < length && !isEmailLocalCharCode(value.charCodeAt(index))) index++;
+    if (index >= length) break;
+
+    const runStart = index;
+    let runEnd = index;
+    while (runEnd < length && isEmailLocalCharCode(value.charCodeAt(runEnd))) runEnd++;
+
+    let domainEnd = -1;
+
+    if (runEnd < length && value.charCodeAt(runEnd) === 64) {
+      const matchEnd = matchEmailDomainEnd(value, runEnd + 1);
+      if (matchEnd !== null) domainEnd = matchEnd;
+    }
+
+    if (domainEnd === -1) {
+      let cursor = runStart + 1;
+      while (cursor + 2 < runEnd) {
+        if (
+          value.charCodeAt(cursor) === 37 &&
+          value.charCodeAt(cursor + 1) === 52 &&
+          value.charCodeAt(cursor + 2) === 48
+        ) {
+          const matchEnd = matchEmailDomainEnd(value, cursor + 3);
+          if (matchEnd !== null) domainEnd = matchEnd;
+          cursor += 3;
+          continue;
+        }
+        cursor++;
+      }
+    }
+
+    if (domainEnd === -1) {
+      index = runEnd;
+      continue;
+    }
+
+    result += `${value.slice(copiedUntil, runStart)}${EMAIL_REDACTION}`;
+    copiedUntil = domainEnd;
+    index = domainEnd;
+  }
+
+  return copiedUntil === 0 ? value : `${result}${value.slice(copiedUntil)}`;
+}
+
 function sanitizeTextString(value: string): string {
-  return sanitizeEmbeddedUrls(sanitizeAnalyticsText(value));
+  return redactEmailAddresses(sanitizeEmbeddedUrls(sanitizeAnalyticsText(value)));
 }
 
 function sanitizeTextValue(value: unknown): unknown {

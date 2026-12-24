@@ -1312,6 +1312,83 @@ process.stdout.write(JSON.stringify(event));`;
     expect(controlled.properties.$el_text).toBe('Open https://app.kilo.ai/profile?x=1)');
   });
 
+  it('redacts plain and percent-encoded email addresses from autocapture text and attributes', () => {
+    const emailCanary = 'canary.autocapture@example.invalid';
+    const encodedEmailCanary = 'canary.autocapture%40example.invalid';
+    const input = {
+      uuid: '00000000-0000-4000-8000-000000000001',
+      event: '$autocapture',
+      properties: {
+        $el_text: `Contact ${emailCanary} or ${encodedEmailCanary} about billing`,
+        $elements_chain: `a:attr__title="Email ${emailCanary}"`,
+        'attr__data-contact': `mailto:${emailCanary}`,
+        $elements: [
+          {
+            tag_name: 'a',
+            $el_text: `Reach ${emailCanary}`,
+            attr__title: `Owner ${encodedEmailCanary}`,
+            attributes: {
+              'attr__aria-label': `Send to ${emailCanary}`,
+              attr__class: 'inline-flex',
+            },
+          },
+        ],
+      },
+    };
+    const snapshot = JSON.parse(JSON.stringify(input)) as typeof input;
+
+    const sanitized = sanitizePostHogEvent(input);
+    const serialized = JSON.stringify(sanitized);
+
+    expect(serialized).not.toContain(emailCanary);
+    expect(serialized).not.toContain(encodedEmailCanary);
+    expect(sanitized.properties.$el_text).toBe(
+      'Contact [redacted-email] or [redacted-email] about billing'
+    );
+    expect(sanitized.properties['attr__data-contact']).toBe('mailto:[redacted-email]');
+    expect(sanitized.properties.$elements[0].$el_text).toBe('Reach [redacted-email]');
+    expect(sanitized.properties.$elements[0].attr__title).toBe('Owner [redacted-email]');
+    expect(sanitized.properties.$elements[0].attributes['attr__aria-label']).toBe(
+      'Send to [redacted-email]'
+    );
+    expect(sanitized.properties.$elements[0].attributes.attr__class).toBe('inline-flex');
+    expect(sanitized.properties.$elements_chain).toBe('a:attr__title="Email [redacted-email]"');
+    expect(input).toEqual(snapshot);
+  });
+
+  it('does not stall on long non-email tracking tokens', () => {
+    const token = `${'a'.repeat(100_000)}@invalid`;
+    const input = {
+      uuid: '00000000-0000-4000-8000-000000000003',
+      event: '$autocapture',
+      properties: {
+        $el_text: token,
+        'attr__data-token': token,
+        $elements: [{ tag_name: 'span', $el_text: token }],
+      },
+    };
+
+    const startedAt = Date.now();
+    const sanitized = sanitizePostHogEvent(input);
+    const elapsedMs = Date.now() - startedAt;
+
+    expect(sanitized).toBe(input);
+    expect(elapsedMs).toBeLessThan(2_000);
+  });
+
+  it('preserves non-email handles and labels in autocapture text', () => {
+    const input = {
+      uuid: '00000000-0000-4000-8000-000000000002',
+      event: '$autocapture',
+      properties: {
+        $el_text: 'Follow @acme-support and contact user-name for details',
+        $elements: [{ tag_name: 'span', $el_text: 'Status: active' }],
+      },
+    };
+
+    expect(sanitizePostHogEvent(input)).toBe(input);
+  });
+
   it('returns unchanged events without mutating them', () => {
     const event = {
       uuid: 'test-event',

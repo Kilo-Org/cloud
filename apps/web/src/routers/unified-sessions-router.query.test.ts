@@ -102,6 +102,9 @@ describe('unifiedSessionsRouter query shape', () => {
 
     expect(firstPage.texts).toHaveLength(1);
     expect(firstPage.texts[0]).toMatch(/WITH matched AS MATERIALIZED/i);
+    expect(firstPage.texts[0]).toMatch(
+      /LEFT JOIN paged ON true\s+ORDER BY paged\.updated_at DESC/i
+    );
     expect(firstPage.result.total).toBe(4);
     expect(firstPage.result.results.map(row => row.title)).toEqual([
       `${needle} three`,

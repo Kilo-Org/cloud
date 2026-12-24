@@ -743,7 +743,8 @@ async function fetchSupportedModels(): Promise<ModelsByProvider> {
       if (providerId) addSupportedModel(providerId, labelled);
     }
   };
-  for (const modelId of getSystemOneModelIds(openRouterModelMetadata)) {
+  const systemOneModelIds = getSystemOneModelIds(openRouterModelMetadata);
+  for (const modelId of systemOneModelIds) {
     if (modelId.startsWith('~')) continue;
     const model = openRouterModelMetadata[modelId];
     await addNonChatModel(
@@ -755,13 +756,14 @@ async function fetchSupportedModels(): Promise<ModelsByProvider> {
   for (const model of embeddingModels) {
     await addNonChatModel(model, { label: 'embeddings', vercelType: 'embedding' });
   }
+  // The inventories refresh independently, so OpenRouter can already list a Vercel-only model.
+  const openRouterIds = new Set([...systemOneModelIds, ...embeddingModels.map(({ id }) => id)]);
   for (const [label, vercelType] of [
     ['System One', 'evaluation'],
     ['embeddings', 'embedding'],
   ] as const) {
     for (const model of (await getVercelOnlyNonChatModels(vercelType)).values()) {
-      // The two OpenRouter inventories refresh independently, so one can already list a model.
-      if (embeddingModels.some(({ id }) => id === model.id)) continue;
+      if (openRouterIds.has(model.id)) continue;
       await addNonChatModel(model, { label, vercelType, vercelOnly: true });
     }
   }

@@ -12,11 +12,6 @@ import {
 const MODELS_DEV_OPENROUTER_PROVIDER = 'openrouter';
 const MODELS_DEV_VERCEL_PROVIDER = 'vercel';
 
-/** Vendors that OpenRouter splits over several prefixes, by the Vercel prefix that covers them. */
-const vercelPrefixByOpenRouterPrefix: ReadonlyMap<string, string> = new Map([
-  ['meta-llama', 'meta'],
-]);
-
 function preferredModelId(current: string | undefined, candidate: string): string {
   if (!current) return candidate;
   if (candidate.length !== current.length) {
@@ -100,10 +95,7 @@ export async function buildVercelModelIdOverrides(params: {
     if (vercelModelIds.has(builtinVercelModelId)) continue;
     const builtinPrefix = vendorPrefix(builtinVercelModelId);
     const vercelPrefix = vendorPrefix(vercelModelId);
-    if (!builtinPrefix || !vercelPrefix) continue;
-    if ((vercelPrefixByOpenRouterPrefix.get(builtinPrefix) ?? builtinPrefix) !== vercelPrefix) {
-      continue;
-    }
+    if (!builtinPrefix || !vercelPrefix || builtinPrefix !== vercelPrefix) continue;
     generatedOverrides.push({
       openrouter_model_id: openrouterModelId,
       vercel_model_id: vercelModelId,

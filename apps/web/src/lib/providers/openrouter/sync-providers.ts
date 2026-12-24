@@ -65,7 +65,7 @@ import {
   getOpenRouterFreeEndpoints,
 } from '@/lib/providers/openrouter/free-endpoint-data-policy';
 import {
-  getVercelRouters,
+  findVercelOnlySnapshotModels,
   injectVercelModels,
   type ProviderModelData,
 } from '@/lib/providers/openrouter/inject-vercel-models';
@@ -310,16 +310,16 @@ export async function renderProviders(params: {
     params.zdrRoutes
   );
 
-  const openRouterModelIds = [
-    ...Object.keys(openRouterModels),
-    ...openRouterCatalogModels.map(model => model.id),
-  ];
+  const vercelOnlyModels = findVercelOnlySnapshotModels({
+    catalogModels: openRouterCatalogModels,
+    storedModels: openRouterModels,
+    vercelModels,
+    vercelModelIdOverrides,
+  });
   await injectVercelModels({
     vercelModels,
     vercelProviderLogos: params.vercelProviderLogos,
-    openRouterCatalogModels,
-    openRouterModels: Object.values(openRouterModels),
-    openRouterModelIds,
+    vercelOnlyModels,
     providerModelData,
     vercelModelIdOverrides,
     updatedAt: new Date().toISOString(),
@@ -352,12 +352,7 @@ export async function renderProviders(params: {
     catalogModels: openRouterCatalogModels,
     storedModels: openRouterModels,
     unavailableModelIds,
-    vercelRouters: getVercelRouters({
-      openRouterModelIds,
-      openRouterModels: openRouterCatalogModels,
-      vercelMetadata: vercelModels,
-      overrides: vercelModelIdOverrides,
-    }),
+    vercelRouters: vercelOnlyModels.routers,
   });
 
   await applyFreeEndpointDataPolicy({

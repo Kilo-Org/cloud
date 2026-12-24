@@ -51,8 +51,7 @@ function toCatalogModel({ id, name }: { id: string; name: string }): DiscoveredK
   return { scoreThreshold: 0.35, ...getKiloEmbeddingModel(id), id, name };
 }
 
-function buildCatalog(stored: OpenRouterEmbeddingModels): KiloEmbeddingModelCatalog {
-  const models = stored.data.map(toCatalogModel);
+function buildCatalog(models: DiscoveredKiloEmbeddingModel[]): KiloEmbeddingModelCatalog {
   const modelIds = new Set(models.map(model => model.id));
   const defaultModel = modelIds.has(KILO_DEFAULT_EMBEDDING_MODEL)
     ? KILO_DEFAULT_EMBEDDING_MODEL
@@ -74,7 +73,7 @@ function createCatalogReader() {
       // Any valid stored snapshot wins, regardless of age. Missing or unusable rows fall back
       // upstream without writing metadata; both sources share this cache's LKG and backoff.
       const metadata = await getMetadata(openRouterEmbeddingModelsMetadataSource, readDb);
-      return buildCatalog(metadata);
+      return buildCatalog(metadata.data.map(toCatalogModel));
     },
     300_000,
     null,
@@ -109,7 +108,7 @@ export async function getKiloEmbeddingModelCatalogFromDatabase(): Promise<KiloEm
   // The two OpenRouter inventories refresh independently, so one can already list a model.
   const listedIds = new Set(catalog.models.map(model => model.id));
   const added = [...vercelOnly.values()].filter(model => !listedIds.has(model.id));
-  const merged = { ...catalog, models: [...catalog.models, ...added.map(toCatalogModel)] };
+  const merged = buildCatalog([...catalog.models, ...added.map(toCatalogModel)]);
   mergedCatalogs.set(catalog, { vercelOnly, merged });
   return merged;
 }

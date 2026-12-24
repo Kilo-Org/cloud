@@ -167,6 +167,18 @@ describe('getKiloEmbeddingModelCatalogFromDatabase', () => {
     expect((await getOpenRouterEmbeddingModelCatalogFromDatabase())?.models).toHaveLength(1);
   });
 
+  it('keeps the default model and its aliases when only Vercel serves them', async () => {
+    const id = KILO_DEFAULT_EMBEDDING_MODEL;
+    jest
+      .mocked(getVercelOnlyNonChatModels)
+      .mockResolvedValue(new Map([[id, { id, name: 'Mistral Embed', storedModel: {} as never }]]));
+
+    expect(await getKiloEmbeddingModelCatalogFromDatabase()).toMatchObject({
+      defaultModel: id,
+      aliases: { 'mistral-embed-2312': id },
+    });
+  });
+
   it('uses a stale but valid stored snapshot without fetching upstream, even after cache expiry', async () => {
     mockReadRows.mockResolvedValue([
       { data: { data: [initialModel] }, updated_at: '2000-01-01T00:00:00Z' },

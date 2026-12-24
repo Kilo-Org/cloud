@@ -17,11 +17,14 @@ import {
   type OrganizationDataRegion,
 } from '@kilocode/db/schema-types';
 import type { GatewayModelMap } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
+import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import {
   findVercelOnlyModels,
   findVercelOnlyNonChatModels,
   isVercelRouterModel,
+  type VercelOnlyModel,
+  type VercelOnlyNonChatModel,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/find-vercel-only-models';
 import { toVercelOnlyCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/vercel-only-models';
 import {
@@ -226,14 +229,50 @@ function toDataRegions(regions: ReadonlySet<string>): OrganizationDataRegion[] {
   return OrganizationDataRegionSchema.options.filter(region => regions.has(region));
 }
 
-/** The routers only Vercel serves, such as `vercel/auto`, for `injectVirtualModels` to list. */
-export function getVercelRouters(input: Parameters<typeof findVercelOnlyModels>[0]) {
-  return findVercelOnlyModels(input)
-    .filter(({ storedModel }) => isVercelRouterModel(storedModel))
-    .map(router => ({
+/**
+ * The models only Vercel serves, under the OpenRouter-style ids that route to them. Request handling
+ * finds them the same way: `getVercelOnlyCatalogModels` for chat, `getVercelOnlyNonChatModels` for
+ * embeddings and System One.
+ */
+export type VercelOnlySnapshotModels = {
+  chat: VercelOnlyModel[];
+  embedding: VercelOnlyNonChatModel[];
+  evaluation: VercelOnlyNonChatModel[];
+  /** Chat models that pick another model per request, for `injectVirtualModels` to list. */
+  routers: { model: OpenRouterCatalogModel; inferenceRegions: OrganizationDataRegion[] }[];
+};
+
+export function findVercelOnlySnapshotModels({
+  catalogModels,
+  storedModels,
+  vercelModels,
+  vercelModelIdOverrides,
+}: {
+  /** OpenRouter's chat catalog. */
+  catalogModels: readonly { id: string; name: string }[];
+  /** OpenRouter's models of every type that have stored endpoints. */
+  storedModels: GatewayModelMap;
+  vercelModels: GatewayModelMap;
+  vercelModelIdOverrides: VercelModelIdOverrides;
+}): VercelOnlySnapshotModels {
+  const input = {
+    // Either list can have a model that the other lacks.
+    openRouterModelIds: [...Object.keys(storedModels), ...catalogModels.map(model => model.id)],
+    vercelMetadata: vercelModels,
+    overrides: vercelModelIdOverrides,
+  };
+  const nonChatInput = { ...input, openRouterModels: Object.values(storedModels) };
+  const chatModels = findVercelOnlyModels({ ...input, openRouterModels: catalogModels });
+  const routers = chatModels.filter(({ storedModel }) => isVercelRouterModel(storedModel));
+  return {
+    chat: chatModels.filter(({ storedModel }) => !isVercelRouterModel(storedModel)),
+    embedding: findVercelOnlyNonChatModels('embedding', nonChatInput),
+    evaluation: findVercelOnlyNonChatModels('evaluation', nonChatInput),
+    routers: routers.map(router => ({
       model: toVercelOnlyCatalogModel(router),
       inferenceRegions: toDataRegions(endpointGeoRegions(router.storedModel.endpoints)),
-    }));
+    })),
+  };
 }
 
 /**
@@ -352,36 +391,20 @@ function getSnapshotOfferings(
 /** OpenRouter's output modality for the Vercel model types that Kilo serves besides chat. */
 const nonChatOutputModality = { embedding: 'embeddings', evaluation: 'decisions' } as const;
 
-/**
- * Models only Vercel serves, under the OpenRouter-style ids that route to them. Request handling
- * finds them the same way: `getVercelOnlyCatalogModels` for chat, `getVercelOnlyNonChatModels` for
- * embeddings and System One. Routers are listed by `injectVirtualModels` instead.
- */
 async function getVercelOnlyOfferings(
-  vercelModels: GatewayModelMap,
-  openRouterCatalogModels: readonly { id: string; name: string }[],
-  openRouterModels: readonly { id: string; name: string }[],
-  openRouterModelIds: Iterable<string>,
-  vercelModelIdOverrides: VercelModelIdOverrides,
+  vercelOnlyModels: Omit<VercelOnlySnapshotModels, 'routers'>,
   updatedAt: string
 ): Promise<VercelOffering[]> {
-  const input = {
-    openRouterModelIds: [...openRouterModelIds],
-    vercelMetadata: vercelModels,
-    overrides: vercelModelIdOverrides,
-  };
-  const chatModels = findVercelOnlyModels({
-    ...input,
-    openRouterModels: openRouterCatalogModels,
-  })
-    .filter(({ storedModel }) => !isVercelRouterModel(storedModel))
-    .map(model => ({ ...model, outputModalities: model.modalities.output }));
+  const chatModels = vercelOnlyModels.chat.map(model => ({
+    ...model,
+    outputModalities: model.modalities.output,
+  }));
   const nonChatModels = (['embedding', 'evaluation'] as const).flatMap(type =>
-    findVercelOnlyNonChatModels(type, { ...input, openRouterModels }).map(model => ({
+    vercelOnlyModels[type].map(model => ({
       ...model,
       contextWindow: model.storedModel.context_window ?? 0,
       modalities: model.storedModel.modalities ?? { input: ['text'] },
-      pricing: null,
+      pricing: model.storedModel.pricing ?? null,
       outputModalities: [nonChatOutputModality[type]],
     }))
   );
@@ -424,20 +447,15 @@ async function getVercelOnlyOfferings(
 export async function injectVercelModels({
   vercelModels,
   vercelProviderLogos,
-  openRouterCatalogModels,
-  openRouterModels = openRouterCatalogModels,
-  openRouterModelIds,
+  vercelOnlyModels,
   providerModelData,
   vercelModelIdOverrides,
   updatedAt,
 }: {
   vercelModels: GatewayModelMap;
   vercelProviderLogos?: ReadonlyMap<string, string>;
-  /** OpenRouter's chat models, which name the Vercel-only chat models. */
-  openRouterCatalogModels: readonly { id: string; name: string }[];
-  /** OpenRouter's models of every type, which name the other Vercel-only models. */
-  openRouterModels?: readonly { id: string; name: string }[];
-  openRouterModelIds: Iterable<string>;
+  /** From `findVercelOnlySnapshotModels`. */
+  vercelOnlyModels: Omit<VercelOnlySnapshotModels, 'routers'>;
   providerModelData: ProviderModelData;
   vercelModelIdOverrides: VercelModelIdOverrides;
   updatedAt: string;
@@ -469,14 +487,7 @@ export async function injectVercelModels({
       indexedProvider,
     ]);
   }
-  const vercelOnlyOfferings = await getVercelOnlyOfferings(
-    vercelModels,
-    openRouterCatalogModels,
-    openRouterModels,
-    openRouterModelIds,
-    vercelModelIdOverrides,
-    updatedAt
-  );
+  const vercelOnlyOfferings = await getVercelOnlyOfferings(vercelOnlyModels, updatedAt);
   const offerings = [
     ...getSnapshotOfferings(providerModelData, vercelModels, vercelModelIdOverrides),
     ...vercelOnlyOfferings,

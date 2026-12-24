@@ -63,9 +63,13 @@ async function isVercelOnlyNonChatModel(
   if (!(await getVercelOnlyNonChatModels(modelType)).has(requestedModel)) return false;
   if (modelType !== 'embedding') return true;
   // A model whose OpenRouter endpoints are not stored is missing from the gateway catalog, but
-  // OpenRouter's embedding inventory still lists it. An owner's OpenRouter key must then serve it.
+  // OpenRouter's embedding inventory still lists it. An owner's OpenRouter key must then serve it,
+  // also while that inventory is unavailable.
   const openRouterCatalog = await getOpenRouterEmbeddingModelCatalogFromDatabase();
-  return !openRouterCatalog?.models.some(model => model.id === requestedModel);
+  return (
+    openRouterCatalog !== null &&
+    !openRouterCatalog.models.some(model => model.id === requestedModel)
+  );
 }
 
 async function loadKeysInRouteOrder(

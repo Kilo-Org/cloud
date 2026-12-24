@@ -47,7 +47,11 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/vercel/vercel-only-mode
   getVercelOnlyNonChatModels: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/embeddings/openrouter-embedding-models', () => ({
-  getOpenRouterEmbeddingModelCatalogFromDatabase: jest.fn(async () => null),
+  getOpenRouterEmbeddingModelCatalogFromDatabase: jest.fn(async () => ({
+    defaultModel: '',
+    models: [],
+    aliases: {},
+  })),
 }));
 
 const mockedGetVercelOnlyNonChatModels = jest.mocked(getVercelOnlyNonChatModels);
@@ -179,6 +183,13 @@ describe('resolveEmbeddingOrDecisionRoute', () => {
       const route = await resolveEmbedding();
 
       expect(route.userByok).toEqual([credential('openrouter')]);
+    });
+
+    it('keeps the owner’s OpenRouter key while OpenRouter’s embedding inventory is unavailable', async () => {
+      jest.mocked(getOpenRouterEmbeddingModelCatalogFromDatabase).mockResolvedValueOnce(null);
+      storeKeys(key('openrouter'));
+
+      expect((await resolveEmbedding()).userByok).toEqual([credential('openrouter')]);
     });
 
     it('uses the owner’s Vercel AI Gateway key', async () => {

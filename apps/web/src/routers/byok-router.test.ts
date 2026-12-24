@@ -2952,9 +2952,10 @@ describe('BYOK Router', () => {
 
         const entry = 'Vercel Embedding, embeddings (acme/vercel-embedding)';
         expect(result['vercel-ai-gateway']).toContain(entry);
-        expect(result.openai).toContain(entry);
         expect(result.openrouter).not.toContain(entry);
-        expect(result.openai?.filter(listed => listed === embeddingEntry)).toHaveLength(1);
+        for (const listed of [entry, embeddingEntry]) {
+          expect(result.openai?.filter(model => model === listed)).toHaveLength(1);
+        }
       });
 
       test('does not offer them for key tests', async () => {

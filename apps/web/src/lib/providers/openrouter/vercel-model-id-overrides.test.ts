@@ -173,24 +173,6 @@ describe('buildVercelModelIdOverrides', () => {
     ).resolves.toEqual([]);
   });
 
-  it('allows a vendor that OpenRouter splits over several prefixes', async () => {
-    await expect(
-      build(
-        catalog({
-          openrouter: [{ id: 'meta-llama/llama-3.3-70b-instruct', canonical_model_id: 'shared' }],
-          vercel: [{ id: 'meta/llama-3.3-70b', canonical_model_id: 'shared' }],
-        }),
-        ['meta-llama/llama-3.3-70b-instruct'],
-        ['meta/llama-3.3-70b']
-      )
-    ).resolves.toEqual([
-      {
-        openrouter_model_id: 'meta-llama/llama-3.3-70b-instruct',
-        vercel_model_id: 'meta/llama-3.3-70b',
-      },
-    ]);
-  });
-
   it('rejects overrides when either model ID has no vendor prefix', async () => {
     await expect(
       build(

@@ -143,7 +143,8 @@ export function injectVirtualModels(params: {
   }
 
   for (const { model, inferenceRegions } of vercelRouters) {
-    if (unavailableModelIds.has(model.id)) continue;
+    // A custom LLM can own a router's ID.
+    if (unavailableModelIds.has(model.id) || snapshotModelIds.has(model.id)) continue;
     const snapshotModel = toVirtualSnapshotModel(model, 'vercel');
     if (snapshotModel.endpoint && inferenceRegions.length > 0) {
       snapshotModel.endpoint.vercel_inference_regions = inferenceRegions;

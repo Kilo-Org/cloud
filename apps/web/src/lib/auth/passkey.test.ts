@@ -26,6 +26,7 @@ import {
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocation';
 import { defineTestUserInsert } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { clearUtsCopyFixtures } from '@/tests/helpers/uts-copy-fixtures';
@@ -710,6 +711,97 @@ describe('passkey', () => {
         .from(passkey_credentials)
         .where(eq(passkey_credentials.credential_id, authenticator.credentialId));
       expect(credential.sign_count).toBe(2);
+    });
+
+    it('waits for revokeWebSessions to release its kilocode_users lock before minting a ticket', async () => {
+      const authenticator = createTestAuthenticator();
+      await insertCredential(authenticator, { signCount: 1 });
+
+      const { challengeId, options } = await createAuthenticationOptions();
+      const response = buildAuthenticationResponse(authenticator, {
+        challenge: options.challenge,
+        counter: 2,
+        userHandle: createHash('sha256').update(userId).digest(),
+      });
+
+      const revocationGate = Promise.withResolvers<void>();
+      const lockAcquired = Promise.withResolvers<number>();
+      let revocationTx: Promise<void> | undefined;
+      let verificationPromise: ReturnType<typeof verifyAuthentication> | undefined;
+      try {
+        // Hold revokeWebSessions's kilocode_users row lock in an uncommitted
+        // transaction after it rotates the pepper and deletes unconsumed tickets.
+        revocationTx = db.transaction(async tx => {
+          const pidResult = await tx.execute<{ pid: number | string }>(
+            sql`SELECT pg_backend_pid() AS pid`
+          );
+          const pid = Number(pidResult.rows[0]?.pid);
+          await revokeWebSessions(userId, tx);
+          lockAcquired.resolve(pid);
+          await revocationGate.promise;
+        });
+
+        const revocationPid = await lockAcquired.promise;
+        let verificationSettled = false;
+        verificationPromise = verifyAuthentication(challengeId, response).finally(() => {
+          verificationSettled = true;
+        });
+
+        // Wait deterministically on Postgres lock telemetry until
+        // verifyAuthentication is blocked by revocationTx's kilocode_users lock
+        // (or settles early when the lock is missing).
+        const deadline = Date.now() + 5_000;
+        let blockedByRevocation = false;
+        while (!verificationSettled && !blockedByRevocation && Date.now() < deadline) {
+          const waiters = await db.execute(
+            sql`SELECT 1 FROM pg_stat_activity WHERE ${revocationPid} = ANY(pg_blocking_pids(pid))`
+          );
+          blockedByRevocation = waiters.rows.length > 0;
+          if (!blockedByRevocation && !verificationSettled) {
+            const { promise: backoff, resolve: resume } = Promise.withResolvers<void>();
+            setTimeout(resume, 10);
+            await backoff;
+          }
+        }
+
+        expect(blockedByRevocation).toBe(true);
+        expect(verificationSettled).toBe(false);
+
+        const ticketsWhileBlocked = await db
+          .select()
+          .from(passkey_sign_in_tickets)
+          .where(eq(passkey_sign_in_tickets.kilo_user_id, userId));
+        expect(ticketsWhileBlocked).toHaveLength(0);
+        const [credentialWhileBlocked] = await db
+          .select()
+          .from(passkey_credentials)
+          .where(eq(passkey_credentials.credential_id, authenticator.credentialId));
+        expect(credentialWhileBlocked.sign_count).toBe(1);
+
+        revocationGate.resolve();
+        await revocationTx;
+
+        const { ticket } = await verificationPromise;
+        expect(ticket).toHaveLength(64);
+
+        const consumed = await consumeSignInTicket(ticket);
+        expect(consumed?.kilo_user_id).toBe(userId);
+        const [currentUser] = await db
+          .select({ web_session_pepper: kilocode_users.web_session_pepper })
+          .from(kilocode_users)
+          .where(eq(kilocode_users.id, userId));
+        expect(consumed?.webSessionPepperAtConsume).toBe(currentUser?.web_session_pepper);
+
+        const [credentialAfter] = await db
+          .select()
+          .from(passkey_credentials)
+          .where(eq(passkey_credentials.credential_id, authenticator.credentialId));
+        expect(credentialAfter.sign_count).toBe(2);
+      } finally {
+        revocationGate.resolve();
+        await revocationTx?.catch(() => undefined);
+        await verificationPromise?.catch(() => undefined);
+      }
     });
 
     it('refuses an unknown credential', async () => {

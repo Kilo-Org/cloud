@@ -44,6 +44,16 @@ export { stsSource };
 /** The audit event type of one delivered bundle, shared by producers and delete-gate queries. */
 export const BUNDLE_DELIVERED_EVENT_TYPE = 'ai.kilo.sts.bundle.delivered';
 
+/** The audit `sources[i]` entry for one delivered secret's provenance. */
+export function bundleDeliveredSource(secret: {
+  source?: 'own' | 'shared' | 'group';
+  sharedTarget?: SecretName;
+}): string {
+  return secret.sharedTarget === undefined
+    ? (secret.source ?? 'unknown')
+    : `ref:/shared/${secret.sharedTarget}`;
+}
+
 const validatedAuditEvents = new WeakSet<AuditEvent>();
 
 export function isValidatedAuditEvent(event: AuditEvent): boolean {
@@ -98,11 +108,7 @@ export function bundleDeliveredEvent(input: {
       secretCount: input.secrets.length,
       secrets: input.secrets.map(secret => `${secret.name}:${secret.version}`),
       missing: [...input.missing],
-      sources: input.secrets.map(secret =>
-        secret.sharedTarget === undefined
-          ? (secret.source ?? 'unknown')
-          : `ref:/shared/${secret.sharedTarget}`
-      ),
+      sources: input.secrets.map(bundleDeliveredSource),
       ...runAttributes(input.run),
     },
   });

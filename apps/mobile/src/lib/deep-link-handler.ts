@@ -131,7 +131,9 @@ export function redirectSystemPath({
     // Falsy in both handled cases — critical (see above).
     return null;
   } catch {
-    // A deep-link bug must never brick app launch.
-    return path;
+    // A deep-link bug must never brick app launch, and an unexpected error must
+    // not forward an unvalidated path to the navigator. Cold launch still boots
+    // to the root; a warm arrival leaves the active screen untouched.
+    return initial ? '/' : null;
   }
 }

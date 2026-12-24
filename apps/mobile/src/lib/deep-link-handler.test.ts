@@ -158,6 +158,7 @@ describe('redirectSystemPath', () => {
     _resetDeepLinkLaunchForTests();
     setGitHubInstallReturnOutcome(null);
     mocks.shouldThrow = false;
+    vi.unstubAllGlobals();
   });
 
   describe('cold invariant', () => {
@@ -318,13 +319,23 @@ describe('redirectSystemPath', () => {
       'kiloapp:///force-update',
       'kiloapp:///button-label-fixture',
       '/(auth)/login',
-      'kiloapp://agent-chat/ses_0123456789abcdefghijklmnop',
-      'kiloapp://security-agent/personal',
     ])('passes %s to the navigator without navigate or stash', path => {
       expect(redirectSystemPath({ path, initial: true })).toBe(path);
       expect(redirectSystemPath({ path, initial: false })).toBe(path);
       expect(getPendingDeepLink()).toBeNull();
       expect(mocks.navigate).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      'kiloapp://agent-chat/ses_0123456789abcdefghijklmnop',
+      'kiloapp://security-agent/personal',
+      'kiloapp:///(app)/(tabs)/(3_profile)/security-agent/finding-1',
+    ])('ignores the indexed family link %s without stash', path => {
+      for (const initial of [true, false]) {
+        expect(redirectSystemPath({ path, initial })).toBeNull();
+        expect(getPendingDeepLink()).toBeNull();
+        expect(mocks.navigate).not.toHaveBeenCalled();
+      }
     });
 
     it('keeps the launch capture as the only stash of a cold launch URL', () => {
@@ -348,12 +359,15 @@ describe('redirectSystemPath', () => {
       unsubscribe();
     });
 
-    it('leaves the route a moved search family names with the search slot', () => {
+    it('does not forward the route a moved search family names', () => {
       // Ids indexed before the security-agent route moved keep the profile
       // tab's group segment; they are search taps, not links handed to the app.
       const path = 'kiloapp:///(app)/(tabs)/(3_profile)/security-agent/finding-1';
-      expect(redirectSystemPath({ path, initial: false })).toBe(path);
-      expect(getPendingDeepLink()).toBeNull();
+      for (const initial of [true, false]) {
+        expect(redirectSystemPath({ path, initial })).toBeNull();
+        expect(getPendingDeepLink()).toBeNull();
+        expect(mocks.navigate).not.toHaveBeenCalled();
+      }
     });
   });
 
@@ -489,13 +503,64 @@ describe('redirectSystemPath', () => {
   });
 
   describe('try/catch', () => {
-    it('returns path unchanged when resolveIncomingUrl throws', () => {
+    it('fails closed to the root on a cold launch when link resolution throws', () => {
       mocks.shouldThrow = true;
       const path = 'https://app.kilo.ai/profile';
       const result = redirectSystemPath({ path, initial: true });
-      expect(result).toBe(path);
+      expect(result).toBe('/');
       expect(getPendingDeepLink()).toBeNull();
       expect(mocks.navigate).not.toHaveBeenCalled();
+    });
+
+    it('fails closed to null on a warm arrival when link resolution throws', () => {
+      mocks.shouldThrow = true;
+      const path = 'https://app.kilo.ai/profile';
+      const result = redirectSystemPath({ path, initial: false });
+      expect(result).toBeNull();
+      expect(getPendingDeepLink()).toBeNull();
+      expect(mocks.navigate).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('release builds', () => {
+    beforeEach(() => {
+      vi.stubGlobal('__DEV__', false);
+    });
+
+    it('still stashes published universal links', () => {
+      for (const initial of [true, false]) {
+        _resetDeepLinkLaunchForTests();
+        expect(redirectSystemPath({ path: 'https://app.kilo.ai/profile', initial })).toBeNull();
+        expect(getPendingDeepLink()).toBe('/(app)/(tabs)/(3_profile)');
+      }
+    });
+
+    it.each([
+      'kiloapp:///(app)/(tabs)/(3_profile)/organization/invoices',
+      'kiloapp:///(app)/(tabs)/(3_profile)/organization/credit-activity',
+      'kiloapp:///(app)/agent-chat/new?mode=code',
+      'kiloapp:///(auth)/session-row-fixture',
+      'kiloapp:///force-update',
+      '/(auth)/login',
+    ])('ignores internal app route %s without stash', path => {
+      for (const initial of [true, false]) {
+        _resetDeepLinkLaunchForTests();
+        expect(redirectSystemPath({ path, initial })).toBeNull();
+        expect(getPendingDeepLink()).toBeNull();
+        expect(mocks.navigate).not.toHaveBeenCalled();
+      }
+    });
+
+    it('does not capture an internal app route at launch', () => {
+      _setGetLinkingURLForTests(() => 'kiloapp:///(app)/(tabs)/(3_profile)/organization/invoices');
+      captureLaunchDeepLink();
+      expect(getPendingDeepLink()).toBeNull();
+    });
+
+    it('does not capture an auth route at launch', () => {
+      _setGetLinkingURLForTests(() => 'kiloapp:///(auth)/session-row-fixture');
+      captureLaunchDeepLink();
+      expect(getPendingDeepLink()).toBeNull();
     });
   });
 

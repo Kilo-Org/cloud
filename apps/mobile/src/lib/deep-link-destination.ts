@@ -16,7 +16,6 @@ import { isAddressableStoredSessionId } from './session-id-shape';
 import {
   APP_SCHEME,
   canonicalSystemSearchId,
-  deeplinkPathFromHref,
   INDEXED_LINK_PREFIXES,
   SESSION_HREF_PREFIX,
 } from './system-search-families';
@@ -62,8 +61,8 @@ export const SESSION_ROUTE_SIBLINGS: readonly string[] = [
   'repo-picker',
 ];
 
-/** The session family's group-stripped prefix, as an indexed link carries it. */
-const SESSION_FAMILY_PREFIX = deeplinkPathFromHref(SESSION_HREF_PREFIX);
+/** The group whose screens the signed-in shell owns. */
+const SHELL_GROUP = '(app)';
 
 /**
  * Whether a universal-link destination opens something the app can show. Every
@@ -110,34 +109,40 @@ function pathnameOf(path: string): string | null {
 /**
  * Whether a link addresses the app's own routes — the paths this app, not the
  * web table, owns. A dev or E2E link carries the route with its group segment
- * (`kiloapp:///(app)/…`, the form the design gate and the mobile docs use); a
- * system-search tap is delivered as the group-stripped family link the app
- * itself indexed (`kiloapp://agent-chat/…`). The session route appears in both
- * forms and its param must name a screen either way.
+ * (`kiloapp:///(app)/…`, the form the design gate and the mobile docs use).
+ * These direct routes are development hooks only: release builds open only the
+ * published universal-link table.
+ *
+ * Even in development, this only accepts app-scheme or leading-slash paths and
+ * refuses `(app)` group routes (they travel through `shellRouteHref` into the
+ * pending slot), group-stripped indexed families, and moved search-family
+ * routes, so an external link cannot reach an internal screen directly.
  */
 export function opensAppRoutePath(path: string): boolean {
-  const pathname = pathnameOf(path);
+  if (!__DEV__) {
+    return false;
+  }
+  const href = appHref(path);
+  if (href === null) {
+    return false;
+  }
+  const pathname = pathnameOf(href);
   if (pathname === null) {
     return false;
   }
+  if (canonicalSystemSearchId(pathname) !== pathname) {
+    return false;
+  }
   const withoutLeadingSlash = pathname.replace(/^\/+/, '');
-  // One href for the session route, whichever form the link carries: with the
-  // group segment (dev and E2E links) or without it (a search tap).
-  const sessionHref = withoutLeadingSlash.startsWith(SESSION_FAMILY_PREFIX)
-    ? `${SESSION_HREF_PREFIX}${withoutLeadingSlash.slice(SESSION_FAMILY_PREFIX.length)}`
-    : `/${withoutLeadingSlash}`;
-  if (sessionHref.startsWith(SESSION_HREF_PREFIX)) {
-    return opensDestination(sessionHref);
+  if (withoutLeadingSlash === SHELL_GROUP || withoutLeadingSlash.startsWith(`${SHELL_GROUP}/`)) {
+    return false;
   }
   if (INDEXED_LINK_PREFIXES.some(prefix => withoutLeadingSlash.startsWith(prefix))) {
-    return true;
+    return false;
   }
   const root = withoutLeadingSlash.split('/')[0];
   return root !== undefined && APP_ROUTE_ROOTS.includes(root);
 }
-
-/** The group whose screens the signed-in shell owns. */
-const SHELL_GROUP = '(app)';
 
 /** A link's own path, with its query kept, for the forms that carry one. */
 function appHref(path: string): string | null {
@@ -165,6 +170,9 @@ function appHref(path: string): string | null {
  * group-stripped system-search link belongs to the slot the search tap filled.
  */
 export function shellRouteHref(path: string): string | null {
+  if (!__DEV__) {
+    return null;
+  }
   const href = appHref(path);
   if (href === null) {
     return null;

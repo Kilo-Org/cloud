@@ -8,7 +8,7 @@ import { readdirSync } from 'node:fs';
 // eslint-disable-next-line import/no-nodejs-modules -- vitest-only check, runs in node, never bundled into the app
 import { fileURLToPath } from 'node:url';
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   APP_ROUTE_ROOTS,
@@ -75,23 +75,11 @@ describe('opensDestination', () => {
 
 describe('opensAppRoutePath', () => {
   it.each([
-    'kiloapp:///(app)/profile-management/34d743e6-7bb8-4dd1-880c-580bd8d907d5/variables',
     'kiloapp:///(auth)/session-row-fixture',
     'kiloapp:///force-update',
     'kiloapp:///button-label-fixture',
-    '/(app)/agent-chat/new?mode=code',
+    'kiloapp:///security-agent-single-route-fixture',
     '/(auth)/login',
-    `kiloapp:///(app)/agent-chat/${SESSION_ID}`,
-    'kiloapp:///(app)/agent-chat/new',
-    `kiloapp://agent-chat/${SESSION_ID}`,
-    'kiloapp://pr-review/Kilo-Org/cloud/6234',
-    'kiloapp://security-agent/personal',
-    // The link shapes the seed fixtures record, so the form a fixture hands a
-    // reader is the form the mapper forwards.
-    'kiloapp:///(app)/agent-briefing/34d743e6-7bb8-4dd1-880c-580bd8d907d5',
-    'kiloapp:///(app)/(tabs)/(2_agents)/history',
-    'kiloapp:///(app)/profile-management/34d743e6-7bb8-4dd1-880c-580bd8d907d5/mcp',
-    'kiloapp:///(app)/agent-chat/new?preselectRunOn=computer',
   ])('opens the app route %s', path => {
     expect(opensAppRoutePath(path)).toBe(true);
   });
@@ -112,8 +100,39 @@ describe('opensAppRoutePath', () => {
     'kiloapp://agent-chat/ses:1',
     // The group-stripped family link with no capture names no session.
     'kiloapp://agent-chat/',
+    // Internal routes travel through the pending slot, not this mapper.
+    'kiloapp:///(app)/profile-management/00000000-0000-4000-8000-000000000001/variables',
+    'kiloapp:///(app)/(tabs)/(2_agents)/history',
+    '/(app)/agent-chat/new?mode=code',
+    `kiloapp:///(app)/agent-chat/${SESSION_ID}`,
+    // Group-stripped indexed families need the indexed route path.
+    `kiloapp://agent-chat/${SESSION_ID}`,
+    'kiloapp://pr-review/Kilo-Org/cloud/6234',
+    'kiloapp://security-agent/personal',
+    // Moved search-family route.
+    'kiloapp:///(app)/(tabs)/(3_profile)/security-agent/finding-1',
+    // Web and host-spelled links are not app routes.
+    'https://app.kilo.ai/(auth)/login',
+    'kiloapp://app.kilo.ai/(auth)/login',
   ])('refuses %s', path => {
     expect(opensAppRoutePath(path)).toBe(false);
+  });
+
+  describe('release builds', () => {
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it.each([
+      'kiloapp:///(app)/(tabs)/(3_profile)/organization/invoices',
+      'kiloapp:///(auth)/session-row-fixture',
+      'kiloapp:///force-update',
+      '/(auth)/login',
+    ])('refuses direct app route %s when __DEV__ is false', path => {
+      vi.stubGlobal('__DEV__', false);
+      expect(opensAppRoutePath(path)).toBe(false);
+      expect(shellRouteHref(path)).toBeNull();
+    });
   });
 });
 

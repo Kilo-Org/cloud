@@ -72,6 +72,7 @@ describe('deep-link-launch', () => {
   afterEach(() => {
     _resetDeepLinkLaunchForTests();
     store.clear();
+    vi.unstubAllGlobals();
   });
 
   describe('pending slot', () => {
@@ -929,6 +930,14 @@ describe('deep-link-launch', () => {
       expect(getPendingDeepLink()).toBe('/(app)/(tabs)/(3_profile)/organization/invoices');
       // The relaunch repair must leave this launch to the pending consumer.
       expect(wasLaunchAppRouteCaptured()).toBe(true);
+    });
+
+    it('does not capture an internal app route in a release build', () => {
+      vi.stubGlobal('__DEV__', false);
+      _setGetLinkingURLForTests(() => 'kiloapp:///(app)/(tabs)/(3_profile)/organization/invoices');
+      captureLaunchDeepLink();
+      expect(getPendingDeepLink()).toBeNull();
+      expect(wasLaunchAppRouteCaptured()).toBe(false);
     });
 
     it('does not mark a universal-link launch as an app-route launch', () => {

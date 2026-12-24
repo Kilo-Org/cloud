@@ -155,6 +155,12 @@ type ProcessTopupForOrganizationOptions = {
   serviceFeeCents?: number;
   grossPaidCents?: number;
   creditsCents?: number;
+  /**
+   * Runs inside the transaction that inserts the credit transaction, and only
+   * when a new row is inserted. Throwing rolls back the credit insert, balance
+   * update, and audit log.
+   */
+  onCreditTransactionInserted?: (tx: DrizzleTransaction) => Promise<void>;
 };
 const ORGANIZATION_CREDITS_TOP_UP_CONFIRMATION_EMAIL_TYPE =
   'organization_credits_top_up_confirmation';
@@ -424,7 +430,7 @@ export async function processTopupForOrganization(
   amountInCents: number,
   config: Config,
   options: ProcessTopupForOrganizationOptions = {}
-) {
+): Promise<boolean> {
   const {
     isAutoTopUp = false,
     serviceFeeCents = 0,
@@ -511,6 +517,8 @@ export async function processTopupForOrganization(
       tx,
     });
 
+    await options.onCreditTransactionInserted?.(tx);
+
     return true;
   });
 
@@ -522,7 +530,7 @@ export async function processTopupForOrganization(
     });
 
     if (!existingCreditTransaction) {
-      return;
+      return false;
     }
 
     await recoverOrganizationTopUpConfirmationEmailIfMissing({
@@ -536,7 +544,7 @@ export async function processTopupForOrganization(
       isAutoTopUp,
       purchaseDate: new Date(existingCreditTransaction.createdAt),
     });
-    return;
+    return false;
   }
 
   if (process.env.NODE_ENV === 'test') {
@@ -559,6 +567,7 @@ export async function processTopupForOrganization(
     stripeChargeOrInvoiceId: config.stripe_payment_id,
     isAutoTopUp,
   });
+  return true;
 }
 
 async function recoverOrganizationTopUpConfirmationEmailIfMissing(params: {

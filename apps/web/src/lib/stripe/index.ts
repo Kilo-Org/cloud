@@ -11,7 +11,7 @@ import {
   getStripeInvoiceChargeId,
 } from '@kilocode/web-shared/lib/stripe-invoice-payments';
 import { captureException } from '@sentry/nextjs';
-import { db, auto_deleted_at } from '@kilocode/web-shared/lib/drizzle';
+import { db, auto_deleted_at, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import type { User, PaymentMethod, Organization } from '@kilocode/db/schema';
 import {
   credit_transactions,
@@ -1018,42 +1018,47 @@ async function handleAutoTopUpSetup(
     ? parseInt(paymentIntent.metadata.amountCents, 10)
     : 5000;
 
-  await db
-    .insert(auto_top_up_configs)
-    .values({
-      owned_by_user_id: user.id,
-      stripe_payment_method_id: paymentMethodId,
-      amount_cents: amountCents,
-      disabled_reason: null,
-    })
-    .onConflictDoUpdate({
-      target: auto_top_up_configs.owned_by_user_id,
-      set: {
-        stripe_payment_method_id: paymentMethodId,
-        amount_cents: amountCents,
-        disabled_reason: null,
-      },
-      // `owned_by_user_id` uniqueness is enforced by a partial unique index.
-      // Include the predicate so Postgres can match the conflict target.
-      targetWhere: sql`${auto_top_up_configs.owned_by_user_id} IS NOT NULL`,
-    });
-  invalidatePaymentMethodInfoCache(paymentMethodId);
-
-  // Enable auto-top-up for the user
-  await db
-    .update(kilocode_users)
-    .set({
-      auto_top_up_enabled: true,
-    })
-    .where(eq(kilocode_users.id, user.id));
-
-  // Credit the initial payment to the user's balance
+  // Credit the initial payment to the user's balance. The setup mutations run
+  // inside the same transaction as the credit insert, and only when the payment
+  // has not been recorded yet, so replays cannot re-enable disabled auto-top-up
+  // or overwrite newer settings.
   const setupTopUpOk = await processTopUp(user, creditAmountInCents, config, {
     serviceFeeCents: emailAmounts.serviceFeeCents,
     grossPaidCents: emailAmounts.grossPaidCents,
     paidCredit: emailAmounts.paidCredit,
+    onCreditTransactionInserted: async tx => {
+      await tx
+        .insert(auto_top_up_configs)
+        .values({
+          owned_by_user_id: user.id,
+          stripe_payment_method_id: paymentMethodId,
+          amount_cents: amountCents,
+          disabled_reason: null,
+        })
+        .onConflictDoUpdate({
+          target: auto_top_up_configs.owned_by_user_id,
+          set: {
+            stripe_payment_method_id: paymentMethodId,
+            amount_cents: amountCents,
+            disabled_reason: null,
+          },
+          // `owned_by_user_id` uniqueness is enforced by a partial unique index.
+          // Include the predicate so Postgres can match the conflict target.
+          targetWhere: sql`${auto_top_up_configs.owned_by_user_id} IS NOT NULL`,
+        });
+
+      // Enable auto-top-up for the user
+      await tx
+        .update(kilocode_users)
+        .set({
+          auto_top_up_enabled: true,
+        })
+        .where(eq(kilocode_users.id, user.id));
+    },
   });
-  if (!setupTopUpOk) {
+  if (setupTopUpOk) {
+    invalidatePaymentMethodInfoCache(paymentMethodId);
+  } else {
     sentryLogger('stripe', 'info')('Auto-topup-setup already registered or failed to insert', {
       kilo_user_id: user.id,
       ...config,
@@ -1065,7 +1070,8 @@ async function handleOrgAutoTopUpSetup(
   organizationId: string,
   kiloUserId: string,
   paymentIntent: Stripe.PaymentIntent,
-  config: StripeConfig
+  config: StripeConfig,
+  tx: DrizzleTransaction
 ) {
   logExceptInTest(
     `Processing org-auto-topup-setup for organization ${organizationId} from payment intent ${paymentIntent.id}`
@@ -1097,7 +1103,7 @@ async function handleOrgAutoTopUpSetup(
       : undefined
   );
 
-  await db
+  await tx
     .insert(auto_top_up_configs)
     .values({
       owned_by_organization_id: organizationId,
@@ -1118,9 +1124,8 @@ async function handleOrgAutoTopUpSetup(
       },
       targetWhere: sql`${auto_top_up_configs.owned_by_organization_id} IS NOT NULL`,
     });
-  invalidatePaymentMethodInfoCache(paymentMethodId);
 
-  await db
+  await tx
     .update(organizations)
     .set({
       auto_top_up_enabled: true,
@@ -1193,28 +1198,45 @@ export async function handleSuccessfulChargeWithPayment(
     if (!settlement.shouldCredit) {
       return;
     }
-    await processTopupForOrganization(
+    const isOrgAutoTopUpSetup = paymentIntent.metadata.type === ORG_AUTO_TOP_UP_SETUP_METADATA_TYPE;
+    const didInsertCreditTransaction = await processTopupForOrganization(
       kiloUserId,
       organizationId,
       settlement.principalMinor,
       config,
       {
-        isAutoTopUp: paymentIntent.metadata.type === ORG_AUTO_TOP_UP_SETUP_METADATA_TYPE,
+        isAutoTopUp: isOrgAutoTopUpSetup,
         serviceFeeCents: settlement.chargedFeeMinor,
         grossPaidCents: settlement.grossPaidMinor,
         paidCredit: settlement.paidCredit,
+        ...(isOrgAutoTopUpSetup
+          ? {
+              onCreditTransactionInserted: async tx => {
+                await handleOrgAutoTopUpSetup(
+                  organizationId,
+                  kiloUserId,
+                  paymentIntent,
+                  config,
+                  tx
+                );
+              },
+            }
+          : {}),
       }
     );
 
-    if (paymentIntent.metadata.type === ORG_AUTO_TOP_UP_SETUP_METADATA_TYPE) {
-      await handleOrgAutoTopUpSetup(organizationId, kiloUserId, paymentIntent, config);
-    }
-
-    // Save payment method for organization (for future auto-top-ups)
+    // Save payment method for organization (for future auto-top-ups). Replays of
+    // an already-recorded payment must not re-store or un-delete it.
     const paymentMethodId =
       typeof paymentIntent.payment_method === 'string'
         ? paymentIntent.payment_method
         : paymentIntent.payment_method?.id;
+    if (!didInsertCreditTransaction) {
+      return;
+    }
+    if (isOrgAutoTopUpSetup && paymentMethodId) {
+      invalidatePaymentMethodInfoCache(paymentMethodId);
+    }
     if (paymentMethodId) {
       const paymentMethod = await client.paymentMethods.retrieve(paymentMethodId);
       await ensurePaymentMethodStored(

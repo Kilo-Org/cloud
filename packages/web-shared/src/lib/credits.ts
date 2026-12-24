@@ -64,6 +64,13 @@ type ProcessTopUpOptions = {
    * "create a paid credit transaction" primitive.
    */
   skipPostTopUpFreeStuff?: boolean;
+
+  /**
+   * Runs inside the transaction that inserts the credit transaction, and only
+   * when a new row is inserted. Throwing rolls back the credit insert and
+   * balance update.
+   */
+  onCreditTransactionInserted?: (tx: DrizzleTransaction) => Promise<void>;
 };
 
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -145,6 +152,8 @@ export async function processTopUp(
     if ((updateResult.rowCount ?? 0) === 0) {
       throw new Error(`Failed to update user balance for top-up: kilo_user_id=${user.id}`);
     }
+
+    await options.onCreditTransactionInserted?.(tx);
 
     return true;
   };

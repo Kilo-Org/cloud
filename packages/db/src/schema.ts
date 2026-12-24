@@ -972,6 +972,12 @@ export const uts_web_authority_outbox = web_uts_authority_schema.table(
     index('uts_web_authority_outbox_due_idx')
       .on(table.due_at, table.operation_id)
       .where(sql`${table.dead_reason} IS NULL`),
+    index('uts_web_authority_outbox_urgent_due_idx')
+      .on(table.due_at, table.operation_id)
+      .where(
+        sql`NOT (${table.stream} = 'organization' OR ${table.kind} IN ('membership', 'sso-organization')) AND ${table.dead_reason} IS NULL AND ${table.kind} = 'revoke' AND ${table.body}->>'reason' IN ('account_deleted', 'access_block')`
+      )
+      .concurrently(),
     index('uts_web_authority_outbox_retired_idx')
       .on(table.operation_id)
       .where(

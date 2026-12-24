@@ -10,7 +10,7 @@ import {
   uts_web_authority_outbox,
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { Client, db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser as seedUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   advanceUserAuthorityVersion,
@@ -736,5 +736,164 @@ describe('Web lifecycle authority outbox', () => {
         .from(uts_account_import_outbox)
         .where(eq(uts_account_import_outbox.user_id, botId))
     ).toEqual([]);
+  });
+
+  it('claims an urgent revocation behind a non-urgent backlog larger than the candidate window', async () => {
+    const nonUrgentCount = 140;
+    const subjects = Array.from({ length: nonUrgentCount + 1 }, () => {
+      const subject = `fixture-urgent-${randomUUID()}`;
+      fixtureIds.push(subject);
+      return subject;
+    });
+    const urgentId = randomUUID();
+    const now = Date.now();
+    await db
+      .insert(uts_web_authority_versions)
+      .values(subjects.map(subject => ({ stream: 'user', subject, source_version: 1 })));
+    await db.insert(uts_web_authority_outbox).values([
+      ...subjects.slice(0, nonUrgentCount).map((subject, index) => ({
+        operation_id: randomUUID(),
+        stream: 'user',
+        subject,
+        source_version: 1,
+        kind: 'email',
+        body: { actor, primary_email: `fixture-${index}@example.invalid` },
+        due_at: new Date(now - 7_200_000 + index).toISOString(),
+      })),
+      {
+        operation_id: urgentId,
+        stream: 'user',
+        subject: subjects[nonUrgentCount]!,
+        source_version: 1,
+        kind: 'revoke',
+        body: { actor, reason: 'access_block' },
+        due_at: new Date(now - 3_600_000).toISOString(),
+      },
+    ]);
+    const claimed: string[] = [];
+    await expect(
+      drainWebAuthority({
+        send: async row => {
+          claimed.push(row.operation_id);
+          return { state: 'done' };
+        },
+      })
+    ).resolves.toMatchObject({ enabled: true, claimed: 16, done: 16 });
+    expect(claimed).toContain(urgentId);
+  });
+
+  it('advances past blocked head rows to claim an eligible row behind the candidate window', async () => {
+    const blockedCount = 140;
+    const blockedSubjects = Array.from({ length: blockedCount }, () => {
+      const subject = `fixture-blocked-${randomUUID()}`;
+      fixtureIds.push(subject);
+      return subject;
+    });
+    const eligibleSubject = `fixture-eligible-${randomUUID()}`;
+    fixtureIds.push(eligibleSubject);
+    const eligibleId = randomUUID();
+    const now = Date.now();
+    await db.insert(uts_web_authority_versions).values(
+      [...blockedSubjects, eligibleSubject].map(subject => ({
+        stream: 'user',
+        subject,
+        source_version: 2,
+      }))
+    );
+    await db.insert(uts_web_authority_outbox).values([
+      ...blockedSubjects.flatMap((subject, index) => [
+        {
+          operation_id: randomUUID(),
+          stream: 'user',
+          subject,
+          source_version: 2,
+          kind: 'email',
+          body: { actor, primary_email: `blocked-${index}@example.invalid` },
+          due_at: new Date(now - 7_200_000 + index).toISOString(),
+        },
+        {
+          operation_id: randomUUID(),
+          stream: 'user',
+          subject,
+          source_version: 1,
+          kind: 'credential-removal',
+          body: { actor },
+          due_at: new Date(now + 3_600_000).toISOString(),
+          lease_id: randomUUID(),
+        },
+      ]),
+      {
+        operation_id: eligibleId,
+        stream: 'user',
+        subject: eligibleSubject,
+        source_version: 1,
+        kind: 'email',
+        body: { actor, primary_email: 'eligible@example.invalid' },
+        due_at: new Date(now - 3_600_000).toISOString(),
+      },
+    ]);
+    const claimed: string[] = [];
+    await expect(
+      drainWebAuthority({
+        send: async row => {
+          claimed.push(row.operation_id);
+          return { state: 'done' };
+        },
+      })
+    ).resolves.toMatchObject({ enabled: true, claimed: 1, done: 1 });
+    expect(claimed).toEqual([eligibleId]);
+  });
+
+  it('plans bounded candidate windows for the cron claim', async () => {
+    const user = await insertTestUser();
+    await withWebAuthorityWriter(tx =>
+      enqueueUserAuthority(tx, user.id, {
+        kind: 'revoke',
+        body: { actor, reason: 'account_deleted' },
+      })
+    );
+    const captured: { text: string; values: unknown[] }[] = [];
+    const originalQuery = Client.prototype.query as unknown as (
+      this: InstanceType<typeof Client>,
+      ...args: unknown[]
+    ) => unknown;
+    let capturing = true;
+    const spy = jest.spyOn(Client.prototype, 'query').mockImplementation(function (
+      this: InstanceType<typeof Client>,
+      ...args: unknown[]
+    ) {
+      const [config, values] = args;
+      const text = typeof config === 'string' ? config : (config as { text?: unknown })?.text;
+      const params =
+        typeof config === 'string' ? values : ((config as { values?: unknown })?.values ?? values);
+      if (capturing && typeof text === 'string' && text.includes('urgent_window')) {
+        captured.push({ text, values: Array.isArray(params) ? params : [] });
+      }
+      return Reflect.apply(originalQuery, this, args);
+    } as unknown as typeof Client.prototype.query);
+    try {
+      await expect(
+        drainWebAuthority({ send: async () => ({ state: 'done' }) })
+      ).resolves.toMatchObject({ enabled: true, claimed: 1, done: 1 });
+    } finally {
+      capturing = false;
+      spy.mockRestore();
+    }
+    expect(captured).toHaveLength(1);
+    const [statement] = captured;
+    if (!statement) throw new Error('expected a cron claim query');
+    const inlined = statement.text.replace(/\$(\d+)/g, (_match, index: string) => {
+      const value = statement.values[Number(index) - 1];
+      if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+      if (value === null) return 'NULL';
+      if (value instanceof Date) return `'${value.toISOString()}'`;
+      if (typeof value === 'string') return `'${value.replaceAll("'", "''")}'`;
+      throw new Error(`unexpected query parameter: ${String(value)}`);
+    });
+    const plan = await db.execute(sql.raw(`EXPLAIN (FORMAT JSON) ${inlined}`));
+    const planText = JSON.stringify(plan.rows);
+    expect(planText).toContain('urgent_window');
+    expect(planText).toContain('due_window');
+    expect(planText).toContain('preselected');
   });
 });

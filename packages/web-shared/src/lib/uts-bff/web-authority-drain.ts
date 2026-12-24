@@ -25,6 +25,10 @@ import {
 import { z } from 'zod';
 
 export const WEB_AUTHORITY_BATCH_SIZE = 16;
+/** Bound on each due/urgent lane scan before keyset pagination advances. */
+const WEB_AUTHORITY_CANDIDATE_WINDOW_SIZE = WEB_AUTHORITY_BATCH_SIZE * 8;
+/** Bound on keyset pages per cron claim so blocked head rows cannot loop forever. */
+const WEB_AUTHORITY_CLAIM_PAGE_LIMIT = 8;
 /** Ceiling for any one durable retry delay, upstream-supplied or computed. */
 const MAX_RETRY_DELAY_SECONDS = 3600;
 const claimedRow = z.object({
@@ -312,17 +316,128 @@ async function claim(leaseId: string, operationIds?: readonly string[]): Promise
     `);
     // Two invocations can otherwise choose different rows of one subject using different snapshots.
     // Hold the version rows before rechecking eligibility in a fresh statement and taking leases.
-    const locked = await tx.execute<{ operation_id: string }>(sql`
-      SELECT candidate.operation_id FROM (${authorityCandidates(subjects)}) candidate
-      JOIN ${uts_web_authority_versions} v USING (stream, subject)
-      WHERE candidate.due_at <= now()
-      ${targets}
-      ORDER BY candidate.urgent DESC, candidate.due_at, candidate.operation_id
-      LIMIT ${WEB_AUTHORITY_BATCH_SIZE} FOR UPDATE OF v SKIP LOCKED
-    `);
-    if (locked.rows.length === 0) return [];
+    let lockedRows: { operation_id: string }[];
+    if (targetIds) {
+      const locked = await tx.execute<{ operation_id: string }>(sql`
+        SELECT candidate.operation_id FROM (${authorityCandidates(subjects)}) candidate
+        JOIN ${uts_web_authority_versions} v USING (stream, subject)
+        WHERE candidate.due_at <= now()
+        ${targets}
+        ORDER BY candidate.urgent DESC, candidate.due_at, candidate.operation_id
+        LIMIT ${WEB_AUTHORITY_BATCH_SIZE} FOR UPDATE OF v SKIP LOCKED
+      `);
+      lockedRows = locked.rows;
+    } else {
+      lockedRows = [];
+      const lockedOperationIds: string[] = [];
+      let urgentCursor: { dueAt: string; operationId: string } | undefined;
+      let dueCursor: { dueAt: string; operationId: string } | undefined;
+      // Preselect bounded due and urgent subject windows before the per-subject DISTINCT ON,
+      // predecessor checks, version joins and locking. Without a cursor the page query still
+      // completes in one statement for empty and normal backlogs.
+      for (
+        let page = 0;
+        page < WEB_AUTHORITY_CLAIM_PAGE_LIMIT && lockedRows.length < WEB_AUTHORITY_BATCH_SIZE;
+        page++
+      ) {
+        const remaining = WEB_AUTHORITY_BATCH_SIZE - lockedRows.length;
+        const urgentCursorFilter = urgentCursor
+          ? sql`AND (q.due_at, q.operation_id) > (${urgentCursor.dueAt}::timestamptz, ${urgentCursor.operationId}::uuid)`
+          : sql``;
+        const dueCursorFilter = dueCursor
+          ? sql`AND (q.due_at, q.operation_id) > (${dueCursor.dueAt}::timestamptz, ${dueCursor.operationId}::uuid)`
+          : sql``;
+        const excludeLocked = (alias: 'q' | 'candidate') =>
+          lockedOperationIds.length === 0
+            ? sql``
+            : sql`AND ${sql.identifier(alias)}.operation_id NOT IN (${sql.join(
+                lockedOperationIds.map(id => sql`${id}::uuid`),
+                sql`, `
+              )})`;
+        const excludeWindowLocked = excludeLocked('q');
+        const excludeCandidateLocked = excludeLocked('candidate');
+        const result = await tx.execute<{
+          operation_id: string | null;
+          urgent_due_at: string | null;
+          urgent_operation_id: string | null;
+          due_due_at: string | null;
+          due_operation_id: string | null;
+          urgent_count: number;
+          due_count: number;
+        }>(sql`
+          WITH urgent_window AS MATERIALIZED (
+            SELECT q.stream, q.subject, q.operation_id, q.due_at
+            FROM ${uts_web_authority_outbox} q
+            WHERE q.due_at <= now() AND q.dead_reason IS NULL
+              AND NOT ${retiredWebAuthorityRow('q')}
+              AND q.kind = 'revoke'
+              AND q.body->>'reason' IN ('account_deleted', 'access_block')
+              ${urgentCursorFilter}
+              ${excludeWindowLocked}
+            ORDER BY q.due_at, q.operation_id
+            LIMIT ${WEB_AUTHORITY_CANDIDATE_WINDOW_SIZE}
+          ), due_window AS MATERIALIZED (
+            SELECT q.stream, q.subject, q.operation_id, q.due_at
+            FROM ${uts_web_authority_outbox} q
+            WHERE q.due_at <= now() AND q.dead_reason IS NULL
+              ${dueCursorFilter}
+              ${excludeWindowLocked}
+            ORDER BY q.due_at, q.operation_id
+            LIMIT ${WEB_AUTHORITY_CANDIDATE_WINDOW_SIZE}
+          ), preselected AS MATERIALIZED (
+            SELECT stream, subject FROM urgent_window
+            UNION
+            SELECT stream, subject FROM due_window
+          ), candidates AS MATERIALIZED (
+            ${authorityCandidates(sql`(q.stream, q.subject) IN (SELECT stream, subject FROM preselected)`)}
+          ), page AS MATERIALIZED (
+            SELECT candidate.operation_id
+            FROM candidates candidate
+            JOIN ${uts_web_authority_versions} v USING (stream, subject)
+            WHERE candidate.due_at <= now()
+              ${excludeCandidateLocked}
+            ORDER BY candidate.urgent DESC, candidate.due_at, candidate.operation_id
+            LIMIT ${remaining} FOR UPDATE OF v SKIP LOCKED
+          ), page_bounds AS (
+            SELECT
+              (SELECT due_at::text FROM urgent_window
+                ORDER BY due_at DESC, operation_id DESC LIMIT 1) AS urgent_due_at,
+              (SELECT operation_id::text FROM urgent_window
+                ORDER BY due_at DESC, operation_id DESC LIMIT 1) AS urgent_operation_id,
+              (SELECT count(*)::int FROM urgent_window) AS urgent_count,
+              (SELECT due_at::text FROM due_window
+                ORDER BY due_at DESC, operation_id DESC LIMIT 1) AS due_due_at,
+              (SELECT operation_id::text FROM due_window
+                ORDER BY due_at DESC, operation_id DESC LIMIT 1) AS due_operation_id,
+              (SELECT count(*)::int FROM due_window) AS due_count
+          )
+          SELECT page.operation_id, bounds.urgent_due_at, bounds.urgent_operation_id,
+            bounds.urgent_count, bounds.due_due_at, bounds.due_operation_id, bounds.due_count
+          FROM page_bounds bounds LEFT JOIN page ON true
+        `);
+        const bound = result.rows[0];
+        if (!bound) break;
+        for (const row of result.rows) {
+          if (!row.operation_id) continue;
+          lockedRows.push({ operation_id: row.operation_id });
+          lockedOperationIds.push(row.operation_id);
+        }
+        if (lockedRows.length >= WEB_AUTHORITY_BATCH_SIZE) break;
+        const windowHitLimit =
+          bound.urgent_count >= WEB_AUTHORITY_CANDIDATE_WINDOW_SIZE ||
+          bound.due_count >= WEB_AUTHORITY_CANDIDATE_WINDOW_SIZE;
+        if (!windowHitLimit) break;
+        if (bound.urgent_due_at && bound.urgent_operation_id) {
+          urgentCursor = { dueAt: bound.urgent_due_at, operationId: bound.urgent_operation_id };
+        }
+        if (bound.due_due_at && bound.due_operation_id) {
+          dueCursor = { dueAt: bound.due_due_at, operationId: bound.due_operation_id };
+        }
+      }
+    }
+    if (lockedRows.length === 0) return [];
     const ids = sql.join(
-      locked.rows.map(row => sql`${row.operation_id}::uuid`),
+      lockedRows.map(row => sql`${row.operation_id}::uuid`),
       sql`, `
     );
     const result = await tx.execute(sql`

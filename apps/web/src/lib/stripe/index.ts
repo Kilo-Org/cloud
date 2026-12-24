@@ -39,6 +39,8 @@ import {
   warnExceptInTest,
 } from '@kilocode/web-shared/lib/utils.server';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
+import { ORGANIZATION_KILO_PASS_METADATA_TYPE } from '@kilocode/web-shared/lib/kilo-pass-org/stripe-metadata';
+import { SEAT_SUBSCRIPTION_METADATA_TYPES } from '@kilocode/web-shared/lib/organizations/paid-seat-coverage';
 import {
   AUTO_TOP_UP_METADATA_TYPE,
   AUTO_TOP_UP_SETUP_METADATA_TYPE,
@@ -2184,7 +2186,7 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
     // invoice.payment_succeeded is for subscriptions
     case 'customer.subscription.created': {
       const createdSubType = event.data.object.metadata?.type;
-      if (createdSubType === 'kilo-pass-org') {
+      if (createdSubType === ORGANIZATION_KILO_PASS_METADATA_TYPE) {
         await handleOrganizationKiloPassSubscriptionEvent(event.data.object);
         await handleSubscriptionEvent(
           event.data.object,
@@ -2215,11 +2217,7 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
       }
 
       // Only dispatch to seat handler for recognized seat subscription types
-      if (
-        createdSubType === 'seats' ||
-        createdSubType === 'stripe-checkout-seats' ||
-        createdSubType === 'organization_seats'
-      ) {
+      if (createdSubType != null && SEAT_SUBSCRIPTION_METADATA_TYPES.has(createdSubType)) {
         await handleSubscriptionEvent(
           event.data.object,
           event.request?.idempotency_key ?? event.id,
@@ -2239,7 +2237,7 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
     case 'customer.subscription.updated':
     case 'customer.subscription.deleted': {
       const updatedSubType = event.data.object.metadata?.type;
-      if (updatedSubType === 'kilo-pass-org') {
+      if (updatedSubType === ORGANIZATION_KILO_PASS_METADATA_TYPE) {
         await handleOrganizationKiloPassSubscriptionEvent(event.data.object);
         await handleSubscriptionEvent(
           event.data.object,
@@ -2275,11 +2273,7 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
         break;
       }
 
-      if (
-        updatedSubType === 'seats' ||
-        updatedSubType === 'stripe-checkout-seats' ||
-        updatedSubType === 'organization_seats'
-      ) {
+      if (updatedSubType != null && SEAT_SUBSCRIPTION_METADATA_TYPES.has(updatedSubType)) {
         await handleSubscriptionEvent(
           event.data.object,
           event.request?.idempotency_key ?? event.id
@@ -3042,7 +3036,7 @@ export type UpdateSeatCountServiceFeeDependencies =
 function resolveSeatUpdateOrganizationPassItem(
   subscription: Stripe.Subscription
 ): Stripe.SubscriptionItem | undefined {
-  if (subscription.metadata?.type !== 'kilo-pass-org') {
+  if (subscription.metadata?.type !== ORGANIZATION_KILO_PASS_METADATA_TYPE) {
     return undefined;
   }
   if (typeof resolveOrganizationKiloPassSubscriptionItem === 'function') {

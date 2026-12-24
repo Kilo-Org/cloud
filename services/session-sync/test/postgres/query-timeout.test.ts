@@ -646,7 +646,10 @@ describe('Session Sync PostgreSQL timeout fault injection', () => {
     });
     expect(recheckResponse.headers.get('Retry-After')).toBe('3');
 
-    expect(expectFulfilled(liveTicketResult, 'verifyLiveTicket')).toBeUndefined();
+    expect(expectFulfilled(liveTicketResult, 'verifyLiveTicket')).toEqual({
+      ok: false,
+      retryable: true,
+    });
     expectTimeoutRejection(policyReadResult, 'readLocalSessionSyncPolicy');
     expectTimeoutRejection(liveOrganizationResult, 'liveOrganizationAccess');
 
@@ -697,10 +700,13 @@ describe('Session Sync PostgreSQL timeout fault injection', () => {
       organization
     );
     expect(expectFulfilled(healthyLiveTicketResult, 'verifyLiveTicket recovery')).toMatchObject({
-      userID: USER_ID,
-      sessionID: SESSION_ID,
-      sid: SID,
-      role: 'viewer',
+      ok: true,
+      ticket: {
+        userID: USER_ID,
+        sessionID: SESSION_ID,
+        sid: SID,
+        role: 'viewer',
+      },
     });
     expect(expectFulfilled(healthyPolicyResult, 'readLocalSessionSyncPolicy recovery')).toBe(
       'allow'

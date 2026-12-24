@@ -370,6 +370,35 @@ describe('live tickets', () => {
       expect(sameTicket(ticket, { ...ticket, ...change } as LiveTicket)).toBe(false);
     }
   });
+
+  it('classifies legacy renewal dependency outages as retryable and identity changes as definitive', async () => {
+    const expected = await verified(await sign(ticketClaims()));
+    const renewed = await sign(ticketClaims({ exp: nowSeconds() + 120 }));
+    const outage: Env = {
+      ...env,
+      SESSION_SYNC_LOCAL_SECRET_BINDINGS: 'true',
+      SESSION_SYNC_SECRET: {
+        get: async () => {
+          throw new Error('synthetic signing-key outage');
+        },
+      },
+    };
+    expect(await verifyLiveTicket(renewed, outage, expected)).toEqual({
+      ok: false,
+      retryable: true,
+    });
+    expect(await verifyLiveTicket(renewed, env, expected)).toEqual({
+      ok: true,
+      ticket: expect.objectContaining({ userID: USER, sessionID: SESSION, role: 'viewer' }),
+    });
+    expect(
+      await verifyLiveTicket(await sign(ticketClaims({ role: 'controller' })), env, expected)
+    ).toEqual({ ok: false, retryable: false });
+    expect(await verifyLiveTicket(renewed, { ...env, ENVIRONMENT: undefined }, expected)).toEqual({
+      ok: false,
+      retryable: false,
+    });
+  });
 });
 
 it('honors signed socket grants', async () => {
@@ -724,8 +753,14 @@ describe('UTS one-use live tickets', () => {
     );
     const configured = { ...utsEnv, UTS_TICKETS: binding };
     const expected = { ...legacy, sid: SID };
-    expect(await verifyLiveTicket(OPAQUE, configured, legacy)).toBeUndefined();
-    expect(await verifyLiveTicket(OPAQUE, utsEnv, expected)).toBeUndefined();
+    expect(await verifyLiveTicket(OPAQUE, configured, legacy)).toEqual({
+      ok: false,
+      retryable: false,
+    });
+    expect(await verifyLiveTicket(OPAQUE, utsEnv, expected)).toEqual({
+      ok: false,
+      retryable: false,
+    });
     expect(binding.redeem).not.toHaveBeenCalled();
   });
 
@@ -739,7 +774,7 @@ describe('UTS one-use live tickets', () => {
         { ...utsEnv, UTS_TICKETS: redeemer('invalid_ticket') },
         expected
       )
-    ).toBeUndefined();
+    ).toEqual({ ok: false, retryable: false });
 
     const resource = await sessionSyncRelayResource('viewer', SESSION);
     expect(
@@ -751,7 +786,7 @@ describe('UTS one-use live tickets', () => {
         },
         expected
       )
-    ).toBeUndefined();
+    ).toEqual({ ok: false, retryable: false });
 
     expect(authorizeSpy).not.toHaveBeenCalled();
   });
@@ -764,16 +799,20 @@ describe('UTS one-use live tickets', () => {
     const configured = { ...utsEnv, UTS_TICKETS: binding };
     const authorizeSpy = vi.spyOn(auth, 'authorizeUtsAccount').mockResolvedValue(undefined);
 
-    expect(await verifyLiveTicket(OPAQUE, configured, legacy)).toBeUndefined();
+    expect(await verifyLiveTicket(OPAQUE, configured, legacy)).toEqual({
+      ok: false,
+      retryable: false,
+    });
     expect(
       await verifyLiveTicket(OPAQUE, { ...configured, ENVIRONMENT: undefined }, expected)
-    ).toBeUndefined();
-    expect(
-      await verifyLiveTicket(await sign(ticketClaims()), configured, expected)
-    ).toBeUndefined();
-    expect(
-      await verifyLiveTicket(OPAQUE, { ...utsEnv, UTS_TICKETS: undefined }, expected)
-    ).toBeUndefined();
+    ).toEqual({ ok: false, retryable: false });
+    expect(await verifyLiveTicket(await sign(ticketClaims()), configured, expected)).toEqual({
+      ok: false,
+      retryable: false,
+    });
+    expect(await verifyLiveTicket(OPAQUE, { ...utsEnv, UTS_TICKETS: undefined }, expected)).toEqual(
+      { ok: false, retryable: false }
+    );
 
     expect(binding.redeem).not.toHaveBeenCalled();
     expect(authorizeSpy).not.toHaveBeenCalled();
@@ -792,7 +831,7 @@ describe('UTS one-use live tickets', () => {
         { ...utsEnv, UTS_TICKETS: redeemer('redeemed', redeemed(resource)) },
         expected
       )
-    ).toBeUndefined();
+    ).toEqual({ ok: false, retryable: false });
 
     authorizeSpy.mockResolvedValue(undefined);
     expect(
@@ -801,7 +840,51 @@ describe('UTS one-use live tickets', () => {
         { ...utsEnv, UTS_TICKETS: redeemer('redeemed', redeemed(resource, { org: ORG })) },
         expected
       )
-    ).toBeUndefined();
+    ).toEqual({ ok: false, retryable: false });
+  });
+
+  it('classifies transient renewal failures as retryable while keeping denials definitive', async () => {
+    const legacy = await verified(await sign(ticketClaims()));
+    const expected = { ...legacy, sid: SID };
+    const resource = await sessionSyncRelayResource('viewer', SESSION);
+    const unavailable = { redeem: vi.fn(async () => ({ status: 'unavailable' })) };
+    expect(
+      await verifyLiveTicket(OPAQUE, { ...utsEnv, UTS_TICKETS: unavailable }, expected)
+    ).toEqual({ ok: false, retryable: true });
+    const crashed = {
+      redeem: vi.fn(async () => {
+        throw new Error('synthetic ticket service failure');
+      }),
+    };
+    expect(await verifyLiveTicket(OPAQUE, { ...utsEnv, UTS_TICKETS: crashed }, expected)).toEqual({
+      ok: false,
+      retryable: true,
+    });
+    const redeemedTicket = redeemed(resource);
+    for (const status of [502, 503, 429]) {
+      const authorizeSpy = vi
+        .spyOn(auth, 'authorizeUtsAccount')
+        .mockResolvedValue(Response.json({ error: { code: 'auth_unavailable' } }, { status }));
+      expect(
+        await verifyLiveTicket(
+          OPAQUE,
+          { ...utsEnv, UTS_TICKETS: redeemer('redeemed', redeemedTicket) },
+          expected
+        )
+      ).toEqual({ ok: false, retryable: true });
+      authorizeSpy.mockRestore();
+    }
+    const deniedSpy = vi
+      .spyOn(auth, 'authorizeUtsAccount')
+      .mockResolvedValue(Response.json({ error: { code: 'account_denied' } }, { status: 403 }));
+    expect(
+      await verifyLiveTicket(
+        OPAQUE,
+        { ...utsEnv, UTS_TICKETS: redeemer('redeemed', redeemedTicket) },
+        expected
+      )
+    ).toEqual({ ok: false, retryable: false });
+    deniedSpy.mockRestore();
   });
 
   it('redeems renewal only for the already connected role, and refuses a different device', async () => {
@@ -811,7 +894,7 @@ describe('UTS one-use live tickets', () => {
     const binding = redeemer('redeemed', redeemed(resource, { sid: crypto.randomUUID() }));
     expect(
       await verifyLiveTicket(OPAQUE, { ...utsEnv, UTS_TICKETS: binding }, { ...legacy, sid: SID })
-    ).toBeUndefined();
+    ).toEqual({ ok: false, retryable: false });
     expect(binding.redeem).toHaveBeenCalledExactlyOnceWith(
       OPAQUE,
       SESSION_SYNC_LIVE_AUDIENCE,
@@ -935,7 +1018,10 @@ describe('UTS one-use live tickets', () => {
     expect(
       await verifyTicket(await sign(ticketClaims({ sid: SID })), utsEnv, 'session-relay')
     ).toBeUndefined();
-    expect(await verifyLiveTicket(token, utsEnv, identity)).toBeUndefined();
+    expect(await verifyLiveTicket(token, utsEnv, identity)).toEqual({
+      ok: false,
+      retryable: false,
+    });
     const expiresAt = nowSeconds() + 30;
     const command = await issueCommandTicket(
       utsEnv,

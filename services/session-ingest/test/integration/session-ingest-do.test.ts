@@ -594,8 +594,9 @@ describe('SessionIngestDO integration', () => {
         await env.SESSION_INGEST_R2.put(key, JSON.stringify(partData));
       }
 
-      // msg_02 has a missing R2 message blob and a child R2 part whose get rejects; the omitted
-      // message must discard its child part without failing the export.
+      // msg_02 has a missing R2 message blob, a child R2 part whose get rejects, plus 8 present
+      // R2 parts so the test proves the omitted-message path neither fails the export nor fans
+      // out past the 6-request concurrency bound.
       const omittedMsgKey = `items/${sessionId}/msg_02/missing`;
       const omittedChildPartKey = `items/${sessionId}/msg_02/part_02_fail`;
       items.push({
@@ -608,6 +609,21 @@ describe('SessionIngestDO integration', () => {
       });
       r2Keys['message/msg_02'] = omittedMsgKey;
       r2Keys['part/msg_02/part_02_fail'] = omittedChildPartKey;
+      for (let j = 1; j <= 8; j += 1) {
+        const partId = `part_02_ok_${String(j).padStart(2, '0')}`;
+        const key = `items/${sessionId}/msg_02/${partId}`;
+        const partData = {
+          id: partId,
+          sessionID: sessionId,
+          messageID: 'msg_02',
+          type: 'text',
+          text: `omitted-child-${j}`,
+        };
+        items.push({ type: 'part', data: partData });
+        r2Keys[`part/msg_02/${partId}`] = key;
+        uploadedKeys.push(key);
+        await env.SESSION_INGEST_R2.put(key, JSON.stringify(partData));
+      }
 
       // msg_03..msg_07 each have 1 R2-backed part to test cross-message concurrency (8 present R2 parts total).
       for (let i = 3; i <= 7; i += 1) {

@@ -2565,6 +2565,10 @@ export class SessionIngestDO extends DurableObject<Env> {
           let inFlightR2 = 0;
           let bufferedInlineBytes = 0;
 
+          let firstMsg = true;
+          let firstPart = true;
+          let omitCurrentMessage = false;
+
           const fillPrefetchWindow = () => {
             while (
               !cancelled &&
@@ -2581,6 +2585,15 @@ export class SessionIngestDO extends DurableObject<Env> {
               const entry = next.value;
               if (entry.kind === 'message_end') {
                 pending.push(entry);
+                continue;
+              }
+              // Once the active message is known to be omitted and no newer message has been
+              // queued yet, skip prefetching its remaining parts altogether.
+              if (
+                entry.kind === 'part' &&
+                omitCurrentMessage &&
+                !pending.some(queued => queued.kind === 'message_end')
+              ) {
                 continue;
               }
               if (entry.row.item_data_r2_key) {
@@ -2604,10 +2617,6 @@ export class SessionIngestDO extends DurableObject<Env> {
             }
           };
 
-          let firstMsg = true;
-          let firstPart = true;
-          let omitCurrentMessage = false;
-
           fillPrefetchWindow();
           while (pending.length > 0) {
             if (cancelled) return;
@@ -2627,15 +2636,26 @@ export class SessionIngestDO extends DurableObject<Env> {
                 continue;
               }
 
-              // Parts of an omitted message are discarded without unwrapping errors so a
-              // transient R2 failure on an orphaned part never fails the whole export.
+              // Parts of an omitted message are awaited (preserving the concurrency bound) and
+              // discarded without unwrapping errors so a transient R2 failure on an orphaned part
+              // never fails the whole export.
               if (entry.kind === 'part' && omitCurrentMessage) {
                 if (entry.r2Promise !== null) {
-                  void entry.r2Promise.then(settled => {
-                    if (settled.ok) {
-                      return cancelResolvedR2Body(settled.value);
-                    }
-                  });
+                  const raced = await Promise.race([
+                    entry.r2Promise,
+                    cancelSignal.promise.then(() => null),
+                  ]);
+                  if (raced === null || cancelled) {
+                    void entry.r2Promise.then(settled => {
+                      if (settled.ok) {
+                        return cancelResolvedR2Body(settled.value);
+                      }
+                    });
+                    return;
+                  }
+                  if (raced.ok) {
+                    await cancelResolvedR2Body(raced.value);
+                  }
                 }
                 continue;
               }

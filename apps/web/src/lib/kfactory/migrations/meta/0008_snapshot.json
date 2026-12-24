@@ -1,5 +1,5 @@
 {
-  "id": "c757db26-51a5-422a-9f6d-f34d9e72bc00",
+  "id": "f5a6e79f-4044-400a-bdf7-e584b03d59ed",
   "prevId": "da0a6d6b-d21f-4a4c-9e25-ad636ec4b6df",
   "version": "7",
   "dialect": "postgresql",
@@ -2794,39 +2794,6 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
-        },
-        "factory_artifact_consumptions_consumer_idx": {
-          "name": "factory_artifact_consumptions_consumer_idx",
-          "columns": [
-            {
-              "expression": "task_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "consumer_unit_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "document_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "version",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
         }
       },
       "foreignKeys": {
@@ -3050,33 +3017,6 @@
             },
             {
               "expression": "id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "factory_artifact_publications_document_idx": {
-          "name": "factory_artifact_publications_document_idx",
-          "columns": [
-            {
-              "expression": "task_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "document_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "version",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -3517,7 +3457,7 @@
         },
         "factory_context_link_target": {
           "name": "factory_context_link_target",
-          "value": "(\"factory\".\"context_links\".\"target_kind\" = 'unit' and \"factory\".\"context_links\".\"target_unit_id\" is not null and \"factory\".\"context_links\".\"target_publication_id\" is null and \"factory\".\"context_links\".\"target_document_id\" is null and \"factory\".\"context_links\".\"target_document_revision_id\" is null) or (\"factory\".\"context_links\".\"target_kind\" = 'artifact' and \"factory\".\"context_links\".\"target_unit_id\" is null and \"factory\".\"context_links\".\"target_publication_id\" is not null and \"factory\".\"context_links\".\"target_document_id\" is not null and \"factory\".\"context_links\".\"target_document_revision_id\" is not null)"
+          "value": "(\"factory\".\"context_links\".\"target_kind\" = 'unit' and \"factory\".\"context_links\".\"target_unit_id\" is not null and length(\"factory\".\"context_links\".\"target_unit_id\") between 1 and 100 and \"factory\".\"context_links\".\"target_publication_id\" is null and \"factory\".\"context_links\".\"target_document_id\" is null and \"factory\".\"context_links\".\"target_document_revision_id\" is null) or (\"factory\".\"context_links\".\"target_kind\" = 'artifact' and \"factory\".\"context_links\".\"target_unit_id\" is null and \"factory\".\"context_links\".\"target_publication_id\" is not null and \"factory\".\"context_links\".\"target_document_id\" is not null and \"factory\".\"context_links\".\"target_document_revision_id\" is not null)"
         }
       },
       "isRLSEnabled": false

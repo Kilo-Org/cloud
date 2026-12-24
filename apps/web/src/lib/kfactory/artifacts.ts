@@ -699,6 +699,13 @@ export async function listKFactoryArtifacts(
     return { status: 'not_found' };
   }
 
+  let parsedCursorId: string | undefined;
+  if (input.cursor !== undefined && input.cursor !== null) {
+    const parsedCursor = z.uuid().safeParse(input.cursor);
+    if (!parsedCursor.success) throw new KFactoryArtifactCursorError();
+    parsedCursorId = parsedCursor.data;
+  }
+
   let consumerPublicationIds: string[] | undefined;
   if (input.consumerUnitId !== undefined) {
     consumerPublicationIds = await loadCurrentConsumptionPublicationIds(db, {
@@ -707,6 +714,7 @@ export async function listKFactoryArtifacts(
       consumerUnitId: input.consumerUnitId,
     });
     if (consumerPublicationIds.length === 0) {
+      if (parsedCursorId !== undefined) throw new KFactoryArtifactCursorError();
       return { status: 'ok', artifacts: [], nextCursor: null };
     }
   }
@@ -727,15 +735,13 @@ export async function listKFactoryArtifacts(
   );
 
   let cursorFilter: SQL | undefined;
-  if (input.cursor !== undefined && input.cursor !== null) {
-    const parsedCursor = z.uuid().safeParse(input.cursor);
-    if (!parsedCursor.success) throw new KFactoryArtifactCursorError();
+  if (parsedCursorId !== undefined) {
     const [anchor] = await db
       .select({ createdAt: artifactPublications.createdAt, id: artifactPublications.id })
       .from(artifactPublications)
       .innerJoin(documents, publicationDocumentJoin)
       .innerJoin(documentRevisions, publicationRevisionJoin)
-      .where(and(baseWhere, eq(artifactPublications.id, parsedCursor.data)))
+      .where(and(baseWhere, eq(artifactPublications.id, parsedCursorId)))
       .limit(1);
     if (!anchor) throw new KFactoryArtifactCursorError();
     cursorFilter = sql`(${artifactPublications.createdAt}, ${artifactPublications.id}) < (${anchor.createdAt}, ${anchor.id})`;
@@ -975,6 +981,8 @@ async function decideKFactoryArtifactAcceptance(
       ...idempotency,
       responseSchema: kfactoryArtifactAcceptanceDecisionSchema,
       write: async tx => {
+        const lockedContext = await lockKFactoryTaskContext(tx, input.ownerId, input.taskId);
+        if (!lockedContext) throw new KFactoryArtifactNotFoundError();
         const [locked] = await tx
           .select({
             id: artifactPublications.id,
@@ -989,8 +997,7 @@ async function decideKFactoryArtifactAcceptance(
               eq(artifactPublications.taskId, input.taskId)
             )
           )
-          .limit(1)
-          .for('update');
+          .limit(1);
         if (!locked) throw new KFactoryArtifactNotFoundError();
         const [latest] = await tx
           .select({
@@ -1400,6 +1407,27 @@ export async function acknowledgeKFactoryArtifactConsumption(
     )
     .limit(1);
   if (!consumption) return { status: 'not_found' };
+  const [currentConsumption] = await db
+    .select({ version: artifactConsumptions.version })
+    .from(artifactConsumptions)
+    .where(
+      and(
+        eq(artifactConsumptions.ownerId, input.ownerId),
+        eq(artifactConsumptions.taskId, input.taskId),
+        eq(artifactConsumptions.consumerUnitId, consumption.consumerUnitId),
+        eq(artifactConsumptions.documentId, consumption.documentId)
+      )
+    )
+    .orderBy(desc(artifactConsumptions.version))
+    .limit(1);
+  if (
+    input.input.expectedConsumptionVersion !== consumption.version ||
+    (currentConsumption?.version ?? 0) !== consumption.version
+  ) {
+    const recheck = await checkKFactoryIdempotentWrite(idempotency);
+    if (recheck.status === 'replayed' || recheck.status === 'conflict') return recheck;
+    return { status: 'stale_version' };
+  }
   const [target] = await db
     .select({
       id: artifactPublications.id,
@@ -1418,11 +1446,6 @@ export async function acknowledgeKFactoryArtifactConsumption(
     .limit(1);
   if (!target) return { status: 'not_found' };
   if (target.documentId !== consumption.documentId) return { status: 'invalid_request' };
-  if (input.input.expectedConsumptionVersion !== consumption.version) {
-    const recheck = await checkKFactoryIdempotentWrite(idempotency);
-    if (recheck.status === 'replayed' || recheck.status === 'conflict') return recheck;
-    return { status: 'stale_version' };
-  }
   if (target.version === consumption.pinnedPublicationVersion) {
     return { status: 'already_current' };
   }
@@ -1456,6 +1479,25 @@ export async function acknowledgeKFactoryArtifactConsumption(
           )
           .limit(1);
         if (!lockedConsumption) throw new KFactoryArtifactNotFoundError();
+        const [current] = await tx
+          .select({ version: artifactConsumptions.version })
+          .from(artifactConsumptions)
+          .where(
+            and(
+              eq(artifactConsumptions.ownerId, input.ownerId),
+              eq(artifactConsumptions.taskId, input.taskId),
+              eq(artifactConsumptions.consumerUnitId, lockedConsumption.consumerUnitId),
+              eq(artifactConsumptions.documentId, lockedConsumption.documentId)
+            )
+          )
+          .orderBy(desc(artifactConsumptions.version))
+          .limit(1);
+        if (
+          input.input.expectedConsumptionVersion !== lockedConsumption.version ||
+          (current?.version ?? 0) !== lockedConsumption.version
+        ) {
+          throw new KFactoryArtifactStaleConsumptionError();
+        }
         const [lockedTarget] = await tx
           .select({
             id: artifactPublications.id,
@@ -1471,33 +1513,10 @@ export async function acknowledgeKFactoryArtifactConsumption(
               eq(artifactPublications.taskId, input.taskId)
             )
           )
-          .limit(1)
-          .for('update');
-        if (!lockedTarget) throw new KFactoryArtifactNotFoundError();
-        if (
-          input.input.expectedConsumptionVersion !== lockedConsumption.version ||
-          lockedTarget.documentId !== lockedConsumption.documentId
-        ) {
-          if (lockedTarget.documentId !== lockedConsumption.documentId) {
-            throw new KFactoryArtifactInvalidContextError();
-          }
-          throw new KFactoryArtifactStaleConsumptionError();
-        }
-        const [current] = await tx
-          .select({ version: artifactConsumptions.version })
-          .from(artifactConsumptions)
-          .where(
-            and(
-              eq(artifactConsumptions.ownerId, input.ownerId),
-              eq(artifactConsumptions.taskId, input.taskId),
-              eq(artifactConsumptions.consumerUnitId, lockedConsumption.consumerUnitId),
-              eq(artifactConsumptions.documentId, lockedConsumption.documentId)
-            )
-          )
-          .orderBy(desc(artifactConsumptions.version))
           .limit(1);
-        if ((current?.version ?? 0) !== lockedConsumption.version) {
-          throw new KFactoryArtifactStaleConsumptionError();
+        if (!lockedTarget) throw new KFactoryArtifactNotFoundError();
+        if (lockedTarget.documentId !== lockedConsumption.documentId) {
+          throw new KFactoryArtifactInvalidContextError();
         }
         if (lockedTarget.version === lockedConsumption.pinnedPublicationVersion) {
           throw new KFactoryArtifactAlreadyCurrentError();

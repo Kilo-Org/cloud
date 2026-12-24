@@ -88,7 +88,7 @@ CREATE TABLE "factory"."context_links" (
 	CONSTRAINT "factory_context_link_owner" CHECK (length("factory"."context_links"."owner_id") > 0),
 	CONSTRAINT "factory_context_link_source" CHECK (length("factory"."context_links"."source_unit_id") between 1 and 100),
 	CONSTRAINT "factory_context_link_creator" CHECK (length("factory"."context_links"."created_by") > 0),
-	CONSTRAINT "factory_context_link_target" CHECK (("factory"."context_links"."target_kind" = 'unit' and "factory"."context_links"."target_unit_id" is not null and "factory"."context_links"."target_publication_id" is null and "factory"."context_links"."target_document_id" is null and "factory"."context_links"."target_document_revision_id" is null) or ("factory"."context_links"."target_kind" = 'artifact' and "factory"."context_links"."target_unit_id" is null and "factory"."context_links"."target_publication_id" is not null and "factory"."context_links"."target_document_id" is not null and "factory"."context_links"."target_document_revision_id" is not null))
+	CONSTRAINT "factory_context_link_target" CHECK (("factory"."context_links"."target_kind" = 'unit' and "factory"."context_links"."target_unit_id" is not null and length("factory"."context_links"."target_unit_id") between 1 and 100 and "factory"."context_links"."target_publication_id" is null and "factory"."context_links"."target_document_id" is null and "factory"."context_links"."target_document_revision_id" is null) or ("factory"."context_links"."target_kind" = 'artifact' and "factory"."context_links"."target_unit_id" is null and "factory"."context_links"."target_publication_id" is not null and "factory"."context_links"."target_document_id" is not null and "factory"."context_links"."target_document_revision_id" is not null))
 );
 --> statement-breakpoint
 CREATE TABLE "factory"."handoff_revision_outputs" (
@@ -171,11 +171,9 @@ CREATE INDEX "factory_artifact_acknowledgments_task_list_idx" ON "factory"."arti
 CREATE INDEX "factory_artifact_acknowledgments_publication_idx" ON "factory"."artifact_acknowledgments" USING btree ("task_id","publication_id","created_at","id");--> statement-breakpoint
 CREATE INDEX "factory_artifact_consumptions_task_list_idx" ON "factory"."artifact_consumptions" USING btree ("owner_id","task_id","created_at","id");--> statement-breakpoint
 CREATE INDEX "factory_artifact_consumptions_publication_idx" ON "factory"."artifact_consumptions" USING btree ("task_id","publication_id","created_at","id");--> statement-breakpoint
-CREATE INDEX "factory_artifact_consumptions_consumer_idx" ON "factory"."artifact_consumptions" USING btree ("task_id","consumer_unit_id","document_id","version");--> statement-breakpoint
 CREATE UNIQUE INDEX "factory_artifact_publications_supersedes_unique" ON "factory"."artifact_publications" USING btree ("supersedes_publication_id") WHERE "factory"."artifact_publications"."supersedes_publication_id" is not null;--> statement-breakpoint
 CREATE INDEX "factory_artifact_publications_task_list_idx" ON "factory"."artifact_publications" USING btree ("owner_id","task_id","created_at","id");--> statement-breakpoint
 CREATE INDEX "factory_artifact_publications_producer_idx" ON "factory"."artifact_publications" USING btree ("task_id","producer_unit_id","created_at","id");--> statement-breakpoint
-CREATE INDEX "factory_artifact_publications_document_idx" ON "factory"."artifact_publications" USING btree ("task_id","document_id","version");--> statement-breakpoint
 CREATE UNIQUE INDEX "factory_context_links_unit_unique" ON "factory"."context_links" USING btree ("task_id","source_unit_id","target_unit_id") WHERE "factory"."context_links"."target_kind" = 'unit';--> statement-breakpoint
 CREATE UNIQUE INDEX "factory_context_links_artifact_unique" ON "factory"."context_links" USING btree ("task_id","source_unit_id","target_publication_id") WHERE "factory"."context_links"."target_kind" = 'artifact';--> statement-breakpoint
 CREATE INDEX "factory_context_links_task_list_idx" ON "factory"."context_links" USING btree ("owner_id","task_id","created_at","id");--> statement-breakpoint

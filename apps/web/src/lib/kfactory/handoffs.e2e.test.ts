@@ -124,6 +124,7 @@ async function routes() {
     contextLinks,
     contextLink,
     documentRevision,
+    documentRevisionDownload,
   ] = await Promise.all([
     import('@/app/api/kfactory/tasks/[taskId]/artifacts/route'),
     import('@/app/api/kfactory/tasks/[taskId]/artifacts/[publicationId]/route'),
@@ -138,6 +139,7 @@ async function routes() {
     import('@/app/api/kfactory/tasks/[taskId]/context-links/route'),
     import('@/app/api/kfactory/tasks/[taskId]/context-links/[linkId]/route'),
     import('@/app/api/kfactory/tasks/[taskId]/documents/[documentId]/revisions/[revisionId]/route'),
+    import('@/app/api/kfactory/tasks/[taskId]/documents/[documentId]/revisions/[revisionId]/download/route'),
   ]);
   return {
     artifacts,
@@ -153,6 +155,7 @@ async function routes() {
     contextLinks,
     contextLink,
     documentRevision,
+    documentRevisionDownload,
   };
 }
 
@@ -404,25 +407,30 @@ describe('KFactory authenticated routes with real PostgreSQL', () => {
         expect(entry.pinned.revisionUrl).toBe(
           `/api/kfactory/tasks/${task.id}/documents/${document.id}/revisions/${document.currentRevision.id}`
         );
+        expect(entry.pinned.downloadUrl).toBe(`${entry.pinned.revisionUrl}/download`);
       }
+      const pinnedPointer = affectedBody.consumers[0].pinned;
+      const pointerParams = {
+        params: Promise.resolve({
+          taskId: task.id,
+          documentId: pinnedPointer.documentId,
+          revisionId: pinnedPointer.documentRevisionId,
+        }),
+      };
       const oldBytes = await app.documentRevision.GET(
-        apiRequest(
-          freshToken,
-          'GET',
-          `https://app.kilo.ai/api/kfactory/tasks/${task.id}/documents/${document.id}/revisions/${document.currentRevision.id}`
-        ),
-        {
-          params: Promise.resolve({
-            taskId: task.id,
-            documentId: document.id,
-            revisionId: document.currentRevision.id,
-          }),
-        }
+        apiRequest(freshToken, 'GET', `https://app.kilo.ai${pinnedPointer.revisionUrl}`),
+        pointerParams
       );
       expect(oldBytes.status).toBe(200);
       await expect(oldBytes.json()).resolves.toMatchObject({
         content: 'e2e contract v1 bytes',
       });
+      const oldBytesDownload = await app.documentRevisionDownload.GET(
+        apiRequest(freshToken, 'GET', `https://app.kilo.ai${pinnedPointer.downloadUrl}`),
+        pointerParams
+      );
+      expect(oldBytesDownload.status).toBe(200);
+      await expect(oldBytesDownload.text()).resolves.toBe('e2e contract v1 bytes');
 
       const [detailV1Response, detailV2Response, currentConsumptionsResponse] = await Promise.all([
         app.artifact.GET(

@@ -537,6 +537,28 @@ describe('KFactory artifacts, handoffs and context links with real PostgreSQL', 
     expect(afterRepin?.consumers.map(consumer => consumer.consumerUnitId)).toEqual(['C']);
     const receiptB = await getKFactoryArtifactConsumption(db, ownerId, task.id, pinB.response.id);
     expect(receiptB?.current).toBe(false);
+    const supersededAckTarget = await acknowledgeKFactoryArtifactConsumption(db, {
+      ownerId,
+      taskId: task.id,
+      consumptionId: pinB.response.id,
+      idempotencyKey: `ack-${randomUUID()}`,
+      input: {
+        publicationId: publicationV2.response.id,
+        expectedConsumptionVersion: 1,
+      },
+    });
+    expect(supersededAckTarget.status).toBe('stale_version');
+    const supersededAckPinned = await acknowledgeKFactoryArtifactConsumption(db, {
+      ownerId,
+      taskId: task.id,
+      consumptionId: pinB.response.id,
+      idempotencyKey: `ack-${randomUUID()}`,
+      input: {
+        publicationId: publicationV1.response.id,
+        expectedConsumptionVersion: 1,
+      },
+    });
+    expect(supersededAckPinned.status).toBe('stale_version');
 
     const graphBefore = await db
       .select({
@@ -1645,6 +1667,23 @@ describe('KFactory artifacts, handoffs and context links with real PostgreSQL', 
     await expect(
       listKFactoryArtifacts(db, ownerId, task.id, { cursor: 'not-a-uuid', limit: 1 })
     ).rejects.toThrow(KFactoryArtifactCursorError);
+    await expect(
+      listKFactoryArtifacts(db, ownerId, task.id, {
+        consumerUnitId: 'C',
+        cursor: 'not-a-uuid',
+        limit: 1,
+      })
+    ).rejects.toThrow(KFactoryArtifactCursorError);
+    await expect(
+      listKFactoryArtifacts(db, ownerId, task.id, {
+        consumerUnitId: 'C',
+        cursor: randomUUID(),
+        limit: 1,
+      })
+    ).rejects.toThrow(KFactoryArtifactCursorError);
+    await expect(
+      listKFactoryArtifacts(db, ownerId, task.id, { consumerUnitId: 'C' })
+    ).resolves.toEqual({ status: 'ok', artifacts: [], nextCursor: null });
     await expect(
       listKFactoryHandoffs(db, ownerId, task.id, { cursor: 'not-a-uuid', limit: 1 })
     ).rejects.toThrow(KFactoryHandoffCursorError);

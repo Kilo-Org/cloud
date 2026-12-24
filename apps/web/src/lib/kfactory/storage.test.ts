@@ -19,6 +19,7 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { generateApiToken } from '../auth/kilo-token-signing';
 import { kfactoryRouter } from '@/routers/kfactory-router';
 import { admitKFactoryApiRequest } from './api-access';
+import { acknowledgeKFactoryArtifactConsumption, withdrawKFactoryArtifact } from './artifacts';
 import { kfactoryBlobStore } from './blob';
 import type { KFactoryBlobStore } from './blob-store';
 import { getKFactoryBrowserAccess } from './browser-access';
@@ -31,7 +32,12 @@ import {
   readKFactoryContent,
   stageKFactoryContent,
 } from './content';
-import { kfactoryPgConfig, openKFactoryDatabase, type KFactoryTransaction } from './database';
+import {
+  kfactoryPgConfig,
+  openKFactoryDatabase,
+  type KFactoryDatabase,
+  type KFactoryTransaction,
+} from './database';
 import {
   kfactoryIdempotencyKeySchema,
   hashKFactoryRequest,
@@ -5667,6 +5673,56 @@ describe('KFactory storage with real PostgreSQL', () => {
           [handoffId]
         );
         expect(storedHandoff.rows).toEqual([{ id: handoffId, version: 2 }]);
+        await expect(
+          client!.query('select id from factory.artifact_publications where id = $1 for update', [
+            artifactPublicationId,
+          ])
+        ).rejects.toThrow(/permission denied/);
+        const taskLock = await client!.query(
+          'select id from factory.tasks where id = $1 for update',
+          [taskId]
+        );
+        expect(taskLock.rows).toHaveLength(1);
+        const grantDb = drizzle(client!) as unknown as KFactoryDatabase;
+        const withdrawal = await withdrawKFactoryArtifact(grantDb, {
+          ownerId: 'grant-owner',
+          taskId,
+          publicationId: artifactPublicationId,
+          idempotencyKey: `grant-withdraw-${randomUUID()}`,
+          input: { expectedVersion: 1 },
+        });
+        expect(withdrawal.status).toBe('applied');
+        const storedAcceptances = await client!.query(
+          'select action, version from factory.artifact_acceptances where publication_id = $1 order by version',
+          [artifactPublicationId]
+        );
+        expect(storedAcceptances.rows).toEqual([
+          { action: 'accept', version: 1 },
+          { action: 'withdraw', version: 2 },
+        ]);
+        const secondArtifactPublicationId = randomUUID();
+        await client!.query(
+          `insert into factory.artifact_publications
+             (id, owner_id, task_id, producer_unit_id, document_id, document_revision_id, version, created_by)
+           values ($1, 'grant-owner', $2, 'A', $3, $4, 2, 'grant-owner')`,
+          [secondArtifactPublicationId, taskId, documentId, documentRevisionId]
+        );
+        const acknowledgment = await acknowledgeKFactoryArtifactConsumption(grantDb, {
+          ownerId: 'grant-owner',
+          taskId,
+          consumptionId: artifactConsumptionId,
+          idempotencyKey: `grant-ack-${randomUUID()}`,
+          input: { publicationId: secondArtifactPublicationId, expectedConsumptionVersion: 1 },
+        });
+        expect(acknowledgment.status).toBe('applied');
+        await expect(
+          client!.query(
+            `insert into factory.context_links
+               (id, owner_id, task_id, source_unit_id, target_kind, target_unit_id, created_by)
+             values ($1, 'grant-owner', $2, 'A', 'unit', '', 'grant-owner')`,
+            [randomUUID(), taskId]
+          )
+        ).rejects.toThrow(/factory_context_link_target/);
         await expect(
           client!.query("update factory.artifact_publications set owner_id = 'changed'")
         ).rejects.toThrow(/permission denied/);

@@ -93,11 +93,6 @@ export const artifactPublications = kfactory.table(
       table.createdAt,
       table.id
     ),
-    index('factory_artifact_publications_document_idx').on(
-      table.taskId,
-      table.documentId,
-      table.version
-    ),
     check('factory_artifact_publication_owner', sql`length(${table.ownerId}) > 0`),
     check(
       'factory_artifact_publication_producer',
@@ -191,12 +186,6 @@ export const artifactConsumptions = kfactory.table(
       table.publicationId,
       table.createdAt,
       table.id
-    ),
-    index('factory_artifact_consumptions_consumer_idx').on(
-      table.taskId,
-      table.consumerUnitId,
-      table.documentId,
-      table.version
     ),
     check('factory_artifact_consumption_owner', sql`length(${table.ownerId}) > 0`),
     check(
@@ -489,7 +478,7 @@ export const contextLinks = kfactory.table(
     check('factory_context_link_creator', sql`length(${table.createdBy}) > 0`),
     check(
       'factory_context_link_target',
-      sql`(${table.targetKind} = 'unit' and ${table.targetUnitId} is not null and ${table.targetPublicationId} is null and ${table.targetDocumentId} is null and ${table.targetDocumentRevisionId} is null) or (${table.targetKind} = 'artifact' and ${table.targetUnitId} is null and ${table.targetPublicationId} is not null and ${table.targetDocumentId} is not null and ${table.targetDocumentRevisionId} is not null)`
+      sql`(${table.targetKind} = 'unit' and ${table.targetUnitId} is not null and length(${table.targetUnitId}) between 1 and 100 and ${table.targetPublicationId} is null and ${table.targetDocumentId} is null and ${table.targetDocumentRevisionId} is null) or (${table.targetKind} = 'artifact' and ${table.targetUnitId} is null and ${table.targetPublicationId} is not null and ${table.targetDocumentId} is not null and ${table.targetDocumentRevisionId} is not null)`
     ),
   ]
 );

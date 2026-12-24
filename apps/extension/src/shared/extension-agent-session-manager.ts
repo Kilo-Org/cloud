@@ -101,6 +101,11 @@ interface CacheEntry<Value> {
   readonly value: Value;
 }
 
+interface InFlightRequest<Value> {
+  readonly promise: Promise<Value>;
+  readonly token: symbol;
+}
+
 function evictCacheEntries<Value>(
   entries: Map<string, CacheEntry<Value>>,
   now: number,
@@ -640,8 +645,8 @@ class ExtensionSessionLookup {
   private readonly metadataEntries = new Map<string, CacheEntry<SessionWithRuntimeState>>();
   private readonly kindEntries = new Map<string, CacheEntry<ResolvedSession>>();
   private activeEntries: Map<string, CacheEntry<ActiveSessionsResult>> | undefined;
-  private readonly metadataInFlight = new Map<string, Promise<SessionWithRuntimeState>>();
-  private activeInFlight: Map<string, Promise<ActiveSessionsResult>> | undefined;
+  private readonly metadataInFlight = new Map<string, InFlightRequest<SessionWithRuntimeState>>();
+  private activeInFlight: Map<string, InFlightRequest<ActiveSessionsResult>> | undefined;
   /** Durable Cloud Agent classification; survives short cache TTL expiry. */
   private readonly knownCloudAgentSessionIds = new Set<string>();
   /** Fences async cache writes and in-flight bookkeeping after `clear()`. */
@@ -690,13 +695,13 @@ class ExtensionSessionLookup {
       const external = this.getCachedActiveSessions?.();
       if (external !== undefined && external !== null) {
         // Return the host snapshot at its original age; re-stamping it would
-        // extend freshness past the host's window and hide later invalidations.
+        // Extend freshness past the host's window and hide later invalidations.
         return Promise.resolve(external);
       }
       if (signal === undefined) {
         const inFlight = this.activeInFlight?.get(this.activeSessionsCacheKey);
         if (inFlight !== undefined) {
-          return inFlight;
+          return inFlight.promise;
         }
       }
     }
@@ -710,19 +715,13 @@ class ExtensionSessionLookup {
         ? this.trpcClient.activeSessions.list.query(input)
         : this.trpcClient.activeSessions.list.query(input, { signal });
     const trackInFlight = !forceRefresh && signal === undefined;
-    const epoch = this.epoch;
-    const pending: { request?: Promise<ActiveSessionsResult> } = {};
-    const request = this.trackActiveSessionsRequest(
-      query,
-      trackInFlight,
-      epoch,
-      () => this.activeInFlight?.get(this.activeSessionsCacheKey) === pending.request
-    );
+    const { epoch } = this;
+    const token = Symbol('active-sessions-request');
+    const request = this.trackActiveSessionsRequest(query, epoch, token);
     if (trackInFlight) {
-      pending.request = request;
-      (this.activeInFlight ??= new Map<string, Promise<ActiveSessionsResult>>()).set(
+      (this.activeInFlight ??= new Map<string, InFlightRequest<ActiveSessionsResult>>()).set(
         this.activeSessionsCacheKey,
-        request
+        { promise: request, token }
       );
     }
     return request;
@@ -755,9 +754,8 @@ class ExtensionSessionLookup {
 
   private async trackActiveSessionsRequest(
     query: Promise<ActiveSessionsResult>,
-    trackInFlight: boolean,
     epoch: number,
-    isCurrent: () => boolean
+    token: symbol
   ): Promise<ActiveSessionsResult> {
     try {
       const result = await query;
@@ -766,8 +764,8 @@ class ExtensionSessionLookup {
       }
       return result;
     } finally {
-      if (trackInFlight && isCurrent()) {
-        this.activeInFlight?.delete(this.activeSessionsCacheKey);
+      if (this.activeInFlight?.get(this.activeSessionsCacheKey)?.token === token) {
+        this.activeInFlight.delete(this.activeSessionsCacheKey);
       }
     }
   }
@@ -775,24 +773,19 @@ class ExtensionSessionLookup {
   querySessionMetadata(kiloSessionId: KiloSessionId): Promise<SessionWithRuntimeState> {
     const inFlight = this.metadataInFlight.get(kiloSessionId);
     if (inFlight !== undefined) {
-      return inFlight;
+      return inFlight.promise;
     }
-    const epoch = this.epoch;
-    const pending: { request?: Promise<SessionWithRuntimeState> } = {};
-    const request = this.queryAndCacheSessionMetadata(
-      kiloSessionId,
-      epoch,
-      () => this.metadataInFlight.get(kiloSessionId) === pending.request
-    );
-    pending.request = request;
-    this.metadataInFlight.set(kiloSessionId, request);
+    const { epoch } = this;
+    const token = Symbol('session-metadata-request');
+    const request = this.queryAndCacheSessionMetadata(kiloSessionId, epoch, token);
+    this.metadataInFlight.set(kiloSessionId, { promise: request, token });
     return request;
   }
 
   private async queryAndCacheSessionMetadata(
     kiloSessionId: KiloSessionId,
     epoch: number,
-    isCurrent: () => boolean
+    token: symbol
   ): Promise<SessionWithRuntimeState> {
     try {
       const result = await this.trpcClient.cliSessionsV2.getWithRuntimeState.query({
@@ -803,7 +796,7 @@ class ExtensionSessionLookup {
       }
       return result;
     } finally {
-      if (isCurrent()) {
+      if (this.metadataInFlight.get(kiloSessionId)?.token === token) {
         this.metadataInFlight.delete(kiloSessionId);
       }
     }
@@ -915,7 +908,7 @@ class ExtensionSessionLookup {
   }
 
   private async resolveSessionUncached(kiloSessionId: KiloSessionId): Promise<ResolvedSession> {
-    const epoch = this.epoch;
+    const { epoch } = this;
     const session =
       this.readMetadataEntry(kiloSessionId) ?? (await this.querySessionMetadata(kiloSessionId));
     if (session.cloud_agent_session_id !== null && session.cloud_agent_session_id !== '') {
@@ -1061,7 +1054,7 @@ class ExtensionSessionLookup {
   }
 
   async fetchSession(kiloSessionId: KiloSessionId): Promise<FetchedSessionData> {
-    const epoch = this.epoch;
+    const { epoch } = this;
     const cachedMetadata = this.takeSessionMetadata(kiloSessionId);
     const sessionResult =
       cachedMetadata ??

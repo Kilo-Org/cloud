@@ -609,25 +609,15 @@ describe('createExtensionAgentSessionManager', () => {
 
     it('fences in-flight metadata, liveness, and kind writes after destroy', async () => {
       const trpc = makeTrpcMock();
-      let resolveMetadata: ((value: unknown) => void) | undefined;
-      let resolveActive: ((value: unknown) => void) | undefined;
+      const metadataDeferred = Promise.withResolvers<unknown>();
+      const activeDeferred = Promise.withResolvers<unknown>();
       const metadataQuery = vi
         .fn()
-        .mockImplementationOnce(
-          () =>
-            new Promise(resolve => {
-              resolveMetadata = resolve;
-            })
-        )
+        .mockReturnValueOnce(metadataDeferred.promise)
         .mockResolvedValueOnce({ cloud_agent_session_id: null, session_id: SESSION_ID });
       const listQuery = vi
         .fn()
-        .mockImplementationOnce(
-          () =>
-            new Promise(resolve => {
-              resolveActive = resolve;
-            })
-        )
+        .mockReturnValueOnce(activeDeferred.promise)
         .mockResolvedValueOnce({ sessions: [] });
       trpc.cliSessionsV2.getWithRuntimeState.query = metadataQuery;
       trpc.activeSessions.list.query = listQuery;
@@ -637,13 +627,12 @@ describe('createExtensionAgentSessionManager', () => {
       });
 
       const pending = capturedConfig!.resolveSession(SESSION_ID);
-      expect(resolveMetadata).toBeDefined();
-      resolveMetadata?.({ cloud_agent_session_id: null, session_id: SESSION_ID });
+      expect(metadataQuery).toHaveBeenCalledTimes(1);
+      metadataDeferred.resolve({ cloud_agent_session_id: null, session_id: SESSION_ID });
       await flushMicrotasks();
       expect(listQuery).toHaveBeenCalledTimes(1);
-      expect(resolveActive).toBeDefined();
       manager.destroy();
-      resolveActive?.({ sessions: [{ id: SESSION_ID, status: 'busy' }] });
+      activeDeferred.resolve({ sessions: [{ id: SESSION_ID, status: 'busy' }] });
       await expect(pending).resolves.toStrictEqual({
         kiloSessionId: SESSION_ID,
         type: 'remote',
@@ -659,15 +648,10 @@ describe('createExtensionAgentSessionManager', () => {
 
     it('does not cache metadata whose request settles after destroy', async () => {
       const trpc = makeTrpcMock();
-      let resolveMetadata: ((value: unknown) => void) | undefined;
+      const metadataDeferred = Promise.withResolvers<unknown>();
       const metadataQuery = vi
         .fn()
-        .mockImplementationOnce(
-          () =>
-            new Promise(resolve => {
-              resolveMetadata = resolve;
-            })
-        )
+        .mockReturnValueOnce(metadataDeferred.promise)
         .mockResolvedValueOnce({ cloud_agent_session_id: null, session_id: SESSION_ID });
       trpc.cliSessionsV2.getWithRuntimeState.query = metadataQuery;
       trpc.activeSessions.list.query = mockQuery({ sessions: [] });
@@ -677,9 +661,9 @@ describe('createExtensionAgentSessionManager', () => {
       });
 
       const pending = capturedConfig!.resolveSession(SESSION_ID);
-      expect(resolveMetadata).toBeDefined();
+      expect(metadataQuery).toHaveBeenCalledTimes(1);
       manager.destroy();
-      resolveMetadata?.({ cloud_agent_session_id: CLOUD_AGENT_ID, session_id: SESSION_ID });
+      metadataDeferred.resolve({ cloud_agent_session_id: CLOUD_AGENT_ID, session_id: SESSION_ID });
       await expect(pending).resolves.toStrictEqual({
         cloudAgentSessionId: CLOUD_AGENT_ID,
         kiloSessionId: SESSION_ID,
@@ -695,22 +679,12 @@ describe('createExtensionAgentSessionManager', () => {
 
     it('keeps a newer in-flight metadata request after an older request settles across destroy', async () => {
       const trpc = makeTrpcMock();
-      let resolveFirst: ((value: unknown) => void) | undefined;
-      let resolveSecond: ((value: unknown) => void) | undefined;
+      const firstDeferred = Promise.withResolvers<unknown>();
+      const secondDeferred = Promise.withResolvers<unknown>();
       const metadataQuery = vi
         .fn()
-        .mockImplementationOnce(
-          () =>
-            new Promise(resolve => {
-              resolveFirst = resolve;
-            })
-        )
-        .mockImplementationOnce(
-          () =>
-            new Promise(resolve => {
-              resolveSecond = resolve;
-            })
-        )
+        .mockReturnValueOnce(firstDeferred.promise)
+        .mockReturnValueOnce(secondDeferred.promise)
         .mockResolvedValue({ cloud_agent_session_id: null, session_id: SESSION_ID });
       trpc.cliSessionsV2.getWithRuntimeState.query = metadataQuery;
       trpc.activeSessions.list.query = mockQuery({ sessions: [] });
@@ -721,15 +695,14 @@ describe('createExtensionAgentSessionManager', () => {
 
       const first = capturedConfig!.resolveSession(SESSION_ID);
       await flushMicrotasks();
-      expect(resolveFirst).toBeDefined();
+      expect(metadataQuery).toHaveBeenCalledTimes(1);
       manager.destroy();
 
       const second = capturedConfig!.resolveSession(SESSION_ID);
       await flushMicrotasks();
       expect(metadataQuery).toHaveBeenCalledTimes(2);
-      expect(resolveSecond).toBeDefined();
 
-      resolveFirst?.({ cloud_agent_session_id: CLOUD_AGENT_ID, session_id: SESSION_ID });
+      firstDeferred.resolve({ cloud_agent_session_id: CLOUD_AGENT_ID, session_id: SESSION_ID });
       await expect(first).resolves.toStrictEqual({
         cloudAgentSessionId: CLOUD_AGENT_ID,
         kiloSessionId: SESSION_ID,
@@ -739,14 +712,15 @@ describe('createExtensionAgentSessionManager', () => {
 
       const third = capturedConfig!.resolveSession(SESSION_ID);
       let thirdSettled = false;
-      const thirdObserver = third.then(() => {
+      const thirdObserver = (async () => {
+        await third;
         thirdSettled = true;
-      });
+      })();
       await flushMicrotasks();
       expect(thirdSettled).toBe(false);
       expect(metadataQuery).toHaveBeenCalledTimes(2);
 
-      resolveSecond?.({ cloud_agent_session_id: CLOUD_AGENT_ID, session_id: SESSION_ID });
+      secondDeferred.resolve({ cloud_agent_session_id: CLOUD_AGENT_ID, session_id: SESSION_ID });
       await expect(second).resolves.toStrictEqual({
         cloudAgentSessionId: CLOUD_AGENT_ID,
         kiloSessionId: SESSION_ID,
@@ -767,22 +741,12 @@ describe('createExtensionAgentSessionManager', () => {
         cloud_agent_session_id: null,
         session_id: SESSION_ID,
       });
-      let resolveFirst: ((value: unknown) => void) | undefined;
-      let resolveSecond: ((value: unknown) => void) | undefined;
+      const firstDeferred = Promise.withResolvers<unknown>();
+      const secondDeferred = Promise.withResolvers<unknown>();
       const listQuery = vi
         .fn()
-        .mockImplementationOnce(
-          () =>
-            new Promise(resolve => {
-              resolveFirst = resolve;
-            })
-        )
-        .mockImplementationOnce(
-          () =>
-            new Promise(resolve => {
-              resolveSecond = resolve;
-            })
-        )
+        .mockReturnValueOnce(firstDeferred.promise)
+        .mockReturnValueOnce(secondDeferred.promise)
         .mockResolvedValue({ sessions: [] });
       trpc.activeSessions.list.query = listQuery;
       const manager = createExtensionAgentSessionManager({
@@ -792,29 +756,29 @@ describe('createExtensionAgentSessionManager', () => {
 
       const first = capturedConfig!.resolveSession(SESSION_ID);
       await flushMicrotasks();
-      expect(resolveFirst).toBeDefined();
+      expect(listQuery).toHaveBeenCalledTimes(1);
       manager.destroy();
 
       const secondId = 'ses_test_session_id_0000000002' as KiloSessionId;
       const second = capturedConfig!.resolveSession(secondId);
       await flushMicrotasks();
       expect(listQuery).toHaveBeenCalledTimes(2);
-      expect(resolveSecond).toBeDefined();
 
-      resolveFirst?.({ sessions: [{ id: SESSION_ID, status: 'busy' }] });
+      firstDeferred.resolve({ sessions: [{ id: SESSION_ID, status: 'busy' }] });
       await flushMicrotasks();
 
       const thirdId = 'ses_test_session_id_0000000003' as KiloSessionId;
       const third = capturedConfig!.resolveSession(thirdId);
       let thirdSettled = false;
-      const thirdObserver = third.then(() => {
+      const thirdObserver = (async () => {
+        await third;
         thirdSettled = true;
-      });
+      })();
       await flushMicrotasks();
       expect(thirdSettled).toBe(false);
       expect(listQuery).toHaveBeenCalledTimes(2);
 
-      resolveSecond?.({ sessions: [{ id: secondId, status: 'busy' }] });
+      secondDeferred.resolve({ sessions: [{ id: secondId, status: 'busy' }] });
       const thirdResult = await third;
       await thirdObserver;
       await expect(first).resolves.toStrictEqual({

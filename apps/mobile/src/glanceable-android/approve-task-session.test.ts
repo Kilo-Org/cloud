@@ -174,7 +174,7 @@ describe('handleApproveTask for a session notification', () => {
   });
 
   it('unfollows a dismissed session even when Biometric App Lock is enabled', async () => {
-    mocks.readStoredValue.mockResolvedValue('enabled');
+    mocks.readStoredValue.mockResolvedValueOnce('enabled');
 
     await handleApproveTask({ action: SESSION_DISMISS_ACTION, session_id: 'session-1' });
 

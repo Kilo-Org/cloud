@@ -268,7 +268,7 @@ describe('evaluateMcpConnect', () => {
     });
 
     const projectA = connect('?project=a');
-    if (!projectA) throw new Error('Expected a normalized target');
+    if (projectA?.target.kind !== 'remote') throw new Error('Expected a remote target');
     const onlyProjectA = [allowed(projectA.target, projectA.identityKey)];
     const decide = (query: string) =>
       evaluate({ allowedServers: onlyProjectA, target: connect(query) }).decision;

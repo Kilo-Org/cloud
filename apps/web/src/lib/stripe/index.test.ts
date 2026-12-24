@@ -5333,7 +5333,7 @@ describe('handleSuccessfulChargeWithPayment (org/user routing & side-effects)', 
     { label: 'grants nothing again when invoice.paid issued them', withheld: false },
   ])('charge.dispute.closed won $label', async ({ withheld }) => {
     await cleanupDbForTest();
-    testUser = await insertTestUser();
+    const testUser = await insertTestUser();
     const invoiceId = `in_won_dispute_${withheld}`;
     const invoice = personalKiloPassWebhookInvoice({
       invoiceId,

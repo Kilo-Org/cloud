@@ -14,7 +14,7 @@ export async function invalidateKiloPassSubscriptionCache(params: {
   const { queryClient, trpc, history = 'none' } = params;
 
   const invalidations = [
-    queryClient.invalidateQueries({ queryKey: trpc.kiloPass.getState.queryKey() }),
+    queryClient.invalidateQueries({ queryKey: trpc.kiloPass.getState.pathKey() }),
     queryClient.invalidateQueries({ queryKey: trpc.kiloPass.getScheduledChange.queryKey() }),
     queryClient.invalidateQueries({ queryKey: trpc.kiloPass.getReferralRewardSummary.queryKey() }),
   ];

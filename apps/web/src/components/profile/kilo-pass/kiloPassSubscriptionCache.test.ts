@@ -6,7 +6,7 @@ import { invalidateKiloPassSubscriptionCache } from './kiloPassSubscriptionCache
 function createTrpc() {
   return {
     kiloPass: {
-      getState: { queryKey: () => ['state'] },
+      getState: { pathKey: () => ['state'] },
       getScheduledChange: { queryKey: () => ['scheduledChange'] },
       getReferralRewardSummary: { queryKey: () => ['referralRewardSummary'] },
       getBillingHistory: { queryKey: (input: {}) => ['billingHistory', input] },

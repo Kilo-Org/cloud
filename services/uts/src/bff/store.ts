@@ -2,6 +2,7 @@ import type {
   BrowserInheritedMembership,
   BrowserReadProxyMintTarget,
   BrowserRecoveryClearTarget,
+  BrowserSecretCrudWriteTarget,
   DeviceGrant,
   UtsEnvironment,
   UtsOAuthProvider,
@@ -122,6 +123,12 @@ export type MintInput = HandleInput & {
    * (`uts:recovery.clear` scope only).
    */
   recoveryClear?: BrowserRecoveryClearTarget;
+  /**
+   * The production blind-write target to bind into `decision_binding` (`sts:secret-crud` scope
+   * only). Optional for non-write secret-CRUD routes and during the expand rollout while older
+   * Web instances still mint unbound blind-write tokens.
+   */
+  secretCrudWrite?: BrowserSecretCrudWriteTarget;
   /**
    * The internal-read-proxy mint target to bind into `decision_binding`
    * (`internal-read-proxy:staff.manage` scope only). Optional because list/revoke calls share

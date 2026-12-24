@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type GlanceableAgentsSnapshot } from '@kilocode/app-shared/glanceable-agents-snapshot';
 
 import { readStoredValue } from '@/lib/auth/secure-store-value';
+import { APP_UNLOCK_ENABLED_KEY } from '@/lib/storage-keys';
 import {
   __hydrateSessionAttentionForTests,
   __resetSessionAttentionForTests,
@@ -41,8 +42,13 @@ const mocks = vi.hoisted(() => {
     // and the lost-org latch, driven per case.
     blankEpoch: 0,
     orgLost: false,
+    isDeviceLocked: vi.fn(() => false),
   };
 });
+
+vi.mock('@/glanceable-android/live-update', () => ({
+  isDeviceLocked: mocks.isDeviceLocked,
+}));
 
 vi.mock('@/lib/needs-input-notification', () => ({
   dismissNeedsInputNotification: mocks.dismissNeedsInputNotification,
@@ -220,6 +226,7 @@ describe('runWidgetApprove', () => {
     mocks.dismissNeedsInputNotification.mockReset();
     mocks.blankEpoch = 0;
     mocks.orgLost = false;
+    mocks.isDeviceLocked.mockReset().mockReturnValue(false);
     // An approve records the same session-attention ack the other answer paths
     // do, and the store is module-level: drop it so one case's answer cannot
     // resolve another case's raise. Then settle it, so the republish's bounded
@@ -245,13 +252,112 @@ describe('runWidgetApprove', () => {
 
   it('reports failed, not a rejection, when the stored scope cannot be read', async () => {
     wireTrpc({ sessions: [{ id: 'waiting', status: 'permission' }] });
+    const defaultImpl = vi.mocked(readStoredValue).getMockImplementation();
+    vi.mocked(readStoredValue).mockImplementation(key => {
+      if (key === ORGANIZATION_KEY) {
+        return Promise.reject(new Error('keychain locked'));
+      }
+      return defaultImpl ? defaultImpl(key) : Promise.resolve(null);
+    });
+    try {
+      // A rejected read used to escape the container and leave the widget on its
+      // progress line, because nothing settled the action's own line.
+      await expect(runWidgetApprove(keyFor('waiting', 'perm-1'))).resolves.toEqual({
+        kind: 'failed',
+      });
+    } finally {
+      if (defaultImpl) {
+        vi.mocked(readStoredValue).mockImplementation(defaultImpl);
+      }
+    }
+  });
+
+  it('returns locked without approving when the device is locked', async () => {
+    mocks.isDeviceLocked.mockReturnValue(true);
+    const rpc = wireTrpc({
+      sessions: [{ id: 'waiting', status: 'permission' }],
+      cloudAgentSessionId: 'workspace_agent_1',
+      permissions: [{ id: 'perm-1' }],
+    });
+    const { snapshots, release } = collectSink();
+    vi.mocked(readStoredValue).mockClear();
+
+    await expect(runWidgetApprove(keyFor('waiting', 'perm-1'))).resolves.toEqual({
+      kind: 'locked',
+    });
+
+    expect(readStoredValue).not.toHaveBeenCalled();
+    expect(rpc.activeSessions.list.query).not.toHaveBeenCalled();
+    expect(rpc.cliSessionsV2.get.query).not.toHaveBeenCalled();
+    expect(rpc.getPendingInteractions.query).not.toHaveBeenCalled();
+    expect(rpc.answerPermission.mutate).not.toHaveBeenCalled();
+    expect(rpc.organizationAnswerPermission.mutate).not.toHaveBeenCalled();
+    expect(mocks.dismissNeedsInputNotification).not.toHaveBeenCalled();
+    expect(isAttentionAcked('waiting', { raiseId: 'permission' })).toBe(false);
+    expect(snapshots).toEqual([]);
+    release();
+  });
+
+  it('returns locked without approving when Biometric App Lock is enabled', async () => {
+    mocks.secure.set(APP_UNLOCK_ENABLED_KEY, 'enabled');
+    const rpc = wireTrpc({
+      sessions: [{ id: 'waiting', status: 'permission' }],
+      cloudAgentSessionId: 'workspace_agent_1',
+      permissions: [{ id: 'perm-1' }],
+    });
+    const { snapshots, release } = collectSink();
+
+    await expect(runWidgetApprove(keyFor('waiting', 'perm-1'))).resolves.toEqual({
+      kind: 'locked',
+    });
+
+    expect(rpc.activeSessions.list.query).not.toHaveBeenCalled();
+    expect(rpc.cliSessionsV2.get.query).not.toHaveBeenCalled();
+    expect(rpc.getPendingInteractions.query).not.toHaveBeenCalled();
+    expect(rpc.answerPermission.mutate).not.toHaveBeenCalled();
+    expect(rpc.organizationAnswerPermission.mutate).not.toHaveBeenCalled();
+    expect(mocks.dismissNeedsInputNotification).not.toHaveBeenCalled();
+    expect(isAttentionAcked('waiting', { raiseId: 'permission' })).toBe(false);
+    expect(snapshots).toEqual([]);
+    release();
+  });
+
+  it('approves in place when Biometric App Lock is disabled', async () => {
+    mocks.secure.set(APP_UNLOCK_ENABLED_KEY, 'disabled');
+    const rpc = wireTrpc({
+      sessions: [{ id: 'waiting', status: 'permission' }],
+      cloudAgentSessionId: 'workspace_agent_1',
+      permissions: [{ id: 'perm-1' }],
+    });
+    const { release } = collectSink();
+
+    await expect(runWidgetApprove(keyFor('waiting', 'perm-1'))).resolves.toEqual({
+      kind: 'approved',
+    });
+    expect(rpc.answerPermission.mutate).toHaveBeenCalledWith({
+      sessionId: 'workspace_agent_1',
+      permissionId: 'perm-1',
+      response: 'once',
+    });
+    release();
+  });
+
+  it('fails closed without calling tRPC when the App Lock preference cannot be read', async () => {
+    const rpc = wireTrpc({
+      sessions: [{ id: 'waiting', status: 'permission' }],
+      cloudAgentSessionId: 'workspace_agent_1',
+      permissions: [{ id: 'perm-1' }],
+    });
+    vi.mocked(readStoredValue).mockClear();
     vi.mocked(readStoredValue).mockRejectedValueOnce(new Error('keychain locked'));
 
-    // A rejected read used to escape the container and leave the widget on its
-    // progress line, because nothing settled the action's own line.
     await expect(runWidgetApprove(keyFor('waiting', 'perm-1'))).resolves.toEqual({
       kind: 'failed',
     });
+    expect(readStoredValue).toHaveBeenCalledWith(APP_UNLOCK_ENABLED_KEY);
+    expect(readStoredValue).toHaveBeenCalledTimes(1);
+    expect(rpc.activeSessions.list.query).not.toHaveBeenCalled();
+    expect(rpc.answerPermission.mutate).not.toHaveBeenCalled();
   });
 
   it('does not republish when a terminal blank lands while the action runs', async () => {

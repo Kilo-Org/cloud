@@ -5,6 +5,7 @@ import type { WrapperCommitCoAuthor } from '../../src/shared/wrapper-bootstrap.j
 import type { WrapperKiloClient } from './kilo-api.js';
 import {
   hardenedWorkloadGitOptions,
+  withWrapperNetwork,
   type WorkloadIdentity,
 } from './control-plane/workload-identity.js';
 import { getCurrentBranch, git, logToFile as writeLog } from './utils.js';
@@ -224,6 +225,8 @@ export type AutoCommitOptions = {
    */
   beforeCommit?: (signal: AbortSignal | undefined) => Promise<boolean>;
   env?: NodeJS.ProcessEnv;
+  /** The wrapper's launch proxy and CA trust, for git that keeps the wrapper's identity. */
+  wrapperNetwork?: Record<string, string>;
   /** Unprivileged workload identity to drop privileges to when invoking git. */
   workload?: WorkloadIdentity;
   /** Optional git runner seam for unit tests. */
@@ -276,6 +279,7 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
     spawn: workloadSpawn,
     env: hardenedBaseEnv,
   } = hardenedWorkloadGitOptions(env, opts.workload);
+  const wrapperGitEnv = withWrapperNetwork(hardenedBaseEnv, opts.wrapperNetwork, workload);
   const commitConfigArgs = gitConfigArgs.filter(
     (arg, index) =>
       arg !== 'core.hooksPath=/dev/null' &&
@@ -287,16 +291,19 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
     timeoutMs: number,
     extraEnv?: NodeJS.ProcessEnv,
     allowRepoHooks = false
-  ) =>
-    runGitImpl(args, {
+  ) => {
+    // Repository commit hooks are agent code, so they never see the wrapper's proxy.
+    const baseEnv = allowRepoHooks ? hardenedBaseEnv : wrapperGitEnv;
+    return runGitImpl(args, {
       cwd: workspacePath,
       configArgs: allowRepoHooks && canRunRepoCommitHooks ? commitConfigArgs : gitConfigArgs,
       ...(workloadSpawn === undefined ? {} : { spawn: workloadSpawn }),
-      env: extraEnv === undefined ? hardenedBaseEnv : { ...hardenedBaseEnv, ...extraEnv },
+      env: extraEnv === undefined ? baseEnv : { ...baseEnv, ...extraEnv },
       inheritEnv: false,
       timeoutMs,
       signal,
     });
+  };
   const readCurrentBranch = async (): Promise<string> => {
     if (opts.runGit !== undefined) {
       const result = await runAutoGit(['branch', '--show-current'], GIT_LOCAL_TIMEOUT_MS);

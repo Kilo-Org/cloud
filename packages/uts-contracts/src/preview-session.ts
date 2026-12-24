@@ -52,6 +52,8 @@ export const PreviewParentSessionSchema = z.object({
   sid: z.uuid(),
   /** Positive integer Unix epoch seconds, never milliseconds or fractional. */
   issuedAt: z.number().int().positive(),
+  /** Organization the preview acts for; absent on personal previews and older records. */
+  org: z.string().min(1).max(255).optional(),
 });
 
 const Id = z.string().min(1).max(256);

@@ -80,7 +80,107 @@ function assertScopedCall(
 /** Cap for a serialized tool result; over the cap the text is cut and marked. */
 export const MAX_RESULT_BYTES = 16 * 1024;
 export const TRUNCATION_MARKER = '[truncated]';
+/**
+ * Upstream catalog fetch deadline covering request + response body read.
+ * Exceeds the 120s synchronous gateway budget used by procedures such as
+ * reviewMemory.triggerAnalysis while still bounding hung upstream fetches.
+ */
+export const CATALOG_FETCH_TIMEOUT_MS = 150_000;
+/** Hard cap on raw upstream catalog response bytes buffered before JSON.parse. */
+export const MAX_CATALOG_RESPONSE_BYTES = 2 * 1024 * 1024;
 const UTF8_ENCODER = new TextEncoder();
+const UTF8_DECODER = new TextDecoder();
+
+type BoundedResponseRead =
+  | { ok: true; body: unknown }
+  | { ok: false; reason: 'too_large' }
+  | { ok: false; reason: 'read_error'; error: unknown };
+
+async function readBoundedResponseJson(
+  response: Response,
+  maxBytes: number,
+  signal?: AbortSignal
+): Promise<BoundedResponseRead> {
+  const declared = response.headers?.get?.('content-length') ?? null;
+  if (declared !== null) {
+    const declaredBytes = Number(declared);
+    if (Number.isFinite(declaredBytes) && declaredBytes > maxBytes) {
+      await response.body?.cancel().catch(() => {});
+      return { ok: false, reason: 'too_large' };
+    }
+  }
+  const reader = response.body?.getReader?.() as
+    | ReadableStreamDefaultReader<Uint8Array>
+    | undefined;
+  if (!reader) {
+    if (typeof response.text === 'function') {
+      try {
+        const text = await response.text();
+        if (UTF8_ENCODER.encode(text).byteLength > maxBytes) {
+          return { ok: false, reason: 'too_large' };
+        }
+        try {
+          return { ok: true, body: JSON.parse(text) };
+        } catch {
+          return { ok: true, body: null };
+        }
+      } catch (error) {
+        return { ok: false, reason: 'read_error', error: signal?.aborted ? signal.reason : error };
+      }
+    }
+    try {
+      const parsed: unknown = await response.json();
+      const serialized = JSON.stringify(parsed);
+      if (serialized !== undefined && UTF8_ENCODER.encode(serialized).byteLength > maxBytes) {
+        return { ok: false, reason: 'too_large' };
+      }
+      return { ok: true, body: parsed };
+    } catch {
+      return { ok: true, body: null };
+    }
+  }
+  if (signal?.aborted) {
+    await reader.cancel(signal.reason).catch(() => {});
+    return { ok: false, reason: 'read_error', error: signal.reason };
+  }
+  const onAbort = () => {
+    void reader.cancel(signal?.reason).catch(() => {});
+  };
+  signal?.addEventListener('abort', onAbort, { once: true });
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (signal?.aborted) {
+        return { ok: false, reason: 'read_error', error: signal.reason };
+      }
+      if (done) break;
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return { ok: false, reason: 'too_large' };
+      }
+      chunks.push(value);
+    }
+  } catch (error) {
+    await reader.cancel().catch(() => {});
+    return { ok: false, reason: 'read_error', error: signal?.aborted ? signal.reason : error };
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
+  }
+  const combined = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  try {
+    return { ok: true, body: JSON.parse(UTF8_DECODER.decode(combined)) };
+  } catch {
+    return { ok: true, body: null };
+  }
+}
 
 /**
  * Validators, cached per schema object (the schema is the cache key).
@@ -724,6 +824,8 @@ export async function forwardCatalogCall(options: {
   webBaseUrl: string;
   fetchImpl?: typeof fetch;
   maxResultBytes?: number;
+  maxResponseBytes?: number;
+  timeoutMs?: number;
   signal?: AbortSignal;
   trace?: TraceContext;
 }): Promise<{ text: string; truncated: boolean }> {
@@ -736,6 +838,8 @@ export async function fetchCatalogCall(options: {
   auth: ForwardedAuth;
   webBaseUrl: string;
   fetchImpl?: typeof fetch;
+  maxResponseBytes?: number;
+  timeoutMs?: number;
   signal?: AbortSignal;
   trace?: TraceContext;
 }): Promise<unknown> {
@@ -809,6 +913,8 @@ async function fetchCatalogCallAfterAuthority(options: {
   auth: ForwardedAuth;
   webBaseUrl: string;
   fetchImpl?: typeof fetch;
+  maxResponseBytes?: number;
+  timeoutMs?: number;
   signal?: AbortSignal;
   trace?: TraceContext;
 }): Promise<unknown> {
@@ -852,55 +958,136 @@ async function fetchCatalogCallAfterAuthority(options: {
   }
 
   const fetchImpl = options.fetchImpl ?? fetch;
+  const timeoutMs = options.timeoutMs ?? CATALOG_FETCH_TIMEOUT_MS;
+  const maxResponseBytes = options.maxResponseBytes ?? MAX_CATALOG_RESPONSE_BYTES;
+  const controller = new AbortController();
+  const onCallerAbort = () => {
+    controller.abort(options.signal?.reason);
+  };
+  if (options.signal?.aborted) {
+    controller.abort(options.signal.reason);
+  } else if (options.signal) {
+    options.signal.addEventListener('abort', onCallerAbort, { once: true });
+  }
+  const timer = setTimeout(() => {
+    controller.abort(new DOMException('Upstream catalog fetch timed out', 'TimeoutError'));
+  }, timeoutMs);
+
   // An empty POST body is a 400. Use an empty object for procedures without input.
+  // Never follow redirects: the request carries the live Kilo bearer and organization header.
   const init: RequestInit = postInput
     ? {
         method: 'POST',
         headers: { ...headers, 'Content-Type': 'application/json' },
-        ...(auth.credential === 'uts' ? { redirect: 'manual' } : {}),
-        ...(options.signal ? { signal: options.signal } : {}),
+        redirect: 'manual',
+        signal: controller.signal,
         body: JSON.stringify(sendInput ? input : {}),
       }
     : {
         method: 'GET',
         headers,
-        ...(auth.credential === 'uts' ? { redirect: 'manual' } : {}),
-        ...(options.signal ? { signal: options.signal } : {}),
+        redirect: 'manual',
+        signal: controller.signal,
       };
 
   let response: Response;
+  let bodyRead: BoundedResponseRead;
   try {
-    response = await fetchImpl(url.toString(), init);
-  } catch (error) {
-    logUpstreamFetchFailure({
-      path,
-      kind: row.kind,
-      method: postInput ? 'POST' : 'GET',
-      aborted: options.signal?.aborted === true || diagnosticErrorName(error) === 'AbortError',
-      error,
-      trace: options.trace,
-    });
-    if (row.kind === 'mutation') {
-      // The request may have reached apps/web before the connection failed, so
-      // the write's outcome is unknown: say so instead of telling the agent to
-      // retry blindly.
-      throw ambiguousMutationFailure(path, { cause: error });
+    try {
+      response = await fetchImpl(url.toString(), init);
+    } catch (error) {
+      if (
+        options.signal?.aborted &&
+        (error === options.signal.reason || diagnosticErrorName(error) === 'AbortError')
+      ) {
+        throw error;
+      }
+      logUpstreamFetchFailure({
+        path,
+        kind: row.kind,
+        method: postInput ? 'POST' : 'GET',
+        aborted:
+          controller.signal.aborted === true ||
+          options.signal?.aborted === true ||
+          diagnosticErrorName(error) === 'AbortError' ||
+          diagnosticErrorName(error) === 'TimeoutError',
+        error,
+        trace: options.trace,
+      });
+      if (row.kind === 'mutation') {
+        // The request may have reached apps/web before the connection failed, so
+        // the write's outcome is unknown: say so instead of telling the agent to
+        // retry blindly.
+        throw ambiguousMutationFailure(path, { cause: error });
+      }
+      // Network-level failure: retryable, and safe to surface — no token in it.
+      throw new JsonRpcFailure(
+        INTERNAL_ERROR,
+        `Could not reach the Kilo API for "${path}". Retry the call.`,
+        { path, retryable: true },
+        { cause: error }
+      );
     }
-    // Network-level failure: retryable, and safe to surface — no token in it.
+
+    if (
+      String(response.type) === 'opaqueredirect' ||
+      (response.status >= 300 && response.status < 400)
+    ) {
+      await response.body?.cancel().catch(() => {});
+      if (row.kind === 'mutation') {
+        throw ambiguousMutationFailure(path);
+      }
+      throw new JsonRpcFailure(
+        INTERNAL_ERROR,
+        `The Kilo API redirected "${path}" (HTTP ${response.status}); redirects are not followed.`,
+        { path, httpStatus: response.status }
+      );
+    }
+
+    bodyRead = await readBoundedResponseJson(response, maxResponseBytes, controller.signal);
+  } finally {
+    clearTimeout(timer);
+    options.signal?.removeEventListener('abort', onCallerAbort);
+  }
+
+  if (!bodyRead.ok) {
+    if (bodyRead.reason === 'read_error') {
+      if (options.signal?.aborted) {
+        throw bodyRead.error;
+      }
+      logUpstreamFetchFailure({
+        path,
+        kind: row.kind,
+        method: postInput ? 'POST' : 'GET',
+        aborted:
+          controller.signal.aborted === true ||
+          options.signal?.aborted === true ||
+          diagnosticErrorName(bodyRead.error) === 'AbortError' ||
+          diagnosticErrorName(bodyRead.error) === 'TimeoutError',
+        error: bodyRead.error,
+        trace: options.trace,
+      });
+      if (row.kind === 'mutation') {
+        throw ambiguousMutationFailure(path, { cause: bodyRead.error });
+      }
+      throw new JsonRpcFailure(
+        INTERNAL_ERROR,
+        `Could not reach the Kilo API for "${path}". Retry the call.`,
+        { path, retryable: true },
+        { cause: bodyRead.error }
+      );
+    }
+    if (row.kind === 'mutation') {
+      throw ambiguousMutationFailure(path);
+    }
     throw new JsonRpcFailure(
       INTERNAL_ERROR,
-      `Could not reach the Kilo API for "${path}". Retry the call.`,
-      { path, retryable: true },
-      { cause: error }
+      `The Kilo API response for "${path}" exceeded the maximum allowed size.`,
+      { path, ...(response.ok ? {} : { httpStatus: response.status }) }
     );
   }
 
-  let body: unknown = null;
-  try {
-    body = await response.json();
-  } catch {
-    body = null;
-  }
+  const body: unknown = bodyRead.body;
 
   if (
     auth.credential === 'uts' &&

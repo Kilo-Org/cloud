@@ -4,7 +4,10 @@ import { z } from 'zod';
 import { and, eq, sql } from 'drizzle-orm';
 import { agent_configs, platform_integrations } from '@kilocode/db/schema';
 import { CodeReviewAgentConfigSchema } from '@kilocode/db/schema-types';
-import { CachedBitbucketRepositoryListSchema } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
+import {
+  CachedBitbucketRepositoryListSchema,
+  normalizeBitbucketUuid,
+} from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
 import { getUnblockedBotUserForOrg } from '@/lib/bot-users/bot-user-service';
@@ -28,10 +31,6 @@ const BitbucketSlugSchema = z
   .min(1)
   .max(255)
   .regex(/^[a-z0-9][a-z0-9_.-]*$/);
-const CanonicalUuidSchema = z
-  .string()
-  .uuid()
-  .refine(value => value === value.toLowerCase());
 
 type SelectedRepository = {
   uuid: string;
@@ -143,13 +142,6 @@ function parseBitbucketPullRequestUrl(value: string): ParsedBitbucketPullRequest
     repositoryFullName: `${workspaceSlug}/${repositorySlug}`,
     pullRequestId,
   };
-}
-
-function normalizeBitbucketUuid(value: string | null): string | null {
-  if (!value) return null;
-  const withoutBraces = value.startsWith('{') && value.endsWith('}') ? value.slice(1, -1) : value;
-  const parsed = CanonicalUuidSchema.safeParse(withoutBraces.toLowerCase());
-  return parsed.success ? parsed.data : null;
 }
 
 function selectedRepositoryFromConfig(

@@ -54,6 +54,7 @@ import { toast } from 'sonner';
 import { ContributorChampionTier } from '@kilocode/db/schema-types';
 import { TIER_CREDIT_USD } from '@/lib/contributor-champions/constants';
 import { partitionContributorLeaderboard } from '@/lib/contributor-champions/leaderboard';
+import { useDebouncedValue } from '@/components/organizations/guardrails/mcp-and-skills/use-debounced-value';
 
 const contributorTiers = Object.values(ContributorChampionTier);
 type ContributorTier = ContributorChampionTier;
@@ -396,11 +397,16 @@ export default function ContributorChampionsAdminPage() {
     enabled: drillInState !== null,
   });
 
+  const trimmedManualEmail = manualEmail.trim();
+  const debouncedManualEmail = useDebouncedValue(trimmedManualEmail, 300);
+  const isManualEmailDebouncing = debouncedManualEmail !== trimmedManualEmail;
+
   const userSearchResults = useQuery({
     ...trpc.admin.contributorChampions.searchKiloUsers.queryOptions({
-      query: manualEmail,
+      query: debouncedManualEmail,
     }),
-    enabled: manualEmail.length >= 2 && !selectedKiloUser,
+    enabled:
+      debouncedManualEmail.length >= 2 && trimmedManualEmail.length >= 2 && !selectedKiloUser,
   });
 
   const manualEnrollMutation = useMutation(
@@ -1452,9 +1458,9 @@ export default function ContributorChampionsAdminPage() {
                   }
                 }}
               />
-              {manualEmail.length >= 2 && !selectedKiloUser ? (
+              {trimmedManualEmail.length >= 2 && !selectedKiloUser ? (
                 <div className="max-h-[160px] overflow-y-auto rounded-md border">
-                  {userSearchResults.isLoading ? (
+                  {userSearchResults.isLoading || isManualEmailDebouncing ? (
                     <div className="flex items-center justify-center py-4">
                       <Loader2 className="h-4 w-4 animate-spin" />
                     </div>

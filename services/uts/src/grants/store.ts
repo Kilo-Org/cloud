@@ -178,6 +178,12 @@ export type Minted = {
   /** The widget grant's issuer revision and deadline, for a statement that returns them. */
   grantRevision?: number;
   grantExpiresAt?: Date;
+  /**
+   * Database transaction time at which the mint was authorized, when returned by the store.
+   * Used as the access token's `iat` so a concurrent revocation cutoff committed right after
+   * the mint transaction can never land earlier than the signed `iat`.
+   */
+  mintTime?: Date;
   /** The signed approval-decision binding, from the consumed confirmation record only. */
   decisionBinding?: UtsDecisionBinding;
   /**

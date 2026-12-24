@@ -4,12 +4,14 @@ import {
   LATEST_RUN_FAILURE_KINDS,
   isLatestRunFailureStatus,
 } from '@kilocode/session-ingest-contracts';
+import {
+  isWorkspaceAttentionStatus,
+  isWorkspaceRunningStatus,
+  WORKSPACE_ACTIVE_STATUSES,
+} from '@/lib/cloud-agent/workspace-activity';
 
-const VISIBLE_STATUSES = new Set([
-  'busy',
-  'question',
-  'permission',
-  'retry',
+const VISIBLE_STATUSES: ReadonlySet<string> = new Set([
+  ...WORKSPACE_ACTIVE_STATUSES,
   ...LATEST_RUN_FAILURE_KINDS,
 ]);
 
@@ -26,8 +28,8 @@ export function getSessionActivityIndicatorKind(
 ): SessionActivityIndicatorKind | null {
   if (!shouldShowSessionStatus(status, statusUpdatedAt)) return null;
 
-  if (status === 'busy' || status === 'retry') return 'working';
-  if (status === 'question' || status === 'permission') return 'attention';
+  if (isWorkspaceRunningStatus(status)) return 'working';
+  if (isWorkspaceAttentionStatus(status)) return 'attention';
   if (isLatestRunFailureStatus(status)) return 'failure';
 
   return null;

@@ -33,12 +33,8 @@ import {
   personalGrantSsoDecision,
   type PersonalGrantSso,
 } from './personal-sso';
-import {
-  consumeProof,
-  FIRST_PARTY_REFRESH_LIFETIMES,
-  readFirstPartyRefresh,
-  selectTokenScopes,
-} from './refresh-queries';
+import { FIRST_PARTY_REFRESH_LIFETIMES } from './refresh-lifetimes';
+import { consumeProof, readFirstPartyRefresh, selectTokenScopes } from './refresh-queries';
 import type {
   FirstPartyRefreshInput,
   FirstPartyRefreshResult,
@@ -402,6 +398,7 @@ export async function refreshFirstParty(
     scopes: chosen.scopes,
     tokenIds,
     grantExpiresAt: new Date(grant.expiresAt),
+    ...(silentOrgId !== null && grant.at !== undefined ? { mintTime: new Date(grant.at) } : {}),
     ...(grant.parentId === null ? {} : { isChildGrant: true as const }),
     ...(grant.revision === null ? {} : { grantRevision: Number(grant.revision) }),
   };

@@ -10,6 +10,10 @@ import {
 import { and, asc, eq, inArray, isNull, not, like, or, sql } from 'drizzle-orm';
 import { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE } from '@kilocode/worker-utils/cloud-agent-next-client';
 import { SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN } from '@kilocode/worker-utils/security-finding-audit';
+import {
+  getSecuritySeverityRank,
+  LOWEST_SECURITY_SEVERITY_RANK,
+} from '@kilocode/worker-utils/security-severity';
 import { z } from 'zod';
 import type { QueueOwner, SecurityAgentConfig, SecurityFindingAnalysis } from '../types.js';
 import { securityFindingSelection } from './finding-selection.js';
@@ -417,13 +421,7 @@ export async function ensureManualAnalysisQueueRow(
   params: { finding: SecurityFindingRecord; claimToken: string; jobId: string }
 ): Promise<boolean> {
   const severityRank =
-    params.finding.severity === 'critical'
-      ? 0
-      : params.finding.severity === 'high'
-        ? 1
-        : params.finding.severity === 'medium'
-          ? 2
-          : 3;
+    getSecuritySeverityRank(params.finding.severity) ?? LOWEST_SECURITY_SEVERITY_RANK;
   // Insert a fresh manual-analysis claim, revive a terminal row, let an
   // explicit user retry supersede an unclaimed scheduled retry, or let a
   // re-delivered command take back the pending row its earlier delivery

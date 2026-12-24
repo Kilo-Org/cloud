@@ -27,6 +27,7 @@ function unsignedJwt(claims: Record<string, unknown>): string {
 const DEPLOYMENT = {
   owner: 'kilocode',
   iss: 'https://oidc.vercel.com/kilocode',
+  aud: 'https://vercel.com/kilocode',
   owner_id: 'team_T1',
   project_id: 'prj_P1',
   environment: 'production',
@@ -392,6 +393,157 @@ describe('shared exchanged token (D10)', () => {
       detail: 'the base token lacks a deployment claim',
     });
     expect(calls.attempts).toBe(0);
+  });
+
+  it('fails closed on malformed compact JWS base tokens without touching cache or exchange', async () => {
+    const cacheGets = vi.fn(async () => null);
+    const cache: SharedCache = {
+      get: cacheGets,
+      set: async () => {},
+      delete: async () => {},
+    };
+    const { calls, exchange } = fakeExchange({ budget: 100 });
+    const instance = new SharedExchangedToken(cache, { settings: { jitterMs: 1, claim: false } });
+    const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
+    const validHeader = encode({ alg: 'RS256', typ: 'JWT' });
+    const validPayload = encode({ ...DEPLOYMENT, iat: nowSeconds(), exp: nowSeconds() + 7200 });
+
+    const malformed = [
+      '',
+      'not-a-jwt',
+      `${validHeader}.${validPayload}`,
+      `${validHeader}.${validPayload}.sig.extra`,
+      `.${validPayload}.signature`,
+      `${validHeader}.${validPayload}.`,
+      `not-json.${validPayload}.signature`,
+      `${encode(['not', 'an', 'object'])}.${validPayload}.signature`,
+      `${validHeader}.${encode(['not', 'an', 'object'])}.signature`,
+      `${validHeader}.${validPayload}.sig with spaces`,
+    ];
+
+    for (const bad of malformed) {
+      expect(await instance.get(bad, AUDIENCE, exchange)).toMatchObject({
+        status: 'failed',
+        detail: 'the base token lacks a deployment claim',
+        report: { cacheReads: 0, exchangeAttempts: 0 },
+      });
+      expect(await instance.peek(bad, AUDIENCE)).toBe(false);
+    }
+    expect(cacheGets).not.toHaveBeenCalled();
+    expect(calls.attempts).toBe(0);
+  });
+
+  it('fails closed on base tokens with wrong iss, aud, owner, act, or missing exp even when the deployment is cached', async () => {
+    const inner = fakeCache(0);
+    let cacheGets = 0;
+    const cache: SharedCache = {
+      get: async key => {
+        cacheGets += 1;
+        return await inner.get(key);
+      },
+      set: async (key, value, options) => await inner.set(key, value, options),
+      delete: async key => await inner.delete(key),
+    };
+    const { calls, exchange } = fakeExchange({ budget: 100 });
+    const instance = new SharedExchangedToken(cache, { settings: { jitterMs: 1, claim: false } });
+
+    // Warm both instance memory and the shared Runtime Cache for this deployment.
+    const warmed = await instance.get(BASE_TOKEN, AUDIENCE, exchange);
+    expect(warmed.status).toBe('ok');
+    cacheGets = 0;
+    const warmedExchanges = calls.attempts;
+
+    const invalidIssuerOrAudience: Record<string, unknown>[] = [
+      { iss: undefined },
+      { iss: 'https://evil.example/kilocode' },
+      { iss: 'https://oidc.vercel.com/other' },
+      { iss: 'https://oidc.vercel.com/' },
+      { owner: undefined },
+      { owner: 'kilocode/evil' },
+      { aud: undefined },
+      { aud: AUDIENCE },
+      { aud: 'https://vercel.com/other' },
+      { aud: ['https://vercel.com/kilocode'] },
+      { act: ACT },
+    ];
+
+    for (const override of invalidIssuerOrAudience) {
+      const bad = baseToken(override);
+      expect(await instance.get(bad, AUDIENCE, exchange)).toMatchObject({
+        status: 'failed',
+        detail: 'the base token is not a Vercel function token',
+        report: { cacheReads: 0, exchangeAttempts: 0 },
+      });
+      expect(await instance.peek(bad, AUDIENCE)).toBe(false);
+    }
+
+    const noExp = baseToken({ exp: undefined });
+    expect(await instance.get(noExp, AUDIENCE, exchange)).toMatchObject({
+      status: 'failed',
+      detail: 'the base token has no exp',
+      report: { cacheReads: 0, exchangeAttempts: 0 },
+    });
+    expect(await instance.peek(noExp, AUDIENCE)).toBe(false);
+
+    expect(cacheGets).toBe(0);
+    expect(calls.attempts).toBe(warmedExchanges);
+  });
+
+  it('accepts a global-issuer Vercel base token and still requires the team issuer on the exchanged token', async () => {
+    const exp = nowSeconds() + 7200;
+    const globalBase = baseToken({ iss: 'https://oidc.vercel.com', exp });
+    const exchangedWithTeamIssuer = unsignedJwt({
+      ...DEPLOYMENT,
+      iss: 'https://oidc.vercel.com/kilocode',
+      exp,
+      aud: AUDIENCE,
+      act: ACT,
+    });
+    const exchange: Exchange = async () => ({ kind: 'token', token: exchangedWithTeamIssuer });
+    const instance = new SharedExchangedToken(fakeCache(0), {
+      settings: { jitterMs: 1, claim: false },
+    });
+
+    const result = await instance.get(globalBase, AUDIENCE, exchange);
+    expect(result).toMatchObject({ status: 'ok', token: exchangedWithTeamIssuer });
+  });
+
+  it('enforces expectedDeployment on get, peek, and invalidate so foreign claims cannot access or evict another deployment', async () => {
+    const cache = fakeCache(0);
+    const { calls, exchange } = fakeExchange({ budget: 100 });
+    const victimBase = baseToken({ deployment_id: 'dpl_VICTIM' });
+    const victimInstance = new SharedExchangedToken(cache, {
+      settings: { jitterMs: 1, claim: false },
+      expectedDeployment: {
+        deploymentId: 'dpl_VICTIM',
+        projectId: 'prj_P1',
+        environment: 'production',
+      },
+    });
+    const victimResult = await victimInstance.get(victimBase, AUDIENCE, exchange);
+    expect(victimResult.status).toBe('ok');
+    const victimExchanged = victimResult.status === 'ok' ? victimResult.token : '';
+
+    const ownInstance = new SharedExchangedToken(cache, {
+      settings: { jitterMs: 1, claim: false },
+      expectedDeployment: {
+        deploymentId: 'dpl_OWN',
+        projectId: 'prj_P1',
+        environment: 'production',
+      },
+    });
+
+    // Foreign base token cannot peek, read, or invalidate dpl_VICTIM's cached entry.
+    expect(await ownInstance.peek(victimBase, AUDIENCE)).toBe(false);
+    expect(await ownInstance.get(victimBase, AUDIENCE, exchange)).toMatchObject({
+      status: 'failed',
+      detail: 'the base token deployment_id does not match this Vercel deployment',
+      report: { cacheReads: 0, exchangeAttempts: 0 },
+    });
+    expect(await ownInstance.invalidate(victimExchanged)).toBe(false);
+    // Victim entry remains intact in the shared cache.
+    expect(await victimInstance.peek(victimBase, AUDIENCE)).toBe(true);
+    expect(calls.attempts).toBe(1);
   });
 
   it('never stores nor serves a token without the team issuer or act STS requires', async () => {
@@ -1403,5 +1555,54 @@ describe('memoized identity and overlapped polling', () => {
     expect(result.status).toBe('failed');
     expect(keys.length).toBeGreaterThan(0);
     expect(keys.some(key => key.endsWith(':claim'))).toBe(false);
+  });
+
+  it('invalidates a cached token whose owner claim is absent when its iss matches the team issuer', async () => {
+    const exp = nowSeconds() + 3600;
+    const { owner: _omitted, ...deploymentWithoutOwner } = DEPLOYMENT;
+    const ownerlessCachedToken = unsignedJwt({
+      ...deploymentWithoutOwner,
+      aud: AUDIENCE,
+      iat: nowSeconds(),
+      exp,
+      act: ACT,
+    });
+    const freshToken = unsignedJwt({
+      ...DEPLOYMENT,
+      aud: AUDIENCE,
+      iat: nowSeconds(),
+      exp: exp + 60,
+      act: ACT,
+    });
+    let stored: unknown = { token: ownerlessCachedToken, exp };
+    const deleted: string[] = [];
+    const cache: SharedCache = {
+      get: async key => (key.endsWith(':refused') || key.endsWith(':claim') ? null : stored),
+      set: async (key, value) => {
+        if (!key.endsWith(':refused') && !key.endsWith(':claim')) stored = value;
+      },
+      delete: async key => {
+        deleted.push(key);
+        stored = null;
+      },
+    };
+    const instance = new SharedExchangedToken(cache, {
+      settings: { jitterMs: 0, claim: false },
+    });
+    const first = await instance.get(BASE_TOKEN, AUDIENCE, async () => ({
+      kind: 'token',
+      token: freshToken,
+    }));
+    expect(first).toMatchObject({ status: 'ok', token: ownerlessCachedToken });
+
+    await expect(instance.invalidate(ownerlessCachedToken)).resolves.toBe(true);
+    expect(deleted.length).toBe(1);
+    await expect(instance.peek(BASE_TOKEN, AUDIENCE)).resolves.toBe(false);
+
+    const second = await instance.get(BASE_TOKEN, AUDIENCE, async () => ({
+      kind: 'token',
+      token: freshToken,
+    }));
+    expect(second).toMatchObject({ status: 'ok', token: freshToken });
   });
 });

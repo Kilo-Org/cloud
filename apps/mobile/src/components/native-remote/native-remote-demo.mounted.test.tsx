@@ -34,14 +34,14 @@ describe('native remote demo', () => {
       cursor: null,
     });
     await press(renderer, 'common.loadMore');
-    expect(fixture.api.listSessions).toHaveBeenLastCalledWith('next');
+    expect(fixture.api.listSessions).toHaveBeenLastCalledWith('next', undefined);
     expect(text(renderer.root)).toContain('ses-first');
     expect(text(renderer.root)).toContain('ses-second');
     await act(async () => {
       fixture.publishPresence({ connection: 'connected', instances: [onlineHost] });
       await flush();
     });
-    expect(fixture.api.listSessions).toHaveBeenLastCalledWith(undefined);
+    expect(fixture.api.listSessions).toHaveBeenLastCalledWith(undefined, undefined);
     expect(text(renderer.root)).toContain('Owned host');
   });
 
@@ -49,6 +49,7 @@ describe('native remote demo', () => {
     const fixture = nativeRemoteFixture();
     const renderer = await mount(fixture.client, 'org-owned');
     expect(fixture.api.connectPresence).toHaveBeenLastCalledWith(expect.any(Function), 'org-owned');
+    expect(fixture.api.listSessions).toHaveBeenLastCalledWith(undefined, 'org-owned');
     await press(renderer, 'ses-first');
     const oldSession = fixture.connection('ses-first');
     await act(async () => {
@@ -58,6 +59,7 @@ describe('native remote demo', () => {
     expect(fixture.presence.close).toHaveBeenCalledOnce();
     expect(oldSession.close).toHaveBeenCalledOnce();
     expect(fixture.api.connectPresence).toHaveBeenLastCalledWith(expect.any(Function), 'org-next');
+    expect(fixture.api.listSessions).toHaveBeenLastCalledWith(undefined, 'org-next');
     expect(
       renderer.root.findAllByProps({ accessibilityLabel: 'nativeRemote.prompt' })
     ).toHaveLength(0);
@@ -66,6 +68,7 @@ describe('native remote demo', () => {
       await flush();
     });
     expect(fixture.api.connectPresence).toHaveBeenLastCalledWith(expect.any(Function), undefined);
+    expect(fixture.api.listSessions).toHaveBeenLastCalledWith(undefined, undefined);
   });
 
   it('creates on an online host using the uncontrolled directory field and opens its session', async () => {

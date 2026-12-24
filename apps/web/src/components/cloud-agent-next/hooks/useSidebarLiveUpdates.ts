@@ -14,6 +14,7 @@ import type { KiloSessionId, UserWebSessionEventData } from '@kilocode/cloud-age
 import { KNOWN_PLATFORMS } from '@kilocode/app-shared/platforms';
 import type { RootRouter } from '@/routers/root-router';
 import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
+import { isWorkspaceRunningStatus } from '@/lib/cloud-agent/workspace-activity';
 import { useOptionalManager, useUserWebConnection } from '../CloudAgentProvider';
 import {
   sidebarUserQueryKey,
@@ -713,10 +714,7 @@ export function useSidebarLiveUpdates(options: Options): void {
     for (const id of [...pollAt.current.keys()]) {
       if (ids.has(id)) continue;
       const workspace = options.workspaces.find(row => row.worktreeId === id);
-      if (
-        workspace &&
-        (workspace.sessionStatus === 'busy' || workspace.sessionStatus === 'retry')
-      ) {
+      if (workspace && isWorkspaceRunningStatus(workspace.sessionStatus)) {
         refresh.current?.schedule(id);
       }
       pollAt.current.delete(id);

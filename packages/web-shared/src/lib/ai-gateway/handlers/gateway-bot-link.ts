@@ -1,7 +1,7 @@
 import 'server-only';
 import { z } from 'zod';
 import { STS_WEB_BOT_LINK_VALIDATE } from '@kilocode/sts-contracts';
-import type { BotRuntimeLink } from '@kilocode/uts-contracts';
+import { UTS_BOT_LINK_PATH, type BotRuntimeLink } from '@kilocode/uts-contracts';
 import { STS_URL } from '@kilocode/web-shared/lib/config.server';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import {
@@ -42,10 +42,7 @@ export async function validateGatewayBotLink({
   organizationId,
   grantId,
 }: GatewayBotLink): Promise<boolean | null> {
-  const url = parseInternalServiceEndpoint(
-    validatorBase(),
-    '/api/internal/work-grants/validate-bot-link'
-  );
+  const url = parseInternalServiceEndpoint(validatorBase(), UTS_BOT_LINK_PATH);
   if (!url) return null;
   try {
     const issuer = stsIssuerOfDeployment(process.env, STS_URL);

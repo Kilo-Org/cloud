@@ -24,6 +24,7 @@ import { i18n } from '@/i18n';
 import { type SecurityAnalysis } from '@/lib/security-agent';
 
 const texts = vi.hoisted(() => ({ items: [] as string[] }));
+const badgeLabels = vi.hoisted(() => ({ items: [] as string[] }));
 const kvRows = vi.hoisted(() => ({
   rows: [] as { label: string; value: unknown; valueDirection: string | undefined }[],
 }));
@@ -59,7 +60,12 @@ vi.mock('@/components/security-agent/analysis-rerun-action', () => ({
   AnalysisRerunAction: 'AnalysisRerunAction',
 }));
 vi.mock('@/components/security-agent/finding-status-badge', () => ({
-  FindingStatusBadge: () => null,
+  FindingStatusBadge: (props: { label?: string }) => {
+    if (props.label) {
+      badgeLabels.items.push(props.label);
+    }
+    return null;
+  },
 }));
 vi.mock('@/components/centered-state', () => ({ CenteredState: 'CenteredState' }));
 vi.mock('@/components/tab-screen', () => ({ TabScreenScrollView: 'TabScreenScrollView' }));
@@ -487,6 +493,7 @@ describe('FindingRemediationPanel stored payload tolerance', () => {
 
   beforeEach(() => {
     texts.items = [];
+    badgeLabels.items = [];
     kvRows.rows = [];
   });
 
@@ -503,6 +510,23 @@ describe('FindingRemediationPanel stored payload tolerance', () => {
       expect(kvRows.rows.find(row => row.label === 'Started by')?.value).toBe('Unknown');
     }
   );
+
+  it('localizes attempt status and validation evidence through shared helpers', () => {
+    renderPanel(
+      analysisFixture({
+        remediationAttempts: [
+          {
+            ...attempt,
+            status: 'running',
+            validationEvidence: [{ name: 'lint', result: 'passed' }],
+          },
+        ],
+      })
+    );
+
+    expect(badgeLabels.items).toContain(i18n.t('securityAgent.remediationStatus.inProgress'));
+    expect(texts.items).toContain('lint: passed');
+  });
 
   // The branch and model are identifiers: the row names their base direction
   // so an RTL interface does not reorder them, while the translated origin

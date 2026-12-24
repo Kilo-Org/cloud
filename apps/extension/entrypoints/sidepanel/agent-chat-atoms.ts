@@ -45,16 +45,44 @@ export const streamingMessageIdAtomFamily = atomFamily((_conversationId: string)
   atom<string | undefined>()
 );
 
+export interface StreamingTextState {
+  readonly eventId: string;
+  readonly text: string;
+}
+
+// Live streamed text for the active assistant message / thinking block. Kept out of the
+// Conversation store so per-token updates only re-render the streaming leaf row; committed
+// Into the store at turn checkpoints.
+export const streamingAssistantTextAtomFamily = atomFamily((_conversationId: string) =>
+  atom<StreamingTextState | undefined>()
+);
+export const streamingThinkingTextAtomFamily = atomFamily((_conversationId: string) =>
+  atom<StreamingTextState | undefined>()
+);
+export const streamingThinkingMessageIdAtomFamily = atomFamily((_conversationId: string) =>
+  atom<string | undefined>()
+);
+
+export interface ConversationHistoryActions {
+  readonly onDeleteConversation: (conversationId: string) => void;
+  readonly onOpenConversation: (conversationId: string) => void;
+}
+// Stable callbacks from the chat panel so the header slot does not re-render on store updates.
+export const conversationHistoryActionsAtom = atom<ConversationHistoryActions | undefined>();
+
 // Ids of conversations with an in-flight run / compaction.
 export const runningConversationIdsAtom = atom<readonly string[]>([]);
 export const compactingConversationIdsAtom = atom<readonly string[]>([]);
 
-// Evict a single conversation's in-memory atoms (draft + context usage + session cost + streaming id + queued message).
+// Evict a single conversation's in-memory atoms (draft + usage + session cost + streaming state + queued message).
 export const evictConversationAtoms = (conversationId: string): void => {
   draftAtomFamily.remove(conversationId);
   contextUsageAtomFamily.remove(conversationId);
   sessionCostAtomFamily.remove(conversationId);
   streamingMessageIdAtomFamily.remove(conversationId);
+  streamingAssistantTextAtomFamily.remove(conversationId);
+  streamingThinkingTextAtomFamily.remove(conversationId);
+  streamingThinkingMessageIdAtomFamily.remove(conversationId);
   queuedMessageAtomFamily.remove(conversationId);
 };
 
@@ -70,6 +98,9 @@ export const clearPerConversationAtoms = (): void => {
     ...contextUsageAtomFamily.getParams(),
     ...sessionCostAtomFamily.getParams(),
     ...streamingMessageIdAtomFamily.getParams(),
+    ...streamingAssistantTextAtomFamily.getParams(),
+    ...streamingThinkingTextAtomFamily.getParams(),
+    ...streamingThinkingMessageIdAtomFamily.getParams(),
     ...queuedMessageAtomFamily.getParams(),
   ]);
   for (const id of ids) {
@@ -86,4 +117,5 @@ export const clearPerConversationAtoms = (): void => {
    * previous account's active conversation id or mode.
    */
   store.set(conversationStoreAtom, undefined);
+  store.set(conversationHistoryActionsAtom, undefined);
 };

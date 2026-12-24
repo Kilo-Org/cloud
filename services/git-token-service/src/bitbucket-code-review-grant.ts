@@ -67,8 +67,12 @@ export function buildBitbucketCodeReviewGrantQuery(
         eq(bitbucket_code_review_grants.workspace_uuid, binding.workspaceUuid),
         isNull(bitbucket_code_review_grants.revoked_at),
         eq(platform_integrations.owned_by_organization_id, binding.organizationId),
+        isNull(platform_integrations.owned_by_user_id),
         eq(platform_integrations.platform, 'bitbucket'),
         eq(platform_integrations.integration_type, 'workspace_access_token'),
+        eq(platform_integrations.integration_status, 'active'),
+        isNull(platform_integrations.suspended_at),
+        isNull(platform_integrations.auth_invalid_at),
         eq(platform_integrations.platform_account_id, binding.workspaceUuid),
         eq(platform_integrations.platform_account_login, binding.workspaceSlug),
         eq(kilocode_users.is_bot, true),
@@ -90,8 +94,8 @@ export function buildBitbucketCodeReviewGrantQuery(
  * the integration's cached repository set and the enabled reviewer's allowlist still admit it.
  * Any enrollment or deselection between the Web read and dispatch makes this false.
  */
-export async function isUnenrolledBitbucketCodeReviewAllowed(
-  env: { HYPERDRIVE: { connectionString: string } },
+export function buildUnenrolledBitbucketCodeReviewQuery(
+  db: WorkerDb,
   input: {
     organizationId: string;
     integrationId: string;
@@ -99,8 +103,7 @@ export async function isUnenrolledBitbucketCodeReviewAllowed(
     workspaceSlug: string;
     repository?: { repositoryUuid: string; repositoryFullName: string };
   }
-): Promise<boolean> {
-  const db = getWorkerDb(env.HYPERDRIVE.connectionString, { statement_timeout: 10_000 });
+) {
   const repository = input.repository;
   const selected =
     repository &&
@@ -116,7 +119,7 @@ export async function isUnenrolledBitbucketCodeReviewAllowed(
           sql`${agent_configs.config}->'selected_repository_ids' @> jsonb_build_array(${repository.repositoryUuid}::text)`
         )
       );
-  const [integration] = await db
+  return db
     .select({ id: platform_integrations.id })
     .from(platform_integrations)
     .innerJoin(organizations, eq(organizations.id, input.organizationId))
@@ -125,9 +128,11 @@ export async function isUnenrolledBitbucketCodeReviewAllowed(
         eq(platform_integrations.id, input.integrationId),
         isNull(organizations.deleted_at),
         eq(platform_integrations.owned_by_organization_id, input.organizationId),
+        isNull(platform_integrations.owned_by_user_id),
         eq(platform_integrations.platform, 'bitbucket'),
         eq(platform_integrations.integration_type, 'workspace_access_token'),
         eq(platform_integrations.integration_status, 'active'),
+        isNull(platform_integrations.suspended_at),
         isNull(platform_integrations.auth_invalid_at),
         eq(platform_integrations.platform_account_id, input.workspaceUuid),
         eq(platform_integrations.platform_account_login, input.workspaceSlug),
@@ -137,6 +142,20 @@ export async function isUnenrolledBitbucketCodeReviewAllowed(
       )
     )
     .limit(1);
+}
+
+export async function isUnenrolledBitbucketCodeReviewAllowed(
+  env: { HYPERDRIVE: { connectionString: string } },
+  input: {
+    organizationId: string;
+    integrationId: string;
+    workspaceUuid: string;
+    workspaceSlug: string;
+    repository?: { repositoryUuid: string; repositoryFullName: string };
+  }
+): Promise<boolean> {
+  const db = getWorkerDb(env.HYPERDRIVE.connectionString, { statement_timeout: 10_000 });
+  const [integration] = await buildUnenrolledBitbucketCodeReviewQuery(db, input);
   if (!integration) return false;
   const [grant] = await db
     .select({ id: bitbucket_code_review_grants.id })

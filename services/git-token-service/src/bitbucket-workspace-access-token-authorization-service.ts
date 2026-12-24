@@ -3,6 +3,7 @@ import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import {
   kilocode_users,
   organization_memberships,
+  organizations,
   platform_access_token_credentials,
   platform_integrations,
 } from '@kilocode/db/schema';
@@ -40,6 +41,7 @@ export type BitbucketWorkspaceAccessTokenAuthorizationCandidate = {
   accountId: string | null;
   accountLogin: string | null;
   authInvalidAt: string | null;
+  suspendedAt: string | null;
   /** The member who connected the integration; the subject of its `git-forge` grant. */
   createdByUserId: string | null;
   /** The `git-forge` workflow grant stored on the row at connect, when there is one. */
@@ -56,6 +58,7 @@ export type BitbucketWorkspaceAccessTokenAuthorizationCandidate = {
 };
 
 export type BitbucketWorkspaceAccessTokenAuthorizationFence = {
+  userId: string;
   organizationId: string;
   integrationId: string;
   credentialId: string;
@@ -82,6 +85,7 @@ export type BitbucketWorkspaceAccessTokenAuthorizationStore = {
 export type BitbucketWorkspaceAccessTokenAuthorization = {
   status: 'available';
   token: string;
+  userId: string;
   organizationId: string;
   integrationId: string;
   credentialId: string;
@@ -133,9 +137,11 @@ function hasVisibleAsciiOnly(value: string): boolean {
 }
 
 function authorizationFence(
-  candidate: BitbucketWorkspaceAccessTokenAuthorizationCandidate
+  candidate: BitbucketWorkspaceAccessTokenAuthorizationCandidate,
+  userId: string
 ): BitbucketWorkspaceAccessTokenAuthorizationFence {
   return {
+    userId,
     organizationId: candidate.organizationId,
     integrationId: candidate.integrationId,
     credentialId: candidate.credentialId,
@@ -172,7 +178,8 @@ function hasActiveParent(
     candidate.integrationType === BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE &&
     candidate.integrationStatus === 'active' &&
     candidate.installationId === null &&
-    candidate.authInvalidAt === null
+    candidate.authInvalidAt === null &&
+    candidate.suspendedAt === null
   );
 }
 
@@ -204,11 +211,13 @@ export function buildBitbucketWorkspaceAccessTokenAuthorizationQuery(
       accountId: platform_integrations.platform_account_id,
       accountLogin: platform_integrations.platform_account_login,
       authInvalidAt: platform_integrations.auth_invalid_at,
+      suspendedAt: platform_integrations.suspended_at,
       createdByUserId: platform_integrations.created_by_user_id,
       metadata: platform_integrations.metadata,
       credential: platform_access_token_credentials,
     })
     .from(platform_integrations)
+    .innerJoin(organizations, eq(organizations.id, platform_integrations.owned_by_organization_id))
     .innerJoin(
       platform_access_token_credentials,
       eq(platform_access_token_credentials.platform_integration_id, platform_integrations.id)
@@ -226,6 +235,7 @@ export function buildBitbucketWorkspaceAccessTokenAuthorizationQuery(
           platform_integrations.integration_type,
           BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE
         ),
+        isNull(organizations.deleted_at),
         currentOrganizationMembership
       )
     )
@@ -256,6 +266,21 @@ export function buildBitbucketWorkspaceAccessTokenCredentialGenerationQuery(
       platform_integrations,
       eq(platform_access_token_credentials.platform_integration_id, platform_integrations.id)
     )
+    .innerJoin(organizations, eq(organizations.id, platform_integrations.owned_by_organization_id))
+    .innerJoin(
+      organization_memberships,
+      and(
+        eq(
+          organization_memberships.organization_id,
+          platform_integrations.owned_by_organization_id
+        ),
+        eq(organization_memberships.kilo_user_id, fence.userId)
+      )
+    )
+    .innerJoin(
+      kilocode_users,
+      and(eq(kilocode_users.id, fence.userId), availableAccountCondition())
+    )
     .where(
       and(
         eq(platform_access_token_credentials.id, fence.credentialId),
@@ -268,6 +293,10 @@ export function buildBitbucketWorkspaceAccessTokenCredentialGenerationQuery(
           platform_integrations.integration_type,
           BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE
         ),
+        eq(platform_integrations.integration_status, 'active'),
+        isNull(platform_integrations.suspended_at),
+        isNull(platform_integrations.auth_invalid_at),
+        isNull(organizations.deleted_at),
         eq(platform_access_token_credentials.credential_version, fence.credentialVersion)
       )
     )
@@ -279,6 +308,47 @@ export function buildBitbucketWorkspaceAccessTokenMarkUsedQuery(
   fence: BitbucketWorkspaceAccessTokenAuthorizationFence,
   at: string
 ) {
+  const liveIntegration = exists(
+    db
+      .select({ id: platform_integrations.id })
+      .from(platform_integrations)
+      .innerJoin(
+        organizations,
+        eq(organizations.id, platform_integrations.owned_by_organization_id)
+      )
+      .innerJoin(
+        organization_memberships,
+        and(
+          eq(
+            organization_memberships.organization_id,
+            platform_integrations.owned_by_organization_id
+          ),
+          eq(organization_memberships.kilo_user_id, fence.userId)
+        )
+      )
+      .innerJoin(
+        kilocode_users,
+        and(eq(kilocode_users.id, fence.userId), availableAccountCondition())
+      )
+      .where(
+        and(
+          eq(platform_integrations.id, platform_access_token_credentials.platform_integration_id),
+          eq(platform_integrations.id, fence.integrationId),
+          eq(platform_integrations.owned_by_organization_id, fence.organizationId),
+          isNull(platform_integrations.owned_by_user_id),
+          eq(platform_integrations.platform, BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM),
+          eq(
+            platform_integrations.integration_type,
+            BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE
+          ),
+          eq(platform_integrations.integration_status, 'active'),
+          isNull(platform_integrations.suspended_at),
+          isNull(platform_integrations.auth_invalid_at),
+          isNull(organizations.deleted_at)
+        )
+      )
+  );
+
   return db
     .update(platform_access_token_credentials)
     .set({ last_used_at: at })
@@ -287,6 +357,7 @@ export function buildBitbucketWorkspaceAccessTokenMarkUsedQuery(
         eq(platform_access_token_credentials.id, fence.credentialId),
         eq(platform_access_token_credentials.platform_integration_id, fence.integrationId),
         eq(platform_access_token_credentials.credential_version, fence.credentialVersion),
+        liveIntegration,
         or(
           isNull(platform_access_token_credentials.last_used_at),
           lt(platform_access_token_credentials.last_used_at, at)
@@ -352,6 +423,7 @@ class DrizzleBitbucketWorkspaceAccessTokenAuthorizationStore implements Bitbucke
       accountId: candidate.accountId,
       accountLogin: candidate.accountLogin,
       authInvalidAt: candidate.authInvalidAt,
+      suspendedAt: candidate.suspendedAt,
       createdByUserId: candidate.createdByUserId,
       workflowGrantId: workflowGrant.workflowGrantId,
       workflowGrantSubjectId: workflowGrant.workflowGrantSubjectId,
@@ -506,6 +578,7 @@ export class BitbucketWorkspaceAccessTokenAuthorizationService {
       await this.invalidateWithStore(
         store,
         candidate,
+        input.userId,
         'encryption_unreadable',
         currentTime.toISOString()
       );
@@ -514,17 +587,18 @@ export class BitbucketWorkspaceAccessTokenAuthorizationService {
 
     try {
       const current = await store.markUsed(
-        authorizationFence(candidate),
+        authorizationFence(candidate, input.userId),
         currentTime.toISOString(),
-        workflow !== undefined
+        true
       );
-      if (workflow && !current) return { status: 'reconnect_required' };
+      if (!current) return { status: 'reconnect_required' };
     } catch {
       return temporarilyUnavailable('mark_used_failed');
     }
     return {
       status: 'available',
       token: decrypted.token,
+      userId: input.userId,
       organizationId: candidate.organizationId,
       integrationId: candidate.integrationId,
       credentialId: candidate.credentialId,
@@ -544,6 +618,7 @@ export class BitbucketWorkspaceAccessTokenAuthorizationService {
     try {
       await store.invalidate(
         {
+          userId: authorization.userId,
           organizationId: authorization.organizationId,
           integrationId: authorization.integrationId,
           credentialId: authorization.credentialId,
@@ -663,11 +738,12 @@ export class BitbucketWorkspaceAccessTokenAuthorizationService {
   private async invalidateWithStore(
     store: BitbucketWorkspaceAccessTokenAuthorizationStore,
     candidate: BitbucketWorkspaceAccessTokenAuthorizationCandidate,
+    userId: string,
     reason: BitbucketWorkspaceAccessTokenInvalidationReason,
     at: string
   ): Promise<void> {
     try {
-      await store.invalidate(authorizationFence(candidate), reason, at);
+      await store.invalidate(authorizationFence(candidate, userId), reason, at);
     } catch {
       return;
     }

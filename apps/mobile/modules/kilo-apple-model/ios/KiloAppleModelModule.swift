@@ -517,7 +517,7 @@ private actor AppleModelEngine {
   ) -> [HarnessTool] {
     records.compactMap { record in
       do {
-        let schema = try JSONDecoder().decode(ToolSchema.self, from: Data(record.parameters.utf8))
+        let schema = try ToolSchema.decodeBounded(from: record.parameters, rootName: record.name)
         let parameters = try GenerationSchema(root: schema.dynamic(name: record.name), dependencies: [])
         return HarnessTool(
           name: record.name, description: record.description, parameters: parameters,
@@ -727,23 +727,39 @@ private struct HarnessTool: Tool {
   }
 }
 
-// The schema tree native-tool-schema.ts sends. JavaScript has already left out
-// what DynamicGenerationSchema cannot express; an unknown type still throws here.
-private final class ToolSchema: Decodable, Sendable {
-  let type: String
-  let description: String?
-  let choices: [String]?
-  let items: ToolSchema?
-  let minItems: Int?
-  let maxItems: Int?
-  let properties: [ToolProperty]?
-
+private extension ToolSchema {
   // Object and choice schemas need a name; the path keeps nested names unique.
   @available(iOS 26.0, *)
   func dynamic(name: String) throws -> DynamicGenerationSchema {
+    var visitedNodes = 0
+    return try dynamic(name: name, depth: 0, visitedNodes: &visitedNodes)
+  }
+
+  @available(iOS 26.0, *)
+  private func dynamic(
+    name: String,
+    depth: Int,
+    visitedNodes: inout Int
+  ) throws -> DynamicGenerationSchema {
+    guard depth <= AppleModelToolSchemaLimits.maxDepth else {
+      throw AppleModelToolSchemaError.maxDepthExceeded
+    }
+    visitedNodes += 1
+    guard visitedNodes <= AppleModelToolSchemaLimits.maxNodes else {
+      throw AppleModelToolSchemaError.maxNodesExceeded
+    }
+    guard name.utf8.count <= AppleModelToolSchemaLimits.maxNameBytes else {
+      throw AppleModelToolSchemaError.maxNameLengthExceeded
+    }
+
     switch type {
     case "string":
-      if let choices { return DynamicGenerationSchema(name: name, description: description, anyOf: choices) }
+      if let choices {
+        guard choices.count <= AppleModelToolSchemaLimits.maxChoices else {
+          throw AppleModelToolSchemaError.maxChoicesExceeded
+        }
+        return DynamicGenerationSchema(name: name, description: description, anyOf: choices)
+      }
       return DynamicGenerationSchema(type: String.self)
     case "integer":
       return DynamicGenerationSchema(type: Int.self)
@@ -754,7 +770,11 @@ private final class ToolSchema: Decodable, Sendable {
     case "array":
       guard let items else { throw AppleModelFailure(reason: "unsupported_schema") }
       return DynamicGenerationSchema(
-        arrayOf: try items.dynamic(name: name + "_item"),
+        arrayOf: try items.dynamic(
+          name: name + "_item",
+          depth: depth + 1,
+          visitedNodes: &visitedNodes
+        ),
         minimumElements: minItems, maximumElements: maxItems
       )
     case "object":
@@ -763,7 +783,11 @@ private final class ToolSchema: Decodable, Sendable {
         properties: try (properties ?? []).map { property in
           DynamicGenerationSchema.Property(
             name: property.name, description: property.description,
-            schema: try property.schema.dynamic(name: name + "_" + property.name),
+            schema: try property.schema.dynamic(
+              name: name + "_" + property.name,
+              depth: depth + 1,
+              visitedNodes: &visitedNodes
+            ),
             isOptional: property.optional
           )
         }
@@ -772,11 +796,4 @@ private final class ToolSchema: Decodable, Sendable {
       throw AppleModelFailure(reason: "unsupported_schema")
     }
   }
-}
-
-private struct ToolProperty: Decodable, Sendable {
-  let name: String
-  let description: String?
-  let optional: Bool
-  let schema: ToolSchema
 }

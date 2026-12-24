@@ -20,6 +20,8 @@ export const sandboxTerminalIdSchema = z.uuid();
 export const SANDBOX_TERMINAL_LIMITS = {
   /** Live terminals one sandbox runs at once. */
   maxLive: 4,
+  /** Exited terminals kept so a detached client can still read the exit; the oldest goes first. */
+  maxExited: 16,
   /** A terminal is closed this long after it starts, attached or not. */
   maxLifetimeMs: 24 * 60 * 60_000,
   /** A terminal with no client attached is closed after this long. */

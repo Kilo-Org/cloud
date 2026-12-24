@@ -1,11 +1,15 @@
 /* eslint-disable max-lines -- the panel composes the status card, remediation controls, summary PR button, timeline, and attempt history; each is a small rendered surface that mirrors the shared remediation pattern. Splitting would re-encode the same hooks. */
 import {
+  formatRemediationOrigin,
+  formatValidationEvidenceEntry,
+  getRemediationStatusKind,
   getRemediationStatusPresentation,
   remediationNeedsAnalysisRefresh,
+  type RemediationStatusKind,
+  type SecurityRemediationOrigin,
 } from '@kilocode/app-shared/security-agent';
 import { Wrench } from '@/components/ui/icons';
 import { useRouter } from 'expo-router';
-import { type TFunction } from 'i18next';
 import { View } from 'react-native';
 import { ActivityIndicator } from '@/components/ui/activity-indicator';
 import { useTranslation } from 'react-i18next';
@@ -72,103 +76,32 @@ function lookup<V>(dictionary: Readonly<Record<string, V>>, key: string): V | un
   return (dictionary as Readonly<Record<string, V | undefined>>)[key];
 }
 
-// Catalog keys for the remediation status codes, mapped from
-// getRemediationStatusPresentation in packages/app-shared. The status code
-// plus the PR-draft flag decides the key; icon, tone, and spinning still come
-// from app-shared.
+// Catalog keys for every remediation status kind, mapped exhaustively from
+// getRemediationStatusKind in packages/app-shared. Icon, tone, and spinning
+// still come from getRemediationStatusPresentation; unknown statuses fall back
+// to its formatted label.
 const REMEDIATION_STATUS_KEYS = {
-  cancellationRequested: 'securityAgent.remediation.cancellationRequested',
-  notStarted: 'securityAgent.remediationStatus.notStarted',
+  cancellation_requested: 'securityAgent.remediation.cancellationRequested',
+  not_started: 'securityAgent.remediationStatus.notStarted',
   queued: 'common.queued',
-  starting: 'securityAgent.remediationStatus.starting',
-  inProgress: 'securityAgent.remediationStatus.inProgress',
-  draftPrOpened: 'securityAgent.remediationStatus.draftPrOpened',
-  prOpened: 'securityAgent.remediationStatus.prOpened',
+  launching: 'securityAgent.remediationStatus.starting',
+  running: 'securityAgent.remediationStatus.inProgress',
+  draft_pr_opened: 'securityAgent.remediationStatus.draftPrOpened',
+  pr_opened: 'securityAgent.remediationStatus.prOpened',
   blocked: 'securityAgent.remediationStatus.blocked',
   failed: 'common.failed',
-  noChangesNeeded: 'securityAgent.remediationStatus.noChangesNeeded',
+  no_changes_needed: 'securityAgent.remediationStatus.noChangesNeeded',
   cancelled: 'common.cancelled',
-} as const satisfies Record<string, string>;
+  unknown: null,
+} as const satisfies Record<RemediationStatusKind, string | null>;
 
-function getRemediationStatusKey(
-  status: string | null,
-  options: { cancellationRequestedAt?: string | null; prDraft?: boolean | null } = {}
-): string | null {
-  if (
-    options.cancellationRequestedAt &&
-    (status === 'queued' || status === 'launching' || status === 'running')
-  ) {
-    return REMEDIATION_STATUS_KEYS.cancellationRequested;
-  }
-  switch (status) {
-    case null: {
-      return REMEDIATION_STATUS_KEYS.notStarted;
-    }
-    case 'queued': {
-      return REMEDIATION_STATUS_KEYS.queued;
-    }
-    case 'launching': {
-      return REMEDIATION_STATUS_KEYS.starting;
-    }
-    case 'running': {
-      return REMEDIATION_STATUS_KEYS.inProgress;
-    }
-    case 'pr_opened': {
-      return options.prDraft
-        ? REMEDIATION_STATUS_KEYS.draftPrOpened
-        : REMEDIATION_STATUS_KEYS.prOpened;
-    }
-    case 'blocked': {
-      return REMEDIATION_STATUS_KEYS.blocked;
-    }
-    case 'failed': {
-      return REMEDIATION_STATUS_KEYS.failed;
-    }
-    case 'no_changes_needed': {
-      return REMEDIATION_STATUS_KEYS.noChangesNeeded;
-    }
-    case 'cancelled': {
-      return REMEDIATION_STATUS_KEYS.cancelled;
-    }
-    default: {
-      return null;
-    }
-  }
-}
-
-// Catalog keys for the remediation origin codes, mapped from
-// formatRemediationOrigin in packages/app-shared.
+// Catalog keys for every remediation origin, mapped exhaustively from
+// SecurityRemediationOrigin; unknown origins use formatRemediationOrigin.
 const REMEDIATION_ORIGIN_KEYS = {
   auto_policy: 'securityAgent.remediationStatus.originAutomaticPolicy',
   bulk_existing: 'securityAgent.remediationStatus.originIncludeExistingPolicy',
   manual: 'securityAgent.remediationStatus.originManual',
-} as const satisfies Record<string, string>;
-
-function getValidationRecordString(record: Record<string, unknown>, key: string): string | null {
-  const value = record[key];
-  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- validation evidence arrives as untyped backend JSON; trim-check before treating the value as a string.
-  return typeof value === 'string' && value.trim() ? value : null;
-}
-
-// Mirrors formatValidationEvidenceEntry in packages/app-shared except the
-// `Validation check N` fallback reads the catalog instead of English.
-function formatValidationEvidence(
-  record: Record<string, unknown>,
-  index: number,
-  t: TFunction
-): string {
-  const label =
-    getValidationRecordString(record, 'name') ??
-    getValidationRecordString(record, 'title') ??
-    getValidationRecordString(record, 'command') ??
-    getValidationRecordString(record, 'check') ??
-    t('securityAgent.remediationStatus.validationCheck', { number: index + 1 });
-  const result =
-    getValidationRecordString(record, 'result') ??
-    getValidationRecordString(record, 'status') ??
-    getValidationRecordString(record, 'summary');
-  return result ? `${label}: ${result}` : label;
-}
+} as const satisfies Record<SecurityRemediationOrigin, string>;
 
 // Ported from FindingDetailDialog.tsx:1849 (getRemediationPresentation) and
 // remediation-unavailable-copy.ts — capability/blocker, current summary, and
@@ -268,10 +201,10 @@ export function FindingRemediationPanel({
     remediationSummary?.status ?? null,
     summaryStatusOptions
   );
-  const statusKey = getRemediationStatusKey(
-    remediationSummary?.status ?? null,
-    summaryStatusOptions
-  );
+  const statusKey =
+    REMEDIATION_STATUS_KEYS[
+      getRemediationStatusKind(remediationSummary?.status ?? null, summaryStatusOptions)
+    ];
   const statusLabel = statusKey ? t(statusKey) : presentation.label;
   const blockerKey = !remediationCapability.canStart
     ? getRemediationUnavailableKey(remediationCapability.startReason)
@@ -444,14 +377,28 @@ export function FindingRemediationPanel({
               attempt.status,
               attemptStatusOptions
             );
-            const attemptStatusKey = getRemediationStatusKey(attempt.status, attemptStatusOptions);
+            const attemptStatusKey =
+              REMEDIATION_STATUS_KEYS[
+                getRemediationStatusKind(attempt.status, attemptStatusOptions)
+              ];
             const attemptStatusLabel = attemptStatusKey
               ? t(attemptStatusKey)
               : attemptPresentation.label;
-            const originKey = lookup(REMEDIATION_ORIGIN_KEYS, attempt.origin);
+            const originText = storedText(attempt.origin);
+            const originKey = originText ? lookup(REMEDIATION_ORIGIN_KEYS, originText) : null;
+            let originLabel = t('common.unknown');
+            if (originKey) {
+              originLabel = t(originKey);
+            } else if (originText) {
+              originLabel = formatRemediationOrigin(originText);
+            }
             const validation =
               attempt.validationEvidence?.map((record, index) =>
-                formatValidationEvidence(record, index, t)
+                formatValidationEvidenceEntry(
+                  record,
+                  index,
+                  t('securityAgent.remediationStatus.validationCheck', { number: index + 1 })
+                )
               ) ?? [];
             const note = firstNonEmpty(attempt.riskNotes, attempt.draftReason);
             const outcome = firstNonEmpty(attempt.blockedReason, attempt.lastErrorRedacted);
@@ -478,11 +425,7 @@ export function FindingRemediationPanel({
                 <RowGroup>
                   <KvRow
                     label={t('securityAgent.remediation.startedBy')}
-                    value={
-                      originKey
-                        ? t(originKey)
-                        : (storedText(attempt.origin)?.replaceAll('_', ' ') ?? t('common.unknown'))
-                    }
+                    value={originLabel}
                     valueFace="text"
                   />
                   <KvRow

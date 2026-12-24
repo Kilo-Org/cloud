@@ -4,11 +4,18 @@ import {
   SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH,
   SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH,
   SECRET_CRUD_DECISIONS,
+  SECRET_CRUD_EXECUTE_WRITE_ACTION,
+  SECRET_CRUD_VALUE_SHA256_PATTERN,
   STS_SECRET_CRUD,
   STS_SECRET_CRUD_APPROVE,
 } from './service-names';
 
-export { STS_SECRET_CRUD, STS_SECRET_CRUD_APPROVE };
+export {
+  SECRET_CRUD_EXECUTE_WRITE_ACTION,
+  SECRET_CRUD_VALUE_SHA256_PATTERN,
+  STS_SECRET_CRUD,
+  STS_SECRET_CRUD_APPROVE,
+};
 
 /**
  * Self-serve secret CRUD (Step 14 / IMP-18). Split custody:
@@ -292,6 +299,7 @@ export const SECRET_CRUD_REFUSAL_REASONS = [
   'request_not_awaiting_write',
   'scope_mismatch',
   'approver_revoked',
+  'decision_binding_mismatch',
   'not_configured',
   'requester_limit_reached',
   'not_in_production',
@@ -342,9 +350,13 @@ export function secretCrudResultHttpStatus(
       if (result.reason === 'requester_limit_reached') return 429;
       if (result.reason === 'not_configured') return 503;
       if (result.reason === 'step_up_stale') return 401;
-      // A wrong-scope token or a revoked approver is an authorization refusal, not a
-      // conflicting ledger state.
-      return result.reason === 'scope_mismatch' || result.reason === 'approver_revoked' ? 403 : 409;
+      // A wrong-scope token, mismatched decision binding or revoked approver is an
+      // authorization refusal, not a conflicting ledger state.
+      return result.reason === 'scope_mismatch' ||
+        result.reason === 'approver_revoked' ||
+        result.reason === 'decision_binding_mismatch'
+        ? 403
+        : 409;
     case 'invalid_request':
       return 400;
     case 'identity_rejected':

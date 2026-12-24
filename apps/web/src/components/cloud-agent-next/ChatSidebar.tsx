@@ -67,6 +67,8 @@ import {
 } from '@/components/ui/dropdown-menu';
 import type { WorkspaceFolder } from '@/lib/cloud-agent/workspace-folders';
 import {
+  isWorkspaceAttentionStatus,
+  isWorkspaceRunningStatus,
   UNGROUPED_WORKSPACE_LIMIT,
   WORKSPACE_FOLDER_LIMIT,
 } from '@/lib/cloud-agent/workspace-activity';
@@ -168,7 +170,7 @@ function sidebarWorkspaceRow(
     prState: prSession?.associatedPr?.state ?? null,
     status: activity.status,
     statusUpdatedAt: activity.statusUpdatedAt,
-    hasPendingQuestion: activity.status === 'question' || activity.status === 'permission',
+    hasPendingQuestion: isWorkspaceAttentionStatus(activity.status),
     lastTurnFailed: isLatestRunFailureStatus(activity.status),
     destination: group.summary?.destination ?? { kind: 'ungrouped' },
   };
@@ -1193,11 +1195,7 @@ export function ChatSidebar({
     // The merge order is per-connection and changes on every heartbeat, so the
     // rendered order is decided here: attention first, then working, id last.
     const remotePriority = (status: string) =>
-      status === 'question' || status === 'permission'
-        ? 2
-        : status === 'busy' || status === 'retry'
-          ? 1
-          : 0;
+      isWorkspaceAttentionStatus(status) ? 2 : isWorkspaceRunningStatus(status) ? 1 : 0;
     return filterLiveSidebarSessions(
       activeSessions.filter(
         activeS =>
@@ -1239,10 +1237,9 @@ export function ChatSidebar({
     const pins = new Map<string, number>();
     for (const session of sessions) {
       const liveStatus = activeSessionStatuses.get(session.sessionId) ?? null;
-      const isRunning = [liveStatus, getSidebarSessionStatus(session)].some(status => {
-        const kind = getSessionActivityIndicatorKind(status, null);
-        return kind === 'working' || kind === 'attention';
-      });
+      const isRunning = [liveStatus, getSidebarSessionStatus(session)].some(
+        status => isWorkspaceAttentionStatus(status) || isWorkspaceRunningStatus(status)
+      );
       if (isRunning) pins.set(session.sessionId, getRunningSessionSortTime(session, true));
     }
     for (const group of workspaceGroups) {
@@ -1252,7 +1249,7 @@ export function ChatSidebar({
           activeSessionStatuses,
           foregroundSession
         ).status;
-        if (status === 'busy' || status === 'retry')
+        if (isWorkspaceRunningStatus(status))
           pins.set(member.worktreeId, getRunningSessionSortTime(member.latestSession, true));
       }
     }

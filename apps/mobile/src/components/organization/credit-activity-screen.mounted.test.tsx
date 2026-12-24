@@ -51,6 +51,7 @@ const buttons = vi.hoisted(() => ({
 const route = vi.hoisted(() => ({
   org: undefined as string | string[] | undefined,
   queryIds: [] as (string | null)[],
+  queryEnabled: [] as (boolean | undefined)[],
   dismissTo: vi.fn(),
   back: vi.fn(),
   push: vi.fn(),
@@ -59,17 +60,19 @@ const navigation = vi.hoisted(() => ({
   getState: () => ({ index: 1, routes: [{ name: 'index' }, { name: 'credit-activity' }] }),
   addListener: vi.fn(() => () => undefined),
 }));
+const roleState = vi.hoisted(() => ({ role: 'owner' as string }));
 
 vi.mock('@/lib/hooks/use-organization-queries', () => ({
+  isMoneyRole: (role: string) => role === 'owner' || role === 'admin' || role === 'billing_manager',
   useOrgBoundary: (override?: string) => {
     const id = override ?? account.organizationId;
     const orgs = ['org-1', 'org-b', 'org-c'].map(organizationId => ({
       organizationId,
-      role: 'owner',
+      role: roleState.role,
     }));
     return {
       organizationId: id,
-      role: 'owner',
+      role: roleState.role,
       org: orgs.find(org => org.organizationId === id),
       orgs,
       isLoading: false,
@@ -77,8 +80,9 @@ vi.mock('@/lib/hooks/use-organization-queries', () => ({
       isError: false,
     };
   },
-  useOrgCreditTransactionsPage: (id: string | null) => {
+  useOrgCreditTransactionsPage: (id: string | null, enabled?: boolean) => {
     route.queryIds.push(id);
+    route.queryEnabled.push(enabled);
     return {
       query: pageQuery,
       entries: pageHook.entries,
@@ -189,7 +193,7 @@ vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 
-vi.mock('@/components/ui/icons', () => ({ Receipt: 'Receipt' }));
+vi.mock('@/components/ui/icons', () => ({ Receipt: 'Receipt', Lock: 'Lock' }));
 
 vi.mock('react-native-reanimated', () => ({
   default: { View: 'AnimatedView' },
@@ -277,6 +281,8 @@ beforeEach(() => {
   account.reset();
   route.org = undefined;
   route.queryIds = [];
+  route.queryEnabled = [];
+  roleState.role = 'owner';
   route.dismissTo.mockClear();
   route.back.mockClear();
   route.push.mockClear();
@@ -332,6 +338,71 @@ describe('OrganizationCreditActivityScreen first-page errors', () => {
       expect(queryErrors.errors[0]?.onRetry).toBeUndefined();
     }
   );
+});
+
+describe('OrganizationCreditActivityScreen billing role and revocation', () => {
+  it('denies non-billing members and disables the query without showing cached rows', async () => {
+    roleState.role = 'member';
+    pageHook.entries = [TRANSACTION];
+    pageQuery.data = { pages: [{ entries: [TRANSACTION], nextCursor: null, hasMore: false }] };
+
+    const texts = await renderScreen();
+
+    expect(texts).not.toContain('Top-up');
+    expect(route.queryEnabled).toContain(false);
+    expect(route.queryEnabled.every(enabled => enabled === false)).toBe(true);
+    expect(queryErrors.errors).toHaveLength(0);
+  });
+
+  it.each(['billing_manager', 'admin'] as const)(
+    'lets a %s view the credit ledger with the query enabled',
+    async role => {
+      roleState.role = role;
+      pageHook.entries = [TRANSACTION];
+      pageQuery.data = { pages: [{ entries: [TRANSACTION], nextCursor: null, hasMore: false }] };
+
+      const texts = await renderScreen();
+
+      expect(texts).toContain('Top-up');
+      expect(route.queryEnabled.every(enabled => enabled === true)).toBe(true);
+    }
+  );
+
+  it.each(['FORBIDDEN', 'UNAUTHORIZED', 'NOT_FOUND'] as const)(
+    'replaces loaded rows with a permanent error when a background refetch is denied with %s',
+    async code => {
+      pageHook.entries = [TRANSACTION];
+      pageQuery.data = { pages: [{ entries: [TRANSACTION], nextCursor: null, hasMore: false }] };
+      pageQuery.isError = true;
+      pageQuery.error = { data: { code } };
+
+      const texts = await renderScreen();
+
+      expect(texts).not.toContain('Top-up');
+      expect(queryErrors.errors).toHaveLength(1);
+      expect(queryErrors.errors[0]?.variant).toBe(
+        code === 'NOT_FOUND' ? 'not-found' : 'permission'
+      );
+      expect(queryErrors.errors[0]?.onRetry).toBeUndefined();
+    }
+  );
+
+  it('replaces loaded rows with a permanent error when loading more is denied', async () => {
+    pageHook.entries = [TRANSACTION];
+    pageQuery.data = { pages: [{ entries: [TRANSACTION], nextCursor: 1, hasMore: true }] };
+    pageQuery.isFetchNextPageError = true;
+    pageQuery.isError = true;
+    pageQuery.error = { data: { code: 'FORBIDDEN' } };
+    pageHook.hasMore = true;
+
+    const texts = await renderScreen();
+
+    expect(texts).not.toContain('Top-up');
+    expect(texts).not.toContain("Couldn't load more");
+    expect(queryErrors.errors).toHaveLength(1);
+    expect(queryErrors.errors[0]?.variant).toBe('permission');
+    expect(queryErrors.errors[0]?.onRetry).toBeUndefined();
+  });
 });
 
 describe('OrganizationCreditActivityScreen empty', () => {

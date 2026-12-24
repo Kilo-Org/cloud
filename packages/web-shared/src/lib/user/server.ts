@@ -9,6 +9,7 @@ import {
 } from '@kilocode/web-shared/lib/tokens';
 import {
   CloudAgentNextRuntimeAuthorizationClaimSchema,
+  RUNTIME_PROXY_ATTESTATION_HEADER,
   RuntimeProxyAttestationAudienceSchema,
   verifyRuntimeProxyAttestation,
 } from '@kilocode/worker-utils/runtime-proxy-attestation';
@@ -2386,7 +2387,7 @@ async function resolveUserFromAuth(
       attestationAudience.success &&
       typeof decodedPayload?.kiloUserId === 'string'
         ? await verifyRuntimeProxyAttestation({
-            value: headersList.get('X-Kilo-Runtime-Proxy-Attestation'),
+            value: headersList.get(RUNTIME_PROXY_ATTESTATION_HEADER),
             secret: signingSecret,
             audience: attestationAudience.data,
             userId: decodedPayload.kiloUserId,

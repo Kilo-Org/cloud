@@ -2504,6 +2504,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'github-egress-git:cloudflare-security-sync': ['cloudflare-security-sync'],
     'github-egress-rest:security-auto-analysis': ['security-auto-analysis'],
     'github-egress-git:security-auto-analysis': ['security-auto-analysis'],
+    'github-egress-rest:factory': ['factory'],
     'git-token-service:gitlab-credentials.resolve': ['web'],
     'git-token-service:bitbucket.repositories.read': ['web'],
     'git-token-service:bitbucket.workspace-access-token': ['web'],

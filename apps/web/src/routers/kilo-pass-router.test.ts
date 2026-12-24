@@ -68,7 +68,11 @@ import type Stripe from 'stripe';
 import type dayjsType from 'dayjs';
 import type utcType from 'dayjs/plugin/utc';
 import type * as Sentry from '@sentry/nextjs';
-import type { CreatePersonalKiloPassCheckoutSession } from '@/routers/kilo-pass-router';
+import type {
+  CreatePersonalKiloPassCheckoutSession,
+  kiloPassRouter as KiloPassRouterType,
+} from '@/routers/kilo-pass-router';
+import type * as TestUtils from '@/routers/test-utils';
 import type * as PaidHosting from '@kilocode/db/kiloclaw-paid-hosting';
 import type {
   ServiceFeeAssessmentRecord,
@@ -203,6 +207,15 @@ type KiloPassCaller = {
       isBonusUnlocked: boolean;
       isBonusAvailableToUnlock: boolean;
       refillAt: string | null;
+      scheduledChange: {
+        id: string;
+        fromTier: KiloPassTier;
+        fromCadence: KiloPassCadence;
+        toTier: KiloPassTier;
+        toCadence: KiloPassCadence;
+        effectiveAt: string;
+        status: KiloPassScheduledChangeStatus;
+      } | null;
     } | null;
     isEligibleForFirstMonthPromo: boolean;
   }>;
@@ -323,7 +336,9 @@ type KiloPassCaller = {
 type Caller = { kiloPass: KiloPassCaller };
 
 let createCallerForUser: (userId: string) => Promise<Caller>;
+let createUtsBearerCallerForUser: typeof TestUtils.createUtsBearerCallerForUser;
 let createPersonalKiloPassCheckoutSession: CreatePersonalKiloPassCheckoutSession;
+let kiloPassRouter: typeof KiloPassRouterType;
 
 function freezeKiloPassClock(nowIso: string): void {
   mockKiloPassNowIso = nowIso;
@@ -745,8 +760,9 @@ describe('kiloPassRouter', () => {
   beforeAll(async () => {
     // Delay importing the tRPC caller factory until after mocks are registered,
     // otherwise router imports will capture the real Stripe client.
-    ({ createCallerForUser } = await import('@/routers/test-utils'));
-    ({ createPersonalKiloPassCheckoutSession } = await import('@/routers/kilo-pass-router'));
+    ({ createCallerForUser, createUtsBearerCallerForUser } = await import('@/routers/test-utils'));
+    ({ createPersonalKiloPassCheckoutSession, kiloPassRouter } =
+      await import('@/routers/kilo-pass-router'));
   });
 
   beforeEach(() => {
@@ -900,6 +916,64 @@ describe('kiloPassRouter', () => {
         subscription: null,
         isEligibleForFirstMonthPromo: true,
       });
+    });
+
+    it('includes the scheduled change on an active Stripe subscription state', async () => {
+      freezeKiloPassClock('2026-07-14T12:00:00.000Z');
+      const stripeMock = getStripeMock();
+      const stripeSubscriptionId = `sub_get_state_scheduled_${crypto.randomUUID()}`;
+      const periodStartSeconds = Math.floor(Date.parse('2026-07-10T00:00:00.000Z') / 1000);
+      const periodEndSeconds = Math.floor(Date.parse('2026-08-10T00:00:00.000Z') / 1000);
+      stripeMock.subscriptions.retrieve.mockResolvedValue({
+        id: stripeSubscriptionId,
+        status: 'active',
+        items: {
+          data: [
+            {
+              current_period_start: periodStartSeconds,
+              current_period_end: periodEndSeconds,
+            },
+          ],
+        },
+      });
+
+      const user = await insertTestUser({
+        google_user_email: 'kilo-pass-get-state-scheduled@example.com',
+      });
+      await insertSubscription({
+        kiloUserId: user.id,
+        stripeSubscriptionId,
+        tier: KiloPassTier.Tier19,
+        cadence: KiloPassCadence.Monthly,
+        status: 'active',
+      });
+      const scheduledChangeId = crypto.randomUUID();
+      await db.insert(kilo_pass_scheduled_changes).values({
+        id: scheduledChangeId,
+        kilo_user_id: user.id,
+        stripe_subscription_id: stripeSubscriptionId,
+        from_tier: KiloPassTier.Tier19,
+        from_cadence: KiloPassCadence.Monthly,
+        to_tier: KiloPassTier.Tier49,
+        to_cadence: KiloPassCadence.Yearly,
+        stripe_schedule_id: `sched_get_state_${crypto.randomUUID()}`,
+        effective_at: '2026-07-20T00:00:00.000Z',
+        status: KiloPassScheduledChangeStatus.Active,
+      });
+
+      const caller = await createCallerForUser(user.id);
+      const result = await caller.kiloPass.getState();
+
+      expect(result.subscription?.scheduledChange).toEqual({
+        id: scheduledChangeId,
+        fromTier: KiloPassTier.Tier19,
+        fromCadence: KiloPassCadence.Monthly,
+        toTier: KiloPassTier.Tier49,
+        toCadence: KiloPassCadence.Yearly,
+        effectiveAt: '2026-07-20T00:00:00.000Z',
+        status: KiloPassScheduledChangeStatus.Active,
+      });
+      expect(stripeMock.subscriptionSchedules.retrieve).not.toHaveBeenCalled();
     });
 
     it('answers an ended pass from stored state without reading the provider', async () => {
@@ -3910,6 +3984,152 @@ describe('kiloPassRouter', () => {
         'Manage this Kilo Pass subscription through the mobile app store.'
       );
       expectNoStripeManagementCalls(stripeMock);
+    });
+  });
+
+  describe('organization scope enforcement', () => {
+    let originalChurnkeyApiSecret: string | undefined;
+
+    beforeEach(() => {
+      originalChurnkeyApiSecret = process.env.CHURNKEY_API_SECRET;
+      process.env.CHURNKEY_API_SECRET = 'test_churnkey_secret';
+    });
+
+    afterEach(() => {
+      if (originalChurnkeyApiSecret === undefined) {
+        delete process.env.CHURNKEY_API_SECRET;
+      } else {
+        process.env.CHURNKEY_API_SECRET = originalChurnkeyApiSecret;
+      }
+    });
+
+    it('rejects organization-bound credentials across every kiloPass procedure while keeping personal credentials working', async () => {
+      const stripeMock = getStripeMock();
+      const user = await insertTestUser({
+        google_user_email: 'kilo-pass-org-scope@example.com',
+        stripe_customer_id: 'cus_kilo_pass_org_scope',
+      });
+      const sub = await insertSubscription({
+        kiloUserId: user.id,
+        stripeSubscriptionId: 'sub_kilo_pass_org_scope',
+        tier: KiloPassTier.Tier49,
+        cadence: KiloPassCadence.Monthly,
+        status: 'active',
+      });
+
+      const orgCaller = await createUtsBearerCallerForUser(user.id, {
+        signedOrganizationId: crypto.randomUUID(),
+      });
+
+      const calls: Array<{ name: string; run: () => Promise<unknown> }> = [
+        {
+          name: 'getPurchasePresentation',
+          run: () => orgCaller.kiloPass.getPurchasePresentation({ product: 'kilo_pass' }),
+        },
+        {
+          name: 'getAverageMonthlyUsageLast3Months',
+          run: () => orgCaller.kiloPass.getAverageMonthlyUsageLast3Months(),
+        },
+        {
+          name: 'getSidebarPromoEligibility',
+          run: () => orgCaller.kiloPass.getSidebarPromoEligibility(),
+        },
+        {
+          name: 'getReferralRewardSummary',
+          run: () => orgCaller.kiloPass.getReferralRewardSummary(),
+        },
+        { name: 'getState', run: () => orgCaller.kiloPass.getState() },
+        {
+          name: 'getCheckoutReturnState',
+          run: () => orgCaller.kiloPass.getCheckoutReturnState({ sessionId: 'cs_org_scope' }),
+        },
+        {
+          name: 'activateCheckoutHosting',
+          run: () => orgCaller.kiloPass.activateCheckoutHosting({ sessionId: 'cs_org_scope' }),
+        },
+        {
+          name: 'getCustomerPortalUrl',
+          run: () => orgCaller.kiloPass.getCustomerPortalUrl({}),
+        },
+        {
+          name: 'cancelSubscription',
+          run: () => orgCaller.kiloPass.cancelSubscription(),
+        },
+        {
+          name: 'resumeCancelledSubscription',
+          run: () => orgCaller.kiloPass.resumeCancelledSubscription(),
+        },
+        {
+          name: 'resumePausedSubscription',
+          run: () => orgCaller.kiloPass.resumePausedSubscription(),
+        },
+        {
+          name: 'getScheduledChange',
+          run: () => orgCaller.kiloPass.getScheduledChange(),
+        },
+        {
+          name: 'scheduleChange',
+          run: () =>
+            orgCaller.kiloPass.scheduleChange({
+              targetTier: KiloPassTier.Tier199,
+              targetCadence: KiloPassCadence.Monthly,
+            }),
+        },
+        {
+          name: 'cancelScheduledChange',
+          run: () => orgCaller.kiloPass.cancelScheduledChange(),
+        },
+        {
+          name: 'getBillingHistory',
+          run: () => orgCaller.kiloPass.getBillingHistory({}),
+        },
+        {
+          name: 'getCreditHistory',
+          run: () => orgCaller.kiloPass.getCreditHistory({}),
+        },
+        {
+          name: 'createCheckoutSession',
+          run: () =>
+            orgCaller.kiloPass.createCheckoutSession({
+              tier: KiloPassTier.Tier49,
+              cadence: KiloPassCadence.Monthly,
+            }),
+        },
+        {
+          name: 'getChurnkeyAuthHash',
+          run: () => orgCaller.kiloPass.getChurnkeyAuthHash(),
+        },
+      ];
+
+      expect(calls.map(entry => entry.name).sort()).toEqual(
+        Object.keys(kiloPassRouter._def.procedures).sort()
+      );
+
+      for (const entry of calls) {
+        await expect(entry.run()).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          message: 'Organization does not match the credential',
+        });
+      }
+
+      expectNoStripeManagementCalls(stripeMock);
+      expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();
+      expect(stripeMock.checkout.sessions.retrieve).not.toHaveBeenCalled();
+
+      const storedSub = await db.query.kilo_pass_subscriptions.findFirst({
+        where: eq(kilo_pass_subscriptions.id, sub.id),
+      });
+      expect(storedSub?.cancel_at_period_end).toBe(false);
+
+      const personalCaller = await createCallerForUser(user.id);
+      const expectedHash = crypto
+        .createHmac('sha256', 'test_churnkey_secret')
+        .update('cus_kilo_pass_org_scope')
+        .digest('hex');
+      await expect(personalCaller.kiloPass.getChurnkeyAuthHash()).resolves.toEqual({
+        customerId: 'cus_kilo_pass_org_scope',
+        hash: expectedHash,
+      });
     });
   });
 

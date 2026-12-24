@@ -1473,9 +1473,15 @@ export async function POST(
       'code_review_status',
       async () => {
         const callbackToken = req.headers.get(CALLBACK_TOKEN_HEADER);
-        const secret = callbackToken
-          ? await readServerSecret('CALLBACK_TOKEN_SECRET').catch(() => '')
-          : '';
+        let secret = '';
+        if (callbackToken) {
+          const read = await readServerSecret('CALLBACK_TOKEN_SECRET').catch(() => null);
+          if (read === null) {
+            logExceptInTest('[code-review-status] Callback token secret unavailable', { reviewId });
+            return NextResponse.json({ error: 'Service temporarily unavailable' }, { status: 503 });
+          }
+          secret = read;
+        }
         const valid =
           !!secret &&
           (await verifyCallbackToken({
@@ -1829,6 +1835,21 @@ export async function POST(
       getManualCodeReviewConfig(review) === null
         ? await resolveOrgCodeReviewAgentConfig(review)
         : null;
+    // Server-side key used to derive the run-scoped manifest nonce that the coordinator
+    // prompt embedded. Required when parsing the council manifest so a quoted/injected
+    // marker cannot satisfy the merge gate. An unreadable secret is retryable, never a
+    // silent fallback to an unkeyed nonce.
+    let councilCallbackTokenSecret = '';
+    if (status === 'completed' && review.review_type === 'council') {
+      const secret = await readServerSecret('CALLBACK_TOKEN_SECRET').catch(() => null);
+      if (!secret) {
+        logExceptInTest('[code-review-status] Council callback token secret unavailable', {
+          reviewId,
+        });
+        return NextResponse.json({ error: 'Service temporarily unavailable' }, { status: 503 });
+      }
+      councilCallbackTokenSecret = secret;
+    }
 
     if (gitlabMissingSummaryApplied) {
       // The confirmed-missing path already failed the parent and the accepted
@@ -1854,6 +1875,7 @@ export async function POST(
         review,
         lastAssistantMessageText: rawPayload.lastAssistantMessageText,
         orgAgentConfig: councilOrgAgentConfig,
+        callbackTokenSecret: councilCallbackTokenSecret,
       });
       const completionResult = await finalizeCompletedCodeReviewWithAnalytics({
         codeReviewId: reviewId,
@@ -2423,6 +2445,7 @@ export async function POST(
         review,
         lastAssistantMessageText: rawPayload.lastAssistantMessageText,
         orgAgentConfig: councilOrgAgentConfig,
+        callbackTokenSecret: councilCallbackTokenSecret,
       });
     }
 

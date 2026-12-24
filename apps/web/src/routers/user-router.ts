@@ -186,6 +186,7 @@ import {
 } from '@/lib/stripePaymentMethodInfo';
 import type { AutoTopUpAmountCents } from '@kilocode/web-shared/lib/autoTopUpConstants';
 import {
+  AUTO_TOP_UP_ATTEMPT_LOCK_TIMEOUT_SECONDS,
   AutoTopUpAmountCentsSchema,
   DEFAULT_AUTO_TOP_UP_AMOUNT_CENTS,
 } from '@kilocode/web-shared/lib/autoTopUpConstants';
@@ -2082,24 +2083,44 @@ export const userRouter = createTRPCRouter({
           .where(eq(kilocode_users.id, ctx.user.id));
         return { enabled: false } as const;
       } else {
-        // Enabling auto-top-up
-        const config = await db.query.auto_top_up_configs.findFirst({
-          where: eq(auto_top_up_configs.owned_by_user_id, ctx.user.id),
-        });
+        // Enabling auto-top-up: lock the config row so re-enabling cannot clear
+        // an active in-flight attempt lock and permit duplicate charges.
+        const hasPaymentMethod = await db.transaction(async tx => {
+          const [config] = await tx
+            .select()
+            .from(auto_top_up_configs)
+            .where(eq(auto_top_up_configs.owned_by_user_id, ctx.user.id))
+            .for('update')
+            .limit(1);
 
-        if (config?.stripe_payment_method_id) {
-          await db
+          if (!config?.stripe_payment_method_id) {
+            return false;
+          }
+
+          await tx
             .update(kilocode_users)
             .set({ auto_top_up_enabled: true })
             .where(eq(kilocode_users.id, ctx.user.id));
-          await db
+          await tx
             .update(auto_top_up_configs)
             .set({
               disabled_reason: null,
-              attempt_started_at: null,
+              // Never clear an unexpired in-flight lock; only clear a stale lock
+              // past AUTO_TOP_UP_ATTEMPT_LOCK_TIMEOUT_SECONDS.
+              attempt_started_at: sql`CASE
+                WHEN ${auto_top_up_configs.attempt_started_at} IS NOT NULL
+                  AND ${auto_top_up_configs.attempt_started_at} < NOW() - INTERVAL '${sql.raw(String(AUTO_TOP_UP_ATTEMPT_LOCK_TIMEOUT_SECONDS))} second'
+                THEN NULL
+                ELSE ${auto_top_up_configs.attempt_started_at}
+              END`,
               ...(input.amountCents != null ? { amount_cents: input.amountCents } : {}),
             })
-            .where(eq(auto_top_up_configs.owned_by_user_id, ctx.user.id));
+            .where(eq(auto_top_up_configs.id, config.id));
+
+          return true;
+        });
+
+        if (hasPaymentMethod) {
           return { enabled: true } as const;
         } else {
           const amountCents = input.amountCents ?? 5000;

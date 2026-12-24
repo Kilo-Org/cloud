@@ -228,6 +228,7 @@ describe('UTS stream and terminal entry tickets', () => {
     expect(doFetch.mock.calls[0][0].headers.get('x-kilo-uts-expires-at')).toBe(
       String(sourceExpiresAt)
     );
+    expect(doFetch.mock.calls[0][0].headers.get('x-kilo-uts-org')).toBe(ORG);
     expect(requireCurrentSessionAccessMock).toHaveBeenCalledWith(
       expect.objectContaining({
         kiloUserId: 'user-1',
@@ -242,13 +243,14 @@ describe('UTS stream and terminal entry tickets', () => {
   it('opens exactly the PTY the terminal ticket names, once', async () => {
     const { env, redeemer, doFetch } = createEnv();
     const sourceExpiresAt = Math.floor(Date.now() / 1000) + 90;
-    const ticket = redeemer.mint({ ...terminalTarget, sourceExpiresAt });
+    const ticket = redeemer.mint({ ...terminalTarget, org: ORG, sourceExpiresAt });
     expect((await fetchWorker(terminalRequest(ticket, 'pty_2'), env)).status).toBe(401);
     expect((await fetchWorker(terminalRequest(ticket), env)).status).toBe(200);
     expect(new URL(doFetch.mock.calls[0][0].url).pathname).toBe('/terminal/browser');
     expect(doFetch.mock.calls[0][0].headers.get('x-kilo-uts-expires-at')).toBe(
       String(sourceExpiresAt)
     );
+    expect(doFetch.mock.calls[0][0].headers.get('x-kilo-uts-org')).toBe(ORG);
     expect((await fetchWorker(terminalRequest(ticket), env)).status).toBe(401);
     expect(doFetch).toHaveBeenCalledTimes(1);
   });

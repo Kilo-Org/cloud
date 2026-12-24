@@ -165,6 +165,34 @@ export function shouldCancelCloudAgentAttachmentUpload(
   return status === 'processing' || status === 'pending' || status === 'uploading';
 }
 
+export const UPLOAD_PROGRESS_THROTTLE_MS = 100;
+
+export type UploadProgressEmitState = {
+  lastProgress: number;
+  lastEmittedAt: number | null;
+};
+
+export function calculateUploadProgress(loaded: number, total: number): number | null {
+  if (!Number.isFinite(loaded) || !Number.isFinite(total) || total <= 0) return null;
+  const raw = (loaded / total) * 100;
+  if (!Number.isFinite(raw)) return null;
+  return Math.min(100, Math.max(0, Math.round(raw)));
+}
+
+export function shouldEmitUploadProgressUpdate(
+  progress: number | null,
+  now: number,
+  state: UploadProgressEmitState,
+  throttleMs = UPLOAD_PROGRESS_THROTTLE_MS
+): boolean {
+  if (progress === null || !Number.isFinite(progress)) return false;
+  const clamped = Math.min(100, Math.max(0, Math.round(progress)));
+  if (clamped === state.lastProgress) return false;
+  if (clamped === 100) return true;
+  if (state.lastEmittedAt === null) return true;
+  return now - state.lastEmittedAt >= throttleMs;
+}
+
 export function buildCloudAgentAttachments(
   messageUuid: string,
   attachments: CloudAgentAttachmentFile[]
@@ -191,6 +219,9 @@ export function useCloudAgentAttachmentUpload(
   const cancelledAttachmentIdsRef = useRef(new Set<string>());
   const activeUploadsRef = useRef(new Map<string, XMLHttpRequest>());
   const uploadingIdsRef = useRef(new Set<string>());
+  const uploadAttachmentRef = useRef<(attachment: CloudAgentAttachmentFile) => Promise<void>>(
+    async () => {}
+  );
   const dragCounterRef = useRef(0);
   attachmentsRef.current = attachments;
 
@@ -268,9 +299,13 @@ export function useCloudAgentAttachmentUpload(
         );
       const updateAttachment = (updates: Partial<CloudAgentAttachmentFile>) => {
         if (!canContinue()) return;
-        setAttachments(current =>
-          current.map(item => (item.id === attachment.id ? { ...item, ...updates } : item))
-        );
+        setAttachments(current => {
+          const index = current.findIndex(item => item.id === attachment.id);
+          if (index === -1) return current;
+          const next = current.slice();
+          next[index] = { ...current[index], ...updates };
+          return next;
+        });
       };
 
       try {
@@ -300,10 +335,20 @@ export function useCloudAgentAttachmentUpload(
         await new Promise<void>((resolve, reject) => {
           const xhr = new XMLHttpRequest();
           activeUploadsRef.current.set(attachment.id, xhr);
+          const progressState: UploadProgressEmitState = { lastProgress: 0, lastEmittedAt: null };
           xhr.upload.onprogress = event => {
-            if (event.lengthComputable) {
-              updateAttachment({ progress: Math.round((event.loaded / event.total) * 100) });
+            if (!event.lengthComputable) return;
+            const progress = calculateUploadProgress(event.loaded, event.total);
+            const now = Date.now();
+            if (
+              progress === null ||
+              !shouldEmitUploadProgressUpdate(progress, now, progressState)
+            ) {
+              return;
             }
+            progressState.lastProgress = progress;
+            progressState.lastEmittedAt = now;
+            updateAttachment({ progress });
           };
           xhr.onload = () => {
             activeUploadsRef.current.delete(attachment.id);
@@ -339,13 +384,7 @@ export function useCloudAgentAttachmentUpload(
     [getPresignedUrl, messageUuid, releasePendingUploadKeys]
   );
 
-  useEffect(() => {
-    attachments
-      .filter(attachment => attachment.status === 'pending')
-      .forEach(attachment => {
-        void uploadAttachment(attachment);
-      });
-  }, [attachments, uploadAttachment]);
+  uploadAttachmentRef.current = uploadAttachment;
 
   const addFiles = useCallback((files: FileList | File[]) => {
     const selected = selectFilesWithinAttachmentLimit(
@@ -401,13 +440,16 @@ export function useCloudAgentAttachmentUpload(
           const previewUrl =
             processed.kind === 'image' ? URL.createObjectURL(processed.file) : undefined;
           if (pending.previewUrl) URL.revokeObjectURL(pending.previewUrl);
+          const readyAttachment: CloudAgentAttachmentFile = {
+            ...pending,
+            ...processed,
+            previewUrl,
+            status: 'pending',
+          };
           setAttachments(current =>
-            current.map(item =>
-              item.id === pending.id
-                ? { ...item, ...processed, previewUrl, status: 'pending' }
-                : item
-            )
+            current.map(item => (item.id === pending.id ? readyAttachment : item))
           );
+          void uploadAttachmentRef.current(readyAttachment);
         })
         .catch(error => {
           if (
@@ -483,6 +525,11 @@ export function useCloudAgentAttachmentUpload(
       }
     });
     setAttachments(next);
+    next
+      .filter(attachment => attachment.status === 'pending')
+      .forEach(attachment => {
+        void uploadAttachmentRef.current(attachment);
+      });
   }, []);
 
   const getAttachmentsData = useCallback(

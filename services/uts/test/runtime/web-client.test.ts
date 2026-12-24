@@ -14,10 +14,14 @@ import {
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_WEB_RECOVERY_REQUEST_TYP,
   RevokeKidAnswerSchema,
+  SECRET_CRUD_EXECUTE_WRITE_ACTION,
+  STS_SECRET_CRUD_APPROVE_SCOPE,
+  STS_SECRET_CRUD_SCOPE,
   UTS_BROWSER_READ_PROXY_MINT_PARAM,
   UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
   UTS_BROWSER_RECOVERY_CLEAR_PARAM,
   UTS_BROWSER_RECOVERY_GRANT_TYPE,
+  UTS_BROWSER_SECRET_CRUD_WRITE_PARAM,
   UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER,
   UTS_CLIENT_ASSERTION_TYPE,
   UTS_KEYS_REVOKE_KID_SCOPE,
@@ -2892,6 +2896,152 @@ describe('recovery-clear staff mint', () => {
         action: 'recovery_clear',
         subject: targetSubject,
         operation_id: operationId,
+      }),
+    });
+    expect(response.status).toBe(400);
+    expect(await errorOf(response)).toBe('invalid_request');
+    expect(calls).toEqual([]);
+  });
+});
+
+describe('secret-crud blind-write staff mint', () => {
+  const path = '/account/browser-sessions/token';
+  const stsResource = resourceOriginOf(config.environment, 'sts');
+  const utsResource = resourceOriginOf(config.environment, 'uts');
+  const requestId = '6f1d3b1a-6a1f-4c54-9d5e-1f2a3b4c5d6e';
+  const otherRequestId = '7f1d3b1a-6a1f-4c54-9d5e-1f2a3b4c5d6e';
+  const valueSha256 = '0123456789abcdef'.repeat(4);
+  const otherValueSha256 = 'fedcba9876543210'.repeat(4);
+  const target = { request_id: requestId, value_sha256: valueSha256 };
+
+  async function mintSecretCrudWrite(
+    fields: Record<string, string | string[]>,
+    scope: string = STS_SECRET_CRUD_SCOPE
+  ) {
+    const resource = scope.startsWith('sts:') ? stsResource : utsResource;
+    if (!resource) throw new Error(`test environment needs a resource for ${scope}`);
+    const sessions = fakeSessions({
+      mint: async input => ({
+        outcome: 'issued',
+        ...minted([input.scope], { amr: ['oauth', 'passkey'] }),
+        sessionId: SESSION_ID,
+        sessionDeadline: new Date(Date.now() + 300_000),
+        ...(input.scope === STS_SECRET_CRUD_SCOPE && input.secretCrudWrite !== undefined
+          ? {
+              decisionBinding: {
+                action: SECRET_CRUD_EXECUTE_WRITE_ACTION,
+                request_id: input.secretCrudWrite.request_id,
+                value_sha256: input.secretCrudWrite.value_sha256,
+              },
+            }
+          : {}),
+      }),
+    });
+    const response = await call(
+      formRequest(path, {
+        ...(await assertionFields(ISSUER)),
+        session_handle: randomCredential(),
+        scope,
+        include_session_deadline: 'true',
+        resource,
+        ...fields,
+      }),
+      webDeps(sessions, {
+        config: { ...config, staffAccountIds: new Set([SUBJECT]) },
+        scopes: utsScopeEntry,
+      })
+    );
+    return { response, calls: sessions.calls };
+  }
+
+  it('mints a value-bound decision_binding token when secret_crud_write is provided', async () => {
+    const { response, calls } = await mintSecretCrudWrite({
+      [UTS_BROWSER_SECRET_CRUD_WRITE_PARAM]: JSON.stringify(target),
+    });
+    expect(response.status).toBe(200);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.input).toMatchObject({
+      scope: STS_SECRET_CRUD_SCOPE,
+      secretCrudWrite: target,
+    });
+    const { access_token } = BrowserSessionTokenSchema.parse(await response.json());
+    expect(decodeJwt(access_token)).toMatchObject({
+      scope: STS_SECRET_CRUD_SCOPE,
+      aud: 'sts',
+      decision_binding: {
+        action: SECRET_CRUD_EXECUTE_WRITE_ACTION,
+        request_id: requestId,
+        value_sha256: valueSha256,
+      },
+    });
+  });
+
+  it('keeps dual-accepting an unbound sts:secret-crud mint when secret_crud_write is omitted', async () => {
+    const { response, calls } = await mintSecretCrudWrite({});
+    expect(response.status).toBe(200);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.input).not.toHaveProperty('secretCrudWrite');
+    const { access_token } = BrowserSessionTokenSchema.parse(await response.json());
+    expect(decodeJwt(access_token).decision_binding).toBeUndefined();
+  });
+
+  it.each([
+    ['malformed JSON', '{not-json'],
+    ['missing request_id', JSON.stringify({ value_sha256: valueSha256 })],
+    ['missing value_sha256', JSON.stringify({ request_id: requestId })],
+    ['non-UUID request_id', JSON.stringify({ request_id: 'not-uuid', value_sha256: valueSha256 })],
+    [
+      'uppercase hex digest',
+      JSON.stringify({ request_id: requestId, value_sha256: 'A'.repeat(64) }),
+    ],
+    ['short hex digest', JSON.stringify({ request_id: requestId, value_sha256: 'a'.repeat(63) })],
+    ['extra property', JSON.stringify({ ...target, extra: true })],
+    [
+      'repeated secret_crud_write',
+      [
+        JSON.stringify(target),
+        JSON.stringify({ request_id: otherRequestId, value_sha256: otherValueSha256 }),
+      ],
+    ],
+  ] as const)(
+    'rejects invalid secret_crud_write (%s) with invalid_request',
+    async (_label, value) => {
+      const { response, calls } = await mintSecretCrudWrite({
+        [UTS_BROWSER_SECRET_CRUD_WRITE_PARAM]: typeof value === 'string' ? value : [...value],
+      });
+      expect(response.status).toBe(400);
+      expect(await errorOf(response)).toBe('invalid_request');
+      expect(calls).toEqual([]);
+    }
+  );
+
+  it.each([
+    [STS_SECRET_CRUD_APPROVE_SCOPE, { confirmation_code: 'code-1' }],
+    [UTS_KEYS_REVOKE_KID_SCOPE, { revoke_kid: `uts-token-07-${'C'.repeat(43)}` }],
+    ['uts:pats.manage', {}],
+  ] as const)(
+    'rejects secret_crud_write on non-secret-crud scope %s with invalid_request',
+    async (scope, extraParams) => {
+      const { response, calls } = await mintSecretCrudWrite(
+        { ...extraParams, [UTS_BROWSER_SECRET_CRUD_WRITE_PARAM]: JSON.stringify(target) },
+        scope
+      );
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({
+        error: 'invalid_request',
+        error_description: 'secret_crud_write names no other scope',
+      });
+      expect(calls).toEqual([]);
+    }
+  );
+
+  it('still rejects a caller-supplied decision_binding on sts:secret-crud', async () => {
+    const { response, calls } = await mintSecretCrudWrite({
+      [UTS_BROWSER_SECRET_CRUD_WRITE_PARAM]: JSON.stringify(target),
+      decision_binding: JSON.stringify({
+        action: SECRET_CRUD_EXECUTE_WRITE_ACTION,
+        request_id: requestId,
+        value_sha256: valueSha256,
       }),
     });
     expect(response.status).toBe(400);

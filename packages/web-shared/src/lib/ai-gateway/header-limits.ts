@@ -1,12 +1,14 @@
+import { GATEWAY_HEADER_VALUE_MAX_LENGTH } from '@kilocode/auto-routing-contracts';
 import { isIpAddress, isPublicIp } from './providers/ip-address';
 
 /**
- * The one maximum for a request header value that the gateway keeps.
+ * The one maximum for a request header value that the gateway keeps, shared with
+ * the routing contracts so both sides enforce the same bound.
  *
  * `http_user_agent` and the other header-derived usage metadata columns feed
  * global lookup tables, so every value they hold is kept to this length.
  */
-export const GATEWAY_HEADER_VALUE_MAX_LENGTH = 500;
+export { GATEWAY_HEADER_VALUE_MAX_LENGTH };
 
 /**
  * The single value stored in place of an over-long header-derived metadata value.

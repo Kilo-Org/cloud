@@ -38,6 +38,7 @@ const DELETED_SESSION_KEY_PREFIX = 'deletedSession/';
 const DELETED_SESSION_PRUNE_CURSOR_KEY = 'deletedSessionPruneCursor';
 const SCOPED_CHILD_KEY_PREFIX = 'scopedChild/';
 const SCOPE_IDENTITY_KEY_PREFIX = 'cloudAgentScope/';
+const INVALIDATION_EPOCH_KEY = 'invalidationEpoch';
 
 export type CachedSessionAccess = {
   sessionId: string;
@@ -142,6 +143,18 @@ export class SessionAccessCacheDO extends DurableObject<Env> {
     await this.migration;
   }
 
+  async getInvalidationEpoch(): Promise<number> {
+    return this.currentInvalidationEpoch();
+  }
+
+  async getAccessWithEpoch(
+    sessionId: string
+  ): Promise<{ access: CachedSessionAccess | null; epoch: number }> {
+    const epoch = this.currentInvalidationEpoch();
+    const access = await this.getAccess(sessionId);
+    return { access, epoch };
+  }
+
   async getAccess(sessionId: string): Promise<CachedSessionAccess | null> {
     if (this.tombstoneExpiresAt(sessionId) !== null) return null;
     if (!this.hasStoredSchema()) return null;
@@ -192,7 +205,19 @@ export class SessionAccessCacheDO extends DurableObject<Env> {
     };
   }
 
-  async putScopedChildValidated(access: CachedScopedChildAccess): Promise<void> {
+  async getScopedChildAccessWithEpoch(
+    sessionId: string
+  ): Promise<{ access: CachedScopedChildAccess | null; epoch: number }> {
+    const epoch = this.currentInvalidationEpoch();
+    const access = await this.getScopedChildAccess(sessionId);
+    return { access, epoch };
+  }
+
+  async putScopedChildValidated(
+    access: CachedScopedChildAccess,
+    expectedEpoch?: number
+  ): Promise<void> {
+    if (expectedEpoch !== undefined && expectedEpoch !== this.currentInvalidationEpoch()) return;
     if (this.tombstoneExpiresAt(access.sessionId) !== null) return;
     const now = Date.now();
     const scopeKey = scopeIdentityKey(access.sessionId);
@@ -226,7 +251,9 @@ export class SessionAccessCacheDO extends DurableObject<Env> {
     this.ctx.storage.kv.put(key, stored);
   }
 
-  async putValidated(access: CachedSessionAccess): Promise<void> {
+  async putValidated(access: CachedSessionAccess, expectedEpoch?: number): Promise<void> {
+    const startEpoch = this.currentInvalidationEpoch();
+    if (expectedEpoch !== undefined && expectedEpoch !== startEpoch) return;
     if (this.tombstoneExpiresAt(access.sessionId) !== null) return;
     const scopeKey = scopeIdentityKey(access.sessionId);
     const expectedScope = scopeIdentity(
@@ -239,6 +266,7 @@ export class SessionAccessCacheDO extends DurableObject<Env> {
       if (fenceScope !== null && fenceScope !== expectedScope) return;
       if (this.scopedChildConflictsWith(access, fenceNow)) return;
       await this.ensureMigrated();
+      if (this.currentInvalidationEpoch() !== startEpoch) return;
       if (this.tombstoneExpiresAt(access.sessionId) !== null) return;
     }
     const now = Date.now();
@@ -273,6 +301,7 @@ export class SessionAccessCacheDO extends DurableObject<Env> {
   }
 
   async deleteSession(sessionId: string): Promise<void> {
+    this.bumpInvalidationEpoch();
     this.ctx.storage.kv.put(
       `${DELETED_SESSION_KEY_PREFIX}${sessionId}`,
       Date.now() + SESSION_ACCESS_TOMBSTONE_TTL_MS
@@ -285,6 +314,7 @@ export class SessionAccessCacheDO extends DurableObject<Env> {
   }
 
   async remove(sessionId: string): Promise<void> {
+    this.bumpInvalidationEpoch();
     this.ctx.storage.kv.delete(scopedChildKey(sessionId));
     if (this.hasStoredSchema()) {
       this.db.delete(sessions).where(eq(sessions.session_id, sessionId)).run();
@@ -292,6 +322,7 @@ export class SessionAccessCacheDO extends DurableObject<Env> {
   }
 
   async invalidateOrganization(organizationId: string): Promise<void> {
+    this.bumpInvalidationEpoch();
     // Scope-identity fences survive invalidation so a late unscoped write cannot replace an
     // adopted child scope; only the cached resolutions and access rows are evicted.
     for (const [key, value] of this.ctx.storage.kv.list<unknown>({
@@ -307,12 +338,24 @@ export class SessionAccessCacheDO extends DurableObject<Env> {
   }
 
   async invalidateAll(): Promise<void> {
+    this.bumpInvalidationEpoch();
     for (const [key] of this.ctx.storage.kv.list<unknown>({ prefix: SCOPED_CHILD_KEY_PREFIX })) {
       this.ctx.storage.kv.delete(key);
     }
     if (this.hasStoredSchema()) {
       this.db.delete(sessions).run();
     }
+  }
+
+  private currentInvalidationEpoch(): number {
+    const stored = this.ctx.storage.kv.get<unknown>(INVALIDATION_EPOCH_KEY);
+    return typeof stored === 'number' && Number.isSafeInteger(stored) && stored >= 0 ? stored : 0;
+  }
+
+  private bumpInvalidationEpoch(): number {
+    const next = this.currentInvalidationEpoch() + 1;
+    this.ctx.storage.kv.put(INVALIDATION_EPOCH_KEY, next);
+    return next;
   }
 
   /**

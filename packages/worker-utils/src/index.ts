@@ -208,6 +208,7 @@ export type {
 
 export {
   KNOWN_SESSION_PLATFORMS,
+  MAX_SESSION_MODEL_ID_LENGTH,
   SessionMetricsParamsSchema,
   TerminationReasons,
 } from './session-metrics-schema.js';
@@ -360,6 +361,7 @@ export {
   getSecurityNotificationSeverityRankSql,
   meetsSecurityNotificationSeverityMinimumSql,
 } from './security-notification-policy-sql.js';
+export { getSecuritySeverityRankSql } from './security-severity-sql.js';
 
 export { honoExecutionCtx } from './sts-sender.js';
 export type { HonoExecutionContext, StsBinding } from './sts-sender.js';

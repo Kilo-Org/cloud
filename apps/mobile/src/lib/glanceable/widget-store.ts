@@ -29,6 +29,8 @@ export const GLANCEABLE_LEGACY_SCOPE_KEY = 'glanceable-scope-key';
 export const SESSION_CARD_SCOPE_KEY = 'glanceable-session-card-scopes';
 /** The tokens each followed session's row was written with, so an unfollow can name its row. */
 export const SESSION_TOKEN_IDENTITY_KEY = 'glanceable-session-token-identities';
+/** The scope activity tokens each account's row was written with, so a teardown can name its rows. */
+export const SCOPE_TOKEN_IDENTITY_KEY = 'glanceable-scope-token-identities';
 
 /** Every item the widget store owns, so the upgrade covers all of them. */
 const WIDGET_STORE_KEYS = [
@@ -37,6 +39,7 @@ const WIDGET_STORE_KEYS = [
   GLANCEABLE_LEGACY_SCOPE_KEY,
   SESSION_CARD_SCOPE_KEY,
   SESSION_TOKEN_IDENTITY_KEY,
+  SCOPE_TOKEN_IDENTITY_KEY,
   // The two identity hints are written by `lib/auth/account-metadata-write` with
   // this store's class; the upgrade owns that class for every item, so it
   // upgrades them too.

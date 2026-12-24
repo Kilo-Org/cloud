@@ -124,11 +124,12 @@ import {
   _resetDeliveryRegistrationForTests,
   _setGetDevicePushTokenForTests,
 } from './delivery-registration';
+import { _setScopeTokenIdentityStoreForTests } from './scope-token-identity';
 import {
   _setSessionTokenIdentityStoreForTests,
   readSessionTokenIdentities,
 } from './session-token-identity';
-import { SESSION_TOKEN_IDENTITY_KEY } from './widget-store';
+import { SCOPE_TOKEN_IDENTITY_KEY, SESSION_TOKEN_IDENTITY_KEY } from './widget-store';
 import { registerSessionActivityToken } from './session-activity-tokens';
 import {
   _setDevicePushTokenReaderForTests,
@@ -1204,6 +1205,151 @@ describe('delivery registerTokens', () => {
     expect(result).toEqual({ ok: false, tokens: ['ptt-token'] });
     expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledTimes(2);
   });
+
+  it.each([
+    { platform: 'ios', token: 'scope-ios-before-upsert' },
+    { platform: 'android', token: 'scope-android-before-upsert' },
+  ])(
+    'persists the $platform scope token before sending its upsert',
+    async ({ platform, token }) => {
+      platformMock.OS = platform;
+      const recordStore = new Map<string, string>([
+        ['widget-store-accessibility', 'after-first-unlock'],
+      ]);
+      const writeStarted = Promise.withResolvers<undefined>();
+      const allowWrite = Promise.withResolvers<undefined>();
+      _setScopeTokenIdentityStoreForTests({
+        getItemAsync: (key: string) => Promise.resolve(recordStore.get(key) ?? null),
+        setItemAsync: async (key: string, value: string) => {
+          if (key === SCOPE_TOKEN_IDENTITY_KEY) {
+            writeStarted.resolve(undefined);
+            await allowWrite.promise;
+          }
+          recordStore.set(key, value);
+        },
+      });
+      activityMock.getPushToken.mockResolvedValue(null);
+      if (platform === 'ios') {
+        expoWidgetsMock.pushToStartListener?.({ activityPushToStartToken: token });
+      } else {
+        // eslint-disable-next-line promise-function-async, prefer-await-to-then -- tension between lint rules
+        _setGetDevicePushTokenForTests(() => Promise.resolve(token));
+      }
+
+      getGlanceableDelivery().registerTokens(snapshot(), null, 'u1');
+      await writeStarted.promise;
+      expect(trpcMock.registerActivityToken.mutate).not.toHaveBeenCalled();
+
+      allowWrite.resolve(undefined);
+      await vi.waitFor(() => {
+        expect(trpcMock.registerActivityToken.mutate).toHaveBeenCalledWith({
+          token,
+          kind: platform === 'android' ? 'android_ongoing' : 'ios_push_to_start',
+          platform,
+          organizationId: null,
+        });
+      });
+      expect(recordStore.get(SCOPE_TOKEN_IDENTITY_KEY) ?? '').toContain(token);
+    }
+  );
+
+  it.each([
+    { platform: 'ios', token: 'scope-ios-after-restart' },
+    { platform: 'android', token: 'scope-android-after-restart' },
+  ])(
+    'deletes the persisted $platform scope token after a process restart',
+    async ({ platform, token }) => {
+      platformMock.OS = platform;
+      const recordStore = new Map<string, string>([
+        ['widget-store-accessibility', 'after-first-unlock'],
+      ]);
+      const identityStore = {
+        getItemAsync: (key: string) => Promise.resolve(recordStore.get(key) ?? null),
+        setItemAsync: (key: string, value: string) => {
+          recordStore.set(key, value);
+          return Promise.resolve();
+        },
+      };
+      _setScopeTokenIdentityStoreForTests(identityStore);
+      activityMock.getPushToken.mockResolvedValue(null);
+      if (platform === 'ios') {
+        expoWidgetsMock.pushToStartListener?.({ activityPushToStartToken: token });
+      } else {
+        // eslint-disable-next-line promise-function-async, prefer-await-to-then -- tension between lint rules
+        _setGetDevicePushTokenForTests(() => Promise.resolve(token));
+      }
+      getGlanceableDelivery().registerTokens(snapshot(), null, 'u1');
+      await vi.waitFor(() => {
+        expect(recordStore.get(SCOPE_TOKEN_IDENTITY_KEY) ?? '').toContain(token);
+      });
+
+      // A fresh process keeps only the widget store, not the in-memory token sets.
+      _resetDeliveryRegistrationForTests();
+      _setScopeTokenIdentityStoreForTests(identityStore);
+      _setGetDevicePushTokenForTests(null);
+      const secureStore = await import('expo-secure-store');
+      vi.mocked(secureStore.getItemAsync).mockImplementation((key: string) =>
+        Promise.resolve(key === 'active-user-id' ? 'u1' : null)
+      );
+
+      const result = await getGlanceableDelivery().unregisterTokens('scope');
+
+      expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledWith({
+        registrations: [{ id: `reg:${token}:`, updatedAt: '1' }],
+      });
+      expect(result).toEqual(
+        platform === 'android' ? { ok: true, tokens: [token] } : { ok: true, tokens: [] }
+      );
+      expect(recordStore.get(SCOPE_TOKEN_IDENTITY_KEY) ?? '').not.toContain(token);
+    }
+  );
+
+  it.each([
+    { platform: 'ios', token: 'scope-ios-signed-out' },
+    { platform: 'android', token: 'scope-android-signed-out' },
+  ])(
+    'keeps the persisted $platform scope token for a signed-out tombstone after restart',
+    async ({ platform, token }) => {
+      platformMock.OS = platform;
+      const recordStore = new Map<string, string>([
+        ['widget-store-accessibility', 'after-first-unlock'],
+      ]);
+      const identityStore = {
+        getItemAsync: (key: string) => Promise.resolve(recordStore.get(key) ?? null),
+        setItemAsync: (key: string, value: string) => {
+          recordStore.set(key, value);
+          return Promise.resolve();
+        },
+      };
+      _setScopeTokenIdentityStoreForTests(identityStore);
+      activityMock.getPushToken.mockResolvedValue(null);
+      if (platform === 'ios') {
+        expoWidgetsMock.pushToStartListener?.({ activityPushToStartToken: token });
+      } else {
+        // eslint-disable-next-line promise-function-async, prefer-await-to-then -- tension between lint rules
+        _setGetDevicePushTokenForTests(() => Promise.resolve(token));
+      }
+      getGlanceableDelivery().registerTokens(snapshot(), null, 'u1');
+      await vi.waitFor(() => {
+        expect(recordStore.get(SCOPE_TOKEN_IDENTITY_KEY) ?? '').toContain(token);
+      });
+
+      _resetDeliveryRegistrationForTests();
+      _setScopeTokenIdentityStoreForTests(identityStore);
+      _setGetDevicePushTokenForTests(null);
+      const secureStore = await import('expo-secure-store');
+      vi.mocked(secureStore.getItemAsync).mockImplementation((key: string) =>
+        Promise.resolve(key === 'active-user-id' ? 'u1' : null)
+      );
+      authToken.current = null;
+
+      const result = await getGlanceableDelivery().unregisterTokens('scope');
+
+      expect(result).toEqual({ ok: false, tokens: [token] });
+      expect(trpcMock.unregisterActivityToken.mutate).not.toHaveBeenCalled();
+      expect(recordStore.get(SCOPE_TOKEN_IDENTITY_KEY) ?? '').toContain(token);
+    }
+  );
 });
 
 /** Drain the token FIFO and the cleanup it chains. */

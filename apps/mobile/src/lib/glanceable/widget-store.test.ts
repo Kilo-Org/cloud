@@ -38,6 +38,7 @@ import {
   GLANCEABLE_SNAPSHOT_KEY,
   HOME_WIDGET_DATA_KEY,
   migrateWidgetStoreAccessibility,
+  SCOPE_TOKEN_IDENTITY_KEY,
   SESSION_CARD_SCOPE_KEY,
   SESSION_TOKEN_IDENTITY_KEY,
 } from './widget-store';
@@ -190,6 +191,7 @@ describe('migrateWidgetStoreAccessibility', () => {
     [GLANCEABLE_LEGACY_SCOPE_KEY]: 'scope-key',
     [SESSION_CARD_SCOPE_KEY]: '{"version":1,"cards":{}}',
     [SESSION_TOKEN_IDENTITY_KEY]: '{"version":1,"sessions":{}}',
+    [SCOPE_TOKEN_IDENTITY_KEY]: '{"version":1,"accounts":{}}',
     [ACTIVE_USER_ID_KEY]: 'u1',
     [ORGANIZATION_STORAGE_KEY]: 'org-9',
   };

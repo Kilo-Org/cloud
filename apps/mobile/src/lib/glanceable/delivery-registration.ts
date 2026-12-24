@@ -10,8 +10,6 @@ import {
   awaitLogoutReconciliationSettled,
   hasPendingActivityUnregister,
 } from '@/lib/auth/logout-reconciliation';
-import { readStoredValueSafe } from '@/lib/auth/secure-store-value';
-import { ACTIVE_USER_ID_KEY } from '@/lib/storage-keys';
 import { trpcClient } from '@/lib/trpc';
 
 import {
@@ -34,10 +32,16 @@ import {
   releaseAndroidSessionScope,
 } from './session-activity-tokens-android';
 import {
+  _resetScopeTokenIdentityForTests,
+  readRetiringAccount,
+  readScopeTokenIdentitiesForScope,
+  rememberScopeTokenRegistration,
+  retireScopeTokenIdentities,
+} from './scope-token-identity';
+import {
   _resetSessionTokenIdentityForTests,
   readSessionTokenIdentitiesForScope,
   retireSessionTokenIdentities,
-  type SessionTokenAccount,
 } from './session-token-identity';
 import { enqueueTokenMutation, resetTokenMutationQueue } from './token-mutation-queue';
 import {
@@ -111,6 +115,8 @@ async function registerToken(target: Registration, token: string): Promise<void>
         return;
       }
       target.tokens.add(token);
+      // An uncertain upsert still names a row a later process has to delete.
+      await rememberScopeTokenRegistration(target, token);
       const answer = await trpcClient.user.registerActivityToken.mutate({
         token,
         kind: target.kind,
@@ -179,17 +185,6 @@ async function registerAndroidToken(target: Registration): Promise<void> {
   }
 }
 
-/**
- * The account whose delivery records this teardown retires. The device's active
- * user id still names the leaving account while the teardown runs (it is
- * deleted later in the same sign-out); a keychain that cannot answer leaves the
- * identities alone rather than attributing them to the wrong account.
- */
-async function readRetiringAccount(): Promise<SessionTokenAccount | null> {
-  const userId = await readStoredValueSafe(ACTIVE_USER_ID_KEY);
-  return userId === null || userId.length === 0 ? null : { userId };
-}
-
 const delivery: GlanceableDelivery = {
   registerScopeTokens(organizationId, userId) {
     if (Platform.OS !== 'ios' && Platform.OS !== 'android') {
@@ -237,6 +232,10 @@ const delivery: GlanceableDelivery = {
       return unregisterSessionActivityToken(activityToken);
     }
     const includeScope = lifetime !== 'activity';
+    // Resolve the retiring account at entry, before sign-out deletes its stored id.
+    const retiringAccount = includeScope
+      ? readRetiringAccount(scopeRegistration?.userId ?? null)
+      : Promise.resolve(null);
     let instance = observation.binding?.instance ?? null;
     if (Platform.OS === 'ios' && instance === null && activityToken === undefined) {
       try {
@@ -280,12 +279,16 @@ const delivery: GlanceableDelivery = {
          deleted with this account's credentials, and its identities must stay
          able to name them. An account the keychain cannot name leaves every
          identity alone, for a teardown that can. */
-      const retiringAccount = includeScope ? await readRetiringAccount() : null;
-      const recorded =
-        retiringAccount === null ? [] : await readSessionTokenIdentitiesForScope(retiringAccount);
+      const retiring = await retiringAccount;
+      const recorded = retiring === null ? [] : await readSessionTokenIdentitiesForScope(retiring);
+      const recordedScope = await readScopeTokenIdentitiesForScope(retiring);
       const tokens = unionTokens(
         includeScope
-          ? [...records, new Set(recorded.flatMap(identity => identity.tokens))]
+          ? [
+              ...records,
+              new Set(recorded.flatMap(identity => identity.tokens)),
+              new Set(recordedScope),
+            ]
           : [activityTokens]
       );
       // Without a session the delete can only answer 401: keep the tokens for an authorized cleanup.
@@ -294,10 +297,13 @@ const delivery: GlanceableDelivery = {
         return { ok: tokens.length === 0, tokens };
       }
       const failed = await deleteActivityTokens(tokens, authToken, records);
-      if (retiringAccount !== null) {
+      if (retiring !== null) {
         /* Retire only the identities whose rows this delete removed; one whose
            token failed still names a row the next cleanup has to delete. */
-        retireSessionTokenIdentities(retiringAccount, new Set(failed));
+        const failedSet = new Set(failed);
+        const retired = new Set(tokens.filter(token => !failedSet.has(token)));
+        await retireScopeTokenIdentities(retiring, retired);
+        retireSessionTokenIdentities(retiring, failedSet);
       }
       // Keep Android's existing successful-cleanup result contract.
       return {
@@ -328,6 +334,7 @@ export function _resetDeliveryRegistrationForTests(): void {
   pushToStartToken = null;
   _resetSessionActivityTokensForTests();
   _resetAndroidSessionTokensForTests();
+  _resetScopeTokenIdentityForTests();
   _resetSessionTokenIdentityForTests();
   resetTokenMutationQueue();
   _resetUnregisterSessionForTests();

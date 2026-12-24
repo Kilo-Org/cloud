@@ -8,6 +8,7 @@ import {
   STALE_ALARM_GRACE_MS,
   bundleDeliveredKeyValuesJson,
   projectBundleDeliveredKeys,
+  projectBundleDeliveredSecrets,
   scheduleAlarmAt,
 } from '../../src/audit/log';
 import { computeBundleEtag } from '../../src/bundle/etag';
@@ -30,6 +31,7 @@ import {
   BUNDLE_MAX_MISSING,
   BUNDLE_MAX_SECRETS,
   BUNDLE_MAX_SECRET_VALUE_BYTES,
+  type AuditEvent,
 } from '@kilocode/sts-contracts';
 import { BundleDO } from '../fixtures/worker';
 import { BundleDO as StsBundleDO } from '../../src/dos/BundleDO';
@@ -3161,6 +3163,7 @@ describe('bundle delivered key index (B2-M01)', () => {
         run: null,
       });
       const projected = projectBundleDeliveredKeys(event);
+      const projectedFromSecrets = projectBundleDeliveredSecrets(secrets);
       const valuesJson = bundleDeliveredKeyValuesJson(projected);
       // Native scalar expansion: for an object binding `json_each` exposes each member
       // name as `key` and its 0 | 1 flag as `atom` (no array indexes, no nested arrays).
@@ -3178,9 +3181,17 @@ describe('bundle delivered key index (B2-M01)', () => {
       await log.appendBundleDelivery('sts:staging:bundle:o11y', event, {
         precomputedKeyValuesJson: valuesJson,
       });
-      return { projected, expanded, emptyJson, emptyExpanded, attributes: event.data.attributes };
+      return {
+        projected,
+        projectedFromSecrets,
+        expanded,
+        emptyJson,
+        emptyExpanded,
+        attributes: event.data.attributes,
+      };
     });
 
+    expect(live.projectedFromSecrets).toEqual(live.projected);
     const byKey = new Map(live.projected.map(row => [row.key, row.ownFolder]));
     expect(byKey.size).toBe(97);
     expect(byKey.get('OWN_00')).toBe(1);
@@ -3244,6 +3255,22 @@ describe('bundle delivered key index (B2-M01)', () => {
     expect((await stub.secretCrudDeliveryTail('SHARED_KEY', 0)).deliveriesNamingKey).toBe(1);
     expect((await stub.secretCrudDeliveryTail('SHARED_KEY', 0, true)).deliveriesNamingKey).toBe(1);
     expect(await indexRows(stub)).toEqual([{ seq: 1, key: 'SHARED_KEY', own_folder: 1 }]);
+  });
+
+  it('projects ref targets in sources past the secret list and rejects an empty target', () => {
+    const delivered = (attributes: Record<string, unknown>) =>
+      ({ type: 'ai.kilo.sts.bundle.delivered', data: { attributes } }) as AuditEvent;
+    expect(
+      projectBundleDeliveredKeys(
+        delivered({ secrets: ['OWN_KEY:1'], sources: ['own', 'ref:/shared/EXTRA_REF'] })
+      )
+    ).toEqual([
+      { key: 'OWN_KEY', ownFolder: 1 },
+      { key: 'EXTRA_REF', ownFolder: 0 },
+    ]);
+    expect(() =>
+      projectBundleDeliveredKeys(delivered({ secrets: [], sources: ['ref:/shared/'] }))
+    ).toThrow('malformed bundle.delivered audit attributes');
   });
 
   it('treats the cutoff strictly: a row exactly at sinceMs does not count', async () => {

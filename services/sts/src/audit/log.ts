@@ -30,7 +30,11 @@ import {
 } from '../constants';
 import { auditEvent } from '../db/audit-tables';
 import { bundleDeliveredKey } from '../db/bundle-schema';
-import { BUNDLE_DELIVERED_EVENT_TYPE, isValidatedAuditEvent } from './events';
+import {
+  BUNDLE_DELIVERED_EVENT_TYPE,
+  bundleDeliveredSource,
+  isValidatedAuditEvent,
+} from './events';
 
 /** KV key: every audit row at or below this sequence is indexed in `bundle_delivered_key`. */
 export const BUNDLE_DELIVERED_KEY_CHECKPOINT = 'bundle-delivered-key-index-v1-through-seq';
@@ -76,16 +80,41 @@ export function bundleDeliveredKeyValuesJson(
   return JSON.stringify(values);
 }
 
+/** Projects structured delivered secrets exactly like `bundleDeliveredEvent` encodes them. */
+export function projectBundleDeliveredSecrets(
+  secrets: readonly {
+    name: string;
+    source?: 'own' | 'shared' | 'group';
+    sharedTarget?: string;
+  }[]
+): Array<BundleDeliveredKeyProjection> {
+  return mergeBundleDeliveredKeys(
+    secrets.map(secret => ({ key: secret.name, source: bundleDeliveredSource(secret) }))
+  );
+}
+
 /**
- * Projects one event onto the delivered-key index. A `secrets[i]` entry (`<key>:<version>`)
- * contributes its key with `ownFolder: 0` only for a direct shared fallback
- * (`sources[i] === 'shared'`) or a group-folder delivery (`sources[i] === 'group'`);
- * missing, short or `'unknown'` provenance counts as own-folder (fail closed, exactly like
- * `deliveryTail`). Each `ref:/shared/<key>` source independently contributes that key with
- * `ownFolder: 0`. Duplicate keys merge with logical OR, so one event contributes at most one row per key. Non-delivery events project to nothing.
- * A delivery whose attributes are unreadable (no secret list, a non-string entry, a name
- * with no `:` separator, a non-string source) throws: backfill must fail closed on it
- * rather than swallow it as zero hits.
+ * Merges delivered keys: `shared`/`group` keys and `ref:/shared/<key>` targets are non-own,
+ * duplicates OR with own-folder winning, and empty keys throw.
+ */
+function mergeBundleDeliveredKeys(
+  entries: readonly { key?: string; source?: string }[]
+): Array<BundleDeliveredKeyProjection> {
+  const merged = new Map<string, 0 | 1>();
+  const add = (key: string, ownFolder: 0 | 1): void => {
+    if (key.length === 0) throw new Error('malformed bundle.delivered audit attributes');
+    merged.set(key, merged.get(key) === 1 || ownFolder === 1 ? 1 : 0);
+  };
+  for (const { key, source } of entries) {
+    if (key !== undefined) add(key, source === 'shared' || source === 'group' ? 0 : 1);
+    if (source?.startsWith('ref:/shared/')) add(source.slice('ref:/shared/'.length), 0);
+  }
+  return [...merged].map(([key, ownFolder]) => ({ key, ownFolder }));
+}
+
+/**
+ * Projects one delivery event via `mergeBundleDeliveredKeys`; malformed attributes throw so
+ * backfill fails closed, and non-delivery events project to nothing.
  */
 export function projectBundleDeliveredKeys(event: AuditEvent): Array<BundleDeliveredKeyProjection> {
   if (event.type !== BUNDLE_DELIVERED_EVENT_TYPE) return [];
@@ -110,32 +139,18 @@ export function projectBundleDeliveredKeys(event: AuditEvent): Array<BundleDeliv
     throw new Error('malformed bundle.delivered audit attributes');
   }
   const sources: unknown[] = sourcesRaw ?? [];
-  for (const source of sources) {
-    if (typeof source !== 'string') {
-      throw new Error('malformed bundle.delivered audit attributes');
-    }
-  }
-  const merged = new Map<string, 0 | 1>();
-  const add = (key: string, ownFolder: 0 | 1): void => {
-    if (key.length === 0) throw new Error('malformed bundle.delivered audit attributes');
-    merged.set(key, merged.get(key) === 1 || ownFolder === 1 ? 1 : 0);
-  };
-  secrets.forEach((entry, index) => {
-    if (typeof entry !== 'string') {
-      throw new Error('malformed bundle.delivered audit attributes');
-    }
+  const entries: Array<{ key?: string; source?: string }> = secrets.map((entry, index) => {
+    if (typeof entry !== 'string') throw new Error('malformed bundle.delivered audit attributes');
     const separator = entry.indexOf(':');
     if (separator <= 0) throw new Error('malformed bundle.delivered audit attributes');
-    add(
-      entry.slice(0, separator),
-      sources[index] === 'shared' || sources[index] === 'group' ? 0 : 1
-    );
+    return { key: entry.slice(0, separator), source: sources[index] as string | undefined };
   });
-  for (const source of sources) {
-    const text = source as string;
-    if (text.startsWith('ref:/shared/')) add(text.slice('ref:/shared/'.length), 0);
+  for (let index = 0; index < sources.length; index += 1) {
+    const source = sources[index];
+    if (typeof source !== 'string') throw new Error('malformed bundle.delivered audit attributes');
+    if (index >= secrets.length) entries.push({ source });
   }
-  return [...merged].map(([key, ownFolder]) => ({ key, ownFolder }));
+  return mergeBundleDeliveredKeys(entries);
 }
 
 /** How long relayed rows stay, and how often the log prunes them. */

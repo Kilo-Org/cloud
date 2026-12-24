@@ -1863,11 +1863,11 @@ jobs:
       POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/postgres
       BLACKSMITH_TEST_SELECTION: ${{ vars.BLACKSMITH_TEST_SELECTION }}
 
-    # Only the `other` part runs the Postgres tests; on warm GCE Spot hosts the
+    # Only the `other-pg` part runs the Postgres tests; on warm GCE Spot hosts the
     # pre-started loopback tmpfs sidecar (`localhost:5432`) serves it directly.
     services:
       postgres:
-        image: ${{ matrix.part == 'other' && !(((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'))) && 'pgvector/pgvector@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f' || '' }} # pgvector/pgvector:pg16
+        image: ${{ matrix.part == 'other-pg' && !(((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'))) && 'pgvector/pgvector@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f' || '' }} # pgvector/pgvector:pg16
         env:
           POSTGRES_HOST_AUTH_METHOD: trust
         options: >-

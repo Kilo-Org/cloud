@@ -16,6 +16,12 @@ export type Repository<TId extends RepositoryId = number> = {
   private: boolean;
 };
 
+/**
+ * Rows are memoized with shallow prop comparison. Callers should keep
+ * `repositories` entries and `renderRepositoryAccessory` referentially stable
+ * (for example with `useMemo`/`useCallback`) so toggling a row only re-renders
+ * that row instead of the whole visible window.
+ */
 export type RepositoryMultiSelectProps<TId extends RepositoryId = number> = {
   repositories: Repository<TId>[];
   selectedIds: TId[];

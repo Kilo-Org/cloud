@@ -231,7 +231,7 @@ export type KiloWebClient = {
    */
   endAllSessions(handle: string): Promise<KiloWebOutcome<{ ended: number; replayed?: boolean }>>;
   /** Lists the caller's active first-party device grants (most recently used first). */
-  listDevices(handle: string): Promise<KiloWebOutcome<DeviceGrant[]>>;
+  listDevices(handle: string, signal?: AbortSignal): Promise<KiloWebOutcome<DeviceGrant[]>>;
   /** Ends one first-party device grant or device session of the subject. Safe to repeat. */
   revokeDevice(handle: string, sid: string): Promise<KiloWebOutcome<null>>;
 };
@@ -730,14 +730,14 @@ export function createKiloWebClient(config: {
         })
       ),
 
-    listDevices: handle =>
+    listDevices: (handle, signal) =>
       onHandle(handle, async () => {
         const answer = await call(
           UTS_DEVICE_LIST_PATH,
           { session_handle: handle },
           DeviceListSchema,
           undefined,
-          undefined,
+          signal,
           DEVICE_LIST_MAX_RESPONSE_BYTES
         );
         return answer.kind === 'ok' ? { kind: 'ok', value: answer.value.devices } : answer;

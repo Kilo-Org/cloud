@@ -20,9 +20,7 @@ dynamic:
       - { id: 7ea222f6d5064cfa89ea366d7c1fee89, name: 'Access: Apps and Policies Read', scope: account }
     zones: []
     intendedScripts: []
-    allowAllScripts: false
     intendedRoutes: []
     ttlSeconds: 900
-    maxActive: 2
-    maxPerHour: 12
-    maxPerRun: 2
+    maxActive: 1
+    maxPerHour: 6

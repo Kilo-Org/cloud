@@ -31,9 +31,7 @@ dynamic:
       - '947a49e543b03ac79e48ac4d37159165' # kilosessions.ai
       - 'c37507f74abf24160449831e998a03cc' # kilousercontent.com
     intendedScripts: []
-    allowAllScripts: false
     intendedRoutes: []
     ttlSeconds: 900
-    maxActive: 2
-    maxPerHour: 12
-    maxPerRun: 2
+    maxActive: 1
+    maxPerHour: 6

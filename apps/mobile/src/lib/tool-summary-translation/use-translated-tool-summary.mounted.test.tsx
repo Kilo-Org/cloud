@@ -211,13 +211,13 @@ describe('useTranslatedToolSummary', () => {
     expect(requestMock).toHaveBeenCalledTimes(1);
     expect(latest()).toBe('Bonjour');
 
-    act(() => {
+    await act(() => {
       clearToolSummaryTranslationMemory();
     });
-    await settle();
-
-    expect(requestMock).toHaveBeenCalledTimes(2);
-    expect(latest()).toBe('Hallo');
+    await vi.waitFor(() => {
+      expect(requestMock).toHaveBeenCalledTimes(2);
+      expect(latest()).toBe('Hallo');
+    });
     unmount();
   });
 
@@ -382,23 +382,28 @@ function PendingProbe({
   return null;
 }
 
-function mountPending(text: string): { latest: () => ToolSummaryTranslation; unmount: () => void } {
+function mountPending(text: string): {
+  latest: () => ToolSummaryTranslation;
+  update: (text: string) => void;
+  unmount: () => void;
+} {
   let current: ToolSummaryTranslation = { text: '', pending: false, failed: false };
+  const onRender = (value: ToolSummaryTranslation) => {
+    current = value;
+  };
   const ref: { renderer: TestRenderer.ReactTestRenderer | undefined } = { renderer: undefined };
   act(() => {
-    ref.renderer = TestRenderer.create(
-      createElement(PendingProbe, {
-        text,
-        onRender: value => {
-          current = value;
-        },
-      })
-    );
+    ref.renderer = TestRenderer.create(createElement(PendingProbe, { text, onRender }));
   });
   const renderer = ref.renderer;
   if (!renderer) {
     throw new Error('renderer was not created');
   }
+  const update = (nextText: string) => {
+    act(() => {
+      renderer.update(createElement(PendingProbe, { text: nextText, onRender }));
+    });
+  };
   const unmount = () => {
     activeUnmount = undefined;
     act(() => {
@@ -408,6 +413,7 @@ function mountPending(text: string): { latest: () => ToolSummaryTranslation; unm
   activeUnmount = unmount;
   return {
     latest: () => current,
+    update,
     unmount,
   };
 }
@@ -459,6 +465,7 @@ describe('useToolSummaryTranslation retries an unresolved summary', () => {
 
     await advance(TOOL_SUMMARY_TRANSLATION_RETRY_MS + BATCH_WINDOW_SETTLE_MS);
     expect(latest().text).toBe('Bonjour');
+    expect(vi.getTimerCount()).toBe(0);
 
     await advance(TOOL_SUMMARY_TRANSLATION_RETRY_MS * 3);
     expect(requestMock).toHaveBeenCalledTimes(2);
@@ -521,6 +528,33 @@ describe('useToolSummaryTranslation retries an unresolved summary', () => {
     unmount();
   });
 
+  it('keeps the shared retry backoff when an unresolved row text changes', async () => {
+    requestMock.mockResolvedValue([null]);
+    setConfig({ enabled: true, model: MODEL });
+    const { update, unmount } = mountPending('First streaming summary');
+
+    await advance(BATCH_WINDOW_SETTLE_MS);
+    expect(requestMock).toHaveBeenCalledTimes(1);
+
+    // One replay grows the shared wait to 2x the base.
+    await advance(TOOL_SUMMARY_TRANSLATION_RETRY_MS);
+    expect(requestMock).toHaveBeenCalledTimes(2);
+
+    update('Second streaming summary');
+    await advance(BATCH_WINDOW_SETTLE_MS);
+    expect(requestMock).toHaveBeenCalledTimes(3);
+    expect(requestedTexts(2)).toEqual(['Second streaming summary']);
+
+    // The new text joins the already-backed-off shared timer: a base window
+    // later nothing has been replayed yet.
+    await advance(TOOL_SUMMARY_TRANSLATION_RETRY_MS);
+    expect(requestMock).toHaveBeenCalledTimes(3);
+
+    await advance(TOOL_SUMMARY_TRANSLATION_RETRY_MS);
+    expect(requestMock).toHaveBeenCalledTimes(4);
+    unmount();
+  });
+
   it('pauses the shared retry while offline and replays once on reconnect', async () => {
     requestMock.mockResolvedValue([null]);
     setConfig({ enabled: true, model: MODEL });
@@ -566,6 +600,19 @@ describe('useToolSummaryTranslation retries an unresolved summary', () => {
     // letting the stale armed timer stand.
     await advance(TOOL_SUMMARY_TRANSLATION_RETRY_MS + BATCH_WINDOW_SETTLE_MS);
     expect(requestMock).toHaveBeenCalledTimes(3);
+    unmount();
+  });
+
+  it('requests a summary at the maximum supported length', async () => {
+    requestMock.mockResolvedValue(['Übersetzt']);
+    setConfig({ enabled: true, model: MODEL });
+    const text = 'a'.repeat(500);
+    const { latest, unmount } = mountPending(text);
+
+    await advance(BATCH_WINDOW_SETTLE_MS);
+
+    expect(requestMock).toHaveBeenCalledTimes(1);
+    expect(latest()).toEqual({ text: 'Übersetzt', pending: false, failed: false });
     unmount();
   });
 

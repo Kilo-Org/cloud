@@ -218,9 +218,13 @@ export function useToolSummaryTranslation(
     // cached, in flight or already queued, so no replay stacks a second copy of
     // the same summary. The shared timer never wakes while the device is
     // offline, and it stops as soon as the translation lands or the failure
-    // budget is spent without releasing the row's interest.
+    // budget is spent without releasing the row's interest. The subscription
+    // only tracks whether this row still waits (`active`, `translated`,
+    // `failed`): a source, id, language or model change is handled by the
+    // interest effect above and must not disarm the shared timer or reset its
+    // backoff while the row remains unresolved.
     return armTranslationRetry();
-  }, [active, itemId, text, language, config.model, translated, failed]);
+  }, [active, translated, failed]);
 
   return {
     text: translated ?? text,

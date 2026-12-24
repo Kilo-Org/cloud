@@ -222,6 +222,15 @@ describe('GET /cloud-agent-fork/review-md', () => {
     expectNoMutation();
   });
 
+  it('refuses an oversized conversion form without starting anything', async () => {
+    const response = await postRoute(
+      makeRequest({ platform: 'github', repo: `owner/${'x'.repeat(17 * 1024)}` })
+    );
+
+    expect(response.status).toBe(413);
+    expectNoMutation();
+  });
+
   it('redirects organizations to their settings path', async () => {
     const response = await getRoute(
       makeRequest({ method: 'GET', organizationId: ORG_ID, secFetchSite: 'cross-site' })

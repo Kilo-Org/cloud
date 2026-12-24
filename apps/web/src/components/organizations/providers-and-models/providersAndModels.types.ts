@@ -10,8 +10,8 @@ export type ModelRow = {
 
 /** What holds for a model across its enabled providers (see `buildModelRoutePolicies`). */
 export type ModelRoutePolicy = {
-  trains: boolean;
-  retainsPrompts: boolean;
+  noTraining: boolean;
+  zdr: boolean;
   safetyRetention: boolean;
   openRouterRequired: boolean;
   /** Every enabled provider only serves the organization's own keys. */
@@ -28,8 +28,8 @@ export type ProviderRow = {
   providerDisplayName: string;
   providerIcon?: NormalizedProvider['icon'];
   modelCount: number;
-  trains: boolean;
-  retainsPrompts: boolean;
+  noTraining: boolean;
+  zdr: boolean;
   /** At least one model allows retention for abuse monitoring. */
   safetyRetention?: boolean;
   headquarters?: string;
@@ -54,8 +54,8 @@ export type ProviderOffering = OfferingPricing & {
   providerSlug: string;
   providerDisplayName: string;
   providerIcon?: NormalizedProvider['icon'];
-  trains: boolean;
-  retainsPrompts: boolean;
+  noTraining: boolean;
+  zdr: boolean;
   safetyRetention: boolean;
   byokOnly?: boolean;
   /** Why the offering is BYOK only, when the provider itself is not (see `IsKiloByokOnlyOffering`). */
@@ -72,7 +72,7 @@ export type ProviderModelRow = OfferingPricing & {
   modelId: string;
   modelName: string;
   preferredIndex: number | undefined;
-  trains: boolean;
-  retainsPrompts: boolean;
+  noTraining: boolean;
+  zdr: boolean;
   safetyRetention: boolean;
 };

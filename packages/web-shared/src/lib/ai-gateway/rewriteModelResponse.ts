@@ -15,6 +15,7 @@ import { getDynamicRequestLoggingMode } from '@kilocode/web-shared/lib/ai-gatewa
 import { stripNulBytesInPlace } from '@kilocode/web-shared/lib/ai-gateway/processUsage';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { sanitizedErrorDiagnostics } from '@kilocode/web-shared/lib/r2/error-diagnostics';
 import {
   apiRequestLogBlobKey,
   uploadApiRequestLogBlob,
@@ -178,9 +179,10 @@ async function createRequestLogCapture(
       await db.insert(api_request_log_2).values(row);
       logExceptInTest('[rewriteModelResponse] Inserted into api_request_log_2', usage_id);
     } catch (e) {
-      const cause = e instanceof Error ? e.cause : undefined;
+      // A database error quotes the failed query with its parameters, so no error text is logged.
       logExceptInTest(
-        `[rewriteModelResponse] failed to insert api_request_log_2 (user=${user.id}, status=${status}, model=${model}) cause (truncated): ${String(cause).substring(0, 4000)} error (truncated): ${String(e).substring(0, 4000)}`
+        `[rewriteModelResponse] failed to insert api_request_log_2 (user=${user.id}, status=${status}, model=${model})`,
+        sanitizedErrorDiagnostics(e)
       );
     }
   });

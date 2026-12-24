@@ -68,7 +68,8 @@ import {
   reconcilePaidPayerReceipts,
   stagePaidBenchmarkRequest,
 } from './paid-benchmark';
-import { benchmarkErrorHandler, isD1OverloadError } from './index';
+import { isD1OverloadError } from './error-log';
+import { benchmarkErrorHandler } from './index';
 import {
   listPaidBenchmarkAdminRequests,
   readPaidBenchmarkAdminProgress,
@@ -1275,6 +1276,30 @@ describe('D1 overload surfacing', () => {
       expect(logs).toContain('"cause":"d1_overloaded"');
       expect(logs).toContain('"code":"D1_ERROR"');
     } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('keeps the SQL and bound values out of the 500 body and the error log', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const fault = new Error(
+        'Failed query: select * from benchmark_runs where owner_id = ?\nparams: org_sensitive_owner_98765',
+        { cause: new Error('D1_ERROR: no such column: owner_id') }
+      );
+      const response = await errorApp('/admin/config', fault).request('/admin/config');
+      expect(response.status).toBe(500);
+      const body = await response.text();
+      expect(JSON.parse(body)).toEqual({ error: 'Internal server error' });
+
+      expect(error).toHaveBeenCalledOnce();
+      const output = JSON.stringify([error.mock.calls, warn.mock.calls]);
+      expect(output).toContain('Database query failed (D1_ERROR)');
+      expect(output).not.toContain('org_sensitive_owner_98765');
+      expect(output).not.toContain('benchmark_runs');
+    } finally {
+      error.mockRestore();
       warn.mockRestore();
     }
   });

@@ -9,6 +9,7 @@ import {
 } from '@kilocode/web-shared/lib/tokens';
 import {
   CloudAgentNextRuntimeAuthorizationClaimSchema,
+  RUNTIME_PROXY_ATTESTATION_HEADER,
   RuntimeProxyAttestationAudienceSchema,
   verifyRuntimeProxyAttestation,
 } from '@kilocode/worker-utils/runtime-proxy-attestation';
@@ -150,6 +151,7 @@ import {
   type KiloTokenPolicyClaims,
 } from '@kilocode/worker-utils/kilo-token-policy';
 import { waitUntil } from '@vercel/functions';
+import { NO_STORE_HEADERS, bearerChallengeHeader } from '@kilocode/sts-contracts/service-names';
 import {
   KILO_API_RESOURCE_METADATA_PATH,
   type KiloApiUtsPolicy,
@@ -436,7 +438,7 @@ async function resolveUtsBrowserSession(
     return null;
   }
   const utsRefusal = (auth: BrowserAuthFailure): BrowserAuthFailure => {
-    auth.authFailedResponse.headers.set('cache-control', 'no-store');
+    auth.authFailedResponse.headers.set('cache-control', NO_STORE_HEADERS['cache-control']);
     return { ...auth, utsBrowserRefusal: true };
   };
   const ended = (retirement: 'none' | 'pending') =>
@@ -488,6 +490,7 @@ async function resolveUtsBrowserSession(
     if (sso.decision === 'refuse') {
       const auth = authError(403, `Access denied (${sso.reason})`, '?', {
         authorizationRefused: true,
+        refusedAccount: { id: user.id, email: user.google_user_email ?? null },
       });
       return browserAdmissionFailure(
         utsRefusal(
@@ -1009,6 +1012,12 @@ export type GetAuthResponse =
        * option, not this value.
        */
       refusalReason?: AccountBlockedRefusalReason;
+      /**
+       * The authenticated account that authorization refused (for example R0 domain blacklist, R1
+       * blocked account, or legacy SSO policy refusal). Never grants access (`user` stays `null`);
+       * lets auth routes attribute refusal audit entries to the known subject.
+       */
+      refusedAccount?: { id: string; email: string | null };
       rejectionReason?: 'empty_organization_context';
       /** Set when the admin network allowlist refused an admin. */
       adminNetworkDenial?: AdminNetworkDenialReason;
@@ -1079,6 +1088,7 @@ export type GetAuthResponse =
       credentialsRejected?: undefined;
       authorizationRefused?: undefined;
       refusalReason?: undefined;
+      refusedAccount?: undefined;
       rejectionReason?: undefined;
       adminNetworkDenial?: undefined;
       stepUp?: undefined;
@@ -1765,8 +1775,9 @@ export async function getUserFromBearerForCredentialExchange(
       isNewUser: false,
     });
     if (!result.user) return result;
+    const refusedAccount = { id: user.id, email: user.google_user_email ?? null };
     if (!isKiloCredentialExchangeEligible(auth, policy)) {
-      return authError(401, 'Unauthorized', auth.userId);
+      return authError(401, 'Unauthorized', auth.userId, { refusedAccount });
     }
     // A credential exchange mints a fresh credential, so its device-session
     // check reads the primary like `getUserFromAccountBearer`: a session
@@ -1781,6 +1792,7 @@ export async function getUserFromBearerForCredentialExchange(
       if (!session.accepted) {
         return authError(401, DEVICE_SESSION_INACTIVE_MESSAGE, auth.userId, {
           credentialsRejected: session.credentialsRejected,
+          refusedAccount,
         });
       }
       return { ...result, deviceSessionId };
@@ -1954,7 +1966,7 @@ function bearerGateRefusal(
     user: null,
     authFailedResponse: NextResponse.json(
       { ...failureResult(body.error), ...(body.scope !== undefined && { scope: body.scope }) },
-      { status, headers: { ...headers, 'cache-control': 'no-store' } }
+      { status, headers: { ...headers, ...NO_STORE_HEADERS } }
     ),
     credentialsRejected: true,
     authorizationRefused: false,
@@ -1962,18 +1974,24 @@ function bearerGateRefusal(
   };
 }
 
-function resourceMetadataParameter(resource: string): string {
-  return `resource_metadata="${resource}${KILO_API_RESOURCE_METADATA_PATH}"`;
+function resourceMetadataUrl(resource: string | null): string | null {
+  return resource === null ? null : `${resource}${KILO_API_RESOURCE_METADATA_PATH}`;
 }
 
 /**
  * A Bearer challenge (RFC 6750, RFC 9728). It names the resource metadata only when this instance
  * serves it, that is while it accepts UTS tokens and its verifier is configured.
  */
-function bearerChallenge(params: string, resource: string | null): string {
-  return resource === null
-    ? `Bearer ${params}`
-    : `Bearer ${params}, ${resourceMetadataParameter(resource)}`;
+function bearerChallenge(
+  error: 'invalid_token' | 'insufficient_scope',
+  resource: string | null,
+  scope?: string
+): string {
+  return bearerChallengeHeader({
+    error,
+    ...(scope === undefined ? {} : { scope }),
+    resourceMetadataUrl: resourceMetadataUrl(resource),
+  });
 }
 
 /** 403 `insufficient_scope`, naming the required scope when there is one. */
@@ -1982,12 +2000,17 @@ function utsInsufficientScope(
   resource: string,
   requiredScope: string | null
 ): GetAuthResponse {
-  const scope = requiredScope === null ? '' : `, scope="${requiredScope}"`;
   return bearerGateRefusal(
     403,
     reason,
     { error: 'insufficient_scope', ...(requiredScope !== null && { scope: requiredScope }) },
-    { 'www-authenticate': bearerChallenge(`error="insufficient_scope"${scope}`, resource) }
+    {
+      'www-authenticate': bearerChallenge(
+        'insufficient_scope',
+        resource,
+        requiredScope ?? undefined
+      ),
+    }
   );
 }
 
@@ -2063,7 +2086,7 @@ async function resolveKiloApiBearer(
       401,
       'caller_kind',
       { error: 'invalid_token' },
-      { 'www-authenticate': bearerChallenge('error="invalid_token"', verifierState.resource) }
+      { 'www-authenticate': bearerChallenge('invalid_token', verifierState.resource) }
     );
   }
   if (uts.refuseVerified === true) {
@@ -2077,7 +2100,7 @@ async function resolveKiloApiBearer(
       401,
       'expired',
       { error: 'invalid_token' },
-      { 'www-authenticate': bearerChallenge('error="invalid_token"', verifierState.resource) }
+      { 'www-authenticate': bearerChallenge('invalid_token', verifierState.resource) }
     );
   }
   const mcpCall = uts.scope === KILO_API_MCP_CALL_SCOPE;
@@ -2217,11 +2240,11 @@ async function resolveKiloApiBearer(
     // route sends it unchanged rather than as a missing session. Its body keeps the account
     // refusal's own message; the code a tRPC client reads is the standard one for its status.
     const status = result.authFailedResponse.status;
-    result.authFailedResponse.headers.set('cache-control', 'no-store');
+    result.authFailedResponse.headers.set('cache-control', NO_STORE_HEADERS['cache-control']);
     if (status === 401) {
       result.authFailedResponse.headers.set(
         'www-authenticate',
-        bearerChallenge('error="invalid_token"', verifierState.resource)
+        bearerChallenge('invalid_token', verifierState.resource)
       );
     }
     const error =
@@ -2288,9 +2311,9 @@ async function withUtsDiscoveryChallenge(
   if (state.status !== 'ready') return unauthorized;
   unauthorized.authFailedResponse.headers.set(
     'www-authenticate',
-    `Bearer ${resourceMetadataParameter(state.resource)}`
+    bearerChallengeHeader({ resourceMetadataUrl: resourceMetadataUrl(state.resource) })
   );
-  unauthorized.authFailedResponse.headers.set('cache-control', 'no-store');
+  unauthorized.authFailedResponse.headers.set('cache-control', NO_STORE_HEADERS['cache-control']);
   return { ...unauthorized, utsDiscoveryChallenge: true };
 }
 
@@ -2386,7 +2409,7 @@ async function resolveUserFromAuth(
       attestationAudience.success &&
       typeof decodedPayload?.kiloUserId === 'string'
         ? await verifyRuntimeProxyAttestation({
-            value: headersList.get('X-Kilo-Runtime-Proxy-Attestation'),
+            value: headersList.get(RUNTIME_PROXY_ATTESTATION_HEADER),
             secret: signingSecret,
             audience: attestationAudience.data,
             userId: decodedPayload.kiloUserId,
@@ -2804,6 +2827,7 @@ function authError(
     credentialsRejected?: boolean;
     authorizationRefused?: boolean;
     refusalReason?: AccountBlockedRefusalReason;
+    refusedAccount?: { id: string; email: string | null };
     rejectionReason?: 'empty_organization_context';
     internalApiUse?: boolean;
     tokenSource?: string;
@@ -2829,6 +2853,7 @@ function authError(
     credentialsRejected: options?.credentialsRejected ?? false,
     authorizationRefused: options?.authorizationRefused ?? false,
     refusalReason: options?.refusalReason,
+    ...(options?.refusedAccount && { refusedAccount: options.refusedAccount }),
     internalApiUse: options?.internalApiUse,
     tokenSource: options?.tokenSource,
     cloudAgentAuthority: options?.cloudAgentAuthority,
@@ -2935,6 +2960,7 @@ async function validateUserAuthorization({
       cloudAgentAuthority,
     });
   }
+  const refusedAccount = { id: user.id, email: user.google_user_email ?? null };
 
   // The self-cleanup admission covers only the account refusals below, so every
   // other gate — including `adminOnly` — still runs for a cleanup request.
@@ -2948,6 +2974,7 @@ async function validateUserAuthorization({
       return authError(403, 'Access denied (R0)', loggedUserId, {
         authorizationRefused: true,
         refusalReason: 'email_domain_blocked',
+        refusedAccount,
         internalApiUse,
         tokenSource,
         cloudAgentAuthority,
@@ -2958,6 +2985,7 @@ async function validateUserAuthorization({
       return authError(403, 'Access denied (R1)', loggedUserId, {
         authorizationRefused: true,
         refusalReason: 'account_blocked',
+        refusedAccount,
         internalApiUse,
         tokenSource,
         cloudAgentAuthority,
@@ -2980,6 +3008,7 @@ async function validateUserAuthorization({
       } catch {
         return authError(503, 'Access denied (sso_policy_unavailable)', loggedUserId, {
           authorizationRefused: true,
+          refusedAccount,
           sessionCheckUnavailable: { retryAfterSeconds: null },
           internalApiUse,
           tokenSource,
@@ -2993,6 +3022,7 @@ async function validateUserAuthorization({
       ) {
         return authError(403, 'Access denied (sso_required)', loggedUserId, {
           authorizationRefused: true,
+          refusedAccount,
           internalApiUse,
           tokenSource,
           cloudAgentAuthority,
@@ -3004,6 +3034,7 @@ async function validateUserAuthorization({
   if (opts.adminOnly && !user.is_admin) {
     return authError(403, 'Access denied (nonadmin)', loggedUserId, {
       authorizationRefused: true,
+      refusedAccount,
       internalApiUse,
       tokenSource,
       cloudAgentAuthority,
@@ -3026,6 +3057,7 @@ async function validateUserAuthorization({
     if (!session.accepted) {
       return authError(401, DEVICE_SESSION_INACTIVE_MESSAGE, loggedUserId, {
         credentialsRejected: session.credentialsRejected,
+        refusedAccount,
         internalApiUse,
         tokenSource,
         cloudAgentAuthority,
@@ -3037,6 +3069,7 @@ async function validateUserAuthorization({
     if (!user.is_bot) {
       return authError(403, 'Access denied (service_account_suspended)', loggedUserId, {
         authorizationRefused: true,
+        refusedAccount,
         internalApiUse,
         tokenSource,
         cloudAgentAuthority,
@@ -3046,6 +3079,7 @@ async function validateUserAuthorization({
     if (targetOrganizationId === undefined) {
       return authError(403, 'Access denied (service_account_org_required)', loggedUserId, {
         authorizationRefused: true,
+        refusedAccount,
         internalApiUse,
         tokenSource,
         cloudAgentAuthority,
@@ -3054,6 +3088,7 @@ async function validateUserAuthorization({
     const uuidResult = uuid.safeParse(targetOrganizationId);
     if (!uuidResult.success) {
       return authError(400, 'Invalid organization ID format', loggedUserId, {
+        refusedAccount,
         internalApiUse,
         tokenSource,
         cloudAgentAuthority,
@@ -3067,6 +3102,7 @@ async function validateUserAuthorization({
     if (saAccess.membershipId === null) {
       return authError(403, 'Access denied (not a member of the organization)', loggedUserId, {
         authorizationRefused: true,
+        refusedAccount,
         internalApiUse,
         tokenSource,
         cloudAgentAuthority,
@@ -3075,6 +3111,7 @@ async function validateUserAuthorization({
     if (saAccess.status !== 'active') {
       return authError(403, 'Access denied (service_account_suspended)', loggedUserId, {
         authorizationRefused: true,
+        refusedAccount,
         internalApiUse,
         tokenSource,
         cloudAgentAuthority,
@@ -3084,6 +3121,7 @@ async function validateUserAuthorization({
     const uuidResult = uuid.safeParse(organizationId);
     if (!uuidResult.success) {
       return authError(400, 'Invalid organization ID format', loggedUserId, {
+        refusedAccount,
         internalApiUse,
         tokenSource,
         cloudAgentAuthority,
@@ -3102,6 +3140,7 @@ async function validateUserAuthorization({
     if (!hasAccess) {
       return authError(403, 'Access denied (not a member of the organization)', loggedUserId, {
         authorizationRefused: true,
+        refusedAccount,
         internalApiUse,
         tokenSource,
         cloudAgentAuthority,

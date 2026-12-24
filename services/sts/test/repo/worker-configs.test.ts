@@ -207,6 +207,7 @@ describe('repository Worker configs', () => {
       'services/sts/wrangler.jsonc',
       'services/session-sync/wrangler.jsonc',
       'services/o11y/wrangler.jsonc',
+      'services/cloud-agent-next/wrangler.jsonc',
     ];
     for (const path of paths) {
       const { config } = readWorkerConfig(repoRoot, path);

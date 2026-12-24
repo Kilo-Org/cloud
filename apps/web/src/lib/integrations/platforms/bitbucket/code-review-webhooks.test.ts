@@ -181,4 +181,13 @@ describe('stateless Bitbucket Code Reviewer workspace webhook caller', () => {
       callbackUrl,
     });
   });
+
+  it.each([
+    ['uppercase', workspace.integrationId.toUpperCase()],
+    ['braced', `{${workspace.integrationId}}`],
+  ])('rejects a %s non-canonical integration id in callback URLs', (_, integrationId) => {
+    expect(() => buildBitbucketCodeReviewWebhookUrl(integrationId)).toThrow(
+      BitbucketCodeReviewWebhookConfigurationError
+    );
+  });
 });

@@ -1,6 +1,7 @@
 /* eslint-disable max-classes-per-file, max-lines */
 import { describe, expect, it, vi } from 'vitest';
 import type { RemoteMcpServer } from '../../src/shared/remote-mcp';
+import { MAX_CACHED_TOOLS_PER_SERVER } from '../../src/shared/remote-mcp-storage';
 import {
   assertAllowedRemoteMcpRequestUrl,
   isNonPublicHostname,
@@ -268,6 +269,26 @@ describe('remote MCP server connection', () => {
     ]);
     expect(result.lastConnectedAt).toBeDefined();
     expect(new Date(result.lastConnectedAt!).getTime()).toBeGreaterThanOrEqual(before);
+  });
+
+  it('reads no more than the per-server cap from one oversized tools page', async () => {
+    const tools: unknown[] = Array.from(
+      { length: MAX_CACHED_TOOLS_PER_SERVER + 1 },
+      (_unused, index) => ({ inputSchema: { type: 'object' }, name: `tool-${String(index)}` })
+    );
+    Object.defineProperty(tools, MAX_CACHED_TOOLS_PER_SERVER, {
+      get: () => {
+        throw new Error('A tool past the cap was read.');
+      },
+    });
+    mocks.connect.mockResolvedValueOnce();
+    mocks.listTools.mockResolvedValueOnce({ tools });
+    mocks.close.mockResolvedValueOnce();
+
+    const result = await connectRemoteMcpServer({ fetch: noopFetch, server: baseServer() });
+
+    expect(result.status).toBe('connected');
+    expect(result.cachedTools).toHaveLength(MAX_CACHED_TOOLS_PER_SERVER);
   });
 
   it('truncates oversized cached tool descriptions on connect', async () => {

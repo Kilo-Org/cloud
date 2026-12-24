@@ -32,7 +32,7 @@ jobs:
   apply:
     name: OpenTofu ${{ github.event_name == 'workflow_dispatch' && inputs.mode || 'apply' }}
     if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 15
     environment: production
     permissions:
@@ -51,11 +51,20 @@ jobs:
         with:
           node-version-file: '.nvmrc'
 
-      - name: Setup OpenTofu
-        uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
-        with:
-          tofu_version: '1.9.1'
-          tofu_wrapper: false
+      - name: Install OpenTofu 1.9.1 (SHA256 verified)
+        run: |
+          set -euo pipefail
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          case "$(uname -m)" in
+            x86_64) ARCH=amd64; SHA=ebb3eb2d12833422543c3f04a7ec21d9fd260e893ad221c63dbcf0a319ff563a ;;
+            aarch64|arm64) ARCH=arm64; SHA=a0a64db5f1e38f4374f2dd11fb82b6038ece465ee3b60d3938ef44ff14cc92e1 ;;
+            *) echo "Unsupported arch: $(uname -m)" >&2; exit 1 ;;
+          esac
+          curl -fsSL -o /tmp/tofu.tar.gz "https://github.com/opentofu/opentofu/releases/download/v1.9.1/tofu_1.9.1_linux_${ARCH}.tar.gz"
+          echo "${SHA}  /tmp/tofu.tar.gz" | sha256sum -c -
+          tar -xz -C /usr/local/bin -f /tmp/tofu.tar.gz tofu
+          rm -f /tmp/tofu.tar.gz
+          tofu version
 
       - name: Authenticate to Google Cloud (GCS state)
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
@@ -63,14 +72,22 @@ jobs:
           workload_identity_provider: projects/1000529458754/locations/global/workloadIdentityPools/opentofu-cloud-iac/providers/github-actions
           service_account: opentofu-cloud-iac@kilocode.iam.gserviceaccount.com
 
+      - name: Mint read-only Cloudflare token from STS
+        id: sts
+        if: inputs.root == 'infra'
+        env:
+          STS_ENVIRONMENT: production
+        run: bash scripts/ci/sts-deploy-token.sh mint
+
       - name: Init and plan
         working-directory: ${{ inputs.root }}
         env:
           TF_ROOT: ${{ inputs.root }}
+          CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
         run: |
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
           if [ "$TF_ROOT" = "infra" ]; then
-            : "${CLOUDFLARE_API_TOKEN:?CLOUDFLARE_API_TOKEN must be minted via STS ci-infra-apply before running infra-apply}"
+            : "${CLOUDFLARE_API_TOKEN:?CLOUDFLARE_API_TOKEN must be minted via STS ci-infra-cloud-apply before running infra-apply}"
           fi
           tofu init -input=false -lockfile=readonly
           tofu plan -input=false -out=tfplan
@@ -88,9 +105,17 @@ jobs:
         working-directory: ${{ inputs.root }}
         env:
           TF_ROOT: ${{ inputs.root }}
+          CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
         run: |
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
           if [ "$TF_ROOT" = "infra" ]; then
-            : "${CLOUDFLARE_API_TOKEN:?CLOUDFLARE_API_TOKEN must be minted via STS ci-infra-apply before running infra-apply}"
+            : "${CLOUDFLARE_API_TOKEN:?CLOUDFLARE_API_TOKEN must be minted via STS ci-infra-cloud-apply before running infra-apply}"
           fi
           tofu apply -input=false -auto-approve tfplan
+
+      - name: Revoke STS token
+        if: always() && steps.sts.outputs.token_id != ''
+        env:
+          STS_ENVIRONMENT: production
+          TOKEN_ID: ${{ steps.sts.outputs.token_id }}
+        run: bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"

@@ -118,6 +118,7 @@ describe('PrMergeSheet submission', () => {
       method: 'SQUASH',
       commitTitle: 'Auto title',
       commitMessage: 'Auto message',
+      expectedHeadOid: 'a'.repeat(40),
     });
     expect(storedDraft()).toBeNull();
     expect(baseProps.onRefetch).toHaveBeenCalledOnce();

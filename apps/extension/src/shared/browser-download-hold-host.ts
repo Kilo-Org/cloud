@@ -153,10 +153,29 @@ export const startDownloadHold = (globals: DownloadHoldGlobals): DownloadHold | 
     );
   };
 
-  const write = async (): Promise<void> => {
-    // A write before the record is read would replace it with this worker's partial view of it.
-    await hydration;
-    await writeState(storageOf(), state);
+  /** Writes wait behind each other so a slower earlier write cannot replace a later mutation. */
+  let writes: Promise<void> = Promise.resolve();
+
+  const write = (): Promise<void> => {
+    const previous = writes;
+    const done = Promise.withResolvers<void>();
+
+    writes = done.promise;
+
+    void (async (): Promise<void> => {
+      try {
+        // A write before the record is read would replace it with this worker's partial view of it.
+        await previous;
+        await hydration;
+        await writeState(storageOf(), state);
+      } catch {
+        // A record that cannot be written leaves the live hold: the next write saves the whole state again.
+      } finally {
+        done.resolve();
+      }
+    })();
+
+    return done.promise;
   };
 
   /**
@@ -322,6 +341,22 @@ export const startDownloadHold = (globals: DownloadHoldGlobals): DownloadHold | 
         tabId: report.tabId,
         url: report.url,
       }));
+    },
+    flush: async () => {
+      await hydration;
+
+      let target = writes;
+
+      for (;;) {
+        // eslint-disable-next-line no-await-in-loop -- every write queued while one settles is waited for too
+        await target;
+
+        if (target === writes) {
+          break;
+        }
+
+        target = writes;
+      }
     },
     handle: decide,
     navigate: navigation => {

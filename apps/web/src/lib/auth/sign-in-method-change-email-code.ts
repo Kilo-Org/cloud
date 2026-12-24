@@ -3,6 +3,10 @@ import type { AuthProviderId } from '@kilocode/db/schema-types';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import {
+  EMAIL_CODE_POLICY_DEFAULTS,
+  MAGIC_LINK_TOKEN_PURPOSE,
+} from '@kilocode/web-shared/lib/auth/email-code-policy';
+import {
   SIGN_IN_METHOD_CHANGE_CODE_LENGTH,
   SIGN_IN_METHOD_CHANGE_CODE_LOCKOUT_MINUTES,
 } from '@/lib/auth/sign-in-method-change-codes';
@@ -14,8 +18,8 @@ import { createPurposeEmailCodeStore } from '@/lib/auth/purpose-email-code';
  * sent to the account's primary email address. Wrong codes count per account
  * across codes.
  */
-const CODE_PURPOSE = 'sign_in_method_change';
-export const SIGN_IN_METHOD_CHANGE_CODE_EXPIRY_MINUTES = 10;
+const CODE_PURPOSE = MAGIC_LINK_TOKEN_PURPOSE.signInMethodChange;
+export const SIGN_IN_METHOD_CHANGE_CODE_EXPIRY_MINUTES = EMAIL_CODE_POLICY_DEFAULTS.expiryMinutes;
 
 /** What one code authorizes. A code for another binding does not match. */
 export type SignInMethodChangeCodeBinding = {
@@ -30,12 +34,12 @@ const store = createPurposeEmailCodeStore<SignInMethodChangeCodeBinding>({
   purpose: CODE_PURPOSE,
   codeLength: SIGN_IN_METHOD_CHANGE_CODE_LENGTH,
   expiryMinutes: SIGN_IN_METHOD_CHANGE_CODE_EXPIRY_MINUTES,
-  maxFailedAttempts: 5,
+  maxFailedAttempts: EMAIL_CODE_POLICY_DEFAULTS.maxFailedAttempts,
   lockoutMinutes: SIGN_IN_METHOD_CHANGE_CODE_LOCKOUT_MINUTES,
-  resendCooldownSeconds: 60,
+  resendCooldownSeconds: EMAIL_CODE_POLICY_DEFAULTS.resendCooldownSeconds,
   // The same hourly mailbox cap the passkey-enrollment codes carry: a held
   // session must not sustain sign-in change mail to the account owner.
-  maxSendsPerHour: 5,
+  maxSendsPerHour: EMAIL_CODE_POLICY_DEFAULTS.maxSendsPerHour,
   accountEmail: binding => normalizeEmail(binding.email),
   lockAccount: binding => normalizeEmail(binding.email),
   // The hash binds the user, the change, the provider and the browser session.

@@ -1472,7 +1472,7 @@ describe('custom router tables and statuses (real SQLite)', () => {
       entries: [{ variants: [{ status: 'ready' }] }],
     });
     expect(results[1]).toEqual(
-      expect.objectContaining({ ok: false, error: expect.stringContaining('client_profiles') })
+      expect.objectContaining({ ok: false, error: 'Database query failed' })
     );
   });
 

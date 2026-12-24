@@ -163,7 +163,7 @@ describe('POST /api/auth/account-verification', () => {
     });
   });
 
-  it('attributes an openclaw signup on first validation', async () => {
+  it('grants no bonus for an openclaw callback and keeps its redirect', async () => {
     mockGetStytchStatus.mockResolvedValue({ status: true, isFirstValidation: true });
 
     const response = await POST(
@@ -177,9 +177,7 @@ describe('POST /api/auth/account-verification', () => {
       status: true,
       redirectUrl: '/openclaw-advisor?code=ABCD-1234',
     });
-    expect(mockHandleSignupPromotion).toHaveBeenCalledWith(USER, true, {
-      kind: 'openclaw-security-advisor',
-    });
+    expect(mockHandleSignupPromotion).toHaveBeenCalledWith(USER, true, null);
   });
 
   it('attributes a credit campaign and strips /c/ callbacks from the redirect', async () => {

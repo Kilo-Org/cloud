@@ -60,6 +60,7 @@ import { clearHideThinkingPreference } from '@/lib/hooks/use-hide-thinking-prefe
 import {
   clearSessionScopedState,
   clearSystemSearchIndexOnSignedOutLaunch,
+  waitForSessionScopedStateClears,
 } from '@/lib/auth/session-scoped-state';
 import { takeAccountIndependentLaunchUrl } from '@/lib/native-launcher-surfaces';
 import { resetPurchaseErrorToastDedup } from '@/lib/credits/use-store-credit-purchase';
@@ -277,6 +278,12 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           await clearOrganizationSelection();
           await deleteAccountMetadata(CHAT_BACKENDS_KEY);
           await Promise.allSettled([releaseChatsForAccountSwitch(), clearSshSessions()]);
+          // Clear the previous account's session-scoped state and wait for its
+          // durable deletes to settle before the new grant is written, so a
+          // process killed around the account switch cannot restore the new
+          // session over the previous account's stored state.
+          clearSessionScopedState();
+          await waitForSessionScopedStateClears();
         });
         // Close admission before publishing the pending generation.
         setSignOutActive(true);
@@ -314,7 +321,6 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         if (parkedLaunchHref !== null && getPendingDeepLinkSnapshot() === null) {
           setPendingDeepLink(parkedLaunchHref, 'universal-link');
         }
-        clearSessionScopedState();
       } catch (error) {
         // A grant that could not be published must not keep minting: revoke it and
         // delete its signing key, so the next attempt starts from nothing.
@@ -361,107 +367,114 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
     [publishSignIn]
   );
 
-  const signOut = useCallback(async (ended = false, cause: AuthSignOutCause = 'user') => {
-    await chainSave('auth-transition', async () => {
-      if (isSignedOutReference.current) {
-        return;
-      }
-      isSignedOutReference.current = true;
-      setRestoreFailed(false);
-      setIsLoading(false);
-      setSignOutActive(true);
-      try {
-        const { retireMobileGrant } = await import('@/lib/auth/uts-session');
-        await retireMobileGrant();
-      } catch {
-        isSignedOutReference.current = false;
-        setSignOutActive(false);
-        setRestoreFailed(true);
-        return;
-      }
-      beginAuthenticatedOwner();
-      // Blank the glanceable surface synchronously, before the first await, so
-      // widgets/activities and live SSH sessions never outlive grant retirement.
-      writeSignedOutSnapshotAndEnd();
-      clearAccountBoundPendingDeepLink();
-      let sshTeardown: Promise<void> = Promise.resolve();
-      try {
-        setActiveSshAccountUserId(null);
-        sshTeardown = clearSshSessions();
-        reportAuthBranch({ cause });
-        captureEvent(LOGOUT_EVENT);
-        await flushLastPostHogEvent();
-        clearTelemetryDecision();
-        clearPendingConsentOutcome();
-        clearSentryUser();
-        resetAppsFlyerState();
-        try {
-          await discardPostHog();
-        } catch {
-          // Optional analytics teardown is best effort.
+  const signOut = useCallback(
+    async (ended = false, cause: AuthSignOutCause = 'user', refusedEpoch?: number) => {
+      await chainSave('auth-transition', async () => {
+        if (refusedEpoch !== undefined && !isCurrentAuthEpoch(refusedEpoch)) {
+          return;
         }
-        try {
-          purgePostHogPersistence();
-        } catch {
-          // Optional telemetry storage purge is best effort.
+        if (isSignedOutReference.current) {
+          return;
         }
-      } finally {
-        bumpAuthEpoch();
+        isSignedOutReference.current = true;
+        setRestoreFailed(false);
+        setIsLoading(false);
+        setSignOutActive(true);
+        try {
+          const { retireMobileGrant } = await import('@/lib/auth/uts-session');
+          await retireMobileGrant();
+        } catch {
+          isSignedOutReference.current = false;
+          setSignOutActive(false);
+          setRestoreFailed(true);
+          return;
+        }
         beginAuthenticatedOwner();
-        setAuthEpoch(currentAuthEpoch());
-        setCurrentDeepLinkUserId(null);
+        // Blank the glanceable surface synchronously, before the first await, so
+        // widgets/activities and live SSH sessions never outlive grant retirement.
+        writeSignedOutSnapshotAndEnd();
+        clearAccountBoundPendingDeepLink();
+        let sshTeardown: Promise<void> = Promise.resolve();
         try {
-          await Promise.allSettled([
-            // The next sign-in can belong to a different account.
-            cause === 'user' && Platform.OS === 'ios'
-              ? deleteStoredValueWithRetry(ATTEST_KEY_ID_KEY)
-              : undefined,
-            deleteAccountMetadata(ACTIVE_USER_ID_KEY),
-            deleteAccountMetadata(CHAT_BACKENDS_KEY),
-            clearOrganizationSelection(),
-            deleteAccountMetadata(SESSION_FILTERS_KEY),
-            deleteAccountMetadata(LIVE_SESSION_FILTERS_KEY),
-            deleteAccountMetadata(NOTIFICATION_PROMPT_SEEN_KEY),
-            deleteAccountMetadata(PENDING_DEEP_LINK_KEY),
-            deleteAccountMetadata(PICKER_LAUNCH_CONTEXT_KEY),
-            deleteAccountMetadata(PICKER_RESTORE_RECORD_KEY),
-            clearCacheScopeForSignOut(readCachedUserId(queryClient)),
-            clearChatsForSignOut(readCachedUserId(queryClient)),
-            sshTeardown,
-            clearRecentPrs(),
-            clearViewedFiles(),
-            clearSessionAttentionForSignOut(),
-            (async () => {
-              try {
-                await clearToolSummaryTranslationMemoryForSignOut();
-              } finally {
-                await clearToolSummaryTranslationsForSignOut();
-              }
-            })(),
-          ]);
-          clearAgentModelPreference();
-          clearRunOnDestinationPreference();
-          clearEnvironmentChoices();
-          clearReasoningPreference();
-          clearHideThinkingPreference();
-          clearKeepScreenOnPreference();
-          clearLiveActivityPreference();
-          clearTrackingPromptDismissed();
-          clearSessionScopedState();
-          forgetRemoteMcp();
-          clearRemoteMcpServers();
-          clearPrReviewFooterPreference();
-          clearCondenseToolCallsPreference();
-          clearCollapsedConnectCtasPreference();
+          setActiveSshAccountUserId(null);
+          sshTeardown = clearSshSessions();
+          reportAuthBranch({ cause });
+          captureEvent(LOGOUT_EVENT);
+          await flushLastPostHogEvent();
+          clearTelemetryDecision();
+          clearPendingConsentOutcome();
+          clearSentryUser();
+          resetAppsFlyerState();
+          try {
+            await discardPostHog();
+          } catch {
+            // Optional analytics teardown is best effort.
+          }
+          try {
+            purgePostHogPersistence();
+          } catch {
+            // Optional telemetry storage purge is best effort.
+          }
         } finally {
-          queryClient.clear();
-          setSessionEnded(ended);
-          setToken(undefined);
-          setUtsUserId(undefined);
+          bumpAuthEpoch();
+          beginAuthenticatedOwner();
+          setAuthEpoch(currentAuthEpoch());
+          setCurrentDeepLinkUserId(null);
+          try {
+            await Promise.allSettled([
+              // The next sign-in can belong to a different account.
+              cause === 'user' && Platform.OS === 'ios'
+                ? deleteStoredValueWithRetry(ATTEST_KEY_ID_KEY)
+                : undefined,
+              deleteAccountMetadata(ACTIVE_USER_ID_KEY),
+              deleteAccountMetadata(CHAT_BACKENDS_KEY),
+              clearOrganizationSelection(),
+              deleteAccountMetadata(SESSION_FILTERS_KEY),
+              deleteAccountMetadata(LIVE_SESSION_FILTERS_KEY),
+              deleteAccountMetadata(NOTIFICATION_PROMPT_SEEN_KEY),
+              deleteAccountMetadata(PENDING_DEEP_LINK_KEY),
+              deleteAccountMetadata(PICKER_LAUNCH_CONTEXT_KEY),
+              deleteAccountMetadata(PICKER_RESTORE_RECORD_KEY),
+              clearCacheScopeForSignOut(readCachedUserId(queryClient)),
+              clearChatsForSignOut(readCachedUserId(queryClient)),
+              sshTeardown,
+              clearRecentPrs(),
+              clearViewedFiles(),
+              clearSessionAttentionForSignOut(),
+              (async () => {
+                try {
+                  await clearToolSummaryTranslationMemoryForSignOut();
+                } finally {
+                  await clearToolSummaryTranslationsForSignOut();
+                }
+              })(),
+            ]);
+            clearAgentModelPreference();
+            clearRunOnDestinationPreference();
+            clearEnvironmentChoices();
+            clearReasoningPreference();
+            clearHideThinkingPreference();
+            clearKeepScreenOnPreference();
+            clearLiveActivityPreference();
+            clearTrackingPromptDismissed();
+            clearSessionScopedState();
+            await waitForSessionScopedStateClears();
+            forgetRemoteMcp();
+            clearRemoteMcpServers();
+            clearPrReviewFooterPreference();
+            clearCondenseToolCallsPreference();
+            clearCollapsedConnectCtasPreference();
+          } finally {
+            queryClient.clear();
+            setSessionEnded(ended);
+            setToken(undefined);
+            setUtsUserId(undefined);
+          }
         }
-      }
-    });
-  }, []);
+      });
+    },
+    []
+  );
 
   // A grant refusal (the refresh no longer mints a scope) ends the session once.
   useEffect(() => {
@@ -472,7 +485,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       if (!subscription.signal.aborted) {
         unregister = setMobileGrantRefusedHandler(async epoch => {
           if (isCurrentAuthEpoch(epoch)) {
-            await signOut(true, 'session_ended');
+            await signOut(true, 'session_ended', epoch);
           }
         });
       }

@@ -43,6 +43,8 @@ const mocks = vi.hoisted(() => {
     openLabel: string;
     openUrl: string;
     approveLabel: string | null;
+    approveSessionId: string | null;
+    approvePermissionId: string | null;
     newAgentLabel: string | null;
     newAgentUrl: string;
   };
@@ -746,6 +748,8 @@ describe('androidSink approve action', () => {
     androidSink.startOrUpdate(PERMISSION, CTX);
     await flushAsync();
     expect(mocks.getNotification()?.approveLabel).toBe(i18n.t('common.approve'));
+    expect(mocks.getNotification()?.approveSessionId).toBe('ses_approve');
+    expect(mocks.getNotification()?.approvePermissionId).toBe('perm_1');
     expect(mocks.native.start).toHaveBeenCalledWith(
       expect.objectContaining({
         title: '1 Needs input',
@@ -753,6 +757,8 @@ describe('androidSink approve action', () => {
         openLabel: i18n.t('glanceable.openSession'),
         openUrl: 'kiloapp:///cloud/sessions/ses_approve',
         approveLabel: i18n.t('common.approve'),
+        approveSessionId: 'ses_approve',
+        approvePermissionId: 'perm_1',
         compactText: '1',
       }),
       'needs-input',

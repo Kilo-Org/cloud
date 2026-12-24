@@ -6,6 +6,7 @@ import {
 import {
   KILO_PASS_TIER_CONFIG,
   KILO_PASS_YEARLY_MONTHLY_BONUS_PERCENT,
+  computeKiloPassMonthlyRampBonusPercent,
   isKiloPassSubscriptionEndedStatus,
   type KiloPassEndedSubscriptionStatus,
 } from '@kilocode/app-shared/commerce';
@@ -45,11 +46,7 @@ export function computeProjectedKiloPassMonthlyCadenceBonusPercent(params: {
   currentStreakMonths: number;
 }): number {
   const streakMonths = Math.max(1, params.currentStreakMonths);
-  const config = KILO_PASS_TIER_CONFIG[params.tier];
-  const nMinus1 = streakMonths - 1;
-  const uncapped = config.monthlyBaseBonusPercent + config.monthlyStepBonusPercent * nMinus1;
-
-  return Math.min(config.monthlyCapBonusPercent, uncapped);
+  return computeKiloPassMonthlyRampBonusPercent(params.tier, streakMonths);
 }
 
 export function computeProjectedKiloPassBonusMicrodollars(params: {

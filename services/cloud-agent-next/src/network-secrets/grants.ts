@@ -2,6 +2,7 @@ import { z } from 'zod';
 import {
   assertNetworkSecretDestinations,
   networkSecretsSchema,
+  networkSecretKeyNameSchema,
   networkSecretStoredPolicySchema,
   boundNetworkSecretEnvelopeSchema,
   awsNetworkSecretRefSchema,
@@ -17,11 +18,7 @@ import { CLOUD_AGENT_SESSION_SYNC_ORIGIN } from '@kilocode/worker-utils/cloud-ag
 import { NetworkSecretConfigurationError } from './errors.js';
 
 const grantFields = networkSecretStoredPolicySchema.extend({
-  key: z
-    .string()
-    .min(1)
-    .max(128)
-    .regex(/^[A-Za-z_][A-Za-z0-9_]*$/),
+  key: networkSecretKeyNameSchema,
   alias: z
     .string()
     .max(512)

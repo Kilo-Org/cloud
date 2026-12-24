@@ -227,6 +227,7 @@ export type PrepareRuntimePort = {
     key: string;
     directory: string;
     env: Record<string, string>;
+    secretEnvKeys?: readonly string[];
     workload?: ControlWorkload;
   }): Promise<Harness>;
   installCredentials(
@@ -246,6 +247,7 @@ export type PrepareRuntimePort = {
 };
 
 import { pinWorkspaceDirectory } from './sandbox-files.js';
+import { networkEnvironment } from './sandbox-exec.js';
 import { sandboxPreparationEnvironments } from './sandbox-prepare-environment.js';
 import {
   ensureWorkloadHome,
@@ -635,6 +637,20 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       : 'workspace_setup_unknown',
   });
   const { runNetworkGit, headCommit } = repository;
+  const wrapperNetwork = networkEnvironment(inheritedEnv).wrapper;
+
+  /**
+   * The wrapper's own clone, fetch and checkout keep the launch proxy even when
+   * it carries credentials. The runtime environment they start from does not have
+   * it, and `runWorkloadGit` replaces this environment for a workload-owned root.
+   */
+  function wrapperGitEnvironment(env: NodeJS.ProcessEnv): Record<string, string> {
+    const merged: Record<string, string> = { ...wrapperNetwork };
+    for (const [key, value] of Object.entries(env)) {
+      if (value !== undefined) merged[key] = value;
+    }
+    return merged;
+  }
 
   async function runWorkspaceNetworkGit(
     root: PrepareRoot,
@@ -654,7 +670,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       repo === undefined ||
       !(await workloadOwnsDirectory(root.directory, workload.uid))
     ) {
-      return legacyRun(args, options);
+      return legacyRun(args, { ...options, env: wrapperGitEnvironment(options.env ?? {}) });
     }
     const home = options.env?.HOME;
     if (home === undefined || path.resolve(home) === path.resolve(workload.home))
@@ -858,7 +874,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
 
   async function cloneWorkspace(
     root: PrepareRoot,
-    env: Record<string, string>,
+    runtimeEnv: Record<string, string>,
     redact: (text: string) => string,
     signal: AbortSignal,
     onCheckout: () => void,
@@ -866,7 +882,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     writeRootCredential = true
   ): Promise<void> {
     const { spec, directory } = root;
-    if (writeRootCredential) await writeRootGitCredential(env.HOME, spec.git);
+    if (writeRootCredential) await writeRootGitCredential(runtimeEnv.HOME, spec.git);
     const review = reviewPreparations.get(root);
     const cloned = await repository.cloneRepository({
       git: spec.git,
@@ -883,7 +899,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       },
       directory,
       cloneCwd,
-      env,
+      env: wrapperGitEnvironment(runtimeEnv),
       redact,
       signal,
       onProgress: detail =>
@@ -899,7 +915,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       review.cloneMs = Math.round(performance.now() - review.cloneStartedAt);
     await checkoutWorkspace(
       root,
-      env,
+      runtimeEnv,
       redact,
       signal,
       false,
@@ -924,7 +940,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     singleBranchClone = false
   ): Promise<void> {
     const { spec, directory } = root;
-    const gitEnv = withGitLfsDisabledEnv(env);
+    const gitEnv = withGitLfsDisabledEnv(wrapperGitEnvironment(env));
     emitProgress(
       spec.sessionId,
       'checkout',
@@ -2186,7 +2202,12 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
             withinStep('kilo_runtime', timers.kiloRuntimeStartMs, signal, async () => {
               const env = (await deps.runtimeEnvironment?.(spec, builtEnv)) ?? builtEnv;
               signal.throwIfAborted();
-              return deps.runtimes.ensure({ key, directory, env });
+              return deps.runtimes.ensure({
+                key,
+                directory,
+                env,
+                ...(spec.secretEnvKeys === undefined ? {} : { secretEnvKeys: spec.secretEnvKeys }),
+              });
             }),
           () => !signal.aborted
         );

@@ -85,6 +85,7 @@ export type {
   GcpFederatedBinding,
   GcpKmsDecrypterOptions,
   GcpKmsDekCacheOptions,
+  GcpKmsDekCache,
   EnvelopeClassification,
   DualEnvelopeDecryptOptions,
 } from './gcp-kms';
@@ -117,6 +118,13 @@ export {
 } from './gcp-kms-errors';
 
 export type { GcpKmsErrorKind, GcpKmsIntegrityReason } from './gcp-kms-errors';
+
+export {
+  GITHUB_USER_TOKEN_ENVELOPE_SCHEME,
+  buildGitHubUserTokenAad,
+} from './github-user-token-envelope';
+
+export type { GitHubUserTokenKind, GitHubUserTokenAppType } from './github-user-token-envelope';
 
 export {
   SshSigningError,

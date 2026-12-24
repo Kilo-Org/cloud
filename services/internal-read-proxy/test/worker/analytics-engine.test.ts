@@ -20,7 +20,7 @@ import { auditShardStub, readConfig, tokenLedgerStub, type Env } from '../../src
 import { BoundedUtf8Writer } from '../../src/analytics-engine/query';
 import { handleRequest } from '../../src/index';
 import { sha256Hex } from '../../src/token-ledger';
-import { fakeAuthDeps } from './fake-auth';
+import { fakeAuthDeps, withMintBindingFor } from './fake-auth';
 
 const mockContractState = vi.hoisted(() => ({ maxResultRows: 1_000 }));
 
@@ -90,7 +90,7 @@ async function post(
     { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', ...env, STS: secret },
 
     ctx,
-    { authDeps: () => fakeAuthDeps({}, subject), fetch: fetchImpl }
+    { authDeps: () => withMintBindingFor(fakeAuthDeps({}, subject), path, body), fetch: fetchImpl }
   );
   await waitOnExecutionContext(ctx);
   return response;
@@ -359,8 +359,28 @@ describe('Analytics Engine data plane', () => {
     expect(result.status).toBe(200);
     expect(result.body).toMatchObject({
       status: 'ok',
-      rows: [[1234, 7, true, '[secret]', '[secret]', '[secret]']],
+      rows: [[1234, 7, '[secret]', '[secret]', '[secret]', '[secret]']],
     });
+  });
+
+  it.each([
+    ['SELECT c FROM (SELECT blob1 AS password, blob1 AS x FROM o11y_api_metrics) AS s', 'c', false],
+    ['SELECT password AS c FROM o11y_api_metrics', 'c', true],
+    ['SELECT password c FROM o11y_api_metrics', 'c', true],
+    ['SELECT password AS "a""b" FROM o11y_api_metrics', 'a"b', true],
+    ['SELECT password AS `a``b` FROM o11y_api_metrics', 'a`b', true],
+    ['SELECT "a""b" AS c FROM (SELECT password AS "a""b" FROM o11y_api_metrics) AS s', 'c', true],
+    ['SELECT lower(`api_key`) AS c FROM o11y_api_metrics', 'c', true],
+    ['SELECT b AS c FROM (SELECT password AS b FROM o11y_api_metrics) AS s', 'c', true],
+    ['SELECT lower(b) FROM (SELECT password AS b FROM o11y_api_metrics) AS s', 'lower(b)', true],
+    ['SELECT count(session_id) AS c FROM o11y_api_metrics', 'c', false],
+    ['SELECT sum(tokens) AS c FROM o11y_api_metrics', 'c', false],
+  ])('redacts %s by the column its output derives from', async (sql, name, redacted) => {
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({ meta: [{ name, type: 'UInt64' }], data: [{ [name]: 42 }, { [name]: null }] })
+    );
+    const { body } = await query({ sql }, fetchImpl);
+    expect(body).toMatchObject({ status: 'ok', rows: [[redacted ? '[secret]' : 42], [null]] });
   });
 
   it('masks top-level columns the shared field-key test names, not only the anchored key regex', async () => {

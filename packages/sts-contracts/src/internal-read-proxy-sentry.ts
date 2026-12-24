@@ -174,6 +174,9 @@ function parseSentryQueryTerms(query: string): string[] | null {
 }
 
 export function isAllowedSentryQuery(query: string): boolean {
+  // Printable ASCII only: Sentry's Python parser also splits on U+001C-U+001F and U+0085, which
+  // JavaScript's `\s` does not match, so one term here could hide a second key there.
+  if (!/^[\x20-\x7e]*$/.test(query)) return false;
   // Reject backslashes outright so no escape-grammar differential with Sentry's parser can hide a key.
   if (query.includes('\\')) return false;
   const tokens = parseSentryQueryTerms(query);

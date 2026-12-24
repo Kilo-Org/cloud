@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { ProtectedVarConflictError, type ReconcilePlan } from '../diff';
-import { fetchWithRetry, RemoteApiError, type HttpRetryOptions } from './http';
+import { fetchWithRetry, readJsonBody, RemoteApiError, type HttpRetryOptions } from './http';
 
 const GITHUB_API_BASE = 'https://api.github.com';
 const GITHUB_API_VERSION = '2022-11-28';
@@ -98,7 +98,7 @@ export async function readGithubVariables(
         response.status === 429 || response.status >= 500
       );
     }
-    const body: unknown = await response.json();
+    const body = await readJsonBody(response);
     const parsed = GithubVariablesPageSchema.parse(body);
     for (const item of parsed.variables) {
       variables.set(item.name, item.value);

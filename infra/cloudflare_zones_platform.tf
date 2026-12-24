@@ -11,9 +11,7 @@ locals {
     kiloapps_io         = { id = "9f7103cbcadbe93a052c120f231e8507", name = "kiloapps.io" }
     kiloclaw_ai         = { id = "3edc43fcb932d0f7678af035a2dc1faf", name = "kiloclaw.ai" }
     kilosessions_ai     = { id = "947a49e543b03ac79e48ac4d37159165", name = "kilosessions.ai" }
-    kilo_sts_dev        = { id = "9015982a6cbafaed20fc9ed84b5fdaca", name = "kilo-sts.dev" }
     kilousercontent_com = { id = "c37507f74abf24160449831e998a03cc", name = "kilousercontent.com" }
-    pinchbench_com      = { id = "8db00ed640f6e40ff82a16a44fe664e6", name = "pinchbench.com" }
   }
 
   access_apps = {

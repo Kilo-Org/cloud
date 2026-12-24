@@ -66,6 +66,18 @@ import {
 import { verifyAppShellFlowToken } from '@/lib/integrations/oauth/app-shell-flow';
 import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
 
+/**
+ * The `setup_action` values this callback handles. `install` and `update` prove installation
+ * administration before any App-authenticated call; the others make no installation lookup.
+ */
+const HANDLED_SETUP_ACTIONS: ReadonlySet<string | null> = new Set([
+  'install',
+  'update',
+  'request',
+  'delete',
+  'suspend',
+]);
+
 const appendQueryParam = (path: string, queryParam: string): string =>
   `${path}${path.includes('?') ? '&' : '?'}${queryParam}`;
 
@@ -444,6 +456,22 @@ async function handleCoreInstallFlow(params: {
     if (user.id !== owner.id) {
       return NextResponse.redirect(new URL('/', APP_URL));
     }
+  }
+
+  // An absent or unknown action would reach the installation lookup without administrator proof.
+  if (!HANDLED_SETUP_ACTIONS.has(setupAction)) {
+    captureMessage('GitHub callback with an unsupported setup action', {
+      level: 'warning',
+      tags: { endpoint: 'github/callback', source: 'github_app_installation' },
+    });
+    return NextResponse.redirect(
+      new URL(
+        isAppInitiated
+          ? appFallbackPath('error=installation_failed')
+          : appendQueryParam(redirectPath, 'error=installation_failed'),
+        APP_URL
+      )
+    );
   }
 
   const credentials = await getGitHubAppCredentials(githubAppType);

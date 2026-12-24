@@ -421,6 +421,25 @@ describe('secret-crud production gates', () => {
     ).toBe(false);
   });
 
+  it.each([
+    ['${shared.TEST_KEY}', '/shared', true],
+    ['${shared/TEST_KEY}', '/shared', true],
+    ['${/shared/TEST_KEY}', '/shared', true],
+    ['${/shared.TEST_KEY}', '/shared', true],
+    ['${workloads.web.TEST_KEY}', '/workloads/web', true],
+    ['${workloads.other.TEST_KEY}', '/workloads/web', false],
+    ['${shared.TEST_KEY_2}', '/shared', false],
+  ])('reads the bare folder reference %s against %s', (value, folder, expected) => {
+    expect(
+      referencedByInfisicalValue(
+        [entry('/workloads/api', 'ALIAS', value)],
+        folder,
+        'TEST_KEY',
+        'production'
+      )
+    ).toBe(expected);
+  });
+
   it('counts the bare grammar in another environment only for an importing folder', () => {
     const target = {
       targetEnvironmentSlug: 'production',

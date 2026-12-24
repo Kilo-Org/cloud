@@ -11,6 +11,7 @@ import {
 } from '@kilocode/app-shared/code-review';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
+import { parseOrganizationScope } from '@/lib/cloud-agent-scope';
 import { parseParam } from '@/lib/route-params';
 
 export {
@@ -48,6 +49,24 @@ export type ReviewerScopePlatform =
   | { kind: 'org'; organizationId: string; platform: ReviewerPlatform };
 
 /**
+ * Runtime validation for the `[scope]` segment shared by every Code Reviewer
+ * route. A scope is the personal scope or an organization id. Every
+ * organization procedure validates its id as a UUID, and an unvalidated segment
+ * reaches router navigation unencoded, so anything else must be rejected at the
+ * route boundary.
+ */
+export function parseReviewerScope(rawScope: string | string[] | undefined): string | null {
+  const scope = parseParam(rawScope);
+  if (scope === null) {
+    return null;
+  }
+  if (isPersonal(scope)) {
+    return scope;
+  }
+  return parseOrganizationScope(scope) ?? null;
+}
+
+/**
  * Strictly parses a route's platform segment against the supported
  * scope+platform combinations. Replaces the old `asReviewerPlatform`
  * coercion, which silently fell back to `'github'` for any unrecognized
@@ -60,17 +79,21 @@ export function parseReviewerPlatform(
   scope: string,
   rawPlatform: string | string[] | undefined
 ): ReviewerScopePlatform | null {
+  const parsedScope = parseReviewerScope(scope);
+  if (parsedScope === null) {
+    return null;
+  }
   const platform = parseParam(rawPlatform, CODE_REVIEW_PLATFORMS);
   if (!platform) {
     return null;
   }
-  if (scope === PERSONAL_SCOPE) {
+  if (parsedScope === PERSONAL_SCOPE) {
     if (!isPersonalReviewPlatform(platform)) {
       return null;
     }
     return { kind: 'personal', platform };
   }
-  return { kind: 'org', organizationId: scope, platform };
+  return { kind: 'org', organizationId: parsedScope, platform };
 }
 
 /**

@@ -2553,6 +2553,8 @@ describe('remainingOnlyProviders', () => {
     ['an empty only list', [], ['amazon-bedrock'], null],
     ['an only list of ignored providers', ['amazon-bedrock'], ['amazon-bedrock'], []],
     ['a non-canonical ignored slug', ['Amazon-Bedrock/fp8'], ['amazon-bedrock'], []],
+    ['an OpenRouter alias and case spelling', ['together'], ['Togetherai'], []],
+    ['an endpoint-scoped ignore', ['openai'], ['openai/turbo'], ['openai']],
     ['another provider', ['amazon-bedrock', 'azure'], ['amazon-bedrock'], ['azure']],
     ['nothing ignored', ['amazon-bedrock'], [], ['amazon-bedrock']],
   ] as const)('with %s', (_name, only, ignored, expected) => {

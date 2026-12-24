@@ -40,6 +40,7 @@ describe('needsPrompt', () => {
     algorithm: 'ssh-ed25519',
     publicKeyBase64: 'AAAAC3NzaC1lZDI1NTE5AAAAIOffered',
     fingerprintSha256: 'SHA256:offered',
+    knownAlgorithm: null,
     knownFingerprintSha256: null,
   };
 

@@ -243,6 +243,36 @@ function previewRequest(body: string | null, extraHeaders: Record<string, string
   });
 }
 
+function stalledRequestBody() {
+  const cancel = vi.fn();
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  const body = new ReadableStream<Uint8Array>({
+    start(source) {
+      controller = source;
+    },
+    cancel,
+  });
+  return {
+    body,
+    cancel,
+    enqueue: (bytes: Uint8Array) => controller.enqueue(bytes),
+  };
+}
+
+function previewBodyRequest(body: ReadableStream<Uint8Array>): Request {
+  const headers = new Headers({
+    'x-kilo-preview-port': '3000',
+    'x-kilo-preview-allocation': 'alloc_test',
+    'content-type': 'text/plain',
+  });
+  return new Request('https://preview.test/api', {
+    method: 'POST',
+    body,
+    headers,
+    duplex: 'half',
+  } as RequestInit & { duplex: 'half' });
+}
+
 async function flushMicrotasks(): Promise<void> {
   for (let index = 0; index < 20; index += 1) await Promise.resolve();
 }
@@ -764,6 +794,166 @@ describe('PreviewTunnel open preparation', () => {
       ok: true,
       frame: { type: 'reset', stream, code: 'cancelled' },
     });
+  });
+
+  it('aborts a stalled upload body when the tunnel drops before the head', async () => {
+    const { instance, tunnel } = setup();
+    const { body, cancel } = stalledRequestBody();
+    const pending = instance.fetch(previewBodyRequest(body));
+    await flushMicrotasks();
+    const stream = openStreamId(tunnel);
+    await instance.webSocketMessage(
+      tunnel as unknown as WebSocket,
+      encodePreviewTunnelFrame({ type: 'credit', stream, bytes: 0 }).buffer as ArrayBuffer
+    );
+    await flushMicrotasks();
+    expect(body.locked).toBe(true);
+
+    await instance.webSocketClose(tunnel as unknown as WebSocket, 1006, 'Tunnel dropped');
+    const response = await pending;
+    await flushMicrotasks();
+
+    expect(response.status).toBe(503);
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(body.locked).toBe(false);
+  });
+
+  it('aborts a stalled upload body when the preview server resets the stream', async () => {
+    const { instance, tunnel } = setup();
+    const { body, cancel } = stalledRequestBody();
+    const pending = instance.fetch(previewBodyRequest(body));
+    await flushMicrotasks();
+    const stream = openStreamId(tunnel);
+    await instance.webSocketMessage(
+      tunnel as unknown as WebSocket,
+      encodePreviewTunnelFrame({ type: 'credit', stream, bytes: 0 }).buffer as ArrayBuffer
+    );
+    await flushMicrotasks();
+    expect(body.locked).toBe(true);
+
+    await instance.webSocketMessage(
+      tunnel as unknown as WebSocket,
+      encodePreviewTunnelFrame({ type: 'reset', stream, code: 'cancelled' }).buffer as ArrayBuffer
+    );
+    const response = await pending;
+    await flushMicrotasks();
+
+    expect(response.status).toBe(503);
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(body.locked).toBe(false);
+  });
+
+  it('aborts a stalled upload body when the head backstop times out', async () => {
+    vi.useFakeTimers();
+    const { instance, tunnel } = setup();
+    const limited = instance as unknown as { limits: { headBackstopMs: number } };
+    limited.limits = { ...limited.limits, headBackstopMs: 50 };
+    const { body, cancel } = stalledRequestBody();
+    const pending = instance.fetch(previewBodyRequest(body));
+    await flushMicrotasks();
+    const stream = openStreamId(tunnel);
+    await instance.webSocketMessage(
+      tunnel as unknown as WebSocket,
+      encodePreviewTunnelFrame({ type: 'credit', stream, bytes: 0 }).buffer as ArrayBuffer
+    );
+    await flushMicrotasks();
+
+    vi.advanceTimersByTime(50);
+    const response = await pending;
+    await flushMicrotasks();
+
+    expect(response.status).toBe(504);
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(body.locked).toBe(false);
+  });
+
+  it('aborts a stalled upload body on a tunnel drop after the response ended', async () => {
+    const { instance, tunnel } = setup();
+    const { body, cancel } = stalledRequestBody();
+    const pending = instance.fetch(previewBodyRequest(body));
+    await flushMicrotasks();
+    const stream = openStreamId(tunnel);
+    await instance.webSocketMessage(
+      tunnel as unknown as WebSocket,
+      encodePreviewTunnelFrame({ type: 'credit', stream, bytes: 0 }).buffer as ArrayBuffer
+    );
+    await flushMicrotasks();
+    await instance.webSocketMessage(
+      tunnel as unknown as WebSocket,
+      encodePreviewTunnelFrame({ type: 'head', stream, head: { status: 200, headers: [] } })
+        .buffer as ArrayBuffer
+    );
+    await instance.webSocketMessage(
+      tunnel as unknown as WebSocket,
+      encodePreviewTunnelFrame({ type: 'data', stream, bytes: new Uint8Array([97]) })
+        .buffer as ArrayBuffer
+    );
+    await instance.webSocketMessage(
+      tunnel as unknown as WebSocket,
+      encodePreviewTunnelFrame({ type: 'end', stream }).buffer as ArrayBuffer
+    );
+    const response = await pending;
+    expect(response.status).toBe(200);
+    expect(body.locked).toBe(true);
+
+    await instance.webSocketClose(tunnel as unknown as WebSocket, 1006, 'Tunnel dropped');
+    await flushMicrotasks();
+
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(body.locked).toBe(false);
+    expect(await response.text()).toBe('a');
+  });
+
+  it('keeps a stalled upload alive when a dead tunnel is retried with a new stream', async () => {
+    vi.useFakeTimers();
+    const { instance, tunnel } = setup();
+    const limited = instance as unknown as { limits: { ackTimeoutMs: number } };
+    limited.limits = { ...limited.limits, ackTimeoutMs: 50 };
+    const secondSocket = new FakeSocket([TUNNEL_TAG]);
+    secondSocket.serializeAttachment({ tunnelSeq: 8 });
+    const firstTunnel = new TunnelState(tunnel as unknown as WebSocket, 7);
+    const secondTunnel = new TunnelState(secondSocket as unknown as WebSocket, 8);
+    const tunnels = [firstTunnel, secondTunnel];
+    vi.spyOn(
+      instance as unknown as {
+        currentOrDemandedTunnel: () => Promise<{ ok: true; tunnel: TunnelState }>;
+      },
+      'currentOrDemandedTunnel'
+    ).mockImplementation(async () => {
+      const next = tunnels.shift();
+      if (next === undefined) throw new Error('unexpected tunnel demand');
+      return { ok: true, tunnel: next };
+    });
+    const { body, cancel, enqueue } = stalledRequestBody();
+    const pending = instance.fetch(previewBodyRequest(body));
+    await flushMicrotasks();
+
+    vi.advanceTimersByTime(50);
+    await flushMicrotasks();
+    expect(cancel).not.toHaveBeenCalled();
+    const secondOpen = decodeWorkerTunnelFrame(secondSocket.sent[0] as Uint8Array);
+    if (!secondOpen.ok || secondOpen.frame.type !== 'open') {
+      throw new Error('expected a retried open frame');
+    }
+    const secondStream = secondOpen.frame.stream;
+    (instance as unknown as { tunnel: TunnelState | null }).tunnel = secondTunnel;
+
+    enqueue(new Uint8Array([7]));
+    await flushMicrotasks();
+    expect(cancel).not.toHaveBeenCalled();
+    const retried = secondSocket.sent
+      .slice(1)
+      .map(frame => decodeWrapperTunnelFrame(frame as Uint8Array));
+    expect(retried).toContainEqual({
+      ok: true,
+      frame: { type: 'data', stream: secondStream, bytes: new Uint8Array([7]) },
+    });
+
+    await instance.webSocketClose(secondSocket as unknown as WebSocket, 1006, 'Tunnel dropped');
+    await flushMicrotasks();
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(body.locked).toBe(false);
+    expect((await pending).status).toBe(503);
   });
 
   it('reports request_too_large before an invalid open payload', async () => {

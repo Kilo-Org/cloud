@@ -3315,73 +3315,95 @@ export const AUTO_ANALYSIS_FAILURE_CODES = [
 
 export type AutoAnalysisFailureCode = (typeof AUTO_ANALYSIS_FAILURE_CODES)[number];
 
-export type SecurityFindingTriage = {
-  needsSandboxAnalysis: boolean;
-  needsSandboxReasoning: string;
-  suggestedAction: 'dismiss' | 'analyze_codebase' | 'manual_review';
-  confidence: 'high' | 'medium' | 'low';
-  triageAt: string;
-};
+export const TRIAGE_SUGGESTED_ACTIONS = ['dismiss', 'analyze_codebase', 'manual_review'] as const;
+export const TriageSuggestedActionSchema = z.enum(TRIAGE_SUGGESTED_ACTIONS);
+export type TriageSuggestedAction = z.infer<typeof TriageSuggestedActionSchema>;
+
+export const TRIAGE_CONFIDENCE_LEVELS = ['high', 'medium', 'low'] as const;
+export const TriageConfidenceSchema = z.enum(TRIAGE_CONFIDENCE_LEVELS);
+export type TriageConfidence = z.infer<typeof TriageConfidenceSchema>;
+
+export const SecurityFindingTriageSchema = z.object({
+  needsSandboxAnalysis: z.boolean(),
+  needsSandboxReasoning: z.string(),
+  suggestedAction: TriageSuggestedActionSchema,
+  confidence: TriageConfidenceSchema,
+  triageAt: z.string(),
+});
+
+export type SecurityFindingTriage = z.infer<typeof SecurityFindingTriageSchema>;
+
+export const SANDBOX_SUGGESTED_ACTIONS = [
+  'dismiss',
+  'open_pr',
+  'manual_review',
+  'monitor',
+] as const;
+export const SandboxSuggestedActionSchema = z.enum(SANDBOX_SUGGESTED_ACTIONS);
+export type SandboxSuggestedAction = z.infer<typeof SandboxSuggestedActionSchema>;
 
 export const SandboxSuggestedAction = {
-  DISMISS: 'dismiss',
-  OPEN_PR: 'open_pr',
-  MANUAL_REVIEW: 'manual_review',
-  MONITOR: 'monitor',
+  DISMISS: SANDBOX_SUGGESTED_ACTIONS[0],
+  OPEN_PR: SANDBOX_SUGGESTED_ACTIONS[1],
+  MANUAL_REVIEW: SANDBOX_SUGGESTED_ACTIONS[2],
+  MONITOR: SANDBOX_SUGGESTED_ACTIONS[3],
 } as const;
 
-export type SandboxSuggestedAction =
-  (typeof SandboxSuggestedAction)[keyof typeof SandboxSuggestedAction];
+export const SecurityFindingSandboxAnalysisSchema = z.object({
+  isExploitable: z.union([z.boolean(), z.literal('unknown')]),
+  extractionStatus: z.enum(['succeeded', 'failed']).optional(),
+  exploitabilityReasoning: z.string(),
+  usageLocations: z.array(z.string()),
+  suggestedFix: z.string(),
+  suggestedAction: SandboxSuggestedActionSchema,
+  summary: z.string(),
+  rawMarkdown: z.string(),
+  analysisAt: z.string(),
+  modelUsed: z.string().optional(),
+});
 
-export type SecurityFindingSandboxAnalysis = {
-  isExploitable: boolean | 'unknown';
-  extractionStatus?: 'succeeded' | 'failed';
-  exploitabilityReasoning: string;
-  usageLocations: string[];
-  suggestedFix: string;
-  suggestedAction: SandboxSuggestedAction;
-  summary: string;
-  rawMarkdown: string;
-  analysisAt: string;
-  modelUsed?: string;
-};
+export type SecurityFindingSandboxAnalysis = z.infer<typeof SecurityFindingSandboxAnalysisSchema>;
 
-export type SecurityFindingAnalysisInput = {
-  schemaVersion: 1;
-  source: string;
-  sourceId: string;
-  sourceUpdatedAt: string | null;
-  repoFullName: string;
-  status: string;
-  severity: string | null;
-  packageName: string;
-  packageEcosystem: string;
-  dependencyScope: string | null;
-  cveId: string | null;
-  ghsaId: string | null;
-  cweIds: string[];
-  cvssScore: string | null;
-  title: string;
-  description: string | null;
-  vulnerableVersionRange: string | null;
-  patchedVersion: string | null;
-  manifestPath: string | null;
-};
+export const SecurityFindingAnalysisInputSchema = z.object({
+  schemaVersion: z.literal(1),
+  source: z.string(),
+  sourceId: z.string(),
+  sourceUpdatedAt: z.string().nullable(),
+  repoFullName: z.string(),
+  status: z.string(),
+  severity: z.string().nullable(),
+  packageName: z.string(),
+  packageEcosystem: z.string(),
+  dependencyScope: z.string().nullable(),
+  cveId: z.string().nullable(),
+  ghsaId: z.string().nullable(),
+  cweIds: z.array(z.string()),
+  cvssScore: z.string().nullable(),
+  title: z.string(),
+  description: z.string().nullable(),
+  vulnerableVersionRange: z.string().nullable(),
+  patchedVersion: z.string().nullable(),
+  manifestPath: z.string().nullable(),
+});
 
-export type SecurityFindingAnalysis = {
-  triage?: SecurityFindingTriage;
-  sandboxAnalysis?: SecurityFindingSandboxAnalysis;
-  findingDataSnapshot?: SecurityFindingAnalysisInput;
-  rawMarkdown?: string;
-  analyzedAt: string;
-  modelUsed?: string;
-  triageModel?: string;
-  analysisModel?: string;
-  triggeredByUserId?: string;
-  manualTriageCommandId?: string;
-  resultReadAuth?: 'sts';
-  correlationId?: string;
-};
+export type SecurityFindingAnalysisInput = z.infer<typeof SecurityFindingAnalysisInputSchema>;
+
+export const SecurityFindingAnalysisSchema = z.object({
+  triage: SecurityFindingTriageSchema.optional(),
+  sandboxAnalysis: SecurityFindingSandboxAnalysisSchema.optional(),
+  findingDataSnapshot: SecurityFindingAnalysisInputSchema.optional(),
+  rawMarkdown: z.string().optional(),
+  analyzedAt: z.string(),
+  modelUsed: z.string().optional(),
+  triageModel: z.string().optional(),
+  analysisModel: z.string().optional(),
+  triggeredByUserId: z.string().optional(),
+  manualTriageCommandId: z.string().optional(),
+  resultReadAuth: z.literal('sts').optional(),
+  correlationId: z.string().optional(),
+});
+
+export type SecurityFindingAnalysis = z.infer<typeof SecurityFindingAnalysisSchema>;
 
 // --- OpenRouter types ---
 
@@ -3445,6 +3467,82 @@ export const OpenRouterBaseModel = z.object({
   updated_at: z.string().nullable(),
 });
 
+/**
+ * A data policy as OpenRouter sends it, where `true` is a risk. The stored `models_by_provider`
+ * snapshot and the public catalog endpoints keep these names: OpenRouter-compatible clients,
+ * separately deployed apps and open browser tabs read them. Parsing turns them into guarantees.
+ */
+type CatalogModelDataPolicy = z.infer<typeof CatalogModelDataPolicy>;
+const CatalogModelDataPolicy = z.object({
+  training: z.boolean().optional(),
+  retainsPrompts: z.boolean().optional(),
+  safetyRetention: z.boolean().optional(),
+});
+
+type CatalogProviderDataPolicy = z.infer<typeof CatalogProviderDataPolicy>;
+export const CatalogProviderDataPolicy = z.object({
+  training: z.boolean(),
+  retainsPrompts: z.boolean(),
+  canPublish: z.boolean(),
+  termsOfServiceURL: z.string().optional(),
+  privacyPolicyURL: z.string().optional(),
+});
+
+/** Guarantees of one model at one provider. Absent means unknown: the provider's policy applies. */
+type ModelDataPolicy = {
+  /** Does not store prompts for feedback or training; see the `data_collection` preference. */
+  noTraining?: boolean | undefined;
+  /**
+   * Does not routinely store prompts. This is what the provider offers, not the `provider.zdr`
+   * request preference.
+   */
+  zdr?: boolean | undefined;
+  /** Qualifies `zdr: true`: prompts may still be kept for abuse monitoring ("Safety only"). */
+  safetyRetention?: boolean | undefined;
+};
+
+type ProviderDataPolicy = Omit<CatalogProviderDataPolicy, 'training' | 'retainsPrompts'> & {
+  noTraining: boolean;
+  zdr: boolean;
+};
+
+function negate(flag: boolean | undefined): boolean | undefined {
+  return typeof flag === 'boolean' ? !flag : undefined;
+}
+
+export function fromCatalogModelDataPolicy({
+  training,
+  retainsPrompts,
+  ...rest
+}: CatalogModelDataPolicy): ModelDataPolicy {
+  return { ...rest, noTraining: negate(training), zdr: negate(retainsPrompts) };
+}
+
+export function toCatalogModelDataPolicy({
+  noTraining,
+  zdr,
+  ...rest
+}: ModelDataPolicy): CatalogModelDataPolicy {
+  return { ...rest, training: negate(noTraining), retainsPrompts: negate(zdr) };
+}
+
+/** Only an explicit `false` is a guarantee, also for stored data that was never parsed. */
+export function fromCatalogProviderDataPolicy({
+  training,
+  retainsPrompts,
+  ...rest
+}: CatalogProviderDataPolicy): ProviderDataPolicy {
+  return { ...rest, noTraining: training === false, zdr: retainsPrompts === false };
+}
+
+export function toCatalogProviderDataPolicy({
+  noTraining,
+  zdr,
+  ...rest
+}: ProviderDataPolicy): CatalogProviderDataPolicy {
+  return { ...rest, training: noTraining !== true, retainsPrompts: zdr !== true };
+}
+
 export type OpenRouterEndpoint = z.infer<typeof OpenRouterEndpoint>;
 export const OpenRouterEndpoint = z.object({
   provider_display_name: z.string(),
@@ -3453,13 +3551,7 @@ export const OpenRouterEndpoint = z.object({
   variant: z.string().nullish(),
   is_free: z.boolean(),
   pricing: OpenRouterPricing,
-  data_policy: z
-    .object({
-      training: z.boolean().optional(),
-      retainsPrompts: z.boolean().optional(),
-      safetyRetention: z.boolean().optional(),
-    })
-    .nullish(),
+  data_policy: CatalogModelDataPolicy.transform(fromCatalogModelDataPolicy).nullish(),
   /**
    * The inference regions Vercel AI Gateway can pin the model to at this provider, in a fixed
    * order. Absent when Vercel does not serve the model through the provider or has no regional
@@ -3487,13 +3579,7 @@ export const OpenRouterProvider = z.object({
   name: z.string(),
   displayName: z.string(),
   slug: z.string(),
-  dataPolicy: z.object({
-    training: z.boolean(),
-    retainsPrompts: z.boolean(),
-    canPublish: z.boolean(),
-    termsOfServiceURL: z.string().optional(),
-    privacyPolicyURL: z.string().optional(),
-  }),
+  dataPolicy: CatalogProviderDataPolicy.transform(fromCatalogProviderDataPolicy),
   headquarters: z.string().optional(),
   datacenters: z.array(z.string()).optional(),
   icon: z
@@ -3514,21 +3600,7 @@ export const OpenRouterProvidersResponse = z.union([
   z.array(OpenRouterProvider),
 ]);
 
-export type NormalizedProvider = z.infer<typeof NormalizedProvider>;
-export const NormalizedProvider = z.object({
-  name: z.string(),
-  displayName: z.string(),
-  slug: z.string(),
-  dataPolicy: z.object({
-    training: z.boolean(),
-    retainsPrompts: z.boolean(),
-    canPublish: z.boolean(),
-    termsOfServiceURL: z.string().optional(),
-    privacyPolicyURL: z.string().optional(),
-  }),
-  headquarters: z.string().optional(),
-  datacenters: z.array(z.string()).optional(),
-  icon: OpenRouterProvider.shape.icon,
+export const NormalizedProvider = OpenRouterProvider.extend({
   /**
    * Set on a direct BYOK provider that only serves an organization's own keys in catalog mode.
    * Provider allow-lists can name it, but Kilo's own routes never use it.
@@ -3536,6 +3608,8 @@ export const NormalizedProvider = z.object({
   byokOnly: z.literal(true).optional(),
   models: z.array(OpenRouterModel),
 });
+
+export type NormalizedProvider = z.infer<typeof NormalizedProvider>;
 
 export const OpenRouterTrainingRestrictions = z.array(
   z.object({
@@ -3555,6 +3629,22 @@ export const NormalizedOpenRouterResponse = z.object({
   total_models: z.number(),
   generated_at: z.string(),
 });
+
+export type StoredCatalogModel = Omit<OpenRouterModel, 'endpoint'> & {
+  endpoint:
+    | (Omit<OpenRouterEndpoint, 'data_policy'> & { data_policy?: CatalogModelDataPolicy | null })
+    | null;
+};
+
+export type StoredCatalogProvider = Omit<NormalizedProvider, 'dataPolicy' | 'models'> & {
+  dataPolicy: CatalogProviderDataPolicy;
+  models: StoredCatalogModel[];
+};
+
+/** `NormalizedOpenRouterResponse` before parsing, as stored in `models_by_provider`. */
+export type StoredModelsByProvider = Omit<NormalizedOpenRouterResponse, 'providers'> & {
+  providers: StoredCatalogProvider[];
+};
 
 export const EnkryptScoreSchema = z.object({
   model_name: z.string().min(1),
@@ -4370,7 +4460,7 @@ export const ByokPrivateModelBaseSchema = DirectByokModelSchema.pick({
   serve_catalog_models: z.boolean().optional(),
   /**
    * The reasoning options clients offer for the model, for models with the `reasoning` flag.
-   * Without them, they are guessed from the model id.
+   * Without them, clients offer no effort choice.
    */
   reasoning_options: z
     .array(ReasoningOptionSchema)
@@ -4753,7 +4843,7 @@ export const CustomLlmDefinitionSchema = z
     /** Requires pricing, and excludes public, organization_ids, group_ids, and country_deny_list. */
     partner: CustomLlmPartnerSchema.optional(),
     /** Hidden from model lists and refused by the gateway for requests from these countries.
-     * A request without a known country is not restricted. */
+     * Inference also refuses a request without a known country; model lists do not. */
     country_deny_list: z.array(VercelCountryCodeSchema).optional(),
     /** What Kilo bills users in USD per million tokens. Must be unset when the
      * public id matches the free model id rules, and should be set otherwise. */

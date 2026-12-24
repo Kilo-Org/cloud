@@ -12,22 +12,28 @@ import {
   type Operation,
   type OperationResultObservable,
   type OperationResultObserver,
+  TRPCClientError,
   type TRPCClientRuntime,
   type TRPCLink,
 } from '@trpc/client';
 
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isFromCurrentDispatchSession } from '@/lib/auth/dispatch-epoch';
+import { MobileUtsError } from '@/lib/auth/uts-error';
 import { createDispatchSessionLink } from '@/lib/trpc';
 
-// The link under test reads `@trpc/client` only for types. The module also
-// builds the app's real client at import time, which no Node test can own.
-vi.mock('@trpc/client', () => ({
-  createTRPCClient: vi.fn(() => ({})),
-  httpLink: vi.fn(() => () => ({})),
-  httpBatchLink: vi.fn(() => () => ({})),
-  splitLink: vi.fn(() => () => ({})),
-}));
+// The link under test keeps `TRPCClientError` real while the module's
+// import-time client build is stubbed, since no Node test can own that client.
+vi.mock('@trpc/client', async () => {
+  const actual = await vi.importActual<{ TRPCClientError: typeof TRPCClientError }>('@trpc/client');
+  return {
+    createTRPCClient: vi.fn(() => ({})),
+    httpLink: vi.fn(() => () => ({})),
+    httpBatchLink: vi.fn(() => () => ({})),
+    splitLink: vi.fn(() => () => ({})),
+    TRPCClientError: actual.TRPCClientError,
+  };
+});
 
 vi.mock('@trpc/tanstack-react-query', () => ({
   createTRPCContext: vi.fn(() => ({
@@ -54,6 +60,7 @@ vi.mock('react-native', () => ({
 vi.mock('@/lib/storage-keys', () => ({
   ACTIVE_USER_ID_KEY: 'active-user-id',
   AUTH_TOKEN_KEY: 'auth-token',
+  LIVE_ACTIVITY_KEY: 'live-activity-enabled',
   ORGANIZATION_STORAGE_KEY: 'organization',
   REFRESH_TOKEN_KEY: 'auth-refresh-token',
   TOKEN_EXPIRES_AT_KEY: 'token-expires-at',
@@ -170,6 +177,33 @@ describe('createDispatchSessionLink', () => {
 
     expect(observer.error).toHaveBeenCalledTimes(1);
     expect(isFromCurrentDispatchSession(error)).toBe(false);
+  });
+
+  it('rejects an in-flight result after the session changes and ignores later emissions', () => {
+    const tail = createTail();
+    const { observer } = subscribeThroughLink(tail);
+    const envelope = { result: { type: 'data', data: { id: 'user-1' } } };
+
+    bumpAuthEpoch();
+    tail.downstream().next?.(envelope as never);
+
+    expect(observer.next).not.toHaveBeenCalled();
+    expect(observer.complete).not.toHaveBeenCalled();
+    expect(observer.error).toHaveBeenCalledTimes(1);
+    const error = observer.error.mock.calls[0]?.[0];
+    expect(error).toBeInstanceOf(TRPCClientError);
+    expect((error as Error).cause).toBeInstanceOf(MobileUtsError);
+    expect(((error as Error).cause as MobileUtsError).code).toBe('superseded');
+    expect(isFromCurrentDispatchSession(error)).toBe(false);
+    expect(tail.unsubscribe).toHaveBeenCalledTimes(1);
+
+    tail.downstream().next?.(envelope as never);
+    tail.downstream().complete?.();
+    tail.downstream().error?.(new Error('late refusal') as never);
+
+    expect(observer.next).not.toHaveBeenCalled();
+    expect(observer.complete).not.toHaveBeenCalled();
+    expect(observer.error).toHaveBeenCalledTimes(1);
   });
 
   it('forwards the operation result and completion unchanged', () => {

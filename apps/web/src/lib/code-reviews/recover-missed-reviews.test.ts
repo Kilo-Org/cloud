@@ -36,7 +36,10 @@ const mockFetchOpenPullRequests = jest.fn<Promise<OpenPullRequest[]>, unknown[]>
 const mockFetchOpenPullRequestByNumber = jest.fn<Promise<OpenPullRequest | null>, unknown[]>();
 const mockFindExistingReview = jest.fn<Promise<any>, unknown[]>();
 const mockFindActiveReviews = jest.fn<Promise<string[]>, unknown[]>();
-const mockListAttempts = jest.fn<Promise<Array<{ id: string }>>, unknown[]>();
+const mockListAttempts = jest.fn<
+  Promise<Array<{ id: string; cli_session_id?: string | null }>>,
+  unknown[]
+>();
 const mockRetryFailedCodeReview = jest.fn<Promise<RetryOutcome>, unknown[]>();
 const mockGetSessionUsageFromBilling = jest.fn<Promise<unknown>, unknown[]>();
 const mockGetBotUserId = jest.fn<Promise<string | null>, unknown[]>();
@@ -723,6 +726,57 @@ describe('recoverMissedReviews', () => {
     expect(mockGetAgentConfig).toHaveBeenCalledTimes(1);
     // The restart owns the new review; the webhook handler must not also start one.
     expect(mockHandlePullRequestCodeReview).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      label: 'spend above the bound',
+      usage: { totalTokensIn: 5_000_000, totalTokensOut: 100_000, totalCostMusd: 9_000_000 },
+      terminalReason: 'assistant_timeout',
+      retried: 0,
+    },
+    {
+      label: 'an agent run without a measurement',
+      usage: null,
+      terminalReason: 'assistant_timeout',
+      retried: 0,
+    },
+    {
+      label: 'spend inside the bound',
+      usage: { totalTokensIn: 100, totalTokensOut: 10, totalCostMusd: 5 },
+      terminalReason: 'assistant_timeout',
+      retried: 1,
+    },
+    ...[
+      'repository_clone_failed',
+      'sandbox_connection',
+      'session_import_failed',
+      'delivery_failed',
+      'model_catalog_unavailable',
+    ].map(terminalReason => ({
+      label: `${terminalReason}, which never ran the agent`,
+      usage: null,
+      terminalReason,
+      retried: 1,
+    })),
+  ])('applies the retry spend bound to a repository-slice restart: $label', async testCase => {
+    mockFindExistingReview.mockResolvedValue({
+      id: 'review-1',
+      status: 'failed',
+      terminal_reason: testCase.terminalReason,
+      created_at: FROZEN_NOW.toISOString(),
+    });
+    mockListAttempts.mockResolvedValue([{ id: 'attempt-1', cli_session_id: 'ses_failed' }]);
+    mockGetSessionUsageFromBilling.mockResolvedValue(testCase.usage);
+
+    const summary = await recoverMissedReviews({ now: FROZEN_NOW });
+
+    expect(mockGetSessionUsageFromBilling).toHaveBeenCalledWith(
+      'ses_failed',
+      FROZEN_NOW.toISOString()
+    );
+    expect(mockRetryFailedCodeReview).toHaveBeenCalledTimes(testCase.retried);
+    expect(summary.skippedRetrySpend).toBe(1 - testCase.retried);
   });
 
   it('skips an access-blocked organization before restarting its failed review', async () => {

@@ -485,7 +485,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       capability: string;
       outboundContainerId: string;
       commitBytes: Uint8Array;
-    }) => Promise<{ success: true; signature: string }>;
+    }) => Promise<{ success: true; signature: string } | { success: false; reason: string }>;
   };
 
   /** Signs nothing: the armor carries the digest of the exact bytes received. */
@@ -632,6 +632,21 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       await Promise.all(responses.map(response => response.text()));
       expect(signer.calls).toHaveLength(1);
       expect(await readQuota(sandbox)).toEqual({ utcDay, count: 1_000 });
+    } finally {
+      wrapper.close();
+    }
+  });
+
+  it('answers 429 when the signer refuses its own per-user quota', async () => {
+    const { origin, handle, wrapper } = await prepareSigningProxy();
+    const signer: FakeSigner = {
+      calls: [],
+      signGitCommit: async () => ({ success: false, reason: 'quota_exceeded' }),
+    };
+    try {
+      const response = await requestGitSign(handle, origin, signingCommit('limited'), signer);
+      expect(response.status).toBe(429);
+      expect(await response.text()).toBe('Signing quota exceeded');
     } finally {
       wrapper.close();
     }

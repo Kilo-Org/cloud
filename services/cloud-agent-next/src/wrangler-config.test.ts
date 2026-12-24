@@ -7,6 +7,26 @@ import { unstable_readConfig } from 'wrangler';
 const config = fileURLToPath(new URL('../wrangler.jsonc', import.meta.url).href);
 
 describe('cloud-agent-next wrangler.jsonc', () => {
+  it('serves production only on its custom domains', () => {
+    expect(unstable_readConfig({ config }).workers_dev).toBe(false);
+  });
+
+  it('keeps request URLs, which carry session tickets, out of persisted logs', () => {
+    expect(unstable_readConfig({ config }).observability).toMatchObject({
+      redact_query_string: true,
+      logs: { invocation_logs: false },
+    });
+  });
+
+  it.each([undefined, 'dev'])('limits control-log uploads per sandbox in %s', env => {
+    expect(unstable_readConfig({ config, env }).ratelimits).toEqual([
+      expect.objectContaining({
+        name: 'CONTROL_LOG_LIMITER',
+        simple: { limit: 120, period: 60 },
+      }),
+    ]);
+  });
+
   it('leaves the production wakeup allowlist to the Worker secret', () => {
     expect(unstable_readConfig({ config }).vars).not.toHaveProperty('CLOUD_WAKEUP_ORG_IDS');
     expect(unstable_readConfig({ config, env: 'dev' }).vars?.CLOUD_WAKEUP_ORG_IDS).toBe('');

@@ -23,7 +23,9 @@ import {
   ORGANIZATION_ROLE_PRIORITY,
   canManageOrganization,
   canManageOrganizationBilling,
+  invitableOrganizationRoles,
 } from '@kilocode/app-shared/organizations';
+import { findEffectiveOrganizationMemberRole } from '@kilocode/worker-utils/organization-membership';
 import {
   type OrganizationRole,
   type UserOrganizationWithSeats,
@@ -1959,6 +1961,32 @@ async function revokeStaleOrganizationInvitation(
   return false;
 }
 
+/**
+ * An invitation grants only what its inviter may still grant. Without this check a removed or
+ * demoted manager could join another account through an invitation sent before the change. As in
+ * `resolveOrganizationAccess`, staff status never widens an existing membership.
+ */
+async function inviterMayStillGrantRole(
+  tx: DrizzleTransaction,
+  invitation: OrganizationInvitation
+): Promise<boolean> {
+  const [inviter] = await tx
+    .select({ isKiloAdmin: kilocode_users.is_admin })
+    .from(kilocode_users)
+    .where(eq(kilocode_users.id, invitation.invited_by))
+    .limit(1);
+  if (!inviter) return false;
+  const role = await findEffectiveOrganizationMemberRole(tx, {
+    kiloUserId: invitation.invited_by,
+    organizationId: invitation.organization_id,
+  });
+  const invitableRoles =
+    role === null
+      ? invitableOrganizationRoles(undefined, inviter)
+      : invitableOrganizationRoles(role);
+  return invitableRoles.includes(invitation.role);
+}
+
 export async function acceptOrganizationInvite(
   userId: User['id'],
   inviteToken: string,
@@ -2125,6 +2153,10 @@ export async function acceptOrganizationInvite(
 
       // The invitation must be newer than the removal record to be accepted.
       if (await revokeStaleOrganizationInvitation(tx, invitation, userId)) {
+        return failureResult('Invitation is no longer valid');
+      }
+      if (!(await inviterMayStillGrantRole(tx, invitation))) {
+        await expireOrganizationInvitation(tx, invitation);
         return failureResult('Invitation is no longer valid');
       }
 

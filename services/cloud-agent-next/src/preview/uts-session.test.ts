@@ -8,7 +8,6 @@ import { matchPreviewHost, type PreviewHostMatch } from './host.js';
 import {
   UTS_PREVIEW_SESSION_VERIFY_INFLIGHT_TTL_MS,
   UTS_PREVIEW_SESSION_VERIFY_MAX_ENTRIES,
-  UTS_PREVIEW_SESSION_VERIFY_TTL_MS,
   invalidateUtsPreviewSessionCache,
   verifyUtsPreviewSession,
 } from './uts-session.js';
@@ -53,18 +52,26 @@ function secretsContext(): SecretsExecutionContext {
   return { waitUntil: () => {} };
 }
 
-describe('verifyUtsPreviewSession caching', () => {
-  it('caches positive results and coalesces concurrent verifications', async () => {
+describe('verifyUtsPreviewSession', () => {
+  it('denies the first request after a revocation', async () => {
+    const verify = mockVerify()
+      .mockResolvedValueOnce(okPayload('user-1', Math.floor(Date.now() / 1000) + 60))
+      .mockResolvedValueOnce({ status: 'denied', error: null, description: null });
+    try {
+      expect((await verifyUtsPreviewSession(env, 'cred-revoked', HOST, MATCH)).status).toBe('ok');
+      expect((await verifyUtsPreviewSession(env, 'cred-revoked', HOST, MATCH)).status).toBe(
+        'denied'
+      );
+    } finally {
+      verify.mockRestore();
+    }
+  });
+
+  it('coalesces concurrent verifications', async () => {
     invalidateUtsPreviewSessionCache();
     const nowSeconds = Math.floor(Date.now() / 1000);
-    const verify = mockVerify().mockResolvedValue(okPayload('user-1', nowSeconds + 60));
+    const verify = mockVerify();
     try {
-      const first = await verifyUtsPreviewSession(env, 'cred-1', HOST, MATCH);
-      const second = await verifyUtsPreviewSession(env, 'cred-1', HOST, MATCH);
-      expect(first).toEqual(second);
-      expect(verify).toHaveBeenCalledTimes(1);
-
-      invalidateUtsPreviewSessionCache();
       const gate = deferred<void>();
       verify.mockImplementationOnce(async () => {
         await gate.promise;
@@ -76,14 +83,14 @@ describe('verifyUtsPreviewSession caching', () => {
       gate.resolve();
       const results = await Promise.all([a, b]);
       expect(results.map(result => result.status)).toEqual(['ok', 'ok']);
-      expect(verify).toHaveBeenCalledTimes(2);
+      expect(verify).toHaveBeenCalledTimes(1);
     } finally {
       verify.mockRestore();
       invalidateUtsPreviewSessionCache();
     }
   });
 
-  it('never caches denied or unavailable results', async () => {
+  it('asks again after a denied or unavailable result', async () => {
     invalidateUtsPreviewSessionCache();
     const verify = mockVerify()
       .mockResolvedValueOnce({ status: 'denied', error: null, description: null })
@@ -102,63 +109,7 @@ describe('verifyUtsPreviewSession caching', () => {
     }
   });
 
-  it('expires cached results at the TTL and never beyond credential expiry', async () => {
-    invalidateUtsPreviewSessionCache();
-    const start = 1_700_000_000_000;
-    const now = vi.spyOn(Date, 'now').mockReturnValue(start);
-    const verify = mockVerify().mockResolvedValue(okPayload('user-1', start / 1000 + 60));
-    try {
-      expect((await verifyUtsPreviewSession(env, 'cred-ttl', HOST, MATCH)).status).toBe('ok');
-      now.mockReturnValue(start + UTS_PREVIEW_SESSION_VERIFY_TTL_MS - 1);
-      expect((await verifyUtsPreviewSession(env, 'cred-ttl', HOST, MATCH)).status).toBe('ok');
-      expect(verify).toHaveBeenCalledTimes(1);
-      now.mockReturnValue(start + UTS_PREVIEW_SESSION_VERIFY_TTL_MS);
-      expect((await verifyUtsPreviewSession(env, 'cred-ttl', HOST, MATCH)).status).toBe('ok');
-      expect(verify).toHaveBeenCalledTimes(2);
-
-      verify.mockReset();
-      verify.mockResolvedValueOnce(okPayload('user-1', start / 1000 + 1));
-      verify.mockResolvedValueOnce({ status: 'denied', error: null, description: null });
-      now.mockReturnValue(start);
-      expect((await verifyUtsPreviewSession(env, 'cred-exp', HOST, MATCH)).status).toBe('ok');
-      now.mockReturnValue(start + 1_000);
-      expect((await verifyUtsPreviewSession(env, 'cred-exp', HOST, MATCH)).status).toBe('denied');
-      expect(verify).toHaveBeenCalledTimes(2);
-    } finally {
-      now.mockRestore();
-      verify.mockRestore();
-      invalidateUtsPreviewSessionCache();
-    }
-  });
-
-  it('evicts the least recently used entry when the cache is full', async () => {
-    invalidateUtsPreviewSessionCache();
-    const now = vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
-    const verify = mockVerify().mockImplementation(async () =>
-      okPayload('user-1', Math.floor(Date.now() / 1000) + 60)
-    );
-    try {
-      for (let i = 0; i < UTS_PREVIEW_SESSION_VERIFY_MAX_ENTRIES; i += 1) {
-        expect((await verifyUtsPreviewSession(env, `cred-${i}`, HOST, MATCH)).status).toBe('ok');
-      }
-      expect(verify).toHaveBeenCalledTimes(UTS_PREVIEW_SESSION_VERIFY_MAX_ENTRIES);
-      // Touch the oldest entry so the second entry becomes the LRU victim.
-      expect((await verifyUtsPreviewSession(env, 'cred-0', HOST, MATCH)).status).toBe('ok');
-      expect(verify).toHaveBeenCalledTimes(UTS_PREVIEW_SESSION_VERIFY_MAX_ENTRIES);
-      expect((await verifyUtsPreviewSession(env, 'cred-new', HOST, MATCH)).status).toBe('ok');
-      expect(verify).toHaveBeenCalledTimes(UTS_PREVIEW_SESSION_VERIFY_MAX_ENTRIES + 1);
-      expect((await verifyUtsPreviewSession(env, 'cred-1', HOST, MATCH)).status).toBe('ok');
-      expect(verify).toHaveBeenCalledTimes(UTS_PREVIEW_SESSION_VERIFY_MAX_ENTRIES + 2);
-      expect((await verifyUtsPreviewSession(env, 'cred-0', HOST, MATCH)).status).toBe('ok');
-      expect(verify).toHaveBeenCalledTimes(UTS_PREVIEW_SESSION_VERIFY_MAX_ENTRIES + 2);
-    } finally {
-      now.mockRestore();
-      verify.mockRestore();
-      invalidateUtsPreviewSessionCache();
-    }
-  });
-
-  it('drops cached entries and blocks stale in-flight write-back on invalidation', async () => {
+  it('does not join a verification that started before an invalidation', async () => {
     invalidateUtsPreviewSessionCache();
     const nowSeconds = Math.floor(Date.now() / 1000);
     const gate = deferred<void>();
@@ -169,8 +120,7 @@ describe('verifyUtsPreviewSession caching', () => {
         await gate.promise;
         return okPayload('stale-user', nowSeconds + 60);
       })
-      .mockResolvedValueOnce(okPayload('fresh-user', nowSeconds + 60))
-      .mockResolvedValue(okPayload('fresh-user', nowSeconds + 60));
+      .mockResolvedValueOnce(okPayload('fresh-user', nowSeconds + 60));
     try {
       const first = verifyUtsPreviewSession(env, 'cred-race', HOST, MATCH);
       await started.promise;
@@ -180,14 +130,7 @@ describe('verifyUtsPreviewSession caching', () => {
       gate.resolve();
       const stale = await first;
       expect(stale.status === 'ok' && stale.value.userId).toBe('stale-user');
-      const third = await verifyUtsPreviewSession(env, 'cred-race', HOST, MATCH);
-      expect(third.status === 'ok' && third.value.userId).toBe('fresh-user');
       expect(verify).toHaveBeenCalledTimes(2);
-
-      invalidateUtsPreviewSessionCache(SESSION_ID);
-      const fourth = await verifyUtsPreviewSession(env, 'cred-race', HOST, MATCH);
-      expect(fourth.status).toBe('ok');
-      expect(verify).toHaveBeenCalledTimes(3);
     } finally {
       verify.mockRestore();
       invalidateUtsPreviewSessionCache();
@@ -223,62 +166,33 @@ describe('verifyUtsPreviewSession caching', () => {
     }
   });
 
-  it('bypasses both cache reads and writes for WebSocket upgrades', async () => {
+  it('does not let a WebSocket upgrade join an HTTP verification in flight', async () => {
     invalidateUtsPreviewSessionCache();
     const nowSeconds = Math.floor(Date.now() / 1000);
-    const verify = mockVerify().mockResolvedValue(okPayload('cached-user', nowSeconds + 60));
+    const gate = deferred<void>();
+    const verify = mockVerify()
+      .mockImplementationOnce(async () => {
+        await gate.promise;
+        return okPayload('http-user', nowSeconds + 60);
+      })
+      .mockResolvedValueOnce(okPayload('live-user', nowSeconds + 60));
     try {
-      expect((await verifyUtsPreviewSession(env, 'cred-ws', HOST, MATCH)).status).toBe('ok');
-      expect(verify).toHaveBeenCalledTimes(1);
-      verify.mockResolvedValue(okPayload('live-user', nowSeconds + 60));
+      const http = verifyUtsPreviewSession(env, 'cred-ws', HOST, MATCH);
       const live = await verifyUtsPreviewSession(env, 'cred-ws', HOST, MATCH, undefined, {
         bypassCache: true,
       });
       expect(live.status === 'ok' && live.value.userId).toBe('live-user');
+      gate.resolve();
+      expect((await http).status).toBe('ok');
       expect(verify).toHaveBeenCalledTimes(2);
-      const cached = await verifyUtsPreviewSession(env, 'cred-ws', HOST, MATCH);
-      expect(cached.status === 'ok' && cached.value.userId).toBe('cached-user');
-      expect(verify).toHaveBeenCalledTimes(2);
-
-      invalidateUtsPreviewSessionCache();
-      const bypassFirst = await verifyUtsPreviewSession(env, 'cred-ws2', HOST, MATCH, undefined, {
-        bypassCache: true,
-      });
-      expect(bypassFirst.status).toBe('ok');
-      expect(verify).toHaveBeenCalledTimes(3);
-      expect((await verifyUtsPreviewSession(env, 'cred-ws2', HOST, MATCH)).status).toBe('ok');
-      expect(verify).toHaveBeenCalledTimes(4);
     } finally {
+      gate.resolve();
       verify.mockRestore();
       invalidateUtsPreviewSessionCache();
     }
   });
 
-  it('evicts cached positive verification when a live bypass check is denied', async () => {
-    invalidateUtsPreviewSessionCache();
-    const nowSeconds = Math.floor(Date.now() / 1000);
-    const verify = mockVerify()
-      .mockResolvedValueOnce(okPayload('cached-user', nowSeconds + 60))
-      .mockResolvedValueOnce({ status: 'denied', error: null, description: null })
-      .mockResolvedValueOnce(okPayload('fresh-user', nowSeconds + 60));
-    try {
-      expect((await verifyUtsPreviewSession(env, 'cred-ws-denied', HOST, MATCH)).status).toBe('ok');
-      expect(verify).toHaveBeenCalledTimes(1);
-      const live = await verifyUtsPreviewSession(env, 'cred-ws-denied', HOST, MATCH, undefined, {
-        bypassCache: true,
-      });
-      expect(live.status).toBe('denied');
-      expect(verify).toHaveBeenCalledTimes(2);
-      const refreshed = await verifyUtsPreviewSession(env, 'cred-ws-denied', HOST, MATCH);
-      expect(refreshed.status === 'ok' && refreshed.value.userId).toBe('fresh-user');
-      expect(verify).toHaveBeenCalledTimes(3);
-    } finally {
-      verify.mockRestore();
-      invalidateUtsPreviewSessionCache();
-    }
-  });
-
-  it('blocks stale in-flight write-back when a live bypass verification is denied', async () => {
+  it('does not join an older verification after a live bypass verification is denied', async () => {
     invalidateUtsPreviewSessionCache();
     const nowSeconds = Math.floor(Date.now() / 1000);
     const started = deferred<void>();
@@ -398,15 +312,6 @@ describe('verifyUtsPreviewSession caching', () => {
       const [firstResult, secondResult] = await Promise.all([first, second]);
       expect(firstResult.status === 'ok' && firstResult.value.userId).toBe('user-1');
       expect(secondResult.status === 'ok' && secondResult.value.userId).toBe('user-2');
-      const cached = await verifyUtsPreviewSession(
-        env,
-        'cred-distinct-ctx',
-        HOST,
-        MATCH,
-        secretsContext()
-      );
-      expect(cached.status).toBe('ok');
-      expect(verify).toHaveBeenCalledTimes(2);
     } finally {
       firstGate.resolve();
       secondGate.resolve();
@@ -494,9 +399,6 @@ describe('verifyUtsPreviewSession caching', () => {
       secondGate.resolve();
       const staleResults = await Promise.all([first, second]);
       expect(staleResults.map(result => result.status)).toEqual(['ok', 'ok']);
-      const cached = await verifyUtsPreviewSession(env, 'cred-invalidate-ctx', HOST, MATCH, ctxB);
-      expect(cached.status === 'ok' && cached.value.userId).toBe('fresh-user');
-      expect(verify).toHaveBeenCalledTimes(3);
     } finally {
       firstGate.resolve();
       secondGate.resolve();
@@ -580,9 +482,6 @@ describe('verifyUtsPreviewSession caching', () => {
       expect(verify).toHaveBeenCalledTimes(2);
       expect(firstResult.status === 'ok' && firstResult.value.userId).toBe('hung-user');
       expect(secondResult.status === 'ok' && secondResult.value.userId).toBe('fresh-user');
-      const third = await verifyUtsPreviewSession(env, 'cred-hung', HOST, MATCH, ctx);
-      expect(third.status === 'ok' && third.value.userId).toBe('fresh-user');
-      expect(verify).toHaveBeenCalledTimes(2);
     } finally {
       gate.resolve();
       now.mockRestore();

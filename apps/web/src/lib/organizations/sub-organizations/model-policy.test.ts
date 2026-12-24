@@ -1,9 +1,9 @@
 import { describe, expect, it } from '@jest/globals';
 import type { Organization } from '@kilocode/db/schema';
 import type {
-  NormalizedOpenRouterResponse,
-  NormalizedProvider,
   OrganizationSettings,
+  StoredCatalogProvider,
+  StoredModelsByProvider,
 } from '@kilocode/db/schema-types';
 import { DEFAULT_ORGANIZATION_GROUP_POLICIES } from '@kilocode/web-shared/lib/organizations/group-policies/organization-group-policies.server';
 
@@ -53,10 +53,8 @@ function organization(params: {
   };
 }
 
-function snapshot(
-  providers: Array<{ slug: string; models: string[] }>
-): NormalizedOpenRouterResponse {
-  const normalizedProviders: NormalizedProvider[] = providers.map(provider => ({
+function snapshot(providers: Array<{ slug: string; models: string[] }>): StoredModelsByProvider {
+  const normalizedProviders: StoredCatalogProvider[] = providers.map(provider => ({
     name: provider.slug,
     displayName: provider.slug,
     slug: provider.slug,

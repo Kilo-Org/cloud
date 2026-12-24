@@ -31,6 +31,7 @@ import {
   workspacePullRequestKey,
   type SessionRunOutcome,
   type WorkspacePullRequest,
+  type WorkspaceRegistryRow,
   type WorkspaceScope,
 } from './worktree-session-manifest';
 import { and, eq } from 'drizzle-orm';
@@ -186,17 +187,11 @@ export async function readHostedSessionCandidates(
       cloudAgentSessionId: string;
     }
   >();
-  const prByWorktree = new Map<string, WorkspacePullRequest>();
+  const registries: WorkspaceRegistryRow[][] = [];
   for (const scope of scopes) {
     const registry = await readWorkspaceRegistryRows(database, scope);
-    const prs = await readWorkspacePullRequests(
-      database,
-      scope,
-      registry.map(row => ({ gitUrl: row.gitUrl, gitBranch: row.gitBranch }))
-    );
+    registries.push(registry);
     for (const row of registry) {
-      const pr = prs.get(workspacePullRequestKey(row.gitUrl, row.gitBranch));
-      if (pr !== undefined) prByWorktree.set(row.worktreeId, pr);
       for (const entry of row.manifest) {
         const placement = {
           worktreeId: row.worktreeId,
@@ -214,14 +209,44 @@ export async function readHostedSessionCandidates(
     summary.cloudAgentSessionId ??
     indexBySession.get(summary.sessionID)?.cloudAgentSessionId ??
     null;
-  const runs = await readLatestSessionRuns(database, [
+  const runtimeIds = [
     ...new Set(
       [...summaries.values()].flatMap(summary => {
         const runtimeId = runtimeIdOf(summary);
         return runtimeId === null ? [] : [runtimeId];
       })
     ),
+  ];
+
+  // Pull request reads per scope stay sequential so at most two DB connections are held at once
+  // (one for the PR loop, one for the runs read) while overlapping the two independent reads.
+  const [prsByScope, runs] = await Promise.all([
+    (async () => {
+      const out: Map<string, WorkspacePullRequest>[] = [];
+      for (const [i, scope] of scopes.entries()) {
+        const registry = registries[i] ?? [];
+        out.push(
+          await readWorkspacePullRequests(
+            database,
+            scope,
+            registry.map(row => ({ gitUrl: row.gitUrl, gitBranch: row.gitBranch }))
+          )
+        );
+      }
+      return out;
+    })(),
+    readLatestSessionRuns(database, runtimeIds),
   ]);
+
+  const prByWorktree = new Map<string, WorkspacePullRequest>();
+  for (const [i, registry] of registries.entries()) {
+    const prs = prsByScope[i];
+    if (prs === undefined) continue;
+    for (const row of registry) {
+      const pr = prs.get(workspacePullRequestKey(row.gitUrl, row.gitBranch));
+      if (pr !== undefined) prByWorktree.set(row.worktreeId, pr);
+    }
+  }
 
   return {
     ok: true,
@@ -263,23 +288,10 @@ export async function readHostedSessionRow(
   userId: string,
   identity: { sessionId?: string; cloudAgentSessionId?: string }
 ): Promise<{ row: HostedSessionRow; organizationId: string | null } | null> {
+  // The lookup spans every tenant of the user, so one miss answers for all of them.
   const read = await lookupHostedSessionSummary({ userId, organizationId: null }, identity);
   if (!read.ok) return null;
-  let summary = read.value;
-  if (summary === null) {
-    // A hosted chat may live in an organization tenant; try each tenant the caller can reach.
-    for (const organizationId of await readAccessibleOrganizationIds(database, userId)) {
-      const organizationRead = await lookupHostedSessionSummary(
-        { userId, organizationId },
-        identity
-      );
-      if (!organizationRead.ok) return null;
-      if (organizationRead.value !== null) {
-        summary = organizationRead.value;
-        break;
-      }
-    }
-  }
+  const summary = read.value;
   if (summary === null) return null;
   if (summary.cloudAgentSessionId === null) return null;
   const cloudAgentSessionId = summary.cloudAgentSessionId;

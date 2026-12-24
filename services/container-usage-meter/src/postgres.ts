@@ -124,6 +124,20 @@ function timestamp(receivedAtMs: number): string {
   return new Date(receivedAtMs).toISOString();
 }
 
+/** The interval metadata key that names the workspace a zero-chat interval belongs to. */
+const WORKSPACE_METADATA_KEY = 'billingWorkspaceId';
+
+function intervalMetadata(context: UsageContext): UsageContext['metadata'] {
+  if (context.workspaceId !== undefined) {
+    return { ...context.metadata, [WORKSPACE_METADATA_KEY]: context.workspaceId };
+  }
+  if (!context.metadata || !(WORKSPACE_METADATA_KEY in context.metadata)) {
+    return context.metadata;
+  }
+  const { [WORKSPACE_METADATA_KEY]: _reserved, ...rest } = context.metadata;
+  return rest;
+}
+
 function intervalValues(
   intervalId: string,
   startEpochMs: number,
@@ -145,7 +159,7 @@ function intervalValues(
     actor_type: context.actor.type,
     actor_id: context.actor.id,
     session_id: context.sessionId,
-    metadata: context.metadata,
+    metadata: intervalMetadata(context),
     started_at: receivedAt,
     last_seen_at: receivedAt,
     billing_mode: billingMode,
@@ -353,7 +367,10 @@ function assertMatchingContext(
   context: UsageContext,
   contextFingerprint: string
 ): void {
+  // Intervals opened before the workspace was stored carry none, so only a stored one is compared.
+  const workspaceId = row.metadata?.[WORKSPACE_METADATA_KEY];
   if (
+    (workspaceId !== undefined && workspaceId !== context.workspaceId) ||
     row.service !== context.service ||
     row.instance_id !== context.instanceId ||
     row.cloud_billing_sku_id !== context.sku ||

@@ -130,8 +130,15 @@ export const buildEnvironment = protectedProcedure
         ctx.env,
         ctx.executionCtx
       );
-      if (!balance.success && balance.status === 402) {
-        return { status: 'rejected' as const, reason: 'billing_blocked' as const };
+      if (!balance.success) {
+        if (balance.status === 402) {
+          return { status: 'rejected' as const, reason: 'billing_blocked' as const };
+        }
+        // A manual build has no later balance check, so an unknown balance must not start one.
+        throw new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'The account balance is unavailable. Try again.',
+        });
       }
     }
     return coordinator(ctx, input.environmentId)().requestBuild({
@@ -235,7 +242,7 @@ export const getEnvironmentNetworkSecretPins = protectedProcedure
 
 /**
  * Prompt cleanup after an environment was deleted. The coordinator acts only
- * when PostgreSQL no longer has the environment, so the call grants nothing;
+ * when PostgreSQL no longer has the row (a draft still counts), so the call grants nothing;
  * correctness never depends on it arriving.
  */
 export const notifyEnvironmentDeleted = protectedProcedure

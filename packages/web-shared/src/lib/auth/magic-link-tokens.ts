@@ -8,28 +8,33 @@ import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { randomBytes, randomInt, randomUUID, createHash, createHmac } from 'crypto';
 import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
 import { captureMessage } from '@sentry/nextjs';
+import {
+  EMAIL_CODE_EXPIRY_MINUTES,
+  EMAIL_CODE_MAX_FAILED_ATTEMPTS,
+  EMAIL_CODE_RESERVATION_MINUTES,
+  MAGIC_LINK_TOKEN_PURPOSE,
+  MAGIC_LINK_TOKEN_PURPOSES,
+  type EmailCodePurpose,
+} from './email-code-policy';
 
-export const SIGN_IN_CODE_EXPIRY_MINUTES = 10;
-export const SIGN_IN_CODE_MAX_ATTEMPTS = 5;
+export { EMAIL_CODE_PURPOSES, type EmailCodePurpose } from './email-code-policy';
+
+export const SIGN_IN_CODE_EXPIRY_MINUTES = EMAIL_CODE_EXPIRY_MINUTES;
+export const SIGN_IN_CODE_MAX_ATTEMPTS = EMAIL_CODE_MAX_FAILED_ATTEMPTS;
 // Reservations expire on their own after two minutes — no cleanup job is needed.
-const SIGN_IN_CODE_RESERVATION_MINUTES = 2;
-
-export const EMAIL_CODE_PURPOSES = [
-  'sign_in_code',
-  'account_deletion',
-  'account_link',
-  'passkey_management',
-] as const;
-export type EmailCodePurpose = (typeof EMAIL_CODE_PURPOSES)[number];
+const SIGN_IN_CODE_RESERVATION_MINUTES = EMAIL_CODE_RESERVATION_MINUTES;
 
 async function hashSignInCode(
   email: string,
   code: string,
-  purpose: EmailCodePurpose = 'sign_in_code'
+  purpose: EmailCodePurpose = MAGIC_LINK_TOKEN_PURPOSE.signInCode
 ): Promise<string> {
   // Keep `sign_in_code` HMAC input byte-identical to pre-existing rows while
   // domain-separating every dedicated email OTP purpose.
-  const payload = purpose === 'sign_in_code' ? `${email}:${code}` : `${purpose}:${email}:${code}`;
+  const payload =
+    purpose === MAGIC_LINK_TOKEN_PURPOSE.signInCode
+      ? `${email}:${code}`
+      : `${purpose}:${email}:${code}`;
   return createHmac('sha256', await readNextAuthSecret())
     .update(payload)
     .digest('hex');
@@ -69,7 +74,7 @@ function signInCodeWhere({
   codeEmail,
   tokenHash,
   challengeId,
-  purpose = 'sign_in_code',
+  purpose = MAGIC_LINK_TOKEN_PURPOSE.signInCode,
   clauses = [],
 }: {
   codeEmail: string;
@@ -97,7 +102,7 @@ function signInCodeWhere({
 function signInCodeRowWhere({
   codeEmail,
   challengeId,
-  purpose = 'sign_in_code',
+  purpose = MAGIC_LINK_TOKEN_PURPOSE.signInCode,
   clauses = [],
 }: {
   codeEmail: string;
@@ -125,10 +130,12 @@ function signInCodeRowWhere({
 async function lockSignInCodeEmail(
   tx: DrizzleTransaction,
   codeEmail: string,
-  purpose: EmailCodePurpose = 'sign_in_code'
+  purpose: EmailCodePurpose = MAGIC_LINK_TOKEN_PURPOSE.signInCode
 ): Promise<void> {
   const key =
-    purpose === 'sign_in_code' ? `sign-in-code:${codeEmail}` : `email-code:${purpose}:${codeEmail}`;
+    purpose === MAGIC_LINK_TOKEN_PURPOSE.signInCode
+      ? `sign-in-code:${codeEmail}`
+      : `email-code:${purpose}:${codeEmail}`;
   await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`);
 }
 
@@ -139,16 +146,7 @@ export const MagicLinkToken = z.object({
   expires_at: z.string(),
   consumed_at: z.string().nullable(),
   created_at: z.string(),
-  purpose: z.enum([
-    'magic_link',
-    'sign_in_code',
-    'data_export_download',
-    'sign_in_method_change',
-    'passkey_enrollment',
-    'account_deletion',
-    'account_link',
-    'passkey_management',
-  ]),
+  purpose: z.enum(MAGIC_LINK_TOKEN_PURPOSES),
 });
 
 export type MagicLinkTokenWithPlaintext = z.infer<typeof MagicLinkTokenWithPlaintext>;
@@ -168,7 +166,12 @@ export async function createMagicLinkToken(
 
   const [inserted] = await db
     .insert(magic_link_tokens)
-    .values({ token_hash, email, expires_at, purpose: 'magic_link' })
+    .values({
+      token_hash,
+      email,
+      expires_at,
+      purpose: MAGIC_LINK_TOKEN_PURPOSE.magicLink,
+    })
     .returning();
 
   if (!inserted) {
@@ -223,7 +226,7 @@ export async function verifyAndConsumeMagicLinkToken(
       .where(
         and(
           eq(magic_link_tokens.token_hash, token_hash),
-          eq(magic_link_tokens.purpose, 'magic_link'),
+          eq(magic_link_tokens.purpose, MAGIC_LINK_TOKEN_PURPOSE.magicLink),
           isNull(magic_link_tokens.consumed_at),
           sql`${magic_link_tokens.expires_at} > NOW()`
         )
@@ -253,7 +256,7 @@ export async function verifyAndConsumeMagicLinkToken(
       .where(
         and(
           eq(magic_link_tokens.token_hash, token_hash),
-          eq(magic_link_tokens.purpose, 'magic_link'),
+          eq(magic_link_tokens.purpose, MAGIC_LINK_TOKEN_PURPOSE.magicLink),
           isNull(magic_link_tokens.consumed_at),
           sql`${magic_link_tokens.expires_at} > NOW()`
         )
@@ -294,7 +297,7 @@ export async function createSignInCode(
   email: string,
   options?: { decoy?: boolean; purpose?: EmailCodePurpose }
 ): Promise<{ code: string; challengeId: string }> {
-  const purpose = options?.purpose ?? 'sign_in_code';
+  const purpose = options?.purpose ?? MAGIC_LINK_TOKEN_PURPOSE.signInCode;
   const codeEmail = getDeliveredEmailAddress(email);
   const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
   // A decoy row carries the normal attempt budget for its challenge but
@@ -371,7 +374,7 @@ export async function reserveSignInCode(
   email: string,
   code: string,
   challengeId?: string,
-  purpose: EmailCodePurpose = 'sign_in_code'
+  purpose: EmailCodePurpose = MAGIC_LINK_TOKEN_PURPOSE.signInCode
 ): Promise<ReserveSignInCodeResult> {
   const codeEmail = getDeliveredEmailAddress(email);
   const attemptsKey = challengeId ? 'attempts' : 'legacy_attempts';
@@ -477,7 +480,7 @@ async function settleSignInCode({
   email,
   code,
   challengeId,
-  purpose = 'sign_in_code',
+  purpose = MAGIC_LINK_TOKEN_PURPOSE.signInCode,
   requireLiveReservation,
 }: {
   email: string;
@@ -519,7 +522,7 @@ export async function commitSignInCode(
   email: string,
   code: string,
   challengeId?: string,
-  purpose: EmailCodePurpose = 'sign_in_code'
+  purpose: EmailCodePurpose = MAGIC_LINK_TOKEN_PURPOSE.signInCode
 ): Promise<boolean> {
   return settleSignInCode({ email, code, challengeId, purpose, requireLiveReservation: true });
 }
@@ -532,7 +535,7 @@ export async function releaseSignInCode(
   email: string,
   code: string,
   challengeId?: string,
-  purpose: EmailCodePurpose = 'sign_in_code'
+  purpose: EmailCodePurpose = MAGIC_LINK_TOKEN_PURPOSE.signInCode
 ): Promise<void> {
   const codeEmail = getDeliveredEmailAddress(email);
   const token_hash = await hashSignInCode(codeEmail, code, purpose);
@@ -552,7 +555,7 @@ export async function consumeSignInCode(
   email: string,
   code: string,
   challengeId?: string,
-  purpose: EmailCodePurpose = 'sign_in_code'
+  purpose: EmailCodePurpose = MAGIC_LINK_TOKEN_PURPOSE.signInCode
 ): Promise<boolean> {
   return settleSignInCode({ email, code, challengeId, purpose, requireLiveReservation: false });
 }
@@ -560,7 +563,7 @@ export async function consumeSignInCode(
 export async function deleteSignInCode(
   email: string,
   code: string,
-  purpose: EmailCodePurpose = 'sign_in_code'
+  purpose: EmailCodePurpose = MAGIC_LINK_TOKEN_PURPOSE.signInCode
 ): Promise<void> {
   const codeEmail = getDeliveredEmailAddress(email);
   const tokenHash = await hashSignInCode(codeEmail, code, purpose);

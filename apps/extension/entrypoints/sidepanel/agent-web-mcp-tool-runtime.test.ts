@@ -246,6 +246,24 @@ describe('webmcp tool executor', () => {
     });
   });
 
+  it('truncates an oversized JSON string without parsing it', async () => {
+    mocks.sendMessage.mockReset();
+    const padded = `${' '.repeat(64 * 1024)}{"doubled":42}`;
+    mocks.sendMessage.mockResolvedValueOnce({
+      ok: true,
+      result: { ok: true, value: padded },
+      type: WEB_MCP_EXECUTE_MESSAGE,
+    });
+
+    await expect(executeWebMcpToolCall(createEvent())).resolves.toStrictEqual({
+      ok: true,
+      value: {
+        truncated: true,
+        value: JSON.stringify(padded).slice(0, 64 * 1024),
+      },
+    });
+  });
+
   it('sends tabId, documentId, toolName, arguments, and definitionSignature', async () => {
     mocks.sendMessage.mockReset();
     mocks.sendMessage.mockResolvedValueOnce({

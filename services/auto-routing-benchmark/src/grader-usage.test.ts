@@ -37,6 +37,28 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe('buildGraderUsage', () => {
+  const build = (gradedCase: (string | number)[], at: string) =>
+    buildGraderUsage({ userId: 'user-1', organizationId: null }, gradedCase, 0.002, at);
+
+  it('derives a UUIDv7 that embeds created_at from the graded case', async () => {
+    const { core, metadata } = await build(['case-a', 1], createdAt);
+    expect(core.id).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+    );
+    expect(parseInt(core.id.replaceAll('-', '').slice(0, 12), 16)).toBe(Date.parse(createdAt));
+    expect(core.created_at).toBe(createdAt);
+    expect(metadata.id).toBe(core.id);
+  });
+
+  it('changes the id with the case or the timestamp only', async () => {
+    const { core } = await build(['case-a', 1], createdAt);
+    expect((await build(['case-a', 1], createdAt)).core.id).toBe(core.id);
+    expect((await build(['case-a', 2], createdAt)).core.id).not.toBe(core.id);
+    expect((await build(['case-a', 1], '2026-01-01T00:00:00.001Z')).core.id).not.toBe(core.id);
+  });
+});
+
 describe('writeGraderUsage', () => {
   it('posts with the internal secret outside production and the local stack', async () => {
     const usage = await graderUsage();

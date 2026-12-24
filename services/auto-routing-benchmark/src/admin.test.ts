@@ -1518,6 +1518,20 @@ describe('run list and per-run summaries against D1', () => {
     expect(body.runningRunIds).toEqual([]);
   });
 
+  it.each(['-1', '0', 'abc'])('keeps the run list bounded for limit=%s', async limit => {
+    for (let index = 0; index < 25; index += 1)
+      seedRun({
+        id: `bulk-${index}`,
+        router: 'efficient',
+        kind: 'decider',
+        status: 'completed',
+        startedAt: '2026-05-01T00:00:00.000Z',
+      });
+    const res = await authedGet(`/admin/runs?limit=${limit}`);
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { runs: unknown[] }).runs).toHaveLength(20);
+  });
+
   it('reports every running run of the router even when the filter hides them', async () => {
     seedRun({
       id: 'decider-frontier-user',

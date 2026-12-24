@@ -20305,6 +20305,11 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 65535
+        },
+        "expectedHeadOid": {
+          "type": "string",
+          "minLength": 40,
+          "maxLength": 64
         }
       },
       "required": [
@@ -20321,9 +20326,10 @@
       "number",
       "method",
       "committitle",
-      "commitmessage"
+      "commitmessage",
+      "expectedheadoid"
     ],
-    "searchBlob": "githubPrReview.enableAutoMerge Turn on auto-merge for a GitHub pull request so it merges when checks pass. githubprreview enableautomerge prnodeid owner repo number method committitle commitmessage prNodeId owner repo number method commitTitle commitMessage"
+    "searchBlob": "githubPrReview.enableAutoMerge Turn on auto-merge for a GitHub pull request so it merges when checks pass. githubprreview enableautomerge prnodeid owner repo number method committitle commitmessage expectedheadoid prNodeId owner repo number method commitTitle commitMessage expectedHeadOid"
   },
   "githubPrReview.getFileLines": {
     "path": "githubPrReview.getFileLines",
@@ -30199,6 +30205,31 @@
       "organizationid"
     ],
     "searchBlob": "organizations.getCreditBlocks Get the organization's credits broken into blocks with amounts and expiration dates. organizations getcreditblocks organizationid organizationId"
+  },
+  "organizations.getExpiringCredits": {
+    "path": "organizations.getExpiringCredits",
+    "kind": "query",
+    "summary": "Get the credits in an organization that have expiration dates, grouped by expiry date with the remaining balance for each date.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "getexpiringcredits",
+      "organizationid"
+    ],
+    "searchBlob": "organizations.getExpiringCredits Get the credits in an organization that have expiration dates, grouped by expiry date with the remaining balance for each date. organizations getexpiringcredits organizationid organizationId"
   },
   "organizations.getOnboardingChecklist": {
     "path": "organizations.getOnboardingChecklist",
@@ -45937,6 +45968,11 @@
                 "additionalProperties": false
               }
             },
+            "expectedHeadSha": {
+              "type": "string",
+              "minLength": 6,
+              "maxLength": 64
+            },
             "operationKey": {
               "type": "string",
               "minLength": 1,
@@ -46034,6 +46070,11 @@
                 "additionalProperties": false
               }
             },
+            "expectedHeadSha": {
+              "type": "string",
+              "minLength": 6,
+              "maxLength": 64
+            },
             "operationKey": {
               "type": "string",
               "minLength": 1,
@@ -46063,12 +46104,13 @@
       "event",
       "body",
       "comments",
+      "expectedheadsha",
       "operationkey",
       "workspace",
       "reposlug",
       "prid"
     ],
-    "searchBlob": "providerReview.submitReview Submit a review verdict on a pull request or merge request, such as approve, request changes, or comment, with an optional summary and inline comments. providerreview submitreview platform organizationid projectpath mriid instancehint event body comments operationkey workspace reposlug prid platform organizationId projectPath mrIid instanceHint event body comments operationKey workspace repoSlug prId"
+    "searchBlob": "providerReview.submitReview Submit a review verdict on a pull request or merge request, such as approve, request changes, or comment, with an optional summary and inline comments. providerreview submitreview platform organizationid projectpath mriid instancehint event body comments expectedheadsha operationkey workspace reposlug prid platform organizationId projectPath mrIid instanceHint event body comments expectedHeadSha operationKey workspace repoSlug prId"
   },
   "providerReview.unresolveThread": {
     "path": "providerReview.unresolveThread",
@@ -50581,6 +50623,21 @@
     ],
     "searchBlob": "user.getCreditPurchaseReceipt Get the receipt URL for a Stripe credit purchase. user getcreditpurchasereceipt transactionid organizationid transactionId organizationId"
   },
+  "user.getCreditSummary": {
+    "path": "user.getCreditSummary",
+    "kind": "query",
+    "summary": "Get the current user's total credit balance and the personal credits that expire, grouped by expiry date with the remaining balance for each date.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {}
+    },
+    "tags": [
+      "user",
+      "getcreditsummary"
+    ],
+    "searchBlob": "user.getCreditSummary Get the current user's total credit balance and the personal credits that expire, grouped by expiry date with the remaining balance for each date. user getcreditsummary"
+  },
   "user.getDiscordGuildStatus": {
     "path": "user.getDiscordGuildStatus",
     "kind": "query",
@@ -52012,6 +52069,9 @@
           "type": "string",
           "format": "uuid",
           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "includeCapabilities": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -52022,9 +52082,10 @@
       "webhooktriggers",
       "get",
       "triggerid",
-      "organizationid"
+      "organizationid",
+      "includecapabilities"
     ],
-    "searchBlob": "webhookTriggers.get Get the full configuration and inbound webhook URL for a single webhook trigger by its trigger ID. webhooktriggers get triggerid organizationid triggerId organizationId"
+    "searchBlob": "webhookTriggers.get Get the full configuration and inbound webhook URL for a single webhook trigger by its trigger ID. webhooktriggers get triggerid organizationid includecapabilities triggerId organizationId includeCapabilities"
   },
   "webhookTriggers.getRequestLogs": {
     "path": "webhookTriggers.getRequestLogs",
@@ -52789,6 +52850,98 @@
       "worktreeids"
     ],
     "searchBlob": "workspaceFolders.reorderWorktrees Set the custom worktree order inside a smart workspace folder in the cloud agent sidebar, so you can manually arrange worktrees within the folder. Use to save a drag-and-drop reordering of worktrees. workspacefolders reorderworktrees organizationid folderid worktreeids organizationId folderId worktreeIds"
+  },
+  "workspaceFolders.setWorktreePositions": {
+    "path": "workspaceFolders.setWorktreePositions",
+    "kind": "mutation",
+    "summary": "Set sidebar positions for multiple worktrees in one workspace folder, or in Ungrouped when the folder ID is null.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "folderId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "positions": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "worktreeId": {
+                "type": "string",
+                "pattern": "^worktree_([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "position": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              }
+            },
+            "required": [
+              "worktreeId",
+              "position"
+            ]
+          }
+        },
+        "worktrees": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "worktreeId": {
+                "type": "string",
+                "pattern": "^worktree_([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "position": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              }
+            },
+            "required": [
+              "worktreeId",
+              "position"
+            ]
+          }
+        }
+      },
+      "required": [
+        "organizationId",
+        "folderId"
+      ]
+    },
+    "tags": [
+      "workspacefolders",
+      "setworktreepositions",
+      "organizationid",
+      "folderid",
+      "positions",
+      "worktrees"
+    ],
+    "searchBlob": "workspaceFolders.setWorktreePositions Set sidebar positions for multiple worktrees in one workspace folder, or in Ungrouped when the folder ID is null. workspacefolders setworktreepositions organizationid folderid positions worktrees organizationId folderId positions worktrees"
   },
   "workspaceFolders.update": {
     "path": "workspaceFolders.update",

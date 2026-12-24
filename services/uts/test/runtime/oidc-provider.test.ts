@@ -1857,6 +1857,19 @@ describe('OIDC /userinfo', () => {
     expect(revoked.queries.map(query => query.familyId)).toEqual([FAMILY]);
   });
 
+  it('answers 429 before the store once one account spent its 120 reads of the minute', async () => {
+    const token = await accessToken({ sub: 'oauth/oidc-throttled-user' });
+    const store = recordingRead({ email: null, emailVerified: false });
+    const deps = userinfoDeps(store.read);
+    for (let read = 0; read < 120; read++) {
+      expect((await handleUserinfo(userinfoRequest(token), deps)).status).toBe(200);
+    }
+    const limited = await handleUserinfo(userinfoRequest(token), deps);
+    expect(limited.status).toBe(429);
+    expect(Number(limited.headers.get('Retry-After'))).toBeGreaterThan(0);
+    expect(store.queries).toHaveLength(120);
+  });
+
   it('answers a retryable 503 when the signer keys or the store cannot answer', async () => {
     const token = await accessToken();
     const noKeys = await handleUserinfo(

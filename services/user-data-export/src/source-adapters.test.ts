@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  apiRequestLogBlobKey,
   createSourceAdapters,
   sourceQueryDefinitions,
   sourceQueries,
@@ -433,6 +434,7 @@ describe('warehouse availability probe', () => {
       'contributor_champion_contributors',
       'contributor_champion_events',
       'contributor_champion_memberships',
+      'api_request_log_2',
     ]);
   });
 
@@ -506,6 +508,7 @@ describe('source adapters', () => {
       'contributor_champion_contributors',
       'contributor_champion_events',
       'contributor_champion_memberships',
+      'api_request_log_2',
     ]);
   });
 
@@ -1315,12 +1318,12 @@ describe('source adapters', () => {
     expect(search).toBeLessThan(messages ?? 0);
   });
 
-  // Feedback text and context are unbounded per submission, so a page of rows is not
-  // bounded by any observed width. Sized down rather than left to the 4,000-row default.
-  it('bounds the user feedback page for arbitrary-length rows', () => {
+  // The web app caps one submission at 128 KB. A page of the widest rows must fit the budget.
+  it('keeps a page of the widest feedback rows inside the page budget', () => {
     const { adapters } = harness();
 
-    expect(requireAdapter(adapters, 'user_feedback').pageSize).toBe(250);
+    const pageSize = requireAdapter(adapters, 'user_feedback').pageSize ?? Infinity;
+    expect(pageSize * 128 * 1024).toBeLessThanOrEqual(2 * 1024 * 1024);
   });
 
   it('reads a non-string search value as absent rather than failing the export', async () => {
@@ -3183,6 +3186,168 @@ describe('contributor champion sources', () => {
         'github_author_login',
         'github_author_email',
         'merged_at',
+      ])
+    );
+  });
+});
+
+describe('api request log export', () => {
+  const LOG_ID = '11111111-1111-4111-8111-111111111111';
+  const LOG_ROW = {
+    id: LOG_ID,
+    created_at: '2026-08-02T23:30:00.000-02:00',
+    generation_id: 'generation-canary-1',
+    session_id: 'session-canary-1',
+    requested_model: 'canary-model',
+  };
+  const LOG_INPUT = {
+    ...READ_PAGE_INPUT,
+    limit: 10,
+  } as const;
+
+  function logHarness(options: {
+    rows?: Record<string, unknown>[];
+    blobs?: Record<string, string>;
+  }) {
+    const calls: Call[] = [];
+    const keys: string[] = [];
+    const warehouseQuery: ReplicaQuery = async (text, values) => {
+      calls.push({ text, values });
+      return options.rows ?? [];
+    };
+    const readApiRequestLogBlob = async (key: string) => {
+      keys.push(key);
+      return options.blobs?.[key] ?? null;
+    };
+    const adapter = requireAdapter(
+      createSourceAdapters({ warehouseQuery, readApiRequestLogBlob }),
+      'api_request_log_2'
+    );
+    return { adapter, calls, keys };
+  }
+
+  it('scopes each read to one owner column and paginates on id', async () => {
+    const { adapter, calls } = logHarness({ rows: [LOG_ROW] });
+
+    const userPage = await adapter.readPage?.({
+      ...LOG_INPUT,
+      cursor: { key: ['cursor-id'] },
+    });
+    const orgPage = await adapter.readPage?.({
+      ...LOG_INPUT,
+      subject: { type: 'organization', organizationId: 'org-1' },
+    });
+
+    expect(adapter.pageSize).toBe(10);
+    expect(calls[0].text).toContain('WHERE kilo_user_id = $1');
+    expect(calls[0].text).toContain('id > $2::text');
+    expect(calls[0].text).not.toContain('organization_id');
+    expect(calls[0].values).toEqual(['owner-user', 'cursor-id', 10]);
+    expect(calls[1].text).toContain('WHERE organization_id = $1');
+    expect(calls[1].text).not.toContain('kilo_user_id');
+    expect(calls[1].values).toEqual(['org-1', null, 10]);
+    expect(userPage?.nextCursor).toBeNull();
+    expect(orgPage?.nextCursor).toBeNull();
+  });
+
+  it('returns a deterministic id cursor for a full page', async () => {
+    const { adapter } = logHarness({
+      rows: [LOG_ROW, { ...LOG_ROW, id: '22222222-2222-4222-8222-222222222222' }],
+    });
+
+    const page = await adapter.readPage?.({ ...LOG_INPUT, limit: 2 });
+
+    expect(page?.nextCursor).toEqual({ key: ['22222222-2222-4222-8222-222222222222'] });
+  });
+
+  it('derives the UTC R2 key and exports metadata with payload fields', async () => {
+    const key = apiRequestLogBlobKey(LOG_ROW.created_at, LOG_ID);
+    expect(key).toBe(`2026/08/03/${LOG_ID}.json`);
+    const canary = {
+      requestMarker: 'CANARY_REQUEST_PII',
+      responseMarker: 'CANARY_RESPONSE_PII',
+      errorMarker: 'CANARY_ERROR_PII',
+      enkryptMarker: 'CANARY_ENKRYPT_PII',
+    };
+    const { adapter, keys } = logHarness({
+      rows: [LOG_ROW],
+      blobs: {
+        [key]: JSON.stringify({
+          version: 2,
+          request: { prompt: canary.requestMarker },
+          response: canary.responseMarker,
+          response_truncated: true,
+          error: { message: canary.errorMarker },
+          enkrypt: [{ text: canary.enkryptMarker }],
+        }),
+      },
+    });
+
+    const page = await adapter.readPage?.(LOG_INPUT);
+    const byField = new Map(page?.records.map(record => [record.field, record.value]));
+
+    expect(keys).toEqual([key]);
+    expect(page?.records.every(record => record.source === 'api_request_log_2')).toBe(true);
+    expect(byField.get('created_at')).toBe('2026-08-03T01:30:00.000Z');
+    expect(byField.get('generation_id')).toBe('generation-canary-1');
+    expect(byField.get('session_id')).toBe('session-canary-1');
+    expect(byField.get('requested_model')).toBe('canary-model');
+    expect(byField.get('request')).toContain(canary.requestMarker);
+    expect(byField.get('response')).toBe(canary.responseMarker);
+    expect(byField.get('response_truncated')).toBe(true);
+    expect(byField.get('error')).toContain(canary.errorMarker);
+    expect(byField.get('enkrypt')).toContain(canary.enkryptMarker);
+  });
+
+  it('emits null payload fields when the object is missing or unparseable', async () => {
+    const keys = [
+      apiRequestLogBlobKey('2026-08-02T00:00:00.000Z', 'missing-id'),
+      apiRequestLogBlobKey('2026-08-02T00:00:00.000Z', 'malformed-id'),
+    ];
+    const { adapter } = logHarness({
+      rows: [
+        { ...LOG_ROW, id: 'missing-id', created_at: '2026-08-02T00:00:00.000Z' },
+        { ...LOG_ROW, id: 'malformed-id', created_at: '2026-08-02T00:00:00.000Z' },
+      ],
+      blobs: { [keys[1]]: '{not-json' },
+    });
+
+    const page = await adapter.readPage?.(LOG_INPUT);
+    const payloadFields = [
+      'request',
+      'response',
+      'response_truncated',
+      'error',
+      'enkrypt',
+    ] as const;
+
+    for (const id of ['missing-id', 'malformed-id']) {
+      for (const field of payloadFields) {
+        expect(page?.records).toContainEqual({
+          source: 'api_request_log_2',
+          id,
+          field,
+          value: null,
+        });
+      }
+    }
+  });
+
+  it('requires all api request log columns for availability probing', () => {
+    const requirements = new Map(
+      warehouseRequirements(harness().adapters, 'user').map(item => [
+        item.table,
+        item.requiredColumns,
+      ])
+    );
+    expect(requirements.get('api_request_log_2')).toEqual(
+      expect.arrayContaining([
+        'id',
+        'created_at',
+        'generation_id',
+        'session_id',
+        'requested_model',
+        'kilo_user_id',
       ])
     );
   });

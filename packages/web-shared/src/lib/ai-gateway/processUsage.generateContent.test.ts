@@ -207,7 +207,7 @@ describe('parseGenerateContentMicrodollarUsageFromStream', () => {
     expect(captureMessage).not.toHaveBeenCalled();
     expect(captureException).not.toHaveBeenCalled();
     expect(warn).toHaveBeenCalledWith(
-      'Generate Content API stream error: Quota exceeded',
+      'Generate Content API stream error: 429',
       expect.objectContaining({ code: 429, error_type: 'RESOURCE_EXHAUSTED' })
     );
   });
@@ -218,7 +218,7 @@ describe('parseGenerateContentMicrodollarUsageFromStream', () => {
     );
 
     expect(captureException).toHaveBeenCalledWith(
-      new Error('Generate Content API stream error: API key not valid'),
+      new Error('Generate Content API stream error: 401'),
       expect.objectContaining({ tags: { source: 'generate_content_sse_processing' } })
     );
   });

@@ -34,6 +34,7 @@ export default function AppStackProfileCommandsRoute() {
   }
   return (
     <ProfileCommandsScreen
+      key={`${organizationId ?? 'personal'}:${profileId}`}
       profileId={profileId}
       organizationId={organizationId}
       backFallback={getProfilesPath('app')}

@@ -1,4 +1,3 @@
-import { type TOptions } from 'i18next';
 import { AppState, Linking } from 'react-native';
 import {
   getWidgetInfo,
@@ -28,6 +27,7 @@ import {
 import {
   getAuthenticatedGlanceableScopeKey,
   getGlanceableSnapshotForSignedInScope,
+  persistGlanceableSink,
   restorePersistedGlanceable,
 } from '@/lib/glanceable/persist';
 import { registerGlanceableSink } from '@/lib/glanceable/sink-registry';
@@ -39,17 +39,17 @@ import { renderActiveAgentsWidget, WIDGET_NAME } from './active-agents-widget';
 import { getCurrentWidgetProps } from './widget-render';
 import { androidSink, handleAppStateActive, refreshPostedCardAction } from './android-sink';
 import { formatGlanceableAgo, formatGlanceableClock, isWidgetRtl } from './count-format';
-import { getStoredWidgetSnapshot, setWidgetSnapshot } from './live-update';
+import { getStoredWidgetSnapshot, isDeviceLocked, setWidgetSnapshot } from './live-update';
 import {
   type AndroidWidgetProps,
   buildCurrentWidgetProps,
   buildGenericWidgetProps,
 } from './widget-props';
 
-// Register the Android sink at import time. The main-app import of the local
-// live-update module loads this file, so the sink subscribes before any widget
-// render. No React dependency here: the publisher is plain state.
+// Register the Android sink and persist mirror at import time: headless refresh
+// skips the foreground graph, so terminal responses still reach the persist sink.
 registerGlanceableSink(androidSink);
+registerGlanceableSink(persistGlanceableSink);
 
 /**
  * The two session-follow entries this file calls. The module loads on demand:
@@ -107,9 +107,7 @@ subscribeLiveActivityEnabled(() => {
   liveUpdateAllowed = next;
 });
 
-function translate(key: string, options?: TOptions): string {
-  return glanceableTranslate(key, options);
-}
+const translate = glanceableTranslate;
 
 /**
  * Switch i18n to the user's language before a headless render or press.
@@ -148,6 +146,18 @@ async function handleWidgetApprove(
   currentProps: () => AndroidWidgetProps
 ): Promise<void> {
   const { renderWidget, widgetInfo } = task;
+  // A lock-screen tap must not run headless approval behind the keyguard. Hand
+  // it to the app instead, without flashing the Approving state or settling on
+  // a failure line; a host that cannot start the Activity stays settled.
+  if (isDeviceLocked()) {
+    try {
+      await Linking.openURL(OPEN_AGENTS_URI);
+    } catch {
+      // A host that cannot start the Activity leaves the settled widget on
+      // screen; the task itself must not fail on the open.
+    }
+    return;
+  }
   const draw = () => {
     renderWidget(renderActiveAgentsWidget(currentProps(), widgetInfo, isWidgetRtl()));
   };

@@ -24,8 +24,8 @@ export default {
     headquarters: 'US',
     // Checked 2026-12-23: https://ollama.com/privacy says cloud content is never used for training and not
     // stored beyond the request; https://ollama.com/cloud requires the same of hosting partners.
-    training: false,
-    retainsPrompts: false,
+    noTraining: true,
+    zdr: true,
     termsOfServiceURL: 'https://ollama.com/terms',
     privacyPolicyURL: 'https://ollama.com/privacy',
   }),

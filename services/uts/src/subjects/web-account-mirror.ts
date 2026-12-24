@@ -368,7 +368,8 @@ export async function reconcileWebAccount(
   const mailbox = await mailboxConflicts(tx, subject, email);
   if (mailbox.otherPending) return refuse('email_taken');
   if (mailbox.anyPending) return refuse(UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED);
-  if (mailbox.holder) return refuse('email_taken');
+  // Another account's email sign-in method answers for this mailbox as its primary address does.
+  if (mailbox.holder || mailbox.otherMethod) return refuse('email_taken');
 
   const required = authority.required.kind === 'required' ? authority.required.orgId : undefined;
   const ssoRequired = required !== undefined;

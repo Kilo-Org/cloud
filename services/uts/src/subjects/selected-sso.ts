@@ -8,6 +8,7 @@ import {
   proofMatches,
   type OrgAuthority,
   type OrgAuthorityAnswer,
+  type OrgMembership,
 } from '../sso-authority/ports';
 import { tryLockSubjectShared, tryLockSubjectsShared } from './authority-locks';
 
@@ -41,6 +42,19 @@ export function orgAuthorityUnavailable(): never {
     table: undefined,
     systemCode: undefined,
   });
+}
+
+/**
+ * Whether the live membership admits the bot or principal a workflow token acts as: an active
+ * membership with a role the grant may name. A read that cannot answer refuses to retry.
+ */
+export function membershipAdmits(membership: OrgMembership | null): boolean {
+  if (membership === null) return false;
+  if (membership.kind === 'unavailable') orgAuthorityUnavailable();
+  return (
+    membership.kind === 'ok' &&
+    (membership.organization.role === 'owner' || membership.organization.role === 'member')
+  );
 }
 
 /**
@@ -210,8 +224,8 @@ export async function lockSelectedOrgAuthority(
  * `subject_operations` row for this subject committed at a newer `source_version` than the
  * snapshot the answer was read from. Such a row is a membership/hold/credential change the
  * prefetched answer cannot have seen, so minting on it can mint for a removed member; the
- * caller re-prefetches and observes the new state. `authorityVersion === undefined` (old Web,
- * or no answer) skips the version check cleanly for zero-downtime dual-accept. Pure DB read:
+ * caller re-prefetches and observes the new state. `authorityVersion === undefined` means no
+ * answer: `stsOrgsDirectory` refuses a Web answer that carries no version. Pure DB read:
  * never a network call inside a transaction.
  */
 export async function assertAuthorityFence(
@@ -287,7 +301,7 @@ async function authorityVersionFenced(
 
 /**
  * Whether a prefetched answer is fenced by a newer subject operation, for read-only callers
- * that answer `false`/`not current` instead of throwing retryable. Same dual-accept rule.
+ * that answer `false`/`not current` instead of throwing retryable.
  */
 export async function authorityAnswerFenced(
   tx: UtsDb,

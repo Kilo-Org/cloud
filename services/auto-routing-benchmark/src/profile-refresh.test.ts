@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
+import { recordedCaseError } from './cli-runner';
 import { reuseDeciderCaseResults } from './db';
 import { BenchmarkModelCatalogSchema } from './platform-models';
 import { profileFailureResetAssignments } from './profile-failure';
@@ -226,6 +227,18 @@ describe('targeted benchmark refresh', () => {
     { error: 'Model not found: kilo/vendor/selected', timedOut: true },
     { error: 'Model not found: kilo/vendor/selected', outputPrefix: 'measured answer' },
     { error: 'Provider API failed: resource not found' },
+    {
+      error: recordedCaseError(
+        {
+          text: '',
+          costUsd: 0,
+          timedOut: false,
+          stderrTail: 'Error: Model not found: kilo/vendor/selected.',
+          inferenceAttempted: true,
+        },
+        'vendor/selected'
+      ),
+    },
   ])(
     'does not repair catalog failures or unrelated measurements: %j',
     async ({ error, ...measured }) => {

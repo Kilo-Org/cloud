@@ -78,6 +78,7 @@ import {
   releaseSignInCode,
   reserveSignInCode,
 } from '@kilocode/web-shared/lib/auth/magic-link-tokens';
+import { MAGIC_LINK_TOKEN_PURPOSE } from '@kilocode/web-shared/lib/auth/email-code-policy';
 import {
   deletePasskey as deleteOwnedPasskey,
   listPasskeysForUser,
@@ -192,10 +193,12 @@ import {
 } from '@kilocode/web-shared/lib/autoTopUpConstants';
 import {
   getCreditBlocks,
+  computeExpiringCreditGroups,
   creditGrantReasonOf,
   CreditGrantReasonSchema,
   CreditDeductionReasonSchema,
 } from '@/lib/getCreditBlocks';
+import { loadOpenExpiringCreditTransactions } from '@/lib/open-expiring-credits';
 import type { CreditTransactionForBlocks } from '@kilocode/web-shared/lib/creditExpiration';
 import { createPromoCreditCategoryDisplayLookup } from '@kilocode/web-shared/lib/promoCreditCategories';
 import { getCodingPlanPrice } from '@/lib/coding-plans/pricing';
@@ -472,6 +475,18 @@ const GetCreditBlocksOutputSchema = z.object({
   totalBalance_mUsd: z.number(),
   isFirstPurchase: z.boolean(),
   autoTopUpEnabled: z.boolean(),
+});
+
+const ExpiringCreditGroupSchema = z.object({
+  expiry_date: z.string(),
+  balance_mUsd: z.number(),
+});
+
+const GetCreditSummaryInputSchema = z.object({});
+
+const GetCreditSummaryOutputSchema = z.object({
+  totalBalance_mUsd: z.number(),
+  expiringCreditGroups: z.array(ExpiringCreditGroupSchema),
 });
 
 const CreditGrantHistoryOutputSchema = z.object({
@@ -1861,6 +1876,22 @@ export const userRouter = createTRPCRouter({
       };
     }),
 
+  getCreditSummary: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
+    .input(GetCreditSummaryInputSchema)
+    .output(GetCreditSummaryOutputSchema)
+    .query(async ({ ctx }) => {
+      const now = new Date();
+      const transactions = await loadOpenExpiringCreditTransactions({
+        type: 'user',
+        id: ctx.user.id,
+      });
+      return {
+        totalBalance_mUsd: ctx.user.total_microdollars_acquired - ctx.user.microdollars_used,
+        expiringCreditGroups: computeExpiringCreditGroups(transactions, ctx.user, now),
+      };
+    }),
+
   // The positive free rows a purchase history cannot list: its predicate
   // requires `is_free = false`, so a balance funded by a welcome grant or a
   // referral bonus has a row here instead.
@@ -2083,9 +2114,17 @@ export const userRouter = createTRPCRouter({
           .where(eq(kilocode_users.id, ctx.user.id));
         return { enabled: false } as const;
       } else {
-        // Enabling auto-top-up: lock the config row so re-enabling cannot clear
-        // an active in-flight attempt lock and permit duplicate charges.
+        // Enabling auto-top-up: lock the owner before the config row, then lock
+        // the config row so re-enabling cannot clear an active in-flight attempt
+        // lock and permit duplicate charges. Account deletion uses the same order.
         const hasPaymentMethod = await db.transaction(async tx => {
+          await tx
+            .select({ id: kilocode_users.id })
+            .from(kilocode_users)
+            .where(eq(kilocode_users.id, ctx.user.id))
+            .for('no key update')
+            .limit(1);
+
           const [config] = await tx
             .select()
             .from(auto_top_up_configs)
@@ -2501,7 +2540,7 @@ export const userRouter = createTRPCRouter({
       }
 
       const { code, challengeId } = await createSignInCode(userEmail, {
-        purpose: 'account_deletion',
+        purpose: MAGIC_LINK_TOKEN_PURPOSE.accountDeletion,
       });
       const sendResult = await sendSignInCodeEmail(userEmail, code);
       const includeDevCode = process.env.NODE_ENV !== 'production';
@@ -2520,7 +2559,7 @@ export const userRouter = createTRPCRouter({
         // treat this like any other send failure: discard the code and fail so
         // the user is not left stuck with a cooldown and no code.
         if (!includeDevCode) {
-          await deleteSignInCode(userEmail, code, 'account_deletion');
+          await deleteSignInCode(userEmail, code, MAGIC_LINK_TOKEN_PURPOSE.accountDeletion);
           throw new TRPCError({
             code: 'INTERNAL_SERVER_ERROR',
             message: 'Failed to send confirmation code. Please try again.',
@@ -2535,7 +2574,7 @@ export const userRouter = createTRPCRouter({
 
       // Discard the code and leave the stamp untouched so a retry / resend
       // stays available.
-      await deleteSignInCode(userEmail, code, 'account_deletion');
+      await deleteSignInCode(userEmail, code, MAGIC_LINK_TOKEN_PURPOSE.accountDeletion);
       throw new TRPCError({
         code: 'INTERNAL_SERVER_ERROR',
         message: 'Failed to send confirmation code. Please try again.',
@@ -2595,9 +2634,9 @@ export const userRouter = createTRPCRouter({
       // this expand deploy is at 100% and in-flight 10-minute codes have drained.
       const deletionCodePurpose =
         (await findEmailCodeChallengePurpose(userEmail, input.challengeId, [
-          'account_deletion',
-          'sign_in_code',
-        ])) ?? 'account_deletion';
+          MAGIC_LINK_TOKEN_PURPOSE.accountDeletion,
+          MAGIC_LINK_TOKEN_PURPOSE.signInCode,
+        ])) ?? MAGIC_LINK_TOKEN_PURPOSE.accountDeletion;
       const reserveResult = await reserveSignInCode(
         userEmail,
         input.code,

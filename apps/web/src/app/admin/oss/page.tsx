@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import { extractRepoName, normalizeGithubUrl, parseCsv, type CsvRow, type SkippedRow } from './csv';
+import { downloadCsv } from '@/lib/admin-csv';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -28,6 +29,8 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { toast } from 'sonner';
+import { useDebouncedValue } from '@/components/organizations/guardrails/mcp-and-skills/use-debounced-value';
+import { getTierName, skippedRowsCsv, sponsorshipsCsv } from './export-csv';
 import {
   Upload,
   FileSpreadsheet,
@@ -49,27 +52,6 @@ type ImportResult = {
   success: boolean;
   error?: string;
 };
-
-function generateSkippedRowsCsv(skippedRows: SkippedRow[]): string {
-  const header = 'Line Number,Raw Line,Reason';
-  const rows = skippedRows.map(
-    row =>
-      `${row.lineNumber},"${row.rawLine.replace(/"/g, '""')}","${row.reason.replace(/"/g, '""')}"`
-  );
-  return [header, ...rows].join('\n');
-}
-
-function downloadCsv(content: string, filename: string) {
-  const blob = new Blob([content], { type: 'text/csv;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
-}
 
 function CsvUploadSection() {
   const trpc = useTRPC();
@@ -149,8 +131,7 @@ function CsvUploadSection() {
 
   const handleDownloadSkipped = () => {
     if (skippedRows.length === 0) return;
-    const csvContent = generateSkippedRowsCsv(skippedRows);
-    downloadCsv(csvContent, 'skipped-rows.csv');
+    downloadCsv(skippedRowsCsv(skippedRows), 'skipped-rows.csv');
   };
 
   const getRepoName = (githubUrl: string) => extractRepoName(githubUrl) || 'Unknown';
@@ -348,9 +329,13 @@ function AddExistingOrgSection() {
   const [addInitialGrant, setAddInitialGrant] = useState(true);
   const [dialogOpen, setDialogOpen] = useState(false);
 
+  const trimmedSearchQuery = searchQuery.trim();
+  const debouncedSearchQuery = useDebouncedValue(trimmedSearchQuery, 300);
+  const isSearchQueryDebouncing = debouncedSearchQuery !== trimmedSearchQuery;
+
   const searchQueryOptions = trpc.admin.ossSponsorship.searchOrganizations.queryOptions(
-    { query: searchQuery },
-    { enabled: searchQuery.length >= 2 }
+    { query: debouncedSearchQuery },
+    { enabled: debouncedSearchQuery.length >= 2 && trimmedSearchQuery.length >= 2 }
   );
   const { data: searchResults = [], isLoading: isSearching } = useQuery(searchQueryOptions);
 
@@ -412,69 +397,76 @@ function AddExistingOrgSection() {
               onChange={e => setSearchQuery(e.target.value)}
               className="max-w-md"
             />
-            {searchQuery.length > 0 && searchQuery.length < 2 && (
+            {trimmedSearchQuery.length > 0 && trimmedSearchQuery.length < 2 && (
               <p className="text-muted-foreground text-sm">Type at least 2 characters to search</p>
             )}
           </div>
 
-          {isSearching && <div className="text-muted-foreground py-4 text-sm">Searching...</div>}
-
-          {!isSearching && searchQuery.length >= 2 && searchResults.length === 0 && (
-            <div className="text-muted-foreground py-4 text-sm">
-              No organizations found matching &quot;{searchQuery}&quot;
-            </div>
+          {trimmedSearchQuery.length >= 2 && (isSearching || isSearchQueryDebouncing) && (
+            <div className="text-muted-foreground py-4 text-sm">Searching...</div>
           )}
 
-          {searchResults.length > 0 && (
-            <div className="overflow-auto rounded-lg border">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Organization Name</TableHead>
-                    <TableHead>Plan</TableHead>
-                    <TableHead>Require Seats</TableHead>
-                    <TableHead>Suppress Trial</TableHead>
-                    <TableHead>Action</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {searchResults.map(org => (
-                    <TableRow key={org.id}>
-                      <TableCell>
-                        <div className="space-y-1">
-                          <p className="font-medium">{org.name}</p>
-                          <p className="text-muted-foreground font-mono text-xs">
-                            {org.id.slice(0, 8)}...
-                          </p>
-                        </div>
-                      </TableCell>
-                      <TableCell>
-                        <Badge variant={org.plan === 'enterprise' ? 'default' : 'secondary'}>
-                          {org.plan}
-                        </Badge>
-                      </TableCell>
-                      <TableCell>
-                        <Badge variant={org.requireSeats ? 'secondary' : 'outline'}>
-                          {org.requireSeats ? 'Yes' : 'No'}
-                        </Badge>
-                      </TableCell>
-                      <TableCell>
-                        <Badge variant={org.suppressTrialMessaging ? 'outline' : 'secondary'}>
-                          {org.suppressTrialMessaging ? 'Yes' : 'No'}
-                        </Badge>
-                      </TableCell>
-                      <TableCell>
-                        <Button size="sm" variant="outline" onClick={() => handleSelectOrg(org)}>
-                          <Plus className="mr-1 h-4 w-4" />
-                          Add to OSS
-                        </Button>
-                      </TableCell>
+          {!isSearching &&
+            !isSearchQueryDebouncing &&
+            trimmedSearchQuery.length >= 2 &&
+            searchResults.length === 0 && (
+              <div className="text-muted-foreground py-4 text-sm">
+                No organizations found matching &quot;{trimmedSearchQuery}&quot;
+              </div>
+            )}
+
+          {!isSearchQueryDebouncing &&
+            trimmedSearchQuery.length >= 2 &&
+            searchResults.length > 0 && (
+              <div className="overflow-auto rounded-lg border">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Organization Name</TableHead>
+                      <TableHead>Plan</TableHead>
+                      <TableHead>Require Seats</TableHead>
+                      <TableHead>Suppress Trial</TableHead>
+                      <TableHead>Action</TableHead>
                     </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </div>
-          )}
+                  </TableHeader>
+                  <TableBody>
+                    {searchResults.map(org => (
+                      <TableRow key={org.id}>
+                        <TableCell>
+                          <div className="space-y-1">
+                            <p className="font-medium">{org.name}</p>
+                            <p className="text-muted-foreground font-mono text-xs">
+                              {org.id.slice(0, 8)}...
+                            </p>
+                          </div>
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant={org.plan === 'enterprise' ? 'default' : 'secondary'}>
+                            {org.plan}
+                          </Badge>
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant={org.requireSeats ? 'secondary' : 'outline'}>
+                            {org.requireSeats ? 'Yes' : 'No'}
+                          </Badge>
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant={org.suppressTrialMessaging ? 'outline' : 'secondary'}>
+                            {org.suppressTrialMessaging ? 'Yes' : 'No'}
+                          </Badge>
+                        </TableCell>
+                        <TableCell>
+                          <Button size="sm" variant="outline" onClick={() => handleSelectOrg(org)}>
+                            <Plus className="mr-1 h-4 w-4" />
+                            Add to OSS
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            )}
         </CardContent>
       </Card>
 
@@ -582,13 +574,6 @@ type Filters = {
   isOnboardingComplete: 'all' | 'yes' | 'no';
   tier: 'all' | 1 | 2 | 3;
 };
-
-function getTierName(tier: number | null): string {
-  if (tier === 1) return 'Premier';
-  if (tier === 2) return 'Growth';
-  if (tier === 3) return 'Seed';
-  return 'Unknown';
-}
 
 function SponsorshipsTable() {
   const trpc = useTRPC();
@@ -722,44 +707,10 @@ function SponsorshipsTable() {
   };
 
   const handleExportCsv = () => {
-    const headers = [
-      'Organization Name',
-      'Organization ID',
-      'Owner Email',
-      'Kilo User ID',
-      'Has Kilo Account',
-      'GitHub Integration',
-      'Code Reviews Enabled',
-      'Onboarding Complete',
-      'Has Completed Code Review',
-      'Has KiloClaw Instance',
-      'Last Code Review Date',
-      'Tier',
-      'Monthly Credits (USD)',
-      'Current Balance (USD)',
-      'Created At',
-    ];
-
-    const rows = filteredAndSortedSponsorships.map(s => [
-      `"${s.organizationName.replace(/"/g, '""')}"`,
-      s.organizationId,
-      s.email || '',
-      s.kiloUserId || '',
-      s.hasKiloAccount ? 'Yes' : 'No',
-      s.hasGitHubIntegration ? 'Yes' : 'No',
-      s.hasCodeReviewsEnabled ? 'Yes' : 'No',
-      s.isOnboardingComplete ? 'Yes' : 'No',
-      s.hasCompletedCodeReview ? 'Yes' : 'No',
-      s.hasKiloClawInstance ? 'Yes' : 'No',
-      s.lastCodeReviewDate ? new Date(s.lastCodeReviewDate).toISOString() : '',
-      getTierName(s.tier),
-      s.monthlyCreditsUsd?.toFixed(2) || '0',
-      s.currentBalanceUsd?.toFixed(2) || '0',
-      new Date(s.createdAt).toISOString(),
-    ]);
-
-    const csvContent = [headers.join(','), ...rows.map(row => row.join(','))].join('\n');
-    downloadCsv(csvContent, `oss-sponsorships-${new Date().toISOString().split('T')[0]}.csv`);
+    downloadCsv(
+      sponsorshipsCsv(filteredAndSortedSponsorships),
+      `oss-sponsorships-${new Date().toISOString().split('T')[0]}.csv`
+    );
     toast.success(`Exported ${filteredAndSortedSponsorships.length} sponsorships`);
   };
 

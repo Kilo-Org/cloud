@@ -1151,7 +1151,12 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
                 event.type === 'session.created' ||
                 event.type === 'session.updated')
             ) {
-              if (bufferedCliEvents.length < CLI_SNAPSHOT_BUFFER_MAX_EVENTS - 1) {
+              // Events kept from superseded reads share the bound, so repeated
+              // reconnects cannot grow the buffer.
+              if (
+                bufferedCliEvents.length + bufferedEventsFromSupersededSnapshot.length <
+                CLI_SNAPSHOT_BUFFER_MAX_EVENTS - 1
+              ) {
                 bufferedCliEvents.push(msg);
                 return;
               }

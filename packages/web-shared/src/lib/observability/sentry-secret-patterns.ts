@@ -73,12 +73,16 @@ const SECRET_VALUE_PATTERNS = [
   /\bsntryu_[A-Fa-f0-9]{64}\b/g,
 ];
 
-// A `name=value` pair in a query, a form body, a cookie or a log line, also in
-// its percent-encoded form inside another URL. The value stops at `?` and `%3F`,
-// so a nested URL in an allowed value is read as its own query. The two value
-// alternatives never match the same character, so no character is read twice.
+// A `name=value` pair in a query, a URL fragment, a form body, a cookie or a log
+// line, also in its percent-encoded form inside another URL. The value stops at
+// `?` and `%3F`, so a nested URL in an allowed value is read as its own query. The
+// two value alternatives never match the same character, so no character is read
+// twice.
 const PARAMETER_PATTERN =
-  /(^|[?&;,\s]|%3[Ff]|%26)([A-Za-z0-9_.[\]-]{1,64})(=|%3[Dd])((?:[^&#\s"'<>%?;,]|%(?!26|3[Ff]))*)/g;
+  /(^|[?&#;,\s]|%3[Ff]|%26|%23)([A-Za-z0-9_.[\]-]{1,64})(=|%3[Dd])((?:[^&#\s"'<>%?;,]|%(?!26|3[Ff]))*)/g;
+// The start of a pair in a percent-encoded URL fragment inside such a value. A
+// `%23` can also belong to the value itself, so only an allowed value is split here.
+const ENCODED_FRAGMENT_PAIR = /%23([A-Za-z0-9_.[\]-]{1,64})(?:=|%3[Dd])/g;
 
 // A `"name": "value"` or `"name": 123` pair of serialized JSON. The two string
 // value alternatives never match the same character, so no character is read
@@ -122,22 +126,13 @@ const CODE_SUFFIX = /code$/i;
 const DIAGNOSTIC_CODE_QUALIFIERS = new Set(['error', 'status', 'exit']);
 
 // Names that carry a credential only as a parameter, matched whole: `key` is a
-// Google API key, `code` an OAuth or one-time code, `sig` a signed-URL signature.
-const SENSITIVE_PARAMETER_NAMES = new Set([
-  'code',
-  'hmac',
-  'key',
-  'otp',
-  'sig',
-  'signature',
-  'ticket',
-  'x-amz-signature',
-]);
+// Google API key, `code` an OAuth or one-time code.
+const SENSITIVE_PARAMETER_NAMES = new Set(['code', 'key']);
 
 // Every sensitive key word and pair contains one of these, so a name without one
 // skips the word split. A long query has many pairs, and most of them are plain.
 const SENSITIVE_NAME_HINT =
-  /auth|bearer|cookie|credential|device.?code|jwt|key|otp|pass|pem|pepper|pin|secret|session|token|user.?code/i;
+  /auth|bearer|cookie|credential|device.?code|hmac|jwt|key|otp|pass|pem|pepper|pin|secret|session|sig|ticket|token|user.?code/i;
 
 const SENSITIVE_KEY_WORDS = new Set([
   'apikey',
@@ -148,6 +143,7 @@ const SENSITIVE_KEY_WORDS = new Set([
   'cookies',
   'credential',
   'credentials',
+  'hmac',
   'jwt',
   'otp',
   'passphrase',
@@ -158,6 +154,10 @@ const SENSITIVE_KEY_WORDS = new Set([
   'pin',
   'secret',
   'session',
+  // A signed URL or webhook signature, such as `X-Amz-Signature`.
+  'sig',
+  'signature',
+  'ticket',
   'token',
 ]);
 
@@ -248,9 +248,19 @@ function redactSensitiveParameter(
   separator: string,
   value: string
 ): string {
-  return isSensitiveParameter(name, value)
-    ? `${prefix}${name}${separator}${FILTERED_VALUE}`
-    : match;
+  const filteredFrom = (kept: number) =>
+    `${prefix}${name}${separator}${value.slice(0, kept)}${FILTERED_VALUE}`;
+  if (isSensitiveParameter(name, value)) return filteredFrom(0);
+  let pairName = name;
+  let pairStart = 0;
+  for (const pair of value.matchAll(ENCODED_FRAGMENT_PAIR)) {
+    if (isSensitiveParameter(pairName, value.slice(pairStart, pair.index))) {
+      return filteredFrom(pairStart);
+    }
+    pairName = pair[1];
+    pairStart = pair.index + pair[0].length;
+  }
+  return isSensitiveParameter(pairName, value.slice(pairStart)) ? filteredFrom(pairStart) : match;
 }
 
 function redactSensitiveJsonPair(

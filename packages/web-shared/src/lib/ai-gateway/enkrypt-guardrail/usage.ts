@@ -39,6 +39,7 @@ import {
   unexpectedRejection,
   type PublicationOutcome,
 } from '@kilocode/web-shared/lib/ai-gateway/usage-publication-outcome';
+import { GATEWAY_HEADER_VALUE_MAX_LENGTH } from '@kilocode/auto-routing-contracts';
 import {
   ENKRYPT_REQUESTED_MODEL_MAX_LENGTH,
   MAX_ENKRYPT_USAGE_BATCH_SIZE,
@@ -302,7 +303,7 @@ async function detectorIds(
 /** `usage_model` and `usage_project` values are capped like the `usage_hourly` rollup caps them. */
 const USAGE_DIMENSION_MAX_LENGTH = ENKRYPT_REQUESTED_MODEL_MAX_LENGTH;
 /** Session ids come from a header capped at `GATEWAY_HEADER_VALUE_MAX_LENGTH`. */
-const USAGE_SESSION_MAX_LENGTH = 500;
+const USAGE_SESSION_MAX_LENGTH = GATEWAY_HEADER_VALUE_MAX_LENGTH;
 
 type UsageDimensions = {
   requestedModel: string | null;

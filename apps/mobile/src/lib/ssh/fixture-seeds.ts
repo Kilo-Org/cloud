@@ -157,6 +157,7 @@ function sessionHostKey(knownFingerprintSha256: string | null) {
     algorithm: 'ssh-ed25519',
     publicKeyBase64: 'AAAAC3NzaC1lZDI1NTE5AAAAIFixtureSessionKey',
     fingerprintSha256: 'SHA256:fixtureSessionFingerprint',
+    knownAlgorithm: knownFingerprintSha256 === null ? null : 'ssh-ed25519',
     knownFingerprintSha256,
   };
 }

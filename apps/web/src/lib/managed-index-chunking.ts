@@ -10,7 +10,7 @@
 const MANAGED_MAX_CHUNK_CHARS = 8192;
 const MANAGED_MIN_CHUNK_CHARS = 50;
 const MANAGED_OVERLAP_CHARS = MANAGED_MAX_CHUNK_CHARS * 0.1;
-const MAX_UPLOAD_SIZE_BYTES = 1024 * 1024; // 1 MB
+export const MAX_UPLOAD_SIZE_BYTES = 1024 * 1024; // 1 MB
 
 /**
  * A code chunk with git metadata for managed indexing
@@ -289,7 +289,20 @@ export async function* streamIndexedChunks(
   stream: ReadableStream<Uint8Array<ArrayBuffer>>,
   metadata: ChunkMetadata
 ): AsyncGenerator<IndexedChunk, void, unknown> {
-  const textStream = stream.pipeThrough(new TextDecoderStream());
+  // `streamChunks` counts decoded characters; the size limit is on the uploaded bytes.
+  let receivedBytes = 0;
+  const boundedStream = stream.pipeThrough(
+    new TransformStream<Uint8Array<ArrayBuffer>, Uint8Array<ArrayBuffer>>({
+      transform(bytes, controller) {
+        receivedBytes += bytes.byteLength;
+        if (receivedBytes > MAX_UPLOAD_SIZE_BYTES) {
+          throw new Error('File size exceeds maximum allowed size of 1MB.');
+        }
+        controller.enqueue(bytes);
+      },
+    })
+  );
+  const textStream = boundedStream.pipeThrough(new TextDecoderStream());
   for await (const chunk of streamChunks(textStream, metadata)) {
     // Don't attempt to embed empty chunks — it causes an OpenAI API error.
     if (!chunk.codeChunk.length) continue;

@@ -842,6 +842,7 @@ describe('getUserFromAuth', () => {
       const refused = await getUserFromAuth({ adminOnly: false });
       expect(refused.user).toBeNull();
       expect(refused.refusalReason).toBe('email_domain_blocked');
+      expect(refused.refusedAccount).toEqual({ id: user.id, email: user.google_user_email });
 
       const admitted = await getUserFromAuth({
         adminOnly: false,
@@ -872,6 +873,7 @@ describe('getUserFromAuth', () => {
     expect(refused.user).toBeNull();
     expect(refused.authorizationRefused).toBe(true);
     expect(refused.refusalReason).toBe('account_blocked');
+    expect(refused.refusedAccount).toEqual({ id: user.id, email: user.google_user_email });
 
     // The same admission the domain refusal gets: sign-out has to end the
     // session and delete the device's own token rows while the block stands.

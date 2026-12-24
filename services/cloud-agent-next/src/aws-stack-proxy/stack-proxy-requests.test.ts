@@ -2,6 +2,7 @@ import { Buffer } from 'node:buffer';
 import { describe, expect, it, vi } from 'vitest';
 import type { AwsStackProxyGrant } from '@kilocode/worker-utils/aws-stack-proxy';
 import type { RedeemedScmHeaders } from '../scm-broker/managed-forwarding.js';
+import type { RuntimeProxyHandleClaims } from '../runtime-credential-proxy.js';
 import type { Env } from '../types.js';
 import { answerStackProxyRequest } from './stack-proxy-requests.js';
 
@@ -20,7 +21,13 @@ const redeemScmCapabilityHeadersMock = vi.hoisted(() =>
   )
 );
 const verifyRuntimeCredentialProxyHandleMock = vi.hoisted(() =>
-  vi.fn(async (_env: unknown, _handle: string, _ctx?: unknown) => null)
+  vi.fn(
+    async (
+      _env: unknown,
+      _handle: string,
+      _ctx?: unknown
+    ): Promise<RuntimeProxyHandleClaims | null> => null
+  )
 );
 
 vi.mock('../services/git-token-rpc-auth.js', () => ({ gitTokenRpcAuth: gitTokenRpcAuthMock }));
@@ -117,6 +124,42 @@ describe('AWS stack proxy signing request', () => {
       id: message.id,
       result: { kind: 'deny', status: 401 },
     });
+  });
+
+  it.each([
+    ['quota_exceeded', 429],
+    ['signing_unavailable', 503],
+    ['capability_invalid', 403],
+  ])('answers a signer refusal of %s with %i', async (reason, status) => {
+    verifyRuntimeCredentialProxyHandleMock.mockResolvedValueOnce({
+      userId: 'user-1',
+      sessionId: 'workspace_00000000-0000-4000-8000-000000000001',
+    } as unknown as RuntimeProxyHandleClaims);
+    const env = {
+      SANDBOX_SESSION: {
+        idFromName: (name: string) => name,
+        get: () => ({
+          authorizeAwsGitCommitSigning: async () => ({
+            type: 'authorized',
+            sandboxId: 'sbx_test',
+            provider: 'aws-ec2',
+            capability: 'capability',
+            outboundContainerId: 'container-1',
+          }),
+        }),
+      },
+      GIT_COMMIT_SIGNER: { signGitCommit: async () => ({ success: false, reason }) },
+    } as unknown as Env;
+    const id = crypto.randomUUID();
+    const reply = await answerStackProxyRequest(env, grant, {
+      type: 'git_sign',
+      id,
+      sandboxId: 'sbx_test',
+      allocationId: '11111111-1111-4111-8111-111111111111',
+      handle: 'handle-token',
+      commit: { base64: VALID_COMMIT_BASE64 },
+    });
+    expect(reply).toEqual({ type: 'git_sign_result', id, result: { kind: 'deny', status } });
   });
 
   it('denies when the deployment runtime handle issuer is invalid', async () => {

@@ -23,6 +23,8 @@ import {
 import {
   GitHubPrReviewAuthorSchema,
   GitHubPrReviewOverviewSchema,
+  GitHubPrReviewReviewDecisionSchema,
+  GitHubPrReviewReviewerStateSchema,
   type GitHubPrReviewOverview,
 } from './dtos';
 
@@ -91,10 +93,8 @@ export type OverviewGraphQlData = {
 } | null;
 
 function normalizeReviewDecision(value: string | null): GitHubPrReviewOverview['reviewDecision'] {
-  if (value === 'APPROVED' || value === 'CHANGES_REQUESTED' || value === 'REVIEW_REQUIRED') {
-    return value;
-  }
-  return null;
+  const parsed = GitHubPrReviewReviewDecisionSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
 }
 
 /** REST `{ login, avatar_url }` -> the DTO author shape, or null when unusable. */
@@ -111,18 +111,9 @@ function restAuthor(
   return parsed.success ? parsed.data : null;
 }
 
-const REVIEW_STATES = new Set<OverviewReviewer['state']>([
-  'APPROVED',
-  'CHANGES_REQUESTED',
-  'COMMENTED',
-  'DISMISSED',
-  'PENDING',
-]);
-
 function normalizeReviewState(value: string): OverviewReviewer['state'] | null {
-  return REVIEW_STATES.has(value as OverviewReviewer['state'])
-    ? (value as OverviewReviewer['state'])
-    : null;
+  const parsed = GitHubPrReviewReviewerStateSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
 }
 
 /**

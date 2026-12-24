@@ -362,17 +362,23 @@ export async function upsertCliSessionPullRequestsFromWebhook(
       state: pull_request.mergeable_state ?? null,
       observedAt: new Date().toISOString(),
     });
+    const closedAt =
+      action === GITHUB_ACTION.CLOSED ? (pull_request.closed_at ?? undefined) : undefined;
     const observations = withPrObservationSummary({
       ...createEmptyPrObservations(),
       ...(mergeability.success ? { mergeability: mergeability.data } : {}),
+      ...(closedAt ? { closedAt } : {}),
     });
     const emptyObservations = withPrObservationSummary(createEmptyPrObservations());
-    const observationsSet = mergeability.success
+    const mergeabilitySet = mergeability.success
       ? sql`jsonb_set(
           coalesce(${github_branch_pull_requests.pr_observations}, ${JSON.stringify(emptyObservations)}::jsonb),
           '{mergeability}', ${JSON.stringify(mergeability.data)}::jsonb
         )`
       : sql`${github_branch_pull_requests.pr_observations} - 'mergeability'`;
+    const observationsSet = closedAt
+      ? sql`jsonb_set(${mergeabilitySet}, '{closedAt}', ${JSON.stringify(closedAt)}::jsonb)`
+      : mergeabilitySet;
 
     // Defense-in-depth against out-of-order webhook deliveries.
     //
@@ -388,9 +394,23 @@ export async function upsertCliSessionPullRequestsFromWebhook(
         ? sql`AND ${github_branch_pull_requests.pr_head_sha} = excluded.pr_head_sha`
         : sql``;
 
+    // GitHub never reopens a merged pull request, so a `reopened` delivery for
+    // one is stale. A closed one reopens unless it was closed after this event.
+    // Both times are GitHub's, so slow delivery and clock skew change nothing.
+    const reopenedAt = pull_request.updated_at;
+    const staleReopen =
+      reopenedAt === undefined
+        ? sql`false`
+        : sql`coalesce((${github_branch_pull_requests.pr_observations}->>'closedAt')::timestamptz > ${reopenedAt}::timestamptz, false)`;
+
     const prStateSet =
       action === GITHUB_ACTION.REOPENED
-        ? sql`excluded.pr_state`
+        ? sql`CASE
+            WHEN ${github_branch_pull_requests.pr_state} = 'merged'
+              OR (${github_branch_pull_requests.pr_state} = 'closed' AND ${staleReopen})
+            THEN ${github_branch_pull_requests.pr_state}
+            ELSE excluded.pr_state
+          END`
         : sql`CASE
             WHEN ${github_branch_pull_requests.pr_number} = excluded.pr_number
               AND ${github_branch_pull_requests.pr_state} = 'merged'
@@ -406,9 +426,11 @@ export async function upsertCliSessionPullRequestsFromWebhook(
 
     // Flip review_decision_pending only for actions that can affect the
     // review decision. For closed/edited, preserve the existing flag value.
-    const reviewDecisionPendingSet = REVIEW_DECISION_PENDING_ACTIONS.has(action)
-      ? sql`true`
-      : github_branch_pull_requests.review_decision_pending;
+    // Flagging also releases a running batch's claim, whose read can predate
+    // this event.
+    const reviewDecisionSet = REVIEW_DECISION_PENDING_ACTIONS.has(action)
+      ? { review_decision_pending: true, review_decision_fetching_at: null }
+      : {};
 
     const ownerValues =
       owner.kind === 'organization'
@@ -469,7 +491,7 @@ export async function upsertCliSessionPullRequestsFromWebhook(
           stack_number: sql`excluded.stack_number`,
           stack_position: sql`excluded.stack_position`,
           stack_size: sql`excluded.stack_size`,
-          review_decision_pending: reviewDecisionPendingSet,
+          ...reviewDecisionSet,
           pr_last_synced_at: sql`now()`,
           updated_at: sql`now()`,
         },

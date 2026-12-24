@@ -15,7 +15,12 @@
 
 import { useEffect, useRef } from 'react';
 import { AppState } from 'react-native';
-import { type QueryClient, type QueryFunction, type QueryKey } from '@tanstack/react-query';
+import {
+  CancelledError,
+  type QueryClient,
+  type QueryFunction,
+  type QueryKey,
+} from '@tanstack/react-query';
 
 import {
   type CachedActiveSession,
@@ -23,9 +28,13 @@ import {
 } from '@/lib/active-sessions-live';
 import { useAuth } from '@/lib/auth/auth-context';
 import { isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { raiseBlockedAccountFromRefusal } from '@/lib/auth/blocked-account-raise';
+import { isStaleDispatchSession } from '@/lib/auth/dispatch-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { handleTrpcQueryError } from '@/lib/auth/trpc-unauthorized';
+import { reportTrpcError } from '@/lib/force-update-signal';
 import { fenceActiveSessionsQuery } from '@/lib/query-client';
+import { isPermissionDeniedError } from '@/lib/trpc-error';
 
 /** The interval the repo shipped before the poll moved out of React Query. */
 const CONNECTED_FLOOR_POLL_MS = 30_000;
@@ -172,6 +181,83 @@ export function areActiveSessionsPayloadsEqual(
   return true;
 }
 
+type PermissionDeniedPublishOutcome = 'published' | 'skipped-in-flight' | 'skipped-stale';
+
+/**
+ * Publishes a poll's permission denial through React Query without letting the
+ * one-shot publication replace the query's real fetch policy. The throwing
+ * wrapper fails the first fetch with the denial that the poll already observed;
+ * a later authorized fetch (for example from an observer that stayed mounted)
+ * runs the real fenced query function instead of replaying the old refusal.
+ * The original options go back in `finally` if the query is still cached.
+ */
+async function publishPermissionDeniedPollFailure({
+  queryClient,
+  queryKey,
+  error,
+  fencedQueryFn,
+  isCurrent,
+}: {
+  queryClient: QueryClient;
+  queryKey: QueryKey;
+  error: unknown;
+  fencedQueryFn: QueryFunction<CachedActiveSessionsData>;
+  isCurrent: () => boolean;
+}): Promise<PermissionDeniedPublishOutcome> {
+  if (!isCurrent()) {
+    return 'skipped-stale';
+  }
+  const query = queryClient.getQueryCache().find({ queryKey, exact: true });
+  // An authoritative fetch already in flight owns this query's outcome. A
+  // paused retryer must be retired first or `query()` would join it instead of
+  // recording the refusal.
+  if (query?.state.fetchStatus === 'fetching') {
+    return 'skipped-in-flight';
+  }
+  if (query?.state.fetchStatus === 'paused') {
+    await queryClient.cancelQueries({ queryKey, exact: true });
+    // Cancellation yields: a cleanup, auth transition, or replacement cache
+    // entry during the await means this refusal no longer belongs to the query
+    // that `query()` would publish it against.
+    const currentQuery = queryClient.getQueryCache().find({ queryKey, exact: true });
+    if (!isCurrent() || currentQuery !== query) {
+      return 'skipped-stale';
+    }
+    if (currentQuery.state.fetchStatus === 'fetching') {
+      return 'skipped-in-flight';
+    }
+  }
+  const previousOptions = query?.options;
+  let thrown = false;
+  const publishFailure: QueryFunction<CachedActiveSessionsData> = context => {
+    if (!thrown) {
+      thrown = true;
+      return Promise.reject(error as Error);
+    }
+    return fencedQueryFn(context);
+  };
+  try {
+    await queryClient.query({
+      queryKey,
+      queryFn: publishFailure,
+      networkMode: 'always',
+      retry: false,
+      staleTime: 0,
+    });
+  } catch {
+    // The refusal is the outcome being published; its rejection is expected.
+  } finally {
+    if (
+      query !== undefined &&
+      previousOptions !== undefined &&
+      queryClient.getQueryCache().find({ queryKey, exact: true }) === query
+    ) {
+      query.setOptions(previousOptions);
+    }
+  }
+  return 'published';
+}
+
 type UseActiveSessionsFloorPollOptions = {
   /** The same read gate `useActiveSessions` uses (signed in, context loaded). */
   enabled: boolean;
@@ -234,11 +320,11 @@ export function useActiveSessionsFloorPoll({
         return;
       }
       inFlight.current = true;
+      const fetch = fenceActiveSessionsQuery(
+        queryFn,
+        () => isCurrentAuthEpoch(authEpoch) && !isSignOutActive()
+      );
       try {
-        const fetch = fenceActiveSessionsQuery(
-          queryFn,
-          () => isCurrentAuthEpoch(authEpoch) && !isSignOutActive()
-        );
         const next = await fetch({
           client: queryClient,
           queryKey,
@@ -265,15 +351,48 @@ export function useActiveSessionsFloorPoll({
       } catch (error) {
         // The floor poll must never blank or error a list it did not fetch:
         // the initial fetch and the pull-to-refresh path own those states. An
-        // abort is this hook's own cleanup, not a failure worth reporting.
-        if (controller.signal.aborted) {
+        // abort is this hook's own cleanup, not a failure worth reporting, and
+        // a cancelled or stale-session tick owns no refusal side effects.
+        if (
+          controller.signal.aborted ||
+          error instanceof CancelledError ||
+          !isCurrentAuthEpoch(authEpoch) ||
+          isSignOutActive() ||
+          isStaleDispatchSession(error)
+        ) {
           return;
         }
-        // The poll runs outside React Query, so the query cache never sees
-        // its failure. A refused session credential still goes to the one
-        // auth handler, which refreshes the token or ends the session, as a
-        // 401 on any query does.
-        void handleTrpcQueryError(error);
+        if (isPermissionDeniedError(error)) {
+          // A permission denial is a query-cache outcome, not a swallowed
+          // network failure: publish it so eviction, organization refresh,
+          // terminal metadata, and live-sync's write gate all observe it.
+          const outcome = await publishPermissionDeniedPollFailure({
+            queryClient,
+            queryKey,
+            error,
+            fencedQueryFn: fetch,
+            isCurrent: () =>
+              !controller.signal.aborted && isCurrentAuthEpoch(authEpoch) && !isSignOutActive(),
+          });
+          if (outcome === 'skipped-stale') {
+            return;
+          }
+          raiseBlockedAccountFromRefusal(error);
+          if (outcome === 'skipped-in-flight') {
+            // The authoritative fetch stayed intact and will not run the
+            // cache's `onError` for this refusal, so report its force-update
+            // signal here exactly once.
+            reportTrpcError(error);
+          }
+        } else {
+          // The poll runs outside React Query, so the query cache never sees
+          // its failure. A refused session credential still goes to the one
+          // auth handler, which refreshes the token or ends the session, as a
+          // 401 on any query does.
+          void handleTrpcQueryError(error);
+          raiseBlockedAccountFromRefusal(error);
+          reportTrpcError(error);
+        }
         if (__DEV__) {
           // eslint-disable-next-line no-console -- dev-only visibility for a swallowed poll failure
           console.warn('[active-sessions] floor poll failed', error);

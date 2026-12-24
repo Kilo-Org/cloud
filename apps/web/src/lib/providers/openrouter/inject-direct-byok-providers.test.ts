@@ -61,7 +61,7 @@ function snapshotModel(slug: string, name: string): OpenRouterModel {
       variant: 'standard',
       is_free: false,
       pricing: { prompt: '0.000001', completion: '0.000002' },
-      data_policy: { training: true },
+      data_policy: { noTraining: false },
     },
   };
 }
@@ -88,7 +88,7 @@ function snapshotProvider(slug: string, models: OpenRouterModel[]): NormalizedPr
     name: slug,
     displayName: slug,
     slug,
-    dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
+    dataPolicy: { noTraining: true, zdr: true, canPublish: false },
     models,
   };
 }

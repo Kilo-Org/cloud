@@ -1,6 +1,7 @@
 import { and, eq, inArray } from 'drizzle-orm';
 import {
   cloud_agent_code_reviews,
+  cloud_agent_webhook_triggers,
   user_deletion_activity,
   user_deletion_audit_events,
   user_deletion_requests,
@@ -39,6 +40,16 @@ import * as ClaudeProfileDeletion from '@/lib/claude-billing/delete';
 
 const mockGetBotState = jest.fn(() => ({}));
 const mockPurgeKiloUserLinks = jest.fn(async (..._args: unknown[]) => 0);
+const mockDeleteWorkerTrigger = jest.fn(async (..._args: unknown[]) => ({ success: true }));
+const mockUpdateWorkerTrigger = jest.fn(async (..._args: unknown[]) => ({
+  success: true,
+  isNotFound: false,
+}));
+
+jest.mock('@/lib/webhook-agent/webhook-agent-client', () => ({
+  deleteWorkerTrigger: (...args: unknown[]) => mockDeleteWorkerTrigger(...args),
+  updateWorkerTrigger: (...args: unknown[]) => mockUpdateWorkerTrigger(...args),
+}));
 
 jest.mock('@/lib/bot/state', () => ({
   getBotState: () => mockGetBotState(),
@@ -386,6 +397,44 @@ describe('anonymize shared persistence', () => {
 
     expect(result).toEqual({ kind: 'stale_claim' });
     expect(anonymizeCloudUserDataMock).not.toHaveBeenCalled();
+  });
+
+  it('does not purge trigger worker state when the anonymize claim is stale', async () => {
+    const { user, request, step, claimToken } = await prepareRunningAnonymize(
+      `anon-stale-trigger-${crypto.randomUUID()}@example.com`
+    );
+    await db.insert(cloud_agent_webhook_triggers).values({
+      trigger_id: 'queued-stale-claim-trigger',
+      user_id: user.id,
+      github_repo: 'owner/repo',
+    });
+    mockDeleteWorkerTrigger.mockClear();
+    mockUpdateWorkerTrigger.mockClear();
+
+    const outcome = await handleAnonymize({
+      request,
+      step,
+      context: handlerContext(request.id, claimToken),
+    });
+    expect(outcome).toEqual({ kind: 'succeeded' });
+    expect(mockDeleteWorkerTrigger).not.toHaveBeenCalled();
+
+    const result = await persistHandlerOutcome({
+      requestId: request.id,
+      stepKey: UserDeletionStepKey.Anonymize,
+      claimToken: crypto.randomUUID(),
+      outcome: { kind: 'succeeded' },
+      handlerDeadlineAt: Date.now() + 60_000,
+    });
+
+    expect(result).toEqual({ kind: 'stale_claim' });
+    expect(mockDeleteWorkerTrigger).not.toHaveBeenCalled();
+    expect(
+      await db
+        .select({ triggerId: cloud_agent_webhook_triggers.trigger_id })
+        .from(cloud_agent_webhook_triggers)
+        .where(eq(cloud_agent_webhook_triggers.user_id, user.id))
+    ).toEqual([{ triggerId: 'queued-stale-claim-trigger' }]);
   });
 
   it('records teardown_incomplete without scrubbing when teardown is no longer complete', async () => {

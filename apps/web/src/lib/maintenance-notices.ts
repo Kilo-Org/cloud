@@ -1,5 +1,5 @@
 import pLimit from 'p-limit';
-import { and, eq, gt, isNull, lte, sql } from 'drizzle-orm';
+import { and, eq, isNull, lte, sql } from 'drizzle-orm';
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { maintenance_windows, type MaintenanceWindow } from '@kilocode/db/schema';
@@ -8,6 +8,10 @@ import {
   sendMaintenanceCancelledEmail,
   sendMaintenanceNoticeEmail,
 } from '@kilocode/web-shared/lib/email';
+import {
+  maintenanceWindowActiveSql,
+  maintenanceWindowAudienceSql,
+} from '@kilocode/web-shared/lib/maintenance/audience';
 import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 
 const DEFAULT_MAX_SENDS_PER_RUN = 500;
@@ -153,29 +157,27 @@ async function releaseClaim(claimId: string): Promise<void> {
   `);
 }
 
-const enterpriseAudienceSql = (window: MaintenanceWindow) =>
-  window.audience === 'enterprise' ? sql`AND o.plan = 'enterprise'` : sql``;
-
 async function noticeRecipients(
   window: MaintenanceWindow,
   limit: number,
   nowIso: string
 ): Promise<MaintenanceRecipient[]> {
-  const audience = enterpriseAudienceSql(window);
+  const audience = maintenanceWindowAudienceSql(window.audience);
   const result = await db.execute<{ recipient: string; organization_id: string | null }>(sql`
     SELECT DISTINCT ON (u.google_user_email)
       u.google_user_email AS recipient,
       m.organization_id::text AS organization_id
     FROM organization_memberships m
     INNER JOIN kilocode_users u ON u.id = m.kilo_user_id
-    INNER JOIN organizations o ON o.id = m.organization_id
+    INNER JOIN organizations ON organizations.id = m.organization_id
+    ${audience.join}
     WHERE m.role IN ('owner', 'admin')
       AND u.is_bot = false
       AND u.blocked_reason IS NULL
       AND u.google_user_email IS NOT NULL
       AND u.google_user_email NOT LIKE '%@deleted.invalid'
-      AND o.deleted_at IS NULL
-      ${audience}
+      AND organizations.deleted_at IS NULL
+      AND ${audience.predicate}
       AND NOT EXISTS (
         SELECT 1 FROM maintenance_window_notifications n
         WHERE n.window_id = ${window.id}
@@ -197,20 +199,21 @@ async function noticeRecipients(
 }
 
 async function noticeRecipientsRemain(window: MaintenanceWindow): Promise<boolean> {
-  const audience = enterpriseAudienceSql(window);
+  const audience = maintenanceWindowAudienceSql(window.audience);
   const result = await db.execute<{ remaining: boolean }>(sql`
     SELECT EXISTS (
       SELECT 1
       FROM organization_memberships m
       INNER JOIN kilocode_users u ON u.id = m.kilo_user_id
-      INNER JOIN organizations o ON o.id = m.organization_id
+      INNER JOIN organizations ON organizations.id = m.organization_id
+      ${audience.join}
       WHERE m.role IN ('owner', 'admin')
         AND u.is_bot = false
         AND u.blocked_reason IS NULL
         AND u.google_user_email IS NOT NULL
         AND u.google_user_email NOT LIKE '%@deleted.invalid'
-        AND o.deleted_at IS NULL
-        ${audience}
+        AND organizations.deleted_at IS NULL
+        AND ${audience.predicate}
         AND NOT EXISTS (
           SELECT 1 FROM maintenance_window_notifications n
           WHERE n.window_id = ${window.id}
@@ -421,11 +424,7 @@ export async function dispatchMaintenanceNotices(
       and(
         eq(maintenance_windows.status, 'scheduled'),
         isNull(maintenance_windows.notices_completed_at),
-        gt(maintenance_windows.ends_at, nowIso),
-        lte(
-          maintenance_windows.starts_at,
-          sql`${nowIso}::timestamptz + (${maintenance_windows.notice_lead_hours} * interval '1 hour')`
-        )
+        maintenanceWindowActiveSql(maintenance_windows, nowIso)
       )
     );
 

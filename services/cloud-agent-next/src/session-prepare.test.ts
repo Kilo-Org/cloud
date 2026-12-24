@@ -1,5 +1,6 @@
 import type * as CloudAgentProfile from '@kilocode/cloud-agent-profile';
 import type * as SandboxPlacementModule from './sandbox-placement.js';
+import type * as SessionAccessModule from './session-access.js';
 import type * as SessionIdentityModule from './session-identity.js';
 import { TRPCError } from '@trpc/server';
 import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
@@ -28,6 +29,7 @@ const {
   assertKiloModelAvailableMock,
   getSandboxAllocationCandidatesMock,
   loadEnvironmentForSessionMock,
+  requireCurrentSessionAccessMock,
 } = vi.hoisted(() => ({
   generateSessionIdMock: vi.fn(() => 'workspace_12345678-1234-1234-1234-123456789abc'),
   selectControlPlaneSandboxMock: vi.fn(),
@@ -47,7 +49,14 @@ const {
   getSandboxAllocationCandidatesMock: vi.fn(),
   // Approved origins look up the repository environment; these tests have none.
   loadEnvironmentForSessionMock: vi.fn().mockResolvedValue({ status: 'none' }),
+  requireCurrentSessionAccessMock: vi.fn(),
 }));
+
+vi.mock('./session-access.js', async importOriginal => {
+  const actual = await importOriginal<typeof SessionAccessModule>();
+  requireCurrentSessionAccessMock.mockImplementation(actual.requireCurrentSessionAccess);
+  return { ...actual, requireCurrentSessionAccess: requireCurrentSessionAccessMock };
+});
 
 vi.mock('@kilocode/cloud-agent-profile', async importActual => {
   const actual = await importActual<typeof CloudAgentProfile>();
@@ -2509,6 +2518,7 @@ describe('start endpoint', () => {
 describe('updateSession endpoint', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    requireCurrentSessionAccessMock.mockResolvedValueOnce({});
   });
 
   it('updates callbackTarget only', async () => {

@@ -38,6 +38,7 @@ import {
 import { classifyOrganizationScopeAccess } from '@/lib/organization-scope-access';
 import { CODE_REVIEWER_HOME_PATH } from '@/lib/profile-agent-navigation';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
+import { encodeRouteSegment } from '@/lib/route-params';
 
 const PLATFORM_ICONS = {
   github: GitBranch,
@@ -187,7 +188,9 @@ export function PlatformListScreen({ scope }: Readonly<{ scope: string }>) {
                       : connectionSubtitle(status)
                   }
                   onPress={() => {
-                    pushOnce(`/(app)/code-reviewer/${scope}/${platform}` as Href);
+                    pushOnce(
+                      `/(app)/code-reviewer/${encodeRouteSegment(scope)}/${encodeRouteSegment(platform)}` as Href
+                    );
                   }}
                 />
               );
@@ -201,14 +204,14 @@ export function PlatformListScreen({ scope }: Readonly<{ scope: string }>) {
               icon={History}
               title={t('codeReviewer.reviewList.title')}
               onPress={() => {
-                pushOnce(`/(app)/code-reviewer/${scope}/reviews` as Href);
+                pushOnce(`/(app)/code-reviewer/${encodeRouteSegment(scope)}/reviews` as Href);
               }}
             />
             <ConfigureRow
               icon={CirclePlus}
               title={t('codeReviewer.manualReview.title')}
               onPress={() => {
-                pushOnce(`/(app)/code-reviewer/${scope}/manual-review` as Href);
+                pushOnce(`/(app)/code-reviewer/${encodeRouteSegment(scope)}/manual-review` as Href);
               }}
             />
             {/* Review analytics is an organization surface (the dashboard query
@@ -218,7 +221,7 @@ export function PlatformListScreen({ scope }: Readonly<{ scope: string }>) {
                 icon={LineChart}
                 title={t('codeReviewer.analytics.title')}
                 onPress={() => {
-                  pushOnce(`/(app)/code-reviewer/${scope}/analytics` as Href);
+                  pushOnce(`/(app)/code-reviewer/${encodeRouteSegment(scope)}/analytics` as Href);
                 }}
               />
             )}

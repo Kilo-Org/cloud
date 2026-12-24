@@ -13,11 +13,12 @@
   // they have to bundle as text.
   "rules": [{ "type": "Text", "globs": ["**/*.sql"], "fallthrough": true }],
   // No public URL. `/status` reaches the Durable Object, and an unauthenticated
-  // caller on a `*.workers.dev` hostname could create the instance and drive
+  // caller on a `*.workers.dev` or preview hostname could create the instance and drive
   // billable Durable Object requests. With no `routes` or service binding
   // either, nothing reaches this Worker over HTTP once deployed: use
   // `wrangler dev` locally and read the poll output from Workers Logs.
   "workers_dev": false,
+  "preview_urls": false,
   "dev": {
     "port": 8819,
     "local_protocol": "http",

@@ -21,21 +21,17 @@ export type AdminNetworkEntry = {
   prefix: number | null;
 };
 
-const IPV4_MAPPED_IPV6 = /^(?:::|(?:0{1,4}:){5})ffff:(.+)$/i;
-const IPV4_MAPPED_HEX_TAIL = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i;
-
 /**
- * The IPv4 address an IPv4-mapped IPv6 address (`::ffff:192.0.2.1`,
- * `::ffff:c000:201`) carries, or null for any other address.
+ * The IPv4 address an IPv4-mapped IPv6 address carries, or null for any other
+ * address. It compares the parsed groups, because one address has many
+ * spellings (`::ffff:192.0.2.1`, `0:0::ffff:c000:201`).
  */
 function ipv4FromMappedIpv6(address: string): string | null {
-  const tail = IPV4_MAPPED_IPV6.exec(address)?.[1];
-  if (tail === undefined) return null;
-  if (isIP(tail) === 4) return tail;
-  const hex = IPV4_MAPPED_HEX_TAIL.exec(tail);
-  if (!hex) return null;
-  const high = Number.parseInt(hex[1] ?? '', 16);
-  const low = Number.parseInt(hex[2] ?? '', 16);
+  // A zone index names a local interface, never a mapped client.
+  if (address.includes('%')) return null;
+  const units = addressUnits('ipv6', address);
+  if (units.slice(0, 5).some(unit => unit !== 0) || units[5] !== 0xffff) return null;
+  const [high = 0, low = 0] = units.slice(6);
   return [high >> 8, high & 0xff, low >> 8, low & 0xff].join('.');
 }
 

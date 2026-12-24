@@ -83,6 +83,7 @@ import { lockGitHubIdentityWrites } from '@kilocode/db/github-identity';
 import {
   deleteBotIdentityLinkPurge,
   enqueueBotIdentityLinkPurge,
+  enqueueWebhookTriggerErasure,
 } from '@kilocode/db/external-side-effect-outbox';
 import {
   insertWorkGrantRetirements,
@@ -238,6 +239,10 @@ import {
   web_session_signout_attempts,
 } from '@kilocode/db/schema';
 import { lockAccountErasure } from '@/lib/user/account-erasure-lock';
+import {
+  flushWebhookTriggerErasureForUser,
+  WEBHOOK_TRIGGER_ERASURE_CLEANUP_BUDGET_MS,
+} from '@/lib/user/webhook-trigger-erasure';
 import { eq, and, inArray, isNotNull, isNull, sql, or, ne, notExists } from 'drizzle-orm';
 import { allow_fake_login, IS_DEVELOPMENT } from '@kilocode/web-shared/lib/constants';
 import {
@@ -275,6 +280,7 @@ import {
   getLowerDomainFromEmail,
   normalizeEmail,
 } from '@kilocode/web-shared/lib/email-address';
+import { NORMALIZED_EMAIL_CODE_PURPOSES } from '@kilocode/web-shared/lib/auth/email-code-policy';
 import {
   bouncerEnabledForDeployment,
   normalizeJa4,
@@ -548,6 +554,18 @@ export async function findExistingUserByAuthProvider(
   return existingUser;
 }
 
+/**
+ * Profile writes follow an unlocked read of the row. An account erased or blocked
+ * since that read must not get the identity's profile fields back.
+ */
+function stillAdmittedUser(userId: string) {
+  return and(
+    eq(kilocode_users.id, userId),
+    isNull(kilocode_users.blocked_at),
+    isNull(kilocode_users.blocked_reason)
+  );
+}
+
 export async function findAndSyncExistingUser(args: CreateOrUpdateUserArgs) {
   const timer = createTimer();
 
@@ -601,23 +619,27 @@ export async function findAndSyncExistingUser(args: CreateOrUpdateUserArgs) {
             [existingUser.google_user_email, args.google_user_email],
             args.display_name
           );
+  const stillAdmitted = stillAdmittedUser(existingUser.id);
   if (hostedDomainChanged) {
-    await db
+    const [updatedDomain] = await db
       .update(kilocode_users)
       .set({ hosted_domain: args.hosted_domain })
-      .where(eq(kilocode_users.id, existingUser.id));
-    //This really should only affect legacy users.
-    console.log(
-      `Updated hosted_domain for user ${existingUser.id}: ${existingUser.hosted_domain} -> ${args.hosted_domain}`
-    );
-    existingUser.hosted_domain = args.hosted_domain;
+      .where(stillAdmitted)
+      .returning({ id: kilocode_users.id });
+    if (updatedDomain) {
+      //This really should only affect legacy users.
+      console.log(
+        `Updated hosted_domain for user ${existingUser.id}: ${existingUser.hosted_domain} -> ${args.hosted_domain}`
+      );
+      existingUser.hosted_domain = args.hosted_domain;
+    }
   }
   if (imageUrlChanged) {
     // Guard unlocked writes against racing with a concurrent user.uploadAvatar edit.
     const [updatedImage] = await db
       .update(kilocode_users)
       .set({ google_user_image_url: validatedImageUrl })
-      .where(and(eq(kilocode_users.id, existingUser.id), isNull(kilocode_users.avatar_edited_at)))
+      .where(and(stillAdmitted, isNull(kilocode_users.avatar_edited_at)))
       .returning({ id: kilocode_users.id });
     if (updatedImage) {
       existingUser.google_user_image_url = validatedImageUrl;
@@ -626,8 +648,8 @@ export async function findAndSyncExistingUser(args: CreateOrUpdateUserArgs) {
   if (backfilledName !== null) {
     // Guard unlocked writes against racing with a concurrent user.updateProfile edit.
     const nameWhere = userEditedName
-      ? eq(kilocode_users.id, existingUser.id)
-      : and(eq(kilocode_users.id, existingUser.id), isNull(kilocode_users.display_name_edited_at));
+      ? stillAdmitted
+      : and(stillAdmitted, isNull(kilocode_users.display_name_edited_at));
     const [updatedName] = await db
       .update(kilocode_users)
       .set({ google_user_name: backfilledName })
@@ -2041,26 +2063,27 @@ export async function linkAccountToExistingUser(
           [existingUser.google_user_email, authProviderData.google_user_email],
           authProviderData.display_name
         );
+  const stillAdmitted = stillAdmittedUser(existingUser.id);
   if (hostedDomainChanged) {
-    await db
+    const [updatedDomain] = await db
       .update(kilocode_users)
       .set({ hosted_domain: authProviderData.hosted_domain })
-      .where(eq(kilocode_users.id, existingUser.id));
-    existingUser.hosted_domain = authProviderData.hosted_domain;
+      .where(stillAdmitted)
+      .returning({ id: kilocode_users.id });
+    if (updatedDomain) {
+      existingUser.hosted_domain = authProviderData.hosted_domain;
+    }
   }
   if (backfilledName !== null) {
     // Guard unlocked writes against racing with a concurrent user.updateProfile edit.
     const nameWhere =
       existingUser.display_name_edited_at !== null
         ? and(
-            eq(kilocode_users.id, existingUser.id),
+            stillAdmitted,
             eq(kilocode_users.display_name_edited_at, existingUser.display_name_edited_at),
             eq(kilocode_users.google_user_name, existingUser.google_user_name)
           )
-        : and(
-            eq(kilocode_users.id, existingUser.id),
-            isNull(kilocode_users.display_name_edited_at)
-          );
+        : and(stillAdmitted, isNull(kilocode_users.display_name_edited_at));
     const [updatedName] = await db
       .update(kilocode_users)
       .set({ google_user_name: backfilledName })
@@ -2074,7 +2097,7 @@ export async function linkAccountToExistingUser(
     const [updatedImage] = await db
       .update(kilocode_users)
       .set({ google_user_image_url: validatedImageUrl })
-      .where(and(eq(kilocode_users.id, existingUser.id), isNull(kilocode_users.avatar_edited_at)))
+      .where(and(stillAdmitted, isNull(kilocode_users.avatar_edited_at)))
       .returning({ id: kilocode_users.id });
     if (updatedImage) {
       existingUser.google_user_image_url = validatedImageUrl;
@@ -2672,7 +2695,7 @@ export async function anonymizeCloudUserData(
     .where(
       and(
         eq(magic_link_tokens.email, normalizeEmail(originalEmail)),
-        inArray(magic_link_tokens.purpose, ['sign_in_method_change', 'data_export_download'])
+        inArray(magic_link_tokens.purpose, [...NORMALIZED_EMAIL_CODE_PURPOSES])
       )
     );
   // Passkey credentials are PII: the credential id, public key and user-facing
@@ -2747,7 +2770,43 @@ export async function anonymizeCloudUserData(
   await tx.delete(byoc_connections).where(eq(byoc_connections.user_id, userId));
 
   // cloud_agent_webhook_triggers has RESTRICT FK on agent_environment_profiles,
-  // so delete triggers before profiles
+  // so delete triggers before profiles. Capture the worker cleanup durably in
+  // this transaction: a rejected or rolled-back erasure leaves worker storage
+  // untouched, and a post-commit purge failure is retried from the outbox.
+  const personalWebhookTriggers = await tx
+    .select({ triggerId: cloud_agent_webhook_triggers.trigger_id })
+    .from(cloud_agent_webhook_triggers)
+    .where(eq(cloud_agent_webhook_triggers.user_id, userId));
+  const organizationWebhookTriggers = await tx
+    .select({
+      triggerId: cloud_agent_webhook_triggers.trigger_id,
+      organizationId: cloud_agent_webhook_triggers.organization_id,
+    })
+    .from(cloud_agent_webhook_triggers)
+    .where(
+      and(
+        isNotNull(cloud_agent_webhook_triggers.organization_id),
+        inArray(
+          cloud_agent_webhook_triggers.profile_id,
+          tx
+            .select({ id: agent_environment_profiles.id })
+            .from(agent_environment_profiles)
+            .where(eq(agent_environment_profiles.owned_by_user_id, userId))
+        )
+      )
+    );
+  const organizationTriggerErasures = organizationWebhookTriggers.flatMap(trigger =>
+    trigger.organizationId === null
+      ? []
+      : [{ triggerId: trigger.triggerId, organizationId: trigger.organizationId }]
+  );
+  if (personalWebhookTriggers.length > 0 || organizationTriggerErasures.length > 0) {
+    await enqueueWebhookTriggerErasure(tx, {
+      userId,
+      personalTriggerIds: personalWebhookTriggers.map(trigger => trigger.triggerId),
+      organizationTriggers: organizationTriggerErasures,
+    });
+  }
   await tx
     .delete(cloud_agent_webhook_triggers)
     .where(eq(cloud_agent_webhook_triggers.user_id, userId));
@@ -3615,6 +3674,18 @@ async function purgeDeletedUserBotLinks(userId: string): Promise<void> {
   }
 }
 
+async function flushWebhookTriggersAfterErasure(userId: string): Promise<void> {
+  try {
+    await flushWebhookTriggerErasureForUser(userId, {
+      deadlineMs: Date.now() + WEBHOOK_TRIGGER_ERASURE_CLEANUP_BUDGET_MS,
+    });
+  } catch (error) {
+    console.warn('Webhook trigger erasure deferred', {
+      errorName: error instanceof Error ? error.name : 'Unknown',
+    });
+  }
+}
+
 export async function softDeleteUser(userId: string) {
   const user = await findUserById(userId);
   if (!user) return;
@@ -3662,6 +3733,7 @@ export async function softDeleteUser(userId: string) {
     evictBotInferenceTokens({ subject: userId });
     await releaseErasedDeviceSessions(userId, erasedDeviceSessionIds);
     await purgeDeletedUserBotLinks(userId);
+    await flushWebhookTriggersAfterErasure(userId);
     return;
   }
 
@@ -3676,6 +3748,7 @@ export async function softDeleteUser(userId: string) {
   evictBotInferenceTokens({ subject: userId });
   await releaseErasedDeviceSessions(userId, erasedDeviceSessionIds);
   await purgeDeletedUserBotLinks(userId);
+  await flushWebhookTriggersAfterErasure(userId);
 }
 
 // We always stytch approve users who accept organization invites

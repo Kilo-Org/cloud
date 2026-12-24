@@ -1,8 +1,9 @@
 import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import type { ReactNode } from 'react';
+import type * as AIAdoptionChartModule from './AIAdoptionChart';
 import type { OrganizationAIAdoptionProps } from '@/app/api/organizations/hooks';
 
 // Classic JSX runtime resolution, mirroring the other component tests.
@@ -94,7 +95,7 @@ jest.mock('@/components/ui/select', () => {
   };
 });
 
-import { AIAdoptionChart } from './AIAdoptionChart';
+const { AIAdoptionChart } = jest.requireActual<typeof AIAdoptionChartModule>('./AIAdoptionChart');
 
 type LinkedomModule = {
   parseHTML: (html: string) => { window: Record<string, any>; document: Document };
@@ -171,7 +172,12 @@ function installDom(): { container: HTMLElement; cleanup: () => void } {
   };
 }
 
-function mountChart(): void {
+function mountChart(
+  overrides: {
+    adoption?: Partial<OrganizationAIAdoptionProps>;
+    periodControl?: ReactNode;
+  } = {}
+): void {
   const dom = installDom();
   const root = createRoot(dom.container);
   const entry: Mounted = {
@@ -184,7 +190,13 @@ function mountChart(): void {
   };
   mounted = entry;
   act(() => {
-    root.render(createElement(AIAdoptionChart, { adoption: ADOPTION, organizationId: 'org-1' }));
+    root.render(
+      createElement(AIAdoptionChart, {
+        adoption: { ...ADOPTION, ...overrides.adoption },
+        organizationId: 'org-1',
+        periodControl: overrides.periodControl,
+      })
+    );
   });
 }
 
@@ -305,5 +317,107 @@ describe('AIAdoptionChart hover behavior', () => {
 
     expect(mockBackgroundChartData.length).toBeGreaterThan(beforeClickCalls);
     expect(mockBackgroundChartData[beforeClickCalls]).toBe(initialTotalData);
+  });
+});
+
+describe('AIAdoptionChart keyboard activation', () => {
+  it('activates metric cards with Enter and Space while keeping Total non-interactive', () => {
+    for (const key of ['Enter', ' '] as const) {
+      if (mounted) {
+        mounted.cleanup();
+        mounted = undefined;
+      }
+      mountChart();
+      const freshContainer = mounted!.container;
+      const freshTotalCard = freshContainer.querySelector(
+        '.ai-adoption-timeline .grid'
+      )?.firstElementChild;
+      expect(freshTotalCard).not.toBeNull();
+      expect(freshTotalCard!.getAttribute('role')).toBeNull();
+      expect(freshTotalCard!.getAttribute('tabindex')).toBeNull();
+      expect(reactProps(freshTotalCard!).onKeyDown).toBeUndefined();
+      expect(mockDrawerState).toEqual({ open: false, metric: null });
+
+      for (const metric of ['frequency', 'depth', 'coverage'] as const) {
+        const card = trendCard(freshContainer, metric);
+        expect(card.getAttribute('role')).toBe('button');
+        expect(card.getAttribute('tabindex')).toBe('0');
+        expect(typeof reactProps(card).onKeyDown).toBe('function');
+        expect(mockDrawerState.metric).not.toBe(metric);
+
+        const preventDefault = jest.fn();
+        act(() => {
+          reactProps(card).onKeyDown({ key, preventDefault });
+        });
+        expect(preventDefault).toHaveBeenCalledTimes(1);
+        expect(mockDrawerState).toEqual({ open: true, metric });
+        expect(
+          freshContainer.querySelector('[data-drawer-metric]')?.getAttribute('data-drawer-metric')
+        ).toBe(metric);
+      }
+    }
+  });
+
+  it('ignores non-activation keys without preventing default or changing the drawer', () => {
+    mountChart();
+    const container = mounted!.container;
+    const coverageCard = trendCard(container, 'coverage');
+
+    act(() => {
+      reactProps(coverageCard).onKeyDown({ key: 'Enter', preventDefault: jest.fn() });
+    });
+    expect(mockDrawerState).toEqual({ open: true, metric: 'coverage' });
+
+    for (const metric of ['frequency', 'depth', 'coverage'] as const) {
+      const card = trendCard(container, metric);
+      for (const key of ['Tab', 'Escape', 'a']) {
+        const preventDefault = jest.fn();
+        act(() => {
+          reactProps(card).onKeyDown({ key, preventDefault });
+        });
+        expect(preventDefault).not.toHaveBeenCalled();
+        expect(mockDrawerState).toEqual({ open: true, metric: 'coverage' });
+        expect(
+          container.querySelector('[data-drawer-metric]')?.getAttribute('data-drawer-metric')
+        ).toBe('coverage');
+      }
+    }
+  });
+});
+
+describe('AIAdoptionChart period control visibility', () => {
+  it('renders periodControl in loading, unavailable, and ready states', () => {
+    const states = [
+      ['loading', { isLoading: true, unavailable: false }],
+      ['unavailable', { isLoading: false, unavailable: true }],
+      ['ready', { isLoading: false, unavailable: false }],
+    ] as const;
+
+    for (const [, adoptionOverrides] of states) {
+      mountChart({
+        adoption: adoptionOverrides,
+        periodControl: createElement('div', { 'data-period-control': 'true' }, 'Period control'),
+      });
+      const container = mounted!.container;
+
+      const periodControl = container.querySelector('[data-period-control="true"]');
+      expect(periodControl).not.toBeNull();
+      expect(periodControl!.textContent).toContain('Period control');
+
+      const headerText = periodControl!.parentElement?.parentElement?.textContent ?? '';
+      expect(headerText).toContain('AI Adoption Score');
+      if (adoptionOverrides.isLoading || adoptionOverrides.unavailable) {
+        expect(headerText).not.toContain('Timeline');
+        expect(headerText).not.toContain('Distribution');
+        expect(headerText).not.toContain('Current');
+      } else {
+        expect(headerText).toContain('Timeline');
+        expect(headerText).toContain('Current');
+      }
+
+      const cleanup = mounted!.cleanup;
+      cleanup();
+      mounted = undefined;
+    }
   });
 });

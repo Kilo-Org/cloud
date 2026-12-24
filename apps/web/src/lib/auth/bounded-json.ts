@@ -70,3 +70,29 @@ export async function readBoundedJson(
     return undefined;
   }
 }
+
+/**
+ * Reads and parses a multipart or urlencoded form body under the same bounds as
+ * {@link readBoundedJson}: an over-limit body throws {@link BoundedJsonTooLargeError}; a body that
+ * is timed out, aborted, unreadable, or not a form resolves `undefined`.
+ */
+export async function readBoundedFormData(
+  request: Request,
+  maxBytes: number,
+  options?: ReadBoundedJsonOptions
+): Promise<FormData | undefined> {
+  const read = await readBoundedRequestBytes(request, maxBytes, options);
+  if (!read.ok) {
+    if (read.reason === 'too_large') throw new BoundedJsonTooLargeError();
+    return undefined;
+  }
+  const contentType = request.headers.get('content-type');
+  if (contentType === null) return undefined;
+  try {
+    return await new Response(read.bytes, {
+      headers: { 'content-type': contentType },
+    }).formData();
+  } catch {
+    return undefined;
+  }
+}

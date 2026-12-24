@@ -146,13 +146,16 @@ const CLONE_CUT_NOT_FOUND_CODE = 'clone_cut_not_found';
  * mount is the smallest way to skip it on clone entry.
  */
 function AndroidPendingPickerRecovery({
+  organizationId,
   addCandidates,
 }: {
+  organizationId: string | null;
   addCandidates: (candidates: AgentAttachmentCandidate[]) => Promise<void>;
 }) {
   useAndroidPendingPickerRecovery({
     surface: 'agent-new',
     sessionId: null,
+    organizationId,
     addCandidates,
   });
   return null;
@@ -1460,7 +1463,12 @@ export function NewSessionScreenBody() {
 
   return (
     <View className="flex-1 bg-background">
-      {!isCloneEntry ? <AndroidPendingPickerRecovery addCandidates={addCandidates} /> : null}
+      {!isCloneEntry ? (
+        <AndroidPendingPickerRecovery
+          organizationId={organizationId ?? null}
+          addCandidates={addCandidates}
+        />
+      ) : null}
       <ScreenHeader title={isCloneEntry ? t('common.continue') : t('common.newSession')} />
       {isCloneEntry ? (
         <View className="px-4 pt-4">

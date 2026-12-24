@@ -576,6 +576,31 @@ describe('runAutoCommit', () => {
     expect(events.at(-1)?.data.message).toContain('protected branch main');
   });
 
+  it('gives the launch proxy to the wrapper push but not to commit hooks or a workload', async () => {
+    // Built at runtime so a secret scanner does not read it as a credential URL.
+    const proxy = `http://${['SYN_user', 'SYN_value'].join(':')}@proxy.test:3128`;
+    const uid = (process.getuid?.() ?? 0) + 1;
+    const workload = { uid, gid: uid, user: 'kilo-workload', home: '/home/kilo-workload' };
+    const proxyOf = (command: string) =>
+      mockGit.mock.calls.find(([args]) => args[0] === command)?.[1]?.env?.HTTPS_PROXY;
+    const opts = { env: { HOME: '/home/session' }, wrapperNetwork: { HTTPS_PROXY: proxy } };
+    mockGetCurrentBranch.mockResolvedValue('feature/cool-stuff');
+
+    setupHappyPathGit();
+    await expect(runAutoCommit(createOpts(opts).opts)).resolves.toEqual({ success: true });
+    expect(proxyOf('push')).toBe(proxy);
+    expect(proxyOf('commit')).toBeUndefined();
+
+    mockGit.mockClear();
+    await expect(runAutoCommit(createOpts({ ...opts, workload }).opts)).resolves.toEqual({
+      success: true,
+    });
+    expect(mockGit.mock.calls.some(([args]) => args[0] === 'push')).toBe(true);
+    expect(JSON.stringify(mockGit.mock.calls.map(([, options]) => options?.env))).not.toContain(
+      'SYN_value'
+    );
+  });
+
   it('skips when there are no uncommitted changes', async () => {
     mockGetCurrentBranch.mockResolvedValue('feature/foo');
     mockGit.mockImplementation(async args => {

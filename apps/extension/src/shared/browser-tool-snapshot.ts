@@ -297,6 +297,8 @@ export interface BrowserAriaSnapshotCapture {
   readonly refs: readonly BrowserToolRefEntry[];
   readonly text: string;
   readonly truncated: boolean;
+  /** Says that `lines` miss text nobody could check; `text` carries it already. */
+  readonly uncheckedTextNote?: string;
 }
 
 /**

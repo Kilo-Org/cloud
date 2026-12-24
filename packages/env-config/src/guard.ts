@@ -269,6 +269,33 @@ function hasForbiddenDatabaseCredentialUri(value: string, allowDevLoopback: bool
   return false;
 }
 
+/**
+ * Refuses a key or target ID that is itself a credential. The violation names no identifier,
+ * because violations are printed, so the caller must run no other check on the same item.
+ */
+function checkIdentifiers(
+  identifiers: readonly string[],
+  env: EnvName | 'catalog',
+  sourceFile: string,
+  violations: SecretGuardViolation[]
+): boolean {
+  const isCredential = identifiers.some(
+    identifier =>
+      SECRET_VALUE_PATTERNS.some(pattern => pattern.regex.test(identifier)) ||
+      hasForbiddenDatabaseCredentialUri(identifier, false)
+  );
+  if (!isCredential) return true;
+  violations.push({
+    kind: 'secret_value_pattern',
+    target: '[redacted identifier]',
+    env,
+    key: '[redacted identifier]',
+    sourceFile,
+    message: 'A variable key or target ID matches a forbidden secret pattern',
+  });
+  return false;
+}
+
 function checkValueContent(
   targetId: string,
   env: EnvName | 'catalog',
@@ -427,6 +454,7 @@ function checkResolvedVar(
   violations: SecretGuardViolation[]
 ): void {
   const keysToCheck = item.key === item.canonicalKey ? [item.key] : [item.key, item.canonicalKey];
+  if (!checkIdentifiers([targetId, ...keysToCheck], env, item.sourceFile, violations)) return;
   checkKeyName(
     targetId,
     env,
@@ -467,6 +495,12 @@ function checkCatalogEntry(
   stsSecretNames: ReadonlySet<string>,
   violations: SecretGuardViolation[]
 ): void {
+  const allKeys = new Set<string>([entry.canonicalKey]);
+  for (const binding of entry.bindings) {
+    allKeys.add(binding.key);
+  }
+  if (!checkIdentifiers([...allKeys], 'catalog', entry.sourceFile, violations)) return;
+
   // Screen the human-readable description too because docs.ts renders it.
   checkValueContent(
     'catalog',
@@ -478,10 +512,6 @@ function checkCatalogEntry(
     violations
   );
 
-  const allKeys = new Set<string>([entry.canonicalKey]);
-  for (const binding of entry.bindings) {
-    allKeys.add(binding.key);
-  }
   checkKeyName(
     'catalog',
     'catalog',

@@ -1,6 +1,9 @@
 import { KILO_API_MCP_CALL_SCOPE, KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { organizationAwsComputeRouter } from '@/routers/aws-compute-router';
-import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations';
+import {
+  canManageOrganizationBilling,
+  invitableOrganizationRoles,
+} from '@kilocode/app-shared/organizations';
 import {
   organization_memberships,
   organization_seats_purchases,
@@ -69,7 +72,8 @@ import {
   getCreditTransactionsForOrganization,
   getCreditTransactionsForOrganizationPage,
 } from '@kilocode/web-shared/lib/creditTransactions';
-import { getCreditBlocks } from '@/lib/getCreditBlocks';
+import { getCreditBlocks, computeExpiringCreditGroups } from '@/lib/getCreditBlocks';
+import { loadOpenExpiringCreditTransactions } from '@/lib/open-expiring-credits';
 import { ORGANIZATION_CREDIT_ACTOR } from '@kilocode/db/credit-expiration';
 import { processOrganizationExpirations } from '@kilocode/web-shared/lib/creditExpiration';
 import { credit_transactions } from '@kilocode/db/schema';
@@ -137,6 +141,11 @@ const OrganizationInvoicesInputSchema = OrganizationIdInputSchema.extend({
 
 const OrganizationTransactionsPageInputSchema = OrganizationIdInputSchema.extend({
   cursor: z.string().optional(),
+});
+
+const ExpiringCreditGroupSchema = z.object({
+  expiry_date: z.string(),
+  balance_mUsd: z.number(),
 });
 
 const OrganizationInvoicesPageInputSchema = OrganizationInvoicesInputSchema.extend({
@@ -482,8 +491,16 @@ export const organizationsRouter = createTRPCRouter({
         childMembershipsByUserId.set(row.userId, existing);
       }
 
+      // The link of an invitation joins its holder with the invited role, so a caller sees only the
+      // links they could have created themselves.
+      const invitableRoles = invitableOrganizationRoles(callerRole);
       const membersWithChildOrganizations = members.map(member => {
-        if (member.status !== 'active') return member;
+        if (member.status !== 'active') {
+          if (invitableRoles.includes(member.role)) return member;
+          const { inviteToken: _inviteToken, inviteUrl: _inviteUrl, ...withoutLink } = member;
+          const invitedMember: typeof member = withoutLink;
+          return invitedMember;
+        }
         return {
           ...member,
           childOrganizationMemberships: (childMembershipsByUserId.get(member.id) ?? []).sort(
@@ -747,6 +764,34 @@ export const organizationsRouter = createTRPCRouter({
         },
         ORGANIZATION_CREDIT_ACTOR
       );
+    }),
+
+  getExpiringCredits: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsBillingRead })
+    .output(z.object({ expiringCreditGroups: z.array(ExpiringCreditGroupSchema) }))
+    .query(async opts => {
+      const now = new Date();
+      const organizationId = opts.input.organizationId;
+
+      const org = await getOrganizationById(organizationId);
+      if (!org) throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
+
+      const transactions = await loadOpenExpiringCreditTransactions({
+        type: 'organization',
+        id: org.id,
+      });
+
+      return {
+        expiringCreditGroups: computeExpiringCreditGroups(
+          transactions,
+          {
+            id: org.id,
+            microdollars_used: org.microdollars_used,
+            total_microdollars_acquired: org.total_microdollars_acquired,
+          },
+          now
+        ),
+      };
     }),
 
   seats: organizationMemberProcedure

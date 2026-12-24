@@ -11,6 +11,7 @@ import {
   clearCustomRouterCache,
   findConfiguredUnavailableModelIds,
   findCustomRouter,
+  findCustomRouterById,
   findServingCustomRouter,
   hasGatewayAlias,
 } from './custom-router-store';
@@ -167,6 +168,24 @@ describe('custom router alias predicate', () => {
   it('treats a pool as alias-dependent when any entry is a bare alias', () => {
     expect(hasGatewayAlias(definition([concreteEntry, aliasEntry]))).toBe(true);
     expect(hasGatewayAlias(definition([clientEntry, concreteEntry]))).toBe(false);
+  });
+});
+
+describe('router cache isolation', () => {
+  it('keeps a stored router cached through a flood of unknown router IDs and slugs', async () => {
+    state.rows = [storedRow([concreteEntry])];
+    const cachedRouter = await findCustomRouter(env, OWNER, 'mine');
+    expect(cachedRouter?.slug).toBe('mine');
+
+    state.rows = [];
+    for (let index = 0; index < 1_100; index += 1) {
+      await findCustomRouterById(env, `unknown-${index}`);
+      await findCustomRouter(env, { type: 'user', id: 'user-2' }, `unknown-${index}`);
+    }
+    const reads = state.reads;
+
+    expect(await findCustomRouter(env, OWNER, 'mine')).toBe(cachedRouter);
+    expect(state.reads).toBe(reads);
   });
 });
 

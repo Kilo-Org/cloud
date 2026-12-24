@@ -61,7 +61,7 @@ function makeSnapshot(): NormalizedOpenRouterResponse {
     name: slug,
     displayName: slug,
     slug,
-    dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
+    dataPolicy: { noTraining: true, zdr: true, canPublish: false },
     models,
   }));
   return {
@@ -103,7 +103,7 @@ describe('buildModelIdToProviderSlugsIndex', () => {
       name: 'Synthetic',
       displayName: 'Synthetic',
       slug: 'synthetic',
-      dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
+      dataPolicy: { noTraining: true, zdr: true, canPublish: false },
       byokOnly: true,
       models: [snapshotModel(MODEL, 'standard'), snapshotModel('only/byok', 'standard')],
     });
@@ -121,7 +121,7 @@ describe('buildModelIdToProviderSlugsIndex', () => {
         name: 'Z-AI',
         displayName: 'Z-AI',
         slug: 'Z-AI',
-        dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
+        dataPolicy: { noTraining: true, zdr: true, canPublish: false },
         models: [snapshotModel('z-ai/glm-6', 'standard')],
       },
     ];
@@ -139,14 +139,14 @@ describe('buildDataCollectionRequiredModelIds', () => {
       name: slug,
       displayName: slug,
       slug,
-      dataPolicy: { training, retainsPrompts: true, canPublish: false },
+      dataPolicy: { noTraining: !training, zdr: false, canPublish: false },
       models,
     };
   }
 
   function withTraining(model: OpenRouterModel, training: boolean): OpenRouterModel {
     return model.endpoint
-      ? { ...model, endpoint: { ...model.endpoint, data_policy: { training } } }
+      ? { ...model, endpoint: { ...model.endpoint, data_policy: { noTraining: !training } } }
       : model;
   }
 
@@ -202,7 +202,7 @@ describe('buildModelNonTrainingProviderSlugsIndex', () => {
         name: 'Novita',
         displayName: 'Novita',
         slug: 'Novita',
-        dataPolicy: { training: true, retainsPrompts: true, canPublish: false },
+        dataPolicy: { noTraining: false, zdr: false, canPublish: false },
         models: [
           snapshotModel('vendor/mixed', 'standard'),
           snapshotModel('vendor/all-train', 'standard'),
@@ -212,21 +212,21 @@ describe('buildModelNonTrainingProviderSlugsIndex', () => {
         name: 'DeepInfra',
         displayName: 'DeepInfra',
         slug: 'DeepInfra',
-        dataPolicy: { training: false, retainsPrompts: true, canPublish: false },
+        dataPolicy: { noTraining: true, zdr: false, canPublish: false },
         models: [snapshotModel('vendor/mixed', 'standard')],
       },
       {
         name: 'Fireworks',
         displayName: 'Fireworks',
         slug: 'fireworks',
-        dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
+        dataPolicy: { noTraining: true, zdr: true, canPublish: false },
         models: [snapshotModel('vendor/zdr-ok', 'standard')],
       },
       {
         name: 'Synthetic',
         displayName: 'Synthetic',
         slug: 'synthetic',
-        dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
+        dataPolicy: { noTraining: true, zdr: true, canPublish: false },
         byokOnly: true,
         models: [snapshotModel('vendor/all-train', 'standard')],
       },
@@ -296,7 +296,7 @@ describe('createModelsByProviderIndexLoader', () => {
     const snapshot = makeSnapshot();
     snapshot.providers = snapshot.providers.map(provider =>
       provider.slug === 'nvidia'
-        ? { ...provider, dataPolicy: { ...provider.dataPolicy, training: true } }
+        ? { ...provider, dataPolicy: { ...provider.dataPolicy, noTraining: false } }
         : provider
     );
     let calls = 0;
@@ -425,7 +425,7 @@ describe('createModelsByProviderIndexLoader', () => {
         name: slug,
         displayName: slug,
         slug,
-        dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
+        dataPolicy: { noTraining: true, zdr: true, canPublish: false },
         models: [snapshotModel(modelId, 'standard')],
       }));
       const { getProviderSlugsForModel } = loader(
@@ -463,7 +463,7 @@ describe('createModelsByProviderIndexLoader', () => {
       name: slug,
       displayName: slug,
       slug,
-      dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
+      dataPolicy: { noTraining: true, zdr: true, canPublish: false },
       models: [snapshotModel(alias, 'standard'), snapshotModel(OVERRIDDEN_MODEL, 'standard')],
     }));
     let overrideReads = 0;
@@ -505,7 +505,7 @@ describe('createModelsByProviderIndexLoader', () => {
       name: slug,
       displayName: slug,
       slug,
-      dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
+      dataPolicy: { noTraining: true, zdr: true, canPublish: false },
       models: [snapshotModel(modelId, 'standard')],
     }));
     const { getProviderSlugsForModel } = loader(

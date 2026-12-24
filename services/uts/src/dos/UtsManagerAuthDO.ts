@@ -52,7 +52,7 @@ export type ManagerLoginJwtResult =
 type Signing = { key: CryptoKey; jwk: ManagerJwk };
 
 type Phase =
-  | { status: 'loading' }
+  | { status: 'unloaded' }
   | { status: 'no_key' }
   | { status: 'ready'; signing: Signing }
   | { status: 'refused'; reason: string };
@@ -78,7 +78,10 @@ export class UtsManagerAuthDO extends DurableObject<Env> {
   readonly #config: UtsConfig;
   readonly #login: ManagerLoginClaims;
   readonly #keyCreation = new KeyLock();
-  #phase: Phase = { status: 'loading' };
+  #phase: Phase = { status: 'unloaded' };
+  /** Whether a load attempt is in flight and the waiters coalesced into that one attempt. */
+  #loading = false;
+  #loadWaiters: Array<() => void> = [];
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -90,39 +93,28 @@ export class UtsManagerAuthDO extends DurableObject<Env> {
       this.#phase = { status: 'refused', reason };
       return;
     }
-    // A load that throws (a storage failure or a stored key that does not parse) leaves the
-    // object refusing every call with `misconfigured`; it never replaces a stored key. The catch
-    // stays inside the block because workerd resets an object whose block callback rejects, and a
-    // reset object would only load into the same failure.
+    // The catch inside #tryLoad stays inside this block because workerd resets an object whose
+    // block callback rejects, and a reset object would only load into the same failure. A
+    // transient storage failure leaves the object unloaded and answering `unavailable`, so the
+    // next call retries; a permanent refusal (corrupt stored key or unimportable JWK) latches
+    // `misconfigured`.
     void ctx.blockConcurrencyWhile(async () => {
-      try {
-        const stored: unknown = await ctx.storage.get(LOGIN_KEY_NAME);
-        this.#phase =
-          stored === undefined
-            ? { status: 'no_key' }
-            : { status: 'ready', signing: await adopt(StoredLoginKeySchema.parse(stored)) };
-      } catch (error) {
-        console.error(
-          JSON.stringify({
-            event: 'uts.manager_auth.load_failed',
-            error: error instanceof Error ? error.name : 'unknown',
-          })
-        );
-        this.#phase = { status: 'refused', reason: 'load failed' };
-      }
+      await this.#ensureLoaded();
     });
   }
 
   /**
    * The caller-auth gate of every RPC method, before any key creation (src/dos/rpc-auth.ts): a
-   * refused object stays `misconfigured` as before; any other phase verifies the token against
-   * this object's one pinned identity.
+   * permanently refused object answers `misconfigured`, an unloaded one retries its load and
+   * answers `unavailable` while a transient storage error persists, and a loaded one verifies the
+   * token against this object's one pinned identity.
    */
   async #checkAuth(
     method: string,
     auth?: string
   ): Promise<DoRpcAuthResult | { mode: 'misconfigured'; reason: string }> {
-    const phase = this.#phase;
+    const phase = await this.#ensureLoaded();
+    if (phase.status === 'unloaded') return { mode: 'unavailable' };
     if (phase.status === 'refused') return { mode: 'misconfigured', reason: phase.reason };
     return await verifyDoRpcAuth(
       this.env,
@@ -150,7 +142,7 @@ export class UtsManagerAuthDO extends DurableObject<Env> {
 
   #jwks(): ManagerJwksResult {
     const phase = this.#phase;
-    if (phase.status === 'loading') throw new Error('manager auth key is not loaded');
+    if (phase.status === 'unloaded') throw new Error('manager auth key is not loaded');
     if (phase.status === 'refused') return { status: 'misconfigured', reason: phase.reason };
     return { status: 'ok', jwks: { keys: phase.status === 'ready' ? [phase.signing.jwk] : [] } };
   }
@@ -185,7 +177,7 @@ export class UtsManagerAuthDO extends DurableObject<Env> {
     return await this.#keyCreation.run(async (): Promise<ReadyOrRefused> => {
       const current = this.#phase;
       if (current.status === 'ready' || current.status === 'refused') return current;
-      if (current.status === 'loading') throw new Error('manager auth key is not loaded');
+      if (current.status === 'unloaded') throw new Error('manager auth key is not loaded');
       const stored: unknown = await this.ctx.storage.get(LOGIN_KEY_NAME);
       const key = stored === undefined ? await createKey() : StoredLoginKeySchema.parse(stored);
       const ready: ReadyOrRefused = { status: 'ready', signing: await adopt(key) };
@@ -196,6 +188,68 @@ export class UtsManagerAuthDO extends DurableObject<Env> {
       this.#phase = ready;
       return ready;
     });
+  }
+
+  /**
+   * Coalesces concurrent callers into one load attempt and gives each waiter its own resolver, so
+   * no request awaits an I/O promise created in another request. A transient failure resolves the
+   * waiters with the phase still unloaded; the next wave retries instead of amplifying retries now.
+   */
+  async #ensureLoaded(): Promise<Phase> {
+    if (this.#phase.status !== 'unloaded') return this.#phase;
+    if (this.#loading) {
+      const waiter = Promise.withResolvers<void>();
+      this.#loadWaiters.push(waiter.resolve);
+      await waiter.promise;
+      return this.#phase;
+    }
+    this.#loading = true;
+    try {
+      await this.#tryLoad();
+    } finally {
+      this.#loading = false;
+      const waiters = this.#loadWaiters;
+      this.#loadWaiters = [];
+      for (const resolve of waiters) resolve();
+    }
+    return this.#phase;
+  }
+
+  /**
+   * One load attempt. A transient storage error leaves the object unloaded for the next call;
+   * permanent corrupt state and ownership refusals latch inside #load.
+   */
+  async #tryLoad(): Promise<void> {
+    try {
+      await this.#load();
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          event: 'uts.manager_auth.load_failed',
+          error: error instanceof Error ? error.name : 'unknown',
+        })
+      );
+    }
+  }
+
+  async #load(): Promise<void> {
+    const stored: unknown = await this.ctx.storage.get(LOGIN_KEY_NAME);
+    if (stored === undefined) {
+      this.#phase = { status: 'no_key' };
+      return;
+    }
+    try {
+      const signing = await adopt(StoredLoginKeySchema.parse(stored));
+      this.#phase = { status: 'ready', signing };
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          event: 'uts.manager_auth.load_failed',
+          error: error instanceof Error ? error.name : 'unknown',
+        })
+      );
+      this.#phase = { status: 'refused', reason: 'load failed' };
+    }
   }
 }
 

@@ -41,6 +41,34 @@ const isFields = (held: unknown): held is Readonly<Record<string, unknown>> =>
 const isNames = (held: unknown): held is readonly string[] =>
   Array.isArray(held) && held.every(name => typeof name === 'string');
 
+/** What one tool's schema may hold. It is sent with every request of a session. */
+const schemaBounds = { depth: 64, nodes: 10_000, chars: 256 * 1024 };
+
+/** One member of a schema, under the key that holds it. */
+type Member = readonly [key: string, value: unknown];
+
+const membersOf = ([, value]: Member): readonly Member[] =>
+  typeof value === 'object' && value !== null ? Object.entries(value) : [];
+
+const charsIn = ([key, value]: Member): number =>
+  key.length + (typeof value === 'string' ? value.length : 0);
+
+/** Whether a schema the server chose is small enough to walk and to send. */
+const withinBounds = (schema: unknown): boolean => {
+  let layer: readonly Member[] = [['', schema]];
+  let nodes = 0;
+  let chars = 0;
+  for (let depth = 0; layer.length > 0; depth += 1) {
+    nodes += layer.length;
+    chars += layer.reduce((total, member) => total + charsIn(member), 0);
+    if (depth > schemaBounds.depth || nodes > schemaBounds.nodes || chars > schemaBounds.chars) {
+      return false;
+    }
+    layer = layer.flatMap(member => membersOf(member));
+  }
+  return true;
+};
+
 /**
  * The harness schema for a remote tool, built from the server's own.
  *
@@ -49,13 +77,14 @@ const isNames = (held: unknown): held is readonly string[] =>
  * refuses such a tool before this runs — it rejects the whole `tools/list`
  * answer, not the one entry — so the guard is reached only by a caller driving
  * the client another way, and it is here to keep the definition honest rather
- * than to catch a live case.
+ * than to catch a live case. A tool whose schema is too large is skipped too,
+ * so one server cannot fill the prompt of every request.
  *
  * Everything else is copied across as it stands: the properties, what is
  * required, and whether more is allowed.
  */
 const parametersOf = (schema: Readonly<Record<string, unknown>>): JsonSchema | undefined => {
-  if (schema['type'] !== 'object') {
+  if (schema['type'] !== 'object' || !withinBounds(schema)) {
     return undefined;
   }
   const { properties, required, additionalProperties } = schema;

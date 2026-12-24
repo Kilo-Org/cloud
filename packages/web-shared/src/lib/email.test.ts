@@ -8,6 +8,12 @@ jest.mock('@kilocode/web-shared/lib/email-mailgun', () => ({
   sendViaMailgun: jest.fn().mockResolvedValue({}),
 }));
 
+jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/utils.server'),
+  logExceptInTest: jest.fn(),
+  warnExceptInTest: jest.fn(),
+}));
+
 import {
   RawHtml,
   renderNonAutolinkedText,
@@ -15,11 +21,14 @@ import {
   sendAccountDeletionCompletedEmail,
   sendAccountDeletionSupportNotification,
   sendApiKeyResetEmail,
+  sendBalanceAlertEmail,
   sendDeviceSessionRevokedEmail,
   sendDeviceSignInApprovedEmail,
   sendNewSignInMethodEmail,
   sendKiloPassDuplicateCardCanceledEmail,
+  sendKiloPassOrgBlockedEmail,
   sendMaintenanceNoticeEmail,
+  sendOrganizationInviteEmail,
   sendPasskeyAddedEmail,
   sendSignInResetBySupportEmail,
   sendSpendAlertEmail,
@@ -37,6 +46,7 @@ import fs from 'fs';
 import path from 'path';
 import { captureException } from '@sentry/nextjs';
 import { sendViaMailgun } from '@kilocode/web-shared/lib/email-mailgun';
+import { logExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { USER_DELETION_COMPLETION_HTML } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
@@ -50,6 +60,92 @@ describe('email rendering helpers', () => {
     expect(rendered.html).toBe(
       '&lt;b&gt;https:/&#8203;/&#8203;evil.&#8203;example&lt;/&#8203;b&gt; www.&#8203;bad.&#8203;example acme.&#8203;com'
     );
+  });
+});
+
+describe('names a user or an identity provider chose', () => {
+  const name = 'Visit evil.example';
+  const request: SecurityNoticeRequest = {
+    actor: 'support',
+    occurredAt: new Date('2026-03-04T05:06:07.000Z'),
+  };
+
+  it.each([
+    [
+      'the inviter of an organization invitation',
+      () =>
+        sendOrganizationInviteEmail({
+          to: 'invitee@example.com',
+          inviterName: name,
+          organizationName: 'Acme',
+          acceptInviteUrl: 'https://app.kilo.ai/users/accept-invite/x',
+        }),
+    ],
+    [
+      'the organization of a blocked Kilo Pass',
+      () =>
+        sendKiloPassOrgBlockedEmail('owner@example.com', {
+          organizationId: 'org-1',
+          organizationName: name,
+        }),
+    ],
+    [
+      'the identity of a new sign-in method',
+      () =>
+        sendNewSignInMethodEmail(
+          'owner@example.com',
+          'GitHub',
+          { email: 'owner@example.com', displayName: name },
+          { kind: 'added' },
+          request
+        ),
+    ],
+  ])('cannot become a link as %s', async (_name, sendEmail) => {
+    jest.clearAllMocks();
+    await sendEmail();
+
+    const html = jest.mocked(sendViaMailgun).mock.calls[0]?.[0].html;
+    expect(html).toContain(renderNonAutolinkedText(name).html);
+    expect(html).not.toContain('evil.example');
+  });
+});
+
+describe('alert email logs', () => {
+  const to = ['billing-contact@example.com'];
+
+  it.each([
+    ['sent', () => jest.mocked(sendViaMailgun).mockResolvedValueOnce(true)],
+    ['not configured', () => jest.mocked(sendViaMailgun).mockResolvedValueOnce(false)],
+    [
+      'rejected',
+      () =>
+        jest
+          .mocked(sendViaMailgun)
+          .mockRejectedValueOnce(new Error("'to' billing-contact@example.com is invalid")),
+    ],
+  ])('never name the recipient when the email is %s', async (outcome, arrange) => {
+    jest.clearAllMocks();
+    arrange();
+    await sendSpendAlertEmail({
+      to,
+      scopeType: 'organization',
+      scopeId: 'org-1',
+      scopeName: 'Acme',
+      kindLabel: 'Spend threshold',
+      amountUsd: 12.5,
+      thresholdUsd: 10,
+    });
+    if (outcome !== 'rejected') {
+      arrange();
+      await sendBalanceAlertEmail({ organizationId: 'org-1', minimum_balance: 5, to });
+    }
+
+    const logged = JSON.stringify([
+      jest.mocked(logExceptInTest).mock.calls,
+      jest.mocked(warnExceptInTest).mock.calls,
+    ]);
+    expect(logged).toContain('org-1');
+    expect(logged).not.toContain('billing-contact');
   });
 });
 
@@ -287,6 +383,20 @@ describe('support email defaults', () => {
         category: 'accountDeletionSupport',
       })
     );
+  });
+
+  it('neutralizes HTML and line breaks in the account deletion notification', async () => {
+    await sendAccountDeletionSupportNotification(
+      '<img src=x>@example.com\r\nBcc: attacker@example.com',
+      '<b>user-1</b>'
+    );
+
+    const sent = jest.mocked(sendViaMailgun).mock.calls[0]?.[0];
+    expect(sent?.html).not.toContain('<img');
+    expect(sent?.html).not.toContain('<b>');
+    expect(sent?.html).toContain('&lt;img');
+    expect(sent?.subject).not.toMatch(/[\r\n]/);
+    expect(sent?.replyTo).not.toMatch(/[\r\n]/);
   });
 
   it.each([

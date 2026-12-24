@@ -436,6 +436,18 @@ describe('account import transaction locks and readiness queries', () => {
     }
   );
 
+  it('refuses an SSO tie to an organization that did not verify the primary email domain', async () => {
+    const { tx, writes } = fixture();
+
+    expect(
+      await importAccountRows(tx, input(ssoRequest()), false, {
+        required: { kind: 'not_required' },
+        authority: { ...liveAuthority, verifiedDomains: ['other.test'] },
+      })
+    ).toEqual({ outcome: 'refused', error: 'sso_authority_mismatch' });
+    expect(writes()).toBe(0);
+  });
+
   it('returns a bulk in-memory refusal before acquiring domain or mailbox locks', async () => {
     const { tx, locks, readinessQueries } = fixture();
 

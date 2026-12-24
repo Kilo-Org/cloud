@@ -33,6 +33,7 @@ import {
   type PaidAdmissionRefusalReason,
   type PaidCaseGeneration,
 } from './cli-runner';
+import { formatError } from './error-log';
 
 // A cancel outlives a Durable Object restart: the tombstone lives in object storage, so a
 // late `/run` or `/probe` for that generation is refused even after the object is rebuilt.
@@ -930,7 +931,7 @@ export class BenchRunnerContainer extends Container<Env> {
         rep: generation.rep,
         caseId: generation.caseId,
         attemptStartedAt: generation.attemptStartedAt,
-        error: error instanceof Error ? error.message : String(error),
+        error: formatError(error).error,
       })
     );
   }

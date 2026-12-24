@@ -483,6 +483,50 @@ describe('parseUsageWithRecovery', () => {
   });
 });
 
+/** The same bytes are sent repeatedly, so an endless body costs the test little memory. */
+const OVERSIZED_CHUNK = new TextEncoder().encode('a'.repeat(4 * 1024 * 1024));
+
+describe('drainSseStream memory bound', () => {
+  test('aborts on an event that never ends but not on a long stream of events', async () => {
+    let sentChunks = 0;
+    const endless = new ReadableStream<Uint8Array>({
+      start: controller => controller.enqueue(new TextEncoder().encode('data: ')),
+      pull(controller) {
+        sentChunks += 1;
+        controller.enqueue(OVERSIZED_CHUNK);
+      },
+    });
+
+    await expect(drainSseStream(endless, () => true, span, 0, 'ttft')).resolves.toMatchObject({
+      wasAborted: true,
+    });
+    expect(sentChunks).toBeLessThan(40);
+
+    const event = new TextEncoder().encode(`data: ${'a'.repeat(8 * 1024 * 1024)}\n\n`);
+    let sentEvents = 0;
+    const long = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        sentEvents += 1;
+        if (sentEvents > 20) controller.close();
+        else controller.enqueue(event);
+      },
+    });
+    let receivedEvents = 0;
+    const result = await drainSseStream(
+      long,
+      () => {
+        receivedEvents += 1;
+        return true;
+      },
+      span,
+      0,
+      'ttft'
+    );
+    expect(result.wasAborted).toBe(false);
+    expect(receivedEvents).toBe(20);
+  }, 20_000);
+});
+
 describe('readResponseText', () => {
   test('times a JSON body from its first non-whitespace chunk', async () => {
     const result = await readResponseText(
@@ -504,6 +548,21 @@ describe('readResponseText', () => {
     const result = await readResponseText(bodyArrivingAt([]), 0);
 
     expect(result).toEqual({ text: '', timing: { latency: null, generation_time: null } });
+  });
+
+  test('stops reading a body that never ends', async () => {
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      pull: controller => controller.enqueue(OVERSIZED_CHUNK),
+      cancel() {
+        cancelled = true;
+      },
+    });
+
+    await expect(readResponseText(body, 0)).rejects.toMatchObject({
+      name: 'UpstreamResponseTooLargeError',
+    });
+    expect(cancelled).toBe(true);
   });
 
   test('rejects with the body error', async () => {

@@ -231,6 +231,14 @@ export const DOWNLOAD_PERMISSION_MISSING_ERROR =
   'A download may have been saved: the optional Downloads permission is not granted, so the download guard could not watch it. Turn "Allow local agents" off and on again to grant it, then retry.';
 
 /**
+ * The refusal for a call that can start a download where nothing could stop the
+ * file: the optional permission is missing and this browser cannot pause a
+ * response either. The call did not run.
+ */
+export const DOWNLOAD_PERMISSION_REQUIRED_ERROR =
+  'This action can start a download, and this browser cannot guard downloads without the optional Downloads permission, so it did not run (blocked). Turn "Allow local agents" off and on again to grant it, then retry.';
+
+/**
  * The refusal for an http(s) download the response interceptor stopped: the file
  * is named, and the approval is named as the thing the Downloads permission
  * makes possible. Without that permission a step token cannot be redeemed, so no
@@ -445,21 +453,20 @@ export const SENSITIVE_REASON = {
   unknownField: 'typing into a field that could not be inspected',
 } as const;
 
-const OAUTH_CONSENT_ROUTES: readonly {
-  readonly host: string;
-  readonly pathPrefixes: readonly string[];
-}[] = [
-  { host: 'accounts.google.com', pathPrefixes: ['/o/oauth2', '/signin/oauth'] },
-  { host: 'appleid.apple.com', pathPrefixes: ['/auth/authorize'] },
-  { host: 'auth.atlassian.com', pathPrefixes: ['/oauth/authorize'] },
-  { host: 'bitbucket.org', pathPrefixes: ['/site/oauth2/authorize'] },
-  { host: 'discord.com', pathPrefixes: ['/oauth2/authorize'] },
-  { host: 'github.com', pathPrefixes: ['/login/oauth/authorize', '/login/device'] },
-  { host: 'gitlab.com', pathPrefixes: ['/oauth/authorize'] },
-  { host: 'login.live.com', pathPrefixes: ['/oauth20_authorize.srf'] },
-  { host: 'login.microsoftonline.com', pathPrefixes: ['/oauth2'] },
-  { host: 'slack.com', pathPrefixes: ['/oauth/authorize'] },
-  { host: 'www.facebook.com', pathPrefixes: ['/dialog/oauth'] },
+/** Matched against the canonical (decoded, lower-cased) path. */
+const OAUTH_CONSENT_ROUTES: readonly { readonly host: string; readonly path: RegExp }[] = [
+  { host: 'accounts.google.com', path: /^\/(?:o\/oauth2|signin\/oauth)/u },
+  { host: 'appleid.apple.com', path: /^\/auth\/authorize/u },
+  { host: 'auth.atlassian.com', path: /^\/(?:oauth\/)?authorize(?:\/|$)/u },
+  { host: 'bitbucket.org', path: /^\/site\/oauth2\/authorize/u },
+  { host: 'discord.com', path: /^\/oauth2\/authorize/u },
+  { host: 'github.com', path: /^\/login\/(?:oauth\/authorize|device)/u },
+  { host: 'gitlab.com', path: /^\/oauth\/authorize/u },
+  { host: 'login.live.com', path: /^\/oauth20_authorize\.srf/u },
+  // The tenant id comes first: `/<tenant>/oauth2/v2.0/authorize`.
+  { host: 'login.microsoftonline.com', path: /\/oauth2/u },
+  { host: 'slack.com', path: /^\/(?:oauth\/(?:v2\/)?|openid\/connect\/)authorize/u },
+  { host: 'www.facebook.com', path: /^\/(?:v\d+(?:\.\d+)?\/)?dialog\/oauth/u },
 ];
 
 const decodeAsciiPercentEscapes = (path: string): string =>
@@ -494,11 +501,7 @@ const canonicalOAuthPath = (pathname: string): string => {
   return resolved.join('/').toLowerCase();
 };
 
-/**
- * True on an OAuth consent screen. `login.microsoftonline.com` puts the tenant
- * id in the path (`/<tenant>/oauth2/v2.0/authorize`), so its prefix is matched
- * anywhere after the host; every other host matches from the path start.
- */
+/** True on an OAuth consent screen. */
 export const isOAuthConsentUrl = (url: string | undefined): boolean => {
   if (url === undefined) {
     return false;
@@ -513,15 +516,7 @@ export const isOAuthConsentUrl = (url: string | undefined): boolean => {
   const host = parsed.hostname.toLowerCase();
   const path = canonicalOAuthPath(parsed.pathname);
 
-  return OAUTH_CONSENT_ROUTES.some(route => {
-    if (host !== route.host) {
-      return false;
-    }
-
-    return route.host === 'login.microsoftonline.com'
-      ? route.pathPrefixes.some(prefix => path.includes(prefix))
-      : route.pathPrefixes.some(prefix => path.startsWith(prefix));
-  });
+  return OAUTH_CONSENT_ROUTES.some(route => host === route.host && route.path.test(path));
 };
 
 export interface BrowserSensitiveField {
@@ -548,18 +543,38 @@ const autocompleteKind = (token: string): BrowserSensitiveField['kind'] | undefi
     return 'one-time-code';
   }
 
+  if (token === 'current-password' || token === 'new-password') {
+    return 'password';
+  }
+
   return AUTOFILL_SENSITIVE_PREFIXES.some(prefix => token.startsWith(prefix))
     ? 'payment'
     : undefined;
 };
 
+/** The input types a person types text into; a `show-password` checkbox or button is not one of them. */
+const TEXT_ENTRY_INPUT_TYPES: ReadonlySet<string> = new Set([
+  '',
+  'email',
+  'number',
+  'search',
+  'tel',
+  'text',
+  'url',
+]);
+
+/** A name or id that spells a password: `password`, `userPassword`, `login_passwd`, `pwd`. */
+const PASSWORD_NAME_PATTERN = /passw(?:or)?d|passphrase|(?:^|[-_.])pwd(?:[-_.]|$)/u;
+
 /**
  * Classifies a form control from its `type`/`autocomplete` attribute values.
  * Payment fields are `cc-*` autocomplete tokens or a `cc-*`/`card` name, which
- * is what real checkout forms that omit autocomplete expose.
+ * is what real checkout forms that omit autocomplete expose. A password field
+ * shown as text keeps its `current-password`/`new-password` token or its name.
  */
 export const classifyFormField = (input: {
   readonly autocomplete?: string | undefined;
+  readonly id?: string | undefined;
   readonly name?: string | undefined;
   readonly type?: string | undefined;
 }): BrowserSensitiveField['kind'] | undefined => {
@@ -582,8 +597,13 @@ export const classifyFormField = (input: {
 
   const name = (input.name ?? '').toLowerCase();
 
-  return /(?:^|[-_])(?:cc|card)(?:[-_]|$)/u.test(name) || name === 'cardnumber'
-    ? 'payment'
+  if (/(?:^|[-_])(?:cc|card)(?:[-_]|$)/u.test(name) || name === 'cardnumber') {
+    return 'payment';
+  }
+
+  return TEXT_ENTRY_INPUT_TYPES.has((input.type ?? '').toLowerCase()) &&
+    [name, (input.id ?? '').toLowerCase()].some(value => PASSWORD_NAME_PATTERN.test(value))
+    ? 'password'
     : undefined;
 };
 
@@ -641,6 +661,8 @@ export interface StepTokenTake {
 }
 
 export interface StepTokenStore {
+  /** Burns every token a session still holds: an ended session's approvals must not outlive it. */
+  readonly clearSession: (session: string) => void;
   /** Issues a single-use token bound to one call; the clock is the store's, not the caller's. */
   readonly issue: (input: StepTokenIssue) => string;
   /**
@@ -898,6 +920,13 @@ export const createStepTokenStore = ({
   };
 
   return {
+    clearSession: session => {
+      for (const [token, stored] of tokens) {
+        if (stored.session === session) {
+          tokens.delete(token);
+        }
+      }
+    },
     issue: input => {
       prune();
 
@@ -959,6 +988,19 @@ export const createSensitiveValueMasker = (
       .map(segment => segment.replace(pattern, MASKED_VALUE))
       .join(MASKED_VALUE);
   };
+};
+
+/**
+ * Masks one snapshot line's name. The rendered name drops its double quotes, so the raw name is masked first and then
+ * the quote-stripped form: either spelling can carry a sensitive value.
+ */
+export const maskSnapshotLineName = (
+  line: Pick<AgentSnapshotLine, 'name' | 'textLeaf'>,
+  mask: (text: string) => string
+): string => {
+  const masked = mask(line.name);
+
+  return line.textLeaf === true ? masked : mask(masked.replaceAll('"', ''));
 };
 
 export const maskSensitiveValues = (text: string, values: readonly string[]): string => {

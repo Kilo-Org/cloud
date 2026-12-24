@@ -89,6 +89,9 @@ const isFenceProbe = (query: Query) => {
   const text = normalized(query);
   return text.includes('from uts.authority_holds') && text.includes('as fenced');
 };
+const isSessionLock = (query: Query) =>
+  normalized(query).includes('from "uts"."browser_sessions"') &&
+  normalized(query).endsWith('for share');
 const isTicketInsert = (query: Query) =>
   normalized(query).startsWith('insert into "uts"."tickets"');
 const isAuditInsert = (query: Query) =>
@@ -150,6 +153,7 @@ describe('issueWebSessionTicket personal authority-hold fence', () => {
         expect(query.params).toEqual([ACCOUNT_ID]);
         return [{ fenced: false }];
       }
+      if (isSessionLock(query)) return [[false]];
       if (isTicketInsert(query)) return [{ expires_at: TICKET_EXPIRY }];
       if (isAuditInsert(query)) return [];
       return undefined;
@@ -167,11 +171,34 @@ describe('issueWebSessionTicket personal authority-hold fence', () => {
         if (isSnapshot(query)) return 'snapshot';
         if (isAdvisoryLock(query)) return 'subject-lock';
         if (isFenceProbe(query)) return 'fence';
+        if (isSessionLock(query)) return 'session-lock';
         if (isTicketInsert(query)) return 'ticket-insert';
         if (isAuditInsert(query)) return 'audit';
         return 'other';
       })
-    ).toEqual(['snapshot', 'subject-lock', 'fence', 'ticket-insert', 'audit']);
+    ).toEqual(['snapshot', 'subject-lock', 'fence', 'session-lock', 'ticket-insert', 'audit']);
+  });
+
+  it.each([
+    ['its handle rotated or its row was revoked', []],
+    ['a subject revocation ended it', [[true]]],
+  ] as const)('issues no ticket when, after the snapshot, %s', async (_label, locked) => {
+    const { db, queries } = fakeDatabase(query => {
+      if (isSnapshot(query)) return [snapshot()];
+      if (isAdvisoryLock(query)) return [{ locked: true }];
+      if (isFenceProbe(query)) return [{ fenced: false }];
+      if (isSessionLock(query)) return [...locked];
+      return undefined;
+    });
+
+    await expect(issueWebSessionTicket(db, personalInput, null)).resolves.toEqual({
+      outcome: 'invalid_session',
+    });
+    const lock = queries.find(isSessionLock);
+    expect(lock?.params).toContainEqual(Buffer.from(HANDLE_HASH));
+    expect(lock?.text).toContain('uts.revocations');
+    expect(queries.some(isTicketInsert)).toBe(false);
+    expect(queries.some(isAuditInsert)).toBe(false);
   });
 
   it('classifies held, replayed and invalid sessions before locking', async () => {
@@ -255,6 +282,7 @@ describe('issueWebSessionTicket personal authority-hold fence', () => {
         if (isSnapshot(query)) return [snapshot()];
         if (isAdvisoryLock(query)) return [{ locked: true }];
         if (isFenceProbe(query)) return [{ fenced: false }];
+        if (isSessionLock(query)) return [[false]];
         if (isTicketInsert(query)) return [{ expires_at: TICKET_EXPIRY }];
         if (isAuditInsert(query)) return [];
         return undefined;

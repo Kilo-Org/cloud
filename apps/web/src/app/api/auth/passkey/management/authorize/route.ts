@@ -9,6 +9,7 @@ import {
   releaseSignInCode,
   reserveSignInCode,
 } from '@kilocode/web-shared/lib/auth/magic-link-tokens';
+import { MAGIC_LINK_TOKEN_PURPOSE } from '@kilocode/web-shared/lib/auth/email-code-policy';
 import { findUserBySignInCodeEmail } from '@/lib/user';
 import { consumeSignInTicket, readSignInTicket } from '@/lib/auth/passkey';
 import { checkDomainSignInEligibility } from '@/lib/auth/email-signin-eligibility';
@@ -18,6 +19,7 @@ import {
   verifyNativeAdmissionOrRefuse,
 } from '@/lib/auth/native-admission-gate';
 import { callerAddressFromHeaders } from '@/lib/auth/caller-address';
+import { passkeyManagementRateLimitRefusal } from '@/lib/auth/passkey-management-rate-limit';
 import {
   admitPasskeyManagementCaller,
   discardPasskeyManagementAuthorization,
@@ -68,8 +70,9 @@ const requestSchema = z.discriminatedUnion('proof', [
  * new one), 403 PASSKEY_MANAGEMENT_DEVICE_UNSUPPORTED for a credential that
  * may never manage passkeys, 403 ADMISSION_REQUIRED for a missing or refused
  * device proof, 403/503 from the account's SSO/domain eligibility, 425
- * CODE_IN_PROGRESS, 429 TOO_MANY_ATTEMPTS, and 500 INTERNAL_ERROR for a
- * provider fault that is worth retrying.
+ * CODE_IN_PROGRESS, 429 TOO_MANY_ATTEMPTS, 429 RATE_LIMITED or 503
+ * RATE_LIMIT_UNAVAILABLE from the per-account limit, and 500 INTERNAL_ERROR
+ * for a provider fault that is worth retrying.
  */
 export const POST = withRestTiming(AUTHORIZE_PATH, async (request: Request) => {
   const caller = await admitPasskeyManagementCaller(request, AUTHORIZE_PATH);
@@ -90,6 +93,9 @@ export const POST = withRestTiming(AUTHORIZE_PATH, async (request: Request) => {
     return NextResponse.json({ error: 'INVALID_REQUEST' }, { status: 400 });
   }
   const data = parsed.data;
+
+  const limitRefusal = await passkeyManagementRateLimitRefusal(user.id);
+  if (limitRefusal) return limitRefusal;
 
   // The device proof is verified before any code, ticket, or grant is touched,
   // so a refused device leaves no side effect behind.
@@ -143,10 +149,10 @@ export const POST = withRestTiming(AUTHORIZE_PATH, async (request: Request) => {
     // drains to 0; contract to strictly ['passkey_management'].
     const emailCodePurpose =
       (await findEmailCodeChallengePurpose(data.email, data.challengeId, [
-        'passkey_management',
-        'sign_in_code',
-      ])) ?? 'passkey_management';
-    if (emailCodePurpose === 'sign_in_code') {
+        MAGIC_LINK_TOKEN_PURPOSE.passkeyManagement,
+        MAGIC_LINK_TOKEN_PURPOSE.signInCode,
+      ])) ?? MAGIC_LINK_TOKEN_PURPOSE.passkeyManagement;
+    if (emailCodePurpose === MAGIC_LINK_TOKEN_PURPOSE.signInCode) {
       captureMessage('passkey_management_legacy_sign_in_code_fallback: 1');
     }
 

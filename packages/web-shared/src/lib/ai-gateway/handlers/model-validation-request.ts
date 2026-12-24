@@ -5,6 +5,10 @@ import {
   ModelValidationRequestSchema,
   type ModelValidationRequest,
 } from './model-validation-contract';
+import {
+  CONTROL_BODY_LIMIT,
+  readRequestJson,
+} from '@kilocode/web-shared/lib/ai-gateway/bounded-request-body';
 
 export { ModelValidationRequestSchema, type ModelValidationRequest };
 
@@ -20,17 +24,18 @@ export type ParsedModelValidationRequest =
 export async function parseModelValidationRequest(
   request: NextRequest
 ): Promise<ParsedModelValidationRequest> {
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
+  const body = await readRequestJson(request, CONTROL_BODY_LIMIT);
+  if (!body.ok) {
     return {
       success: false,
-      response: NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 }),
+      response:
+        body.reason === 'too_large'
+          ? NextResponse.json({ error: 'Request body too large' }, { status: 413 })
+          : NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 }),
     };
   }
 
-  const result = ModelValidationRequestSchema.safeParse(body);
+  const result = ModelValidationRequestSchema.safeParse(body.value);
   if (!result.success) {
     return {
       success: false,

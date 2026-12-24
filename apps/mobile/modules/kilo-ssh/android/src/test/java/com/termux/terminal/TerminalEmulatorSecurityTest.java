@@ -6,6 +6,7 @@ import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
 
+import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 
 public class TerminalEmulatorSecurityTest {
@@ -53,9 +54,43 @@ public class TerminalEmulatorSecurityTest {
         @Override public void logStackTrace(String tag, Exception e) {}
     }
 
+    private static final class StubTransport implements TerminalTransport {
+        final ByteArrayOutputStream written = new ByteArrayOutputStream();
+
+        @Override public void write(byte[] data, int offset, int count) {
+            written.write(data, offset, count);
+        }
+
+        @Override public void resize(int columns, int rows) {}
+
+        @Override public void close() {}
+    }
+
     private static void feed(TerminalEmulator emulator, String text) {
         byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
         emulator.append(bytes, bytes.length);
+    }
+
+    @Test
+    public void pasteSanitizesControlsNormalizesNewlinesAndWrapsWhenBracketed() {
+        StubTransport transport = new StubTransport();
+        TerminalSession session = new TerminalSession(transport, new StubClient(), 200);
+        session.updateSize(80, 24);
+        TerminalEmulator emulator = session.getEmulator();
+
+        emulator.paste("echo\u001b[31m\tok\u0085\r\nnext\nline");
+        assertEquals(
+            "echo[31m\tok\rnext\rline",
+            new String(transport.written.toByteArray(), StandardCharsets.UTF_8)
+        );
+
+        transport.written.reset();
+        feed(emulator, "\u001b[?2004h");
+        emulator.paste("a\r\nb");
+        assertEquals(
+            "\u001b[200~a\rb\u001b[201~",
+            new String(transport.written.toByteArray(), StandardCharsets.UTF_8)
+        );
     }
 
     @Test

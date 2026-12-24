@@ -16,7 +16,10 @@
     "STS_ENVIRONMENT": "production",
     "STS_RESOURCE_ORIGIN": "https://worker.local",
   },
-  "r2_buckets": [{ "binding": "EXPORT_BUCKET", "bucket_name": "user-data-export-test" }],
+  "r2_buckets": [
+    { "binding": "EXPORT_BUCKET", "bucket_name": "user-data-export-test" },
+    { "binding": "API_REQUEST_LOG_BUCKET", "bucket_name": "ai-gateway-api-request-log-test" },
+  ],
   "queues": {
     "producers": [{ "binding": "EXPORT_QUEUE", "queue": "user-data-export-test" }],
     "consumers": [

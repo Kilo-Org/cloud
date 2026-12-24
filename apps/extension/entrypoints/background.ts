@@ -382,10 +382,14 @@ export const handleTabDebuggerRequest = async ({
 
     if (request.type === DISPOSE_BROWSER_CALLER_MESSAGE) {
       const runtime = tabsApi === undefined ? undefined : runtimeFor(tabsApi);
+      const released = runtime?.disposeCaller(request.caller) ?? 0;
+
+      // The session's storage deletion lands before the dispose answers, so a reader never sees the closed session.
+      await dependencies.downloadHold?.flush?.();
 
       return {
         ok: true,
-        released: runtime?.disposeCaller(request.caller) ?? 0,
+        released,
         type: DISPOSE_BROWSER_CALLER_MESSAGE,
       };
     }

@@ -1,4 +1,3 @@
-import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { Hono, type Context, type Next } from 'hono';
 import { cors } from 'hono/cors';
 import { z } from 'zod';
@@ -40,6 +39,7 @@ import {
   type SyncError,
 } from './protocol';
 import { RATE_LIMIT_RETRY_AFTER, rateLimit } from './rate-limit';
+import { declaredLength, readRequestJson, readRequestText } from './request-body';
 import {
   diagnostic,
   phase,
@@ -144,39 +144,6 @@ async function call<T>(
       metrics.r2Ms += result.r2Ms;
     return result;
   });
-}
-
-function declaredLength(request: Request): number | undefined {
-  const header = request.headers.get('content-length');
-  if (header === null || !/^\d+$/.test(header)) return undefined;
-  return Number(header);
-}
-
-/** Reads a bounded body as exact UTF-8 text; a byte-order mark stays part of the text. */
-async function readText(request: Request, max: number): Promise<Result<string>> {
-  const declared = declaredLength(request);
-  if (declared !== undefined && declared > max) {
-    return fail('request_too_large', `The body exceeds ${max} bytes`);
-  }
-  if (!request.body) return fail('invalid_request', 'A JSON body is required');
-  const read = await readBoundedStream(request.body as ReadableStream<Uint8Array>, max);
-  if (!read.ok) return fail('request_too_large', `The body exceeds ${max} bytes`);
-  try {
-    return ok(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(read.bytes));
-  } catch {
-    return fail('invalid_request', 'The body is not valid UTF-8');
-  }
-}
-
-async function readJson(request: Request, max: number): Promise<Result<unknown>> {
-  const text = await readText(request, max);
-  if (!text.ok) return text;
-  try {
-    const value: unknown = JSON.parse(text.value);
-    return ok(value);
-  } catch {
-    return fail('invalid_request', 'The body is not valid JSON');
-  }
 }
 
 /** Consumes a retry body without canceling its reusable HTTP connection. */
@@ -288,7 +255,7 @@ app.get('/v1/sessions/:id', sessionRead, async c => {
 app.put('/v1/sessions/:id', sessionWrite, async c => {
   const sessionID = sessionParam(c);
   if (!sessionID.ok) return failure(sessionID.error);
-  const body = await readJson(c.req.raw, LIMITS.controlBytes);
+  const body = await readRequestJson(c.req.raw, LIMITS.controlBytes);
   if (!body.ok) return failure(body.error);
   const request = registerRequestSchema.safeParse(body.value);
   if (!request.success) return failure(invalid(request.error));
@@ -320,7 +287,7 @@ app.post('/v1/sessions/:id/batches', sessionWrite, async c => {
   const sessionID = sessionParam(c);
   if (!sessionID.ok) return failure(sessionID.error);
   // The DO validates and hashes the exact body, so a retry must repeat it verbatim.
-  const body = await readText(c.req.raw, LIMITS.batchBytes);
+  const body = await readRequestText(c.req.raw, LIMITS.batchBytes);
   if (!body.ok) return failure(body.error);
   const input = { principal: c.get('principal'), sessionID: sessionID.value, body: body.value };
   return respond(
@@ -336,7 +303,7 @@ app.post('/v1/sessions/:id/batches', sessionWrite, async c => {
 app.put('/v1/sessions/:id/status', sessionWrite, async c => {
   const sessionID = sessionParam(c);
   if (!sessionID.ok) return failure(sessionID.error);
-  const body = await readJson(c.req.raw, 2048);
+  const body = await readRequestJson(c.req.raw, 2048);
   if (!body.ok) return failure(body.error);
   const request = statusRequestSchema.safeParse(body.value);
   if (!request.success) return failure(invalid(request.error));

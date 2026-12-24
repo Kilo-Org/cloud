@@ -2,6 +2,7 @@ import { Directory, File, Paths } from 'expo-file-system';
 
 import { stripDataUrlBase64Prefix } from '@/components/agents/tool-card-image-cache';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import {
   downloadRemoteFile,
   getSafeCacheFilename,
@@ -135,6 +136,9 @@ async function openRemoteDocument({
     return 'unavailable';
   }
   const epoch = currentAuthEpoch();
+  if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
+    return 'account-changed';
+  }
   const materialized = await materializePreviewCopy({ url, key, filename, target });
   if (materialized === 'file-unavailable') {
     return 'file-unavailable';
@@ -144,7 +148,7 @@ async function openRemoteDocument({
   }
   // A download can outlast the account it started under; the copy belongs to
   // the previous owner and must never reach the viewer.
-  if (!isCurrentAuthEpoch(epoch)) {
+  if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
     materialized.owned?.delete();
     return 'account-changed';
   }
@@ -244,7 +248,7 @@ async function presentDocumentPreview({
     ownedCopy?.delete();
     return 'failed';
   }
-  if (!isCurrentAuthEpoch(epoch)) {
+  if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
     if (ownedCopy !== owned) {
       owned?.delete();
     }
@@ -264,8 +268,12 @@ async function presentDocumentPreview({
     ownedCopy?.delete();
     return 'failed';
   }
-  // The viewer reads the copy after the handoff returns, so the TTL reap owns
-  // it from here; deleting now would truncate that read.
+  // The viewer reads the copy after the handoff returns, so deleting now
+  // would truncate that read. A current account hands the copy to the TTL
+  // reap; an account transition leaves it in place and skips registration.
+  if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
+    return 'account-changed';
+  }
   if (ownedCopy !== undefined) {
     registerTempFile(ownedCopy.uri);
   }

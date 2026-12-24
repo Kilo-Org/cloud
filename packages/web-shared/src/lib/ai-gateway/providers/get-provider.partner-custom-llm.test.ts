@@ -370,6 +370,21 @@ describe('getProvider with a partner', () => {
     expect(result.routes).toHaveLength(2);
   });
 
+  test.each<[string, OpenRouterProviderConfig]>([
+    ['an empty only list', { only: [] }],
+    ['an endpoint-scoped ignore', { ignore: [`${PARTNER_PROVIDER}/turbo`] }],
+    ['the partner in another case', { only: [` ${PARTNER_PROVIDER.toUpperCase()} `] }],
+  ])('serves the partner with %s in provider settings', async (_name, provider) => {
+    await insertPartner();
+
+    const { result } = await routeAndRecord({
+      request: chatRequest(provider),
+      getAllowedProviders: async () => new Set([PARTNER_PROVIDER]),
+    });
+
+    expect(result.routes).toHaveLength(2);
+  });
+
   test('keeps a user BYOK key ahead of the partner without a partner route', async () => {
     await insertPartner();
     await db.insert(byok_api_keys).values({
@@ -597,6 +612,12 @@ describe('getProvider skips the partner', () => {
       { getAllowedProviders: async () => new Set(['other']) },
       'provider-settings'
     );
+  });
+
+  test('when the allowed providers are empty', async () => {
+    await insertPartner();
+
+    await expectKiloRouteOnly({ getAllowedProviders: async () => new Set() }, 'provider-settings');
   });
 
   describe('for a reasoning effort the definition does not declare', () => {

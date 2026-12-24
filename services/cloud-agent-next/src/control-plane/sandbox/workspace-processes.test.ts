@@ -1317,6 +1317,99 @@ describe('WorkspaceProcesses.exec fault-injection resilience', () => {
     }
   });
 
+  it('keeps independent limits and credit return when a replayed collector attaches mid-stream', async () => {
+    const { db } = await sqliteFixture();
+    const h = createExecHarness({ db });
+    const input = {
+      processId: 'p-asymmetric',
+      argv: ['echo'],
+      idempotencyKey: 'idem-asymmetric',
+      requestSha256: 'sha-asymmetric',
+      timeoutMs: 60_000,
+    };
+    const first = observeExec(h.processes.exec(input));
+    await waitFor(
+      () =>
+        readSandboxProcess(db, 'p-asymmetric')?.status === 'running' &&
+        creditFrames(h.sent).length === 1,
+      'first asymmetric exec did not start'
+    );
+
+    const chunkBytes = SANDBOX_PROCESS_OUTPUT_CHUNK_BYTES;
+    const acceptedFrames = (1024 * 1024) / chunkBytes;
+    const leadingFrames = 4;
+    const send = (seq: number, fill: string) => {
+      h.processes.acceptOutput(
+        {
+          type: 'sandbox.process.output',
+          processId: 'p-asymmetric',
+          seq,
+          stream: 'stdout',
+          data: Buffer.alloc(chunkBytes, fill).toString('base64'),
+        },
+        h.socket
+      );
+    };
+
+    for (let seq = 0; seq < leadingFrames; seq += 1) send(seq, 'a');
+    expect(creditFrames(h.sent)).toHaveLength(1 + leadingFrames);
+
+    const second = observeExec(h.processes.exec(input));
+    await waitFor(
+      () => creditFrames(h.sent).length === 2 + leadingFrames,
+      'replayed asymmetric exec did not start'
+    );
+    const secondAttachCredits = creditFrames(h.sent).length;
+
+    let sentFrames = leadingFrames;
+    for (let seq = leadingFrames; seq < acceptedFrames; seq += 1) {
+      send(seq, 'b');
+      sentFrames += 1;
+      expect(creditFrames(h.sent)).toHaveLength(secondAttachCredits + sentFrames - leadingFrames);
+    }
+
+    // The initial collector is now full; the replayed collector still has its own window.
+    send(sentFrames, 'c');
+    sentFrames += 1;
+    expect(creditFrames(h.sent)).toHaveLength(secondAttachCredits + sentFrames - leadingFrames);
+
+    for (let seq = sentFrames; seq < leadingFrames + acceptedFrames; seq += 1) {
+      send(seq, 'c');
+      sentFrames += 1;
+      expect(creditFrames(h.sent)).toHaveLength(secondAttachCredits + sentFrames - leadingFrames);
+    }
+
+    // Both collectors are full, so further frames are accepted by neither and earn no credit.
+    const creditsAtSaturation = creditFrames(h.sent).length;
+    send(sentFrames, 'z');
+    expect(creditFrames(h.sent)).toHaveLength(creditsAtSaturation);
+
+    recordSandboxProcessExit(db, {
+      pid: 'p-asymmetric',
+      exitCode: 0,
+      signal: null,
+      timedOut: false,
+      error: null,
+      endedAt: Date.now(),
+    });
+    h.processes.acceptExit(exitFrame('p-asymmetric'));
+
+    await waitFor(
+      () => first.isSettled() && second.isSettled(),
+      'asymmetric collectors did not all settle'
+    );
+    const [firstResult, secondResult] = await Promise.all([first.promise, second.promise]);
+    expect(firstResult).toMatchObject({ ok: true, truncated: true, exitCode: 0 });
+    expect(secondResult).toMatchObject({ ok: true, truncated: true, exitCode: 0 });
+    expect(firstResult.stdout.length).toBe(acceptedFrames * chunkBytes);
+    expect(secondResult.stdout.length).toBe(acceptedFrames * chunkBytes);
+    expect(firstResult.stdout.startsWith('aaaa')).toBe(true);
+    expect(firstResult.stdout.includes('z')).toBe(false);
+    expect(secondResult.stdout.startsWith('bbbb')).toBe(true);
+    expect(secondResult.stdout.includes('a')).toBe(false);
+    expect(secondResult.stdout.includes('z')).toBe(false);
+  });
+
   it('settles immediately when the process row is deleted before the waiter starts', async () => {
     const { db, sqlite } = await sqliteFixture();
     const h = createExecHarness({

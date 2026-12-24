@@ -31,6 +31,15 @@ describe('parseModelValidationRequest', () => {
     expect(result).toMatchObject({ success: true, data: { modelId: 'vendor/model' } });
   });
 
+  test('refuses an oversized body', async () => {
+    const result = await parseModelValidationRequest(
+      request(JSON.stringify({ modelId: 'vendor/model', padding: 'a'.repeat(2 * 1024 * 1024) }))
+    );
+
+    if (result.success) throw new Error('expected request to be rejected');
+    expect(result.response.status).toBe(413);
+  });
+
   test('rejects malformed JSON', async () => {
     await expect(expectRejected('{not json')).resolves.toEqual({ error: 'Invalid JSON body' });
   });

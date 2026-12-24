@@ -7,6 +7,15 @@ const mockBrowserSessionSetup = jest.fn();
 /** Returns the error the next account read throws, or undefined to read the account. */
 const mockFindUserByIdFailure = jest.fn<unknown, []>();
 
+// Drift guard: a distinct mock value forces production authentication to read the imported
+// constant instead of a duplicated literal when admitting a runtime-authorization bearer.
+jest.mock('@kilocode/worker-utils/runtime-proxy-attestation', () => ({
+  ...jest.requireActual<Record<string, unknown>>(
+    '@kilocode/worker-utils/runtime-proxy-attestation'
+  ),
+  RUNTIME_PROXY_ATTESTATION_HEADER: 'X-Kilo-Runtime-Proxy-Attestation-Test-Drift',
+}));
+
 jest.mock('next/headers', () => ({
   headers: () => mockHeaders(),
   cookies: jest.fn(),
@@ -121,6 +130,11 @@ import {
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import { browserSessionCookieNames } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import {
+  issueRuntimeProxyAttestation,
+  RUNTIME_PROXY_ATTESTATION_HEADER,
+} from '@kilocode/worker-utils/runtime-proxy-attestation';
+import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 
 const UTS_ISSUER = UTS_FIXTURE_ISSUER;
 const APP_ORIGIN = UTS_FIXTURE_RESOURCE;
@@ -295,6 +309,70 @@ describe('legacy bearer admission', () => {
       expect(refused.utsRefusal).toEqual({ error: 'invalid_token' });
       expect(mockGetServerSession).not.toHaveBeenCalled();
     }
+  });
+});
+
+describe('runtime-proxy-attestation', () => {
+  const authorizationId = '11111111-1111-4111-8111-111111111111';
+  const resourceId = 'workspace_123';
+
+  async function runtimeBearer() {
+    const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
+    const secret = getEnvVariable('NEXTAUTH_SECRET');
+    const token = jwt.sign(
+      {
+        env: process.env.NODE_ENV,
+        version: KILO_TOKEN_VERSION,
+        kiloUserId: user.id,
+        apiTokenPepper: user.api_token_pepper,
+        aud: KILO_API_AUDIENCE,
+        runtimeAuthorization: { id: authorizationId, resourceKind: 'cloud-agent-next', resourceId },
+      },
+      secret,
+      { algorithm: 'HS256', expiresIn: 60 * 60 }
+    );
+    const attestation = await issueRuntimeProxyAttestation({
+      secret,
+      audience: 'kilo-api',
+      userId: user.id,
+      authorizationId,
+      resourceId,
+      bearer: token,
+    });
+    return { user, token, attestation };
+  }
+
+  test('accepts a runtime-authorization bearer attested on the canonical header', async () => {
+    const { user, token, attestation } = await runtimeBearer();
+    bearer(token, { [RUNTIME_PROXY_ATTESTATION_HEADER]: attestation });
+
+    const result = await getUserFromAuth({ adminOnly: false });
+
+    expect(result.authFailedResponse).toBeNull();
+    expect(result.user?.id).toBe(user.id);
+    expect(result.cloudAgentRuntimeProxied).toBe(true);
+  });
+
+  test('refuses a runtime-authorization bearer without the canonical attestation', async () => {
+    const { token, attestation } = await runtimeBearer();
+    bearer(token);
+
+    const result = await getUserFromAuth({ adminOnly: false });
+
+    expect(result.user).toBeNull();
+    expect(result.authFailedResponse?.status).toBe(401);
+    expect(result.credentialsRejected).toBe(true);
+
+    mockHeaders.mockResolvedValue(
+      new Headers({
+        authorization: `Bearer ${token}`,
+        'X-Other-Attestation': attestation,
+      })
+    );
+    const wrongHeader = await getUserFromAuth({ adminOnly: false });
+    expect(wrongHeader.user).toBeNull();
+    expect(wrongHeader.authFailedResponse?.status).toBe(401);
+    expect(wrongHeader.credentialsRejected).toBe(true);
   });
 });
 

@@ -218,6 +218,149 @@ function makeDb(
   };
 }
 
+type SeededSessionParent = {
+  cloudAgentSessionId: string;
+  kiloSessionId: string;
+  initialMessageId: string;
+  createdAt: string;
+};
+
+/**
+ * Deterministic in-memory store enforcing the same unique keys as
+ * cloud_agent_sessions. Tests seed competing parents to inject concurrent
+ * unique-key conflicts without a database.
+ */
+function makeSeededDb(seed: readonly SeededSessionParent[] = []) {
+  const sessions = new Map<string, SeededSessionParent>();
+  for (const row of seed) sessions.set(row.cloudAgentSessionId, { ...row });
+  const runs = new Map<string, Record<string, unknown>>();
+  const sessionInserts: Array<{ values: Record<string, unknown>; conflicted: boolean }> = [];
+  const runInserts: Array<{ values: Record<string, unknown>; conflicted: boolean }> = [];
+
+  function queryParams(condition: SQL | undefined): unknown[] {
+    return condition ? renderQuery(condition).params : [];
+  }
+
+  function insert(table: unknown) {
+    const call: { values?: Record<string, unknown> } = {};
+    const chain = {
+      values(values: Record<string, unknown>) {
+        call.values = values;
+        return chain;
+      },
+      onConflictDoNothing() {
+        return chain;
+      },
+      then(resolve: (value: unknown) => unknown) {
+        if (table === cloud_agent_sessions && call.values) {
+          const values = call.values;
+          const row: SeededSessionParent = {
+            cloudAgentSessionId: String(values.cloud_agent_session_id),
+            kiloSessionId: String(values.kilo_session_id),
+            initialMessageId: String(values.initial_message_id),
+            createdAt: String(values.created_at),
+          };
+          const conflicted = [...sessions.values()].some(
+            existing =>
+              existing.cloudAgentSessionId === row.cloudAgentSessionId ||
+              existing.kiloSessionId === row.kiloSessionId ||
+              existing.initialMessageId === row.initialMessageId
+          );
+          if (!conflicted) sessions.set(row.cloudAgentSessionId, row);
+          sessionInserts.push({ values, conflicted });
+          return resolve(undefined);
+        }
+        if (table === cloud_agent_session_runs && call.values) {
+          const values = call.values;
+          const key = `${String(values.cloud_agent_session_id)}\u0000${String(values.message_id)}`;
+          const conflicted = runs.has(key);
+          if (!conflicted) runs.set(key, { ...values });
+          runInserts.push({ values, conflicted });
+          return resolve(undefined);
+        }
+        return resolve(undefined);
+      },
+    };
+    return chain;
+  }
+
+  function select(_fields: Record<string, unknown>) {
+    let whereCondition: SQL | undefined;
+    let joinCondition: SQL | undefined;
+    const chain = {
+      from(_table: unknown) {
+        return chain;
+      },
+      leftJoin(_table: unknown, condition: SQL) {
+        joinCondition = condition;
+        return chain;
+      },
+      where(condition: SQL) {
+        whereCondition = condition;
+        return chain;
+      },
+      limit() {
+        return chain;
+      },
+      then(resolve: (value: unknown[]) => unknown) {
+        const [whereSessionId] = queryParams(whereCondition);
+        const [, joinMessageId] = queryParams(joinCondition);
+        const parent =
+          typeof whereSessionId === 'string' ? sessions.get(whereSessionId) : undefined;
+        if (!parent) {
+          resolve([]);
+          return;
+        }
+        const row: Record<string, unknown> = {
+          createdAt: parent.createdAt,
+          kiloSessionId: parent.kiloSessionId,
+          initialMessageId: parent.initialMessageId,
+        };
+        const run =
+          typeof joinMessageId === 'string'
+            ? runs.get(`${parent.cloudAgentSessionId}\u0000${joinMessageId}`)
+            : undefined;
+        if (run) {
+          Object.assign(row, {
+            status: run.status,
+            wrapperRunId: run.wrapper_run_id ?? null,
+            container: run.container ?? null,
+            queuedAt: run.queued_at ?? null,
+            dispatchAcceptedAt: run.dispatch_accepted_at ?? null,
+            agentActivityObservedAt: run.agent_activity_observed_at ?? null,
+            terminalAt: run.terminal_at ?? null,
+            failureStage: run.failure_stage ?? null,
+            failureCode: run.failure_code ?? null,
+            failureResponsibility: run.failure_responsibility ?? null,
+            failureReason: run.failure_reason ?? null,
+            errorMessageRedacted: run.error_message_redacted ?? null,
+            errorExpiresAt: run.error_expires_at ?? null,
+          });
+        }
+        resolve([row]);
+      },
+    };
+    return chain;
+  }
+
+  const tx = {
+    select,
+    insert,
+    execute: vi.fn(async () => ({ rows: [] })),
+  };
+  return {
+    db: {
+      transaction: vi.fn(async (operation: (transaction: typeof tx) => Promise<unknown>) =>
+        operation(tx)
+      ),
+    },
+    sessions,
+    runs,
+    sessionInserts,
+    runInserts,
+  };
+}
+
 describe('cloud agent reporting store', () => {
   const container = {
     provider: 'vercel',
@@ -498,7 +641,7 @@ describe('cloud agent reporting store', () => {
   });
 
   it('does not manufacture a parent for an unrecognized run report', async () => {
-    const fake = makeDb([[]]);
+    const fake = makeSeededDb();
     const store = createCloudAgentReportStore(fake.db as never);
     const result = await store.saveReport(
       {
@@ -511,7 +654,8 @@ describe('cloud agent reporting store', () => {
       occurredAt
     );
     expect(result).toEqual({ outcome: 'missing_parent' });
-    expect(fake.inserts).toHaveLength(0);
+    expect(fake.sessionInserts).toHaveLength(0);
+    expect(fake.runInserts).toHaveLength(0);
   });
 
   const anchor = {
@@ -528,31 +672,37 @@ describe('cloud agent reporting store', () => {
   } satisfies CloudAgentRunStateReport;
 
   it('creates a retention-eligible parent from a trusted anchor then applies the run', async () => {
-    const fake = makeDb([
-      [],
-      [
-        {
-          createdAt: occurredAt,
-          kiloSessionId: anchor.kiloSessionId,
-          initialMessageId: anchor.initialMessageId,
-        },
-      ],
-    ]);
+    const fake = makeSeededDb();
     const store = createCloudAgentReportStore(fake.db as never);
 
     expect(await store.saveReport(anchoredReport, occurredAt)).toEqual({
       outcome: 'applied',
       kiloSessionId: anchor.kiloSessionId,
     });
-    expect(fake.inserts.find(call => call.table === cloud_agent_sessions)?.values).toEqual({
+    expect(fake.sessionInserts).toEqual([
+      {
+        values: {
+          cloud_agent_session_id: cloudAgentSessionId,
+          kilo_session_id: anchor.kiloSessionId,
+          initial_message_id: anchor.initialMessageId,
+          created_at: anchor.reportingCreatedAt,
+        },
+        conflicted: false,
+      },
+    ]);
+    expect(fake.runInserts).toHaveLength(1);
+    expect(fake.runInserts[0]?.values).toMatchObject({
       cloud_agent_session_id: cloudAgentSessionId,
-      kilo_session_id: anchor.kiloSessionId,
-      initial_message_id: anchor.initialMessageId,
-      created_at: anchor.reportingCreatedAt,
+      message_id: 'msg_anchor_run',
+      status: 'queued',
     });
-    expect(
-      fake.inserts.find(call => call.table === cloud_agent_session_runs)?.values
-    ).toMatchObject({
+    expect(fake.sessions.get(cloudAgentSessionId)).toEqual({
+      cloudAgentSessionId,
+      kiloSessionId: anchor.kiloSessionId,
+      initialMessageId: anchor.initialMessageId,
+      createdAt: anchor.reportingCreatedAt,
+    });
+    expect(fake.runs.get(`${cloudAgentSessionId}\u0000msg_anchor_run`)).toMatchObject({
       cloud_agent_session_id: cloudAgentSessionId,
       message_id: 'msg_anchor_run',
       status: 'queued',
@@ -560,7 +710,7 @@ describe('cloud agent reporting store', () => {
   });
 
   it('refuses to resurrect a parent for an anchor older than the retention cutoff', async () => {
-    const fake = makeDb([[]]);
+    const fake = makeSeededDb();
     const store = createCloudAgentReportStore(fake.db as never);
     const expiredAnchor = {
       ...anchoredReport,
@@ -574,21 +724,74 @@ describe('cloud agent reporting store', () => {
     } satisfies CloudAgentRunStateReport;
 
     expect(await store.saveReport(expiredAnchor, occurredAt)).toEqual({
-      outcome: 'missing_parent',
+      outcome: 'expired',
     });
-    expect(fake.inserts).toHaveLength(0);
+    expect(fake.sessionInserts).toHaveLength(0);
+    expect(fake.runInserts).toHaveLength(0);
+    expect(fake.sessions.size).toBe(0);
   });
 
-  it('reports missing_parent when a concurrent parent still cannot be read back', async () => {
-    const fake = makeDb([[], []]);
-    const store = createCloudAgentReportStore(fake.db as never);
+  const seededUniqueKeyConflicts: Array<{
+    uniqueKey: string;
+    competingParent: SeededSessionParent;
+  }> = [
+    {
+      uniqueKey: 'kilo_session_id',
+      competingParent: {
+        cloudAgentSessionId: 'workspace_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        kiloSessionId: anchor.kiloSessionId,
+        initialMessageId: 'msg_competing_initial',
+        createdAt: occurredAt,
+      },
+    },
+    {
+      uniqueKey: 'initial_message_id',
+      competingParent: {
+        cloudAgentSessionId: 'workspace_bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+        kiloSessionId: 'ses_zzzzzzzzzzzzzzzzzzzzzzzzzz',
+        initialMessageId: anchor.initialMessageId,
+        createdAt: occurredAt,
+      },
+    },
+  ];
 
-    expect(await store.saveReport(anchoredReport, occurredAt)).toEqual({
-      outcome: 'missing_parent',
-    });
-    expect(fake.inserts.some(call => call.table === cloud_agent_sessions)).toBe(true);
-    expect(fake.inserts.some(call => call.table === cloud_agent_session_runs)).toBe(false);
-  });
+  it.each(seededUniqueKeyConflicts)(
+    'reports conflict when a seeded parent owns the $uniqueKey unique key and cannot be read back',
+    async ({ competingParent }) => {
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        const fake = makeSeededDb([competingParent]);
+        const store = createCloudAgentReportStore(fake.db as never);
+
+        expect(await store.saveReport(anchoredReport, occurredAt)).toEqual({
+          outcome: 'conflict',
+        });
+        expect(fake.sessionInserts).toEqual([
+          {
+            values: {
+              cloud_agent_session_id: cloudAgentSessionId,
+              kilo_session_id: anchor.kiloSessionId,
+              initial_message_id: anchor.initialMessageId,
+              created_at: anchor.reportingCreatedAt,
+            },
+            conflicted: true,
+          },
+        ]);
+        expect(fake.sessions.get(competingParent.cloudAgentSessionId)).toEqual(competingParent);
+        expect(fake.sessions.has(cloudAgentSessionId)).toBe(false);
+        expect(fake.runInserts).toHaveLength(0);
+        expect(error).toHaveBeenCalledWith(
+          'Cloud Agent report could not ensure its session parent',
+          expect.objectContaining({
+            cloudAgentSessionId,
+            messageId: anchoredReport.run.messageId,
+          })
+        );
+      } finally {
+        error.mockRestore();
+      }
+    }
+  );
 
   it('leaves an existing parent untouched when applying an anchored report', async () => {
     const fake = makeDb([

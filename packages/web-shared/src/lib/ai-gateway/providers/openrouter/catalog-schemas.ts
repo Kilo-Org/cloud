@@ -6,29 +6,21 @@ import {
   OpenRouterCatalogPricingSchema,
   OpenRouterClientCatalogModelSchema,
 } from '@kilocode/app-shared/model-variants';
-import { EnkryptPublishedBenchmarkSchema, OpenCodeSettingsSchema } from '@kilocode/db/schema-types';
+import {
+  CatalogProviderDataPolicy,
+  EnkryptPublishedBenchmarkSchema,
+  NormalizedProvider,
+  OpenCodeSettingsSchema,
+  OpenRouterProvider as CanonicalOpenRouterProvider,
+} from '@kilocode/db/schema-types';
 
-const OpenRouterProviderSchema = z.object({
-  name: z.string(),
-  displayName: z.string(),
-  slug: z.string(),
+const OpenRouterProviderSchema = CanonicalOpenRouterProvider.extend({
   baseUrl: z.string().optional(),
-  dataPolicy: z
-    .object({
-      /** Stores prompts for feedback or training; governed by `data_collection`. */
-      training: z.boolean().optional(),
-      /**
-       * Routinely stores prompts, including for compliance; governed by `zdr`. False still allows
-       * retention for abuse prevention.
-       */
-      retainsPrompts: z.boolean().optional(),
-      canPublish: z.boolean().optional(),
-      termsOfServiceURL: z.string().optional(),
-      privacyPolicyURL: z.string().optional(),
-    })
-    .optional(),
-  headquarters: z.string().optional(),
-  datacenters: z.array(z.string()).optional(),
+  /**
+   * Upstream optional fields; the canonical schema requires them on stored snapshots. Keeps the
+   * public OpenRouter names, where `true` is a risk. Code uses `noTraining` and `zdr` instead.
+   */
+  dataPolicy: CatalogProviderDataPolicy.partial().optional(),
   hasChatCompletions: z.boolean().optional(),
   hasCompletions: z.boolean().optional(),
   isAbortable: z.boolean().optional(),
@@ -39,12 +31,7 @@ const OpenRouterProviderSchema = z.object({
   isMultipartSupported: z.boolean().optional(),
   statusPageUrl: z.string().nullable().optional(),
   byokEnabled: z.boolean().optional(),
-  icon: z
-    .object({
-      url: z.string(),
-      className: z.string().optional(),
-    })
-    .optional(),
+  byokOnly: NormalizedProvider.shape.byokOnly,
   ignoredProviderModels: z.array(z.string()).optional(),
 });
 

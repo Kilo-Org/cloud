@@ -55,6 +55,7 @@ import {
   VercelModelsSchema,
   OpenRouterPricing,
   OpenRouterProvider,
+  NormalizedProvider,
   ReasoningDetailsTransformSchema,
   ReasoningEffortSchema,
   OrganizationAutoModelSettingsSchema,
@@ -74,6 +75,15 @@ import {
   MAX_PERMISSION_PATTERN_ENTRIES,
   MAX_PERMISSION_TOOL_ENTRIES,
   normalizeOrganizationBrowserOrigin,
+  SANDBOX_SUGGESTED_ACTIONS,
+  SandboxSuggestedActionSchema,
+  SecurityFindingAnalysisSchema,
+  SecurityFindingSandboxAnalysisSchema,
+  SecurityFindingTriageSchema,
+  TRIAGE_CONFIDENCE_LEVELS,
+  TRIAGE_SUGGESTED_ACTIONS,
+  TriageConfidenceSchema,
+  TriageSuggestedActionSchema,
 } from './schema-types';
 import type { GatewayModel } from './schema-types';
 
@@ -88,6 +98,77 @@ describe('security analysis queue failure code constraint', () => {
     const rendered = new PgDialect().sqlToQuery(constraint!.value as SQL).sql;
     const expected = `"security_analysis_queue"."failure_code" IS NULL OR "security_analysis_queue"."failure_code" IN (\n        ${AUTO_ANALYSIS_FAILURE_CODES.map(code => `'${code}'`).join(',\n        ')}\n      )`;
     expect(rendered).toBe(expected);
+  });
+});
+
+describe('security finding analysis schemas', () => {
+  it('keeps every stored analysis field through the canonical schema', () => {
+    const stored = {
+      triage: {
+        needsSandboxAnalysis: true,
+        needsSandboxReasoning: 'runtime dependency',
+        suggestedAction: 'analyze_codebase' as const,
+        confidence: 'high' as const,
+        triageAt: '2026-01-01T00:00:00.000Z',
+      },
+      sandboxAnalysis: {
+        isExploitable: 'unknown' as const,
+        extractionStatus: 'succeeded' as const,
+        exploitabilityReasoning: 'not determined',
+        usageLocations: ['src/index.ts'],
+        suggestedFix: 'upgrade',
+        suggestedAction: 'open_pr' as const,
+        summary: 'summary',
+        rawMarkdown: '# report',
+        analysisAt: '2026-01-01T00:00:00.000Z',
+        modelUsed: 'model',
+      },
+      findingDataSnapshot: {
+        schemaVersion: 1 as const,
+        source: 'dependabot',
+        sourceId: 'source-id',
+        sourceUpdatedAt: null,
+        repoFullName: 'org/repo',
+        status: 'open',
+        severity: 'high',
+        packageName: 'pkg',
+        packageEcosystem: 'npm',
+        dependencyScope: 'runtime',
+        cveId: null,
+        ghsaId: 'GHSA-1',
+        cweIds: ['weakness-1'],
+        cvssScore: '7.5',
+        title: 'title',
+        description: null,
+        vulnerableVersionRange: '<2.0.0',
+        patchedVersion: '2.0.0',
+        manifestPath: 'package.json',
+      },
+      rawMarkdown: '# report',
+      analyzedAt: '2026-01-01T00:00:00.000Z',
+      modelUsed: 'model',
+      triageModel: 'triage-model',
+      analysisModel: 'analysis-model',
+      triggeredByUserId: 'user-id',
+      manualTriageCommandId: 'command-id',
+      resultReadAuth: 'sts' as const,
+      correlationId: 'correlation-id',
+    };
+
+    expect(SecurityFindingAnalysisSchema.parse(stored)).toEqual(stored);
+    expect(SecurityFindingTriageSchema.parse(stored.triage)).toEqual(stored.triage);
+    expect(SecurityFindingSandboxAnalysisSchema.parse(stored.sandboxAnalysis)).toEqual(
+      stored.sandboxAnalysis
+    );
+  });
+
+  it('derives action and confidence vocabularies from canonical tuples', () => {
+    expect(TriageSuggestedActionSchema.options).toEqual([...TRIAGE_SUGGESTED_ACTIONS]);
+    expect(TriageConfidenceSchema.options).toEqual([...TRIAGE_CONFIDENCE_LEVELS]);
+    expect(SandboxSuggestedActionSchema.options).toEqual([...SANDBOX_SUGGESTED_ACTIONS]);
+    expect(TRIAGE_SUGGESTED_ACTIONS).toEqual(['dismiss', 'analyze_codebase', 'manual_review']);
+    expect(TRIAGE_CONFIDENCE_LEVELS).toEqual(['high', 'medium', 'low']);
+    expect(SANDBOX_SUGGESTED_ACTIONS).toEqual(['dismiss', 'open_pr', 'manual_review', 'monitor']);
   });
 });
 
@@ -125,7 +206,7 @@ describe('CodeReviewCouncilConfigSchema', () => {
 });
 
 describe('OpenRouterProvider', () => {
-  it('keeps terms and privacy links from the OpenRouter provider catalog', () => {
+  it('turns OpenRouter risks into guarantees and keeps terms and privacy links', () => {
     const parsed = OpenRouterProvider.parse({
       name: 'Anthropic',
       displayName: 'Anthropic',
@@ -140,11 +221,71 @@ describe('OpenRouterProvider', () => {
       },
     });
 
+    expect(parsed.dataPolicy).toMatchObject({ noTraining: true, zdr: false });
+    expect(parsed.dataPolicy).not.toHaveProperty('training');
+    expect(parsed.dataPolicy).not.toHaveProperty('retainsPrompts');
     expect(parsed.dataPolicy.termsOfServiceURL).toBe(
       'https://www.anthropic.com/legal/commercial-terms'
     );
     expect(parsed.dataPolicy.privacyPolicyURL).toBe('https://www.anthropic.com/legal/privacy');
     expect(parsed.headquarters).toBe('US');
+  });
+
+  it('rejects a provider that does not report a flag instead of assuming a guarantee', () => {
+    const provider = { name: 'A', displayName: 'A', slug: 'a' };
+    for (const dataPolicy of [
+      { training: false, canPublish: false },
+      { retainsPrompts: false, canPublish: false },
+      { noTraining: true, zdr: true, canPublish: false },
+    ]) {
+      expect(OpenRouterProvider.safeParse({ ...provider, dataPolicy }).success).toBe(false);
+    }
+  });
+});
+
+describe('NormalizedProvider', () => {
+  const provider = {
+    name: 'Anthropic',
+    displayName: 'Anthropic',
+    slug: 'anthropic',
+    headquarters: 'US',
+    datacenters: ['us-east-1'],
+    dataPolicy: {
+      training: false,
+      retainsPrompts: true,
+      canPublish: false,
+      termsOfServiceURL: 'https://www.anthropic.com/legal/commercial-terms',
+      privacyPolicyURL: 'https://www.anthropic.com/legal/privacy',
+    },
+    icon: {
+      url: 'https://example.test/icon.svg',
+      className: 'rounded-sm',
+      treatment: 'light',
+      darkUrl: 'https://example.test/icon-dark.svg',
+    },
+    byokOnly: true as const,
+    models: [],
+  };
+
+  it('extends the canonical provider contract with byokOnly and models', () => {
+    for (const key of Object.keys(OpenRouterProvider.shape)) {
+      expect(Object.keys(NormalizedProvider.shape)).toContain(key);
+    }
+
+    const parsed = NormalizedProvider.parse(provider);
+
+    expect(parsed.icon).toStrictEqual(provider.icon);
+    expect(parsed.byokOnly).toBe(true);
+    expect(parsed.headquarters).toBe('US');
+    expect(parsed.datacenters).toEqual(['us-east-1']);
+    expect(parsed.dataPolicy).toStrictEqual({
+      noTraining: true,
+      zdr: false,
+      canPublish: false,
+      termsOfServiceURL: 'https://www.anthropic.com/legal/commercial-terms',
+      privacyPolicyURL: 'https://www.anthropic.com/legal/privacy',
+    });
+    expect(parsed.models).toEqual([]);
   });
 });
 

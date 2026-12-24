@@ -23,17 +23,27 @@ export type BackchannelLogoutTarget = {
   signedResponseAlg?: ClientIdTokenAlg;
 };
 
+export type BackchannelLogoutTokenIssued = {
+  environment: UtsConfig['environment'];
+  clientId: string;
+  subject: string;
+  sid: string;
+  jti: string;
+  alg?: ClientIdTokenAlg;
+};
+
 export type BackchannelLogoutDispatchDeps = {
   config: UtsConfig;
   signLogoutToken: LogoutTokenSignerAccess;
+  auditIssuance?: (record: BackchannelLogoutTokenIssued) => Promise<void> | void;
   fetchImpl?: typeof fetch;
   nowSeconds?: () => number;
 };
 
 export type BackchannelLogoutOutcome =
-  | { clientId: string; status: 'sent'; httpStatus: number }
+  | { clientId: string; status: 'sent'; httpStatus: number; tokenJti?: string }
   | { clientId: string; status: 'refused'; reason: string }
-  | { clientId: string; status: 'failed'; reason: string };
+  | { clientId: string; status: 'failed'; reason: string; tokenJti?: string };
 
 /**
  * Signs and POSTs one OIDC Back-Channel Logout Token (`application/x-www-form-urlencoded`,
@@ -64,6 +74,26 @@ export async function sendBackchannelLogout(
     return { clientId: target.clientId, status: 'failed', reason: signed.status };
   }
   if (alg === 'ES384') logLegacyAlgUsed('logout_token', target.clientId);
+  if (deps.auditIssuance !== undefined) {
+    try {
+      await deps.auditIssuance({
+        environment: deps.config.environment,
+        clientId: target.clientId,
+        subject: target.subject,
+        sid: target.sid,
+        jti: claims.jti,
+        ...(alg === undefined ? {} : { alg }),
+      });
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          event: 'uts.op_backchannel_logout.audit_issuance_failed',
+          jti: claims.jti,
+          error: error instanceof Error ? error.name : 'unknown',
+        })
+      );
+    }
+  }
   const fetcher = deps.fetchImpl ?? fetch;
   try {
     const response = await withTimeoutSignal(BACKCHANNEL_LOGOUT_TIMEOUT_MS, signal =>
@@ -81,11 +111,26 @@ export async function sendBackchannelLogout(
     // Cancel body without awaiting outside the fetch timeout so a 2xx cannot turn into network_error.
     void response.body?.cancel().catch(() => undefined);
     if (response.status >= 200 && response.status < 300) {
-      return { clientId: target.clientId, status: 'sent', httpStatus: response.status };
+      return {
+        clientId: target.clientId,
+        status: 'sent',
+        httpStatus: response.status,
+        tokenJti: claims.jti,
+      };
     }
-    return { clientId: target.clientId, status: 'failed', reason: `http_${response.status}` };
+    return {
+      clientId: target.clientId,
+      status: 'failed',
+      reason: `http_${response.status}`,
+      tokenJti: claims.jti,
+    };
   } catch {
-    return { clientId: target.clientId, status: 'failed', reason: 'network_error' };
+    return {
+      clientId: target.clientId,
+      status: 'failed',
+      reason: 'network_error',
+      tokenJti: claims.jti,
+    };
   }
 }
 

@@ -45,6 +45,10 @@ import {
   type SecurityAgentInvalidationScope,
 } from './security-agent-command-invalidation';
 import { shouldRetrySecurityAgentQuery } from './security-agent-query-error';
+import {
+  stabilizeSecurityAgentActiveCommandState,
+  type StabilizedSecurityAgentActiveCommandState,
+} from './security-agent-active-command-state';
 
 type SecurityAgentContextValue = {
   organizationId: string | undefined;
@@ -243,6 +247,24 @@ export function isActiveSecurityAgentCommand(command: SecurityAgentCommand): boo
   return command.status === 'accepted' || command.status === 'running';
 }
 
+function areSecurityAgentCommandsEqual(
+  left: readonly SecurityAgentCommand[],
+  right: readonly SecurityAgentCommand[]
+): boolean {
+  if (left.length !== right.length) return false;
+  return left.every((command, index) => {
+    const other = right[index];
+    return (
+      command.id === other.id &&
+      command.commandType === other.commandType &&
+      command.findingId === other.findingId &&
+      command.status === other.status &&
+      command.resultCode === other.resultCode &&
+      command.lastErrorRedacted === other.lastErrorRedacted
+    );
+  });
+}
+
 export function getSecurityAgentCommandStatusBatches(commandIds: Iterable<string>): string[][] {
   const sortedIds = [...new Set(commandIds)].sort();
   const batches: string[][] = [];
@@ -256,6 +278,22 @@ export function shouldPollSecurityAgentCommandStatuses(
   commands: readonly SecurityAgentCommand[] | undefined
 ): boolean {
   return commands?.some(isActiveSecurityAgentCommand) ?? false;
+}
+
+type SecurityAgentCommandQuery = {
+  state: { data?: readonly SecurityAgentCommand[] };
+};
+
+const getActiveCommandsRefetchInterval = (query: SecurityAgentCommandQuery) =>
+  query.state.data && query.state.data.length > 0 ? COMMAND_POLL_INTERVAL_MS : false;
+
+const getCommandStatusRefetchInterval = (query: SecurityAgentCommandQuery) =>
+  shouldPollSecurityAgentCommandStatuses(query.state.data) ? COMMAND_POLL_INTERVAL_MS : false;
+
+function combineSecurityAgentPolledCommands(
+  results: readonly { data?: SecurityAgentCommand[] }[]
+): SecurityAgentCommand[] {
+  return results.flatMap(result => result.data ?? []);
 }
 
 export function mergeSecurityAgentActiveCommands(
@@ -354,11 +392,13 @@ function securityAgentProviderReducer(
 ): SecurityAgentProviderState {
   switch (action.type) {
     case 'track-command':
+      if (state.trackedCommandIds.has(action.commandId)) return state;
       return {
         ...state,
         trackedCommandIds: new Set(state.trackedCommandIds).add(action.commandId),
       };
     case 'add-optimistic-analysis':
+      if (state.optimisticStartingAnalysisIds.has(action.findingId)) return state;
       return {
         ...state,
         optimisticStartingAnalysisIds: new Set(state.optimisticStartingAnalysisIds).add(
@@ -366,11 +406,13 @@ function securityAgentProviderReducer(
         ),
       };
     case 'remove-optimistic-analysis': {
+      if (!state.optimisticStartingAnalysisIds.has(action.findingId)) return state;
       const optimisticStartingAnalysisIds = new Set(state.optimisticStartingAnalysisIds);
       optimisticStartingAnalysisIds.delete(action.findingId);
       return { ...state, optimisticStartingAnalysisIds };
     }
     case 'add-optimistic-remediation':
+      if (state.optimisticStartingRemediationIds.has(action.findingId)) return state;
       return {
         ...state,
         optimisticStartingRemediationIds: new Set(state.optimisticStartingRemediationIds).add(
@@ -378,11 +420,13 @@ function securityAgentProviderReducer(
         ),
       };
     case 'remove-optimistic-remediation': {
+      if (!state.optimisticStartingRemediationIds.has(action.findingId)) return state;
       const optimisticStartingRemediationIds = new Set(state.optimisticStartingRemediationIds);
       optimisticStartingRemediationIds.delete(action.findingId);
       return { ...state, optimisticStartingRemediationIds };
     }
     case 'add-cancelling-remediation':
+      if (state.optimisticCancellingRemediationAttemptIds.has(action.attemptId)) return state;
       return {
         ...state,
         optimisticCancellingRemediationAttemptIds: new Set(
@@ -390,6 +434,7 @@ function securityAgentProviderReducer(
         ).add(action.attemptId),
       };
     case 'remove-cancelling-remediation': {
+      if (!state.optimisticCancellingRemediationAttemptIds.has(action.attemptId)) return state;
       const optimisticCancellingRemediationAttemptIds = new Set(
         state.optimisticCancellingRemediationAttemptIds
       );
@@ -397,17 +442,47 @@ function securityAgentProviderReducer(
       return { ...state, optimisticCancellingRemediationAttemptIds };
     }
     case 'settle-commands': {
-      const optimisticStartingAnalysisIds = new Set(state.optimisticStartingAnalysisIds);
-      const optimisticStartingRemediationIds = new Set(state.optimisticStartingRemediationIds);
-      const trackedCommandIds = new Set(state.trackedCommandIds);
-      const processedTerminalCommandIds = new Set(state.processedTerminalCommandIds);
+      let optimisticStartingAnalysisIds = state.optimisticStartingAnalysisIds;
+      let optimisticStartingRemediationIds = state.optimisticStartingRemediationIds;
+      let trackedCommandIds = state.trackedCommandIds;
+      let processedTerminalCommandIds = state.processedTerminalCommandIds;
       for (const command of action.commands) {
         if (command.findingId) {
-          optimisticStartingAnalysisIds.delete(command.findingId);
-          optimisticStartingRemediationIds.delete(command.findingId);
+          if (optimisticStartingAnalysisIds.has(command.findingId)) {
+            if (optimisticStartingAnalysisIds === state.optimisticStartingAnalysisIds) {
+              optimisticStartingAnalysisIds = new Set(optimisticStartingAnalysisIds);
+            }
+            optimisticStartingAnalysisIds.delete(command.findingId);
+          }
+          if (optimisticStartingRemediationIds.has(command.findingId)) {
+            if (optimisticStartingRemediationIds === state.optimisticStartingRemediationIds) {
+              optimisticStartingRemediationIds = new Set(optimisticStartingRemediationIds);
+            }
+            optimisticStartingRemediationIds.delete(command.findingId);
+          }
         }
-        trackedCommandIds.delete(command.id);
-        processedTerminalCommandIds.add(command.id);
+        if (trackedCommandIds.has(command.id)) {
+          if (trackedCommandIds === state.trackedCommandIds) {
+            trackedCommandIds = new Set(trackedCommandIds);
+          }
+          trackedCommandIds.delete(command.id);
+        }
+        if (!processedTerminalCommandIds.has(command.id)) {
+          if (processedTerminalCommandIds === state.processedTerminalCommandIds) {
+            processedTerminalCommandIds = new Set(processedTerminalCommandIds);
+          }
+          processedTerminalCommandIds.add(command.id);
+        }
+      }
+      const gitHubError = action.gitHubError ?? state.gitHubError;
+      if (
+        optimisticStartingAnalysisIds === state.optimisticStartingAnalysisIds &&
+        optimisticStartingRemediationIds === state.optimisticStartingRemediationIds &&
+        trackedCommandIds === state.trackedCommandIds &&
+        processedTerminalCommandIds === state.processedTerminalCommandIds &&
+        gitHubError === state.gitHubError
+      ) {
+        return state;
       }
       return {
         optimisticStartingAnalysisIds,
@@ -415,7 +490,7 @@ function securityAgentProviderReducer(
         optimisticCancellingRemediationAttemptIds: state.optimisticCancellingRemediationAttemptIds,
         trackedCommandIds,
         processedTerminalCommandIds,
-        gitHubError: action.gitHubError ?? state.gitHubError,
+        gitHubError,
       };
     }
     case 'prune-processed-commands': {
@@ -429,6 +504,7 @@ function securityAgentProviderReducer(
         : { ...state, processedTerminalCommandIds };
     }
     case 'set-github-error':
+      if (state.gitHubError === action.error) return state;
       return { ...state, gitHubError: action.error };
   }
 }
@@ -727,14 +803,23 @@ function useSecurityAgentProviderValue(
     ...(isOrg
       ? trpc.organizations.securityAgent.listActiveCommands.queryOptions({ organizationId })
       : trpc.securityAgent.listActiveCommands.queryOptions()),
-    refetchInterval: query =>
-      query.state.data && query.state.data.length > 0 ? COMMAND_POLL_INTERVAL_MS : false,
+    refetchInterval: getActiveCommandsRefetchInterval,
   });
 
+  const commandIdsToPollRef = useRef<Set<string> | null>(null);
   const commandIdsToPoll = useMemo(() => {
-    const commandIds = new Set(providerState.trackedCommandIds);
-    for (const command of activeCommandsData ?? []) commandIds.add(command.id);
-    return commandIds;
+    const next = new Set(providerState.trackedCommandIds);
+    for (const command of activeCommandsData ?? []) next.add(command.id);
+    const previous = commandIdsToPollRef.current;
+    if (
+      previous &&
+      previous.size === next.size &&
+      [...next].every(commandId => previous.has(commandId))
+    ) {
+      return previous;
+    }
+    commandIdsToPollRef.current = next;
+    return next;
   }, [activeCommandsData, providerState.trackedCommandIds]);
 
   useEffect(() => {
@@ -750,28 +835,54 @@ function useSecurityAgentProviderValue(
     }
   }, [commandIdsToPoll, providerState.processedTerminalCommandIds]);
 
-  const commandStatusQueries = useQueries({
-    queries: getSecurityAgentCommandStatusBatches(commandIdsToPoll).map(commandIds => ({
-      ...(isOrg
-        ? trpc.organizations.securityAgent.getCommandStatuses.queryOptions({
-            organizationId,
-            commandIds,
-          })
-        : trpc.securityAgent.getCommandStatuses.queryOptions({ commandIds })),
-      refetchInterval: (query: { state: { data?: SecurityAgentCommand[] } }) =>
-        shouldPollSecurityAgentCommandStatuses(query.state.data) ? COMMAND_POLL_INTERVAL_MS : false,
-    })),
+  const commandStatusQueryOptions = useMemo(
+    () =>
+      getSecurityAgentCommandStatusBatches(commandIdsToPoll).map(commandIds => ({
+        ...(isOrg
+          ? trpc.organizations.securityAgent.getCommandStatuses.queryOptions({
+              organizationId,
+              commandIds,
+            })
+          : trpc.securityAgent.getCommandStatuses.queryOptions({ commandIds })),
+        refetchInterval: getCommandStatusRefetchInterval,
+      })),
+    [commandIdsToPoll, isOrg, organizationId, trpc]
+  );
+  const polledCommands = useQueries({
+    queries: commandStatusQueryOptions,
+    combine: combineSecurityAgentPolledCommands,
   });
-  const polledCommands = useMemo(
-    () => commandStatusQueries.flatMap(query => query.data ?? []),
-    [commandStatusQueries]
+  const activeCommandsRef = useRef<SecurityAgentCommand[] | null>(null);
+  const activeCommands = useMemo(() => {
+    const next = mergeSecurityAgentActiveCommands(activeCommandsData ?? [], polledCommands);
+    const previous = activeCommandsRef.current;
+    if (previous && areSecurityAgentCommandsEqual(previous, next)) {
+      return previous;
+    }
+    activeCommandsRef.current = next;
+    return next;
+  }, [activeCommandsData, polledCommands]);
+  const activeCommandState = useMemo(
+    () =>
+      getSecurityAgentActiveCommandState(
+        activeCommands,
+        providerState.optimisticStartingAnalysisIds
+      ),
+    [activeCommands, providerState.optimisticStartingAnalysisIds]
   );
-  const activeCommands = useMemo(
-    () => mergeSecurityAgentActiveCommands(activeCommandsData ?? [], polledCommands),
-    [activeCommandsData, polledCommands]
+  const stabilizedActiveCommandStateRef = useRef<StabilizedSecurityAgentActiveCommandState | null>(
+    null
   );
+  const stableActiveCommandState = useMemo(() => {
+    const entry = stabilizeSecurityAgentActiveCommandState(
+      activeCommandState,
+      stabilizedActiveCommandStateRef.current
+    );
+    stabilizedActiveCommandStateRef.current = entry;
+    return entry.state;
+  }, [activeCommandState]);
   const { hasActiveSyncCommand, hasActiveDismissCommand, startingAnalysisIds } =
-    getSecurityAgentActiveCommandState(activeCommands, providerState.optimisticStartingAnalysisIds);
+    stableActiveCommandState;
 
   useEffect(() => {
     const unprocessedTerminalCommands = getUnprocessedTerminalSecurityAgentCommands(
@@ -1274,6 +1385,8 @@ function useSecurityAgentProviderValue(
     [isOrg, organizationId, orgDismissMutate, personalDismissMutate, trackCommand]
   );
 
+  const configRevision = configData?.configRevision ?? null;
+
   const handleSaveConfig = useCallback(
     (
       config: SlaConfig & {
@@ -1313,7 +1426,7 @@ function useSecurityAgentProviderValue(
         orgSaveConfigMutate(
           {
             organizationId,
-            expectedRevision: configData?.configRevision ?? null,
+            expectedRevision: configRevision,
             slaCriticalDays: config.critical,
             slaHighDays: config.high,
             slaMediumDays: config.medium,
@@ -1343,7 +1456,7 @@ function useSecurityAgentProviderValue(
       } else {
         personalSaveConfigMutate(
           {
-            expectedRevision: configData?.configRevision ?? null,
+            expectedRevision: configRevision,
             slaCriticalDays: config.critical,
             slaHighDays: config.high,
             slaMediumDays: config.medium,
@@ -1372,7 +1485,7 @@ function useSecurityAgentProviderValue(
         );
       }
     },
-    [isOrg, organizationId, orgSaveConfigMutate, personalSaveConfigMutate, configData]
+    [isOrg, organizationId, orgSaveConfigMutate, personalSaveConfigMutate, configRevision]
   );
 
   const handleToggleEnabled = useCallback(
@@ -1479,6 +1592,17 @@ function useSecurityAgentProviderValue(
     [isOrg, organizationId, orgDeleteFindingsMutate, personalDeleteFindingsMutate]
   );
 
+  const trackUiInteraction = useCallback(
+    (interaction: SecurityAgentUiInteraction) => {
+      if (isOrg && organizationId) {
+        orgTrackUiInteractionMutate({ organizationId, interaction });
+      } else {
+        personalTrackUiInteractionMutate({ interaction });
+      }
+    },
+    [isOrg, organizationId, orgTrackUiInteractionMutate, personalTrackUiInteractionMutate]
+  );
+
   const permissionError = permissionData ? null : rawPermissionError;
   const configError = configData ? null : rawConfigError;
   const hasIntegration = permissionData?.hasIntegration ?? false;
@@ -1503,25 +1627,9 @@ function useSecurityAgentProviderValue(
   const analysisModelSlug = getOptionalStringField(configData, 'analysisModelSlug');
   const remediationModelSlug = getOptionalStringField(configData, 'remediationModelSlug');
 
-  const value = useMemo<SecurityAgentContextValue>(
-    () => ({
-      organizationId,
-      isOrg,
-      canViewAuditReport,
-      hasIntegration,
-      hasPermission,
-      integrationId,
-      isLoadingPermission,
-      isLoadingConfig,
-      permissionError,
-      configError,
-      refetchPermission,
-      isFetchingPermission,
-      isFetchingConfig,
-      reauthorizeUrl,
-      isEnabled,
-      hasConfig,
-      configData: configData
+  const normalizedConfigData = useMemo<SecurityAgentContextValue['configData']>(
+    () =>
+      configData
         ? {
             ...configData,
             slaEnabled: configData.slaEnabled ?? true,
@@ -1543,16 +1651,39 @@ function useSecurityAgentProviderValue(
             remediationModelSlug,
           }
         : undefined,
+    [configData, triageModelSlug, analysisModelSlug, remediationModelSlug]
+  );
+
+  const isSyncing = hasActiveSyncCommand || (isOrg ? isOrgSyncPending : isPersonalSyncPending);
+  const isDismissing =
+    hasActiveDismissCommand || (isOrg ? isOrgDismissPending : isPersonalDismissPending);
+  const isSavingConfig = isOrg ? isOrgSaveConfigPending : isPersonalSaveConfigPending;
+  const isTogglingEnabled = isOrg ? isOrgSetEnabledPending : isPersonalSetEnabledPending;
+  const isDeletingFindings = isOrg ? isOrgDeleteFindingsPending : isPersonalDeleteFindingsPending;
+
+  const value = useMemo<SecurityAgentContextValue>(
+    () => ({
+      organizationId,
+      isOrg,
+      canViewAuditReport,
+      hasIntegration,
+      hasPermission,
+      integrationId,
+      isLoadingPermission,
+      isLoadingConfig,
+      permissionError,
+      configError,
+      refetchPermission,
+      isFetchingPermission,
+      isFetchingConfig,
+      reauthorizeUrl,
+      isEnabled,
+      hasConfig,
+      configData: normalizedConfigData,
       refetchConfig,
       allRepositories,
       filteredRepositories,
-      trackUiInteraction: interaction => {
-        if (isOrg && organizationId) {
-          orgTrackUiInteractionMutate({ organizationId, interaction });
-        } else {
-          personalTrackUiInteractionMutate({ interaction });
-        }
-      },
+      trackUiInteraction,
       handleSync,
       handleDismiss,
       handleSaveConfig,
@@ -1562,12 +1693,11 @@ function useSecurityAgentProviderValue(
       handleRetryRemediation,
       handleCancelRemediation,
       handleDeleteFindings,
-      isSyncing: hasActiveSyncCommand || (isOrg ? isOrgSyncPending : isPersonalSyncPending),
-      isDismissing:
-        hasActiveDismissCommand || (isOrg ? isOrgDismissPending : isPersonalDismissPending),
-      isSavingConfig: isOrg ? isOrgSaveConfigPending : isPersonalSaveConfigPending,
-      isTogglingEnabled: isOrg ? isOrgSetEnabledPending : isPersonalSetEnabledPending,
-      isDeletingFindings: isOrg ? isOrgDeleteFindingsPending : isPersonalDeleteFindingsPending,
+      isSyncing,
+      isDismissing,
+      isSavingConfig,
+      isTogglingEnabled,
+      isDeletingFindings,
       startingAnalysisIds,
       startingRemediationIds: providerState.optimisticStartingRemediationIds,
       cancellingRemediationAttemptIds: providerState.optimisticCancellingRemediationAttemptIds,
@@ -1590,12 +1720,11 @@ function useSecurityAgentProviderValue(
       reauthorizeUrl,
       isEnabled,
       hasConfig,
-      configData,
+      normalizedConfigData,
       refetchConfig,
       allRepositories,
       filteredRepositories,
-      orgTrackUiInteractionMutate,
-      personalTrackUiInteractionMutate,
+      trackUiInteraction,
       handleSync,
       handleDismiss,
       handleSaveConfig,
@@ -1605,25 +1734,15 @@ function useSecurityAgentProviderValue(
       handleRetryRemediation,
       handleCancelRemediation,
       handleDeleteFindings,
-      isOrgSyncPending,
-      isPersonalSyncPending,
-      hasActiveSyncCommand,
-      hasActiveDismissCommand,
-      isOrgDismissPending,
-      isPersonalDismissPending,
-      isOrgSaveConfigPending,
-      isPersonalSaveConfigPending,
-      isOrgSetEnabledPending,
-      isPersonalSetEnabledPending,
-      isOrgDeleteFindingsPending,
-      isPersonalDeleteFindingsPending,
+      isSyncing,
+      isDismissing,
+      isSavingConfig,
+      isTogglingEnabled,
+      isDeletingFindings,
       startingAnalysisIds,
       providerState.optimisticStartingRemediationIds,
       providerState.optimisticCancellingRemediationAttemptIds,
       providerState.gitHubError,
-      triageModelSlug,
-      analysisModelSlug,
-      remediationModelSlug,
     ]
   );
 

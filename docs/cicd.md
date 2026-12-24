@@ -46,7 +46,7 @@ Rules:
 - The mobile workflow (`kilo-app-ci.yml`) prefixes every job that mirrors a
   context `ci.yml` publishes with `mobile-`: `mobile-typecheck`, `mobile-lint`
   and `mobile-test-result` (the mobile Vitest aggregator). Its shard jobs are
-  already unique as `mobile-test (1/3)` and so on.
+  already unique as `mobile-test (1/6)` and so on.
 - `i18n-leftover` and `check-unused` keep their unprefixed names because
   `kilo-app-ci.yml` is their only publisher. Renaming them would make those
   required contexts unsatisfiable until the ruleset or `ci.yml` gains an

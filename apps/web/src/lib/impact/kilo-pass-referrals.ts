@@ -637,6 +637,10 @@ export async function processPersonalKiloPassStripePaidConversion(params: {
     const hasPreviouslyClaimedPaymentFingerprint =
       params.welcomePromoEligibilityReason ===
       KiloPassWelcomePromoEligibilityReason.FingerprintPreviouslyClaimed;
+    // Without a settled instrument, a reused card cannot be ruled out.
+    const hasUnresolvedSettlement =
+      params.welcomePromoEligibilityReason ===
+      KiloPassWelcomePromoEligibilityReason.SettlementUnresolved;
     const userExistedBeforeReferral =
       new Date(user.createdAt).getTime() <
         new Date(resolution.referralTouch.touched_at).getTime() &&
@@ -655,6 +659,8 @@ export async function processPersonalKiloPassStripePaidConversion(params: {
       disqualificationReason = referralDisqualificationReason(
         'payment_fingerprint_previously_claimed'
       );
+    } else if (hasUnresolvedSettlement) {
+      disqualificationReason = referralDisqualificationReason('payment_settlement_unresolved');
     } else if (
       await hasPriorKiloPassSubscriptionHistory({
         userId: params.userId,

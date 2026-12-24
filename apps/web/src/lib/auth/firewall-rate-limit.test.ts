@@ -6,6 +6,9 @@ import {
   firewallRateLimitHeaders,
   firewallRateLimitRefusal,
 } from './firewall-rate-limit';
+import { retiredLegacyCredentialIssuanceResponse } from './legacy-credential-issuance';
+import { AUTH_REFUSAL_CODES } from './refusal-codes';
+import { DEVICE_AUTH_REFUSAL_CODES, deviceAuthRefusalCopy } from '@/lib/device-auth/refusal-codes';
 
 jest.mock('@vercel/firewall', () => ({ checkRateLimit: jest.fn() }));
 jest.mock('@sentry/nextjs', () => ({ captureMessage: jest.fn() }));
@@ -247,5 +250,31 @@ describe('firewallRateLimitRefusal', () => {
     expect(response?.status).toBe(503);
     expect(response?.headers.get('retry-after')).toBeNull();
     expect(await response?.json()).toEqual({ error: 'RATE_LIMIT_UNAVAILABLE' });
+  });
+
+  test('emits the shared refusal codes the device-auth client maps', async () => {
+    expect(AUTH_REFUSAL_CODES).toEqual({
+      rateLimited: 'RATE_LIMITED',
+      rateLimitUnavailable: 'RATE_LIMIT_UNAVAILABLE',
+      legacyCredentialIssuanceRetired: 'LEGACY_CREDENTIAL_ISSUANCE_RETIRED',
+    });
+    expect(DEVICE_AUTH_REFUSAL_CODES.rateLimited).toBe(AUTH_REFUSAL_CODES.rateLimited);
+    expect(DEVICE_AUTH_REFUSAL_CODES.rateLimitUnavailable).toBe(
+      AUTH_REFUSAL_CODES.rateLimitUnavailable
+    );
+    expect(DEVICE_AUTH_REFUSAL_CODES.legacyCredentialIssuanceRetired).toBe(
+      AUTH_REFUSAL_CODES.legacyCredentialIssuanceRetired
+    );
+    expect(await firewallRateLimitRefusal('limited')?.json()).toEqual({
+      error: AUTH_REFUSAL_CODES.rateLimited,
+    });
+    expect(await firewallRateLimitRefusal('unavailable')?.json()).toEqual({
+      error: AUTH_REFUSAL_CODES.rateLimitUnavailable,
+    });
+    expect(await retiredLegacyCredentialIssuanceResponse().json()).toEqual({
+      error: AUTH_REFUSAL_CODES.legacyCredentialIssuanceRetired,
+    });
+    expect(deviceAuthRefusalCopy(AUTH_REFUSAL_CODES.rateLimitUnavailable)).toBeDefined();
+    expect(deviceAuthRefusalCopy(AUTH_REFUSAL_CODES.legacyCredentialIssuanceRetired)).toBeDefined();
   });
 });

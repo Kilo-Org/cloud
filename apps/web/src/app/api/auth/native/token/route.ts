@@ -1,4 +1,5 @@
 import { legacyCredentialIssuanceRefusal } from '@/lib/auth/legacy-credential-issuance';
+import { AUTH_REFUSAL_CODES } from '@/lib/auth/refusal-codes';
 import { NextResponse } from 'next/server';
 import * as z from 'zod';
 import {
@@ -775,7 +776,7 @@ async function runNativeTokenExchange(
   // work, and is reported.
   if (await isNativeTokenAddressRateLimited(request)) {
     telemetry.addressRateLimited();
-    return NextResponse.json({ error: 'RATE_LIMITED' }, { status: 429 });
+    return NextResponse.json({ error: AUTH_REFUSAL_CODES.rateLimited }, { status: 429 });
   }
 
   // A body that did not parse is a transport error; a body that parsed but did

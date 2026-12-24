@@ -37,6 +37,9 @@ describe('credential-key policy', () => {
     'db_pass',
     'privateKey',
     'x-functions-key',
+    'dbpasswords',
+    'usertokens',
+    'customsecrets',
   ])('classifies %s as a credential key', key => {
     expect(isCredentialKeyName(key)).toBe(true);
   });

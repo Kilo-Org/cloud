@@ -57,8 +57,8 @@ function getEligibleRoutes(
     if (!endpoint?.provider_slug || endpoint.is_free) continue;
     const tag = routeKey(endpoint.provider_slug);
     if (!tags.includes(tag)) continue;
-    if (endpoint.data_policy?.training === true) training.add(tag);
-    if (endpoint.data_policy?.training === false) nonTraining.add(tag);
+    if (endpoint.data_policy?.noTraining === false) training.add(tag);
+    if (endpoint.data_policy?.noTraining === true) nonTraining.add(tag);
   }
   const remaining = tags.filter(tag => !training.has(tag));
   const restricted =
@@ -87,22 +87,22 @@ export function openRouterModelPolicy(
   const tags = endpoints.flatMap(({ tag }) =>
     tag && normalizeInferenceProviderId(tag) === slug ? [routeKey(tag)] : []
   );
-  const zdr = zdrRoutes?.get(routeKey(id));
-  const eligible = getEligibleRoutes(tags, cards, zdr);
+  const modelZdrRoutes = zdrRoutes?.get(routeKey(id));
+  const eligible = getEligibleRoutes(tags, cards, modelZdrRoutes);
 
   // Denying training does not guarantee ZDR. Check every remaining route and card.
   const complete =
     zdrRoutes !== null && eligible.tags.length > 0 && endpoints.every(endpoint => endpoint.tag);
-  const routesRetain = complete
-    ? eligible.tags.some(tag => !zdr?.has(tag))
-    : eligible.restricted || provider.dataPolicy.retainsPrompts;
-  const retainsPrompts =
-    routesRetain || eligible.cards.some(card => card.endpoint?.data_policy?.retainsPrompts);
+  const routesHaveZdr = complete
+    ? eligible.tags.every(tag => modelZdrRoutes?.has(tag))
+    : !eligible.restricted && provider.dataPolicy.zdr;
+  const zdr =
+    routesHaveZdr && !eligible.cards.some(card => card.endpoint?.data_policy?.zdr === false);
   const safety =
     eligible.cards.some(card => card.endpoint?.data_policy?.safetyRetention) ||
-    (complete && eligible.tags.some(tag => zdr?.get(tag) === 'safety'));
+    (complete && eligible.tags.some(tag => modelZdrRoutes?.get(tag) === 'safety'));
   return {
     restricted: eligible.restricted,
-    retention: { retainsPrompts, ...(!retainsPrompts && safety && { safetyRetention: true }) },
+    retention: { zdr, ...(zdr && safety && { safetyRetention: true }) },
   };
 }

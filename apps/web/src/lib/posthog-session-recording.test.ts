@@ -70,6 +70,11 @@ describe('shouldDisableSessionRecording', () => {
     '/organizations/org-1/cloud/chat',
     '/organizations/org%201/cloud',
     '/organizations/org%2F1/cloud',
+    '/%63loud/chat',
+    '/cloud%252Fchat',
+    '/CLOUD/chat',
+    '//cloud/chat',
+    '/organizations/org-1/%63loud%',
   ])('disables recording on Cloud Agent route %s', pathname => {
     expect(shouldDisableSessionRecording(pathname)).toBe(true);
   });

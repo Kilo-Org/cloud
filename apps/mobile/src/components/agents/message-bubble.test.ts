@@ -432,7 +432,8 @@ async function renderBubbleWithHandlers(
     condenseToolCalls?: boolean;
     partsOverride?: readonly StoredMessage['parts'][number][];
     noReplyRecorded?: boolean;
-  }
+    resolveRemoteMcpView?: (toolName: string) => undefined;
+  } = {}
 ): Promise<unknown> {
   const { MessageBubble } = await import('./message-bubble');
   // eslint-disable-next-line new-cap
@@ -1392,6 +1393,20 @@ describe('MessageBubble user text join', () => {
 });
 
 describe('MessageBubble assistant treatment', () => {
+  it('forwards a remote MCP view resolver to each part row', async () => {
+    const resolveRemoteMcpView = vi.fn(() => undefined);
+    const tree = await renderBubbleWithHandlers(assistantMessageWithText('m-mcp'), {
+      resolveRemoteMcpView,
+    });
+    expect(findElementByType(tree, 'PartRenderer')?.props.resolveRemoteMcpView).toBe(
+      resolveRemoteMcpView
+    );
+  });
+
+  it('leaves remote MCP view resolution off when the caller supplies none', async () => {
+    const tree = await renderBubbleWithHandlers(assistantMessageWithText('m-mcp-off'));
+    expect(findElementByType(tree, 'PartRenderer')?.props.resolveRemoteMcpView).toBeUndefined();
+  });
   // The user treatment (Bubble side="user": right-aligned accent tile) is
   // reserved for a user-role info. An assistant message at any point of its
   // life — before the first token, mid-stream, completed — and a message whose

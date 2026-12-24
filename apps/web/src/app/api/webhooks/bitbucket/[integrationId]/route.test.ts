@@ -486,6 +486,34 @@ describe('POST /api/webhooks/bitbucket/[integrationId]', () => {
     }
   });
 
+  it('answers an unsigned caller the same for every integration state', async () => {
+    const integration = await insertIntegrationAndConfig([REPOSITORY_UUID], false);
+    const forged = () => {
+      const request = webhookRequest(integration);
+      request.headers.set('x-hub-signature', `sha256=${'0'.repeat(64)}`);
+      return request;
+    };
+
+    const disabled = await callWebhook(integration, forged());
+    await db
+      .update(platform_integrations)
+      .set({ suspended_at: new Date().toISOString() })
+      .where(eq(platform_integrations.id, integration.id));
+    const suspended = await callWebhook(integration, forged());
+    const unknown = await callWebhook({ ...integration, id: randomUUID() }, forged());
+
+    for (const response of [disabled, suspended, unknown]) {
+      expect(response.status).toBe(401);
+      await expect(response.json()).resolves.toEqual({ error: 'Invalid signature' });
+    }
+
+    mockGetIntegrationById.mockClear();
+    const headerless = webhookRequest(integration);
+    headerless.headers.delete('x-hub-signature');
+    expect((await callWebhook(integration, headerless)).status).toBe(400);
+    expect(mockGetIntegrationById).not.toHaveBeenCalled();
+  });
+
   it('acknowledges an unselected repository without persistence or provider access', async () => {
     const integration = await insertIntegrationAndConfig([OTHER_REPOSITORY_UUID]);
 

@@ -167,7 +167,14 @@ async function processMessage({
 
     return result.startedCloudAgentSession;
   } catch (error) {
-    const errMsg = error instanceof Error ? error.message : String(error);
+    // The message can hold SQL with bound values or an upstream response, so
+    // only Sentry receives it. The thread, the request row and the log get the
+    // error's class and the request id that finds the Sentry event.
+    const errorName = error instanceof Error ? error.name : 'UnknownError';
+    captureException(error, {
+      tags: { component: 'kilo-bot', op: 'run-bot-agent' },
+      extra: { botRequestId },
+    });
 
     // A started session's rows are already linked, so this only reclaims the
     // uploads of a run that failed before a session took them. Start it before
@@ -176,16 +183,23 @@ async function processMessage({
 
     updateBotRequest(botRequestId, {
       status: 'error',
-      errorMessage: errMsg.slice(0, 2000),
+      errorMessage: errorName,
       responseTimeMs: Date.now() - startedAt,
     });
 
-    console.error(`[KiloBot] Error during bot run:`, errMsg, error);
+    console.error('[KiloBot] Error during bot run:', { botRequestId, errorName });
+
+    const outOfCredits =
+      error instanceof Error && 'statusCode' in error && error.statusCode === 402;
 
     await botPlatform.withAuthContext({
       platformIntegration,
       fn: () =>
-        thread.post(`Sorry, there was an error calling the AI service: ${errMsg.slice(0, 200)}`),
+        thread.post(
+          outOfCredits
+            ? 'Sorry, this account or organization has insufficient credits. Add credits in Kilo Code settings and try again.'
+            : `Sorry, there was an error calling the AI service. Please try again in a moment. Reference: ${botRequestId}`
+        ),
     });
     await discarded;
 

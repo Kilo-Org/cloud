@@ -268,8 +268,10 @@ name the session does not offer, arguments that are not JSON — because the mod
 is the only party that can decide what to do about it. Each of those comes back
 as a failed result.
 
-The calls of one turn run at once, and the session serialises nothing. A tool
-that holds one thing — a terminal, a file, a person — holds a permit beside it:
+The calls of one turn run at once, up to 16 at a time. A turn runs at most 64
+calls, and a call past that comes back as a failed result. The session
+serialises nothing. A tool that holds one thing — a terminal, a file, a person —
+holds a permit beside it:
 
 ```ts
 const oneAtATime = (run: Tool['run']): Tool['run'] => {

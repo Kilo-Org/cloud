@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { GATEWAY_HEADER_VALUE_MAX_LENGTH } from './header-limits';
 import { NormalizedClassifierInputSchema } from './input';
 import { OwnerIdentityShape } from './owner';
 import { OptionalAutoRoutingRecordSchema } from './routing-record';
@@ -79,8 +80,10 @@ export {
   type AutoRoutingPreviewComparisonUnavailableReason,
 } from './preview-comparisons';
 
-// The gateway bounds client header values to this length; a web-shared test keeps the two equal.
-export const MAX_PARENT_SESSION_ID_LENGTH = 500;
+export { GATEWAY_HEADER_VALUE_MAX_LENGTH } from './header-limits';
+
+// Shares the gateway's client header value cap so routing and gateway cannot drift.
+export const MAX_PARENT_SESSION_ID_LENGTH = GATEWAY_HEADER_VALUE_MAX_LENGTH;
 
 import { AllowedClassifiersSchema, ClassifierProviderSchema } from './classifier-policy';
 
@@ -438,8 +441,12 @@ export {
   estimateRoutingTokens,
   estimateJsonLength,
   ENFORCED_INPUT_MODALITIES,
+  INPUT_MODALITY_SYNONYMS,
+  INPUT_MODALITY_VOCABULARY,
+  foldInputModalities,
   PROMPT_WALK_MAX_DEPTH,
   type ClassifierApiKind,
+  type InputModality,
   type MediaPartModality,
   type NormalizeOverrides,
   type NormalizedRoutingRequest,

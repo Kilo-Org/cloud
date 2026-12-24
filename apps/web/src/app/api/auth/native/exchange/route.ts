@@ -1,4 +1,5 @@
 import { legacyCredentialIssuanceRefusal } from '@/lib/auth/legacy-credential-issuance';
+import { AUTH_REFUSAL_CODES } from '@/lib/auth/refusal-codes';
 import { NextResponse } from 'next/server';
 import { captureMessage } from '@sentry/nextjs';
 import {
@@ -93,7 +94,7 @@ async function exchangeForDeviceSession(
   // count this rule at this point. Only a rule that answered `allowed`
   // proceeds: a rule that is not configured refuses here.
   if (await isNativeTokenAddressRateLimited(request)) {
-    return NextResponse.json({ error: 'RATE_LIMITED' }, { status: 429 });
+    return NextResponse.json({ error: AUTH_REFUSAL_CODES.rateLimited }, { status: 429 });
   }
 
   let exchangeBody: unknown;
@@ -113,15 +114,24 @@ async function exchangeForDeviceSession(
     ? await getUserFromBearerForCredentialExchange(request.headers, { legacy: 'five-year-api' })
     : await getSessionAuth(request);
 
+  if (auth.user) {
+    attempt.userId = auth.user.id;
+    attempt.email = auth.user.google_user_email;
+  } else if (auth.refusedAccount) {
+    attempt.userId = auth.refusedAccount.id;
+    attempt.email = auth.refusedAccount.email;
+  }
+
   if (auth.authFailedResponse) {
+    if (auth.refusalReason) {
+      attempt.failureReason = auth.refusalReason;
+    }
     return auth.authFailedResponse;
   }
 
   if (!auth.user) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
-  attempt.userId = auth.user.id;
-  attempt.email = auth.user.google_user_email;
 
   // An exchange mints the same credentials as a native sign-in, so it re-runs
   // the sign-in gates the token route applies: the resolved account's domain
@@ -219,6 +229,8 @@ async function getSessionAuth(request: Request) {
     return {
       user: null,
       authFailedResponse: NextResponse.json({ error: 'Invalid origin' }, { status: 403 }),
+      refusedAccount: undefined,
+      refusalReason: undefined,
     };
   }
 

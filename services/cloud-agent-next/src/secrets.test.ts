@@ -530,4 +530,77 @@ describe('readCloudAgentStreamTicketSecret', () => {
 
     await expect(readCloudAgentStreamTicketSecret(env)).resolves.toBeNull();
   });
+
+  it.each(['PRODUCTION', ' Production ', 'production '])(
+    'fails closed in non-canonical production %j when secrets-store omits CLOUD_AGENT_STREAM_TICKET_SECRET',
+    async environment => {
+      for (const SECRETS_SOURCE of [undefined, 'secrets-store'] as const) {
+        const env: CloudAgentNextSecretsEnv = {
+          ENVIRONMENT: environment,
+          SECRETS_SOURCE,
+          NEXTAUTH_SECRET: 'legacy-nextauth',
+        };
+
+        await expect(readCloudAgentStreamTicketSecret(env)).resolves.toBeNull();
+      }
+    }
+  );
+
+  it.each(['PRODUCTION', ' Production ', 'production '])(
+    'fails closed in non-canonical production %j when secrets-store has a blank CLOUD_AGENT_STREAM_TICKET_SECRET',
+    async environment => {
+      const env: CloudAgentNextSecretsEnv = {
+        ENVIRONMENT: environment,
+        SECRETS_SOURCE: 'secrets-store',
+        CLOUD_AGENT_STREAM_TICKET_SECRET: '   ',
+        NEXTAUTH_SECRET: 'legacy-nextauth',
+      };
+
+      await expect(readCloudAgentStreamTicketSecret(env)).resolves.toBeNull();
+    }
+  );
+
+  it.each(['PRODUCTION', ' Production ', 'production '])(
+    'returns the dedicated secret in non-canonical production %j when secrets-store configures it',
+    async environment => {
+      const env: CloudAgentNextSecretsEnv = {
+        ENVIRONMENT: environment,
+        SECRETS_SOURCE: 'secrets-store',
+        CLOUD_AGENT_STREAM_TICKET_SECRET: 'dedicated-stream-secret',
+        NEXTAUTH_SECRET: 'legacy-nextauth',
+      };
+
+      await expect(readCloudAgentStreamTicketSecret(env)).resolves.toBe('dedicated-stream-secret');
+    }
+  );
+
+  it.each([
+    ['PRODUCTION', 'missing'],
+    [' Production ', 'missing'],
+    ['production ', 'missing'],
+    ['PRODUCTION', 'blank'],
+    [' Production ', 'blank'],
+    ['production ', 'blank'],
+  ])(
+    'fails closed in non-canonical production %j with STS %s CLOUD_AGENT_STREAM_TICKET_SECRET even if NEXTAUTH_SECRET is present',
+    async (environment, state) => {
+      const { binding } = stsBinding(
+        okBundle(
+          {
+            ...(state === 'blank' ? { CLOUD_AGENT_STREAM_TICKET_SECRET: '  ' } : {}),
+            NEXTAUTH_SECRET: 'bundle-nextauth',
+          },
+          state === 'missing' ? ['CLOUD_AGENT_STREAM_TICKET_SECRET'] : []
+        )
+      );
+      const env: CloudAgentNextSecretsEnv = {
+        ENVIRONMENT: environment,
+        SECRETS_SOURCE: 'sts',
+        STS: binding,
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+      };
+
+      await expect(readCloudAgentStreamTicketSecret(env)).resolves.toBeNull();
+    }
+  );
 });

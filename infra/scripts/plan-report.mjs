@@ -10,6 +10,14 @@ import { checkPlanNoDestroy, collectHclKeys, sanitizeAddress } from './check-pla
 const CATEGORIES = ['import', 'create', 'update', 'delete', 'replace', 'forget', 'move'];
 // Exit code 2 means "the plan has changes" and nothing else, so failures must never use it.
 const USAGE_EXIT = 64;
+// Provider text can imitate any shape, so a permission also needs a known Google Cloud service.
+const PERMISSION =
+  '((?:artifactregistry|bigquery|cloudkms|cloudscheduler|compute|iam|logging|monitoring|pubsub|resourcemanager|run|secretmanager|serviceusage|storage)\\.[A-Za-z]+\\.[A-Za-z]+)';
+const PERMISSION_PATTERNS = [
+  new RegExp(`Permission '${PERMISSION}' denied`),
+  new RegExp(`Permission ${PERMISSION}(?![\\w.-])`),
+  new RegExp(`does not have ${PERMISSION} access\\b`),
+];
 const USAGE =
   'Usage: plan-report.mjs plan --root <dir> [--plan-dir <dir>] | apply --root <dir> --plan-dir <dir>\n';
 
@@ -67,6 +75,14 @@ function readLog(path) {
   }
 }
 
+/** Provider text can imitate an address, so every name in it must be declared in the root's code. */
+function isDeclared(address, keys) {
+  return address
+    .replace(/\[.*$/, '')
+    .split('.')
+    .every(part => part === 'module' || part === 'data' || keys.has(part));
+}
+
 function classifyFailure(stage, output, keys) {
   const block = /^[ \t]*on \S+ line \d+, in (resource|data) "(\w+)" "([\w-]+)":$/m.exec(output);
   const blockAddress = block && `${block[1] === 'data' ? 'data.' : ''}${block[2]}.${block[3]}`;
@@ -74,25 +90,22 @@ function classifyFailure(stage, output, keys) {
   // OpenTofu wraps long messages, so a status or permission can span two lines.
   const text = output.replace(/\s+/g, ' ');
   const candidate =
-    line && /^(module\.\w+\.)*(data\.)?\w+\.\w+(\[[^\]]*\])?$/.test(line) ? line : null;
+    line && /^(module\.\w+\.)*(data\.)?\w+\.[\w-]+(\[[^\]]*\])?$/.test(line) ? line : null;
+  const address = [candidate, blockAddress].find(value => value && isDeclared(value, keys));
   const statusMatch =
     /\bError ([45]\d\d)\b/.exec(text) ??
     /\bHTTP ([45]\d\d)\b/.exec(text) ??
     /\bstatus code: ([45]\d\d)\b/.exec(text) ??
     /: ([45]\d\d) (?:Forbidden|Unauthorized|Not Found|Too Many Requests)\b/.exec(text);
   const status = statusMatch ? Number(statusMatch[1]) : null;
-  const permission =
-    /Permission '([a-z][A-Za-z]*(?:\.[A-Za-z]+){2,})' denied/.exec(text)?.[1] ??
-    /Permission ([a-z][A-Za-z]*(?:\.[A-Za-z]+){2,})\b/.exec(text)?.[1] ??
-    /does not have ([a-z][A-Za-z]*(?:\.[A-Za-z]+){2,}) access\b/.exec(text)?.[1] ??
-    null;
+  const permission = PERMISSION_PATTERNS.map(pattern => pattern.exec(text)?.[1]).find(Boolean);
   let error = status
     ? `http_${status}`
     : permission
       ? `permission=${permission}`
       : `${stage}_failed`;
   if (status === 403 && permission) error = `http_403 permission=${permission}`;
-  return { address: candidate ? sanitizeAddress(candidate, keys) : blockAddress, error };
+  return { address: address ? sanitizeAddress(address, keys) : null, error };
 }
 
 function printFailure({ root, stage, failures }) {

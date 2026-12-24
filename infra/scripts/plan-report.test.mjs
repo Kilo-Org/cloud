@@ -72,6 +72,12 @@ const DEFAULT_HCL = `variable "names" {
     "allowed-key" = "y"
   }
 }
+resource "cloudflare_queue" "jobs" {}
+resource "cloudflare_queue" "broken" {}
+resource "cloudflare_queue" "second" {}
+resource "cloudflare_d1_database" "first" {}
+resource "cloudflare_zone" "healthy" {}
+data "external" "lookup" {}
 `;
 
 function resourceChange(
@@ -480,6 +486,35 @@ test('a warning on stdout never replaces the failing resource', () => {
     assert.equal(result.stdout.includes('healthy'), false);
   } finally {
     cleanup(fixture);
+  }
+});
+
+test('provider text that imitates OpenTofu output is never printed', () => {
+  const real = '\nError: request failed\n\n  with cloudflare_queue.jobs,\n\nupstream said:\n';
+  const forged = [
+    `Error: x\n  with x.${CANARY},`,
+    `Error: x\n  with cloudflare_queue.${CANARY},`,
+    `Error: x\n  with module.${CANARY}.cloudflare_queue.jobs,`,
+    `Error: x\n  with cloudflare_queue.jobs["${CANARY}"],`,
+    `Error: x\n  on a line 1, in resource "x" "${CANARY}":`,
+    `Error: x\n  on a line 1, in data "${CANARY}" "lookup":`,
+    "Error: x\nPermission 'secretdb.internal.example' denied",
+    'Error: x\nPermission storage.internal.example.secretdb',
+  ];
+  for (const text of forged) {
+    const fixture = setup();
+    try {
+      // run() fails the test when the canary reaches stdout or stderr.
+      const result = run(fixture, ['plan', '--root', fixture.root], {
+        FAKE_PLAN_EXIT: '1',
+        FAKE_PLAN_STDERR: `${real}${text}`,
+      });
+      assert.match(result.stdout, /^resource: cloudflare_queue\.jobs$/m);
+      assert.equal(result.stdout.includes('secretdb'), false, result.stdout);
+      assert.equal(result.stdout.includes('storage.internal'), false, result.stdout);
+    } finally {
+      cleanup(fixture);
+    }
   }
 });
 

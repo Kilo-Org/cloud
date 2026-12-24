@@ -21,6 +21,11 @@ const ready = {
   needsConsent: false,
   onConsentRoute: false,
   onConsentReviewRoute: false,
+  appLockStatus: 'unlocked',
+  isSigningOut: false,
+  accountBlocked: false,
+  languageReloadFailed: false,
+  restoreFailed: false,
 } as const;
 
 describe('isShellReadyForShare', () => {
@@ -66,6 +71,30 @@ describe('isShellReadyForShare', () => {
 
   it('is false in the auth group', () => {
     expect(isShellReadyForShare({ ...ready, inAuthGroup: true })).toBe(false);
+  });
+
+  it('is false while App Lock is locked', () => {
+    expect(isShellReadyForShare({ ...ready, appLockStatus: 'locked' })).toBe(false);
+  });
+
+  it('is false while App Lock preference is still loading', () => {
+    expect(isShellReadyForShare({ ...ready, appLockStatus: 'preference-loading' })).toBe(false);
+  });
+
+  it('is false while signing out', () => {
+    expect(isShellReadyForShare({ ...ready, isSigningOut: true })).toBe(false);
+  });
+
+  it('is false while the account is blocked', () => {
+    expect(isShellReadyForShare({ ...ready, accountBlocked: true })).toBe(false);
+  });
+
+  it('is false when language reload failed', () => {
+    expect(isShellReadyForShare({ ...ready, languageReloadFailed: true })).toBe(false);
+  });
+
+  it('is false when session restore failed', () => {
+    expect(isShellReadyForShare({ ...ready, restoreFailed: true })).toBe(false);
   });
 
   it('is false on a non-review consent route', () => {
@@ -145,8 +174,15 @@ describe('shouldIngestShareIntent', () => {
   it('stays in lockstep with isShellReadyForShare', () => {
     // The ingest copies temp files that only the share gate consumes. If it ran
     // on a guard the gate does not share, the sign-in reap would delete them.
-    for (const key of Object.keys(ready) as (keyof typeof ready)[]) {
+    const booleanGuards = (Object.keys(ready) as (keyof typeof ready)[]).filter(
+      (key): key is Exclude<keyof typeof ready, 'appLockStatus'> => key !== 'appLockStatus'
+    );
+    for (const key of booleanGuards) {
       const isShellReady = isShellReadyForShare({ ...ready, [key]: !ready[key] });
+      expect(shouldIngestShareIntent({ hasShareIntent: true, isShellReady })).toBe(isShellReady);
+    }
+    for (const appLockStatus of ['locked', 'preference-loading'] as const) {
+      const isShellReady = isShellReadyForShare({ ...ready, appLockStatus });
       expect(shouldIngestShareIntent({ hasShareIntent: true, isShellReady })).toBe(isShellReady);
     }
   });

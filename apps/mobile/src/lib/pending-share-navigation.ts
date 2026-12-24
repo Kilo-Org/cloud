@@ -1,6 +1,7 @@
 import { type ShareIntentProvider } from 'expo-share-intent';
 import { type ComponentProps } from 'react';
 
+import { type AppLockStatus } from '@/lib/app-lock-state';
 import { type ShareId } from '@/lib/share-payload';
 
 /** The provider does not re-export its own options type. */
@@ -32,9 +33,10 @@ export function shouldIngestShareIntent(input: {
 }
 
 /**
- * The guards `isShellReadyForShare` conjoins. The root layout builds this
- * object once and feeds it to both the shell-readiness check and the bootstrap
- * decision, so neither restates the guards.
+ * The guards `isShellReadyForShare` conjoins. The root layout extends its
+ * shared bootstrap guards with App Lock, sign-out, blocked-account, and
+ * blocking startup error state so shares and deep links wait for a shell that
+ * is genuinely usable.
  */
 export type ShellReadyForShareInput = {
   hasToken: boolean;
@@ -49,6 +51,11 @@ export type ShellReadyForShareInput = {
   needsConsent: boolean;
   onConsentRoute: boolean;
   onConsentReviewRoute: boolean;
+  appLockStatus: AppLockStatus;
+  isSigningOut: boolean;
+  accountBlocked: boolean;
+  languageReloadFailed: boolean;
+  restoreFailed: boolean;
 };
 
 /**
@@ -69,7 +76,12 @@ export function isShellReadyForShare(input: ShellReadyForShareInput): boolean {
     input.consentChecked &&
     !input.needsConsent &&
     !input.inAuthGroup &&
-    !(input.onConsentRoute && !input.onConsentReviewRoute)
+    !(input.onConsentRoute && !input.onConsentReviewRoute) &&
+    input.appLockStatus === 'unlocked' &&
+    !input.isSigningOut &&
+    !input.accountBlocked &&
+    !input.languageReloadFailed &&
+    !input.restoreFailed
   );
 }
 

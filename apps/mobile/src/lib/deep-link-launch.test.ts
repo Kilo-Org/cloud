@@ -1117,6 +1117,11 @@ describe('deep-link-launch', () => {
       needsConsent: false,
       onConsentRoute: false,
       onConsentReviewRoute: false,
+      appLockStatus: 'unlocked',
+      isSigningOut: false,
+      accountBlocked: false,
+      languageReloadFailed: false,
+      restoreFailed: false,
     } as const;
 
     it('navigates exactly once once the shell is ready', () => {
@@ -1145,7 +1150,13 @@ describe('deep-link-launch', () => {
         { needsConsent: true },
         { inAuthGroup: true },
         { onConsentRoute: true, onConsentReviewRoute: false },
-      ];
+        { appLockStatus: 'locked' },
+        { appLockStatus: 'preference-loading' },
+        { isSigningOut: true },
+        { accountBlocked: true },
+        { languageReloadFailed: true },
+        { restoreFailed: true },
+      ] as const;
       for (const gate of notReady) {
         expect(isShellReadyForShare({ ...ready, ...gate })).toBe(false);
       }

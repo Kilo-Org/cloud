@@ -18,7 +18,7 @@ vi.mock('@/glanceable-android/live-update', () => ({
   end: mocks.endLiveUpdate,
   setWidgetSnapshot: mocks.setWidgetSnapshot,
 }));
-vi.mock('@/glanceable-android/session-follow', () => ({
+vi.mock('@/lib/glanceable/session-follow', () => ({
   endAllSessionCards: mocks.endAllSessionCards,
 }));
 vi.mock('./cleanup', () => ({
@@ -56,7 +56,7 @@ describe('applyHomeWidgetResponse terminal privacy', () => {
     expect(mocks.endAllSessionCards).toHaveBeenCalledTimes(1);
   });
 
-  it('does not cancel followed session notifications when a fence rejects the response', async () => {
+  it('does not cancel followed session notifications when the refresh is stale', async () => {
     mocks.isCurrent.mockResolvedValue(false);
 
     await expect(applyHomeWidgetResponse({ terminal: 'privacy' }, CONTEXT)).resolves.toBe(false);
@@ -67,7 +67,7 @@ describe('applyHomeWidgetResponse terminal privacy', () => {
   });
 
   it('does not cancel followed session notifications for a non-terminal response', async () => {
-    mocks.rememberHomeWidgetData.mockResolvedValue(true);
+    mocks.rememberHomeWidgetData.mockReturnValue(true);
 
     await applyHomeWidgetResponse({ snapshot: { scopeKey: SCOPE_KEY } }, CONTEXT);
 

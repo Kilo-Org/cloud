@@ -13,6 +13,7 @@ import { reportHomeWidgetRefreshError as report } from '../../../modules/home-wi
 import { end as endLiveUpdate, setWidgetSnapshot } from '@/glanceable-android/live-update';
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
+import { endAllSessionCards } from '@/lib/glanceable/session-follow';
 
 import { getTerminalBlankEpoch, isGlanceableOrgLost } from './cleanup';
 import { isGlanceableFixtureHeld } from './fixture-hold';
@@ -28,10 +29,6 @@ export async function applyHomeWidgetResponse(
   response: unknown,
   context: NativeRefreshContext
 ): Promise<boolean> {
-  const isTerminalPrivacy = terminalResponseSchema.safeParse(response).success;
-  const sessionFollow = isTerminalPrivacy
-    ? await import('@/glanceable-android/session-follow')
-    : null;
   if (HomeWidgetRefresh === null || isGlanceableFixtureHeld() || isSignOutActive()) {
     return false;
   }
@@ -56,7 +53,7 @@ export async function applyHomeWidgetResponse(
   if (currentAuthEpoch() !== authEpoch || getTerminalBlankEpoch() !== blankEpoch) {
     return false;
   }
-  if (isTerminalPrivacy) {
+  if (terminalResponseSchema.safeParse(response).success) {
     const snapshot = buildGlanceableSnapshot({
       sessions: [],
       userId,
@@ -68,7 +65,7 @@ export async function applyHomeWidgetResponse(
     rememberHomeWidgetData({ snapshot, details: emptyHomeWidgetDetails() });
     setWidgetSnapshot(snapshot);
     endLiveUpdate();
-    sessionFollow?.endAllSessionCards();
+    endAllSessionCards();
     return true;
   }
   const parsed = homeWidgetResponseSchema.safeParse(response);

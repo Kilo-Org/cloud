@@ -403,6 +403,20 @@ describe('GET /api/auth/[...nextauth]', () => {
     }
   );
 
+  test('a foreign Host header never becomes the sign-in redirect target', async () => {
+    const response = await GET(
+      new NextRequest('https://other.invalid/api/auth/signin/google', {
+        headers: { host: 'other.invalid', 'x-forwarded-host': 'other.invalid' },
+      }),
+      context(['signin', 'google'])
+    );
+
+    expect(response.status).toBe(303);
+    const location = new URL(response.headers.get('location') ?? '');
+    expect(location.origin).toBe('https://app.kilo.ai');
+    expect(location.pathname).toBe('/api/auth/uts/start');
+  });
+
   test('an unscoped callback cannot complete a NextAuth sign-in', async () => {
     const response = await GET(
       new NextRequest('https://app.kilo.ai/api/auth/callback/google?code=x&state=y'),

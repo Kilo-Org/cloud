@@ -12,6 +12,7 @@ import {
   verifyNativeAdmissionOrRefuse,
 } from '@/lib/auth/native-admission-gate';
 import { callerAddressFromHeaders } from '@/lib/auth/caller-address';
+import { passkeyManagementRateLimitRefusal } from '@/lib/auth/passkey-management-rate-limit';
 import {
   admitPasskeyManagementCaller,
   createPasskeyManagementSsoRequest,
@@ -55,6 +56,9 @@ export const POST = withRestTiming(START_PATH, async (request: Request) => {
   if (!parsed.success) {
     return NextResponse.json({ error: 'INVALID_REQUEST' }, { status: 400 });
   }
+
+  const limitRefusal = await passkeyManagementRateLimitRefusal(user.id);
+  if (limitRefusal) return limitRefusal;
 
   const admission = await verifyNativeAdmissionOrRefuse(parsed.data, {
     recovery: true,

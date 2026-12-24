@@ -1287,6 +1287,26 @@ describe('POST /api/auth/passkey/register (browser email code)', () => {
     expect(JSON.stringify(rows)).not.toContain(user.google_user_email);
   });
 
+  it('names the account on the audit row when a blocked account is refused', async () => {
+    mockGetUserFromAuth.mockResolvedValue({
+      user: null,
+      authFailedResponse: NextResponse.json({ error: 'Access denied (R1)' }, { status: 403 }),
+      authorizationRefused: true,
+      refusalReason: 'account_blocked',
+      refusedAccount: { id: user.id, google_user_email: user.google_user_email },
+    } as never);
+
+    const response = await POST(createRequest({ action: 'options' }));
+
+    expect(response.status).toBe(403);
+    expect(await response.text()).not.toContain(user.google_user_email);
+    const rows = await db
+      .select()
+      .from(auth_audit_logs)
+      .where(eq(auth_audit_logs.user_id, user.id));
+    expect(rows).toEqual([expect.objectContaining({ outcome: 'failure' })]);
+  });
+
   it('returns 413 when the POST body exceeds the byte bound', async () => {
     const response = await POST(createRequest({ action: 'send_code', pad: 'x'.repeat(65 * 1024) }));
     expect(response.status).toBe(413);

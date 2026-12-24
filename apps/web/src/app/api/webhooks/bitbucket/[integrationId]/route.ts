@@ -276,12 +276,41 @@ export async function POST(request: NextRequest, context: RouteContext) {
   const integrationId = CanonicalUuidSchema.safeParse(integrationIdValue);
   if (!integrationId.success) return NextResponse.json({ error: 'Not found' }, { status: 404 });
 
+  const hookUuid = normalizeBitbucketUuid(request.headers.get('x-hook-uuid'));
+  const requestUuid = normalizeBitbucketUuid(request.headers.get('x-request-uuid'));
+  const eventKey = request.headers.get('x-event-key');
+  const signature = request.headers.get('x-hub-signature');
+  if (!hookUuid || !requestUuid || !eventKey || !signature) {
+    return NextResponse.json({ error: 'Missing delivery headers' }, { status: 400 });
+  }
+
+  let keyring;
+  try {
+    keyring = parseBitbucketWebhookSigningKeyring(
+      await readServerSecret('BITBUCKET_CODE_REVIEW_WEBHOOK_SIGNING_KEYS')
+    );
+  } catch {
+    return NextResponse.json({ error: 'Webhook unavailable' }, { status: 503 });
+  }
+
+  // Until the signature verifies, every answer about the integration is the same refusal: an
+  // unsigned caller learns neither that it exists nor how it is configured.
   const integration = await getIntegrationById(integrationId.data);
-  const organizationId = integration?.owned_by_organization_id;
   const workspaceUuid = normalizeBitbucketUuid(integration?.platform_account_id ?? null);
-  const workspaceSlug = WorkspaceSlugSchema.safeParse(integration?.platform_account_login);
   if (
     !integration ||
+    !workspaceUuid ||
+    !verifyBitbucketWebhookSignature(rawBody, signature, keyring, {
+      integrationId: integration.id,
+      workspaceUuid,
+    })
+  ) {
+    return NextResponse.json({ error: 'Invalid signature' }, { status: 401 });
+  }
+
+  const organizationId = integration.owned_by_organization_id;
+  const workspaceSlug = WorkspaceSlugSchema.safeParse(integration.platform_account_login);
+  if (
     !organizationId ||
     integration.owned_by_user_id !== null ||
     integration.platform !== 'bitbucket' ||
@@ -290,7 +319,6 @@ export async function POST(request: NextRequest, context: RouteContext) {
     integration.suspended_at !== null ||
     integration.auth_invalid_at !== null ||
     integration.platform_installation_id !== null ||
-    !workspaceUuid ||
     !workspaceSlug.success
   ) {
     return NextResponse.json({ error: 'Not found' }, { status: 404 });
@@ -312,31 +340,6 @@ export async function POST(request: NextRequest, context: RouteContext) {
   );
   if (!agentConfig?.is_enabled) {
     return NextResponse.json({ message: 'Code Reviewer disabled' }, { status: 200 });
-  }
-
-  const hookUuid = normalizeBitbucketUuid(request.headers.get('x-hook-uuid'));
-  const requestUuid = normalizeBitbucketUuid(request.headers.get('x-request-uuid'));
-  const eventKey = request.headers.get('x-event-key');
-  const signature = request.headers.get('x-hub-signature');
-  if (!hookUuid || !requestUuid || !eventKey || !signature) {
-    return NextResponse.json({ error: 'Missing delivery headers' }, { status: 400 });
-  }
-
-  let keyring;
-  try {
-    keyring = parseBitbucketWebhookSigningKeyring(
-      await readServerSecret('BITBUCKET_CODE_REVIEW_WEBHOOK_SIGNING_KEYS')
-    );
-  } catch {
-    return NextResponse.json({ error: 'Webhook unavailable' }, { status: 503 });
-  }
-  if (
-    !verifyBitbucketWebhookSignature(rawBody, signature, keyring, {
-      integrationId: integration.id,
-      workspaceUuid,
-    })
-  ) {
-    return NextResponse.json({ error: 'Invalid signature' }, { status: 401 });
   }
 
   if (!BITBUCKET_PULL_REQUEST_EVENTS.has(eventKey)) {

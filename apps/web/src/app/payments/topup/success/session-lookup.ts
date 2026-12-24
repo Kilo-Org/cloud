@@ -9,6 +9,7 @@ import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { captureMessage } from '@sentry/nextjs';
 import { and, eq, inArray, isNull, type SQL } from 'drizzle-orm';
 import Stripe from 'stripe';
+import { consumeFixedWindowRateLimit } from '@/lib/fixed-window-rate-limit';
 import { getAuthorizedOrgContext } from '@/lib/organizations/organization-auth';
 
 const STRIPE_CHECKOUT_SESSION_ID_PATTERN = /^cs_[A-Za-z0-9_]{1,255}$/;
@@ -21,6 +22,10 @@ const PERMANENT_STRIPE_LOOKUP_FAILURES = [
 
 const DEFAULT_SESSION_CACHE_TTL_MS = 30_000;
 const DEFAULT_SESSION_CACHE_MAX_ENTRIES = 500;
+
+/** Stripe reads one account may cause in a minute, well above what one success page polls. */
+const STRIPE_LOOKUP_LIMIT = 30;
+const STRIPE_LOOKUP_WINDOW_SECONDS = 60;
 
 /** The redirect-relevant fields of the ledger row, and nothing else. */
 export type TopUpTransactionSummary = {
@@ -48,7 +53,12 @@ type CachedSessionDetails = {
   paymentIds: string[];
 };
 
-type CachedSessionEntry = CachedSessionDetails & { expiresAt: number };
+/** A checkout Stripe says this caller can never resolve: unknown, or created by another account. */
+const UNRESOLVABLE = 'unresolvable';
+
+type CachedSession = CachedSessionDetails | typeof UNRESOLVABLE;
+
+type CachedSessionEntry = { session: CachedSession; expiresAt: number };
 
 const sessionCache = new Map<string, CachedSessionEntry>();
 
@@ -69,17 +79,17 @@ function pruneExpiredEntries(now: number): void {
   }
 }
 
-function readCachedSession(key: string, now: number): CachedSessionDetails | null {
+function readCachedSession(key: string, now: number): CachedSession | null {
   pruneExpiredEntries(now);
   const entry = sessionCache.get(key);
   if (!entry) return null;
   // Re-insert so the most recently used entry is last in insertion order.
   sessionCache.delete(key);
   sessionCache.set(key, entry);
-  return entry;
+  return entry.session;
 }
 
-function writeCachedSession(key: string, details: CachedSessionDetails, now: number): void {
+function writeCachedSession(key: string, session: CachedSession, now: number): void {
   pruneExpiredEntries(now);
   sessionCache.delete(key);
   const maxEntries = positiveIntegerEnv(
@@ -92,7 +102,7 @@ function writeCachedSession(key: string, details: CachedSessionDetails, now: num
     sessionCache.delete(oldestKey);
   }
   const ttlMs = positiveIntegerEnv('STRIPE_SESSION_CACHE_TTL_MS', DEFAULT_SESSION_CACHE_TTL_MS);
-  sessionCache.set(key, { ...details, expiresAt: now + ttlMs });
+  sessionCache.set(key, { session, expiresAt: now + ttlMs });
 }
 
 export function invalidateTopUpSessionCache(sessionId?: string): void {
@@ -136,6 +146,18 @@ function toSummary(transaction: {
   };
 }
 
+/**
+ * Whether the caller may read its own personal checkout. A credential signed for one organization
+ * acts only there, so it never resolves a personal purchase of the same account.
+ */
+function ownsPersonalCheckout(
+  auth: GetAuthResponse,
+  user: User,
+  checkoutUserId: string | null
+): boolean {
+  return auth.signedOrganizationId === undefined && checkoutUserId === user.id;
+}
+
 async function findLedgerTransaction(paymentIds: string[], ownerFilter: SQL | undefined) {
   return await db.query.credit_transactions.findFirst({
     columns: { id: true, organization_id: true, amount_microdollars: true },
@@ -164,7 +186,7 @@ async function resolveCachedSession(
       return { status: 'unavailable' };
     }
     ownerFilter = eq(credit_transactions.organization_id, cached.organizationId);
-  } else if (cached.kiloUserId === user.id) {
+  } else if (ownsPersonalCheckout(auth, user, cached.kiloUserId)) {
     ownerFilter = and(
       eq(credit_transactions.kilo_user_id, user.id),
       isNull(credit_transactions.organization_id)
@@ -197,8 +219,23 @@ export async function fetchTopUpTransactionForStripeSession(
 
   const key = cacheKey(user.id, sessionId);
   const cached = readCachedSession(key, Date.now());
+  if (cached === UNRESOLVABLE) {
+    return { status: 'unavailable' };
+  }
   if (cached) {
     return await resolveCachedSession(user, key, cached, auth);
+  }
+
+  // A limited caller keeps polling as if the payment were still settling. A limiter that cannot
+  // answer does not hide a completed purchase from its buyer.
+  const limit = await consumeFixedWindowRateLimit({
+    name: 'topup-session-lookup',
+    subject: user.id,
+    limit: STRIPE_LOOKUP_LIMIT,
+    windowSeconds: STRIPE_LOOKUP_WINDOW_SECONDS,
+  });
+  if (limit === 'limited') {
+    return { status: 'pending' };
   }
 
   const client = await getStripeClient();
@@ -217,7 +254,9 @@ export async function fetchTopUpTransactionForStripeSession(
     const repeatsIdentically = PERMANENT_STRIPE_LOOKUP_FAILURES.some(
       failure => error instanceof failure
     );
-    return { status: repeatsIdentically ? 'unavailable' : 'pending' };
+    if (!repeatsIdentically) return { status: 'pending' };
+    writeCachedSession(key, UNRESOLVABLE, Date.now());
+    return { status: 'unavailable' };
   }
 
   if (session.payment_status !== 'paid') {
@@ -247,13 +286,15 @@ export async function fetchTopUpTransactionForStripeSession(
       return { status: 'unavailable' };
     }
     ownerFilter = eq(credit_transactions.organization_id, sessionOrganizationId);
-  } else if (sessionKiloUserId === user.id) {
+  } else if (ownsPersonalCheckout(auth, user, sessionKiloUserId)) {
     ownerFilter = and(
       eq(credit_transactions.kilo_user_id, user.id),
       isNull(credit_transactions.organization_id)
     );
   } else {
-    sessionCache.delete(key);
+    // The paying account never changes, so another account's checkout stays unresolvable. The
+    // buyer's own checkout is not cached as such: a personal credential can still resolve it.
+    if (sessionKiloUserId !== user.id) writeCachedSession(key, UNRESOLVABLE, Date.now());
     return { status: 'unavailable' };
   }
 

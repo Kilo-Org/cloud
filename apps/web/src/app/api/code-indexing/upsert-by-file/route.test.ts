@@ -54,9 +54,12 @@ const mockedGetIndexStorage = jest.mocked(getIndexStorage);
 const ORGANIZATION_ID = '6f1c2b8e-0d3a-4b8e-9a51-1c2d3e4f5a6b';
 const FIXED_FAILURE = 'An error occurred while processing the file';
 
-function upload(organizationId: string | null = ORGANIZATION_ID): NextRequest {
+function upload(
+  organizationId: string | null = ORGANIZATION_ID,
+  content = 'export const a = 1;\n'
+): NextRequest {
   const form = new FormData();
-  form.set('file', new File(['export const a = 1;\n'], 'a.ts'));
+  form.set('file', new File([content], 'a.ts'));
   if (organizationId !== null) form.set('organizationId', organizationId);
   form.set('projectId', 'acme/app');
   form.set('filePath', 'src/a.ts');
@@ -231,6 +234,22 @@ describe('PUT /api/code-indexing/upsert-by-file', () => {
     } finally {
       consoleError.mockRestore();
     }
+  });
+
+  test.each([
+    ['just over the file limit', 1024 * 1024 + 1],
+    ['over the request bound', 2 * 1024 * 1024],
+  ])('refuses a file %s and keeps its indexed chunks', async (_label, size) => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      authFailedResponse: null,
+      user: { id: 'member-1', is_admin: false },
+      credential: 'human_bearer',
+    } as never);
+
+    const response = await PUT(upload(ORGANIZATION_ID, 'x'.repeat(size)));
+
+    expect(response.status).toBe(413);
+    expect(mockedGetIndexStorage).not.toHaveBeenCalled();
   });
 
   test('keeps 500 for an unexpected failure', async () => {

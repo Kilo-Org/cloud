@@ -235,6 +235,16 @@ function managementAuthorizationInvalid(): NextResponse {
   );
 }
 
+/** Names the known account a blocked or blacklisted refusal is about on its audit row. */
+function recordRefusedAccount(
+  attempt: AuthAuditAttempt,
+  account: { id: string; google_user_email: string } | undefined
+): void {
+  if (account === undefined) return;
+  attempt.userId = account.id;
+  attempt.email = account.google_user_email;
+}
+
 /**
  * Native app enrollment. The bearer must be a live native app session and the
  * body must carry a management grant minted from a fresh primary proof for
@@ -253,6 +263,7 @@ async function handleNativeRegistration(
     uts: { scope: KILO_API_UTS_SCOPES.accountSecurityWrite, requiresSession: true },
   });
   if (auth.authFailedResponse) {
+    recordRefusedAccount(attempt, auth.refusedAccount);
     return auth.authFailedResponse;
   }
   attempt.userId = auth.user?.id ?? null;
@@ -397,12 +408,14 @@ async function registerPasskey(request: NextRequest, attempt: AuthAuditAttempt):
   const {
     user,
     authFailedResponse,
+    refusedAccount,
     webSessionId,
     webSessionPepper,
     authenticatedAt,
     authTimeFromStepUp,
   } = await getUserFromSessionForCredentialIssuance();
   if (authFailedResponse) {
+    recordRefusedAccount(attempt, refusedAccount);
     return authFailedResponse;
   }
   attempt.userId = user.id;

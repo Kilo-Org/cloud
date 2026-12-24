@@ -7,7 +7,7 @@ import {
 } from '@/lib/internal-api-auth';
 import { after, NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
-import { and, eq, isNotNull, isNull, or } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull, or } from 'drizzle-orm';
 import {
   agent_configs,
   kilocode_users,
@@ -50,14 +50,16 @@ const NotificationBodySchema = z
   })
   .strict();
 
+const MAX_LIFECYCLE_RECIPIENTS = 1000;
+
 const SecurityLifecycleBodySchema = z
   .object({
     event: securityLifecycleEventSchema,
     findingId: z.string().uuid(),
     scope: z.string().min(1),
     remediationId: z.string().uuid().optional(),
-    prUrl: z.string().url().optional(),
-    recipientUserIds: z.array(z.string().min(1)).min(1),
+    prUrl: z.url({ protocol: /^https$/ }).optional(),
+    recipientUserIds: z.array(z.string().min(1)).min(1).max(MAX_LIFECYCLE_RECIPIENTS),
   })
   .strict();
 
@@ -137,6 +139,55 @@ async function recipientStillAuthorized(row: {
     .limit(1);
 
   return Boolean(membership);
+}
+
+/**
+ * The requested recipients who may see this finding now: the unblocked owner of a personal finding,
+ * or the unblocked owners of a live organization. The scope comes from the finding too, so the
+ * caller's body decides neither who is told nor whose finding the push opens.
+ */
+async function authorizedLifecycleAudience(
+  findingId: string,
+  requestedUserIds: string[]
+): Promise<{ scope: string; recipientUserIds: string[] }> {
+  const [finding] = await db
+    .select({
+      ownedByOrganizationId: security_findings.owned_by_organization_id,
+      ownedByUserId: security_findings.owned_by_user_id,
+    })
+    .from(security_findings)
+    .where(eq(security_findings.id, findingId))
+    .limit(1);
+  const organizationId = finding?.ownedByOrganizationId ?? null;
+  const ownerUserId = finding?.ownedByUserId ?? null;
+
+  const requestedAndUnblocked = and(
+    inArray(kilocode_users.id, requestedUserIds),
+    isNull(kilocode_users.blocked_at),
+    isNull(kilocode_users.blocked_reason)
+  );
+  if (organizationId !== null) {
+    const rows = await db
+      .selectDistinct({ id: kilocode_users.id })
+      .from(organization_memberships)
+      .innerJoin(organizations, eq(organizations.id, organization_memberships.organization_id))
+      .innerJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
+      .where(
+        and(
+          eq(organization_memberships.organization_id, organizationId),
+          eq(organization_memberships.role, 'owner'),
+          isNull(organizations.deleted_at),
+          requestedAndUnblocked
+        )
+      );
+    return { scope: organizationId, recipientUserIds: rows.map(row => row.id) };
+  }
+  if (ownerUserId === null) return { scope: 'personal', recipientUserIds: [] };
+  const rows = await db
+    .select({ id: kilocode_users.id })
+    .from(kilocode_users)
+    .where(and(eq(kilocode_users.id, ownerUserId), requestedAndUnblocked));
+  return { scope: 'personal', recipientUserIds: rows.map(row => row.id) };
 }
 
 // The dispatch query LEFT JOINs the GitHub security-scan config onto the
@@ -241,6 +292,10 @@ export async function POST(req: NextRequest) {
   // entirely and dispatch push only.
   if (!('notificationId' in parsedBody.data)) {
     const body = parsedBody.data;
+    const audience = await authorizedLifecycleAudience(body.findingId, body.recipientUserIds);
+    if (audience.recipientUserIds.length === 0) {
+      return dispatchResponse({ outcome: 'cancelled', reason: 'recipient_not_authorized' });
+    }
     // Push must not extend route latency: the security-auto-analysis producer
     // aborts at 10s and would drop the push if the route held the response.
     after(async () => {
@@ -248,10 +303,10 @@ export async function POST(req: NextRequest) {
         await dispatchSecurityLifecyclePush({
           event: body.event,
           findingId: body.findingId,
-          scope: body.scope,
+          scope: audience.scope,
           remediationId: body.remediationId,
           prUrl: body.prUrl,
-          recipientUserIds: body.recipientUserIds,
+          recipientUserIds: audience.recipientUserIds,
         });
       } catch {
         // Push is best-effort: the lifecycle persist already committed.

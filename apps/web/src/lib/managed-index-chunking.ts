@@ -10,7 +10,7 @@
 const MANAGED_MAX_CHUNK_CHARS = 8192;
 const MANAGED_MIN_CHUNK_CHARS = 50;
 const MANAGED_OVERLAP_CHARS = MANAGED_MAX_CHUNK_CHARS * 0.1;
-const MAX_UPLOAD_SIZE_BYTES = 1024 * 1024; // 1 MB
+export const MAX_UPLOAD_SIZE_BYTES = 1024 * 1024; // 1 MB
 
 /**
  * A code chunk with git metadata for managed indexing

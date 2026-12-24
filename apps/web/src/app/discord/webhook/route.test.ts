@@ -77,6 +77,14 @@ function deliver(event: unknown, token = 'test-bot-token') {
   );
 }
 
+it('refuses an oversized body before verifying or processing it', async () => {
+  const response = await deliver({ pad: 'x'.repeat(256 * 1024) });
+
+  expect(response.status).toBe(413);
+  expect(verifyDiscordRequest).not.toHaveBeenCalled();
+  expectNoEffects();
+});
+
 function expectNoEffects() {
   expect(processDiscordBotMessage).not.toHaveBeenCalled();
   expect(addDiscordReaction).not.toHaveBeenCalled();

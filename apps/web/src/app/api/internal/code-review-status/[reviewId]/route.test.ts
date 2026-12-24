@@ -26,6 +26,7 @@ import {
 import { eq, sql } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
+  agent_configs,
   analytics_event_outbox,
   cloud_agent_code_reviews,
   kilocode_users,
@@ -853,6 +854,55 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       await expect(response.json()).resolves.toEqual({ error: 'Invalid callback payload' });
       expect(mockGetCodeReviewById).not.toHaveBeenCalled();
     });
+
+    it.each([
+      ['critical', 'critical', 'failure'],
+      ['warning', 'critical', 'success'],
+      ['warning', 'warning', 'failure'],
+      ['suggestion', 'all', 'failure'],
+      ['critical', 'off', 'success'],
+    ])(
+      'gates a %s finding under the %s threshold as %s when the agent reports a pass',
+      async (severity, gateThreshold, conclusion) => {
+        const user = await insertTestUser();
+        await db.insert(agent_configs).values({
+          owned_by_user_id: user.id,
+          agent_type: 'code_review',
+          platform: 'github',
+          config: { gate_threshold: gateThreshold },
+          is_enabled: true,
+          created_by: user.id,
+        });
+        try {
+          mockGetCodeReviewById.mockResolvedValue(makeReview({ owned_by_user_id: user.id }));
+          mockGetLatestCodeReviewAttempt.mockResolvedValue(
+            makeAttempt({ analytics_enabled_at_dispatch: true })
+          );
+          const manifest = {
+            schemaVersion: 1,
+            taxonomyVersion: 1,
+            change: { type: 'feature', impact: 'medium', complexity: 'high', confidence: 'high' },
+            findings: [{ severity, category: 'correctness', securityClass: null }],
+          };
+
+          const response = await POST(
+            makeRequest({
+              status: 'completed',
+              sessionId: 'agent-session',
+              gateResult: 'pass',
+              lastAssistantMessageText: `Done.\n<!-- kilo-review-analytics:v1 ${JSON.stringify(manifest)} -->`,
+            }),
+            makeParams(REVIEW_ID)
+          );
+
+          expect(response.status).toBe(200);
+          expect(mockUpdateCheckRun.mock.calls.at(-1)?.[4]).toMatchObject({ conclusion });
+        } finally {
+          await db.delete(agent_configs).where(eq(agent_configs.owned_by_user_id, user.id));
+          await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+        }
+      }
+    );
 
     it('finalizes an enrolled captured result before provider side effects', async () => {
       mockGetCodeReviewById.mockResolvedValue(makeReview());

@@ -14,6 +14,7 @@ import {
   type SsoProof,
 } from '@kilocode/app-shared/organizations/sso-policy';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { validHttpsImageUrl } from '@/lib/user/profile-image-url';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
@@ -31,6 +32,8 @@ import {
 import { hasPagesVerifiedPrimaryAddress } from '@/lib/pages-auth/pages-verified-email';
 import { getUserAuthProviders, readAccountMailboxProofQuarantine } from '@/lib/user';
 import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+
+const MAX_EXCHANGE_BODY_BYTES = 64 * 1024;
 
 const CodeExchangeSchema = z.object({
   code: z.string().min(1).max(2048),
@@ -170,7 +173,8 @@ async function userIdFromPagesToken(token: string, audience: string): Promise<st
  * other answer is a 401. A code that is forged, stale, or minted for another deployment or another
  * `state` gets 400 `invalid_code`. A token refused for any reason, Pages or UTS, gets 400
  * `invalid_token`. A UTS check that can't run right now gets 503 `temporarily_unavailable` with
- * `Retry-After`. A body with both or neither of `code` and `token` gets 400 `invalid_request`.
+ * `Retry-After`. A body with both or neither of `code` and `token` gets 400 `invalid_request`, and
+ * one over the byte bound 413 `invalid_request`.
  *
  * A code exchange carries its fixed deployment `origin` and a `verifier`, and the code must carry
  * the matching challenge; a missing one is 400 `invalid_request`, a mismatched one 400
@@ -183,7 +187,13 @@ async function userIdFromPagesToken(token: string, audience: string): Promise<st
  * revocation feed. Sign-in codes and Pages tokens do not carry a UTS session.
  */
 export const POST = withRestTiming('/api/pages-auth/exchange', async (request: Request) => {
-  const body: unknown = await request.json().catch(() => null);
+  let body: unknown;
+  try {
+    body = await readBoundedJson(request, MAX_EXCHANGE_BODY_BYTES);
+  } catch (error) {
+    if (!(error instanceof BoundedJsonTooLargeError)) throw error;
+    return refuse(413, 'invalid_request');
+  }
   const exchange = parseExchange(body);
   if (!exchange) return refuse(400, 'invalid_request');
   const { audience } = exchange;

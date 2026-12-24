@@ -43,8 +43,10 @@ export type AuditFinding = z.infer<typeof AuditFinding>;
  * non-plugin integration path.
  */
 const SEMVER_REGEX = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[\w.-]+)?(?:\+[\w.-]+)?$/;
+const MAX_VERSION_LENGTH = 128;
 const SemverString = z
   .string()
+  .max(MAX_VERSION_LENGTH)
   .regex(SEMVER_REGEX, 'Must be a semver version string (e.g. "1.2.3")');
 
 export const ShellSecurityRequestSchema = z
@@ -60,7 +62,7 @@ export const ShellSecurityRequestSchema = z
       // and persists this to `security_advisor_scans.plugin_version` on
       // every scan; future schema evolutions may branch on it.
       pluginVersion: SemverString.optional(),
-      openclawVersion: z.string().optional(),
+      openclawVersion: z.string().max(MAX_VERSION_LENGTH).optional(),
     }),
 
     audit: z.object({

@@ -50,6 +50,9 @@ const personalClaimToken = randomUUID();
 const personalRoot = `security-config:${personalConfigId}`;
 const personalReviewRoot = `review-installation:${personalIntegrationId}`;
 
+/** Installations GitHub no longer grants the repository to, whatever the stored list says. */
+const revokedInstallations = new Set<string>();
+
 let userId: string;
 let personalUserId: string;
 let activeFinding: typeof JobLink.activeFinding;
@@ -312,8 +315,11 @@ beforeAll(async () => {
   );
   verifyRepository.mockImplementation(
     async candidate =>
-      candidate.integrationId === integrationId &&
-      candidate.installationId === providerInstallationId &&
+      !revokedInstallations.has(candidate.installationId) &&
+      ((candidate.integrationId === integrationId &&
+        candidate.installationId === providerInstallationId) ||
+        (candidate.integrationId === personalIntegrationId &&
+          candidate.installationId === personalProviderInstallationId)) &&
       candidate.repositoryId === repository.id &&
       candidate.repositoryFullName === repository.full_name
   );
@@ -364,6 +370,33 @@ it('rejects findings and reviews for soft-deleted organizations with and without
     expect(await activeReview(reviewLink)).toBe(false);
   } finally {
     await db.update(organizations).set({ deleted_at: null }).where(orgRow);
+  }
+});
+
+it('rejects jobs whose repository access was revoked at GitHub after the stored list was synced', async () => {
+  const findingLink = {
+    root,
+    grant_id: grantId,
+    org,
+    target: `finding:${findingId}:${createHash('sha256').update(claimToken).digest('hex')}`,
+    scope: 'cloud-agent-next:security-analysis.control',
+  };
+  const reviewLink = {
+    root: reviewRoot,
+    grant_id: reviewGrantId,
+    org,
+    target: `review-attempt:${reviewAttemptId}`,
+    scope: 'cloud-agent-next:review-session.start',
+  };
+  expect(await activeFinding(findingLink)).toBe(true);
+  expect(await activeReview(reviewLink)).toBe(true);
+
+  revokedInstallations.add(providerInstallationId);
+  try {
+    expect(await activeFinding(findingLink)).toBe(false);
+    expect(await activeReview(reviewLink)).toBe(false);
+  } finally {
+    revokedInstallations.clear();
   }
 });
 

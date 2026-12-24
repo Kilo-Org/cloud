@@ -83,6 +83,13 @@ describe('POST /api/sso/organizations', () => {
     expect(mockGetAllUserProviders).not.toHaveBeenCalled();
   });
 
+  it('refuses an oversized body with 413 instead of a retryable fault', async () => {
+    const response = await POST(request({ email: `${'x'.repeat(5_000)}@example.com` }));
+
+    expect(response.status).toBe(413);
+    expect(mockGetAllUserProviders).not.toHaveBeenCalled();
+  });
+
   it('rejects invalid request email', async () => {
     const response = await POST(request({ email: 'not-an-email' }));
     expect(response.status).toBe(400);

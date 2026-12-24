@@ -49,10 +49,15 @@ async function setup(enforcement: 'off' | 'shadow' | 'enforce', kiloEncrypt = tr
   return { organization, user };
 }
 
-function post(organizationId: string, body: unknown) {
+function post(
+  organizationId: string,
+  body: unknown,
+  headers: Record<string, string> = { authorization: 'Bearer synthetic-token' }
+) {
   return POST(
     new NextRequest('http://localhost:3000', {
       method: 'POST',
+      headers,
       body: typeof body === 'string' ? body : JSON.stringify(body),
     }),
     { params: Promise.resolve({ id: organizationId }) }
@@ -74,6 +79,28 @@ describe('POST /api/organizations/[id]/guardrails/mcp-connections', () => {
     });
 
     expect(response.status).toBe(404);
+    expect(await db.select().from(organization_mcp_connect_events)).toHaveLength(0);
+  });
+
+  test('refuses a cross-site cookie report and records nothing', async () => {
+    const { organization } = await setup('enforce');
+
+    const response = await post(
+      organization.id,
+      { client: 'cli', connections: [{ target: remoteTarget }] },
+      { 'sec-fetch-site': 'cross-site', origin: 'https://evil.example' }
+    );
+
+    expect(response.status).toBe(403);
+    expect(await db.select().from(organization_mcp_connect_events)).toHaveLength(0);
+  });
+
+  test('refuses an oversized report and records nothing', async () => {
+    const { organization } = await setup('enforce');
+
+    const response = await post(organization.id, { client: 'cli', pad: 'x'.repeat(256 * 1024) });
+
+    expect(response.status).toBe(413);
     expect(await db.select().from(organization_mcp_connect_events)).toHaveLength(0);
   });
 

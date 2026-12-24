@@ -101,6 +101,14 @@ describe('UTS issuer', () => {
     expect(minted.status).toBe(200);
   });
 
+  it('refuses an oversized body before authorizing or minting', async () => {
+    const response = await post(JSON.stringify({ scope: 'x'.repeat(5_000) }));
+
+    expect(response.status).toBe(413);
+    expect(mockGetAuthorizedOrgContext).not.toHaveBeenCalled();
+    expect(mintFromRequestSession).not.toHaveBeenCalled();
+  });
+
   it('mints one exact scope with the organization and audits it', async () => {
     jest.mocked(mintFromRequestSession).mockResolvedValue({
       kind: 'issued',

@@ -91,6 +91,13 @@ describe('/api/auto-routing/mode', () => {
     expect(mockedUpdateMode).not.toHaveBeenCalled();
   });
 
+  test('refuses an oversized body without updating the mode', async () => {
+    const response = await PUT(request('', { mode: 'best_accuracy', pad: 'x'.repeat(5_000) }));
+
+    expect(response.status).toBe(413);
+    expect(mockedUpdateMode).not.toHaveBeenCalled();
+  });
+
   test('forwards an anonymous UTS discovery challenge instead of a bare 401', async () => {
     const challenge =
       'Bearer resource_metadata="https://kilo.test/.well-known/oauth-protected-resource"';

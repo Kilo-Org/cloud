@@ -77,6 +77,20 @@ function createRequest(body?: string, headers: Record<string, string | undefined
   });
 }
 
+test('refuses a body over the byte bound without authenticating or deleting', async () => {
+  mockAvailability.enabled = true;
+  mockedGetUserFromAuth.mockClear();
+  const deletesBefore = milvusDeletes().length;
+
+  const response = await POST(
+    createRequest(JSON.stringify({ projectId: 'project-1', filePaths: ['x'.repeat(1024 * 1024)] }))
+  );
+
+  expect(response.status).toBe(413);
+  expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
+  expect(milvusDeletes()).toHaveLength(deletesBefore);
+});
+
 /** A browser session of `user`, as `getUserFromAuth` resolves it. */
 function signInWithSession(user: User) {
   mockedGetUserFromAuth.mockResolvedValue({

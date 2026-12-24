@@ -1009,6 +1009,11 @@ export type GetAuthResponse =
        * option, not this value.
        */
       refusalReason?: AccountBlockedRefusalReason;
+      /**
+       * The verified account an R0 or R1 refusal is about, for the caller's own audit row.
+       * Server-only: never send it to the client.
+       */
+      refusedAccount?: Pick<User, 'id' | 'google_user_email'>;
       rejectionReason?: 'empty_organization_context';
       /** Set when the admin network allowlist refused an admin. */
       adminNetworkDenial?: AdminNetworkDenialReason;
@@ -1079,6 +1084,7 @@ export type GetAuthResponse =
       credentialsRejected?: undefined;
       authorizationRefused?: undefined;
       refusalReason?: undefined;
+      refusedAccount?: undefined;
       rejectionReason?: undefined;
       adminNetworkDenial?: undefined;
       stepUp?: undefined;
@@ -2804,6 +2810,7 @@ function authError(
     credentialsRejected?: boolean;
     authorizationRefused?: boolean;
     refusalReason?: AccountBlockedRefusalReason;
+    refusedAccount?: Pick<User, 'id' | 'google_user_email'>;
     rejectionReason?: 'empty_organization_context';
     internalApiUse?: boolean;
     tokenSource?: string;
@@ -2832,6 +2839,12 @@ function authError(
     internalApiUse: options?.internalApiUse,
     tokenSource: options?.tokenSource,
     cloudAgentAuthority: options?.cloudAgentAuthority,
+    ...(options?.refusedAccount && {
+      refusedAccount: {
+        id: options.refusedAccount.id,
+        google_user_email: options.refusedAccount.google_user_email,
+      },
+    }),
     ...(options?.rejectionReason && { rejectionReason: options.rejectionReason }),
     ...(options?.adminNetworkDenial && { adminNetworkDenial: options.adminNetworkDenial }),
     ...(options?.stepUp && { stepUp: options.stepUp, stepUpUserId: kiloUserId }),
@@ -2948,6 +2961,7 @@ async function validateUserAuthorization({
       return authError(403, 'Access denied (R0)', loggedUserId, {
         authorizationRefused: true,
         refusalReason: 'email_domain_blocked',
+        refusedAccount: user,
         internalApiUse,
         tokenSource,
         cloudAgentAuthority,
@@ -2958,6 +2972,7 @@ async function validateUserAuthorization({
       return authError(403, 'Access denied (R1)', loggedUserId, {
         authorizationRefused: true,
         refusalReason: 'account_blocked',
+        refusedAccount: user,
         internalApiUse,
         tokenSource,
         cloudAgentAuthority,

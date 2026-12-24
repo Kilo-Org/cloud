@@ -1,10 +1,13 @@
 import { isSecretUnavailableError, readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { headers } from 'next/headers';
 import { NextResponse } from 'next/server';
+import { readBoundedRequestBytes } from '@/lib/auth/bounded-json';
 import { processStripePaymentEventHook } from '@/lib/stripe';
 import { captureException } from '@sentry/nextjs';
 import Stripe from 'stripe';
 
+/** Matches the platform's own request ceiling, so no signed event is refused here first. */
+const MAX_WEBHOOK_BODY_BYTES = 4 * 1024 * 1024;
 const SIGNATURE_FAILURE_REPORT_INTERVAL_MS = 60_000;
 const WEBHOOK_SECRET_RETRY_AFTER_SECONDS = '5';
 const WEBHOOK_SECRET_MISSING_MESSAGE = 'STRIPE_WEBHOOK_SECRET is not set';
@@ -53,12 +56,19 @@ function reportSignatureFailure(error: Stripe.errors.StripeSignatureVerification
 }
 
 export async function POST(req: Request): Promise<NextResponse<unknown>> {
-  const body = await req.text();
   const signature = (await headers()).get('stripe-signature');
 
   if (!signature) {
     return new NextResponse('Webhook Error', { status: 400 });
   }
+
+  const read = await readBoundedRequestBytes(req, MAX_WEBHOOK_BODY_BYTES);
+  if (!read.ok) {
+    return read.reason === 'too_large'
+      ? new NextResponse('Payload too large', { status: 413 })
+      : new NextResponse('Webhook Error', { status: 400 });
+  }
+  const body = new TextDecoder().decode(read.bytes);
 
   let webhookSecret: string;
   try {

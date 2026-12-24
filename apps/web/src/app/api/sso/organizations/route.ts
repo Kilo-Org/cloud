@@ -16,6 +16,9 @@ import { ProdNonSSOAuthProviders } from '@/lib/auth/provider-metadata';
 import { CLAUDE_SIGN_IN_CLIENT_ID } from '@kilocode/web-shared/lib/auth/claude/config';
 import { resolveSsoDiscoveryWorkosOrganization } from '@/lib/auth/sso-discovery-workos-fallback';
 import { isSameOriginSubmission } from '@/lib/auth/same-origin';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
+
+const MAX_DISCOVERY_BODY_BYTES = 4 * 1024;
 
 const warnInSentry = sentryLogger('sso-organizations', 'warning');
 
@@ -50,7 +53,7 @@ export async function POST(request: Request): Promise<NextResponse> {
       return turnstileResult.response;
     }
 
-    const body = await request.json().catch(() => undefined);
+    const body = await readBoundedJson(request, MAX_DISCOVERY_BODY_BYTES);
     const parsedRequest = SignInDiscoveryRequestSchema.safeParse(body);
     if (!parsedRequest.success) {
       return NextResponse.json({ error: 'Invalid email address.' }, { status: 400 });
@@ -124,6 +127,9 @@ export async function POST(request: Request): Promise<NextResponse> {
       ...(isEmailSignupDisabled() ? { emailSignupDisabled: true } : {}),
     });
   } catch (err: unknown) {
+    if (err instanceof BoundedJsonTooLargeError) {
+      return NextResponse.json({ error: 'PAYLOAD_TOO_LARGE' }, { status: 413 });
+    }
     warnInSentry('sso error');
     captureException(err, {
       tags: { source: 'sso/organizations' },

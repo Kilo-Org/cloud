@@ -147,6 +147,18 @@ describe('GitLab webhook route', () => {
     });
   });
 
+  it('refuses an oversized delivery without storing or handling it', async () => {
+    mockFindGitLabIntegrationByWebhookToken.mockResolvedValue(integration());
+
+    const response = await POST(
+      gitlabRequest(WEBHOOK_SECRET, { pad: 'x'.repeat(4 * 1024 * 1024) })
+    );
+
+    expect(response.status).toBe(413);
+    expect(mockLogWebhookEvent).not.toHaveBeenCalled();
+    expect(mockHandleMergeRequest).not.toHaveBeenCalled();
+  });
+
   it('redacts malformed JSON parse errors from logs and error reporting', async () => {
     const canary = 'CANARY_PII_MARKER_7f3a9c';
     mockFindGitLabIntegrationByWebhookToken.mockResolvedValue(integration());

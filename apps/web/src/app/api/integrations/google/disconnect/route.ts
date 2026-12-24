@@ -115,8 +115,6 @@ export async function POST(request: NextRequest) {
       console.log('[google-disconnect] removing connection', {
         instanceId: instance.id,
         userId: user.id,
-        accountEmail: existingConnection.account_email,
-        accountSubject: existingConnection.account_subject,
         organizationId: organizationId ?? null,
       });
     }

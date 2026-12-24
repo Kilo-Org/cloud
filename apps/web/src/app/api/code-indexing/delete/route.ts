@@ -20,7 +20,7 @@ import {
   StaffRequestRefusal,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import * as z from 'zod';
-import { INVALID_JSON, readJsonBody } from '@/lib/invalid-json-body';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import {
   codeIndexingGoneResponse,
   isCodeIndexingEnabled,
@@ -30,6 +30,9 @@ import {
   CodebaseIndexingDeleteRequestSchema,
   deleteCodeIndexFiles,
 } from '@/routers/code-indexing/code-indexing-router';
+
+/** Bounds the file list of one delete. */
+const MAX_DELETE_BODY_BYTES = 1024 * 1024;
 
 function isJsonContentType(headers: Headers): boolean {
   const contentType = headers.get('content-type');
@@ -63,8 +66,17 @@ export async function POST(request: NextRequest) {
     return codeIndexingGoneResponse();
   }
 
-  const body = await readJsonBody(request);
-  if (body === INVALID_JSON) {
+  let body: unknown;
+  try {
+    body = await readBoundedJson(request, MAX_DELETE_BODY_BYTES);
+  } catch (error) {
+    if (!(error instanceof BoundedJsonTooLargeError)) throw error;
+    return NextResponse.json(
+      { error: 'Request body too large', message: 'Request body too large' },
+      { status: 413 }
+    );
+  }
+  if (body === undefined) {
     return NextResponse.json(
       { error: 'Invalid JSON body', message: 'Invalid JSON body' },
       { status: 400 }

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import * as z from 'zod';
@@ -14,9 +15,12 @@ import {
   userActionTarget,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { bulkBlockUsers, type BulkBlockResponse } from '@/lib/abuse/bulkBlock';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { BULK_BLOCK_MAX_IDENTIFIERS } from '@/lib/abuse/bulk-block-limit';
 
 export const maxDuration = 120;
+
+const MAX_BULK_BLOCK_BODY_BYTES = 1024 * 1024;
 
 const schema = z.object({
   kilo_user_emails_or_ids: z
@@ -26,15 +30,57 @@ const schema = z.object({
   block_reason: z.string().trim().min(1),
 });
 
+type BulkBlockBody = z.infer<typeof schema>;
+type BulkBlockBodyRead = z.ZodSafeParseResult<BulkBlockBody> | 'too_large';
+
+/**
+ * The step-up target of one bulk block: a digest of the exact accounts and reason. A passkey
+ * confirmation for one list or reason never covers another, and the target names no email.
+ */
+function bulkBlockTargetId(body: BulkBlockBody): string {
+  const identifiers = [...new Set(body.kilo_user_emails_or_ids)].sort();
+  const digest = createHash('sha256')
+    .update(JSON.stringify({ identifiers, blockReason: body.block_reason }))
+    .digest('hex');
+  return `bulk-block/${digest}`;
+}
+
+async function readBulkBlockBody(request: NextRequest): Promise<BulkBlockBodyRead> {
+  try {
+    return schema.safeParse(await readBoundedJson(request, MAX_BULK_BLOCK_BODY_BYTES));
+  } catch (error) {
+    if (!(error instanceof BoundedJsonTooLargeError)) throw error;
+    return 'too_large';
+  }
+}
+
 export const POST = auditedAdminRoute(
   { kind: 'handler', actions: ['user.bulk_block'] },
   async (request: NextRequest): Promise<NextResponse<BulkBlockResponse | { error: string }>> => {
-    const { user, authFailedResponse } = await getUserFromAuth({ adminOnly: true });
+    // One body read per request, shared by the proof binding and the handler, so the proof names
+    // exactly the accounts and reason this request blocks with.
+    let bodyRead: Promise<BulkBlockBodyRead> | null = null;
+    const readBody = () => (bodyRead ??= readBulkBlockBody(request));
+    const { user, authFailedResponse } = await getUserFromAuth({
+      adminOnly: true,
+      requestTarget: async () => {
+        const body = await readBody();
+        return {
+          kind: 'user',
+          id: body !== 'too_large' && body.success ? bulkBlockTargetId(body.data) : null,
+        };
+      },
+    });
     if (authFailedResponse) return authFailedResponse;
     setAdminAuditActor(user);
 
-    const body: unknown = await request.json().catch(() => undefined);
-    const parsed = schema.safeParse(body);
+    const parsed = await readBody();
+    if (parsed === 'too_large') {
+      return NextResponse.json(
+        { success: false, error: 'Request body too large', foundIds: [] },
+        { status: 413 }
+      );
+    }
     if (!parsed.success)
       return NextResponse.json(
         {

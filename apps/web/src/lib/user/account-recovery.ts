@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
 import { and, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import {
+  cloud_agent_webhook_triggers,
   kilocode_users,
   magic_link_tokens,
   passkey_credentials,
@@ -8,6 +9,7 @@ import {
   platform_bot_grants,
   user_auth_provider,
 } from '@kilocode/db/schema';
+import { enqueueWebhookTriggerErasure } from '@kilocode/db/external-side-effect-outbox';
 import { getDeliveredEmailAddress, normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import { isGmailEmailDomain } from '@kilocode/uts-contracts';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
@@ -33,6 +35,10 @@ import {
   runHeldWebAuthorityMutation,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import { evictBotInferenceTokens } from '@/lib/bot/inference-token-cache';
+import {
+  flushWebhookTriggerErasureForUser,
+  WEBHOOK_TRIGGER_ERASURE_CLEANUP_BUDGET_MS,
+} from '@/lib/user/webhook-trigger-erasure';
 
 export type MagicLinkRecoveryResult = {
   removedProviders: AuthProviderId[];
@@ -245,6 +251,32 @@ export async function resetAccountToMagicLink(
       stepUp: 'account_recovery',
       deviceSession: 'account_recovery',
     });
+    // Personal webhook and scheduled triggers authenticate through the worker
+    // rather than user sessions or pre-reset API tokens, so they would outlive
+    // the recovery and mint fresh tokens from the rotated pepper. Delete them
+    // here and queue their worker cleanup in the same transaction.
+    const deletedPersonalTriggers = await tx
+      .delete(cloud_agent_webhook_triggers)
+      .where(
+        and(
+          eq(cloud_agent_webhook_triggers.user_id, kiloUserId),
+          isNull(cloud_agent_webhook_triggers.organization_id)
+        )
+      )
+      .returning({ triggerId: cloud_agent_webhook_triggers.trigger_id });
+    let webhookTriggerErasureOutboxId: string | undefined;
+    if (deletedPersonalTriggers.length > 0) {
+      webhookTriggerErasureOutboxId = randomUUID();
+      await enqueueWebhookTriggerErasure(
+        tx,
+        {
+          userId: kiloUserId,
+          personalTriggerIds: deletedPersonalTriggers.map(trigger => trigger.triggerId),
+          organizationTriggers: [],
+        },
+        webhookTriggerErasureOutboxId
+      );
+    }
     // oxlint-disable-next-line drizzle/credential-delete-owner -- credential-reset
     const removedPasskeyCount = await deleteUserPasskeys(tx, kiloUserId, {
       kind: 'covered',
@@ -257,6 +289,7 @@ export async function resetAccountToMagicLink(
       removedPasskeyCount,
       revokedSessionIds,
       reset,
+      webhookTriggerErasureOutboxId,
     };
   };
   // The hold plans once to prepare UTS and again inside the commit. Only the first plan may
@@ -318,6 +351,19 @@ export async function resetAccountToMagicLink(
     : await withWebAuthorityWriter(tx => apply(tx, false));
 
   if (!outcome) return null;
+
+  if (outcome.webhookTriggerErasureOutboxId) {
+    try {
+      await flushWebhookTriggerErasureForUser(kiloUserId, {
+        outboxId: outcome.webhookTriggerErasureOutboxId,
+        deadlineMs: Date.now() + WEBHOOK_TRIGGER_ERASURE_CLEANUP_BUDGET_MS,
+      });
+    } catch (error) {
+      console.warn('Webhook trigger erasure deferred', {
+        errorName: error instanceof Error ? error.name : 'Unknown',
+      });
+    }
+  }
 
   evictBotInferenceTokens({ subject: kiloUserId });
 

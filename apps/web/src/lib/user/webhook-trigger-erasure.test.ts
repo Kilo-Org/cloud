@@ -109,7 +109,35 @@ describe('dispatchQueuedWebhookTriggerErasures', () => {
       { profileId: null },
       { budgetMs: expect.any(Number) }
     );
-    expect(deleteMarker).toHaveBeenCalledWith(expect.anything(), 'synthetic-user-1');
+    expect(deleteMarker).toHaveBeenCalledWith(
+      expect.anything(),
+      'synthetic-user-1',
+      '00000000-0000-4000-8000-000000000001'
+    );
+  });
+
+  test('drains each marker for the same user by its own outbox id', async () => {
+    const first = makeRow(1);
+    const second = makeRow(2);
+    claim.mockResolvedValueOnce([first, second]);
+
+    await expect(dispatchQueuedWebhookTriggerErasures({ limit: 10 })).resolves.toMatchObject({
+      claimed: 2,
+      delivered: 2,
+    });
+
+    expect(deleteMarker).toHaveBeenNthCalledWith(
+      1,
+      expect.anything(),
+      'synthetic-user-1',
+      first.invitation_id
+    );
+    expect(deleteMarker).toHaveBeenNthCalledWith(
+      2,
+      expect.anything(),
+      'synthetic-user-1',
+      second.invitation_id
+    );
   });
 
   test('marks the claim for retry when worker cleanup fails before the deadline', async () => {
@@ -190,6 +218,16 @@ describe('flushWebhookTriggerErasureForUser', () => {
     });
     expect(updateWorker).toHaveBeenCalledTimes(1);
     expect(deleteMarker).toHaveBeenCalledWith(expect.anything(), 'synthetic-user-1');
+  });
+
+  test('flushes a specific recovery marker by its outbox id', async () => {
+    const outboxId = '00000000-0000-4000-8000-000000000042';
+    getMarker.mockResolvedValueOnce(makeRow(1));
+
+    await flushWebhookTriggerErasureForUser('synthetic-user-1', { outboxId });
+
+    expect(getMarker).toHaveBeenCalledWith(expect.anything(), 'synthetic-user-1', outboxId);
+    expect(deleteMarker).toHaveBeenCalledWith(expect.anything(), 'synthetic-user-1', outboxId);
   });
 
   test('leaves the marker pending when the worker cleanup fails', async () => {

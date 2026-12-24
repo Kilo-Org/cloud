@@ -15,6 +15,8 @@ import { CONTROL_PLANE_UPSTREAM_BUDGET_MS } from '@/lib/bounded-service-fetch';
 export type WebhookTriggerErasureOptions = {
   deadlineMs?: number;
   signal?: AbortSignal;
+  /** Identifies a specific queued cleanup marker; defaults to the user erasure id. */
+  outboxId?: string;
 };
 
 export type WebhookTriggerErasureSummary = {
@@ -124,12 +126,18 @@ export async function flushWebhookTriggerErasureForUser(
   userId: string,
   options: WebhookTriggerErasureOptions = {}
 ): Promise<void> {
-  const marker = await getWebhookTriggerErasure(db, userId);
+  const marker = options.outboxId
+    ? await getWebhookTriggerErasure(db, userId, options.outboxId)
+    : await getWebhookTriggerErasure(db, userId);
   if (!marker) return;
   if (!isWebhookTriggerErasurePayload(marker.payload)) return;
 
   await purgeWebhookTriggersForErasure(marker.payload, options);
-  await deleteWebhookTriggerErasure(db, userId);
+  if (options.outboxId) {
+    await deleteWebhookTriggerErasure(db, userId, options.outboxId);
+  } else {
+    await deleteWebhookTriggerErasure(db, userId);
+  }
 }
 
 /**
@@ -183,7 +191,7 @@ export async function dispatchQueuedWebhookTriggerErasures(
 
       try {
         await purgeWebhookTriggersForErasure(row.payload, { deadlineMs: deadlineAt });
-        await deleteWebhookTriggerErasure(db, row.payload.userId);
+        await deleteWebhookTriggerErasure(db, row.payload.userId, row.invitation_id);
         summary.delivered += 1;
       } catch (error) {
         if (Date.now() >= deadlineAt) {

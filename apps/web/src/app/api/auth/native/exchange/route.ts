@@ -1,4 +1,5 @@
 import { legacyCredentialIssuanceRefusal } from '@/lib/auth/legacy-credential-issuance';
+import { AUTH_REFUSAL_CODES } from '@/lib/auth/refusal-codes';
 import { NextResponse } from 'next/server';
 import { captureMessage } from '@sentry/nextjs';
 import {
@@ -93,7 +94,7 @@ async function exchangeForDeviceSession(
   // count this rule at this point. Only a rule that answered `allowed`
   // proceeds: a rule that is not configured refuses here.
   if (await isNativeTokenAddressRateLimited(request)) {
-    return NextResponse.json({ error: 'RATE_LIMITED' }, { status: 429 });
+    return NextResponse.json({ error: AUTH_REFUSAL_CODES.rateLimited }, { status: 429 });
   }
 
   let exchangeBody: unknown;

@@ -11,6 +11,7 @@ import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { accountHasVerifiedPrimaryAddress } from '@/lib/user';
 import { checkEmailSignInEligibility } from '@/lib/auth/email-signin-eligibility';
+import { AUTH_REFUSAL_CODES } from '@/lib/auth/refusal-codes';
 import {
   claimEmailCodeSend,
   getPendingLinkBySecret,
@@ -51,7 +52,10 @@ export const POST = withRestTiming(
     if (!eligibility.ok) {
       if (eligibility.errorCode === 'SIGNUP-RATE-LIMITED') {
         return NextResponse.json(
-          { error: 'RATE_LIMITED', message: 'Too many codes requested. Try again later.' },
+          {
+            error: AUTH_REFUSAL_CODES.rateLimited,
+            message: 'Too many codes requested. Try again later.',
+          },
           { status: 429 }
         );
       }

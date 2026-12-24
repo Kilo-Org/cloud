@@ -6,6 +6,7 @@
  * client component and must read the same codes the server refuses with. A code
  * never changes meaning; copy is carried separately.
  */
+import { AUTH_REFUSAL_CODES } from '@/lib/auth/refusal-codes';
 import {
   SIGN_IN_METHOD_CHANGE_REFUSAL_CODES,
   SIGN_IN_METHOD_CHANGE_REFUSAL_MESSAGES,
@@ -17,9 +18,9 @@ export const DEVICE_AUTH_REFUSAL_CODES = {
   /** The request carried a pending-link secret that matches no live link. */
   pendingLinkExpired: 'PENDING_LINK_EXPIRED',
   /** Too many live pending requests from one address. */
-  rateLimited: 'RATE_LIMITED',
+  rateLimited: AUTH_REFUSAL_CODES.rateLimited,
   /** The firewall rate limiter could not answer, so the request was not attempted. */
-  rateLimitUnavailable: 'RATE_LIMIT_UNAVAILABLE',
+  rateLimitUnavailable: AUTH_REFUSAL_CODES.rateLimitUnavailable,
   /** The body had content, but it is not the JSON pairing request it claims. */
   invalidRequestBody: 'INVALID_REQUEST_BODY',
   /** The body carried a `pendingLinkToken` that fails its schema. */
@@ -46,7 +47,7 @@ export const DEVICE_AUTH_REFUSAL_CODES = {
   /** The approving browser session has no session id to bind the code to. */
   pendingLinkReauthRequired: SIGN_IN_METHOD_CHANGE_REFUSAL_CODES.sessionReauthRequired,
   /** The requesting client still relies on retired legacy credential issuance. */
-  legacyCredentialIssuanceRetired: 'LEGACY_CREDENTIAL_ISSUANCE_RETIRED',
+  legacyCredentialIssuanceRetired: AUTH_REFUSAL_CODES.legacyCredentialIssuanceRetired,
 } as const;
 
 export type DeviceAuthRefusalCode =

@@ -20,6 +20,7 @@ import {
 import { callerAddressFromHeaders } from '@/lib/auth/caller-address';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { admitPasskeyManagementCaller } from '@/lib/auth/passkey-management';
+import { AUTH_REFUSAL_CODES } from '@/lib/auth/refusal-codes';
 
 const EMAIL_CODE_PATH = '/api/auth/passkey/management/email-code';
 
@@ -55,7 +56,7 @@ export const POST = withRestTiming(EMAIL_CODE_PATH, async (request: Request) => 
   }
 
   if (await isSendBudgetRefused(user.google_user_email, request)) {
-    return NextResponse.json({ error: 'RATE_LIMITED' }, { status: 429 });
+    return NextResponse.json({ error: AUTH_REFUSAL_CODES.rateLimited }, { status: 429 });
   }
 
   const admission = await verifyNativeAdmissionOrRefuse(parsed.data, {

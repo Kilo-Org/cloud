@@ -80,6 +80,9 @@ vi.mock('@modelcontextprotocol/sdk/client/streamableHttp.js', () => {
 import {
   REMOTE_MCP_MOUNT_REFRESH_CONCURRENCY,
   REMOTE_MCP_MOUNT_REFRESH_TTL_MS,
+  callRemoteMcpTool,
+  clearRemoteMcpSessionPool,
+  connectAndPersistRemoteMcpServer,
   isRemoteMcpServerFresh,
   refreshRemoteMcpServersOnMount,
 } from './remote-mcp-client';
@@ -149,6 +152,92 @@ const succeedingOutcome = () => {
   mocks.listTools.mockResolvedValue({ tools: [] });
   mocks.close.mockResolvedValue();
 };
+
+/** Moves a stored server to another URL, the way a settings edit does while a connect is in flight. */
+const moveServer = async (storage: RemoteMcpStorageArea, serverId: string): Promise<void> => {
+  await updateRemoteMcpStore(storage, store => {
+    const current = store.servers.find(server => server.id === serverId);
+    if (current === undefined) {
+      return { result: undefined, store };
+    }
+    return {
+      result: undefined,
+      store: upsertRemoteMcpServer(store, {
+        ...current,
+        auth: { type: 'oauth' },
+        url: 'https://moved.example.com/mcp',
+      }),
+    };
+  });
+};
+
+describe('remote MCP connects against a server reconfigured mid-connect', () => {
+  const oauthServer = baseServer({
+    auth: { type: 'oauth' },
+    id: 'oauth',
+    url: 'https://oauth.example.com/mcp',
+  });
+
+  it('keeps an interactive connect from writing credentials or results to the new URL', async () => {
+    const storage = createStorage([oauthServer]);
+    mocks.connect.mockImplementation(async transport => {
+      await moveServer(storage, oauthServer.id);
+      await transport.opts.authProvider?.saveTokens?.({
+        access_token: 'stale-token',
+        token_type: 'Bearer',
+      });
+    });
+    mocks.listTools.mockResolvedValue({
+      tools: [{ inputSchema: { type: 'object' }, name: 'old_server_tool' }],
+    });
+    mocks.close.mockResolvedValue();
+
+    const servers = await connectAndPersistRemoteMcpServer({
+      fetch: noopFetch,
+      server: oauthServer,
+      storageArea: storage,
+    });
+
+    const loaded = await loadRemoteMcpStore(storage);
+    const [saved] = loaded.servers;
+    expect(saved?.url).toBe('https://moved.example.com/mcp');
+    expect(saved?.auth).toStrictEqual({ type: 'oauth' });
+    expect(saved?.cachedTools).toStrictEqual([]);
+    expect(saved?.status).not.toBe('connected');
+    expect(servers?.map(server => server.url)).toStrictEqual(['https://moved.example.com/mcp']);
+  });
+
+  it('keeps a tool call from writing credentials to the new URL', async () => {
+    clearRemoteMcpSessionPool();
+    const storage = createStorage([oauthServer]);
+    mocks.connect.mockImplementation(async transport => {
+      await moveServer(storage, oauthServer.id);
+      await transport.opts.authProvider?.saveTokens?.({
+        access_token: 'stale-token',
+        token_type: 'Bearer',
+      });
+      throw new Error('connection refused');
+    });
+    mocks.close.mockResolvedValue();
+
+    await callRemoteMcpTool({
+      arguments: {},
+      fetch: noopFetch,
+      route: {
+        gatewayToolName: 'mcp_test-server_read',
+        remoteToolName: 'read',
+        serverId: oauthServer.id,
+        serverName: oauthServer.displayName,
+      },
+      server: oauthServer,
+      storageArea: storage,
+    });
+
+    const loaded = await loadRemoteMcpStore(storage);
+    expect(loaded.servers[0]?.url).toBe('https://moved.example.com/mcp');
+    expect(loaded.servers[0]?.auth).toStrictEqual({ type: 'oauth' });
+  });
+});
 
 describe('remote MCP mount refresh freshness', () => {
   it('treats only recently connected enabled servers as fresh', () => {

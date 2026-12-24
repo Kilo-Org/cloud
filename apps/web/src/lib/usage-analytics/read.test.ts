@@ -165,7 +165,7 @@ async function runOverviewQuery(
 }
 
 describe('withUsageReadScope', () => {
-  test('shares numeric, daily, and accessible-organization lookups across concurrent queries', async () => {
+  test('shares numeric and accessible-organization lookups across concurrent queries', async () => {
     const user = await insertTestUser();
     await createTestOrganization('Shared accessible org', user.id, 0);
     const filters = UsageAnalyticsFiltersSchema.parse({
@@ -188,12 +188,13 @@ describe('withUsageReadScope', () => {
     );
 
     expect(results).toEqual(Array.from({ length: 6 }, () => expected));
-    expect(jest.mocked(loadDailyDays)).toHaveBeenCalledTimes(1);
+    // Daily metadata is read in each transaction's own snapshot, not shared across them.
+    expect(jest.mocked(loadDailyDays)).toHaveBeenCalledTimes(6);
     expect(jest.mocked(resolveNumericIds)).toHaveBeenCalledTimes(1);
     expect(mockResolveEffectiveOrganizationSsoPolicies).toHaveBeenCalledTimes(1);
   });
 
-  test('shares numeric, daily, and bot account lookups across concurrent organization queries', async () => {
+  test('shares numeric and bot account lookups across concurrent organization queries', async () => {
     const user = await insertTestUser();
     const organization = await createTestOrganization('Shared bot org', user.id, 0);
     const filters = UsageAnalyticsFiltersSchema.parse({
@@ -216,7 +217,8 @@ describe('withUsageReadScope', () => {
     );
 
     expect(results).toEqual(Array.from({ length: 6 }, () => expected));
-    expect(jest.mocked(loadDailyDays)).toHaveBeenCalledTimes(1);
+    // Daily metadata is read in each transaction's own snapshot, not shared across them.
+    expect(jest.mocked(loadDailyDays)).toHaveBeenCalledTimes(6);
     expect(jest.mocked(resolveNumericIds)).toHaveBeenCalledTimes(1);
     expect(jest.mocked(resolveBotNumericIds)).toHaveBeenCalledTimes(1);
   });

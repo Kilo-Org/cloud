@@ -188,8 +188,14 @@ describe('UsagePage overview prefetch', () => {
 
   it('runs all six overview queries in one shared read scope and clears it after prefetch', async () => {
     const scopes: ReturnType<typeof currentUsageReadScope>[] = [];
+    let cachedLookups = 0;
     const recordScope = () => {
-      scopes.push(currentUsageReadScope());
+      const scope = currentUsageReadScope();
+      scopes.push(scope);
+      if (scope) {
+        void scope.get(`lookup:${cachedLookups++}`, () => 'value');
+        expect(scope.size).toBeGreaterThan(0);
+      }
     };
     mockGetSummary.mockImplementation(async () => {
       recordScope();

@@ -23,7 +23,6 @@ import { timedUsageQuery } from '@/lib/usage-query';
 import { getUsageCoverage, type UsageCoverage } from '@/lib/usage-analytics/coverage';
 import {
   dimensionConditions,
-  hasWholeUtcDay,
   liveScopeOf,
   liveUsageCoverage,
   loadDailyDays,
@@ -43,7 +42,7 @@ import {
   type UsageRows,
   type UsageSource,
 } from '@/lib/usage-analytics/query';
-import { currentUsageReadScope, type UsageReadScope } from '@/lib/usage-analytics/read-scope';
+import { currentUsageReadScope } from '@/lib/usage-analytics/read-scope';
 import { isSalesDemoSettings } from '@/lib/organizations/sales-demo-settings';
 import type { UsageAnalyticsFilters } from '@/routers/usage-analytics-schemas';
 
@@ -316,20 +315,6 @@ function accessibleOrganizationsKey(ctx: TRPCContext): string {
   return `accessible:${JSON.stringify([ctx.user.id, ssoProof(ctx)])}`;
 }
 
-function dailyDaysKey(window: HourWindow): string {
-  return `daily:${window.start}:${window.end}`;
-}
-
-function dailyDaysForWindow(
-  scope: UsageReadScope | undefined,
-  db: Pick<typeof readDb, 'execute'>,
-  window: HourWindow
-): Promise<Set<string>> {
-  if (!hasWholeUtcDay(window)) return Promise.resolve(new Set());
-  const load = () => loadDailyDays(db, window);
-  return scope ? scope.get(dailyDaysKey(window), load) : load();
-}
-
 /**
  * Authorizes the request, then returns what it reads, over a window widened to
  * the granularity's buckets and clamped to the readable coverage. Null means
@@ -400,23 +385,14 @@ export async function authorizeAndPlan(
     }
   }
   const window = resolveHourWindow(filters, coverage);
-  const plan: UsagePlan | null = window
-    ? {
-        mode: 'rollup',
-        window,
-        builtEnd,
-        ...(accessibleOrganizationIds !== undefined && { accessibleOrganizationIds }),
-      }
-    : null;
-  if (scope && plan) {
-    const built = splitAtBuiltEnd(plan.window, plan.builtEnd).built;
-    // Resolve shared daily metadata before any sibling read opens its snapshot,
-    // so every sibling's repeatable-read transaction sees the same built days.
-    if (built !== null) {
-      await dailyDaysForWindow(scope, readDb, built);
+  return (
+    window && {
+      mode: 'rollup',
+      window,
+      builtEnd,
+      ...(accessibleOrganizationIds !== undefined && { accessibleOrganizationIds }),
     }
-  }
-  return plan;
+  );
 }
 
 /**
@@ -430,13 +406,14 @@ export async function authorizeAndPlan(
 async function rollupSegments(
   tx: typeof readDb,
   groupsByHour: boolean,
-  window: HourWindow,
-  scope: UsageReadScope | undefined
+  window: HourWindow
 ): Promise<RollupSegment[]> {
   if (groupsByHour) {
     return [{ table: 'usage_hourly', start: window.start, end: window.end }];
   }
-  return planRollupSegments(window, await dailyDaysForWindow(scope, tx, window));
+  // Daily metadata is read in this transaction's snapshot alongside the rows,
+  // so a day rebuilt since an earlier sibling's snapshot is not read stale.
+  return planRollupSegments(window, await loadDailyDays(tx, window));
 }
 
 /** The rows a plan reads. */
@@ -445,8 +422,7 @@ async function planRows(
   filters: UsageAnalyticsFilters,
   groupsByHour: boolean,
   plan: UsagePlan,
-  ctxUserId: string,
-  scope: UsageReadScope | undefined
+  ctxUserId: string
 ): Promise<UsageRows> {
   if (plan.mode === 'live') {
     return {
@@ -456,7 +432,7 @@ async function planRows(
   }
   const { built, unbuilt } = splitAtBuiltEnd(plan.window, plan.builtEnd);
   return {
-    rollup: built ? await rollupSegments(tx, groupsByHour, built, scope) : [],
+    rollup: built ? await rollupSegments(tx, groupsByHour, built) : [],
     live: unbuilt && { kind: 'unbuilt', window: unbuilt, scope: liveScopeOf(filters, ctxUserId) },
   };
 }
@@ -531,7 +507,7 @@ export async function queryUsage(
       );
       if (!scope) return [];
       const conditions = (mode: UsageReadMode) => [...scope, ...dimensionConditions(filters, mode)];
-      const rows = await planRows(tx, filters, groupsByHour, plan, ctx.user.id, usageReadScope);
+      const rows = await planRows(tx, filters, groupsByHour, plan, ctx.user.id);
       if (rows.live?.kind !== 'unbuilt') {
         const result = await tx.execute<Record<string, unknown>>(
           statement(source(rows, conditions), bots ?? [])

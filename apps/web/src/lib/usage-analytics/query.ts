@@ -233,13 +233,6 @@ export function planRollupSegments(
   return segments;
 }
 
-/** Whether `window` contains at least one whole UTC day that `usage_daily` can hold. */
-export function hasWholeUtcDay(window: HourWindow): boolean {
-  const firstDayMs = ceilUtcDayMs(Date.parse(window.start));
-  const endDayMs = floorUtcDayMs(Date.parse(window.end));
-  return firstDayMs < endDayMs;
-}
-
 /**
  * The whole UTC days in `window` that `usage_daily` holds as they are now
  * built, as `YYYY-MM-DD`: recorded in `usage_daily_days`, with all 24 hours

@@ -7,6 +7,7 @@ import {
   buildActiveSessionsTrayInput,
   type CachedActiveSessionsData,
 } from '@/lib/active-sessions-live';
+import { useAppUnlock } from '@/lib/app-unlock-context';
 import { useAuth } from '@/lib/auth/auth-context';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { useOrganization } from '@/lib/organization-context';
@@ -19,6 +20,7 @@ import {
 import { useTRPC } from '@/lib/trpc';
 
 import { resolveAnsweredRaises } from './attention-rows';
+import { writePrivacySnapshotAndEnd } from './cleanup';
 import { createGlanceablePublisher } from './create-publisher';
 import { getGlanceableFixtureReleases, subscribeGlanceableFixtureReleases } from './fixture-hold';
 import { setGlanceableFixtureScope } from './fixture-harness';
@@ -45,6 +47,7 @@ export function GlanceablePublisherMount(): null {
   const queryClient = useQueryClient();
   const { organizationId, isLoaded } = useOrganization();
   const { hasSession, isLoading: authLoading, restoreFailed } = useAuth();
+  const { status: unlockStatus } = useAppUnlock();
   const { userId } = useCurrentUserId();
 
   const input = useMemo(() => buildActiveSessionsTrayInput(organizationId), [organizationId]);
@@ -99,7 +102,16 @@ export function GlanceablePublisherMount(): null {
   }, []);
 
   useEffect(() => {
-    if (!isLoaded || !signedIn || userId === undefined || !restored) {
+    // Nothing may publish while the preference loads or the biometric lock is
+    // engaged: the lock surface covers the signed-in tree, and its content must
+    // not reach glanceable surfaces or followed session cards.
+    if (
+      !isLoaded ||
+      !signedIn ||
+      userId === undefined ||
+      !restored ||
+      unlockStatus !== 'unlocked'
+    ) {
       return undefined;
     }
 
@@ -169,6 +181,7 @@ export function GlanceablePublisherMount(): null {
     organizationId,
     restored,
     fixtureReleases,
+    unlockStatus,
   ]);
 
   useEffect(() => {
@@ -196,7 +209,19 @@ export function GlanceablePublisherMount(): null {
     if (!restored || !isLoaded || authLoading || restoreFailed) {
       return undefined;
     }
+    // Until the preference read settles the switch the last launch stored keeps
+    // deciding: neither configure nor clear before the status is known.
+    if (unlockStatus === 'preference-loading') {
+      return undefined;
+    }
     if (!signedIn || userId === undefined) {
+      void clearHomeWidgetRefresh();
+      return undefined;
+    }
+    if (unlockStatus === 'locked') {
+      // Blank signed-in glanceable surfaces and stop background wakes while
+      // locked. Signed-out terminal blanks above are left untouched.
+      writePrivacySnapshotAndEnd();
       void clearHomeWidgetRefresh();
       return undefined;
     }
@@ -231,6 +256,7 @@ export function GlanceablePublisherMount(): null {
     userId,
     organizationId,
     fixtureReleases,
+    unlockStatus,
   ]);
 
   return null;

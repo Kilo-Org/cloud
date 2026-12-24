@@ -23,6 +23,26 @@ const publisherMock = vi.hoisted(() => ({
   dispose: vi.fn(),
   redraw: vi.fn(),
 }));
+const createPublisherMock = vi.hoisted(() => vi.fn());
+
+const unlock = vi.hoisted(() => ({
+  status: 'unlocked' as 'locked' | 'preference-loading' | 'unlocked',
+}));
+
+const authState = vi.hoisted(() => ({ hasSession: true }));
+
+const cleanupMock = vi.hoisted(() => ({ writePrivacySnapshotAndEnd: vi.fn() }));
+
+const homeWidgetRefreshMock = vi.hoisted(() => ({
+  clearHomeWidgetRefresh: vi.fn().mockResolvedValue(undefined),
+  syncHomeWidgetRefresh: vi.fn().mockResolvedValue(undefined),
+}));
+
+// The mount only configures refresh grants when a live, non-terminal snapshot
+// exists; this suite is about the unlock gate, so provide one to observe sync.
+const homeWidgetDataMock = vi.hoisted(() => ({
+  data: { snapshot: { status: 'happy' }, details: {} } as unknown,
+}));
 
 // The ack store is the input under test. The component reads the phase through
 // the hook, and its mount effect reads the snapshot at derive time, so one
@@ -40,7 +60,13 @@ const sessionsKey = vi.hoisted(() => [['activeSessions', 'list'], { input: {}, t
 // while the store was loading.
 const followCardsMock = vi.hoisted(() => vi.fn());
 
-vi.mock('./create-publisher', () => ({ createGlanceablePublisher: () => publisherMock }));
+vi.mock('./create-publisher', () => ({
+  createGlanceablePublisher: (options: unknown) => {
+    createPublisherMock(options);
+    return publisherMock;
+  },
+}));
+vi.mock('./cleanup', () => cleanupMock);
 vi.mock('./session-follow', () => ({ syncFollowedSessionCards: followCardsMock }));
 vi.mock('./fixture-harness', () => ({ setGlanceableFixtureScope: vi.fn() }));
 // The restore pass reaches SecureStore and the native widget; this suite is
@@ -55,9 +81,13 @@ vi.mock('./widget-store', () => ({
 vi.mock('./home-widget-native-response', () => ({
   restoreNativeHomeWidgetData: vi.fn().mockResolvedValue(undefined),
 }));
-vi.mock('./home-widget-refresh', () => ({
-  clearHomeWidgetRefresh: vi.fn().mockResolvedValue(undefined),
-  syncHomeWidgetRefresh: vi.fn().mockResolvedValue(undefined),
+vi.mock('./home-widget-refresh', () => homeWidgetRefreshMock);
+vi.mock('./home-widget-data', () => ({
+  getLastHomeWidgetData: () => homeWidgetDataMock.data,
+  subscribeHomeWidgetData: () => () => undefined,
+}));
+vi.mock('@/lib/app-unlock-context', () => ({
+  useAppUnlock: () => ({ status: unlock.status, enabled: true }),
 }));
 vi.mock('@/i18n', () => ({ i18n: { on: vi.fn(), off: vi.fn() } }));
 vi.mock('@/lib/hooks/use-current-user-id', () => ({
@@ -67,7 +97,12 @@ vi.mock('@/lib/organization-context', () => ({
   useOrganization: () => ({ organizationId: null, isLoaded: true }),
 }));
 vi.mock('@/lib/auth/auth-context', () => ({
-  useAuth: () => ({ hasSession: true, token: 'account', isLoading: false, restoreFailed: false }),
+  useAuth: () => ({
+    hasSession: authState.hasSession,
+    token: 'account',
+    isLoading: false,
+    restoreFailed: false,
+  }),
 }));
 vi.mock('@/lib/trpc', () => {
   const trpc = {
@@ -119,11 +154,17 @@ describe('GlanceablePublisherMount ack hydration hold', () => {
   beforeEach(() => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     attentionPhase.current = 'ready';
+    unlock.status = 'unlocked';
+    authState.hasSession = true;
     followCardsMock.mockReset();
+    createPublisherMock.mockReset();
     publisherMock.handleSessions.mockReset();
     publisherMock.handleFetchStarted.mockReset();
     publisherMock.handleFetchError.mockReset();
     publisherMock.dispose.mockReset();
+    cleanupMock.writePrivacySnapshotAndEnd.mockReset();
+    homeWidgetRefreshMock.clearHomeWidgetRefresh.mockReset();
+    homeWidgetRefreshMock.syncHomeWidgetRefresh.mockReset();
   });
 
   afterEach(() => {
@@ -158,5 +199,143 @@ describe('GlanceablePublisherMount ack hydration hold', () => {
     expect(publisherMock.handleSessions).toHaveBeenCalledTimes(1);
     const [[rows]] = publisherMock.handleSessions.mock.calls as [[{ id: string }[]]];
     expect(rows.map(row => row.id)).toEqual(['ses_wait']);
+  });
+});
+
+/** Let restore and the mounted effects settle without waiting on a condition. */
+async function flush(): Promise<void> {
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
+describe('GlanceablePublisherMount biometric unlock gate', () => {
+  beforeEach(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    attentionPhase.current = 'ready';
+    unlock.status = 'unlocked';
+    authState.hasSession = true;
+    followCardsMock.mockReset();
+    createPublisherMock.mockReset();
+    publisherMock.handleSessions.mockReset();
+    publisherMock.handleFetchStarted.mockReset();
+    publisherMock.handleFetchError.mockReset();
+    publisherMock.dispose.mockReset();
+    cleanupMock.writePrivacySnapshotAndEnd.mockReset();
+    homeWidgetRefreshMock.clearHomeWidgetRefresh.mockReset();
+    homeWidgetRefreshMock.syncHomeWidgetRefresh.mockReset();
+  });
+
+  afterEach(() => {
+    for (const result of mounts) {
+      result.unmount();
+    }
+    mounts.length = 0;
+  });
+
+  it('withholds publishing, privacy blanks, and widget refresh while the preference loads', async () => {
+    unlock.status = 'preference-loading';
+    const result = await renderWithProviders(createElement(GlanceablePublisherMount), {
+      queryClient: makeTestQueryClient(),
+    });
+    mounts.push(result);
+    result.queryClient.setQueryData(sessionsKey, { sessions: [RAISE] });
+    await flush();
+
+    expect(createPublisherMock).not.toHaveBeenCalled();
+    expect(followCardsMock).not.toHaveBeenCalled();
+    expect(publisherMock.handleSessions).not.toHaveBeenCalled();
+    expect(cleanupMock.writePrivacySnapshotAndEnd).not.toHaveBeenCalled();
+    expect(homeWidgetRefreshMock.syncHomeWidgetRefresh).not.toHaveBeenCalled();
+    expect(homeWidgetRefreshMock.clearHomeWidgetRefresh).not.toHaveBeenCalled();
+  });
+
+  it('blanks and clears while locked, then derives and resumes sync on unlock', async () => {
+    unlock.status = 'locked';
+    const result = await renderWithProviders(createElement(GlanceablePublisherMount), {
+      queryClient: makeTestQueryClient(),
+    });
+    mounts.push(result);
+    result.queryClient.setQueryData(sessionsKey, { sessions: [RAISE] });
+    await flush();
+
+    expect(cleanupMock.writePrivacySnapshotAndEnd).toHaveBeenCalledTimes(1);
+    expect(homeWidgetRefreshMock.clearHomeWidgetRefresh).toHaveBeenCalledTimes(1);
+    expect(createPublisherMock).not.toHaveBeenCalled();
+    expect(followCardsMock).not.toHaveBeenCalled();
+    expect(publisherMock.handleSessions).not.toHaveBeenCalled();
+    expect(homeWidgetRefreshMock.syncHomeWidgetRefresh).not.toHaveBeenCalled();
+
+    unlock.status = 'unlocked';
+    rerender(result);
+    await flush();
+
+    expect(createPublisherMock).toHaveBeenCalledTimes(1);
+    expect(followCardsMock).toHaveBeenCalled();
+    expect(publisherMock.handleSessions).toHaveBeenCalledTimes(1);
+    const [[rows]] = publisherMock.handleSessions.mock.calls as [[{ id: string }[]]];
+    expect(rows.map(row => row.id)).toEqual(['ses_wait']);
+    expect(homeWidgetRefreshMock.syncHomeWidgetRefresh).toHaveBeenCalled();
+  });
+
+  it('disposes the live publisher on lock and ignores updates until unlocked again', async () => {
+    const result = await renderWithProviders(createElement(GlanceablePublisherMount), {
+      queryClient: makeTestQueryClient(),
+    });
+    mounts.push(result);
+    result.queryClient.setQueryData(sessionsKey, { sessions: [RAISE] });
+    await flush();
+
+    expect(createPublisherMock).toHaveBeenCalledTimes(1);
+    const publishedBeforeLock = publisherMock.handleSessions.mock.calls.length;
+    const followedBeforeLock = followCardsMock.mock.calls.length;
+    const syncBeforeLock = homeWidgetRefreshMock.syncHomeWidgetRefresh.mock.calls.length;
+
+    unlock.status = 'locked';
+    rerender(result);
+    await flush();
+
+    expect(publisherMock.dispose).toHaveBeenCalledTimes(1);
+    expect(cleanupMock.writePrivacySnapshotAndEnd).toHaveBeenCalledTimes(1);
+    expect(homeWidgetRefreshMock.clearHomeWidgetRefresh).toHaveBeenCalledTimes(1);
+
+    const updated = { ...RAISE, id: 'ses_after_lock', title: 'Private title' };
+    result.queryClient.setQueryData(sessionsKey, { sessions: [updated] });
+    await flush();
+
+    expect(publisherMock.handleSessions).toHaveBeenCalledTimes(publishedBeforeLock);
+    expect(followCardsMock).toHaveBeenCalledTimes(followedBeforeLock);
+    expect(homeWidgetRefreshMock.syncHomeWidgetRefresh).toHaveBeenCalledTimes(syncBeforeLock);
+
+    unlock.status = 'unlocked';
+    rerender(result);
+    await flush();
+
+    expect(createPublisherMock).toHaveBeenCalledTimes(2);
+    expect(publisherMock.handleSessions).toHaveBeenCalledTimes(publishedBeforeLock + 1);
+    expect(homeWidgetRefreshMock.syncHomeWidgetRefresh.mock.calls.length).toBeGreaterThan(
+      syncBeforeLock
+    );
+  });
+
+  it('clears widget refresh while signed out and locked without writing a privacy blank', async () => {
+    authState.hasSession = false;
+    unlock.status = 'locked';
+    const result = await renderWithProviders(createElement(GlanceablePublisherMount), {
+      queryClient: makeTestQueryClient(),
+    });
+    mounts.push(result);
+    result.queryClient.setQueryData(sessionsKey, { sessions: [RAISE] });
+    await flush();
+
+    expect(homeWidgetRefreshMock.clearHomeWidgetRefresh).toHaveBeenCalledTimes(1);
+    expect(cleanupMock.writePrivacySnapshotAndEnd).not.toHaveBeenCalled();
+    expect(createPublisherMock).not.toHaveBeenCalled();
+    expect(publisherMock.handleSessions).not.toHaveBeenCalled();
+    expect(homeWidgetRefreshMock.syncHomeWidgetRefresh).not.toHaveBeenCalled();
   });
 });

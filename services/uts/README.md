@@ -242,11 +242,17 @@ STS token for `uts:keys.revoke-kid` from the `web` workload in production alone,
 operator's own UTS access token for the same scope in `X-Uts-Staff-Authorization`. The scope is
 behind a passkey step-up, held only from a live browser session, never by a grant, PAT or
 third-party client (`UTS_SCOPE_REGISTRY`), and minted only for an account on
-`UTS_STAFF_ACCOUNT_IDS` (an empty list mints it for no one). The route checks the account against
-that list and re-reads its browser session: it must be active and signed in with a passkey within
-10 minutes. The route parses `{kid}`
-(`UtsSignerKidSchema`: a `uts-token-` or `uts-oidc-` key) and resolves the signer from it, then calls `removeKid` first: a
-`misconfigured` signer answers 500 and an unknown `kid` 404, both without a write. It then records
+`UTS_STAFF_ACCOUNT_IDS` (an empty list mints it for no one). The BFF mints the staff token only for
+that scope with a `revoke_kid` parameter naming the target key, after the scope-specific passkey
+step-up (`staff:uts:keys.revoke-kid`), and binds the token to the approval decision as
+`{ action: 'revoke_kid', kid }`. The route checks the account against that list and re-reads its
+browser session: it must be active and signed in with a passkey within 10 minutes. It parses `{kid}`
+(`UtsSignerKidSchema`: a `uts-token-` or `uts-oidc-` key), resolves the signer from it, and then
+requires the staff token's signed `decision_binding` to name that exact action and `kid`; a missing
+or unbound binding, another action, or another `kid` is refused with `403 decision_binding_mismatch`
+(log `uts.keys.revoke_kid.decision_binding_mismatch`) before any signer, store or feed write. It
+then calls `removeKid` first: a `misconfigured` signer answers 500 and an unknown `kid` 404, both
+without a write. It then records
 the `kid` revocation row and the `ai.kilo.uts.kid.revoked` audit row (the operator's account and
 staff session) in one transaction (`src/keys/revoke-store.ts`) on the operator binding
 (`IDENTITY_STORE_OPERATOR`, logins `uts_kid_revoker_a`/`_b` — the 0048 capability role holding
@@ -258,7 +264,11 @@ expiry is floored at 24 hours plus the head skew, the window a verifier may hold
 verifier with a stale key set cannot accept the compromised key again. A signer that cannot be
 called, a failed store write, or a publish no feed object confirmed answers 503, never 200.
 Because `removeKid` is idempotent, a retry answers the same removal, and an existing row only ever
-moves its expiry later. The route logs `uts.keys.revoke_kid` on each removal,
+moves its expiry later. Removing an `ES384` OIDC key (`uts-oidc-`) also evicts it from all 8
+key-set shards (`evictOidcKidFromShards` in `src/signer-keys.ts`), because relying parties read the
+key set and never the feed; eviction is attempted even after a failed record or publish, and any
+shard that does not confirm logs `uts.keys.revoke_kid.evict_failed` and makes the route answer 503
+`temporarily_unavailable` with `Retry-After`. The route logs `uts.keys.revoke_kid` on each removal,
 `uts.keys.revoke_kid.unpublished` when the immediate publish did not confirm, and
 `uts.keys.revoke_kid.record_failed`/`signer_failed` when a step failed. The feed Worker reads heads and lists through the `FeedReads`
 entrypoint (including one batched `lists(hashes)` call for a sharded refresh's changed shard
@@ -619,6 +629,23 @@ costs nothing but the next exchange, which replaces the grant the lost answer ca
 `sub` and `org` (absent: personal). The verifier's feed check (`revoked_sids`, `revoked_before`,
 `blocked_accounts`) replaces the legacy route's per-request database rechecks; UTS rechecks the
 account, device session, membership and SSO requirement at each widget refresh.
+
+Long-lived widget registrations are also checked directly instead of through the short-lived
+revocation feed: the feed Worker reads widget-grant state through the mint Worker's
+`WidgetGrantReads.status` entrypoint (`src/widget-grants.ts`, `src/widget-grant-status.ts`, bound
+as `UTS_WIDGET_GRANTS` and fronted by `FeedReader.widgetRevocations(sids, options?, auth?)`),
+which reads the same authoritative grant, device-session and account rows that refresh checks.
+The `ok` answer carries `revoked`, the fail-closed set of every requested SID that is not an
+active, unexpired widget grant on an active account, and, only when the caller asks with
+`options.held`, `held` for live grants masked by a prepared authority hold (so a caller can
+suppress delivery without retiring the row). `unavailable` covers an unbound identity store, more
+than 4 concurrent status reads in one isolate (the per-isolate bulkhead), an identity-store
+failure, and a held grant when the caller did not ask for `held` (an older caller that would
+otherwise act on it); at the mint entrypoint malformed `sids` answer `misconfigured`, and a refused
+caller admission answers `refused`. The feed Worker adds its own caller and scope admission
+(`notifications` only in production), refuses malformed `sids`, and answers retryable
+`unavailable` with `Retry-After` when `UTS_WIDGET_GRANTS` is absent or the status read fails or
+exceeds its deadline.
 
 **Cost.** An exchange is one SQL statement (the app grant by its token hash with its row lock, the
 proof row, a range probe of the hourly count, the membership row when a personal grant names an
@@ -1074,9 +1101,14 @@ organization a request names against the subject itself.
   which uses `openBrowserTierAGatePass` in the same file. In the account audit rows `grantId` is the
   token's `sid`, and the create and keep rows and their refusals name the client (`clientId`).
 - A create writes the credential, its gate pass (consumed by that one row), the owner's in-app
-  notice and the audit row in one statement. The push and email notice goes through the
-  `CredentialNotices` port after the statement; slice 3.8 (security notices) implements the port,
-  and until then only the in-app notice is written.
+  notice and the audit row in one statement. After the statement the account route runs the
+  `CredentialNotices` port (`src/notices/credential.ts`, wired in `accountDeps` in `src/http.ts`)
+  in `waitUntil`: it claims the written `credential_created` notice and delivers it immediately by
+  email when mail settings are usable (push has no deployed provider yet and settles as
+  `not_configured`). When mail settings are off, STS yields no usable bundle, or delivery fails
+  retryably, the pending notice falls back to the minute cron (`noticeStep`/`sweepNotices` in
+  `src/scheduled.ts`) to retry or settle; a notice-port failure is logged as
+  `uts.account.notice_failed` without failing the create, and the in-app notice is always written.
 - A create that names an organization, and a keep, recheck the caller's organization authority
   before writing, inside the create's transaction. Web's live directory owns membership and its
   version; UTS holds no membership row or lock, and consumes membership removals as events
@@ -1720,8 +1752,8 @@ error) the step claims nothing and runs only the retention step: a round then wo
 due notice's email as `not_configured` for good, so the notices stay pending, and go out once the
 settings are fixed within their 24 hours. Every notice shows in-app either way. With the mail
 settings on, the account API's credential notice port delivers a created PAT's or bot key's notice
-at once (claim, one Mailgun call, finish, in `waitUntil`); otherwise it stays null and the cron
-delivers the notice.
+at once (claim, one Mailgun call, finish, in `waitUntil`); otherwise, or on a retryable delivery
+failure, the minute cron retries or settles the pending notice.
 
 | Channel | Provider | Adapter |
 |---|---|---|

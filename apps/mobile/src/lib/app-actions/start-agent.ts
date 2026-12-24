@@ -22,6 +22,8 @@ import {
   type PrepareAgentSessionInput,
   type PrepareAgentSessionOutcome,
 } from '@/lib/app-actions/prepare-agent-session';
+import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import {
   noRepositoryFailure,
   preflightStartAgent,
@@ -86,7 +88,12 @@ export async function resolveStartAgentRepository(
  */
 export async function startAgent(input: StartAgentInput): Promise<AppActionResult> {
   const failedToCreate = i18n.t('agentChat.newSession.failedToCreate');
+  const authEpoch = currentAuthEpoch();
+  const isStale = (): boolean => !isCurrentAuthEpoch(authEpoch) || isSignOutActive();
   try {
+    if (isStale()) {
+      return startCancelledResult();
+    }
     const preflight = preflightStartAgent(input);
     if (!preflight.ok) {
       return preflight.result;
@@ -95,15 +102,24 @@ export async function startAgent(input: StartAgentInput): Promise<AppActionResul
     // Lazy: the in-app creators import this module, so the native half of the
     // action path must never enter their graph.
     const runtime = await import('@/lib/app-actions/start-agent-runtime');
+    if (isStale()) {
+      return startCancelledResult();
+    }
     const repository: ActionRepositoryResolution = input.resolvedRepository
       ? { ok: true, repository: input.resolvedRepository }
       : await resolveActionRepository(preflight.named, runtime);
+    if (isStale()) {
+      return startCancelledResult();
+    }
     if (!repository.ok) {
       return repository.result;
     }
     const selection = input.model
       ? { model: input.model, variant: input.variant ?? '' }
       : await resolveAutoModel(runtime);
+    if (isStale()) {
+      return startCancelledResult();
+    }
     if (selection === null) {
       // No usable model: nothing about this intent can succeed on a retry.
       return {
@@ -115,6 +131,9 @@ export async function startAgent(input: StartAgentInput): Promise<AppActionResul
       };
     }
     const userId = await runtime.currentUserId();
+    if (isStale()) {
+      return startCancelledResult();
+    }
     if (userId === null) {
       return retryableStartFailure();
     }
@@ -125,14 +144,21 @@ export async function startAgent(input: StartAgentInput): Promise<AppActionResul
         rotateKey: () => {
           runtime.rotateKey();
         },
+        authEpoch,
         ...(input.canManageBilling === undefined
           ? {}
           : { canManageBilling: input.canManageBilling }),
         ...runtime.createOutbox(userId),
       }
     );
+    if (isStale()) {
+      return startCancelledResult();
+    }
     if (outcome.ok) {
       return successResult(outcome);
+    }
+    if (outcome.reason === 'aborted') {
+      return startCancelledResult();
     }
     if (outcome.reason === 'outbox-unreadable') {
       return retryableStartFailure();
@@ -150,10 +176,15 @@ export async function startAgent(input: StartAgentInput): Promise<AppActionResul
       action: 'StartAgent',
       code: 'start-failed',
       retryable: false,
-      message: outcome.reason === 'prepare-failed' ? outcome.message : failedToCreate,
+      message: outcome.message,
       ...(outcome.trialRefusal ? { trialRefusal: true } : {}),
     };
   } catch {
+    // A failure after the account changed belongs to the prior account: report
+    // the same non-retryable cancellation as any other stale step.
+    if (isStale()) {
+      return startCancelledResult();
+    }
     // Any resolution failure (transport, storage, an unexpected throw) is a
     // start failure the user can retry.
     return retryableStartFailure();
@@ -211,6 +242,17 @@ function successResult(
     // No catalog key names a started agent yet, and this slice adds none: the
     // result carries the id and the href the surfaces open.
     message: i18n.t('common.done'),
+  };
+}
+
+/** A cancelled start reports no error and invites no retry. */
+function startCancelledResult(): AppActionResult {
+  return {
+    ok: false,
+    action: 'StartAgent',
+    retryable: false,
+    code: 'start-cancelled',
+    message: i18n.t('common.cancelled'),
   };
 }
 

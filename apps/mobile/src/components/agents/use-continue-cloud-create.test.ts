@@ -5,6 +5,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { type KiloSessionId } from '@kilocode/cloud-agent-sdk';
 
 import { type NewSessionRepository } from '@/components/agents/new-session-repository-state';
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import { useContinueCloudCreate } from './use-continue-cloud-create';
 
 const prepareSessionMutate = vi.hoisted(() => vi.fn());
@@ -160,6 +162,7 @@ function badRequestError(): Error {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  setSignOutActive(false);
   prepareSessionMutate.mockResolvedValue(SESSION_RESULT);
   invalidateAgentSessionQueries.mockResolvedValue(undefined);
   operationKeyMock.getKey.mockReturnValue('op-key-1');
@@ -355,6 +358,48 @@ describe('useContinueCloudCreate', () => {
     expect(onCreated).toHaveBeenCalledTimes(1);
     // The route arms its busy leave-lock bypass before the replace lands.
     expect(routerReplace).toHaveBeenCalledTimes(1);
+  });
+
+  it('stays silent when the auth epoch changes during the clone, staging no fork prefill or navigation', async () => {
+    prepareSessionMutate.mockImplementationOnce(async () => {
+      bumpAuthEpoch();
+      return SESSION_RESULT;
+    });
+    const onCreated = vi.fn(() => undefined);
+    const run = mountContinue('org-1', onCreated);
+
+    await act(async () => {
+      await run(
+        SOURCE_SESSION,
+        {
+          ...DEST,
+          cloneUpToMessageId: 'msg_018f1e2d3c4bAbCdEfGhIjKlMn',
+          forkPrefillText: 'Second question',
+        },
+        'code'
+      );
+    });
+
+    expect(putSharePayloadMock).not.toHaveBeenCalled();
+    expect(routerReplace).not.toHaveBeenCalled();
+    expect(captureEventMock).not.toHaveBeenCalled();
+    expect(onCreated).not.toHaveBeenCalled();
+  });
+
+  it('stays silent and keeps cleanup state when sign-out starts as the clone rejects', async () => {
+    prepareSessionMutate.mockImplementationOnce(async () => {
+      setSignOutActive(true);
+      throw badRequestError();
+    });
+    const run = mountContinue('org-1');
+
+    await act(async () => {
+      await expect(run(SOURCE_SESSION, DEST, 'code')).resolves.toBeUndefined();
+    });
+
+    expect(operationKeyMock.rotateKey).not.toHaveBeenCalled();
+    expect(outboxMock.remove).not.toHaveBeenCalled();
+    expect(routerReplace).not.toHaveBeenCalled();
   });
 
   it('prepares against the personal router when no organization is scoped', async () => {

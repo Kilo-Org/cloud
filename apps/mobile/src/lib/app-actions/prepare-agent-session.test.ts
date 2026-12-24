@@ -1,6 +1,8 @@
 /* eslint-disable require-await, @typescript-eslint/require-await -- the fake deps settle immediately; the callbacks exist only to be asserted */
 import { beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import {
   prepareAgentSession,
   type PrepareAgentSessionDeps,
@@ -65,7 +67,12 @@ function terminalError(): Error {
 type CleanupSpies = {
   getKey: Mock<(fingerprint: string) => string>;
   rotateKey: Mock<() => void>;
+  getStoredOperationKey: Mock<(fingerprint: string) => string | null>;
+  writeSafeRetry: Mock<
+    (row: { operationKey: string; fingerprint: string; input: unknown }) => Promise<void>
+  >;
   removeOutboxRow: Mock<(fingerprint: string) => Promise<boolean>>;
+  whenLoaded: Mock<() => Promise<boolean>>;
   invalidate: Mock<() => Promise<void>>;
 };
 
@@ -83,6 +90,7 @@ function createDeps(): PrepareAgentSessionDeps & CleanupSpies {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  setSignOutActive(false);
   prepareSessionMutate.mockResolvedValue({ kiloSessionId: SESSION_ID });
   prepareSessionOrganizationMutate.mockResolvedValue({ kiloSessionId: SESSION_ID });
 });
@@ -206,5 +214,86 @@ describe('prepareAgentSession environment', () => {
       withoutEnvironment.getKey.mock.calls[0]?.[0],
     ];
     expect(new Set(fingerprints).size).toBe(3);
+  });
+});
+
+describe('prepareAgentSession auth fencing', () => {
+  const ABORTED = {
+    ok: false,
+    reason: 'aborted',
+    retryable: false,
+    message: '',
+    trialRefusal: false,
+  };
+
+  it('aborts before touching the outbox when the auth epoch changes during the load', async () => {
+    const deps = createDeps();
+    deps.whenLoaded.mockImplementation(async () => {
+      bumpAuthEpoch();
+      return true;
+    });
+
+    await expect(prepareAgentSession(INTENT, deps)).resolves.toEqual(ABORTED);
+    expect(deps.writeSafeRetry).not.toHaveBeenCalled();
+    expect(deps.getKey).not.toHaveBeenCalled();
+    expect(prepareSessionMutate).not.toHaveBeenCalled();
+  });
+
+  it('handles a rejected outbox load as aborted when the account changed meanwhile', async () => {
+    const deps = createDeps();
+    deps.whenLoaded.mockImplementation(async () => {
+      bumpAuthEpoch();
+      throw new Error('sqlcipher_busy');
+    });
+
+    await expect(prepareAgentSession(INTENT, deps)).resolves.toEqual(ABORTED);
+    expect(deps.getStoredOperationKey).not.toHaveBeenCalled();
+    expect(deps.getKey).not.toHaveBeenCalled();
+    expect(deps.writeSafeRetry).not.toHaveBeenCalled();
+    expect(prepareSessionMutate).not.toHaveBeenCalled();
+  });
+
+  it('aborts without dispatching when sign-out starts while the safe-retry row is written', async () => {
+    const deps = createDeps();
+    deps.writeSafeRetry.mockImplementation(async () => {
+      setSignOutActive(true);
+    });
+
+    await expect(prepareAgentSession(INTENT, deps)).resolves.toEqual(ABORTED);
+    expect(prepareSessionMutate).not.toHaveBeenCalled();
+  });
+
+  it('returns aborted without rotating or cleaning up when the epoch changes during the mutate', async () => {
+    const deps = createDeps();
+    prepareSessionMutate.mockImplementation(async () => {
+      bumpAuthEpoch();
+      return { kiloSessionId: SESSION_ID };
+    });
+
+    await expect(prepareAgentSession(INTENT, deps)).resolves.toEqual(ABORTED);
+    expect(deps.rotateKey).not.toHaveBeenCalled();
+    expect(deps.removeOutboxRow).not.toHaveBeenCalled();
+    expect(deps.invalidate).not.toHaveBeenCalled();
+  });
+
+  it('returns aborted without cleanup or failure when sign-out starts as the mutate rejects', async () => {
+    const deps = createDeps();
+    prepareSessionMutate.mockImplementation(async () => {
+      setSignOutActive(true);
+      throw terminalError();
+    });
+
+    await expect(prepareAgentSession(INTENT, deps)).resolves.toEqual(ABORTED);
+    expect(deps.rotateKey).not.toHaveBeenCalled();
+    expect(deps.removeOutboxRow).not.toHaveBeenCalled();
+  });
+
+  it('returns aborted when sign-out starts during cache invalidation', async () => {
+    const deps = createDeps();
+    deps.invalidate.mockImplementation(async () => {
+      setSignOutActive(true);
+    });
+
+    await expect(prepareAgentSession(INTENT, deps)).resolves.toEqual(ABORTED);
   });
 });

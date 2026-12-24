@@ -182,12 +182,15 @@ function installDom() {
   };
 }
 
-function saved(revision: number): GetWorktreeChangesOutput {
+function saved(
+  revision: number,
+  capturedAt = '2020-01-01T00:00:00.000Z'
+): GetWorktreeChangesOutput {
   return {
     snapshot: {
       schemaVersion: 2,
       revision,
-      capturedAt: '2026-12-04T12:00:00.000Z',
+      capturedAt,
       comparison: {
         baseRef: 'origin/main',
         mergeBase: 'a'.repeat(40),
@@ -208,6 +211,10 @@ function saved(revision: number): GetWorktreeChangesOutput {
       truncated: false,
     },
   };
+}
+
+function freshSaved(revision: number): GetWorktreeChangesOutput {
+  return saved(revision, new Date().toISOString());
 }
 
 const userId = 'user-1';
@@ -363,6 +370,78 @@ describe('WorktreeChangesButton', () => {
     expect(mockReadChanges).toHaveBeenCalledTimes(1);
     expect(mockRefreshChanges).toHaveBeenCalledTimes(1);
     expect(queryClient.getQueryData<GetWorktreeChangesOutput>(queryKey)).toEqual(saved(1));
+  });
+
+  it('skips the opening refresh for a fresh snapshot and ignores another session revision', async () => {
+    mockReadChanges.mockResolvedValue(freshSaved(1));
+    mockRefreshSignal = {
+      cloudSessionId: 'workspace_00000000-0000-0000-0000-000000000001',
+      revision: 99,
+      connectionVersion: 1,
+    };
+    renderView(true);
+    await settle();
+
+    expect(mockReadChanges).toHaveBeenCalledTimes(1);
+    expect(mockRefreshChanges).not.toHaveBeenCalled();
+  });
+
+  it('runs the opening refresh when the same session announced a newer revision', async () => {
+    mockReadChanges.mockResolvedValue(freshSaved(1));
+    mockRefreshSignal = {
+      cloudSessionId: cloudAgentSessionId,
+      revision: 2,
+      connectionVersion: 1,
+    };
+    renderView(true);
+    await settle();
+
+    expect(mockRefreshChanges).toHaveBeenCalledTimes(1);
+  });
+
+  it('runs the opening refresh for a stale snapshot', async () => {
+    mockReadChanges.mockResolvedValue(saved(1, '2020-01-01T00:00:00.000Z'));
+    renderView(true);
+    await settle();
+
+    expect(mockRefreshChanges).toHaveBeenCalledTimes(1);
+  });
+
+  it('runs the opening refresh when no snapshot exists', async () => {
+    mockReadChanges.mockResolvedValue({ snapshot: null });
+    renderView(true);
+    await settle();
+
+    expect(mockRefreshChanges).toHaveBeenCalledTimes(1);
+  });
+
+  it('runs the opening refresh when the saved read fails', async () => {
+    mockReadChanges.mockRejectedValue(
+      Object.assign(new Error('not found'), { data: { httpStatus: 404 } })
+    );
+    renderView(true);
+    await settle();
+
+    expect(mockReadChanges).toHaveBeenCalledTimes(1);
+    expect(mockRefreshChanges).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the manual refresh available for a fresh snapshot', async () => {
+    mockReadChanges.mockResolvedValue(freshSaved(1));
+    renderView(true);
+    await settle();
+
+    expect(mockRefreshChanges).not.toHaveBeenCalled();
+    const button = dom.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Refresh changes"]'
+    );
+    expect(button).not.toBeNull();
+    act(() => {
+      button?.click();
+    });
+    await settle();
+
+    expect(mockRefreshChanges).toHaveBeenCalledTimes(1);
   });
 
   it('keeps refetching an active shared observer when the button stays closed', async () => {

@@ -653,7 +653,8 @@ export async function saveUsageRelatedDataLocally(
   observationContext: UsageRecordObservationContext = {
     entrypoint: 'unknown',
     writer_caller: 'unknown',
-  }
+  },
+  options: { onCommit?: () => void } = {}
 ): Promise<UsageRecordWriteOutcome | null> {
   return observeUsageRecordCompletion(
     coreUsageFields,
@@ -666,26 +667,41 @@ export async function saveUsageRelatedDataLocally(
         metadataFields,
         bouncer_usage_event,
         prior_microdollar_usage,
-        { throwOnDependencyUnavailable: true }
+        { throwOnDependencyUnavailable: true, onCommit: options.onCommit }
       );
       if (!inserted) return null;
       if (posthog_distinct_id && !inserted.wasRedelivery) {
-        let paymentMethodPromise: Promise<boolean> | undefined;
-        const userHasPaymentMethod = () => {
-          paymentMethodPromise ??= hasPaymentMethod(coreUsageFields.kilo_user_id);
-          return paymentMethodPromise;
-        };
-        if (inserted.isFirstUsage)
-          await sendFirstUsageEvent(coreUsageFields, posthog_distinct_id, userHasPaymentMethod);
-        await sendFirstMicrodollarUsageEventIfNeeded(
-          inserted.newMicrodollarsUsed === null
-            ? null
-            : { newMicrodollarsUsed: inserted.newMicrodollarsUsed },
-          coreUsageFields,
-          posthog_distinct_id,
-          inserted.isFirstUsage,
-          userHasPaymentMethod
-        );
+        const shouldSendFirstUsage = inserted.isFirstUsage;
+        const shouldSendFirstMicrodollarUsage =
+          inserted.newMicrodollarsUsed !== null &&
+          Math.abs(inserted.newMicrodollarsUsed - coreUsageFields.cost) < 1;
+        if (shouldSendFirstUsage || shouldSendFirstMicrodollarUsage) {
+          const captureFirstUsageAnalytics = async () => {
+            let paymentMethodPromise: Promise<boolean> | undefined;
+            const userHasPaymentMethod = () => {
+              paymentMethodPromise ??= hasPaymentMethod(coreUsageFields.kilo_user_id);
+              return paymentMethodPromise;
+            };
+            if (shouldSendFirstUsage)
+              await sendFirstUsageEvent(coreUsageFields, posthog_distinct_id, userHasPaymentMethod);
+            await sendFirstMicrodollarUsageEventIfNeeded(
+              inserted.newMicrodollarsUsed === null
+                ? null
+                : { newMicrodollarsUsed: inserted.newMicrodollarsUsed },
+              coreUsageFields,
+              posthog_distinct_id,
+              inserted.isFirstUsage,
+              userHasPaymentMethod
+            );
+          };
+          // Non-critical analytics belongs after the response. Outside a request
+          // scope `after()` throws; run inline so scripts and tests keep the events.
+          try {
+            after(captureFirstUsageAnalytics);
+          } catch {
+            await captureFirstUsageAnalytics();
+          }
+        }
       }
       return inserted;
     },
@@ -1079,7 +1095,7 @@ export async function insertUsageRecord(
   metadataFields: UsageMetaData,
   bouncerUsageEvent: BouncerUsageEventEnqueue | null = null,
   priorMicrodollarUsage: number | null = null,
-  options: { throwOnDependencyUnavailable?: boolean } = {}
+  options: { throwOnDependencyUnavailable?: boolean; onCommit?: () => void } = {}
 ): Promise<UsageRecordWriteOutcome | null> {
   try {
     const result = await startSpan(
@@ -1122,6 +1138,20 @@ export async function insertUsageRecord(
       }
     );
 
+    if (options.onCommit) {
+      try {
+        options.onCommit();
+      } catch (error) {
+        // The billing row is already committed; a callback failure must not turn
+        // the write into a failure or a redelivery lookup.
+        reportPostCommitFailure(
+          'post-commit usage commit callback failed',
+          error,
+          { source: 'postCommitCallback' },
+          coreUsageFields.id
+        );
+      }
+    }
     await runPostCommitUsageWork(coreUsageFields, result.inserted, bouncerUsageEvent);
     scheduleKiloPassBonusIfNeeded(coreUsageFields, result.inserted);
     return {

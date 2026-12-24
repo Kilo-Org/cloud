@@ -128,18 +128,32 @@ export async function POST(request: NextRequest): Promise<Response> {
   // Sample on an interval: waiting peaks during the write, not at its endpoints.
   const poolSampler = setInterval(samplePool, POOL_WAITING_SAMPLE_INTERVAL_MS);
   let result: Awaited<ReturnType<typeof saveUsageRelatedDataLocally>>;
+  const observationContext = {
+    entrypoint: 'writer_endpoint' as const,
+    writer_caller:
+      source === 'queue' || source === 'region_handoff'
+        ? (source as 'queue' | 'region_handoff')
+        : ('unknown' as const),
+  };
   try {
-    result = await saveUsageRelatedDataLocally(
-      core,
-      metadata,
-      prior_microdollar_usage,
-      posthog_distinct_id,
-      bouncer_usage_event ?? null,
-      {
-        entrypoint: 'writer_endpoint',
-        writer_caller: source === 'queue' || source === 'region_handoff' ? source : 'unknown',
-      }
-    );
+    result = admission
+      ? await saveUsageRelatedDataLocally(
+          core,
+          metadata,
+          prior_microdollar_usage,
+          posthog_distinct_id,
+          bouncer_usage_event ?? null,
+          observationContext,
+          { onCommit: () => admission.release() }
+        )
+      : await saveUsageRelatedDataLocally(
+          core,
+          metadata,
+          prior_microdollar_usage,
+          posthog_distinct_id,
+          bouncer_usage_event ?? null,
+          observationContext
+        );
   } catch (error) {
     if (isDependencyUnavailableError(error)) {
       timer.mark('write');
@@ -162,7 +176,8 @@ export async function POST(request: NextRequest): Promise<Response> {
     throw error;
   } finally {
     clearInterval(poolSampler);
-    // Keep the slot through actual completion, including awaited post-commit work.
+    // Idempotent fallback: committed writes already released the slot via onCommit,
+    // while duplicates, not_recorded, 503 outages, and thrown errors release here.
     admission?.release();
   }
   timer.mark('write');

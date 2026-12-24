@@ -307,6 +307,79 @@ it.each([
   }
 });
 
+it('releases the queue admission slot on commit so a queued writer enters persistence', async () => {
+  const held = await holdWrites(7);
+  const firstEntered = Promise.withResolvers<void>();
+  const firstPending =
+    Promise.withResolvers<Awaited<ReturnType<typeof saveUsageRelatedDataLocally>>>();
+  const replacementEntered = Promise.withResolvers<void>();
+  const replacementPending =
+    Promise.withResolvers<Awaited<ReturnType<typeof saveUsageRelatedDataLocally>>>();
+  let onCommit: (() => void) | undefined;
+  let first: Promise<Response> | undefined;
+  let waiter: Promise<Response> | undefined;
+  try {
+    persist.mockImplementationOnce((...args) => {
+      onCommit = (args[6] as { onCommit?: () => void } | undefined)?.onCommit;
+      firstEntered.resolve();
+      return firstPending.promise;
+    });
+    first = POST(request('queue'));
+    await firstEntered.promise;
+    expect(onCommit).toEqual(expect.any(Function));
+
+    let replacementStarted = false;
+    persist.mockImplementationOnce(() => {
+      replacementStarted = true;
+      replacementEntered.resolve();
+      return replacementPending.promise;
+    });
+    const acquire = jest.spyOn(queueWriterAdmission, 'acquire');
+    waiter = POST(request('queue'));
+    while (acquire.mock.calls.length === 0) await new Promise(resolve => setImmediate(resolve));
+    await new Promise(resolve => setImmediate(resolve));
+    expect(replacementStarted).toBe(false);
+    expect(persist).toHaveBeenCalledTimes(8);
+
+    onCommit?.();
+    await replacementEntered.promise;
+    expect(persist).toHaveBeenCalledTimes(9);
+
+    let firstSettled = false;
+    first.then(
+      () => {
+        firstSettled = true;
+      },
+      () => {
+        firstSettled = true;
+      }
+    );
+    await new Promise(resolve => setImmediate(resolve));
+    expect(firstSettled).toBe(false);
+
+    const probeFull = () => {
+      const probe = queueWriterAdmission.tryAcquire('queue', id);
+      if (probe.admitted) probe.release();
+      return !probe.admitted;
+    };
+    expect(probeFull()).toBe(true);
+
+    firstPending.resolve(recorded);
+    expect((await first).status).toBe(200);
+    // The first request's finally release must be idempotent while its replacement is pending.
+    expect(probeFull()).toBe(true);
+
+    replacementPending.resolve(recorded);
+    expect((await waiter).status).toBe(200);
+    expect(persist).toHaveBeenCalledTimes(9);
+  } finally {
+    firstPending.resolve(recorded);
+    replacementPending.resolve(recorded);
+    await Promise.allSettled([first, waiter].filter((item): item is Promise<Response> => !!item));
+    await held.drain();
+  }
+});
+
 it.each(['recorded', 'duplicate', 'null', 'throw'] as const)(
   'releases the last slot after %s while other writes remain pending',
   async outcome => {

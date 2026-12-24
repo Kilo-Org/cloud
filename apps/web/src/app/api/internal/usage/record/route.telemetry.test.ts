@@ -108,14 +108,26 @@ describe('usage writer telemetry caller context', () => {
       result: { usageId: id, createdAt, newMicrodollarsUsed: 1334 },
     });
     expect(persist).toHaveBeenCalledTimes(1);
-    expect(persist).toHaveBeenCalledWith(
-      payload.core,
-      payload.metadata,
-      payload.prior_microdollar_usage,
-      payload.posthog_distinct_id,
-      payload.bouncer_usage_event,
-      { entrypoint: 'writer_endpoint', writer_caller: expected }
-    );
+    if (source === 'queue') {
+      expect(persist).toHaveBeenCalledWith(
+        payload.core,
+        payload.metadata,
+        payload.prior_microdollar_usage,
+        payload.posthog_distinct_id,
+        payload.bouncer_usage_event,
+        { entrypoint: 'writer_endpoint', writer_caller: expected },
+        { onCommit: expect.any(Function) }
+      );
+    } else {
+      expect(persist).toHaveBeenCalledWith(
+        payload.core,
+        payload.metadata,
+        payload.prior_microdollar_usage,
+        payload.posthog_distinct_id,
+        payload.bouncer_usage_event,
+        { entrypoint: 'writer_endpoint', writer_caller: expected }
+      );
+    }
     const logs = [console.log, console.info, console.warn, console.error].flatMap(
       log => jest.mocked(log).mock.calls
     );

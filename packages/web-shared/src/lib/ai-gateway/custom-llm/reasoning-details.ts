@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import type { ReasoningFormat } from './format';
 
 export enum ReasoningDetailType {
@@ -33,3 +34,18 @@ export type ReasoningDetailUnion =
   | ReasoningDetailSummary
   | ReasoningDetailEncrypted
   | ReasoningDetailText;
+
+/** Strict request validator for reasoning details, driven by the canonical vocabulary. */
+export const reasoningDetailSchema = z.strictObject({
+  type: z.custom<ReasoningDetailType>(
+    value =>
+      typeof value === 'string' && (Object.values(ReasoningDetailType) as string[]).includes(value)
+  ),
+  id: z.string().nullish(),
+  format: z.string().nullish(),
+  index: z.number().optional(),
+  data: z.string().nullish(),
+  text: z.string().nullish(),
+  summary: z.string().nullish(),
+  signature: z.string().nullish(),
+});

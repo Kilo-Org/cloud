@@ -267,3 +267,23 @@ export function formatSecretCrudRefusal(
   const folderNote = folder.trim() === '' ? '' : ` Folder: ${folder.trim()}.`;
   return `${guidance}${folderNote}`;
 }
+
+const PRE_CLAIM_BLIND_WRITE_REFUSALS: ReadonlySet<string> = new Set([
+  'reference_not_allowed',
+  'slot_invalid',
+  STEP_UP_REQUIRED_ERROR,
+  'not_requester',
+  'identity_rejected',
+  'invalid_request',
+  'approver_revoked',
+  'operation_mismatch',
+  'decision_binding_mismatch',
+]);
+
+/**
+ * True when an execute-write refusal happens before `consumeSlot`, leaving the
+ * approval row active so the admin UI should keep the blind-write form open.
+ */
+export function isPreClaimBlindWriteRefusal(reason: string): boolean {
+  return PRE_CLAIM_BLIND_WRITE_REFUSALS.has(reason);
+}

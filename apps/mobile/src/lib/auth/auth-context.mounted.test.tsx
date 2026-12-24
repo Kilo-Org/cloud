@@ -9,7 +9,11 @@ import { bumpAuthEpoch, currentAuthEpoch } from './auth-epoch';
 import { isSignOutActive, setSignOutActive } from '@/lib/auth/sign-out-state';
 import { chainSave } from '@/lib/hooks/save-chain';
 import { writeOrganizationSelection } from '@/lib/organization-selection-storage';
-import { ORGANIZATION_PERSONAL_STORAGE_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
+import {
+  ACTIVE_USER_ID_KEY,
+  ORGANIZATION_PERSONAL_STORAGE_KEY,
+  ORGANIZATION_STORAGE_KEY,
+} from '@/lib/storage-keys';
 
 const hoisted = vi.hoisted(() => {
   class ProtectedDataUnavailableError extends Error {}
@@ -316,6 +320,39 @@ describe('AuthProvider SSH account boundary', () => {
 
     expect(auth.hasSession).toBe(false);
     expect(hoisted.claimLegacySshRows).not.toHaveBeenCalled();
+  });
+
+  it('ignores a restore that a sign-out supersedes while legacy SSH rows settle', async () => {
+    const claimGate = Promise.withResolvers<undefined>();
+    hoisted.claimLegacySshRows.mockImplementationOnce(() => claimGate.promise);
+    hoisted.restoreMobileGrant.mockResolvedValueOnce(session);
+
+    const ui = await renderWithProviders(createElement(Probe), { wrapper: AuthProvider });
+    mounted.push(ui);
+    await vi.waitFor(() => {
+      expect(hoisted.claimLegacySshRows).toHaveBeenCalledExactlyOnceWith(session.subject.userId);
+    });
+    const auth = captured;
+    if (!auth) {
+      throw new Error('auth context not captured');
+    }
+
+    await act(async () => {
+      await auth.signOut();
+    });
+
+    await act(async () => {
+      claimGate.resolve(undefined);
+      await Promise.resolve();
+    });
+    await waitFor(() => captured?.isLoading === false);
+
+    expect(captured?.hasSession).toBe(false);
+    expect(captured?.utsUserId).toBeUndefined();
+    expect(hoisted.setAccountMetadata).not.toHaveBeenCalledWith(
+      ACTIVE_USER_ID_KEY,
+      session.subject.userId
+    );
   });
 
   it('clears the departing account SSH rows after session teardown on sign-out', async () => {

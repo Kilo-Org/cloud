@@ -1,6 +1,8 @@
 /* eslint-disable max-lines -- the SSH store behavior suite shares one SQLite harness across hosts, keys, known hosts, snippets, forwards and account scoping. */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { ACTIVE_USER_ID_KEY, SSH_LEGACY_ROWS_STATE_KEY } from '@/lib/storage-keys';
+
 import { type SshDatabase } from './database';
 import { createSshTestDatabase } from './database.test-helpers';
 import {
@@ -29,6 +31,28 @@ import {
   sshDatabase,
 } from './store';
 
+const secureStoreMock = vi.hoisted(() => {
+  const items = new Map<string, string>();
+  return {
+    items,
+    getItemAsync: vi.fn((key: string) => Promise.resolve(items.get(key) ?? null)),
+    setItemAsync: vi.fn((key: string, value: string) => {
+      items.set(key, value);
+      return Promise.resolve();
+    }),
+    deleteItemAsync: vi.fn((key: string) => {
+      items.delete(key);
+      return Promise.resolve();
+    }),
+  };
+});
+
+vi.mock('expo-secure-store', () => ({
+  getItemAsync: secureStoreMock.getItemAsync,
+  setItemAsync: secureStoreMock.setItemAsync,
+  deleteItemAsync: secureStoreMock.deleteItemAsync,
+}));
+
 const ids = vi.hoisted(() => {
   let next = 0;
   return {
@@ -43,6 +67,7 @@ vi.mock('expo-crypto', () => ({ randomUUID: ids.nextId }));
 
 const sshStoreEnv = vi.hoisted(() => ({
   activeUserId: null as string | null,
+  openGate: null as Promise<void> | null,
   client: undefined as
     | {
         getAllSync: <T>(source: string, ...params: (string | number | null)[]) => T[];
@@ -53,11 +78,16 @@ const sshStoreEnv = vi.hoisted(() => ({
 }));
 
 vi.mock('@/lib/persist/encrypted-kv', () => ({
-  encryptedDatabase: () => {
-    if (!sshStoreEnv.client) {
-      return Promise.reject(new Error('test encrypted database is not configured'));
+  encryptedDatabase: async () => {
+    const gate = sshStoreEnv.openGate;
+    if (gate) {
+      await gate;
     }
-    return Promise.resolve(sshStoreEnv.client);
+    const client = sshStoreEnv.client;
+    if (!client) {
+      throw new Error('test encrypted database is not configured');
+    }
+    return client;
   },
 }));
 
@@ -70,7 +100,9 @@ let db: SshDatabase = createSshTestDatabase();
 beforeEach(() => {
   db = createSshTestDatabase();
   sshStoreEnv.activeUserId = null;
+  sshStoreEnv.openGate = null;
   sshStoreEnv.client = rawClientFor(db);
+  secureStoreMock.items.clear();
 });
 
 /** Fixture casts cover the rejection paths, which deliberately pass values the input type forbids. */
@@ -552,10 +584,29 @@ describe('store account scope', () => {
     expect(scoped.userId).toBe('account-a');
   });
 
+  it('refuses a handle when the active account changes while the database opens', async () => {
+    sshStoreEnv.activeUserId = 'account-a';
+    const switchGate = Promise.withResolvers<undefined>();
+    sshStoreEnv.openGate = switchGate.promise;
+    const switched = sshDatabase();
+    sshStoreEnv.activeUserId = 'account-b';
+    switchGate.resolve(undefined);
+    await expect(switched).rejects.toThrow('signed-in account changed');
+
+    const signOutGate = Promise.withResolvers<undefined>();
+    sshStoreEnv.openGate = signOutGate.promise;
+    const signedOut = sshDatabase();
+    sshStoreEnv.activeUserId = null;
+    signOutGate.resolve(undefined);
+    await expect(signedOut).rejects.toThrow('no signed-in account');
+  });
+
   it('claims unscoped legacy rows for the restoring account only', async () => {
     const legacy = seedAccount(db, 'account-legacy', 'legacy', 8080);
     markAccountRowsLegacy(db, 'account-legacy');
     seedAccount(db, 'account-b', 'kept', 8081);
+    sshStoreEnv.activeUserId = 'account-c';
+    secureStoreMock.items.set(ACTIVE_USER_ID_KEY, 'account-c');
 
     await expect(claimLegacySshRows('   ')).rejects.toThrow();
     await claimLegacySshRows('account-c');
@@ -567,6 +618,68 @@ describe('store account scope', () => {
     }
     expect(listKeys({ ...db, userId: 'account-c' }).map(row => row.id)).toEqual([legacy.key.id]);
     expect(getHost({ ...db, userId: 'account-c' }, legacy.host.id)).not.toBeNull();
+    expect(secureStoreMock.items.has(SSH_LEGACY_ROWS_STATE_KEY)).toBe(true);
+  });
+
+  it('does not claim legacy rows without the stored identity of the restoring account', async () => {
+    seedAccount(db, 'account-legacy', 'legacy', 8080);
+    markAccountRowsLegacy(db, 'account-legacy');
+    seedAccount(db, 'account-b', 'kept', 8081);
+    sshStoreEnv.activeUserId = 'account-c';
+
+    await claimLegacySshRows('account-c');
+
+    for (const table of SSH_TABLE_NAMES) {
+      expect(countRows(db, table, 'account-c')).toBe(0);
+      expect(countRows(db, table, '')).toBe(1);
+    }
+
+    secureStoreMock.items.set(ACTIVE_USER_ID_KEY, 'account-legacy');
+    await claimLegacySshRows('account-c');
+
+    for (const table of SSH_TABLE_NAMES) {
+      expect(countRows(db, table, 'account-c')).toBe(0);
+      expect(countRows(db, table, '')).toBe(1);
+    }
+
+    secureStoreMock.items.set(ACTIVE_USER_ID_KEY, 'account-c');
+    sshStoreEnv.activeUserId = 'account-b';
+    await claimLegacySshRows('account-c');
+
+    for (const table of SSH_TABLE_NAMES) {
+      expect(countRows(db, table, 'account-c')).toBe(0);
+      expect(countRows(db, table, '')).toBe(1);
+    }
+  });
+
+  it('does not claim legacy rows after a purge that could not open the store', async () => {
+    const legacy = seedAccount(db, 'account-legacy', 'legacy', 8080);
+    markAccountRowsLegacy(db, 'account-legacy');
+    seedAccount(db, 'account-b', 'kept', 8081);
+    sshStoreEnv.client = undefined;
+
+    await expect(purgeLegacySshRows()).rejects.toThrow('not configured');
+    expect(secureStoreMock.items.has(SSH_LEGACY_ROWS_STATE_KEY)).toBe(true);
+
+    sshStoreEnv.client = rawClientFor(db);
+    sshStoreEnv.activeUserId = 'account-b';
+    secureStoreMock.items.set(ACTIVE_USER_ID_KEY, 'account-b');
+    await claimLegacySshRows('account-b');
+
+    for (const table of SSH_TABLE_NAMES) {
+      expect(countRows(db, table, '')).toBe(1);
+      expect(countRows(db, table, 'account-b')).toBe(1);
+    }
+    expect(listKeys({ ...db, userId: 'account-b' }).map(row => row.id)).not.toContain(
+      legacy.key.id
+    );
+
+    await purgeLegacySshRows();
+
+    for (const table of SSH_TABLE_NAMES) {
+      expect(countRows(db, table, '')).toBe(0);
+      expect(countRows(db, table, 'account-b')).toBe(1);
+    }
   });
 
   it('purges only unscoped legacy rows', async () => {

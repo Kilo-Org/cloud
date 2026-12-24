@@ -234,6 +234,11 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       if (restoredSshUserId !== null) {
         // Pre-scoping rows belong to the account restoring on an upgrade.
         await claimLegacySshRows(restoredSshUserId).catch(() => undefined);
+        // A sign-out, newer restore or unmount that interleaved while the claim
+        // settled owns the session state now; this continuation must not restore it.
+        if (!isRestoreCurrent()) {
+          return;
+        }
       }
       setUtsUserId(session?.subject.userId);
       if (session) {

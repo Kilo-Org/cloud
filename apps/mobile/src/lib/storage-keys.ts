@@ -95,6 +95,12 @@ export const SSH_TERMINAL_FONT_SIZE_KEY = 'ssh-terminal-font-size';
  * another account's native SSH sessions.
  */
 export const SSH_SESSION_OWNER_KEY = 'ssh-session-owner';
+/**
+ * Disposition of SSH rows stored before the tables were scoped to an account.
+ * Absent until an account adopts or clears them; any stored value means they
+ * are no longer eligible to be adopted by whichever account restores later.
+ */
+export const SSH_LEGACY_ROWS_STATE_KEY = 'ssh-legacy-rows-state';
 /** Master switch for the agent-callable settings tools (the profile settings a Quick Chat agent may change). */
 export const SETTINGS_TOOLS_ENABLED_KEY = 'settings-tools-enabled';
 /** Persisted remote MCP servers: a JSON array of `StoredRemoteMcpServer`. */

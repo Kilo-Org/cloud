@@ -8,6 +8,7 @@ import {
 } from '@/lib/storage-keys';
 
 import {
+  clearToolSummaryTranslationMemory,
   DEFAULT_TOOL_SUMMARY_TRANSLATION_MODEL,
   setConfig,
 } from './tool-summary-translation-runtime';
@@ -69,10 +70,12 @@ export function writeToolSummaryTranslationModel(next: ToolSummaryTranslationMod
 
 /**
  * Reset both the enabled flag and chosen model in memory, disable the runtime
- * immediately, and delete both persisted values from SecureStore.
+ * and clear queued work plus cached translations immediately, and delete both
+ * persisted values from SecureStore.
  */
 export function clearToolSummaryTranslationPreference(): void {
   setConfig({ enabled: false, model: DEFAULT_TOOL_SUMMARY_TRANSLATION_MODEL });
+  clearToolSummaryTranslationMemory();
   enabledStore.clear();
   modelStore.clear();
 }

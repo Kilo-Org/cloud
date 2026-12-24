@@ -191,7 +191,8 @@ function clearRecentPrsBestEffort(): Promise<void> {
 /**
  * Clear the session-scoped local state that must not leak across an account
  * boundary: delivered OS notifications and in-memory needs-input presentation
- * tracking, trusted hosts, trusted image hosts, confirmed markdown images, media
+ * tracking, trusted hosts, trusted image hosts, paid gateway transcription and
+ * tool-summary translation preferences, confirmed markdown images, media
  * caches, typed profile form drafts, per-session auto-approve and goal-disclosure
  * flags, the remote MCP
  * connection and the stored servers behind it, the app-settings-tools group

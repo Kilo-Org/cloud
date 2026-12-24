@@ -2,6 +2,7 @@ import type * as toolSummaryTranslationPreference from './tool-summary-translati
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const store = vi.hoisted(() => new Map<string, string>());
+const cachedTranslations = vi.hoisted(() => ({ read: vi.fn() }));
 /** Gate the model disk read so a test can let the enabled read settle first. */
 const modelReadGate = vi.hoisted(() => ({ current: Promise.withResolvers<undefined>() }));
 const { captureException, toastError } = vi.hoisted(() => ({
@@ -25,6 +26,10 @@ vi.mock('expo-secure-store', () => ({
     await Promise.resolve();
     store.delete(key);
   }),
+}));
+vi.mock('@/lib/persist/tool-summary-translation-cache', () => ({
+  readToolSummaryTranslations: cachedTranslations.read,
+  writeToolSummaryTranslation: vi.fn(),
 }));
 vi.mock('@sentry/react-native', () => ({ captureException }));
 vi.mock('sonner-native', () => ({ toast: { error: toastError } }));
@@ -59,6 +64,8 @@ beforeEach(() => {
   // Default: the model read is unblocked; individual tests replace the gate.
   modelReadGate.current = Promise.withResolvers<undefined>();
   modelReadGate.current.resolve(undefined);
+  cachedTranslations.read.mockReset();
+  cachedTranslations.read.mockResolvedValue([]);
   vi.resetModules();
   captureException.mockReset();
   toastError.mockReset();
@@ -159,20 +166,37 @@ describe('tool summary translation model', () => {
 });
 
 describe('clearing the tool summary translation preference', () => {
-  it('resets the runtime and memory immediately and deletes both persisted keys', async () => {
+  it('resets the runtime and cached translations, and deletes both persisted keys', async () => {
     const persistedModel = { id: 'kilo-auto/frontier', name: 'Auto Frontier' };
+    cachedTranslations.read.mockResolvedValueOnce([
+      {
+        itemId: 'part-1',
+        language: 'de',
+        modelId: persistedModel.id,
+        text: 'Read file',
+        translation: 'Datei lesen',
+        storedAt: Date.now(),
+      },
+    ]);
     store.set(ENABLED_KEY, 'true');
     store.set(MODEL_KEY, JSON.stringify(persistedModel));
     const mod = await importPreferenceModule();
     await flushPreferences();
+    await flushPreferences();
     const runtime = await import('./tool-summary-translation-runtime');
     expect(runtime.getConfig()).toEqual({ enabled: true, model: persistedModel });
+    await vi.waitFor(() => {
+      expect(runtime.getTranslation('part-1', 'Read file', 'de', persistedModel.id)).toBe(
+        'Datei lesen'
+      );
+    });
 
     mod.clearToolSummaryTranslationPreference();
 
     expect(mod.isToolSummaryTranslationEnabled()).toBe(false);
     expect(mod.readToolSummaryTranslationModel()).toEqual(DEFAULT_MODEL);
     expect(runtime.getConfig()).toEqual({ enabled: false, model: DEFAULT_MODEL });
+    expect(runtime.getTranslation('part-1', 'Read file', 'de', persistedModel.id)).toBeUndefined();
 
     await mod.waitForToolSummaryTranslationPreferenceClear();
 

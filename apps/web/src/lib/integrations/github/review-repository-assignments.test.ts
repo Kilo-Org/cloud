@@ -14,6 +14,7 @@ import {
   hasGitHubReviewRepositoryAssignmentForOrganization,
   hasGitHubReviewRepositoryAssignmentForOrganizationOnInstallations,
   isOrganizationInGitHubReviewFamily,
+  listGitHubReviewRepositoryAssignmentsForInstallations,
   resolveReviewRoutingIntegration,
 } from './review-repository-assignments';
 
@@ -526,5 +527,45 @@ describe('GitHub review repository assignments', () => {
     await expect(
       findGitHubRepositoryIdForReview({ ...workflow, repositories: [] }, 'acme/OWNERREPO')
     ).resolves.toBeNull();
+  });
+
+  test('lists assignments for multiple installations in a single query', async () => {
+    const organization = await seedOrganization('Batch assignment org');
+    const firstInstallation = await seedInstallation();
+    const secondInstallation = await seedInstallation();
+    await seedAssignment(secondInstallation.canonicalId, organization.id, 21);
+    await seedAssignment(firstInstallation.canonicalId, organization.id, 22);
+
+    const { client, counts } = createCountingClient();
+    await expect(
+      listGitHubReviewRepositoryAssignmentsForInstallations(
+        [
+          firstInstallation.canonicalId,
+          secondInstallation.canonicalId,
+          firstInstallation.canonicalId,
+        ],
+        client
+      )
+    ).resolves.toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          github_installation_id: firstInstallation.canonicalId,
+          repository_id: 22,
+          organization_id: organization.id,
+        }),
+        expect.objectContaining({
+          github_installation_id: secondInstallation.canonicalId,
+          repository_id: 21,
+          organization_id: organization.id,
+        }),
+      ])
+    );
+    expect(counts.select).toBe(1);
+    counts.select = 0;
+
+    await expect(
+      listGitHubReviewRepositoryAssignmentsForInstallations([], client)
+    ).resolves.toEqual([]);
+    expect(counts.select).toBe(0);
   });
 });

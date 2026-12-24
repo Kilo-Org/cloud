@@ -512,6 +512,17 @@ export function OrganizationGitHubInstallations({
                         <ReviewRepositoryAssignments
                           organizationId={organizationId}
                           integrationId={installation.id}
+                          preloadedData={{
+                            organizations: query.data?.reviewAssignmentOrganizations ?? [],
+                            repositories: installation.repositories.map(repository => ({
+                              id: repository.id,
+                              name: repository.name,
+                              fullName: repository.full_name,
+                              private: repository.private,
+                            })),
+                            assignments: installation.reviewAssignments,
+                          }}
+                          onAssignmentsChange={invalidate}
                         />
                       )}
                     {installation.status === 'connected' &&

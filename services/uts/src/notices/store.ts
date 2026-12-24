@@ -1,4 +1,11 @@
-import { UTS_NOTICE_DELIVERY_MAX_ROUNDS } from '@kilocode/uts-contracts';
+import {
+  UTS_NOTICE_ATTEMPT_OUTCOMES,
+  UTS_NOTICE_DELIVERY_MAX_ROUNDS,
+  UTS_NOTICE_DELIVERY_STATES,
+  UTS_NOTICE_KINDS,
+  UTS_NOTICE_OUT_OF_BAND_CHANNELS,
+  UTS_NOTICE_SETTLED_ATTEMPT_OUTCOMES,
+} from '@kilocode/uts-contracts';
 import { sql, type SQL } from 'drizzle-orm';
 import { getTableConfig } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
@@ -9,7 +16,6 @@ import {
   type WaitUntil,
   withIdentityStore,
 } from '../db/client';
-import { noticeAttemptOutcome, noticeChannel, noticeDelivery, noticeKind } from '../db/tables';
 import { accounts, knownDevices, knownNetworks, noticeAttempts, notices } from '../db/schema';
 import type { NoticeKind, OutOfBandChannel } from './kinds';
 import type { ChannelOutcome } from './transports';
@@ -156,16 +162,21 @@ export type NoticesAccess = <Result>(
   options?: NoticesAccessOptions
 ) => Promise<Result>;
 
-const OUT_OF_BAND = noticeChannel.enumValues.filter(
-  (channel): channel is OutOfBandChannel => channel !== 'in_app'
+const CHANNEL_ALTERNATIVES = UTS_NOTICE_OUT_OF_BAND_CHANNELS.join('|');
+const CHANNEL_LIST_SHAPE = new RegExp(
+  `^\\{((?:${CHANNEL_ALTERNATIVES})(?:,(?:${CHANNEL_ALTERNATIVES}))*)?\\}$`
 );
 
 /** `pg` returns an enum array as an array literal such as `{email,push}`. */
 const ChannelListSchema = z
   .string()
-  .regex(/^\{((push|email)(,(push|email))*)?\}$/)
+  .regex(CHANNEL_LIST_SHAPE)
   .transform(literal => (literal === '{}' ? [] : literal.slice(1, -1).split(',')))
-  .pipe(z.array(z.enum(OUT_OF_BAND)));
+  .pipe(z.array(z.enum(UTS_NOTICE_OUT_OF_BAND_CHANNELS)));
+
+const SETTLED_OUTCOME_LITERALS = sql.raw(
+  UTS_NOTICE_SETTLED_ATTEMPT_OUTCOMES.map(outcome => `'${outcome}'`).join(', ')
+);
 
 type RetentionRow = {
   known_devices?: unknown;
@@ -193,7 +204,7 @@ const ClaimedRowSchema = z
     notice_id: z.uuid(),
     claim_id: z.uuid(),
     account_id: z.string(),
-    kind: z.enum(noticeKind.enumValues),
+    kind: z.enum(UTS_NOTICE_KINDS),
     details: z.record(z.string(), z.unknown()),
     created_at: z
       .string()
@@ -222,7 +233,7 @@ const ClaimedRowSchema = z
 const FinishRowSchema = z
   .object({
     outcome: z.enum(['finished', 'stale_claim']),
-    delivery: z.enum(noticeDelivery.enumValues).nullable(),
+    delivery: z.enum(UTS_NOTICE_DELIVERY_STATES).nullable(),
   })
   .transform((row): FinishResult => {
     if (row.outcome === 'stale_claim') return { outcome: 'stale_claim' };
@@ -272,7 +283,7 @@ async function claim(tx: UtsDb, ids: SQL) {
       ARRAY(
         SELECT DISTINCT attempt.channel FROM ${noticeAttempts} AS attempt
         WHERE attempt.notice_id = claimed.id
-          AND attempt.outcome IN ('sent', 'no_target', 'not_configured', 'permanent_failure')
+          AND attempt.outcome IN (${SETTLED_OUTCOME_LITERALS})
         ORDER BY attempt.channel
       ) AS settled_channels
     FROM claimed
@@ -360,7 +371,7 @@ export function identityStoreNotices(store: IdentityStore): NoticeStore {
     async finishNotice({ noticeId, claimId, planned, attempts }) {
       const channels = attempts.map(attempt => attempt.channel);
       const outcomes = attempts.map(attempt =>
-        z.enum(noticeAttemptOutcome.enumValues).parse(attempt.outcome)
+        z.enum(UTS_NOTICE_ATTEMPT_OUTCOMES).parse(attempt.outcome)
       );
       const attemptedAts = attempts.map(attempt => attempt.attemptedAt.toISOString());
       return store.transaction<FinishResult>(async tx => {
@@ -397,7 +408,7 @@ export function identityStoreNotices(store: IdentityStore): NoticeStore {
                   FROM unnest(${sql.param(planned)}::uts.notice_channel[]) AS p(channel)
                   WHERE NOT EXISTS (
                     SELECT 1 FROM history AS h
-                    WHERE h.channel = p.channel AND h.outcome <> 'retryable_failure'
+                    WHERE h.channel = p.channel AND h.outcome IN (${SETTLED_OUTCOME_LITERALS})
                   )
                 )
                 AND claimed.rounds < ${UTS_NOTICE_DELIVERY_MAX_ROUNDS}

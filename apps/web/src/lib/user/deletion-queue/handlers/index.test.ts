@@ -7,6 +7,15 @@ describe('deletion handler registry', () => {
     jest.restoreAllMocks();
   });
 
+  it('registers dedicated handlers for Factory data and API request logs', () => {
+    const kfactoryHandler = getDeletionHandler(UserDeletionStepKey.KfactoryData);
+    const apiRequestLogsHandler = getDeletionHandler(UserDeletionStepKey.ApiRequestLogs);
+
+    expect(typeof kfactoryHandler).toBe('function');
+    expect(typeof apiRequestLogsHandler).toBe('function');
+    expect(kfactoryHandler).not.toBe(apiRequestLogsHandler);
+  });
+
   it('treats legacy CSA support DB work as not applicable without fetching', async () => {
     const fetchSpy = jest
       .spyOn(globalThis, 'fetch')

@@ -634,6 +634,8 @@ const PROGRESS_GROUPS = [
       UserDeletionStepKey.Posthog,
       UserDeletionStepKey.Substack,
       UserDeletionStepKey.Iterable,
+      UserDeletionStepKey.KfactoryData,
+      UserDeletionStepKey.ApiRequestLogs,
     ],
   },
   {

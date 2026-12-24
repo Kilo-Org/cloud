@@ -3949,6 +3949,13 @@
       "when": 1798135665047,
       "tag": "0563_security_findings_fixed_at_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 564,
+      "version": "7",
+      "when": 1798139877545,
+      "tag": "0564_user_deletion_step_keys",
+      "breakpoints": true
     }
   ]
 }

@@ -649,9 +649,11 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
   const dialogModels = selectedProvider
     ? getProviderModels(selectedProvider, dialogCatalogMode)
     : [];
-  const dialogModelsLoading =
-    modelListState(dialogCatalogMode) === 'loading' ||
-    (catalogModeUnknown && !catalogModeModelsFailed);
+  // While the new key's mode is unknown, only the catalog query is enabled. Once it fails the
+  // provider query stays disabled until the user picks provider model IDs, so neither is pending.
+  const dialogModelsLoading = catalogModeUnknown
+    ? !catalogModeModelsFailed
+    : modelListState(dialogCatalogMode) === 'loading';
   const testModel = dialogModelsLoading
     ? undefined
     : selectTestModel(dialogModels, testModelChoice);

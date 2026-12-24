@@ -284,7 +284,9 @@ describe('BYOK key dialog', () => {
     await enterKey('secret');
     expect(container.textContent).toContain('We could not load the Kilo catalog models');
     expect(button('Save')?.disabled).toBe(true);
+    expect(mockPicker).toBeNull();
     await click('Use provider model IDs');
+    expect(mockPicker?.isLoading).toBe(false);
     await click('Save');
     expect(mockCreate).toHaveBeenCalledWith({ provider_id: 'opencode-go', api_key: 'secret' });
   });

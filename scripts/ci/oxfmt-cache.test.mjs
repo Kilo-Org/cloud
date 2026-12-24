@@ -52,7 +52,10 @@ function makeFakeWorkspace(root, { version = '0.78.0', lockfile = 'lock-v1\n' } 
     binPath,
     [
       '#!/usr/bin/env node',
-      `if (process.argv.includes('--version')) { console.log('oxfmt ${version}'); process.exit(0); }`,
+      `if (process.argv.includes('--version')) {`,
+      `  console.log('oxfmt ${version}');`,
+      `  process.exit(0);`,
+      `}`,
       'process.exit(0);',
       '',
     ].join('\n')

@@ -37,6 +37,7 @@ import {
   listInternalBotUsers,
 } from '@/lib/bot-users/bot-user-service';
 import { CI_BOT_DEFAULT_DAILY_LIMIT_USD, CI_BOTS } from '@/lib/bot-users/types';
+import { isEligibleInternalBotAccount } from '@/lib/bot-users/eligibility';
 import {
   createRetiredInternalBotBlockedReason,
   isRetiredInternalBotBlockedReason,
@@ -261,8 +262,8 @@ export const adminInternalBotUsersRouter = createTRPCRouter({
       setAdminAuditTarget(userActionTarget(target.userId));
 
       addAdminAuditMetadata({ bot: input.bot, organizationId: target.organizationId });
-      const [eligible] = await db
-        .select({ id: kilocode_users.id })
+      const [candidate] = await db
+        .select({ user: kilocode_users })
         .from(kilocode_users)
         .innerJoin(
           organization_memberships,
@@ -272,19 +273,13 @@ export const adminInternalBotUsersRouter = createTRPCRouter({
         .where(
           and(
             eq(kilocode_users.id, target.userId),
-            eq(kilocode_users.google_user_email, target.email),
-            eq(kilocode_users.is_bot, true),
-            eq(kilocode_users.is_admin, false),
-            eq(kilocode_users.is_super_admin, false),
-            isNull(kilocode_users.blocked_at),
-            isNull(kilocode_users.blocked_reason),
             eq(organizations.id, target.organizationId),
             isNull(organizations.deleted_at),
             eq(organization_memberships.role, 'member')
           )
         )
         .limit(1);
-      if (!eligible) {
+      if (!candidate || !isEligibleInternalBotAccount(candidate.user)) {
         throw new TRPCError({ code: 'CONFLICT', message: 'Internal bot is not eligible in Cloud' });
       }
       const uts = await ensureUtsBotAccount(input.bot);

@@ -894,11 +894,11 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     reads: [{ snippet: 'eq(kilocode_users.is_admin,false)', use: 'target_metadata' }],
   },
   {
-    id: 'internal.botUsers.provisionCiBots',
-    file: 'apps/web/src/lib/bot-users/bot-user-service.ts',
+    id: 'internal.botUsers.accountEligibility',
+    file: 'apps/web/src/lib/bot-users/eligibility.ts',
     actionClass: 'sensitive_write',
-    surface: 'trpc',
-    reads: [{ snippet: 'if(user.is_admin||user.is_super_admin)', use: 'target_metadata' }],
+    surface: 'rest',
+    reads: [{ snippet: 'if(user.is_admin!==false)', use: 'target_metadata' }],
   },
   {
     id: 'internal.botUsers.ensureInternalBot',
@@ -906,7 +906,6 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     actionClass: 'sensitive_write',
     surface: 'trpc',
     reads: [
-      { snippet: 'eq(kilocode_users.is_admin,false)', use: 'target_metadata' },
       { snippet: 'isAdmin:kilocode_users.is_admin', use: 'target_metadata' },
       { snippet: 'if(!user.isBot||user.isAdmin||user.isSuperAdmin)', use: 'target_metadata' },
     ],

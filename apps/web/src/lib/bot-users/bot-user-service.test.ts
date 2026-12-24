@@ -39,6 +39,7 @@ import {
 } from './bot-user-service';
 import { internalBotAccountIssue } from './eligibility';
 import { generateBotUserId } from './types';
+import { internalBotUserEmail } from '@kilocode/uts-contracts';
 
 async function membershipsOf(userId: string) {
   return db
@@ -318,6 +319,13 @@ describe('ensureInternalBotUser', () => {
     ],
     ['a soft-deleted bot', { is_bot: true, blocked_reason: 'soft-deleted' }, /is blocked/],
     ['a bot with an empty pepper', { is_bot: true, api_token_pepper: '' }, /no API token pepper/],
+    ['a staff bot', { is_bot: true, is_admin: true }, /is staff/],
+    ['a super-admin bot', { is_bot: true, is_admin: true, is_super_admin: true }, /is staff/],
+    [
+      'a bot with a different email',
+      { is_bot: true, google_user_email: internalBotUserEmail('other') },
+      /has a different email/,
+    ],
   ])('refuses to adopt %s that holds the internal bot id', async (_label, overrides, reason) => {
     const org = await newOrganization();
     const slug = `t-${randomUUID().slice(0, 8)}`;

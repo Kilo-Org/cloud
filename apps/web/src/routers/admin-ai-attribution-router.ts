@@ -11,6 +11,13 @@ const GetDebugDataSchema = z.object({
   project_id: z.string(),
   file_path: z.string(),
   branch: z.string().optional(),
+  limit: z.number().int().min(1).max(200).optional(),
+  cursor: z
+    .object({
+      created_at: z.string().min(1),
+      id: z.number().int(),
+    })
+    .optional(),
 });
 
 const SearchProjectsSchema = z.object({

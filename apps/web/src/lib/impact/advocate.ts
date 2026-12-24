@@ -26,7 +26,7 @@ function normalizeAdvocateLocale(locale: string | null | undefined): string | nu
 }
 
 const IMPACT_ADVOCATE_WIDGET_NAME = 'referrerWidget';
-const IMPACT_ADVOCATE_VERIFIED_ACCESS_TOKEN_TTL_SECONDS = 60 * 60;
+export const IMPACT_ADVOCATE_VERIFIED_ACCESS_TOKEN_TTL_SECONDS = 60 * 60;
 
 type ImpactAdvocateConfigScope = {
   product?: ImpactReferralProduct;

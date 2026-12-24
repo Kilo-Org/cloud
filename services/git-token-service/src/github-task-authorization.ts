@@ -18,18 +18,21 @@ export async function authorizeGitHubTaskCredential(
   /** The egress `fetch` for an installation credential; user credentials stay direct. */
   githubFetch: GitHubEgressFetch | null = null
 ): Promise<string | null> {
-  const ownerRead =
+  // GitHubTaskResources.verify skips owner-read and the granted repository itself, so only an
+  // additional same-owner repository needs an installation-wide token.
+  const needsInstallationToken =
+    auth.source === 'installation' &&
     decision.operation === 'read' &&
     decision.checks.some(
       check =>
-        check.kind === 'owner-read' ||
-        (check.kind === 'repository-read' && check.owner === grant.repository.owner)
+        check.kind === 'repository-read' &&
+        check.owner === grant.repository.owner &&
+        check.name !== grant.repository.name
     );
   // Only trusted lookups may use an installation-wide token. The guest never receives it.
-  const lookupToken =
-    auth.source === 'installation' && ownerRead
-      ? await tokens.getToken(auth.installationId, auth.appType)
-      : auth.githubToken;
+  const lookupToken = needsInstallationToken
+    ? await tokens.getToken(auth.installationId, auth.appType)
+    : auth.githubToken;
   const resources = new GitHubTaskResources(lookupToken, env, ctx, githubFetch);
   const scope = await resources.verify(grant, decision.checks);
   if (

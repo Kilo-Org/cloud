@@ -6,6 +6,7 @@ import {
   consumeDeadLetterBatch,
   consumeExportBatch,
   closeReplicaDatabase,
+  createExportSourceAdapters,
   deletePendingObjects,
   dispatchReadyNotifications,
   exportHeader,
@@ -1533,6 +1534,124 @@ describe('contributor champion export telemetry', () => {
     expect(exportFile).toContain(canaryPrTitle);
     expect(exportFile).toContain(canaryPrEmail);
     expect(result.failedSources).toEqual(['contributor_champion_failing_source']);
+
+    const telemetry = [...consoleCalls, ...spanAttributes].join('\n');
+    for (const marker of canaryMarkers) {
+      expect(telemetry).not.toContain(marker);
+    }
+    expect(spanAttributes.length).toBeGreaterThan(0);
+  });
+});
+
+describe('api request log export telemetry', () => {
+  it('reads R2 payloads into the export and keeps canary PII out of logs and spans', async () => {
+    const logId = '11111111-1111-4111-8111-111111111111';
+    const createdAt = '2026-08-02T10:00:00.000Z';
+    const expectedKey = `2026/08/02/${logId}.json`;
+    const canaryMarkers = [
+      'CANARY_REQUEST_PII',
+      'CANARY_RESPONSE_PII',
+      'CANARY_ERROR_PII',
+      'CANARY_ENKRYPT_PII',
+      'CANARY_READ_ERROR_PII',
+    ];
+    const bucketGet = vi.fn(async (key: string) => {
+      if (key !== expectedKey) return null;
+      return {
+        text: async () =>
+          JSON.stringify({
+            version: 2,
+            request: { prompt: canaryMarkers[0] },
+            response: canaryMarkers[1],
+            response_truncated: false,
+            error: { message: canaryMarkers[2], details: canaryMarkers[4] },
+            enkrypt: [{ text: canaryMarkers[3] }],
+          }),
+      };
+    });
+    const warehouseQuery: ReplicaQuery = async () => [
+      {
+        id: logId,
+        created_at: createdAt,
+        generation_id: 'generation-canary-1',
+        session_id: 'session-canary-1',
+        requested_model: 'canary-model',
+      },
+    ];
+    const adapters = createExportSourceAdapters(
+      { API_REQUEST_LOG_BUCKET: { get: bucketGet } as unknown as R2Bucket },
+      warehouseQuery
+    ).filter(adapter => adapter.name === 'api_request_log_2');
+    expect(adapters).toHaveLength(1);
+
+    const consoleCalls: string[] = [];
+    const capture = (...args: unknown[]) => {
+      consoleCalls.push(args.map(String).join(' '));
+    };
+    vi.spyOn(console, 'log').mockImplementation(capture);
+    vi.spyOn(console, 'warn').mockImplementation(capture);
+    vi.spyOn(console, 'error').mockImplementation(capture);
+    const spanAttributes: string[] = [];
+    const spanImplementation = (name: string, callback: (span: unknown) => unknown): unknown =>
+      callback({
+        isTraced: true,
+        setAttribute: (key: string, value: unknown) => {
+          spanAttributes.push(`${name}:${key}=${String(value)}`);
+        },
+      });
+    vi.spyOn(tracing, 'enterSpan').mockImplementation(
+      spanImplementation as unknown as typeof tracing.enterSpan
+    );
+
+    const chunks: Uint8Array[] = [];
+    const writer = {
+      write: vi.fn(async (chunk: Uint8Array) => {
+        chunks.push(chunk);
+      }),
+    };
+    const failingSource: SourceAdapter = {
+      name: 'api_request_log_failing_source',
+      readPage: async () => {
+        throw new Error(`simulated read error carrying ${canaryMarkers[4]}`);
+      },
+    };
+    const streamingAdapters = [...adapters, failingSource];
+    const result = await streamExportSources({
+      adapters: streamingAdapters,
+      initialAdapter: streamingAdapters[0]!,
+      subject: { type: 'user', kiloUserId: 'user-1' },
+      snapshotAt: '2026-01-01T00:00:00.000000Z',
+      writer,
+      encoder: new TextEncoder(),
+      processingStartedAt: Date.now(),
+      onSourceFailed: (source, cause) => {
+        logExportEvent('warn', 'export_source_failed', {
+          exportId: 'export-canary-api-request-log',
+          source,
+          ...safeError(cause),
+        });
+      },
+    });
+
+    expect(bucketGet).toHaveBeenCalledWith(expectedKey);
+    const exportFile = chunks.map(chunk => new TextDecoder().decode(chunk)).join('');
+    for (const marker of canaryMarkers) {
+      expect(exportFile).toContain(marker);
+    }
+    for (const field of [
+      'created_at',
+      'generation_id',
+      'session_id',
+      'requested_model',
+      'request',
+      'response',
+      'response_truncated',
+      'error',
+      'enkrypt',
+    ]) {
+      expect(exportFile).toContain(`"field":"${field}"`);
+    }
+    expect(result.failedSources).toEqual(['api_request_log_failing_source']);
 
     const telemetry = [...consoleCalls, ...spanAttributes].join('\n');
     for (const marker of canaryMarkers) {

@@ -8,6 +8,8 @@ import { decodeJwt } from 'jose';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { testSts } from '../sts-test-fixture';
 import {
+  MAX_TRANSCRIPT_SUBREQUESTS,
+  MAX_TRANSCRIPT_TOTAL_BYTES,
   readHostedShareTranscript,
   readHostedSessionRevision,
   type HostedShareEnv,
@@ -285,6 +287,224 @@ describe('hosted share transcript', () => {
         syncRevision: null,
       })
     ).resolves.toEqual({ kind: 'unavailable', reason: 'read_failed' });
+  });
+
+  it('fails closed when paginated entity responses exceed the aggregate byte cap', async () => {
+    const chunkText = 'x'.repeat(Math.floor(MAX_TRANSCRIPT_TOTAL_BYTES / 2) + 512 * 1024);
+    const fetchedCursors: Array<string | null> = [];
+    const binding = {
+      fetch: async (input: RequestInfo | URL) => {
+        const url = new URL(String(input instanceof Request ? input.url : input));
+        if (url.pathname === `/v1/sessions/${SESSION_ID}`) {
+          return Response.json(state(6, 2));
+        }
+        if (url.pathname === `/v1/sessions/${SESSION_ID}/entities`) {
+          const cursor = url.searchParams.get('cursor');
+          fetchedCursors.push(cursor);
+          if (cursor === null) {
+            return Response.json({
+              ...page(
+                [
+                  sessionEntity,
+                  entity('message', 'msg_p1', 4, {
+                    seq: 0,
+                    message: { id: 'msg_p1', type: 'user', time: { created: 10 }, text: chunkText },
+                  }),
+                ],
+                6,
+                2
+              ),
+              next: 'page-2',
+            });
+          }
+          return Response.json(
+            page(
+              [
+                entity('message', 'msg_p2', 4, {
+                  seq: 1,
+                  message: { id: 'msg_p2', type: 'user', time: { created: 11 }, text: chunkText },
+                }),
+              ],
+              6,
+              2
+            )
+          );
+        }
+        return Response.json(
+          { error: { code: 'not_found', message: 'not found' } },
+          { status: 404 }
+        );
+      },
+    } as unknown as Fetcher;
+
+    await expect(
+      readHostedShareTranscript(envWith(binding), {
+        ...identity,
+        ...publication,
+        includeNewMessages: true,
+        syncRevision: null,
+      })
+    ).resolves.toEqual({ kind: 'unavailable', reason: 'read_failed' });
+    expect(fetchedCursors).toEqual([null, 'page-2']);
+  });
+
+  it('fails closed when multiple attachments exceed the aggregate byte cap', async () => {
+    const halfPlus = Math.floor(MAX_TRANSCRIPT_TOTAL_BYTES / 2) + 1024;
+    const hashA = 'a'.repeat(64);
+    const hashB = 'b'.repeat(64);
+    const bytesA = new Uint8Array(halfPlus);
+    const bytesB = new Uint8Array(halfPlus);
+    const fileMessage = entity('message', 'msg_files', 4, {
+      seq: 1,
+      message: {
+        id: 'msg_files',
+        type: 'user',
+        time: { created: 11 },
+        files: [
+          { mime: 'image/png', uri: `media:${hashA}`, source: { type: 'inline' } },
+          { mime: 'image/png', uri: `media:${hashB}`, source: { type: 'inline' } },
+        ],
+      },
+    });
+    const assetA = entity('asset', 'asset-a', 4, {
+      entity: { kind: 'message', id: 'msg_files' },
+      pointer: '/message/files/0',
+      reference: `media:${hashA}`,
+      mime: 'image/png',
+      blob: { hash: hashA, bytes: bytesA.byteLength },
+    });
+    const assetB = entity('asset', 'asset-b', 4, {
+      entity: { kind: 'message', id: 'msg_files' },
+      pointer: '/message/files/1',
+      reference: `media:${hashB}`,
+      mime: 'image/png',
+      blob: { hash: hashB, bytes: bytesB.byteLength },
+    });
+    const { binding } = sessionSyncBinding({
+      withLateBatch: false,
+      extraEntities: [fileMessage, assetA, assetB],
+      blobs: {
+        [`/v1/sessions/${SESSION_ID}/blobs/${hashA}`]: bytesA,
+        [`/v1/sessions/${SESSION_ID}/blobs/${hashB}`]: bytesB,
+      },
+    });
+
+    await expect(
+      readHostedShareTranscript(envWith(binding), {
+        ...identity,
+        ...publication,
+        includeNewMessages: false,
+        syncRevision: 4,
+      })
+    ).resolves.toEqual({ kind: 'unavailable', reason: 'read_failed' });
+  });
+
+  it('fails closed when entity pagination exceeds the subrequest cap', async () => {
+    let requests = 0;
+    const binding = {
+      fetch: async (input: RequestInfo | URL) => {
+        requests += 1;
+        const url = new URL(String(input instanceof Request ? input.url : input));
+        if (url.pathname === `/v1/sessions/${SESSION_ID}`) {
+          return Response.json(state(6, 2));
+        }
+        if (url.pathname === `/v1/sessions/${SESSION_ID}/entities`) {
+          return Response.json({
+            ...page(
+              requests === 2
+                ? [sessionEntity]
+                : [
+                    entity('message', `msg_page_${requests}`, 4, {
+                      seq: requests,
+                      message: {
+                        id: `msg_page_${requests}`,
+                        type: 'user',
+                        time: { created: requests },
+                        text: 'ok',
+                      },
+                    }),
+                  ],
+              6,
+              2
+            ),
+            next: `cursor-${requests}`,
+          });
+        }
+        return Response.json(
+          { error: { code: 'not_found', message: 'not found' } },
+          { status: 404 }
+        );
+      },
+    } as unknown as Fetcher;
+
+    await expect(
+      readHostedShareTranscript(envWith(binding), {
+        ...identity,
+        ...publication,
+        includeNewMessages: true,
+        syncRevision: null,
+      })
+    ).resolves.toEqual({ kind: 'unavailable', reason: 'read_failed' });
+    expect(requests).toBe(MAX_TRANSCRIPT_SUBREQUESTS);
+  });
+
+  it('bounds peak aggregate buffering across concurrent JSON entity blob reads', async () => {
+    const chunkBytes = 256 * 1024;
+    const chunksPerBlob = 12; // 3 MiB per blob, 4 concurrent blobs = 12 MiB > 8 MiB total cap.
+    const hashes = ['1', '2', '3', '4'].map(char => char.repeat(64));
+    const blobEntities = hashes.map((hash, index) => ({
+      kind: 'message',
+      id: `msg_blob_${index}`,
+      revision: 4,
+      blob: { hash, bytes: chunkBytes * chunksPerBlob },
+    }));
+    const chunk = new Uint8Array(chunkBytes).fill(0x78); // 'x'
+    let totalPulledBytes = 0;
+    const binding = {
+      fetch: async (input: RequestInfo | URL) => {
+        const url = new URL(String(input instanceof Request ? input.url : input));
+        if (url.pathname === `/v1/sessions/${SESSION_ID}`) {
+          return Response.json(state(6, 2));
+        }
+        if (url.pathname === `/v1/sessions/${SESSION_ID}/entities`) {
+          return Response.json(page([sessionEntity, ...blobEntities], 6, 2));
+        }
+        if (url.pathname.startsWith(`/v1/sessions/${SESSION_ID}/blobs/`)) {
+          let emitted = 0;
+          const stream = new ReadableStream<Uint8Array>(
+            {
+              pull(controller) {
+                if (emitted >= chunksPerBlob) {
+                  controller.close();
+                  return;
+                }
+                emitted += 1;
+                totalPulledBytes += chunk.byteLength;
+                controller.enqueue(chunk);
+              },
+            },
+            { highWaterMark: 0 }
+          );
+          return new Response(stream);
+        }
+        return Response.json(
+          { error: { code: 'not_found', message: 'not found' } },
+          { status: 404 }
+        );
+      },
+    } as unknown as Fetcher;
+
+    await expect(
+      readHostedShareTranscript(envWith(binding), {
+        ...identity,
+        ...publication,
+        includeNewMessages: true,
+        syncRevision: null,
+      })
+    ).resolves.toEqual({ kind: 'unavailable', reason: 'read_failed' });
+    // Cumulative chunks pulled across all 4 concurrent readers stay bounded near the aggregate cap
+    // (at most the cap plus one already-pulled chunk per concurrent reader, never 4x the cap).
+    expect(totalPulledBytes).toBeLessThanOrEqual(MAX_TRANSCRIPT_TOTAL_BYTES + chunkBytes * 4);
   });
 
   it('cancels a public read when the viewer disconnects before it starts', async () => {

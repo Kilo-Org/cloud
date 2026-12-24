@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { SANDBOX_SUGGESTED_ACTIONS, SandboxSuggestedActionSchema } from '@kilocode/db/schema-types';
 import type { SecurityFindingRecord } from './db/queries.js';
 import { extractJsonContent } from './json-content.js';
 import { logger } from './logger.js';
@@ -21,7 +22,7 @@ const ExtractionResultSchema = z.object({
   exploitabilityReasoning: z.string(),
   usageLocations: z.array(z.string()),
   suggestedFix: z.string(),
-  suggestedAction: z.enum(['dismiss', 'open_pr', 'manual_review', 'monitor']),
+  suggestedAction: SandboxSuggestedActionSchema,
   summary: z.string(),
 });
 
@@ -145,7 +146,7 @@ export async function extractSandboxAnalysis(params: {
                   suggestedFix: { type: 'string' },
                   suggestedAction: {
                     type: 'string',
-                    enum: ['dismiss', 'open_pr', 'manual_review', 'monitor'],
+                    enum: [...SANDBOX_SUGGESTED_ACTIONS],
                   },
                   summary: { type: 'string' },
                 },

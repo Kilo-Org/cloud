@@ -1,11 +1,12 @@
 /* eslint-disable max-lines -- the dashboard composes the sync controls, dismiss-failure cards, reconcile cards, metrics, and sections; each is a small rendered surface that mirrors the shared retry-card pattern. Splitting would re-encode the same hooks. */
 import {
   buildSecurityDashboardMetrics,
+  buildSecurityDashboardMetricValues,
   type DashboardMetricTone,
   type DashboardStats,
-  getAnalysisIncompleteCount,
   getSecurityRepositoriesInScope,
   isPersonalSecurityScope,
+  type SecuritySeverityBreakdown,
 } from '@kilocode/app-shared/security-agent';
 import { useActionSheet } from '@expo/react-native-action-sheet';
 import { useFocusEffect } from 'expo-router';
@@ -125,21 +126,21 @@ export function buildLocalizedMetrics(
   slaEnabled: boolean,
   nothingRecorded = false
 ) {
-  const metrics = buildSecurityDashboardMetrics(data, slaEnabled);
+  const values = buildSecurityDashboardMetricValues(data, slaEnabled);
+  const metrics = buildSecurityDashboardMetrics(data, slaEnabled, values);
   const number = (value: number) => formatNumber(value, i18n.language);
   // The tile value counts every severity, so the detail line names every
   // severity: medium and low share one bucket, which disappears while empty.
-  // Mirrors severityBreakdownDetail in @kilocode/app-shared. Each bucket is a
-  // counted phrase of its own, because one `count` cannot agree three numbers.
-  const breakdownDetail = (counts: DashboardStats['severity']) => {
-    const critical = severityCountPhrase('breakdownCritical', counts.critical);
-    const high = severityCountPhrase('breakdownHigh', counts.high);
-    const mediumLow = counts.medium + counts.low;
-    return mediumLow > 0
+  // The buckets come from the shared derived values. Each bucket is a counted
+  // phrase of its own, because one `count` cannot agree three numbers.
+  const breakdownDetail = (breakdown: SecuritySeverityBreakdown) => {
+    const critical = severityCountPhrase('breakdownCritical', breakdown.critical);
+    const high = severityCountPhrase('breakdownHigh', breakdown.high);
+    return breakdown.mediumLow > 0
       ? i18n.t('securityAgent.dashboardMetrics.deadlinePassedDetailWithMediumLow', {
           critical,
           high,
-          mediumLow: severityCountPhrase('breakdownMediumLow', mediumLow),
+          mediumLow: severityCountPhrase('breakdownMediumLow', breakdown.mediumLow),
         })
       : i18n.t('securityAgent.dashboardMetrics.deadlinePassedDetail', { critical, high });
   };
@@ -149,82 +150,81 @@ export function buildLocalizedMetrics(
       case 'openFindings': {
         return Object.assign(metric, {
           label: i18n.t('securityAgent.dashboardMetrics.openFindings'),
-          value: number(data.analysis.total),
-          detail: breakdownDetail(data.severity),
+          value: number(values.openFindings.count),
+          detail: breakdownDetail(values.openFindings.severity),
+          tone: values.openFindings.tone,
         });
       }
       case 'exploitable': {
         return Object.assign(metric, {
           label: i18n.t('securityAgent.dashboard.confirmedExploitable'),
-          value: number(data.analysis.exploitable),
+          value: number(values.exploitable.count),
           detail: i18n.t('securityAgent.dashboardMetrics.confirmedExploitableDetail'),
+          tone: values.exploitable.tone,
         });
       }
       case 'needsReview': {
         return Object.assign(metric, {
           label: i18n.t('securityAgent.dashboard.needsYourReview'),
-          value: number(data.analysis.needsReview),
+          value: number(values.needsReview.count),
           detail: i18n.t('securityAgent.dashboardMetrics.needsReviewDetail'),
+          tone: values.needsReview.tone,
         });
       }
       case 'analysisIncomplete': {
         return Object.assign(metric, {
           label: i18n.t('securityAgent.dashboard.analysisNotComplete'),
-          value: number(getAnalysisIncompleteCount(data.analysis)),
+          value: number(values.analysisIncomplete.count),
           detail: i18n.t('securityAgent.dashboardMetrics.analysisIncompleteDetail'),
+          tone: values.analysisIncomplete.tone,
         });
       }
       case 'slaCompliance': {
-        const measured = data.sla.overall.total > 0;
-        const compliance = measured
-          ? Math.round((data.sla.overall.withinSla / data.sla.overall.total) * 100)
-          : null;
+        const { measured, percentage } = values.slaCompliance;
         return Object.assign(metric, {
           label: i18n.t('securityAgent.dashboardMetrics.slaCompliance'),
           // An unmeasured value is a dash in the numeric slot, not a word: the
           // tile's value style is the large mono count, so "Not measured" read
           // as a heavy placeholder that outweighed the real counts beside it,
           // and the detail line below already explains why there is none.
-          value: compliance === null ? UNMEASURED_VALUE : formatPercent(compliance, i18n.language),
+          value: percentage === null ? UNMEASURED_VALUE : formatPercent(percentage, i18n.language),
           detail: measured
             ? i18n.t('securityAgent.dashboardMetrics.withinDeadlineDetail', {
-                within: number(data.sla.overall.withinSla),
-                total: number(data.sla.overall.total),
+                within: number(values.slaCompliance.withinSla),
+                total: number(values.slaCompliance.total),
               })
             : i18n.t('securityAgent.dashboardMetrics.noDeadlineData'),
+          tone: values.slaCompliance.tone,
         });
       }
       case 'deadlinePassed': {
-        const overdue = data.sla.bySeverity;
         return Object.assign(metric, {
           label: i18n.t('securityAgent.dashboardMetrics.deadlinePassed'),
-          value: number(data.sla.overall.overdue),
-          detail: breakdownDetail({
-            critical: overdue.critical.overdue,
-            high: overdue.high.overdue,
-            medium: overdue.medium.overdue,
-            low: overdue.low.overdue,
-          }),
+          value: number(values.deadlinePassed.count),
+          detail: breakdownDetail(values.deadlinePassed.severity),
+          tone: values.deadlinePassed.tone,
         });
       }
       case 'dueSoon': {
         return Object.assign(metric, {
           label: i18n.t('securityAgent.dashboardMetrics.dueThisWeek'),
-          value: number(data.sla.dueSoon.total),
+          value: number(values.dueSoon.count),
           detail: i18n.t('securityAgent.dashboardMetrics.dueThisWeekDetail', {
-            count: data.sla.dueSoon.exploitable,
-            exploitable: number(data.sla.dueSoon.exploitable),
+            count: values.dueSoon.exploitable,
+            exploitable: number(values.dueSoon.exploitable),
           }),
+          tone: values.dueSoon.tone,
         });
       }
       case 'noDeadline': {
         return Object.assign(metric, {
           label: i18n.t('securityAgent.dashboardMetrics.noDeadline'),
-          value: number(data.sla.untrackedCount),
+          value: number(values.noDeadline.count),
           detail:
-            data.sla.untrackedCount > 0
+            values.noDeadline.count > 0
               ? i18n.t('securityAgent.dashboardMetrics.reviewSlaAssignment')
               : i18n.t('securityAgent.dashboardMetrics.allOpenFindingsTracked'),
+          tone: values.noDeadline.tone,
         });
       }
       default: {

@@ -1,10 +1,17 @@
+import { act, createElement } from 'react';
+import { createRoot } from 'react-dom/client';
+import { parseHTML } from 'linkedom';
 import {
   buildCloudAgentAttachments,
+  calculateUploadProgress,
   classifyCloudAgentAttachmentType,
   preprocessCloudAgentAttachmentFile,
   selectFilesWithinAttachmentLimit,
   shouldCancelCloudAgentAttachmentUpload,
   shouldContinueCloudAgentAttachmentUpload,
+  shouldEmitUploadProgressUpdate,
+  UPLOAD_PROGRESS_THROTTLE_MS,
+  useCloudAgentAttachmentUpload,
   type CloudAgentAttachmentFile,
 } from './useCloudAgentAttachmentUpload';
 import {
@@ -12,6 +19,24 @@ import {
   CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES,
   CLOUD_AGENT_IMAGE_MAX_ORIGINAL_SIZE_BYTES,
 } from '@/lib/cloud-agent/constants';
+
+jest.mock('@tanstack/react-query', () => ({
+  useMutation: () => ({ mutateAsync: jest.fn() }),
+}));
+
+jest.mock('@/lib/trpc/utils', () => {
+  const mutation = { mutationOptions: () => ({}) };
+  const cloudAgentNext = {
+    getAttachmentUploadUrl: mutation,
+    releasePendingUploads: mutation,
+  };
+  return {
+    useTRPC: () => ({
+      cloudAgentNext,
+      organizations: { cloudAgentNext },
+    }),
+  };
+});
 
 function createFile(name: string, type: string, size = 32) {
   return new File([new Uint8Array(size)], name, { type });
@@ -120,6 +145,148 @@ describe('cloud agent attachment cancellation markers', () => {
   it('does not require cancellation markers for terminal states', () => {
     expect(shouldCancelCloudAgentAttachmentUpload('error')).toBe(false);
     expect(shouldCancelCloudAgentAttachmentUpload('complete')).toBe(false);
+  });
+});
+
+describe('cloud agent attachment upload progress', () => {
+  it('computes clamped progress percentages and rejects invalid totals', () => {
+    expect(calculateUploadProgress(50, 100)).toBe(50);
+    expect(calculateUploadProgress(200, 100)).toBe(100);
+    expect(calculateUploadProgress(-10, 100)).toBe(0);
+    expect(calculateUploadProgress(10, 0)).toBeNull();
+    expect(calculateUploadProgress(Number.NaN, 100)).toBeNull();
+    expect(calculateUploadProgress(10, Number.POSITIVE_INFINITY)).toBeNull();
+  });
+
+  it('emits leading and completion updates immediately while throttling and deduplicating the rest', () => {
+    const now = 1000;
+    expect(shouldEmitUploadProgressUpdate(0, now, { lastProgress: 0, lastEmittedAt: null })).toBe(
+      false
+    );
+    expect(shouldEmitUploadProgressUpdate(1, now, { lastProgress: 0, lastEmittedAt: null })).toBe(
+      true
+    );
+    expect(
+      shouldEmitUploadProgressUpdate(1, now + 200, { lastProgress: 1, lastEmittedAt: now })
+    ).toBe(false);
+
+    const state = { lastProgress: 1, lastEmittedAt: now };
+    expect(shouldEmitUploadProgressUpdate(20, now + UPLOAD_PROGRESS_THROTTLE_MS - 1, state)).toBe(
+      false
+    );
+    expect(shouldEmitUploadProgressUpdate(20, now + UPLOAD_PROGRESS_THROTTLE_MS, state)).toBe(true);
+    expect(
+      shouldEmitUploadProgressUpdate(100, now + UPLOAD_PROGRESS_THROTTLE_MS + 1, {
+        lastProgress: 20,
+        lastEmittedAt: now + UPLOAD_PROGRESS_THROTTLE_MS,
+      })
+    ).toBe(true);
+    expect(shouldEmitUploadProgressUpdate(null, now + 1000, state)).toBe(false);
+    expect(shouldEmitUploadProgressUpdate(Number.NaN, now + 1000, state)).toBe(false);
+  });
+
+  it('bounds re-renders during high-frequency progress bursts and completes accurately', async () => {
+    const { window } = parseHTML('<html><body><div id="root"></div></body></html>');
+    const previous = {
+      window: globalThis.window,
+      document: globalThis.document,
+      XMLHttpRequest: globalThis.XMLHttpRequest,
+      IS_REACT_ACT_ENVIRONMENT: (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean })
+        .IS_REACT_ACT_ENVIRONMENT,
+    };
+    class FakeXMLHttpRequest {
+      static instances: FakeXMLHttpRequest[] = [];
+      upload: {
+        onprogress?: (event: { lengthComputable: boolean; loaded: number; total: number }) => void;
+      } = {};
+      status = 200;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onabort: (() => void) | null = null;
+      open = jest.fn();
+      setRequestHeader = jest.fn();
+      send = jest.fn();
+      abort = jest.fn(() => {
+        this.onabort?.();
+      });
+
+      constructor() {
+        FakeXMLHttpRequest.instances.push(this);
+      }
+    }
+
+    let now = 1000;
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const getUploadUrl = jest.fn(async (input: { attachmentId: string }) => ({
+      key: `uploads/${input.attachmentId}`,
+      signedUrl: 'https://upload.example/object',
+      expiresAt: '2099-01-01T00:00:00.000Z',
+    }));
+    Object.assign(globalThis, {
+      window,
+      document: window.document,
+      XMLHttpRequest: FakeXMLHttpRequest,
+      IS_REACT_ACT_ENVIRONMENT: true,
+    });
+    const container = window.document.getElementById('root');
+    if (!container) throw new Error('Missing test root');
+    const root = createRoot(container);
+    let renders = 0;
+    let api: ReturnType<typeof useCloudAgentAttachmentUpload> | undefined;
+    function Harness() {
+      renders += 1;
+      api = useCloudAgentAttachmentUpload({
+        messageUuid: 'message-1',
+        getUploadUrl: { personal: getUploadUrl, organization: getUploadUrl },
+      });
+      return null;
+    }
+    const flush = async () => {
+      for (let index = 0; index < 5; index += 1) {
+        await act(async () => {
+          await Promise.resolve();
+        });
+      }
+    };
+
+    try {
+      act(() => root.render(createElement(Harness)));
+      act(() => api?.addFiles([createFile('notes.txt', 'text/plain')]));
+      await flush();
+
+      expect(getUploadUrl).toHaveBeenCalledTimes(1);
+      expect(api?.attachments[0]?.status).toBe('uploading');
+      const xhr = FakeXMLHttpRequest.instances[0];
+      if (!xhr) throw new Error('Upload XHR was not created');
+
+      const rendersBeforeBurst = renders;
+      for (let index = 1; index <= 60; index += 1) {
+        now = 1000 + index;
+        act(() => {
+          xhr.upload.onprogress?.({
+            lengthComputable: true,
+            loaded: index,
+            total: 100,
+          });
+        });
+      }
+      expect(renders - rendersBeforeBurst).toBeLessThanOrEqual(2);
+      expect(api?.attachments[0]?.progress).toBe(1);
+
+      now = 2000;
+      act(() => {
+        xhr.upload.onprogress?.({ lengthComputable: true, loaded: 100, total: 100 });
+      });
+      expect(api?.attachments[0]?.progress).toBe(100);
+
+      act(() => xhr.onload?.());
+      await flush();
+      expect(api?.attachments[0]).toMatchObject({ status: 'complete', progress: 100 });
+    } finally {
+      await act(async () => root.unmount());
+      nowSpy.mockRestore();
+      Object.assign(globalThis, previous);
+    }
   });
 });
 

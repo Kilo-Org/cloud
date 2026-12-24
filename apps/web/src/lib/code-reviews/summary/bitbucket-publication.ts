@@ -7,6 +7,7 @@ import {
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM,
   CachedBitbucketRepositorySchema,
+  normalizeBitbucketUuid,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { getUnblockedBotUserForOrg } from '@/lib/bot-users/bot-user-service';
@@ -40,7 +41,6 @@ export type BitbucketReviewSummaryCompletionVerification =
   | { kind: 'missing' }
   | { kind: 'unknown'; reason: BitbucketReviewSummaryUnverifiedReason };
 
-const WorkspaceUuidSchema = z.string().uuid();
 const WorkspaceSlugSchema = z
   .string()
   .min(1)
@@ -49,14 +49,6 @@ const WorkspaceSlugSchema = z
   .refine(value => value !== '.' && value !== '..');
 
 type BitbucketWorkspaceIdentity = { uuid: string; slug: string };
-
-/** Bitbucket sends workspace UUIDs with braces; the broker takes the canonical form. */
-function canonicalWorkspaceUuid(value: string | null): string | null {
-  if (!value) return null;
-  const withoutBraces = value.startsWith('{') && value.endsWith('}') ? value.slice(1, -1) : value;
-  const parsed = WorkspaceUuidSchema.safeParse(withoutBraces.toLowerCase());
-  return parsed.success ? parsed.data : null;
-}
 
 function isBitbucketWorkspaceIntegration(
   integration: PlatformIntegration,
@@ -74,7 +66,7 @@ function isBitbucketWorkspaceIntegration(
 }
 
 function workspaceIdentity(integration: PlatformIntegration): BitbucketWorkspaceIdentity | null {
-  const uuid = canonicalWorkspaceUuid(integration.platform_account_id);
+  const uuid = normalizeBitbucketUuid(integration.platform_account_id);
   const slug = integration.platform_account_login;
   if (!uuid || !slug || !WorkspaceSlugSchema.safeParse(slug).success) return null;
   return { uuid, slug };

@@ -169,6 +169,7 @@ import {
   uploadLeaseAction,
   uploadLeaseFromBind,
   uploadLeaseOwner,
+  type HostedLeaseAdvanceOutcome,
   type HostedLeaseDecision,
   type HostedLeaseRead,
   type SessionSyncLeaseBindResult,
@@ -1349,14 +1350,23 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     advance: async call => {
       const identity = this.hostedSessionIdentity();
       if (identity === null) return { ok: false, kind: 'unavailable', code: 'unregistered' };
-      return await this.runHostedCreation(async () => {
+      const deadlineAt = Date.now() + Math.max(0, call.timeoutMs);
+      return await this.runHostedCreation<HostedLeaseAdvanceOutcome>(async () => {
+        if (call.signal.aborted) return { ok: false, kind: 'unavailable', code: 'timeout' };
+        const remaining = deadlineAt - Date.now();
+        if (remaining <= 0) return { ok: false, kind: 'unavailable', code: 'timeout' };
         // A refusal recorded by either path makes this a probe instead of a create: a backfilled
         // row is bound, and a missing one is reported without another refused precreate.
         const refused = readHostedRefusal(this.ctx.storage.kv) !== undefined;
         const outcome = await advanceHostedLease(this.env, this.ctx, {
           ...identity,
-          ...call,
+          allocationID: call.allocationID,
+          wrapperInstanceID: call.wrapperInstanceID,
+          expectedEpoch: call.expectedEpoch,
+          transitionId: call.transitionId,
           recoverMissing: !refused,
+          timeoutMs: remaining,
+          signal: call.signal,
         });
         if (outcome.ok) {
           if (refused && clearHostedRefusal(this.ctx.storage.kv)) {
@@ -3046,9 +3056,18 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   /**
    * The Sandbox DO's ordered lease bind: the only writer of Session Sync's producer lease. The
    * incoming `incarnationSeq` is strictly monotonic at the Sandbox DO, so a resumed caller from an
-   * older incarnation is refused without any Session Sync call.
+   * older incarnation is refused without any Session Sync call. The optional second argument is
+   * the caller's timeout budget; an older Session DO ignores it and older Sandbox DOs omit it.
    */
-  async ensureHostedLease(input: unknown): Promise<HostedLeaseDecision> {
+  async ensureHostedLease(input: unknown, options?: unknown): Promise<HostedLeaseDecision> {
+    const parsedOptions = z
+      .object({ timeoutMs: z.number().finite().nonnegative().optional() })
+      .optional()
+      .safeParse(options);
+    const requestedTimeoutMs = parsedOptions.success ? parsedOptions.data?.timeoutMs : undefined;
+    // The default budget also starts at RPC entry: an older Sandbox DO omits options, and a stall
+    // in `initialized` must not restart a fresh timeout after the caller has already given up.
+    const deadlineAt = Date.now() + (requestedTimeoutMs ?? HOSTED_LEASE_BIND_MS);
     await this.initialized;
     const parsed = z
       .strictObject({
@@ -3058,8 +3077,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       })
       .safeParse(input);
     if (!parsed.success) return { kind: 'stale_incarnation' };
+    const remaining = deadlineAt - Date.now();
+    if (remaining <= 0) return { kind: 'unavailable', code: 'timeout' };
     this.announceHostedSession();
-    return await this.hostedLease.bind(parsed.data);
+    return await this.hostedLease.bind(parsed.data, { timeoutMs: remaining });
   }
 
   /**

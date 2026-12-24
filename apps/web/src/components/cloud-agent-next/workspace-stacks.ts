@@ -1,4 +1,4 @@
-import { isLatestRunFailureStatus } from '@kilocode/session-ingest-contracts';
+import { workspaceStatusKind } from '@/lib/cloud-agent/workspace-activity';
 import { stackedWorkspacePushReason } from './stacked-workspace-preparation';
 
 /** The PR details a stack node needs; mirrors the flat PR cache fields. */
@@ -363,17 +363,7 @@ const URGENCY_PRIORITY: Record<StackUrgency, number> = {
 };
 
 export function getStackUrgency(status: string | null | undefined): StackUrgency {
-  if (isLatestRunFailureStatus(status)) return 'failed';
-  switch (status) {
-    case 'question':
-    case 'permission':
-      return 'attention';
-    case 'busy':
-    case 'retry':
-      return 'running';
-    default:
-      return 'idle';
-  }
+  return workspaceStatusKind(status);
 }
 
 export function getMostUrgentStackStatus(

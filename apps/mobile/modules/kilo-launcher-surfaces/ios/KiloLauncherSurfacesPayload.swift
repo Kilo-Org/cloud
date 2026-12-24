@@ -50,6 +50,19 @@ struct KiloLauncherSurfacesPayload: Equatable {
     )
   }
 
+  /** Serializes only the neutral New agent action, omitting account-scoped dynamic links. */
+  var neutralOnlyJson: String? {
+    let object: [String: String] = [
+      "newAgentUrl": newAgent.url,
+      "newAgentLabel": newAgent.label,
+    ]
+    guard let data = try? JSONSerialization.data(withJSONObject: object),
+          let json = String(data: data, encoding: .utf8) else {
+      return nil
+    }
+    return json
+  }
+
   private static func action(
     _ object: [String: Any],
     urlKey: String,

@@ -36,3 +36,8 @@ export function subscribeSettingsToolsEnabled(listener: () => void): () => void 
 export function clearSettingsToolsEnabled(): void {
   store.clear();
 }
+
+/** Wait for the durable settings-tools delete scheduled by clearSettingsToolsEnabled. */
+export async function waitForSettingsToolsClear(): Promise<void> {
+  await store.whenCleared();
+}

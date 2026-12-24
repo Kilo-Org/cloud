@@ -471,8 +471,17 @@ export class SandboxTerminals {
     state.pty.close();
     this.options.log?.('sandbox_terminal_exited');
     if (this.terminals.get(state.id) !== state) return;
-    if (state.socket !== null) this.finish(state, state.socket);
-    else this.armDetached(state);
+    if (state.socket !== null) {
+      this.finish(state, state.socket);
+      return;
+    }
+    // Move the entry to the end, so exited entries stay in exit order.
+    this.terminals.delete(state.id);
+    this.terminals.set(state.id, state);
+    this.armDetached(state);
+    const exited = [...this.terminals.values()].filter(terminal => terminal.exit !== null);
+    const excess = Math.max(0, exited.length - this.limits.maxExited);
+    for (const terminal of exited.slice(0, excess)) this.forget(terminal);
   }
 
   /** Delivers the exit to an attached client and forgets the terminal. */

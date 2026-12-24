@@ -41,6 +41,16 @@ const MAX_WIRE_BEFORE_OVERSIZE_ABORT = Math.floor(
 const MAX_QUERY_WIRE_BYTES_IN = MAX_QUERY_WIRE_BUDGET_BYTES + MAX_SINGLE_ROW_WIRE_BYTES + 1_310_720;
 const MAX_EXPLAIN_WIRE_BYTES_IN = INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES + 262_144; // ~2.25 MiB EXPLAIN socket cap
 const ENCODER = new TextEncoder();
+const ENCODED_ENVELOPE_PREFIX = ENCODER.encode('{"status":"ok","columns":');
+const ENCODED_ROWS_PREFIX = ENCODER.encode(',"rows":[');
+const ENCODED_ROWS_SUFFIX = ENCODER.encode('],"rowCount":');
+const ENCODED_TRUNCATED_SUFFIX = ENCODER.encode(',"truncated":');
+const ENCODED_DURATION_SUFFIX = ENCODER.encode(',"durationMs":');
+const ENCODED_CLOSE = ENCODER.encode('}');
+const ENCODED_TRUE = ENCODER.encode('true');
+const ENCODED_FALSE = ENCODER.encode('false');
+const ENCODED_EMPTY_COLUMNS = ENCODER.encode('[]');
+const ENCODED_COMMA = 0x2c;
 
 type PgStreamLike = {
   on?: (event: string, listener: (chunk: Uint8Array) => void) => void;
@@ -459,10 +469,10 @@ async function executeReadOnlyQueryInternal(
       // rows beyond the 2 MB JSON cap are discarded without suppressing later SQL errors.
       let userFieldCount = 0;
       let columns: Array<{ name: string; dataTypeId: number }> | null = null;
-      let columnsJson = '[]';
+      let columnsEncoded: Uint8Array | null = null;
       let approxBytes = 0;
       const rows: unknown[][] = [];
-      const rowJsonParts: string[] | null = assembleEncodedBody ? [] : null;
+      const rowChunks: Uint8Array[] | null = assembleEncodedBody ? [] : null;
       let emittedRowCount = 0;
       let truncated = false;
       let lastRowHasMore = false;
@@ -487,9 +497,14 @@ async function executeReadOnlyQueryInternal(
           const field = fields[i];
           columns[i] = { name: field.name, dataTypeId: field.dataTypeID };
         }
-        columnsJson = JSON.stringify(columns);
+        const columnsJson = JSON.stringify(columns);
         // Reserve 128 bytes for the fixed envelope keys and integer/boolean fields.
-        approxBytes = utf8ByteLength(columnsJson) + 128;
+        if (rowChunks !== null) {
+          columnsEncoded = ENCODER.encode(columnsJson);
+          approxBytes = columnsEncoded.byteLength + 128;
+        } else {
+          approxBytes = utf8ByteLength(columnsJson) + 128;
+        }
         return true;
       };
 
@@ -577,26 +592,40 @@ async function executeReadOnlyQueryInternal(
           serializedRow[c] = serializeCell(rawRow[c]);
         }
         const rowJson = JSON.stringify(serializedRow);
-        const rowBytes = utf8ByteLength(rowJson) + 1;
-        if (approxBytes + rowBytes > INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES) {
-          if (emittedRowCount === 0) {
-            earlyOutcome = { result: { status: 'response_too_large' } };
-            destroySocket();
-            finishOk();
+        if (rowChunks !== null) {
+          // Encoded mode: encode each row fragment once and account from its byteLength;
+          // no UTF-16 row strings are retained and no second full-body encode occurs.
+          const rowChunk = ENCODER.encode(rowJson);
+          const rowBytes = rowChunk.byteLength + 1;
+          if (approxBytes + rowBytes > INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES) {
+            if (emittedRowCount === 0) {
+              earlyOutcome = { result: { status: 'response_too_large' } };
+              destroySocket();
+              finishOk();
+              return;
+            }
+            tripCap();
             return;
           }
-          tripCap();
-          return;
-        }
-        emittedRowCount += 1;
-        if (rowJsonParts !== null) {
-          // Encoded mode: retain only the JSON fragment; `rows` stays empty so no
-          // duplicate serialized-row array is kept alongside `rowJsonParts`.
-          rowJsonParts.push(rowJson);
+          emittedRowCount += 1;
+          rowChunks.push(rowChunk);
+          approxBytes += rowBytes;
         } else {
+          const rowBytes = utf8ByteLength(rowJson) + 1;
+          if (approxBytes + rowBytes > INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES) {
+            if (emittedRowCount === 0) {
+              earlyOutcome = { result: { status: 'response_too_large' } };
+              destroySocket();
+              finishOk();
+              return;
+            }
+            tripCap();
+            return;
+          }
+          emittedRowCount += 1;
           rows.push(serializedRow);
+          approxBytes += rowBytes;
         }
-        approxBytes += rowBytes;
         lastRowHasMore = hasMore;
       });
       client.query(queryObj);
@@ -624,12 +653,56 @@ async function executeReadOnlyQueryInternal(
         truncated,
         durationMs,
       };
-      if (rowJsonParts !== null) {
-        const fullJson = `{"status":"ok","columns":${columnsJson},"rows":[${rowJsonParts.join(',')}],"rowCount":${emittedRowCount},"truncated":${truncated},"durationMs":${durationMs}}`;
-        const preEncodedBody = ENCODER.encode(fullJson);
-        if (preEncodedBody.byteLength > INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES) {
+      if (rowChunks !== null) {
+        const colsChunk = columnsEncoded ?? ENCODED_EMPTY_COLUMNS;
+        // Only dynamic numeric/boolean fields are encoded per response; all static envelope
+        // fragments and every row/columns chunk are already UTF-8 bytes.
+        const rowCountChunk = ENCODER.encode(String(emittedRowCount));
+        const truncatedChunk = truncated ? ENCODED_TRUE : ENCODED_FALSE;
+        const durationChunk = ENCODER.encode(String(durationMs));
+        let totalBytes =
+          ENCODED_ENVELOPE_PREFIX.byteLength +
+          colsChunk.byteLength +
+          ENCODED_ROWS_PREFIX.byteLength +
+          ENCODED_ROWS_SUFFIX.byteLength +
+          rowCountChunk.byteLength +
+          ENCODED_TRUNCATED_SUFFIX.byteLength +
+          truncatedChunk.byteLength +
+          ENCODED_DURATION_SUFFIX.byteLength +
+          durationChunk.byteLength +
+          ENCODED_CLOSE.byteLength;
+        for (let i = 0; i < rowChunks.length; i += 1) {
+          totalBytes += rowChunks[i].byteLength;
+        }
+        if (rowChunks.length > 0) {
+          totalBytes += rowChunks.length - 1; // comma separators between encoded rows
+        }
+        if (totalBytes > INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES) {
           return { result: { status: 'response_too_large' } };
         }
+        const preEncodedBody = new Uint8Array(totalBytes);
+        let offset = 0;
+        const write = (chunk: Uint8Array): void => {
+          preEncodedBody.set(chunk, offset);
+          offset += chunk.byteLength;
+        };
+        write(ENCODED_ENVELOPE_PREFIX);
+        write(colsChunk);
+        write(ENCODED_ROWS_PREFIX);
+        for (let i = 0; i < rowChunks.length; i += 1) {
+          if (i > 0) {
+            preEncodedBody[offset] = ENCODED_COMMA;
+            offset += 1;
+          }
+          write(rowChunks[i]);
+        }
+        write(ENCODED_ROWS_SUFFIX);
+        write(rowCountChunk);
+        write(ENCODED_TRUNCATED_SUFFIX);
+        write(truncatedChunk);
+        write(ENCODED_DURATION_SUFFIX);
+        write(durationChunk);
+        write(ENCODED_CLOSE);
         return { result, preEncodedBody };
       }
       return { result };

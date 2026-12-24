@@ -74,20 +74,34 @@ function isHeaderRecord(fields: string[]): boolean {
 }
 
 /**
- * Extract repository name from a GitHub URL.
- * Examples:
- * - https://github.com/owner/repo -> repo
- * - https://github.com/owner/repo.git -> repo
- * - github.com/owner/repo -> repo
+ * Normalize a GitHub repository URL for OSS sponsorship submission.
+ * Upgrades `http://github.com/...` and `http://www.github.com/...` (or bare
+ * `github.com/...`) to `https://...`, and rejects non-http(s) schemes and
+ * non-GitHub hosts so invalid rows are skipped during CSV preview instead of
+ * rejecting the entire batch on submission.
  */
-export function extractRepoName(githubUrl: string): string | null {
-  try {
-    let url = githubUrl.trim();
-    if (!url.startsWith('http://') && !url.startsWith('https://')) {
-      url = 'https://' + url;
+export function normalizeGithubUrl(githubUrl: string): string | null {
+  const trimmed = githubUrl.trim();
+  if (!trimmed) return null;
+
+  const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(trimmed);
+  let candidate: string;
+  if (schemeMatch) {
+    const scheme = schemeMatch[1].toLowerCase();
+    if (scheme !== 'http' && scheme !== 'https') {
+      return null;
     }
-    const parsed = new URL(url);
-    if (!['github.com', 'www.github.com'].includes(parsed.hostname.toLowerCase())) {
+    candidate = scheme === 'http' ? `https:${trimmed.slice(schemeMatch[0].length)}` : trimmed;
+  } else {
+    candidate = `https://${trimmed}`;
+  }
+
+  try {
+    const parsed = new URL(candidate);
+    if (
+      parsed.protocol !== 'https:' ||
+      (parsed.hostname !== 'github.com' && parsed.hostname !== 'www.github.com')
+    ) {
       return null;
     }
     const pathParts = parsed.pathname.split('/').filter(Boolean);
@@ -95,10 +109,31 @@ export function extractRepoName(githubUrl: string): string | null {
       return null;
     }
     const repoName = pathParts[1].replace(/\.git$/, '');
-    return repoName || null;
+    if (!repoName) {
+      return null;
+    }
+    return parsed.toString();
   } catch {
     return null;
   }
+}
+
+/**
+ * Extract repository name from a GitHub URL.
+ * Examples:
+ * - https://github.com/owner/repo -> repo
+ * - https://github.com/owner/repo.git -> repo
+ * - http://github.com/owner/repo -> repo
+ * - github.com/owner/repo -> repo
+ */
+export function extractRepoName(githubUrl: string): string | null {
+  const normalized = normalizeGithubUrl(githubUrl);
+  if (!normalized) {
+    return null;
+  }
+  const pathParts = new URL(normalized).pathname.split('/').filter(Boolean);
+  const repoName = pathParts[1]?.replace(/\.git$/, '');
+  return repoName || null;
 }
 
 export function parseCsv(text: string): { rows: CsvRow[]; skippedRows: SkippedRow[] } {
@@ -164,8 +199,9 @@ export function parseCsv(text: string): { rows: CsvRow[]; skippedRows: SkippedRo
       continue;
     }
 
-    const repoName = extractRepoName(githubUrl);
-    if (!repoName) {
+    const normalizedGithubUrl = normalizeGithubUrl(githubUrl);
+    const repoName = normalizedGithubUrl ? extractRepoName(normalizedGithubUrl) : null;
+    if (!normalizedGithubUrl || !repoName) {
       skippedRows.push({
         lineNumber: record.lineNumber,
         rawLine,
@@ -230,10 +266,6 @@ export function parseCsv(text: string): { rows: CsvRow[]; skippedRows: SkippedRo
     }
 
     const tier = Number(tierStr) as 1 | 2 | 3;
-    const normalizedGithubUrl =
-      githubUrl.startsWith('http://') || githubUrl.startsWith('https://')
-        ? githubUrl
-        : `https://${githubUrl}`;
     seenRepos.add(repoNameLower);
     rows.push({ githubUrl: normalizedGithubUrl, email, creditsDollars, tier });
   }

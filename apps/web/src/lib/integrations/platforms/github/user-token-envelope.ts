@@ -1,6 +1,7 @@
 import 'server-only';
 
 import { encryptKeyedEnvelope } from '@kilocode/web-shared/lib/encryption';
+import { buildGitHubUserTokenAad, GITHUB_USER_TOKEN_ENVELOPE_SCHEME } from '@kilocode/encryption';
 import { resolveWebKmsEncrypter, type WebKmsEncrypter } from '@/lib/gcp/kms-envelope';
 import {
   USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID,
@@ -13,7 +14,6 @@ import {
 // this helper so the envelope stays decryptable by git-token-service and the two
 // paths cannot drift. Kept in a small dependency-light module so unit tests can
 // import it without pulling the full authorization stack.
-const GITHUB_USER_TOKEN_ENVELOPE_SCHEME = 'github-user-token-rsa-aes-256-gcm';
 
 export function requireTokenEnvelopePublicKey(): { keyId: string; publicKeyPem: Buffer } {
   if (!USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID || !USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY) {
@@ -30,7 +30,7 @@ export function tokenEnvelopeAad(
   githubUserId: string,
   tokenType: 'access' | 'refresh' | 'signing_key'
 ): string {
-  return `github-user-authorization:v1:${kiloUserId}:standard:${githubUserId}:${tokenType}`;
+  return buildGitHubUserTokenAad(kiloUserId, 'standard', githubUserId, tokenType);
 }
 
 /**

@@ -267,6 +267,17 @@ export async function getInstallation(
 }
 
 /**
+ * Read the guild ID recorded by a Discord integration. `platform_installation_id`
+ * is the canonical column; rows written before it was populated carry the guild
+ * ID only in `platform_account_id`, so they remain readable until re-authorized.
+ */
+export function getDiscordGuildId(
+  integration: Pick<PlatformIntegration, 'platform_installation_id' | 'platform_account_id'>
+): string | null {
+  return integration.platform_installation_id ?? integration.platform_account_id ?? null;
+}
+
+/**
  * A row can record its server in `platform_account_id` while
  * `platform_installation_id` is empty. The lifecycle still supports that row
  * shape, so the lookups below cover it wherever a server is resolved.
@@ -467,7 +478,7 @@ export async function upsertDiscordInstallation(
   const existing = await getInstallation(owner, database);
 
   // Rows created before 80a295f26 recorded the server only in `platform_account_id`.
-  const boundGuildId = existing?.platform_installation_id ?? existing?.platform_account_id ?? null;
+  const boundGuildId = existing ? getDiscordGuildId(existing) : null;
 
   if (
     existing &&
@@ -497,7 +508,7 @@ export async function upsertDiscordInstallation(
       .update(platform_integrations)
       .set({
         platform_installation_id: guildId,
-        platform_account_id: guildId,
+        platform_account_id: null,
         platform_account_login: guildName,
         scopes,
         integration_status: INTEGRATION_STATUS.ACTIVE,
@@ -542,7 +553,7 @@ export async function upsertDiscordInstallation(
       platform: PLATFORM.DISCORD,
       integration_type: 'oauth',
       platform_installation_id: guildId,
-      platform_account_id: guildId,
+      platform_account_id: null,
       platform_account_login: guildName,
       scopes,
       integration_status: INTEGRATION_STATUS.ACTIVE,
@@ -876,7 +887,7 @@ async function inspectLockedDiscordDisconnect(
         return { kind: 'missing' };
       }
 
-      const currentGuildId = current.platform_installation_id ?? current.platform_account_id;
+      const currentGuildId = getDiscordGuildId(current);
       if (currentGuildId !== guildId) {
         return { kind: 'moved', guildId: currentGuildId };
       }
@@ -927,7 +938,7 @@ async function finalizeLockedDiscordDisconnect(
         return 'missing';
       }
 
-      const currentGuildId = current.platform_installation_id ?? current.platform_account_id;
+      const currentGuildId = getDiscordGuildId(current);
       if (
         currentGuildId !== guildId ||
         current.id !== snapshot.id ||
@@ -1027,7 +1038,7 @@ export async function uninstallApp(owner: Owner) {
 
   // A suspended association still holds a live membership in the server, so its
   // disconnect revokes that membership like any other.
-  const initialGuildId = integration.platform_installation_id ?? integration.platform_account_id;
+  const initialGuildId = getDiscordGuildId(integration);
   if (!initialGuildId) {
     throw new TRPCError({
       code: 'SERVICE_UNAVAILABLE',
@@ -1172,7 +1183,7 @@ export async function testConnection(owner: Owner): Promise<{ success: boolean; 
     return { success: false, error: 'DISCORD_BOT_TOKEN is not configured' };
   }
 
-  const guildId = integration.platform_account_id;
+  const guildId = getDiscordGuildId(integration);
   if (!guildId) {
     return { success: false, error: 'No guild ID found for this installation' };
   }

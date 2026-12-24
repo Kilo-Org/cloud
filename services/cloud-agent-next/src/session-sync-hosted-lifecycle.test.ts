@@ -1,10 +1,73 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   advanceHostedLease,
   hostedLeaseTransitionId,
   hostedPrincipal,
   precreateHostedSession,
+  updateHostedSessionMetadata,
 } from './session-sync-hosted-lifecycle';
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+type LeaseAdvanceOutcome = Awaited<ReturnType<typeof advanceHostedLease>>;
+type FaultMode = '429' | '502' | 'timeout' | 'truncated-sse' | 'crash';
+
+/** A real event-loop turn even while fake timers are installed. */
+const realSetTimeout = globalThis.setTimeout;
+
+async function flushAsync(): Promise<void> {
+  await new Promise<void>(resolve => realSetTimeout(() => resolve(), 0));
+}
+
+async function flushUntil(predicate: () => boolean, turns = 100, stepMs = 10): Promise<void> {
+  for (let index = 0; index < turns && !predicate(); index += 1) {
+    await vi.advanceTimersByTimeAsync(stepMs);
+    await flushAsync();
+  }
+}
+
+type Pumped<T> = { settled: true; value: T } | { settled: false };
+
+/** Lets a promise settle while pumping zero-time fake timers and real event-loop turns. */
+async function pumpFakeClock<T>(promise: Promise<T>): Promise<Pumped<T>> {
+  let state: Pumped<T> = { settled: false };
+  void promise.then(
+    value => {
+      state = { settled: true, value };
+    },
+    () => {
+      state = { settled: false };
+    }
+  );
+  for (let attempt = 0; attempt < 100 && !state.settled; attempt += 1) {
+    await vi.advanceTimersByTimeAsync(1);
+    await flushAsync();
+  }
+  return state;
+}
+
+function seededFaultOrder(seed: number): FaultMode[] {
+  const modes: FaultMode[] = ['429', '502', 'timeout', 'truncated-sse', 'crash'];
+  let state = seed >>> 0;
+  const random = () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let value = state;
+    value = Math.imul(value ^ (value >>> 15), value | 1);
+    value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
+    return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
+  };
+  for (let index = modes.length - 1; index > 0; index -= 1) {
+    const swapIndex = Math.floor(random() * (index + 1));
+    const current = modes[index];
+    const swap = modes[swapIndex];
+    if (current === undefined || swap === undefined) continue;
+    modes[index] = swap;
+    modes[swapIndex] = current;
+  }
+  return modes;
+}
 
 const identity = {
   kiloSessionId: 'ses_11111111111111111111111111',
@@ -450,5 +513,347 @@ describe('hosted lease advance', () => {
         transitionId: '33333333-3333-5333-8333-333333333333',
       })
     ).resolves.toEqual({ ok: false, kind: 'unavailable', code: 'binding_missing' });
+  });
+});
+
+describe('hosted lease deadline and fault resilience', () => {
+  it('shares one deadline across sequential epoch-conflict reconciliation sub-calls', async () => {
+    vi.useFakeTimers();
+    let stalledSignal: AbortSignal | undefined;
+    let releaseStalled: ((response: Response) => void) | undefined;
+    const requests: string[] = [];
+    try {
+      const { env } = envWith(() => ({}));
+      env.SESSION_SYNC = {
+        fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = input instanceof Request ? input.url : String(input);
+          requests.push(url);
+          if (url.endsWith('/advance-lease')) {
+            return Response.json(
+              { error: { code: 'epoch_conflict', message: 'moved' } },
+              { status: 409 }
+            );
+          }
+          if (url.endsWith('/precreate')) {
+            stalledSignal = init?.signal ?? undefined;
+            return await new Promise<Response>(resolve => {
+              releaseStalled = resolve;
+              init?.signal?.addEventListener(
+                'abort',
+                () =>
+                  resolve(
+                    Response.json(
+                      { error: { code: 'aborted', message: 'aborted' } },
+                      { status: 499 }
+                    )
+                  ),
+                { once: true }
+              );
+            });
+          }
+          return new Response('unexpected', { status: 500 });
+        }) as unknown as typeof fetch,
+      } as unknown as Fetcher;
+
+      let settled = false;
+      let result: LeaseAdvanceOutcome | undefined;
+      const startedAt = Date.now();
+      const pending = advanceHostedLease(env, undefined, {
+        ...identity,
+        allocationID: 'alloc-a',
+        wrapperInstanceID: 'wrapper-1',
+        expectedEpoch: 1,
+        transitionId: '00000000-0000-0000-0000-000000000000',
+        timeoutMs: 100,
+      }).then(value => {
+        settled = true;
+        result = value;
+      });
+
+      await flushUntil(() => requests.length >= 2);
+      expect(requests.map(url => url.split('/').at(-1))).toEqual(['advance-lease', 'precreate']);
+      expect(stalledSignal).toBeDefined();
+      const remainingBeforeDeadline = 100 - (Date.now() - startedAt);
+      expect(remainingBeforeDeadline).toBeGreaterThan(1);
+      await vi.advanceTimersByTimeAsync(remainingBeforeDeadline - 1);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await flushAsync();
+      const settledAtDeadline = settled;
+      if (!settled) {
+        releaseStalled?.(
+          Response.json({ created: false, adopted: false, session: binding().session })
+        );
+        await vi.advanceTimersByTimeAsync(0);
+        await flushAsync();
+      }
+      await pending;
+      expect(settledAtDeadline).toBe(true);
+      expect(result).toEqual({ ok: false, kind: 'unavailable', code: 'timeout' });
+      expect(stalledSignal?.aborted).toBe(true);
+      expect(requests).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('aborts in-flight work and cancels its request when the caller signal aborts', async () => {
+    vi.useFakeTimers();
+    let requestSignal: AbortSignal | undefined;
+    let release: ((response: Response) => void) | undefined;
+    try {
+      const { env } = envWith(() => ({}));
+      env.SESSION_SYNC = {
+        fetch: (async (_input: RequestInfo | URL, init?: RequestInit) => {
+          requestSignal = init?.signal ?? undefined;
+          return await new Promise<Response>(resolve => {
+            release = resolve;
+            init?.signal?.addEventListener(
+              'abort',
+              () =>
+                resolve(
+                  Response.json({ error: { code: 'aborted', message: 'aborted' } }, { status: 499 })
+                ),
+              { once: true }
+            );
+          });
+        }) as unknown as typeof fetch,
+      } as unknown as Fetcher;
+
+      const controller = new AbortController();
+      let settled = false;
+      let result: LeaseAdvanceOutcome | undefined;
+      const pending = advanceHostedLease(env, undefined, {
+        ...identity,
+        allocationID: 'alloc-a',
+        wrapperInstanceID: 'wrapper-1',
+        expectedEpoch: 1,
+        transitionId: '00000000-0000-0000-0000-000000000000',
+        timeoutMs: 5_000,
+        signal: controller.signal,
+      }).then(value => {
+        settled = true;
+        result = value;
+      });
+
+      await flushUntil(() => requestSignal !== undefined);
+      expect(requestSignal?.aborted).toBe(false);
+      controller.abort();
+      await flushAsync();
+      const settledAfterAbort = settled;
+      if (!settled) {
+        release?.(Response.json({ producerEpoch: 1, allocationID: 'alloc-a' }));
+        await flushAsync();
+      }
+      await pending;
+      expect(settledAfterAbort).toBe(true);
+      expect(result).toEqual({ ok: false, kind: 'unavailable', code: 'timeout' });
+      expect(requestSignal?.aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('propagates an immediate sub-call rejection instead of reporting a timeout', async () => {
+    const { env, requests } = envWith(() => ({}));
+    await expect(
+      advanceHostedLease(env, undefined, {
+        ...identity,
+        organizationId: 'not-a-uuid',
+        allocationID: 'alloc-a',
+        wrapperInstanceID: 'wrapper-1',
+        expectedEpoch: null,
+        transitionId: '00000000-0000-0000-0000-000000000000',
+        timeoutMs: 5_000,
+      })
+    ).rejects.toThrow();
+    expect(requests).toHaveLength(0);
+  });
+
+  it('bounds a stalled STS token read with the metadata timeout', async () => {
+    vi.useFakeTimers();
+    try {
+      const { env, requests } = envWith(() => ({ session: binding().session }));
+      env.STS.mintTokens = (() => new Promise(() => {})) as never;
+      const startedAt = Date.now();
+      let settled = false;
+      let result: boolean | undefined;
+      const pending = updateHostedSessionMetadata(env, undefined, {
+        ...identity,
+        status: 'idle',
+        timeoutMs: 100,
+      }).then(value => {
+        settled = true;
+        result = value;
+      });
+
+      await vi.advanceTimersByTimeAsync(99);
+      await flushAsync();
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await flushAsync();
+      const settledAtDeadline = settled;
+      await pending;
+      expect(settledAtDeadline).toBe(true);
+      expect(result).toBe(false);
+      expect(Date.now() - startedAt).toBe(100);
+      expect(requests).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('survives a seeded local stub injecting 429/502/timeout/truncated-SSE/crash and concurrent RPCs', async () => {
+    vi.useFakeTimers();
+    let nextFault: FaultMode | 'ok' | 'concurrent' = 'ok';
+    let releaseStalled: ((response: Response) => void) | undefined;
+    const concurrentGate = Promise.withResolvers<void>();
+    const requests: Array<{ url: string; signal: AbortSignal | undefined }> = [];
+    try {
+      const order = seededFaultOrder(0x51edf00d);
+      expect(new Set(order)).toEqual(new Set(['429', '502', 'timeout', 'truncated-sse', 'crash']));
+      const { env } = envWith(() => ({}));
+      env.SESSION_SYNC = {
+        fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = input instanceof Request ? input.url : String(input);
+          requests.push({ url, signal: init?.signal ?? undefined });
+          switch (nextFault) {
+            case '429':
+              return Response.json(
+                { error: { code: 'rate_limited', message: 'slow down' } },
+                { status: 429 }
+              );
+            case '502':
+              return Response.json(
+                { error: { code: 'bad_gateway', message: 'down' } },
+                { status: 502 }
+              );
+            case 'truncated-sse': {
+              const body = new ReadableStream<Uint8Array>({
+                start(controller) {
+                  controller.enqueue(new TextEncoder().encode('data: {"producerEpoch":'));
+                  controller.close();
+                },
+              });
+              return new Response(body, {
+                status: 200,
+                headers: { 'content-type': 'text/event-stream' },
+              });
+            }
+            case 'crash':
+              throw new Error('local stub crashed');
+            case 'timeout':
+              return await new Promise<Response>((resolve, reject) => {
+                releaseStalled = resolve;
+                const signal = init?.signal;
+                if (signal?.aborted) {
+                  reject(signal.reason ?? new Error('aborted'));
+                  return;
+                }
+                signal?.addEventListener(
+                  'abort',
+                  () => reject(signal.reason ?? new Error('aborted')),
+                  { once: true }
+                );
+              });
+            case 'concurrent':
+              await concurrentGate.promise;
+              return Response.json({ producerEpoch: 4, allocationID: 'alloc-a' });
+            default:
+              return Response.json({ producerEpoch: 2, allocationID: 'alloc-a' });
+          }
+        }) as unknown as typeof fetch,
+      } as unknown as Fetcher;
+
+      const call = () =>
+        advanceHostedLease(env, undefined, {
+          ...identity,
+          allocationID: 'alloc-a',
+          wrapperInstanceID: 'wrapper-1',
+          expectedEpoch: 1,
+          transitionId: '00000000-0000-0000-0000-000000000000',
+          timeoutMs: 40,
+        });
+      const expectedFault = (mode: FaultMode): LeaseAdvanceOutcome => {
+        if (mode === '429') {
+          return { ok: false, kind: 'unavailable', code: '429:rate_limited' };
+        }
+        if (mode === '502') {
+          return { ok: false, kind: 'unavailable', code: '502:bad_gateway' };
+        }
+        if (mode === 'truncated-sse') {
+          return { ok: false, kind: 'unavailable', code: '200:invalid_response' };
+        }
+        if (mode === 'crash') {
+          return { ok: false, kind: 'unavailable', code: 'transport_error' };
+        }
+        return { ok: false, kind: 'unavailable', code: 'timeout' };
+      };
+
+      for (const mode of order) {
+        nextFault = mode;
+        const before = requests.length;
+        if (mode !== 'timeout') {
+          const outcome = await pumpFakeClock(call());
+          expect(outcome.settled).toBe(true);
+          if (outcome.settled) expect(outcome.value).toEqual(expectedFault(mode));
+          expect(requests.length).toBe(before + 1);
+          continue;
+        }
+        let settled = false;
+        let result: LeaseAdvanceOutcome | undefined;
+        const startedAt = Date.now();
+        void call().then(value => {
+          settled = true;
+          result = value;
+        });
+        await flushUntil(() => requests.length >= before + 1, 100, 1);
+        const remainingBeforeDeadline = 40 - (Date.now() - startedAt);
+        expect(remainingBeforeDeadline).toBeGreaterThan(1);
+        await vi.advanceTimersByTimeAsync(remainingBeforeDeadline - 1);
+        const early = settled;
+        await vi.advanceTimersByTimeAsync(1);
+        await flushAsync();
+        const atDeadline = settled;
+        if (!settled) {
+          releaseStalled?.(Response.json({ producerEpoch: 1, allocationID: 'alloc-a' }));
+          await vi.advanceTimersByTimeAsync(0);
+          await flushAsync();
+        }
+        expect(early).toBe(false);
+        expect(atDeadline).toBe(true);
+        expect(result).toEqual(expectedFault('timeout'));
+        expect(requests.at(-1)?.signal?.aborted).toBe(true);
+        releaseStalled = undefined;
+      }
+
+      nextFault = 'concurrent';
+      const beforeConcurrent = requests.length;
+      const concurrent = [call(), call(), call(), call()];
+      await flushUntil(() => requests.length >= beforeConcurrent + 4);
+      expect(requests.length).toBe(beforeConcurrent + 4);
+      concurrentGate.resolve();
+      const concurrentOutcome = await pumpFakeClock(Promise.all(concurrent));
+      expect(concurrentOutcome.settled).toBe(true);
+      if (concurrentOutcome.settled) {
+        expect(concurrentOutcome.value).toEqual(
+          Array.from({ length: 4 }, () => ({ ok: true, producerEpoch: 4 }))
+        );
+      }
+      const concurrentSignals = requests.slice(beforeConcurrent).map(request => request.signal);
+      expect(concurrentSignals.every(signal => signal instanceof AbortSignal)).toBe(true);
+      expect(new Set(concurrentSignals).size).toBe(4);
+
+      nextFault = 'ok';
+      const beforeRecovery = requests.length;
+      const recoveryOutcome = await pumpFakeClock(call());
+      expect(recoveryOutcome.settled).toBe(true);
+      if (recoveryOutcome.settled) {
+        expect(recoveryOutcome.value).toEqual({ ok: true, producerEpoch: 2 });
+      }
+      expect(requests.length).toBe(beforeRecovery + 1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

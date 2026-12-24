@@ -16,6 +16,7 @@ import android.app.appsearch.SetSchemaRequest
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Process
@@ -681,32 +682,49 @@ private fun platformSchemaRequest(context: Context?): SetSchemaRequest {
     .addSchemas(platformSchema())
     .setSchemaTypeDisplayedBySystem(SCHEMA_TYPE, true)
     .setForceOverride(true)
-  // From API 35 the schema is additionally made publicly visible to the
-  // phone's own search surface. A surface without
-  // `READ_GLOBAL_APP_SEARCH_DATA` — the launcher's Google search holds none on
-  // the images seen here — can only read a foreign database the owner has
-  // named this way, and the platform honours the name only against the
-  // installed app (`VisibilityCheckerImpl` re-checks the named certificate
-  // against the installed package at query time). Google ships that app signed
-  // differently per image family — GMS release keys, OEM keys, the emulator's
-  // platform test key — so no single hardcoded certificate can name it, and
-  // the surface's own installed certificate is read instead. On a device
-  // without the surface the grant is simply not made.
-  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-    globalSearchSurfaceCertificate(context)?.let { certificate ->
-      builder.setPubliclyVisibleSchema(
-        SCHEMA_TYPE,
-        PackageIdentifier(GLOBAL_SEARCH_PACKAGE, certificate)
-      )
-    }
+  // The schema is readable only by the phone's own search surface. A surface
+  // without `READ_GLOBAL_APP_SEARCH_DATA` — the launcher's Google search holds
+  // none on the images seen here — can read a foreign database only when the
+  // owner names it with `setSchemaTypeVisibilityForPackage`, and the platform
+  // honours the name only against the installed app (`VisibilityCheckerImpl`
+  // re-checks the named certificate against the installed package at query
+  // time). Google ships that app signed differently per image family — GMS
+  // release keys, OEM keys, the emulator's platform test key — so no single
+  // hardcoded certificate can name it, and the surface's own installed
+  // certificate is read instead. On a device without the surface the grant is
+  // simply not made.
+  globalSearchSurfaceCertificate(context)?.let { certificate ->
+    builder.setSchemaTypeVisibilityForPackage(
+      SCHEMA_TYPE,
+      true,
+      PackageIdentifier(GLOBAL_SEARCH_PACKAGE, certificate)
+    )
   }
   return builder.build()
 }
 
 /**
+ * Returns the SHA-256 digest of [signerBytes] only when [applicationFlags]
+ * confirms the package is a preinstalled system app (`FLAG_SYSTEM`, which
+ * Android preserves on Play-Store-updated system apps). A user-installed app
+ * claiming Google Search's package name on a device without genuine Google
+ * Search is refused.
+ */
+internal fun globalSearchSurfaceCertificate(
+  applicationFlags: Int?,
+  signerBytes: ByteArray?,
+): ByteArray? {
+  if (applicationFlags == null || (applicationFlags and ApplicationInfo.FLAG_SYSTEM) == 0) {
+    return null
+  }
+  if (signerBytes == null) return null
+  return MessageDigest.getInstance("SHA-256").digest(signerBytes)
+}
+
+/**
  * The signing certificate of the phone's own search surface, as the SHA-256
- * digest the visibility grant names, or null when the surface is not installed
- * or not visible to this app.
+ * digest the visibility grant names, or null when the surface is not installed,
+ * not a system app, or not visible to this app.
  */
 private fun globalSearchSurfaceCertificate(context: Context?): ByteArray? {
   if (context == null) return null
@@ -715,8 +733,10 @@ private fun globalSearchSurfaceCertificate(context: Context?): ByteArray? {
       GLOBAL_SEARCH_PACKAGE,
       PackageManager.GET_SIGNING_CERTIFICATES
     )
-    val signer = info.signingInfo?.apkContentsSigners?.firstOrNull() ?: return null
-    MessageDigest.getInstance("SHA-256").digest(signer.toByteArray())
+    globalSearchSurfaceCertificate(
+      applicationFlags = info.applicationInfo?.flags,
+      signerBytes = info.signingInfo?.apkContentsSigners?.firstOrNull()?.toByteArray()
+    )
   } catch (error: Exception) {
     null
   }

@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto';
 import {
+  KILO_CLI_CLIENT_ID,
   UTS_AUTHORITY_KIND_MEMBERSHIP_REMOVED,
   UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS,
   isServiceAccountUserId,
+  orgMembershipRevocationKey,
   utsScopeEntry,
   webhookBotUserId,
 } from '@kilocode/uts-contracts';
@@ -13,6 +15,7 @@ import {
   accounts,
   auditEvents,
   botRuntimeDelegations,
+  browserSessions,
   ciTrustPolicies,
   deviceSessions,
   notices,
@@ -269,6 +272,7 @@ export async function syncMembershipRemoval(
   const workflowFeedIds: string[] = [];
   const runtimeLeaseIds: string[] = [];
   let revokedServiceAccount: RevokedServiceAccountCredentials | null = null;
+  let needsOrgCutoff = false;
 
   /** Ends locked active third-party families, with their audits, count and deferred feed entries. */
   const endFamilies = async (ids: string[]) => {
@@ -618,6 +622,33 @@ export async function syncMembershipRemoval(
         tx,
         endedSidebars.map(row => systemAuditInput('ai.kilo.uts.grant.revoked', { grantId: row.id }))
       );
+
+    // Personal `kilo-cli` refresh grants and browser sessions can mint org-scoped access tokens
+    // carrying their personal `sid` without binding the grant/session row to `orgId`. Do not
+    // revoke those personal credentials (that would log the user out of personal and other-org
+    // sessions); instead publish a `(subject, orgId)` `revoked_before` cutoff in the deferred
+    // feed phase whenever any live personal credential could have minted an unexpired token.
+    const { rows: personalCreds } = await tx.execute<{ present: boolean }>(sql`
+      SELECT (
+        EXISTS (
+          SELECT 1 FROM ${refreshGrants} AS g
+          WHERE g.account_id = ${subject}
+            AND g.org_id IS NULL
+            AND g.client_id = ${KILO_CLI_CLIENT_ID}
+            AND g.status = 'active'
+            AND g.idle_expires_at > ${grantFeedCutoff}
+            AND g.expires_at > ${grantFeedCutoff}
+        )
+        OR EXISTS (
+          SELECT 1 FROM ${browserSessions} AS bs
+          WHERE bs.account_id = ${subject}
+            AND bs.status = 'active'
+            AND bs.idle_expires_at > ${grantFeedCutoff}
+            AND bs.expires_at > ${grantFeedCutoff}
+        )
+      ) AS present
+    `);
+    needsOrgCutoff = personalCreds[0]?.present === true;
   }
 
   if (change === 'demoted') {
@@ -753,6 +784,18 @@ export async function syncMembershipRemoval(
       ${sql.join(revocationsBranches, sql` UNION ALL `)}
       ON CONFLICT (kind, subject_id) DO NOTHING
     `);
+  if (needsOrgCutoff) {
+    const orgRevocationId = await orgMembershipRevocationKey(subject, orgId);
+    await tx.execute(sql`
+      INSERT INTO ${revocations} (kind, subject_id, revoked_before, feed_expires_at)
+      VALUES ('subject', ${orgRevocationId}, clock_timestamp(), ${grantFeedExpiry})
+      ON CONFLICT (kind, subject_id) DO UPDATE SET
+        revoked_before = CASE WHEN ${revocations.revokedAt} = now() THEN ${revocations.revokedBefore}
+          ELSE greatest(${revocations.revokedBefore}, excluded.revoked_before) END,
+        revoked_at = now(),
+        feed_expires_at = greatest(${revocations.feedExpiresAt}, excluded.feed_expires_at)
+    `);
+  }
   if (thirdPartyFeedIds.length !== 0) {
     await recordThirdPartyFamilyRevocations(tx, thirdPartyFeedIds);
     await enqueueBackchannelLogoutsForFamilies(tx, thirdPartyFeedIds);
@@ -831,7 +874,7 @@ export async function syncMembershipRemoval(
     ref,
     recoveryRequired: false,
   });
-  const changed = Object.values(counts).some(count => count !== 0);
+  const changed = needsOrgCutoff || Object.values(counts).some(count => count !== 0);
   return settleSyncResult(
     tx,
     { subject, operationId, effectKind, effect },

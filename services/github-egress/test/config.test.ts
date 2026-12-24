@@ -7,6 +7,7 @@ import {
   DEFAULT_PORT,
   readConfig,
 } from '../src/config';
+import { DEFAULT_MAX_REQUEST_BYTES } from '../src/egress';
 import {
   DEFAULT_CONNECT_TIMEOUT_MS,
   DEFAULT_MAX_RESPONSE_BYTES,
@@ -30,6 +31,7 @@ describe('readConfig', () => {
       },
       connectTimeoutMs: DEFAULT_CONNECT_TIMEOUT_MS,
       upstreamTimeoutMs: DEFAULT_UPSTREAM_TIMEOUT_MS,
+      maxRequestBytes: DEFAULT_MAX_REQUEST_BYTES,
       maxResponseBytes: DEFAULT_MAX_RESPONSE_BYTES,
     });
     expect(DEFAULT_ORG_REQUESTS_PER_MINUTE).toBe(600);
@@ -45,6 +47,7 @@ describe('readConfig', () => {
       GITHUB_EGRESS_MAX_IN_FLIGHT_PER_CALLER: '3',
       GITHUB_EGRESS_CONNECT_TIMEOUT_MS: '2000',
       GITHUB_EGRESS_UPSTREAM_TIMEOUT_MS: '3000',
+      GITHUB_EGRESS_MAX_REQUEST_BYTES: '2048',
       GITHUB_EGRESS_MAX_RESPONSE_BYTES: '4096',
     });
 
@@ -57,6 +60,7 @@ describe('readConfig', () => {
     });
     expect(config.connectTimeoutMs).toBe(2000);
     expect(config.upstreamTimeoutMs).toBe(3000);
+    expect(config.maxRequestBytes).toBe(2048);
     expect(config.maxResponseBytes).toBe(4096);
   });
 
@@ -76,6 +80,7 @@ describe('readConfig', () => {
     ['GITHUB_EGRESS_PORT', '70000'],
     ['GITHUB_EGRESS_ORG_REQUESTS_PER_MINUTE', '0'],
     ['GITHUB_EGRESS_MAX_IN_FLIGHT_PER_CALLER', '-1'],
+    ['GITHUB_EGRESS_MAX_REQUEST_BYTES', '1'],
     ['GITHUB_EGRESS_MAX_RESPONSE_BYTES', '1'],
   ])('refuses the invalid %s=%s', (name, value) => {
     expect(() => readConfig({ ...BASE, [name]: value })).toThrow(ConfigurationError);

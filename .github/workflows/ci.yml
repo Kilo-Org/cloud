@@ -64,13 +64,12 @@ jobs:
       lint_groups_non_trpc: ${{ steps.affected.outputs.lint_groups_non_trpc }}
       cloud_agent_next_parts: ${{ steps.affected.outputs.cloud_agent_next_parts }}
     steps:
-      # Shallow blobless checkout (fetch-depth: 2) already carries HEAD, HEAD^1,
-      # and HEAD^2 for pull_request merge commits. Non-PR bases are fetched
-      # lazily one commit at a time below, avoiding a 25-30s full history clone.
+      # Shallow checkout (fetch-depth: 2) already carries HEAD, HEAD^1, and
+      # HEAD^2 for pull_request merge commits in one compressed pack (~5s)
+      # without paying a 24s+10s promisor blob-fetch round-trip on checkout and diff.
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           fetch-depth: 2
-          filter: blob:none
           persist-credentials: false
 
       - name: Setup Node
@@ -267,7 +266,7 @@ jobs:
             fi
           fi
           cloud_agent_next_parts=$(jq -c --arg changed "$CLOUD_AGENT_NEXT_CHANGED" '
-            ["unit-1", "unit-2", "unit-3", "unit-4", "workers-1", "workers-2", "workers-3", "workers-4", "workers-5", "workers-6", "workers-7", "workers-8", "wrapper-process", "wrapper-other-1", "wrapper-other-2", "wrapper-other-3", "wrapper-other-4", "wrapper-other-5", "wrapper-other-6", "wrapper-other-7", "wrapper-other-8", "other"] as $all |
+            ["unit-1", "unit-2", "unit-3", "unit-4", "workers-1", "workers-2", "workers-3", "workers-4", "workers-5", "workers-6", "workers-7", "workers-8", "workers-9", "workers-10", "workers-11", "workers-12", "workers-13", "workers-14", "workers-15", "workers-16", "wrapper-process", "wrapper-other-1", "wrapper-other-2", "wrapper-other-3", "wrapper-other-4", "wrapper-other-5", "wrapper-other-6", "wrapper-other-7", "wrapper-other-8", "other"] as $all |
             if $changed == "true" or (.packages | index("cloud-agent-next")) then $all
             else [.test_only_files[] | select(startswith("services/cloud-agent-next/"))
               | if test("^services/cloud-agent-next/(src|scripts|test/unit)/.+\\.test\\.ts$") then "unit-1", "unit-2", "unit-3", "unit-4" else $all[] end
@@ -733,8 +732,8 @@ jobs:
           KILO_AFFECTED: ${{ needs.changes.outputs.affected }}
           RUN_TYPECHECK: ${{ steps.plan.outputs.typecheck }}
           RUN_LINT: ${{ steps.plan.outputs.lint }}
-          GOMEMLIMIT: ${{ startsWith(runner.name, 'kwf-spot-') && '6GiB' || 'off' }}
-          TSGO_CHECKERS: ${{ startsWith(runner.name, 'kwf-spot-') && '4' || '8' }}
+          GOMEMLIMIT: ${{ startsWith(runner.name, 'kwf-spot-') && '10GiB' || 'off' }}
+          TSGO_CHECKERS: '8'
         run: |
           set -uo pipefail
           tc_pid=""
@@ -892,8 +891,8 @@ jobs:
         env:
           KILO_AFFECTED: ${{ needs.changes.outputs.affected }}
           GROUP: ${{ matrix.group }}
-          GOMEMLIMIT: ${{ startsWith(runner.name, 'kwf-spot-') && '6GiB' || 'off' }}
-          TSGO_CHECKERS: ${{ startsWith(runner.name, 'kwf-spot-') && '4' || '8' }}
+          GOMEMLIMIT: ${{ startsWith(runner.name, 'kwf-spot-') && '10GiB' || 'off' }}
+          TSGO_CHECKERS: '8'
         run: scripts/typecheck-all.sh --group "$GROUP"
 
       - name: Write check cache marker
@@ -998,7 +997,7 @@ jobs:
         env:
           KILO_AFFECTED: ${{ needs.changes.outputs.affected }}
           GROUP: ${{ matrix.group }}
-          GOMEMLIMIT: ${{ startsWith(runner.name, 'kwf-spot-') && '6GiB' || 'off' }}
+          GOMEMLIMIT: ${{ startsWith(runner.name, 'kwf-spot-') && '14GiB' || 'off' }}
         run: scripts/lint-all.sh --group "$GROUP"
 
       - name: Write check cache marker
@@ -1110,7 +1109,7 @@ jobs:
 
   # On scoped PRs and merge-group entries affecting only web/web-shared/
   # ai-gateway sources, runs one fast `--findRelatedTests` shard; on main push
-  # or shared-input changes, fans out across 24 parallel shards.
+  # or shared-input changes, fans out across 48 parallel shards.
   web-test:
     needs: changes
     if: >-
@@ -1120,7 +1119,7 @@ jobs:
         contains(fromJSON(needs.changes.outputs.affected).test_only_packages, 'web')
       ) &&
       !(github.event_name == 'pull_request' && contains(fromJSON(needs.changes.outputs.kwf_verified_scopes), 'apps/web/package.json#test'))
-    name: ${{ needs.changes.outputs.web_test_mode == 'related' && 'web-test (related)' || format('web-test ({0}/24)', matrix.shard) }}
+    name: ${{ needs.changes.outputs.web_test_mode == 'related' && 'web-test (related)' || format('web-test ({0}/48)', matrix.shard) }}
     strategy:
       fail-fast: false
       matrix:
@@ -1217,7 +1216,7 @@ jobs:
               exit 0
             fi
           fi
-          node scripts/ci/run-with-flake-telemetry.mjs --runner jest --root apps/web -- pnpm --filter web test --shard="$SHARD/24"
+          node scripts/ci/run-with-flake-telemetry.mjs --runner jest --root apps/web -- pnpm --filter web test --shard="$SHARD/48"
 
   # Containerless script-suite job: runs in parallel with test-scripts-db
   # without pulling or booting Postgres/Redis containers.
@@ -1775,7 +1774,7 @@ jobs:
           PART: ${{ matrix.part }}
         run: |
           SHARD="${PART#workers-}"
-          pnpm --filter cloud-agent-next run test:integration --shard="$SHARD/8"
+          pnpm --filter cloud-agent-next run test:integration --shard="$SHARD/16"
 
       - name: Build wrapper bundles with isolated production dependencies
         if: matrix.part == 'other'

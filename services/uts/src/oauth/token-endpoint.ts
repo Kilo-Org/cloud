@@ -626,7 +626,9 @@ async function prepareAccessTokenClaims(
   }
   const nowMs = browserSession?.now() ?? Date.now();
   const nowSeconds = Math.floor(nowMs / 1000);
-  const issuedAtSeconds = browserSession?.issuedAtSeconds ?? nowSeconds;
+  const issuedAtSeconds =
+    browserSession?.issuedAtSeconds ??
+    (minted.mintTime !== undefined ? Math.floor(minted.mintTime.getTime() / 1000) : nowSeconds);
   if (
     browserSession !== undefined &&
     browserSession.deadlineSeconds <= Math.max(Math.ceil(nowMs / 1000), issuedAtSeconds)

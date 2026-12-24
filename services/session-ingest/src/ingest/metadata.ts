@@ -496,6 +496,14 @@ export async function applyMetadataChanges(
       }
     }
 
+    // Changing git_url invalidates any prior PR-link verification because the stored evidence
+    // was checked against the previous repository URL.
+    const normalizedCurrentGitUrl =
+      currentRow.gitUrl === null ? null : normalizeGitUrl(currentRow.gitUrl);
+    if (gitUrlWriteApplied && updates.git_url !== normalizedCurrentGitUrl) {
+      updates.pr_link_verified_at = null;
+    }
+
     if (organizationIdWriteApplied && updates.organization_id !== currentRow.organizationId) {
       updates.briefing_excerpt = null;
       updates.briefing_excerpt_scope_changed_at = new Date().toISOString();

@@ -20,5 +20,5 @@ export default function SecurityAgentDismissFindingRoute() {
     return <InvalidRouteState backTo={`/(app)/security-agent/${scope}` as Href} />;
   }
 
-  return <DismissFindingScreen scope={scope} findingId={findingId} />;
+  return <DismissFindingScreen key={`${scope}:${findingId}`} scope={scope} findingId={findingId} />;
 }

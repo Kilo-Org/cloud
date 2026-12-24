@@ -9,6 +9,7 @@ import Animated, { FadeIn, FadeOut } from 'react-native-reanimated';
 
 import { EmptyState } from '@/components/empty-state';
 import { OrganizationBoundary } from '@/components/organization/organization-boundary';
+import { PermissionDenied } from '@/components/organization/permission-denied';
 import { QueryError, type QueryErrorVariant } from '@/components/query-error';
 import { ScreenHeader } from '@/components/screen-header';
 import { useTabBarBottomPadding } from '@/components/tab-screen';
@@ -23,6 +24,7 @@ import { keepZoneWithDate } from '@/lib/credits/expiry-zone';
 import { formatDate, formatSignedPrefixedMoney } from '@/lib/format';
 import {
   type CreditTransaction,
+  isMoneyRole,
   useOrgBoundary,
   useOrgCreditTransactionsPage,
 } from '@/lib/hooks/use-organization-queries';
@@ -131,7 +133,15 @@ export function OrganizationCreditActivityScreen() {
   const { organizationId: contextOrganizationId } = useOrganization();
   // When `org` is present, resolve role/membership against the param only — never
   // the pre-tap context selection — so wrong-org data cannot render.
-  const { org, orgs, isLoading: orgsLoading, isResolving, isError } = useOrgBoundary(orgParam);
+  const {
+    role,
+    org,
+    orgs,
+    isLoading: orgsLoading,
+    isResolving,
+    isError,
+  } = useOrgBoundary(orgParam);
+  const hasBillingRole = isMoneyRole(role);
 
   // The param's organization becomes the selection once it resolves to a
   // membership, so the rest of the app follows the scope this link opened.
@@ -149,7 +159,7 @@ export function OrganizationCreditActivityScreen() {
     entries: transactions,
     hasMore,
     isRetentionLimited,
-  } = useOrgCreditTransactionsPage(reconcile.queryOrganizationId);
+  } = useOrgCreditTransactionsPage(reconcile.queryOrganizationId, hasBillingRole);
   const paddingBottom = useTabBarBottomPadding();
   useRouteForegroundRefresh([[['organizations']]]);
 
@@ -177,15 +187,32 @@ export function OrganizationCreditActivityScreen() {
     );
   }
 
+  if (!hasBillingRole) {
+    return (
+      <View className="flex-1 bg-background">
+        <ScreenHeader
+          title={t('organization.creditActivity.title')}
+          backFallback={ORGANIZATION_HUB_PATH}
+        />
+        <PermissionDenied
+          description={t('organization.billing.permissionDenied')}
+          showBack={false}
+        />
+      </View>
+    );
+  }
+
   const isLoading = query.isPending;
   const hasLoadedPages = (query.data?.pages.length ?? 0) > 0;
-  const isFirstPageError = query.isError && !hasLoadedPages;
 
   // A thrown NOT_FOUND/FORBIDDEN/UNAUTHORIZED can't be fixed by retrying — show
-  // a permanent state with no Retry. Any other first-page error stays retryable.
+  // a permanent state with no Retry, even when pages were loaded before access
+  // was revoked. Any other first-page error stays retryable.
   const errorCode = query.error?.data?.code;
   const isPermanentError =
-    errorCode === 'NOT_FOUND' || errorCode === 'FORBIDDEN' || errorCode === 'UNAUTHORIZED';
+    query.isError &&
+    (errorCode === 'NOT_FOUND' || errorCode === 'FORBIDDEN' || errorCode === 'UNAUTHORIZED');
+  const isFullScreenError = query.isError && (!hasLoadedPages || isPermanentError);
 
   // NOT_FOUND maps to the not-found state; FORBIDDEN/UNAUTHORIZED map to the
   // permission state, and a request that ran out its deadline keeps the
@@ -201,7 +228,7 @@ export function OrganizationCreditActivityScreen() {
   // retry instead of replacing the list. Read `isFetchNextPageError`, not
   // `isError`: a failed background refetch of page 1 also raises `isError`,
   // and the inline Retry calls `fetchNextPage()`, which can never clear it.
-  const isLaterPageError = query.isFetchNextPageError;
+  const isLaterPageError = query.isFetchNextPageError && !isPermanentError;
 
   let body: ReactNode = null;
   if (isLoading) {
@@ -212,7 +239,7 @@ export function OrganizationCreditActivityScreen() {
         <CreditRowSkeleton />
       </Animated.View>
     );
-  } else if (isFirstPageError) {
+  } else if (isFullScreenError) {
     body = (
       <Animated.View entering={FadeIn.duration(200)} className="flex-1">
         <QueryError

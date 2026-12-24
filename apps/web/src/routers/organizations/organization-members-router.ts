@@ -412,6 +412,14 @@ export const organizationsMembersRouter = createTRPCRouter({
         });
       }
 
+      // Prevent users from modifying or removing their own daily usage limit.
+      if (dailyUsageLimitUsd !== undefined && user.id === memberId) {
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'You cannot change your own daily usage limit',
+        });
+      }
+
       // Limit-only update.
       if (role === undefined) {
         if (dailyUsageLimitUsd !== undefined) {
@@ -607,6 +615,38 @@ export const organizationsMembersRouter = createTRPCRouter({
           metadata: { memberKiloUserId: memberId },
         },
         async () => {
+          // Acquire child invite locks in sorted organization-id order before any
+          // membership or organization row locks so concurrent seat checks never
+          // deadlock or oversubscribe a child organization.
+          const selectedChildIds = childIds.filter(childId =>
+            selectedChildOrganizationIds.has(childId)
+          );
+          const lockAddedChildInvites = async (tx: DrizzleTransaction) => {
+            for (const childOrganizationId of selectedChildIds) {
+              await lockOrganizationInvites(tx, childOrganizationId);
+            }
+          };
+          const assertChildSeatCapacities = async (
+            tx: DrizzleTransaction,
+            addedCandidates: readonly string[]
+          ) => {
+            for (const childOrganizationId of addedCandidates) {
+              try {
+                await assertInviteSeatCapacity(tx, childOrganizationId, 'member');
+              } catch (error) {
+                if (
+                  error instanceof Error &&
+                  error.message === ORGANIZATION_INVITE_SEAT_LIMIT_REACHED
+                ) {
+                  throw new TRPCError({
+                    code: 'PRECONDITION_FAILED',
+                    message: ORGANIZATION_INVITE_SEAT_LIMIT_REACHED,
+                  });
+                }
+                throw error;
+              }
+            }
+          };
           // Locks the member's child-organization memberships in id order; answers which exist.
           const lockChildMemberships = async (tx: DrizzleTransaction) => {
             await lockOrganizationMembershipMutations(tx, childIds, memberId);
@@ -665,6 +705,7 @@ export const organizationsMembersRouter = createTRPCRouter({
               .limit(1);
             const parentOrganizationName = parentOrganization?.name ?? organizationId;
 
+            await lockAddedChildInvites(tx);
             const existingMemberships = await lockChildMemberships(tx);
             const addedCandidates = childIds.filter(
               childId =>
@@ -674,6 +715,7 @@ export const organizationsMembersRouter = createTRPCRouter({
               childId =>
                 !selectedChildOrganizationIds.has(childId) && existingMemberships.has(childId)
             );
+            await assertChildSeatCapacities(tx, addedCandidates);
             const removableMemberships = await lockRemovableMemberships(tx, removableCandidates);
 
             const added = new Set<string>();
@@ -775,6 +817,7 @@ export const organizationsMembersRouter = createTRPCRouter({
             ? await runHeldWebAuthorityMutation({
                 subject: memberId,
                 async plan(tx) {
+                  await lockAddedChildInvites(tx);
                   const existingMemberships = await lockChildMemberships(tx);
                   const addedCandidates = childIds.filter(
                     childId =>
@@ -784,6 +827,7 @@ export const organizationsMembersRouter = createTRPCRouter({
                     childId =>
                       !selectedChildOrganizationIds.has(childId) && existingMemberships.has(childId)
                   );
+                  await assertChildSeatCapacities(tx, addedCandidates);
                   const removableMemberships = await lockRemovableMemberships(
                     tx,
                     removableCandidates

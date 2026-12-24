@@ -3,10 +3,20 @@ import {
   KILO_API_HOME_WIDGET_SCOPE,
   KILO_MOBILE_CLIENT_ID,
   UTS_ATTESTATION_TYPES,
+  UTS_BROWSER_SESSION_ABSOLUTE_SECONDS,
+  UTS_BROWSER_SESSION_IDLE_SECONDS,
+  UTS_CREDENTIAL_MAX_LIFETIME_DAYS,
+  UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS,
+  UTS_NATIVE_CODE_LIFETIME_SECONDS,
   UTS_NOTICE_ATTEMPT_OUTCOMES,
   UTS_NOTICE_DELIVERY_STATES,
   UTS_NOTICE_KINDS,
+  UTS_OIDC_DEFAULT_TTL_SECONDS,
+  UTS_OIDC_MAX_TTL_SECONDS,
+  UTS_OIDC_MIN_TTL_SECONDS,
+  UTS_PASSKEY_CHALLENGE_LIFETIME_SECONDS,
   UTS_SIGN_IN_PROVIDERS,
+  UTS_TICKET_LIFETIME_SECONDS,
   UTS_TICKET_PURPOSES,
 } from '@kilocode/uts-contracts';
 import { sql } from 'drizzle-orm';
@@ -60,6 +70,18 @@ import {
   THIRD_PARTY_GRANT_FAMILY_LIFETIME_BOUND,
   THIRD_PARTY_REFRESH_IDLE_LIFETIME_BOUND,
 } from '../third-party/grant-lifetimes';
+import { FIRST_PARTY_REFRESH_LIFETIME_BOUNDS } from '../grants/refresh-lifetimes';
+
+function daysIntervalBound(days: number) {
+  return sql`'${sql.raw(String(days))} days'::interval`;
+}
+
+function clockIntervalBound(seconds: number) {
+  const hours = String(Math.floor(seconds / 3600)).padStart(2, '0');
+  const minutes = String(Math.floor((seconds % 3600) / 60)).padStart(2, '0');
+  const secs = String(seconds % 60).padStart(2, '0');
+  return sql`'${sql.raw(`${hours}:${minutes}:${secs}`)}'::interval`;
+}
 
 export const uts = pgSchema('uts');
 export const accountStatus = uts.enum('account_status', ['active', 'blocked']);
@@ -866,12 +888,12 @@ export const refreshGrants = uts.table(
       'refresh_grants_lifetime',
       sql`((expires_at > created_at) AND (expires_at <= (created_at +
 CASE client_class
-    WHEN 'desktop'::uts.client_class THEN '180 days'::interval
-    ELSE '365 days'::interval
+    WHEN 'desktop'::uts.client_class THEN ${FIRST_PARTY_REFRESH_LIFETIME_BOUNDS.desktop.absolute}
+    ELSE ${FIRST_PARTY_REFRESH_LIFETIME_BOUNDS.mobile.absolute}
 END)) AND (idle_expires_at <= expires_at) AND (idle_expires_at <= (last_used_at +
 CASE client_class
-    WHEN 'desktop'::uts.client_class THEN '30 days'::interval
-    ELSE '60 days'::interval
+    WHEN 'desktop'::uts.client_class THEN ${FIRST_PARTY_REFRESH_LIFETIME_BOUNDS.desktop.idle}
+    ELSE ${FIRST_PARTY_REFRESH_LIFETIME_BOUNDS.mobile.idle}
 END)))`
     ),
     check(
@@ -1052,7 +1074,7 @@ export const personalAccessTokens = uts.table(
     check('personal_access_tokens_last_used_asn_check', sql`(last_used_asn > 0)`),
     check(
       'personal_access_tokens_lifetime',
-      sql`((expires_at > created_at) AND (expires_at <= (created_at + '365 days'::interval)))`
+      sql`((expires_at > created_at) AND (expires_at <= (created_at + ${daysIntervalBound(UTS_CREDENTIAL_MAX_LIFETIME_DAYS)})))`
     ),
     check(
       'personal_access_tokens_status_shape',
@@ -1131,7 +1153,7 @@ export const emailCodes = uts.table(
     ),
     check(
       'email_codes_lifetime',
-      sql`((expires_at > created_at) AND (expires_at <= (created_at + '00:10:00'::interval)))`
+      sql`((expires_at > created_at) AND (expires_at <= (created_at + ${clockIntervalBound(UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS)})))`
     ),
     check(
       'email_codes_account_shape',
@@ -1232,7 +1254,7 @@ export const orgBotKeys = uts.table(
     ),
     check(
       'org_bot_keys_lifetime',
-      sql`((expires_at > created_at) AND (expires_at <= (created_at + '365 days'::interval)))`
+      sql`((expires_at > created_at) AND (expires_at <= (created_at + ${daysIntervalBound(UTS_CREDENTIAL_MAX_LIFETIME_DAYS)})))`
     ),
     check(
       'org_bot_keys_status_shape',
@@ -1629,7 +1651,7 @@ export const authorizationCodes = uts.table(
     ),
     check(
       'authorization_codes_lifetime',
-      sql`((expires_at > created_at) AND (expires_at <= (created_at + '00:01:00'::interval)))`
+      sql`((expires_at > created_at) AND (expires_at <= (created_at + ${clockIntervalBound(UTS_NATIVE_CODE_LIFETIME_SECONDS)})))`
     ),
     check(
       'authorization_codes_status_shape',
@@ -1705,7 +1727,7 @@ export const webauthnChallenges = uts.table(
     ),
     check(
       'webauthn_challenges_lifetime',
-      sql`((expires_at > created_at) AND (expires_at <= (created_at + '00:05:00'::interval)))`
+      sql`((expires_at > created_at) AND (expires_at <= (created_at + ${clockIntervalBound(UTS_PASSKEY_CHALLENGE_LIFETIME_SECONDS)})))`
     ),
     check(
       'webauthn_challenges_ceremony_shape',
@@ -1993,7 +2015,7 @@ export const tickets = uts.table(
     check('tickets_resource_check', sql`((length(resource) >= 1) AND (length(resource) <= 256))`),
     check(
       'tickets_lifetime',
-      sql`((expires_at > created_at) AND (expires_at <= (created_at + '00:01:00'::interval)))`
+      sql`((expires_at > created_at) AND (expires_at <= (created_at + ${clockIntervalBound(UTS_TICKET_LIFETIME_SECONDS)})))`
     ),
     check(
       'tickets_status_shape',
@@ -2258,7 +2280,7 @@ export const browserSessions = uts.table(
     check('browser_sessions_city_check', sql`(length(city) <= 128)`),
     check(
       'browser_sessions_lifetime',
-      sql`((expires_at > created_at) AND (expires_at <= (created_at + '30 days'::interval)) AND (idle_expires_at <= expires_at) AND (idle_expires_at <= (last_seen_at + '14 days'::interval)))`
+      sql`((expires_at > created_at) AND (expires_at <= (created_at + ${daysIntervalBound(UTS_BROWSER_SESSION_ABSOLUTE_SECONDS / 86_400)})) AND (idle_expires_at <= expires_at) AND (idle_expires_at <= (last_seen_at + ${daysIntervalBound(UTS_BROWSER_SESSION_IDLE_SECONDS / 86_400)})))`
     ),
     check(
       'browser_sessions_status_shape',
@@ -3576,7 +3598,7 @@ export const oidcTrustPolicies = uts.table(
     extraClaims: jsonb('extra_claims')
       .notNull()
       .default(sql`'{}'::jsonb`),
-    maxTtlSeconds: integer('max_ttl_seconds').notNull().default(600),
+    maxTtlSeconds: integer('max_ttl_seconds').notNull().default(UTS_OIDC_DEFAULT_TTL_SECONDS),
     createdBy: text('created_by').notNull(),
     createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' })
       .notNull()
@@ -3627,7 +3649,7 @@ export const oidcTrustPolicies = uts.table(
     ),
     check(
       'oidc_trust_policies_max_ttl_seconds_check',
-      sql`((max_ttl_seconds >= 60) AND (max_ttl_seconds <= 3600))`
+      sql`((max_ttl_seconds >= ${sql.raw(String(UTS_OIDC_MIN_TTL_SECONDS))}) AND (max_ttl_seconds <= ${sql.raw(String(UTS_OIDC_MAX_TTL_SECONDS))}))`
     ),
     check(
       'oidc_trust_policies_bot_user_id_check',

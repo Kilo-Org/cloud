@@ -13,6 +13,12 @@ const recentPrsMock = vi.hoisted(() => ({
   clearRecentPrs: vi.fn<() => Promise<void>>(),
 }));
 
+const notificationsMock = vi.hoisted(() => ({
+  dismissAllNotificationsAsync: vi.fn<() => Promise<void>>(),
+  dismissNotificationAsync: vi.fn<(identifier: string) => Promise<void>>(),
+  getPresentedNotificationsAsync: vi.fn<() => Promise<unknown[]>>(),
+}));
+
 const sessionCatalogMock = vi.hoisted(() => ({
   clearNativeSessionCatalog: vi.fn<() => Promise<boolean>>(),
 }));
@@ -68,6 +74,12 @@ vi.mock('expo-secure-store', () => ({
 }));
 
 vi.mock('@/lib/analytics/posthog', () => ({ captureEvent: vi.fn() }));
+
+vi.mock('expo-notifications', () => ({
+  dismissAllNotificationsAsync: notificationsMock.dismissAllNotificationsAsync,
+  dismissNotificationAsync: notificationsMock.dismissNotificationAsync,
+  getPresentedNotificationsAsync: notificationsMock.getPresentedNotificationsAsync,
+}));
 
 vi.mock('@/lib/ssh/native', () => ({
   sshPackage: () => Promise.resolve(sshNativeMock),
@@ -155,7 +167,36 @@ import { SSH_SESSION_OWNER_KEY } from '@/lib/storage-keys';
 import {
   clearSystemSearchIndexOnSignedOutLaunch,
   clearSessionScopedState,
+  waitForSessionScopedStateClears,
 } from './session-scoped-state';
+import {
+  markNeedsInputPosted,
+  markNeedsInputReplyResult,
+  readNeedsInputPresentation,
+  retireNeedsInputReplyResult,
+} from '@/lib/needs-input-presentation';
+import {
+  _resetNeedsInputReplyDraftForTests,
+  peekNeedsInputReplyDraft,
+  rememberNeedsInputReplyDraft,
+} from '@/lib/needs-input-reply-draft';
+import {
+  clearHighlightCacheForTests,
+  highlightCacheStatsForTests,
+  highlightLine,
+} from '@/lib/pr-review/diff/highlight';
+import { prLinkDraft } from '@/lib/pr-review/pr-link-draft';
+import {
+  clearAllMergePartialSuccess,
+  consumeMergePartialSuccess,
+  setMergePartialSuccess,
+} from '@/lib/pr-review/merge/merge-result-banner-store';
+import { prDiffSelectionSlot } from '@/lib/route-registry';
+import {
+  getSelectedBranchOverride,
+  resetSelectedBranchOverrides,
+  setSelectedBranchOverride,
+} from '@/components/agents/new-session-repository-state';
 /* eslint-enable import/first */
 
 /** Shared deleted-URI log and root-existence state for the mocked expo-file-system. */
@@ -207,20 +248,27 @@ const fakeFs = vi.hoisted(() => {
 const mocks = vi.hoisted(() => ({
   clearClipboardImages: vi.fn(),
   clearChatBackends: vi.fn(),
+  waitForChatBackendsClear: vi.fn<() => Promise<void>>(),
   clearFilePartCache: vi.fn(),
   clearMarkdownImageConfirmMemory: vi.fn(),
   clearSessionAutoApprove: vi.fn(),
   clearUserSessionTitles: vi.fn(),
   clearToolCardImageCache: vi.fn(),
   clearRemoteMcpServers: vi.fn(),
+  waitForRemoteMcpServersClear: vi.fn<() => Promise<void>>(),
   clearSettingsToolsEnabled: vi.fn(),
+  waitForSettingsToolsClear: vi.fn<() => Promise<void>>(),
   clearTrustedHosts: vi.fn(),
+  waitForTrustedHostsClear: vi.fn<() => Promise<void>>(),
   forgetRemoteMcp: vi.fn(),
   clearTrustedImageHosts: vi.fn(),
+  waitForTrustedImageHostsClear: vi.fn<() => Promise<void>>(),
   clearRepoSelectionSenders: vi.fn(),
   clearLauncherSurfaces: vi.fn(),
   clearLastOpenedSession: vi.fn(),
+  waitForLastOpenedSessionClear: vi.fn<() => Promise<void>>(),
   clearLastRoute: vi.fn(),
+  waitForLastRouteClear: vi.fn<() => Promise<void>>(),
   notifyArtifactsChanged: vi.fn(),
   reapTempFiles: vi.fn(),
   resetArtifactMirrorSyncState: vi.fn(),
@@ -259,11 +307,13 @@ vi.mock('@/lib/agent-attachments/clipboard-image', () => ({
 }));
 vi.mock('@/lib/hooks/use-trusted-hosts', () => ({
   clearTrustedHosts: mocks.clearTrustedHosts,
+  waitForTrustedHostsClear: mocks.waitForTrustedHostsClear,
 }));
 // Image-host trust is a second SecureStore preference; its module reaches
 // SecureStore and Sentry on import, so it is mocked beside the link list.
 vi.mock('@/lib/hooks/use-trusted-image-hosts', () => ({
   clearTrustedImageHosts: mocks.clearTrustedImageHosts,
+  waitForTrustedImageHostsClear: mocks.waitForTrustedImageHostsClear,
 }));
 vi.mock('@/lib/temp-file-registry', () => ({ reapTempFiles: mocks.reapTempFiles }));
 // The remote MCP connection, its stored servers and the settings-tools group
@@ -271,12 +321,17 @@ vi.mock('@/lib/temp-file-registry', () => ({ reapTempFiles: mocks.reapTempFiles 
 vi.mock('@/lib/chat/remote-mcp', () => ({ forgetRemoteMcp: mocks.forgetRemoteMcp }));
 vi.mock('@/lib/chat/remote-mcp-store', () => ({
   clearRemoteMcpServers: mocks.clearRemoteMcpServers,
+  waitForRemoteMcpServersClear: mocks.waitForRemoteMcpServersClear,
 }));
 // The backend store reaches native crypto and SecureStore. Its own tests cover
 // credential removal across account changes.
-vi.mock('@/lib/chat/backend-store', () => ({ clearChatBackends: mocks.clearChatBackends }));
+vi.mock('@/lib/chat/backend-store', () => ({
+  clearChatBackends: mocks.clearChatBackends,
+  waitForChatBackendsClear: mocks.waitForChatBackendsClear,
+}));
 vi.mock('@/lib/chat/settings-tools-switch', () => ({
   clearSettingsToolsEnabled: mocks.clearSettingsToolsEnabled,
+  waitForSettingsToolsClear: mocks.waitForSettingsToolsClear,
 }));
 // The debounced repository-selection send state is a separate module, so the
 // boundary suite observes the clear through this spy.
@@ -292,8 +347,12 @@ vi.mock('@/lib/native-launcher-surfaces', () => ({
 }));
 vi.mock('@/lib/last-opened-session', () => ({
   clearLastOpenedSession: mocks.clearLastOpenedSession,
+  waitForLastOpenedSessionClear: mocks.waitForLastOpenedSessionClear,
 }));
-vi.mock('@/lib/last-route', () => ({ clearLastRoute: mocks.clearLastRoute }));
+vi.mock('@/lib/last-route', () => ({
+  clearLastRoute: mocks.clearLastRoute,
+  waitForLastRouteClear: mocks.waitForLastRouteClear,
+}));
 vi.mock('@/lib/artifacts/artifact-provider-native', () => ({
   notifyArtifactsChanged: mocks.notifyArtifactsChanged,
 }));
@@ -338,6 +397,21 @@ async function flushMicrotasks(turns: number): Promise<void> {
 
 beforeEach(async () => {
   vi.clearAllMocks();
+  clearHighlightCacheForTests();
+  _resetNeedsInputReplyDraftForTests();
+  resetSelectedBranchOverrides();
+  clearAllMergePartialSuccess();
+  prDiffSelectionSlot.clearAll();
+  notificationsMock.dismissAllNotificationsAsync.mockResolvedValue(undefined);
+  notificationsMock.dismissNotificationAsync.mockResolvedValue(undefined);
+  notificationsMock.getPresentedNotificationsAsync.mockResolvedValue([]);
+  mocks.waitForChatBackendsClear.mockResolvedValue(undefined);
+  mocks.waitForRemoteMcpServersClear.mockResolvedValue(undefined);
+  mocks.waitForSettingsToolsClear.mockResolvedValue(undefined);
+  mocks.waitForTrustedHostsClear.mockResolvedValue(undefined);
+  mocks.waitForTrustedImageHostsClear.mockResolvedValue(undefined);
+  mocks.waitForLastOpenedSessionClear.mockResolvedValue(undefined);
+  mocks.waitForLastRouteClear.mockResolvedValue(undefined);
   fakeFs.deleted.length = 0;
   fakeFs.state.rootExists = true;
   fakeFs.state.cacheDirs.clear();
@@ -376,6 +450,101 @@ describe('clearSessionScopedState', () => {
 
     clearSessionScopedState();
     expect(nativeSearchMock.clearSystemSearchIndex).toHaveBeenCalledTimes(2);
+  });
+
+  it('dismisses delivered OS notifications and clears presentation markers', async () => {
+    markNeedsInputPosted('ses_a');
+    markNeedsInputReplyResult('ses_a', 'fcm-remote-a');
+
+    clearSessionScopedState();
+
+    expect(notificationsMock.dismissAllNotificationsAsync).toHaveBeenCalledTimes(1);
+    expect(await readNeedsInputPresentation('ses_a')).toBe('absent');
+    const report = vi.fn<(error: unknown) => void>();
+    await retireNeedsInputReplyResult('ses_a', report);
+    expect(notificationsMock.dismissNotificationAsync).not.toHaveBeenCalled();
+    expect(report).not.toHaveBeenCalled();
+  });
+
+  it('reports a rejected delivered-notification dismissal and keeps clearing', async () => {
+    const failure = new Error('notification shade unavailable');
+    notificationsMock.dismissAllNotificationsAsync.mockRejectedValueOnce(failure);
+
+    expect(() => {
+      clearSessionScopedState();
+    }).not.toThrow();
+
+    await vi.waitFor(() => {
+      expect(telemetryMock.captureTelemetry).toHaveBeenCalledWith({
+        error: failure,
+        level: 'warning',
+        tags: { 'error.subsystem': 'notifications', 'error.operation': 'dismiss-all' },
+      });
+    });
+    expect(recentPrsMock.clearRecentPrs).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears highlighted diff text, drafts, branch overrides, route slots, and merge banners', () => {
+    highlightLine('const privateToken = "acct-a";', 'typescript');
+    expect(highlightCacheStatsForTests().entries).toBe(1);
+    rememberNeedsInputReplyDraft('ses_a', 'private answer');
+    prLinkDraft.text = 'https://github.com/acme/private/pull/1';
+    const repository = { platform: 'github', fullName: 'acme/private', isPrivate: true } as const;
+    setSelectedBranchOverride(repository, 'feature/acct-a');
+    expect(getSelectedBranchOverride(repository)).toBe('feature/acct-a');
+    prDiffSelectionSlot.set('acme/private#1', {
+      owner: 'acme',
+      repo: 'private',
+      number: 1,
+      path: 'src/index.ts',
+      side: 'RIGHT',
+      line: 12,
+      selectedText: 'const privateToken = "acct-a";',
+    });
+    setMergePartialSuccess(
+      { owner: 'acme', repo: 'private', number: 1 },
+      { reason: 'branch delete failed' }
+    );
+
+    clearSessionScopedState();
+
+    expect(highlightCacheStatsForTests()).toEqual({ entries: 0, characters: 0 });
+    expect(peekNeedsInputReplyDraft('ses_a')).toBeNull();
+    expect(prLinkDraft.text).toBe('');
+    expect(getSelectedBranchOverride(repository)).toBeNull();
+    expect(prDiffSelectionSlot.get('acme/private#1')).toBeUndefined();
+    expect(consumeMergePartialSuccess({ owner: 'acme', repo: 'private', number: 1 })).toBeNull();
+  });
+
+  it('awaits every durable SecureStore clear scheduled at the boundary', async () => {
+    const gate = Promise.withResolvers<undefined>();
+    mocks.waitForTrustedHostsClear.mockImplementationOnce(() => gate.promise);
+    let settled = false;
+
+    clearSessionScopedState();
+    const waiting = waitForSessionScopedStateClears();
+    const observe = (async () => {
+      await waiting;
+      settled = true;
+    })();
+    await waitForSshClear();
+    await flushMicrotasks(10);
+
+    expect(settled).toBe(false);
+    gate.resolve(undefined);
+    await observe;
+    expect(settled).toBe(true);
+    for (const wait of [
+      mocks.waitForTrustedHostsClear,
+      mocks.waitForTrustedImageHostsClear,
+      mocks.waitForRemoteMcpServersClear,
+      mocks.waitForChatBackendsClear,
+      mocks.waitForSettingsToolsClear,
+      mocks.waitForLastOpenedSessionClear,
+      mocks.waitForLastRouteClear,
+    ]) {
+      expect(wait).toHaveBeenCalledTimes(1);
+    }
   });
 
   it('drops the stored PR recents the index folds into every document set', () => {
@@ -543,6 +712,23 @@ describe('clearSystemSearchIndexOnSignedOutLaunch', () => {
   it('re-runs the idempotent OS search clear for the signed-out launch', () => {
     clearSystemSearchIndexOnSignedOutLaunch();
     expect(nativeSearchMock.clearSystemSearchIndex).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-runs notification dismissal and durable SecureStore clears on signed-out launch', () => {
+    clearSystemSearchIndexOnSignedOutLaunch();
+
+    expect(notificationsMock.dismissAllNotificationsAsync).toHaveBeenCalledTimes(1);
+    for (const clear of [
+      mocks.clearTrustedHosts,
+      mocks.clearTrustedImageHosts,
+      mocks.clearRemoteMcpServers,
+      mocks.clearChatBackends,
+      mocks.clearSettingsToolsEnabled,
+      mocks.clearLastOpenedSession,
+      mocks.clearLastRoute,
+    ]) {
+      expect(clear).toHaveBeenCalledTimes(1);
+    }
   });
 
   it('re-runs the App Intents catalog clear for the signed-out launch', () => {

@@ -1,6 +1,7 @@
 import { getTableName, sql } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { orgMembershipRevocationKey } from '@kilocode/uts-contracts';
 import type { UtsDb } from '../../src/db/client';
 import type * as GrantsEndModule from '../../src/grants/end';
 import { grantFeedCutoff, grantFeedExpiry } from '../../src/revocation/entries';
@@ -29,6 +30,7 @@ const hoisted = vi.hoisted(() => ({
   endedGrantRows: [] as Row[],
   feedEntries: [] as unknown[],
   recordedOperations: [] as unknown[][],
+  hasPersonalCredentials: false,
 }));
 
 vi.mock('../../src/subjects/authority-locks', () => ({
@@ -258,6 +260,8 @@ const tx = {
     if (/insert\s+into\s+"uts"\."worktree_runtime_grant_revocations"/i.test(text))
       return { rows: hoisted.worktreeRows, rowCount: hoisted.worktreeRows.length };
     if (/insert\s+into\s+"uts"\."notices"/i.test(text)) return { rows: [], rowCount: 1 };
+    if (/as present\b/i.test(text))
+      return { rows: [{ present: hoisted.hasPersonalCredentials }], rowCount: 1 };
     if (/with\s+recursive\s+seeds/i.test(text) || /idle_expires_at\s*>/i.test(text))
       return { rows: hoisted.endedGrantRows, rowCount: hoisted.endedGrantRows.length };
     return { rows: [], rowCount: 0 };
@@ -273,6 +277,7 @@ function reset(): void {
   hoisted.worktreeRows = [];
   hoisted.endedGrantRows = [];
   hoisted.recordedOperations.length = 0;
+  hoisted.hasPersonalCredentials = false;
   hoisted.feedEntries = [
     { kind: 'grant', id: 'feed-1', revokedBefore: null, revokedAt: 1, expiresAt: 2 },
   ];
@@ -886,5 +891,42 @@ describe('revocation feed grace', () => {
     const cutoff = dialect.sqlToQuery(grantFeedCutoff).sql;
     expect(expiry).toBe("now() + interval '20 minutes'");
     expect(cutoff).toBe("now() - interval '20 minutes'");
+  });
+});
+
+describe('org membership cutoff for personal credentials', () => {
+  it('writes a deferred (subject, orgId) revocation cutoff when a personal grant or browser session is live', async () => {
+    hoisted.hasPersonalCredentials = true;
+    const result = await syncMembershipRemoval(tx, input('removed'));
+
+    expect(result).toEqual({ outcome: 'applied', feedEntries: hoisted.feedEntries });
+    const expectedKey = await orgMembershipRevocationKey(SUBJECT, ORG);
+    const cutoffWriteIndex = hoisted.queries.findIndex(
+      query =>
+        query.kind === 'execute' &&
+        /insert\s+into\s+"uts"\."revocations"/i.test(query.text) &&
+        /revoked_before/i.test(query.text)
+    );
+    expect(cutoffWriteIndex).toBeGreaterThan(-1);
+    const cutoffWrite = hoisted.queries[cutoffWriteIndex];
+    expect(cutoffWrite?.params).toContain(expectedKey);
+    expect(cutoffWrite?.text).toMatch(/on conflict \(kind, subject_id\) do update set/i);
+    // Personal grants must never be updated/revoked by membership removal.
+    expect(
+      hoisted.queries.some(query => query.kind === 'update' && query.table === 'refresh_grants')
+    ).toBe(false);
+  });
+
+  it('does not write an org cutoff on demotion', async () => {
+    hoisted.hasPersonalCredentials = true;
+    await syncMembershipRemoval(tx, input('demoted'));
+    expect(
+      hoisted.queries.some(
+        query =>
+          query.kind === 'execute' &&
+          /insert\s+into\s+"uts"\."revocations"/i.test(query.text) &&
+          /revoked_before/i.test(query.text)
+      )
+    ).toBe(false);
   });
 });

@@ -486,6 +486,7 @@ describe('kiloApiUtsProcedurePolicy', () => {
     ['query', 'autoRouting.listCustomRouters', KILO_API_UTS_SCOPES.autoRoutingRead],
     ['query', 'autoRouting.getCustomRouter', KILO_API_UTS_SCOPES.autoRoutingRead],
     ['query', 'autoRouting.getMode', KILO_API_UTS_SCOPES.autoRoutingRead],
+    ['query', 'autoRouting.getSmallModel', KILO_API_UTS_SCOPES.autoRoutingRead],
     ['query', 'autoRouting.getPlatformMeasurements', KILO_API_UTS_SCOPES.autoRoutingRead],
     ['mutation', 'autoRouting.createCustomRouter', KILO_API_UTS_SCOPES.autoRoutingWrite],
     ['mutation', 'autoRouting.updateCustomRouter', KILO_API_UTS_SCOPES.autoRoutingWrite],
@@ -493,6 +494,7 @@ describe('kiloApiUtsProcedurePolicy', () => {
     ['mutation', 'autoRouting.registerClientEntry', KILO_API_UTS_SCOPES.autoRoutingWrite],
     ['mutation', 'autoRouting.removeClientEntry', KILO_API_UTS_SCOPES.autoRoutingWrite],
     ['mutation', 'autoRouting.setMode', KILO_API_UTS_SCOPES.autoRoutingWrite],
+    ['mutation', 'autoRouting.setSmallModel', KILO_API_UTS_SCOPES.autoRoutingWrite],
   ] as const)('%s %s binds the verified tenant', (kind, path, scope) => {
     const organizationId = crypto.randomUUID();
     expect(kiloApiUtsProcedurePolicy(calls(kind, path), null, organizationId)).toMatchObject({

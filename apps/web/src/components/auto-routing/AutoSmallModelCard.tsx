@@ -3,7 +3,7 @@
 import { isVirtualAutoModelId } from '@kilocode/auto-routing-contracts';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Zap } from 'lucide-react';
-import { useId, useMemo, useState } from 'react';
+import React, { useId, useMemo, useState } from 'react';
 import { ModelCombobox, type ModelOption } from '@/components/shared/ModelCombobox';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -32,10 +32,12 @@ export function AutoSmallModelCard({ organizationId, readonly = false }: Props) 
   const savedValue = query.data?.model ?? DEFAULT_OPTION.id;
   const selectedValue = draft && draft.organizationId === organizationId ? draft.value : savedValue;
   const catalog = modelsQuery.data?.data;
-  const isUnavailable =
+  const isUnlisted =
     selectedValue !== DEFAULT_OPTION.id &&
     catalog !== undefined &&
     !catalog.some(model => model.id === selectedValue);
+  // After a failed refresh the list is stale, so it does not prove the model is gone.
+  const isUnavailable = isUnlisted && !modelsQuery.error;
 
   const modelOptions = useMemo<ModelOption[]>(() => {
     const options: ModelOption[] = (catalog ?? [])
@@ -48,13 +50,18 @@ export function AutoSmallModelCard({ organizationId, readonly = false }: Props) 
         hasUserByokAvailable: model.hasUserByokAvailable,
       }));
     // Keep a saved model visible after it leaves the catalog, so the owner can see what to replace.
-    return isUnavailable
+    return isUnlisted
       ? [
-          { id: selectedValue, name: selectedValue, unavailable: true, showGatewayMetadata: false },
+          {
+            id: selectedValue,
+            name: selectedValue,
+            unavailable: isUnavailable,
+            showGatewayMetadata: false,
+          },
           ...options,
         ]
       : options;
-  }, [catalog, isUnavailable, selectedValue]);
+  }, [catalog, isUnlisted, isUnavailable, selectedValue]);
 
   const saveMutation = useMutation(
     trpc.autoRouting.setSmallModel.mutationOptions({
@@ -109,7 +116,11 @@ export function AutoSmallModelCard({ organizationId, readonly = false }: Props) 
                   saveMutation.reset();
                 }}
                 isLoading={modelsQuery.isLoading}
-                error={modelsQuery.error ? 'Could not load models. Reload the page.' : undefined}
+                error={
+                  modelsQuery.error && !catalog
+                    ? 'Could not load models. Reload the page.'
+                    : undefined
+                }
                 disabled={readonly || saveMutation.isPending}
                 className="min-h-11"
               />

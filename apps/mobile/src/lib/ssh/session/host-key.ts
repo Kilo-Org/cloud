@@ -11,7 +11,11 @@ export type OfferedHostKey = {
 export type HostKeyVerdict =
   | { readonly kind: 'trusted' }
   | { readonly kind: 'unknown' }
-  | { readonly kind: 'mismatch'; readonly knownFingerprintSha256: string };
+  | {
+      readonly kind: 'mismatch';
+      readonly knownAlgorithm: string;
+      readonly knownFingerprintSha256: string;
+    };
 
 /**
  * What the store says about an offered key. A host the store has never pinned
@@ -29,7 +33,15 @@ export function judgeHostKey(db: SshDatabase, offered: OfferedHostKey): HostKeyV
   if (sameAlgorithm !== undefined) {
     return sameAlgorithm.fingerprintSha256 === offered.fingerprintSha256
       ? { kind: 'trusted' }
-      : { kind: 'mismatch', knownFingerprintSha256: sameAlgorithm.fingerprintSha256 };
+      : {
+          kind: 'mismatch',
+          knownAlgorithm: sameAlgorithm.keyAlgorithm,
+          knownFingerprintSha256: sameAlgorithm.fingerprintSha256,
+        };
   }
-  return { kind: 'mismatch', knownFingerprintSha256: first.fingerprintSha256 };
+  return {
+    kind: 'mismatch',
+    knownAlgorithm: first.keyAlgorithm,
+    knownFingerprintSha256: first.fingerprintSha256,
+  };
 }

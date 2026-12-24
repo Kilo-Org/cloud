@@ -213,6 +213,7 @@ describe('account boundary guards in SSH session manager', () => {
       algorithm: 'ssh-ed25519',
       publicKeyBase64: 'AAAAC3NzaC1lZDI1NTE5',
       fingerprintSha256: 'SHA256:test',
+      knownAlgorithm: null,
       knownFingerprintSha256: null,
     };
     entry.prompts = {
@@ -269,6 +270,7 @@ describe('account boundary guards in SSH session manager', () => {
       algorithm: 'ssh-ed25519',
       publicKeyBase64: 'AAAAC3NzaC1lZDI1NTE5',
       fingerprintSha256: 'SHA256:test',
+      knownAlgorithm: null,
       knownFingerprintSha256: null,
     };
     setSignOutActive(true);

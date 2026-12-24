@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { type HostKeyRequest } from '../../../../modules/kilo-ssh/src';
+import { trustHostKey } from '../known-hosts';
 import { fail } from './fail';
 import { type LiveSession } from './live';
 import { type SshHostKeyAwaiting } from './types';
@@ -92,6 +93,7 @@ const awaitingHostKey = (requestId: string): SshHostKeyAwaiting => ({
   algorithm: 'ssh-ed25519',
   publicKeyBase64: 'AAAAC3NzaC1lZDI1NTE5',
   fingerprintSha256: 'SHA256:test',
+  knownAlgorithm: null,
   knownFingerprintSha256: null,
 });
 
@@ -113,7 +115,6 @@ beforeEach(() => {
   state.canProceedWithSessionWork.mockImplementation(
     () => state.stillOpen() && !state.signOutActive
   );
-  state.findKnownHosts.mockReset();
   state.findKnownHosts.mockReturnValue([]);
 });
 
@@ -186,6 +187,7 @@ describe('host-key requests', () => {
     await vi.waitFor(() => {
       expect(entry.hostKey?.knownFingerprintSha256).toBe('SHA256:storedEd25519');
     });
+    expect(entry.hostKey?.knownAlgorithm).toBe('ssh-ed25519');
     expect(entry.hostKey?.algorithm).toBe('ssh-rsa');
     expect(state.setPhase).toHaveBeenCalledWith(entry, {
       kind: 'awaiting-host-key',
@@ -239,7 +241,6 @@ describe('disconnect notices', () => {
 
 describe('host-key decision teardown safety', () => {
   it('trusts and accepts a new key on save', async () => {
-    const { trustHostKey } = await import('../known-hosts');
     const entry = connect('attempt-1') as LiveSession;
 
     respondToHostKey(entry, awaitingHostKey('hk-save'), 'save');
@@ -259,13 +260,25 @@ describe('host-key decision teardown safety', () => {
     expect(state.setPhase).toHaveBeenCalledWith(entry, { kind: 'connecting', attempt: 1 });
   });
 
+  it('accepts a new key once without trusting it', async () => {
+    const entry = connect('attempt-1') as LiveSession;
+
+    respondToHostKey(entry, awaitingHostKey('hk-once'), 'once');
+
+    await vi.waitFor(() => {
+      expect(state.answerHostKey).toHaveBeenCalledWith('hk-once', true);
+    });
+    expect(trustHostKey).not.toHaveBeenCalled();
+    expect(state.setPhase).toHaveBeenCalledWith(entry, { kind: 'connecting', attempt: 1 });
+  });
+
   it.each(['once', 'save'] as const)(
     'refuses a non-cancel %s decision on a changed host key',
     async decision => {
-      const { trustHostKey } = await import('../known-hosts');
       const entry = connect('attempt-1') as LiveSession;
       const pending = {
         ...awaitingHostKey('hk-mismatch'),
+        knownAlgorithm: 'ssh-ed25519',
         knownFingerprintSha256: 'SHA256:stored',
       };
 
@@ -280,23 +293,23 @@ describe('host-key decision teardown safety', () => {
     }
   );
 
-  it('refuses to save a conflicting key pinned concurrently after the offer', async () => {
-    const { trustHostKey } = await import('../known-hosts');
-    const entry = connect('attempt-1') as LiveSession;
-    state.findKnownHosts.mockReturnValue([pinnedKey('ssh-rsa', 'SHA256:concurrentRsa')]);
+  it.each(['save', 'once'] as const)(
+    'refuses a %s decision when a different key is pinned concurrently after the offer',
+    async decision => {
+      const entry = connect('attempt-1') as LiveSession;
+      state.findKnownHosts.mockReturnValue([pinnedKey('ssh-rsa', 'SHA256:concurrentRsa')]);
 
-    respondToHostKey(entry, awaitingHostKey('hk-concurrent'), 'save');
+      respondToHostKey(entry, awaitingHostKey('hk-concurrent'), decision);
 
-    await vi.waitFor(() => {
-      expect(state.answerHostKey).toHaveBeenCalledWith('hk-concurrent', false);
-    });
-    expect(state.answerHostKey).not.toHaveBeenCalledWith('hk-concurrent', true);
-    expect(trustHostKey).not.toHaveBeenCalled();
-    expect(state.setPhase).not.toHaveBeenCalled();
-  });
+      await vi.waitFor(() => {
+        expect(state.answerHostKey).toHaveBeenCalledWith('hk-concurrent', false);
+      });
+      expect(trustHostKey).not.toHaveBeenCalled();
+      expect(state.setPhase).not.toHaveBeenCalled();
+    }
+  );
 
   it('rejects without trusting when the session closes while opening sshDatabase', async () => {
-    const { trustHostKey } = await import('../known-hosts');
     const entry = connect('attempt-1') as LiveSession;
     const dbGate = Promise.withResolvers<Record<string, never>>();
     state.sshDatabase.mockReturnValueOnce(dbGate.promise);
@@ -312,7 +325,6 @@ describe('host-key decision teardown safety', () => {
   });
 
   it('rejects a host-key decision during sign-out even while the session is still open', async () => {
-    const { trustHostKey } = await import('../known-hosts');
     const entry = connect('attempt-1') as LiveSession;
     state.signOutActive = true;
 
@@ -327,7 +339,6 @@ describe('host-key decision teardown safety', () => {
   });
 
   it('rejects a host-key decision whose attempt changed while opening sshDatabase', async () => {
-    const { trustHostKey } = await import('../known-hosts');
     const entry = connect('attempt-1') as LiveSession;
     const dbGate = Promise.withResolvers<Record<string, never>>();
     state.sshDatabase.mockReturnValueOnce(dbGate.promise);

@@ -51,6 +51,7 @@ describe('judgeHostKey', () => {
     });
     expect(judgeHostKey(db, OFFERED)).toEqual({
       kind: 'mismatch',
+      knownAlgorithm: OFFERED.algorithm,
       knownFingerprintSha256: 'SHA256:storedFingerprint',
     });
   });
@@ -65,6 +66,7 @@ describe('judgeHostKey', () => {
     });
     expect(judgeHostKey(db, OFFERED)).toEqual({
       kind: 'mismatch',
+      knownAlgorithm: 'ssh-rsa',
       knownFingerprintSha256: 'SHA256:rsaFingerprint',
     });
   });
@@ -89,6 +91,7 @@ describe('judgeHostKey', () => {
       judgeHostKey(db, { ...OFFERED, fingerprintSha256: 'SHA256:newEd25519Fingerprint' })
     ).toEqual({
       kind: 'mismatch',
+      knownAlgorithm: OFFERED.algorithm,
       knownFingerprintSha256: OFFERED.fingerprintSha256,
     });
   });
@@ -110,6 +113,7 @@ describe('judgeHostKey', () => {
 
     expect(judgeHostKey(db, { ...OFFERED, algorithm: 'ecdsa-sha2-nistp256' })).toEqual({
       kind: 'mismatch',
+      knownAlgorithm: 'ssh-ed25519',
       knownFingerprintSha256: 'SHA256:ed25519Fingerprint',
     });
   });

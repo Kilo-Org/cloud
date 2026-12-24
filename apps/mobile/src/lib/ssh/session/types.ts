@@ -27,6 +27,8 @@ export type SshHostKeyAwaiting = {
   readonly algorithm: string;
   readonly publicKeyBase64: string;
   readonly fingerprintSha256: string;
+  /** The algorithm the store trusts for this host, on a mismatch. */
+  readonly knownAlgorithm: string | null;
   /** What the store already trusts for this host, on a mismatch. */
   readonly knownFingerprintSha256: string | null;
 };

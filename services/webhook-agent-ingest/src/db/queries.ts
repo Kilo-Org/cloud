@@ -111,6 +111,57 @@ export async function organizationExists(db: WorkerDb, orgId: string): Promise<b
   return rows.length > 0;
 }
 
+export type CreatorExecutionAuthorization = {
+  user: UserForToken | null;
+  isDirectMember: boolean;
+};
+
+/**
+ * Resolve organization existence, the creator user's state, and direct organization membership
+ * in a single query so creator-execution token minting performs one Postgres round trip.
+ * Returns null when the active organization does not exist.
+ */
+export async function findCreatorExecutionAuthorization(
+  db: WorkerDb,
+  orgId: string,
+  userId: string
+): Promise<CreatorExecutionAuthorization | null> {
+  const rows = await db
+    .select({
+      userId: kilocode_users.id,
+      blocked_at: kilocode_users.blocked_at,
+      blocked_reason: kilocode_users.blocked_reason,
+      api_token_pepper: kilocode_users.api_token_pepper,
+      membershipId: organization_memberships.id,
+    })
+    .from(organizations)
+    .leftJoin(kilocode_users, eq(kilocode_users.id, userId))
+    .leftJoin(
+      organization_memberships,
+      and(
+        eq(organization_memberships.organization_id, orgId),
+        eq(organization_memberships.kilo_user_id, userId)
+      )
+    )
+    .where(and(eq(organizations.id, orgId), isNull(organizations.deleted_at)))
+    .limit(1);
+
+  const row = rows[0];
+  if (!row) return null;
+
+  return {
+    user: row.userId
+      ? {
+          id: row.userId,
+          blocked_at: row.blocked_at,
+          blocked_reason: row.blocked_reason,
+          api_token_pepper: row.api_token_pepper,
+        }
+      : null,
+    isDirectMember: row.membershipId != null,
+  };
+}
+
 export async function isDirectOrgMember(
   db: WorkerDb,
   orgId: string,

@@ -1,5 +1,6 @@
 /* eslint-disable max-lines -- Renderer routing, patch-summary, and mounted diff-line tests share the direct-invocation harness. */
 import {
+  type Part,
   type PatchPart,
   type ReasoningPart,
   type StoredMessage,
@@ -320,6 +321,42 @@ describe('PartRenderer', () => {
     ).props.children;
     expect(toolElement.type).toBe(ToolPartRenderer);
     expect(toolElement.props).toMatchObject({ modelOptions });
+  });
+
+  it('propagates untrusted to tool and file renderers and nested parts', () => {
+    const part = makeToolPart();
+    // eslint-disable-next-line new-cap
+    const result = PartRenderer({ part, untrusted: true });
+    const toolElement = (
+      result as unknown as {
+        props: { children: { type: unknown; props: Record<string, unknown> } };
+      }
+    ).props.children;
+    expect(toolElement.type).toBe(ToolPartRenderer);
+    expect(toolElement.props).toMatchObject({ untrusted: true });
+    const renderPart = toolElement.props.renderPart as (props: {
+      part: Part;
+    }) => React.ReactElement<Record<string, unknown>>;
+    const nested = renderPart({ part });
+    expect(nested.props).toMatchObject({ untrusted: true });
+
+    const filePart: Part = {
+      id: 'file-1',
+      sessionID: 's1',
+      messageID: 'm1',
+      type: 'file',
+      mime: 'image/png',
+      url: 'data:image/png;base64,AAAA',
+      filename: 'a.png',
+    };
+    // eslint-disable-next-line new-cap
+    const fileResult = PartRenderer({ part: filePart, untrusted: true });
+    const fileElement = (
+      fileResult as unknown as {
+        props: { children: { type: unknown; props: Record<string, unknown> } };
+      }
+    ).props.children;
+    expect(fileElement.props).toMatchObject({ untrusted: true });
   });
 });
 

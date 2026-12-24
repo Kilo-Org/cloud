@@ -35,6 +35,8 @@ type PartRendererProps = {
   defaultReasoningExpanded?: boolean;
   onOpenChildSession?: OpenChildSession;
   modelOptions?: SessionModelOption[];
+  /** Render a transcript authored by another user without viewer-side lookups. */
+  untrusted?: boolean;
 };
 
 export function PartRenderer({
@@ -45,6 +47,7 @@ export function PartRenderer({
   defaultReasoningExpanded,
   onOpenChildSession,
   modelOptions,
+  untrusted,
 }: Readonly<PartRendererProps>) {
   const { t } = useTranslation();
   if (!partRendersContent(part)) {
@@ -63,9 +66,10 @@ export function PartRenderer({
         <ToolPartRenderer
           part={part}
           getChildMessages={getChildMessages}
-          renderPart={props => <PartRenderer {...props} />}
+          renderPart={props => <PartRenderer {...props} untrusted={untrusted} />}
           onOpenChildSession={onOpenChildSession}
           modelOptions={modelOptions}
+          untrusted={untrusted}
         />
       </MessageErrorBoundary>
     );
@@ -85,7 +89,7 @@ export function PartRenderer({
   if (isFilePart(part)) {
     return (
       <MessageErrorBoundary>
-        <FilePartRenderer part={part} />
+        <FilePartRenderer part={part} untrusted={untrusted} />
       </MessageErrorBoundary>
     );
   }

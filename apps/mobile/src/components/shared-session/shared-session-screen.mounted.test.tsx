@@ -248,6 +248,19 @@ describe('shared session header eyebrow', () => {
   });
 });
 
+describe('shared session transcript trust', () => {
+  it('renders the public transcript as untrusted', () => {
+    query.data = repoSession('main');
+    const renderer = renderScreen();
+
+    const [transcript] = renderer.root.findAll(node =>
+      Object.is(node.type, 'SessionPreviewTranscript')
+    );
+    expect(transcript?.props.untrusted).toBe(true);
+    renderer.unmount();
+  });
+});
+
 describe('shared session read failure', () => {
   it('asks the read to settle while offline with one retry', () => {
     const renderer = renderScreen();

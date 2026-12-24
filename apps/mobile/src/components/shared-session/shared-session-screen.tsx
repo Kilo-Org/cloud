@@ -196,6 +196,9 @@ export function SharedSessionScreen({ shareToken }: Readonly<{ shareToken: strin
         // The transcript is this screen's whole body, so an empty one centres
         // in the band the header leaves instead of hugging the header.
         emptyPlacement="center"
+        // Public shares carry another account's messages: render them without
+        // viewer-authenticated attachment presigning or remote MCP lookups.
+        untrusted
       />
     );
   }

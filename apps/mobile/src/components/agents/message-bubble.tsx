@@ -116,6 +116,8 @@ type MessageBubbleProps = {
    * it was.
    */
   condenseToolCalls?: boolean;
+  /** Render a message authored by another user without viewer-side lookups. */
+  untrusted?: boolean;
 };
 
 function MessageBubbleImpl({
@@ -139,6 +141,7 @@ function MessageBubbleImpl({
   onRestoreQueued,
   noReplyRecorded,
   condenseToolCalls,
+  untrusted,
 }: Readonly<MessageBubbleProps>) {
   const isUser = message.info.role === 'user';
   const parts = partsOverride ?? message.parts;
@@ -416,6 +419,7 @@ function MessageBubbleImpl({
                       <FilePartRenderer
                         key={part.id}
                         part={part}
+                        untrusted={untrusted}
                         onLongPress={onLongPressDetails ? handleLongPress : undefined}
                       />
                     ))}
@@ -487,6 +491,7 @@ function MessageBubbleImpl({
       defaultReasoningExpanded={defaultReasoningExpanded}
       onOpenChildSession={onOpenChildSession}
       modelOptions={modelOptions}
+      untrusted={untrusted}
     />
   );
 

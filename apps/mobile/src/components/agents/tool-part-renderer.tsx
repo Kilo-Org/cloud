@@ -33,6 +33,8 @@ type ToolPartRendererProps = {
   renderPart?: RenderPartFn;
   onOpenChildSession?: OpenChildSession;
   modelOptions?: SessionModelOption[];
+  /** Skip viewer-authenticated remote MCP lookups and app cards. */
+  untrusted?: boolean;
 };
 
 export function ToolPartRenderer({
@@ -41,6 +43,7 @@ export function ToolPartRenderer({
   renderPart,
   onOpenChildSession,
   modelOptions,
+  untrusted,
 }: Readonly<ToolPartRendererProps>) {
   if (part.tool === 'plan_exit' || part.tool === 'plan_enter') {
     return null;
@@ -118,7 +121,8 @@ export function ToolPartRenderer({
       // A tool whose server attached an MCP Apps view draws that view under its
       // row, once the call has an answer to hand it. Every other tool, and every
       // call still running or failed, keeps the row it has always had.
-      const view = part.state.status === 'completed' ? remoteServerView(part.tool) : undefined;
+      const view =
+        !untrusted && part.state.status === 'completed' ? remoteServerView(part.tool) : undefined;
       card =
         view === undefined ? (
           <GenericToolCard part={part} />

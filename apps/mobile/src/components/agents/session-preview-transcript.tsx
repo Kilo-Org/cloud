@@ -15,6 +15,9 @@ import { SessionSkeletonMessages } from './session-detail-skeleton';
 // Message rows carry no preview state, so the renderer lives at module scope
 // and is never recreated per render — the same contract as `quick-chat-screen`.
 const renderItem: ListRenderItem<StoredMessage> = ({ item }) => <MessageBubble message={item} />;
+const renderUntrustedItem: ListRenderItem<StoredMessage> = ({ item }) => (
+  <MessageBubble message={item} untrusted />
+);
 
 /** The preview is read-only: it never pages older history. */
 function noopLoadOlderMessages(): void {
@@ -36,6 +39,12 @@ export type SessionPreviewTranscriptState = {
    * and lets the state centre itself in the free space below that header.
    */
   emptyPlacement?: 'center' | 'static';
+  /**
+   * Whether the transcript was authored by another user (e.g. a public shared
+   * session). Untrusted rows never trigger viewer-authenticated attachment
+   * presigning or remote MCP server lookups.
+   */
+  untrusted?: boolean;
 };
 
 /**
@@ -56,6 +65,7 @@ export function SessionPreviewTranscript({
   error,
   onRetry,
   emptyPlacement = 'static',
+  untrusted = false,
 }: Readonly<SessionPreviewTranscriptState>) {
   const { t } = useTranslation();
   const empty = messages.length === 0;
@@ -103,7 +113,7 @@ export function SessionPreviewTranscript({
         olderMessagesError={null}
         olderMessagesOmittedItemCount={0}
         onLoadOlderMessages={noopLoadOlderMessages}
-        renderItem={renderItem}
+        renderItem={untrusted ? renderUntrustedItem : renderItem}
       />
     </PartDetailSheetHost>
   );

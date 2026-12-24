@@ -112,17 +112,23 @@ async function shareFilePart(url: string, part: FilePart): Promise<void> {
 type FilePartRendererProps = {
   part: FilePart;
   onLongPress?: () => void;
+  /** Render without viewer-authenticated attachment lookups or presigns. */
+  untrusted?: boolean;
 };
 
 type PreviewMode = 'markdown' | 'text';
 
-export function FilePartRenderer({ part, onLongPress }: Readonly<FilePartRendererProps>) {
+export function FilePartRenderer({
+  part,
+  onLongPress,
+  untrusted,
+}: Readonly<FilePartRendererProps>) {
   const colors = useThemeColors();
   const { t } = useTranslation();
   const themedSheet = useThemedActionSheetOptions();
   const { showActionSheetWithOptions } = useActionSheet();
 
-  const resolved = useResolvedFilePartUrl(part);
+  const resolved = useResolvedFilePartUrl(part, untrusted);
   const url = resolved.status === 'ready' ? resolved.url : undefined;
   const kind = getFilePartKind({ mime: part.mime, filename: part.filename });
 

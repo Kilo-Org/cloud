@@ -86,6 +86,15 @@ const ResolverProbe: FC<{ part: FilePart }> = ({ part }) => {
   );
 };
 
+const UntrustedResolverProbe: FC<{ part: FilePart }> = ({ part }) => {
+  const resolved = useResolvedFilePartUrl(part, true);
+  return createElement(
+    'Text',
+    null,
+    `${resolved.status}|${resolved.url ?? ''}|${resolved.attachmentRef ? 'ref' : 'no-ref'}`
+  );
+};
+
 const mounted: TestRenderer.ReactTestRenderer[] = [];
 
 async function mountProbe(part: FilePart): Promise<TestRenderer.ReactTestRenderer> {
@@ -93,6 +102,20 @@ async function mountProbe(part: FilePart): Promise<TestRenderer.ReactTestRendere
   await act(async () => {
     await Promise.resolve();
     ref.current = TestRenderer.create(createElement(ResolverProbe, { part }));
+  });
+  const renderer = ref.current;
+  if (!renderer) {
+    throw new Error('renderer was not created');
+  }
+  mounted.push(renderer);
+  return renderer;
+}
+
+async function mountUntrustedProbe(part: FilePart): Promise<TestRenderer.ReactTestRenderer> {
+  const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+  await act(async () => {
+    await Promise.resolve();
+    ref.current = TestRenderer.create(createElement(UntrustedResolverProbe, { part }));
   });
   const renderer = ref.current;
   if (!renderer) {
@@ -675,6 +698,41 @@ describe.each(['initial', 'renew-on-read', 'sweep', 'refresh'] as const)(
     );
   }
 );
+
+describe('useResolvedFilePartUrl untrusted transcripts', () => {
+  it('never presigns, renews, or exposes a ref for cloud-agent attachments', async () => {
+    const uuid = '11111111-1111-4111-8111-111111111111';
+    const part = makeFilePart('part-1', uuid, 'a.png');
+    cacheRenewableEntry('part-1', { uuid, filename: 'a.png' }, { urlExpiresAt: Date.now() - 1000 });
+
+    const renderer = await mountUntrustedProbe(part);
+    await flushMicrotasks();
+    advance(30_000);
+    await flushMicrotasks();
+
+    expect(textOf(renderer)).toBe('unavailable||no-ref');
+    expect(getAttachmentDownloadUrlMutate).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('renders directly usable data and allowed artifact URLs without cache lookup', async () => {
+    const uuid = '11111111-1111-4111-8111-111111111111';
+    const dataPart: FilePart = {
+      ...makeFilePart('data-part', uuid, 'inline.png'),
+      url: 'data:image/png;base64,AAAA',
+    };
+    const dataRenderer = await mountUntrustedProbe(dataPart);
+    expect(textOf(dataRenderer)).toBe('ready|data:image/png;base64,AAAA|no-ref');
+
+    const artifactPart: FilePart = {
+      ...makeFilePart('artifact-part', uuid, 'remote.png'),
+      url: `${R2_URL}/artifact`,
+    };
+    const artifactRenderer = await mountUntrustedProbe(artifactPart);
+    expect(textOf(artifactRenderer)).toBe(`ready|${R2_URL}/artifact|no-ref`);
+    expect(getAttachmentDownloadUrlMutate).not.toHaveBeenCalled();
+  });
+});
 
 describe('refreshFilePartUrl across an authentication epoch change', () => {
   it.each(['success', 'failure'] as const)(

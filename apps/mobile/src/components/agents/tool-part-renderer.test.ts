@@ -46,11 +46,15 @@ vi.mock('./message-error-boundary', () => ({ MessageErrorBoundary: 'MessageError
 vi.mock('./suggest-tool-card', () => ({
   SuggestToolCard: 'SuggestToolCard',
 }));
-vi.mock('@/lib/chat/remote-mcp-surface', () => ({
-  remoteServerView: (tool: string) =>
+const remoteServerViewMock = vi.hoisted(() =>
+  vi.fn((tool: string) =>
     tool === 'mcp_alpha_chart'
       ? { serverId: 'alpha', serverToolName: 'chart', resourceUri: 'ui://alpha/chart.html' }
-      : undefined,
+      : undefined
+  )
+);
+vi.mock('@/lib/chat/remote-mcp-surface', () => ({
+  remoteServerView: remoteServerViewMock,
 }));
 vi.mock('./tool-cards', () => ({
   BashToolCard: 'BashToolCard',
@@ -394,6 +398,18 @@ describe('ToolPartRenderer routing', () => {
     const root = ToolPartRenderer({ part: makeToolPart('mcp_alpha_chart', completedState) });
     expect(findByType(root, McpAppToolCard)).toHaveLength(1);
     expect(findByType(root, GenericToolCard)).toHaveLength(0);
+  });
+
+  it('skips remote server lookups and renders the generic card for untrusted tools', () => {
+    remoteServerViewMock.mockClear();
+    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+    const root = ToolPartRenderer({
+      part: makeToolPart('mcp_alpha_chart', completedState),
+      untrusted: true,
+    });
+    expect(remoteServerViewMock).not.toHaveBeenCalled();
+    expect(findByType(root, McpAppToolCard)).toHaveLength(0);
+    expect(findByType(root, GenericToolCard)).toHaveLength(1);
   });
 
   it('keeps the plain row for a remote tool whose server attached no view', () => {

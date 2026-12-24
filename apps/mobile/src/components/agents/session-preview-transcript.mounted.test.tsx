@@ -6,13 +6,23 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
 
+import { __resetFilePartCacheForTests } from './file-part-cache';
+import { __resetFilePartUrlResolverForTests } from './file-part-url-resolver';
 import { SessionPreviewTranscript } from './session-preview-transcript';
 
-const { requestMock, readMock, writeMock } = vi.hoisted(() => ({
-  requestMock: vi.fn(),
-  readMock: vi.fn(),
-  writeMock: vi.fn(),
-}));
+const { requestMock, readMock, writeMock, attachmentMutate, remoteServerViewMock } = vi.hoisted(
+  () => ({
+    requestMock: vi.fn(),
+    readMock: vi.fn(),
+    writeMock: vi.fn(),
+    attachmentMutate: vi.fn(),
+    remoteServerViewMock: vi.fn((tool: string) =>
+      tool === 'mcp_alpha_chart'
+        ? { serverId: 'alpha', serverToolName: 'chart', resourceUri: 'ui://alpha/chart.html' }
+        : undefined
+    ),
+  })
+);
 
 // The row asks the runtime for a translation of its label; the runtime's client
 // and encrypted-KV store are the only network/native edges of that path.
@@ -140,14 +150,54 @@ vi.mock('sonner-native', () => ({ toast: { success: vi.fn(), error: vi.fn() } })
 vi.mock('./tool-card-image-cache', () => ({
   isToolCardImagePending: () => false,
   useToolCardImageUri: () => undefined,
+  stripDataUrlBase64Prefix: (url: string, mime: string) =>
+    url.startsWith(`data:${mime}`) && url.includes(',')
+      ? url.slice(url.indexOf(',') + 1)
+      : undefined,
 }));
-// The markdown and file surfaces are native-backed and irrelevant to a row of
-// tool cards; their modules still load with the bubble, so they are stubs.
+// The markdown and file surfaces are native-backed; their modules still load
+// with the bubble, so the native edges are stubbed.
 vi.mock('./chat-markdown-text', () => ({ ChatMarkdownText: 'ChatMarkdownText' }));
-vi.mock('./file-part-renderer', () => ({ FilePartRenderer: () => null }));
-// The sheet's file-attachment rows reach expo-file-system and the share module,
-// which need the Expo runtime; a bash part carries no attachments.
 vi.mock('./tool-card-file-attachments', () => ({ ToolCardFileAttachments: () => null }));
+vi.mock('@/lib/trpc', () => ({
+  trpcClient: {
+    cloudAgentNext: {
+      getAttachmentDownloadUrl: { mutate: attachmentMutate },
+    },
+  },
+}));
+vi.mock('@/lib/chat/remote-mcp-surface', () => ({
+  remoteServerView: remoteServerViewMock,
+}));
+vi.mock('@expo/react-native-action-sheet', () => ({
+  useActionSheet: () => ({ showActionSheetWithOptions: vi.fn() }),
+}));
+vi.mock('expo-file-system', () => ({
+  Directory: vi.fn(),
+  File: vi.fn(),
+  Paths: { cache: 'file:///cache' },
+}));
+vi.mock('expo-video', () => ({
+  useVideoPlayer: () => ({}),
+  VideoView: 'VideoView',
+}));
+vi.mock('@/lib/document-preview', () => ({
+  getDocumentPreviewTarget: () => null,
+  previewRemoteDocument: vi.fn(),
+}));
+vi.mock('@/lib/share-remote-file', () => ({
+  downloadRemoteFile: vi.fn(),
+  getSafeCacheFilename: ({ id, filename }: { id: string; filename: string }) => `${id}-${filename}`,
+  getShareFailureKind: () => 'general',
+  shareLocalFile: vi.fn(),
+  shareRemoteFile: vi.fn(),
+}));
+vi.mock('@/lib/hooks/use-themed-action-sheet', () => ({
+  useThemedActionSheetOptions: () => ({}),
+}));
+vi.mock('@/components/ui/accessible-status', () => ({ AccessibleStatus: 'AccessibleStatus' }));
+vi.mock('@/components/ui/image-viewer', () => ({ ImageViewer: 'ImageViewer' }));
+vi.mock('./session-page-sheet', () => ({ SessionPageSheet: 'SessionPageSheet' }));
 // The MCP app card reaches the harness SDK's remote-mcp plugin, whose package
 // entry resolves to an unbuilt `dist` in the node project; the card is a
 // sentinel like the other unrelated cards here.
@@ -209,6 +259,51 @@ function makeBashPart(id: string, command: string, output: string): ToolPart {
   };
 }
 
+function makeCompletedToolPart(id: string, tool: string): ToolPart {
+  return {
+    id,
+    sessionID: 's1',
+    messageID: 'm1',
+    type: 'tool',
+    callID: `call-${id}`,
+    tool,
+    state: {
+      status: 'completed',
+      input: {},
+      output: '',
+      title: tool,
+      metadata: {},
+      time: { start: 1, end: 2 },
+    },
+  };
+}
+
+function makeImageFilePart(id: string): Part {
+  return {
+    id,
+    sessionID: 's1',
+    messageID: 'm1',
+    type: 'file',
+    mime: 'image/png',
+    filename: 'photo.png',
+    url: 'file:///tmp/attachments/agent-1/user-1/11111111-1111-4111-8111-111111111111/photo.png',
+  };
+}
+
+function makeUserMessage(id: string, parts: Part[]): StoredMessage {
+  return {
+    info: {
+      id,
+      sessionID: 's1',
+      role: 'user',
+      time: { created: 1 },
+      agent: 'test-agent',
+      model: { providerID: 'kilo', modelID: 'anthropic/claude-sonnet-4' },
+    },
+    parts,
+  };
+}
+
 function makeAssistantMessage(id: string, parts: Part[]): StoredMessage {
   return {
     info: {
@@ -236,7 +331,8 @@ function makeAssistantMessage(id: string, parts: Part[]): StoredMessage {
 
 function transcriptElement(
   messages: StoredMessage[],
-  emptyPlacement?: 'center' | 'static'
+  emptyPlacement?: 'center' | 'static',
+  untrusted?: boolean
 ): ReactElement {
   return createElement(SessionPreviewTranscript, {
     sessionId: 's1',
@@ -246,6 +342,7 @@ function transcriptElement(
     error: undefined,
     onRetry: () => undefined,
     emptyPlacement,
+    ...(untrusted === undefined ? {} : { untrusted }),
   });
 }
 
@@ -253,11 +350,12 @@ const mounted: TestRenderer.ReactTestRenderer[] = [];
 
 function mountTranscript(
   messages: StoredMessage[],
-  emptyPlacement?: 'center' | 'static'
+  emptyPlacement?: 'center' | 'static',
+  untrusted?: boolean
 ): TestRenderer.ReactTestRenderer {
   const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
   act(() => {
-    ref.current = TestRenderer.create(transcriptElement(messages, emptyPlacement));
+    ref.current = TestRenderer.create(transcriptElement(messages, emptyPlacement, untrusted));
   });
   const renderer = ref.current;
   if (!renderer) {
@@ -311,6 +409,10 @@ afterEach(() => {
   requestMock.mockClear();
   readMock.mockClear();
   writeMock.mockClear();
+  attachmentMutate.mockReset();
+  remoteServerViewMock.mockClear();
+  __resetFilePartUrlResolverForTests();
+  __resetFilePartCacheForTests();
 });
 
 describe('SessionPreviewTranscript part detail', () => {
@@ -335,6 +437,66 @@ describe('SessionPreviewTranscript part detail', () => {
 
     // The read-only sheet shows the completed bash output.
     expect(sheetOutput(renderer)).toHaveLength(1);
+  });
+});
+
+describe('SessionPreviewTranscript untrusted transcripts', () => {
+  it('does not presign cloud-agent attachments for untrusted transcripts', async () => {
+    const renderer = mountTranscript(
+      [
+        makeUserMessage('u1', [makeImageFilePart('file-user-1')]),
+        makeAssistantMessage('m1', [makeImageFilePart('file-assistant-1')]),
+      ],
+      undefined,
+      true
+    );
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(attachmentMutate).not.toHaveBeenCalled();
+    expect(
+      renderer.root.findAll(
+        node =>
+          typeof node.type === 'string' &&
+          (node.type as string) === 'Text' &&
+          propOf(node, 'children') === i18n.t('common.imageUnavailable')
+      ).length
+    ).toBeGreaterThanOrEqual(2);
+  });
+
+  it('does not mount MCP app cards or consult remote servers for untrusted tools', () => {
+    const renderer = mountTranscript(
+      [makeAssistantMessage('m1', [makeCompletedToolPart('tool-1', 'mcp_alpha_chart')])],
+      undefined,
+      true
+    );
+
+    expect(remoteServerViewMock).not.toHaveBeenCalled();
+    expect(renderer.root.findAll(node => Object.is(node.type, 'McpAppToolCard'))).toHaveLength(0);
+  });
+
+  it('presigns attachments and mounts MCP app cards when untrusted is omitted', async () => {
+    attachmentMutate.mockResolvedValue({
+      url: 'https://r2.example.com/signed/photo.png',
+      expiresAt: new Date(Date.now() + 600_000).toISOString(),
+    });
+
+    const renderer = mountTranscript([
+      makeAssistantMessage('m1', [
+        makeImageFilePart('file-trusted-1'),
+        makeCompletedToolPart('tool-trusted-1', 'mcp_alpha_chart'),
+      ]),
+    ]);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(attachmentMutate).toHaveBeenCalledTimes(1);
+    expect(remoteServerViewMock).toHaveBeenCalledWith('mcp_alpha_chart');
+    expect(renderer.root.findAll(node => Object.is(node.type, 'McpAppToolCard'))).toHaveLength(1);
   });
 });
 

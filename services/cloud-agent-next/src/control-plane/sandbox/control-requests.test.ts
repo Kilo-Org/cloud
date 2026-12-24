@@ -1,0 +1,413 @@
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { drizzle } from 'drizzle-orm/durable-sqlite';
+import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import {
+  CONTROL_PLANE_WORKTREE_GIT_TIMEOUT_MS,
+  type ControlPlaneControlResult,
+  type ControlPlaneWrapperFrame,
+} from '../../shared/control-plane-protocol.js';
+import {
+  WRAPPER_DISCONNECTED,
+  WRAPPER_NOT_CONNECTED,
+  WRAPPER_WRITE_FAILED,
+} from '@kilocode/app-shared/cloud-agent-error';
+import { initialAllocationState, type AllocationState } from './allocation.js';
+import {
+  createPendingRequests,
+  requestKilo,
+  requestWorktreeCapture,
+  requestWorktreeGit,
+  resolveControlReply,
+  type ControlOwners,
+} from './control-requests.js';
+import migrations from './drizzle/migrations.js';
+import type { Platform } from './platform.js';
+
+async function createSqliteDb() {
+  const sqlite = new DatabaseSync(':memory:');
+  onTestFinished(() => sqlite.close());
+  const storage = {
+    sql: {
+      exec(query: string, ...params: SQLInputValue[]) {
+        const statement = sqlite.prepare(query);
+        const columns = statement.columns();
+        const rows = statement.all(...params);
+        return {
+          toArray: () => rows,
+          raw: () => ({ toArray: () => rows.map(row => columns.map(column => row[column.name])) }),
+          [Symbol.iterator]: () => rows[Symbol.iterator](),
+        };
+      },
+    },
+    transactionSync<T>(action: () => T): T {
+      sqlite.exec('BEGIN');
+      try {
+        const result = action();
+        sqlite.exec('COMMIT');
+        return result;
+      } catch (error) {
+        sqlite.exec('ROLLBACK');
+        throw error;
+      }
+    },
+  } as unknown as DurableObjectStorage;
+  const db = drizzle(storage);
+  await migrate(db, migrations);
+  sqlite
+    .prepare(
+      `INSERT INTO workspace_spec (
+        id, workspace_id, contract, harness, origin, idle_timeout_ms, spec_json,
+        prepare_spec_json, spec_revision, desired_state, allocation_generation,
+        prepare_attempt, prepare_deadline_at, ready_generation, setup_executed_generation,
+        last_error, updated_at
+      ) VALUES ('current', 'ws-1', 'sandbox_v1', 'kilo2', NULL, NULL, '{}', NULL, 1, 'ready', 'gen-1', 0, NULL, 'gen-1', NULL, NULL, 1)`
+    )
+    .run();
+  return db;
+}
+
+function socketStub(): WebSocket {
+  return {
+    deserializeAttachment: () => ({}),
+    serializeAttachment: () => {},
+  } as unknown as WebSocket;
+}
+
+async function flushMicrotasks(): Promise<void> {
+  for (let index = 0; index < 20; index += 1) await Promise.resolve();
+}
+
+/** Deterministic seeded PRNG (mulberry32) so fault order is reproducible. */
+function seededShuffle<T>(values: readonly T[], seed: number): T[] {
+  let state = seed >>> 0;
+  const next = () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let value = state;
+    value = Math.imul(value ^ (value >>> 15), value | 1);
+    value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
+    return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
+  };
+  const result = [...values];
+  for (let index = result.length - 1; index > 0; index -= 1) {
+    const swap = Math.floor(next() * (index + 1));
+    [result[index], result[swap]] = [result[swap]!, result[index]!];
+  }
+  return result;
+}
+
+async function createFixture() {
+  const db = await createSqliteDb();
+  const pending = createPendingRequests(() => 1_000);
+  const socket = socketStub();
+  const otherSocket = socketStub();
+  const state: AllocationState = {
+    ...initialAllocationState(),
+    kind: 'connected',
+    allocationId: 'alloc-1',
+    connectionId: 'conn-1',
+    providerRef: 'provider-ref-1',
+    lastActivityAt: 10,
+  };
+  let boundSocket: WebSocket | null = socket;
+  let sendSucceeds = true;
+  const sent: Array<{ socket: WebSocket; frame: ControlPlaneWrapperFrame }> = [];
+  const owners: ControlOwners = {
+    allocation: { read: async () => state },
+    wrapper: {
+      bound: () => boundSocket,
+      send: (target, frame) => {
+        sent.push({ socket: target, frame });
+        return sendSucceeds;
+      },
+      attachment: () => ({ worktreeGit: true }) as never,
+    },
+    pending,
+    stop: { inFlight: () => false },
+    snapshots: { fence: () => {} },
+  };
+  const platform = {
+    enqueue: <T>(task: () => Promise<T>): Promise<T> => Promise.resolve().then(task),
+  } as unknown as Platform;
+  const worktreeGitInput = (operation: 'sync' | 'restack' = 'sync') => ({
+    session: { sessionId: 'sess-1', kiloSessionId: 'kilo-1', directory: '/workspace' },
+    payload: { operation },
+  });
+  const startWorktreeGit = async (operation: 'sync' | 'restack' = 'sync') => {
+    const promise = requestWorktreeGit(platform, db, owners, worktreeGitInput(operation));
+    await flushMicrotasks();
+    // Wrap the pending promise so awaiting the helper does not await the request itself.
+    return { promise };
+  };
+  return {
+    db,
+    pending,
+    owners,
+    platform,
+    socket,
+    otherSocket,
+    sent,
+    setBoundSocket(value: WebSocket | null) {
+      boundSocket = value;
+    },
+    setSendSucceeds(value: boolean) {
+      sendSucceeds = value;
+    },
+    startWorktreeGit,
+    worktreeGitInput,
+  };
+}
+
+function replyFrame(
+  socket: WebSocket,
+  pending: ReturnType<typeof createPendingRequests>,
+  raw: string
+) {
+  resolveControlReply(pending, socket, raw);
+}
+
+function requestIdOf(frame: ControlPlaneWrapperFrame): string {
+  if (!('requestId' in frame) || typeof frame.requestId !== 'string') {
+    throw new Error('expected dispatched frame with requestId');
+  }
+  return frame.requestId;
+}
+
+describe('control request disconnect outcomes', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('settles an in-flight worktree.git sync as non-retryable unknown outcome on disconnect', async () => {
+    const fixture = await createFixture();
+    const { promise: resultPromise } = await fixture.startWorktreeGit('sync');
+
+    expect(fixture.sent).toHaveLength(1);
+    expect(fixture.sent[0]?.frame.type).toBe('worktree.git');
+    expect(fixture.pending.requests()).toBe(1);
+    expect(vi.getTimerCount()).toBe(1);
+
+    fixture.pending.disconnect(fixture.socket);
+
+    await expect(resultPromise).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'operation_outcome_unknown', retryable: false },
+    });
+    expect(fixture.pending.requests()).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('settles an in-flight worktree.git restack as non-retryable unknown outcome on disconnect', async () => {
+    const fixture = await createFixture();
+    const { promise: resultPromise } = await fixture.startWorktreeGit('restack');
+
+    fixture.pending.disconnect(fixture.socket);
+
+    await expect(resultPromise).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'operation_outcome_unknown', retryable: false },
+    });
+    expect(fixture.pending.requests()).toBe(0);
+  });
+
+  it('keeps pre-dispatch worktree.git failures retryable not_ready', async () => {
+    const noSocket = await createFixture();
+    noSocket.setBoundSocket(null);
+    await expect(
+      requestWorktreeGit(
+        noSocket.platform,
+        noSocket.db,
+        noSocket.owners,
+        noSocket.worktreeGitInput()
+      )
+    ).resolves.toEqual({
+      ok: false,
+      error: { code: 'not_ready', message: WRAPPER_NOT_CONNECTED, retryable: true },
+    });
+    expect(noSocket.sent).toHaveLength(0);
+    expect(noSocket.pending.requests()).toBe(0);
+
+    const writeFails = await createFixture();
+    writeFails.setSendSucceeds(false);
+    const { promise: writePromise } = await writeFails.startWorktreeGit();
+    await expect(writePromise).resolves.toEqual({
+      ok: false,
+      error: { code: 'not_ready', message: WRAPPER_WRITE_FAILED, retryable: true },
+    });
+    expect(writeFails.pending.requests()).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('keeps ordinary control requests retryable not_ready on disconnect', async () => {
+    const fixture = await createFixture();
+    const capture = requestWorktreeCapture(fixture.platform, fixture.db, fixture.owners, {
+      operation: 'summary',
+      session: { sessionId: 'sess-1', kiloSessionId: 'kilo-1', directory: '/workspace' },
+      payload: { revision: 1 },
+    });
+    const kilo = requestKilo(fixture.platform, fixture.db, fixture.owners, {
+      session: { sessionId: 'sess-1', kiloSessionId: 'kilo-1', directory: '/workspace' },
+      operation: { name: 'session.status' },
+    });
+    await flushMicrotasks();
+    expect(fixture.pending.requests()).toBe(2);
+
+    fixture.pending.disconnect(fixture.socket);
+
+    for (const result of await Promise.all([capture, kilo])) {
+      expect(result).toEqual({
+        ok: false,
+        error: { code: 'not_ready', message: WRAPPER_DISCONNECTED, retryable: true },
+      });
+    }
+    expect(fixture.pending.requests()).toBe(0);
+  });
+
+  it('does not settle an in-flight worktree.git bound to another socket', async () => {
+    const fixture = await createFixture();
+    fixture.setBoundSocket(fixture.socket);
+    const { promise: firstPromise } = await fixture.startWorktreeGit('sync');
+    const firstFrame = fixture.sent[0]?.frame;
+    if (firstFrame === undefined) throw new Error('expected dispatched frame');
+
+    fixture.setBoundSocket(fixture.otherSocket);
+    const { promise: secondPromise } = await fixture.startWorktreeGit('restack');
+    const secondFrame = fixture.sent[1]?.frame;
+    if (secondFrame === undefined) throw new Error('expected second dispatched frame');
+
+    fixture.pending.disconnect(fixture.socket);
+    await expect(firstPromise).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'operation_outcome_unknown', retryable: false },
+    });
+    expect(fixture.pending.requests()).toBe(1);
+
+    // A reply from the disconnected socket cannot settle the other socket's request.
+    replyFrame(
+      fixture.socket,
+      fixture.pending,
+      JSON.stringify({
+        type: 'worktree.result',
+        requestId: requestIdOf(secondFrame),
+        ok: true,
+        result: { status: 'unchanged' },
+      })
+    );
+    await flushMicrotasks();
+    expect(fixture.pending.requests()).toBe(1);
+
+    replyFrame(
+      fixture.otherSocket,
+      fixture.pending,
+      JSON.stringify({
+        type: 'worktree.result',
+        requestId: requestIdOf(secondFrame),
+        ok: true,
+        result: { status: 'unchanged' },
+      })
+    );
+    await expect(secondPromise).resolves.toEqual({
+      ok: true,
+      result: { status: 'unchanged' },
+    });
+    expect(fixture.pending.requests()).toBe(0);
+  });
+
+  it('keeps worktree.git timeout as non-retryable unknown outcome', async () => {
+    const fixture = await createFixture();
+    const { promise: resultPromise } = await fixture.startWorktreeGit();
+
+    await vi.advanceTimersByTimeAsync(CONTROL_PLANE_WORKTREE_GIT_TIMEOUT_MS);
+
+    await expect(resultPromise).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'operation_outcome_unknown', retryable: false },
+    });
+    expect(fixture.pending.requests()).toBe(0);
+  });
+});
+
+describe('seeded local fault-injection proxy for worktree.git', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const SCENARIOS = ['disconnect', 'crash', 'timeout', 'truncated-reply', 'concurrent'] as const;
+  const orderedScenarios = seededShuffle(SCENARIOS, 0x5eed1234);
+
+  const assertUnknown = (result: ControlPlaneControlResult) => {
+    expect(result).toMatchObject({
+      ok: false,
+      error: { code: 'operation_outcome_unknown', retryable: false },
+    });
+  };
+
+  for (const scenario of orderedScenarios) {
+    it(`settles in-flight worktree.git mutations as non-retryable unknown outcome under seeded ${scenario}`, async () => {
+      const fixture = await createFixture();
+      if (scenario === 'concurrent') {
+        const { promise: first } = await fixture.startWorktreeGit('sync');
+        const { promise: second } = await fixture.startWorktreeGit('restack');
+        expect(fixture.pending.requests()).toBe(2);
+        fixture.pending.disconnect(fixture.socket);
+        for (const result of await Promise.all([first, second])) assertUnknown(result);
+      } else if (scenario === 'timeout') {
+        const { promise: resultPromise } = await fixture.startWorktreeGit('sync');
+        await vi.advanceTimersByTimeAsync(CONTROL_PLANE_WORKTREE_GIT_TIMEOUT_MS);
+        assertUnknown(await resultPromise);
+      } else if (scenario === 'truncated-reply') {
+        const { promise: resultPromise } = await fixture.startWorktreeGit('restack');
+        const frame = fixture.sent[0]?.frame;
+        if (frame === undefined) throw new Error('expected dispatched frame');
+        let settled = false;
+        void resultPromise.then(() => {
+          settled = true;
+        });
+        // A truncated frame is ignored by the reply path instead of settling the request.
+        const truncated = `{"type":"worktree.result","requestId":"${requestIdOf(frame)}","ok":true`;
+        replyFrame(fixture.socket, fixture.pending, truncated);
+        await flushMicrotasks();
+        expect(settled).toBe(false);
+        expect(fixture.pending.requests()).toBe(1);
+        fixture.pending.disconnect(fixture.socket);
+        assertUnknown(await resultPromise);
+      } else {
+        // disconnect and crash both tear down the socket while the mutation is in flight.
+        const { promise: resultPromise } = await fixture.startWorktreeGit('sync');
+        fixture.pending.disconnect(fixture.socket);
+        assertUnknown(await resultPromise);
+      }
+      expect(fixture.pending.requests()).toBe(0);
+    });
+  }
+
+  it('propagates explicit 429 and 502 wrapper error replies unchanged', async () => {
+    for (const error of [
+      { code: 'rate_limited', message: 'Upstream answered 429', retryable: true },
+      { code: 'unavailable', message: 'Upstream answered 502', retryable: true },
+    ]) {
+      const fixture = await createFixture();
+      const { promise: resultPromise } = await fixture.startWorktreeGit('sync');
+      const frame = fixture.sent[0]?.frame;
+      if (frame === undefined) throw new Error('expected dispatched frame');
+      replyFrame(
+        fixture.socket,
+        fixture.pending,
+        JSON.stringify({
+          type: 'worktree.result',
+          requestId: requestIdOf(frame),
+          ok: false,
+          error,
+        })
+      );
+      await expect(resultPromise).resolves.toEqual({ ok: false, error });
+      expect(fixture.pending.requests()).toBe(0);
+    }
+  });
+});

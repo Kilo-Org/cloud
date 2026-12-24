@@ -195,6 +195,7 @@ jest.mock('@/lib/user', () => ({
 jest.mock('@/lib/scim/directory-verified-domains', () => ({
   dnsVerifiedDomains: jest.fn(),
   listVerifiedDomains: jest.fn(),
+  verifiedDomainsOf: jest.fn(),
   VerifiedDomainLookupError: class extends Error {},
   VerifiedDomainOwnerMissingError: class extends Error {},
 }));

@@ -123,6 +123,7 @@ async function expectReconciles(input: Record<string, unknown>, as: TestUser = u
   const {
     freeRequestCount: _free,
     byokRequestCount: _byok,
+    distinctBots: _bots,
     ...usage
   } = await usageSummaryOf(input, as);
   expect(totals).toEqual(usage);

@@ -19,6 +19,10 @@ export default {
   models: cachedDirectByokModelList(id),
   provider_listing: providerListing({
     siteUrl: 'https://neuralwatt.com/',
+    headquarters: 'US',
+    iconTreatment: 'mono',
+    // Checked 2026-12-23: https://neuralwatt.com/privacy says API content is never used for training, but
+    // multi-turn sessions are cached for up to 24 hours, so this does not claim zero retention.
     training: false,
     retainsPrompts: true,
     termsOfServiceURL: 'https://neuralwatt.com/terms',

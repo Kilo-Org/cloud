@@ -11,6 +11,7 @@ import {
 import {
   countAdmissionCondition,
   KeyCollisionError,
+  PlayIntegrityCallerRateLimitError,
   PlayIntegrityDecodeBudgetExhaustedError,
   reportAttestedKeyCollision,
   verifyAdmissionAsync,
@@ -98,13 +99,16 @@ describe('POST /api/auth/native/otp', () => {
       success: true,
       challengeId: 'c0000000-0000-0000-0000-000000000001',
     });
-    expect(mockVerifyAdmissionAsync).toHaveBeenCalledWith({
-      platform: 'ios',
-      kind: 'attestation',
-      challenge: 'challenge-abc',
-      payload: 'attestation-payload',
-      keyId: VALID_KEY_ID,
-    });
+    expect(mockVerifyAdmissionAsync).toHaveBeenCalledWith(
+      {
+        platform: 'ios',
+        kind: 'attestation',
+        challenge: 'challenge-abc',
+        payload: 'attestation-payload',
+        keyId: VALID_KEY_ID,
+      },
+      { callerAddress: 'unknown' }
+    );
     expect(mockCountAdmissionCondition).not.toHaveBeenCalledWith('native_otp_without_admission');
     expect(mockCreateSignInCode).toHaveBeenCalledWith('user@example.com');
     expect(mockSendSignInCodeEmail).toHaveBeenCalledWith('user@example.com', '123456');
@@ -259,6 +263,34 @@ describe('POST /api/auth/native/otp', () => {
     expect(mockSendSignInCodeEmail).not.toHaveBeenCalled();
     // Exhausted decode budget is its own retryable fault, not a generic
     // provider outage reported to Sentry as unavailable.
+    expect(mockCaptureMessage).not.toHaveBeenCalledWith('native_admission_unavailable');
+  });
+
+  it('forwards the platform caller address and maps per-caller Play Integrity cap breaches to 429', async () => {
+    mockVerifyAdmissionAsync.mockRejectedValue(new PlayIntegrityCallerRateLimitError(3600));
+
+    const request = new NextRequest('http://localhost:3000/api/auth/native/otp', {
+      method: 'POST',
+      body: JSON.stringify({ email: 'user@example.com', admission: VALID_ADMISSION }),
+      headers: {
+        'Content-Type': 'application/json',
+        'x-vercel-forwarded-for': '203.0.113.9, 10.0.0.1',
+      },
+    });
+    const response = await POST(request);
+
+    expect(response.status).toBe(429);
+    expect(response.headers.get('Retry-After')).toBe('3600');
+    await expect(response.json()).resolves.toEqual({
+      success: false,
+      error: 'SIGNUP-RATE-LIMITED',
+    });
+    expect(mockVerifyAdmissionAsync).toHaveBeenCalledWith(VALID_ADMISSION, {
+      callerAddress: '203.0.113.9',
+    });
+    expect(mockCheckEmailSignInEligibility).not.toHaveBeenCalled();
+    expect(mockCreateSignInCode).not.toHaveBeenCalled();
+    expect(mockSendSignInCodeEmail).not.toHaveBeenCalled();
     expect(mockCaptureMessage).not.toHaveBeenCalledWith('native_admission_unavailable');
   });
 

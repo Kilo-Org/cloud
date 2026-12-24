@@ -93,6 +93,7 @@ export default defineProject({
       'modules/kilo-apple-model/*.test.ts',
       'modules/home-widget-refresh/*.test.ts',
       'modules/kilo-launcher-surfaces/*.test.ts',
+      'modules/kilo-system-search/*.test.ts',
       'src/lib/query/**/*.test.ts',
       'src/lib/settings/**/*.test.ts',
       'src/lib/settings-search/**/*.test.ts',

@@ -5,8 +5,22 @@ import {
 } from '@kilocode/session-ingest-contracts';
 import {
   aggregateWorkspaceActivity,
+  isActiveWorkspaceSessionStatus,
+  isWorkspaceAttentionStatus,
+  isWorkspaceOpenRunStatus,
+  isWorkspaceRunningStatus,
+  isWorkspaceStatusStale,
+  isWorkspaceTimestampFresh,
   selectVisibleWorkspaceGroups,
   workspaceDestination,
+  workspaceStaleStatusCutoffIso,
+  workspaceStatusInSql,
+  workspaceStatusKind,
+  workspaceStatusPriority,
+  WORKSPACE_ACTIVE_STATUSES,
+  WORKSPACE_ATTENTION_STATUSES,
+  WORKSPACE_OPEN_RUN_STATUSES,
+  WORKSPACE_RUNNING_STATUSES,
   WORKSPACE_STALE_STATUS_MS,
   type WorkspaceSessionActivity,
 } from './workspace-activity';
@@ -151,6 +165,44 @@ it('uses the root folder and gives Needs you precedence', () => {
     kind: 'manual',
     folderId: 'manual',
   });
+});
+
+it('classifies statuses and expiry from one canonical source', () => {
+  expect(WORKSPACE_ATTENTION_STATUSES).toEqual(['question', 'permission']);
+  expect(WORKSPACE_RUNNING_STATUSES).toEqual(['busy', 'retry']);
+  expect(WORKSPACE_ACTIVE_STATUSES).toEqual(['question', 'permission', 'busy', 'retry']);
+  expect(WORKSPACE_OPEN_RUN_STATUSES).toEqual(['queued', 'accepted']);
+  expect(workspaceStatusInSql(WORKSPACE_RUNNING_STATUSES)).toBe("'busy', 'retry'");
+
+  expect(isWorkspaceAttentionStatus('permission')).toBe(true);
+  expect(isWorkspaceRunningStatus('retry')).toBe(true);
+  expect(isWorkspaceOpenRunStatus('accepted')).toBe(true);
+  expect(isWorkspaceRunningStatus('idle')).toBe(false);
+  expect(workspaceStatusKind('busy')).toBe('running');
+  expect(workspaceStatusKind('system_interrupted')).toBe('failed');
+  expect(workspaceStatusPriority('question')).toBe(3);
+  expect(workspaceStatusPriority('retry')).toBe(2);
+  expect(workspaceStatusPriority('failed')).toBe(1);
+  expect(workspaceStatusPriority('idle')).toBe(0);
+
+  const cutoff = new Date(now - WORKSPACE_STALE_STATUS_MS).toISOString();
+  expect(workspaceStaleStatusCutoffIso(now)).toBe(cutoff);
+  expect(isWorkspaceTimestampFresh(cutoff, now)).toBe(false);
+  expect(
+    isWorkspaceTimestampFresh(new Date(now - WORKSPACE_STALE_STATUS_MS + 1).toISOString(), now)
+  ).toBe(true);
+  expect(isWorkspaceTimestampFresh(null, now)).toBe(false);
+
+  // Attention never expires, while running rows honor statusUpdatedAt before the fallback.
+  const freshUpdatedAt = new Date(now).toISOString();
+  expect(isWorkspaceStatusStale('question', cutoff, freshUpdatedAt, now)).toBe(false);
+  expect(isWorkspaceStatusStale('busy', cutoff, freshUpdatedAt, now)).toBe(true);
+  expect(isWorkspaceStatusStale('busy', freshUpdatedAt, cutoff, now)).toBe(false);
+  expect(isWorkspaceStatusStale('busy', null, cutoff, now)).toBe(true);
+  expect(isActiveWorkspaceSessionStatus('question', cutoff, cutoff, now)).toBe(true);
+  expect(isActiveWorkspaceSessionStatus('retry', cutoff, freshUpdatedAt, now)).toBe(false);
+  expect(isActiveWorkspaceSessionStatus('retry', freshUpdatedAt, cutoff, now)).toBe(true);
+  expect(isActiveWorkspaceSessionStatus('queued', freshUpdatedAt, freshUpdatedAt, now)).toBe(false);
 });
 
 it('selects the last fifty stacks by any layer activity and reports folder totals', () => {

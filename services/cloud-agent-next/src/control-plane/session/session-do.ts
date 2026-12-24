@@ -602,6 +602,7 @@ const SESSION_METADATA_KEY = 'session_metadata';
 /** A hosted root whose Session Sync precreate has not succeeded yet; retried by alarm and replay. */
 const HOSTED_PRECREATE_PENDING_KEY = 'hosted_precreate_pending';
 const HOSTED_PRECREATE_RETRY_AT_KEY = 'hosted_precreate_retry_at';
+const HOSTED_PRECREATE_RECOVERY_AT_KEY = 'hosted_precreate_recovery_at';
 const HOSTED_PRECREATE_FAILURES_KEY = 'hosted_precreate_failures';
 const HOSTED_PRECREATE_INITIAL_RETRY_MS = 5_000;
 const HOSTED_PRECREATE_MAX_RETRY_MS = 5 * 60_000;
@@ -2026,8 +2027,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         this.ctx.storage.kv.delete(DELETE_GENERATION_KEY);
         const hostedRoot = validated.data.parentCloudAgentSessionId === undefined;
         // Arm the recovery before the durable commit: an eviction after the write must still find
-        // the pending precreate. The flag shares that one atomic write.
-        if (hostedRoot) await this.armHostedPrecreateRecovery();
+        // the pending precreate. The pending flag and its recovery deadline share that one atomic
+        // write.
+        const hostedPrecreateFields = await this.prepareHostedPrecreateRegistration(hostedRoot);
         await this.ctx.storage.put({
           [REGISTRATION_KEY]: registration,
           [SESSION_METADATA_KEY]: serializeSessionMetadata(validated.data),
@@ -2035,7 +2037,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           ...(sealed.authorization === undefined
             ? {}
             : { [RUNTIME_AUTHORIZATION_KEY]: sealed.authorization }),
-          ...(hostedRoot ? { [HOSTED_PRECREATE_PENDING_KEY]: true } : {}),
+          ...hostedPrecreateFields,
         });
         this.registration = registration;
         this.metadata = validated.data;
@@ -2406,7 +2408,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
     this.ctx.storage.kv.delete(DELETE_GENERATION_KEY);
     const hostedRoot = metadata.parentCloudAgentSessionId === undefined;
-    if (hostedRoot) await this.armHostedPrecreateRecovery();
+    const hostedPrecreateFields = await this.prepareHostedPrecreateRegistration(hostedRoot);
     await this.ctx.storage.put({
       [REGISTRATION_KEY]: registration,
       [SESSION_METADATA_KEY]: serialized,
@@ -2414,7 +2416,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       ...(sealed.authorization === undefined
         ? {}
         : { [RUNTIME_AUTHORIZATION_KEY]: sealed.authorization }),
-      ...(hostedRoot ? { [HOSTED_PRECREATE_PENDING_KEY]: true } : {}),
+      ...hostedPrecreateFields,
     });
     this.registration = registration;
     this.metadata = metadata;
@@ -2566,12 +2568,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       if (metadata.clone === undefined) markHistoryHydrated(this.ctx.storage);
       this.ctx.storage.kv.delete(DELETE_GENERATION_KEY);
       const hostedRoot = metadata.parentCloudAgentSessionId === undefined;
-      if (hostedRoot) await this.armHostedPrecreateRecovery();
+      const hostedPrecreateFields = await this.prepareHostedPrecreateRegistration(hostedRoot);
       await this.ctx.storage.put({
         [RUNTIME_DELEGATION_KEY]: custody,
         [REGISTRATION_KEY]: registration,
         [SESSION_METADATA_KEY]: serializeSessionMetadata(metadata),
-        ...(hostedRoot ? { [HOSTED_PRECREATE_PENDING_KEY]: true } : {}),
+        ...hostedPrecreateFields,
       });
     } catch (error) {
       await this.revokeUtsRuntimeDelegation({ ...custody, revoked: true });
@@ -3265,7 +3267,36 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   private clearHostedPrecreatePending(): void {
     this.ctx.storage.kv.delete(HOSTED_PRECREATE_PENDING_KEY);
     this.ctx.storage.kv.delete(HOSTED_PRECREATE_RETRY_AT_KEY);
+    this.ctx.storage.kv.delete(HOSTED_PRECREATE_RECOVERY_AT_KEY);
     this.ctx.storage.kv.delete(HOSTED_PRECREATE_FAILURES_KEY);
+  }
+
+  private async prepareHostedPrecreateRegistration(
+    hostedRoot: boolean
+  ): Promise<Record<string, unknown>> {
+    if (!hostedRoot) return {};
+    const recoveryAt = Date.now() + HOSTED_PRECREATE_INITIAL_RETRY_MS;
+    await this.armHostedPrecreateRecovery(recoveryAt);
+    return {
+      [HOSTED_PRECREATE_PENDING_KEY]: true,
+      [HOSTED_PRECREATE_RECOVERY_AT_KEY]: recoveryAt,
+    };
+  }
+
+  private hostedPrecreateAlarmAt(now: number): number {
+    const retryAt = this.ctx.storage.kv.get<number>(HOSTED_PRECREATE_RETRY_AT_KEY);
+    if (typeof retryAt === 'number') return retryAt;
+    const recoveryAt = this.ctx.storage.kv.get<number>(HOSTED_PRECREATE_RECOVERY_AT_KEY);
+    if (typeof recoveryAt === 'number') return recoveryAt;
+    return now;
+  }
+
+  private hostedPrecreateGateAt(respectInitialRecoveryDelay: boolean): number | undefined {
+    const retryAt = this.ctx.storage.kv.get<number>(HOSTED_PRECREATE_RETRY_AT_KEY);
+    if (typeof retryAt === 'number') return retryAt;
+    if (!respectInitialRecoveryDelay) return undefined;
+    const recoveryAt = this.ctx.storage.kv.get<number>(HOSTED_PRECREATE_RECOVERY_AT_KEY);
+    return typeof recoveryAt === 'number' ? recoveryAt : undefined;
   }
 
   /** Arms the recovery without ever delaying an alarm another obligation already set earlier. */
@@ -3300,7 +3331,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
    * this recovery and then binds cannot make two refused attempts: whichever runs second re-reads
    * the decision and stops.
    */
-  private async retryHostedPrecreate(): Promise<void> {
+  private async retryHostedPrecreate(options?: {
+    respectInitialRecoveryDelay?: boolean;
+  }): Promise<void> {
+    const { respectInitialRecoveryDelay = false } = options ?? {};
     if (!this.hostedPrecreatePending()) return;
     const identity = this.hostedSessionIdentity();
     if (identity === null) {
@@ -3311,8 +3345,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       this.clearHostedPrecreatePending();
       return;
     }
-    const retryAt = this.ctx.storage.kv.get<number>(HOSTED_PRECREATE_RETRY_AT_KEY);
-    if (typeof retryAt === 'number' && retryAt > Date.now()) return;
+    const gateAt = this.hostedPrecreateGateAt(respectInitialRecoveryDelay);
+    if (gateAt !== undefined && gateAt > Date.now()) return;
     await this.runHostedCreation(async () => {
       // An overlapping attempt may have finished while this one waited for its turn.
       if (!this.hostedPrecreatePending()) return;
@@ -3320,8 +3354,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         this.clearHostedPrecreatePending();
         return;
       }
-      const queuedRetryAt = this.ctx.storage.kv.get<number>(HOSTED_PRECREATE_RETRY_AT_KEY);
-      if (typeof queuedRetryAt === 'number' && queuedRetryAt > Date.now()) return;
+      const queuedGateAt = this.hostedPrecreateGateAt(respectInitialRecoveryDelay);
+      if (queuedGateAt !== undefined && queuedGateAt > Date.now()) return;
       const result = await this.hostedPrecreate(this.env, this.ctx, {
         ...identity,
         createdOnPlatform: this.metadata?.identity.createdOnPlatform ?? null,
@@ -3342,9 +3376,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           HOSTED_PRECREATE_INITIAL_RETRY_MS * 2 ** (failures - 1),
           HOSTED_PRECREATE_MAX_RETRY_MS
         );
+        const retryAt = Date.now() + delay;
         this.ctx.storage.kv.put(HOSTED_PRECREATE_FAILURES_KEY, failures);
-        this.ctx.storage.kv.put(HOSTED_PRECREATE_RETRY_AT_KEY, Date.now() + delay);
-        await this.armHostedPrecreateRecovery(Date.now() + delay);
+        this.ctx.storage.kv.put(HOSTED_PRECREATE_RETRY_AT_KEY, retryAt);
+        await this.armHostedPrecreateRecovery(retryAt);
         return;
       }
       this.clearHostedPrecreatePending();
@@ -5992,8 +6027,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           });
         }
         // A registration whose precreate failed keeps a pending flag; the alarm finishes it.
+        // The alarm respects the registration's initial recovery delay so an early alarm does
+        // not queue behind an in-flight eager attempt.
         await this.runAlarmObligation(SESSION_ALARM_OBLIGATIONS.hostedPrecreate, () =>
-          this.retryHostedPrecreate()
+          this.retryHostedPrecreate({ respectInitialRecoveryDelay: true })
         );
         // Retry any report/callback obligation a previous attempt could not send.
         await this.runAlarmObligation(SESSION_ALARM_OBLIGATIONS.repairOutboxes, () =>
@@ -6293,9 +6330,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       },
       {
         obligations: [SESSION_ALARM_OBLIGATIONS.hostedPrecreate],
-        at: this.hostedPrecreatePending()
-          ? (this.ctx.storage.kv.get<number>(HOSTED_PRECREATE_RETRY_AT_KEY) ?? Date.now())
-          : null,
+        at: this.hostedPrecreatePending() ? this.hostedPrecreateAlarmAt(now) : null,
       },
       {
         obligations: [SESSION_ALARM_OBLIGATIONS.transportRecovery],

@@ -65,6 +65,7 @@ function main(): void {
   const egress = createEgress({
     verifiers,
     forward: upstream,
+    maxRequestBytes: config.maxRequestBytes,
     limits: config.limits,
     log: write,
     // The process outlives every request, so a background key refresh only needs to stay

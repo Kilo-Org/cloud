@@ -428,6 +428,7 @@ export async function queryUsage(
     route,
     queryLabel,
     groupsByHour,
+    resolveBots = false,
     source = usageSourceSql,
   }: {
     ctx: TRPCContext;
@@ -437,9 +438,11 @@ export async function queryUsage(
     queryLabel: string;
     /** Whether the statement groups rows by hour, so it cannot read `usage_daily`. */
     groupsByHour: boolean;
+    /** Whether the statement needs the scope's bot accounts even without an account type filter. */
+    resolveBots?: boolean;
     source?: UsageRowSource;
   },
-  statement: (source: UsageSource) => SQL
+  statement: (source: UsageSource, bots: readonly number[]) => SQL
 ): Promise<Record<string, unknown>[]> {
   return timedUsageQuery(
     {
@@ -460,7 +463,7 @@ export async function queryUsage(
       );
       const organizationIds = scopeOrganizationIds(filters);
       const bots =
-        filters.accountType && organizationIds
+        (filters.accountType || resolveBots) && organizationIds
           ? await resolveBotNumericIds(tx, organizationIds)
           : undefined;
       const scope = scopeConditions(
@@ -474,7 +477,7 @@ export async function queryUsage(
       const rows = await planRows(tx, filters, groupsByHour, plan, ctx.user.id);
       if (rows.live?.kind !== 'unbuilt') {
         const result = await tx.execute<Record<string, unknown>>(
-          statement(source(rows, conditions))
+          statement(source(rows, conditions), bots ?? [])
         );
         return result.rows;
       }
@@ -492,7 +495,7 @@ export async function queryUsage(
             timeoutMs === 0 ? 0 : Math.max(1, Math.trunc(timeoutMs * LIVE_TIMEOUT_SHARE));
           await savepoint.execute(sql.raw(`SET LOCAL statement_timeout = '${liveTimeoutMs}'`));
           const result = await savepoint.execute<Record<string, unknown>>(
-            statement(source(rows, conditions))
+            statement(source(rows, conditions), bots ?? [])
           );
           return result.rows;
         });
@@ -511,7 +514,7 @@ export async function queryUsage(
       }
       const unbuilt: RollupSegment = { table: 'usage_hourly', ...rows.live.window };
       const result = await tx.execute<Record<string, unknown>>(
-        statement(source({ rollup: [...rows.rollup, unbuilt], live: null }, conditions))
+        statement(source({ rollup: [...rows.rollup, unbuilt], live: null }, conditions), bots ?? [])
       );
       return result.rows;
     }

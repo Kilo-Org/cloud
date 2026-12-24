@@ -74,10 +74,14 @@ export function useSecurityDismissDraft(
   scope: string,
   findingId: string
 ): SecurityDismissDraftController {
-  const { userId } = useCurrentUserId();
+  const { userId, isLoading } = useCurrentUserId();
   const entityKey = securityDismissDraftKey(scope, findingId);
-  const [draft, setDraft] = useState<SecurityDismissDraft | null>(null);
-  const [hydrated, setHydrated] = useState(false);
+  const targetKey = `${userId ?? ''}\u0000${entityKey}`;
+  const [state, setState] = useState<{
+    targetKey: string;
+    draft: SecurityDismissDraft | null;
+    hydrated: boolean;
+  }>({ targetKey, draft: null, hydrated: false });
   const generationRef = useRef(0);
 
   // Flush the debounced write on unmount and app background, so a kill inside
@@ -88,8 +92,9 @@ export function useSecurityDismissDraft(
     generationRef.current += 1;
     const generation = generationRef.current;
     if (!userId) {
-      // No account: nothing to read, so the form is usable empty.
-      setHydrated(true);
+      // No account: nothing to read, so the form is usable empty once the
+      // identity read has settled.
+      setState({ targetKey, draft: null, hydrated: !isLoading });
       return;
     }
     void (async () => {
@@ -97,10 +102,9 @@ export function useSecurityDismissDraft(
       if (generationRef.current !== generation) {
         return;
       }
-      setDraft(restored);
-      setHydrated(true);
+      setState({ targetKey, draft: restored, hydrated: true });
     })();
-  }, [userId, entityKey]);
+  }, [userId, entityKey, isLoading, targetKey]);
 
   useEffect(() => {
     refresh();
@@ -110,20 +114,33 @@ export function useSecurityDismissDraft(
   }, [refresh]);
 
   const persist = (next: SecurityDismissDraft) => {
-    setDraft(next);
+    // A local edit supersedes any read still in flight for this target.
+    generationRef.current += 1;
+    setState({ targetKey, draft: next, hydrated: true });
     if (userId) {
       saveDraft(userId, entityKey, next);
     }
   };
 
   const clear = () => {
-    setDraft(null);
+    // A local clear supersedes any read still in flight for this target.
+    generationRef.current += 1;
+    setState({ targetKey, draft: null, hydrated: true });
     if (userId) {
       void clearDraft(userId, entityKey);
     }
   };
 
-  return { draft, hydrated, persist, clear, refresh };
+  // A target change hides the previous target's state synchronously on render
+  // without mutating refs during render; the effect then reads the new target.
+  const isCurrentTarget = state.targetKey === targetKey;
+  return {
+    draft: isCurrentTarget ? state.draft : null,
+    hydrated: isCurrentTarget ? state.hydrated : false,
+    persist,
+    clear,
+    refresh,
+  };
 }
 
 const SECURITY_DISMISS_KEY_PREFIX = 'security-dismiss:';
@@ -212,14 +229,18 @@ export async function listSecurityDismissFailures(
  */
 export function useSecurityDismissFailures(scope: string) {
   const { userId } = useCurrentUserId();
-  const [failures, setFailures] = useState<SecurityDismissFailure[]>([]);
+  const targetKey = `${userId ?? ''}\u0000${scope}`;
+  const [state, setState] = useState<{
+    targetKey: string;
+    failures: SecurityDismissFailure[];
+  }>({ targetKey, failures: [] });
   const generationRef = useRef(0);
 
   const refresh = useCallback(() => {
     generationRef.current += 1;
     const generation = generationRef.current;
     if (!userId) {
-      setFailures([]);
+      setState({ targetKey, failures: [] });
       return;
     }
     void (async () => {
@@ -227,9 +248,9 @@ export function useSecurityDismissFailures(scope: string) {
       if (generationRef.current !== generation) {
         return;
       }
-      setFailures(found);
+      setState({ targetKey, failures: found });
     })();
-  }, [userId, scope]);
+  }, [userId, scope, targetKey]);
 
   useEffect(() => {
     refresh();
@@ -239,11 +260,20 @@ export function useSecurityDismissFailures(scope: string) {
   }, [refresh]);
 
   const clear = (findingId: string) => {
-    setFailures(previous => previous.filter(failure => failure.findingId !== findingId));
+    generationRef.current += 1;
+    setState(previous => ({
+      targetKey,
+      failures: (previous.targetKey === targetKey ? previous.failures : []).filter(
+        failure => failure.findingId !== findingId
+      ),
+    }));
     if (userId) {
       void clearDraft(userId, securityDismissDraftKey(scope, findingId));
     }
   };
 
-  return { failures, clear, refresh };
+  // Never flash the previous account's or scope's failure cards while the new
+  // list read is in flight; derived on render so no ref is mutated in render.
+  const isCurrentTarget = state.targetKey === targetKey;
+  return { failures: isCurrentTarget ? state.failures : [], clear, refresh };
 }

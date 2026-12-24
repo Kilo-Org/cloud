@@ -62,6 +62,34 @@ describe('checkUtsSocketRevocation', () => {
     expect(gate.checkSession).not.toHaveBeenCalled();
   });
 
+  it('forwards optional org on session and token-record checks', async () => {
+    const gate = makeGate();
+    const waitUntil = vi.fn();
+    const org = '11111111-1111-4111-8111-111111111111';
+    await expect(checkUtsSocketRevocation(gate, env, waitUntil, { ...record, org })).resolves.toBe(
+      'live'
+    );
+    expect(gate.checkTokenRecord).toHaveBeenCalledWith(
+      { sub: record.sub, sid: record.sid, issuedAt: record.issuedAt, kid: record.kid, org },
+      env,
+      waitUntil,
+      'refresh'
+    );
+    await expect(
+      checkUtsSocketRevocation(gate, env, waitUntil, {
+        sub: record.sub,
+        sid: record.sid,
+        issuedAt: record.issuedAt,
+        org,
+      })
+    ).resolves.toBe('live');
+    expect(gate.checkSession).toHaveBeenCalledWith(
+      { sub: record.sub, sid: record.sid, issuedAt: record.issuedAt, org },
+      env,
+      { waitUntil, feed: 'refresh' }
+    );
+  });
+
   it('maps 401 to revoked and non-401 failures to unavailable', async () => {
     const gate = makeGate();
     gate.checkTokenRecord.mockResolvedValueOnce({

@@ -9,6 +9,10 @@ describe('getModelFamily', () => {
     ['meta/muse-spark-1.3', 'meta'],
     ['google/gemini-3.8-flash', 'gemini'],
     ['google/gemma-3-27b-it', 'google'],
+    ['amazon/ergo-1.0', 'amazon'],
+    ['cohere/embed-v4', 'cohere'],
+    ['tencent/hy4-flash', 'tencent'],
+    ['upstage/solar-mini-4-5', 'upstage'],
   ])('uses the author of %s', (modelId, family) => {
     expect(getModelFamily(modelId)).toBe(family);
   });
@@ -34,7 +38,7 @@ describe('getModelFamily', () => {
     expect(getModelFamily('nvidia/llama-3.1-nemotron-70b-instruct')).toBe('nvidia');
   });
 
-  it.each(['cohere/embed-v4', 'openrouter/auto', 'someone/grokking-1', 'constructor/x'])(
+  it.each(['openrouter/auto', 'someone/grokking-1', 'constructor/x'])(
     'finds no family for %s',
     modelId => {
       expect(getModelFamily(modelId)).toBeUndefined();

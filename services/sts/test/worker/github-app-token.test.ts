@@ -38,7 +38,7 @@ import type { MintAuthority } from '../../src/tokens/mint';
 import { stubOfflineNetwork } from './manager';
 import { resetDenialObject, resetGithubAppTokenObject } from './reset';
 import { createProvider, providerFetch, signToken, type TestProvider } from './support';
-import { config, env, fixtureIdentityDigest } from './test-env';
+import { config, env, fixtureIdentityDigest, fixtureSweepIdentityDigest } from './test-env';
 
 const GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
 const WORKFLOWS = 'acme/maintainer/.github/workflows';
@@ -879,7 +879,7 @@ dynamic:
         [...state.storage.kv.list<Record<string, unknown>>({ prefix: 'github-token-revoke:' })][0]
     );
     expect(sealedEntry?.[1].policyIdentityDigest).toBe(
-      await fixtureIdentityDigest(authority.policies, config.environment, 'ci-app-token')
+      await fixtureSweepIdentityDigest(authority.policies, config.environment, 'ci-app-token')
     );
     // Still covered: unchanged identity and grant revoke nothing.
     await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
@@ -910,6 +910,24 @@ dynamic:
       (_instance, state) => [...state.storage.kv.list({ prefix: 'github-token-revoke:' })].length
     );
     expect(remaining).toBe(0);
+  });
+
+  it('revokes the minted token and returns unavailable when revocation material cannot be persisted', async () => {
+    const installed = fake();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const encryptSpy = vi
+      .spyOn(crypto.subtle, 'encrypt')
+      .mockRejectedValueOnce(new Error('seal failed'));
+    try {
+      const { status, result } = await mint();
+      expect(status).toBe(503);
+      expect(result).toMatchObject({ status: 'unavailable' });
+    } finally {
+      encryptSpy.mockRestore();
+    }
+    const deletes = installed.calls.filter(call => call.method === 'DELETE');
+    expect(deletes).toHaveLength(1);
+    expect(deletes[0].path).toBe('/installation/token');
   });
 
   it('revokes a pre-existing sealed entry without policyIdentityDigest on the first sweep, even with an unchanged policy', async () => {

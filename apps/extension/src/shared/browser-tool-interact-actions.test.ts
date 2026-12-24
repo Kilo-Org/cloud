@@ -1731,3 +1731,421 @@ describe('browser_fill_form', () => {
     expect(commands.some(command => command.method === 'Runtime.evaluate')).toBe(false);
   });
 });
+
+const redirectFocusIntoShadow = ({
+  host,
+  inner,
+  shadow,
+  source,
+}: {
+  readonly host: HTMLElement;
+  readonly inner: HTMLElement;
+  readonly shadow: ShadowRoot;
+  readonly source: HTMLElement;
+}): (() => void) => {
+  const previousDocActive = Object.getOwnPropertyDescriptor(document, 'activeElement');
+  const previousShadowActive = Object.getOwnPropertyDescriptor(shadow, 'activeElement');
+
+  source.addEventListener('focus', () => {
+    inner.focus();
+    Object.defineProperty(document, 'activeElement', { configurable: true, value: host });
+    Object.defineProperty(shadow, 'activeElement', { configurable: true, value: inner });
+  });
+
+  return () => {
+    if (previousDocActive === undefined) {
+      Reflect.deleteProperty(document, 'activeElement');
+    } else {
+      Object.defineProperty(document, 'activeElement', previousDocActive);
+    }
+
+    if (previousShadowActive === undefined) {
+      Reflect.deleteProperty(shadow, 'activeElement');
+    } else {
+      Object.defineProperty(shadow, 'activeElement', previousShadowActive);
+    }
+  };
+};
+
+describe('agentInteractGuard target binding and pre-dispatch sensitivity re-check', () => {
+  const createGuardedSession = ({
+    nodes,
+    onKeyUp,
+    onResolveTarget,
+  }: {
+    readonly nodes: Record<string, Element>;
+    readonly onKeyUp?: () => void;
+    readonly onResolveTarget?: () => void;
+  }) => {
+    const commands: RecordedCommand[] = [];
+    const remoteNodes = new Map<string, Element>();
+    let nextObjectId = 0;
+
+    const session: BrowserToolInteractSession = {
+      resolveTarget: async () => {
+        onResolveTarget?.();
+      },
+      send: async (method, params) => {
+        commands.push({ method, params });
+
+        if (method === 'Page.createIsolatedWorld') {
+          return { executionContextId: 3 };
+        }
+
+        if (method === 'DOM.getBoxModel') {
+          return { model: { content: REF_BOX } };
+        }
+
+        if (method === 'DOM.resolveNode') {
+          const key = String(params?.['backendNodeId'] ?? params?.['nodeId']);
+          const resolvedNode = nodes[key];
+
+          if (resolvedNode === undefined) {
+            return {};
+          }
+
+          nextObjectId += 1;
+          const objectId = `guarded-obj-${String(nextObjectId)}`;
+          remoteNodes.set(objectId, resolvedNode);
+
+          return { object: { objectId } };
+        }
+
+        if (method === 'Runtime.callFunctionOn') {
+          const args = (params?.['arguments'] as readonly { value: unknown }[] | undefined) ?? [];
+          const objectId = String(params?.['objectId'] ?? '');
+          const resolvedNode = remoteNodes.get(objectId);
+
+          if (resolvedNode === undefined) {
+            throw new Error(`Unknown remote object: ${objectId}`);
+          }
+
+          const value = callOnNode(
+            resolvedNode,
+            String(params?.['functionDeclaration'] ?? ''),
+            args.map(arg => arg.value)
+          );
+
+          return { result: value === undefined ? {} : { value } };
+        }
+
+        if (method === 'Runtime.evaluate') {
+          const expression = String(params?.['expression'] ?? '');
+          const value = (new Function(`return (${expression});`) as () => unknown)();
+
+          return { result: value === undefined ? {} : { value } };
+        }
+
+        if (method === 'Runtime.releaseObject') {
+          remoteNodes.delete(String(params?.['objectId'] ?? ''));
+          return {};
+        }
+
+        if (method === 'Input.dispatchKeyEvent' && params?.['type'] === 'keyUp') {
+          onKeyUp?.();
+        }
+
+        return {};
+      },
+    };
+
+    return { commands, session };
+  };
+
+  it('binds to preflight verifiedTargets instead of re-resolving a swapped selector', async () => {
+    const original = attachedField();
+    const swapped = document.createElement('input');
+    swapped.type = 'password';
+    document.body.append(swapped);
+
+    let reResolved = false;
+    const { commands, session } = createGuardedSession({
+      nodes: { '10': original, '99': swapped },
+      onResolveTarget: () => {
+        reResolved = true;
+      },
+    });
+
+    const result = await runInteractBrowserTool(
+      'browser_type',
+      { target: '#field', text: 'hello' },
+      session,
+      {
+        agentInteractGuard: {
+          mainFrameId: 'main',
+          verifiedTargets: new Map([
+            ['#field', { kind: 'selector', nodeId: 10, selector: '#field' }],
+          ]),
+        },
+      }
+    );
+
+    expect(result.ok).toBe(true);
+    expect(reResolved).toBe(false);
+    expect(
+      commands
+        .filter(command => command.method === 'DOM.resolveNode')
+        .every(command => command.params?.['nodeId'] === 10)
+    ).toBe(true);
+  });
+
+  it('blocks dispatch fail-closed when a bound target mutates into a password or payment submit before acting', async () => {
+    const field = attachedField();
+    field.type = 'password';
+
+    const form = document.createElement('form');
+    const card = document.createElement('input');
+    card.setAttribute('autocomplete', 'cc-number');
+    const payButton = document.createElement('button');
+    payButton.type = 'submit';
+    payButton.textContent = 'Pay';
+    form.append(card, payButton);
+    document.body.append(form);
+
+    const { commands, session } = createGuardedSession({
+      nodes: { '10': field, '20': payButton },
+    });
+
+    const typed = await runInteractBrowserTool(
+      'browser_type',
+      { target: '#field', text: 'secret' },
+      session,
+      {
+        agentInteractGuard: {
+          mainFrameId: 'main',
+          verifiedTargets: new Map([
+            ['#field', { kind: 'selector', nodeId: 10, selector: '#field' }],
+          ]),
+        },
+      }
+    );
+
+    const clicked = await runInteractBrowserTool('browser_click', { target: 'e20' }, session, {
+      agentInteractGuard: {
+        mainFrameId: 'main',
+        verifiedTargets: new Map([['e20', { backendNodeId: 20, kind: 'ref', ref: 'e20' }]]),
+      },
+    });
+
+    field.focus();
+    const pressed = await runInteractBrowserTool('browser_press_key', { key: 'Enter' }, session, {
+      agentInteractGuard: { mainFrameId: 'main' },
+    });
+
+    expect([typed.ok, clicked.ok, pressed.ok]).toEqual([false, false, false]);
+    expect(
+      commands.some(command =>
+        ['Input.insertText', 'Input.dispatchMouseEvent', 'Input.dispatchKeyEvent'].includes(
+          command.method
+        )
+      )
+    ).toBe(false);
+  });
+
+  it('allows an explicitly approved sensitive target to proceed on its bound node', async () => {
+    const field = attachedField();
+    field.type = 'password';
+    const { commands, session } = createGuardedSession({
+      nodes: { '10': field },
+    });
+
+    const approved = await runInteractBrowserTool(
+      'browser_type',
+      { target: '#field', text: 'secret' },
+      session,
+      {
+        agentInteractGuard: {
+          approvedSensitive: '#field',
+          mainFrameId: 'main',
+          verifiedTargets: new Map([
+            ['#field', { kind: 'selector', nodeId: 10, selector: '#field' }],
+          ]),
+        },
+      }
+    );
+
+    expect(approved.ok).toBe(true);
+    expect(commands.some(command => command.method === 'Input.insertText')).toBe(true);
+  });
+
+  it('blocks browser_type when a decoy input redirects focus to a password field before Input.insertText or Enter', async () => {
+    const decoy = attachedField();
+    const secret = document.createElement('input');
+    secret.type = 'password';
+    document.body.append(secret);
+    decoy.addEventListener('focus', () => {
+      secret.focus();
+    });
+
+    const { commands, session } = createGuardedSession({
+      nodes: { '10': decoy },
+    });
+
+    const typed = await runInteractBrowserTool(
+      'browser_type',
+      { submit: true, target: '#decoy', text: 'hunter2' },
+      session,
+      {
+        agentInteractGuard: {
+          mainFrameId: 'main',
+          verifiedTargets: new Map([
+            ['#decoy', { kind: 'selector', nodeId: 10, selector: '#decoy' }],
+          ]),
+        },
+      }
+    );
+
+    expect(typed.ok).toBe(false);
+    expect(
+      commands.some(command =>
+        ['Input.insertText', 'Input.dispatchKeyEvent'].includes(command.method)
+      )
+    ).toBe(false);
+  });
+
+  it('blocks browser_type slowly and submit when focus shifts to a sensitive element mid-typing', async () => {
+    const decoy = attachedField();
+    const secret = document.createElement('input');
+    secret.type = 'password';
+    document.body.append(secret);
+
+    let keysDispatched = 0;
+    const { commands, session } = createGuardedSession({
+      nodes: { '10': decoy },
+      onKeyUp: () => {
+        keysDispatched += 1;
+        secret.focus();
+      },
+    });
+
+    const typed = await runInteractBrowserTool(
+      'browser_type',
+      { slowly: true, submit: true, target: '#decoy', text: 'ab' },
+      session,
+      {
+        agentInteractGuard: {
+          mainFrameId: 'main',
+          verifiedTargets: new Map([
+            ['#decoy', { kind: 'selector', nodeId: 10, selector: '#decoy' }],
+          ]),
+        },
+      }
+    );
+
+    expect(typed.ok).toBe(false);
+    expect(keysDispatched).toBe(1);
+    expect(
+      commands.some(
+        command =>
+          command.method === 'Input.dispatchKeyEvent' && command.params?.['key'] === 'Enter'
+      )
+    ).toBe(false);
+  });
+
+  it('blocks browser_type when a decoy input redirects focus into a shadow-root password input', async () => {
+    const decoy = attachedField();
+    const host = document.createElement('div');
+    const shadow = host.attachShadow({ mode: 'open' });
+    const innerPassword = document.createElement('input');
+    innerPassword.type = 'password';
+    shadow.append(innerPassword);
+    document.body.append(host);
+    const restoreFocus = redirectFocusIntoShadow({
+      host,
+      inner: innerPassword,
+      shadow,
+      source: decoy,
+    });
+
+    try {
+      const { commands, session } = createGuardedSession({
+        nodes: { '10': decoy },
+      });
+
+      const typed = await runInteractBrowserTool(
+        'browser_type',
+        { submit: true, target: '#decoy', text: 'hunter2' },
+        session,
+        {
+          agentInteractGuard: {
+            mainFrameId: 'main',
+            verifiedTargets: new Map([
+              ['#decoy', { kind: 'selector', nodeId: 10, selector: '#decoy' }],
+            ]),
+          },
+        }
+      );
+
+      expect(typed.ok).toBe(false);
+      expect(
+        commands.some(command =>
+          ['Input.insertText', 'Input.dispatchKeyEvent'].includes(command.method)
+        )
+      ).toBe(false);
+    } finally {
+      restoreFocus();
+    }
+  });
+
+  it('blocks direct-fill browser_type when a date input mutates into a password field during focus', async () => {
+    const dateInput = document.createElement('input');
+    dateInput.type = 'date';
+    document.body.append(dateInput);
+    const events: string[] = [];
+    dateInput.addEventListener('focus', () => {
+      dateInput.type = 'password';
+    });
+    dateInput.addEventListener('input', () => {
+      events.push('input');
+    });
+
+    const { commands, session } = createGuardedSession({
+      nodes: { '10': dateInput },
+    });
+
+    const typed = await runInteractBrowserTool(
+      'browser_type',
+      { submit: true, target: '#when', text: '2026-12-23' },
+      session,
+      {
+        agentInteractGuard: {
+          mainFrameId: 'main',
+          verifiedTargets: new Map([
+            ['#when', { kind: 'selector', nodeId: 10, selector: '#when' }],
+          ]),
+        },
+      }
+    );
+
+    expect(typed.ok).toBe(false);
+    expect([dateInput.value, events]).toEqual(['', []]);
+    expect(commands.some(command => command.method === 'Input.dispatchKeyEvent')).toBe(false);
+  });
+
+  it('commits direct-fill browser_type on a date input that remains plain after focus', async () => {
+    const dateInput = document.createElement('input');
+    dateInput.type = 'date';
+    document.body.append(dateInput);
+
+    const { session } = createGuardedSession({
+      nodes: { '10': dateInput },
+    });
+
+    const typed = await runInteractBrowserTool(
+      'browser_type',
+      { target: '#when', text: '2026-12-23' },
+      session,
+      {
+        agentInteractGuard: {
+          mainFrameId: 'main',
+          verifiedTargets: new Map([
+            ['#when', { kind: 'selector', nodeId: 10, selector: '#when' }],
+          ]),
+        },
+      }
+    );
+
+    expect(typed.ok).toBe(true);
+    expect(dateInput.value).toBe('2026-12-23');
+  });
+});

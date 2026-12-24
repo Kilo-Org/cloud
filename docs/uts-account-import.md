@@ -61,9 +61,9 @@ run answers `401` without the cron secret. A run that does not publish
 (`UTS_WEB_AUTHORITY_HEARTBEAT` not `on`) answers `200` with `ready: false` whatever the drain
 counts, and an accepted renewal answers `200` with `ready: true`. With publishing on and readiness
 not established, the run answers `503` with `ready: false`: it fails on a disabled drain, a dead,
-retry or expired row, an unsettled hold, or a refused renewal. Hold draining, readiness renewal,
-and writer fencing still require `UTS_WEB_AUTHORITY_HOLD=on`; without it they stay disabled even
-when account copy is enabled.
+retry or expired row, an unsettled hold, or a refused renewal. Hold draining, non-blocking readiness
+renewal, and writer transaction validation still require `UTS_WEB_AUTHORITY_HOLD=on`; without it
+they stay disabled even when account copy is enabled.
 
 Confirmed deletion erases the raw queue ID if a row exists and leaves a keyed fence, even after
 producers are paused. Only a genuinely absent import table permits deletion to continue without

@@ -153,8 +153,8 @@ describe('mintOperatorBrowserToken recovery_clear binding', () => {
     );
   });
 
-  it('dual-accepts an unbound recovery_clear token during the PR 1 rollout', async () => {
-    const token = await givenMintedStaffToken(undefined);
+  it('rejects an unbound recovery_clear token as BAD_GATEWAY', async () => {
+    await givenMintedStaffToken(undefined);
 
     await expect(
       mintOperatorBrowserToken(staffContext(), {
@@ -162,7 +162,10 @@ describe('mintOperatorBrowserToken recovery_clear binding', () => {
         recoveryClear: TARGET,
         unavailable,
       })
-    ).resolves.toBe(token);
+    ).rejects.toMatchObject({
+      code: 'BAD_GATEWAY',
+      message: 'Invalid UTS staff token',
+    });
   });
 
   it.each([

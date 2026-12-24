@@ -11,7 +11,7 @@ const RESTRICTED_PATH_PREFIXES = [
   '/users/accept-invite',
   '/device-auth',
   '/passkey-approval',
-  '/factory-workflow-approval',
+  '/kfactory-workflow-approval',
 ] as const;
 const MAX_PERCENT_DECODING_LAYERS = 4;
 

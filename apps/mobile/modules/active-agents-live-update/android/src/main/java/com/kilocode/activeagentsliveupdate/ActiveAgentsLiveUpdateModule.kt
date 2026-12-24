@@ -62,6 +62,12 @@ class ActiveAgentsLiveUpdateModule : Module() {
       notificationManager.isNotificationPolicyAccessGranted
     }
 
+    // Headless notification actions re-check the keyguard before answering, so
+    // a response that arrives while the device is locked cannot act.
+    Function("isDeviceLocked") {
+      ApprovalGate.isDeviceLocked(context)
+    }
+
     // The card's content and actions travel as one record so both entry points
     // fit Expo's eight-argument Function limit beside the notification-kind fields.
     //

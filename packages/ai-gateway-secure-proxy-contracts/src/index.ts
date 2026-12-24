@@ -37,3 +37,6 @@ export {
   type TraceContext,
   type TraceContextHeaders,
 } from './trace';
+
+export { isIpAddress, isPublicIp } from './ip-address';
+export { normalizeUpstreamHostname } from './upstream-hostname';

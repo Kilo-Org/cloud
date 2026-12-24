@@ -29,7 +29,7 @@ jest.mock('@/components/ui/sidebar', () => ({
   Sidebar: (props: Record<string, unknown>) =>
     React.createElement('span', {
       'data-testid': 'sidebar-shell',
-      'data-factory-leaked': String('factoryAvailable' in props),
+      'data-kfactory-leaked': String('kfactoryAvailable' in props),
     }),
   useSidebar: () => ({
     open: true,
@@ -42,26 +42,26 @@ jest.mock('./PersonalAppSidebar', () => ({
   default: (props: Record<string, unknown>) =>
     React.createElement('span', {
       'data-testid': 'personal-sidebar',
-      'data-factory-available': String(props.factoryAvailable),
+      'data-kfactory-available': String(props.kfactoryAvailable),
     }),
 }));
 jest.mock('./OrganizationAppSidebar', () => {
-  const OrganizationAppSidebar = (props: { organizationId: string; factoryAvailable?: boolean }) =>
+  const OrganizationAppSidebar = (props: { organizationId: string; kfactoryAvailable?: boolean }) =>
     React.createElement(
       'span',
       {
         'data-testid': 'org-sidebar',
-        'data-factory-available': String(props.factoryAvailable),
+        'data-kfactory-available': String(props.kfactoryAvailable),
       },
       props.organizationId
     );
   return { __esModule: true, default: OrganizationAppSidebar };
 });
 
-async function renderSidebar(factoryAvailable?: boolean) {
+async function renderSidebar(kfactoryAvailable?: boolean) {
   const { default: AppSidebar } = await import('./AppSidebar');
   return renderToStaticMarkup(
-    React.createElement(AppSidebar, factoryAvailable === undefined ? {} : { factoryAvailable })
+    React.createElement(AppSidebar, kfactoryAvailable === undefined ? {} : { kfactoryAvailable })
   );
 }
 
@@ -78,7 +78,7 @@ describe('AppSidebar /profile route', () => {
     const html = await renderSidebar(true);
 
     expect(html).toContain('sidebar-shell');
-    expect(html).toContain('data-factory-leaked="false"');
+    expect(html).toContain('data-kfactory-leaked="false"');
     expect(html).not.toContain('personal-sidebar');
     expect(mockQueryOptions).toHaveBeenCalled();
     const options = mockUseQuery.mock.lastCall?.[0];
@@ -97,7 +97,7 @@ describe('AppSidebar /profile route', () => {
     const oldestHtml = await renderSidebar(false);
 
     expect(oldestHtml).toContain('org-sidebar');
-    expect(oldestHtml).toContain('data-factory-available="false"');
+    expect(oldestHtml).toContain('data-kfactory-available="false"');
     expect(oldestHtml).toContain('older-org');
     expect(oldestHtml).not.toContain('personal-sidebar');
 
@@ -161,18 +161,18 @@ describe('AppSidebar /profile route', () => {
       const html = await renderSidebar();
 
       expect(html).toContain('personal-sidebar');
-      expect(html).toContain('data-factory-available="false"');
+      expect(html).toContain('data-kfactory-available="false"');
       expect(mockUseQuery.mock.lastCall?.[0].enabled).toBe(false);
     }
   );
 
-  it('forwards factoryAvailable=true to the personal sidebar', async () => {
+  it('forwards kfactoryAvailable=true to the personal sidebar', async () => {
     mockUser = { personal_account_disabled: false };
     mockUseQuery.mockReturnValue({ data: [], isPending: false });
 
     const html = await renderSidebar(true);
 
     expect(html).toContain('personal-sidebar');
-    expect(html).toContain('data-factory-available="true"');
+    expect(html).toContain('data-kfactory-available="true"');
   });
 });

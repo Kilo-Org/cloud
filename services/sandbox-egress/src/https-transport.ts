@@ -3,6 +3,7 @@ import { request as httpRequest, type ClientRequest } from 'node:http';
 import { Readable } from 'node:stream';
 import type { ReadableStream as NodeReadableStream } from 'node:stream/web';
 import { EgressTransportError, isPublicAddress } from './destination.js';
+import { isIncomingMessageBody } from './http-message.js';
 
 export type HttpsRequestFactory = (options: HttpsRequestOptions) => ClientRequest;
 
@@ -79,22 +80,65 @@ function requestAtAddress(
     });
     const headerDeadline = setTimeout(() => upstream.destroy(new Error('header deadline')), 15_000);
     upstream.setTimeout(120_000, () => upstream.destroy(new Error('idle deadline')));
+    let requestBody: Readable | undefined;
+    let bodyErrorIgnored = false;
+    const preserveCallerBody = isIncomingMessageBody(request.body);
+    const onBodyError = () => upstream.destroy(new Error('request body failed'));
+    const ignoreBodyError = () => {};
+    // For IncomingMessage-backed streams, unpipe and pause instead of destroying so cancelling the
+    // stream never tears down the client socket before an error response flushes. Non-socket
+    // streams (such as buffered stack-link uploads) are destroyed immediately so their buffers and
+    // slots are released as soon as the upstream closes or refuses early.
+    const stopRequestBody = () => {
+      if (!requestBody) return;
+      if (!bodyErrorIgnored) {
+        bodyErrorIgnored = true;
+        requestBody.on('error', ignoreBodyError);
+      }
+      requestBody.removeListener('error', onBodyError);
+      requestBody.unpipe(upstream);
+      if (preserveCallerBody) {
+        if (!requestBody.readableEnded) requestBody.pause();
+      } else if (!requestBody.destroyed) {
+        requestBody.destroy();
+      }
+    };
     upstream.once('error', () => {
       clearTimeout(headerDeadline);
+      stopRequestBody();
       reject(new EgressTransportError('connection_failed'));
     });
     upstream.once('response', incoming => {
       clearTimeout(headerDeadline);
       try {
+        const status = incoming.statusCode ?? 502;
+        const abortIncompleteUpload =
+          status >= 400 && requestBody !== undefined && !upstream.writableFinished;
+        if (abortIncompleteUpload) stopRequestBody();
         const responseHeaders = new Headers();
         for (let i = 0; i < incoming.rawHeaders.length; i += 2)
           responseHeaders.append(incoming.rawHeaders[i], incoming.rawHeaders[i + 1]);
-        const status = incoming.statusCode ?? 502;
         const body =
           request.method === 'HEAD' || [204, 205, 304].includes(status)
             ? null
             : (Readable.toWeb(incoming) as ReadableStream<Uint8Array>);
         if (body === null) incoming.resume();
+        if (abortIncompleteUpload) {
+          const destroyUpstream = () => {
+            incoming.removeListener('end', destroyUpstream);
+            incoming.removeListener('close', destroyUpstream);
+            incoming.removeListener('error', destroyUpstream);
+            upstream.on('error', () => undefined);
+            if (!upstream.destroyed) upstream.destroy();
+          };
+          if (body === null || incoming.readableEnded || incoming.destroyed) {
+            destroyUpstream();
+          } else {
+            incoming.once('end', destroyUpstream);
+            incoming.once('close', destroyUpstream);
+            incoming.once('error', destroyUpstream);
+          }
+        }
         resolve(new Response(body, { status, headers: responseHeaders }));
       } catch {
         incoming.destroy();
@@ -103,10 +147,10 @@ function requestAtAddress(
       }
     });
     if (request.body) {
-      const body = Readable.fromWeb(request.body as NodeReadableStream<Uint8Array>);
-      body.once('error', () => upstream.destroy(new Error('request body failed')));
-      upstream.once('close', () => body.destroy());
-      body.pipe(upstream);
+      requestBody = Readable.fromWeb(request.body as NodeReadableStream<Uint8Array>);
+      requestBody.once('error', onBodyError);
+      upstream.once('close', stopRequestBody);
+      requestBody.pipe(upstream);
     } else upstream.end();
   });
 }

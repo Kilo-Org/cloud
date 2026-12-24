@@ -34,15 +34,15 @@ export function ProvidersTab({
   search,
   enabledOnly,
   filters,
-  providerLocationsFilter,
-  providerLocationOptions,
+  providerHeadquartersFilter,
+  providerHeadquartersOptions,
   filteredProviderRows,
   enabledProviderSlugs,
   enabledModelCountByProviderSlug,
   onSearchChange,
   onEnabledOnlyChange,
   onFiltersChange,
-  onProviderLocationsFilterChange,
+  onProviderHeadquartersFilterChange,
   onToggleProviderEnabled,
   onSetProvidersEnabled,
   onOpenProviderDetails,
@@ -56,15 +56,15 @@ export function ProvidersTab({
   search: string;
   enabledOnly: boolean;
   filters: PolicyFilters;
-  providerLocationsFilter: string[];
-  providerLocationOptions: string[];
+  providerHeadquartersFilter: string[];
+  providerHeadquartersOptions: string[];
   filteredProviderRows: ReadonlyArray<ProviderRow>;
   enabledProviderSlugs: ReadonlySet<string>;
   enabledModelCountByProviderSlug: ReadonlyMap<string, number>;
   onSearchChange: (value: string) => void;
   onEnabledOnlyChange: (value: boolean) => void;
   onFiltersChange: (value: PolicyFilters) => void;
-  onProviderLocationsFilterChange: (value: string[]) => void;
+  onProviderHeadquartersFilterChange: (value: string[]) => void;
   onToggleProviderEnabled: (providerSlug: string, nextEnabled: boolean) => void;
   onSetProvidersEnabled: (providerSlugs: string[], nextEnabled: boolean) => void;
   onOpenProviderDetails: (providerSlug: string) => void;
@@ -146,10 +146,10 @@ export function ProvidersTab({
                 filters={filters}
                 onFiltersChange={onFiltersChange}
                 showOpenRouter={showOpenRouterRequired}
-                location={{
-                  selected: providerLocationsFilter,
-                  options: providerLocationOptions,
-                  onChange: onProviderLocationsFilterChange,
+                headquarters={{
+                  selected: providerHeadquartersFilter,
+                  options: providerHeadquartersOptions,
+                  onChange: onProviderHeadquartersFilterChange,
                 }}
               />
             </div>

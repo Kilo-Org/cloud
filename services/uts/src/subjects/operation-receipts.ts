@@ -73,10 +73,13 @@ export async function replayCredentialOperation(
   const { effect, effectKind, ref, digest, status, filterBlocked, settle, rejectRefusedReplay } =
     input;
   if (effect.kind === 'replay') {
-    if (effect.outcome !== 'refused')
-      return { outcome: effect.outcome, feedEntries: effect.feedEntries };
+    const feedEntries =
+      filterBlocked === false
+        ? effect.feedEntries
+        : await replayFeedEntries(tx, target, effect.feedEntries, status);
+    if (effect.outcome !== 'refused') return { outcome: effect.outcome, feedEntries };
     if (rejectRefusedReplay) rejectAuthorityEffect('22023');
-    return { outcome: 'refused', error: recoveryError, feedEntries: effect.feedEntries };
+    return { outcome: 'refused', error: recoveryError, feedEntries };
   }
   const entries = await repeatedOperation(tx, operationId, operation, target, sourceVersion);
   if (entries === null) return null;

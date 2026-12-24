@@ -13,7 +13,11 @@ import {
   setAdminAuditOutcome,
   userActionTarget,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
-import { bulkBlockUsers, type BulkBlockResponse } from '@/lib/abuse/bulkBlock';
+import {
+  bulkBlockRecipientSetDigest,
+  bulkBlockUsers,
+  type BulkBlockResponse,
+} from '@/lib/abuse/bulkBlock';
 import { BULK_BLOCK_MAX_IDENTIFIERS } from '@/lib/abuse/bulk-block-limit';
 
 export const maxDuration = 120;
@@ -29,11 +33,26 @@ const schema = z.object({
 export const POST = auditedAdminRoute(
   { kind: 'handler', actions: ['user.bulk_block'] },
   async (request: NextRequest): Promise<NextResponse<BulkBlockResponse | { error: string }>> => {
-    const { user, authFailedResponse } = await getUserFromAuth({ adminOnly: true });
+    // One body read per request, shared by the proof binding and the handler,
+    // so the operation proof names the exact sorted recipient set this request blocks.
+    let bodyRead: Promise<unknown> | null = null;
+    const readBody = () => (bodyRead ??= request.json().catch(() => undefined));
+    const { user, authFailedResponse } = await getUserFromAuth({
+      adminOnly: true,
+      requestTarget: async () => {
+        const parsed = schema.safeParse(await readBody());
+        return {
+          kind: 'user',
+          id: parsed.success
+            ? bulkBlockRecipientSetDigest(parsed.data.kilo_user_emails_or_ids)
+            : null,
+        };
+      },
+    });
     if (authFailedResponse) return authFailedResponse;
     setAdminAuditActor(user);
 
-    const body: unknown = await request.json().catch(() => undefined);
+    const body: unknown = await readBody();
     const parsed = schema.safeParse(body);
     if (!parsed.success)
       return NextResponse.json(

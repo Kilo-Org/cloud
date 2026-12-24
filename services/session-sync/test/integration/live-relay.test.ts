@@ -28,7 +28,7 @@ import type { Env } from '../../src/env';
 import { LIVE_LIMITS } from '../../src/live/protocol';
 import { mintTicket, type LiveRole, type LiveTicket } from '../../src/live/ticket';
 import type { Principal } from '../../src/protocol';
-import { client, grant, newSessionID, personal, testEnv } from '../helpers';
+import { client, grant, member, newSessionID, personal, testEnv } from '../helpers';
 
 type Envelope = LiveEnvelope;
 const sockets = new Map<WebSocket, Promise<CloseEvent>>();
@@ -342,6 +342,83 @@ it('upgrades a registered relay with its one-use viewer ticket', async () => {
     runnerConnected: false,
   });
   expect((await connect('viewer')).status).toBe(401);
+});
+
+it('enforces live session authorization on legacy relay upgrades', async () => {
+  const orgID = crypto.randomUUID();
+  const owner = member(`relay-owner-${crypto.randomUUID()}`, orgID);
+  const intruder = member(`relay-intruder-${crypto.randomUUID()}`, orgID);
+  const sessionID = newSessionID();
+  const registered = await client(owner).register(sessionID, crypto.randomUUID());
+  expect(registered.status).toBe(201);
+  await registered.arrayBuffer();
+
+  const ticketResponse = await client(owner).send('POST', `/v1/sessions/${sessionID}/live-ticket`, {
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ role: 'viewer' }),
+  });
+  expect(ticketResponse.status).toBe(200);
+  const { ticket: ownerTicket } = z
+    .object({ ticket: z.string() })
+    .parse(await ticketResponse.json());
+
+  const connect = (id: string, token: string) =>
+    app.request(
+      `/v1/sessions/${id}/live`,
+      { headers: { upgrade: 'websocket', authorization: `Bearer ${token}` } },
+      testEnv
+    );
+
+  // Valid active legacy session upgrades transparently.
+  const admitted = await connect(sessionID, ownerTicket);
+  expect(admitted.status).toBe(101);
+  if (!admitted.webSocket) throw new Error('Missing relay WebSocket');
+  expect((await inbox(admitted.webSocket).next('hello')).body).toMatchObject({
+    runnerConnected: false,
+  });
+
+  // A signed legacy ticket for another member in the same organization is rejected by session ACL.
+  const intruderTicket = (
+    await mintTicket(
+      new Request('https://session-sync.test/ticket', {
+        headers: { authorization: `Bearer ${await grant(intruder)}` },
+      }),
+      testEnv,
+      intruder,
+      'session-relay',
+      'viewer',
+      sessionID
+    )
+  ).ticket;
+  const forbidden = await connect(sessionID, intruderTicket);
+  expect(forbidden.status).toBe(403);
+  expect(await forbidden.json()).toMatchObject({ error: { code: 'creator_mismatch' } });
+
+  // A signed legacy ticket for an unregistered session is rejected before reaching the relay DO.
+  const unregisteredID = newSessionID();
+  const unregisteredTicket = (
+    await mintTicket(
+      new Request('https://session-sync.test/ticket', {
+        headers: { authorization: `Bearer ${await grant(owner)}` },
+      }),
+      testEnv,
+      owner,
+      'session-relay',
+      'viewer',
+      unregisteredID
+    )
+  ).ticket;
+  const missing = await connect(unregisteredID, unregisteredTicket);
+  expect(missing.status).toBe(404);
+  expect(await missing.json()).toMatchObject({ error: { code: 'session_not_found' } });
+
+  // Deleting the session revokes upgrades even while the previously minted ticket is unexpired.
+  const deleted = await client(owner).remove(sessionID);
+  expect(deleted.status).toBe(200);
+  await deleted.arrayBuffer();
+  const revoked = await connect(sessionID, ownerTicket);
+  expect(revoked.status).toBe(410);
+  expect(await revoked.json()).toMatchObject({ error: { code: 'session_deleted' } });
 });
 
 it.each(['relay', 'presence'])(

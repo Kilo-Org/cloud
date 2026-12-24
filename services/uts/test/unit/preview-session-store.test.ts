@@ -247,4 +247,106 @@ describe('preview session SSO verification', () => {
       vi.resetModules();
     }
   });
+
+  it('honors personal-domain SSO mode for personal preview inspect, issue, and verify (observe allows with telemetry, enforce blocks)', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const domainSso = {
+      kind: 'ok' as const,
+      appOrganizationId: ORG,
+      orgName: 'Acme',
+      workosOrganizationId: WORKOS_ORG,
+      workosConnectionIds: [CONNECTION],
+      workosConnectionId: CONNECTION,
+      verifiedDomains: ['acme.example'],
+      enforcement: 'required' as const,
+    };
+    const requestTime = '2026-12-19 12:00:00+00';
+    const expiry = 1_800_000_000;
+    try {
+      const inspectDb = () =>
+        database(query => {
+          if (isTicketIdentifierSelect(query)) return [[ACCOUNT, null]];
+          if (isInspectJoinedSelect(query)) return [[null, ACCOUNT, SESSION, null, null]];
+          return fenceResponder(query);
+        });
+      await expect(
+        inspectPreviewEntry(inspectDb().db, HASH, RESOURCE, null, null, {
+          mode: 'observe',
+          sessionSso: null,
+          domainSso,
+        })
+      ).resolves.toEqual({ userId: ACCOUNT });
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toMatchObject({
+        event: 'uts.grant.personal_domain_sso_mismatch',
+        flow: 'preview_session',
+        mode: 'observe',
+        hasProof: false,
+      });
+
+      warn.mockClear();
+      await expect(
+        inspectPreviewEntry(inspectDb().db, HASH, RESOURCE, null, null, {
+          mode: 'enforce',
+          sessionSso: null,
+          domainSso,
+        })
+      ).resolves.toBeNull();
+      expect(warn).toHaveBeenCalledTimes(1);
+
+      warn.mockClear();
+      const issueDb = () =>
+        database(query => {
+          if (query.text.includes('for update')) return [[requestTime, ACCOUNT, null, SESSION]];
+          if (query.text.includes('from "uts"."browser_sessions"'))
+            return [[SESSION, null, null, requestTime, expiry]];
+          if (query.text.includes('update "uts"."tickets"')) return [['consumed']];
+          return fenceResponder(query);
+        });
+      await expect(
+        issuePreviewSession(
+          issueDb().db,
+          'development',
+          HASH,
+          Buffer.alloc(32, 2),
+          binding,
+          null,
+          null,
+          { mode: 'enforce', sessionSso: null, domainSso }
+        )
+      ).resolves.toBeNull();
+
+      const verifyDb = () =>
+        database(query => {
+          if (isJoinedPreviewSelect(query)) {
+            return [[binding, 2_000_000_000, 1_700_000_000, null, ACCOUNT, SESSION, null, null]];
+          }
+          return fenceResponder(query);
+        });
+      await expect(
+        verifyPreviewSession(
+          verifyDb().db,
+          HASH,
+          HOST,
+          null,
+          { accountId: ACCOUNT, orgId: null },
+          null,
+          { mode: 'observe', sessionSso: null, domainSso }
+        )
+      ).resolves.toMatchObject({ userId: ACCOUNT });
+      await expect(
+        verifyPreviewSession(
+          verifyDb().db,
+          HASH,
+          HOST,
+          null,
+          { accountId: ACCOUNT, orgId: null },
+          null,
+          { mode: 'enforce', sessionSso: null, domainSso }
+        )
+      ).resolves.toBeNull();
+    } finally {
+      warn.mockRestore();
+    }
+  });
 });

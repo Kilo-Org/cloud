@@ -659,6 +659,8 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
     showUsageControls: showDetailedUsage,
     coverage: coverageState?.coverage,
     granularity,
+    showAccountFilter:
+      isOrgWideView && (isSupport || scopeOrgs?.hasBots === true || accountFilter !== 'all'),
     accountFilter,
     onAccountFilterChange: (v: AccountFilter) => setState({ accountFilter: v }),
     costSource,

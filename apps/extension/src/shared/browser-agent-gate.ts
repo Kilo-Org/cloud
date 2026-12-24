@@ -49,6 +49,7 @@ import type {
   BrowserToolDownload,
   BrowserToolResolvedTarget,
   BrowserToolSession,
+  BrowserToolUniqueTarget,
 } from './browser-tool-session';
 import type { WebMcpToolDescriptor } from './tab-debugger';
 
@@ -76,6 +77,8 @@ export interface BrowserSensitiveStep {
 export type AgentPreflight =
   | {
       readonly class: 'act' | 'navigate' | 'read';
+      /** Main frame id from the active frame inventory, for debugger-backed pre-dispatch re-checks. */
+      readonly mainFrameId?: string | undefined;
       /** The origin the call was authorized for: the frame's, or the destination's for a navigate. */
       readonly ok: true;
       readonly origin: string;
@@ -97,6 +100,11 @@ export type AgentPreflight =
         | undefined;
       /** The target lives inside a child frame. */
       readonly targetOriginFrame: boolean;
+      /**
+       * Concrete CDP targets resolved and verified during preflight, keyed by argument target text.
+       * Debugger-backed interaction handlers bind to these instead of re-resolving selectors fresh.
+       */
+      readonly verifiedTargets?: ReadonlyMap<string, BrowserToolUniqueTarget> | undefined;
     }
   | {
       readonly failure:
@@ -928,6 +936,27 @@ interface ResolvedPreflightContext {
   readonly readActionFrames: () => Promise<AgentFrameInventory>;
 }
 
+const collectVerifiedTargets = async (
+  resolvedTargets: ReadonlyMap<string, Promise<BrowserToolResolvedTarget | undefined>>
+): Promise<ReadonlyMap<string, BrowserToolUniqueTarget> | undefined> => {
+  if (resolvedTargets.size === 0) {
+    return undefined;
+  }
+
+  const entries = await Promise.all(
+    [...resolvedTargets.entries()].map(async ([text, pending]) => [text, await pending] as const)
+  );
+  const verified = new Map<string, BrowserToolUniqueTarget>();
+
+  for (const [text, resolved] of entries) {
+    if (resolved !== undefined && resolved.kind !== 'ambiguous') {
+      verified.set(text, resolved);
+    }
+  }
+
+  return verified.size === 0 ? undefined : verified;
+};
+
 /** Runs the target and sensitive-step checks, releasing kept node handles on every outcome. */
 const runResolvedPreflight = async (
   input: AgentPreflightInput,
@@ -1064,9 +1093,18 @@ const evaluateResolvedPreflight = async (
     session: input.session,
     toolName: input.toolName,
   });
+  const isDebuggerSession = input.session.isolatedProbe === undefined;
+  const mainFrameId = isDebuggerSession ? mainFrameOf(frames)?.id : undefined;
+  const verifiedTargets = isDebuggerSession
+    ? await collectVerifiedTargets(resolvedTargets)
+    : undefined;
+  const debuggerBindings = {
+    ...(mainFrameId === undefined ? {} : { mainFrameId }),
+    ...(verifiedTargets === undefined ? {} : { verifiedTargets }),
+  };
 
   if (sensitive === undefined) {
-    return { class: grantClass, ok: true, origin, targetOriginFrame };
+    return { class: grantClass, ok: true, origin, targetOriginFrame, ...debuggerBindings };
   }
 
   if (!isOriginGranted(input.authorized, 'act', sensitive.origin)) {
@@ -1125,6 +1163,7 @@ const evaluateResolvedPreflight = async (
           token,
         },
         targetOriginFrame,
+        ...debuggerBindings,
       };
     }
   }

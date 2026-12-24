@@ -405,7 +405,12 @@ export async function syncPrimaryEmail(
     body,
   });
   if (effect.kind === 'replay')
-    return settledMailbox(effect.outcome, effect.feedEntries, unconfirmed, effect.mailboxAction);
+    return settledMailbox(
+      effect.outcome,
+      await replayFeedEntries(tx, subject, effect.feedEntries),
+      unconfirmed,
+      effect.mailboxAction
+    );
   const repeated = await repeatedOperation(tx, operationId, operation, subject, version);
   if (repeated !== null && unconfirmed) rejectAuthorityEffect('22023');
   let result: Settled;

@@ -16,7 +16,7 @@ import {
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
-  userCanAccessFactory,
+  userCanAccessKFactory,
   userCanExportApiRequestLogs,
   userCanUseInternalReadProxy,
   userCanViewSessions,
@@ -162,6 +162,7 @@ import {
   isRetryableRecoveryError,
   RecoveryMailboxOwnedElsewhereError,
   resetAccountToMagicLink,
+  SuperadminRecoveryForbiddenError,
   type MagicLinkRecoveryResult,
 } from '@/lib/user/account-recovery';
 import { scheduleSecurityNotice, supportSecurityNoticeRequest } from '@/lib/security-notices';
@@ -737,7 +738,7 @@ export const adminRouter = createTRPCRouter({
       canManageCredits: userCanManageCredits(ctx.user),
       canExportApiRequestLogs: userCanExportApiRequestLogs(ctx.user),
       canUseInternalReadProxy: userCanUseInternalReadProxy(ctx.user),
-      canAccessFactory: userCanAccessFactory(ctx.user),
+      canAccessFactory: userCanAccessKFactory(ctx.user),
     };
   }),
   lookupSafetyIdentifier: adminProcedure
@@ -903,8 +904,27 @@ export const adminRouter = createTRPCRouter({
       .mutation(async ({ input, ctx }) => {
         setAdminAuditTarget(userActionTarget(input.userId));
         const rotation = newPepperRotation();
-        const update = (executor: typeof db | DrizzleTransaction) =>
-          executor
+        // The pepper rotation evicts local device sessions in the same
+        // transaction: a refresh credential minted under the old pepper must
+        // not survive the reset on this service.
+        let revokedDeviceSessionIds: string[] = [];
+        const runReset = async (tx: DrizzleTransaction) => {
+          const [existing] = await tx
+            .select({
+              id: kilocode_users.id,
+              is_super_admin: kilocode_users.is_super_admin,
+            })
+            .from(kilocode_users)
+            .where(eq(kilocode_users.id, input.userId))
+            .for('update')
+            .limit(1);
+          if (existing?.is_super_admin && !ctx.user.is_super_admin) {
+            throw new TRPCError({
+              code: 'FORBIDDEN',
+              message: 'Only a superadmin can reset API keys for a superadmin account',
+            });
+          }
+          const [updated] = await tx
             .update(kilocode_users)
             .set({ api_token_pepper: rotation.pepper })
             .where(eq(kilocode_users.id, input.userId))
@@ -912,41 +932,23 @@ export const adminRouter = createTRPCRouter({
               id: kilocode_users.id,
               google_user_email: kilocode_users.google_user_email,
             });
-        // The pepper rotation evicts local device sessions in the same
-        // transaction: a refresh credential minted under the old pepper must
-        // not survive the reset on this service.
-        let revokedDeviceSessionIds: string[] = [];
-        const target = webAuthorityEnabled()
-          ? await withWebAuthorityWriter(async tx => {
-              const [updated] = await update(tx);
-              if (updated) {
-                revokedDeviceSessionIds = await revokeUserSessions(tx, input.userId, {
-                  stepUp: 'staff_api_reset',
-                  deviceSession: 'staff_pepper_rotation',
-                });
-                await enqueueUserAuthority(tx, input.userId, {
-                  kind: 'revoke-api-credentials',
-                  body: { actor: `admin:${ctx.user.id}`, reason: 'staff_api_reset' },
-                });
-              }
-              return updated;
-            })
-          : await db.transaction(async tx => {
-              const [updated] = await update(tx);
-              if (updated) {
-                revokedDeviceSessionIds = await revokeUserSessions(tx, input.userId, {
-                  stepUp: 'staff_api_reset',
-                  deviceSession: 'staff_pepper_rotation',
-                });
-                // Disabled-authority branch: enqueueing only advances the
-                // read-proxy generation for this event kind.
-                await enqueueUserAuthority(tx, input.userId, {
-                  kind: 'revoke-api-credentials',
-                  body: { actor: `admin:${ctx.user.id}`, reason: 'staff_api_reset' },
-                });
-              }
-              return updated;
+          if (updated) {
+            revokedDeviceSessionIds = await revokeUserSessions(tx, input.userId, {
+              stepUp: 'staff_api_reset',
+              deviceSession: 'staff_pepper_rotation',
             });
+            // In the disabled-authority branch, enqueueing only advances the
+            // read-proxy generation for this event kind.
+            await enqueueUserAuthority(tx, input.userId, {
+              kind: 'revoke-api-credentials',
+              body: { actor: `admin:${ctx.user.id}`, reason: 'staff_api_reset' },
+            });
+          }
+          return updated;
+        };
+        const target = webAuthorityEnabled()
+          ? await withWebAuthorityWriter(runReset)
+          : await db.transaction(runReset);
         for (const sessionId of revokedDeviceSessionIds) invalidateDeviceSession(sessionId);
         if (revokedDeviceSessionIds.length > 0) {
           await scheduleDeviceSessionRealtimeClose({ kiloUserId: input.userId });
@@ -975,6 +977,17 @@ export const adminRouter = createTRPCRouter({
       .input(SignOutBrowserSessionsSchema)
       .mutation(async ({ input, ctx }) => {
         setAdminAuditTarget(userActionTarget(input.userId));
+        const [targetUser] = await db
+          .select({ is_super_admin: kilocode_users.is_super_admin })
+          .from(kilocode_users)
+          .where(eq(kilocode_users.id, input.userId))
+          .limit(1);
+        if (targetUser?.is_super_admin && !ctx.user.is_super_admin) {
+          throw new TRPCError({
+            code: 'FORBIDDEN',
+            message: 'Only a superadmin can sign out browser sessions for a superadmin account',
+          });
+        }
         // One `attemptId` per staff confirmation names the exact batch that confirmation
         // committed, so its retry republishes that batch while a separate sign-out names a new
         // one and ends any session that appeared in between. That key also makes the local
@@ -995,35 +1008,85 @@ export const adminRouter = createTRPCRouter({
         ) {
           // UTS ends the account's browser sessions before the pepper rotates and before the
           // completion is audited: an unconfirmed end leaves both untouched so staff can retry.
-          // A copy, an authority or any registered deployment this sign-out can reach still holds
-          // UTS sessions to end, so only a deployment with none skips the confirmation.
+          // Keep the outbound UTS HTTP call outside `revokeWebSessions` (which acquires the global
+          // `web-uts-authority-sender` advisory lock); for ordinary admins, hold only the target
+          // user's row lock `FOR UPDATE` while checking `is_super_admin` and calling UTS so a
+          // concurrent promotion to superadmin cannot have its UTS sessions revoked.
           if (requiresUtsSignOutConfirmation()) {
             const environment = utsBrowserSessionServingEnvironment();
-            const endedSession =
-              attemptKey ??
-              `staff:${ctx.user.id}:pepper:${(await readWebSessionPepper(input.userId)) ?? 'none'}`;
-            if (
-              environment === null ||
-              !(await endUtsBrowserSessionsOf(environment, input.userId, endedSession, {
-                actor: `admin:${ctx.user.id}`,
-                reason: 'staff_signout',
-              }))
-            ) {
-              throw new TRPCError({
-                code: 'SERVICE_UNAVAILABLE',
-                message:
-                  'Could not confirm browser sign-out with the token service. Please try again.',
+            const endUtsForTarget = async (pepper: string | null) => {
+              const endedSession = attemptKey ?? `staff:${ctx.user.id}:pepper:${pepper ?? 'none'}`;
+              if (
+                environment === null ||
+                !(await endUtsBrowserSessionsOf(environment, input.userId, endedSession, {
+                  actor: `admin:${ctx.user.id}`,
+                  reason: 'staff_signout',
+                }))
+              ) {
+                throw new TRPCError({
+                  code: 'SERVICE_UNAVAILABLE',
+                  message:
+                    'Could not confirm browser sign-out with the token service. Please try again.',
+                });
+              }
+            };
+            if (ctx.user.is_super_admin) {
+              const pepper =
+                attemptKey === undefined ? await readWebSessionPepper(input.userId) : null;
+              await endUtsForTarget(pepper);
+            } else {
+              await db.transaction(async tx => {
+                const [lockedTarget] = await tx
+                  .select({
+                    is_super_admin: kilocode_users.is_super_admin,
+                    web_session_pepper: kilocode_users.web_session_pepper,
+                  })
+                  .from(kilocode_users)
+                  .where(eq(kilocode_users.id, input.userId))
+                  .for('update')
+                  .limit(1);
+                if (lockedTarget?.is_super_admin) {
+                  throw new TRPCError({
+                    code: 'FORBIDDEN',
+                    message:
+                      'Only a superadmin can sign out browser sessions for a superadmin account',
+                  });
+                }
+                if (
+                  attemptKey !== undefined &&
+                  (await hasWebSessionSignOutAttempt(input.userId, attemptKey, tx))
+                ) {
+                  return;
+                }
+                await endUtsForTarget(lockedTarget?.web_session_pepper ?? null);
               });
             }
           }
           // The recipient comes from the revoking update itself, so no read
           // after the rotation can fail the action or skip the audit write. A
-          // retried attempt resolves null: it already rotated and noticed.
-          const revocation = await revokeWebSessions(
-            input.userId,
-            undefined,
-            attemptKey === undefined ? undefined : { attemptKey }
-          );
+          // retried attempt resolves null: it already rotated and noticed. Keep
+          // a fast SQL-only superadmin re-check under row lock inside the
+          // revocation transaction as well so local pepper rotation cannot race
+          // with a promotion either.
+          const revocation = await revokeWebSessions(input.userId, undefined, {
+            ...(attemptKey === undefined ? {} : { attemptKey }),
+            beforeRevoke: async tx => {
+              if (ctx.user.is_super_admin) return;
+              const [lockedTarget] = await tx
+                .select({ is_super_admin: kilocode_users.is_super_admin })
+                .from(kilocode_users)
+                .where(eq(kilocode_users.id, input.userId))
+                .for('update')
+                .limit(1);
+              if (lockedTarget?.is_super_admin) {
+                throw new TRPCError({
+                  code: 'FORBIDDEN',
+                  message:
+                    'Only a superadmin can sign out browser sessions for a superadmin account',
+                });
+              }
+            },
+          });
           if (revocation) {
             await scheduleSecurityNotice(
               revocation.user,
@@ -1102,6 +1165,12 @@ export const adminRouter = createTRPCRouter({
         if (!user) {
           throw new TRPCError({ code: 'NOT_FOUND', message: 'User not found' });
         }
+        if (user.is_super_admin && !ctx.user.is_super_admin) {
+          throw new TRPCError({
+            code: 'FORBIDDEN',
+            message: 'Only a superadmin can reset login credentials for a superadmin account',
+          });
+        }
 
         const domain = getLowerDomainFromEmail(user.google_user_email);
         if (domain) {
@@ -1117,8 +1186,17 @@ export const adminRouter = createTRPCRouter({
 
         let recovery: MagicLinkRecoveryResult | null;
         try {
-          recovery = await resetAccountToMagicLink(input.userId);
+          recovery = await resetAccountToMagicLink(input.userId, {
+            allowSuperadmin: Boolean(ctx.user.is_super_admin),
+          });
         } catch (error) {
+          if (error instanceof SuperadminRecoveryForbiddenError) {
+            throw new TRPCError({
+              code: 'FORBIDDEN',
+              message: 'Only a superadmin can reset login credentials for a superadmin account',
+              cause: error,
+            });
+          }
           if (error instanceof RecoveryMailboxOwnedElsewhereError) {
             throw new TRPCError({
               code: 'CONFLICT',
@@ -1198,6 +1276,7 @@ export const adminRouter = createTRPCRouter({
               emailDomain: kilocode_users.email_domain,
               hostedDomain: kilocode_users.hosted_domain,
               blockedReason: kilocode_users.blocked_reason,
+              isSuperAdmin: kilocode_users.is_super_admin,
             })
             .from(kilocode_users)
             .where(eq(kilocode_users.id, input.userId))
@@ -1206,6 +1285,12 @@ export const adminRouter = createTRPCRouter({
 
           if (!user) {
             throw new TRPCError({ code: 'NOT_FOUND', message: 'User not found' });
+          }
+          if (user.isSuperAdmin && !ctx.user.is_super_admin) {
+            throw new TRPCError({
+              code: 'FORBIDDEN',
+              message: 'Only a superadmin can release the email address of a superadmin account',
+            });
           }
           if (user.googleUserEmail !== input.expectedEmail) {
             throw new TRPCError({
@@ -2901,7 +2986,9 @@ export const adminRouter = createTRPCRouter({
                 ? 'Granted internal read proxy access.'
                 : 'Revoked internal read proxy access.'),
             changes.can_access_factory !== undefined &&
-              (changes.can_access_factory ? 'Granted Factory access.' : 'Revoked Factory access.'),
+              (changes.can_access_factory
+                ? 'Granted KFactory access.'
+                : 'Revoked KFactory access.'),
           ].filter((note): note is string => typeof note === 'string');
 
           await tx.insert(user_admin_notes).values(

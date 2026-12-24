@@ -5,9 +5,12 @@ import { DIRECT_BYOK_PROVIDERS_META } from '@kilocode/web-shared/lib/ai-gateway/
 describe('getDirectByokProviderListings', () => {
   const listings = getDirectByokProviderListings();
 
-  test('publishes the monochrome treatment with the Eden AI favicon', () => {
-    expect(listings.find(provider => provider.slug === 'edenai')?.icon).toMatchObject({
-      url: expect.stringContaining('edenai.co'),
+  test.each([
+    ['edenai', 'edenai.co'],
+    ['neuralwatt', 'neuralwatt.com'],
+  ])('publishes the monochrome treatment with the %s favicon', (slug, site) => {
+    expect(listings.find(provider => provider.slug === slug)?.icon).toMatchObject({
+      url: expect.stringContaining(site),
       treatment: 'mono',
     });
   });
@@ -30,6 +33,19 @@ describe('getDirectByokProviderListings', () => {
       expect(listing.name).toBe(name);
       expect(listing.displayName).toBe(name);
     }
+  });
+
+  test('states headquarters as country codes', () => {
+    expect(
+      Object.fromEntries(listings.map(({ slug, headquarters }) => [slug, headquarters]))
+    ).toEqual({
+      edenai: 'FR',
+      neuralwatt: 'US',
+      'ollama-cloud': 'US',
+      'opencode-go': 'US',
+      orcarouter: 'SG',
+      synthetic: 'US',
+    });
   });
 
   test('links terms and privacy policies over https', () => {

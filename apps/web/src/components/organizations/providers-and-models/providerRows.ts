@@ -41,7 +41,6 @@ export function buildProviderRows(
       retainsPrompts: !policies.length || policies.some(policy => policy.retainsPrompts),
       safetyRetention: policies.some(policy => policy.safetyRetention),
       headquarters: provider.headquarters,
-      datacenters: provider.datacenters,
       byokOnly: provider.byokOnly,
       allModelsByokOnly: models.every(isByokOnly),
       hasUnrestrictedRoute:

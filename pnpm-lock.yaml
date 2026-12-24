@@ -1014,8 +1014,8 @@ importers:
         specifier: 'catalog:'
         version: 7.0.0-dev.20260707.2
       chromatic:
-        specifier: 17.5.0
-        version: 17.5.0(@chromatic-com/playwright@1.1.1(@playwright/test@1.65.0))
+        specifier: 18.19.1
+        version: 18.19.1(@chromatic-com/playwright@1.1.1(@playwright/test@1.65.0))
       dotenv:
         specifier: 'catalog:'
         version: 18.0.10
@@ -14649,8 +14649,8 @@ packages:
       '@chromatic-com/vitest':
         optional: true
 
-  chromatic@17.5.0:
-    resolution: {integrity: sha512-jYtXDaY1VeaNaWMom4HewLQTL574s4wTtkg5Kryov9Cj7D6i8Pe7twpLsetG7apxD0aITWUhx6KiqfN6p380rw==}
+  chromatic@18.19.1:
+    resolution: {integrity: sha512-ejQXqLqce09Wb1SagdT9/lKKD1nntX2g6Y8ZonBl9y8RftjOTgP22lYmQLHJU0dYssGLWt+PjymlQIM4khAIqw==}
     engines: {node: '>=22.0.0'}
     hasBin: true
     peerDependencies:
@@ -34194,7 +34194,7 @@ snapshots:
     optionalDependencies:
       '@chromatic-com/playwright': 1.1.1(@playwright/test@1.65.0)
 
-  chromatic@17.5.0(@chromatic-com/playwright@1.1.1(@playwright/test@1.65.0)):
+  chromatic@18.19.1(@chromatic-com/playwright@1.1.1(@playwright/test@1.65.0)):
     dependencies:
       semver: 7.7.4
     optionalDependencies:

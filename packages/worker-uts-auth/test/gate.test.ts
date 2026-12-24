@@ -491,6 +491,32 @@ describe('a UTS user token', () => {
     expect([twoHops.status, twoHops.reason]).toEqual([403, 'delegation']);
   });
 
+  it.each([
+    ['targeted work grant', { target: 'workspace_123' }],
+    ['child workflow', { workflow_root: '11111111-1111-4111-8111-111111111111' }],
+    ['automation runtime', { automation_runtime: true }],
+    ['sandbox grant', { sandbox_grant: true }],
+    ['bot grant', { bot_user: true }],
+    ['actor client_id', { act: { sub: 'web', client_id: 'other' } }],
+  ] as const)(
+    'refuses a workflow token carrying %s on an actorWorkloads route',
+    async (_name, overrides) => {
+      const { fixture, decide } = await setup();
+      const now = Math.floor(Date.now() / 1000);
+      const token = await read(fixture, {
+        workflow_grant: true,
+        client_id: 'kilo-web',
+        act: { sub: 'web' },
+        req: 'web',
+        iat: now,
+        exp: now + 300,
+        ...overrides,
+      });
+      const refused = await refusal(decide(token, 'workflow'));
+      expect([refused.status, refused.reason]).toEqual([403, 'delegation']);
+    }
+  );
+
   it('refuses a token that outlives the scope registry lifetime', async () => {
     const { fixture, decide } = await setup();
     const now = Math.floor(Date.now() / 1000);

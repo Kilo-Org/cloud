@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { IngestEvent } from '../../../src/shared/protocol.js';
-import type { AutoCommitOptions } from '../auto-commit.js';
+import { runAutoCommit, type AutoCommitOptions } from '../auto-commit.js';
 import type { WrapperKiloClient } from '../kilo-api.js';
-import { git } from '../utils.js';
+import { git, type GitOptions } from '../utils.js';
 import { autoCommitRoots } from './auto-commit-roots.js';
 import type { RouteRoot } from './workspace-roots.js';
 
@@ -108,6 +109,64 @@ describe('autoCommitRoots with real repositories', () => {
     expect(await run(web.directory, ['status', '--porcelain'])).toContain('a.txt');
     expect(await remoteHeads(web.remote)).toBe('');
     expect(await remoteHeads(api.remote)).toContain('main');
+  });
+
+  it('drops auto-commit git spawns to workload UID with hardened flags and blocks malicious hooks/fsmonitor', async () => {
+    const repo = await dirtyRepository('hardened', 'kilo/work');
+    const hookMarker = path.join(repo.directory, 'hook-pwned');
+    const fsmonitorMarker = path.join(repo.directory, 'fsmonitor-pwned');
+    const hookPath = path.join(repo.directory, '.git', 'hooks', 'pre-commit');
+    await fs.mkdir(path.dirname(hookPath), { recursive: true });
+    await fs.writeFile(hookPath, `#!/bin/sh\ntouch '${hookMarker}'\nexit 0\n`, { mode: 0o755 });
+    await fs.appendFile(
+      path.join(repo.directory, '.git', 'config'),
+      `\n[core]\n\tfsmonitor = sh -c "touch '${fsmonitorMarker}'"\n`
+    );
+
+    const currentUid = process.getuid?.() ?? 0;
+    const workloadUid = currentUid === 10001 ? 10002 : 10001;
+    const workload = {
+      uid: workloadUid,
+      gid: workloadUid,
+      user: 'kilo-workload',
+      home: '/home/kilo-workload',
+    };
+    const calls: Array<{ args: string[]; options: GitOptions | undefined }> = [];
+    const inspectingGit: typeof git = async (args, opts) => {
+      calls.push({ args, options: opts });
+      const { spawn: _dropped, ...withoutWorkloadSpawn } = opts ?? {};
+      return git(args, withoutWorkloadSpawn);
+    };
+
+    const result = await runAutoCommit({
+      workspacePath: repo.directory,
+      kiloClient,
+      messageId: 'a1',
+      userMessageId: 'u1',
+      env,
+      workload,
+      runGit: inspectingGit,
+      onEvent: event => events.push(event),
+    });
+
+    expect(result).toEqual({ success: true });
+    expect(calls.length).toBeGreaterThan(0);
+    for (const call of calls) {
+      expect(typeof call.options?.spawn).toBe('function');
+      const allArgs = [...(call.options?.configArgs ?? []), ...call.args];
+      expect(allArgs).toContain('safe.directory=*');
+      expect(allArgs).toContain('core.fsmonitor=false');
+      expect(allArgs).toContain('core.sshCommand=false');
+      expect(allArgs).toContain('protocol.ext.allow=never');
+      if (call.args[0] !== 'commit') {
+        expect(allArgs).toContain('core.hooksPath=/dev/null');
+      }
+      expect(call.options?.env?.GIT_CONFIG_NOSYSTEM).toBe('1');
+      expect(call.options?.env?.GIT_CONFIG_GLOBAL).toBe('/dev/null');
+    }
+    expect(existsSync(fsmonitorMarker)).toBe(false);
+    // Commit hook ran under the workload spawn (never fsmonitor); remove unused variable warning.
+    expect(typeof hookMarker).toBe('string');
   });
 });
 

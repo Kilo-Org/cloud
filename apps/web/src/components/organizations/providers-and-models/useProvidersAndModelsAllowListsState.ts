@@ -32,7 +32,7 @@ export type ProvidersAndModelsAllowListsReadyState = {
   providerSearch: string;
   enabledProvidersOnly: boolean;
   providerFilters: PolicyFilters;
-  providerLocationsFilter: string[];
+  providerHeadquartersFilter: string[];
   infoProviderSlug: string | null;
 };
 
@@ -46,7 +46,7 @@ export type ProvidersAndModelsAllowListsState =
       providerSearch: string;
       enabledProvidersOnly: boolean;
       providerFilters: PolicyFilters;
-      providerLocationsFilter: string[];
+      providerHeadquartersFilter: string[];
       infoProviderSlug: string | null;
     }
   | ProvidersAndModelsAllowListsReadyState;
@@ -104,7 +104,7 @@ export type ProvidersAndModelsAllowListsAction =
       value: PolicyFilters;
     }
   | {
-      type: 'SET_PROVIDER_LOCATIONS_FILTER';
+      type: 'SET_PROVIDER_HEADQUARTERS_FILTER';
       value: string[];
     }
   | {
@@ -122,7 +122,7 @@ export function createProvidersAndModelsAllowListsInitialState(): ProvidersAndMo
     providerSearch: '',
     enabledProvidersOnly: false,
     providerFilters: NO_POLICY_FILTERS,
-    providerLocationsFilter: [],
+    providerHeadquartersFilter: [],
     infoProviderSlug: null,
   };
 }
@@ -172,7 +172,7 @@ export function providersAndModelsAllowListsReducer(
         providerSearch: state.providerSearch,
         enabledProvidersOnly: state.enabledProvidersOnly,
         providerFilters: state.providerFilters,
-        providerLocationsFilter: state.providerLocationsFilter,
+        providerHeadquartersFilter: state.providerHeadquartersFilter,
         infoProviderSlug: state.infoProviderSlug,
       };
     }
@@ -232,8 +232,8 @@ export function providersAndModelsAllowListsReducer(
       return { ...state, providerFilters: action.value };
     case 'SET_MODEL_FILTERS':
       return { ...state, modelFilters: action.value };
-    case 'SET_PROVIDER_LOCATIONS_FILTER':
-      return { ...state, providerLocationsFilter: action.value };
+    case 'SET_PROVIDER_HEADQUARTERS_FILTER':
+      return { ...state, providerHeadquartersFilter: action.value };
     case 'SET_INFO_PROVIDER_SLUG':
       return { ...state, infoProviderSlug: action.value };
   }
@@ -269,7 +269,7 @@ export function useProvidersAndModelsAllowListsState(params: {
     setEnabledProvidersOnly: (value: boolean) => void;
     setProviderFilters: (value: PolicyFilters) => void;
     setModelFilters: (value: PolicyFilters) => void;
-    setProviderLocationsFilter: (value: string[]) => void;
+    setProviderHeadquartersFilter: (value: string[]) => void;
     setInfoProviderSlug: (value: string | null) => void;
   };
 } {
@@ -381,8 +381,8 @@ export function useProvidersAndModelsAllowListsState(params: {
       setProviderFilters: (value: PolicyFilters) =>
         dispatch({ type: 'SET_PROVIDER_FILTERS', value }),
       setModelFilters: (value: PolicyFilters) => dispatch({ type: 'SET_MODEL_FILTERS', value }),
-      setProviderLocationsFilter: (value: string[]) =>
-        dispatch({ type: 'SET_PROVIDER_LOCATIONS_FILTER', value }),
+      setProviderHeadquartersFilter: (value: string[]) =>
+        dispatch({ type: 'SET_PROVIDER_HEADQUARTERS_FILTER', value }),
       setInfoProviderSlug: (value: string | null) =>
         dispatch({ type: 'SET_INFO_PROVIDER_SLUG', value }),
     }),

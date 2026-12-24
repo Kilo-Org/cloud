@@ -1,12 +1,14 @@
 import { type ToolDefinition } from '@kilocode/harness-sdk';
 import { z } from 'zod';
 
+import { checkNativeToolSchemaBounds } from './native-tool-schema-bounds';
+
 /**
  * The part of JSON Schema that Apple's `DynamicGenerationSchema` can express.
  * The native module builds the Foundation Models schema from this tree, one
  * node for one node, so every rule about what fits is decided here.
  */
-type NativeSchema =
+export type NativeSchema =
   | { readonly type: 'string'; readonly description?: string; readonly choices?: readonly string[] }
   | { readonly type: 'integer' | 'number' | 'boolean'; readonly description?: string }
   | {
@@ -297,11 +299,19 @@ function conversionOf(tool: ToolDefinition): ConvertedTool {
       ],
     };
   }
+  const parameters = JSON.stringify(converted.schema);
+  const boundFailure = checkNativeToolSchemaBounds(converted.schema, tool.name, parameters);
+  if (boundFailure !== undefined) {
+    return {
+      tool: undefined,
+      omitted: [{ kind: 'tool', tool: tool.name, reason: boundFailure }],
+    };
+  }
   return {
     tool: {
       name: tool.name,
       description: tool.description,
-      parameters: JSON.stringify(converted.schema),
+      parameters,
     },
     omitted: converted.omitted.map(one => ({
       kind: 'argument',

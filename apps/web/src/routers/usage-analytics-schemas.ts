@@ -187,6 +187,9 @@ export const SummaryOutputSchema = z.object({
   generationTimeCount: z.number(),
   totalTokens: z.number(),
   distinctUsers: z.number(),
+  distinctBots: z
+    .number()
+    .describe('How many of `distinctUsers` are bot accounts. 0 when the scope is a single user.'),
   errorRate: z.number(),
   avgLatencyMs: z.number(),
   avgGenerationTimeMs: z.number(),

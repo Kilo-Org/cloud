@@ -354,6 +354,28 @@ describe.skipIf(!databaseUrl)(
       });
     });
 
+    it('refuses a soft-deleted organization without recording last use', async () => {
+      const token = await workflowToken(connector, grantId);
+      await database.db
+        .update(organizations)
+        .set({ deleted_at: new Date().toISOString() })
+        .where(eq(organizations.id, organizationId));
+      try {
+        expect((await release(token)).body).toEqual({ status: 'not_connected' });
+        const [cred] = await database.db
+          .select({ lastUsedAt: platform_access_token_credentials.last_used_at })
+          .from(platform_access_token_credentials)
+          .where(eq(platform_access_token_credentials.platform_integration_id, integrationId))
+          .limit(1);
+        expect(cred?.lastUsedAt).toBeNull();
+      } finally {
+        await database.db
+          .update(organizations)
+          .set({ deleted_at: null })
+          .where(eq(organizations.id, organizationId));
+      }
+    });
+
     it('refuses a revoked grant, a wrong org, actor or scope before any release', async () => {
       await connect(FIXTURE_REVOKED_SESSION);
       const revoked = await release(await workflowToken(connector, FIXTURE_REVOKED_SESSION));

@@ -40,12 +40,12 @@ import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations
 
 type OrganizationAppSidebarProps = React.ComponentProps<typeof Sidebar> & {
   organizationId: string;
-  factoryAvailable?: boolean;
+  kfactoryAvailable?: boolean;
 };
 
 export default function OrganizationAppSidebar({
   organizationId,
-  factoryAvailable = false,
+  kfactoryAvailable = false,
   ...props
 }: OrganizationAppSidebarProps) {
   const { data: user, isLoading } = useUser();
@@ -242,7 +242,7 @@ export default function OrganizationAppSidebar({
       icon: Sliders,
       url: `/organizations/${organizationId}/custom-modes`,
     },
-    ...(hasOwnerLevelAccess && currentOrg?.plan === 'enterprise'
+    ...(currentRole === 'owner' && currentOrg?.plan === 'enterprise'
       ? [
           {
             title: 'Audit Logs',
@@ -369,7 +369,7 @@ export default function OrganizationAppSidebar({
         )}
       </SidebarContent>
 
-      <SidebarUserFooter user={user} isLoading={isLoading} factoryAvailable={factoryAvailable} />
+      <SidebarUserFooter user={user} isLoading={isLoading} kfactoryAvailable={kfactoryAvailable} />
       <SidebarRail />
     </Sidebar>
   );

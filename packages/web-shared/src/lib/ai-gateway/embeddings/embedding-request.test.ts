@@ -30,8 +30,8 @@ describe('buildUpstreamBody', () => {
 
   it.each([
     ['amazon/titan-embed-text-v1', 1536],
-    ['nvidia/nemotron-3-embed-1b:free', 2048],
-    ['liquid/lfm-2.5-embedding-350m:free', 1024],
+    ['cohere/embed-english-v3.0', 1024],
+    ['cohere/embed-multilingual-v3.0', 1024],
     ['mistralai/codestral-embed-2505', 1536],
     ['mistralai/mistral-embed-2312', 1024],
     ['openai/text-embedding-ada-002', 1536],

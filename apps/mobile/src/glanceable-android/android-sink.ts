@@ -2,6 +2,7 @@ import {
   GLANCEABLE_TERMINAL_MS,
   type GlanceableAgentsSnapshot,
   isStartableGlanceableWork,
+  isTerminalGlanceableStatus,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import {
   type AgentNotificationKind,
@@ -327,11 +328,7 @@ export const androidSink: GlanceableSink = {
     } else {
       pending = null;
       startEpoch += 1;
-      if (
-        snapshot.status === 'privacy' ||
-        snapshot.status === 'signed_out' ||
-        !notificationActive
-      ) {
+      if (isTerminalGlanceableStatus(snapshot.status) || !notificationActive) {
         // Also dismiss the fixed native id after a JS restart, without starting an empty ongoing.
         endNotification();
         return;

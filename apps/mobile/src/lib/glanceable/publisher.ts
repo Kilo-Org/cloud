@@ -8,6 +8,7 @@ import {
   type GlanceableAgentsSnapshot,
   isEligibleGlanceableWork,
   isStartableGlanceableWork,
+  isTerminalGlanceableStatus,
   shouldDiscardGlanceableRevision,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import {
@@ -438,7 +439,7 @@ export class GlanceablePublisher {
     if (this.current !== null && shouldDiscardGlanceableRevision(incoming, this.current)) {
       return;
     }
-    if (incoming.status !== 'signed_out' && incoming.status !== 'privacy') {
+    if (!isTerminalGlanceableStatus(incoming.status)) {
       getGlanceableDelivery().registerScopeTokens(ctx.organizationId, ctx.userId);
     }
     setHomeWidgetDetails(emptyHomeWidgetDetails());

@@ -1,4 +1,5 @@
 import { hitRatio } from '@kilocode/harness-sdk';
+import { useEffect, useState } from 'react';
 import { ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
@@ -89,7 +90,27 @@ function chatCostNote(cost: ChatCost, t: (key: string) => string): string | null
  * the tools. It is the context sheet the remote sessions have, read from the
  * chat's own count rather than from a server's.
  */
-export function ChatDetailsSheet({
+export function ChatDetailsSheet(props: Readonly<ChatDetailsSheetProps>) {
+  const [dismissed, setDismissed] = useState(!props.visible);
+  useEffect(() => {
+    if (props.visible) {
+      setDismissed(false);
+    }
+  }, [props.visible]);
+  if (!props.visible && dismissed) {
+    return null;
+  }
+  return (
+    <ChatDetailsSheetBody
+      {...props}
+      onDismiss={() => {
+        setDismissed(true);
+      }}
+    />
+  );
+}
+
+function ChatDetailsSheetBody({
   visible,
   onClose,
   model,
@@ -97,7 +118,8 @@ export function ChatDetailsSheet({
   modelOptions,
   backends,
   mcp,
-}: Readonly<ChatDetailsSheetProps>) {
+  onDismiss,
+}: Readonly<ChatDetailsSheetProps & { onDismiss: () => void }>) {
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
   const imagesSupported = useTargetSupportsImages(model);
@@ -117,7 +139,7 @@ export function ChatDetailsSheet({
   const variants = modelOptions.find(one => one.id === model)?.variants ?? [];
 
   return (
-    <SessionPageSheet visible={visible} onClose={onClose} dismissible>
+    <SessionPageSheet visible={visible} onClose={onClose} onDismiss={onDismiss} dismissible>
       <SheetHeader
         title={t('modelChat.details.title')}
         onDone={onClose}

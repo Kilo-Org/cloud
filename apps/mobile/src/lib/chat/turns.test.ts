@@ -1,7 +1,9 @@
+/* eslint-disable max-lines -- the transcript behavior and caching checks share this suite. */
 import { type Turn } from '@kilocode/harness-sdk';
 import { describe, expect, it } from 'vitest';
 
 import { getMessageDetailsContent } from '@/components/agents/message-details-content';
+import { type LocalImage } from '@/lib/agent-attachments/local-image';
 
 import { askedMessageId, asMessages, displacedMessageId } from './turns';
 import { answerParts } from './answer-parts';
@@ -287,6 +289,125 @@ describe('asMessages', () => {
         waiting: [],
       })
     ).toHaveLength(1);
+  });
+
+  it('keeps unchanged turn messages referentially identical across streamed answer chunks', () => {
+    const turns = [
+      turn('t1', 'user', [text('p1', 'first')]),
+      turn('t2', 'assistant', [text('p2', 'second')]),
+    ];
+    const base = { sessionId: 's1', turns, asked: null, askedImages: [], waiting: [] };
+    const first = asMessages({
+      ...base,
+      answering: answerParts({
+        sessionId: 's1',
+        parts: [],
+        event: { kind: 'delta', text: 'a' },
+        now: 0,
+      }),
+    });
+    const second = asMessages({
+      ...base,
+      answering: answerParts({
+        sessionId: 's1',
+        parts: [],
+        event: { kind: 'delta', text: 'ab' },
+        now: 0,
+      }),
+    });
+
+    expect(second[0]).toBe(first[0]);
+    expect(second[1]).toBe(first[1]);
+  });
+
+  it('reuses unchanged turns when turns are appended and still resolves new tool results', () => {
+    const call = turn('t1', 'assistant', [
+      { id: 'p1', kind: 'toolCall', callId: 'c1', name: 'time', body: '{}' },
+    ]);
+    const result = turn('t2', 'user', [
+      { id: 'p2', kind: 'toolResult', callId: 'c1', body: 'done', failed: false },
+    ]);
+    const base = { sessionId: 's1', answering: [], asked: null, askedImages: [], waiting: [] };
+    const first = asMessages({ ...base, turns: [call] });
+    const resolved = asMessages({ ...base, turns: [call, result] });
+    const appended = asMessages({
+      ...base,
+      turns: [call, result, turn('t3', 'assistant', [text('p3', 'after')])],
+    });
+
+    expect(first[0]?.parts[0]).toMatchObject({ state: { status: 'pending' } });
+    expect(resolved[0]?.parts[0]).toMatchObject({
+      state: { status: 'completed', output: 'done' },
+    });
+    expect(resolved[0]).not.toBe(first[0]);
+    expect(appended[0]).toBe(resolved[0]);
+    expect(appended[1]?.info.id).toBe('t3');
+  });
+
+  it('keeps unchanged asked and kept question messages identical across chunks', () => {
+    const askedImages: LocalImage[] = [];
+    const kept = {
+      id: 'k1',
+      text: 'the kept question',
+      images: [],
+      model: 'kilo/one',
+      effort: null,
+      afterTurns: 0,
+      outcome: 'failed' as const,
+      answer: 'kept words',
+    };
+    const base = {
+      sessionId: 's1',
+      turns: [],
+      asked: 'the pending question',
+      askedImages,
+      askedAnswer: 'slot words',
+      displaced: [kept],
+      waiting: [],
+    };
+    const first = asMessages({
+      ...base,
+      answering: answerParts({
+        sessionId: 's1',
+        parts: [],
+        event: { kind: 'delta', text: 'a' },
+        now: 0,
+      }),
+    });
+    const second = asMessages({
+      ...base,
+      answering: answerParts({
+        sessionId: 's1',
+        parts: [],
+        event: { kind: 'delta', text: 'ab' },
+        now: 0,
+      }),
+    });
+
+    expect(second.slice(0, 4)).toEqual(first.slice(0, 4));
+    for (let index = 0; index < 4; index += 1) {
+      expect(second[index]).toBe(first[index]);
+    }
+
+    const appended = asMessages({
+      ...base,
+      turns: [turn('t1', 'user', [text('p1', 'an answer')])],
+      answering: answerParts({
+        sessionId: 's1',
+        parts: [],
+        event: { kind: 'delta', text: 'ab' },
+        now: 0,
+      }),
+    });
+    const prior = new Map(second.map(message => [message.info.id, message]));
+    for (const message of appended) {
+      if (message.info.id !== 's1:answering') {
+        const before = prior.get(message.info.id);
+        if (before !== undefined) {
+          expect(message).toBe(before);
+        }
+      }
+    }
   });
 
   it('shows the images of the unanswered and waiting questions ahead of their words', () => {

@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ChatDetailsSheet } from '@/components/chat/chat-details-sheet';
 import { type McpSettings } from '@/components/chat/mcp-settings-sheet';
+import { SessionPageSheet } from '@/components/agents/session-page-sheet';
 import { i18n } from '@/i18n';
 import { type ChatRecord } from '@/lib/chat/store';
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
@@ -215,5 +216,42 @@ describe('the thinking effort of the chat details', () => {
 
     expect(texts).toContain('-');
     expect(texts).not.toContain(i18n.t('agentChat.contextUsage.tokens'));
+  });
+
+  it('mounts the sheet body only while open or dismissing, and unmounts on dismiss', async () => {
+    const element = (visible: boolean) =>
+      createElement(ChatDetailsSheet, {
+        visible,
+        onClose: () => undefined,
+        model: MODEL.id,
+        record: record('high'),
+        modelOptions: [MODEL],
+        backends: [],
+        mcp: NO_TOOLS,
+      });
+    const sheetNodes = () => shown?.root.findAll(node => node.type === SessionPageSheet) ?? [];
+    await act(async () => {
+      shown = TestRenderer.create(element(false));
+      await Promise.resolve();
+    });
+    expect(sheetNodes()).toHaveLength(0);
+
+    await act(async () => {
+      shown?.update(element(true));
+      await Promise.resolve();
+    });
+    expect(sheetNodes()).toHaveLength(1);
+
+    await act(async () => {
+      shown?.update(element(false));
+      await Promise.resolve();
+    });
+    expect(sheetNodes()).toHaveLength(1);
+
+    await act(async () => {
+      (sheetNodes()[0]?.props.onDismiss as (() => void) | undefined)?.();
+      await Promise.resolve();
+    });
+    expect(sheetNodes()).toHaveLength(0);
   });
 });

@@ -47,7 +47,27 @@ type MessageDetailsSheetProps = {
   onForkFromHere?: () => void;
 };
 
-export function MessageDetailsSheet({
+export function MessageDetailsSheet(props: Readonly<MessageDetailsSheetProps>) {
+  const [dismissed, setDismissed] = useState(!props.visible);
+  useEffect(() => {
+    if (props.visible) {
+      setDismissed(false);
+    }
+  }, [props.visible]);
+  if (!props.visible && dismissed) {
+    return null;
+  }
+  return (
+    <MessageDetailsSheetBody
+      {...props}
+      onDismiss={() => {
+        setDismissed(true);
+      }}
+    />
+  );
+}
+
+function MessageDetailsSheetBody({
   visible,
   message,
   modelOptions,
@@ -59,7 +79,8 @@ export function MessageDetailsSheet({
   cancelQueuedFeedback,
   cancelQueuedGuidance,
   onForkFromHere,
-}: Readonly<MessageDetailsSheetProps>) {
+  onDismiss,
+}: Readonly<MessageDetailsSheetProps & { onDismiss: () => void }>) {
   const insets = useSafeAreaInsets();
   const colors = useThemeColors();
   const { t } = useTranslation();
@@ -85,6 +106,7 @@ export function MessageDetailsSheet({
     <SessionPageSheet
       dismissible
       visible={visible}
+      onDismiss={onDismiss}
       onClose={
         selectVisible
           ? () => {

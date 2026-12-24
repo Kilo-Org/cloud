@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the chat-tools sheet and its store-backed model stay together. */
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ScrollView, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
@@ -193,12 +194,33 @@ type McpSettingsSheetProps = {
   webSearch: WebSearchSetting;
 };
 
-export function McpSettingsSheet({
+export function McpSettingsSheet(props: Readonly<McpSettingsSheetProps>) {
+  const [dismissed, setDismissed] = useState(!props.visible);
+  useEffect(() => {
+    if (props.visible) {
+      setDismissed(false);
+    }
+  }, [props.visible]);
+  if (!props.visible && dismissed) {
+    return null;
+  }
+  return (
+    <McpSettingsSheetBody
+      {...props}
+      onDismiss={() => {
+        setDismissed(true);
+      }}
+    />
+  );
+}
+
+function McpSettingsSheetBody({
   visible,
   onClose,
   settings,
   webSearch,
-}: Readonly<McpSettingsSheetProps>) {
+  onDismiss,
+}: Readonly<McpSettingsSheetProps & { onDismiss: () => void }>) {
   const { confirm, dialog } = useConfirmDialog();
   const { t } = useTranslation();
   const [form, setForm] = useState<McpServerFormTarget | null>(null);
@@ -276,7 +298,7 @@ export function McpSettingsSheet({
   );
 
   return (
-    <SessionPageSheet visible={visible} onClose={onClose} dismissible>
+    <SessionPageSheet visible={visible} onClose={onClose} onDismiss={onDismiss} dismissible>
       <SheetHeader
         title={t('modelChat.mcp.sheetTitle')}
         onDone={onClose}

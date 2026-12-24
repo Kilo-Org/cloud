@@ -227,6 +227,7 @@ export type PrepareRuntimePort = {
     key: string;
     directory: string;
     env: Record<string, string>;
+    secretEnvKeys?: readonly string[];
     workload?: ControlWorkload;
   }): Promise<Harness>;
   installCredentials(
@@ -2201,7 +2202,12 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
             withinStep('kilo_runtime', timers.kiloRuntimeStartMs, signal, async () => {
               const env = (await deps.runtimeEnvironment?.(spec, builtEnv)) ?? builtEnv;
               signal.throwIfAborted();
-              return deps.runtimes.ensure({ key, directory, env });
+              return deps.runtimes.ensure({
+                key,
+                directory,
+                env,
+                ...(spec.secretEnvKeys === undefined ? {} : { secretEnvKeys: spec.secretEnvKeys }),
+              });
             }),
           () => !signal.aborted
         );

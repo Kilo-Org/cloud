@@ -10,9 +10,8 @@ import { cliSessions, cli_sessions_v2 } from '@kilocode/db/schema';
  * would render as a dead link.
  *
  * Pass `includeLegacyV1` for viewers that can still open legacy sessions (the
- * admin session viewer): v1 cliSessions is consulted first and cli_sessions_v2
- * resolves the remaining ids, so an id present in both tables keeps resolving
- * to the v1 session_id.
+ * admin session viewer): cli_sessions_v2 resolves first and v1 cliSessions
+ * resolves the remaining ids, so a legacy v1 row can never shadow a v2 session.
  */
 export async function resolveCloudAgentSessionIds(
   cloudAgentSessionIds: string[],
@@ -39,16 +38,16 @@ export async function resolveCloudAgentSessionIds(
     );
   }
 
-  const v1Sessions = await db
+  const v2Sessions = await db
     .select({
-      cloudAgentSessionId: cliSessions.cloud_agent_session_id,
-      sessionId: cliSessions.session_id,
+      cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
+      sessionId: cli_sessions_v2.session_id,
     })
-    .from(cliSessions)
-    .where(inArray(cliSessions.cloud_agent_session_id, cloudAgentSessionIds));
+    .from(cli_sessions_v2)
+    .where(inArray(cli_sessions_v2.cloud_agent_session_id, cloudAgentSessionIds));
 
   const sessionIdMap = new Map(
-    v1Sessions
+    v2Sessions
       .filter(
         (s): s is { cloudAgentSessionId: string; sessionId: string } =>
           s.cloudAgentSessionId !== null
@@ -58,15 +57,15 @@ export async function resolveCloudAgentSessionIds(
 
   const unresolvedIds = cloudAgentSessionIds.filter(id => !sessionIdMap.has(id));
   if (unresolvedIds.length > 0) {
-    const v2Sessions = await db
+    const v1Sessions = await db
       .select({
-        cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
-        sessionId: cli_sessions_v2.session_id,
+        cloudAgentSessionId: cliSessions.cloud_agent_session_id,
+        sessionId: cliSessions.session_id,
       })
-      .from(cli_sessions_v2)
-      .where(inArray(cli_sessions_v2.cloud_agent_session_id, unresolvedIds));
+      .from(cliSessions)
+      .where(inArray(cliSessions.cloud_agent_session_id, unresolvedIds));
 
-    for (const s of v2Sessions) {
+    for (const s of v1Sessions) {
       if (s.cloudAgentSessionId !== null) {
         sessionIdMap.set(s.cloudAgentSessionId, s.sessionId);
       }

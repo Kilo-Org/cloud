@@ -1,7 +1,9 @@
 import { storage } from '#imports';
 import type { JSX } from 'react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback } from 'react';
 import { loadWebMcpSettings, saveWebMcpSettings } from '@/src/shared/web-mcp-settings';
+import type { WebMcpSettings as WebMcpSettingsValue } from '@/src/shared/web-mcp-settings';
+import { useOptimisticSettings } from './use-optimistic-settings';
 import { SettingsToggle } from './workflow-settings';
 
 const LOAD_ERROR_MESSAGE = "Couldn't load the setting. Try again.";
@@ -12,63 +14,34 @@ const DESCRIPTION = 'Dangerous mode enables page tools without this setting.';
 const secondaryButtonClass =
   'type-label h-8 rounded-md border border-border bg-surface-overlay px-3 text-foreground-on-secondary transition hover:bg-surface-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface-background';
 
+const INITIAL_SETTINGS: WebMcpSettingsValue = { allowWebMcpInSafeMode: false };
+
+const loadSettings = (): Promise<WebMcpSettingsValue> => loadWebMcpSettings(storage);
+const saveSettings = (settings: WebMcpSettingsValue): Promise<void> =>
+  saveWebMcpSettings(storage, settings);
+
 export const WebMcpSettings = (): JSX.Element => {
-  /* Undefined until the setting is read: the toggle stays disabled, so a failed
-     read never presents the default as the stored value. */
-  const [allowWebMcpInSafeMode, setAllowWebMcpInSafeMode] = useState<boolean | undefined>();
-  const [loadError, setLoadError] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [saveErrorValue, setSaveErrorValue] = useState<boolean | undefined>();
-
-  const loadSettings = useCallback(async () => {
-    setLoadError(false);
-    setSaveErrorValue(undefined);
-    try {
-      const settings = await loadWebMcpSettings(storage);
-      setAllowWebMcpInSafeMode(settings.allowWebMcpInSafeMode);
-    } catch {
-      /* Keep the toggle disabled and surface the failure instead of silently
-         presenting the default as the loaded setting. */
-      setLoadError(true);
-    }
-  }, []);
-
-  useEffect(() => {
-    void loadSettings();
-  }, [loadSettings]);
-
-  const persistSettings = useCallback(async (next: boolean, prior: boolean) => {
-    setSaveErrorValue(undefined);
-    setSaving(true);
-    setAllowWebMcpInSafeMode(next);
-
-    try {
-      await saveWebMcpSettings(storage, { allowWebMcpInSafeMode: next });
-    } catch {
-      /* Keep the prior value visible and surface the failure so the user can
-         retry saving the intended value. */
-      setAllowWebMcpInSafeMode(prior);
-      setSaveErrorValue(next);
-    } finally {
-      setSaving(false);
-    }
-  }, []);
+  /* The toggle stays disabled until the setting is successfully read, so a
+     failed read never presents the default as the stored value. */
+  const {
+    isLoaded,
+    loadError,
+    reload,
+    retrySave,
+    saveErrorValue,
+    saveValue,
+    saving,
+    value: settings,
+  } = useOptimisticSettings<WebMcpSettingsValue>({
+    initialValue: INITIAL_SETTINGS,
+    load: loadSettings,
+    save: saveSettings,
+  });
+  const allowWebMcpInSafeMode = settings.allowWebMcpInSafeMode;
 
   const onToggle = useCallback(() => {
-    if (allowWebMcpInSafeMode === undefined || saving) {
-      return;
-    }
-    const prior = allowWebMcpInSafeMode;
-    void persistSettings(!prior, prior);
-  }, [allowWebMcpInSafeMode, persistSettings, saving]);
-
-  const retrySave = useCallback(() => {
-    if (saveErrorValue === undefined || saving || allowWebMcpInSafeMode === undefined) {
-      return;
-    }
-    // The toggle still holds the value rolled back after the failed save.
-    void persistSettings(saveErrorValue, allowWebMcpInSafeMode);
-  }, [allowWebMcpInSafeMode, persistSettings, saveErrorValue, saving]);
+    saveValue({ allowWebMcpInSafeMode: !allowWebMcpInSafeMode });
+  }, [allowWebMcpInSafeMode, saveValue]);
 
   return (
     <section
@@ -78,9 +51,9 @@ export const WebMcpSettings = (): JSX.Element => {
       <h2 className="type-label text-foreground-muted">WebMCP</h2>
       <div className="mt-2 flex flex-col gap-3">
         <SettingsToggle
-          checked={allowWebMcpInSafeMode === true}
+          checked={allowWebMcpInSafeMode}
           description={DESCRIPTION}
-          disabled={allowWebMcpInSafeMode === undefined || saving}
+          disabled={!isLoaded || saving}
           label={LABEL}
           onToggle={onToggle}
         />
@@ -92,9 +65,7 @@ export const WebMcpSettings = (): JSX.Element => {
               <button
                 aria-label="Retry loading WebMCP settings"
                 className={secondaryButtonClass}
-                onClick={() => {
-                  void loadSettings();
-                }}
+                onClick={reload}
                 type="button"
               >
                 Retry

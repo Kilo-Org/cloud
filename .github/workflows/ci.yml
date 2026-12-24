@@ -628,8 +628,8 @@ jobs:
                 git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
             fi
             unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+            git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null
           fi
-          git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null
           git -C "$CACHE" update-ref refs/heads/kwf-cache "$SHA"
           find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           git init -q "$GITHUB_WORKSPACE"
@@ -918,8 +918,8 @@ jobs:
                 git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
             fi
             unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+            git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null
           fi
-          git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null
           git -C "$CACHE" update-ref refs/heads/kwf-cache "$SHA"
           find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           git init -q "$GITHUB_WORKSPACE"
@@ -1079,8 +1079,8 @@ jobs:
                 git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
             fi
             unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+            git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null
           fi
-          git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null
           git -C "$CACHE" update-ref refs/heads/kwf-cache "$SHA"
           find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           git init -q "$GITHUB_WORKSPACE"
@@ -1361,8 +1361,8 @@ jobs:
                 git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
             fi
             unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+            git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null
           fi
-          git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null
           git -C "$CACHE" update-ref refs/heads/kwf-cache "$SHA"
           find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           git init -q "$GITHUB_WORKSPACE"
@@ -1664,8 +1664,8 @@ jobs:
                 git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
             fi
             unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+            git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null
           fi
-          git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null
           git -C "$CACHE" update-ref refs/heads/kwf-cache "$SHA"
           find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           git init -q "$GITHUB_WORKSPACE"
@@ -1811,8 +1811,8 @@ jobs:
                 git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
             fi
             unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+            git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null
           fi
-          git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null
           git -C "$CACHE" update-ref refs/heads/kwf-cache "$SHA"
           find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           git init -q "$GITHUB_WORKSPACE"
@@ -2033,8 +2033,8 @@ jobs:
                 git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
             fi
             unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+            git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null
           fi
-          git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null
           git -C "$CACHE" update-ref refs/heads/kwf-cache "$SHA"
           find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           git init -q "$GITHUB_WORKSPACE"
@@ -2572,8 +2572,8 @@ jobs:
                 git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
             fi
             unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+            git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null
           fi
-          git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null
           git -C "$CACHE" update-ref refs/heads/kwf-cache "$SHA"
           find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           git init -q "$GITHUB_WORKSPACE"
@@ -2727,8 +2727,8 @@ jobs:
                 git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
             fi
             unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+            git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null
           fi
-          git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null
           git -C "$CACHE" update-ref refs/heads/kwf-cache "$SHA"
           find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           git init -q "$GITHUB_WORKSPACE"
@@ -2886,8 +2886,8 @@ jobs:
                 git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
             fi
             unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+            git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null
           fi
-          git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null
           git -C "$CACHE" update-ref refs/heads/kwf-cache "$SHA"
           find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           git init -q "$GITHUB_WORKSPACE"

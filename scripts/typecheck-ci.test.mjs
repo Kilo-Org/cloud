@@ -2740,6 +2740,35 @@ test('the STS suite partitions are in the required test fan-in', () => {
   );
 });
 
+test('the UTS suite partitions are in the required test fan-in', () => {
+  const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
+  const suites = [
+    'shard-1',
+    'shard-2',
+    'shard-3',
+    'shard-4',
+    'shard-5',
+    'shard-6',
+    'shard-7',
+    'shard-8',
+    'repo-script',
+  ];
+  for (const suite of suites) {
+    assert.match(matrix.run, new RegExp(`suite:"${suite}"`));
+  }
+  const workspace = ciJobs['workspace-tests'];
+  const uts = workspace.steps.find(step => step.name === 'Run UTS Worker test shards');
+  assert.equal(
+    uts?.if,
+    "matrix.workspace.name == 'cloudflare-uts' && startsWith(matrix.workspace.suite, 'shard-') && steps.check_cache.outputs.cache-hit != 'true'"
+  );
+  assert.equal(uts?.env.SUITE, '${{ matrix.workspace.suite }}');
+  assert.match(
+    uts?.run,
+    /SHARD="\$\{SUITE#shard-\}"\s+pnpm --filter cloudflare-uts run test:workers --shard="\$SHARD\/8"/
+  );
+});
+
 test('the workspace matrix narrows STS and UTS to the repository suites for Worker config changes', () => {
   const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
   assert.match(matrix.run, /--argjson affected "\$AFFECTED"/);

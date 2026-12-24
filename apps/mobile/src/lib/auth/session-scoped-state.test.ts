@@ -36,6 +36,10 @@ const mergeOperationKeyMock = vi.hoisted(() => ({
   clearMergeOperationKeys: vi.fn(),
 }));
 
+const sshSignOutMock = vi.hoisted(() => ({
+  clearLegacySshCredentials: vi.fn<() => Promise<void>>(() => Promise.resolve(undefined)),
+}));
+
 const sshNativeMock = vi.hoisted(() => ({
   answerHostKey: vi.fn<(requestId: string, accept: boolean) => boolean>(),
   answerPrompts: vi.fn<(requestId: string, answers: string[] | null) => boolean>(),
@@ -85,6 +89,7 @@ vi.mock('@/lib/ssh/native', () => ({
   sshPackage: () => Promise.resolve(sshNativeMock),
   nativeErrorCode: () => null,
 }));
+vi.mock('@/lib/ssh/sign-out', () => sshSignOutMock);
 
 vi.mock('@/lib/native-system-search', () => nativeSearchMock);
 
@@ -1020,6 +1025,7 @@ describe('clearSessionScopedState', () => {
       }, 60_000);
       const entry: LiveSession = {
         id: 'ssh-app-1',
+        userId: 'user-a',
         authEpoch: currentAuthEpoch(),
         host: {
           id: 'host-1',
@@ -1174,6 +1180,7 @@ describe('clearSessionScopedState', () => {
   it('does not throw and disconnects remaining sessions when native SSH disconnect rejects', async () => {
     const makeEntry = (id: string, nativeSessionId: string): LiveSession => ({
       id,
+      userId: 'user-a',
       authEpoch: currentAuthEpoch(),
       host: {
         id: `host-${id}`,

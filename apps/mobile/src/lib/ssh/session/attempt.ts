@@ -141,7 +141,7 @@ export async function attempt(entry: LiveSession): Promise<void> {
   entry.attemptAbort = cancellation;
   const opened: string[] = [];
   try {
-    const db = await sshDatabase();
+    const db = await sshDatabase(entry.userId);
     const host = getHost(db, entry.host.id);
     const chain = host === null ? null : hopChain(db, host);
     if (host === null || chain === null) {

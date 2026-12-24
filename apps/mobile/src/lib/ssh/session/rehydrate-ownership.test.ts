@@ -224,6 +224,7 @@ describe('SSH rehydration ownership races and clear barrier serialization', () =
     const epochAfterSwitch = currentAuthEpoch();
     live.set('user-c-app', {
       id: 'user-c-app',
+      userId: 'user-c',
       authEpoch: epochAfterSwitch,
       host: HOST,
       nativeSessionId: 'user-c-native',
@@ -320,6 +321,7 @@ describe('SSH rehydration ownership races and clear barrier serialization', () =
     // User B opens a new live session while rehydration awaits SecureStore.
     live.set('user-b-app', {
       id: 'user-b-app',
+      userId: 'user-b',
       authEpoch,
       host: HOST,
       nativeSessionId: null,
@@ -364,6 +366,7 @@ describe('SSH rehydration ownership races and clear barrier serialization', () =
     const authEpoch = currentAuthEpoch();
     live.set('preexisting-app', {
       id: 'preexisting-app',
+      userId: 'user-a',
       authEpoch,
       host: HOST,
       nativeSessionId: 'preexisting-native',

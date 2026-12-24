@@ -140,7 +140,7 @@ async function judgeOfferedKey(entry: LiveSession, request: HostKeyRequest): Pro
     fingerprintSha256: request.fingerprintSha256,
     knownFingerprintSha256: null,
   };
-  const verdict = await readVerdict(awaiting);
+  const verdict = await readVerdict(entry, awaiting);
   if (
     verdict === null ||
     !canProceedWithSessionWork(entry) ||
@@ -161,9 +161,12 @@ async function judgeOfferedKey(entry: LiveSession, request: HostKeyRequest): Pro
 }
 
 /** The store's verdict, or `null` when it cannot be read: then the key is refused. */
-async function readVerdict(awaiting: SshHostKeyAwaiting): Promise<HostKeyVerdict | null> {
+async function readVerdict(
+  entry: LiveSession,
+  awaiting: SshHostKeyAwaiting
+): Promise<HostKeyVerdict | null> {
   try {
-    const db = await sshDatabase();
+    const db = await sshDatabase(entry.userId);
     return judgeHostKey(db, awaiting);
   } catch {
     return null;
@@ -186,7 +189,7 @@ async function recordDecision(
   }
   if (decision === 'save') {
     try {
-      const db = await sshDatabase();
+      const db = await sshDatabase(entry.userId);
       if (entry.connectAttemptId !== capturedAttemptId || !canProceedWithSessionWork(entry)) {
         await answerHostKey(pending.requestId, false);
         return;

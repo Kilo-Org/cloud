@@ -7,6 +7,7 @@ import { type LiveSession } from './live';
 export function createLiveSession(host: SshHost): LiveSession {
   return {
     id: 'app',
+    userId: 'user-1',
     authEpoch: currentAuthEpoch(),
     host,
     nativeSessionId: 'target',

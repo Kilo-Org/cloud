@@ -5,11 +5,22 @@ export type SqlValue = string | number | null;
 
 /** The part of an Expo database these stores use, so a test can supply one. */
 export type SshDatabase = {
+  /** The authenticated account every row read or write is scoped to. */
+  readonly userId: string;
   readonly getAllSync: <T>(source: string, params: SqlValue[]) => T[];
   readonly runSync: (source: string, params: SqlValue[]) => void;
   /** Runs `task` as one transaction: a throw rolls every write in it back. */
   readonly withTransactionSync: (task: () => void) => void;
 };
+
+/** The account this handle is bound to; an unauthenticated handle fails closed. */
+export function requireUserId(db: SshDatabase): string {
+  const userId = db.userId.trim();
+  if (userId.length === 0) {
+    throw new Error('ssh: no authenticated account');
+  }
+  return userId;
+}
 
 type ReadOptions<S extends z.ZodType> = {
   db: SshDatabase;
@@ -39,6 +50,7 @@ type UpdateOptions = {
 };
 
 export function updateRow({ db, table, id, updates }: UpdateOptions): void {
+  const userId = requireUserId(db);
   const entries = Object.entries(updates).filter(
     (entry): entry is [string, SqlValue] => entry[1] !== undefined
   );
@@ -46,9 +58,10 @@ export function updateRow({ db, table, id, updates }: UpdateOptions): void {
     return;
   }
   const assignments = entries.map(([column]) => `${column} = ?`).join(', ');
-  db.runSync(`update ${table} set ${assignments} where id = ?`, [
+  db.runSync(`update ${table} set ${assignments} where id = ? and user_id = ?`, [
     ...entries.map(([, value]) => value),
     id,
+    userId,
   ]);
 }
 

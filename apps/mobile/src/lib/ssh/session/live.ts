@@ -11,6 +11,8 @@ import { type SshHostKeyAwaiting, type SshPromptsAwaiting, type SshSessionPhase 
  */
 export type LiveSession = {
   readonly id: string;
+  /** The authenticated account that owns this session's stored rows. */
+  readonly userId: string;
   /** The auth epoch active when this session was opened or adopted. */
   readonly authEpoch: number;
   host: SshHost;

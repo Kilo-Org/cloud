@@ -240,7 +240,10 @@ async function adoptRegistrySessions(
   const alive = new Set(registry.sessions.map(session => session.sessionId));
   const closed = closePreReadStale(preReadNativeIds, alive);
 
-  const db = await sshDatabase();
+  if (ownerUserId === null) {
+    return null;
+  }
+  const db = await sshDatabase(ownerUserId);
   if (!isRehydrationCurrent(authEpoch)) {
     return null;
   }
@@ -268,6 +271,7 @@ async function adoptRegistrySessions(
     const id = item.appSessionId;
     live.set(id, {
       id,
+      userId: ownerUserId,
       authEpoch,
       host: item.host,
       nativeSessionId: item.native.sessionId,
@@ -297,7 +301,7 @@ async function adoptRegistrySessions(
     });
   }
 
-  if (plan.adopt.length > 0 && ownerUserId !== null) {
+  if (plan.adopt.length > 0) {
     await recordSshSessionOwner(ownerUserId);
   }
   await markPreRuntimeSshOwnerVerified();

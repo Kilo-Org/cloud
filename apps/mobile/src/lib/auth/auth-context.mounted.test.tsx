@@ -22,6 +22,10 @@ const hoisted = vi.hoisted(() => {
     setMobileGrantRefusedHandler: vi.fn(() => () => undefined),
     clearSshSessions: vi.fn(() => Promise.resolve(undefined)),
     setActiveSshAccountUserId: vi.fn(),
+    getActiveSshAccountUserId: vi.fn<() => string | null>(() => null),
+    clearSshCredentialsForSignOut: vi.fn(() => Promise.resolve(undefined)),
+    clearLegacySshCredentials: vi.fn(() => Promise.resolve(undefined)),
+    adoptLegacySshCredentials: vi.fn(() => Promise.resolve(undefined)),
     flushLastPostHogEvent: vi.fn(() => Promise.resolve(undefined)),
     sessionScoped: {
       clearSessionScopedState: vi.fn(),
@@ -170,6 +174,12 @@ vi.mock('@/lib/ssh/session/teardown', () => ({
 }));
 vi.mock('@/lib/ssh/session/owner', () => ({
   setActiveSshAccountUserId: hoisted.setActiveSshAccountUserId,
+  getActiveSshAccountUserId: hoisted.getActiveSshAccountUserId,
+}));
+vi.mock('@/lib/ssh/sign-out', () => ({
+  clearSshCredentialsForSignOut: hoisted.clearSshCredentialsForSignOut,
+  clearLegacySshCredentials: hoisted.clearLegacySshCredentials,
+  adoptLegacySshCredentials: hoisted.adoptLegacySshCredentials,
 }));
 vi.mock('@/lib/telemetry/controller', () => ({ clearTelemetryDecision: vi.fn() }));
 vi.mock('@/lib/sentry-context', () => ({ clearSentryUser: vi.fn() }));

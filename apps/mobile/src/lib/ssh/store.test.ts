@@ -243,6 +243,66 @@ describe('snippets', () => {
   });
 });
 
+describe('account scoping', () => {
+  it('isolates keys and hosts between accounts on the same device', () => {
+    const alice = createSshTestDatabase('user-a');
+    const bob: SshDatabase = { ...alice, userId: 'user-b' };
+    const aliceKey = createKey(alice, keyInput('alice-laptop'));
+    const aliceHost = createHost(alice, hostInput('alice-web'));
+
+    expect(listKeys(bob)).toEqual([]);
+    expect(getKey(bob, aliceKey.id)).toBeNull();
+    expect(listHosts(bob)).toEqual([]);
+    expect(getHost(bob, aliceHost.id)).toBeNull();
+
+    expect(listKeys(alice).map(row => row.label)).toEqual(['alice-laptop']);
+    expect(listHosts(alice).map(row => row.label)).toEqual(['alice-web']);
+
+    deleteKey(bob, aliceKey.id);
+    expect(updateKey(bob, aliceKey.id, { label: 'stolen' })).toBeNull();
+    expect(getKey(alice, aliceKey.id)?.label).toBe('alice-laptop');
+  });
+
+  it('rejects cross-account host, snippet and forward references', () => {
+    const alice = createSshTestDatabase('user-a');
+    const bob: SshDatabase = { ...alice, userId: 'user-b' };
+    const aliceKey = createKey(alice, keyInput('alice-laptop'));
+    const aliceHost = createHost(alice, hostInput('alice-web'));
+
+    expect(() => createHost(bob, hostInput('stolen-key', { keyId: aliceKey.id }))).toThrow();
+    expect(() => createHost(bob, hostInput('stolen-jump', { jumpHostId: aliceHost.id }))).toThrow();
+    expect(() =>
+      createSnippet(bob, { label: 'stolen', command: 'id', hostId: aliceHost.id })
+    ).toThrow();
+    expect(() =>
+      createForward(bob, {
+        hostId: aliceHost.id,
+        direction: 'local',
+        bindPort: 8080,
+        destinationHost: 'internal',
+        destinationPort: 80,
+      })
+    ).toThrow();
+  });
+
+  it('allows the same known-host pattern on two accounts', () => {
+    const alice = createSshTestDatabase('user-a');
+    const bob: SshDatabase = { ...alice, userId: 'user-b' };
+    const hostKey = {
+      hostPattern: '[shared.example]:2222',
+      keyAlgorithm: 'ssh-ed25519',
+      publicKeyBase64: 'AAAAC3NzaC1lZDI1NTE5',
+      fingerprintSha256: 'SHA256:shared',
+    };
+
+    trustHostKey(alice, hostKey);
+    trustHostKey(bob, hostKey);
+
+    expect(listKnownHosts(alice)).toHaveLength(1);
+    expect(listKnownHosts(bob)).toHaveLength(1);
+  });
+});
+
 describe('forwards', () => {
   it('defaults the bind host and auto start and rejects a bad port or direction', () => {
     const owner = host('owner');

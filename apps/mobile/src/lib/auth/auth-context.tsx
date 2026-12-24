@@ -76,7 +76,12 @@ import { clearToolSummaryTranslationMemoryForSignOut } from '@/lib/tool-summary-
 import { clearSessionAttentionForSignOut } from '@/lib/session-attention';
 import { clearRecentPrs } from '@/lib/pr-review/recent-prs';
 import { clearViewedFiles } from '@/lib/pr-review/viewed-files';
-import { setActiveSshAccountUserId } from '@/lib/ssh/session/owner';
+import { getActiveSshAccountUserId, setActiveSshAccountUserId } from '@/lib/ssh/session/owner';
+import {
+  adoptLegacySshCredentials,
+  clearLegacySshCredentials,
+  clearSshCredentialsForSignOut,
+} from '@/lib/ssh/sign-out';
 import { clearSshSessions } from '@/lib/ssh/session/teardown';
 import {
   ACTIVE_USER_ID_KEY,
@@ -197,9 +202,17 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       setAuthEpoch(restore.epoch);
       if (session) {
         markRestoredAuthenticatedOwner();
+        // Adopt legacy unscoped SSH rows before any SSH screen or query mounts.
+        await adoptLegacySshCredentials(session.subject.userId).catch(() => undefined);
+        if (!isRestoreCurrent()) {
+          return;
+        }
         restore.store.publishMobileGrant(session, restore.epoch);
       } else {
         clearSystemSearchIndexOnSignedOutLaunch();
+        // A signed-out launch must purge unscoped legacy SSH rows instead of
+        // leaving them adoptable by whoever signs in next.
+        await clearLegacySshCredentials().catch(() => undefined);
         // A legacy-only install that upgraded to this build starts signed
         // out with its previous account's Expo push row still live. Tombstone
         // it (and retire the legacy credential) so the next sign-in of that
@@ -268,6 +281,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         if (signal.aborted || !isCurrentAuthEpoch(epochAtStart)) {
           throw new MobileUtsError('superseded');
         }
+        const previousAccountUserId = getActiveSshAccountUserId();
         const previousSignOut = isSignOutActive();
         restoreUtsFences = () => {
           setSignOutActive(previousSignOut);
@@ -277,7 +291,16 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           await deleteAccountMetadata(ACTIVE_USER_ID_KEY);
           await clearOrganizationSelection();
           await deleteAccountMetadata(CHAT_BACKENDS_KEY);
-          await Promise.allSettled([releaseChatsForAccountSwitch(), clearSshSessions()]);
+          await Promise.allSettled([
+            releaseChatsForAccountSwitch(),
+            (async () => {
+              await clearSshSessions();
+              await (previousAccountUserId !== null &&
+              previousAccountUserId !== session.subject.userId
+                ? clearSshCredentialsForSignOut(previousAccountUserId)
+                : clearLegacySshCredentials());
+            })(),
+          ]);
           // Clear the previous account's session-scoped state and wait for its
           // durable deletes to settle before the new grant is written, so a
           // process killed around the account switch cannot restore the new
@@ -390,10 +413,13 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       // widgets/activities and live SSH sessions never outlive grant retirement.
       writeSignedOutSnapshotAndEnd();
       clearAccountBoundPendingDeepLink();
+      const departingAccountUserId = getActiveSshAccountUserId();
       let sshTeardown: Promise<void> = Promise.resolve();
       try {
         setActiveSshAccountUserId(null);
-        sshTeardown = clearSshSessions();
+        sshTeardown = clearSshSessions().then(() =>
+          clearSshCredentialsForSignOut(departingAccountUserId)
+        );
         reportAuthBranch({ cause });
         captureEvent(LOGOUT_EVENT);
         await flushLastPostHogEvent();

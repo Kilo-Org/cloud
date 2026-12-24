@@ -27,6 +27,7 @@ const HOST: SshHost = {
 function makeEntry(authEpoch: number): LiveSession {
   return {
     id: 'session-1',
+    userId: 'user-1',
     authEpoch,
     host: HOST,
     nativeSessionId: 'native-1',

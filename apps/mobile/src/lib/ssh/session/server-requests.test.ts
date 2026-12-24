@@ -24,6 +24,7 @@ type ConnectingSession = Pick<
   | 'nativeSessionId'
   | 'jumpSessionIds'
   | 'reconnecting'
+  | 'userId'
 >;
 
 const state = vi.hoisted(() => ({
@@ -63,6 +64,7 @@ vi.mock('./live', () => ({
 function connect(attemptId: string): ConnectingSession {
   const entry: ConnectingSession = {
     id: attemptId,
+    userId: 'user-1',
     connecting: true,
     connectAttemptId: attemptId,
     prompts: null,

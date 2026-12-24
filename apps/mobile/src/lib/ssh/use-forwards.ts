@@ -18,7 +18,7 @@ import {
   subscribeForwards,
 } from './forwards-runtime';
 import { sshDatabase } from './store';
-import { SSH_KEY, useSshInvalidation } from './use-ssh';
+import { SSH_KEY, useSshAccountUserId, useSshInvalidation } from './use-ssh';
 
 const EMPTY: ReadonlyMap<string, ForwardStatus> = new Map();
 
@@ -32,21 +32,35 @@ export function useForwardStatuses(sessionId: string): ReadonlyMap<string, Forwa
 export type SshForwardsQuery = UseQueryResult<SshForward[]>;
 
 export function useSshForwards(hostId: string | null): SshForwardsQuery {
+  const userId = useSshAccountUserId();
   return useQuery({
-    queryKey: [...SSH_KEY, 'forwards', hostId],
+    queryKey: [...SSH_KEY, 'forwards', userId, hostId],
     networkMode: 'always',
-    enabled: hostId !== null,
-    queryFn: async () => (hostId === null ? [] : listForwardsForHost(await sshDatabase(), hostId)),
+    enabled: userId !== null && hostId !== null,
+    queryFn: async () => {
+      if (userId === null || hostId === null) {
+        return [];
+      }
+      return listForwardsForHost(await sshDatabase(userId), hostId);
+    },
   });
 }
 
 type SaveForwardInput = Readonly<{ id: string | null; forward: SshForwardInput }>;
 
+function requireSshDatabase(userId: string | null) {
+  if (userId === null) {
+    throw new Error('ssh: no authenticated account');
+  }
+  return sshDatabase(userId);
+}
+
 export function useSshForwardMutations() {
+  const userId = useSshAccountUserId();
   const invalidate = useSshInvalidation();
   const save = useMutation({
     mutationFn: async (input: SaveForwardInput): Promise<SshForward> => {
-      const db = await sshDatabase();
+      const db = await requireSshDatabase(userId);
       return input.id === null
         ? createForward(db, input.forward)
         : updateForward(db, input.id, input.forward);
@@ -62,7 +76,7 @@ export function useSshForwardMutations() {
   });
   const remove = useMutation({
     mutationFn: async (id: string) => {
-      const db = await sshDatabase();
+      const db = await requireSshDatabase(userId);
       await stopForwardEverywhere(id);
       deleteForward(db, id);
     },

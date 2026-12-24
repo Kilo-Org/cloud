@@ -120,6 +120,7 @@ beforeEach(async () => {
   state.closeShell.mockImplementation(() => undefined);
   state.live.set('session', {
     id: 'session',
+    userId: 'user-a',
     authEpoch: 0,
     host: HOST,
     nativeSessionId: 'native',

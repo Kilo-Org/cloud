@@ -19,13 +19,14 @@ import { BACKUP_COLLECTIONS } from './backup-payload';
 import { SSH_HOSTS_ROUTE } from './routes';
 import { sshDatabase } from './store';
 import { useSshBackup } from './use-backup';
-import { useSshInvalidation } from './use-ssh';
+import { useSshAccountUserId, useSshInvalidation } from './use-ssh';
 
 export function useSshBackupImport(dev?: string) {
   const { t } = useTranslation();
   const router = useRouter();
   const safeReplace = useStackSafeReplace();
   const existing = useSshBackup();
+  const userId = useSshAccountUserId();
   const invalidate = useSshInvalidation();
   const passphrase = useRef('');
   const armored = useRef<string | null>(null);
@@ -127,7 +128,10 @@ export function useSshBackupImport(dev?: string) {
     setBusy(true);
     setFailure(null);
     try {
-      mergeSshBackup(await sshDatabase(), shownPlan.incoming);
+      if (userId === null) {
+        throw new Error('ssh: no authenticated account');
+      }
+      mergeSshBackup(await sshDatabase(userId), shownPlan.incoming);
       trackSshImport('completed', null);
       await invalidate();
       toast.success(t('ssh.backup.imported'));

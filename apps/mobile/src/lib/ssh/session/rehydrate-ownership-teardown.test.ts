@@ -41,6 +41,7 @@ const nativeSession = (overrides: Partial<SessionInfo> = {}): SessionInfo => ({
 function liveEntry(id: string, authEpoch: number, nativeSessionId: string | null): LiveSession {
   return {
     id,
+    userId: 'user-a',
     authEpoch,
     host: HOST,
     nativeSessionId,
@@ -286,6 +287,7 @@ describe('SSH rehydration ownership teardown invariants', () => {
     const epoch = currentAuthEpoch();
     live.set('stale-app', {
       id: 'stale-app',
+      userId: 'user-a',
       authEpoch: epoch - 1,
       host: HOST,
       nativeSessionId: 'stale-native',

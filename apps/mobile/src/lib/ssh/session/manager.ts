@@ -44,15 +44,14 @@ import { type SshHostKeyDecision } from './types';
 /** Opens a session for `host` and starts connecting. Returns the screen's id. */
 export function openSession(host: SshHost): string {
   const id = newId();
-  if (isSignOutActive()) {
+  const activeUserId = getActiveSshAccountUserId();
+  if (isSignOutActive() || activeUserId === null) {
     return id;
   }
-  const activeUserId = getActiveSshAccountUserId();
-  if (activeUserId !== null) {
-    void recordSshSessionOwner(activeUserId);
-  }
+  void recordSshSessionOwner(activeUserId);
   const entry: LiveSession = {
     id,
+    userId: activeUserId,
     authEpoch: currentAuthEpoch(),
     host,
     nativeSessionId: null,

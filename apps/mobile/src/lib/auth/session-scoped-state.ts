@@ -46,6 +46,7 @@ import { clearAccountStagedShareNavigation } from '@/lib/share-navigation';
 import { clearAccountStagedSharePayloads } from '@/lib/share-payload';
 import { waitForSshClear } from '@/lib/ssh/session/native-teardown';
 import { clearSshSessionsBestEffort } from '@/lib/ssh/session/teardown';
+import { clearLegacySshCredentials } from '@/lib/ssh/sign-out';
 import { reportSystemSearchFailure } from '@/lib/system-search-telemetry';
 import { captureTelemetry } from '@/lib/telemetry/error-sink';
 import { reapTempFiles } from '@/lib/temp-file-registry';
@@ -150,6 +151,20 @@ export function clearSystemSearchIndexOnSignedOutLaunch(): void {
   // Native SSH connections can outlive a JavaScript runtime on Android via the
   // foreground service; a signed-out launch must disconnect any survivors.
   runClear(clearSshSessionsBestEffort);
+  // Rows written before SSH storage was account-scoped are never adopted on a
+  // signed-out launch, so discard them instead of leaving them for the next user.
+  runAsyncClear(clearLegacySshCredentialsBestEffort());
+}
+
+/** Drops unscoped legacy SSH rows without letting a storage failure escape. */
+function clearLegacySshCredentialsBestEffort(): Promise<void> {
+  return (async () => {
+    try {
+      await clearLegacySshCredentials();
+    } catch {
+      // The next account boundary retries the idempotent clear.
+    }
+  })();
 }
 
 /**
@@ -319,6 +334,8 @@ export function clearSessionScopedState(): void {
   // biometric key unlock state, and native sockets belong to one authenticated
   // account and must never survive sign-out or be adopted by the next user.
   runDurableClear(clearSshSessionsBestEffort, waitForSshClear);
+  // Unscoped legacy rows are never handed to the next account either.
+  runAsyncClear(clearLegacySshCredentialsBestEffort());
 }
 
 /**

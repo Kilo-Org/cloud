@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 import { SSH_KEY_ALGORITHMS, SSH_KEY_SOURCES } from '@/lib/persist/schema';
 
-import { readRow, readRows, type SshDatabase, updateRow } from './database';
+import { readRow, readRows, requireUserId, type SshDatabase, updateRow } from './database';
 import { newId } from './id';
 
 const COLUMNS = `
@@ -53,31 +53,36 @@ const keyPatchSchema = z
 export type SshKeyPatch = z.input<typeof keyPatchSchema>;
 
 export function listKeys(db: SshDatabase): SshKey[] {
+  const userId = requireUserId(db);
   return readRows({
     db,
-    source: `select ${COLUMNS} from ssh_keys order by label`,
+    source: `select ${COLUMNS} from ssh_keys where user_id = ? order by label`,
+    params: [userId],
     schema: keyRowSchema,
   });
 }
 
 export function getKey(db: SshDatabase, id: string): SshKey | null {
+  const userId = requireUserId(db);
   return readRow({
     db,
-    source: `select ${COLUMNS} from ssh_keys where id = ?`,
-    params: [id],
+    source: `select ${COLUMNS} from ssh_keys where id = ? and user_id = ?`,
+    params: [id, userId],
     schema: keyRowSchema,
   });
 }
 
 export function createKey(db: SshDatabase, input: SshKeyInput, at: number = Date.now()): SshKey {
+  const userId = requireUserId(db);
   const key = keyInputSchema.parse(input);
   const id = newId();
   db.runSync(
-    `insert into ssh_keys (id, label, algorithm, source, private_key_openssh,
+    `insert into ssh_keys (id, user_id, label, algorithm, source, private_key_openssh,
        public_key_openssh, fingerprint_sha256, passphrase, created_at)
-     values (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       id,
+      userId,
       key.label,
       key.algorithm,
       key.source,
@@ -115,5 +120,6 @@ export function updateKey(db: SshDatabase, id: string, patch: SshKeyPatch): SshK
 }
 
 export function deleteKey(db: SshDatabase, id: string): void {
-  db.runSync('delete from ssh_keys where id = ?', [id]);
+  const userId = requireUserId(db);
+  db.runSync('delete from ssh_keys where id = ? and user_id = ?', [id, userId]);
 }

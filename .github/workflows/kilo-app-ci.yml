@@ -96,7 +96,7 @@ jobs:
           URL="https://github.com/${REPO}.git"
           mkdir -p "$CACHE/objects/info"
           if [ ! -f "$CACHE/config" ]; then git init --bare -q "$CACHE"; fi
-          if [ -d "$MIRROR/objects" ] && mhead="$(git -C "$MIRROR" rev-parse --verify HEAD 2>/dev/null)"; then
+          if [ -d "$MIRROR/objects" ] && mhead="$(git -c safe.directory="$MIRROR" -C "$MIRROR" rev-parse --verify HEAD 2>/dev/null)"; then
             printf '%s/objects\n' "$MIRROR" > "$CACHE/objects/info/alternates"
             git -C "$CACHE" update-ref refs/heads/kwf-mirror "$mhead" 2>/dev/null || true
           else

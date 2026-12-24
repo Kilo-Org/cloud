@@ -61,6 +61,7 @@ import {
   updateProjectWebhook,
   fetchMRInlineComments,
   GITLAB_LISTING_TIMEOUT_MS,
+  GITLAB_PROJECTS_FETCH_CONCURRENCY,
   GITLAB_REQUEST_TIMEOUT_MS,
   GITLAB_ACCESS_LEVELS,
   MAX_GITLAB_LISTING_BYTES,
@@ -824,6 +825,228 @@ describe('fetchGitLabProjects', () => {
       `GitLab pagination limit exceeded: branch listing returned more than ${MAX_GITLAB_LISTING_BYTES / (1024 * 1024)} MiB`
     );
     expect(mockFetch).toHaveBeenCalledTimes(3);
+  });
+
+  it('fetches x-total-pages concurrently with bounded in-flight requests and preserves order', async () => {
+    const totalPages = 11;
+    const projectPage = (page: number) => [
+      {
+        id: page,
+        name: `project-${page}`,
+        path_with_namespace: `group/project-${page}`,
+        visibility: 'private',
+        archived: false,
+      },
+    ];
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let releaseScheduled = false;
+    const pending = new Map<number, () => void>();
+    const releasePending = () => {
+      const pages = [...pending.keys()].sort((a, b) => b - a);
+      for (const page of pages) {
+        const release = pending.get(page);
+        pending.delete(page);
+        inFlight -= 1;
+        release?.();
+      }
+    };
+    const scheduleRelease = () => {
+      if (releaseScheduled) {
+        return;
+      }
+      releaseScheduled = true;
+      setImmediate(() => {
+        releaseScheduled = false;
+        releasePending();
+      });
+    };
+
+    mockFetch.mockImplementation((url: string) => {
+      const page = Number(new URL(url).searchParams.get('page'));
+      if (page === 1) {
+        return Promise.resolve(
+          new Response(JSON.stringify(projectPage(1)), {
+            status: 200,
+            headers: {
+              'content-type': 'application/json',
+              'x-total-pages': String(totalPages),
+              'x-next-page': '2',
+            },
+          })
+        );
+      }
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      return new Promise<Response>(resolve => {
+        pending.set(page, () =>
+          resolve(
+            new Response(JSON.stringify(projectPage(page)), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            })
+          )
+        );
+        scheduleRelease();
+      });
+    });
+
+    const projects = await fetchGitLabProjects('test-token');
+
+    expect(projects.map(project => project.id)).toEqual(
+      Array.from({ length: totalPages }, (_, index) => index + 1)
+    );
+    expect(maxInFlight).toBeGreaterThan(1);
+    expect(maxInFlight).toBeLessThanOrEqual(GITLAB_PROJECTS_FETCH_CONCURRENCY);
+    expect(inFlight).toBe(0);
+  });
+
+  it('stops starting pages and aborts in-flight requests after a concurrent page fails', async () => {
+    const totalPages = 11;
+    const signals: AbortSignal[] = [];
+    let resolveFailure: ((response: Response) => void) | undefined;
+    let failureScheduled = false;
+    const scheduleFailure = () => {
+      if (failureScheduled) {
+        return;
+      }
+      failureScheduled = true;
+      setImmediate(() => {
+        const resolve = resolveFailure;
+        resolveFailure = undefined;
+        resolve?.(
+          new Response('{}', { status: 500, headers: { 'content-type': 'application/json' } })
+        );
+      });
+    };
+
+    mockFetch.mockImplementation((url: string, init?: RequestInit) => {
+      const page = Number(new URL(url).searchParams.get('page'));
+      if (page === 1) {
+        return Promise.resolve(
+          new Response('[]', {
+            status: 200,
+            headers: {
+              'content-type': 'application/json',
+              'x-total-pages': String(totalPages),
+              'x-next-page': '2',
+            },
+          })
+        );
+      }
+      const signal = init?.signal as AbortSignal;
+      signals.push(signal);
+      if (page === 2) {
+        return new Promise<Response>(resolve => {
+          resolveFailure = resolve;
+          scheduleFailure();
+        });
+      }
+      const pending = new Promise<Response>((_resolve, reject) => {
+        const abort = () => reject(signal.reason);
+        if (signal.aborted) {
+          abort();
+          return;
+        }
+        signal.addEventListener('abort', abort, { once: true });
+      });
+      return pending;
+    });
+
+    await expect(fetchGitLabProjects('test-token')).rejects.toThrow(
+      'GitLab projects fetch failed: 500'
+    );
+
+    const requestedPages = mockFetch.mock.calls.map(([url]) =>
+      Number(new URL(String(url)).searchParams.get('page'))
+    );
+    expect(requestedPages).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(signals).toHaveLength(GITLAB_PROJECTS_FETCH_CONCURRENCY);
+    expect(signals.every(signal => signal.aborted)).toBe(true);
+  });
+
+  it('rejects x-total-pages beyond the page cap before fetching any more pages', async () => {
+    mockFetch.mockResolvedValueOnce(
+      new Response('[]', {
+        status: 200,
+        headers: {
+          'content-type': 'application/json',
+          'x-total-pages': '101',
+          'x-next-page': '2',
+        },
+      })
+    );
+
+    await expect(fetchGitLabProjects('test-token')).rejects.toThrow(
+      'GitLab pagination limit exceeded: project listing returned more than 100 pages'
+    );
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('enforces the cumulative item cap across concurrently fetched pages', async () => {
+    const projectsPage = (count: number) =>
+      Array.from({ length: count }, (_, index) => ({
+        id: index + 1,
+        name: `project-${index}`,
+        path_with_namespace: `group/project-${index}`,
+        visibility: 'private',
+        archived: false,
+      }));
+
+    mockFetch
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(projectsPage(6_000)), {
+          status: 200,
+          headers: {
+            'content-type': 'application/json',
+            'x-total-pages': '2',
+            'x-next-page': '2',
+          },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(projectsPage(5_001)), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      );
+
+    await expect(fetchGitLabProjects('test-token')).rejects.toThrow(
+      'GitLab pagination limit exceeded: project listing returned more than 10000 items'
+    );
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('follows x-next-page from the last concurrently fetched page', async () => {
+    const projectPage = (page: number) => [
+      {
+        id: page,
+        name: `project-${page}`,
+        path_with_namespace: `group/project-${page}`,
+        visibility: 'private',
+        archived: false,
+      },
+    ];
+
+    mockFetch.mockImplementation((url: string) => {
+      const page = Number(new URL(url).searchParams.get('page'));
+      const nextPage = page < 4 ? String(page + 1) : null;
+      return Promise.resolve(
+        new Response(JSON.stringify(projectPage(page)), {
+          status: 200,
+          headers: {
+            'content-type': 'application/json',
+            ...(page === 1 ? { 'x-total-pages': '3' } : {}),
+            ...(nextPage ? { 'x-next-page': nextPage } : {}),
+          },
+        })
+      );
+    });
+
+    const projects = await fetchGitLabProjects('test-token');
+
+    expect(projects.map(project => project.id)).toEqual([1, 2, 3, 4]);
+    expect(mockFetch).toHaveBeenCalledTimes(4);
   });
 });
 

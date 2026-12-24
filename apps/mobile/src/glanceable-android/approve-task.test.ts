@@ -13,10 +13,13 @@ import { APP_UNLOCK_ENABLED_KEY } from '@/lib/storage-keys';
 
 import { type ApproveRunner, handleApproveTask, runApproveTask } from './approve-task';
 
+// The aggregate card's Approve carries only the action: `ApprovalGate.enqueue`
+// forwards the session and approval extras as nulls, and no request id exists
+// in the native contract.
 const AGGREGATE_INPUT = {
   action: 'com.kilocode.activeagentsliveupdate.action.APPROVE',
-  session_id: 'ses_1',
-  permission_id: 'perm_1',
+  session_id: null,
+  approval_key: null,
 };
 
 const ASK: WaitingAsk = {

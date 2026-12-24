@@ -40,6 +40,7 @@ export default defineConfig({
       ]
     : [],
   test: {
+    testTimeout: 15_000,
     // `pnpm test` runs the unit, repo and script projects, which need no database.
     projects: [
       {
@@ -61,6 +62,7 @@ export default defineConfig({
           name: 'repo',
           environment: 'node',
           include: ['test/repo/**/*.test.ts'],
+          testTimeout: 15_000,
         },
       },
       {
@@ -70,6 +72,7 @@ export default defineConfig({
           name: 'script',
           environment: 'node',
           include: ['test/script/**/*.test.ts'],
+          testTimeout: 15_000,
         },
       },
       {

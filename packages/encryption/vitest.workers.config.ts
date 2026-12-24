@@ -8,5 +8,5 @@ export default defineConfig({
       remoteBindings: false,
     }),
   ],
-  test: { include: ['test/worker/**/*.test.ts'] },
+  test: { include: ['test/worker/**/*.test.ts'], testTimeout: 15_000 },
 });

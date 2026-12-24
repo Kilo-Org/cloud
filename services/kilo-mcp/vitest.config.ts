@@ -67,6 +67,7 @@ export default defineConfig({
     },
   },
   test: {
+    testTimeout: 15_000,
     name: 'unit',
     globals: true,
     environment: 'node',

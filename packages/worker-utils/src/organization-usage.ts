@@ -43,6 +43,24 @@ export function emptyOrganizationUsageResult(): OrganizationUsageMutationResult 
   };
 }
 
+/**
+ * Combines the results of several debits for one organization: a crossing alert is never lost by
+ * a later non-crossing debit, and the latest auto-top-up snapshot wins.
+ */
+export function mergeOrganizationUsage(
+  previous: OrganizationUsageMutationResult,
+  next: OrganizationUsageMutationResult
+): OrganizationUsageMutationResult {
+  const crossing = previous.crossedMinimumBalance ? previous : next;
+  const autoTopUpOrganization = next.autoTopUpOrganization ?? previous.autoTopUpOrganization;
+  return {
+    crossedMinimumBalance: previous.crossedMinimumBalance || next.crossedMinimumBalance,
+    recipients: crossing.recipients,
+    minimumBalanceMicrodollars: crossing.minimumBalanceMicrodollars,
+    ...(autoTopUpOrganization ? { autoTopUpOrganization } : {}),
+  };
+}
+
 export type OrganizationUsageMutationInput = Pick<
   MicrodollarUsage,
   'kilo_user_id' | 'organization_id' | 'cost' | 'created_at'

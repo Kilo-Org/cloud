@@ -57,8 +57,9 @@ import type { Span } from '@sentry/nextjs';
 import PostHogClient from '@kilocode/web-shared/lib/posthog';
 import { hasPaymentMethod } from '@kilocode/web-shared/lib/admin-utils-serverside';
 import type { SQL } from 'drizzle-orm';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import {
+  mergeOrganizationUsage,
   mutateOrganizationUsage,
   scheduleOrganizationLowBalanceAlert,
   scheduleOrganizationUsageAutoTopUp,
@@ -1085,14 +1086,14 @@ async function runPostCommitUsageWork(
   scheduleUsageAutoTopUp(usage, result);
 }
 
-function scheduleKiloPassBonusIfNeeded(usage: CoreUsage, result: UsageStatementResult): void {
-  if (result.newMicrodollarsUsed === null) return;
+function scheduleKiloPassBonusIfNeeded(usage: CoreUsage, result: UsageStatementResult): boolean {
+  if (result.newMicrodollarsUsed === null) return false;
   const effectiveKiloPassThreshold = getEffectiveKiloPassThreshold(result.kiloPassThreshold);
   if (
     effectiveKiloPassThreshold === null ||
     result.newMicrodollarsUsed < effectiveKiloPassThreshold
   ) {
-    return;
+    return false;
   }
 
   void maybeIssueKiloPassBonusFromUsageThreshold({
@@ -1110,6 +1111,7 @@ function scheduleKiloPassBonusIfNeeded(usage: CoreUsage, result: UsageStatementR
       },
     });
   });
+  return true;
 }
 
 /**
@@ -1286,9 +1288,28 @@ function batchArray(values: readonly unknown[], cast: string): SQL {
   return sql`${sql.param(values)}::${sql.raw(cast)}[]`;
 }
 
-async function insertUsageBatchTransaction(
-  items: UsageRecordBatchInput[]
-): Promise<Map<string, UsageStatementResult>> {
+/** PostgreSQL stores UUIDs lowercased; keep JS-side keys and duplicate checks case-insensitive. */
+function batchItemId(item: UsageRecordBatchInput): string {
+  return item.core.id.toLowerCase();
+}
+
+function reportBatchIdConflict(usageId: string): void {
+  const message = 'insertUsageRecordBatch conflicted with another user id';
+  console.error(message, { usageId });
+  captureException(new Error(message), {
+    tags: {
+      source: 'insertUsageRecordBatch',
+      spendCategory: 'variable',
+      spendSource: 'ai-gateway',
+    },
+    extra: { sourceRecordId: usageId },
+  });
+}
+
+async function insertUsageBatchTransaction(items: UsageRecordBatchInput[]): Promise<{
+  inserted: Map<string, UsageStatementResult>;
+  conflictingIds: Set<string>;
+}> {
   const routingKeys = items.map(item => routingLookupFields(item.metadata));
   const column = <T>(pick: (item: UsageRecordBatchInput) => T, cast: string) =>
     batchArray(
@@ -1310,6 +1331,7 @@ async function insertUsageBatchTransaction(
     column(pick, 'real');
 
   const updateSets = await db.transaction(async tx => {
+    await setUsageTransactionIdleTimeout(tx);
     const overallResult = await tx.execute<{
       usage_id: string;
       usage_created_at: string;
@@ -1683,21 +1705,42 @@ async function insertUsageBatchTransaction(
             WHEN ir.organization_id IS NULL THEN row_number() OVER (
               PARTITION BY ir.kilo_user_id, (ir.organization_id IS NULL) ORDER BY ir._ord
             )
-          END AS user_row
+          END AS user_row,
+          (
+            SUM(
+              CASE WHEN ir.organization_id IS NULL AND ir.cost > 0 THEN ir.cost ELSE 0 END
+            ) OVER (
+              PARTITION BY ir.kilo_user_id
+              ORDER BY ir._ord
+              ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+            )
+          )::bigint AS running_charge
         FROM inserted_rows ir
       )
       SELECT
         ir.id AS usage_id,
         ir.created_at AS usage_created_at,
-        bu.new_microdollars_used,
-        CASE WHEN ir.user_row = 1 THEN bu.kilo_pass_threshold END AS kilo_pass_threshold,
-        CASE WHEN ir.user_row = 1 THEN bu.auto_top_up_user END AS auto_top_up_user,
+        CASE
+          WHEN ir.organization_id IS NULL AND ir.cost > 0
+            AND bu.new_microdollars_used IS NOT NULL
+          THEN bu.new_microdollars_used - uc.charge + ir.running_charge
+        END AS new_microdollars_used,
+        CASE
+          WHEN ir.organization_id IS NULL AND ir.cost > 0
+          THEN bu.kilo_pass_threshold
+        END AS kilo_pass_threshold,
+        CASE
+          WHEN ir.organization_id IS NULL AND ir.cost > 0
+          THEN bu.auto_top_up_user
+        END AS auto_top_up_user,
         (
           ir.organization_id IS NULL
           AND ir.user_row = 1
           AND COALESCE(fu.is_first_usage, false)
         ) AS is_first_usage
       FROM inserted_ranked ir
+      LEFT JOIN user_charges uc
+        ON ir.organization_id IS NULL AND uc.kilo_user_id = ir.kilo_user_id
       LEFT JOIN balance_update bu
         ON ir.organization_id IS NULL AND bu.kilo_user_id = ir.kilo_user_id
       LEFT JOIN first_usage fu
@@ -1706,11 +1749,11 @@ async function insertUsageBatchTransaction(
     `);
 
     const inserted = new Map<string, UsageStatementResult>();
-    const insertedById = new Map(items.map(item => [item.core.id, item] as const));
+    const insertedById = new Map(items.map(item => [batchItemId(item), item] as const));
     for (const row of overallResult.rows) {
-      const item = insertedById.get(row.usage_id);
+      const item = insertedById.get(row.usage_id.toLowerCase());
       if (!item) continue;
-      inserted.set(row.usage_id, {
+      inserted.set(batchItemId(item), {
         usageId: row.usage_id,
         createdAt: item.core.created_at,
         newMicrodollarsUsed:
@@ -1721,8 +1764,29 @@ async function insertUsageBatchTransaction(
       });
     }
 
+    const missing = items.filter(item => !inserted.has(batchItemId(item)));
+    const conflictingIds = new Set<string>();
+    if (missing.length > 0) {
+      const existingRows = await tx
+        .select({ id: microdollar_usage.id, kilo_user_id: microdollar_usage.kilo_user_id })
+        .from(microdollar_usage)
+        .where(
+          inArray(
+            microdollar_usage.id,
+            missing.map(item => item.core.id)
+          )
+        );
+      const ownerById = new Map(
+        existingRows.map(row => [row.id.toLowerCase(), row.kilo_user_id] as const)
+      );
+      for (const item of missing) {
+        const owner = ownerById.get(batchItemId(item));
+        if (owner !== item.core.kilo_user_id) conflictingIds.add(batchItemId(item));
+      }
+    }
+
     for (const item of items) {
-      if (!inserted.has(item.core.id)) continue;
+      if (!inserted.has(batchItemId(item))) continue;
       if (item.bouncer_usage_event) {
         await enqueueBouncerUsageEvent(tx, {
           requestId: item.bouncer_usage_event.request_id,
@@ -1732,50 +1796,67 @@ async function insertUsageBatchTransaction(
       }
     }
 
-    const organizationGroups = new Map<
-      string,
-      { organizationId: string; kiloUserId: string; items: UsageRecordBatchInput[] }
-    >();
-    const negativeOrganizationItems: UsageRecordBatchInput[] = [];
-    for (const item of items) {
-      if (!inserted.has(item.core.id) || !item.core.organization_id) continue;
-      if (item.core.cost > 0) {
-        const key = `${item.core.organization_id}\u0000${item.core.kilo_user_id}`;
-        const group = organizationGroups.get(key) ?? {
-          organizationId: item.core.organization_id,
-          kiloUserId: item.core.kilo_user_id,
-          items: [],
-        };
-        group.items.push(item);
-        organizationGroups.set(key, group);
-      } else if (item.core.cost < 0) {
-        negativeOrganizationItems.push(item);
+    // Apply each organization's charge with its own attribution timestamp. Locking the contended
+    // organization and member rows in a deterministic (organization, user, time, id) order keeps
+    // positive and negative charges deadlock-free across concurrent batches.
+    const organizationItems = items
+      .filter(
+        item =>
+          inserted.has(batchItemId(item)) &&
+          item.core.organization_id != null &&
+          item.core.cost !== 0
+      )
+      .sort((left, right) => {
+        const leftOrg = left.core.organization_id ?? '';
+        const rightOrg = right.core.organization_id ?? '';
+        if (leftOrg !== rightOrg) return leftOrg < rightOrg ? -1 : 1;
+        if (left.core.kilo_user_id !== right.core.kilo_user_id) {
+          return left.core.kilo_user_id < right.core.kilo_user_id ? -1 : 1;
+        }
+        if (left.core.created_at !== right.core.created_at) {
+          return left.core.created_at < right.core.created_at ? -1 : 1;
+        }
+        return left.core.id < right.core.id ? -1 : left.core.id > right.core.id ? 1 : 0;
+      });
+    const organizationUsages = new Map<string, OrganizationUsageMutationResult>();
+    for (const item of organizationItems) {
+      const organizationId = item.core.organization_id as string;
+      const organizationUsage =
+        item.core.cost > 0
+          ? (
+              await recordOrganizationConsumption(tx, {
+                organizationId,
+                kiloUserId: item.core.kilo_user_id,
+                amountMicrodollars: item.core.cost,
+                occurredAt: item.core.created_at,
+                source: 'ai-gateway',
+                sourceId: item.core.id,
+              })
+            ).organizationUsage
+          : await mutateOrganizationUsage(tx, item.core);
+      const previous = organizationUsages.get(organizationId);
+      organizationUsages.set(
+        organizationId,
+        previous ? mergeOrganizationUsage(previous, organizationUsage) : organizationUsage
+      );
+    }
+    for (const [organizationId, merged] of organizationUsages) {
+      const orgItems = organizationItems.filter(
+        item => item.core.organization_id === organizationId
+      );
+      // Attach the merged result to one item that can schedule an auto top-up (a benchmark charge
+      // must not suppress the payer's later eligible charge); keep the alert on that same carrier.
+      const carrier =
+        orgItems.find(item => item.core.cost > 0 && usageMayAutoTopUp(item.core)) ?? orgItems[0];
+      for (const item of orgItems) {
+        const result = inserted.get(batchItemId(item));
+        if (result) result.organizationUsage = item === carrier ? merged : undefined;
       }
     }
-    for (const key of [...organizationGroups.keys()].sort()) {
-      const group = organizationGroups.get(key);
-      if (!group) continue;
-      const amountMicrodollars = group.items.reduce((sum, item) => sum + item.core.cost, 0);
-      const last = group.items[group.items.length - 1];
-      const consumption = await recordOrganizationConsumption(tx, {
-        organizationId: group.organizationId,
-        kiloUserId: group.kiloUserId,
-        amountMicrodollars,
-        occurredAt: last.core.created_at,
-        source: 'ai-gateway',
-        sourceId: group.items[0].core.id,
-      });
-      const firstResult = inserted.get(group.items[0].core.id);
-      if (firstResult) firstResult.organizationUsage = consumption.organizationUsage;
-    }
-    for (const item of negativeOrganizationItems) {
-      const result = inserted.get(item.core.id);
-      if (result) result.organizationUsage = await mutateOrganizationUsage(tx, item.core);
-    }
-    return { inserted, items };
+    return { inserted, conflictingIds };
   });
 
-  return updateSets.inserted;
+  return updateSets;
 }
 
 /**
@@ -1791,12 +1872,20 @@ export async function insertUsageRecordBatch(
 ): Promise<(UsageRecordWriteOutcome | null)[]> {
   if (items.length === 0) return [];
   const unique: UsageRecordBatchInput[] = [];
-  const seen = new Set<string>();
-  for (const item of items) {
-    if (seen.has(item.core.id)) continue;
-    seen.add(item.core.id);
+  const ownerById = new Map<string, string>();
+  const ownerConflicts = new Set<number>();
+  for (let index = 0; index < items.length; index++) {
+    const item = items[index];
+    const id = batchItemId(item);
+    const owner = ownerById.get(id);
+    if (owner !== undefined) {
+      if (owner !== item.core.kilo_user_id) ownerConflicts.add(index);
+      continue;
+    }
+    ownerById.set(id, item.core.kilo_user_id);
     unique.push(item);
   }
+  for (const index of ownerConflicts) reportBatchIdConflict(items[index].core.id);
   try {
     const result = await startSpan(
       { name: 'db.insert_microdollar_usage_batch_and_update_balance', op: 'db.query' },
@@ -1832,12 +1921,42 @@ export async function insertUsageRecordBatch(
       );
     }
     for (const item of unique) {
-      const inserted = result.get(item.core.id);
+      if (!result.conflictingIds.has(batchItemId(item))) continue;
+      reportBatchIdConflict(item.core.id);
+    }
+    const autoTopUpScheduled = new Set<string>();
+    const kiloPassScheduled = new Set<string>();
+    for (const item of unique) {
+      const inserted = result.inserted.get(batchItemId(item));
       if (!inserted) continue;
       const core = item.core;
+      const autoTopUpKey = core.organization_id
+        ? `organization:${core.organization_id}`
+        : `user:${core.kilo_user_id}`;
+      const hasAutoTopUpSnapshot = core.organization_id
+        ? inserted.organizationUsage?.autoTopUpOrganization != null
+        : inserted.autoTopUpUser != null;
+      const mayScheduleAutoTopUp =
+        core.cost > 0 &&
+        usageMayAutoTopUp(core) &&
+        hasAutoTopUpSnapshot &&
+        !autoTopUpScheduled.has(autoTopUpKey);
+      if (mayScheduleAutoTopUp) autoTopUpScheduled.add(autoTopUpKey);
+      let postCommitResult: UsageStatementResult = inserted;
+      if (!mayScheduleAutoTopUp) {
+        const organizationUsage = inserted.organizationUsage
+          ? { ...inserted.organizationUsage, autoTopUpOrganization: undefined }
+          : undefined;
+        postCommitResult = { ...inserted, autoTopUpUser: null, organizationUsage };
+      }
       try {
-        await runPostCommitUsageWork(core, inserted, item.bouncer_usage_event ?? null);
-        scheduleKiloPassBonusIfNeeded(core, inserted);
+        await runPostCommitUsageWork(core, postCommitResult, item.bouncer_usage_event ?? null);
+        if (
+          !kiloPassScheduled.has(core.kilo_user_id) &&
+          scheduleKiloPassBonusIfNeeded(core, postCommitResult)
+        ) {
+          kiloPassScheduled.add(core.kilo_user_id);
+        }
       } catch (error) {
         reportPostCommitFailure(
           'post-commit batch usage work failed',
@@ -1852,19 +1971,31 @@ export async function insertUsageRecordBatch(
           (inserted.newMicrodollarsUsed !== null &&
             Math.abs(inserted.newMicrodollarsUsed - core.cost) < 1))
       ) {
-        await runOrDeferFirstUsageAnalytics(
-          core,
-          item.posthog_distinct_id,
-          inserted.isFirstUsage,
-          inserted.newMicrodollarsUsed
-        );
+        try {
+          await runOrDeferFirstUsageAnalytics(
+            core,
+            item.posthog_distinct_id,
+            inserted.isFirstUsage,
+            inserted.newMicrodollarsUsed
+          );
+        } catch (error) {
+          reportPostCommitFailure(
+            'post-commit batch usage analytics failed',
+            error,
+            { source: 'postCommitUsageBatchAnalytics' },
+            core.id
+          );
+        }
       }
     }
     const reportedInserted = new Set<string>();
-    return items.map(item => {
-      const inserted = result.get(item.core.id);
-      if (inserted && !reportedInserted.has(item.core.id)) {
-        reportedInserted.add(item.core.id);
+    return items.map((item, index) => {
+      if (ownerConflicts.has(index)) return null;
+      const id = batchItemId(item);
+      if (result.conflictingIds.has(id)) return null;
+      const inserted = result.inserted.get(id);
+      if (inserted && !reportedInserted.has(id)) {
+        reportedInserted.add(id);
         return {
           usageId: item.core.id,
           createdAt: item.core.created_at,
@@ -1900,9 +2031,89 @@ export async function insertUsageRecordBatch(
       },
       extra: { sourceRecordIds: items.map(item => item.core.id), databaseError: described },
     });
-    if (dependencyUnavailable && options.throwOnDependencyUnavailable) throw error;
-    return items.map(() => null);
+    if (dependencyUnavailable) {
+      if (options.throwOnDependencyUnavailable) throw error;
+      return items.map(() => null);
+    }
+    // One failing record must not poison its siblings: retry each record through the single
+    // record write, which isolates constraint and post-commit failures per row.
+    return fallbackBatchToSingleWrites(items, unique, ownerConflicts, options);
   }
+}
+
+async function fallbackBatchToSingleWrites(
+  items: UsageRecordBatchInput[],
+  unique: UsageRecordBatchInput[],
+  ownerConflicts: ReadonlySet<number>,
+  options: { throwOnDependencyUnavailable?: boolean; onCommit?: () => void }
+): Promise<(UsageRecordWriteOutcome | null)[]> {
+  let onCommitFired = false;
+  const onCommit = options.onCommit
+    ? () => {
+        if (onCommitFired) return;
+        onCommitFired = true;
+        options.onCommit?.();
+      }
+    : undefined;
+  const outcomes = new Map<string, UsageRecordWriteOutcome | null>();
+  for (const item of unique) {
+    const core = item.core;
+    let outcome: UsageRecordWriteOutcome | null;
+    try {
+      outcome = await insertUsageRecord(
+        core,
+        item.metadata,
+        item.bouncer_usage_event ?? null,
+        item.prior_microdollar_usage,
+        { throwOnDependencyUnavailable: options.throwOnDependencyUnavailable, onCommit }
+      );
+    } catch (error) {
+      if (isDependencyUnavailableError(error) && options.throwOnDependencyUnavailable) throw error;
+      outcome = null;
+    }
+    outcomes.set(batchItemId(item), outcome);
+    if (
+      outcome &&
+      item.posthog_distinct_id &&
+      (outcome.isFirstUsage ||
+        (outcome.newMicrodollarsUsed !== null &&
+          Math.abs(outcome.newMicrodollarsUsed - core.cost) < 1))
+    ) {
+      try {
+        await runOrDeferFirstUsageAnalytics(
+          core,
+          item.posthog_distinct_id,
+          outcome.isFirstUsage,
+          outcome.newMicrodollarsUsed
+        );
+      } catch (error) {
+        reportPostCommitFailure(
+          'post-commit batch usage analytics failed',
+          error,
+          { source: 'postCommitUsageBatchAnalytics' },
+          core.id
+        );
+      }
+    }
+  }
+  const reported = new Set<string>();
+  return items.map((item, index) => {
+    if (ownerConflicts.has(index)) return null;
+    const id = batchItemId(item);
+    const outcome = outcomes.get(id);
+    if (!outcome) return null;
+    if (!reported.has(id)) {
+      reported.add(id);
+      return outcome;
+    }
+    return {
+      usageId: outcome.usageId,
+      createdAt: outcome.createdAt,
+      newMicrodollarsUsed: null,
+      wasRedelivery: true,
+      isFirstUsage: false,
+    };
+  });
 }
 
 export async function saveUsageRelatedDataBatchLocally(
@@ -1913,11 +2124,21 @@ export async function saveUsageRelatedDataBatchLocally(
   },
   options: { onCommit?: () => void } = {}
 ): Promise<(UsageRecordWriteOutcome | null)[]> {
-  void observationContext;
-  return insertUsageRecordBatch(items, {
+  if (items.length === 0) return [];
+  const write = insertUsageRecordBatch(items, {
     throwOnDependencyUnavailable: true,
     onCommit: options.onCommit,
   });
+  return Promise.all(
+    items.map((item, index) =>
+      observeUsageRecordCompletion(
+        item.core,
+        async () => (await write)[index] ?? null,
+        observationContext,
+        item.metadata
+      )
+    )
+  );
 }
 
 async function insertUsageAndMetadataWithBalanceUpdate(

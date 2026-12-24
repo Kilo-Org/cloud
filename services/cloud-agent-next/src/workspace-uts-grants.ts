@@ -4,6 +4,7 @@ import {
   UTS_RUNTIME_DELEGATION_STS_SCOPE,
   UtsEnvironmentSchema,
 } from '@kilocode/uts-contracts';
+import { fetchWithTimeout, withTimeoutSignal } from '@kilocode/worker-utils';
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import type { ServiceTokensExecutionContext } from '@kilocode/service-token-client';
 import type { WORKTREE_GRANT_PATH } from '@kilocode/worker-utils/worktree-runtime-grant';
@@ -22,11 +23,27 @@ import {
 import type { SessionMetadata } from './persistence/session-metadata.js';
 import type { Env } from './types.js';
 
+const DEFAULT_WORKSPACE_UTS_GRANT_TIMEOUT_MS = 5_000;
+
+export type WorkspaceUtsGrantCallOptions = {
+  timeoutMs?: number;
+  signal?: AbortSignal;
+};
+
+/**
+ * Drops an unread response body without letting a stalled or rejecting cancel stall or alter the
+ * caller's error path.
+ */
+export function cancelUnreadResponseBody(response: Response): void {
+  void response.body?.cancel().catch(() => undefined);
+}
+
 export async function callWorkspaceUtsGrant(
   env: Pick<Env, 'ENVIRONMENT' | 'STS'> & StsBrokerEnv,
   executionCtx: ServiceTokensExecutionContext | undefined,
   path: typeof WORKTREE_GRANT_PATH | typeof SIDEBAR_GRANT_PATH,
-  body: unknown
+  body: unknown,
+  options?: WorkspaceUtsGrantCallOptions
 ): Promise<Response> {
   const unavailable = {
     code: 'SERVICE_UNAVAILABLE',
@@ -34,30 +51,56 @@ export async function callWorkspaceUtsGrant(
   } as const;
   const environment = UtsEnvironmentSchema.safeParse(env.ENVIRONMENT);
   if (!environment.success) throw new TRPCError(unavailable);
-  const caller = await readStsToken(
-    env.STS,
-    { audience: 'uts', scope: UTS_RUNTIME_DELEGATION_STS_SCOPE },
-    executionCtx,
-    { brokerProof: stsBrokerProof(env) }
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_WORKSPACE_UTS_GRANT_TIMEOUT_MS;
+  const callerSignal = options?.signal;
+  if (callerSignal?.aborted) throw new TRPCError(unavailable);
+  const deadline = Date.now() + timeoutMs;
+  let mintAborted = false;
+  const caller = await withTimeoutSignal(
+    timeoutMs,
+    async signal => {
+      const read = await readStsToken(
+        env.STS,
+        { audience: 'uts', scope: UTS_RUNTIME_DELEGATION_STS_SCOPE },
+        executionCtx,
+        { brokerProof: stsBrokerProof(env), signal }
+      );
+      mintAborted = signal.aborted;
+      return read;
+    },
+    callerSignal
   );
-  if (caller.kind !== 'token') throw new TRPCError(unavailable);
+  if (callerSignal?.aborted || mintAborted || Date.now() >= deadline || caller.kind !== 'token') {
+    throw new TRPCError(unavailable);
+  }
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) throw new TRPCError(unavailable);
   let response: Response;
   try {
-    response = await fetch(new URL(path, UTS_ENDPOINTS[environment.data].issuer), {
-      method: 'POST',
-      headers: { authorization: `Bearer ${caller.token}`, 'content-type': 'application/json' },
-      // workerd rejects `redirect: 'error'`; a 3xx is not ok and fails closed below.
-      redirect: 'manual',
-      signal: AbortSignal.timeout(5_000),
-      body: JSON.stringify(body),
-    });
+    response = await fetchWithTimeout(
+      fetch,
+      new URL(path, UTS_ENDPOINTS[environment.data].issuer),
+      {
+        method: 'POST',
+        headers: { authorization: `Bearer ${caller.token}`, 'content-type': 'application/json' },
+        // workerd rejects `redirect: 'error'`; a 3xx is not ok and fails closed below.
+        redirect: 'manual',
+        body: JSON.stringify(body),
+      },
+      remaining,
+      callerSignal
+    );
   } catch {
     throw new TRPCError(unavailable);
   }
   if (response.status === 403) {
+    cancelUnreadResponseBody(response);
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Workspace authority denied' });
   }
-  if (!response.ok) throw new TRPCError(unavailable);
+  if (!response.ok) {
+    cancelUnreadResponseBody(response);
+    throw new TRPCError(unavailable);
+  }
   return response;
 }
 
@@ -80,7 +123,8 @@ export async function acceptSidebarParent(
   ctx: ServiceTokensExecutionContext,
   admission: string | undefined,
   metadata: SessionMetadata,
-  authorization: RuntimeAuthorization | undefined
+  authorization: RuntimeAuthorization | undefined,
+  options?: WorkspaceUtsGrantCallOptions
 ): Promise<WorkspaceParentBinding | undefined> {
   if (admission === undefined || !isSidebarParentCandidate(metadata)) return undefined;
   if (!metadata.workspace?.worktreeId || authorization?.state !== 'active') {
@@ -96,11 +140,14 @@ export async function acceptSidebarParent(
     organizationId: metadata.identity.orgId ?? null,
     deadline: Math.floor(Date.parse(authorization.delegationExpiresAt) / 1000),
   });
-  await callWorkspaceUtsGrant(env, ctx, SIDEBAR_GRANT_PATH, {
-    action: 'register',
-    parent,
-    admission,
-  });
+  const response = await callWorkspaceUtsGrant(
+    env,
+    ctx,
+    SIDEBAR_GRANT_PATH,
+    { action: 'register', parent, admission },
+    options
+  );
+  cancelUnreadResponseBody(response);
   return parent;
 }
 
@@ -110,7 +157,8 @@ export async function replaySidebarParent(
   admission: string,
   metadata: SessionMetadata | null,
   authorization: RuntimeAuthorization | undefined,
-  stored: unknown
+  stored: unknown,
+  options?: WorkspaceUtsGrantCallOptions
 ): Promise<void> {
   if (!isSidebarParentCandidate(metadata)) return;
   const parent = WorkspaceParentBindingSchema.safeParse(stored);
@@ -121,9 +169,12 @@ export async function replaySidebarParent(
   ) {
     throw new Error(CLOUD_AGENT_PARENT_AUTHORITY_DENIED);
   }
-  await callWorkspaceUtsGrant(env, ctx, SIDEBAR_GRANT_PATH, {
-    action: 'register',
-    parent: parent.data,
-    admission,
-  });
+  const response = await callWorkspaceUtsGrant(
+    env,
+    ctx,
+    SIDEBAR_GRANT_PATH,
+    { action: 'register', parent: parent.data, admission },
+    options
+  );
+  cancelUnreadResponseBody(response);
 }

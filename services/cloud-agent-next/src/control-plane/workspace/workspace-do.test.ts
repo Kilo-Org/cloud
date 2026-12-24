@@ -179,6 +179,25 @@ function fixture(options: { name?: string } = {}): Fixture {
   };
 }
 
+function cancelableJsonResponse(body: unknown): { response: Response; cancelled: () => boolean } {
+  let cancelled = false;
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(JSON.stringify(body)));
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  return {
+    response: new Response(stream, {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    }),
+    cancelled: () => cancelled,
+  };
+}
+
 function childMetadata(sessionId: string, parentId = workspaceSessionId): SessionMetadata {
   const metadata = anchorMetadata();
   return {
@@ -314,6 +333,82 @@ describe('workspace sidebar authority', () => {
     } finally {
       withFields.mockRestore();
     }
+  });
+
+  it('cancels an unread verify response after a sidebar proof check', async () => {
+    const linked = fixture();
+    const parent = WorkspaceParentBindingSchema.parse({
+      ...binding,
+      authorizationId,
+      grantId: '00000000-0000-4000-8000-000000000001',
+      deadline: Math.floor(now.getTime() / 1000) + 3600,
+    });
+    if (!linked.seed.current) throw new Error('Missing fixture anchor');
+    linked.seed.current.sidebarParent = parent;
+    const authority = CloudAgentAuthoritySchema.parse(
+      scopeOf((await linked.workspace.issueMcpGrant(binding))?.token)
+    );
+    const verified = cancelableJsonResponse({ verified: true });
+    callWorkspaceUtsGrant.mockResolvedValueOnce(verified.response);
+
+    await expect(
+      linked.workspace.authorizeSidebar({
+        authority,
+        operation: { type: 'list' },
+        proof: 'fixture-sidebar-proof',
+      })
+    ).resolves.toEqual({ verified: true });
+    expect(verified.cancelled()).toBe(true);
+  });
+
+  it('cancels a status response when post-fetch authority revalidation denies', async () => {
+    const linked = fixture();
+    const parent = WorkspaceParentBindingSchema.parse({
+      ...binding,
+      authorizationId,
+      grantId: '00000000-0000-4000-8000-000000000002',
+      deadline: Math.floor(now.getTime() / 1000) + 3600,
+    });
+    if (!linked.seed.current) throw new Error('Missing fixture anchor');
+    linked.seed.current.sidebarParent = parent;
+    const authority = CloudAgentAuthoritySchema.parse(
+      scopeOf((await linked.workspace.issueMcpGrant(binding))?.token)
+    );
+    const status = cancelableJsonResponse({ allowed: true });
+    callWorkspaceUtsGrant.mockImplementationOnce(async () => {
+      vi.setSystemTime(now.getTime() + 24 * 3600_000 + 1_000);
+      return status.response;
+    });
+
+    await expect(linked.workspace.sidebarGrantStatus(authority)).rejects.toThrow(
+      'Cloud Agent parent authority denied'
+    );
+    expect(status.cancelled()).toBe(true);
+  });
+
+  it('cancels an authorize response when post-fetch authority revalidation denies', async () => {
+    const linked = fixture();
+    const parent = WorkspaceParentBindingSchema.parse({
+      ...binding,
+      authorizationId,
+      grantId: '00000000-0000-4000-8000-000000000003',
+      deadline: Math.floor(now.getTime() / 1000) + 3600,
+    });
+    if (!linked.seed.current) throw new Error('Missing fixture anchor');
+    linked.seed.current.sidebarParent = parent;
+    const authority = CloudAgentAuthoritySchema.parse(
+      scopeOf((await linked.workspace.issueMcpGrant(binding))?.token)
+    );
+    const derived = cancelableJsonResponse({ token: 'fixture-sidebar-proof' });
+    callWorkspaceUtsGrant.mockImplementationOnce(async () => {
+      vi.setSystemTime(now.getTime() + 24 * 3600_000 + 1_000);
+      return derived.response;
+    });
+
+    await expect(
+      linked.workspace.authorizeSidebar({ authority, operation: { type: 'list' } })
+    ).rejects.toThrow('Cloud Agent parent authority denied');
+    expect(derived.cancelled()).toBe(true);
   });
 
   it('answers the live grant status without minting a proof', async () => {

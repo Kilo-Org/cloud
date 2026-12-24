@@ -22,7 +22,7 @@ import {
   type TextStyle,
   View,
 } from 'react-native';
-import { useAppUnlocked } from '@/lib/app-unlock-status-context';
+import { useAppLockStatus } from '@/lib/app-unlock-status-context';
 import { useLiveFontScale } from '@/lib/font-scale/system-font-scale-context';
 import { textActionTargetClass, TOUCH_TARGET_DP } from '@/lib/a11y/tap-target';
 import { CornerDownLeft } from '@/components/ui/icons';
@@ -205,13 +205,14 @@ export function NewSessionPrompt({
   isCloneEntry = false,
   autoFocusOnMount = true,
 }: Readonly<NewSessionPromptComponentProps>) {
-  // The input never takes focus for a share payload, whatever the host decides:
-  // the payload prefills the composer, and raising the keyboard on arrival hides
-  // the attachment strip and Start. The veto stays here so a host that keeps the
-  // prop's default cannot lose it.
-  const appUnlocked = useAppUnlocked();
-  const takesFocusOnMount =
-    autoFocusOnMount && appUnlocked && (shareId === undefined || shareId === '');
+  const appLockStatus = useAppLockStatus();
+  const appUnlocked = appLockStatus === 'unlocked';
+  // Arrival focus is decided once the lock preference resolves: a host that
+  // declines it or a share prefill populates the composer and keeps the field
+  // idle, and unlocking later never raises the keyboard again. The decision
+  // stays latched so a lock transition cannot turn the arrival grant back on.
+  const arrivalFocusEligible = autoFocusOnMount && (shareId === undefined || shareId === '');
+  const arrivalFocusSettledRef = useRef(false);
   const colors = useThemeColors();
   const { t } = useTranslation();
   const accessoryId = useId();
@@ -229,10 +230,16 @@ export function NewSessionPrompt({
   const promptRef = useRef(initialPrompt ?? '');
   const promptInputRef = useRef<TextInput>(null);
   useEffect(() => {
+    if (appLockStatus !== 'preference-loading' && !arrivalFocusSettledRef.current) {
+      arrivalFocusSettledRef.current = true;
+      if (appUnlocked && arrivalFocusEligible) {
+        promptInputRef.current?.focus();
+      }
+    }
     if (!appUnlocked) {
       promptInputRef.current?.blur();
     }
-  }, [appUnlocked]);
+  }, [appLockStatus, appUnlocked, arrivalFocusEligible]);
   // Last caret the input reported. Paste inserts here so the button behaves
   // like the platform paste.
   const promptSelectionRef = useRef<ComposerSelection | null>(null);
@@ -655,12 +662,6 @@ export function NewSessionPrompt({
               // framework suggestion popup off — it crashes against rewritten
               // text (see REWRITTEN_INPUT_AUTO_CORRECT).
               autoCorrect={REWRITTEN_INPUT_AUTO_CORRECT}
-              // Focus on arrival only when the form has nothing left to configure
-              // (the host resolves this) and no share payload prefills it: the
-              // keyboard it raises would otherwise shrink the frame past the
-              // repository, Environment and Advanced sections the session still
-              // needs before it can start.
-              autoFocus={takesFocusOnMount}
               // Android's IME swaps the app for its full-screen extract editor in a
               // landscape window; IME_FLAG_NO_FULLSCREEN keeps the field in place.
               disableFullscreenUI

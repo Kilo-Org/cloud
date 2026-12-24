@@ -60,7 +60,7 @@ vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 let requestedPaste: Promise<void> = Promise.resolve();
 
 function Harness() {
-  const terminalRef = useRef<TerminalViewHandle | null>(state.terminal);
+  const terminalRef = useRef<TerminalViewHandle | null>(null);
   const paste = useTerminalPaste(terminalRef);
   return createElement(
     'Harness',
@@ -80,16 +80,18 @@ function Harness() {
 
 const mounted: { current?: ReactTestRenderer } = {};
 
+function harness(appLockStatus: AppLockStatus) {
+  return createElement(
+    AppUnlockStatusContext.Provider,
+    { value: appLockStatus },
+    createElement(Harness, null)
+  );
+}
+
 async function mount(appLockStatus: AppLockStatus = 'unlocked'): Promise<ReactTestRenderer> {
   const held: { current?: ReactTestRenderer } = {};
   await act(() => {
-    held.current = TestRenderer.create(
-      createElement(
-        AppUnlockStatusContext.Provider,
-        { value: appLockStatus },
-        createElement(Harness, null)
-      )
-    );
+    held.current = TestRenderer.create(harness(appLockStatus));
   });
   const renderer = held.current;
   if (renderer === undefined) {
@@ -97,6 +99,12 @@ async function mount(appLockStatus: AppLockStatus = 'unlocked'): Promise<ReactTe
   }
   mounted.current = renderer;
   return renderer;
+}
+
+function setLockStatus(renderer: ReactTestRenderer, appLockStatus: AppLockStatus) {
+  act(() => {
+    renderer.update(harness(appLockStatus));
+  });
 }
 
 function nativePasteRequest(renderer: ReactTestRenderer): () => void {
@@ -150,6 +158,32 @@ describe('terminal app lock focus', () => {
 
     const terminal = renderer.root.findByType('TerminalView');
     expect(terminal.props.autoFocus).toBe(true);
+    expect(state.blurShell).not.toHaveBeenCalled();
+  });
+
+  it('grants autofocus once the lock preference resolves unlocked', async () => {
+    const renderer = await mount('preference-loading');
+    expect(renderer.root.findByType('TerminalView').props.autoFocus).toBe(false);
+
+    setLockStatus(renderer, 'unlocked');
+
+    expect(renderer.root.findByType('TerminalView').props.autoFocus).toBe(true);
+  });
+
+  it('blurs the terminal when the app locks and does not grant autofocus again on unlock', async () => {
+    const renderer = await mount('unlocked');
+    expect(renderer.root.findByType('TerminalView').props.autoFocus).toBe(true);
+    state.blurShell.mockClear();
+
+    setLockStatus(renderer, 'locked');
+
+    expect(renderer.root.findByType('TerminalView').props.autoFocus).toBe(false);
+    expect(state.blurShell).toHaveBeenCalledWith(state.terminal);
+
+    state.blurShell.mockClear();
+    setLockStatus(renderer, 'unlocked');
+
+    expect(renderer.root.findByType('TerminalView').props.autoFocus).toBe(false);
     expect(state.blurShell).not.toHaveBeenCalled();
   });
 });

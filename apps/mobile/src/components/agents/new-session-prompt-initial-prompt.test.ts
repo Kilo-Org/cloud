@@ -15,7 +15,9 @@ import * as ReactI18next from 'react-i18next';
 
 const layoutDirection = vi.hoisted(() => ({ isRTL: false }));
 const keyboardMotion = vi.hoisted(() => ({ value: 0 }));
-const appUnlockedState = vi.hoisted(() => ({ value: true }));
+const appLockStatus = vi.hoisted(() => ({
+  value: 'unlocked' as 'preference-loading' | 'locked' | 'unlocked',
+}));
 vi.mock('@/components/keyboard-motion-provider', () => ({
   useKeyboardMotionProgress: () => keyboardMotion,
 }));
@@ -154,7 +156,7 @@ vi.mock('@/components/voice-input-control', () => ({
 
 // ── hooks ──────────────────────────────────────────────────────────
 vi.mock('@/lib/app-unlock-status-context', () => ({
-  useAppUnlocked: () => appUnlockedState.value,
+  useAppLockStatus: () => appLockStatus.value,
 }));
 
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
@@ -372,7 +374,7 @@ describe('NewSessionPrompt initialPrompt seed', () => {
       dismiss: vi.fn<() => void>(),
     };
     voiceInputAvailable.current = false;
-    appUnlockedState.value = true;
+    appLockStatus.value = 'unlocked';
     returnSendsMessage.current = false;
     layoutDirection.isRTL = false;
     dimensions.current = { fontScale: 1, height: 800, scale: 1, width: 400 };
@@ -490,43 +492,6 @@ describe('NewSessionPrompt initialPrompt seed', () => {
     expect(textInputProps).not.toBeNull();
     // eslint-disable-next-line typescript-eslint/no-non-null-assertion -- guarded by expect above
     expect(textInputProps!.defaultValue).toBeUndefined();
-  });
-
-  it('does not take focus on arrival while app lock is active', async () => {
-    appUnlockedState.value = false;
-    const { NewSessionPrompt } = await import('./new-session-prompt');
-
-    // eslint-disable-next-line new-cap -- plain function call, matching repo test convention
-    const element = NewSessionPrompt({
-      ...defaultProps(),
-      autoFocusOnMount: true,
-    }) as Node;
-
-    const textInputProps = findElementByType(element, 'TextInput');
-    expect(textInputProps).not.toBeNull();
-    // eslint-disable-next-line typescript-eslint/no-non-null-assertion -- guarded by expect above
-    expect(textInputProps!.autoFocus).toBe(false);
-  });
-
-  it.each([
-    ['an entry that must still pick a repository', false],
-    ['an entry that is already configured', true],
-  ])('takes focus on arrival for %s only when the host allows it', async (_case, allow) => {
-    const { NewSessionPrompt } = await import('./new-session-prompt');
-
-    // eslint-disable-next-line new-cap -- plain function call, matching repo test convention
-    const element = NewSessionPrompt({
-      ...defaultProps(),
-      autoFocusOnMount: allow,
-    }) as Node;
-
-    const textInputProps = findElementByType(element, 'TextInput');
-    expect(textInputProps).not.toBeNull();
-    // The keyboard the input raises on arrival is what shrinks the form frame,
-    // so this prop is the whole behaviour: false leaves the configuration on
-    // screen and the input focuses on a tap instead.
-    // eslint-disable-next-line typescript-eslint/no-non-null-assertion -- guarded by expect above
-    expect(textInputProps!.autoFocus).toBe(allow);
   });
 
   it('pastes clipboard text at the reported caret, not at the draft end', async () => {

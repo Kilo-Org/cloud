@@ -252,8 +252,9 @@ vi.mock('@/components/agents/attachment-paste-hint', () => ({
 const MockChatToolbar = () => null;
 vi.mock('@/components/agents/chat-toolbar', () => ({ ChatToolbar: MockChatToolbar }));
 
+const MockSlashCommandSuggestions = () => null;
 vi.mock('@/components/agents/slash-command-suggestions', () => ({
-  SlashCommandSuggestions: () => null,
+  SlashCommandSuggestions: MockSlashCommandSuggestions,
 }));
 
 const MockSuggestionCard = () => null;
@@ -715,6 +716,85 @@ describe('ChatComposer app lock focus', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it.each([
+    { label: 'locked', unlocked: false, focusCalls: 0 },
+    { label: 'unlocked', unlocked: true, focusCalls: 1 },
+  ])(
+    'applies a selected slash command with the $label focus gate',
+    async ({ unlocked, focusCalls }) => {
+      appUnlockedState.value = unlocked;
+      const command: SlashCommandInfo = { name: 'goal', description: 'Goal', hints: [] };
+      const props = makeProps({
+        activeSessionType: 'cloud-agent',
+        commands: [command],
+      });
+      const render = await mount(props);
+      const inputRefSlot = refSlots.slots[1];
+      if (inputRefSlot === undefined) {
+        throw new Error('TextInput ref slot was not mounted');
+      }
+      const focus = vi.fn();
+      const blur = vi.fn();
+      const setNativeProps = vi.fn();
+      inputRefSlot.current = { blur, focus, setNativeProps };
+
+      requireInputRowOnChangeText(render)('/g');
+      await settle();
+      const after = await rerender(props);
+      const suggestions = findNode(after, type => type === MockSlashCommandSuggestions);
+      if (suggestions === null) {
+        throw new Error('slash-command suggestions did not render');
+      }
+      (suggestions.props.onSelect as (command: SlashCommandInfo) => void)(command);
+
+      expect(setNativeProps).toHaveBeenCalledWith({
+        text: '/goal ',
+        selection: { start: 6, end: 6 },
+      });
+      expect(focus).toHaveBeenCalledTimes(focusCalls);
+    }
+  );
+
+  it('keeps a queued focus restore from firing after the app locks', async () => {
+    const render = await mount(makeProps({}));
+    const inputRefSlot = refSlots.slots[1];
+    if (inputRefSlot === undefined) {
+      throw new Error('TextInput ref slot was not mounted');
+    }
+    const focus = vi.fn();
+    const blur = vi.fn();
+    inputRefSlot.current = { blur, focus, setNativeProps: vi.fn() };
+    requireInputRowOnInputFocus(render)();
+
+    appStateListener.handler?.('background');
+    blur.mockClear();
+    focus.mockClear();
+
+    const restoreHandlers: (() => void)[] = [];
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+      handler: () => void
+    ) => {
+      restoreHandlers.push(handler);
+      return 0;
+    }) as unknown as typeof setTimeout);
+    try {
+      appStateListener.handler?.('active');
+    } finally {
+      setTimeoutSpy.mockRestore();
+    }
+    const fireRestore = restoreHandlers[0];
+    if (fireRestore === undefined) {
+      throw new Error('foreground restore timer was not scheduled');
+    }
+
+    appUnlockedState.value = false;
+    await rerender(makeProps({}));
+    expect(blur).toHaveBeenCalledTimes(1);
+
+    fireRestore();
+    expect(focus).not.toHaveBeenCalled();
   });
 });
 

@@ -11,6 +11,7 @@ import { SlidersHorizontal } from '@/components/ui/icons';
 import { PreferenceRow } from '@/components/ui/preference-row';
 import { RowGroup } from '@/components/ui/row-group';
 import { Text } from '@/components/ui/text';
+import { useSheetHost } from '@/components/ui/use-sheet-host';
 import { kiloMcpState, watchKiloMcp } from '@/lib/chat/kilo-mcp';
 import { chatFlagBehind } from '@/lib/chat/chat-flag';
 import { refreshChatTools, retryChatFlag, retryKiloMcp, setChatFlag } from '@/lib/chat/registry';
@@ -195,23 +196,11 @@ type McpSettingsSheetProps = {
 };
 
 export function McpSettingsSheet(props: Readonly<McpSettingsSheetProps>) {
-  const [dismissed, setDismissed] = useState(!props.visible);
-  useEffect(() => {
-    if (props.visible) {
-      setDismissed(false);
-    }
-  }, [props.visible]);
-  if (!props.visible && dismissed) {
+  const { mounted, onDismiss } = useSheetHost(props.visible);
+  if (!mounted) {
     return null;
   }
-  return (
-    <McpSettingsSheetBody
-      {...props}
-      onDismiss={() => {
-        setDismissed(true);
-      }}
-    />
-  );
+  return <McpSettingsSheetBody {...props} onDismiss={onDismiss} />;
 }
 
 function McpSettingsSheetBody({

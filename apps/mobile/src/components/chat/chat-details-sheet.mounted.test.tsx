@@ -8,6 +8,7 @@ import { SessionPageSheet } from '@/components/agents/session-page-sheet';
 import { i18n } from '@/i18n';
 import { type ChatRecord } from '@/lib/chat/store';
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
+import { isSheetTouchHeld, SHEET_TOUCH_SETTLE_MS } from '@/lib/sheet-touch-guard';
 import { act, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
 
 /**
@@ -218,40 +219,60 @@ describe('the thinking effort of the chat details', () => {
     expect(texts).not.toContain(i18n.t('agentChat.contextUsage.tokens'));
   });
 
-  it('mounts the sheet body only while open or dismissing, and unmounts on dismiss', async () => {
-    const element = (visible: boolean) =>
-      createElement(ChatDetailsSheet, {
-        visible,
-        onClose: () => undefined,
-        model: MODEL.id,
-        record: record('high'),
-        modelOptions: [MODEL],
-        backends: [],
-        mcp: NO_TOOLS,
+  it('keeps the sheet mounted through the settle window after dismiss, then unmounts', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const element = (visible: boolean) =>
+        createElement(ChatDetailsSheet, {
+          visible,
+          onClose: () => undefined,
+          model: MODEL.id,
+          record: record('high'),
+          modelOptions: [MODEL],
+          backends: [],
+          mcp: NO_TOOLS,
+        });
+      const sheetNodes = () => shown?.root.findAll(node => node.type === SessionPageSheet) ?? [];
+      const bottomSheet = () =>
+        shown?.root.findAll(node => (node.type as string) === 'BottomSheet')[0];
+      await act(async () => {
+        shown = TestRenderer.create(element(false));
+        await Promise.resolve();
       });
-    const sheetNodes = () => shown?.root.findAll(node => node.type === SessionPageSheet) ?? [];
-    await act(async () => {
-      shown = TestRenderer.create(element(false));
-      await Promise.resolve();
-    });
-    expect(sheetNodes()).toHaveLength(0);
+      expect(sheetNodes()).toHaveLength(0);
 
-    await act(async () => {
-      shown?.update(element(true));
-      await Promise.resolve();
-    });
-    expect(sheetNodes()).toHaveLength(1);
+      await act(async () => {
+        shown?.update(element(true));
+        await Promise.resolve();
+      });
+      expect(bottomSheet()).toBeDefined();
 
-    await act(async () => {
-      shown?.update(element(false));
-      await Promise.resolve();
-    });
-    expect(sheetNodes()).toHaveLength(1);
+      await act(async () => {
+        shown?.update(element(false));
+        await Promise.resolve();
+      });
+      expect(sheetNodes()).toHaveLength(1);
 
-    await act(async () => {
-      (sheetNodes()[0]?.props.onDismiss as (() => void) | undefined)?.();
-      await Promise.resolve();
-    });
-    expect(sheetNodes()).toHaveLength(0);
+      await act(async () => {
+        (bottomSheet()?.props.onDismiss as (() => void) | undefined)?.();
+        await Promise.resolve();
+      });
+      // The host keeps the Sheet mounted so its settle hold is not released early.
+      expect(sheetNodes()).toHaveLength(1);
+      expect(isSheetTouchHeld()).toBe(true);
+
+      await act(async () => {
+        vi.advanceTimersByTime(SHEET_TOUCH_SETTLE_MS + 1);
+        await Promise.resolve();
+      });
+      expect(sheetNodes()).toHaveLength(0);
+      expect(isSheetTouchHeld()).toBe(false);
+    } finally {
+      await act(() => {
+        shown?.unmount();
+      });
+      shown = undefined;
+      vi.useRealTimers();
+    }
   });
 });

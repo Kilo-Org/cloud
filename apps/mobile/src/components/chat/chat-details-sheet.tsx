@@ -1,5 +1,4 @@
 import { hitRatio } from '@kilocode/harness-sdk';
-import { useEffect, useState } from 'react';
 import { ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
@@ -16,6 +15,7 @@ import { Row, TokenRow } from '@/components/agents/session-detail-rows';
 import { SessionPageSheet } from '@/components/agents/session-page-sheet';
 import { SheetHeader } from '@/components/sheet-header';
 import { Text } from '@/components/ui/text';
+import { useSheetHost } from '@/components/ui/use-sheet-host';
 import { i18n } from '@/i18n';
 import { useTargetSupportsImages } from '@/lib/chat/backend-capabilities';
 import { type StoredChatBackend } from '@/lib/chat/backend-store';
@@ -91,23 +91,11 @@ function chatCostNote(cost: ChatCost, t: (key: string) => string): string | null
  * chat's own count rather than from a server's.
  */
 export function ChatDetailsSheet(props: Readonly<ChatDetailsSheetProps>) {
-  const [dismissed, setDismissed] = useState(!props.visible);
-  useEffect(() => {
-    if (props.visible) {
-      setDismissed(false);
-    }
-  }, [props.visible]);
-  if (!props.visible && dismissed) {
+  const { mounted, onDismiss } = useSheetHost(props.visible);
+  if (!mounted) {
     return null;
   }
-  return (
-    <ChatDetailsSheetBody
-      {...props}
-      onDismiss={() => {
-        setDismissed(true);
-      }}
-    />
-  );
+  return <ChatDetailsSheetBody {...props} onDismiss={onDismiss} />;
 }
 
 function ChatDetailsSheetBody({

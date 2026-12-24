@@ -1,5 +1,5 @@
 import { type StoredMessage } from '@kilocode/cloud-agent-sdk';
-import { useEffect, useMemo, useState } from 'react';
+import { type ReactNode, useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, View } from 'react-native';
 import { ActivityIndicator } from '@/components/ui/activity-indicator';
 import { useTranslation } from 'react-i18next';
@@ -15,6 +15,7 @@ import { Section } from '@/components/ui/section';
 import { Text } from '@/components/ui/text';
 import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { useConfirmDialog } from '@/components/ui/dialog';
+import { useSheetHost } from '@/components/ui/use-sheet-host';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { cn } from '@/lib/utils';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
@@ -26,7 +27,7 @@ import { type MessageDeliveryStatement } from './message-failure-state';
 import { MessageTextSelectSheet } from './message-text-select-sheet';
 import { Row, TokenRow } from './session-detail-rows';
 import { SessionPageSheet } from './session-page-sheet';
-import { useMessageReport } from './use-message-report';
+import { type MessageReport, useMessageReport } from './use-message-report';
 
 type MessageDetailsSheetProps = {
   visible: boolean;
@@ -48,22 +49,16 @@ type MessageDetailsSheetProps = {
 };
 
 export function MessageDetailsSheet(props: Readonly<MessageDetailsSheetProps>) {
-  const [dismissed, setDismissed] = useState(!props.visible);
-  useEffect(() => {
-    if (props.visible) {
-      setDismissed(false);
-    }
-  }, [props.visible]);
-  if (!props.visible && dismissed) {
+  // The report phase outlives the sheet body so closing and reopening the sheet
+  // keeps a completed report hidden and lets an in-flight attempt settle.
+  const { confirm, dialog } = useConfirmDialog();
+  const report = useMessageReport(props.message, confirm);
+  const { mounted, onDismiss } = useSheetHost(props.visible);
+  if (!mounted) {
     return null;
   }
   return (
-    <MessageDetailsSheetBody
-      {...props}
-      onDismiss={() => {
-        setDismissed(true);
-      }}
-    />
+    <MessageDetailsSheetBody {...props} onDismiss={onDismiss} report={report} dialog={dialog} />
   );
 }
 
@@ -80,12 +75,19 @@ function MessageDetailsSheetBody({
   cancelQueuedGuidance,
   onForkFromHere,
   onDismiss,
-}: Readonly<MessageDetailsSheetProps & { onDismiss: () => void }>) {
+  report,
+  dialog,
+}: Readonly<
+  MessageDetailsSheetProps & {
+    onDismiss: () => void;
+    report: MessageReport;
+    dialog: ReactNode;
+  }
+>) {
   const insets = useSafeAreaInsets();
   const colors = useThemeColors();
   const { t } = useTranslation();
-  const { confirm, dialog } = useConfirmDialog();
-  const { showReport, handleReport } = useMessageReport(message, confirm);
+  const { showReport, handleReport } = report;
   const [selectVisible, setSelectVisible] = useState(false);
   // The session hides the sheet without unmounting it, so a reopen must start
   // from Details rather than the Select text view left open last time.

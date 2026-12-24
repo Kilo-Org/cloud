@@ -196,13 +196,13 @@ export async function handleSystemOneRequest(request: NextRequest) {
   if (caller.kind === 'rejected') return withGatewayOAuthChallenge(request, caller.response);
   const { user, organizationId } = caller;
 
-  const bodyRead = await readRequestJson(request, MAX_INFERENCE_REQUEST_BYTES);
-  if (!bodyRead.ok) {
-    return bodyRead.reason === 'too_large'
+  const requestBodyRead = await readRequestJson(request, MAX_INFERENCE_REQUEST_BYTES);
+  if (!requestBodyRead.ok) {
+    return requestBodyRead.reason === 'too_large'
       ? requestTooLargeResponse()
       : errorResponse('Invalid JSON body', 'invalid_request', 400);
   }
-  const body = bodyRead.value;
+  const body = requestBodyRead.value;
   // As on chat, refused instead of silently stripped by the schema.
   if (isRecord(body) && body.providerOptions !== undefined) {
     return providerOptionsNotSupportedResponse();

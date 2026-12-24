@@ -53,6 +53,9 @@ const TRAILING_CLOSERS = new Map([
 const NESTED_PATH_QUERY_PARAM = 'callbackpath';
 const MAX_NESTED_PATH_DEPTH = 4;
 const MAX_EMBEDDED_URL_DEPTH = 6;
+const EMAIL_ADDRESS_PATTERN =
+  /[a-z0-9_%+-]+(?:\.[a-z0-9_%+-]+)*(?:@|%40)[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+/gi;
+const REDACTED_EMAIL = '[redacted-email]';
 
 function isRecord(value: unknown): value is Properties {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -632,8 +635,12 @@ function sanitizeEmbeddedUrls(value: string, from = 0, depth = 0): string {
   return cursor < value.length ? `${result}${value.slice(cursor)}` : result;
 }
 
+function redactEmailAddresses(value: string): string {
+  return value.replace(EMAIL_ADDRESS_PATTERN, REDACTED_EMAIL);
+}
+
 function sanitizeTextString(value: string): string {
-  return sanitizeEmbeddedUrls(sanitizeAnalyticsText(value));
+  return sanitizeEmbeddedUrls(sanitizeAnalyticsText(redactEmailAddresses(value)));
 }
 
 function sanitizeTextValue(value: unknown): unknown {

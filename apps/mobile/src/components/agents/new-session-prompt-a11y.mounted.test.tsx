@@ -267,6 +267,23 @@ describe('NewSessionPrompt accessible name', () => {
     renderer.unmount();
   });
 
+  it('focuses once when the host grant arrives after the lock preference resolves', async () => {
+    const renderer = await mountPrompt({ autoFocusOnMount: false }, 'unlocked');
+    expect(promptInput.focus).not.toHaveBeenCalled();
+
+    await rerenderPrompt(renderer, { autoFocusOnMount: true }, 'unlocked');
+    expect(promptInput.focus).toHaveBeenCalledTimes(1);
+    promptInput.blur.mockClear();
+
+    await rerenderPrompt(renderer, { autoFocusOnMount: true }, 'locked');
+    expect(promptInput.blur).toHaveBeenCalledTimes(1);
+
+    await rerenderPrompt(renderer, { autoFocusOnMount: true }, 'unlocked');
+    expect(promptInput.focus).toHaveBeenCalledTimes(1);
+
+    renderer.unmount();
+  });
+
   it('blurs the prompt field when the app locks and does not refocus on unlock', async () => {
     const renderer = await mountPrompt({ autoFocusOnMount: true }, 'unlocked');
     expect(promptInput.focus).toHaveBeenCalledTimes(1);

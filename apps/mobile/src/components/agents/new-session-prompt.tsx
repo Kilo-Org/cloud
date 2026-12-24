@@ -207,11 +207,14 @@ export function NewSessionPrompt({
 }: Readonly<NewSessionPromptComponentProps>) {
   const appLockStatus = useAppLockStatus();
   const appUnlocked = appLockStatus === 'unlocked';
-  // Arrival focus is decided once the lock preference resolves: a host that
-  // declines it or a share prefill populates the composer and keeps the field
-  // idle, and unlocking later never raises the keyboard again. The decision
-  // stays latched so a lock transition cannot turn the arrival grant back on.
-  const arrivalFocusEligible = autoFocusOnMount && (shareId === undefined || shareId === '');
+  // Arrival focus is decided once the lock preference resolves: a share prefill
+  // populates the composer and keeps the field idle, and unlocking later never
+  // raises the keyboard again. The decision stays latched so a lock transition
+  // cannot turn the arrival grant back on. The host's grant is not latched
+  // while it is still false: it depends on data that may load after the lock
+  // preference resolves, and the field may still take focus once when the host
+  // allows it.
+  const shareFocusVetoed = shareId !== undefined && shareId !== '';
   const arrivalFocusSettledRef = useRef(false);
   const colors = useThemeColors();
   const { t } = useTranslation();
@@ -230,16 +233,21 @@ export function NewSessionPrompt({
   const promptRef = useRef(initialPrompt ?? '');
   const promptInputRef = useRef<TextInput>(null);
   useEffect(() => {
-    if (appLockStatus !== 'preference-loading' && !arrivalFocusSettledRef.current) {
-      arrivalFocusSettledRef.current = true;
-      if (appUnlocked && arrivalFocusEligible) {
-        promptInputRef.current?.focus();
-      }
-    }
     if (!appUnlocked) {
       promptInputRef.current?.blur();
     }
-  }, [appLockStatus, appUnlocked, arrivalFocusEligible]);
+    if (appLockStatus === 'preference-loading' || arrivalFocusSettledRef.current) {
+      return;
+    }
+    if (appLockStatus === 'locked' || shareFocusVetoed) {
+      arrivalFocusSettledRef.current = true;
+      return;
+    }
+    if (autoFocusOnMount) {
+      arrivalFocusSettledRef.current = true;
+      promptInputRef.current?.focus();
+    }
+  }, [appLockStatus, appUnlocked, autoFocusOnMount, shareFocusVetoed]);
   // Last caret the input reported. Paste inserts here so the button behaves
   // like the platform paste.
   const promptSelectionRef = useRef<ComposerSelection | null>(null);

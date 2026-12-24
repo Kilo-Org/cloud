@@ -125,6 +125,77 @@ describe('organization SSO policy', () => {
     }
   });
 
+  test('fails closed for a legacy Kilo API human bearer on an SSO-required organization', async () => {
+    const organization = await createOrganization({ name: 'Legacy Bearer SSO Organization' }, [
+      'legacy-bearer.example',
+    ]);
+    await expect(
+      assertOrganizationSso(
+        { credential: 'human_bearer', tokenSource: null, user: { is_bot: false } },
+        organization.id
+      )
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  test('admits a legacy Kilo API human bearer on an organization without an SSO policy', async () => {
+    const organization = await createOrganization({ name: 'Legacy Bearer Open Organization' });
+    await expect(
+      assertOrganizationSso(
+        { credential: 'human_bearer', tokenSource: null, user: { is_bot: false } },
+        organization.id
+      )
+    ).resolves.toBeUndefined();
+  });
+
+  test('refuses with SERVICE_UNAVAILABLE when the policy read fails for a legacy bearer', async () => {
+    const failingClient = {
+      select: () => {
+        throw new Error('database unavailable');
+      },
+    } as unknown as typeof db;
+    await expect(
+      assertOrganizationSso({ credential: 'human_bearer' }, crypto.randomUUID(), failingClient)
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+  });
+
+  test('fails closed for an unwrapped personal non-interactive UTS bearer on an SSO-required organization', async () => {
+    const organization = await createOrganization(
+      { name: 'Personal UTS Bearer SSO Organization' },
+      ['personal-uts-bearer.example']
+    );
+    await expect(
+      assertOrganizationSso({ userBearerFamily: 'uts' }, organization.id)
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  test('keeps grant-based admission for an organization-bound non-interactive UTS bearer', async () => {
+    const organization = await createOrganization({ name: 'Bound UTS Bearer SSO Organization' }, [
+      'bound-uts-bearer.example',
+    ]);
+    await expect(
+      assertOrganizationSso(
+        { userBearerFamily: 'uts', signedOrganizationId: organization.id },
+        organization.id
+      )
+    ).resolves.toBeUndefined();
+  });
+
+  test('keeps grant-based admission for bot, delegated workload, and internal service credentials', async () => {
+    const organization = await createOrganization({ name: 'Grant Credential SSO Organization' }, [
+      'grant-credential.example',
+    ]);
+    const credentials = [
+      { user: { is_bot: true } },
+      { botId: 'org-bot' },
+      { credential: 'delegated_workload' as const },
+      { credential: 'service_assertion' as const },
+      { tokenSource: 'cloud-agent' },
+    ];
+    for (const ctx of credentials) {
+      await expect(assertOrganizationSso(ctx, organization.id)).resolves.toBeUndefined();
+    }
+  });
+
   test("reads the claiming organization's WorkOS binding", async () => {
     const organization = await createOrganization(
       { name: 'Bound SSO Organization', external_org_id: 'org_sso_policy_fixture' },

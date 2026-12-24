@@ -2514,6 +2514,56 @@ describe('organization credential binding', () => {
     ).resolves.toBeUndefined();
   });
 
+  test('refuses a legacy Kilo API human bearer on an SSO-required organization in a batch', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+
+    await expect(
+      ensureOrganizationsAccess(
+        { ...utsCtx(user), userBearerFamily: undefined, credential: 'human_bearer' },
+        [organization.id]
+      )
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  test('refuses an unwrapped personal non-interactive UTS bearer on an SSO-required organization in a batch', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+
+    await expect(ensureOrganizationsAccess(utsCtx(user), [organization.id])).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+  });
+
+  test('admits legacy, personal UTS, org-bound UTS, and grant credentials on a non-SSO batch', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+
+    for (const ctx of [
+      { ...utsCtx(user), userBearerFamily: undefined, credential: 'human_bearer' as const },
+      utsCtx(user),
+      utsCtx(user, { signedOrganizationId: organization.id }),
+      { ...utsCtx(user), userBearerFamily: undefined, credential: 'delegated_workload' as const },
+      { ...utsCtx(user), userBearerFamily: undefined, credential: 'service_assertion' as const },
+    ]) {
+      await expect(ensureOrganizationsAccess(ctx, [organization.id])).resolves.toBeUndefined();
+    }
+  });
+
+  test('keeps grant-based admission for an org-bound non-interactive UTS bearer on an SSO batch', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+
+    await expect(
+      ensureOrganizationsAccess(utsCtx(user, { signedOrganizationId: organization.id }), [
+        organization.id,
+      ])
+    ).resolves.toBeUndefined();
+  });
+
   test('the support-aware resolver binds the signed organization before the staff branch', async () => {
     const admin = await insertTestUser({ is_admin: true });
     const signed = await ownedOrganization(admin.id);

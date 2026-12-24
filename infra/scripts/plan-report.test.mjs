@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   mkdirSync,
   mkdtempSync,
@@ -280,6 +281,34 @@ test('update plan prints changed attribute names only', () => {
       /^counts: import=0 create=0 update=1 delete=0 replace=0 forget=0 move=0$/m
     );
     assert.match(result.stdout, /^cloudflare_r2_bucket\.main: update \[name, settings\]$/m);
+    assert.equal(result.stdout.includes('untouched'), false);
+    assert.equal(result.stdout.includes(CANARY), false);
+  } finally {
+    cleanup(fixture);
+  }
+});
+
+test('hash-attributes replaces changed attribute names with a sorted-name hash', () => {
+  const fixture = setup({
+    planObject: plan([
+      resourceChange('cloudflare_r2_bucket.main', ['update'], {
+        before: { beta: CANARY, alpha: CANARY, untouched: CANARY },
+        after: { beta: `${CANARY}_new`, alpha: `${CANARY}_new`, untouched: CANARY },
+      }),
+    ]),
+    env: { FAKE_PLAN_EXIT: '2' },
+  });
+  const expected = createHash('sha256').update('alpha\nbeta').digest('hex').slice(0, 16);
+  try {
+    const result = run(fixture, ['plan', '--root', fixture.root, '--hash-attributes']);
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stdout, /^state: drift$/m);
+    assert.match(
+      result.stdout,
+      new RegExp(`^cloudflare_r2_bucket\\.main: update \\[attributes=${expected}\\]$`, 'm')
+    );
+    assert.equal(result.stdout.includes('alpha'), false);
+    assert.equal(result.stdout.includes('beta'), false);
     assert.equal(result.stdout.includes('untouched'), false);
     assert.equal(result.stdout.includes(CANARY), false);
   } finally {

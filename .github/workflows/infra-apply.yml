@@ -48,7 +48,17 @@ jobs:
     permissions:
       contents: read
       id-token: write
+    outputs:
+      attempt: ${{ steps.meta.outputs.attempt }}
     steps:
+      - name: Record run attempt
+        id: meta
+        env:
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          printf 'attempt=%s\n' "$RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
       - name: Checkout code
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
         env:
@@ -118,11 +128,11 @@ jobs:
                 printf 'root: %s\nstate: unchecked\nstage: auth\nerror: missing_vercel_token\n' "$root" > "$report"
                 code=1
               else
-                VERCEL_API_TOKEN="$vercel_token" node infra/scripts/plan-report.mjs plan --root "$root" --plan-dir "$plan_dir" > "$report"
+                VERCEL_API_TOKEN="$vercel_token" node infra/scripts/plan-report.mjs plan --root "$root" --plan-dir "$plan_dir" --hash-attributes > "$report"
                 code=$?
               fi
             else
-              node infra/scripts/plan-report.mjs plan --root "$root" --plan-dir "$plan_dir" > "$report"
+              node infra/scripts/plan-report.mjs plan --root "$root" --plan-dir "$plan_dir" --hash-attributes > "$report"
               code=$?
             fi
             set -e
@@ -138,7 +148,7 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: infra-drift-reports
+          name: infra-drift-reports-${{ github.run_attempt }}
           path: ${{ runner.temp }}/infra-drift-reports/plan-report-*.txt
           if-no-files-found: ignore
           overwrite: true
@@ -173,10 +183,11 @@ jobs:
           node-version-file: '.nvmrc'
 
       - name: Download drift reports
+        if: needs.drift.outputs.attempt != ''
         continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: infra-drift-reports
+          name: infra-drift-reports-${{ needs.drift.outputs.attempt }}
           path: ${{ runner.temp }}/infra-drift-reports
 
       - name: Notify Slack on drift

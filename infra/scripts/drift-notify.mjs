@@ -121,12 +121,15 @@ function testMode() {
 
 const isObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
+const VERCEL_FAILURE_ADDRESS =
+  /^vercel_[a-z][a-z0-9_]* \((?:(?:prj|store)_[A-Za-z0-9_]+|[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+)\)$/;
+
 function validAddress(address) {
   return (
     typeof address === 'string' &&
     address.length > 0 &&
     address.length <= 512 &&
-    /^[A-Za-z0-9_.\-[\]"<>: /\\]+$/.test(address)
+    (/^[A-Za-z0-9_.\-[\]"<>: /\\]+$/.test(address) || VERCEL_FAILURE_ADDRESS.test(address))
   );
 }
 
@@ -145,13 +148,34 @@ function validError(value) {
   );
 }
 
+const ATTRIBUTE_HASH_LENGTH = 16;
+
+function attributeNamesHash(names) {
+  return createHash('sha256')
+    .update([...names].sort().join('\n'))
+    .digest('hex')
+    .slice(0, ATTRIBUTE_HASH_LENGTH);
+}
+
 function parseAddressLine(line) {
-  const match = /^(.+): ([a-z]+(?:,[a-z]+)*)(?: \[[A-Za-z0-9_, -]+\])?$/.exec(line);
+  const match =
+    /^(.+): ([a-z]+(?:,[a-z]+)*)(?: \[([A-Za-z0-9_, -]+)\]| \[attributes=([0-9a-f]{16})\])?$/.exec(
+      line
+    );
   if (!match) return null;
   const address = match[1];
   const actions = match[2].split(',');
   if (!validAddress(address) || !validActions(actions)) return null;
-  return { address, actions };
+  const attributes =
+    match[3] !== undefined
+      ? attributeNamesHash(
+          match[3]
+            .split(',')
+            .map(name => name.trim())
+            .filter(Boolean)
+        )
+      : (match[4] ?? null);
+  return { address, actions, attributes };
 }
 
 function malformedReport(root) {
@@ -253,7 +277,9 @@ function parseUncheckedReport(root, lines) {
 function sortedChanges(report) {
   return [...report.changes].sort(
     (a, b) =>
-      a.address.localeCompare(b.address) || a.actions.join(',').localeCompare(b.actions.join(','))
+      a.address.localeCompare(b.address) ||
+      a.actions.join(',').localeCompare(b.actions.join(',')) ||
+      (a.attributes ?? '').localeCompare(b.attributes ?? '')
   );
 }
 
@@ -262,17 +288,34 @@ function sortedReports(reports) {
 }
 
 function normalizedReport(report) {
-  const changes =
-    report.state === 'unchecked'
-      ? [...new Set(report.failures.map(failure => failure.address).filter(Boolean))]
-          .sort()
-          .map(address => ({ address, actions: [] }))
-      : sortedChanges(report).map(change => ({ address: change.address, actions: change.actions }));
+  if (report.state === 'unchecked') {
+    const seen = new Map();
+    for (const failure of report.failures) {
+      const entry = { address: failure.address ?? null, error: failure.error };
+      seen.set(`${entry.address ?? ''}\u0000${entry.error}`, entry);
+    }
+    const failures = [...seen.values()].sort(
+      (a, b) => (a.address ?? '').localeCompare(b.address ?? '') || a.error.localeCompare(b.error)
+    );
+    return {
+      root: report.root,
+      state: report.state,
+      stage: report.stage,
+      changes: [],
+      failures,
+    };
+  }
+  const changes = sortedChanges(report).map(change => ({
+    address: change.address,
+    actions: change.actions,
+    attributes: change.attributes ?? null,
+  }));
   return {
     root: report.root,
     state: report.state,
     stage: report.stage,
     changes,
+    failures: [],
   };
 }
 

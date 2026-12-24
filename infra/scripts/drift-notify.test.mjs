@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,6 +10,7 @@ import test from 'node:test';
 import { readLimitedBody } from './drift-notify.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./drift-notify.mjs', import.meta.url));
+const PLAN_REPORT = fileURLToPath(new URL('./plan-report.mjs', import.meta.url));
 const WORKFLOW = fileURLToPath(new URL('../../.github/workflows/infra-apply.yml', import.meta.url));
 const PLAN_WORKFLOW = fileURLToPath(
   new URL('../../.github/workflows/infra-plan.yml', import.meta.url)
@@ -20,8 +21,58 @@ const ROOT = 'infra/gcp';
 const OTHER_ROOT = 'infra/vercel';
 const CLEAN_REPORT = cleanReport();
 
-function reportFingerprint({ root = ROOT, state, stage = null, changes = [] }) {
-  return { root, state, stage, changes };
+function attributeNamesHash(names) {
+  return createHash('sha256')
+    .update([...names].sort().join('\n'))
+    .digest('hex')
+    .slice(0, 16);
+}
+
+function reportFingerprint({ root = ROOT, state, stage = null, changes = [], failures = [] }) {
+  if (state === 'unchecked') {
+    const seen = new Map();
+    for (const failure of failures) {
+      const entry = { address: failure.address ?? null, error: failure.error };
+      seen.set(`${entry.address ?? ''}\u0000${entry.error}`, entry);
+    }
+    return {
+      root,
+      state,
+      stage,
+      changes: [],
+      failures: [...seen.values()].sort(
+        (a, b) => (a.address ?? '').localeCompare(b.address ?? '') || a.error.localeCompare(b.error)
+      ),
+    };
+  }
+  return {
+    root,
+    state,
+    stage,
+    changes: [...changes]
+      .sort(
+        (a, b) =>
+          a.address.localeCompare(b.address) ||
+          a.actions.join(',').localeCompare(b.actions.join(',')) ||
+          (a.attributes ?? '').localeCompare(b.attributes ?? '')
+      )
+      .map(change => ({
+        address: change.address,
+        actions: change.actions,
+        attributes:
+          change.attributes !== undefined
+            ? change.attributes
+            : change.attrs !== undefined && change.attrs !== ''
+              ? attributeNamesHash(
+                  String(change.attrs)
+                    .split(',')
+                    .map(name => name.trim())
+                    .filter(Boolean)
+                )
+              : null,
+      })),
+    failures: [],
+  };
 }
 
 function reportFingerprints(reports) {
@@ -35,24 +86,11 @@ function cleanFingerprint(root = ROOT) {
 }
 
 function driftFingerprint(changes, root = ROOT) {
-  const sorted = [...changes].sort(
-    (a, b) =>
-      a.address.localeCompare(b.address) || a.actions.join(',').localeCompare(b.actions.join(','))
-  );
-  return reportFingerprints([
-    reportFingerprint({
-      root,
-      state: 'drift',
-      changes: sorted.map(change => ({ address: change.address, actions: change.actions })),
-    }),
-  ]);
+  return reportFingerprints([reportFingerprint({ root, state: 'drift', changes })]);
 }
 
 function uncheckedFingerprint({ root = ROOT, stage = 'plan', failures }) {
-  const changes = [...new Set(failures.map(failure => failure.address).filter(Boolean))]
-    .sort()
-    .map(address => ({ address, actions: [] }));
-  return reportFingerprints([reportFingerprint({ root, state: 'unchecked', stage, changes })]);
+  return reportFingerprints([reportFingerprint({ root, state: 'unchecked', stage, failures })]);
 }
 
 function cleanReport(root = ROOT) {
@@ -62,7 +100,12 @@ function cleanReport(root = ROOT) {
 function driftReport(changes, root = ROOT) {
   const counts = 'counts: import=0 create=0 update=0 delete=0 replace=0 forget=0 move=0';
   const lines = changes.map(change => {
-    const attrs = change.attrs ? ` [${change.attrs}]` : '';
+    const attrs =
+      change.attributes !== undefined
+        ? ` [attributes=${change.attributes}]`
+        : change.attrs
+          ? ` [${change.attrs}]`
+          : '';
     return `${change.address}: ${change.actions.join(',')}${attrs}`;
   });
   return `root: ${root}\nstate: drift\n${counts}\n${lines.join('\n')}\n`;
@@ -780,7 +823,12 @@ test('missing plan output posts unchecked missing_report', async () => {
         assert.match(text, /stage: report/);
         assert.match(text, /error: missing_report/);
         const expected = reportFingerprints([
-          reportFingerprint({ root: ROOT, state: 'unchecked', stage: 'report', changes: [] }),
+          reportFingerprint({
+            root: ROOT,
+            state: 'unchecked',
+            stage: 'report',
+            failures: [{ address: null, error: 'missing_report' }],
+          }),
         ]);
         assert.equal(result.output, `post=true\nfingerprint=${expected}\n`);
       }
@@ -1007,6 +1055,399 @@ test('Slack message lists at most 20 addresses, then a count', async () => {
   }
 });
 
+function realPlanReportOutput() {
+  const base = mkdtempSync(join(tmpdir(), 'drift-plan-report-'));
+  const root = join(base, 'infra', 'vercel');
+  const bin = join(base, 'bin');
+  const runnerTemp = join(base, 'runner');
+  mkdirSync(root, { recursive: true });
+  mkdirSync(bin, { recursive: true });
+  mkdirSync(runnerTemp, { recursive: true });
+  writeFileSync(
+    join(root, 'main.tf'),
+    `provider "vercel" {}
+resource "vercel_project" "app" {}
+resource "vercel_project_domain" "all" {}
+locals {
+  id     = "prj_declared"
+  domain = "docs.example.test"
+}
+`
+  );
+  const tofu = join(bin, 'tofu');
+  writeFileSync(
+    tofu,
+    `#!/usr/bin/env bash
+set -u
+case "\${1:-}" in
+  init) exit 0 ;;
+  plan)
+    cat >&2 <<'EOF'
+Error: Error reading project
+
+Could not get project team_${CANARY} prj_declared, unexpected error: unable to get project:
+forbidden - Not authorized ${CANARY}
+
+Error: Error reading project domain configuration
+
+Could not get DNS configuration for domain docs.example.test and project prj_declared, unexpected
+error: unable to get domain config: forbidden - Not authorized ${CANARY}
+EOF
+    exit 1
+    ;;
+  *) exit 97 ;;
+esac
+`,
+    { mode: 0o755 }
+  );
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, RUNNER_TEMP: runnerTemp };
+  for (const name of Object.keys(env)) if (name.startsWith('TF_LOG')) delete env[name];
+  const result = spawnSync(
+    process.execPath,
+    [PLAN_REPORT, 'plan', '--root', 'infra/vercel', '--plan-dir', join(base, 'plan')],
+    { cwd: base, encoding: 'utf8', env }
+  );
+  assert.equal(result.status, 1, result.stderr);
+  return {
+    output: result.stdout,
+    cleanup: () => rmSync(base, { recursive: true, force: true }),
+  };
+}
+
+test('feeds real plan-report Vercel failure addresses into the notifier', async () => {
+  const report = realPlanReportOutput();
+  const fixture = makeFixture(report.output);
+  const expected = uncheckedFingerprint({
+    root: OTHER_ROOT,
+    stage: 'plan',
+    failures: [
+      { address: 'vercel_project (prj_declared)', error: 'http_403' },
+      { address: 'vercel_project_domain (docs.example.test)', error: 'http_403' },
+    ],
+  });
+  try {
+    await withServer(
+      {
+        runs: [scheduleRun(100)],
+        artifacts: { 100: [artifact(`infra-drift-reported-${cleanFingerprint(OTHER_ROOT)}`)] },
+      },
+      async ({ base, state }) => {
+        const result = await runNotify({
+          base,
+          fixture,
+          args: [
+            '--label',
+            LABEL,
+            '--webhook-env',
+            'DEPLOY_NOTIFY_SLACK_WEBHOOK_CI_URL',
+            '--root',
+            OTHER_ROOT,
+            '--report',
+            fixture.report,
+            '--marker',
+            fixture.marker,
+          ],
+        });
+        assert.equal(result.code, 0, result.stderr);
+        assert.equal(state.slackPosts.length, 1);
+        const text = state.slackPosts[0].text;
+        assert.match(text, /state=unchecked/);
+        assert.match(text, /stage: plan/);
+        assert.match(text, /root: infra\/vercel/);
+        assert.match(text, /vercel_project \(prj_declared\): http_403/);
+        assert.match(text, /vercel_project_domain \(docs\.example\.test\): http_403/);
+        assert.equal(text.includes('malformed_report'), false);
+        assert.equal(text.includes(CANARY), false);
+        assert.equal(result.output, `post=true\nfingerprint=${expected}\n`);
+      }
+    );
+  } finally {
+    fixture.cleanup();
+    report.cleanup();
+  }
+});
+
+function realPlanReportDriftedOutput() {
+  const base = mkdtempSync(join(tmpdir(), 'drift-plan-report-'));
+  const root = join(base, 'infra', 'gcp');
+  const bin = join(base, 'bin');
+  const runnerTemp = join(base, 'runner');
+  mkdirSync(root, { recursive: true });
+  mkdirSync(bin, { recursive: true });
+  mkdirSync(runnerTemp, { recursive: true });
+  writeFileSync(join(root, 'main.tf'), 'resource "terraform_data" "main" {}\n');
+  const planJson = join(base, 'plan.json');
+  writeFileSync(
+    planJson,
+    JSON.stringify({
+      format_version: '1.2',
+      terraform_version: '1.9.1',
+      planned_values: { root_module: {} },
+      resource_changes: [
+        {
+          address: 'terraform_data.main',
+          mode: 'managed',
+          type: 'terraform_data',
+          name: 'main',
+          change: {
+            actions: ['update'],
+            before: { beta: 'old', alpha: 'old' },
+            after: { beta: 'new', alpha: 'new' },
+            after_unknown: {},
+            before_sensitive: false,
+            after_sensitive: false,
+          },
+        },
+      ],
+      errored: false,
+      complete: true,
+    })
+  );
+  const tofu = join(bin, 'tofu');
+  writeFileSync(
+    tofu,
+    `#!/usr/bin/env bash
+set -u
+case "\${1:-}" in
+  init) exit 0 ;;
+  plan)
+    out=""
+    for arg in "$@"; do
+      case "$arg" in -out=*) out="\${arg#-out=}" ;; esac
+    done
+    cp "$FAKE_PLAN_JSON" "$out"
+    exit 2
+    ;;
+  show) cat "$FAKE_PLAN_JSON" ;;
+  *) exit 97 ;;
+esac
+`,
+    { mode: 0o755 }
+  );
+  const env = {
+    ...process.env,
+    PATH: `${bin}:${process.env.PATH}`,
+    RUNNER_TEMP: runnerTemp,
+    FAKE_PLAN_JSON: planJson,
+  };
+  for (const name of Object.keys(env)) if (name.startsWith('TF_LOG')) delete env[name];
+  const result = spawnSync(
+    process.execPath,
+    [
+      PLAN_REPORT,
+      'plan',
+      '--root',
+      'infra/gcp',
+      '--plan-dir',
+      join(base, 'plan'),
+      '--hash-attributes',
+    ],
+    { cwd: base, encoding: 'utf8', env }
+  );
+  assert.equal(result.status, 2, result.stderr);
+  return {
+    output: result.stdout,
+    hash: attributeNamesHash(['alpha', 'beta']),
+    cleanup: () => rmSync(base, { recursive: true, force: true }),
+  };
+}
+
+test('real plan-report hashed attributes enter the fingerprint and never Slack', async () => {
+  const report = realPlanReportDriftedOutput();
+  assert.match(
+    report.output,
+    new RegExp(`^terraform_data\\.main: update \\[attributes=${report.hash}\\]$`, 'm')
+  );
+  assert.equal(report.output.includes('alpha'), false);
+  assert.equal(report.output.includes('beta'), false);
+  const fixture = makeFixture(report.output);
+  const expected = driftFingerprint([
+    { address: 'terraform_data.main', actions: ['update'], attributes: report.hash },
+  ]);
+  try {
+    await withServer(
+      {
+        runs: [scheduleRun(100)],
+        artifacts: { 100: [artifact(`infra-drift-reported-${cleanFingerprint()}`)] },
+      },
+      async ({ base, state }) => {
+        const result = await runNotify({ base, fixture });
+        assert.equal(result.code, 0, result.stderr);
+        assert.equal(state.slackPosts.length, 1);
+        const text = state.slackPosts[0].text;
+        assert.match(text, /terraform_data\.main: update/);
+        assert.equal(text.includes('attributes='), false);
+        assert.equal(text.includes(report.hash), false);
+        assert.equal(text.includes('alpha'), false);
+        assert.equal(text.includes('beta'), false);
+        assert.equal(result.output, `post=true\nfingerprint=${expected}\n`);
+      }
+    );
+  } finally {
+    fixture.cleanup();
+    report.cleanup();
+  }
+});
+
+test('attribute list and attribute hash reports share one fingerprint', async () => {
+  const hash = attributeNamesHash(['alpha', 'beta']);
+  const hashedFixture = makeFixture(
+    driftReport([{ address: 'terraform_data.main', actions: ['update'], attributes: hash }])
+  );
+  const listedFixture = makeFixture(
+    driftReport([{ address: 'terraform_data.main', actions: ['update'], attrs: 'beta, alpha' }])
+  );
+  const expected = driftFingerprint([
+    { address: 'terraform_data.main', actions: ['update'], attributes: hash },
+  ]);
+  try {
+    await withServer(
+      {
+        runs: [scheduleRun(100)],
+        artifacts: { 100: [artifact(`infra-drift-reported-${cleanFingerprint()}`)] },
+      },
+      async ({ base, state }) => {
+        const first = await runNotify({ base, fixture: hashedFixture });
+        assert.equal(first.code, 0, first.stderr);
+        assert.equal(first.output, `post=true\nfingerprint=${expected}\n`);
+        assert.equal(state.slackPosts.length, 1);
+        const text = state.slackPosts[0].text;
+        assert.equal(text.includes('attributes='), false);
+        assert.equal(text.includes(hash), false);
+      }
+    );
+    await withServer(
+      {
+        runs: [scheduleRun(100)],
+        artifacts: { 100: [artifact(`infra-drift-reported-${expected}`)] },
+      },
+      async ({ base, state }) => {
+        const second = await runNotify({ base, fixture: listedFixture });
+        assert.equal(second.code, 0, second.stderr);
+        assert.equal(second.output, 'post=false\n');
+        assert.equal(state.slackPosts.length, 0);
+      }
+    );
+  } finally {
+    hashedFixture.cleanup();
+    listedFixture.cleanup();
+  }
+});
+
+test('a new attribute on an already drifting resource posts a changed alert', async () => {
+  const before = [{ address: 'cloudflare_r2_bucket.main', actions: ['update'], attrs: 'labels' }];
+  const after = [
+    {
+      address: 'cloudflare_r2_bucket.main',
+      actions: ['update'],
+      attrs: 'labels, public_access_prevention',
+    },
+  ];
+  const fixture = makeFixture(driftReport(after));
+  try {
+    await withServer(
+      {
+        runs: [scheduleRun(100)],
+        artifacts: { 100: [artifact(`infra-drift-reported-${driftFingerprint(before)}`)] },
+      },
+      async ({ base, state }) => {
+        const result = await runNotify({ base, fixture });
+        assert.equal(result.code, 0, result.stderr);
+        assert.equal(state.slackPosts.length, 1);
+        const text = state.slackPosts[0].text;
+        assert.match(text, /cloudflare_r2_bucket\.main: update/);
+        assert.equal(text.includes('public_access_prevention'), false);
+        assert.equal(text.includes('attributes='), false);
+        assert.equal(readFileSync(fixture.marker, 'utf8'), `${driftFingerprint(after)}\n`);
+      }
+    );
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('a changed failure error on an unchecked root posts a changed alert', async () => {
+  const before = {
+    stage: 'plan',
+    failures: [
+      { address: 'google_kms_crypto_key.state', error: 'http_403 permission=storage.buckets.get' },
+    ],
+  };
+  const after = {
+    stage: 'plan',
+    failures: [
+      { address: 'google_kms_crypto_key.state', error: 'http_403 permission=storage.objects.list' },
+    ],
+  };
+  const fixture = makeFixture(uncheckedReport(after));
+  try {
+    await withServer(
+      {
+        runs: [scheduleRun(100)],
+        artifacts: { 100: [artifact(`infra-drift-reported-${uncheckedFingerprint(before)}`)] },
+      },
+      async ({ base, state }) => {
+        const result = await runNotify({ base, fixture });
+        assert.equal(result.code, 0, result.stderr);
+        assert.equal(state.slackPosts.length, 1);
+        assert.match(
+          state.slackPosts[0].text,
+          /google_kms_crypto_key\.state: http_403 permission=storage\.objects\.list/
+        );
+        assert.equal(readFileSync(fixture.marker, 'utf8'), `${uncheckedFingerprint(after)}\n`);
+      }
+    );
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('an empty attempt with no reports marks every root unchecked', async () => {
+  const fixture = makeFixture(undefined);
+  const expected = reportFingerprints([
+    reportFingerprint({
+      root: ROOT,
+      state: 'unchecked',
+      stage: 'report',
+      failures: [{ address: null, error: 'missing_report' }],
+    }),
+    reportFingerprint({
+      root: OTHER_ROOT,
+      state: 'unchecked',
+      stage: 'report',
+      failures: [{ address: null, error: 'missing_report' }],
+    }),
+  ]);
+  try {
+    await withServer(
+      {
+        runs: [scheduleRun(100)],
+        artifacts: { 100: [artifact(`infra-drift-reported-${cleanFingerprint()}`)] },
+      },
+      async ({ base, state }) => {
+        const result = await runNotify({
+          base,
+          fixture,
+          args: multiArgs(fixture, [
+            { root: ROOT, file: 'missing-gcp.txt' },
+            { root: OTHER_ROOT, file: 'missing-vercel.txt' },
+          ]),
+        });
+        assert.equal(result.code, 0, result.stderr);
+        assert.equal(state.slackPosts.length, 1);
+        const text = state.slackPosts[0].text;
+        assert.match(text, /state=unchecked/);
+        assert.match(text, /root: infra\/gcp state=unchecked/);
+        assert.match(text, /root: infra\/vercel state=unchecked/);
+        assert.equal((text.match(/error: missing_report/g) ?? []).length, 2);
+        assert.equal(result.output, `post=true\nfingerprint=${expected}\n`);
+      }
+    );
+  } finally {
+    fixture.cleanup();
+  }
+});
+
 test('Slack text and fingerprint artifact name never include state-only keys', async () => {
   const stateOnlyKey = 'state-only-key-7c41f';
   const changes = [
@@ -1017,7 +1458,7 @@ test('Slack text and fingerprint artifact name never include state-only keys', a
     },
   ];
   const fixture = makeFixture(driftReport(changes));
-  const expected = driftFingerprint([{ address: changes[0].address, actions: ['update'] }]);
+  const expected = driftFingerprint(changes);
   try {
     await withServer(
       {
@@ -1178,12 +1619,7 @@ test('one root unchecked and one clean posts one message with the unchecked fail
     'vercel.txt': cleanReport(OTHER_ROOT),
   });
   const expected = reportFingerprints([
-    reportFingerprint({
-      root: ROOT,
-      state: 'unchecked',
-      stage: 'plan',
-      changes: [{ address: 'google_kms_crypto_key.state', actions: [] }],
-    }),
+    reportFingerprint({ root: ROOT, state: 'unchecked', stage: 'plan', failures }),
     reportFingerprint({ root: OTHER_ROOT, state: 'clean' }),
   ]);
   try {
@@ -1232,7 +1668,12 @@ test('a missing root report counts as unchecked while the other root is reported
     'vercel.txt': cleanReport(OTHER_ROOT),
   });
   const expected = reportFingerprints([
-    reportFingerprint({ root: ROOT, state: 'unchecked', stage: 'report', changes: [] }),
+    reportFingerprint({
+      root: ROOT,
+      state: 'unchecked',
+      stage: 'report',
+      failures: [{ address: null, error: 'missing_report' }],
+    }),
     reportFingerprint({ root: OTHER_ROOT, state: 'clean' }),
   ]);
   try {
@@ -1393,6 +1834,14 @@ test('workflow keeps scheduled runs plan-only, locked-off, and uploads the finge
   assert.match(drift, /timeout-minutes: 30/);
   assert.match(drift, /environment: production/);
   assert.match(drift, /permissions:\n\s+contents: read\n\s+id-token: write/);
+  assert.match(drift, /^    outputs:\n      attempt: \$\{\{ steps\.meta\.outputs\.attempt \}\}$/m);
+  const metaStart = drift.indexOf('- name: Record run attempt');
+  const checkoutStart = drift.indexOf('- name: Checkout code');
+  assert.ok(metaStart !== -1 && checkoutStart > metaStart, 'attempt is recorded before checkout');
+  const metaStep = drift.slice(metaStart, checkoutStart);
+  assert.match(metaStep, /id: meta/);
+  assert.match(metaStep, /RUN_ATTEMPT: \$\{\{ github\.run_attempt \}\}/);
+  assert.match(metaStep, /attempt=%s/);
   assert.match(drift, /google-github-actions\/auth@/);
   const exchangeStart = drift.indexOf('- name: Exchange the GitHub OIDC token for a Vercel token');
   const exchangeEnd = drift.indexOf('- name: Plan each drift root');
@@ -1418,6 +1867,11 @@ test('workflow keeps scheduled runs plan-only, locked-off, and uploads the finge
     planStep,
     /VERCEL_API_TOKEN="\$vercel_token" node infra\/scripts\/plan-report\.mjs plan/
   );
+  assert.equal(
+    planStep.match(/--hash-attributes/g)?.length,
+    2,
+    'scheduled reports hash attribute names in both root branches'
+  );
   assert.match(planStep, /while IFS= read -r root; do/);
   assert.match(planStep, /done <<< "\$INFRA_DRIFT_ROOTS"/);
   assert.match(planStep, /set \+e/);
@@ -1435,6 +1889,7 @@ test('workflow keeps scheduled runs plan-only, locked-off, and uploads the finge
   assert.match(uploadStep, /if: always\(\)/);
   assert.match(uploadStep, /continue-on-error: true/);
   assert.match(uploadStep, /overwrite: true/);
+  assert.match(uploadStep, /name: infra-drift-reports-\$\{\{ github\.run_attempt \}\}/);
   assert.match(uploadStep, /plan-report-\*\.txt/);
   assert.equal(uploadStep.includes('tfplan'), false);
 
@@ -1455,8 +1910,12 @@ test('workflow keeps scheduled runs plan-only, locked-off, and uploads the finge
   const notifyStepStart = notify.indexOf('- name: Notify Slack on drift');
   assert.ok(downloadStart !== -1 && notifyStepStart > downloadStart);
   const downloadStep = notify.slice(downloadStart, notifyStepStart);
+  assert.match(downloadStep, /if: needs\.drift\.outputs\.attempt != ''/);
   assert.match(downloadStep, /continue-on-error: true/);
-  assert.match(downloadStep, /name: infra-drift-reports/);
+  assert.match(
+    downloadStep,
+    /name: infra-drift-reports-\$\{\{ needs\.drift\.outputs\.attempt \}\}/
+  );
   const notifyStep = notify.slice(
     notifyStepStart,
     notify.indexOf('- name: Record reported drift fingerprint')

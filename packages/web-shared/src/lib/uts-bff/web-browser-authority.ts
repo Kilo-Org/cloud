@@ -1,6 +1,6 @@
 import 'server-only';
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
-import { and, eq, gt, inArray, isNull, lt, lte, or, sql, type SQL } from 'drizzle-orm';
+import { and, eq, gt, inArray, lte, or, sql, type SQL } from 'drizzle-orm';
 import {
   kilocode_users,
   web_browser_authorities,
@@ -2004,26 +2004,42 @@ export async function retireBrowserAuthority(
   return observedPredecessors(parsed.credentials, secure);
 }
 
+/** Rows one expired browser-authority delete statement removes at most. */
+export const BROWSER_AUTHORITY_CLEANUP_BATCH_SIZE = 1_000;
+/** Delete statements one expired browser-authority cleanup run issues at most per table. */
+export const BROWSER_AUTHORITY_CLEANUP_MAX_BATCHES = 10;
+
 export async function cleanupExpiredBrowserAuthorityRows(now: Date): Promise<void> {
   const cutoff = now.toISOString();
-  await db.transaction(async tx => {
-    // An expired binding names no browser that could still continue its sign-out, so an expired
-    // reservation of any kind goes with it, a rotated sign-out everywhere included.
-    await tx
-      .delete(web_browser_authorities)
-      .where(
-        and(
-          or(
-            isNull(web_browser_authorities.reservation_hash),
-            lte(web_browser_authorities.reservation_expires_at, sql`now()`)
-          ),
-          lt(web_browser_authorities.binding_expires_at, cutoff)
-        )
-      );
-    await tx
-      .delete(web_browser_continuations)
-      .where(lt(web_browser_continuations.expires_at, cutoff));
-  });
+  // An expired binding names no browser that could still continue its sign-out, so an expired
+  // reservation of any kind goes with it, a rotated sign-out everywhere included.
+  for (let batch = 0; batch < BROWSER_AUTHORITY_CLEANUP_MAX_BATCHES; batch += 1) {
+    const result = await db.execute(sql`
+      DELETE FROM ${web_browser_authorities}
+      WHERE binding_hash = ANY (ARRAY(
+        SELECT binding_hash FROM ${web_browser_authorities}
+        WHERE (reservation_hash IS NULL OR reservation_expires_at <= now())
+          AND binding_expires_at < ${cutoff}::timestamptz
+        ORDER BY binding_expires_at ASC
+        LIMIT ${BROWSER_AUTHORITY_CLEANUP_BATCH_SIZE}
+        FOR UPDATE SKIP LOCKED
+      ))
+    `);
+    if ((result.rowCount ?? 0) < BROWSER_AUTHORITY_CLEANUP_BATCH_SIZE) break;
+  }
+  for (let batch = 0; batch < BROWSER_AUTHORITY_CLEANUP_MAX_BATCHES; batch += 1) {
+    const result = await db.execute(sql`
+      DELETE FROM ${web_browser_continuations}
+      WHERE proof_hash = ANY (ARRAY(
+        SELECT proof_hash FROM ${web_browser_continuations}
+        WHERE expires_at < ${cutoff}::timestamptz
+        ORDER BY expires_at ASC
+        LIMIT ${BROWSER_AUTHORITY_CLEANUP_BATCH_SIZE}
+        FOR UPDATE SKIP LOCKED
+      ))
+    `);
+    if ((result.rowCount ?? 0) < BROWSER_AUTHORITY_CLEANUP_BATCH_SIZE) break;
+  }
 }
 
 export async function deleteUserBrowserAuthorities(

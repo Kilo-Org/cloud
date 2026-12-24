@@ -78,6 +78,10 @@ export type DirectByokTransformRequestContext = TransformRequestContext & {
 };
 
 type DirectByokProviderBase = {
+  /** Canonical upstream API base; provider model-list URLs derive from it. */
+  apiUrl?: string;
+  /** Overrides the model-list URL derived from `apiUrl`, for non-standard endpoints. */
+  modelListUrl?: string;
   /** models.dev provider key; omitted for providers models.dev does not list. */
   models_dev_id?: string;
   models: () => Promise<ReadonlyArray<DirectByokModel>>;
@@ -178,10 +182,14 @@ export function apiKeyUpstream(upstream: {
   apiUrlOverrides?: ProviderApiUrlOverrides;
   supportedChatApis: ReadonlyArray<GatewayChatApiKind>;
   responseTransforms: ProviderResponseTransforms | null;
-}): Pick<DirectByokProvider, 'resolveUpstream' | 'transformRequest' | 'chatCompletionsHeaders'> & {
-  supportedChatApis: ReadonlyArray<GatewayChatApiKind>;
-} {
+}): { apiUrl: string } & Pick<
+  DirectByokProvider,
+  'resolveUpstream' | 'transformRequest' | 'chatCompletionsHeaders'
+> & {
+    supportedChatApis: ReadonlyArray<GatewayChatApiKind>;
+  } {
   return {
+    apiUrl: upstream.apiUrl,
     supportedChatApis: upstream.supportedChatApis,
     transformRequest() {},
     chatCompletionsHeaders: credentialHeaders,

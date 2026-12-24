@@ -3,13 +3,45 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { ai_gateway_sync_providers_state, direct_byok_model_lists } from '@kilocode/db/schema';
 import { eq, inArray } from 'drizzle-orm';
 import type { DirectByokModel } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/types';
+import { directByokProviderList } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/direct-byok-definitions';
 import {
+  directByokMetadataSources,
+  directByokProviderModelListUrl,
   indexCatalogModelIdsByCanonicalId,
   parseModelsDevProviderModels,
   parseOpenAICompatibleProviderModels,
   syncAndStoreDirectByokProviders,
   syncDirectByokModels,
 } from './sync-direct-byok';
+
+describe('directByokMetadataSources', () => {
+  test('derives provider model-list URLs from canonical provider definitions', () => {
+    const providerUrls = directByokMetadataSources
+      .map(source => source.url)
+      .filter(url => !url.startsWith('https://models.dev/'));
+
+    const listProviderIds = [
+      'neuralwatt',
+      'nvidia-byok',
+      'chutes-byok',
+      'orcarouter',
+      'inceptron-byok',
+      'synthetic',
+      'morph-byok',
+      'edenai',
+      'ollama-cloud',
+      'opencode-go',
+    ];
+    const expectedUrls = listProviderIds.map(providerId => {
+      const provider = directByokProviderList.find(entry => entry.id === providerId);
+      if (!provider) throw new Error(`missing provider definition for ${providerId}`);
+      return directByokProviderModelListUrl(provider);
+    });
+
+    expect(providerUrls.sort()).toEqual(expectedUrls.sort());
+    expect(expectedUrls).toContain('https://www.morphllm.com/api/models/json');
+  });
+});
 
 describe('parseOpenAICompatibleProviderModels', () => {
   test('parses Morph OpenAI-compatible model metadata', () => {
@@ -530,6 +562,16 @@ describe('syncDirectByokModels database snapshots', () => {
       .set({ synced_at: oldSyncedAt })
       .where(eq(direct_byok_model_lists.provider_id, providerId));
   }
+
+  test('syncs exactly the direct BYOK providers that declare models_dev_id', async () => {
+    const counts = await syncDirectByokModels();
+    const expected = directByokProviderList
+      .filter(provider => provider.models_dev_id)
+      .map(provider => provider.id);
+
+    expect(expected).toHaveLength(new Set(expected).size);
+    expect(Object.keys(counts).sort()).toEqual(expected.sort());
+  });
 
   test('persists the normalized download, defaults, and reasoning options in PostgreSQL', async () => {
     const startedAt = Date.now();

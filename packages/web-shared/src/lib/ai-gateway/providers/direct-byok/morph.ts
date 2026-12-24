@@ -11,6 +11,7 @@ export default {
   id,
   openrouter_inference_provider_id: 'morph',
   models_dev_id: 'morph',
+  modelListUrl: 'https://www.morphllm.com/api/models/json',
   ...apiKeyUpstream({
     apiUrl: 'https://api.morphllm.com/v1',
     supportedChatApis: ['chat_completions'],

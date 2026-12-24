@@ -1,5 +1,8 @@
 import * as z from 'zod';
-import type { DirectByokModel } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/types';
+import type {
+  DirectByokModel,
+  StaticDirectByokProvider,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/types';
 import { directByokProviderList } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/direct-byok-definitions';
 import type { DirectUserByokInferenceProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
@@ -68,17 +71,20 @@ type SyncContext = {
 
 type ProviderFetcher = {
   providerId: DirectUserByokInferenceProviderId;
+  modelsDevId: string;
   metadataSources: ReadonlyArray<MetadataSource<unknown>>;
   fetch(ctx: SyncContext): Promise<RawModel[]>;
 };
 
 function openAICompatibleFetcher(options: {
   providerId: DirectUserByokInferenceProviderId;
+  modelsDevId: string;
   url: string;
 }): ProviderFetcher {
   const metadataSource = openAICompatibleModelsSource(options.url);
   return {
     providerId: options.providerId,
+    modelsDevId: options.modelsDevId,
     metadataSources: [metadataSource],
     async fetch() {
       return toOpenAICompatibleRawModels(await getMetadata(metadataSource, readDb));
@@ -114,10 +120,6 @@ export function parseModelsDevProviderModels(
         isUsableModelsDevModel(model) && (!availableModelIds || availableModelIds.has(model.id))
     )
     .map(model => toRawModel(model));
-}
-
-function getModelsDevId(providerId: DirectUserByokInferenceProviderId): string | undefined {
-  return directByokProviderList.find(provider => provider.id === providerId)?.models_dev_id;
 }
 
 const CatalogModelIdSchema = z.object({
@@ -166,13 +168,11 @@ export function mapModelsDevModelsToCatalogIds(
 }
 
 async function getModelsDevMetadata(
-  providerId: DirectUserByokInferenceProviderId,
+  modelsDevId: string,
   ctx: SyncContext
 ): Promise<
   ReadonlyMap<string, Pick<DirectByokModel, 'catalog_model_id' | 'pricing' | 'reasoning_options'>>
 > {
-  const modelsDevId = getModelsDevId(providerId);
-  if (!modelsDevId) return new Map();
   const entry = (await ctx.getModelsDevCatalog())[modelsDevId];
   if (!entry) return new Map();
   const provider = ModelsDevProviderSchema.parse(entry);
@@ -192,35 +192,30 @@ async function getModelsDevMetadata(
   );
 }
 
-function getModelsDevEntry(
-  providerId: DirectUserByokInferenceProviderId,
-  catalog: ModelsDevCatalog
-) {
-  const catalogKey = getModelsDevId(providerId);
-  if (!catalogKey) {
-    throw new Error(`${providerId} has no models.dev ID`);
-  }
-  const entry = catalog[catalogKey];
+function getModelsDevEntry(modelsDevId: string, catalog: ModelsDevCatalog) {
+  const entry = catalog[modelsDevId];
   if (!entry) {
-    throw new Error(`models.dev catalog missing ${catalogKey} entry`);
+    throw new Error(`models.dev catalog missing ${modelsDevId} entry`);
   }
   return entry;
 }
 
-function modelsDevFetcher(
-  providerId: DirectUserByokInferenceProviderId,
-  availableModelsUrl?: string
-): ProviderFetcher {
-  const metadataSource = availableModelsUrl
-    ? openAICompatibleModelsSource(availableModelsUrl)
+function modelsDevFetcher(options: {
+  providerId: DirectUserByokInferenceProviderId;
+  modelsDevId: string;
+  availableModelsUrl?: string;
+}): ProviderFetcher {
+  const metadataSource = options.availableModelsUrl
+    ? openAICompatibleModelsSource(options.availableModelsUrl)
     : undefined;
   return {
-    providerId,
+    providerId: options.providerId,
+    modelsDevId: options.modelsDevId,
     metadataSources: metadataSource
       ? [modelsDevCatalogSource, metadataSource]
       : [modelsDevCatalogSource],
     async fetch(ctx) {
-      const entry = getModelsDevEntry(providerId, await ctx.getModelsDevCatalog());
+      const entry = getModelsDevEntry(options.modelsDevId, await ctx.getModelsDevCatalog());
       if (!metadataSource) {
         return parseModelsDevProviderModels(entry);
       }
@@ -231,40 +226,72 @@ function modelsDevFetcher(
   };
 }
 
-const FETCHERS: ReadonlyArray<ProviderFetcher> = [
-  openAICompatibleFetcher({
-    providerId: 'neuralwatt',
-    url: 'https://api.neuralwatt.com/v1/models',
-  }),
-  modelsDevFetcher('nvidia-byok', 'https://integrate.api.nvidia.com/v1/models'),
-  openAICompatibleFetcher({
-    providerId: 'chutes-byok',
-    url: 'https://llm.chutes.ai/v1/models',
-  }),
-  openAICompatibleFetcher({
-    providerId: 'orcarouter',
-    url: 'https://api.orcarouter.ai/v1/models',
-  }),
-  openAICompatibleFetcher({
-    providerId: 'inceptron-byok',
-    url: 'https://api.inceptron.io/v1/models',
-  }),
-  openAICompatibleFetcher({
-    providerId: 'synthetic',
-    url: 'https://api.synthetic.new/v1/models',
-  }),
-  openAICompatibleFetcher({
-    providerId: 'morph-byok',
-    url: 'https://www.morphllm.com/api/models/json',
-  }),
-  modelsDevFetcher('alibaba-token-plan'),
-  modelsDevFetcher('edenai', 'https://api.edenai.run/v3/models'),
-  modelsDevFetcher('zai-coding'),
-  modelsDevFetcher('ollama-cloud', 'https://ollama.com/v1/models'),
-  modelsDevFetcher('opencode-go', 'https://opencode.ai/zen/go/v1/models'),
-  modelsDevFetcher('xiaomi-token-plan-ams'),
-  modelsDevFetcher('xiaomi-token-plan-sgp'),
-];
+type DirectByokSyncMode = 'provider-list' | 'models-dev-filtered' | 'models-dev-only';
+
+/**
+ * Every registered direct-BYOK provider states how it is synced, or null when it serves a static
+ * model list. The record is exhaustive so adding a provider requires choosing its sync mode.
+ */
+const PROVIDER_SYNC_MODES: Record<DirectUserByokInferenceProviderId, DirectByokSyncMode | null> = {
+  'alibaba-token-plan': 'models-dev-only',
+  'byteplus-coding': null,
+  'chutes-byok': 'provider-list',
+  edenai: 'models-dev-filtered',
+  'inceptron-byok': 'provider-list',
+  'kimi-coding': null,
+  'morph-byok': 'provider-list',
+  neuralwatt: 'provider-list',
+  'nvidia-byok': 'models-dev-filtered',
+  'ollama-cloud': 'models-dev-filtered',
+  'opencode-go': 'models-dev-filtered',
+  orcarouter: 'provider-list',
+  synthetic: 'provider-list',
+  'xiaomi-token-plan-ams': 'models-dev-only',
+  'xiaomi-token-plan-sgp': 'models-dev-only',
+  'zai-coding': 'models-dev-only',
+};
+
+/** The provider's model-list URL, derived from its canonical definition unless overridden. */
+export function directByokProviderModelListUrl(provider: StaticDirectByokProvider): string {
+  if (provider.modelListUrl) return provider.modelListUrl;
+  if (!provider.apiUrl) throw new Error(`${provider.id} has no upstream API base URL`);
+  return `${provider.apiUrl}/models`;
+}
+
+function buildProviderFetcher(provider: StaticDirectByokProvider): ProviderFetcher | null {
+  const mode = PROVIDER_SYNC_MODES[provider.id];
+  const modelsDevId = provider.models_dev_id;
+  if (!modelsDevId) {
+    if (mode !== null) {
+      throw new Error(`${provider.id} has a sync mode but no models.dev ID`);
+    }
+    return null;
+  }
+  if (!mode) {
+    throw new Error(`${provider.id} has a models.dev ID but no sync mode`);
+  }
+  switch (mode) {
+    case 'provider-list':
+      return openAICompatibleFetcher({
+        providerId: provider.id,
+        modelsDevId,
+        url: directByokProviderModelListUrl(provider),
+      });
+    case 'models-dev-filtered':
+      return modelsDevFetcher({
+        providerId: provider.id,
+        modelsDevId,
+        availableModelsUrl: directByokProviderModelListUrl(provider),
+      });
+    case 'models-dev-only':
+      return modelsDevFetcher({ providerId: provider.id, modelsDevId });
+  }
+}
+
+const FETCHERS: ReadonlyArray<ProviderFetcher> = directByokProviderList.flatMap(provider => {
+  const fetcher = buildProviderFetcher(provider);
+  return fetcher ? [fetcher] : [];
+});
 
 export const directByokMetadataSources: ReadonlyArray<MetadataSource<unknown>> = [
   modelsDevPricingSource,
@@ -276,7 +303,7 @@ export const directByokMetadataSources: ReadonlyArray<MetadataSource<unknown>> =
 async function syncProvider(fetcher: ProviderFetcher, ctx: SyncContext): Promise<number> {
   const [fetched, metadata] = await Promise.all([
     fetcher.fetch(ctx),
-    getModelsDevMetadata(fetcher.providerId, ctx),
+    getModelsDevMetadata(fetcher.modelsDevId, ctx),
   ]);
   const models = fetched.map(raw => ({ ...normalizeRawModel(raw), ...metadata.get(raw.id) }));
 

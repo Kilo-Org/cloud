@@ -4,6 +4,7 @@ import { captureException } from '@sentry/nextjs';
 import { headers } from 'next/headers';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type {
+  AdminAccessSurface,
   AdminStepUpDecision,
   AdminStepUpState,
   PrivilegedActionClass,
@@ -18,6 +19,8 @@ import {
   firstForwardedHop,
   platformForwardedFor,
 } from '@kilocode/web-shared/lib/http/forwarded-hop';
+
+export type { AdminAccessSurface };
 
 /**
  * Per-request, identity-attributed audit telemetry for Kilocode admin access.
@@ -59,8 +62,6 @@ import {
  * Security: never include the token itself, the Authorization header, cookies,
  * or any secret in this event.
  */
-
-export type AdminAccessSurface = 'rest' | 'trpc' | 'server-component';
 
 export type AdminAccessTier = 'super_admin' | 'platform_admin';
 

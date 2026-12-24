@@ -2,13 +2,14 @@ import { createHash } from 'node:crypto';
 import { INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS } from '@kilocode/sts-contracts';
 import type { AdminActionAuditAction } from '@kilocode/db/schema-types';
 import type {
+  AdminAccessSurface,
   PrivilegedActionClass,
   PrivilegedTargetKind,
 } from '@kilocode/web-shared/lib/admin/privileged-access';
 import { isOperationStepUpClass } from '@kilocode/web-shared/lib/admin/step-up-policy';
 import { supportEmergencyIssueTargetId } from '@kilocode/web-shared/lib/admin/support-access';
 
-export type PrivilegedSurface = 'rest' | 'trpc' | 'server-component' | 'worker';
+export type PrivilegedSurface = AdminAccessSurface | 'worker';
 
 export const PRIVILEGED_GUARD_TIER = Symbol.for('kilocode.privilegedGuardTier');
 

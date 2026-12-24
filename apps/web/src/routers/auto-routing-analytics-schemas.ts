@@ -2,6 +2,7 @@ import * as z from 'zod';
 
 import { AUTO_ROUTER_MODEL_IDS, AUTO_ROUTERS } from '@kilocode/auto-routing-contracts';
 import { SUBTASK_TYPE_LABELS, TASK_TYPE_LABELS } from '@kilocode/usage-contracts';
+import { SAVINGS_BASELINE_ERROR_CODES } from '@/lib/usage-analytics/savings-baseline-policy';
 import {
   BreakdownOutputSchema,
   DimensionSchema,
@@ -229,6 +230,13 @@ export const DailySavingsInputSchema = refineUsageWindow(
 
 const microdollars = (description: string) => z.number().nullable().describe(description);
 
+/** Failure reasons of an unavailable savings baseline: error codes plus any other failure. */
+export const SAVINGS_BASELINE_FAILURE_REASONS = [
+  ...SAVINGS_BASELINE_ERROR_CODES,
+  'benchmark',
+] as const;
+export type SavingsBaselineFailure = (typeof SAVINGS_BASELINE_FAILURE_REASONS)[number];
+
 const DailySavingsCellSchema = z.object({
   day: z.string().describe('UTC day, YYYY-MM-DD.'),
   subtask: z.string().describe('Taxonomy route key, `taskType/subtaskType`.'),
@@ -291,7 +299,7 @@ export const DailySavingsOutputSchema = z
       .array(DailySavingsBaselineSchema)
       .describe('A router without a baseline is left out.'),
     baselineUnavailableReason: z
-      .enum(['spend', 'coverage', 'benchmark'])
+      .enum(SAVINGS_BASELINE_FAILURE_REASONS)
       .nullable()
       .describe('Why no baseline could be read, retried after a minute; null when it was read.'),
   })

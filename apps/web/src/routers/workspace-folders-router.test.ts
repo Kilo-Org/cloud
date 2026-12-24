@@ -371,7 +371,7 @@ describe('workspaceFolders persistence and validation', () => {
     }
     expect(
       (await readFolders()).find(folder => folder.id === smart.id)?.manual_worktree_order
-    ).toEqual([]);
+    ).toEqual([WORKTREE_ID]);
     const manual = await createFolder();
     await expect(
       callerFor().reorderWorktrees({ ...input, folderId: manual.id })

@@ -8,6 +8,10 @@ import {
   userAuthorityActor,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import {
+  requiresWebAuthorityHold,
+  WebAuthorityHoldUnavailable,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import { reconcileCreditExpirationsInTransaction } from '@kilocode/db/credit-expiration';
 import { resolvePaidCreditPolicy } from '@kilocode/web-shared/lib/paidCreditPolicy';
 import { getPaidCreditTerms } from '@kilocode/web-shared/lib/paidCreditPolicy.server';
@@ -24,6 +28,9 @@ import {
   kilo_pass_org_agreements,
   kilo_pass_org_term_versions,
   user_auth_provider,
+  cli_sessions_v2,
+  kiloclaw_instances,
+  shared_cloud_agent_sessions,
 } from '@kilocode/db/schema';
 import {
   ilike,
@@ -129,7 +136,10 @@ import {
   setOrganizationServiceFeeExemption,
 } from '@kilocode/web-shared/lib/service-fees/organization-exemptions';
 import { createDefaultOrganizationServiceFeeExemptionStore } from '@kilocode/web-shared/lib/service-fees/drizzle-store';
-import { invalidateOrganizationSessionAccessForUsers } from '@/lib/organizations/organization-member-removal';
+import {
+  cleanupRemovedMemberInstances,
+  invalidateOrganizationSessionAccessForUsers,
+} from '@/lib/organizations/organization-member-removal';
 import { runAfterResponse } from '@/lib/after-response';
 import { pullAnthropicUserProfileStatus } from '@/lib/admin/anthropic-user-profile-status';
 import { getWorkOsClient } from '@/lib/workos';
@@ -419,6 +429,11 @@ export const organizationAdminRouter = createTRPCRouter({
       let leftFamily: { organizationId: string; previousRootOrganizationId: string | null } | null =
         null;
       const revokedFormerParentUserIds: string[] = [];
+      const destroyedFormerParentInstances: {
+        userId: string;
+        instanceId: string;
+        sandboxId: string;
+      }[] = [];
       try {
         previous = await withWebAuthorityWriter(async tx => {
           const currentParentId = await lockCurrentOrganizationHierarchy(
@@ -453,6 +468,7 @@ export const organizationAdminRouter = createTRPCRouter({
               parent_organization_id: organizations.parent_organization_id,
               directory_id: organizations.directory_id,
               directory_group_id: organizations.directory_group_id,
+              deleted_at: organizations.deleted_at,
               require_seats: organizations.require_seats,
               free_trial_end_at: organizations.free_trial_end_at,
             })
@@ -516,6 +532,31 @@ export const organizationAdminRouter = createTRPCRouter({
             }
           }
 
+          const leavesFormerParent =
+            currentParentId !== null && input.parentOrganizationId !== currentParentId;
+          const formerParentRow = currentParentId ? lockedById.get(currentParentId) : undefined;
+          // Lock the membership rows this move classifies, after the organization row locks
+          // block inserts and the domain keys keep the documented consumer order. A concurrent
+          // role change or removal therefore commits before this snapshot or waits for it.
+          const membershipSnapshot =
+            leavesFormerParent && formerParentRow?.deleted_at === null
+              ? await tx
+                  .select({
+                    organizationId: organization_memberships.organization_id,
+                    userId: organization_memberships.kilo_user_id,
+                    role: organization_memberships.role,
+                  })
+                  .from(organization_memberships)
+                  .where(
+                    inArray(organization_memberships.organization_id, candidateOrganizationIds)
+                  )
+                  .orderBy(
+                    organization_memberships.organization_id,
+                    organization_memberships.kilo_user_id
+                  )
+                  .for('update')
+              : [];
+
           await tx
             .update(organizations)
             .set(
@@ -533,7 +574,7 @@ export const organizationAdminRouter = createTRPCRouter({
           // families it leaves and joins, so every candidate's authority version advances here.
           for (const id of candidateOrganizationIds)
             await advanceOrganizationAuthorityVersion(tx, id);
-          if (currentParentId !== null && input.parentOrganizationId !== currentParentId) {
+          if (leavesFormerParent && formerParentRow?.deleted_at === null) {
             const effectiveRole = (
               directRole: OrganizationRole | undefined,
               parentRole: OrganizationRole | undefined
@@ -541,54 +582,25 @@ export const organizationAdminRouter = createTRPCRouter({
               ORGANIZATION_ROLE_PRIORITY.find(
                 candidate => candidate === directRole || candidate === parentRole
               );
-            const formerParentManagers = await tx
-              .select({
-                userId: organization_memberships.kilo_user_id,
-                role: organization_memberships.role,
-              })
-              .from(organization_memberships)
-              .where(
-                and(
-                  eq(organization_memberships.organization_id, currentParentId),
-                  inArray(organization_memberships.role, [...ORGANIZATION_PARENT_ACCESS_ROLES])
-                )
-              );
+            const formerParentManagers = membershipSnapshot.filter(
+              member =>
+                member.organizationId === currentParentId &&
+                ORGANIZATION_PARENT_ACCESS_ROLES.some(role => role === member.role)
+            );
             if (formerParentManagers.length > 0) {
-              const userIds = formerParentManagers.map(member => member.userId);
-              const directMemberships = await tx
-                .select({
-                  userId: organization_memberships.kilo_user_id,
-                  role: organization_memberships.role,
-                })
-                .from(organization_memberships)
-                .where(
-                  and(
-                    eq(organization_memberships.organization_id, input.organizationId),
-                    inArray(organization_memberships.kilo_user_id, userIds)
-                  )
-                );
-              const newParentMemberships = input.parentOrganizationId
-                ? await tx
-                    .select({
-                      userId: organization_memberships.kilo_user_id,
-                      role: organization_memberships.role,
-                    })
-                    .from(organization_memberships)
-                    .where(
-                      and(
-                        eq(organization_memberships.organization_id, input.parentOrganizationId),
-                        inArray(organization_memberships.kilo_user_id, userIds),
-                        inArray(organization_memberships.role, [
-                          ...ORGANIZATION_PARENT_ACCESS_ROLES,
-                        ])
-                      )
-                    )
-                : [];
               const directRoleByUser = new Map(
-                directMemberships.map(member => [member.userId, member.role])
+                membershipSnapshot
+                  .filter(member => member.organizationId === input.organizationId)
+                  .map(member => [member.userId, member.role])
               );
               const newParentRoleByUser = new Map(
-                newParentMemberships.map(member => [member.userId, member.role])
+                membershipSnapshot
+                  .filter(
+                    member =>
+                      member.organizationId === input.parentOrganizationId &&
+                      ORGANIZATION_PARENT_ACCESS_ROLES.some(role => role === member.role)
+                  )
+                  .map(member => [member.userId, member.role])
               );
               const actor = userAuthorityActor(ctx.user.id, 'organization-hierarchy');
               const removals: {
@@ -626,6 +638,51 @@ export const organizationAdminRouter = createTRPCRouter({
                 }
               }
               for (const removal of removals) {
+                if (await requiresWebAuthorityHold(removal.subject, tx)) {
+                  throw new TRPCError({
+                    code: 'SERVICE_UNAVAILABLE',
+                    message: new WebAuthorityHoldUnavailable().message,
+                  });
+                }
+              }
+              if (revokedFormerParentUserIds.length > 0) {
+                const destroyedInstances = await tx
+                  .update(kiloclaw_instances)
+                  .set({ destroyed_at: new Date().toISOString() })
+                  .where(
+                    and(
+                      inArray(kiloclaw_instances.user_id, revokedFormerParentUserIds),
+                      eq(kiloclaw_instances.organization_id, input.organizationId),
+                      isNull(kiloclaw_instances.destroyed_at)
+                    )
+                  )
+                  .returning({
+                    userId: kiloclaw_instances.user_id,
+                    instanceId: kiloclaw_instances.id,
+                    sandboxId: kiloclaw_instances.sandbox_id,
+                  });
+                destroyedFormerParentInstances.push(...destroyedInstances);
+                await tx
+                  .update(cli_sessions_v2)
+                  .set({ public_id: null })
+                  .where(
+                    and(
+                      inArray(cli_sessions_v2.kilo_user_id, revokedFormerParentUserIds),
+                      eq(cli_sessions_v2.organization_id, input.organizationId)
+                    )
+                  );
+                await tx
+                  .update(shared_cloud_agent_sessions)
+                  .set({ revoked_at: sql`now()` })
+                  .where(
+                    and(
+                      inArray(shared_cloud_agent_sessions.kilo_user_id, revokedFormerParentUserIds),
+                      eq(shared_cloud_agent_sessions.organization_id, input.organizationId),
+                      isNull(shared_cloud_agent_sessions.revoked_at)
+                    )
+                  );
+              }
+              for (const removal of removals) {
                 await enqueueMembershipRemoved(tx, removal);
               }
             }
@@ -653,6 +710,24 @@ export const organizationAdminRouter = createTRPCRouter({
         throw error;
       }
 
+      // Schedule immediately after commit so later cleanup failures cannot skip invalidation.
+      if (revokedFormerParentUserIds.length > 0) {
+        const revokedUserIds = [...revokedFormerParentUserIds];
+        const destroyedInstances = [...destroyedFormerParentInstances];
+        await runAfterResponse(async () => {
+          await invalidateOrganizationSessionAccessForUsers(input.organizationId, revokedUserIds);
+          const instancesByUser = new Map<string, { instanceId: string; sandboxId: string }[]>();
+          for (const { userId, instanceId, sandboxId } of destroyedInstances) {
+            const instances = instancesByUser.get(userId);
+            if (instances) instances.push({ instanceId, sandboxId });
+            else instancesByUser.set(userId, [{ instanceId, sandboxId }]);
+          }
+          for (const [userId, instances] of instancesByUser) {
+            await cleanupRemovedMemberInstances(userId, input.organizationId, instances);
+          }
+        });
+      }
+
       invalidateOrganizationEntitlementCache(input.organizationId);
 
       if (leftFamily) {
@@ -661,13 +736,6 @@ export const organizationAdminRouter = createTRPCRouter({
 
       // The customer's family root changed with the hierarchy; best-effort, the backfill repairs it.
       await syncOrganizationStripeRootMetadata(input.organizationId);
-
-      if (revokedFormerParentUserIds.length > 0) {
-        const revokedUserIds = revokedFormerParentUserIds;
-        await runAfterResponse(() =>
-          invalidateOrganizationSessionAccessForUsers(input.organizationId, revokedUserIds)
-        );
-      }
 
       await recordAdminAction(ctx, {
         action: 'organization.parent.set',

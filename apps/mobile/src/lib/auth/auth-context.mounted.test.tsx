@@ -318,12 +318,21 @@ describe('AuthProvider durable session-scoped clear awaiting', () => {
       expect(hoisted.sessionScoped.waitForSessionScopedStateClears).toHaveBeenCalledTimes(1);
     });
     expect(settled).toBe(false);
+    // Admission stays closed while the previous account's durable clears settle:
+    // the new session must not be published or fenced as signed-in yet.
+    expect(hoisted.publishMobileGrant).not.toHaveBeenCalled();
+    expect(isSignOutActive()).toBe(true);
 
     await act(async () => {
       gate.resolve(undefined);
       await switching;
     });
     expect(settled).toBe(true);
+    expect(hoisted.publishMobileGrant).toHaveBeenCalledExactlyOnceWith(session, expect.any(Number));
+    expect(isSignOutActive()).toBe(false);
+    expect(hoisted.sessionScoped.clearSessionScopedState.mock.invocationCallOrder[0]).toBeLessThan(
+      hoisted.publishMobileGrant.mock.invocationCallOrder[0] ?? 0
+    );
   });
 });
 

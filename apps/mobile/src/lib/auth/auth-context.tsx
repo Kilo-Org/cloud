@@ -299,6 +299,12 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         trackEvent('login');
         resetPurchaseErrorToastDedup();
         queryClient.clear();
+        // Clear the previous account's session-scoped state and wait for its
+        // durable deletes to settle before admitting the next account, so a
+        // process killed after admission cannot restore the new session over
+        // the previous account's stored state.
+        clearSessionScopedState();
+        await waitForSessionScopedStateClears();
         utsStore.publishMobileGrant(session, epoch);
         setCurrentDeepLinkUserId(session.subject.userId);
         setActiveSshAccountUserId(session.subject.userId);
@@ -315,8 +321,6 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         if (parkedLaunchHref !== null && getPendingDeepLinkSnapshot() === null) {
           setPendingDeepLink(parkedLaunchHref, 'universal-link');
         }
-        clearSessionScopedState();
-        await waitForSessionScopedStateClears();
       } catch (error) {
         // A grant that could not be published must not keep minting: revoke it and
         // delete its signing key, so the next attempt starts from nothing.

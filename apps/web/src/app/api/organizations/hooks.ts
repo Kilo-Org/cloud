@@ -469,8 +469,16 @@ export function useUpdateOrganizationBrowserControl() {
 
   return useMutation(
     trpc.organizations.settings.updateBrowserControl.mutationOptions({
-      onSuccess: () => {
-        void queryClient.invalidateQueries({ queryKey: trpc.organizations.pathKey() });
+      onSuccess: ({ browserControl, browserAllowedOrigins }, { organizationId }) => {
+        const key = trpc.organizations.withMembers.queryKey({ organizationId });
+        queryClient.setQueryData(key, org =>
+          org
+            ? {
+                ...org,
+                settings: { ...org.settings, browserControl, browserAllowedOrigins },
+              }
+            : org
+        );
       },
     })
   );

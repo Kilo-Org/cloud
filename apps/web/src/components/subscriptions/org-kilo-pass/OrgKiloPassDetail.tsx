@@ -31,8 +31,15 @@ export function OrgKiloPassDetail({
     typeof getAllocations
   > | null>(null);
 
-  const invalidateKiloPass = async () => {
-    await queryClient.invalidateQueries({ queryKey: trpc.organizations.kiloPass.pathKey() });
+  const invalidateKiloPass = async ({ includeBillingHistory = false } = {}) => {
+    const queryKeys = [
+      trpc.organizations.kiloPass.detail.queryKey({ organizationId }),
+      trpc.organizations.kiloPass.summary.queryKey({ organizationId }),
+      ...(includeBillingHistory
+        ? [trpc.organizations.kiloPass.billingHistory.queryKey({ organizationId })]
+        : []),
+    ];
+    await Promise.all(queryKeys.map(queryKey => queryClient.invalidateQueries({ queryKey })));
   };
 
   const updateAllocation = useMutation(
@@ -79,7 +86,7 @@ export function OrgKiloPassDetail({
   const reconcilePayment = useMutation(
     trpc.organizations.kiloPass.reconcilePayment.mutationOptions({
       onSuccess: async result => {
-        if (result.activated) await invalidateKiloPass();
+        if (result.activated) await invalidateKiloPass({ includeBillingHistory: true });
       },
     })
   );

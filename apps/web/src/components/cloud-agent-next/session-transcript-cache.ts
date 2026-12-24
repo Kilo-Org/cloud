@@ -25,6 +25,13 @@ export function transcriptCacheKey(scope: TranscriptCacheScope, sessionId: strin
   return [...transcriptScopePrefix(scope), sessionId] as const;
 }
 
+function isTranscriptKeyInScope(queryKey: readonly unknown[], scope: TranscriptCacheScope) {
+  const prefix = transcriptScopePrefix(scope);
+  return (
+    queryKey.length === prefix.length + 1 && prefix.every((part, index) => queryKey[index] === part)
+  );
+}
+
 /** The recent tail of a page; the live page restores pagination when it lands. */
 export function toCachedTranscriptPage(page: CachedSessionSnapshotPage): CachedSessionSnapshotPage {
   return {
@@ -91,5 +98,19 @@ export function createWebSessionTranscriptCache(
       });
       removeToolDetailQueries(queryClient, sessionId);
     },
+    // Notify when a page for this scope arrives through the query cache, such
+    // as streamed server hydration after the chat open has started.
+    subscribe: (listener: (sessionId: KiloSessionId) => void): (() => void) =>
+      queryClient.getQueryCache().subscribe(event => {
+        if (event.type === 'updated') {
+          if (event.action.type !== 'success' && event.action.type !== 'setState') return;
+        } else if (event.type !== 'added') {
+          return;
+        }
+        if (!isTranscriptKeyInScope(event.query.queryKey, currentScope())) return;
+        if (event.query.state.data === undefined) return;
+        const sessionId = event.query.queryKey.at(-1);
+        if (typeof sessionId === 'string') listener(sessionId as KiloSessionId);
+      }),
   };
 }

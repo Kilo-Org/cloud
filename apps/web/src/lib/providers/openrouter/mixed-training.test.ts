@@ -163,7 +163,10 @@ test('the snapshot excludes Contributor from both warnings and restricts only ma
   // The public catalog and other deployed versions read the stored names.
   expect(catalog?.providers.find(p => p.slug === 'mistral')).toMatchObject({
     dataPolicy: { training: false, retainsPrompts: false },
-    models: [{ endpoint: { data_policy: { training: false, retainsPrompts: false } } }],
+    models: [alias, id].map(slug => ({
+      slug,
+      endpoint: { data_policy: { training: false, retainsPrompts: false } },
+    })),
   });
   expect((await getModelNonTrainingProviderSlugsIndex()).get(id)).toEqual(new Set(['mistral']));
 

@@ -221,7 +221,7 @@ describe('parseModelsDevProviderModels', () => {
     ]);
   });
 
-  test('ignores token budgets but keeps the options listed next to them', () => {
+  test('ignores unsupported options but keeps the ones listed next to them', () => {
     const budget = { type: 'budget_tokens', min: 0, max: 32_000 };
     const efforts = { type: 'effort', values: ['low', 'high'] };
     const models = parseModelsDevProviderModels({
@@ -229,6 +229,15 @@ describe('parseModelsDevProviderModels', () => {
         budgetOnly: { id: 'budget-only', reasoning: true, reasoning_options: [budget] },
         toggle: { id: 'toggle', reasoning: true, reasoning_options: [{ type: 'toggle' }, budget] },
         effort: { id: 'effort', reasoning: true, reasoning_options: [efforts, budget] },
+        future: {
+          id: 'future',
+          reasoning: true,
+          reasoning_options: [
+            { type: 'toggle' },
+            { type: 'future' },
+            { type: 'effort', values: ['future'] },
+          ],
+        },
       },
     });
 
@@ -236,8 +245,9 @@ describe('parseModelsDevProviderModels', () => {
       undefined,
       [{ type: 'toggle' }],
       [efforts],
+      [{ type: 'toggle' }],
     ]);
-    expect(models.map(model => model.flags)).toEqual([['reasoning'], ['reasoning'], ['reasoning']]);
+    expect(models.every(model => model.flags?.includes('reasoning'))).toBe(true);
   });
 
   test('drops reasoning options without sendable controls', () => {

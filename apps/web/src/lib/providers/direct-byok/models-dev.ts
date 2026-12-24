@@ -52,11 +52,12 @@ export const ModelsDevModelSchema = z.object({
   cost: modelsDevPricing.optional().catch(undefined),
   name: z.string().optional(),
   reasoning: z.boolean().optional(),
-  // Token budgets are not supported, but must not hide the toggle or efforts listed next to them.
+  // Unsupported options, such as token budgets, must not hide the toggle or efforts next to them.
   reasoning_options: z
-    .array(z.looseObject({ type: z.string() }))
-    .transform(options => options.filter(option => option.type !== 'budget_tokens'))
-    .pipe(z.array(ReasoningOptionSchema))
+    .array(z.unknown())
+    .transform(options =>
+      options.flatMap(option => ReasoningOptionSchema.safeParse(option).data ?? [])
+    )
     .optional()
     .catch(undefined),
   status: z.enum(['alpha', 'beta', 'deprecated']).optional().catch(undefined),

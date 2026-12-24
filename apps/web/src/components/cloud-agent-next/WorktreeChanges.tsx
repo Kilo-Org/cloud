@@ -48,6 +48,7 @@ import {
   groupWorktreeChangesByRepository,
   preserveNewerWorktreeChanges,
   resolveWorktreeChangesSelection,
+  shouldRefreshWorktreeChangesOnOpen,
   worktreeChangesMessages,
   type WorktreeChangesFile,
   type WorktreeChangesTreeNode,
@@ -506,6 +507,8 @@ function WorktreeChanges({
   activeTabRef: RefObject<HTMLButtonElement | null>;
   commentCounts?: ReadonlyMap<string, number>;
 }) {
+  const manager = useManager();
+  const refreshSignal = useAtomValue(manager.atoms.worktreeChangesRefresh);
   const trpcClient = useRawTRPCClient();
   const queryClient = useQueryClient();
   const { saved, queryKey } = useSavedWorktreeChanges({
@@ -539,8 +542,26 @@ function WorktreeChanges({
     }
     if (!saved.isFetchedAfterMount || saved.isFetching || attemptedOpeningRefresh.current) return;
     attemptedOpeningRefresh.current = true;
-    mutate();
-  }, [open, saved.isFetchedAfterMount, saved.isFetching, mutate]);
+    if (
+      shouldRefreshWorktreeChangesOnOpen({
+        snapshot: saved.data?.snapshot,
+        savedReadFailed: saved.isError,
+        refreshSignal,
+        cloudAgentSessionId,
+      })
+    ) {
+      mutate();
+    }
+  }, [
+    open,
+    saved.isFetchedAfterMount,
+    saved.isFetching,
+    saved.data?.snapshot,
+    saved.isError,
+    refreshSignal,
+    cloudAgentSessionId,
+    mutate,
+  ]);
 
   const snapshot = saved.data?.snapshot;
   const snapshotMeta = useMemo(() => readWorktreeSnapshotMeta(snapshot), [snapshot]);

@@ -13,6 +13,7 @@ type ListInput = { organizationId?: string };
 type ReorderInput = ListInput & { keyIds: string[] };
 
 const listKey = (input: ListInput) => ['byok', 'list', input];
+const selectorListKey = ['model-selector-list'] as const;
 let mockKeys: BYOKApiKeyResponse[] = [];
 let mockByokPrivateProvidersEnabled = false;
 let mockListError: unknown = undefined;
@@ -76,6 +77,9 @@ jest.mock('@/lib/trpc/utils', () => ({
         createPrivateProvider: mutation,
         updatePrivateProvider: mutation,
         listModelsFromPrivateProvider: mutation,
+      },
+      models: {
+        selectorList: { pathKey: () => selectorListKey },
       },
     };
   },
@@ -271,6 +275,23 @@ describe('BYOK key priorities', () => {
       mockKeys
     );
     expect(queryClient?.getQueryData(otherScope)).toEqual(otherKeys);
+  });
+
+  it('invalidates the cached model selector list when saving key priority', async () => {
+    const container = await mount('test-org');
+    queryClient?.setQueryData(selectorListKey, { data: [] });
+    expect(queryClient?.getQueryState(selectorListKey)?.isInvalidated).toBe(false);
+    const down = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Move Anthropic API key down"]'
+    );
+    if (!down) throw new Error('Priority control missing');
+
+    await act(async () => down.click());
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+
+    expect(queryClient?.getQueryState(selectorListKey)?.isInvalidated).toBe(true);
   });
 
   it('restores the organization order when saving fails', async () => {

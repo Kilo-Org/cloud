@@ -410,10 +410,11 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
   const showsCodingPlanKey =
     !organizationId && (keys?.some(key => key.management_source === 'coding_plan') ?? false);
 
-  // Key changes alter the routes the preview shows.
+  // Key changes alter the routes the preview shows and the models the selector lists.
   const invalidateKeys = () => {
     void queryClient.invalidateQueries({ queryKey: trpc.byok.list.queryKey(listQueryInput) });
     void queryClient.invalidateQueries(trpc.byok.previewRouting.pathFilter());
+    void queryClient.invalidateQueries({ queryKey: trpc.models.selectorList.pathKey() });
   };
 
   const createMutation = useMutation(

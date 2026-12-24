@@ -234,6 +234,24 @@ describe('useResolvedFilePartUrl untrusted transcript', () => {
     expect(getAttachmentDownloadUrlMutate).not.toHaveBeenCalled();
     expect(getFilePartCacheEntry('part-1')?.url).toBe(`${R2_URL}/cached`);
   });
+
+  it('never starts the initial on-demand presign from an untrusted part id', async () => {
+    const uuid = '11111111-1111-4111-8111-111111111111';
+    const part = makeFilePart('part-1', uuid, 'a.png');
+    cacheFilePart(part.id, part);
+    expect(getFilePartCacheEntry('part-1')?.url).toBeUndefined();
+
+    const renderer = await mountUntrustedProbe(part);
+    await flushMicrotasks();
+    advance(30_000);
+    await flushMicrotasks();
+
+    expect(textOf(renderer)).toBe('unavailable|no-ref');
+    expect(getAttachmentDownloadUrlMutate).not.toHaveBeenCalled();
+    const entry = getFilePartCacheEntry('part-1');
+    expect(entry?.url).toBeUndefined();
+    expect(entry?.attachmentRef).toBeDefined();
+  });
 });
 
 describe('useResolvedFilePartUrl sweeper', () => {

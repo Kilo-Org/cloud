@@ -155,9 +155,21 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Held
           inFlightInvalidations.set(token, active);
         }
         active.add(pending.promise);
+        const clearUnconfirmed = () => {
+          const current = rejectedTokens.get(token);
+          if (
+            myRecord !== undefined &&
+            current === myRecord &&
+            !myRecord.confirmedDrop &&
+            !inFlightInvalidations.has(token)
+          ) {
+            rejectedTokens.delete(token);
+          }
+        };
         // Evict this tracking entry if `sourceInvalidate` hangs past the attempt deadline.
         const release = () => {
           removeInFlight(token, pending.promise);
+          clearUnconfirmed();
           pending.resolve();
         };
         const expiry = clearableTimeout(deadline - Date.now());
@@ -166,18 +178,19 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Held
           const dropped = await sourceInvalidate.call(identity, token);
           const current = rejectedTokens.get(token);
           if (dropped) {
-            if (current !== undefined) current.confirmedDrop = true;
-          } else if (myRecord !== undefined && current === myRecord && !myRecord.confirmedDrop) {
+            if (current !== undefined) {
+              current.confirmedDrop = true;
+            } else if (myRecord !== undefined) {
+              storeRejectedToken(token, myRecord.generation, true);
+            }
+          } else {
             removeInFlight(token, pending.promise);
-            if (!inFlightInvalidations.has(token)) rejectedTokens.delete(token);
+            clearUnconfirmed();
           }
           return dropped;
         } catch (cause) {
-          const current = rejectedTokens.get(token);
-          if (myRecord !== undefined && current === myRecord && !myRecord.confirmedDrop) {
-            removeInFlight(token, pending.promise);
-            if (!inFlightInvalidations.has(token)) rejectedTokens.delete(token);
-          }
+          removeInFlight(token, pending.promise);
+          clearUnconfirmed();
           throw cause;
         } finally {
           expiry.signal.removeEventListener('abort', release);
@@ -233,18 +246,23 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Held
     return { token, generation };
   }
 
-  function recordRejectedToken(token: string, generation: number | undefined): void {
-    if (sourceInvalidate === undefined || generation === undefined) return;
+  function storeRejectedToken(token: string, generation: number, confirmedDrop: boolean): void {
     const existing = rejectedTokens.get(token);
     if (existing !== undefined) {
       if (generation < existing.generation) existing.generation = generation;
+      if (confirmedDrop) existing.confirmedDrop = true;
       return;
     }
     if (rejectedTokens.size >= MAX_REJECTED_TOKENS) {
       const oldest = rejectedTokens.keys().next().value;
       if (oldest !== undefined) rejectedTokens.delete(oldest);
     }
-    rejectedTokens.set(token, { generation, confirmedDrop: false });
+    rejectedTokens.set(token, { generation, confirmedDrop });
+  }
+
+  function recordRejectedToken(token: string, generation: number | undefined): void {
+    if (sourceInvalidate === undefined || generation === undefined) return;
+    storeRejectedToken(token, generation, false);
   }
 
   function effectiveGeneration(token: string, captured: number | undefined): number | undefined {

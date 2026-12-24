@@ -1,7 +1,8 @@
 /* eslint-disable import/max-dependencies, max-lines */
 import { storage } from '#imports';
+import { ACCOUNT_STORES_LOCK, readOwner, readPendingCleanup } from '@/src/shared/account-lifecycle';
 import { buildPendingMemoryDraft } from '@/src/shared/agent-memories';
-import { savePendingAgentMemoryDraft } from '@/src/shared/agent-memories-storage';
+import { savePendingAgentMemoryDraftForAccount } from '@/src/shared/agent-memories-storage';
 import { startDownloadHold } from '@/src/shared/browser-download-hold-host';
 import type { DownloadHold } from '@/src/shared/browser-download-hold';
 import type { DownloadHoldPermissionsApi } from '@/src/shared/browser-download-hold-listener';
@@ -510,8 +511,19 @@ const handleAddToMemoryClick = (
     }
   }
 
+  const persistDraft = async (): Promise<void> => {
+    await navigator.locks.request(ACCOUNT_STORES_LOCK, async () => {
+      const owner = await readOwner(storage);
+      const pendingCleanup = await readPendingCleanup(storage);
+      if (owner === null || pendingCleanup !== null) {
+        return;
+      }
+      await savePendingAgentMemoryDraftForAccount(storage, draft, owner.subject);
+    });
+  };
+
   // eslint-disable-next-line promise/prefer-await-to-then, promise/prefer-await-to-callbacks -- keep open/save non-blocking in the SW click path
-  void savePendingAgentMemoryDraft(storage, draft).catch((error: unknown) => {
+  void persistDraft().catch((error: unknown) => {
     console.warn('Failed to save pending agent memory draft:', error);
   });
 };

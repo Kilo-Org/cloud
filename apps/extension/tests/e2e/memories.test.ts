@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import { dangerousToolNames, mockKiloApi, safeToolNames } from './kilo-api-fixture';
 import {
+  DEFAULT_UTS_IDENTITY,
   openSettings,
   extensionPath,
   launchExtensionContext,
@@ -14,9 +15,10 @@ import {
   startFixtureServer,
 } from './extension-context-fixture';
 
-const PENDING_DRAFT_KEY = 'kiloPendingAgentMemoryDraft';
-const AGENT_MEMORIES_KEY = 'kiloAgentMemories';
-const MEMORY_SETTINGS_KEY = 'kiloMemorySettings';
+const ACCOUNT_SUBJECT = DEFAULT_UTS_IDENTITY.subject;
+const PENDING_DRAFT_KEY = `kiloPendingAgentMemoryDraft:${ACCOUNT_SUBJECT}`;
+const AGENT_MEMORIES_KEY = `kiloAgentMemories:${ACCOUNT_SUBJECT}`;
+const MEMORY_SETTINGS_KEY = `kiloMemorySettings:${ACCOUNT_SUBJECT}`;
 
 const memorySettingsSchema = z.object({ autoApproveMemorySaves: z.boolean() });
 

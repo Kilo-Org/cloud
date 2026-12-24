@@ -38,6 +38,11 @@ vi.mock('@/src/shared/agent-workflows-storage', () => ({
 
 vi.mock('@/src/shared/agent-memories-storage', () => ({
   addAgentMemory: vi.fn(),
+  captureMemoryWriteScope: () => ({
+    generation: 0,
+    memoriesKey: 'local:kiloAgentMemories',
+    pendingDraftKey: 'local:kiloPendingAgentMemoryDraft',
+  }),
   clearPendingAgentMemoryDraft: vi.fn().mockResolvedValue(void 0),
   savePendingAgentMemoryDraft: vi.fn().mockResolvedValue(void 0),
 }));
@@ -1150,7 +1155,10 @@ describe('memory save card reject', () => {
     expect(settle).toHaveBeenCalledTimes(1);
     expect(store.get(pendingApprovalAtom)).toBeUndefined();
     await waitFor(() => {
-      expect(mockClearPendingAgentMemoryDraft).toHaveBeenCalledWith({});
+      expect(mockClearPendingAgentMemoryDraft).toHaveBeenCalledWith(
+        {},
+        expect.objectContaining({ pendingDraftKey: 'local:kiloPendingAgentMemoryDraft' })
+      );
     });
     expect(reload).toHaveBeenCalledWith();
   });
@@ -1219,9 +1227,13 @@ describe('memory save card approval', () => {
 
     expect(mockAddAgentMemory).toHaveBeenCalledWith(
       {},
-      expect.objectContaining({ text: memDraft.text })
+      expect.objectContaining({ text: memDraft.text }),
+      expect.objectContaining({ pendingDraftKey: 'local:kiloPendingAgentMemoryDraft' })
     );
-    expect(mockClearPendingAgentMemoryDraft).toHaveBeenCalledWith({});
+    expect(mockClearPendingAgentMemoryDraft).toHaveBeenCalledWith(
+      {},
+      expect.objectContaining({ pendingDraftKey: 'local:kiloPendingAgentMemoryDraft' })
+    );
     expect(settle).toHaveBeenCalledWith(expect.objectContaining({ status: 'approved' }));
     expect(queryByText('Saved to memory')).toBeNull();
     expect(queryByText('Done')).toBeNull();

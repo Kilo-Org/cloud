@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { setAccountScope } from './account-scope';
 import {
   DEFAULT_MEMORY_SETTINGS,
   MEMORY_SETTINGS_STORAGE_KEY,
@@ -16,6 +17,10 @@ const createStorage = () => {
     values,
   };
 };
+
+afterEach(() => {
+  setAccountScope(null);
+});
 
 describe('memory settings storage', () => {
   it('defaults auto-approve of memory saves to off', () => {
@@ -45,5 +50,29 @@ describe('memory settings storage', () => {
 
     await saveMemorySettings(storage, { autoApproveMemorySaves: false });
     await expect(loadMemorySettings(storage)).resolves.toStrictEqual(DEFAULT_MEMORY_SETTINGS);
+  });
+
+  it('isolates auto-approve settings by account and ignores superseded reads', async () => {
+    const storage = createStorage();
+    setAccountScope('account-a');
+    await saveMemorySettings(storage, { autoApproveMemorySaves: true });
+
+    expect(storage.values.has(`${MEMORY_SETTINGS_STORAGE_KEY}:account-a`)).toBe(true);
+    expect(storage.values.has(MEMORY_SETTINGS_STORAGE_KEY)).toBe(false);
+
+    setAccountScope('account-b');
+    await expect(loadMemorySettings(storage)).resolves.toStrictEqual(DEFAULT_MEMORY_SETTINGS);
+    await saveMemorySettings(storage, { autoApproveMemorySaves: false });
+
+    setAccountScope('account-a');
+    await expect(loadMemorySettings(storage)).resolves.toStrictEqual({
+      autoApproveMemorySaves: true,
+    });
+
+    const deferred = Promise.withResolvers<unknown>();
+    const pending = loadMemorySettings({ getItem: () => deferred.promise, setItem: () => {} });
+    setAccountScope('account-b');
+    deferred.resolve({ autoApproveMemorySaves: true });
+    await expect(pending).resolves.toStrictEqual(DEFAULT_MEMORY_SETTINGS);
   });
 });

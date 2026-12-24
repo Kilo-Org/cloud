@@ -43,6 +43,35 @@ const harness = vi.hoisted(() => {
   const sidePanelBehaviorTargets: string[] = [];
   const sidePanelOpens: { target: string; windowId: number }[] = [];
   const menuClickListeners: MenuClickListener[] = [];
+  const storageMap = new Map<string, unknown>();
+  const storage = {
+    getItem: (key: string) => storageMap.get(key) ?? null,
+    getItems: (keys: readonly string[]) =>
+      Promise.resolve(keys.map(key => ({ key, value: storageMap.get(key) }))),
+    removeItem: (key: string) => {
+      storageMap.delete(key);
+    },
+    removeItems: (keys: readonly string[]) => {
+      for (const key of keys) {
+        storageMap.delete(key);
+      }
+      return Promise.resolve();
+    },
+    setItem: (key: string, value: unknown) => {
+      storageMap.set(key, value);
+    },
+    setItems: (items: readonly { readonly key: string; readonly value: unknown }[]) => {
+      for (const item of items) {
+        storageMap.set(item.key, item.value);
+      }
+      return Promise.resolve();
+    },
+    snapshot: () =>
+      Object.fromEntries(
+        [...storageMap.entries()].map(([key, value]) => [key.replace(/^local:/, ''), value])
+      ),
+    watch: () => () => {},
+  };
 
   const createContextMenusApi = () => ({
     create: (): void => undefined,
@@ -96,8 +125,12 @@ const harness = vi.hoisted(() => {
     onMessageListeners,
     sidePanelBehaviorTargets,
     sidePanelOpens,
+    storage,
+    storageMap,
   };
 });
+
+vi.mock('#imports', () => ({ storage: harness.storage }));
 
 // eslint-disable-next-line import/first
 import {
@@ -810,6 +843,79 @@ describe('background extension global resolution', () => {
 
     expect(harness.sidePanelOpens).toContainEqual({ target: 'browser', windowId: 7 });
     expect(harness.sidePanelOpens).not.toContainEqual({ target: 'chrome', windowId: 7 });
+  });
+
+  it('saves the add-to-memory draft under the signed-in owner account key', async () => {
+    const listener = harness.menuClickListeners.at(-1);
+    harness.storageMap.clear();
+    harness.storageMap.set(
+      'local:kiloAccountOwner',
+      JSON.stringify({
+        grantId: '00000000-0000-4000-8000-000000000001',
+        subject: 'user-1',
+      })
+    );
+
+    listener?.(
+      {
+        menuItemId: ADD_TO_MEMORY_MENU_ID,
+        pageUrl: 'https://example.com/',
+        selectionText: 'owner scoped text',
+      },
+      { windowId: 8 }
+    );
+
+    await vi.waitUntil(() => harness.storageMap.has('local:kiloPendingAgentMemoryDraft:user-1'));
+    expect(harness.storageMap.get('local:kiloPendingAgentMemoryDraft:user-1')).toMatchObject({
+      pageUrl: 'https://example.com/',
+      text: 'owner scoped text',
+    });
+    expect(harness.storageMap.has('local:kiloPendingAgentMemoryDraft')).toBe(false);
+  });
+
+  it('drops the add-to-memory draft when signed out or during cleanup', async () => {
+    const listener = harness.menuClickListeners.at(-1);
+    harness.storageMap.clear();
+
+    listener?.(
+      {
+        menuItemId: ADD_TO_MEMORY_MENU_ID,
+        pageUrl: 'https://example.com/',
+        selectionText: 'signed out text',
+      },
+      { windowId: 9 }
+    );
+    expect(harness.sidePanelOpens).toContainEqual({ target: 'browser', windowId: 9 });
+    // eslint-disable-next-line promise/avoid-new -- let the fire-and-forget save attempt settle
+    await new Promise<void>(resolve => {
+      setTimeout(resolve, 0);
+    });
+    expect(harness.storageMap.has('local:kiloPendingAgentMemoryDraft:user-1')).toBe(false);
+
+    harness.storageMap.set(
+      'local:kiloAccountOwner',
+      JSON.stringify({
+        grantId: '00000000-0000-4000-8000-000000000001',
+        subject: 'user-1',
+      })
+    );
+    harness.storageMap.set(
+      'local:kiloAccountCleanup',
+      JSON.stringify({ grant: null, reason: 'signout', subject: 'user-1' })
+    );
+    listener?.(
+      {
+        menuItemId: ADD_TO_MEMORY_MENU_ID,
+        pageUrl: 'https://example.com/',
+        selectionText: 'cleanup text',
+      },
+      { windowId: 10 }
+    );
+    // eslint-disable-next-line promise/avoid-new -- let the fire-and-forget save attempt settle
+    await new Promise<void>(resolve => {
+      setTimeout(resolve, 0);
+    });
+    expect(harness.storageMap.has('local:kiloPendingAgentMemoryDraft:user-1')).toBe(false);
   });
 });
 

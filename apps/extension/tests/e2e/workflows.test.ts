@@ -856,7 +856,10 @@ test('memory and workflow can be used together', async () => {
 
       // Verify the new memory in storage has the $42 price.
       const memories = normalizeAgentMemories(
-        await readExtensionLocalStorage(sidePanel, AGENT_MEMORIES_KEY)
+        await readExtensionLocalStorage(
+          sidePanel,
+          await readScopedStorageKey(sidePanel, AGENT_MEMORIES_KEY)
+        )
       );
       const newMemory = memories.find(m => m.text === '$42');
       expect(newMemory).toBeDefined();

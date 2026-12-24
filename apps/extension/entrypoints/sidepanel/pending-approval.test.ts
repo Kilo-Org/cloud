@@ -492,6 +492,73 @@ describe(applyApprovalDecision, () => {
     expect(storage.values.has('local:kiloPendingWorkflowSave:account-a')).toBe(false);
   });
 
+  it('keeps a memory approval decision off the next account stores when the account switches mid-write', async () => {
+    const storage = createStorage();
+    const readGate = Promise.withResolvers<unknown>();
+    const getItem = storage.getItem;
+    let gated = false;
+    storage.getItem = key => {
+      if (!gated && key === 'local:kiloAgentMemories:account-a') {
+        gated = true;
+        return readGate.promise;
+      }
+      return getItem(key);
+    };
+    const storedMemoryB = {
+      createdAt: 100,
+      id: 'mem-b',
+      pageTitle: 'Account B page',
+      pageUrl: 'https://example.com/b',
+      text: 'Account B memory',
+    };
+    const storedDraftB = memoryDraft({ text: 'Account B draft' });
+    storage.values.set('local:kiloAgentMemories:account-b', [storedMemoryB]);
+    storage.values.set('local:kiloPendingAgentMemoryDraft:account-b', storedDraftB);
+
+    setAccountScope('account-a');
+    const decision = applyApprovalDecision(storage, 'memory', memoryDraft(), true);
+    setAccountScope('account-b');
+    readGate.resolve([]);
+    await decision;
+
+    expect(storage.values.get('local:kiloAgentMemories:account-b')).toStrictEqual([storedMemoryB]);
+    expect(storage.values.get('local:kiloPendingAgentMemoryDraft:account-b')).toStrictEqual(
+      storedDraftB
+    );
+    expect(storage.values.has('local:kiloAgentMemories:account-a')).toBe(false);
+    expect(storage.values.has('local:kiloPendingAgentMemoryDraft:account-a')).toBe(false);
+  });
+
+  it('clears only the rejecting account’s memory draft', async () => {
+    const storage = createStorage();
+    const draftA = memoryDraft({ text: 'Account A draft' });
+    const draftB = memoryDraft({ text: 'Account B draft' });
+    storage.values.set('local:kiloPendingAgentMemoryDraft:account-a', draftA);
+    storage.values.set('local:kiloPendingAgentMemoryDraft:account-b', draftB);
+
+    setAccountScope('account-a');
+    await expect(
+      applyApprovalDecision(storage, 'memory', memoryDraft(), false)
+    ).resolves.toStrictEqual({ status: 'rejected' });
+
+    expect(storage.values.has('local:kiloPendingAgentMemoryDraft:account-a')).toBe(false);
+    expect(storage.values.get('local:kiloPendingAgentMemoryDraft:account-b')).toStrictEqual(draftB);
+  });
+
+  it('persists a memory approval draft under the current account key', async () => {
+    const storage = createStorage();
+    const controller = new AbortController();
+    setAccountScope('account-a');
+
+    const approval = requestApproval(storage, 'memory', memoryDraft(), controller.signal);
+    await vi.waitUntil(() => storage.values.has('local:kiloPendingAgentMemoryDraft:account-a'));
+    expect(storage.values.has('local:kiloPendingAgentMemoryDraft')).toBe(false);
+
+    controller.abort();
+    await expect(approval).resolves.toStrictEqual({ status: 'aborted' });
+    expect(storage.values.has('local:kiloPendingAgentMemoryDraft:account-a')).toBe(false);
+  });
+
   it('reloaded clear-intent draft clears stored fields on approve', async () => {
     const storage = createStorage();
     const existing: Record<string, unknown> = {

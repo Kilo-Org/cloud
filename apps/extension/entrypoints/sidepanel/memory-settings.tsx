@@ -2,6 +2,7 @@ import { storage } from '#imports';
 import { Trash2 } from 'lucide-react';
 import type { JSX } from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { accountScopeGeneration } from '@/src/shared/account-scope';
 import { deleteAgentMemory } from '@/src/shared/agent-memories-storage';
 import { loadMemorySettings, saveMemorySettings } from '@/src/shared/agent-memory-settings';
 import { createSerialAsyncChain } from '@/src/shared/serial-async-chain';
@@ -67,9 +68,13 @@ export const MemorySettings = (): JSX.Element => {
       return;
     }
     const next = !autoApprove;
+    const generation = accountScopeGeneration();
     setSaveError(false);
     setAutoApprove(next);
     void saveChainRef.current.enqueue(async () => {
+      if (accountScopeGeneration() !== generation) {
+        return;
+      }
       try {
         await saveMemorySettings(storage, { autoApproveMemorySaves: next });
       } catch {

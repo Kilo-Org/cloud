@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { setAccountScope } from './account-scope';
 import {
   MAX_MEMORY_COUNT,
   MAX_MEMORY_NOTE_LENGTH,
@@ -12,6 +13,7 @@ import {
   AgentMemoryStoreFullError,
   PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY,
   addAgentMemory,
+  captureMemoryWriteScope,
   clearPendingAgentMemoryDraft,
   deleteAgentMemory,
   loadAgentMemories,
@@ -44,6 +46,10 @@ const baseInput = {
   pageUrl: 'https://example.com/path',
   text: 'selected text',
 };
+
+afterEach(() => {
+  setAccountScope(null);
+});
 
 describe('agent memories storage', () => {
   it('loads an empty list for missing or malformed storage and drops invalid entries', async () => {
@@ -204,5 +210,82 @@ describe('agent memories storage', () => {
 
     await expect(loadPendingAgentMemoryDraft(storage)).resolves.toBeUndefined();
     expect(storage.values.has(PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY)).toBe(false);
+  });
+
+  it('isolates memories and pending drafts by account', async () => {
+    const storage = createStorage();
+    const draft = {
+      createdAt: 1,
+      pageTitle: 'Draft',
+      pageUrl: 'https://example.com',
+      text: 'account-a draft',
+    };
+
+    setAccountScope('account-a');
+    const memoryA = await addAgentMemory(storage, baseInput);
+    await savePendingAgentMemoryDraft(storage, draft);
+
+    expect(storage.values.has(`${AGENT_MEMORIES_STORAGE_KEY}:account-a`)).toBe(true);
+    expect(storage.values.has(`${PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY}:account-a`)).toBe(true);
+    expect(storage.values.has(AGENT_MEMORIES_STORAGE_KEY)).toBe(false);
+    expect(storage.values.has(PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY)).toBe(false);
+
+    setAccountScope('account-b');
+    await expect(loadAgentMemories(storage)).resolves.toStrictEqual([]);
+    await expect(loadPendingAgentMemoryDraft(storage)).resolves.toBeUndefined();
+    const memoryB = await addAgentMemory(storage, { ...baseInput, text: 'account-b memory' });
+
+    setAccountScope('account-a');
+    await expect(loadAgentMemories(storage)).resolves.toStrictEqual([memoryA]);
+    await expect(loadPendingAgentMemoryDraft(storage)).resolves.toStrictEqual(draft);
+    await deleteAgentMemory(storage, memoryA.id);
+
+    setAccountScope('account-b');
+    await expect(loadAgentMemories(storage)).resolves.toStrictEqual([memoryB]);
+  });
+
+  it('returns empty values for superseded reads and keeps captured writes off another account', async () => {
+    const storage = createStorage();
+    const deferred = Promise.withResolvers<unknown>();
+    const legacyMemory: AgentMemory = { ...baseInput, id: 'memory-a' };
+    const readStorage: AgentMemoriesStorageArea = {
+      getItem: () => deferred.promise,
+      removeItem: () => {},
+      setItem: () => {},
+    };
+
+    setAccountScope('account-a');
+    const pendingRead = loadAgentMemories(readStorage);
+    const pendingDraftRead = loadPendingAgentMemoryDraft(readStorage);
+    setAccountScope('account-b');
+    deferred.resolve([legacyMemory]);
+    await expect(pendingRead).resolves.toStrictEqual([]);
+    await expect(pendingDraftRead).resolves.toBeUndefined();
+
+    const memoryB: AgentMemory = { ...baseInput, id: 'memory-b' };
+    const draftB: PendingAgentMemoryDraft = {
+      createdAt: 1,
+      pageTitle: 'B',
+      pageUrl: 'https://example.com/b',
+      text: 'b draft',
+    };
+    setAccountScope('account-a');
+    const scope = captureMemoryWriteScope();
+    setAccountScope('account-b');
+    storage.values.set(`${AGENT_MEMORIES_STORAGE_KEY}:account-b`, [memoryB]);
+    storage.values.set(`${PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY}:account-b`, draftB);
+
+    await saveAgentMemories(storage, [legacyMemory], scope);
+    await addAgentMemory(storage, baseInput, scope);
+    await savePendingAgentMemoryDraft(storage, draftB, scope);
+    await clearPendingAgentMemoryDraft(storage, scope);
+    await deleteAgentMemory(storage, memoryB.id, scope);
+
+    expect(storage.values.get(`${AGENT_MEMORIES_STORAGE_KEY}:account-b`)).toStrictEqual([memoryB]);
+    expect(storage.values.get(`${PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY}:account-b`)).toStrictEqual(
+      draftB
+    );
+    expect(storage.values.has(`${AGENT_MEMORIES_STORAGE_KEY}:account-a`)).toBe(false);
+    expect(storage.values.has(`${PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY}:account-a`)).toBe(false);
   });
 });

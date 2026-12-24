@@ -18,7 +18,7 @@ import {
   organizations,
   platform_integrations,
 } from '@kilocode/db/schema';
-import { and, eq, getTableColumns, inArray } from 'drizzle-orm';
+import { and, eq, getTableColumns, inArray, sql } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import type { User } from '@kilocode/db/schema';
 import type { CodeReviewCouncilResult, ManualCodeReviewConfig } from '@kilocode/db/schema-types';
@@ -3989,6 +3989,279 @@ describe('code review status writes', () => {
 
     const unchanged = await readReview(reviewId);
     expect(unchanged.status).toBe('completed');
+  });
+
+  async function insertAttempt(
+    reviewId: string,
+    attemptNumber: number,
+    status: string,
+    overrides: Record<string, unknown> = {}
+  ) {
+    const [attempt] = await db
+      .insert(cloud_agent_code_review_attempts)
+      .values({
+        code_review_id: reviewId,
+        attempt_number: attemptNumber,
+        status,
+        ...overrides,
+      })
+      .returning({ id: cloud_agent_code_review_attempts.id });
+    if (!attempt) throw new Error('Expected attempt to be inserted');
+    return attempt.id;
+  }
+
+  async function readAttempts(reviewId: string) {
+    return db
+      .select()
+      .from(cloud_agent_code_review_attempts)
+      .where(eq(cloud_agent_code_review_attempts.code_review_id, reviewId));
+  }
+
+  it('terminalizes non-terminal attempts and preserves historical terminal rows', async () => {
+    const reviewId = await insertReview({ status: 'running' });
+    const historicalId = await insertAttempt(reviewId, 1, 'completed', {
+      error_message: 'historical completion',
+      terminal_reason: 'completed',
+    });
+    const explicitId = await insertAttempt(reviewId, 2, 'running');
+    const pendingId = await insertAttempt(reviewId, 3, 'pending');
+
+    await expect(
+      updateCodeReviewStatusIfNonTerminal(
+        reviewId,
+        'failed',
+        {
+          sessionId: 'agent_terminal',
+          cliSessionId: 'ses_terminal',
+          errorMessage: 'gateway refused',
+          terminalReason: 'upstream_error',
+        },
+        undefined,
+        undefined,
+        explicitId
+      )
+    ).resolves.toBe(true);
+
+    const attempts = await readAttempts(reviewId);
+    const byId = new Map(attempts.map(attempt => [attempt.id, attempt]));
+    expect(byId.get(historicalId)).toMatchObject({
+      status: 'completed',
+      error_message: 'historical completion',
+      terminal_reason: 'completed',
+    });
+    expect(byId.get(explicitId)).toMatchObject({
+      status: 'failed',
+      session_id: 'agent_terminal',
+      cli_session_id: 'ses_terminal',
+      error_message: 'gateway refused',
+      terminal_reason: 'upstream_error',
+    });
+    expect(byId.get(pendingId)).toMatchObject({
+      status: 'failed',
+      error_message: 'gateway refused',
+      terminal_reason: 'upstream_error',
+    });
+    expect(byId.get(pendingId)?.completed_at).not.toBeNull();
+  });
+
+  it('leaves attempts untouched when the parent CAS loses or completion claims', async () => {
+    const terminalReviewId = await insertReview({ status: 'completed' });
+    const runningAttemptId = await insertAttempt(terminalReviewId, 1, 'running');
+
+    await expect(
+      updateCodeReviewStatusIfNonTerminal(terminalReviewId, 'failed', {
+        errorMessage: 'should not land',
+      })
+    ).resolves.toBe(false);
+    const untouched = await readAttempts(terminalReviewId);
+    expect(untouched).toHaveLength(1);
+    expect(untouched[0]).toMatchObject({
+      id: runningAttemptId,
+      status: 'running',
+      error_message: null,
+    });
+
+    const reviewId = await insertReview({ status: 'running' });
+    const attemptId = await insertAttempt(reviewId, 1, 'running');
+    await expect(
+      updateCodeReviewStatusIfNonTerminalForCompletion(reviewId, 'completed')
+    ).resolves.toMatchObject({ updated: true });
+    const completed = await readAttempts(reviewId);
+    expect(completed).toHaveLength(1);
+    expect(completed[0]).toMatchObject({ id: attemptId, status: 'completed' });
+    expect(completed[0]?.completed_at).not.toBeNull();
+  });
+
+  it('terminalizes attempts for unconditional terminal status writes', async () => {
+    const reviewId = await insertReview({ status: 'running' });
+    const attemptId = await insertAttempt(reviewId, 1, 'running');
+
+    await updateCodeReviewStatus(reviewId, 'cancelled', {
+      errorMessage: 'cancelled by user',
+      terminalReason: 'user_cancelled',
+    });
+
+    const [attempt] = await readAttempts(reviewId);
+    expect(attempt).toMatchObject({
+      id: attemptId,
+      status: 'cancelled',
+      error_message: 'cancelled by user',
+      terminal_reason: 'user_cancelled',
+    });
+  });
+
+  it('rolls back the parent review when a terminal attempt update fails', async () => {
+    const reviewId = await insertReview({ status: 'running' });
+    await insertAttempt(reviewId, 1, 'running');
+
+    try {
+      await db.execute(sql`
+        CREATE FUNCTION test_reject_terminal_attempt() RETURNS trigger AS $$
+        BEGIN
+          RAISE EXCEPTION 'attempt terminalization rejected by test trigger';
+        END;
+        $$ LANGUAGE plpgsql
+      `);
+      await db.execute(sql`
+        CREATE TRIGGER test_reject_terminal_attempt
+        BEFORE UPDATE ON cloud_agent_code_review_attempts
+        FOR EACH ROW WHEN (NEW.status = 'failed')
+        EXECUTE FUNCTION test_reject_terminal_attempt()
+      `);
+      await expect(
+        updateCodeReviewStatusIfNonTerminal(reviewId, 'failed', {
+          errorMessage: 'should roll back',
+        })
+      ).rejects.toMatchObject({
+        cause: expect.objectContaining({
+          message: 'attempt terminalization rejected by test trigger',
+        }),
+      });
+    } finally {
+      await db.execute(sql`
+        DROP TRIGGER IF EXISTS test_reject_terminal_attempt ON cloud_agent_code_review_attempts
+      `);
+      await db.execute(sql`DROP FUNCTION IF EXISTS test_reject_terminal_attempt()`);
+    }
+
+    expect(await readReview(reviewId)).toMatchObject({
+      status: 'running',
+      error_message: null,
+    });
+  });
+
+  it('terminalizes and ensures attempts atomically for failReservedQueuedReview', async () => {
+    const reviewId = await insertReview({
+      status: 'queued',
+      dispatch_reservation_id: 'reservation-a',
+    });
+    const historicalId = await insertAttempt(reviewId, 1, 'completed', {
+      error_message: 'historical completion',
+    });
+    const activeId = await insertAttempt(reviewId, 2, 'pending');
+
+    await expect(
+      failReservedQueuedReview(reviewId, 'reservation-a', 'dispatch refused', 'upstream_error', {
+        attemptId: activeId,
+      })
+    ).resolves.toBe(true);
+
+    const attempts = await readAttempts(reviewId);
+    const byId = new Map(attempts.map(attempt => [attempt.id, attempt]));
+    expect(byId.get(historicalId)).toMatchObject({
+      status: 'completed',
+      error_message: 'historical completion',
+    });
+    expect(byId.get(activeId)).toMatchObject({
+      status: 'failed',
+      error_message: 'dispatch refused',
+      terminal_reason: 'upstream_error',
+    });
+
+    const lostReviewId = await insertReview({
+      status: 'queued',
+      dispatch_reservation_id: 'reservation-b',
+    });
+    const lostAttemptId = await insertAttempt(lostReviewId, 1, 'pending');
+    await expect(
+      failReservedQueuedReview(lostReviewId, 'wrong-reservation', 'dispatch refused')
+    ).resolves.toBe(false);
+    const lostAttempts = await readAttempts(lostReviewId);
+    expect(lostAttempts).toHaveLength(1);
+    expect(lostAttempts[0]).toMatchObject({ id: lostAttemptId, status: 'pending' });
+
+    const billingReviewId = await insertReview({
+      status: 'queued',
+      dispatch_reservation_id: 'reservation-c',
+    });
+    const priorTerminalId = await insertAttempt(billingReviewId, 1, 'cancelled', {
+      error_message: 'prior cancellation',
+    });
+    await expect(
+      failReservedQueuedReview(
+        billingReviewId,
+        'reservation-c',
+        'insufficient credits',
+        'billing',
+        { ensureAttempt: true }
+      )
+    ).resolves.toBe(true);
+    const billingAttempts = await readAttempts(billingReviewId);
+    expect(billingAttempts).toHaveLength(2);
+    const prior = billingAttempts.find(attempt => attempt.id === priorTerminalId);
+    expect(prior).toMatchObject({ status: 'cancelled', error_message: 'prior cancellation' });
+    const created = billingAttempts.find(attempt => attempt.id !== priorTerminalId);
+    expect(created).toMatchObject({
+      attempt_number: 2,
+      status: 'failed',
+      error_message: 'insufficient credits',
+      terminal_reason: 'billing',
+    });
+  });
+
+  it('rolls back a reserved review failure when attempt terminalization fails', async () => {
+    const reviewId = await insertReview({
+      status: 'queued',
+      dispatch_reservation_id: 'reservation-rollback',
+    });
+    await insertAttempt(reviewId, 1, 'pending');
+
+    try {
+      await db.execute(sql`
+        CREATE FUNCTION test_reject_reserved_attempt() RETURNS trigger AS $$
+        BEGIN
+          RAISE EXCEPTION 'reserved attempt update rejected by test trigger';
+        END;
+        $$ LANGUAGE plpgsql
+      `);
+      await db.execute(sql`
+        CREATE TRIGGER test_reject_reserved_attempt
+        BEFORE UPDATE ON cloud_agent_code_review_attempts
+        FOR EACH ROW WHEN (NEW.status = 'failed')
+        EXECUTE FUNCTION test_reject_reserved_attempt()
+      `);
+      await expect(
+        failReservedQueuedReview(reviewId, 'reservation-rollback', 'dispatch refused')
+      ).rejects.toMatchObject({
+        cause: expect.objectContaining({
+          message: 'reserved attempt update rejected by test trigger',
+        }),
+      });
+    } finally {
+      await db.execute(sql`
+        DROP TRIGGER IF EXISTS test_reject_reserved_attempt ON cloud_agent_code_review_attempts
+      `);
+      await db.execute(sql`DROP FUNCTION IF EXISTS test_reject_reserved_attempt()`);
+    }
+
+    const review = await readReview(reviewId);
+    expect(review).toMatchObject({
+      status: 'queued',
+      dispatch_reservation_id: 'reservation-rollback',
+      error_message: null,
+    });
+    const [attempt] = await readAttempts(reviewId);
+    expect(attempt).toMatchObject({ status: 'pending' });
   });
 });
 

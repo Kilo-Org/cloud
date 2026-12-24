@@ -2968,7 +2968,7 @@ describe('tryDispatchPendingReviews', () => {
     ]);
   });
 
-  it('records the confirmed manual dispatch failure once when the attempt write fails', async () => {
+  it('rolls back the manual failure and reports it once when the attempt write fails', async () => {
     const timestamp = minutesAgo(1);
     const owner = { type: 'user', id: testUser.id } satisfies ReviewOwner;
     await setTestUserBalance(DEFAULT_TIER_BALANCE_MICRODOLLARS);
@@ -3009,9 +3009,11 @@ describe('tryDispatchPendingReviews', () => {
       await db.execute(sql`DROP FUNCTION IF EXISTS test_reject_attempt_failure()`);
     }
 
+    // The attempt write failed inside the terminalization transaction, so the
+    // parent status update rolled back and the claim stayed queued for recovery.
     expect(await getStoredReview(review.id)).toMatchObject({
-      status: 'failed',
-      dispatchReservationId: null,
+      status: 'queued',
+      dispatchReservationId: expect.any(String),
     });
     expect(captureException).toHaveBeenCalledWith(
       expect.objectContaining({

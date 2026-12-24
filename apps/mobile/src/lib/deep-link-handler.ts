@@ -142,7 +142,9 @@ export function redirectSystemPath({
     // Falsy in both handled cases — critical (see above).
     return null;
   } catch {
-    // A deep-link bug must never brick app launch.
-    return path;
+    // A deep-link bug must never brick app launch, and must never hand an
+    // unvalidated path to the resolver either: fail closed like every other
+    // ignored link.
+    return null;
   }
 }

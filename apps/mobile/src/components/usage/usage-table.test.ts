@@ -11,7 +11,7 @@ import {
   sortUsageTableRows,
   type UsageTableSortKey,
 } from './usage-table';
-import { addUsageFilter, clearUsageFilters } from './usage-filters';
+import { clearUsageFilters } from './usage-filters';
 
 function row(overrides: Partial<UsageTableRow> & Pick<UsageTableRow, 'datetime'>): UsageTableRow {
   return {
@@ -192,13 +192,9 @@ describe('usage breakdown query params', () => {
   const params = {
     range: '7d' as const,
     dimension: 'model' as const,
-    filters: addUsageFilter(
-      addUsageFilter(clearUsageFilters(), 'model', 'include', 'acme/model'),
-      'feature',
-      'exclude',
-      'code-review'
-    ),
+    filters: { ...clearUsageFilters(), models: ['acme/model'], excludedFeatures: ['code-review'] },
   };
+  const defaults = { range: '30d', dimension: 'none', filters: clearUsageFilters() };
 
   it('round-trips range, dimension and active filters', () => {
     const search = new URLSearchParams(serializeUsageBreakdownQuery(params));
@@ -214,17 +210,55 @@ describe('usage breakdown query params', () => {
     const encoded = encodeURIComponent(JSON.stringify({ models: ['acme/model'] }));
     const parsed = parseUsageBreakdownQuery({ filters: encoded });
     expect(parsed.filters.models).toEqual(['acme/model']);
-    expect(parsed.range).toBe('30d');
-    expect(parsed.dimension).toBe('none');
-
+    expect(parsed).toMatchObject({ range: '30d', dimension: 'none' });
     const fallback = parseUsageBreakdownQuery({
       range: 'bogus',
       dimension: 'bogus',
       filters: '{not-json',
     });
-    expect(fallback.range).toBe('30d');
-    expect(fallback.dimension).toBe('none');
-    expect(fallback.filters).toEqual(clearUsageFilters());
+    expect(fallback).toEqual(defaults);
+  });
+
+  it('handles literal and malformed percent sequences in filters', () => {
+    const pctFilters = { ...clearUsageFilters(), models: ['100%'], excludedModels: ['50%20off'] };
+    const filtersJson = JSON.stringify({ models: ['100%'], excludedModels: ['50%20off'] });
+    expect(parseUsageBreakdownQuery({ filters: filtersJson }).filters).toEqual(pctFilters);
+    const search = Object.fromEntries(
+      new URLSearchParams(
+        serializeUsageBreakdownQuery({ range: '7d', dimension: 'model', filters: pctFilters })
+      )
+    );
+    expect(parseUsageBreakdownQuery(search)).toEqual({ ...params, filters: pctFilters });
+    for (const filters of ['%', '%E0%A4%A']) {
+      expect(() => parseUsageBreakdownQuery({ filters })).not.toThrow();
+      expect(parseUsageBreakdownQuery({ filters }).filters).toEqual(clearUsageFilters());
+    }
+  });
+
+  it('rejects schema-invalid JSON and unwraps repeated query parameters', () => {
+    const invalid = ['{"models":"not-an-array"}', '{"models":[123]}', '["not-an-object"]', 'null'];
+    for (const payload of invalid) {
+      for (const filters of [payload, encodeURIComponent(payload)]) {
+        expect(parseUsageBreakdownQuery({ filters }).filters).toEqual(clearUsageFilters());
+      }
+    }
+    const filtersJson = encodeURIComponent(JSON.stringify({ models: ['acme/model'] }));
+    const repeated = parseUsageBreakdownQuery({
+      range: ['7d', '90d'],
+      dimension: ['model', 'feature'],
+      filters: [filtersJson, encodeURIComponent('{"models":["other/model"]}')],
+    });
+    expect(repeated).toEqual({
+      range: '7d',
+      dimension: 'model',
+      filters: { ...clearUsageFilters(), models: ['acme/model'] },
+    });
+    for (const input of [
+      { range: [], dimension: [], filters: [] },
+      { range: [''], dimension: [''], filters: [''] },
+    ]) {
+      expect(parseUsageBreakdownQuery(input)).toEqual(defaults);
+    }
   });
 
   it('builds personal and organization hrefs carrying the organization scope', () => {

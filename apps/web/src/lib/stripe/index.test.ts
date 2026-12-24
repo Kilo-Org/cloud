@@ -76,7 +76,14 @@ jest.mock('@/lib/organizations/organization-billing', () => {
 });
 jest.mock('@kilocode/web-shared/lib/utils.server', () => {
   const actual = jest.requireActual('@kilocode/web-shared/lib/utils.server');
-  return { ...actual, logExceptInTest: jest.fn(), warnExceptInTest: jest.fn() };
+  const sentryLog = jest.fn();
+  return {
+    ...actual,
+    logExceptInTest: jest.fn(),
+    warnExceptInTest: jest.fn(),
+    sentryLogger: jest.fn(() => sentryLog),
+    __sentryLog: sentryLog,
+  };
 });
 jest.mock(
   'tldts',
@@ -5950,6 +5957,9 @@ describe('handleUpdateSeatCount organization Kilo Pass service fee', () => {
   const redisMock = jest.requireMock<{ getRedisClient: jest.Mock; evalMock: jest.Mock }>(
     '@kilocode/web-shared/lib/redis'
   );
+  const utilsMock = jest.requireMock<{ sentryLogger: jest.Mock; __sentryLog: jest.Mock }>(
+    '@kilocode/web-shared/lib/utils.server'
+  );
 
   function memoryStore() {
     return createMemoryAssessmentStore();
@@ -6121,6 +6131,8 @@ describe('handleUpdateSeatCount organization Kilo Pass service fee', () => {
   beforeEach(async () => {
     redisMock.getRedisClient.mockClear();
     redisMock.evalMock.mockClear();
+    utilsMock.sentryLogger.mockClear();
+    utilsMock.__sentryLog.mockClear();
     KNOWN_SEAT_PRICE_IDS.add(seatPriceId);
     jest.spyOn(client.invoices, 'list').mockResolvedValue({
       object: 'list',
@@ -6661,23 +6673,61 @@ describe('handleUpdateSeatCount organization Kilo Pass service fee', () => {
     expect(String(error)).not.toContain(subscriptionId);
     expect(update).not.toHaveBeenCalled();
     expect(redisMock.evalMock).not.toHaveBeenCalled();
+    expect(utilsMock.sentryLogger).toHaveBeenCalledWith('stripe', 'error');
+    expect(utilsMock.__sentryLog).toHaveBeenCalledWith(
+      'Seat update lock unavailable: Redis client failed',
+      expect.objectContaining({ error: expect.any(Error) })
+    );
   });
 
-  test('fails closed with a conflict when the Redis acquire call throws', async () => {
+  test('retries a transient Redis acquire failure and completes the update', async () => {
     redisMock.evalMock.mockRejectedValueOnce(new Error('redis timeout'));
     jest.spyOn(client.subscriptions, 'retrieve').mockResolvedValue(seatOnlySubscription() as never);
     const update = jest
       .spyOn(client.subscriptions, 'update')
       .mockResolvedValue(seatOnlySubscription() as never);
 
-    const error = await handleUpdateSeatCount(subscriptionId, 3, 5, { now }).catch(e => e);
+    await expect(handleUpdateSeatCount(subscriptionId, 3, 5, { now })).resolves.toEqual(
+      expect.objectContaining({ success: true })
+    );
 
-    expect(error).toBeInstanceOf(TRPCError);
-    expect(error).toMatchObject({
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(redisMock.evalMock.mock.calls.length).toBeGreaterThanOrEqual(3);
+    expect(utilsMock.__sentryLog).toHaveBeenCalledWith(
+      'Seat update lock acquire failed; retrying until the deadline',
+      expect.objectContaining({ error: expect.any(Error) })
+    );
+  });
+
+  test('fails closed with a conflict when Redis acquire keeps throwing until the deadline', async () => {
+    const defaultEval = redisMock.evalMock.getMockImplementation();
+    const transaction = jest.spyOn(db, 'transaction');
+    jest.spyOn(client.subscriptions, 'retrieve').mockResolvedValue(seatOnlySubscription() as never);
+    const update = jest
+      .spyOn(client.subscriptions, 'update')
+      .mockResolvedValue(seatOnlySubscription() as never);
+    redisMock.evalMock.mockImplementation(async () => {
+      throw new Error('redis timeout');
+    });
+    jest.useFakeTimers();
+    const promise = handleUpdateSeatCount(subscriptionId, 3, 5, { now });
+    const assertion = expect(promise).rejects.toMatchObject({
       code: 'CONFLICT',
       message: 'A seat update is already in progress. Please try again.',
     });
+    try {
+      await jest.advanceTimersByTimeAsync(1);
+      await jest.advanceTimersByTimeAsync(30_000);
+      await assertion;
+    } finally {
+      redisMock.evalMock.mockImplementation(defaultEval ?? (async () => 0));
+      jest.useRealTimers();
+    }
     expect(update).not.toHaveBeenCalled();
+    expect(transaction).not.toHaveBeenCalled();
+    expect(redisMock.evalMock.mock.calls.length).toBeGreaterThan(1);
+    expect(utilsMock.sentryLogger).toHaveBeenCalledTimes(1);
+    expect(utilsMock.__sentryLog).toHaveBeenCalledTimes(1);
   });
 
   test('fails with a contention error when a Redis lock holder does not release in time', async () => {

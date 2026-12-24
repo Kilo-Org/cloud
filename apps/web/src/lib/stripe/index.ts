@@ -3011,7 +3011,12 @@ async function withSeatUpdateLock<T>(
 ): Promise<T> {
   const deadline = Date.now() + SEAT_UPDATE_LOCK_WAIT_TIMEOUT_MS;
   return withProcessSeatUpdateLock(subscriptionStripeId, deadline, async () => {
-    const redis = await getRedisClient().catch(() => null);
+    const redis = await getRedisClient().catch((error: unknown) => {
+      sentryLogger('stripe', 'error')('Seat update lock unavailable: Redis client failed', {
+        error: sanitizeErrorForTelemetry(error),
+      });
+      return null;
+    });
     if (!redis) {
       // Cross-instance serialization depends on Redis; fail closed rather than run unlocked.
       throw seatUpdateLockContentionError();
@@ -3020,9 +3025,10 @@ async function withSeatUpdateLock<T>(
     const key = stripeSeatUpdateLockRedisKey(subscriptionStripeId);
     const token = randomUUID();
     let lockMayBeHeld = false;
+    let loggedAcquireError = false;
     try {
       for (;;) {
-        let acquired: number;
+        let acquired: number | null = null;
         try {
           acquired = Number(
             await redis.eval(
@@ -3031,11 +3037,18 @@ async function withSeatUpdateLock<T>(
               [token, SEAT_UPDATE_LOCK_TTL_MS]
             )
           );
-        } catch {
+        } catch (error) {
           // The SET may have been applied before the failure, so try to release our token later.
-          // Redis may be unreachable while another instance holds the lock; fail closed.
+          // Retry until the deadline because a transient Redis error can clear while budget
+          // remains, and never run unlocked if it does not.
           lockMayBeHeld = true;
-          throw seatUpdateLockContentionError();
+          if (!loggedAcquireError) {
+            loggedAcquireError = true;
+            sentryLogger('stripe', 'error')(
+              'Seat update lock acquire failed; retrying until the deadline',
+              { error: sanitizeErrorForTelemetry(error) }
+            );
+          }
         }
         if (acquired === 1) {
           lockMayBeHeld = true;

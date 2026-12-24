@@ -78,7 +78,7 @@ let mockFetchQuery: (input?: unknown) => Promise<unknown> = async () => ({
   status: 'not_captured',
 });
 type MockSavedQuery = { queryKey?: unknown; enabled?: boolean };
-let mockSavedIsStale = false;
+let mockSavedDataUpdatedAt = Date.now();
 const mockSavedRefetch = jest.fn(async () => ({
   data: { snapshot: mockSnapshot },
   isSuccess: true,
@@ -87,7 +87,7 @@ const mockUseQueries = jest.fn(({ queries }: { queries: MockSavedQuery[] }) =>
   queries.map(() => ({
     data: { snapshot: mockSnapshot },
     isSuccess: true,
-    isStale: mockSavedIsStale,
+    dataUpdatedAt: mockSavedDataUpdatedAt,
     refetch: mockSavedRefetch,
   }))
 );
@@ -298,7 +298,7 @@ describe('useWorktreeReview hydration', () => {
     mockUseQuery.mockClear();
     mockSessionsRefetch.mockClear();
     mockSavedRefetch.mockClear();
-    mockSavedIsStale = false;
+    mockSavedDataUpdatedAt = Date.now();
     mockSessionRows = [targetSession];
     mockSnapshot = snapshot;
     mockFetchQuery = async () => ({ status: 'not_captured' });
@@ -1329,7 +1329,7 @@ describe('useWorktreeReview hydration', () => {
     expect(fileReads).toBeGreaterThan(readsAfterMount);
   });
 
-  it('bounds session-list freshness and refreshes explicitly on open and send', async () => {
+  it('bounds session-list freshness and refreshes stale captures at open time and on send', async () => {
     mockLoad.mockResolvedValue({
       version: 1,
       comments: [{ id: 'saved', anchor, text: 'Saved feedback' }],
@@ -1391,13 +1391,14 @@ describe('useWorktreeReview hydration', () => {
     expect(openSavedQuery?.refetchOnReconnect).toBe(true);
 
     act(() => latest?.setOpen(false));
-    mockSavedIsStale = true;
-    act(() => {
-      root?.render(createElement(Probe, { props: mounted.props }));
-    });
     mockSessionsRefetch.mockClear();
     mockSavedRefetch.mockClear();
-    act(() => latest?.setOpen(true));
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(mockSavedDataUpdatedAt + 5_000);
+    try {
+      act(() => latest?.setOpen(true));
+    } finally {
+      nowSpy.mockRestore();
+    }
     expect(mockSessionsRefetch).toHaveBeenCalledTimes(1);
     expect(mockSavedRefetch).toHaveBeenCalledTimes(1);
 

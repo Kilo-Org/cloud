@@ -222,6 +222,51 @@ export async function deleteStoredValue(
   }
 }
 
+/** The value written into a pending-clear marker item. */
+export const PENDING_CLEAR_MARKER_VALUE = '1';
+
+/**
+ * Reads the lock-accessible pending-clear marker for a preference. The marker
+ * is written with `widgetStoreOptions()`, so it stays reachable while the
+ * device is locked after its first unlock; an unreadable marker stays distinct
+ * from an absent one so load() can fail closed.
+ */
+export async function readPendingClearMarker(key: string): Promise<StoredValueRead> {
+  try {
+    const value = await SecureStore.getItemAsync(
+      key,
+      ...secureStoreOptionsArgs(widgetStoreOptions())
+    );
+    return { status: 'value', value: value ?? null };
+  } catch {
+    return { status: 'unreadable' };
+  }
+}
+
+/** Writes the lock-accessible pending-clear marker. Returns whether it landed. */
+export async function writePendingClearMarker(key: string): Promise<boolean> {
+  try {
+    await SecureStore.setItemAsync(
+      key,
+      PENDING_CLEAR_MARKER_VALUE,
+      ...secureStoreOptionsArgs(widgetStoreOptions())
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Deletes the lock-accessible pending-clear marker. Returns whether it landed. */
+export async function deletePendingClearMarker(key: string): Promise<boolean> {
+  try {
+    await SecureStore.deleteItemAsync(key, ...secureStoreOptionsArgs(widgetStoreOptions()));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // The retrying read's cadence in `lib/auth/secure-store-read`, so a refused
 // delete backs off on the same schedule the credential read does.
 const DELETE_RETRY_DELAYS_MS = [250, 500, 1000] as const;

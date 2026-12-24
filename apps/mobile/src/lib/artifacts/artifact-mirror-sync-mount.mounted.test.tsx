@@ -169,7 +169,9 @@ describe('ArtifactMirrorSyncMount', () => {
     await mount();
 
     expect(mocks.syncArtifactMirror).not.toHaveBeenCalled();
-    expect(appState.count()).toBe(0);
+    // The mirror sync listener stays unregistered until the signed-in scope
+    // resolves; the lock bridge still follows foreground transitions.
+    expect(appState.count()).toBe(1);
   });
 
   it('does not run while sign-out is in progress', async () => {
@@ -190,16 +192,23 @@ describe('ArtifactMirrorSyncMount', () => {
   it('re-runs on a foreground regain only after the interval, past the burst', async () => {
     await mount();
 
-    appState.emit('background');
-    appState.emit('active');
+    await act(() => {
+      appState.emit('background');
+      appState.emit('active');
+    });
     expect(mocks.syncArtifactMirror).toHaveBeenCalledTimes(1);
 
     clock.now = MOUNT_TIME + mocks.MIRROR_SYNC_MIN_INTERVAL_MS - 1;
-    appState.emit('active');
+    await act(() => {
+      appState.emit('active');
+    });
     expect(mocks.syncArtifactMirror).toHaveBeenCalledTimes(1);
 
     clock.now = MOUNT_TIME + mocks.MIRROR_SYNC_MIN_INTERVAL_MS;
-    appState.emit('active');
+    await act(async () => {
+      appState.emit('active');
+      await Promise.resolve();
+    });
     // The transition is accepted, but the run waits out the transition's own
     // request burst so the mirror's session-list read does not join the app's
     // foreground refresh (device check p2).
@@ -218,8 +227,10 @@ describe('ArtifactMirrorSyncMount', () => {
     await mount();
 
     clock.now = MOUNT_TIME + mocks.MIRROR_SYNC_MIN_INTERVAL_MS;
-    appState.emit('active');
-    appState.emit('background');
+    await act(() => {
+      appState.emit('active');
+      appState.emit('background');
+    });
 
     await act(async () => {
       vi.advanceTimersByTime(MIRROR_BURST_SETTLE_MS);
@@ -233,7 +244,7 @@ describe('ArtifactMirrorSyncMount', () => {
 
   it('stops listening on unmount', async () => {
     await mount();
-    expect(appState.count()).toBe(1);
+    expect(appState.count()).toBe(2);
 
     unmountAll();
 
@@ -295,5 +306,18 @@ describe('ArtifactMirrorSyncMount', () => {
       true,
       mocks.BACKGROUND_LOCK_MS
     );
+  });
+
+  it('re-pushes visibility on every foreground transition', async () => {
+    unlock.value = { enabled: true, status: 'unlocked' };
+    await mount();
+    mocks.setArtifactsProviderVisible.mockClear();
+
+    await act(async () => {
+      appState.emit('active');
+      await Promise.resolve();
+    });
+
+    expect(mocks.setArtifactsProviderVisible).toHaveBeenCalledExactlyOnceWith(true);
   });
 });

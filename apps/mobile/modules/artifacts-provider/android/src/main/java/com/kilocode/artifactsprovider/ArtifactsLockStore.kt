@@ -2,6 +2,7 @@ package com.kilocode.artifactsprovider
 
 import android.content.Context
 import android.content.SharedPreferences
+import java.util.concurrent.Executors
 
 /**
  * Biometric App Lock terms for the exported [ArtifactsDocumentsProvider].
@@ -13,87 +14,185 @@ import android.content.SharedPreferences
  *
  * The switch, interval and backgrounded timestamp persist in
  * [SharedPreferences]; the visibility flag deliberately does not. A fresh
- * process starts hidden until the app has read the preference and, with the
- * lock on, unlocked, so a headless query can never reveal titles or files.
+ * process starts hidden and, while the persisted switch is absent, withheld:
+ * an install that has never been told the lock's settled terms must not serve
+ * the mirror before the app has read its preference.
  */
 object ArtifactsLockStore {
   private const val PREFERENCES_NAME = "artifacts-provider-lock"
   private const val KEY_LOCK_ENABLED = "lock_enabled"
   private const val KEY_LOCK_INTERVAL_MS = "lock_interval_ms"
   private const val KEY_BACKGROUNDED_AT_MS = "backgrounded_at_ms"
+  private const val WRITE_ATTEMPTS = 2
 
-  private val visibilityLock = Any()
+  private val stateLock = Any()
+  private val writes = Executors.newSingleThreadExecutor { runnable ->
+    Thread(runnable, "artifacts-lock-store").apply { isDaemon = true }
+  }
+
+  private var loaded = false
   private var visible = false
+  private var foreground = true
+  /** Persisted switch, or `null` until this install has received settled terms. */
+  private var lockEnabled: Boolean? = null
+  private var lockIntervalMs = 0L
+  private var backgroundedAtMs: Long? = null
+  private var persistenceFailed = false
 
-  @Synchronized
+  private data class LockSnapshot(
+    val enabled: Boolean?,
+    val intervalMs: Long,
+    val backgroundedAtMs: Long?,
+  )
+
   fun setLock(context: Context, enabled: Boolean, intervalMs: Long) {
-    val editor = preferences(context)
-      .edit()
-      .putBoolean(KEY_LOCK_ENABLED, enabled)
-      .putLong(KEY_LOCK_INTERVAL_MS, intervalMs.coerceAtLeast(0L))
-    if (!enabled) {
-      editor.remove(KEY_BACKGROUNDED_AT_MS)
+    val normalized = intervalMs.coerceAtLeast(0L)
+    synchronized(stateLock) {
+      ensureLoadedLocked(context)
+      lockEnabled = enabled
+      lockIntervalMs = normalized
+      when {
+        !enabled -> backgroundedAtMs = null
+        // The app left the foreground while the lock was still off or its
+        // terms were unsettled. Enabling it now must still close the window
+        // once the interval has passed.
+        !foreground -> if (backgroundedAtMs == null) {
+          backgroundedAtMs = System.currentTimeMillis()
+        }
+        // In the foreground no background window is running.
+        else -> backgroundedAtMs = null
+      }
+      persistLocked(context)
     }
-    editor.commit()
-  }
-
-  @Synchronized
-  fun setVisible(context: Context, visible: Boolean) {
-    synchronized(visibilityLock) {
-      this.visible = visible
-    }
-    if (visible) {
-      // The app is in use, so no background window is running.
-      preferences(context).edit().remove(KEY_BACKGROUNDED_AT_MS).commit()
-    }
-  }
-
-  @Synchronized
-  fun recordBackgrounded(context: Context, now: Long = System.currentTimeMillis()) {
-    val prefs = preferences(context)
-    if (!prefs.getBoolean(KEY_LOCK_ENABLED, false)) {
-      return
-    }
-    prefs.edit().putLong(KEY_BACKGROUNDED_AT_MS, now).commit()
   }
 
   /**
-   * Closes the window when the app returns to the foreground past the lock
-   * interval. Returns whether visibility was cleared so the caller can notify
-   * DocumentsUI.
+   * Updates the process-local visibility flag. The flag is not persisted. A
+   * foreground `true` closes a window left over from a process killed in the
+   * background, but a late update that lands after the activity has
+   * backgrounded must not erase the running window.
    */
-  @Synchronized
-  fun onForeground(context: Context, now: Long = System.currentTimeMillis()): Boolean {
-    val prefs = preferences(context)
-    val withheld = isWithheldLocked(prefs, now)
-    if (withheld) {
-      synchronized(visibilityLock) {
-        visible = false
+  fun setVisible(context: Context, visible: Boolean) {
+    synchronized(stateLock) {
+      ensureLoadedLocked(context)
+      this.visible = visible
+      if (visible && foreground && backgroundedAtMs != null) {
+        backgroundedAtMs = null
+        if (lockEnabled == true) {
+          persistLocked(context)
+        }
       }
     }
-    prefs.edit().remove(KEY_BACKGROUNDED_AT_MS).commit()
-    return withheld
   }
 
-  @Synchronized
-  fun isWithheld(context: Context, now: Long = System.currentTimeMillis()): Boolean =
-    isWithheldLocked(preferences(context), now)
+  fun recordBackgrounded(context: Context, now: Long = System.currentTimeMillis()) {
+    synchronized(stateLock) {
+      ensureLoadedLocked(context)
+      foreground = false
+      // Remember the transition even while the lock is off or unsettled: if
+      // the lock is enabled later during this background stay, the window
+      // still starts from here.
+      backgroundedAtMs = now
+      if (lockEnabled == true) {
+        persistLocked(context)
+      }
+    }
+  }
 
-  private fun isWithheldLocked(prefs: SharedPreferences, now: Long): Boolean {
-    if (!prefs.getBoolean(KEY_LOCK_ENABLED, false)) {
-      return false
+  /**
+   * Marks the foreground return and closes the background window. Visibility
+   * is left alone: the app lock's status edge owns it and re-pushes it on each
+   * foreground transition.
+   */
+  fun onForeground(context: Context) {
+    synchronized(stateLock) {
+      ensureLoadedLocked(context)
+      val hadWindow = backgroundedAtMs != null
+      foreground = true
+      backgroundedAtMs = null
+      if (hadWindow && lockEnabled == true) {
+        persistLocked(context)
+      }
     }
-    val isVisible = synchronized(visibilityLock) { visible }
-    if (!isVisible) {
-      return true
+  }
+
+  fun isWithheld(context: Context, now: Long = System.currentTimeMillis()): Boolean {
+    synchronized(stateLock) {
+      ensureLoadedLocked(context)
+      if (persistenceFailed) {
+        return true
+      }
+      // An absent switch withholds until the app has pushed its settled terms.
+      val enabled = lockEnabled ?: return true
+      if (!enabled) {
+        return false
+      }
+      if (!visible) {
+        return true
+      }
+      val backgroundedAt = backgroundedAtMs ?: return false
+      val elapsed = now - backgroundedAt
+      return elapsed < 0 || elapsed >= lockIntervalMs
     }
-    if (!prefs.contains(KEY_BACKGROUNDED_AT_MS)) {
-      return false
+  }
+
+  private fun ensureLoadedLocked(context: Context) {
+    if (loaded) {
+      return
     }
-    val backgroundedAt = prefs.getLong(KEY_BACKGROUNDED_AT_MS, 0L)
-    val interval = prefs.getLong(KEY_LOCK_INTERVAL_MS, 0L)
-    val elapsed = now - backgroundedAt
-    return elapsed < 0 || elapsed >= interval
+    val prefs = preferences(context)
+    lockEnabled = if (prefs.contains(KEY_LOCK_ENABLED)) {
+      prefs.getBoolean(KEY_LOCK_ENABLED, false)
+    } else {
+      null
+    }
+    lockIntervalMs = prefs.getLong(KEY_LOCK_INTERVAL_MS, 0L).coerceAtLeast(0L)
+    backgroundedAtMs = if (prefs.contains(KEY_BACKGROUNDED_AT_MS)) {
+      prefs.getLong(KEY_BACKGROUNDED_AT_MS, 0L)
+    } else {
+      null
+    }
+    loaded = true
+  }
+
+  /**
+   * Persists the current snapshot on the dedicated writer thread so lifecycle
+   * callbacks and JS calls never block on a disk commit, and the store monitor
+   * is never held across one.
+   */
+  private fun persistLocked(context: Context) {
+    val snapshot = LockSnapshot(lockEnabled, lockIntervalMs, backgroundedAtMs)
+    val appContext = context.applicationContext ?: context
+    writes.execute {
+      val persisted = writeSnapshot(appContext, snapshot)
+      synchronized(stateLock) {
+        // A failed write while the lock is on (or still unsettled) must not
+        // leave the provider open until some later write happens to succeed.
+        persistenceFailed = !persisted && snapshot.enabled != false
+      }
+    }
+  }
+
+  private fun writeSnapshot(context: Context, snapshot: LockSnapshot): Boolean {
+    repeat(WRITE_ATTEMPTS) {
+      val editor = preferences(context)
+        .edit()
+        .putLong(KEY_LOCK_INTERVAL_MS, snapshot.intervalMs)
+      if (snapshot.enabled == null) {
+        editor.remove(KEY_LOCK_ENABLED)
+      } else {
+        editor.putBoolean(KEY_LOCK_ENABLED, snapshot.enabled)
+      }
+      if (snapshot.backgroundedAtMs == null) {
+        editor.remove(KEY_BACKGROUNDED_AT_MS)
+      } else {
+        editor.putLong(KEY_BACKGROUNDED_AT_MS, snapshot.backgroundedAtMs)
+      }
+      if (editor.commit()) {
+        return true
+      }
+    }
+    return false
   }
 
   private fun preferences(context: Context): SharedPreferences =

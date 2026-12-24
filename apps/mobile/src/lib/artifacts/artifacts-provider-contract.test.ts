@@ -167,7 +167,7 @@ describe('artifacts DocumentsProvider contract', () => {
     );
   });
 
-  it('starts hidden on every process launch and honours the lock terms', () => {
+  it('starts hidden and withholds absent or unsettled lock terms', () => {
     // The visibility flag is process-local and starts false, so a headless
     // DocumentsProvider query cannot expose the mirror before the app reports
     // an unlocked launch.
@@ -180,12 +180,61 @@ describe('artifacts DocumentsProvider contract', () => {
     expect(lockStoreSource).toContain(
       'private const val KEY_BACKGROUNDED_AT_MS = "backgrounded_at_ms"'
     );
-    // Lock off serves unchanged; lock on withholds until this launch is marked
-    // visible, and once backgrounded withholds for a negative clock or elapsed
-    // interval.
-    expect(lockStoreSource).toContain('if (!prefs.getBoolean(KEY_LOCK_ENABLED, false)) {');
-    expect(lockStoreSource).toContain('if (!isVisible) {');
-    expect(lockStoreSource).toContain('return elapsed < 0 || elapsed >= interval');
+    // An absent persisted switch is unsettled, not disabled: withhold until
+    // the app pushes settled terms. Lock off serves unchanged; lock on
+    // withholds until this launch is marked visible, and once backgrounded
+    // withholds for a negative clock or elapsed interval.
+    const loadBody = functionBody(lockStoreSource, 'ensureLoadedLocked');
+    expect(loadBody).toContain('if (prefs.contains(KEY_LOCK_ENABLED)) {');
+    expect(loadBody).toContain('} else {\n      null\n    }');
+    expect(lockStoreSource).toContain('val enabled = lockEnabled ?: return true');
+    expect(lockStoreSource).toContain('if (!enabled) {');
+    expect(lockStoreSource).toContain('if (!visible) {');
+    expect(lockStoreSource).toContain('return elapsed < 0 || elapsed >= lockIntervalMs');
+  });
+
+  it('keeps the background window owned by the foreground lifecycle and lock terms', () => {
+    // A foreground visibility update may close a leftover window, but only
+    // after confirming the app is foregrounded: a late `true` that lands just
+    // after the activity backgrounds must not erase the running window. No
+    // disk commit happens on the calling thread.
+    const visibleBody = functionBody(lockStoreSource, 'setVisible');
+    expect(visibleBody).toContain('if (visible && foreground && backgroundedAtMs != null) {');
+    expect(visibleBody).toContain('backgroundedAtMs = null');
+    expect(visibleBody).not.toContain('commit');
+
+    // The foreground return closes the window without changing visibility;
+    // the JS status edge re-pushes visibility on the foreground transition.
+    const foregroundBody = functionBody(lockStoreSource, 'onForeground');
+    expect(foregroundBody).toContain('foreground = true');
+    expect(foregroundBody).toContain('backgroundedAtMs = null');
+    expect(foregroundBody).not.toContain('visible = false');
+
+    // Every background transition records the timestamp even while the lock is
+    // off or unsettled, and enabling the lock while backgrounded starts a
+    // window if none exists.
+    const backgroundBody = functionBody(lockStoreSource, 'recordBackgrounded');
+    expect(backgroundBody).not.toContain('getBoolean(KEY_LOCK_ENABLED, false)');
+    expect(backgroundBody).toContain('foreground = false');
+    expect(backgroundBody).toContain('backgroundedAtMs = now');
+    const lockBody = functionBody(lockStoreSource, 'setLock');
+    expect(lockBody).toContain('!foreground -> if (backgroundedAtMs == null) {');
+    expect(lockBody).toContain('backgroundedAtMs = System.currentTimeMillis()');
+  });
+
+  it('writes lock terms off the main thread and fails closed on a rejected write', () => {
+    const lockBody = functionBody(lockStoreSource, 'setLock');
+    expect(lockBody).not.toContain('.commit()');
+    expect(lockBody).toContain('persistLocked(context)');
+    expect(lockStoreSource).toContain('Executors.newSingleThreadExecutor');
+    expect(lockStoreSource).toContain('writes.execute');
+    expect(lockStoreSource).toContain('val persisted = writeSnapshot(appContext, snapshot)');
+    expect(lockStoreSource).toContain(
+      'persistenceFailed = !persisted && snapshot.enabled != false'
+    );
+    expect(lockStoreSource).toContain('if (persistenceFailed) {');
+    const writeBody = functionBody(lockStoreSource, 'writeSnapshot');
+    expect(writeBody).toContain('if (editor.commit()) {');
   });
 
   it('exposes the lock bridge and follows the Android activity lifecycle', () => {
@@ -198,7 +247,8 @@ describe('artifacts DocumentsProvider contract', () => {
     expect(moduleSource).toContain('OnActivityEntersBackground');
     expect(moduleSource).toContain('ArtifactsLockStore.recordBackgrounded(current)');
     expect(moduleSource).toContain('OnActivityEntersForeground');
-    expect(moduleSource).toContain('if (ArtifactsLockStore.onForeground(current))');
+    expect(moduleSource).toContain('ArtifactsLockStore.onForeground(current)');
+    expect(moduleSource).not.toContain('if (ArtifactsLockStore.onForeground(current))');
   });
 });
 

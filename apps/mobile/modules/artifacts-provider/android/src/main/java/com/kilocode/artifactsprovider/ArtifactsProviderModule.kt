@@ -42,9 +42,7 @@ class ArtifactsProviderModule : Module() {
 
     OnActivityEntersForeground {
       appContext.reactContext?.let { current ->
-        if (ArtifactsLockStore.onForeground(current)) {
-          notifyRoots(current)
-        }
+        ArtifactsLockStore.onForeground(current)
       }
     }
   }

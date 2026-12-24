@@ -205,14 +205,31 @@ function useArtifactMirrorSync(): void {
  * Lock terms are not pushed while the preference is still loading: the default
  * `enabled` is false there, and sending it would overwrite a persisted enabled
  * lock before its read completes.
+ *
+ * Visibility is pushed on every status edge and again on every foreground
+ * regain. Native closes its background window when the activity returns to the
+ * foreground without deciding visibility itself, so re-pushing refreshes
+ * DocumentsUI even when the status stays `unlocked`.
  */
 function useArtifactProviderLock(): void {
   const { status, enabled } = useAppUnlock();
   const decided = status !== 'preference-loading';
+  const [foreground, setForeground] = useState(0);
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', nextState => {
+      if (nextState === 'active') {
+        setForeground(version => version + 1);
+      }
+    });
+    return () => {
+      subscription.remove();
+    };
+  }, []);
 
   useEffect(() => {
     setArtifactsProviderVisible(status === 'unlocked');
-  }, [status]);
+  }, [status, foreground]);
 
   useEffect(() => {
     if (!decided) {

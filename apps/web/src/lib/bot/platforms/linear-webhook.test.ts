@@ -300,7 +300,12 @@ describe('createLinearWebhookHandler OAuthApp revoked handling', () => {
 
   test.each([
     { label: 'cleans up', sentSecondsAgo: 3600, connectedSecondsAgo: null, cleanups: 1 },
-    { label: 'cleans up an older row', sentSecondsAgo: 3600, connectedSecondsAgo: 7200, cleanups: 1 },
+    {
+      label: 'cleans up an older row',
+      sentSecondsAgo: 3600,
+      connectedSecondsAgo: 7200,
+      cleanups: 1,
+    },
     { label: 'keeps a newer row', sentSecondsAgo: 3600, connectedSecondsAgo: 60, cleanups: 0 },
     { label: 'cleans up an older row', sentSecondsAgo: 30, connectedSecondsAgo: 7200, cleanups: 1 },
     { label: 'keeps a newer row', sentSecondsAgo: 30, connectedSecondsAgo: 10, cleanups: 0 },

@@ -1,4 +1,7 @@
-import { CODE_REVIEW_ACTION_REQUIRED_REASONS } from '@kilocode/app-shared/code-review';
+import {
+  CODE_REVIEW_ACTION_REQUIRED_REASONS,
+  COUNCIL_MAX_SPECIALISTS,
+} from '@kilocode/app-shared/code-review';
 import {
   KiloPassOrgAgreementState as APP_SHARED_KILO_PASS_ORG_AGREEMENT_STATE,
   KiloPassOrgProcessingCondition as APP_SHARED_KILO_PASS_ORG_PROCESSING_CONDITION,
@@ -43,6 +46,7 @@ import {
   ByokPrivateProviderDefinitionSchema,
   ByokPrivateProviderIdSchema,
   CodeReviewCouncilConfigSchema,
+  CodeReviewCouncilResultSchema,
   CustomLlmApiConfigSchema,
   CustomLlmDefinitionSchema,
   CustomLlmPublicIdSchema,
@@ -263,6 +267,40 @@ describe('CodeReviewCouncilConfigSchema', () => {
       specialists: [specialist('security'), specialist('security')],
     });
     expect(result.success).toBe(false);
+  });
+
+  it('accepts up to COUNCIL_MAX_SPECIALISTS specialists and rejects one more', () => {
+    const specialists = Array.from({ length: COUNCIL_MAX_SPECIALISTS }, (_, index) =>
+      specialist(`s${index}`)
+    );
+    expect(CodeReviewCouncilConfigSchema.safeParse({ specialists }).success).toBe(true);
+    const overflow = [...specialists, specialist('overflow')];
+    expect(CodeReviewCouncilConfigSchema.safeParse({ specialists: overflow }).success).toBe(false);
+  });
+});
+
+describe('CodeReviewCouncilResultSchema', () => {
+  const specialist = (id: string) => ({
+    id,
+    role: 'security' as const,
+    name: 'Security',
+    model: null,
+    thinkingEffort: null,
+    vote: 'pass' as const,
+    highestSeverity: null,
+    findings: [],
+  });
+
+  it('accepts up to COUNCIL_MAX_SPECIALISTS specialists and rejects one more', () => {
+    const specialists = Array.from({ length: COUNCIL_MAX_SPECIALISTS }, (_, index) =>
+      specialist(`s${index}`)
+    );
+    const base = { decision: 'pass', aggregationStrategy: 'unanimous' };
+    expect(CodeReviewCouncilResultSchema.safeParse({ ...base, specialists }).success).toBe(true);
+    const overflow = [...specialists, specialist('overflow')];
+    expect(
+      CodeReviewCouncilResultSchema.safeParse({ ...base, specialists: overflow }).success
+    ).toBe(false);
   });
 });
 

@@ -19,6 +19,7 @@
 import * as z from 'zod';
 import { utf8ByteLengthExceeds } from './utf8-bytes';
 import {
+  COUNCIL_MAX_SPECIALISTS,
   COUNCIL_MIN_SPECIALISTS,
   COUNCIL_VERDICT_BLOCK_END,
   COUNCIL_VERDICT_BLOCK_START,
@@ -187,7 +188,7 @@ export const COUNCIL_RESULT_MAX_BYTES = 128 * 1024;
 export const CouncilResultManifestSchema = z.object({
   specialists: z
     .array(CouncilSpecialistResultSchema)
-    .max(8)
+    .max(COUNCIL_MAX_SPECIALISTS)
     .superRefine((specialists, ctx) => {
       const seen = new Set<string>();
       for (const specialist of specialists) {
@@ -744,6 +745,7 @@ export function upsertCouncilVerdictInBody(body: string, section: string): strin
 // locally. `presetToSpecialist` stays because it returns the db-persisted
 // specialist shape.
 export {
+  COUNCIL_MAX_SPECIALISTS,
   COUNCIL_MIN_SPECIALISTS,
   COUNCIL_SPECIALIST_PRESETS,
   type CouncilSpecialistPreset,

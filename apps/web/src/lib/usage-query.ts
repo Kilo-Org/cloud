@@ -17,6 +17,11 @@ type UsageQueryParams = {
   omitErrorMessage?: boolean;
   /** Runs every statement of `queryFn` in one read-only snapshot. */
   snapshot?: boolean;
+  /**
+   * Ignores the active read scope's deadline, for a lookup cached across
+   * requests whose shared promise must not inherit one caller's deadline.
+   */
+  ignoreReadScopeDeadline?: boolean;
 };
 
 function parseTimeoutEnv(envKey: string, fallback: number): number {
@@ -45,6 +50,11 @@ function isStatementTimeout(error: unknown): boolean {
   return false;
 }
 
+function clampTimeoutMs(timeoutMs: number, remainingMs: number): number {
+  const bounded = timeoutMs === 0 ? remainingMs : Math.min(timeoutMs, remainingMs);
+  return Math.max(1, Math.trunc(bounded));
+}
+
 export async function timedUsageQuery<T>(
   params: UsageQueryParams,
   queryFn: (tx: DbInstance, options: { timeoutMs: number }) => Promise<T>
@@ -54,25 +64,40 @@ export async function timedUsageQuery<T>(
   if (!Number.isFinite(timeoutMs)) {
     throw new Error(`Invalid statement_timeout: ${String(rawTimeout)}`);
   }
-  const boundedDeadline = currentUsageReadScope()?.remainingTimeoutMs();
-  if (boundedDeadline !== undefined) {
-    if (boundedDeadline <= 0) {
-      throw new TRPCError({
-        code: 'TIMEOUT',
-        message: 'Usage data temporarily unavailable',
-      });
-    }
-    timeoutMs = timeoutMs === 0 ? boundedDeadline : Math.min(timeoutMs, boundedDeadline);
-    timeoutMs = Math.max(1, Math.trunc(timeoutMs));
-  }
+  const readScope = params.ignoreReadScopeDeadline ? undefined : currentUsageReadScope();
+  const bounded = readScope?.remainingTimeoutMs() !== undefined;
   const start = performance.now();
   let rowCount = 0;
 
   try {
+    const remainingBefore = readScope?.remainingTimeoutMs();
+    if (remainingBefore !== undefined) {
+      if (remainingBefore <= 0) {
+        timeoutMs = 0;
+        throw new TRPCError({
+          code: 'TIMEOUT',
+          message: 'Usage data temporarily unavailable',
+        });
+      }
+      timeoutMs = clampTimeoutMs(timeoutMs, remainingBefore);
+    }
     const config = params.snapshot
       ? ({ isolationLevel: 'repeatable read', accessMode: 'read only' } as const)
       : undefined;
     const result = await params.db.transaction(async tx => {
+      // Waiting for a pooled connection can consume the remaining budget, so
+      // re-read the deadline now and abort before running any statement.
+      const remainingInTx = readScope?.remainingTimeoutMs();
+      if (remainingInTx !== undefined) {
+        if (remainingInTx <= 0) {
+          timeoutMs = 0;
+          throw new TRPCError({
+            code: 'TIMEOUT',
+            message: 'Usage data temporarily unavailable',
+          });
+        }
+        timeoutMs = clampTimeoutMs(timeoutMs, remainingInTx);
+      }
       // SET doesn't accept parameterized values in PostgreSQL; timeoutMs is
       // validated as a finite integer above, so raw interpolation is safe here.
       await tx.execute(sql.raw(`SET LOCAL statement_timeout = '${timeoutMs}'`));
@@ -82,6 +107,7 @@ export async function timedUsageQuery<T>(
     rowCount = Array.isArray(result) ? result.length : 1;
     return result;
   } catch (error) {
+    const deadlineTimedOut = error instanceof TRPCError && error.code === 'TIMEOUT';
     const statementTimedOut = isStatementTimeout(error);
     console.error(
       JSON.stringify({
@@ -90,16 +116,13 @@ export async function timedUsageQuery<T>(
         queryLabel: params.queryLabel,
         scope: params.scope,
         period: params.period,
-        reason: statementTimedOut ? 'timeout' : 'query_failed',
+        reason: statementTimedOut || deadlineTimedOut ? 'timeout' : 'query_failed',
         ...(!params.omitErrorMessage && {
           message: error instanceof Error ? error.message : String(error),
         }),
       })
     );
-    if (
-      (error instanceof TRPCError && error.code === 'TIMEOUT') ||
-      (boundedDeadline !== undefined && statementTimedOut)
-    ) {
+    if (deadlineTimedOut || (bounded && statementTimedOut)) {
       throw new TRPCError({
         code: 'TIMEOUT',
         message: 'Usage data temporarily unavailable',

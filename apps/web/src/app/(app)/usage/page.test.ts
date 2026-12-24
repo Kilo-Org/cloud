@@ -336,6 +336,31 @@ describe('UsagePage overview prefetch', () => {
     );
   });
 
+  it.each([
+    {
+      name: 'TRPC TIMEOUT',
+      error: () =>
+        new TRPCError({ code: 'TIMEOUT', message: 'Usage data temporarily unavailable' }),
+    },
+    {
+      name: 'CancelledError',
+      error: () => Object.assign(new Error('cancelled'), { name: 'CancelledError' }),
+    },
+    {
+      name: 'AbortError',
+      error: () => Object.assign(new Error('aborted'), { name: 'AbortError' }),
+    },
+  ])(
+    'does not report an expected $name prefetch abort while within the deadline',
+    async ({ error }) => {
+      mockGetSummary.mockRejectedValue(error());
+      const page = await loadPageElement();
+
+      expect(mockCaptureException).not.toHaveBeenCalled();
+      expect(hydratedState(page).queries).toHaveLength(5);
+    }
+  );
+
   it('skips prefetch when the timeout elapses before the context resolves', async () => {
     let resolveContext: (ctx: Record<string, unknown>) => void = () => {};
     mockCreateTRPCContext.mockImplementation(
@@ -373,6 +398,26 @@ describe('UsagePage overview prefetch', () => {
     await loadPageElement();
 
     expect(remainingBudgets).toEqual([1500]);
+  });
+
+  it('does not report a prefetch failure that arrives after the timeout', async () => {
+    let rejectContext: (reason: Error) => void = () => {};
+    mockCreateTRPCContext.mockImplementation(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectContext = reject;
+        })
+    );
+    const pagePromise = loadPageElement();
+
+    await jest.advanceTimersByTimeAsync(0);
+    await jest.advanceTimersByTimeAsync(1500);
+    const page = await pagePromise;
+    rejectContext(new Error('late context failure'));
+    await jest.advanceTimersByTimeAsync(0);
+
+    expect(mockCaptureException).not.toHaveBeenCalled();
+    expect(hydratedState(page).queries).toEqual([]);
   });
 
   it('cancels in-flight prefetches on timeout while keeping settled queries', async () => {

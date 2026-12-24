@@ -483,22 +483,47 @@ export async function queryUsage(
     },
     async (tx, { timeoutMs }) => {
       const usageReadScope = currentUsageReadScope();
+      // Every statement must finish before the scope's deadline. A bounded
+      // scope clamps the statement timeout to whatever budget remains, and
+      // aborts without issuing the statement once the deadline has elapsed.
+      let statementTimeoutMs = timeoutMs;
+      const setStatementTimeout = async (budgetMs: number): Promise<number> => {
+        const remaining = usageReadScope?.remainingTimeoutMs();
+        if (remaining !== undefined && remaining <= 0) {
+          throw new TRPCError({
+            code: 'TIMEOUT',
+            message: 'Usage data temporarily unavailable',
+          });
+        }
+        let nextTimeoutMs = budgetMs;
+        if (remaining !== undefined) {
+          nextTimeoutMs =
+            budgetMs === 0 ? remaining : Math.max(1, Math.trunc(Math.min(budgetMs, remaining)));
+        }
+        if (nextTimeoutMs !== statementTimeoutMs) {
+          await tx.execute(sql.raw(`SET LOCAL statement_timeout = '${nextTimeoutMs}'`));
+          statementTimeoutMs = nextTimeoutMs;
+        }
+        return nextTimeoutMs;
+      };
       const accessibleOrganizationIds =
         plan.mode === 'rollup' ? plan.accessibleOrganizationIds : undefined;
       const idsInput = scopeIdsToResolve(filters, ctx.user.id, accessibleOrganizationIds);
+      await setStatementTimeout(timeoutMs);
       const ids = usageReadScope
         ? await usageReadScope.get(numericIdsKey(idsInput), () => resolveNumericIds(tx, idsInput))
         : await resolveNumericIds(tx, idsInput);
       const organizationIds = scopeOrganizationIds(filters);
       const needsBots = Boolean(filters.accountType || resolveBots);
-      const bots =
-        needsBots && organizationIds
-          ? usageReadScope
-            ? await usageReadScope.get(botIdsKey(organizationIds), () =>
-                resolveBotNumericIds(tx, organizationIds)
-              )
-            : await resolveBotNumericIds(tx, organizationIds)
-          : undefined;
+      let bots: number[] | undefined;
+      if (needsBots && organizationIds) {
+        await setStatementTimeout(timeoutMs);
+        bots = usageReadScope
+          ? await usageReadScope.get(botIdsKey(organizationIds), () =>
+              resolveBotNumericIds(tx, organizationIds)
+            )
+          : await resolveBotNumericIds(tx, organizationIds);
+      }
       const scope = scopeConditions(
         filters,
         ctx.user.id,
@@ -507,26 +532,10 @@ export async function queryUsage(
       );
       if (!scope) return [];
       const conditions = (mode: UsageReadMode) => [...scope, ...dimensionConditions(filters, mode)];
+      await setStatementTimeout(timeoutMs);
       const rows = await planRows(tx, filters, groupsByHour, plan, ctx.user.id);
-      // Every statement must finish before the scope's deadline. A bounded
-      // scope clamps the statement timeout to whatever budget remains, and
-      // aborts without issuing the statement once the deadline has elapsed.
-      const boundedTimeoutMs = (budgetMs: number): number => {
-        const remaining = usageReadScope?.remainingTimeoutMs();
-        if (remaining === undefined) return budgetMs;
-        if (remaining <= 0) {
-          throw new TRPCError({
-            code: 'TIMEOUT',
-            message: 'Usage data temporarily unavailable',
-          });
-        }
-        return budgetMs === 0 ? remaining : Math.max(1, Math.trunc(Math.min(budgetMs, remaining)));
-      };
       if (rows.live?.kind !== 'unbuilt') {
-        const mainTimeoutMs = boundedTimeoutMs(timeoutMs);
-        if (mainTimeoutMs !== timeoutMs) {
-          await tx.execute(sql.raw(`SET LOCAL statement_timeout = '${mainTimeoutMs}'`));
-        }
+        await setStatementTimeout(timeoutMs);
         const result = await tx.execute<Record<string, unknown>>(
           statement(source(rows, conditions), bots ?? [])
         );
@@ -540,7 +549,7 @@ export async function queryUsage(
       // before the unbuilt hours were read live. That still counts an hour
       // built after the coverage this read planned with was cached.
       try {
-        const liveBudgetMs = boundedTimeoutMs(timeoutMs);
+        const liveBudgetMs = await setStatementTimeout(timeoutMs);
         return await tx.transaction(async savepoint => {
           // A 0 timeout is no timeout, so a positive one is never rounded down to it.
           const liveTimeoutMs =
@@ -564,10 +573,7 @@ export async function queryUsage(
           })
         );
       }
-      const fallbackTimeoutMs = boundedTimeoutMs(timeoutMs);
-      if (fallbackTimeoutMs !== timeoutMs) {
-        await tx.execute(sql.raw(`SET LOCAL statement_timeout = '${fallbackTimeoutMs}'`));
-      }
+      await setStatementTimeout(timeoutMs);
       const unbuilt: RollupSegment = { table: 'usage_hourly', ...rows.live.window };
       const result = await tx.execute<Record<string, unknown>>(
         statement(source({ rollup: [...rows.rollup, unbuilt], live: null }, conditions), bots ?? [])

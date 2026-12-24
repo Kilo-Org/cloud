@@ -2585,11 +2585,18 @@ export class SessionIngestDO extends DurableObject<Env> {
               ) {
                 continue;
               }
+              const resolvedMsg = await resolveExportItemData(msgRow, r2);
+              if (resolvedMsg === null) {
+                console.error('R2 blob missing during export, omitting message', {
+                  r2Key: msgRow.item_data_r2_key,
+                });
+                continue;
+              }
               if (!firstMsg) controller.enqueue(encoder.encode(','));
               firstMsg = false;
 
               controller.enqueue(encoder.encode('{"info":'));
-              await enqueueItemData(controller, msgRow, r2, encoder);
+              await enqueueResolvedItemData(controller, resolvedMsg, encoder);
 
               // parts for this message: `part/{msgId}/{partId}`, and `{msgId}/{partId}` for rows
               // in the older layout
@@ -2630,10 +2637,17 @@ export class SessionIngestDO extends DurableObject<Env> {
                     .limit(limit)
                     .all(),
               })) {
+                const resolvedPart = await resolveExportItemData(partRow, r2);
+                if (resolvedPart === null) {
+                  console.error('R2 blob missing during export, omitting part', {
+                    r2Key: partRow.item_data_r2_key,
+                  });
+                  continue;
+                }
                 if (!firstPart) controller.enqueue(encoder.encode(','));
                 firstPart = false;
 
-                await enqueueItemData(controller, partRow, r2, encoder);
+                await enqueueResolvedItemData(controller, resolvedPart, encoder);
               }
 
               controller.enqueue(encoder.encode(']}'));
@@ -3915,6 +3929,43 @@ export class SessionIngestDO extends DurableObject<Env> {
 
 type ItemDataRef = Pick<typeof ingestItems.$inferSelect, 'item_data' | 'item_data_r2_key'>;
 
+type ResolvedExportItem = { kind: 'inline'; data: string } | { kind: 'r2'; obj: R2ObjectBody };
+
+async function resolveExportItemData(
+  ref: ItemDataRef,
+  r2: R2Bucket
+): Promise<ResolvedExportItem | null> {
+  if (!ref.item_data_r2_key) {
+    return { kind: 'inline', data: ref.item_data };
+  }
+  const obj = await r2.get(ref.item_data_r2_key);
+  if (!obj) {
+    return null;
+  }
+  return { kind: 'r2', obj };
+}
+
+async function enqueueResolvedItemData(
+  controller: ReadableStreamDefaultController<Uint8Array>,
+  resolved: ResolvedExportItem,
+  encoder: TextEncoder
+): Promise<void> {
+  if (resolved.kind === 'inline') {
+    controller.enqueue(encoder.encode(resolved.data));
+    return;
+  }
+  const reader = resolved.obj.body.getReader();
+  try {
+    while (true) {
+      const result: ReadableStreamReadResult<Uint8Array> = await reader.read();
+      if (result.done) break;
+      controller.enqueue(result.value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 async function enqueueItemData(
   controller: ReadableStreamDefaultController<Uint8Array>,
   ref: ItemDataRef,
@@ -3922,24 +3973,15 @@ async function enqueueItemData(
   encoder: TextEncoder,
   missingFallback = '{}'
 ): Promise<void> {
-  if (ref.item_data_r2_key) {
-    const obj = await r2.get(ref.item_data_r2_key);
-    if (obj) {
-      const reader = obj.body.getReader();
-      while (true) {
-        const result: ReadableStreamReadResult<Uint8Array> = await reader.read();
-        if (result.done) break;
-        controller.enqueue(result.value);
-      }
-    } else {
-      console.error('R2 blob missing during export, using fallback item data', {
-        r2Key: ref.item_data_r2_key,
-      });
-      controller.enqueue(encoder.encode(missingFallback));
-    }
-  } else {
-    controller.enqueue(encoder.encode(ref.item_data));
+  const resolved = await resolveExportItemData(ref, r2);
+  if (resolved === null) {
+    console.error('R2 blob missing during export, using fallback item data', {
+      r2Key: ref.item_data_r2_key,
+    });
+    controller.enqueue(encoder.encode(missingFallback));
+    return;
   }
+  await enqueueResolvedItemData(controller, resolved, encoder);
 }
 
 export function getSessionIngestDO(

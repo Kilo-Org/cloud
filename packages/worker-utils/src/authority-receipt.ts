@@ -1,3 +1,4 @@
+import { GIT_TOKEN_RPC_METHODS } from '@kilocode/sts-contracts';
 import {
   GITHUB_INSTALLATION_LOGIN_REPAIR_INCOMPLETE,
   GITHUB_INSTALLATION_TOKEN_REJECTED,
@@ -30,23 +31,7 @@ export type AuthorityReceiptOutcome = 'allowed' | 'denied' | 'error';
  * repository name by mistake must not get it published.
  */
 const OPERATIONS: ReadonlySet<string> = new Set([
-  'getTokenForRepo',
-  'getTokenForRepositoryId',
-  'authorizeCloudAgentGitHubRepo',
-  'listHostedWorkspaceGitHubRepositories',
-  'resolveHostedWorkspaceGitHubRepositories',
-  'getCloudAgentAuthForRepo',
-  'issueGitHubSessionCapability',
-  'redeemGitHubSessionCapability',
-  'getToken',
-  'getRepositoryToken',
-  'getTokenForIntegration',
-  'getGitLabToken',
-  'getBitbucketToken',
-  'issueBitbucketSessionCapability',
-  'redeemBitbucketSessionCapability',
-  'issueGitLabSessionCapability',
-  'redeemGitLabSessionCapability',
+  ...Object.keys(GIT_TOKEN_RPC_METHODS),
   'resolveRuntimeCredentialProxyGrant',
   'getRuntimeCredentialProxyFence',
 ]);

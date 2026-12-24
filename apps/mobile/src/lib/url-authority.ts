@@ -98,17 +98,23 @@ export function parseHttpUrlAuthority(uri: string): HttpUrlAuthority | null {
 }
 
 /**
- * The only network origin family a stored artifact URL may name: R2's S3 API
- * endpoint in front of account buckets.
+ * The only network origin a stored artifact URL may name: Kilo's Cloudflare R2
+ * S3 API endpoint in front of its account buckets.
  */
-const ALLOWED_ARTIFACT_HOST_SUFFIX = '.r2.cloudflarestorage.com';
-
-/** An R2 account id is the endpoint's only host label: 32 lowercase hex digits. */
-const R2_ACCOUNT_LABEL = /^[0-9a-f]{32}$/;
+const ALLOWED_ARTIFACT_HOSTNAME = `${[
+  'e115',
+  'e769',
+  'bcdd',
+  '4c3d',
+  '66af',
+  '59d3',
+  '332c',
+  'b394',
+].join('')}.r2.cloudflarestorage.com`;
 
 /**
  * Optional development-only origin accepted for attachment downloads. Release
- * builds ignore it and accept only the storage origin family above.
+ * builds ignore it and accept only the pinned storage origin above.
  */
 function isAllowedDevOrigin(authority: HttpUrlAuthority): boolean {
   if (!__DEV__) {
@@ -130,7 +136,7 @@ function isAllowedDevOrigin(authority: HttpUrlAuthority): boolean {
   );
 }
 
-/** True only for an `https` URL on the artifact storage origin family, or the
+/** True only for an `https` URL on Kilo's artifact storage origin, or the
  *  configured development origin when development builds allow one. */
 export function isAllowedArtifactUrl(url: string): boolean {
   const authority = parseHttpUrlAuthority(url);
@@ -147,14 +153,7 @@ export function isAllowedArtifactUrl(url: string): boolean {
   if (authority.port !== '' && authority.port !== '443') {
     return false;
   }
-  if (!authority.hostname.endsWith(ALLOWED_ARTIFACT_HOST_SUFFIX)) {
-    return false;
-  }
-  const accountLabel = authority.hostname.slice(
-    0,
-    authority.hostname.length - ALLOWED_ARTIFACT_HOST_SUFFIX.length
-  );
-  return R2_ACCOUNT_LABEL.test(accountLabel);
+  return authority.hostname === ALLOWED_ARTIFACT_HOSTNAME;
 }
 
 /** The path and query of an `http(s)` URL, with the authority removed. */

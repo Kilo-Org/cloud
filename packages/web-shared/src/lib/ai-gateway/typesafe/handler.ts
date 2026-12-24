@@ -233,18 +233,19 @@ export async function handleSystemOneRequest(request: NextRequest) {
   });
   const { balance, settings, plan, payer } = account;
   const gatewaySettings = getOrganizationGatewaySettings({ id: organizationId, plan, settings });
+  // As on chat, model access applies to the requested id, so an alias has its own setting.
   // The member's provider routes decide which of the owner's keys may serve the request.
   const organizationDecision = organizationId
     ? organizationBot
       ? await resolveOrganizationDefaultModelDecision({
           organizationId,
-          modelId: resolvedModel,
+          modelId: requestedModel,
         })
       : (
           await resolveOrganizationMemberModelDecision({
             organizationId,
             kiloUserId: user.id,
-            modelId: resolvedModel,
+            modelId: requestedModel,
             providerLookup: getProviderSlugsForModel,
             fromDb: readDb,
           })

@@ -1893,7 +1893,8 @@ context; schemas live in `@kilocode/auto-routing-contracts`. Errors use
   otherwise the case's mechanical check or the System One judge grades it.
 - Judged grading cost is billed to `billing.userId` and `billing.organizationId` as usage
   model `auto-routing/grader` through `/api/internal/usage/record`, before the result is
-  stored. The usage id derives from the graded case, so a retried upload records it once.
+  stored. The usage id is a UUIDv7 derived from the graded case and the grading time. Resending
+  a stored usage record keeps both, so it is recorded once; grading the case again is new usage.
   If usage cannot be recorded the upload fails with `internal_error` and nothing is stored.
   The serving worker checks the paying owner's balance before forwarding.
 - A case repetition reuses its stored score only after exit code 0, no timeout, and nonempty

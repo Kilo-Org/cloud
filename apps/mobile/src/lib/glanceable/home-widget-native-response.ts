@@ -1,24 +1,22 @@
-import {
-  buildGlanceableSnapshot,
-  buildOpaqueScopeKey,
-} from '@kilocode/app-shared/glanceable-agents-snapshot';
-import {
-  emptyHomeWidgetDetails,
-  homeWidgetDataSchema,
-  homeWidgetResponseSchema,
-} from '@kilocode/app-shared/home-widget';
+import { buildOpaqueScopeKey } from '@kilocode/app-shared/glanceable-agents-snapshot';
+import { homeWidgetDataSchema, homeWidgetResponseSchema } from '@kilocode/app-shared/home-widget';
 import { z } from 'zod';
 
 import { reportHomeWidgetRefreshError as report } from '../../../modules/home-widget-refresh/bridge';
-import { end as endLiveUpdate, setWidgetSnapshot } from '@/glanceable-android/live-update';
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
 
-import { getTerminalBlankEpoch, isGlanceableOrgLost } from './cleanup';
+import {
+  getTerminalBlankEpoch,
+  isGlanceableOrgLost,
+  writeNativePrivacySnapshotAndEnd,
+} from './cleanup';
 import { isGlanceableFixtureHeld } from './fixture-hold';
 import { rememberHomeWidgetData } from './home-widget-data';
 import { HomeWidgetRefresh } from './home-widget-refresh';
+import { persistGlanceableSink } from './persist';
 import { getActiveUserId, getSelectedOrganizationId } from './scope';
+import { getGlanceableSinks } from './sink-registry';
 
 type NativeRefreshContext = { scopeKey: string; accountEpoch: number; generation: string };
 const terminalResponseSchema = z.object({ terminal: z.literal('privacy') });
@@ -53,17 +51,12 @@ export async function applyHomeWidgetResponse(
     return false;
   }
   if (terminalResponseSchema.safeParse(response).success) {
-    const snapshot = buildGlanceableSnapshot({
-      sessions: [],
-      userId,
-      organizationId,
-      now: Date.now(),
-      accountEpoch: authEpoch,
-      status: 'privacy',
-    });
-    rememberHomeWidgetData({ snapshot, details: emptyHomeWidgetDetails() });
-    setWidgetSnapshot(snapshot);
-    endLiveUpdate();
+    const snapshot = writeNativePrivacySnapshotAndEnd();
+    // Headless refresh processes may not have loaded the foreground persist
+    // registration, so fence the durable mirror even when that sink is absent.
+    if (!getGlanceableSinks().includes(persistGlanceableSink)) {
+      persistGlanceableSink.publish(snapshot);
+    }
     return true;
   }
   const parsed = homeWidgetResponseSchema.safeParse(response);

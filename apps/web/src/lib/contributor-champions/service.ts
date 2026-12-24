@@ -262,7 +262,7 @@ const SEARCH_PULL_REQUEST_LIST_ITEM_SCHEMA = z.object({
   user: z
     .object({
       login: z.string().min(1),
-      id: z.number().int().nonnegative().optional(),
+      id: z.number().int().nonnegative(),
       type: z.string().optional(),
       html_url: z.string().url().optional(),
     })
@@ -312,7 +312,7 @@ type MergedPullRequest = {
   title: string;
   url: string;
   authorLogin: string;
-  authorGithubUserId: number | null;
+  authorGithubUserId: number;
   authorProfileUrl: string;
   mergedAt: string;
 };
@@ -514,7 +514,7 @@ async function listMergedPullRequestsSince(options: {
         title: pullRequest.title,
         url: pullRequest.html_url,
         authorLogin,
-        authorGithubUserId: pullRequest.user.id ?? null,
+        authorGithubUserId: pullRequest.user.id,
         authorProfileUrl: pullRequest.user.html_url ?? `https://github.com/${authorLogin}`,
         mergedAt,
       });
@@ -677,21 +677,60 @@ export async function syncContributorChampionData(): Promise<SyncSummary> {
   let insertedContributionEvents = 0;
   let upsertedContributors = 0;
 
-  const contributorsByLogin = new Map<
-    string,
-    { github_login: string; github_profile_url: string; github_user_id: number | null }
-  >();
+  type SyncedContributor = {
+    github_user_id: number;
+    github_login: string;
+    github_profile_url: string;
+    mergedAt: string;
+  };
+  const contributorsByUserId = new Map<number, SyncedContributor>();
   for (const pullRequest of pullRequestsWithEmail) {
     if (isTeamEmail(pullRequest.authorEmail, teamEmails)) continue;
-    contributorsByLogin.set(pullRequest.authorLogin, {
+    const existing = contributorsByUserId.get(pullRequest.authorGithubUserId);
+    if (existing && existing.mergedAt >= pullRequest.mergedAt) continue;
+    contributorsByUserId.set(pullRequest.authorGithubUserId, {
+      github_user_id: pullRequest.authorGithubUserId,
       github_login: pullRequest.authorLogin,
       github_profile_url: pullRequest.authorProfileUrl,
-      github_user_id: pullRequest.authorGithubUserId,
+      mergedAt: pullRequest.mergedAt,
     });
   }
-  const contributorValues = Array.from(contributorsByLogin.values());
+
+  // Distinct GitHub users can appear with the same historical handle in one batch when a
+  // handle was claimed by a new owner. Let the latest merge keep the handle and give older
+  // claimants a distinct placeholder login.
+  const claimsByLogin = new Map<string, SyncedContributor[]>();
+  for (const contributor of contributorsByUserId.values()) {
+    const key = contributor.github_login.toLowerCase();
+    const claims = claimsByLogin.get(key);
+    if (claims) claims.push(contributor);
+    else claimsByLogin.set(key, [contributor]);
+  }
+  for (const claims of claimsByLogin.values()) {
+    if (claims.length < 2) continue;
+    claims.sort((left, right) =>
+      left.mergedAt > right.mergedAt
+        ? -1
+        : left.mergedAt < right.mergedAt
+          ? 1
+          : left.github_user_id - right.github_user_id
+    );
+    const owner = claims[0];
+    if (!owner) continue;
+    for (const claimant of claims.slice(1)) {
+      claimant.github_login = `${owner.github_login}#${claimant.github_user_id}`;
+      claimant.github_profile_url = '#';
+    }
+  }
+  const contributorValues = Array.from(contributorsByUserId.values(), contributor => ({
+    github_user_id: contributor.github_user_id,
+    github_login: contributor.github_login,
+    github_profile_url: contributor.github_profile_url,
+  }));
 
   await db.transaction(async tx => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${REPO_FULL_NAME}, 0))`);
+
     const normalizedTeamLogins = Array.from(TEAM_LOGIN_SET);
     if (normalizedTeamLogins.length > 0) {
       await tx.execute(sql`
@@ -703,33 +742,92 @@ export async function syncContributorChampionData(): Promise<SyncSummary> {
       `);
     }
 
-    const contributorIdByLogin = new Map<string, string>();
+    const contributorIdByUserId = new Map<string, string>();
     if (contributorValues.length > 0) {
-      const contributorRows = await tx
-        .insert(contributor_champion_contributors)
-        .values(contributorValues)
-        .onConflictDoUpdate({
-          target: contributor_champion_contributors.github_login,
-          set: {
-            github_profile_url: sql`excluded.github_profile_url`,
-            github_user_id: sql`excluded.github_user_id`,
-            updated_at: sql`now()`,
-          },
-        })
-        .returning({
-          id: contributor_champion_contributors.id,
-          github_login: contributor_champion_contributors.github_login,
-        });
+      const incomingValues = sql.join(
+        contributorValues.map(
+          contributor =>
+            sql`(${contributor.github_user_id}::bigint, ${contributor.github_login}::text, ${contributor.github_profile_url}::text)`
+        ),
+        sql`, `
+      );
 
-      for (const row of contributorRows) {
-        contributorIdByLogin.set(row.github_login, row.id);
+      // Vacate logins claimed by a different or unowned (manually enrolled) row before
+      // updating or inserting, so handle takeovers and swaps cannot overwrite identity.
+      // manualEnrollContributor recognizes the "#<id>" suffix as a displaced login.
+      await tx.execute(sql`
+        WITH incoming(github_user_id, github_login, github_profile_url) AS (
+          VALUES ${incomingValues}
+        ),
+        winners AS (
+          SELECT DISTINCT ON (github_user_id) id, github_user_id
+          FROM contributor_champion_contributors
+          WHERE github_user_id IN (SELECT github_user_id FROM incoming)
+          ORDER BY github_user_id, all_time_contributions DESC, created_at ASC, id ASC
+        )
+        UPDATE contributor_champion_contributors AS c
+        SET
+          github_login = c.github_login || '#' || c.id::text,
+          github_profile_url = '#',
+          updated_at = now()
+        WHERE EXISTS (
+          SELECT 1
+          FROM incoming AS i
+          WHERE lower(c.github_login) = lower(i.github_login)
+            AND (
+              c.github_user_id IS DISTINCT FROM i.github_user_id
+              OR NOT EXISTS (SELECT 1 FROM winners AS w WHERE w.id = c.id)
+            )
+        )
+      `);
+
+      const updatedRows = await tx.execute<{ id: string; github_user_id: string }>(sql`
+        WITH incoming(github_user_id, github_login, github_profile_url) AS (
+          VALUES ${incomingValues}
+        ),
+        winners AS (
+          SELECT DISTINCT ON (github_user_id) id, github_user_id
+          FROM contributor_champion_contributors
+          WHERE github_user_id IN (SELECT github_user_id FROM incoming)
+          ORDER BY github_user_id, all_time_contributions DESC, created_at ASC, id ASC
+        )
+        UPDATE contributor_champion_contributors AS c
+        SET
+          github_login = i.github_login,
+          github_profile_url = i.github_profile_url,
+          updated_at = now()
+        FROM incoming AS i
+        JOIN winners AS w ON w.github_user_id = i.github_user_id
+        WHERE c.id = w.id
+        RETURNING c.id, c.github_user_id
+      `);
+      for (const row of updatedRows.rows) {
+        contributorIdByUserId.set(String(row.github_user_id), row.id);
       }
-      upsertedContributors = contributorRows.length;
+
+      const newContributors = contributorValues.filter(
+        contributor => !contributorIdByUserId.has(String(contributor.github_user_id))
+      );
+      if (newContributors.length > 0) {
+        const insertedRows = await tx
+          .insert(contributor_champion_contributors)
+          .values(newContributors)
+          .returning({
+            id: contributor_champion_contributors.id,
+            github_user_id: contributor_champion_contributors.github_user_id,
+          });
+        for (const row of insertedRows) {
+          if (row.github_user_id !== null) {
+            contributorIdByUserId.set(String(row.github_user_id), row.id);
+          }
+        }
+      }
+      upsertedContributors = contributorValues.length;
     }
 
     const eventValues = pullRequestsWithEmail.flatMap(pullRequest => {
       if (isTeamEmail(pullRequest.authorEmail, teamEmails)) return [];
-      const contributorId = contributorIdByLogin.get(pullRequest.authorLogin);
+      const contributorId = contributorIdByUserId.get(String(pullRequest.authorGithubUserId));
       if (!contributorId) return [];
       return [
         {
@@ -1380,26 +1478,56 @@ export async function manualEnrollContributor(input: {
     input.githubLogin ?? `manual-${input.email.replace('@', '-at-').replace(/\./g, '-')}`;
   const githubProfileUrl = input.githubLogin ? `https://github.com/${input.githubLogin}` : '#';
 
-  const contributorRows = await db
-    .insert(contributor_champion_contributors)
-    .values({
-      github_login: githubLogin,
-      github_profile_url: githubProfileUrl,
-      manual_email: input.email,
-    })
-    .onConflictDoUpdate({
-      target: contributor_champion_contributors.github_login,
-      set: {
-        manual_email: input.email,
-        updated_at: sql`now()`,
-      },
-    })
-    .returning({ id: contributor_champion_contributors.id });
+  const contributorId = await db.transaction(async tx => {
+    // Serialize with sync and other manual enrollments so contributor rows cannot be
+    // resolved, displaced, or inserted concurrently.
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${REPO_FULL_NAME}, 0))`);
 
-  const contributorId = contributorRows[0]?.id;
-  if (!contributorId) {
-    throw new Error('Failed to create contributor record');
-  }
+    // A sync pass can displace an unowned manual row by suffixing its login with
+    // "#<id>". Match both active manual rows and displaced ones whose stored login
+    // still identifies the requested handle.
+    const existingRows = await tx.execute<{ id: string }>(sql`
+      SELECT id
+      FROM contributor_champion_contributors
+      WHERE lower(github_login) = lower(${githubLogin})
+        OR (
+          github_user_id IS NULL
+          AND lower(github_login) = lower(${githubLogin}::text || '#' || id::text)
+        )
+      ORDER BY
+        CASE
+          WHEN github_user_id IS NULL AND lower(github_login) = lower(${githubLogin}) THEN 0
+          WHEN github_user_id IS NULL THEN 1
+          ELSE 2
+        END,
+        created_at ASC,
+        id ASC
+      LIMIT 1
+    `);
+    const existing = existingRows.rows[0];
+    if (existing) {
+      await tx
+        .update(contributor_champion_contributors)
+        .set({ manual_email: input.email, updated_at: sql`now()` })
+        .where(eq(contributor_champion_contributors.id, existing.id));
+      return existing.id;
+    }
+
+    const contributorRows = await tx
+      .insert(contributor_champion_contributors)
+      .values({
+        github_login: githubLogin,
+        github_profile_url: githubProfileUrl,
+        manual_email: input.email,
+      })
+      .returning({ id: contributor_champion_contributors.id });
+
+    const insertedId = contributorRows[0]?.id;
+    if (!insertedId) {
+      throw new Error('Failed to create contributor record');
+    }
+    return insertedId;
+  });
 
   const creditGranted = await enrollContributorMembershipWithCredit({
     contributorId,

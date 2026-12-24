@@ -205,10 +205,21 @@ type RevokeResult = 'revoked' | 'token_invalid';
 type DisconnectRefreshResult =
   | { authorization: AuthorizationRow; accessToken: string }
   | 'terminal_refresh_token'
+  | 'already_removed'
+  | 'busy'
   | null;
 type RefreshResult = 'refreshed' | 'transient_failure' | 'terminal_rejection';
 
+export type GitHubAppCredentials = { clientId: string; clientSecret: string };
+
 const GITHUB_USER_AUTHORIZATION_REQUEST_TIMEOUT_MS = 10_000;
+/**
+ * Lease headroom beyond the provider request budget for a GitHub commit
+ * transaction: a fresh Worker DB connection may wait up to 15s to connect, and
+ * the transaction may wait on up to two bounded 10s locks before releasing the
+ * lease (matching packages/db/src/client.ts transaction bounds).
+ */
+export const GITHUB_LEASE_COMMIT_WAIT_BUDGET_MS = 15_000 + 2 * 10_000;
 
 type AuthorizationRefreshInputs = {
   authorization: AuthorizationRow;
@@ -622,6 +633,7 @@ export class GitHubAppCredentialLifecycle {
       ...lease,
       attemptId,
       providerRequestBudgetMs: GITHUB_USER_AUTHORIZATION_REQUEST_TIMEOUT_MS,
+      commitWaitBudgetMs: GITHUB_LEASE_COMMIT_WAIT_BUDGET_MS,
     });
     if (!claimed) return 'transient_failure';
 
@@ -807,18 +819,37 @@ export class GitHubAppCredentialLifecycle {
     return 'transient_failure';
   }
 
-  protected async revokeAuthorizationOnGitHub(accessToken: string): Promise<RevokeResult> {
+  /**
+   * Reads the long-lived App credentials from STS. Disconnect callers resolve
+   * them before claiming a reservation, so a cold-start secret read cannot
+   * outlast the lease it protects.
+   */
+  protected async readGitHubAppCredentials(): Promise<GitHubAppCredentials | null> {
     const clientId = this.env.GITHUB_APP_CLIENT_ID;
     const clientSecret = await readGitTokenServiceSecret(
       this.env,
       'GITHUB_APP_CLIENT_SECRET',
       this.ctx
     );
-    if (!clientId || !clientSecret) {
+    if (!clientId || !clientSecret) return null;
+    return { clientId, clientSecret };
+  }
+
+  protected async requireGitHubAppCredentials(): Promise<GitHubAppCredentials> {
+    const credentials = await this.readGitHubAppCredentials();
+    if (!credentials) {
       throw new EncryptionConfigurationError(
         'GitHub App revocation credentials are not configured'
       );
     }
+    return credentials;
+  }
+
+  protected async revokeAuthorizationOnGitHub(
+    accessToken: string,
+    credentials?: GitHubAppCredentials
+  ): Promise<RevokeResult> {
+    const { clientId, clientSecret } = credentials ?? (await this.requireGitHubAppCredentials());
     const basicAuth = Buffer.from(`${clientId}:${clientSecret}`).toString('base64');
     const response = await fetch(`https://api.github.com/applications/${clientId}/grant`, {
       method: 'DELETE',
@@ -849,15 +880,12 @@ export class GitHubAppCredentialLifecycle {
     db: WorkerDb,
     authorization: AuthorizationRow,
     prepared: PreparedGitHubCredentialWriter | null,
-    preopenedRefresh: PreopenedGitHubCredential | null
+    preopenedRefresh: PreopenedGitHubCredential | null,
+    credentials?: GitHubAppCredentials
   ): Promise<DisconnectRefreshResult> {
-    const clientId = this.env.GITHUB_APP_CLIENT_ID;
-    const clientSecret = await readGitTokenServiceSecret(
-      this.env,
-      'GITHUB_APP_CLIENT_SECRET',
-      this.ctx
-    );
-    if (!clientId || !clientSecret) return null;
+    const resolved = credentials ?? (await this.readGitHubAppCredentials());
+    if (!resolved) return null;
+    const { clientId, clientSecret } = resolved;
     if (new Date(authorization.refresh_token_expires_at ?? 0).getTime() <= Date.now()) {
       return 'terminal_refresh_token';
     }
@@ -884,26 +912,33 @@ export class GitHubAppCredentialLifecycle {
     // Claim and commit the exchange lease in a short transaction, before any
     // provider network call, so the lease never stays uncommitted across it.
     const claimed = await db.transaction(async tx => {
-      let current = await lockGitHubIdentity(tx, authorization.kilo_user_id, expected);
-      if (!current) return false;
-      await lockGitHubGrant(tx, current.github_user_id);
-      current = await lockGitHubIdentity(tx, authorization.kilo_user_id, expected);
-      if (!current) return false;
+      const initial = await lockGitHubIdentity(tx, authorization.kilo_user_id, expected);
+      if (!initial) return { status: 'conflict' } as const;
+      await lockGitHubGrant(tx, initial.github_user_id);
+      const current = await lockGitHubIdentity(tx, authorization.kilo_user_id, expected);
+      if (!current) return { status: 'conflict' } as const;
+      if (current.revoked_at) {
+        await this.deleteCurrentAuthorization(tx, current);
+        return { status: 'already_removed' } as const;
+      }
       if (
-        current.revoked_at ||
         current.credential_source !== 'github_app' ||
         current.github_user_id !== authorization.github_user_id ||
         current.refresh_token_encrypted !== authorization.refresh_token_encrypted
       ) {
-        return false;
+        return { status: 'conflict' } as const;
       }
-      return claimRefreshLease(tx, {
+      const ownsLease = await claimRefreshLease(tx, {
         ...lease,
         attemptId,
         providerRequestBudgetMs: GITHUB_USER_AUTHORIZATION_REQUEST_TIMEOUT_MS,
+        commitWaitBudgetMs: GITHUB_LEASE_COMMIT_WAIT_BUDGET_MS,
       });
+      return ownsLease ? ({ status: 'claimed' } as const) : ({ status: 'busy' } as const);
     });
-    if (!claimed) return null;
+    if (claimed.status === 'already_removed') return 'already_removed';
+    if (claimed.status === 'busy') return 'busy';
+    if (claimed.status === 'conflict') throw new GitHubIdentityConflictError();
     const refreshed = await this.requestAuthorizationRefresh({
       authorization,
       clientId,

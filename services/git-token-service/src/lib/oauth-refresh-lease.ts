@@ -21,6 +21,23 @@ export type RefreshLeaseScope =
  */
 export const REFRESH_LEASE_SETTLE_MS = 5_000;
 
+export type RefreshLeaseClaimInput = RefreshLeaseScope & {
+  attemptId: string;
+  providerRequestBudgetMs: number;
+  /**
+   * Extra lease time for the holder's commit transaction after the provider
+   * request: a fresh Worker DB connection and its bounded lock waits must not
+   * let the lease expire before the rotated credential is persisted.
+   */
+  commitWaitBudgetMs?: number;
+};
+
+export function refreshLeaseMs(
+  input: Pick<RefreshLeaseClaimInput, 'providerRequestBudgetMs' | 'commitWaitBudgetMs'>
+): number {
+  return input.providerRequestBudgetMs + REFRESH_LEASE_SETTLE_MS + (input.commitWaitBudgetMs ?? 0);
+}
+
 export function newRefreshLeaseAttemptId(): string {
   return crypto.randomUUID();
 }
@@ -45,9 +62,9 @@ function leaseExpiry(leaseMs: number) {
  */
 export function buildClaimRefreshLeaseQuery(
   tx: WorkerDb | RefreshLeaseTransaction,
-  input: RefreshLeaseScope & { attemptId: string; providerRequestBudgetMs: number }
+  input: RefreshLeaseClaimInput
 ) {
-  const leaseMs = input.providerRequestBudgetMs + REFRESH_LEASE_SETTLE_MS;
+  const leaseMs = refreshLeaseMs(input);
   const owned =
     input.kind === 'platform-oauth-credential'
       ? { platform_oauth_credential_id: input.credentialId }
@@ -74,7 +91,7 @@ export function buildClaimRefreshLeaseQuery(
 
 export async function claimRefreshLease(
   tx: RefreshLeaseTransaction,
-  input: RefreshLeaseScope & { attemptId: string; providerRequestBudgetMs: number }
+  input: RefreshLeaseClaimInput
 ): Promise<boolean> {
   const [claimed] = await buildClaimRefreshLeaseQuery(tx, input);
   return claimed?.attemptId === input.attemptId;

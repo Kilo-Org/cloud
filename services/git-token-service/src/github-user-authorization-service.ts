@@ -22,10 +22,12 @@ import {
   releaseRefreshLease,
 } from './lib/oauth-refresh-lease.js';
 import {
+  GITHUB_LEASE_COMMIT_WAIT_BUDGET_MS,
   GitHubAppCredentialLifecycle,
   CredentialSelectionError,
   GitHubCredentialTemporaryError,
   type AuthorizationRow,
+  type GitHubAppCredentials,
   type GitHubUserAuthorizationEnv,
 } from './github-app-credential-lifecycle.js';
 import {
@@ -824,6 +826,7 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
         credentialId: authorization.id,
         attemptId,
         providerRequestBudgetMs: GITHUB_USER_AUTHORIZATION_REQUEST_TIMEOUT_MS,
+        commitWaitBudgetMs: GITHUB_LEASE_COMMIT_WAIT_BUDGET_MS,
       });
       if (!claimed) return { status: 'busy' } as const;
       return { status: 'claimed', authorization, attemptId } as const;
@@ -875,11 +878,12 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
     db: WorkerDb,
     kiloUserId: string,
     reservation: { authorization: AuthorizationRow; attemptId: string },
-    accessToken: string
+    accessToken: string,
+    credentials: GitHubAppCredentials
   ): Promise<'revoked' | 'token_invalid'> {
     let result: 'revoked' | 'token_invalid';
     try {
-      result = await this.revokeAuthorizationOnGitHub(accessToken);
+      result = await this.revokeAuthorizationOnGitHub(accessToken, credentials);
     } catch (error) {
       await this.releaseRevocationReservation(
         db,
@@ -941,6 +945,11 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
           ])
         : ([null, null, null] as const);
     let refreshed: { authorization: AuthorizationRow; accessToken: string } | null;
+    let credentialsPromise: Promise<GitHubAppCredentials> | undefined;
+    const loadCredentials = (): Promise<GitHubAppCredentials> => {
+      credentialsPromise ??= this.requireGitHubAppCredentials();
+      return credentialsPromise;
+    };
     try {
       // Short locked transaction: validate the precondition and delete local-only
       // grants, but never hold the locks across provider or KMS calls.
@@ -962,16 +971,18 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
         new Date(authorization.access_token_expires_at ?? 0).getTime() <= Date.now();
       if (!accessTokenExpired) {
         const accessToken = await this.openPreopened(preopenedAccess, authorization, 'access');
+        // Resolve the App credentials before the reservation is claimed, so a
+        // cold STS read cannot outlast the lease it protects.
+        const credentials = await loadCredentials();
         const reservation = await this.claimRevocationReservation(db, kiloUserId, expected);
         if (reservation.status === 'deleted') return;
-        if (reservation.status === 'busy') {
-          throw new Error('GitHub authorization grant could not be revoked');
-        }
+        if (reservation.status === 'busy') throw new GitHubIdentityConflictError();
         const revocation = await this.revokeReservedAuthorization(
           db,
           kiloUserId,
           reservation,
-          accessToken
+          accessToken,
+          credentials
         );
         if (revocation === 'revoked') return;
         // The provider rejected the access token without revoking the grant, so
@@ -982,8 +993,11 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
         db,
         authorization,
         prepared,
-        preopenedRefresh
+        preopenedRefresh,
+        await loadCredentials()
       );
+      if (result === 'already_removed') return;
+      if (result === 'busy') throw new GitHubIdentityConflictError();
       if (result === 'terminal_refresh_token' && accessTokenExpired) {
         await this.deleteAuthorizationUnderLocks(db, kiloUserId, expected);
         return;
@@ -997,6 +1011,7 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
     }
     if (!refreshed) return;
     const rotated = refreshed;
+    const credentials = await loadCredentials();
     // Rotated secrets were committed before this provider call. A revocation
     // failure must not roll back to the refresh token GitHub already consumed.
     const reservation = await this.claimRevocationReservation(db, kiloUserId, {
@@ -1004,14 +1019,13 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
       credentialVersion: rotated.authorization.credential_version,
     });
     if (reservation.status === 'deleted') return;
-    if (reservation.status === 'busy') {
-      throw new Error('GitHub authorization grant could not be revoked');
-    }
+    if (reservation.status === 'busy') throw new GitHubIdentityConflictError();
     const revocation = await this.revokeReservedAuthorization(
       db,
       kiloUserId,
       reservation,
-      rotated.accessToken
+      rotated.accessToken,
+      credentials
     );
     if (revocation !== 'revoked') {
       throw new Error('GitHub authorization grant could not be revoked');

@@ -674,6 +674,27 @@ describe('adminCustomLlmRouter', () => {
   });
 
   describe('copy', () => {
+    it('rejects a copy of a custom LLM stored under a BYOK-only provider', async () => {
+      await db.insert(custom_llm2).values({
+        public_id: 'acme/source',
+        definition: {
+          ...publicDefinition,
+          public: { inference_providers: ['synthetic'], description: 'A public model' },
+        },
+      });
+      const caller = await createSessionCallerForUser(admin.id);
+      await expect(
+        caller.admin.customLlm.copy({
+          source_public_id: 'acme/source',
+          public_id: 'acme/copy',
+          display_name: 'Copy',
+        })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: expect.stringMatching(/BYOK-only provider.*: synthetic$/),
+      });
+    });
+
     it('copies a custom LLM with its encrypted credentials and new IDs and name', async () => {
       const caller = await createSessionCallerForUser(admin.id);
       const sourcePublicId = 'kilo-internal/test-model-copy-source';

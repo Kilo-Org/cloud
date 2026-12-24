@@ -308,6 +308,7 @@ export const adminCustomLlmRouter = createTRPCRouter({
         badRequest(formatZodIssues(parsedDefinition.error.issues).join('; '));
       }
       const definition = parsedDefinition.data;
+      assertInferenceProvidersAreNotByokOnly(definition);
       await assertPricingMatchesPublicId(input.public_id, definition);
       await assertPublicIdIsClaimable(input.public_id);
 

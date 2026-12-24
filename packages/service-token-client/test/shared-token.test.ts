@@ -1556,4 +1556,53 @@ describe('memoized identity and overlapped polling', () => {
     expect(keys.length).toBeGreaterThan(0);
     expect(keys.some(key => key.endsWith(':claim'))).toBe(false);
   });
+
+  it('invalidates a cached token whose owner claim is absent when its iss matches the team issuer', async () => {
+    const exp = nowSeconds() + 3600;
+    const { owner: _omitted, ...deploymentWithoutOwner } = DEPLOYMENT;
+    const ownerlessCachedToken = unsignedJwt({
+      ...deploymentWithoutOwner,
+      aud: AUDIENCE,
+      iat: nowSeconds(),
+      exp,
+      act: ACT,
+    });
+    const freshToken = unsignedJwt({
+      ...DEPLOYMENT,
+      aud: AUDIENCE,
+      iat: nowSeconds(),
+      exp: exp + 60,
+      act: ACT,
+    });
+    let stored: unknown = { token: ownerlessCachedToken, exp };
+    const deleted: string[] = [];
+    const cache: SharedCache = {
+      get: async key => (key.endsWith(':refused') || key.endsWith(':claim') ? null : stored),
+      set: async (key, value) => {
+        if (!key.endsWith(':refused') && !key.endsWith(':claim')) stored = value;
+      },
+      delete: async key => {
+        deleted.push(key);
+        stored = null;
+      },
+    };
+    const instance = new SharedExchangedToken(cache, {
+      settings: { jitterMs: 0, claim: false },
+    });
+    const first = await instance.get(BASE_TOKEN, AUDIENCE, async () => ({
+      kind: 'token',
+      token: freshToken,
+    }));
+    expect(first).toMatchObject({ status: 'ok', token: ownerlessCachedToken });
+
+    await expect(instance.invalidate(ownerlessCachedToken)).resolves.toBe(true);
+    expect(deleted.length).toBe(1);
+    await expect(instance.peek(BASE_TOKEN, AUDIENCE)).resolves.toBe(false);
+
+    const second = await instance.get(BASE_TOKEN, AUDIENCE, async () => ({
+      kind: 'token',
+      token: freshToken,
+    }));
+    expect(second).toMatchObject({ status: 'ok', token: freshToken });
+  });
 });

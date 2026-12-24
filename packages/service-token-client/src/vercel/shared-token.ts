@@ -522,7 +522,9 @@ export class SharedExchangedToken {
     const deployment = deploymentOf(claims);
     const audience = claims?.aud;
     const issuer =
-      claims !== null && isVercelExchangedFunctionToken(claims) && typeof claims.iss === 'string'
+      claims !== null &&
+      typeof claims.iss === 'string' &&
+      isVercelExchangedFunctionToken(claims, claims.iss)
         ? claims.iss
         : null;
     if (deployment === null || typeof audience !== 'string' || issuer === null) return false;

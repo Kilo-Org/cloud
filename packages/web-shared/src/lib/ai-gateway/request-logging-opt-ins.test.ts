@@ -11,6 +11,7 @@ import {
   RequestLoggingOptInsSchema,
   type RequestLoggingOptIn,
 } from './request-logging-opt-ins';
+import { CreateRequestLoggingOptInSchema } from './request-logging-opt-ins.shared';
 
 const optIns: RequestLoggingOptIn[] = [
   {
@@ -147,6 +148,28 @@ describe('request logging opt-ins', () => {
         organizationId: 'org-1',
       })
     ).toBe('errors_only');
+  });
+
+  test('validates create requests through the shared expiry and start window rules', () => {
+    const now = Date.parse('2026-11-02T12:00:00Z');
+    jest.spyOn(Date, 'now').mockReturnValue(now);
+    const input = {
+      target_type: 'account' as const,
+      target_id: 'account-1',
+      reason: 'Investigate request failures',
+      expires_at: new Date(now + 30 * 24 * 60 * 60 * 1000).toISOString(),
+    };
+
+    expect(CreateRequestLoggingOptInSchema.safeParse(input).success).toBe(true);
+    expect(
+      CreateRequestLoggingOptInSchema.safeParse({
+        ...input,
+        expires_at: new Date(now + 31 * 24 * 60 * 60 * 1000).toISOString(),
+      }).success
+    ).toBe(false);
+    expect(
+      CreateRequestLoggingOptInSchema.safeParse({ ...input, starts_at: input.expires_at }).success
+    ).toBe(false);
   });
 
   test('disables all logging when more than ten opt-ins are stored', () => {

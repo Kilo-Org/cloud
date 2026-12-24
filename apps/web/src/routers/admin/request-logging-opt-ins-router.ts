@@ -3,9 +3,11 @@ import * as z from 'zod';
 import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { apiRequestLogExporterProcedure } from '@/lib/trpc/admin-procedures';
 import {
+  CreateRequestLoggingOptInSchema,
   createRequestLoggingOptIn,
   deleteRequestLoggingOptIn,
   getRequestLoggingOptIns,
+  MAX_REQUEST_LOGGING_OPT_INS,
   type RequestLoggingOptIn,
 } from '@kilocode/web-shared/lib/ai-gateway/request-logging-opt-ins';
 import {
@@ -16,43 +18,6 @@ import {
   userActionTarget,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 
-const MAX_OPT_IN_DURATION_DAYS = 30;
-const MAX_OPT_IN_DURATION_MS = MAX_OPT_IN_DURATION_DAYS * 24 * 60 * 60 * 1000;
-
-const CreateOptInSchema = z
-  .object({
-    target_type: z.enum(['account', 'organization']),
-    target_id: z.string().trim().min(1).max(255),
-    reason: z.string().trim().min(1).max(1000),
-    errors_only: z.boolean().default(false),
-    starts_at: z.string().datetime().optional(),
-    expires_at: z.string().datetime(),
-  })
-  .superRefine((input, ctx) => {
-    const now = Date.now();
-    const expiresAt = Date.parse(input.expires_at);
-    if (expiresAt <= now) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['expires_at'],
-        message: 'End date must be in the future.',
-      });
-    } else if (expiresAt > now + MAX_OPT_IN_DURATION_MS) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['expires_at'],
-        message: `End date must be within ${MAX_OPT_IN_DURATION_DAYS} days.`,
-      });
-    }
-    if (input.starts_at !== undefined && Date.parse(input.starts_at) >= expiresAt) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['starts_at'],
-        message: 'Start date must be before the end date.',
-      });
-    }
-  });
-
 const DeleteOptInSchema = z.object({ id: z.string().uuid() });
 
 export const adminRequestLoggingOptInsRouter = createTRPCRouter({
@@ -60,7 +25,7 @@ export const adminRequestLoggingOptInsRouter = createTRPCRouter({
 
   create: apiRequestLogExporterProcedure
     .meta({ adminAudit: { kind: 'handler', actions: ['request_logging_opt_in.create'] } })
-    .input(CreateOptInSchema)
+    .input(CreateRequestLoggingOptInSchema)
     .mutation(async ({ input, ctx }) => {
       setAdminAuditTarget(
         input.target_type === 'account'
@@ -88,7 +53,7 @@ export const adminRequestLoggingOptInsRouter = createTRPCRouter({
       if (result === 'full') {
         throw new TRPCError({
           code: 'BAD_REQUEST',
-          message: 'The limit of 10 active or scheduled request logging opt-ins has been reached.',
+          message: `The limit of ${MAX_REQUEST_LOGGING_OPT_INS} active or scheduled request logging opt-ins has been reached.`,
         });
       }
       await recordAdminAction(ctx, {

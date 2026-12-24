@@ -1,5 +1,6 @@
 import { File, Paths } from 'expo-file-system';
 
+import { throwIfAborted } from '@/lib/abort';
 import { shareLocalFile } from '@/lib/share-remote-file';
 import { registerTempFile } from '@/lib/temp-file-registry';
 
@@ -30,20 +31,34 @@ export function sshBackupFailure(error: unknown): SshBackupFailure {
   return 'unavailable';
 }
 
-export async function shareSshBackup(backup: SshBackup, passphrase: string): Promise<void> {
+export async function shareSshBackup(
+  backup: SshBackup,
+  passphrase: string,
+  options?: { readonly signal?: AbortSignal }
+): Promise<void> {
+  const signal = options?.signal;
+  throwIfAborted(signal);
   const ssh = await sshPackage();
+  throwIfAborted(signal);
   const armored = await ssh.encryptExport(JSON.stringify(backup), passphrase);
+  throwIfAborted(signal);
   const file = new File(Paths.cache, `kilo-ssh-${new Date().toISOString().slice(0, 10)}.age`);
+  const shareOptions =
+    signal === undefined
+      ? { mimeType: 'application/octet-stream' }
+      : { mimeType: 'application/octet-stream', signal };
   try {
     await file.write(armored);
-    await shareLocalFile(file.uri, { mimeType: 'application/octet-stream' });
+    throwIfAborted(signal);
+    await shareLocalFile(file.uri, shareOptions);
+    throwIfAborted(signal);
+    registerTempFile(file.uri);
   } catch (error) {
     if (file.exists) {
       file.delete();
     }
     throw error;
   }
-  registerTempFile(file.uri);
 }
 
 export async function openSshBackup(armored: string, passphrase: string): Promise<SshBackup> {

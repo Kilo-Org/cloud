@@ -77,6 +77,59 @@ it('removes the encrypted cache file when sharing fails', async () => {
   expect(state.registerTempFile).not.toHaveBeenCalled();
 });
 
+it('does not encrypt, write or share when the signal is already aborted', async () => {
+  const controller = new AbortController();
+  controller.abort();
+  await expect(
+    shareSshBackup(backup, 'long-test-passphrase', { signal: controller.signal })
+  ).rejects.toMatchObject({ name: 'AbortError' });
+  expect(state.encrypt).not.toHaveBeenCalled();
+  expect(state.write).not.toHaveBeenCalled();
+  expect(state.share).not.toHaveBeenCalled();
+  expect(state.registerTempFile).not.toHaveBeenCalled();
+});
+
+it('does not write or share when the signal aborts during encryption', async () => {
+  const controller = new AbortController();
+  state.encrypt.mockImplementationOnce(() => {
+    controller.abort();
+    return Promise.resolve('age-armored-ciphertext');
+  });
+  await expect(
+    shareSshBackup(backup, 'long-test-passphrase', { signal: controller.signal })
+  ).rejects.toMatchObject({ name: 'AbortError' });
+  expect(state.write).not.toHaveBeenCalled();
+  expect(state.share).not.toHaveBeenCalled();
+  expect(state.registerTempFile).not.toHaveBeenCalled();
+});
+
+it('removes the encrypted cache file without sharing when the signal aborts before the share', async () => {
+  const controller = new AbortController();
+  state.write.mockImplementationOnce(() => {
+    controller.abort();
+    return Promise.resolve();
+  });
+  await expect(
+    shareSshBackup(backup, 'long-test-passphrase', { signal: controller.signal })
+  ).rejects.toMatchObject({ name: 'AbortError' });
+  expect(state.share).not.toHaveBeenCalled();
+  expect(state.delete).toHaveBeenCalledOnce();
+  expect(state.registerTempFile).not.toHaveBeenCalled();
+});
+
+it('does not register the encrypted cache file when the signal aborts during the share', async () => {
+  const controller = new AbortController();
+  state.share.mockImplementationOnce(() => {
+    controller.abort();
+    return Promise.resolve();
+  });
+  await expect(
+    shareSshBackup(backup, 'long-test-passphrase', { signal: controller.signal })
+  ).rejects.toMatchObject({ name: 'AbortError' });
+  expect(state.registerTempFile).not.toHaveBeenCalled();
+  expect(state.delete).toHaveBeenCalledOnce();
+});
+
 it('decrypts with the module and validates its resulting JSON', async () => {
   await expect(openSshBackup('armored', 'passphrase')).resolves.toEqual(backup);
   expect(state.decrypt).toHaveBeenCalledWith('armored', 'passphrase');

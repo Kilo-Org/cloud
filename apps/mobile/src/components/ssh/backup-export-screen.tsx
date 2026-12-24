@@ -26,9 +26,26 @@ import { BACKUP_COLLECTIONS } from '@/lib/ssh/backup-payload';
 import { SSH_HOST_NEW_ROUTE, SSH_HOSTS_ROUTE } from '@/lib/ssh/routes';
 import { requireKeyAccess } from '@/lib/ssh/session/biometric';
 import { useSshBackup } from '@/lib/ssh/use-backup';
-import { type SurfaceAttempt } from '@/lib/surface-feedback';
+import { assertSurfaceFailureHandled, type SurfaceAttempt } from '@/lib/surface-feedback';
 
-type ExportSurfaceFailure = { readonly kind: 'unavailable' };
+type ExportSurfaceFailure =
+  | { readonly kind: 'locked'; readonly message: string }
+  | { readonly kind: 'unavailable'; readonly message: string };
+
+function exportFailureMessage(failure: ExportSurfaceFailure | null): string | null {
+  if (failure === null) {
+    return null;
+  }
+  switch (failure.kind) {
+    case 'locked':
+    case 'unavailable': {
+      return failure.message;
+    }
+    default: {
+      return assertSurfaceFailureHandled(failure);
+    }
+  }
+}
 
 export function SshBackupExportScreen({ dev }: { dev?: string }) {
   const { t } = useTranslation();
@@ -42,7 +59,6 @@ export function SshBackupExportScreen({ dev }: { dev?: string }) {
   const [length, setLength] = useState(0);
   const [confirmed, setConfirmed] = useState(false);
   const [confirmationTouched, setConfirmationTouched] = useState(false);
-  const [locked, setLocked] = useState(false);
   const busy = exporting.status === 'pending';
   const data = backup.data;
   const empty =
@@ -98,28 +114,27 @@ export function SshBackupExportScreen({ dev }: { dev?: string }) {
     const epoch = currentAuthEpoch();
     const controller = new AbortController();
     abort.current = controller;
-    setLocked(false);
     const payload = backup.data;
     const secret = passphrase.current;
+    const signal = controller.signal;
     try {
-      const allowed = await requireKeyAccess(t('ssh.session.keyPrompt'), controller.signal);
+      const allowed = await requireKeyAccess(t('ssh.session.keyPrompt'), signal);
       if (!publish(attempt, controller, epoch)) {
         return;
       }
       if (!allowed) {
-        attempt.abandon();
-        setLocked(true);
+        attempt.fail({ kind: 'locked', message: t('ssh.storage.lockedMessage') });
         trackSshExport('cancelled', null);
         return;
       }
       try {
-        await shareSshBackup(payload, secret);
+        await shareSshBackup(payload, secret, { signal });
       } catch (error) {
         if (!publish(attempt, controller, epoch)) {
           return;
         }
         trackSshExport('failed', sshBackupFailure(error));
-        attempt.fail({ kind: 'unavailable' });
+        attempt.fail({ kind: 'unavailable', message: t('ssh.backup.unavailable') });
         return;
       }
       if (!publish(attempt, controller, epoch)) {
@@ -134,12 +149,7 @@ export function SshBackupExportScreen({ dev }: { dev?: string }) {
     }
   }
 
-  let statusMessage: string | null = null;
-  if (failure !== null) {
-    statusMessage = t('ssh.backup.unavailable');
-  } else if (locked) {
-    statusMessage = t('ssh.storage.lockedMessage');
-  }
+  const statusMessage = exportFailureMessage(failure);
 
   let strengthKey = 'ssh.backup.strengthShort';
   if (length >= 12) {

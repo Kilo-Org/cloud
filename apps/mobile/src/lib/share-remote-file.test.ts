@@ -230,6 +230,28 @@ describe('shareLocalFile', () => {
     await shareLocalFile('file:///tmp/b.png');
     expect(expoSharingMock.shareAsync).toHaveBeenCalledWith('file:///tmp/b.png', undefined);
   });
+
+  it('does not present the share sheet when the signal is already aborted', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      shareLocalFile('file:///tmp/a.pdf', { signal: controller.signal })
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(expoSharingMock.isAvailableAsync).not.toHaveBeenCalled();
+    expect(expoSharingMock.shareAsync).not.toHaveBeenCalled();
+  });
+
+  it('does not present the share sheet when the signal aborts while checking availability', async () => {
+    const controller = new AbortController();
+    expoSharingMock.isAvailableAsync.mockImplementationOnce(() => {
+      controller.abort();
+      return Promise.resolve(true);
+    });
+    await expect(
+      shareLocalFile('file:///tmp/a.pdf', { signal: controller.signal })
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(expoSharingMock.shareAsync).not.toHaveBeenCalled();
+  });
 });
 
 describe('shareMaterializedRemoteFile', () => {

@@ -141,9 +141,112 @@ it('shares the backup when device authentication succeeds', async () => {
   pressShare(renderer);
   await settle();
 
-  expect(mocks.shareSshBackup).toHaveBeenCalledWith(backup, 'long-backup-passphrase');
+  expect(mocks.shareSshBackup).toHaveBeenCalledWith(backup, 'long-backup-passphrase', {
+    signal: expect.any(AbortSignal),
+  });
   expect(mocks.trackSshExport).toHaveBeenCalledWith('completed', null);
   expect(statusMessage(renderer)).toBeNull();
+});
+
+it('aborts a pending share when sign-out becomes active and reports no outcome', async () => {
+  mocks.requireKeyAccess.mockResolvedValue(true);
+  const pending = Promise.withResolvers<undefined>();
+  mocks.shareSshBackup.mockReturnValue(pending.promise);
+  const renderer = renderScreen();
+  fillPassphrase(renderer);
+  pressShare(renderer);
+  await settle();
+  const options = mocks.shareSshBackup.mock.calls[0]?.[2] as { signal: AbortSignal };
+  expect(options.signal.aborted).toBe(false);
+
+  act(() => {
+    setSignOutActive(true);
+  });
+  expect(options.signal.aborted).toBe(true);
+
+  await act(async () => {
+    pending.resolve(undefined);
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(mocks.trackSshExport).not.toHaveBeenCalled();
+  expect(statusMessage(renderer)).toBeNull();
+  expect(shareButton(renderer)?.disabled).toBe(false);
+});
+
+it('aborts a pending share when the auth epoch changes and reports no outcome', async () => {
+  mocks.requireKeyAccess.mockResolvedValue(true);
+  const pending = Promise.withResolvers<undefined>();
+  mocks.shareSshBackup.mockReturnValue(pending.promise);
+  const renderer = renderScreen();
+  fillPassphrase(renderer);
+  pressShare(renderer);
+  await settle();
+  const options = mocks.shareSshBackup.mock.calls[0]?.[2] as { signal: AbortSignal };
+  expect(options.signal.aborted).toBe(false);
+
+  act(() => {
+    bumpAuthEpoch();
+  });
+  expect(options.signal.aborted).toBe(true);
+
+  await act(async () => {
+    pending.resolve(undefined);
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(mocks.trackSshExport).not.toHaveBeenCalled();
+  expect(statusMessage(renderer)).toBeNull();
+  expect(shareButton(renderer)?.disabled).toBe(false);
+});
+
+it('aborts a pending share when the screen unmounts', async () => {
+  mocks.requireKeyAccess.mockResolvedValue(true);
+  const pending = Promise.withResolvers<undefined>();
+  mocks.shareSshBackup.mockReturnValue(pending.promise);
+  const renderer = renderScreen();
+  fillPassphrase(renderer);
+  pressShare(renderer);
+  await settle();
+  const options = mocks.shareSshBackup.mock.calls[0]?.[2] as { signal: AbortSignal };
+  expect(options.signal.aborted).toBe(false);
+
+  act(() => {
+    mounted?.unmount();
+  });
+  mounted = null;
+  expect(options.signal.aborted).toBe(true);
+
+  await act(async () => {
+    pending.resolve(undefined);
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(mocks.trackSshExport).not.toHaveBeenCalled();
+});
+
+it('does not report a share failure after sign-out becomes active', async () => {
+  mocks.requireKeyAccess.mockResolvedValue(true);
+  const pending = Promise.withResolvers<undefined>();
+  mocks.shareSshBackup.mockReturnValue(pending.promise);
+  const renderer = renderScreen();
+  fillPassphrase(renderer);
+  pressShare(renderer);
+  await settle();
+  const options = mocks.shareSshBackup.mock.calls[0]?.[2] as { signal: AbortSignal };
+
+  act(() => {
+    setSignOutActive(true);
+  });
+  await act(async () => {
+    pending.reject(new Error('share unavailable'));
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(options.signal.aborted).toBe(true);
+  expect(mocks.trackSshExport).not.toHaveBeenCalled();
+  expect(statusMessage(renderer)).toBeNull();
+  expect(shareButton(renderer)?.disabled).toBe(false);
 });
 
 it('aborts a pending authentication and never shares when unmounted', async () => {

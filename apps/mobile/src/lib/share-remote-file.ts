@@ -4,6 +4,7 @@ import { Directory, File, Paths } from 'expo-file-system';
 import { fetch } from 'expo/fetch';
 import * as Sharing from 'expo-sharing';
 
+import { throwIfAborted } from './abort';
 import { registerTempFile } from './temp-file-registry';
 import { isAbortError, isRequestDeadlineError } from './telemetry/abort-classification';
 import { resolveAllowedRedirectTarget } from './url-authority';
@@ -361,9 +362,11 @@ export async function downloadRemoteFile({
 
 export async function shareLocalFile(
   localUri: string,
-  options?: { mimeType?: string }
+  options?: { mimeType?: string; signal?: AbortSignal }
 ): Promise<void> {
+  throwIfAborted(options?.signal);
   const available = await Sharing.isAvailableAsync();
+  throwIfAborted(options?.signal);
   if (!available) {
     throw new ShareRemoteFileError('sharing-unavailable');
   }

@@ -475,18 +475,33 @@ export async function authorizeSocketTicket(
   return { ticket, request };
 }
 
+/** A renewal distinguishes definitive credential rejections from transient auth dependency outages. */
+export type VerifiedLiveTicket =
+  | { ok: true; ticket: LiveTicket }
+  | { ok: false; retryable: boolean };
+
 /** A socket renews only in its original credential family, for the same identity and role. */
 export async function verifyLiveTicket(
   token: string,
   env: Env,
   expected: LiveTicket,
   ctx?: SecretsExecutionContext
-): Promise<LiveTicket | undefined> {
+): Promise<VerifiedLiveTicket> {
   if (expected.sid === undefined) {
-    return verifyTicket(token, env, expected.aud, ctx);
+    if (!env.ENVIRONMENT) return { ok: false, retryable: false };
+    let key: Uint8Array;
+    try {
+      key = await syncSigningKey(env, ctx);
+    } catch {
+      return { ok: false, retryable: true };
+    }
+    const ticket = await verifySignedTicket(token, env, key, expected.aud);
+    return ticket && sameTicket(expected, ticket)
+      ? { ok: true, ticket }
+      : { ok: false, retryable: false };
   }
   if (!env.ENVIRONMENT || !isUtsTicket(token) || env.UTS_TICKETS === undefined) {
-    return undefined;
+    return { ok: false, retryable: false };
   }
   const redeemed = await redeemLiveTicket(
     env,
@@ -496,23 +511,24 @@ export async function verifyLiveTicket(
     expected.sessionID,
     ctx
   );
-  if (!redeemed.ok || !sameTicket(expected, redeemed.ticket)) return undefined;
+  if (!redeemed.ok) return { ok: false, retryable: redeemed.retryable };
+  if (!sameTicket(expected, redeemed.ticket)) return { ok: false, retryable: false };
   // The account check runs only for a ticket that redeemed and kept expected's Principal, so an
   // invalid, replayed, or wrong-device ticket never opens an account database connection.
   const denied = await authorizeUtsAccount(env, redeemed.ticket);
-  return denied ? undefined : redeemed.ticket;
+  if (denied) {
+    return { ok: false, retryable: denied.status >= 500 || denied.status === 429 };
+  }
+  return { ok: true, ticket: redeemed.ticket };
 }
 
-/** Public signed tickets are legacy only; handoff types are confined to their internal entrypoints. */
-export async function verifyTicket(
+async function verifySignedTicket(
   token: string,
   env: Env,
+  key: Uint8Array,
   audience: LiveAudience,
-  ctx?: SecretsExecutionContext,
   source: 'client' | 'upgrade' | 'command' = 'client'
 ): Promise<LiveTicket | undefined> {
-  if (!env.ENVIRONMENT) return undefined;
-  const key = await syncSigningKey(env, ctx);
   let payload: unknown;
   let type: string | undefined;
   try {
@@ -543,4 +559,17 @@ export async function verifyTicket(
     return ticket;
   }
   return undefined;
+}
+
+/** Public signed tickets are legacy only; handoff types are confined to their internal entrypoints. */
+export async function verifyTicket(
+  token: string,
+  env: Env,
+  audience: LiveAudience,
+  ctx?: SecretsExecutionContext,
+  source: 'client' | 'upgrade' | 'command' = 'client'
+): Promise<LiveTicket | undefined> {
+  if (!env.ENVIRONMENT) return undefined;
+  const key = await syncSigningKey(env, ctx);
+  return verifySignedTicket(token, env, key, audience, source);
 }

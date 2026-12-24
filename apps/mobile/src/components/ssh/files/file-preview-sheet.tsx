@@ -9,7 +9,7 @@ import { SheetHeader } from '@/components/sheet-header';
 import { Sheet } from '@/components/ui/sheet';
 import { Text } from '@/components/ui/text';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
-import { transferErrorMessage } from '@/lib/ssh/files/error-copy';
+import { PREVIEW_TOO_LARGE, transferErrorMessage } from '@/lib/ssh/files/error-copy';
 
 export type FilePreview = Readonly<{
   name: string;
@@ -73,9 +73,12 @@ export function FilePreviewSheet({ preview, onClose, onShare, onRetry }: FilePre
         {!preview.loading && preview.code !== null ? (
           <View className="flex-1 items-center justify-center gap-3">
             <AccessibleStatus message={transferErrorMessage(t, preview.code)} className="text-sm" />
-            <Button variant="outline" className={STATE_ACTION_CLASS} onPress={onRetry}>
-              <Text>{t('common.retry')}</Text>
-            </Button>
+            {/* The file stays past the limit, so the header's Share is the way on. */}
+            {preview.code === PREVIEW_TOO_LARGE ? null : (
+              <Button variant="outline" className={STATE_ACTION_CLASS} onPress={onRetry}>
+                <Text>{t('common.retry')}</Text>
+              </Button>
+            )}
           </View>
         ) : null}
         {!preview.loading && preview.code === null ? (

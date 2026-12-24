@@ -2,7 +2,10 @@ import { z } from 'zod';
 
 import { type ProviderPrRef, providerPrRefKey } from '@kilocode/app-shared/provider-review';
 
-import { deleteAccountMetadata, writeAccountMetadata } from '@/lib/auth/account-metadata-write';
+import {
+  deleteAccountMetadataWithRetry,
+  writeAccountMetadata,
+} from '@/lib/auth/account-metadata-write';
 import { readStoredValueForUpdate, writeStoredValueSafe } from '@/lib/auth/secure-store-value';
 import { providerPrTriple } from '@/lib/pr-review/provider-pr-ref';
 import { PR_REVIEW_VIEWED_KEY } from '@/lib/storage-keys';
@@ -25,7 +28,7 @@ const VIEWED_FILES_PR_LIMIT = 20;
 // Process-lifetime cache of the parsed map. `readMap` returns it when set so a
 // second read after a toggle (or any other read) does not re-read and re-parse
 // SecureStore. `clearViewedFiles` resets it so sign-out and account change drop
-// the private content (auth-context.tsx calls it).
+// the private content (`clearSessionScopedState` calls it).
 let cachedMap: ViewedFileMap | null = null;
 
 // Monotonic write/clear generation. `readMap` captures it before the
@@ -163,6 +166,9 @@ type ToggleViewedFileInput = ViewedFilesRef & {
 export async function toggleViewedFile(input: ToggleViewedFileInput): Promise<void> {
   const { headSha, path } = input;
   await writeAccountMetadata(PR_REVIEW_VIEWED_KEY, async () => {
+    // Toggles are serialized on this key, so only a clear moves the generation
+    // while one runs.
+    const gen = generation;
     const map = await readMap();
     if (map === null) {
       return;
@@ -193,6 +199,11 @@ export async function toggleViewedFile(input: ToggleViewedFileInput): Promise<vo
     // this, so a failed write is reported and swallowed; the in-memory cache
     // still advances so the current run stays consistent.
     await writeStoredValueSafe(PR_REVIEW_VIEWED_KEY, toJsonString(trimmed));
+    if (gen !== generation) {
+      // An account boundary cleared the set while this toggle was in flight:
+      // the queued delete removes the write, and memory stays empty.
+      return;
+    }
     cachedMap = trimmed;
     generation += 1;
   });
@@ -204,7 +215,7 @@ export async function clearViewedFiles(): Promise<void> {
   // value) while deletion is in flight.
   cachedMap = {};
   generation += 1;
-  await deleteAccountMetadata(PR_REVIEW_VIEWED_KEY);
+  await deleteAccountMetadataWithRetry(PR_REVIEW_VIEWED_KEY);
 }
 
 /**

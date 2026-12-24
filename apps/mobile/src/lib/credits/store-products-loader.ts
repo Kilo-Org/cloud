@@ -232,7 +232,9 @@ function storeProductsMessage(
  * file as warnings under their own outcome. Each carries
  * {@link StoreCreditProductsDiagnostics} so a report distinguishes a store-side
  * pricing gap from a catalog id mismatch, a store failure, or a hung SDK, and
- * the caught store error rides along as `cause`.
+ * a missed deadline rides along as `cause`. A store SDK error does not: a
+ * reporter serializes the cause chain, and the SDK's wording can name an account.
+ * Its name and code are already in the message and the telemetry.
  */
 export class StoreCreditProductsError extends Error {
   readonly key: string;
@@ -247,7 +249,10 @@ export class StoreCreditProductsError extends Error {
     const cause = options?.cause;
     const outcome = storeProductsOutcome(cause);
     const details = outcome === 'store-error' ? storeFailureDetails(cause) : undefined;
-    super(storeProductsMessage(outcome, details?.identity), options);
+    super(
+      storeProductsMessage(outcome, details?.identity),
+      outcome === 'store-timeout' ? { cause } : undefined
+    );
     this.name = 'StoreCreditProductsError';
     this.key = key;
     this.diagnostics = diagnostics;
@@ -414,10 +419,11 @@ export async function loadStoreCreditProducts(params: {
     );
   } catch (storeError) {
     storeCall.abort();
-    // The store SDK's wording is not for the screen: surface a catalog key and
-    // keep the store failure as the cause so reporting can tell a store-side
-    // outage from a catalog mismatch. A deadline keeps its own copy and its own
-    // report outcome instead of reading as a catalog that priced nothing.
+    // The store SDK's wording is not for the screen or a report: surface a
+    // catalog key, and let the error read the failure's identity so reporting
+    // can tell a store-side outage from a catalog mismatch. A deadline keeps its
+    // own copy and its own report outcome instead of reading as a catalog that
+    // priced nothing.
     throw new StoreCreditProductsError(
       storeCallFailureKey(params.storefront, storeError),
       {

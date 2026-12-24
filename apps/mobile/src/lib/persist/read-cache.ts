@@ -440,13 +440,19 @@ export async function restorePersistedCacheOnColdStart(queryClient: QueryClient)
     // auth epoch changed while the KV read was in flight. A late restore can
     // never hydrate after the authoritative identity has taken over or a
     // sign-in/sign-out has moved the epoch.
+    const restoredAt = new Map<string, number>();
     const fencedPersister: Persister = {
       ...persister,
       restoreClient: async () => {
-        const restored = await persister.restoreClient();
-        return generation === coldStartGeneration && isCurrentAuthEpoch(epoch) && restored
-          ? withoutUnrestorableQueries(restored)
-          : undefined;
+        const stored = await persister.restoreClient();
+        if (generation !== coldStartGeneration || !isCurrentAuthEpoch(epoch) || !stored) {
+          return undefined;
+        }
+        const restored = withoutUnrestorableQueries(stored);
+        for (const { queryHash, state } of restored.clientState.queries) {
+          restoredAt.set(queryHash, state.dataUpdatedAt);
+        }
+        return restored;
       },
     };
     // No `buster`: the scope segment already carries the schema version, so a
@@ -459,6 +465,11 @@ export async function restorePersistedCacheOnColdStart(queryClient: QueryClient)
     if (generation !== coldStartGeneration || !isCurrentAuthEpoch(epoch)) {
       // The mount took over, or the auth epoch changed, while the restore was
       // in flight: the late restore is abandoned and must not claim a scope.
+      // The library hydrates after the fence above answered, so what it wrote
+      // goes too; a query fetched since carries a newer time and stays.
+      queryClient.removeQueries({
+        predicate: query => restoredAt.get(query.queryHash) === query.state.dataUpdatedAt,
+      });
       return;
     }
     coldStartRestoredScope = readCacheScope(hintUserId);

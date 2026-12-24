@@ -143,6 +143,12 @@ Keep requested IDs, resolved targets and served models distinct. Only the
 requested ID grants free access; `resolveAdmissionModel` rejects a free alias
 with a known paid target or with no known target. Unresolved paid aliases pass.
 
+For direct requests, organization model access applies to the requested ID, so a latest alias has
+its own setting: denying its target does not deny the alias, and allowing the target does not
+allow the alias. The Auto classifier follows the same rule for its configured ID. Custom router
+pools are stricter: they also check an alias's target and pin. Data collection rules apply to the
+resolved target.
+
 **Deliberate decision: unavailable model entries match exact IDs.** A bare ID does
 not block its variants (`:free`, `:online`, etc.), and a suffixed entry blocks only
 that exact ID. This lets admins block a paid model while keeping its free variant,
@@ -163,10 +169,10 @@ serves its fallback. That is deliberate; do not exempt the classifier to keep ro
 
 Apply [organization model access](../../apps/web/AGENTS.md#organization-model-access)
 independently. `gateway-settings-candidates.ts` filters Auto and custom router candidates,
-accounting for caller-funded alternatives except in Auto Free. `kilo-auto/small` and
-static fallbacks select the first target that model policy and gateway settings admit,
-including under `data_region`; concrete Organization Auto routes get the route refusal
-instead. Organization model lists keep fixed virtual entries and
+accounting for caller-funded alternatives except in Auto Free. `kilo-auto/small` probes
+`AUTO_SMALL_TARGET_MODELS.paid` in order. It and static fallbacks select the first target that
+model policy and gateway settings admit, including under `data_region`; concrete Organization
+Auto routes get the route refusal instead. Organization model lists keep fixed virtual entries and
 skip the gateway-settings filter when Vercel's catalog is unavailable. That
 exception is for listing only; it does not authorize a route.
 

@@ -117,7 +117,7 @@ describe('loadStoreCreditProducts', () => {
     );
   });
 
-  it('surfaces the App Store failure key with the store failure as cause when the store call fails', async () => {
+  it('surfaces the App Store failure key without the store SDK error when the store call fails', async () => {
     const storeError = new Error('Failed to query product for sku');
 
     const failure = await loadStoreCreditProducts({
@@ -128,7 +128,7 @@ describe('loadStoreCreditProducts', () => {
 
     expect(failure).toBeInstanceOf(StoreCreditProductsError);
     expect(failure).toMatchObject({ key: STORE_FAILURE_KEY });
-    expect((failure as StoreCreditProductsError).cause).toBe(storeError);
+    expect((failure as StoreCreditProductsError).cause).toBeUndefined();
     expect((failure as StoreCreditProductsError).diagnostics).toEqual({
       storefront: 'app_store',
       backendPackCount: 4,
@@ -139,7 +139,7 @@ describe('loadStoreCreditProducts', () => {
     });
   });
 
-  it('surfaces the Play failure key with the store failure as cause when the store call fails', async () => {
+  it('surfaces the Play failure key without the store SDK error when the store call fails', async () => {
     const storeError = new Error('Failed to query product for sku');
 
     const failure = await loadStoreCreditProducts({
@@ -150,7 +150,7 @@ describe('loadStoreCreditProducts', () => {
 
     expect(failure).toBeInstanceOf(StoreCreditProductsError);
     expect(failure).toMatchObject({ key: STORE_FAILURE_PLAY_KEY });
-    expect((failure as StoreCreditProductsError).cause).toBe(storeError);
+    expect((failure as StoreCreditProductsError).cause).toBeUndefined();
     expect((failure as StoreCreditProductsError).diagnostics).toEqual({
       storefront: 'play',
       backendPackCount: 4,
@@ -583,9 +583,8 @@ describe('store environment query failures', () => {
           'credits.store-error-response-code': responseCode,
         },
       });
-      // Reporting-only: the screen still receives the same typed failure and cause.
+      // Reporting-only: the screen still receives the same typed failure.
       expect(failure.key).toBe(STORE_FAILURE_PLAY_KEY);
-      expect(failure.cause).toBe(cause);
     }
   );
 

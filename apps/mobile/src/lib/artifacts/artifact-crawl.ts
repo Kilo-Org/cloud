@@ -392,6 +392,9 @@ function releaseQuietly(release: Promise<unknown>): void {
  * deadline open, so the teardown promises are started and their rejections
  * swallowed. Both locks are dropped afterwards, so a later attempt can reuse the
  * streams and no release outlives the transfer.
+ *
+ * The declared length is the origin's claim, so the received bytes are counted
+ * here: the chunk that passes {@link MAX_ARTIFACT_BYTES} is never written.
  */
 async function pumpArtifactBody(
   body: ReadableStream<Uint8Array>,

@@ -5,7 +5,8 @@
  * database to run against. The `workspace-tests` matrix that runs this package's
  * `test` script provides no database, so `test` covers the suites that need
  * none, including the migration-journal guard (which reads generated files
- * only) and the spend-alert schema guard.
+ * only) and the spend-alert schema guard. The web suite runs the database-backed
+ * ones in CI; keep the list in `apps/web/jest.config.ts` in sync.
  *
  * To run the database-backed suites, point `POSTGRES_URL` at a migrated database
  * and run `jest --testPathIgnorePatterns /node_modules/`.

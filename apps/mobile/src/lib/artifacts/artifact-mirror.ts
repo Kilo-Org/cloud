@@ -1,4 +1,5 @@
 import { Directory, File } from 'expo-file-system';
+import { z } from 'zod';
 
 import { captureTelemetry } from '@/lib/telemetry/error-sink';
 
@@ -33,6 +34,20 @@ export const ARTIFACT_MIRROR_SESSIONS_DIR_NAME = 'sessions';
 
 /** Index name while it is being written, before the atomic rename. */
 const MANIFEST_PART_FILE_NAME = `${ARTIFACT_MIRROR_MANIFEST_FILE_NAME}.part`;
+
+/**
+ * One path segment the mirror may create: no separator, no dot segment, and
+ * short enough to leave room for a staging suffix.
+ */
+const mirrorEntryNameSchema = z.string().regex(/^(?!\.{1,2}$)[\w.-]{1,240}$/u);
+
+/**
+ * Whether a session or artifact id can name an entry of the mirror. Both ids
+ * come from stored history, so one that could leave its folder names nothing.
+ */
+export function isMirrorEntryName(id: string): boolean {
+  return mirrorEntryNameSchema.safeParse(id).success;
+}
 
 /**
  * The mirror's index, or `null` when there is none (or it cannot be read).
@@ -84,7 +99,7 @@ export function mirrorSessionDir(sessionId: string): Directory | null {
     return null;
   }
   const root = artifactMirrorRoot();
-  if (root === null) {
+  if (root === null || !isMirrorEntryName(sessionId)) {
     return null;
   }
   return new Directory(root, ARTIFACT_MIRROR_SESSIONS_DIR_NAME, sessionId);
@@ -118,12 +133,14 @@ export function applyArtifactSnapshot(manifest: ArtifactMirrorManifest): boolean
   try {
     const safeSessions: ArtifactMirrorSession[] = [];
     for (const session of manifest.sessions) {
-      if (isSafeMirrorPathSegment(session.id)) {
+      if (isSafeMirrorPathSegment(session.id) && isMirrorEntryName(session.id)) {
         safeSessions.push({
           id: session.id,
           title: session.title,
           updatedAt: session.updatedAt,
-          files: session.files.filter(file => isSafeMirrorPathSegment(file.id)),
+          files: session.files.filter(
+            file => isSafeMirrorPathSegment(file.id) && isMirrorEntryName(file.id)
+          ),
         });
       }
     }
@@ -132,6 +149,8 @@ export function applyArtifactSnapshot(manifest: ArtifactMirrorManifest): boolean
     const sessionsDirectory = new Directory(root, ARTIFACT_MIRROR_SESSIONS_DIR_NAME);
     repaired = ensureDirectory(sessionsDirectory) || repaired;
 
+    // The index lists exactly the folders below, so a reader never finds a session
+    // whose id could not name one.
     const liveSessionIds = new Set<string>();
     for (const session of safeManifest.sessions) {
       const sessionDirectory = new Directory(sessionsDirectory, session.id);

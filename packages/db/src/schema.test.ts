@@ -505,9 +505,42 @@ describe('microdollar_usage_v2', () => {
       }
     }
     expect(actual).toEqual(expected);
-    expect([...actual].filter(([, type]) => ['text', 'jsonb', 'ARRAY'].includes(type))).toEqual([
-      ['client_request_id', 'text'],
+    // Every request pays for this row. See "Adding columns or indexes" in AGENTS.md
+    // before extending either list.
+    const narrowTypes = new Set(['bigint', 'integer', 'smallint', 'real', 'boolean']);
+    expect(Object.fromEntries([...actual].filter(([, type]) => !narrowTypes.has(type)))).toEqual({
+      id: 'uuid',
+      created_at: 'timestamp with time zone',
+      client_request_id: 'text',
+    });
+  });
+
+  it('has no unlisted indexes', async () => {
+    const parent = await schemaTestDb.db.execute<{ indexname: string }>(sql`
+      SELECT indexname FROM pg_indexes
+      WHERE schemaname = 'public' AND tablename = 'microdollar_usage_v2'
+    `);
+    expect(parent.rows.map(row => row.indexname).sort()).toEqual([
+      'IDX_microdollar_usage_v2_created_at',
+      'IDX_microdollar_usage_v2_session',
+      'IDX_microdollar_usage_v2_user_created_at',
+      'microdollar_usage_v2_id_created_at_pk',
     ]);
+
+    // The organization index exists only on leaves, so the parent does not list it.
+    const leafOnly = await schemaTestDb.db.execute<{ name: string }>(sql`
+      SELECT index.relname AS name
+      FROM pg_inherits partition
+      JOIN pg_index ON pg_index.indrelid = partition.inhrelid
+      JOIN pg_class index ON index.oid = pg_index.indexrelid
+      WHERE partition.inhparent = 'public.microdollar_usage_v2'::regclass
+        AND NOT EXISTS (SELECT FROM pg_inherits WHERE inhrelid = index.oid)
+    `);
+    expect(
+      leafOnly.rows.filter(
+        row => !/^microdollar_usage_v2_\d{4}_\d{2}_org_numeric_created_at_idx$/.test(row.name)
+      )
+    ).toEqual([]);
   });
 
   it('routes UTC month boundaries and configures vacuum on each leaf', async () => {

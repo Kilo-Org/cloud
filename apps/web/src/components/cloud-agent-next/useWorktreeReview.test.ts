@@ -1367,4 +1367,55 @@ describe('useWorktreeReview hydration', () => {
     expect(mockSessionsRefetch).toHaveBeenCalledTimes(1);
     expect(prepareReviewSubmission).toHaveBeenCalledTimes(1);
   });
+
+  it('flushes pending debounced review persistence on visibilitychange, pagehide, and unmount', async () => {
+    jest.useFakeTimers();
+    try {
+      mockLoad.mockResolvedValue(null);
+      const mounted = mount();
+      ({ cleanup } = mounted.dom);
+      root = mounted.root;
+      await flushAsyncWork();
+      mockSave.mockClear();
+
+      act(() => {
+        latest?.setOverall('visibility flush');
+      });
+      expect(mockSave).not.toHaveBeenCalled();
+      act(() => {
+        Object.defineProperty(globalThis.document, 'visibilityState', {
+          configurable: true,
+          value: 'hidden',
+        });
+        globalThis.document.dispatchEvent(new globalThis.Event('visibilitychange'));
+      });
+      expect(mockSave).toHaveBeenCalledTimes(1);
+      expect(mockSave.mock.calls[0]?.[1]).toMatchObject({ overall: 'visibility flush' });
+
+      act(() => {
+        latest?.setOverall('pagehide flush');
+      });
+      expect(mockSave).toHaveBeenCalledTimes(1);
+      act(() => {
+        globalThis.window.dispatchEvent(new globalThis.Event('pagehide'));
+      });
+      expect(mockSave).toHaveBeenCalledTimes(2);
+      expect(mockSave.mock.calls[1]?.[1]).toMatchObject({ overall: 'pagehide flush' });
+
+      act(() => {
+        latest?.setEditor({ anchor, text: 'unmount flush' });
+      });
+      expect(mockSave).toHaveBeenCalledTimes(2);
+      act(() => {
+        root?.unmount();
+        root = undefined;
+      });
+      expect(mockSave).toHaveBeenCalledTimes(3);
+      expect(mockSave.mock.calls[2]?.[1]).toMatchObject({
+        editor: { anchor, text: 'unmount flush' },
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });

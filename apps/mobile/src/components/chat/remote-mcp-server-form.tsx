@@ -145,10 +145,8 @@ function retargetTokenField(
   endpoint: string | null
 ): TokenFieldRetarget {
   if (field.kind === 'typed') {
-    if (field.endpoint === null) {
-      return { field: { kind: 'typed', text: field.text, endpoint }, remount: false };
-    }
-    if (field.endpoint === endpoint) {
+    // Not bound yet: `bindToken` names the endpoint once the URL is finished.
+    if (field.endpoint === null || field.endpoint === endpoint) {
       return { field, remount: false };
     }
     return { field: { kind: 'retargeted' }, remount: true };
@@ -231,7 +229,8 @@ export function RemoteMcpServerForm({
    */
   const retargetToken = useCallback(
     (nextUrl: string) => {
-      if (server === undefined) {
+      // A new server has no saved token, so there is no value to move yet.
+      if (server === undefined && tokenField.current.kind === 'saved') {
         return;
       }
       const next = retargetTokenField(tokenField.current, savedEndpoint, endpointOf(nextUrl));
@@ -245,6 +244,18 @@ export function RemoteMcpServerForm({
     },
     [server, savedEndpoint]
   );
+
+  /**
+   * Binds a value typed while the URL named nothing to the endpoint the finished
+   * URL names. A half-typed URL already names endpoints (`https://a`), so this
+   * runs when the person leaves the URL field and not on each keystroke.
+   */
+  const bindToken = useCallback(() => {
+    const field = tokenField.current;
+    if (field.kind === 'typed' && field.endpoint === null) {
+      tokenField.current = { ...field, endpoint: endpointOf(url.current) };
+    }
+  }, []);
 
   const validateName = useCallback(
     (value: string): string | null => {
@@ -312,6 +323,7 @@ export function RemoteMcpServerForm({
           retargetToken(value);
           refresh();
         }}
+        onBlur={bindToken}
         validate={validateUrl}
       />
       <View className="gap-2">

@@ -5,7 +5,7 @@ import { act, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
 import '@/i18n';
 import { PrMergeSheet } from './pr-merge-sheet';
 import { resetDraftTimersForTests } from '@/lib/persist/drafts';
-import { __resetMergePartialSuccessStoreForTests } from '@/lib/pr-review/merge/merge-result-banner-store';
+import { clearAllMergePartialSuccess } from '@/lib/pr-review/merge/merge-result-banner-store';
 
 export { state };
 
@@ -58,7 +58,7 @@ beforeEach(() => {
       Promise.resolve(state.rows.get(`${scope}\u0000${key}`) ?? null)
     );
   vi.mocked(baseProps.onRefetch).mockReset().mockResolvedValue(undefined);
-  __resetMergePartialSuccessStoreForTests();
+  clearAllMergePartialSuccess();
 });
 afterEach(async () => {
   await act(() => {

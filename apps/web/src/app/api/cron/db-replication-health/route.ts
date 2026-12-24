@@ -7,6 +7,7 @@ import {
   isReplicationSlotMonitored,
   replicaWalMetrics,
   samplePrimaryWal,
+  samplePrimaryWalCounters,
 } from '@/lib/replication-health';
 
 /**
@@ -93,6 +94,21 @@ export async function GET(request: Request) {
   if (problems.length > 0) {
     console.error(JSON.stringify({ type: 'db_replication_health_alert', problems }));
     captureException(new Error(`Replication health degraded: ${problems.join('; ')}`));
+  }
+
+  // One cluster-wide series, joined to the replica events by the report timestamp.
+  const primary = after ?? before;
+  if (primary) {
+    const counters = await samplePrimaryWalCounters(primary.server_version_num);
+    if (counters) {
+      console.log(
+        JSON.stringify({
+          type: 'db_replication_wal_counters',
+          ...counters,
+          timestamp: report.timestamp,
+        })
+      );
+    }
   }
 
   return NextResponse.json({

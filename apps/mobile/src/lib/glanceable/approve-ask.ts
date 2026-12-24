@@ -1,4 +1,8 @@
-import { type GlanceableSessionRow } from '@kilocode/app-shared/glanceable-agents-snapshot';
+/* eslint-disable max-lines -- cohesive cross-platform glanceable approval lifecycle (lock gate, answer, and snapshot republish) */
+import {
+  buildOpaqueScopeKey,
+  type GlanceableSessionRow,
+} from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { isNeedsInputAttentionKind } from '@kilocode/notifications';
 
 import { buildActiveSessionsTrayInput } from '@/lib/active-sessions-live';
@@ -18,6 +22,7 @@ import {
   readPendingPermissionIds,
   resolvePendingPermissionId,
 } from './pending-permission';
+import { getLocalScopeKey } from './persist';
 import { readWaitingAsk, recordWaitingAsk } from './waiting-ask';
 
 /**
@@ -463,6 +468,15 @@ export async function refreshGlanceableSnapshot(
     deadlineMs = GLANCEABLE_REFRESH_DEADLINE_MS,
   } = deps ?? {};
   const ctx = { userId: input.userId, organizationId: input.organizationId };
+  // The answer above took a round trip, and the scope can end meanwhile: a
+  // terminal blank or another scope's frame then owns the surfaces. A publisher
+  // built now would capture that blank's epoch and draw over it, so an ask of a
+  // scope this process no longer publishes redraws nothing. A blank after this
+  // check gates the publisher itself.
+  const localScopeKey = getLocalScopeKey();
+  if (localScopeKey !== null && localScopeKey !== buildOpaqueScopeKey(ctx)) {
+    return;
+  }
   const publisher: GlanceableSnapshotPublisher = deps?.createPublisher
     ? deps.createPublisher()
     : createGlanceablePublisher({

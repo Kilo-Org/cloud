@@ -326,6 +326,25 @@ describe('WriteToolCardBody — smart render routing', () => {
     expect(findByType(root, 'CodeBlock')).toHaveLength(0);
   });
 
+  it('bounds an oversized error and says it was cut', () => {
+    const error = 'e'.repeat(1_000_000);
+    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+    const root = WriteToolCardBody({
+      part: makeWritePart({ status: 'error', error, filePath: 'src/new.ts', content: 'hello' }),
+    }) as unknown as React.ReactElement;
+    const shown = findByType(root, 'TextInput')
+      .map(el => (el.props as { value?: string }).value ?? '')
+      .join('');
+    expect(shown.length).toBeGreaterThan(0);
+    expect(shown.length).toBeLessThanOrEqual(20_000);
+    expect(
+      findAll(
+        root,
+        el => el.type === 'Text' && (el.props as { children?: unknown }).children === 'Truncated'
+      )
+    ).toHaveLength(1);
+  });
+
   it('preserves the error block next to a code body', () => {
     // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
     const root = WriteToolCardBody({

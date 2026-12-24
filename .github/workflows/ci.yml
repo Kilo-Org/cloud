@@ -1468,8 +1468,9 @@ jobs:
           POSTGRES_URL: postgresql://unused:unused@localhost:5432/unused
 
   # On scoped PRs and merge-group entries affecting only web/web-shared/
-  # ai-gateway sources, runs one fast `--findRelatedTests` shard; on main push
-  # or shared-input changes, fans out across 24 parallel shards.
+  # ai-gateway sources, runs `--findRelatedTests` (1 shard for narrow edits, 4
+  # shards plus source-guard suites for shared lib/web-shared edits); on main
+  # push, core hubs, or shared-input changes, fans out across 24 parallel shards.
   web-test:
     needs: changes
     if: >-
@@ -1479,7 +1480,7 @@ jobs:
         contains(fromJSON(needs.changes.outputs.affected).test_only_packages, 'web')
       ) &&
       !(github.event_name == 'pull_request' && contains(fromJSON(needs.changes.outputs.kwf_verified_scopes), 'apps/web/package.json#test'))
-    name: ${{ needs.changes.outputs.web_test_mode == 'related' && 'web-test (related)' || format('web-test ({0}/24)', matrix.shard) }}
+    name: ${{ needs.changes.outputs.web_test_mode == 'related' && 'web-test (related)' || (needs.changes.outputs.web_test_mode == 'related-sharded' && format('web-test (related {0}/4)', matrix.shard) || format('web-test ({0}/24)', matrix.shard)) }}
     strategy:
       fail-fast: false
       matrix:
@@ -1635,10 +1636,14 @@ jobs:
               cache_args=(--cacheDirectory /home/runner/actions-runner/_work/.kwf-jest-cache)
             fi
           fi
-          if [ "$WEB_TEST_MODE" = "related" ]; then
+          if [ "$WEB_TEST_MODE" = "related" ] || [ "$WEB_TEST_MODE" = "related-sharded" ]; then
             mapfile -t related_files < <(jq -r --arg root "$GITHUB_WORKSPACE" '.[] | "\($root)/\(.)"' <<< "$WEB_TEST_FILES")
             if [ ${#related_files[@]} -gt 0 ]; then
-              node scripts/ci/run-with-flake-telemetry.mjs --runner jest --root apps/web -- pnpm --filter web test "${cache_args[@]}" --findRelatedTests "${related_files[@]}" --passWithNoTests
+              shard_args=()
+              if [ "$WEB_TEST_MODE" = "related-sharded" ]; then
+                shard_args=(--shard="$SHARD/4")
+              fi
+              node scripts/ci/run-with-flake-telemetry.mjs --runner jest --root apps/web -- pnpm --filter web test "${cache_args[@]}" "${shard_args[@]}" --findRelatedTests "${related_files[@]}" --passWithNoTests
               exit 0
             fi
           fi

@@ -3,6 +3,7 @@ import { captureException } from '@sentry/nextjs';
 import {
   collectReplicationHealth,
   samplePrimaryWal,
+  samplePrimaryWalCounters,
   type ReplicationHealthReport,
 } from '@/lib/replication-health';
 import type * as ReplicationHealth from '@/lib/replication-health';
@@ -15,6 +16,7 @@ jest.mock('@/lib/replication-health', () => ({
   ...jest.requireActual<typeof ReplicationHealth>('@/lib/replication-health'),
   collectReplicationHealth: jest.fn(),
   samplePrimaryWal: jest.fn(),
+  samplePrimaryWalCounters: jest.fn(),
 }));
 
 jest.mock('@sentry/nextjs', () => ({
@@ -25,6 +27,7 @@ import { GET } from './route';
 
 const mockCollect = jest.mocked(collectReplicationHealth);
 const mockSample = jest.mocked(samplePrimaryWal);
+const mockCounters = jest.mocked(samplePrimaryWalCounters);
 const mockCaptureException = jest.mocked(captureException);
 
 function report(overrides: Partial<ReplicationHealthReport> = {}): ReplicationHealthReport {
@@ -54,6 +57,7 @@ describe('GET /api/cron/db-replication-health', () => {
     jest.spyOn(console, 'error').mockImplementation(() => {});
     mockCollect.mockResolvedValue(report());
     mockSample.mockResolvedValue(null);
+    mockCounters.mockResolvedValue(null);
   });
 
   afterEach(() => {
@@ -66,6 +70,7 @@ describe('GET /api/cron/db-replication-health', () => {
     expect(response.status).toBe(401);
     expect(mockCollect).not.toHaveBeenCalled();
     expect(mockSample).not.toHaveBeenCalled();
+    expect(mockCounters).not.toHaveBeenCalled();
   });
 
   it('does not alert when replication is healthy', async () => {
@@ -98,10 +103,53 @@ describe('GET /api/cron/db-replication-health', () => {
     expect(mockCaptureException).not.toHaveBeenCalled();
   });
 
-  it('alerts when a replica is lagging', async () => {
+  it('logs a single primary counter series even when one LSN sample failed', async () => {
+    const health = report();
+    mockCollect.mockResolvedValue(health);
+    mockSample.mockResolvedValueOnce({
+      sampled_at: '2026-07-30 09:39:05+00',
+      flush_position_bytes: '120',
+      server_version_num: 150008,
+    });
+    const counters = {
+      sampled_at: '2026-07-30 09:39:07+00',
+      wal_records: '9007199254740993',
+      wal_fpi: '123',
+      wal_bytes: '9007199254740994',
+      wal_stats_reset: '2026-07-28 00:00:00+00',
+      checkpoints_timed: '14',
+      checkpoints_requested: '0',
+      checkpoint_buffers_written: '25',
+      checkpoint_stats_reset: '2026-07-29 00:00:00+00',
+    };
+    mockCounters.mockResolvedValue(counters);
+
+    const response = await GET(createRequest({ authorization: 'Bearer cron-secret' }));
+
+    expect(mockCounters).toHaveBeenCalledTimes(1);
+    expect(mockCounters).toHaveBeenCalledWith(150008);
+    expect(console.log).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(jest.mocked(console.log).mock.calls[0][0]))).toEqual({
+      type: 'db_replication_wal_counters',
+      ...counters,
+      timestamp: health.timestamp,
+    });
+    await expect(response.json()).resolves.toMatchObject({ healthy: true, problems: [] });
+    expect(mockCaptureException).not.toHaveBeenCalled();
+  });
+
+  it('alerts when a replica is lagging even if counters are unavailable', async () => {
     mockSample
-      .mockResolvedValueOnce({ sampled_at: '2026-07-30 09:39:05+00', flush_position_bytes: '120' })
-      .mockResolvedValueOnce({ sampled_at: '2026-07-30 09:39:07+00', flush_position_bytes: '150' });
+      .mockResolvedValueOnce({
+        sampled_at: '2026-07-30 09:39:05+00',
+        flush_position_bytes: '120',
+        server_version_num: 180006,
+      })
+      .mockResolvedValueOnce({
+        sampled_at: '2026-07-30 09:39:07+00',
+        flush_position_bytes: '150',
+        server_version_num: 180006,
+      });
     mockCollect.mockResolvedValue(
       report({
         healthy: false,
@@ -129,6 +177,7 @@ describe('GET /api/cron/db-replication-health', () => {
     const body = await response.json();
     expect(body.healthy).toBe(false);
     expect(body.problems).toEqual([expect.stringContaining('replica us-west: lagging')]);
+    expect(mockCounters).toHaveBeenCalledWith(180006);
     expect(mockCaptureException).toHaveBeenCalledTimes(1);
     expect(mockSample.mock.invocationCallOrder[0]).toBeLessThan(
       mockCollect.mock.invocationCallOrder[0]

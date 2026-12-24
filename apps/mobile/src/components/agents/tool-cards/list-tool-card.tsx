@@ -3,8 +3,6 @@ import { FolderOpen } from '@/components/ui/icons';
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
 import { useTranslation } from 'react-i18next';
 
-import { SelectableText } from '@/components/ui/selectable-text';
-
 import { FixedPartRow } from '../fixed-part-row';
 import { useOpenPartDetail } from '../open-part-detail-context';
 import { toolPartHasDetails } from '../tool-card-display';
@@ -12,6 +10,7 @@ import { toolStatusLabel } from '../tool-status-label';
 import { buildResultRowsModel } from '../tool-list-model';
 import { ToolResultRows } from '../tool-result-rows';
 import { useToolDisplay } from '../use-tool-display';
+import { ToolErrorText } from './tool-error-text';
 
 /**
  * Sheet body for a list tool part: one plain row per output line, plus the
@@ -32,7 +31,7 @@ export function ListToolCardBody({ part }: Readonly<{ part: ToolPart }>) {
           truncated={resultModel.truncated}
         />
       ) : null}
-      {error ? <SelectableText className="text-xs text-destructive">{error}</SelectableText> : null}
+      <ToolErrorText error={error} />
     </View>
   );
 }

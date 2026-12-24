@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { type ProviderPrTriple } from '@/lib/pr-review/provider-pr-ref';
 
 import {
-  __resetMergePartialSuccessStoreForTests,
+  clearAllMergePartialSuccess,
   clearMergePartialSuccess,
   consumeMergePartialSuccess,
   setMergePartialSuccess,
@@ -12,7 +12,7 @@ import {
 const ref: ProviderPrTriple = { owner: 'octocat', repo: 'hello', number: 1 };
 
 afterEach(() => {
-  __resetMergePartialSuccessStoreForTests();
+  clearAllMergePartialSuccess();
 });
 
 describe('merge partial-success banner store', () => {

@@ -1089,6 +1089,31 @@ describe('cold-start restore and takeover', () => {
     expect(takeOverColdStartRestore()).toBeNull();
   });
 
+  it('takes back what it hydrated when the auth epoch changes during hydration', async () => {
+    const { scopes } = createFakeKv();
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+    scopes.set(
+      readCacheScope('u1'),
+      new Map([['read-cache', JSON.stringify(makePersistedClient({ id: 'u1' }))]])
+    );
+    const queryClient = new QueryClient();
+    let hydrated = false;
+    // The last fence has answered by the time the library writes the blob.
+    const unsubscribe = queryClient.getQueryCache().subscribe(event => {
+      if (event.type === 'added' && !hydrated) {
+        hydrated = true;
+        bumpAuthEpoch();
+      }
+    });
+
+    await restorePersistedCacheOnColdStart(queryClient);
+    unsubscribe();
+
+    expect(hydrated).toBe(true);
+    expect(queryClient.getQueryData(GET_ME_QUERY_KEY)).toBeUndefined();
+    expect(takeOverColdStartRestore()).toBeNull();
+  });
+
   it('never restores when the auth epoch changes while the hint read is in flight', async () => {
     const { kv } = createFakeKv();
     const hintRead: { resolve: ((value: string | null) => void) | null } = { resolve: null };

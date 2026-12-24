@@ -16,6 +16,8 @@ import { z } from 'zod';
 import { type ParsedDiffLine } from '@/lib/pr-review/diff/parse-patch';
 import { languageForPath } from '@/lib/pr-review/diff/highlight';
 
+import { toolPartInput } from './tool-part-input';
+
 /** Zod's validation `.catch()` fallback, not a Promise catch. */
 function tolerant<T>(schema: z.ZodType<T>, fallback: T): z.ZodType<T> {
   // oxlint-disable-next-line promise/prefer-await-to-then -- zod schema fallback, not a Promise
@@ -53,7 +55,7 @@ export type ToolDiffModel = {
  */
 export function buildToolDiffModel(part: ToolPart): ToolDiffModel | null {
   const tool = part.tool;
-  const input = part.state.input as Record<string, unknown>;
+  const input = toolPartInput(part);
 
   if (tool === 'edit') {
     const { filePath, oldString, newString } = editToolInputSchema.parse(input);

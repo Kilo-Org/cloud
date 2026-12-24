@@ -90,14 +90,15 @@ async function deriveOrganizationSeatCount(
     .from(organization_seats_purchases)
     .where(
       and(...activeConditions, sql`${organization_seats_purchases.starts_at} = (${maxStartsAt})`)
-    );
+    )
+    .orderBy(desc(organization_seats_purchases.created_at), desc(organization_seats_purchases.id));
 
   if (latestPeriodPurchases.length === 0) {
     return { seatCount: 0, latestPeriodPurchaseCount: 0 };
   }
 
   return {
-    seatCount: Math.max(...latestPeriodPurchases.map(purchase => purchase.seatCount)),
+    seatCount: latestPeriodPurchases[0].seatCount,
     latestPeriodPurchaseCount: latestPeriodPurchases.length,
   };
 }

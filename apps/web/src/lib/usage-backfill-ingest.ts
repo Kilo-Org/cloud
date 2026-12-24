@@ -135,6 +135,10 @@ async function observe(
   }
   const bucket = minute(observedAtMs);
   if (previous && bucket === minute(previous.observedAtMs)) {
+    // A queue-only repeat still relies on the original writer evidence.
+    if (now - previous.observedAtMs >= MAX_AGE) {
+      return { ...previous, hold: 'ingest_stale', healthySinceMs: null };
+    }
     return backlog >= RECOVERY_BACKLOG && previous.healthySinceMs !== null
       ? { ...previous, healthySinceMs: null, backlog }
       : previous;
@@ -165,12 +169,9 @@ async function observe(
   ) {
     return { observedAtMs, backlog, writer: null, hold: 'ingest_stale', healthySinceMs: null };
   }
-  const adjacent =
-    previous &&
-    bucket === minute(previous.observedAtMs) + 1 &&
-    checkedAt - previous.observedAtMs < MAX_AGE
-      ? previous
-      : null;
+  // Writer windows follow UTC minutes, even when cron probes are nearly two
+  // minutes apart. Only the current queue and writer evidence authorizes copying.
+  const adjacent = previous && bucket === minute(previous.observedAtMs) + 1 ? previous : null;
   const { writer } = counts;
   const healthy =
     backlog < RECOVERY_BACKLOG &&
@@ -214,14 +215,20 @@ export async function ingestSafety(telemetry: BackfillTelemetry, runDeadline: nu
     const raw = await redis.set(USAGE_BACKFILL_HEALTH_KEY, token, { get: true, ex: 120 });
     const previous = readHealth(raw);
     health = await observe(previous, deadline, telemetry);
-    const saved = await redis.eval(
-      SAVE,
-      [USAGE_BACKFILL_HEALTH_KEY],
-      [token, JSON.stringify(health)]
-    );
-    if (Number(saved) !== 1) throw new Error('Concurrent usage health update');
+    const save = async (expected: string, next: Health) => {
+      const value = JSON.stringify(next);
+      const saved = await redis.eval(SAVE, [USAGE_BACKFILL_HEALTH_KEY], [expected, value]);
+      if (Number(saved) !== 1) throw new Error('Concurrent usage health update');
+      return value;
+    };
+    const saved = await save(token, health);
     const ageMs = Date.now() - health.observedAtMs;
     const stop = ageMs < 0 || ageMs >= MAX_AGE ? 'ingest_stale' : health.hold;
+    if (stop === 'ingest_stale' && (health.hold === null || health.healthySinceMs !== null)) {
+      // Expiry during the save must also break recovery, unless a newer probe took over.
+      health = { ...health, hold: stop, healthySinceMs: null };
+      await save(saved, health);
+    }
     telemetry.log('ingest', { ...health, ageMs, stop, recovered: !stop && previous?.hold != null });
     return { stop, expiresAt: health.observedAtMs + MAX_AGE };
   } catch {

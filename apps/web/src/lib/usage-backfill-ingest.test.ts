@@ -83,7 +83,7 @@ test.each([
   expect(await probe(220, 0, bad)).toBeNull();
   expect(await probe(240, 0, belowLimit)).toBeNull();
   expect(await probe(300, 0, bad)).toBeNull();
-  expect(await probe(360, 0, bad)).toBe(reason);
+  expect(await probe(406, 0, bad)).toBe(reason);
 });
 
 test('counts failures in the denominator and tracks both pressure streaks independently', async () => {
@@ -104,7 +104,7 @@ test('sub-threshold rejections allow recovery on the second distinct healthy buc
   expect(await probe(360, 0, belowLimit)).toBeNull();
 });
 
-test('depth, pressure, gaps and stale adjacent buckets break recovery', async () => {
+test('depth, pressure and gaps break recovery, but jitter between adjacent minutes does not', async () => {
   expect(await probe(180, 10_000)).toBe('queue_backlog_critical');
   expect(await probe(240, 4_999)).toBe('ingest_recovering');
   expect(await probe(260, 5_000)).toBe('ingest_recovering');
@@ -113,13 +113,59 @@ test('depth, pressure, gaps and stale adjacent buckets break recovery', async ()
   expect(await probe(420, 0, { ...healthy, failed: 1 })).toBe('ingest_recovering');
   expect(await probe(480)).toBe('ingest_recovering');
   expect(await probe(605)).toBe('ingest_recovering');
-  expect(await probe(695)).toBe('ingest_recovering');
-  expect(await probe(699)).toBe('ingest_recovering');
-  expect(await probe(720)).toBeNull();
+  expect(await probe(659)).toBe('ingest_recovering');
+  expect(await probe(699)).toBeNull();
   expect(events).toHaveBeenLastCalledWith(
     'ingest',
     expect.objectContaining({ recovered: true, stop: null })
   );
+});
+
+test.each([210, 226, 239.999])(
+  'fresh evidence at %ss continues the pass from 120s',
+  async seconds => {
+    expect(await probe(seconds)).toBeNull();
+    expect(events).toHaveBeenLastCalledWith(
+      'ingest',
+      expect.objectContaining({ observedAtMs: start + seconds * 1000, recovered: false })
+    );
+  }
+);
+
+test('skipping a UTC minute restarts recovery even less than 90 seconds apart', async () => {
+  expect(await probe(239.999)).toBeNull();
+  expect(await probe(300)).toBe('ingest_recovering');
+  expect(await probe(359)).toBe('ingest_recovering');
+  expect(await probe(360)).toBeNull();
+});
+
+test('a later queue sample from the same bucket cannot extend the writer pass', async () => {
+  expect(await probe(209, 0, healthy, -40_000)).toBeNull();
+  expect(await probe(210, 0, healthy, -40_000)).toBe('ingest_stale');
+  expect(query).toHaveBeenCalledTimes(2);
+  expect(await probe(211)).toBe('ingest_recovering');
+  expect(await probe(240)).toBeNull();
+});
+
+test('expiry during the Redis save stops copying and resets recovery', async () => {
+  mockRedis.eval.mockImplementationOnce(async (_script, _keys, [, next]) => {
+    stored = next;
+    jest.spyOn(Date, 'now').mockReturnValue(start + 210_000);
+    return 1;
+  });
+  expect(await probe(209, 0, healthy, -40_000)).toBe('ingest_stale');
+  expect(await probe(211)).toBe('ingest_recovering');
+  expect(await probe(240)).toBeNull();
+});
+
+test('an expiry correction cannot overwrite a concurrent probe', async () => {
+  mockRedis.eval.mockImplementationOnce(async () => {
+    jest.spyOn(Date, 'now').mockReturnValue(start + 210_000);
+    stored = 'probing:newer';
+    return 1;
+  });
+  expect(await probe(209, 0, healthy, -40_000)).toBe('ingest_unavailable');
+  expect(stored).toBe('probing:newer');
 });
 
 test('retries transient reads in place without resetting a pass or exposing raw errors', async () => {
@@ -190,17 +236,18 @@ test('missing, future, stale and mismatched probes cannot build a healthy streak
   expect(await probe(540)).toBe('ingest_recovering');
 });
 
-test('a slow writer retry cannot reuse a pass that has aged out during the probe', async () => {
-  const observedAtMs = start + 209_000;
+test('a slow writer retry cannot authorize copying if current evidence ages out', async () => {
+  const observedAtMs = start + 180_000;
   query
     .mockResolvedValueOnce({ observedAtMs, backlog: 0 })
     .mockRejectedValueOnce(new O11yRequestError('unavailable', 503))
     .mockImplementationOnce(async () => {
-      jest.spyOn(Date, 'now').mockReturnValue(observedAtMs + 1_000);
+      jest.spyOn(Date, 'now').mockReturnValue(observedAtMs + 90_000);
       return { observedAtMs, writer: healthy };
     });
-  expect(await probe(209)).toBe('ingest_recovering');
-  expect(await probe(240)).toBeNull();
+  expect(await probe(269)).toBe('ingest_stale');
+  expect(await probe(271)).toBe('ingest_recovering');
+  expect(await probe(300)).toBeNull();
 });
 
 test('a retry that crosses a minute boundary cannot combine different writer and queue windows', async () => {

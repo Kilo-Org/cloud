@@ -27,7 +27,9 @@ import {
   DB_LEASE_CLOSE_TIMEOUT_MS,
   DB_LEASE_QUERY_TIMEOUT_MS,
   PgDbMigrationClient,
+  buildMigrationConnectionUrl,
   classifyDbError,
+  resolveMigrationClientEndpoint,
   type CreateLeaseOutcome,
   type DbMigrationIssuerConnection,
   type DbMigrationPostgresClient,
@@ -1647,6 +1649,43 @@ describe('POST /v1/ci/db-migration-lease and /revoke', () => {
         }),
       })
     ).not.toThrow();
+  });
+});
+
+describe('db migration target client endpoint resolution', () => {
+  it('uses direct-mode client overrides consistently for validation and connection URLs', () => {
+    const target = config.dbMigrationLeaseTargets.app;
+    const clientHost = target?.mode === 'direct' ? target.clientHost : undefined;
+    if (target?.mode !== 'direct' || clientHost === undefined) {
+      throw new Error('test config must define a direct app target with a clientHost override');
+    }
+    const endpoint = resolveMigrationClientEndpoint(target);
+    expect(endpoint.host).toBe(clientHost);
+    const connectionUrl = new URL(
+      buildMigrationConnectionUrl(target, 'kilo_mig_role', 'kilo_mig_role')
+    );
+    expect(connectionUrl.hostname).toBe(clientHost);
+    expect(connectionUrl.port).toBe(String(endpoint.port));
+    expect(connectionUrl.pathname).toBe(`/${endpoint.database}`);
+    expect(connectionUrl.searchParams.get('sslmode')).toBe(target.sslMode);
+
+    expect(() =>
+      readConfig({
+        ...env,
+        DB_MIGRATION_LEASE_TARGETS: JSON.stringify({
+          app: { ...target, sslMode: 'require' },
+        }),
+      })
+    ).toThrow(/sslMode must be verify-full for non-loopback hosts/);
+
+    expect(() =>
+      readConfig({
+        ...env,
+        DB_MIGRATION_LEASE_TARGETS: JSON.stringify({
+          app: { ...target, clientHost: 'aws-0-eu-central-1.pooler.supabase.com' },
+        }),
+      })
+    ).toThrow(/must connect directly, not through a Supabase pooler/);
   });
 });
 

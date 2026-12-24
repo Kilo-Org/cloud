@@ -9,7 +9,11 @@ import {
 } from '@kilocode/sts-contracts';
 import { SCRAM_VERIFIER_PATTERN } from '@kilocode/worker-utils';
 import { z } from 'zod';
-import { DB_MIGRATION_LEASE_STEP_TIMEOUT_MS } from '../constants';
+import {
+  DB_MIGRATION_ISSUER_APP_PASSWORD_SECRET,
+  DB_MIGRATION_ISSUER_UTS_PASSWORD_SECRET,
+  DB_MIGRATION_LEASE_STEP_TIMEOUT_MS,
+} from '../constants';
 
 /**
  * The bound on one PostgreSQL statement, set on both sides: the client's `query_timeout` never
@@ -24,7 +28,10 @@ export const DB_LEASE_QUERY_TIMEOUT_MS = DB_MIGRATION_LEASE_STEP_TIMEOUT_MS;
  */
 export const DB_LEASE_CLOSE_TIMEOUT_MS = 1_000;
 
-export type DbMigrationSslMode = 'verify-full' | 'require' | 'disable';
+export const DbMigrationSslModeSchema = z.enum(['verify-full', 'require', 'disable']);
+export type DbMigrationSslMode = z.infer<typeof DbMigrationSslModeSchema>;
+
+const SUPABASE_POOLER_HOST_PATTERN = /(^|\.)pooler\.supabase\.(com|co)$/i;
 
 /**
  * How STS connects to one target database as `kilo_lease_issuer` and how it builds the
@@ -36,26 +43,77 @@ export type DbMigrationSslMode = 'verify-full' | 'require' | 'disable';
  * - `direct`: connects directly via `pg.Client` over `cloudflare:sockets` with a password read from
  *   Infisical `/ci/minting` (used for public-CA Postgres endpoints and loopback integration tests).
  */
-export type DbMigrationTargetConfig =
-  | {
-      mode: 'hyperdrive';
-      binding: string;
-      clientHost: string;
-      clientPort: number;
-      clientDatabase: string;
-      sslMode: DbMigrationSslMode;
-    }
-  | {
-      mode: 'direct';
-      host: string;
-      port: number;
-      database: string;
-      user: string;
-      passwordSecret: 'DB_MIGRATION_ISSUER_APP_PASSWORD' | 'DB_MIGRATION_ISSUER_UTS_PASSWORD';
-      clientHost?: string;
-      clientPort?: number;
-      sslMode: DbMigrationSslMode;
+const DbMigrationTargetConfigBaseSchema = z.discriminatedUnion('mode', [
+  z.strictObject({
+    mode: z.literal('hyperdrive'),
+    binding: z.string().regex(/^DB_MIGRATION_LEASE_[A-Z0-9_]{1,40}$/),
+    clientHost: z.string().min(1).max(255),
+    clientPort: z.number().int().min(1).max(65535).default(5432),
+    clientDatabase: z.string().min(1).max(63).default('postgres'),
+    sslMode: DbMigrationSslModeSchema.default('verify-full'),
+  }),
+  z.strictObject({
+    mode: z.literal('direct'),
+    host: z.string().min(1).max(255),
+    port: z.number().int().min(1).max(65535).default(5432),
+    database: z.string().min(1).max(63).default('postgres'),
+    user: z.string().min(1).max(128),
+    passwordSecret: z.enum([
+      DB_MIGRATION_ISSUER_APP_PASSWORD_SECRET,
+      DB_MIGRATION_ISSUER_UTS_PASSWORD_SECRET,
+    ]),
+    clientHost: z.string().min(1).max(255).optional(),
+    clientPort: z.number().int().min(1).max(65535).optional(),
+    sslMode: DbMigrationSslModeSchema.default('verify-full'),
+  }),
+]);
+
+export type DbMigrationTargetConfig = z.infer<typeof DbMigrationTargetConfigBaseSchema>;
+
+/**
+ * The client-facing endpoint returned to the migration job: hyperdrive targets always expose their
+ * client fields; direct targets prefer an explicit client override and otherwise use their issuer
+ * host/port/database.
+ */
+export function resolveMigrationClientEndpoint(target: DbMigrationTargetConfig): {
+  host: string;
+  port: number;
+  database: string;
+} {
+  if (target.mode === 'hyperdrive') {
+    return {
+      host: target.clientHost,
+      port: target.clientPort,
+      database: target.clientDatabase,
     };
+  }
+  return {
+    host: target.clientHost ?? target.host,
+    port: target.clientPort ?? target.port,
+    database: target.database,
+  };
+}
+
+export const DbMigrationTargetConfigSchema = DbMigrationTargetConfigBaseSchema.refine(
+  target => {
+    const { host: clientHost } = resolveMigrationClientEndpoint(target);
+    const issuerLoopback = target.mode === 'hyperdrive' ? true : isLoopbackHost(target.host);
+    return target.sslMode === 'verify-full' || (isLoopbackHost(clientHost) && issuerLoopback);
+  },
+  { message: 'sslMode must be verify-full for non-loopback hosts' }
+).refine(
+  target => {
+    const { host: clientHost } = resolveMigrationClientEndpoint(target);
+    const issuerHost = target.mode === 'direct' ? target.host : null;
+    return (
+      !SUPABASE_POOLER_HOST_PATTERN.test(clientHost) &&
+      (issuerHost === null || !SUPABASE_POOLER_HOST_PATTERN.test(issuerHost))
+    );
+  },
+  {
+    message: 'DB migration lease targets must connect directly, not through a Supabase pooler',
+  }
+);
 
 /** Resolved connection details handed to `DbMigrationPostgresClient` (memory only). */
 export type DbMigrationIssuerConnection =
@@ -243,11 +301,7 @@ export function buildMigrationConnectionUrl(
   roleName: string,
   password: string
 ): string {
-  const host =
-    target.mode === 'hyperdrive' ? target.clientHost : (target.clientHost ?? target.host);
-  const port =
-    target.mode === 'hyperdrive' ? target.clientPort : (target.clientPort ?? target.port);
-  const database = target.mode === 'hyperdrive' ? target.clientDatabase : target.database;
+  const { host, port, database } = resolveMigrationClientEndpoint(target);
   const formattedHost = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
   return `postgresql://${encodeURIComponent(roleName)}:${encodeURIComponent(password)}@${formattedHost}:${port}/${encodeURIComponent(database)}?sslmode=${target.sslMode}`;
 }

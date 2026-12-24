@@ -106,13 +106,9 @@ const PARTS: ToolPart[] = [
   makePart('t3', 'write', { filePath: 'new-file.ts' }),
 ];
 
-/** A tool part whose untrusted input is not an object: `getToolDisplay` throws. */
+/** A tool part that arrived with no state: there is no status to read, so its row throws. */
 function malformedPart(id: string): ToolPart {
-  const part = makePart(id, 'read', {});
-  return {
-    ...part,
-    state: { ...part.state, input: null as unknown as Record<string, unknown> },
-  };
+  return { ...makePart(id, 'read', {}), state: null as unknown as ToolPart['state'] };
 }
 
 async function mountSheet(

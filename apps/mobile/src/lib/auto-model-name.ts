@@ -21,16 +21,12 @@ const AUTO_MODEL_NAME_KEYS_BY_TIER = {
   organization: 'models.auto.organization',
 } as const satisfies Record<keyof typeof KILO_AUTO_MODEL_TIERS, string>;
 
-const AUTO_MODEL_NAME_KEYS: Readonly<Record<string, string>> = Object.fromEntries(
+/** A `Map`, so an id such as `constructor` finds nothing instead of an inherited member. */
+const AUTO_MODEL_NAME_KEYS: ReadonlyMap<string, string> = new Map<string, string>(
   (Object.keys(AUTO_MODEL_NAME_KEYS_BY_TIER) as (keyof typeof KILO_AUTO_MODEL_TIERS)[]).map(
-    tier => [KILO_AUTO_MODEL_TIERS[tier].id, AUTO_MODEL_NAME_KEYS_BY_TIER[tier]]
+    tier => [KILO_AUTO_MODEL_TIERS[tier].id, AUTO_MODEL_NAME_KEYS_BY_TIER[tier]] as const
   )
 );
-
-/** Looks up a possibly-unknown key in a literal dictionary without widening its type. */
-function lookup<V>(dictionary: Readonly<Record<string, V>>, key: string): V | undefined {
-  return (dictionary as Readonly<Record<string, V | undefined>>)[key];
-}
 
 /**
  * The label for a model id: its localized Auto-model name, or `fallbackName`
@@ -38,8 +34,7 @@ function lookup<V>(dictionary: Readonly<Record<string, V>>, key: string): V | un
  * Provider-prefixed ids resolve to the same catalog labels.
  */
 export function autoModelLabel(id: string, fallbackName: string): string {
-  const key =
-    lookup(AUTO_MODEL_NAME_KEYS, id) ?? lookup(AUTO_MODEL_NAME_KEYS, stripModelPrefix(id));
+  const key = AUTO_MODEL_NAME_KEYS.get(id) ?? AUTO_MODEL_NAME_KEYS.get(stripModelPrefix(id));
   return key ? i18n.t(key) : fallbackName;
 }
 

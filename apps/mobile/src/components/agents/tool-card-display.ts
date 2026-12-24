@@ -7,6 +7,7 @@ import { formatList, formatNumber } from '@/lib/format';
 import { getToolFileAttachments, getToolImageAttachments } from './tool-card-attachments';
 import { getDirectoryName, getFilename, truncateText } from './tool-card-utils';
 import { listPatchFilePaths } from './tool-patch-model';
+import { toolPartInput } from './tool-part-input';
 import { buildResultRowsModel } from './tool-list-model';
 import { suggestionToolMetadataSchema } from './suggestion-card-state';
 import {
@@ -54,9 +55,8 @@ const toolInputSchema = z.object({
  * cards render today.
  */
 export function getToolDisplay(part: ToolPart): ToolDisplay {
-  const input = part.state.input;
   const status = part.state.status;
-  const fields = toolInputSchema.parse(input);
+  const fields = toolInputSchema.parse(toolPartInput(part));
 
   switch (part.tool) {
     case 'read': {
@@ -318,13 +318,14 @@ export function getToolDisplay(part: ToolPart): ToolDisplay {
 }
 
 export function toolPartHasDetails(part: ToolPart): boolean {
-  if (Object.keys(part.state.input).length > 0) {
+  if (Object.keys(toolPartInput(part)).length > 0) {
     return true;
   }
-  if (part.state.status === 'completed' && part.state.output.length > 0) {
+  // Truthiness, not `length`: a part from the wire can miss either field.
+  if (part.state.status === 'completed' && Boolean(part.state.output)) {
     return true;
   }
-  if (part.state.status === 'error' && part.state.error.length > 0) {
+  if (part.state.status === 'error' && Boolean(part.state.error)) {
     return true;
   }
   return getToolImageAttachments(part).length + getToolFileAttachments(part).length > 0;

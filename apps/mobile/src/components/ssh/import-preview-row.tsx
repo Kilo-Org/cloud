@@ -1,10 +1,13 @@
+import { displaySafeText } from '@kilocode/app-shared/display-text';
 import { type TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
 import { ChoiceRow } from '@/components/ui/choice-row';
 import { Text } from '@/components/ui/text';
+import { isolateLtrBidiText } from '@/lib/bidi';
 import { type SshConfigHostDraft, type SshConfigWarning } from '@/lib/ssh/config-import';
+import { forwardRoute } from '@/lib/ssh/forwards';
 import { hostTarget } from '@/lib/ssh/host-target';
 
 /** What the preview says about one warning it found in a host's block. */
@@ -63,6 +66,18 @@ export function ImportPreviewRow({ draft, checked, onToggle }: ImportPreviewRowP
           <Text variant="mono" className="text-xs text-muted-foreground" numberOfLines={1}>
             {target}
           </Text>
+          {draft.forwards.map((forward, index) => (
+            <Text
+              key={`${forward.direction}-${String(index)}`}
+              variant="mono"
+              className="text-xs text-muted-foreground"
+            >
+              {t(
+                forward.direction === 'local' ? 'ssh.forwards.localLine' : 'ssh.forwards.remoteLine'
+              )}{' '}
+              {isolateLtrBidiText(displaySafeText(forwardRoute(forward)))}
+            </Text>
+          ))}
           {draft.warnings.map((warning, index) => (
             <Text
               key={`${warning.kind}-${String(index)}`}

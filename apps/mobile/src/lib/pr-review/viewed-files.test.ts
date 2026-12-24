@@ -158,6 +158,39 @@ describe('viewed-files', () => {
     expect(store.has('pr-review-viewed')).toBe(false);
   });
 
+  it('drops a toggle that was still in flight when the account boundary cleared the set', async () => {
+    setStored({ 'octocat/hello-world#42': { headSha: SHA1, viewedPaths: ['a.ts'] } });
+    const writing = Promise.withResolvers<undefined>();
+    const release = Promise.withResolvers<undefined>();
+    vi.mocked(SecureStore.setItemAsync).mockImplementationOnce(async (key, value) => {
+      writing.resolve(undefined);
+      await release.promise;
+      store.set(key, value);
+    });
+
+    const toggling = toggleViewedFile({ ...REF, headSha: SHA1, path: 'b.ts' });
+    await writing.promise;
+    release.resolve(undefined);
+    await Promise.all([toggling, clearViewedFiles()]);
+
+    await expect(getViewedFiles(REF, SHA1)).resolves.toEqual([]);
+    expect(store.has('pr-review-viewed')).toBe(false);
+  });
+
+  it('retries a delete the keychain refused', async () => {
+    vi.useFakeTimers();
+    try {
+      store.set('pr-review-viewed', 'placeholder');
+      vi.mocked(SecureStore.deleteItemAsync).mockRejectedValueOnce(new Error('keychain locked'));
+
+      await Promise.all([clearViewedFiles(), vi.runAllTimersAsync()]);
+
+      expect(store.has('pr-review-viewed')).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('leaves the stored viewed set intact when the read for a toggle fails', async () => {
     setStored({ 'octocat/hello-world#42': { headSha: SHA1, viewedPaths: ['a.ts'] } });
 

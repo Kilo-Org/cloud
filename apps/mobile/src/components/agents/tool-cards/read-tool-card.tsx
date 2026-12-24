@@ -6,7 +6,6 @@ import { useTranslation } from 'react-i18next';
 import { z } from 'zod';
 
 import { i18n } from '@/i18n';
-import { SelectableText } from '@/components/ui/selectable-text';
 import { Text } from '@/components/ui/text';
 import { languageForPath } from '@/lib/pr-review/diff/highlight';
 
@@ -25,6 +24,7 @@ import { toolPartHasDetails } from '../tool-card-display';
 import { READ_CODE_CHARACTER_CAP } from '../mono-scroll-block-model';
 import { toolStatusLabel } from '../tool-status-label';
 import { useToolDisplay } from '../use-tool-display';
+import { ToolErrorText } from './tool-error-text';
 
 // A completed code read can exceed what a detail sheet renders comfortably;
 // the cap keeps highlighting and layout bounded, and the hit shows the shared
@@ -100,7 +100,7 @@ export function ReadToolCardBody({ part }: Readonly<{ part: ToolPart }>) {
       {markdownBody === undefined && !hasImages
         ? renderReadCodeBody(codeBody, output, filePath)
         : null}
-      {error ? <SelectableText className="text-xs text-destructive">{error}</SelectableText> : null}
+      <ToolErrorText error={error} />
     </View>
   );
 }

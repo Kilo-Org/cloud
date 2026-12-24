@@ -25,6 +25,8 @@ import {
 } from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
 
+import { toolPartInput } from './tool-part-input';
+
 /** Rows kept per result output. Longer outputs flag `truncated`. */
 export const RESULT_ROW_CAP = 500;
 
@@ -179,12 +181,12 @@ function findTodoList(part: ToolPart): unknown[] | null {
     }
   }
 
-  const inputTodos = state.input.todos;
+  const inputTodos = toolPartInput(part).todos;
   if (Array.isArray(inputTodos)) {
     return inputTodos;
   }
 
-  if (state.status === 'completed' && state.output.trim().length > 0) {
+  if (state.status === 'completed' && state.output) {
     try {
       const parsed: unknown = JSON.parse(state.output);
       if (Array.isArray(parsed)) {

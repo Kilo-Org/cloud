@@ -14,6 +14,7 @@ import {
 import { getGlanceableSnapshotForSignedInScope, getLastGlanceableSnapshot } from './persist';
 import { withStatus } from './publisher';
 import { forEachSink, getGlanceableDelivery, guardSink } from './sink-registry';
+import { resetSurfaceExtras } from './surface-extras';
 import { recordWaitingAsk } from './waiting-ask';
 
 // Monotonic epoch bumped on every terminal blank (signed-out or privacy). The
@@ -139,6 +140,8 @@ function writeTerminalAndEnd(
   } else {
     clearHomeWidgetData();
   }
+  // The newest session's title belongs to the ending scope too.
+  resetSurfaceExtras();
   // The scope cleanup also deletes the followed session card tokens.
   getGlanceableDelivery().cleanupTokens('scope');
   // Write the snapshot first, then end: the surface shows the terminal copy

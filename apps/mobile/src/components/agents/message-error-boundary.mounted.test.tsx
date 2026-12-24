@@ -152,6 +152,18 @@ describe('MessageErrorBoundary — telemetry reporting', () => {
     expect(events[1]?.fingerprint).toEqual(events[0]?.fingerprint);
   });
 
+  it('keeps a token and an unbounded message out of the fingerprint', async () => {
+    const boundary = await mountBoundaryInstance();
+    const opaque = ['abcdefghij', 'klmnopqrst'].join('');
+
+    boundary.componentDidCatch(new Error(`part ${opaque} ${'text '.repeat(5000)}`), {});
+
+    const message = firstEvent().fingerprint?.[3] ?? '';
+    expect(message).toContain('part [redacted]');
+    expect(message).not.toContain(opaque);
+    expect(message.length).toBeLessThan(1000);
+  });
+
   it('reports a non-Error throw instead of dropping it', async () => {
     const boundary = await mountBoundaryInstance();
 

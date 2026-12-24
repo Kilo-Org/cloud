@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { backendHeaders, discoverBackendModels } from './backend-request';
+import {
+  type BackendDiscoveryFetch,
+  backendHeaders,
+  discoverBackendModels,
+  MAX_LISTED_MODELS,
+  MAX_MODEL_LIST_BYTES,
+} from './backend-request';
 import { BackendInputError, BackendRequestError } from './backend-store';
 import {
   discoveryAnswering,
@@ -101,6 +107,51 @@ describe('remote backend requests', () => {
         discoveryAnswering(JSON.stringify(body), status)
       ),
       problem
+    );
+  });
+
+  it('stops reading a model list that never ends', async () => {
+    const chunk = new TextEncoder().encode(' '.repeat(1024 * 1024));
+    let sent = 0;
+    const endless = new ReadableStream<Uint8Array>({
+      pull: controller => {
+        sent += chunk.byteLength;
+        controller.enqueue(chunk);
+      },
+    });
+    const transport: BackendDiscoveryFetch = async () => {
+      await Promise.resolve();
+      return { ok: true, status: 200, body: endless, text: () => new Response(endless).text() };
+    };
+
+    await expectProblem(
+      discoverBackendModels(profile, new AbortController().signal, transport),
+      'invalidResponse'
+    );
+    expect(sent).toBeLessThanOrEqual(MAX_MODEL_LIST_BYTES + 2 * chunk.byteLength);
+  });
+
+  it('counts the bytes of a list that arrives without a stream', async () => {
+    const note = 'é'.repeat(MAX_MODEL_LIST_BYTES / 2);
+    await expectProblem(
+      discoverBackendModels(
+        profile,
+        new AbortController().signal,
+        discoveryAnswering(JSON.stringify({ data: [{ id: 'found' }], note }))
+      ),
+      'invalidResponse'
+    );
+  });
+
+  it('refuses a list with more models than an endpoint may offer', async () => {
+    const data = Array.from({ length: MAX_LISTED_MODELS + 1 }, (_, index) => ({ id: `m${index}` }));
+    await expectProblem(
+      discoverBackendModels(
+        profile,
+        new AbortController().signal,
+        discoveryAnswering(JSON.stringify({ data }))
+      ),
+      'invalidResponse'
     );
   });
 

@@ -4,7 +4,6 @@ import { type ToolPart } from '@kilocode/cloud-agent-sdk';
 import { useTranslation } from 'react-i18next';
 import { z } from 'zod';
 
-import { SelectableText } from '@/components/ui/selectable-text';
 import { Text } from '@/components/ui/text';
 import { languageForPath } from '@/lib/pr-review/diff/highlight';
 
@@ -14,8 +13,10 @@ import { useOpenPartDetail } from '../open-part-detail-context';
 import { ReadMarkdownBody } from '../read-markdown-body';
 import { isMarkdownPath } from '../read-tool-markdown';
 import { toolPartHasDetails } from '../tool-card-display';
+import { toolPartInput } from '../tool-part-input';
 import { toolStatusLabel } from '../tool-status-label';
 import { useToolDisplay } from '../use-tool-display';
+import { ToolErrorText } from './tool-error-text';
 
 const WRITE_CODE_CHARACTER_CAP = 50_000;
 
@@ -29,7 +30,7 @@ const optionalStringSchema = z.string().optional();
  */
 export function WriteToolCardBody({ part }: Readonly<{ part: ToolPart }>) {
   const { t } = useTranslation();
-  const input = part.state.input;
+  const input = toolPartInput(part);
   const filePath = optionalStringSchema.safeParse(input.filePath).data ?? '';
   const content = optionalStringSchema.safeParse(input.content).data ?? '';
   const error = part.state.status === 'error' ? part.state.error : undefined;
@@ -58,7 +59,7 @@ export function WriteToolCardBody({ part }: Readonly<{ part: ToolPart }>) {
   return (
     <View className="gap-2">
       {body}
-      {error ? <SelectableText className="text-xs text-destructive">{error}</SelectableText> : null}
+      <ToolErrorText error={error} />
     </View>
   );
 }

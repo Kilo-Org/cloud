@@ -297,6 +297,21 @@ beforeEach(() => {
   fakeFs.protectIndex(MANIFEST_URI);
 });
 
+describe('mirror entry names', () => {
+  it.each(['..', '.', '../../other', 'a/b', ''])('names no folder for the session id %j', id => {
+    expect(mirrorSessionDir(id)).toBeNull();
+  });
+
+  it('writes nothing outside the sessions folder for an id that climbs out of it', () => {
+    applyArtifactSnapshot(snapshotOf([{ id: '../../escaped' }, { id: 's1' }]));
+
+    expect(fakeFs.snapshot().filter(entry => entry.includes('escaped|'))).toEqual([]);
+    expect(fakeFs.has(`${SESSIONS_DIR}/s1`)).toBe(true);
+    // The index names only the folder that exists.
+    expect(readArtifactMirror()).toEqual(snapshotOf([{ id: 's1' }]));
+  });
+});
+
 describe('applyArtifactSnapshot', () => {
   it('writes into the platform container and keeps an empty session folder', () => {
     expect(fakeFs.appGroup.id).toBe(ARTIFACT_APP_GROUP_ID);

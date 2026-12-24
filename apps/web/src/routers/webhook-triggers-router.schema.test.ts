@@ -814,7 +814,7 @@ describe('webhook trigger variant inputs', () => {
     ).toBe(false);
   });
 
-  it('requires a strong shared secret for creator webhooks', () => {
+  it('requires a strong shared secret for every authenticated webhook', () => {
     const input = {
       ...createInput,
       organizationId: '00000000-0000-4000-8000-000000000001',
@@ -837,7 +837,7 @@ describe('webhook trigger variant inputs', () => {
         ...createInput,
         webhookAuth: { header: 'x-secret', secret: 'short' },
       }).success
-    ).toBe(true);
+    ).toBe(false);
   });
 
   it('rejects a weak replacement secret on a creator-run trigger before updating', async () => {
@@ -852,6 +852,19 @@ describe('webhook trigger variant inputs', () => {
         webhookAuth: { secret: 'short' },
       })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(mockUpdateWorkerTrigger).not.toHaveBeenCalled();
+  });
+
+  it('rejects a weak replacement secret on a personal trigger before updating', async () => {
+    await expect(
+      createCaller({ user }).update({
+        triggerId: 'trigger-id',
+        webhookAuth: { secret: 'short' },
+      })
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: expect.stringContaining('at least 16 characters'),
+    });
     expect(mockUpdateWorkerTrigger).not.toHaveBeenCalled();
   });
 

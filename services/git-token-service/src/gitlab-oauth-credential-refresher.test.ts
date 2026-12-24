@@ -486,6 +486,43 @@ describe('GitLabOAuthCredentialRefresher', () => {
     expect(state.depth).toBe(0);
   });
 
+  it('never posts the client secret to a private instance address', async () => {
+    const instanceUrl = 'https://10.0.0.5';
+    const base = refreshInput();
+    const input = {
+      ...base,
+      parent: { ...base.parent, providerBaseUrl: instanceUrl },
+      credential: { ...base.credential, provider_base_url: instanceUrl },
+    };
+    const state = installDatabase([
+      loadedRow(input, { metadata: { gitlab_instance_url: instanceUrl } }),
+    ]);
+    const crypto = new GitLabCredentialCrypto({});
+    stubSeals(crypto);
+    vi.spyOn(crypto, 'decrypt').mockResolvedValue({ status: 'available', token: 'refresh-token' });
+    const fetchMock = vi.fn(async () => refreshedTokenResponse());
+
+    await expect(
+      new GitLabOAuthCredentialRefresher(
+        {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          HYPERDRIVE: { connectionString: 'postgres://test' } as Hyperdrive,
+          GITLAB_CLIENT_ID: 'client-id',
+          STS: testSts({ GITLAB_CLIENT_SECRET: 'client-secret' }),
+        },
+        {
+          crypto,
+          now: () => new Date('2026-07-13T12:00:00.000Z'),
+          fetch: fetchMock as unknown as typeof fetch,
+        }
+      ).refresh(input)
+    ).resolves.toEqual({ status: 'temporarily_unavailable' });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(state.credentialUpdates).toEqual([]);
+    // The exchange lease is released, so the next attempt is not locked out.
+    expect(state.leases.size).toBe(0);
+  });
+
   it('classifies an unanswered token request as temporary unavailability', async () => {
     const input = refreshInput();
     const row = loadedRow(input);

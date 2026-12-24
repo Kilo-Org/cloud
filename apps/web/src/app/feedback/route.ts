@@ -4,7 +4,7 @@ import { NextResponse, type NextRequest } from 'next/server';
 import * as z from 'zod';
 import { FeedbackFor, FeedbackSource } from '@/lib/feedback/enums';
 import { isFeedbackRateLimitError } from '@/lib/feedback/rate-limit';
-import { submitUserFeedback } from '@/lib/feedback/submit';
+import { isFeedbackTooLargeError, submitUserFeedback } from '@/lib/feedback/submit';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 
@@ -61,6 +61,9 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
           headers: { 'Retry-After': String(Math.ceil(error.retryAfterMs / 1000)) },
         }
       );
+    }
+    if (isFeedbackTooLargeError(error)) {
+      return NextResponse.json({ error: error.message }, { status: 413 });
     }
     throw error;
   }

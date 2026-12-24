@@ -16,6 +16,7 @@ import { DurableObject } from 'cloudflare:workers';
 import * as z from 'zod';
 import { writeClassifierUsage } from './classifier-usage';
 import { decisionCacheObjectName, type DecisionScope } from './decision-cache-scope';
+import { assertDoCapability, doCapability, type DoCapabilityEnv } from './do-capability';
 
 export { customRouterDecisionScope, type DecisionScope } from './decision-cache-scope';
 
@@ -115,7 +116,11 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
     /* oxlint-enable typescript/unbound-method */
   }
 
-  async readConversationState(classificationKey: string): Promise<StoredConversationState> {
+  async readConversationState(
+    classificationKey: string,
+    capability?: string
+  ): Promise<StoredConversationState> {
+    await assertDoCapability(this.env, 'AutoRoutingDecisionCacheDO', 'readConversationState', this.ctx, capability);
     const entries = await this.ctx.storage.get<StoredEntry>([
       classificationKey,
       STICKY_DECISION_KEY,
@@ -131,7 +136,8 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
     };
   }
 
-  async recordClassifierUsage(input: UsageRecordRequest): Promise<void> {
+  async recordClassifierUsage(input: UsageRecordRequest, capability?: string): Promise<void> {
+    await assertDoCapability(this.env, 'AutoRoutingDecisionCacheDO', 'recordClassifierUsage', this.ctx, capability);
     const usage = UsageRecordRequestSchema.parse(input);
     const key = `${USAGE_PREFIX}${usage.core.id}`;
     if (await this.ctx.storage.get(key)) return;
@@ -255,7 +261,12 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
     return { kind: 'write', entry: { value, storedAt: now, stickyGeneration: generation } };
   }
 
-  async putStickyDecision(value: StickyDecision, generation: number): Promise<void> {
+  async putStickyDecision(
+    value: StickyDecision,
+    generation: number,
+    capability?: string
+  ): Promise<void> {
+    await assertDoCapability(this.env, 'AutoRoutingDecisionCacheDO', 'putStickyDecision', this.ctx, capability);
     const now = Date.now();
     const current = await this.getStickyEntry();
     const plan = this.planStickyWrite(current, value, generation, now);
@@ -274,8 +285,10 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
     classificationKey: string,
     classification: ClassifierOutput,
     sticky: StickyDecision | null,
-    generation: number
+    generation: number,
+    capability?: string
   ): Promise<void> {
+    await assertDoCapability(this.env, 'AutoRoutingDecisionCacheDO', 'putConversationState', this.ctx, capability);
     const now = Date.now();
     const classificationEntry = { value: classification, storedAt: now } satisfies StoredEntry;
     let stickyToWrite: StoredEntry | null = null;
@@ -297,7 +310,8 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
     await this.scheduleAlarm(now + ENTRY_TTL_MS);
   }
 
-  async putEntry(key: string, value: StoredValue): Promise<void> {
+  async putEntry(key: string, value: StoredValue, capability?: string): Promise<void> {
+    await assertDoCapability(this.env, 'AutoRoutingDecisionCacheDO', 'putEntry', this.ctx, capability);
     const storedAt = Date.now();
     const entry = { value, storedAt } satisfies StoredEntry;
     try {
@@ -402,11 +416,22 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
   }
 }
 
-type DecisionCacheEnv = Pick<Env, 'AUTO_ROUTING_DECISION_CACHE'>;
+type DecisionCacheEnv = Pick<Env, 'AUTO_ROUTING_DECISION_CACHE'> & DoCapabilityEnv;
 
-function cacheStub(env: DecisionCacheEnv, conversationKey: string, scope: DecisionScope) {
+type CacheRpcMethod =
+  | 'readConversationState'
+  | 'putStickyDecision'
+  | 'putConversationState'
+  | 'putEntry';
+
+function cacheObject(env: DecisionCacheEnv, conversationKey: string, scope: DecisionScope) {
   const namespace = env.AUTO_ROUTING_DECISION_CACHE;
-  return namespace.get(namespace.idFromName(decisionCacheObjectName(scope, conversationKey)));
+  const id = namespace.idFromName(decisionCacheObjectName(scope, conversationKey));
+  return {
+    stub: namespace.get(id),
+    capability: (method: CacheRpcMethod) =>
+      doCapability(env, 'AutoRoutingDecisionCacheDO', method, id),
+  };
 }
 
 function entryKey(contentHash: string, classifierModel: string, scope: DecisionScope): string {
@@ -452,7 +477,11 @@ export async function readConversationState(
 ): Promise<ConversationState> {
   try {
     const key = entryKey(exactHash, classifierModel, scope);
-    const state = await cacheStub(env, conversationKey, scope).readConversationState(key);
+    const { stub, capability } = cacheObject(env, conversationKey, scope);
+    const state = await stub.readConversationState(
+      key,
+      ...(await capability('readConversationState'))
+    );
     let classification = getHotCachedClassification(exactHash, classifierModel, scope);
     if (!classification) {
       const parsed = ClassifierOutputSchema.safeParse(state.classification?.value);
@@ -481,9 +510,11 @@ export async function putStickyDecision(
   scope: DecisionScope = DEFAULT_AUTO_ROUTER
 ): Promise<void> {
   try {
-    await cacheStub(env, conversationKey, scope).putStickyDecision(
+    const { stub, capability } = cacheObject(env, conversationKey, scope);
+    await stub.putStickyDecision(
       { model, variant, routeKey } satisfies StickyDecision,
-      generation
+      generation,
+      ...(await capability('putStickyDecision'))
     );
   } catch {
     // Sticky writes are best effort and must not fail the decision.
@@ -502,9 +533,15 @@ export async function putConversationState(
 ): Promise<void> {
   const key = entryKey(contentHash, classifierModel, scope);
   const storedAt = Date.now();
-  const stub = cacheStub(env, conversationKey, scope);
+  const { stub, capability } = cacheObject(env, conversationKey, scope);
   try {
-    await stub.putConversationState(key, classification, sticky, generation);
+    await stub.putConversationState(
+      key,
+      classification,
+      sticky,
+      generation,
+      ...(await capability('putConversationState'))
+    );
     cacheClassification(key, classification, storedAt);
     return;
   } catch {
@@ -512,9 +549,13 @@ export async function putConversationState(
     // the retained writes instead of dropping the cache update.
   }
   try {
+    const [entryCapability, stickyCapability] = await Promise.all([
+      capability('putEntry'),
+      capability('putStickyDecision'),
+    ]);
     const [classificationResult] = await Promise.allSettled([
-      stub.putEntry(key, classification),
-      ...(sticky === null ? [] : [stub.putStickyDecision(sticky, generation)]),
+      stub.putEntry(key, classification, ...entryCapability),
+      ...(sticky === null ? [] : [stub.putStickyDecision(sticky, generation, ...stickyCapability)]),
     ]);
     if (classificationResult?.status === 'fulfilled') {
       cacheClassification(key, classification, storedAt);
@@ -535,7 +576,8 @@ export async function putCachedClassification(
   try {
     const key = entryKey(contentHash, classifierModel, scope);
     const storedAt = Date.now();
-    await cacheStub(env, conversationKey, scope).putEntry(key, classification);
+    const { stub, capability } = cacheObject(env, conversationKey, scope);
+    await stub.putEntry(key, classification, ...(await capability('putEntry')));
     cacheClassification(key, classification, storedAt);
   } catch {
     // Cache writes are best effort and must not fail the decision.

@@ -38,6 +38,7 @@ import {
   type WebInternalAuthEnv,
 } from '@kilocode/worker-utils/web-internal-credential';
 import { GOVERNED_ROUTE_TABLE } from './auth';
+import { formatError } from './error-log';
 import { fetchBenchmarkModelCatalog, catalogModelVariants } from './platform-models';
 import type { HonoEnv } from './hono-env';
 import {
@@ -1115,7 +1116,7 @@ async function startPaidBenchmark(
 ): Promise<PaidBenchmarkStartResult> {
   const db = env.BENCH_DB;
   const fetchImpl = options.fetchImpl ?? fetch;
-  const now = options.now ?? Date.now();
+  let now = options.now ?? Date.now();
   const owner = ownerOf(input.ownerType, input.ownerId);
   const quote = await readPaidBenchmarkQuote(db, input.quoteId);
   if (!quote) return { status: 'quote_mismatch', reason: 'quote_not_found' };
@@ -1181,6 +1182,11 @@ async function startPaidBenchmark(
   // only way forward. This reads the plan's own pairs and creates no measurement.
   if (isPinOnlyPlan(plan) && !(await readServingPairsStillReady(db, plan)))
     return { status: 'blocked', reason: SERVING_EVIDENCE_GONE_REASON, retryable: true };
+
+  // The catalog and evidence reads can outlast the quote, so the click is judged at the time the
+  // quote is consumed.
+  now = options.now ?? Date.now();
+  if (Date.parse(quote.expires_at) <= now) return { status: 'quote_expired' };
 
   const requestId = crypto.randomUUID();
   const created = await db.batch(
@@ -1749,7 +1755,7 @@ export async function reconcilePaidBenchmarkRequests(
     console.error(
       JSON.stringify({
         event: 'benchmark_paid_display_backfill_drain_failed',
-        error: error instanceof Error ? error.message : String(error),
+        error: formatError(error).error,
       })
     );
   }
@@ -1762,7 +1768,7 @@ export async function reconcilePaidBenchmarkRequests(
     console.error(
       JSON.stringify({
         event: 'benchmark_paid_quote_expiry_failed',
-        error: error instanceof Error ? error.message : String(error),
+        error: formatError(error).error,
       })
     );
   }
@@ -1821,7 +1827,7 @@ export async function reconcilePaidBenchmarkRequests(
       JSON.stringify({
         event: 'benchmark_paid_plan_sizes_failed',
         requests: served.length,
-        error: error instanceof Error ? error.message : String(error),
+        error: formatError(error).error,
       })
     );
     chunks = [];
@@ -1854,7 +1860,7 @@ export async function reconcilePaidBenchmarkRequests(
         JSON.stringify({
           event: 'benchmark_paid_request_reconcile_failed',
           requestId: request.id,
-          error: error instanceof Error ? error.message : String(error),
+          error: formatError(error).error,
         })
       );
     }
@@ -1868,7 +1874,7 @@ export async function reconcilePaidBenchmarkRequests(
         JSON.stringify({
           event: 'benchmark_paid_plan_read_failed',
           requests: chunk.map(request => request.id),
-          error: error instanceof Error ? error.message : String(error),
+          error: formatError(error).error,
         })
       );
       continue;
@@ -1904,7 +1910,7 @@ export async function reconcilePaidBenchmarkRequests(
         JSON.stringify({
           event: 'benchmark_paid_active_prefetch_failed',
           requests: activeRequests.length,
-          error: error instanceof Error ? error.message : String(error),
+          error: formatError(error).error,
         })
       );
     }

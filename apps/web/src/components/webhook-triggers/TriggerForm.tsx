@@ -53,7 +53,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import {
-  MIN_CREATOR_WEBHOOK_SECRET_LENGTH,
+  MIN_WEBHOOK_SECRET_LENGTH,
   RESERVED_TRIGGER_IDS,
   TRIGGER_ID_MAX_LENGTH,
   normalizeTriggerId,
@@ -62,7 +62,7 @@ import { DIRECT_CLOUD_AGENT_MODES } from '@kilocode/app-shared/agent-profile';
 import {
   triggerIdSchema,
   triggerIdCreateSchema,
-  CREATOR_WEBHOOK_SECRET_LENGTH_MESSAGE,
+  WEBHOOK_SECRET_LENGTH_MESSAGE,
   webhookTriggerModeSchema,
 } from '@/lib/webhook-trigger-validation';
 import {
@@ -404,10 +404,9 @@ export function TriggerForm({
     ? null
     : !initialWebhookAuthConfigured && !trimmedWebhookAuthSecret
       ? 'Webhook auth secret is required when enabling authentication'
-      : runAsCreator &&
-          trimmedWebhookAuthSecret &&
-          trimmedWebhookAuthSecret.length < MIN_CREATOR_WEBHOOK_SECRET_LENGTH
-        ? CREATOR_WEBHOOK_SECRET_LENGTH_MESSAGE
+      : trimmedWebhookAuthSecret &&
+          trimmedWebhookAuthSecret.length < MIN_WEBHOOK_SECRET_LENGTH
+        ? WEBHOOK_SECRET_LENGTH_MESSAGE
         : null;
 
   // Trigger ID validation — use stricter schema for new triggers

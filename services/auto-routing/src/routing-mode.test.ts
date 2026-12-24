@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_AUTO_ROUTING_MODE, type AutoRoutingMode } from '@kilocode/auto-routing-contracts';
+import { doCapability, type DoCapabilityEnv } from './do-capability';
 import {
   AUTO_ROUTING_MODE_CACHE_MAX_ENTRIES,
   AUTO_ROUTING_MODE_CACHE_TTL_MS,
@@ -14,7 +15,7 @@ import {
   type AutoRoutingModeEnv,
 } from './routing-mode';
 
-function createModeDO(initial: Record<string, unknown>) {
+function createModeDO(initial: Record<string, unknown>, env: DoCapabilityEnv = {}, id = 'object-1') {
   const entries = new Map(Object.entries(initial));
   const storage = {
     entries,
@@ -39,8 +40,8 @@ function createModeDO(initial: Record<string, unknown>) {
     }),
   };
   const modeDO = new AutoRoutingModeConfigDO(
-    { storage } as unknown as DurableObjectState,
-    {} as Env
+    { storage, id } as unknown as DurableObjectState,
+    env as Env
   );
   return { modeDO, storage, entries };
 }
@@ -111,6 +112,75 @@ describe('AutoRoutingModeConfigDO', () => {
   it('treats invalid saved modes as unconfigured', async () => {
     const { modeDO } = createModeDO({ mode: 'fastest' });
     await expect(modeDO.getMode()).resolves.toBeNull();
+  });
+});
+
+describe('AutoRoutingModeConfigDO caller proof', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  const keyed = { AUTO_ROUTING_DO_CAPABILITY_SECRET: 'synthetic-do-capability-key-current-01' };
+  const owner = { ownerType: 'user' as const, ownerId: 'user-1' };
+
+  function capturingEnv(objects: Record<string, AutoRoutingModeConfigDO>, env: DoCapabilityEnv) {
+    return {
+      ...env,
+      AUTO_ROUTING_MODE_CONFIG: {
+        idFromName: (name: string) => name,
+        get: (id: string) => objects[id],
+      },
+    } as unknown as AutoRoutingModeEnv;
+  }
+
+  it('admits its own callers and refuses calls with no proof before touching storage', async () => {
+    const { modeDO, storage, entries } = createModeDO({ mode: 'best_accuracy' }, keyed, 'user:user-1');
+    const env = capturingEnv({ 'user:user-1': modeDO }, keyed);
+
+    await setAutoRoutingMode(env, owner, 'cost_per_accuracy');
+    await expect(readConfiguredAutoRoutingMode(env, owner)).resolves.toBe('cost_per_accuracy');
+
+    storage.put.mockClear();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await expect(modeDO.setMode('best_accuracy')).rejects.toThrow('capability refused');
+    await expect(modeDO.setMode(null, 'A'.repeat(43))).rejects.toThrow('capability refused');
+    await expect(modeDO.getMode()).rejects.toThrow('capability refused');
+    expect(storage.put).not.toHaveBeenCalled();
+    expect(entries.get('mode')).toBe('cost_per_accuracy');
+  });
+
+  it('binds a proof to its method, object and time, and verifies the previous key', async () => {
+    const { modeDO } = createModeDO({}, keyed, 'object-1');
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const id = (name: string) => name as unknown as DurableObjectId;
+    const mint = (method: string, object: string, env: DoCapabilityEnv = keyed) =>
+      doCapability(env, 'AutoRoutingModeConfigDO', method, id(object));
+
+    const [read] = await mint('getMode', 'object-1');
+    await expect(modeDO.getMode(read)).resolves.toBeNull();
+    await expect(modeDO.setMode('best_accuracy', read)).rejects.toThrow('capability refused');
+    const [other] = await mint('getMode', 'object-2');
+    await expect(modeDO.getMode(other)).rejects.toThrow('capability refused');
+
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 90_000);
+    await expect(modeDO.getMode(read)).rejects.toThrow('capability refused');
+    now.mockRestore();
+
+    const { modeDO: rotated } = createModeDO(
+      {},
+      {
+        AUTO_ROUTING_DO_CAPABILITY_SECRET: 'synthetic-do-capability-key-rotated-02',
+        AUTO_ROUTING_DO_CAPABILITY_SECRET_PREVIOUS: keyed.AUTO_ROUTING_DO_CAPABILITY_SECRET,
+      },
+      'object-1'
+    );
+    await expect(rotated.getMode(read)).resolves.toBeNull();
+  });
+
+  it('refuses every call when the configured key is unusable', async () => {
+    const short = { AUTO_ROUTING_DO_CAPABILITY_SECRET: 'short' };
+    const { modeDO } = createModeDO({ mode: 'best_accuracy' }, short, 'object-1');
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await expect(modeDO.getMode('A'.repeat(43))).rejects.toThrow('unusable');
+    await expect(modeDO.getMode()).rejects.toThrow('capability refused');
   });
 });
 

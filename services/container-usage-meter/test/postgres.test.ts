@@ -129,6 +129,64 @@ describe('container usage PostgreSQL application', () => {
     await client.pool.end();
   });
 
+  it('stores the workspace of a zero-chat interval and refuses another workspace', async () => {
+    const workspace = {
+      ...context,
+      instanceId: `workspace-${suffix}`,
+      workspaceId: 'worktree-a',
+      metadata: { origin: 'sandbox-v1' },
+    };
+    const id = `cloud-agent-next:${workspace.instanceId}:123`;
+    const workspaceFingerprint = await usageContextFingerprint(workspace);
+    await applyStartWithDb(
+      client.db,
+      {
+        ...workspace,
+        startEpochMs: 123,
+        idempotencyKey: startIdempotencyKey(workspace.service, workspace.instanceId, 123),
+      },
+      id,
+      workspaceFingerprint,
+      1_000
+    );
+    const [stored] = await client.db
+      .select({ metadata: container_usage_interval.metadata })
+      .from(container_usage_interval)
+      .where(eq(container_usage_interval.id, id));
+    expect(stored?.metadata).toEqual({ origin: 'sandbox-v1', billingWorkspaceId: 'worktree-a' });
+
+    const heartbeat = (seq: number, workspaceId: string) =>
+      applyHeartbeatWithDb(
+        client.db,
+        {
+          service: workspace.service,
+          instanceId: workspace.instanceId,
+          startEpochMs: 123,
+          idempotencyKey: heartbeatIdempotencyKey(
+            workspace.service,
+            workspace.instanceId,
+            123,
+            seq
+          ),
+          seq,
+          usageSinceLast: 0,
+          context: { ...workspace, workspaceId },
+        },
+        id,
+        workspaceFingerprint,
+        2_000
+      );
+    await expect(heartbeat(1, 'worktree-b')).rejects.toBeInstanceOf(UsageMutationConflictError);
+    await expect(heartbeat(1, 'worktree-a')).resolves.toMatchObject({ kind: 'applied' });
+
+    // An interval opened before the workspace was stored still accepts its own heartbeats.
+    await client.db
+      .update(container_usage_interval)
+      .set({ metadata: { origin: 'sandbox-v1' } })
+      .where(eq(container_usage_interval.id, id));
+    await expect(heartbeat(2, 'worktree-a')).resolves.toMatchObject({ kind: 'applied' });
+  });
+
   it('applies start, unique segments, and stop without advisory locks', async () => {
     const start = {
       ...context,

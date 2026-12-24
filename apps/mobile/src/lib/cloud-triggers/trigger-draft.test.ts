@@ -153,6 +153,14 @@ describe('triggerDraftProblems', () => {
     expect(kept.authSecret).toBeUndefined();
   });
 
+  it('refuses a short secret whoever the trigger runs as', () => {
+    const problems = triggerDraftProblems(
+      webhookDraft({ authEnabled: true, authHeader: 'x-secret', authSecret: 'short' }),
+      { mode: 'create', authConfigured: false }
+    );
+    expect(problems.authSecret).toBe('authSecretTooShort');
+  });
+
   it('checks the body schema only where the field is shown', () => {
     expect(
       triggerDraftProblems(webhookDraft({ bodySchemaJson: '{oops' }), {

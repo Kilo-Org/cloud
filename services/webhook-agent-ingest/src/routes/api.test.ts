@@ -277,7 +277,24 @@ describe('creator execution contract', () => {
     profileId: '5d08c60b-7755-4dd3-b3fc-7ae96bf50e22',
     executionUserId: 'oauth/creator',
   };
-  const webhookAuth = { header: 'x-secret', secret: 'secret' };
+  const webhookAuth = { header: 'x-secret', secret: 'shared-secret-0123' };
+
+  it('requires a strong secret for triggers that do not run as their creator', () => {
+    const { executionUserId: _creator, ...botInput } = input;
+    const short = { header: 'x-secret', secret: ` ${'a'.repeat(15)} ` };
+    expect(TriggerConfigInput.safeParse({ ...botInput, webhookAuth: short }).success).toBe(false);
+    expect(TriggerConfigInput.safeParse({ ...botInput, webhookAuth }).success).toBe(true);
+    expect(TriggerConfigUpdateInput.safeParse({ webhookAuth: { secret: 'short' } }).success).toBe(
+      false
+    );
+    // An update that keeps or clears the stored secret is not measured.
+    expect(TriggerConfigUpdateInput.safeParse({ webhookAuth: { header: 'x-other' } }).success).toBe(
+      true
+    );
+    expect(
+      TriggerConfigUpdateInput.safeParse({ webhookAuth: { header: null, secret: null } }).success
+    ).toBe(true);
+  });
 
   it('requires webhook authentication but exempts scheduled creator triggers', () => {
     expect(TriggerConfigInput.safeParse(input).success).toBe(false);

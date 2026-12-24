@@ -13,5 +13,7 @@ declare global {
     GITHUB_EGRESS_ORIGIN?: string;
     /** Production-only `federated_credentials` binding for GCP Cloud KMS; absent in dev. */
     KMS_GCP?: GcpFederatedBinding;
+    /** Personal commit signatures per account, across every sandbox it owns. */
+    COMMIT_SIGNING_RATE_LIMITER: RateLimit;
   }
 }

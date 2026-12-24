@@ -2,7 +2,13 @@ import { describe, expect, it } from 'vitest';
 
 import { computeSignalFingerprint } from '@kilocode/app-shared/observability';
 
-import { requestPrelude } from './telemetry';
+import {
+  actorLoopApl,
+  keySightingApl,
+  releaseDeltaApl,
+  requestPrelude,
+  routeFailureApl,
+} from './telemetry';
 
 import {
   boundEvidence,
@@ -27,6 +33,8 @@ import {
   classifyNoise,
   expandTrpcBatch,
   filterSignalRows,
+  isFailureStatus,
+  isSuccessStatus,
   normalizeRoute,
   servedKey,
   SignalEventRowSchema,
@@ -953,6 +961,27 @@ describe('aggregate evaluators', () => {
   it('excludes HTTP 415 in requestPrelude APL alongside 404 and 405', () => {
     const apl = requestPrelude(0, 60_000);
     expect(apl).toContain('status != 404 and status != 405 and status != 415');
+  });
+
+  it('counts a mixed tRPC batch (207) as neither success nor failure', () => {
+    const window = { startMs: 0, endMs: 60_000 };
+    for (const apl of [
+      routeFailureApl(window),
+      actorLoopApl(window),
+      keySightingApl(window),
+      releaseDeltaApl({ window, project: 'kilocode-app', deploymentIds: ['dpl_a'] }),
+    ]) {
+      expect(apl).toContain('(status >= 200 and status < 300 and status != 207) or status >= 400');
+    }
+    expect(isSuccessStatus(207)).toBe(false);
+    expect(isFailureStatus(207)).toBe(false);
+    expect(isSuccessStatus(200)).toBe(true);
+  });
+
+  it('bounds the routes one request can add', () => {
+    const apl = requestPrelude(0, 60_000);
+    expect(apl).toContain('mv-expand routeParts to typeof(string) limit 50');
+    expect(apl).toContain('where strlen(route) <= 256');
   });
 
   it('never sums actor counts of raw routes that normalize to one key', () => {

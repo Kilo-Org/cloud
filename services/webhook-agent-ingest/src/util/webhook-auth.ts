@@ -1,10 +1,10 @@
 import { timingSafeEqual } from '@kilocode/encryption';
 import {
-  MIN_CREATOR_WEBHOOK_SECRET_LENGTH,
-  meetsCreatorWebhookSecretStrength,
+  MIN_WEBHOOK_SECRET_LENGTH,
+  meetsWebhookSecretStrength,
 } from '@kilocode/worker-utils/webhook-trigger-target';
 
-export { MIN_CREATOR_WEBHOOK_SECRET_LENGTH };
+export { MIN_WEBHOOK_SECRET_LENGTH };
 
 export type WebhookAuthInput = {
   header: string;
@@ -16,10 +16,10 @@ export type StoredWebhookAuth = {
   secretHash: string;
 };
 
-export function assertCreatorWebhookSecretStrength(secret: string | null | undefined): void {
-  if (!meetsCreatorWebhookSecretStrength(secret)) {
+export function assertWebhookSecretStrength(secret: string | null | undefined): void {
+  if (!meetsWebhookSecretStrength(secret)) {
     throw new Error(
-      `Webhook auth secret must be at least ${MIN_CREATOR_WEBHOOK_SECRET_LENGTH} characters for creator execution`
+      `Webhook auth secret must be at least ${MIN_WEBHOOK_SECRET_LENGTH} characters`
     );
   }
 }

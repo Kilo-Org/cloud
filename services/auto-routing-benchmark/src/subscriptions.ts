@@ -9,6 +9,7 @@ import {
   type BenchmarkPair,
   type BenchmarkProfileEntryStatus,
 } from '@kilocode/auto-routing-contracts';
+import { formatError } from './error-log';
 import { fetchExecutableBenchmarkModelCatalog } from './executable-models';
 import { platformRegistryEntries, type BenchmarkModelCatalogSchema } from './platform-models';
 import { getBenchmarkConfig } from './config';
@@ -442,7 +443,7 @@ function utcDay(now: Date): string {
 }
 
 function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+  return formatError(error).error;
 }
 
 function emptyProgress(day: string): DailyAliasProgress {
@@ -586,7 +587,7 @@ async function reconcileDailyAliases(
       options.ctx
     );
   } catch (error) {
-    catalogError = error instanceof Error ? error.message : String(error);
+    catalogError = formatError(error).error;
   }
 
   if (!catalog) {

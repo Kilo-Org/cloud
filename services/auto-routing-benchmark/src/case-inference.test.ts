@@ -10,6 +10,7 @@ import { BENCHMARK_CASE_HEADER, issueCaseInferenceCapability } from './case-infe
 import {
   BENCHMARK_CASE_STOP_HEADER,
   BENCHMARK_CASE_STOP_REASONS,
+  CASE_INFERENCE_BODY_MAX_BYTES,
   CASE_INFERENCE_GATEWAY_PATH,
   CASE_INFERENCE_MAX_OUTPUT_TOKENS,
   caseInferenceApiFromPath,
@@ -756,6 +757,30 @@ describe('case inference handler', () => {
     const payload = { model: 'vendor/alpha', messages: [{ role: 'user', content: 'hi' }] };
     const result = await readRequestBody(await request(payload), INVOCATION);
     expect(result).toEqual({ ok: true, payload });
+  });
+
+  it('stops reading an undeclared oversized body at the byte limit', async () => {
+    let sent = 0;
+    let cancelled = false;
+    // Each chunk is 1 MiB of a three-byte character, so UTF-16 length undercounts it threefold.
+    const chunk = new TextEncoder().encode('\u20ac'.repeat(1024 * 1024));
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        sent += chunk.byteLength;
+        controller.enqueue(chunk);
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const init: RequestInit & { duplex: 'half' } = { method: 'POST', body: stream, duplex: 'half' };
+    const result = await readRequestBody(new Request('https://bench.test/case', init), INVOCATION);
+
+    expect(result).toMatchObject({ ok: false });
+    if (result.ok) throw new Error('expected a refusal');
+    expect(JSON.stringify(result.response)).toContain('too large');
+    expect(cancelled).toBe(true);
+    expect(sent).toBeLessThanOrEqual(CASE_INFERENCE_BODY_MAX_BYTES + 3 * chunk.byteLength);
   });
 
   it('forwards a raw body for direct callers of forwardCaseInference', async () => {

@@ -51,7 +51,10 @@ function capturedRequest(stream: ReadableStream<Uint8Array>, headers: Record<str
 
 function createInboundApp() {
   const captured: Array<{ body: string }> = [];
+  const allow = { limit: async () => ({ success: true }) };
   const env = {
+    INBOUND_SENDER_RATE_LIMITER: allow,
+    INBOUND_TRIGGER_RATE_LIMITER: allow,
     TRIGGER_DO: {
       idFromName: (name: string) => name,
       get: () => ({

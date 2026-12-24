@@ -16,6 +16,7 @@ import {
 } from './gitlab-credential-crypto.js';
 import type { GitLabOAuthCredentialRefresher as GitLabOAuthCredentialRefresherContract } from './gitlab-credential-service.js';
 import { readBoundedJsonBody } from './lib/bounded-read.js';
+import { fetchGitLabInstance } from './lib/gitlab-instance-fetch.js';
 import { readGitTokenServiceSecret, type GitTokenServiceSecretsEnv } from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
@@ -512,20 +513,23 @@ export class GitLabOAuthCredentialRefresher implements GitLabOAuthCredentialRefr
   }): Promise<OAuthProviderRefreshResult> {
     let response: Response;
     try {
-      response = await (this.dependencies.fetch ?? fetch)(`${input.instanceUrl}/oauth/token`, {
-        method: 'POST',
-        redirect: 'manual',
-        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          client_id: input.clientId,
-          client_secret: input.clientSecret,
-          refresh_token: input.refreshToken,
-          grant_type: 'refresh_token',
-        }),
-        // Bounded deadline for the token request; it covers the body read below,
-        // which shares this signal.
-        signal: AbortSignal.timeout(GITLAB_OAUTH_REFRESH_TIMEOUT_MS),
-      });
+      response = await fetchGitLabInstance(
+        `${input.instanceUrl}/oauth/token`,
+        {
+          method: 'POST',
+          headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            client_id: input.clientId,
+            client_secret: input.clientSecret,
+            refresh_token: input.refreshToken,
+            grant_type: 'refresh_token',
+          }),
+          // Bounded deadline for the token request; it covers the body read below,
+          // which shares this signal.
+          signal: AbortSignal.timeout(GITLAB_OAUTH_REFRESH_TIMEOUT_MS),
+        },
+        this.dependencies.fetch
+      );
     } catch {
       return { status: 'temporarily_unavailable' };
     }

@@ -1315,12 +1315,12 @@ describe('source adapters', () => {
     expect(search).toBeLessThan(messages ?? 0);
   });
 
-  // Feedback text and context are unbounded per submission, so a page of rows is not
-  // bounded by any observed width. Sized down rather than left to the 4,000-row default.
-  it('bounds the user feedback page for arbitrary-length rows', () => {
+  // The web app caps one submission at 128 KB. A page of the widest rows must fit the budget.
+  it('keeps a page of the widest feedback rows inside the page budget', () => {
     const { adapters } = harness();
 
-    expect(requireAdapter(adapters, 'user_feedback').pageSize).toBe(250);
+    const pageSize = requireAdapter(adapters, 'user_feedback').pageSize ?? Infinity;
+    expect(pageSize * 128 * 1024).toBeLessThanOrEqual(2 * 1024 * 1024);
   });
 
   it('reads a non-string search value as absent rather than failing the export', async () => {

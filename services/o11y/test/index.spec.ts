@@ -408,6 +408,24 @@ describe('session metrics RPC', () => {
     };
   }
 
+  it('writes metrics for session-ingest only', async () => {
+    const spy = makeWriteDataPointSpy();
+    const env = makeTestEnv({ O11Y_SESSION_METRICS: spy as unknown as AnalyticsEngineDataset });
+    const call = (props: unknown) => {
+      const ctx = createExecutionContext();
+      Object.defineProperty(ctx, 'props', { value: props });
+      return new Worker(ctx, env).ingestSessionMetrics(makeValidSessionMetrics());
+    };
+
+    await expect(call({ caller: 'cloud-agent-next' })).rejects.toThrow('caller is not allowed');
+    expect(spy.writeDataPoint).not.toHaveBeenCalled();
+
+    await call({ caller: 'session-ingest' });
+    // The deployed session-ingest binding names no caller until its own deploy.
+    await call({});
+    expect(spy.writeDataPoint).toHaveBeenCalledTimes(2);
+  });
+
   it('resolves after the Analytics Engine write without waiting for the Pipeline send', async () => {
     const aeSpy = makeWriteDataPointSpy();
     const pipelineSpy = makePipelineSpy();

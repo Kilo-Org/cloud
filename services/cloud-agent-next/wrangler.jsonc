@@ -189,6 +189,7 @@
       "binding": "CONTAINER_USAGE_METER",
       "service": "container-usage-meter",
       "entrypoint": "ContainerUsageMeter",
+      "props": { "caller": "cloud-agent-next" },
     },
     // STS serves the runtime secret bundle and mints this Worker's outbound service tokens over
     // the account-internal binding. `props.caller` is what STS authorizes on and must equal this
@@ -528,6 +529,7 @@
           "binding": "CONTAINER_USAGE_METER",
           "service": "container-usage-meter",
           "entrypoint": "ContainerUsageMeter",
+          "props": { "caller": "cloud-agent-next" },
         },
         {
           "binding": "UTS_TICKET_REDEEMER",

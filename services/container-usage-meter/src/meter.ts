@@ -20,6 +20,7 @@ import {
   type RecordStopInput,
   type UsageContext,
 } from '@kilocode/container-usage';
+import { classifyBindingCaller } from '@kilocode/worker-utils/binding-caller';
 import type { WebInternalAuthEnv } from '@kilocode/worker-utils/web-internal-credential';
 
 import {
@@ -54,8 +55,30 @@ function copyUsageContext(context: UsageContext): UsageContext {
     actor: context.actor,
     onBehalfOf: context.onBehalfOf,
     sessionId: context.sessionId,
+    workspaceId: context.workspaceId,
     metadata: context.metadata,
   };
+}
+
+/** Workers whose `CONTAINER_USAGE_METER` binding may write or read container billing. */
+const ALLOWED_CALLERS = ['cloud-agent-next'];
+let warnedUnnamedCaller = false;
+
+/**
+ * Admits only a binding that names an allowed Worker. During the rollout a binding with no caller is
+ * still admitted, because the deployed `cloud-agent-next` sends none; once its named binding is live
+ * everywhere, the unnamed case must be refused too.
+ */
+function assertAllowedCaller(props: unknown): void {
+  const caller = classifyBindingCaller(props, ALLOWED_CALLERS);
+  if (caller === 'refused') {
+    console.warn(JSON.stringify({ event: 'container_usage_caller_refused' }));
+    throw new Error('Container usage caller is not allowed');
+  }
+  if (caller === 'unnamed' && !warnedUnnamedCaller) {
+    warnedUnnamedCaller = true;
+    console.warn(JSON.stringify({ event: 'container_usage_unnamed_caller' }));
+  }
 }
 
 type MeterOperation = 'start' | 'heartbeat' | 'stop';
@@ -106,6 +129,7 @@ export class ContainerUsageMeter
   async getBillingPolicy(
     input: Parameters<ContainerBillingStatusRpcMethods['getBillingPolicy']>[0]
   ): Promise<BillingPolicyAdmission> {
+    assertAllowedCaller(this.ctx.props);
     let parsed: ReturnType<typeof containerBillingStatusInputSchema.parse>;
     try {
       parsed = containerBillingStatusInputSchema.parse(input);
@@ -135,6 +159,7 @@ export class ContainerUsageMeter
   }
 
   async recordStart(input: RecordStartInput): Promise<RecordStartResult> {
+    assertAllowedCaller(this.ctx.props);
     const result = await this.applyStart(input);
     if (result.kind === 'rejected') {
       return {
@@ -198,6 +223,7 @@ export class ContainerUsageMeter
   }
 
   async recordHeartbeat(input: RecordHeartbeatInput): Promise<HeartbeatAck> {
+    assertAllowedCaller(this.ctx.props);
     const parsed = recordHeartbeatInputSchema.parse(input);
     assertContextMatches(parsed, parsed.context);
     assertIdempotencyKey(
@@ -235,6 +261,7 @@ export class ContainerUsageMeter
   }
 
   async recordStop(input: RecordStopInput): Promise<RecordAck> {
+    assertAllowedCaller(this.ctx.props);
     const parsed = recordStopInputSchema.parse(input);
     assertContextMatches(parsed, parsed.context);
     assertIdempotencyKey(

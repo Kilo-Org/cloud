@@ -17,6 +17,7 @@ import worker from '../src';
 import type { Env } from '../src/env';
 import { getRegistryDOStub } from '../src/dos/RegistryDO';
 import { getStreamDOStub } from '../src/dos/StreamDO';
+import { UNKNOWN_STREAM_OBJECT } from '../src/dos/stream/dead-letter-backup';
 import { MESSAGE_CONCURRENCY, archiveRetryDelaySeconds } from '../src/queue';
 import { deadLetterKey, gzipText } from '../src/relay/archive';
 import { directBatchKey } from '../src/relay/direct-archive';
@@ -1107,6 +1108,64 @@ describe('audit-relay direct hot path', () => {
       }
     );
     expect(heldBytes).toEqual([await canonicalGzip(second)]);
+  });
+
+  it('a refused final DLQ body whose quarantine write fails is held in backup, and logged lost when that fails too', async () => {
+    const sink = axiomSink(post => receipt(post.ids.length));
+    vi.stubGlobal('fetch', sink.impl);
+    const logs = captureLogs();
+    const failing: Env = {
+      ...env,
+      AUDIT_ARCHIVE: {
+        ...env.AUDIT_ARCHIVE,
+        put: async () => {
+          throw new Error('r2 down');
+        },
+      },
+    };
+    const raw = new TextEncoder().encode(`not a gzip frame ${crypto.randomUUID()}`);
+
+    const early = await runDelivery('kilo-audit-dlq', [{ body: raw.buffer, attempts: 100 }], failing);
+    expect(early.result.retryMessages).toHaveLength(1);
+    expect(early.result.explicitAcks).toEqual([]);
+
+    const final = await runDelivery('kilo-audit-dlq', [{ body: raw.buffer, attempts: 101 }], failing);
+    const message = final.batch.messages[0];
+    expect(final.result.explicitAcks).toEqual([message.id]);
+    expect(final.result.retryMessages).toEqual([]);
+    expect(logs.events()).toContain('audit_relay.dead_letter_backup_held');
+    expect(logs.events()).not.toContain('audit_relay.batch_delivery_lost');
+    const heldBytes = await runInDurableObject(
+      getStreamDOStub(env, UNKNOWN_STREAM_OBJECT),
+      async (_instance, state) =>
+        [
+          ...(
+            await state.storage.list<{ key: string; bytes: Uint8Array }>({
+              prefix: 'dead_letter_backup:',
+            })
+          ).values(),
+        ]
+          .filter(row => row.key === deadLetterKey(null, message.timestamp, message.id))
+          .map(row => row.bytes)
+    );
+    expect(heldBytes).toEqual([raw]);
+
+    const noBackup: Env = {
+      ...failing,
+      AUDIT_STREAM: {
+        ...env.AUDIT_STREAM,
+        getByName: () => {
+          throw new Error('do down');
+        },
+        get: () => {
+          throw new Error('do down');
+        },
+      },
+    };
+    const lost = await runDelivery('kilo-audit-dlq', [{ body: raw.buffer, attempts: 101 }], noBackup);
+    expect(lost.result.explicitAcks).toEqual([lost.batch.messages[0].id]);
+    expect(lost.result.retryMessages).toEqual([]);
+    expect(logs.events()).toContain('audit_relay.batch_delivery_lost');
   });
 
   it('final DLQ preservation writes canonical gzip to the R2 dead-letter key, never the wire canary', async () => {

@@ -68,7 +68,8 @@ import {
   reconcilePaidPayerReceipts,
   stagePaidBenchmarkRequest,
 } from './paid-benchmark';
-import { benchmarkErrorHandler, isD1OverloadError } from './index';
+import { isD1OverloadError } from './error-log';
+import { benchmarkErrorHandler } from './index';
 import {
   listPaidBenchmarkAdminRequests,
   readPaidBenchmarkAdminProgress,

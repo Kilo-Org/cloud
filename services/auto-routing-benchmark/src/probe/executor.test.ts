@@ -13,6 +13,7 @@ import { gradeProbeOutput } from '../grading';
 import { getProbeCases } from '../datasets/probe-cases';
 import {
   BenchmarkProbeFamilyError,
+  PROBE_STREAM_MAX_BYTES,
   PROBE_TIMEOUT_MS,
   probeHeaders,
   runCancellableProbeCase,
@@ -556,6 +557,43 @@ describe('probe executor — chat endpoint', () => {
     expect(
       gradeProbeOutput(probeCase.check, { text: result.text, toolCalls: result.tools.calls })
     ).toBe(1);
+  });
+});
+
+describe('probe executor — body limits', () => {
+  function endless(status: number) {
+    let sent = 0;
+    let cancelled = false;
+    const chunk = new Uint8Array(1024 * 1024).fill(120);
+    const fetchImpl = (async () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            sent += chunk.byteLength;
+            controller.enqueue(chunk);
+          },
+          cancel() {
+            cancelled = true;
+          },
+        }),
+        { status }
+      )) as unknown as typeof fetch;
+    return { fetchImpl, state: () => ({ sent, cancelled }) };
+  }
+
+  it('cancels an accepted stream past the byte limit and never grades it', async () => {
+    const upstream = endless(200);
+    await expect(run({ fetchImpl: upstream.fetchImpl })).rejects.toThrow('exceeded');
+    expect(upstream.state().cancelled).toBe(true);
+    expect(upstream.state().sent).toBeLessThanOrEqual(PROBE_STREAM_MAX_BYTES + 3 * 1024 * 1024);
+  });
+
+  it('reads only the head of an error body', async () => {
+    const upstream = endless(503);
+    const result = await run({ fetchImpl: upstream.fetchImpl });
+    expect(result.stderrTail).toBe(`HTTP 503 ${'x'.repeat(400)}`);
+    expect(upstream.state().cancelled).toBe(true);
+    expect(upstream.state().sent).toBeLessThanOrEqual(3 * 1024 * 1024);
   });
 });
 

@@ -401,6 +401,15 @@ function fitTranscript(
   return { messages: fitted, total: trimmed.total };
 }
 
+/** Fits a transcript after retained entries changed, given their net live-length growth. */
+function fitTranscriptUpdate(
+  previous: readonly NativeSnapshotMessage[],
+  next: NativeSnapshotMessage[],
+  growth: number
+): NativeSnapshotMessage[] {
+  return fitTranscript(next, Math.max(0, transcriptLength(previous) + growth)).messages;
+}
+
 /** Characters one part may still grow by and its message may still hold. */
 function partRoom(message: StoredMessage, previousLength: number): number {
   return Math.min(
@@ -530,15 +539,18 @@ export function projectNativeEvent(
       type: item.type,
       time: { created },
     });
-    if (messages.some(entry => entry.message.id === message.id))
-      return {
-        messages: messages.map(entry =>
-          entry.message.id === message.id
-            ? withLiveMessage(entry, carryLiveLength(entry.message, message))
-            : entry
-        ),
-        changed: undefined,
-      };
+    if (messages.some(entry => entry.message.id === message.id)) {
+      let growth = 0;
+      const next = messages.map(entry => {
+        if (entry.message.id !== message.id) return entry;
+        const updated = withLiveMessage(entry, carryLiveLength(entry.message, message));
+        growth +=
+          (entryLengths.get(updated) ?? 0) -
+          (entryLengths.get(entry) ?? liveLengths.get(entry.message) ?? 0);
+        return updated;
+      });
+      return { messages: fitTranscriptUpdate(messages, next, growth), changed: undefined };
+    }
     return { messages: appendEntry(messages, { message, seq: frame.seq }), changed: undefined };
   }
   if (event.type === 'session.inbox.cancelled') {
@@ -634,26 +646,28 @@ export function projectNativeEvent(
   if (event.type === 'session.shell.ended') {
     const { data } = event;
     const { shell } = data;
-    return {
-      messages: messages.map(item =>
-        item.message.type !== 'shell' || item.message['shellID'] !== shell.id
-          ? item
-          : withLiveMessage(
-              item,
-              carryLiveLength(
-                item.message,
-                messageSchema.parse({
-                  ...item.message,
-                  status: shell.status,
-                  exit: shell.exit,
-                  output: data.output,
-                  time: { ...item.message.time, completed: created },
-                })
-              )
-            )
-      ),
-      changed: undefined,
-    };
+    let growth = 0;
+    const next = messages.map(item => {
+      if (item.message.type !== 'shell' || item.message['shellID'] !== shell.id) return item;
+      const updated = withLiveMessage(
+        item,
+        carryLiveLength(
+          item.message,
+          messageSchema.parse({
+            ...item.message,
+            status: shell.status,
+            exit: shell.exit,
+            output: data.output,
+            time: { ...item.message.time, completed: created },
+          })
+        )
+      );
+      growth +=
+        (entryLengths.get(updated) ?? 0) -
+        (entryLengths.get(item) ?? liveLengths.get(item.message) ?? 0);
+      return updated;
+    });
+    return { messages: fitTranscriptUpdate(messages, next, growth), changed: undefined };
   }
   if (
     event.type === 'session.execution.succeeded' ||
@@ -754,14 +768,19 @@ export function projectNativeEvent(
       time: current?.message.status === 'running' ? current.message.time : { created },
     };
     if (current?.message.status !== 'running') return append(value);
-    return {
-      messages: messages.map(item =>
-        item !== current
-          ? item
-          : withLiveMessage(item, carryLiveLength(item.message, messageSchema.parse(value)))
-      ),
-      changed: undefined,
-    };
+    let growth = 0;
+    const next = messages.map(item => {
+      if (item !== current) return item;
+      const updated = withLiveMessage(
+        item,
+        carryLiveLength(item.message, messageSchema.parse(value))
+      );
+      growth +=
+        (entryLengths.get(updated) ?? 0) -
+        (entryLengths.get(item) ?? liveLengths.get(item.message) ?? 0);
+      return updated;
+    });
+    return { messages: fitTranscriptUpdate(messages, next, growth), changed: undefined };
   }
   const messageID =
     readEventField(event.data, 'assistantMessageID') ?? readEventField(event.data, 'messageID');

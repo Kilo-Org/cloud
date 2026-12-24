@@ -251,6 +251,47 @@ test('trims the oldest messages when deltas grow existing messages past the tran
   expect(messages.map(item => item.message.id)).toEqual(['msg_2', 'msg_3', 'msg_4', 'msg_5']);
 });
 
+test('trims the oldest messages when shell endings grow retained entries past the budget', () => {
+  const huge = 'x'.repeat(15 * 1024 * 1024);
+  let messages: NativeSnapshotMessage[] = [];
+  for (let index = 1; index <= 5; index += 1)
+    messages = applyNativeEvent(
+      messages,
+      frame(
+        'session.shell.started',
+        { shell: { id: `sh_${index}`, command: 'cat', status: 'running', metadata: {} } },
+        index
+      )
+    );
+  expect(messages).toHaveLength(5);
+  let seq = 10;
+  let trimmed = false;
+  for (let index = 1; index <= 5; index += 1) {
+    const before = messages.length;
+    const projection = projectNativeEvent(
+      messages,
+      frame(
+        'session.shell.ended',
+        {
+          shell: {
+            id: `sh_${index}`,
+            command: 'cat',
+            status: 'exited',
+            exit: 0,
+            metadata: {},
+          },
+          output: { text: huge },
+        },
+        seq++
+      )
+    );
+    messages = projection.messages;
+    if (messages.length < before) trimmed = true;
+  }
+  expect(trimmed).toBe(true);
+  expect(messages.map(item => item.message['shellID'])).toEqual(['sh_2', 'sh_3', 'sh_4', 'sh_5']);
+});
+
 test('drops content parts past the limit without reporting a gap', () => {
   const started = startAnswer([], 1)[0];
   if (!started) throw new Error('Expected an answer');

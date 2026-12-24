@@ -398,6 +398,7 @@ function buildFailurePayload(result: ImpactAdvocateDispatchResult): Record<strin
 }
 
 const IMPACT_ADVOCATE_REWARD_REDEMPTION_DISPATCH_CONCURRENCY = 10;
+const IMPACT_CONVERSION_REPORT_DISPATCH_CONCURRENCY = 10;
 
 function settleWithConcurrency<T, R>(
   items: T[],
@@ -1292,6 +1293,202 @@ async function dispatchImpactConversionReport(
   return outcome;
 }
 
+type ImpactConversionReportCompletion = {
+  id: string;
+  outcome: 'delivered' | 'retried' | 'failed';
+  state: ImpactConversionReportState;
+  setAttemptCount: boolean;
+  attemptCount: number;
+  setNextRetryAt: boolean;
+  nextRetryAt: string | null;
+  setDeliveredAt: boolean;
+  deliveredAt: string | null;
+  setResponseStatusCode: boolean;
+  responseStatusCode: number | null;
+  responsePayload: Record<string, unknown>;
+};
+
+function buildImpactConversionReportResultCompletion(params: {
+  report: Pick<ImpactConversionReportDispatchSource, 'id' | 'attempt_count'>;
+  result: ImpactDispatchResult;
+}): ImpactConversionReportCompletion {
+  const { report } = params;
+  const attemptCount = report.attempt_count + 1;
+  if (params.result.ok) {
+    if ('skipped' in params.result) {
+      return {
+        id: report.id,
+        outcome: 'delivered',
+        state: ImpactConversionReportState.Failed,
+        setAttemptCount: true,
+        attemptCount,
+        setNextRetryAt: true,
+        nextRetryAt: null,
+        setDeliveredAt: true,
+        deliveredAt: null,
+        setResponseStatusCode: true,
+        responseStatusCode: null,
+        responsePayload: {
+          error: 'missing_reward_bearing_referral_configuration',
+          delivery: params.result.skipped,
+          responseBody: params.result.responseBody ?? null,
+        },
+      };
+    }
+
+    return {
+      id: report.id,
+      outcome: 'delivered',
+      state: ImpactConversionReportState.Delivered,
+      setAttemptCount: true,
+      attemptCount,
+      setNextRetryAt: true,
+      nextRetryAt: null,
+      setDeliveredAt: true,
+      deliveredAt: new Date().toISOString(),
+      setResponseStatusCode: true,
+      responseStatusCode: null,
+      responsePayload: {
+        delivery: params.result.delivery ?? null,
+        responseBody: params.result.responseBody ?? null,
+        ...('actionId' in params.result ? { actionId: params.result.actionId } : {}),
+        ...('submissionUri' in params.result ? { submissionUri: params.result.submissionUri } : {}),
+      },
+    };
+  }
+
+  const isTerminalFailure = params.result.failureKind === 'http_4xx';
+  return {
+    id: report.id,
+    outcome: isTerminalFailure ? 'failed' : 'retried',
+    state: isTerminalFailure
+      ? ImpactConversionReportState.Failed
+      : ImpactConversionReportState.Retrying,
+    setAttemptCount: true,
+    attemptCount,
+    setNextRetryAt: true,
+    nextRetryAt: isTerminalFailure ? null : nextOutboxRetryAt(attemptCount),
+    setDeliveredAt: false,
+    deliveredAt: null,
+    setResponseStatusCode: true,
+    responseStatusCode: params.result.statusCode ?? null,
+    responsePayload: {
+      failureKind: params.result.failureKind,
+      responseBody: params.result.responseBody ?? null,
+      error: params.result.error ?? null,
+    },
+  };
+}
+
+async function persistImpactConversionReportCompletions(
+  completions: ImpactConversionReportCompletion[]
+): Promise<void> {
+  if (completions.length === 0) return;
+  const values = completions.map(
+    completion => sql`(
+      ${completion.id}::uuid,
+      ${completion.state}::text,
+      ${completion.setAttemptCount}::boolean,
+      ${completion.attemptCount}::int,
+      ${completion.setNextRetryAt}::boolean,
+      ${completion.nextRetryAt}::timestamptz,
+      ${completion.setDeliveredAt}::boolean,
+      ${completion.deliveredAt}::timestamptz,
+      ${completion.setResponseStatusCode}::boolean,
+      ${completion.responseStatusCode}::int,
+      ${JSON.stringify(completion.responsePayload)}::jsonb
+    )`
+  );
+  await db.execute(sql`
+    UPDATE ${impact_conversion_reports} AS report
+    SET state = v.state,
+        attempt_count = CASE
+          WHEN v.set_attempt_count THEN v.attempt_count ELSE report.attempt_count
+        END,
+        next_retry_at = CASE
+          WHEN v.set_next_retry_at THEN v.next_retry_at ELSE report.next_retry_at
+        END,
+        delivered_at = CASE
+          WHEN v.set_delivered_at THEN v.delivered_at ELSE report.delivered_at
+        END,
+        response_status_code = CASE
+          WHEN v.set_response_status_code THEN v.response_status_code ELSE report.response_status_code
+        END,
+        response_payload = v.response_payload
+    FROM (
+      VALUES ${sql.join(values, sql`, `)}
+    ) AS v(
+      id,
+      state,
+      set_attempt_count,
+      attempt_count,
+      set_next_retry_at,
+      next_retry_at,
+      set_delivered_at,
+      delivered_at,
+      set_response_status_code,
+      response_status_code,
+      response_payload
+    )
+    WHERE report.id = v.id
+  `);
+}
+
+async function dispatchQueuedImpactConversionReport(
+  report: ImpactConversionReportDispatchSource
+): Promise<ImpactConversionReportCompletion> {
+  logImpactReferralDebug('Dispatching Impact referral conversion report', {
+    reportId: report.id,
+  });
+
+  if (!isImpactConversionPayload(report.request_payload)) {
+    return {
+      id: report.id,
+      outcome: 'failed',
+      state: ImpactConversionReportState.Failed,
+      setAttemptCount: false,
+      attemptCount: 0,
+      setNextRetryAt: false,
+      nextRetryAt: null,
+      setDeliveredAt: false,
+      deliveredAt: null,
+      setResponseStatusCode: false,
+      responseStatusCode: null,
+      responsePayload: {
+        error:
+          report.request_payload === null ? 'missing_request_payload' : 'invalid_request_payload',
+      },
+    };
+  }
+
+  const payload = report.request_payload;
+  const result = await sendImpactConversionPayload(payload);
+  if (result.ok && 'skipped' in result) {
+    logRewardBearingReferralConfigurationFailure({
+      conversionId: report.conversion_id ?? undefined,
+    });
+  }
+  const isTerminalFailure = !result.ok && result.failureKind === 'http_4xx';
+  if (isTerminalFailure) {
+    console.error('[impact-referrals] Impact conversion report failed permanently', {
+      reportId: report.id,
+      conversionId: report.conversion_id,
+      statusCode: result.statusCode ?? null,
+      failureKind: result.failureKind,
+    });
+  }
+  const completion = buildImpactConversionReportResultCompletion({ report, result });
+  logImpactReferralDebug('Impact referral conversion report dispatch result', {
+    reportId: report.id,
+    conversionId: report.conversion_id,
+    outcome: completion.outcome,
+    ok: result.ok,
+    failureKind: result.ok ? null : result.failureKind,
+    statusCode: result.ok ? null : (result.statusCode ?? null),
+  });
+  return completion;
+}
+
 export async function dispatchQueuedImpactConversionReports(params?: {
   limit?: number;
 }): Promise<ImpactConversionReportDispatchSummary> {
@@ -1329,14 +1526,33 @@ export async function dispatchQueuedImpactConversionReports(params?: {
     failed: 0,
   };
 
-  for (const row of rows) {
-    logImpactReferralDebug('Dispatching Impact referral conversion report', {
-      reportId: row.id,
-    });
-    const outcome = await dispatchImpactConversionReport(row);
-    if (outcome === 'delivered') {
+  const settled = await settleWithConcurrency(
+    rows,
+    IMPACT_CONVERSION_REPORT_DISPATCH_CONCURRENCY,
+    dispatchQueuedImpactConversionReport
+  );
+  const completions: ImpactConversionReportCompletion[] = [];
+  let unexpectedError: unknown;
+  let hasUnexpectedError = false;
+  for (const result of settled) {
+    if (result.status === 'fulfilled') {
+      completions.push(result.value);
+    } else if (!hasUnexpectedError) {
+      unexpectedError = result.reason;
+      hasUnexpectedError = true;
+    }
+  }
+
+  await persistImpactConversionReportCompletions(completions);
+
+  if (hasUnexpectedError) {
+    throw unexpectedError;
+  }
+
+  for (const completion of completions) {
+    if (completion.outcome === 'delivered') {
       summary.delivered++;
-    } else if (outcome === 'retried') {
+    } else if (completion.outcome === 'retried') {
       summary.retried++;
     } else {
       summary.failed++;

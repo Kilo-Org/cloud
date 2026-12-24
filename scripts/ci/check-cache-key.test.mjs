@@ -811,14 +811,79 @@ test('configured pnpmfile paths in .npmrc and pnpm-workspace.yaml are hashed and
     );
   }
 
-  // External, parent-escaping, or env-expanded pnpmfile paths must fail open (uncacheable).
+  // Zero-indent YAML block list under pnpmfile: is parsed and hashed.
+  repo.write('scripts/zero-indent-hook.cjs', 'module.exports = { hooks: {} };\n');
+  repo.write(
+    'pnpm-workspace.yaml',
+    'packages:\n  - apps/*\n  - packages/*\n  - services/*\npnpmfile:\n- scripts/zero-indent-hook.cjs\n'
+  );
+  repo.commit('configure zero-indent YAML list pnpmfile');
+  const zeroIndentKeys = Object.fromEntries(
+    kinds.map(kind => {
+      const res = run(repo.root, argsFor('@t/b', kind));
+      assert.equal(res.cacheable, 'true', `${kind} is cacheable for zero-indent YAML list`);
+      return [kind, res.key];
+    })
+  );
+  repo.write(
+    'scripts/zero-indent-hook.cjs',
+    'module.exports = { hooks: { readPackage: p => p } };\n'
+  );
+  repo.commit('edit zero-indent YAML list pnpmfile');
+  for (const kind of kinds) {
+    assert.notEqual(
+      run(repo.root, argsFor('@t/b', kind)).key,
+      zeroIndentKeys[kind],
+      `editing zero-indent YAML list pnpmfile invalidates ${kind}`
+    );
+  }
+
+  // Quoted YAML keys ("pnpmfile", 'globalPnpmfile') are parsed and hashed.
+  repo.write('scripts/quoted-key-hook.cjs', 'module.exports = { hooks: {} };\n');
+  repo.write(
+    'pnpm-workspace.yaml',
+    'packages:\n  - apps/*\n  - packages/*\n  - services/*\n"pnpmfile": scripts/quoted-key-hook.cjs\n'
+  );
+  repo.commit('configure quoted-key pnpmfile');
+  const quotedKeyKeys = Object.fromEntries(
+    kinds.map(kind => {
+      const res = run(repo.root, argsFor('@t/b', kind));
+      assert.equal(res.cacheable, 'true', `${kind} is cacheable for quoted YAML key`);
+      return [kind, res.key];
+    })
+  );
+  repo.write(
+    'scripts/quoted-key-hook.cjs',
+    'module.exports = { hooks: { readPackage: p => p } };\n'
+  );
+  repo.commit('edit quoted-key pnpmfile');
+  for (const kind of kinds) {
+    assert.notEqual(
+      run(repo.root, argsFor('@t/b', kind)).key,
+      quotedKeyKeys[kind],
+      `editing quoted-key pnpmfile invalidates ${kind}`
+    );
+  }
+
+  // External, parent-escaping, env-expanded, empty, tagged, or unrecognized pnpmfile
+  // configurations must fail closed to uncacheable.
   for (const [file, content] of [
     ['.npmrc', 'pnpmfile=/etc/pnpmfile.cjs\n'],
     ['.npmrc', 'pnpmfile=../outside.cjs\n'],
+    ['.npmrc', 'pnpmfile=\n'],
     ['.npmrc', 'global-pnpmfile=${HOME}/hooks.cjs\n'],
     [
       'pnpm-workspace.yaml',
       'packages:\n  - apps/*\n  - packages/*\n  - services/*\npnpmfile:\n  - ../outside.cjs\n',
+    ],
+    [
+      'pnpm-workspace.yaml',
+      'packages:\n  - apps/*\n  - packages/*\n  - services/*\npnpmfile: !str scripts/ws-pnpmfile.cjs\n',
+    ],
+    ['pnpm-workspace.yaml', 'packages:\n  - apps/*\n  - packages/*\n  - services/*\npnpmfile:\n'],
+    [
+      'pnpm-workspace.yaml',
+      'packages:\n  - apps/*\n  - packages/*\n  - services/*\npnpmfile: null\n',
     ],
   ]) {
     repo.write('.npmrc', '');

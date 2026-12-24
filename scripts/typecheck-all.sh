@@ -10,9 +10,11 @@ set -euo pipefail
 #
 # Groups split the work across parallel CI jobs:
 #   web         apps/web, dev and storybook
+#   storybook   apps/storybook
 #   trpc        the tRPC build and the apps that compile against it
-#   packages-1  one half of the other workspace packages
-#   packages-2  the other half
+#   packages-1  one shard of the other workspace packages
+#   packages-2  the other shard
+#   packages-3 | packages-4  further shards of the other workspace packages
 #   packages    every other workspace package (local convenience)
 #
 # The incremental run and the groups read one selection document from
@@ -27,7 +29,7 @@ changes_only=false
 group=""
 case "${1:-}" in
   --changes-only) changes_only=true ;;
-  --group) group="${2:?--group needs web, trpc, packages-1, packages-2 or packages}" ;;
+  --group) group="${2:?--group needs web, storybook, trpc, packages-1..4 or packages}" ;;
   "") ;;
   *) echo "Unknown option: $1" >&2; exit 1 ;;
 esac
@@ -150,6 +152,11 @@ if [ -n "$group" ]; then
         pnpm --filter @kilocode/storybook run typecheck
       fi
       ;;
+    storybook)
+      if affects @kilocode/storybook; then
+        pnpm --filter @kilocode/storybook run typecheck
+      fi
+      ;;
     trpc)
       # The row runs on every full typecheck, which `selectAffected` reports
       # whenever a change has no base, hits a GLOBAL path or this script,
@@ -239,6 +246,27 @@ if [ -n "$group" ]; then
           esac
         done <<< "$selected_packages"
       fi
+      if [ ${#filters[@]} -gt 0 ]; then
+        pnpm -r --no-sort --workspace-concurrency=8 "${filters[@]}" run typecheck
+      fi
+      ;;
+    packages-3 | packages-4)
+      # The two detector groups hold the sorted workspace names dealt
+      # alternately, so merging them restores that order for the shard a newer
+      # CI matrix asks for by number.
+      members=$( {
+        node "$script_dir/affected-workspaces.mjs" --package-group packages-1
+        node "$script_dir/affected-workspaces.mjs" --package-group packages-2
+      } | LC_ALL=C sort )
+      slot=$([ "$group" = "packages-3" ] && echo 3 || echo 4)
+      package_group_members=$(awk -v slot="$slot" 'NR % 4 == slot % 4' <<< "$members")
+      filters=()
+      while IFS= read -r name; do
+        [ -z "$name" ] && continue
+        if [ "$full" = true ] || grep -Fxq -- "$name" <<< "$selected_packages"; then
+          filters+=(--filter "$name")
+        fi
+      done <<< "$package_group_members"
       if [ ${#filters[@]} -gt 0 ]; then
         pnpm -r --no-sort --workspace-concurrency=8 "${filters[@]}" run typecheck
       fi

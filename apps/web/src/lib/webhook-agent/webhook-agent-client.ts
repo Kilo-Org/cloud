@@ -248,7 +248,11 @@ function workerHeaders(budgetMs: number): Promise<Record<string, string>> {
 /** The scheduled-trigger invocation's one deadline: credential and request share it. */
 const INVOKE_TIMEOUT_MS = 30_000;
 
-async function workerFetch<T>(path: string, options: RequestInit = {}): Promise<WorkerResponse<T>> {
+async function workerFetch<T>(
+  path: string,
+  options: RequestInit = {},
+  budgetMs: number = CONTROL_PLANE_UPSTREAM_BUDGET_MS
+): Promise<WorkerResponse<T>> {
   const baseUrl = webhookAgentBaseUrl();
   if (baseUrl === null) {
     return { success: false, error: UNCONFIGURED_ERROR, status: 503 };
@@ -265,17 +269,17 @@ async function workerFetch<T>(path: string, options: RequestInit = {}): Promise<
       ...STS_REQUEST,
       headers: {
         'Content-Type': 'application/json',
-        ...(await workerHeaders(CONTROL_PLANE_UPSTREAM_BUDGET_MS)),
+        ...(await workerHeaders(budgetMs)),
         ...options.headers,
       },
     },
-    { budgetMs: Math.max(0, CONTROL_PLANE_UPSTREAM_BUDGET_MS - (Date.now() - startedAt)) }
+    { budgetMs: Math.max(0, budgetMs - (Date.now() - startedAt)) }
   );
 
   const body = await readJsonWithinBudget<{ success?: boolean; data?: T; error?: string }>(
     response,
-    Math.max(0, CONTROL_PLANE_UPSTREAM_BUDGET_MS - (Date.now() - startedAt)),
-    CONTROL_PLANE_UPSTREAM_BUDGET_MS
+    Math.max(0, budgetMs - (Date.now() - startedAt)),
+    budgetMs
   );
 
   if (!response.ok) {
@@ -334,25 +338,21 @@ export async function createWorkerTrigger(
   };
 }
 
-/**
- * Get a trigger's configuration from the worker.
- * Returns { found: false } for 404, throws on transient errors.
- */
-export async function getWorkerTrigger(
-  userId: string | undefined,
-  organizationId: string | undefined,
-  triggerId: string
-): Promise<
+type WorkerTriggerLookup =
   | { found: true; config: TriggerConfigResponse }
   | { found: false }
-  | { found: 'error'; error: string; status: number }
-> {
+  | { found: 'error'; error: string; status: number };
+
+async function getWorkerTriggerWithin(
+  userId: string | undefined,
+  organizationId: string | undefined,
+  triggerId: string,
+  budgetMs: number
+): Promise<WorkerTriggerLookup> {
   const namespace = buildNamespace(userId, organizationId);
   const path = buildTriggerPath(namespace, triggerId);
 
-  const result = await workerFetch<TriggerConfigResponse>(path, {
-    method: 'GET',
-  });
+  const result = await workerFetch<TriggerConfigResponse>(path, { method: 'GET' }, budgetMs);
 
   if (!result.success) {
     // 404 means trigger doesn't exist - this is expected
@@ -364,6 +364,23 @@ export async function getWorkerTrigger(
   }
 
   return { found: true, config: result.data };
+}
+
+/**
+ * Get a trigger's configuration from the worker.
+ * Returns { found: false } for 404, throws on transient errors.
+ */
+export async function getWorkerTrigger(
+  userId: string | undefined,
+  organizationId: string | undefined,
+  triggerId: string
+): Promise<WorkerTriggerLookup> {
+  return getWorkerTriggerWithin(
+    userId,
+    organizationId,
+    triggerId,
+    CONTROL_PLANE_UPSTREAM_BUDGET_MS
+  );
 }
 
 const EXECUTION_USERS_BATCH_SIZE = 100;
@@ -388,21 +405,33 @@ export async function getWorkerTriggerExecutionUsers(
     return executionUsers;
   }
 
+  // One upstream deadline bounds every batch and fallback read, so N chunks cannot
+  // multiply the control-plane budget. A transport failure or timeout stops new
+  // requests instead of repeating the same wait for every remaining trigger.
+  const deadlineAt = Date.now() + CONTROL_PLANE_UPSTREAM_BUDGET_MS;
+  const remainingBudget = () => Math.max(0, deadlineAt - Date.now());
+  let transportFailed = false;
+
   const path = `/api/org/${organizationId}/triggers/execution-users`;
   for (let index = 0; index < uniqueTriggerIds.length; index += EXECUTION_USERS_BATCH_SIZE) {
+    if (transportFailed || remainingBudget() <= 0) break;
     const chunk = uniqueTriggerIds.slice(index, index + EXECUTION_USERS_BATCH_SIZE);
     let result: WorkerResponse<{ executionUsers?: Record<string, string | null> }>;
     try {
-      result = await workerFetch<{ executionUsers?: Record<string, string | null> }>(path, {
-        method: 'POST',
-        body: JSON.stringify({ triggerIds: chunk }),
-      });
+      result = await workerFetch<{ executionUsers?: Record<string, string | null> }>(
+        path,
+        {
+          method: 'POST',
+          body: JSON.stringify({ triggerIds: chunk }),
+        },
+        remainingBudget()
+      );
     } catch (error) {
       console.error('Worker request failed while reading list editability', {
         error: error instanceof Error ? error.message : String(error),
       });
-      for (const triggerId of chunk) executionUsers.set(triggerId, null);
-      continue;
+      transportFailed = true;
+      break;
     }
 
     if (result.success) {
@@ -422,18 +451,34 @@ export async function getWorkerTriggerExecutionUsers(
     await Promise.all(
       chunk.map(triggerId =>
         limit(async () => {
+          if (transportFailed || remainingBudget() <= 0) {
+            executionUsers.set(triggerId, null);
+            return;
+          }
           try {
-            const workerResult = await getWorkerTrigger(undefined, organizationId, triggerId);
+            const workerResult = await getWorkerTriggerWithin(
+              undefined,
+              organizationId,
+              triggerId,
+              remainingBudget()
+            );
             executionUsers.set(
               triggerId,
               workerResult.found === true ? (workerResult.config.executionUserId ?? null) : null
             );
           } catch {
+            transportFailed = true;
             executionUsers.set(triggerId, null);
           }
         })
       )
     );
+  }
+
+  // Any trigger whose chunk was never attempted after a deadline expiry or transport
+  // failure degrades to an unknown identity rather than leaving the map incomplete.
+  for (const triggerId of uniqueTriggerIds) {
+    if (!executionUsers.has(triggerId)) executionUsers.set(triggerId, null);
   }
 
   return executionUsers;

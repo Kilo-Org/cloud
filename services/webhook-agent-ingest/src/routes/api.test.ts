@@ -7,6 +7,24 @@ import { api, TriggerConfigInput, TriggerConfigUpdateInput } from './api';
 import type { CapturedRequest } from '../dos/TriggerDO';
 import type { SandboxAllocation } from '@kilocode/worker-utils/sandbox-allocation';
 
+const realSetTimeout = globalThis.setTimeout;
+const realClearTimeout = globalThis.clearTimeout;
+
+/** Fails fast when a timer-driven expectation never settles instead of hanging the runner. */
+async function withRealTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = realSetTimeout(() => reject(new Error(message)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) realClearTimeout(timer);
+  }
+}
+
 describe('trigger variant validation', () => {
   const createInput = {
     githubRepo: 'owner/repo',
@@ -212,7 +230,7 @@ function createRouteHarness(initialConfig: StoredConfig | null) {
     return { success: true };
   });
   const getConfigForResponse = vi.fn(async () => config);
-  const getExecutionUserId = vi.fn(async (): Promise<string | null> => null);
+  const getExecutionUserId = vi.fn(async (_triggerId?: string): Promise<string | null> => null);
   const idFromName = vi.fn((name: string) => name);
   const invokeScheduled = vi.fn(async (): Promise<ScheduledInvocation> => ({
     success: true,
@@ -231,12 +249,24 @@ function createRouteHarness(initialConfig: StoredConfig | null) {
     getExecutionUserId,
     invokeScheduled,
   };
+  const stubsByKey = new Map<string, typeof stub>();
+  const get = vi.fn((id: string) => {
+    let stubForKey = stubsByKey.get(id);
+    if (stubForKey === undefined) {
+      stubForKey = {
+        ...stub,
+        getExecutionUserId: vi.fn((_triggerId?: string) => getExecutionUserId(id)),
+      };
+      stubsByKey.set(id, stubForKey);
+    }
+    return stubForKey;
+  });
   const env = {
     STS_ENVIRONMENT: 'production',
     STS_RESOURCE_ORIGIN: 'https://webhook-agent.test',
     TRIGGER_DO: {
       idFromName,
-      get: vi.fn(() => stub),
+      get,
     },
   } as unknown as Env;
 
@@ -647,6 +677,52 @@ describe('trigger execution user batch route', () => {
       success: true,
       data: { executionUsers: { 'trigger-a': null, 'trigger-b': 'user-42' } },
     });
+  });
+
+  it('times out a hung trigger lookup without holding healthy triggers open', async () => {
+    vi.useFakeTimers();
+    try {
+      const { env, getExecutionUserId } = createRouteHarness(null);
+      let signalLookupsStarted!: () => void;
+      const lookupsStarted = new Promise<void>(resolve => {
+        signalLookupsStarted = resolve;
+      });
+      let started = 0;
+      getExecutionUserId.mockImplementation(async (triggerId?: string) => {
+        started += 1;
+        if (started === 2) signalLookupsStarted();
+        return triggerId === 'org/org-1/trigger-hung'
+          ? new Promise<string | null>(() => {})
+          : 'user-42';
+      });
+
+      const pending = apiRequest(
+        path,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ triggerIds: ['trigger-hung', 'trigger-healthy'] }),
+        },
+        env
+      );
+      await withRealTimeout(lookupsStarted, 1_000, 'expected both trigger lookups to start');
+      expect(getExecutionUserId).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(5_000);
+      const response = await withRealTimeout(
+        Promise.resolve(pending),
+        1_000,
+        'expected the hung trigger lookup to time out'
+      );
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        success: true,
+        data: { executionUsers: { 'trigger-hung': null, 'trigger-healthy': 'user-42' } },
+      });
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
   });
 
   it('requires internal authentication', async () => {

@@ -13,7 +13,7 @@ import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import type { HonoContext } from '../index';
 import { logger } from '../util/logger';
-import { resError, resSuccess } from '@kilocode/worker-utils';
+import { resError, resSuccess, stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import { internalApiMiddleware } from '../util/auth';
 import { clampRequestLimit } from '../util/constants';
 import { decodeUserIdFromPath, encodeUserIdForPath } from '@kilocode/worker-utils/user-id-encoding';
@@ -91,6 +91,9 @@ api.delete('/triggers/user/:userId/:triggerId', async c => {
 
 const MAX_EXECUTION_USER_LOOKUP_BATCH = 100;
 
+/** Deadline shared by the batch so one hung Trigger DO cannot hold every lookup open. */
+const EXECUTION_USER_LOOKUP_TIMEOUT_MS = 5_000;
+
 const executionUserBatchInput = z.object({
   triggerIds: z.array(z.string().min(1)).min(1).max(MAX_EXECUTION_USER_LOOKUP_BATCH),
 });
@@ -112,13 +115,13 @@ api.post('/org/:orgId/triggers/execution-users', async c => {
   }
 
   const uniqueTriggerIds = [...new Set(parsed.data.triggerIds)];
+  const deadlineAt = Date.now() + EXECUTION_USER_LOOKUP_TIMEOUT_MS;
   const results = await Promise.all(
     uniqueTriggerIds.map(async triggerId => {
       try {
-        const executionUserId = await triggerStub(
-          c,
-          buildDOKey(namespace, triggerId)
-        ).getExecutionUserId();
+        const executionUserId = await withCallScope({ deadlineAt }, () =>
+          triggerStub(c, buildDOKey(namespace, triggerId), deadlineAt).getExecutionUserId()
+        );
         return [triggerId, executionUserId] as const;
       } catch (error) {
         logger.error('Failed to read trigger execution user', {
@@ -718,8 +721,11 @@ function buildDOKey(namespace: string, triggerId: string): string {
   return `${namespace}/${triggerId}`;
 }
 
-function triggerStub(c: RouteContext, doKey: string) {
-  return c.env.TRIGGER_DO.get(c.env.TRIGGER_DO.idFromName(doKey));
+function triggerStub(c: RouteContext, doKey: string, deadlineAt?: number) {
+  const id = c.env.TRIGGER_DO.idFromName(doKey);
+  return deadlineAt === undefined
+    ? c.env.TRIGGER_DO.get(id)
+    : c.env.TRIGGER_DO.get(id, { retry: stubRetryForDeadline(deadlineAt) });
 }
 
 export { api };

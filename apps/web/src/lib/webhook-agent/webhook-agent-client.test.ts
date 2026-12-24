@@ -8,7 +8,26 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   },
 }));
 
+import { CONTROL_PLANE_UPSTREAM_BUDGET_MS } from '@/lib/bounded-service-fetch';
 import type * as WebhookAgentClient from './webhook-agent-client';
+
+const realSetTimeout = globalThis.setTimeout;
+const realClearTimeout = globalThis.clearTimeout;
+
+/** Fails fast when a timer-driven expectation never settles instead of hanging the runner. */
+async function withRealTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = realSetTimeout(() => reject(new Error(message)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) realClearTimeout(timer);
+  }
+}
 
 type Client = typeof WebhookAgentClient;
 let buildInboundUrl!: Client['buildInboundUrl'];
@@ -401,6 +420,53 @@ describe('webhook trigger execution user batching', () => {
 
     expect(result).toEqual(new Map([['trigger-1', null]]));
     errorSpy.mockRestore();
+  });
+
+  it('stops after a transport failure instead of retrying every remaining chunk', async () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const fetchSpy = jest.spyOn(global, 'fetch').mockRejectedValue(new Error('fetch failed'));
+    const triggerIds = Array.from({ length: 150 }, (_, index) => `trigger-${index}`);
+
+    const result = await getWorkerTriggerExecutionUsers('org-1', triggerIds);
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(result.size).toBe(150);
+    expect([...result.values()].every(value => value === null)).toBe(true);
+    errorSpy.mockRestore();
+  });
+
+  it('bounds every chunk with one shared upstream deadline', async () => {
+    jest.useFakeTimers();
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    let signalFetchStarted!: () => void;
+    const fetchStarted = new Promise<void>(resolve => {
+      signalFetchStarted = resolve;
+    });
+    const fetchSpy = jest.spyOn(global, 'fetch').mockImplementation(() => {
+      signalFetchStarted();
+      return new Promise<Response>(() => {});
+    });
+    const triggerIds = Array.from({ length: 150 }, (_, index) => `trigger-${index}`);
+
+    try {
+      const pending = getWorkerTriggerExecutionUsers('org-1', triggerIds);
+      await withRealTimeout(fetchStarted, 1_000, 'expected the first batch request to start');
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
+
+      const result = await withRealTimeout(
+        pending,
+        1_000,
+        'expected the shared upstream deadline to settle every chunk'
+      );
+
+      expect(result.size).toBe(150);
+      expect([...result.values()].every(value => value === null)).toBe(true);
+    } finally {
+      jest.clearAllTimers();
+      jest.useRealTimers();
+      errorSpy.mockRestore();
+    }
   });
 });
 

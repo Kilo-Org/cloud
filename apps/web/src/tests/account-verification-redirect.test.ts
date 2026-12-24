@@ -11,7 +11,9 @@
  */
 
 import React from 'react';
-import type { User } from '@kilocode/db/schema';
+import { eq } from 'drizzle-orm';
+import { device_auth_requests, type User } from '@kilocode/db/schema';
+import { db } from '@kilocode/web-shared/lib/drizzle';
 import { completeAccountVerification } from '@/lib/account-verification';
 
 // Make React available globally for JSX in the server component
@@ -310,6 +312,28 @@ describe('account-verification redirect logic', () => {
   //      from has_validation_stytch=null to non-null.
   // ---------------------------------------------------------------
   describe('openclaw-security-advisor signupSource attribution', () => {
+    const issuedCode = eq(device_auth_requests.user_code, 'ABCD-1234');
+    beforeEach(async () => {
+      await db.delete(device_auth_requests).where(issuedCode);
+      await db.insert(device_auth_requests).values({
+        user_code: 'ABCD-1234',
+        status: 'pending',
+        expires_at: new Date(Date.now() + 600_000).toISOString(),
+      });
+    });
+    afterEach(async () => {
+      await db.delete(device_auth_requests).where(issuedCode);
+    });
+
+    it('does NOT attribute a well-formed code that was never issued', async () => {
+      const user = makeUser({ has_validation_stytch: null });
+      mockGetStytchStatus.mockResolvedValue({ status: true, isFirstValidation: true });
+
+      await runCompleteVerification(user, '/openclaw-advisor?code=WXYZ-9876');
+
+      expect(mockHandleSignupPromotion).toHaveBeenCalledWith(user, true, null);
+    });
+
     it('attributes a new user with callbackPath=/openclaw-advisor', async () => {
       const user = makeUser({ has_validation_stytch: null });
       mockGetStytchStatus.mockResolvedValue({ status: true, isFirstValidation: true });

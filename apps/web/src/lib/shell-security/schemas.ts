@@ -22,11 +22,11 @@ export const FindingSeverity = z.enum(['critical', 'warn', 'info']);
 export type FindingSeverity = z.infer<typeof FindingSeverity>;
 
 export const AuditFinding = z.object({
-  checkId: z.string(),
+  checkId: z.string().max(256),
   severity: FindingSeverity,
-  title: z.string(),
-  detail: z.string(),
-  remediation: z.string().nullable().optional(),
+  title: z.string().max(2_000),
+  detail: z.string().max(50_000),
+  remediation: z.string().max(50_000).nullable().optional(),
 });
 export type AuditFinding = z.infer<typeof AuditFinding>;
 
@@ -70,13 +70,17 @@ export const ShellSecurityRequestSchema = z
         warn: z.number(),
         info: z.number(),
       }),
-      findings: z.array(AuditFinding),
-      deep: z.record(z.string(), z.unknown()).optional(),
-      secretDiagnostics: z.array(z.unknown()).optional(),
+      findings: z.array(AuditFinding).max(2_000),
+      deep: z
+        .record(z.string().max(256), z.unknown())
+        .refine(deep => Object.keys(deep).length <= 500, 'Too many entries')
+        .optional(),
+      secretDiagnostics: z.array(z.unknown()).max(2_000).optional(),
     }),
 
     publicIp: z
       .string()
+      .max(45)
       .regex(/^(?:\d{1,3}\.){3}\d{1,3}$|^[0-9a-fA-F:]+$/, 'Must be a valid IPv4 or IPv6 address')
       .optional(),
   })

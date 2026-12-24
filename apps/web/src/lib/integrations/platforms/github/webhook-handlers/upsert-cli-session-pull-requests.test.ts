@@ -39,6 +39,7 @@ function makePayload(overrides: {
   title?: string;
   cloneUrl?: string;
   createdAt?: string;
+  updatedAt?: string;
   htmlUrl?: string;
   /** Base repository full name. */
   repo?: string;
@@ -66,6 +67,7 @@ function makePayload(overrides: {
       draft: overrides.draft,
       html_url: overrides.prUrl ?? `https://github.com/${repo}/pull/${overrides.prNumber}`,
       created_at: overrides.createdAt,
+      updated_at: overrides.updatedAt,
       user: { id: 1, login: 'octocat', avatar_url: 'https://example.com/a.png', type: 'User' },
       head: {
         sha: overrides.headSha,
@@ -1026,6 +1028,37 @@ describe('upsertCliSessionPullRequestsFromWebhook', () => {
     expect(rows[0].pr_state).toBe('open');
     expect(rows[0].pr_head_sha).toBe('sha-203-reopen');
   });
+
+  it.each([
+    { stored: 'merged', merged: true, ageMs: 0, expected: 'merged' },
+    { stored: 'closed', merged: false, ageMs: 10 * 60_000, expected: 'closed' },
+    { stored: 'closed', merged: false, ageMs: 2_000, expected: 'open' },
+  ])(
+    'a reopened event from $ageMs ms ago leaves a $stored pull request $expected',
+    async testCase => {
+      const prNumber = 2_300 + testCase.ageMs / 1_000 + (testCase.merged ? 1 : 0);
+      const branch = `feature/stale-reopen-${prNumber}`;
+      await seedSession({ branch, owner: testOwner, prNumber });
+      const shared = { prNumber, headRef: branch, headSha: `sha-${prNumber}` };
+      await upsertCliSessionPullRequestsFromWebhook(
+        makePayload({ ...shared, action: 'closed', state: 'closed', merged: testCase.merged }),
+        testOwner
+      );
+
+      await upsertCliSessionPullRequestsFromWebhook(
+        makePayload({
+          ...shared,
+          action: 'reopened',
+          state: 'open',
+          updatedAt: new Date(Date.now() - testCase.ageMs).toISOString(),
+        }),
+        testOwner
+      );
+
+      const [row] = await readUserRow({ userId: testUserId, prNumber });
+      expect(row.pr_state).toBe(testCase.expected);
+    }
+  );
 
   it('heals pr_state from closed -> open on synchronize when the reopened webhook was missed', async () => {
     const branch = 'feature/missed-reopen-then-sync';

@@ -13,6 +13,7 @@ import { eq } from 'drizzle-orm';
 import {
   handleGitHubReviewCommentReply,
   REVIEW_MEMORY_FEEDBACK_EXCERPT_MAX_LENGTH,
+  REVIEW_MEMORY_LOOKUP_LIMIT,
   type FetchParentReviewComment,
   type FetchRepositoryPermission,
 } from './github-feedback';
@@ -284,67 +285,89 @@ describe('GitHub review memory feedback', () => {
     await expect(db.select().from(code_review_feedback_events)).resolves.toHaveLength(0);
   });
 
-  it('caches repository permission checks for 30 minutes by normalized repository user key', async () => {
+  it('refuses a reply as soon as the collaborator loses write access', async () => {
     const user = await insertTestUser();
     const owner = { type: 'user' as const, id: user.id };
     await setReviewMemoryEnabled({ owner, platform: 'github', enabled: true, createdBy: user.id });
-    const integration = buildIntegration(user.id, { githubAppType: 'lite' });
-    const permissionRequests: Array<Parameters<FetchRepositoryPermission>[0]> = [];
-    const fetchRepositoryPermission = permissionFetcher('write', permissionRequests);
-    const nowSpy = jest.spyOn(Date, 'now');
-    const baseMs = new Date('2026-06-01T00:00:00.000Z').getTime();
-    nowSpy.mockReturnValue(baseMs);
+    const reply = (parentCommentId: number, permission: 'write' | 'none') =>
+      handleGitHubReviewCommentReply({
+        payload: buildPayload({
+          parentCommentId,
+          body: 'Reply',
+          commentUserLogin: 'removed-collaborator',
+          repoFullName: 'acme/revocation',
+        }),
+        integration: buildIntegration(user.id),
+        deliveryId: `delivery-revoked-${parentCommentId}`,
+        fetchParentComment: parentFetcher({ userLogin: 'kilo-code[bot]' }),
+        fetchRepositoryPermission: permissionFetcher(permission),
+      });
 
-    await handleGitHubReviewCommentReply({
-      payload: buildPayload({
-        parentCommentId: 501,
-        body: 'First cached reply',
-        commentUserLogin: 'CacheUser',
-        repoFullName: 'CacheOwner/CacheRepo',
-      }),
-      integration,
-      deliveryId: 'delivery-cache-1',
-      fetchParentComment: parentFetcher({ userLogin: 'kilo-code[bot]' }),
-      fetchRepositoryPermission,
+    await expect(reply(501, 'write')).resolves.toMatchObject({ recorded: true });
+    await expect(reply(502, 'none')).resolves.toEqual({
+      recorded: false,
+      reason: 'insufficient-repository-permission',
     });
-    await handleGitHubReviewCommentReply({
-      payload: buildPayload({
-        parentCommentId: 502,
-        body: 'Second cached reply',
-        commentUserLogin: 'cacheuser',
-        repoFullName: 'cacheowner/cacherepo',
-      }),
-      integration,
-      deliveryId: 'delivery-cache-2',
-      fetchParentComment: parentFetcher({ userLogin: 'kilo-code[bot]' }),
-      fetchRepositoryPermission,
-    });
+  });
 
-    expect(permissionRequests).toEqual([
-      {
-        installationId: '123',
-        appType: 'lite',
-        owner: 'CacheOwner',
-        repo: 'CacheRepo',
-        username: 'CacheUser',
-      },
-    ]);
+  it.each(['read' as const, null])(
+    'makes no GitHub request for a repeated reply after a %s permission result',
+    async permission => {
+      const user = await insertTestUser();
+      const owner = { type: 'user' as const, id: user.id };
+      await setReviewMemoryEnabled({
+        owner,
+        platform: 'github',
+        enabled: true,
+        createdBy: user.id,
+      });
+      const permissionRequests: Array<Parameters<FetchRepositoryPermission>[0]> = [];
+      const fetchParentComment = jest.fn(parentFetcher({ userLogin: 'kilo-code[bot]' }));
+      const reply = (commentUserLogin: string) =>
+        handleGitHubReviewCommentReply({
+          payload: buildPayload({
+            parentCommentId: 601,
+            body: 'Reply',
+            commentUserLogin,
+            repoFullName: `acme/negative-${permission}`,
+          }),
+          integration: buildIntegration(user.id),
+          deliveryId: 'delivery-negative',
+          fetchParentComment,
+          fetchRepositoryPermission: permissionFetcher(permission, permissionRequests),
+        });
 
-    nowSpy.mockReturnValue(baseMs + 30 * 60_000 + 1);
-    await handleGitHubReviewCommentReply({
-      payload: buildPayload({
-        parentCommentId: 503,
-        body: 'Third uncached reply',
-        commentUserLogin: 'CACHEUSER',
-        repoFullName: 'CACHEOWNER/CACHEREPO',
-      }),
-      integration,
-      deliveryId: 'delivery-cache-3',
-      fetchParentComment: parentFetcher({ userLogin: 'kilo-code[bot]' }),
-      fetchRepositoryPermission,
-    });
+      const first = await reply('Outsider');
+      await expect(reply('outsider')).resolves.toEqual(first);
+      expect(permissionRequests).toHaveLength(1);
+      expect(fetchParentComment).toHaveBeenCalledTimes(1);
+    }
+  );
 
-    expect(permissionRequests).toHaveLength(2);
+  it('limits the GitHub lookups one author can cause in a repository', async () => {
+    const user = await insertTestUser();
+    const owner = { type: 'user' as const, id: user.id };
+    await setReviewMemoryEnabled({ owner, platform: 'github', enabled: true, createdBy: user.id });
+    const fetchParentComment = jest.fn(
+      parentFetcher({ userLogin: 'someone', userType: 'User', userId: 7 })
+    );
+    const reply = () =>
+      handleGitHubReviewCommentReply({
+        payload: buildPayload({
+          parentCommentId: 701,
+          body: 'Reply',
+          commentUserLogin: 'flooder',
+          repoFullName: 'acme/flooded',
+        }),
+        integration: buildIntegration(user.id),
+        deliveryId: 'delivery-flood',
+        fetchParentComment,
+        fetchRepositoryPermission: permissionFetcher('none'),
+      });
+
+    for (let index = 0; index < REVIEW_MEMORY_LOOKUP_LIMIT; index += 1) await reply();
+    await expect(reply()).resolves.toEqual({ recorded: false, reason: 'lookup-rate-limited' });
+    expect(fetchParentComment).toHaveBeenCalledTimes(REVIEW_MEMORY_LOOKUP_LIMIT);
   });
 
   it('skips replies while review memory is disabled', async () => {
@@ -443,6 +466,6 @@ function parentFetcher(input: {
     body: input.body ?? 'Kilo review comment',
     userLogin: input.userLogin,
     userType: input.userType ?? 'Bot',
-    userId: input.userId ?? null,
+    userId: input.userId ?? (input.userLogin === 'kilo-code[bot]' ? 240665456 : null),
   });
 }

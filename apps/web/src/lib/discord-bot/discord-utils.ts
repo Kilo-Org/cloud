@@ -85,6 +85,21 @@ export function stripDiscordBotMention(text: string, botUserId: string | null): 
   return text.replace(new RegExp(`<@!?${botUserId}>`, 'g'), '').trim();
 }
 
+const MAX_MENTION_HANDLE_LENGTH = 32;
+
+/**
+ * Reduces a display name to one handle-shaped word. The person mentioned chooses
+ * the name and it lands inside the requester's trusted message, so it must not
+ * read as a sentence, a new line, or a prompt delimiter.
+ */
+function mentionHandle(displayName: string): string {
+  return displayName
+    .normalize('NFKC')
+    .replace(/[^\p{L}\p{M}\p{N}._-]+/gu, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, MAX_MENTION_HANDLE_LENGTH);
+}
+
 /**
  * Replace Discord user mentions (<@USER_ID>) with display names.
  * Uses display names supplied by the gateway payload when available and falls
@@ -164,8 +179,8 @@ export async function replaceDiscordUserMentionsWithNames(
 
   // Replace all mentions with resolved names
   return text.replace(mentionRegex, (match, userId: string) => {
-    const name = nameMap.get(userId);
-    return name ? `@${name}` : match;
+    const handle = mentionHandle(nameMap.get(userId) ?? '');
+    return handle ? `@${handle}` : match;
   });
 }
 

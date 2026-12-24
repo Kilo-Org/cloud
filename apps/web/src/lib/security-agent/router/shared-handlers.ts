@@ -1769,8 +1769,9 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
 
         if (!deps.verifyFindingOwnership(finding, ctx, input)) {
           throw new TRPCError({
-            code: 'FORBIDDEN',
-            message: 'You do not have access to this finding',
+            // The same answer as for an absent finding, so an id cannot be probed.
+            code: 'NOT_FOUND',
+            message: 'Security finding not found',
           });
         }
 
@@ -1986,8 +1987,9 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
 
         if (!deps.verifyFindingOwnership(finding, ctx, input)) {
           throw new TRPCError({
-            code: 'FORBIDDEN',
-            message: 'You do not have access to this finding',
+            // The same answer as for an absent finding, so an id cannot be probed.
+            code: 'NOT_FOUND',
+            message: 'Security finding not found',
           });
         }
 
@@ -2084,8 +2086,9 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
 
         if (!deps.verifyFindingOwnership(finding, ctx, input)) {
           throw new TRPCError({
-            code: 'FORBIDDEN',
-            message: 'You do not have access to this finding',
+            // The same answer as for an absent finding, so an id cannot be probed.
+            code: 'NOT_FOUND',
+            message: 'Security finding not found',
           });
         }
 
@@ -2190,8 +2193,9 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
 
         if (!deps.verifyFindingOwnership(finding, ctx, input)) {
           throw new TRPCError({
-            code: 'FORBIDDEN',
-            message: 'You do not have access to this finding',
+            // The same answer as for an absent finding, so an id cannot be probed.
+            code: 'NOT_FOUND',
+            message: 'Security finding not found',
           });
         }
 
@@ -2238,8 +2242,9 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
 
         if (!deps.verifyFindingOwnership(finding, ctx, input)) {
           throw new TRPCError({
-            code: 'FORBIDDEN',
-            message: 'You do not have access to this finding',
+            // The same answer as for an absent finding, so an id cannot be probed.
+            code: 'NOT_FOUND',
+            message: 'Security finding not found',
           });
         }
 
@@ -2314,8 +2319,9 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
 
         if (!deps.verifyFindingOwnership(finding, ctx, input)) {
           throw new TRPCError({
-            code: 'FORBIDDEN',
-            message: 'You do not have access to this finding',
+            // The same answer as for an absent finding, so an id cannot be probed.
+            code: 'NOT_FOUND',
+            message: 'Security finding not found',
           });
         }
 

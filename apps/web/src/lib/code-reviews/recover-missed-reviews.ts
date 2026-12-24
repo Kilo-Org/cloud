@@ -954,6 +954,55 @@ function recordReviewTargetSkip(
 }
 
 /**
+ * Failure causes that end an attempt before its agent sends a model request, so
+ * a session without billing rows spent nothing.
+ */
+const NO_AGENT_RUN_TERMINAL_REASONS: ReadonlySet<string> = new Set([
+  'workspace_capacity',
+  'workspace_setup_failed',
+  'runtime_startup_failed',
+  'repository_clone_failed',
+  'organization_unavailable',
+]);
+
+/**
+ * Whether the failed session's measured spend admits one unattended restart.
+ * Counts and logs a refusal.
+ */
+async function isRetrySpendWithinBound(params: {
+  reviewId: string;
+  reviewCreatedAt: string;
+  failedCliSessionId: string | null;
+  /** The failure proves the agent never ran, so a missing measurement is no spend. */
+  neverRan: boolean;
+  summary: RecoverMissedReviewsSummary;
+}): Promise<boolean> {
+  const { reviewId, reviewCreatedAt, failedCliSessionId, neverRan, summary } = params;
+  const usage = failedCliSessionId
+    ? await getSessionUsageFromBilling(failedCliSessionId, reviewCreatedAt)
+    : null;
+  if (usage === null) {
+    if (neverRan) return true;
+    summary.skippedRetrySpend += 1;
+    logExceptInTest('[recoverMissedReviews] Failed review has no measurable retry spend', {
+      reviewId,
+      reason: 'usage_unavailable',
+    });
+    return false;
+  }
+  if (canRetryFailedSessionUsage(usage)) return true;
+  summary.skippedRetrySpend += 1;
+  logExceptInTest('[recoverMissedReviews] Failed review retry spend exceeds the bound', {
+    reviewId,
+    reason: 'expensive_session',
+    totalTokensIn: usage.totalTokensIn,
+    totalTokensOut: usage.totalTokensOut,
+    totalCostMusd: usage.totalCostMusd,
+  });
+  return false;
+}
+
+/**
  * Restarts one failed review at the pull request head, under the shared
  * per-run start budget and the automatic attempt cap. Both the repository
  * slice and the targeted failed-review pass reach the restart sequence through
@@ -965,8 +1014,10 @@ async function restartFailedReview(params: {
   owner: Owner;
   scope: ReviewScope;
   run: RecoveryRun;
+  /** The caller already admitted this failed session's spend. */
+  spendAdmitted: boolean;
 }): Promise<void> {
-  const { review, pull, owner, scope, run } = params;
+  const { review, pull, owner, scope, run, spendAdmitted } = params;
   const { summary } = run;
 
   // A review row at this head used to end the sweep's interest in it. A row
@@ -991,6 +1042,20 @@ async function restartFailedReview(params: {
       attempts: attempts.length,
     });
     return;
+  }
+  const latestAttempt = attempts[attempts.length - 1];
+  if (!spendAdmitted) {
+    const failedCliSessionId = latestAttempt?.cli_session_id || review.cli_session_id || null;
+    const admitted = await isRetrySpendWithinBound({
+      reviewId: review.id,
+      reviewCreatedAt: review.created_at,
+      failedCliSessionId,
+      neverRan:
+        failedCliSessionId === null ||
+        NO_AGENT_RUN_TERMINAL_REASONS.has(review.terminal_reason ?? ''),
+      summary,
+    });
+    if (!admitted) return;
   }
   // A new review and a restart each cost one agent run, so both draw on the
   // same per-run start budget.
@@ -1023,7 +1088,6 @@ async function restartFailedReview(params: {
       }
       return;
     }
-    const latestAttempt = attempts[attempts.length - 1];
     const retry = await retryFailedCodeReview({
       review,
       owner,
@@ -1089,37 +1153,14 @@ async function recoverFailedReviewCandidate(params: {
   const entry = failedReviewRepository(candidate, workflowIntegration);
   if (entry === null) return;
 
-  if (candidate.failedCliSessionId === null || candidate.failedCliSessionId === '') {
-    summary.skippedRetrySpend += 1;
-    logExceptInTest('[recoverMissedReviews] Failed review has no measurable retry spend', {
-      reviewId: candidate.reviewId,
-      reason: 'usage_unavailable',
-    });
-    return;
-  }
-  const usage = await getSessionUsageFromBilling(
-    candidate.failedCliSessionId,
-    candidate.reviewCreatedAt
-  );
-  if (usage === null) {
-    summary.skippedRetrySpend += 1;
-    logExceptInTest('[recoverMissedReviews] Failed review has no measurable retry spend', {
-      reviewId: candidate.reviewId,
-      reason: 'usage_unavailable',
-    });
-    return;
-  }
-  if (!canRetryFailedSessionUsage(usage)) {
-    summary.skippedRetrySpend += 1;
-    logExceptInTest('[recoverMissedReviews] Failed review retry spend exceeds the bound', {
-      reviewId: candidate.reviewId,
-      reason: 'expensive_session',
-      totalTokensIn: usage.totalTokensIn,
-      totalTokensOut: usage.totalTokensOut,
-      totalCostMusd: usage.totalCostMusd,
-    });
-    return;
-  }
+  const spendAdmitted = await isRetrySpendWithinBound({
+    reviewId: candidate.reviewId,
+    reviewCreatedAt: candidate.reviewCreatedAt,
+    failedCliSessionId: candidate.failedCliSessionId,
+    neverRan: false,
+    summary,
+  });
+  if (!spendAdmitted) return;
 
   const readiness = await readIntegrationReadiness(workflowIntegration);
   if (readiness.status === 'without_owner') {
@@ -1221,6 +1262,7 @@ async function recoverFailedReviewCandidate(params: {
     owner: target.reviewOwner,
     scope: target.scope,
     run,
+    spendAdmitted: true,
   });
 }
 
@@ -1264,6 +1306,7 @@ async function recoverPullRequest(params: {
       owner: reviewOwner,
       scope,
       run,
+      spendAdmitted: false,
     });
     return;
   }

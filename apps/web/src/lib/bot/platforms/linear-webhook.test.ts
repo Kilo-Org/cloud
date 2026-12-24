@@ -303,14 +303,15 @@ describe('createLinearWebhookHandler OAuthApp revoked handling', () => {
     expect(chat.initialize).not.toHaveBeenCalled();
   });
 
-  test('preserves local installation row when upstream delete fails', async () => {
+  test('asks for redelivery and preserves the local row when upstream delete fails', async () => {
     (linearAdapter.deleteInstallation as jest.Mock).mockRejectedValueOnce(
       new Error('upstream boom')
     );
 
     const response = await handler(makeRevokedRequest('org-456'));
 
-    expect(response.status).toBe(200);
+    expect(response.status).toBe(503);
+    expect(captureException).toHaveBeenCalledTimes(1);
     expect(linearAdapter.deleteInstallation).toHaveBeenCalledWith('org-456');
     expect(deleteInstallationByOrganizationId).not.toHaveBeenCalled();
     expect(unlinkTeamKiloUsers).not.toHaveBeenCalled();

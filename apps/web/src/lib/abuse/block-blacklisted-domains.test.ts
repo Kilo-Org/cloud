@@ -7,7 +7,8 @@ import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   backfillBlockBlacklistedDomainsBatch,
-  findBlacklistedEmailDomains,
+  blacklistedHostCondition,
+  findBlacklistedEmailHosts,
 } from './block-blacklisted-domains';
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => {
@@ -30,8 +31,8 @@ beforeEach(async () => {
 });
 
 async function unblockedMatches(domains: string[]): Promise<string[]> {
-  const matchedDomains = (await findBlacklistedEmailDomains(domains)).map(row => row.email_domain);
-  if (matchedDomains.length === 0) return [];
+  const matchedHosts = await findBlacklistedEmailHosts(domains);
+  if (matchedHosts.length === 0) return [];
   const rows = await db
     .select({ id: kilocode_users.id })
     .from(kilocode_users)
@@ -39,13 +40,13 @@ async function unblockedMatches(domains: string[]): Promise<string[]> {
       and(
         isNull(kilocode_users.blocked_reason),
         isNull(kilocode_users.blocked_at),
-        inArray(kilocode_users.email_domain, matchedDomains)
+        blacklistedHostCondition(matchedHosts)
       )
     );
   return rows.map(r => r.id);
 }
 
-describe('findBlacklistedEmailDomains', () => {
+describe('findBlacklistedEmailHosts', () => {
   afterEach(() => {
     jest.restoreAllMocks();
   });
@@ -56,9 +57,11 @@ describe('findBlacklistedEmailDomains', () => {
     const replicaSelect = jest.spyOn(readDb, 'select').mockImplementation(originalSelect);
     const primarySelect = jest.spyOn(db, 'select');
 
-    const rows = await findBlacklistedEmailDomains(['mailinator.com'], readDb);
+    const rows = await findBlacklistedEmailHosts(['mailinator.com'], readDb);
 
-    expect(rows).toEqual([{ email_domain: 'mailinator.com', count: 1 }]);
+    expect(rows).toEqual([
+      { email_host: 'mailinator.com', email_domain: 'mailinator.com', count: 1 },
+    ]);
     expect(primarySelect).not.toHaveBeenCalled();
     expect(replicaSelect).toHaveBeenCalledTimes(1);
   });
@@ -69,21 +72,25 @@ describe('findBlacklistedEmailDomains', () => {
     const replicaSelect = jest.spyOn(readDb, 'select').mockImplementation(originalSelect);
     const primarySelect = jest.spyOn(db, 'select');
 
-    const rows = await findBlacklistedEmailDomains(['mailinator.com']);
+    const rows = await findBlacklistedEmailHosts(['mailinator.com']);
 
-    expect(rows).toEqual([{ email_domain: 'mailinator.com', count: 1 }]);
+    expect(rows).toEqual([
+      { email_host: 'mailinator.com', email_domain: 'mailinator.com', count: 1 },
+    ]);
     expect(primarySelect).toHaveBeenCalledTimes(1);
     expect(replicaSelect).not.toHaveBeenCalled();
   });
 
-  it('returns each matching domain once with its unblocked user count', async () => {
+  it('returns each matching host once with its unblocked user count', async () => {
     await insertTestUser({ google_user_email: 'a@mailinator.com', email_domain: 'mailinator.com' });
     await insertTestUser({ google_user_email: 'b@mailinator.com', email_domain: 'mailinator.com' });
     await insertTestUser({ google_user_email: 'c@legit.com', email_domain: 'legit.com' });
 
-    const rows = await findBlacklistedEmailDomains(['mailinator.com']);
+    const rows = await findBlacklistedEmailHosts(['mailinator.com']);
 
-    expect(rows).toEqual([{ email_domain: 'mailinator.com', count: 2 }]);
+    expect(rows).toEqual([
+      { email_host: 'mailinator.com', email_domain: 'mailinator.com', count: 2 },
+    ]);
   });
 
   it('matches users whose email_domain equals a blacklist entry', async () => {
@@ -155,15 +162,36 @@ describe('findBlacklistedEmailDomains', () => {
     expect(matches).toContain(unblocked.id);
   });
 
-  it('excludes users with a null email_domain', async () => {
-    const user = await insertTestUser({
+  it('matches users with a null email_domain by their email host', async () => {
+    const legacy = await insertTestUser({
       google_user_email: 'a@mailinator.com',
+      email_domain: null,
+    });
+    const other = await insertTestUser({
+      google_user_email: 'a@legit.com',
       email_domain: null,
     });
 
     const matches = await unblockedMatches(['mailinator.com']);
 
-    expect(matches).not.toContain(user.id);
+    expect(matches).toContain(legacy.id);
+    expect(matches).not.toContain(other.id);
+  });
+
+  it('matches a blacklist entry below the registrable domain without its siblings', async () => {
+    const onSubdomain = await insertTestUser({
+      google_user_email: 'a@Mail.example.com',
+      email_domain: 'example.com',
+    });
+    const onSibling = await insertTestUser({
+      google_user_email: 'a@example.com',
+      email_domain: 'example.com',
+    });
+
+    const matches = await unblockedMatches(['mail.example.com']);
+
+    expect(matches).toContain(onSubdomain.id);
+    expect(matches).not.toContain(onSibling.id);
   });
 
   it('matches against multiple blacklist entries', async () => {
@@ -345,7 +373,7 @@ describe('backfillBlockBlacklistedDomainsBatch', () => {
       api_token_pepper: 'prior-pepper',
     });
 
-    expect(await findBlacklistedEmailDomains(['mailinator.com'])).toEqual([]);
+    expect(await findBlacklistedEmailHosts(['mailinator.com'])).toEqual([]);
     expect(
       await backfillBlockBlacklistedDomainsBatch({ actorId: null, domains: ['mailinator.com'] })
     ).toEqual({

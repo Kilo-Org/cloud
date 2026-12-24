@@ -91,13 +91,7 @@ function daysAgo(days: number): string {
 }
 
 function jsonResponse(body: unknown, status = 200): Response {
-  return {
-    ok: status >= 200 && status < 300,
-    status,
-    statusText: status === 200 ? 'OK' : 'ERROR',
-    json: async () => body,
-    text: async () => JSON.stringify(body),
-  } as Response;
+  return Response.json(body, { status, statusText: status === 200 ? 'OK' : 'ERROR' });
 }
 
 function rejectingBodyResponse(status: number): Response {

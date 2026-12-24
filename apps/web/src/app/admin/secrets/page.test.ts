@@ -2174,6 +2174,27 @@ describe('AdminSecretsPage production creation guidance', () => {
     expect(mockRefetch).toHaveBeenCalled();
   });
 
+  it('clears the prod blind-write draft and the dev reveal when permission is lost', () => {
+    mockPermissions.isSuperadmin = true;
+    mockRequests = [approvedRequest('33333333-3333-4333-8333-333333333333', 'FIRST_KEY')];
+    mockDevSecrets = [{ folder: '/workloads/web', key: 'REVEAL_KEY', version: 1, updatedAt: null }];
+    mockDevReadResult = 'revealed-value';
+    renderPage();
+    act(() => buttonByText('Reveal').click());
+    expect(container.textContent).toContain('revealed-value');
+
+    mockPermissions.isSuperadmin = false;
+    renderPage();
+    expect(container.textContent).not.toContain('revealed-value');
+
+    goProduction();
+    enterSecretValueForKey('FIRST_KEY');
+    typeIntoTextarea(textareaByLabel('Secret value'), 'typed-prod-secret');
+    mockPermissions.resolved = false;
+    renderPage();
+    expect(() => textareaByLabel('Secret value')).toThrow();
+  });
+
   it('labels a revealed dev secret and clears it after a matching write', () => {
     mockDevSecrets = [{ folder: '/workloads/web', key: 'REVEAL_KEY', version: 1, updatedAt: null }];
     mockDevReadResult = 'revealed-value';

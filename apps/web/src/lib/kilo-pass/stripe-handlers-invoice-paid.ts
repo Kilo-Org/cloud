@@ -30,6 +30,7 @@ import {
   issueBaseCreditsForIssuance,
 } from '@kilocode/web-shared/lib/kilo-pass/issuance';
 import { computeIssueMonth } from '@kilocode/web-shared/lib/kilo-pass/issue-month';
+import { hasStripeAdversePaymentEventForInvoice } from '@kilocode/web-shared/lib/kilo-pass/adverse-payment';
 import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import { computeMonthlyKiloPassBonusDecision } from '@kilocode/web-shared/lib/kilo-pass/bonus-decision';
 import { getMonthlyWelcomePromoAccountContext } from '@kilocode/web-shared/lib/kilo-pass/welcome-promo-context';
@@ -448,7 +449,12 @@ async function maybeIssueYearlyRemainingCredits(params: {
   const cycleStartUtc = dayjs.unix(yearlyBillingCycleStartSeconds).utc();
   const cycleStartIso = cycleStartUtc.toISOString();
   const cycleEndMs = cycleStartUtc.add(12, 'month').valueOf();
-  const monthsElapsed = Math.max(0, effectiveAtUtc.diff(cycleStartUtc, 'month'));
+  // `diff` does not count a month whose refill date is clamped to the month end (Jan 31 →
+  // Feb 28), but that month's base credits were issued.
+  const wholeMonths = Math.max(0, effectiveAtUtc.diff(cycleStartUtc, 'month'));
+  const nextRefillAt = cycleStartUtc.add(wholeMonths + 1, 'month');
+  const monthsElapsed =
+    nextRefillAt.valueOf() <= effectiveAtUtc.valueOf() ? wholeMonths + 1 : wholeMonths;
   const remainingMonths = monthsElapsed >= 12 ? 0 : 12 - monthsElapsed;
   const monthlyPriceUsd = KILO_PASS_TIER_CONFIG[effectiveFromTier].monthlyPriceUsd;
   const remainingBaseUsd = remainingMonths * monthlyPriceUsd;
@@ -940,6 +946,23 @@ export async function handleKiloPassInvoicePaid(params: {
             ? 'issue_yearly_remaining_credits'
             : 'invoice_paid',
         });
+      }
+
+      // Stripe can deliver the refund or dispute first. The invoice then grants no
+      // credits, and it counts as neither a purchase, a sale, nor a referral.
+      if (await hasStripeAdversePaymentEventForInvoice(tx, { invoiceId: invoice.id })) {
+        await appendKiloPassAuditLog(tx, {
+          action: KiloPassAuditLogAction.BaseCreditsIssued,
+          result: KiloPassAuditLogResult.SkippedIdempotent,
+          kiloUserId,
+          kiloPassSubscriptionId,
+          stripeEventId: eventId,
+          stripeInvoiceId: invoice.id,
+          stripeSubscriptionId: subscription.id,
+          payload: { outcome: 'adverse_payment_recorded', issueMonth, tier, cadence },
+        });
+        affiliateSaleState.context = null;
+        return null;
       }
 
       referralConversionState.kiloPassSubscriptionId = kiloPassSubscriptionId;

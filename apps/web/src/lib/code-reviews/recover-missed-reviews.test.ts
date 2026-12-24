@@ -725,6 +725,51 @@ describe('recoverMissedReviews', () => {
     expect(mockHandlePullRequestCodeReview).not.toHaveBeenCalled();
   });
 
+  it.each([
+    {
+      label: 'spend above the bound',
+      usage: { totalTokensIn: 5_000_000, totalTokensOut: 100_000, totalCostMusd: 9_000_000 },
+      terminalReason: 'assistant_timeout',
+      retried: 0,
+    },
+    {
+      label: 'an agent run without a measurement',
+      usage: null,
+      terminalReason: 'assistant_timeout',
+      retried: 0,
+    },
+    {
+      label: 'spend inside the bound',
+      usage: { totalTokensIn: 100, totalTokensOut: 10, totalCostMusd: 5 },
+      terminalReason: 'assistant_timeout',
+      retried: 1,
+    },
+    {
+      label: 'a setup failure that never ran the agent',
+      usage: null,
+      terminalReason: 'repository_clone_failed',
+      retried: 1,
+    },
+  ])('applies the retry spend bound to a repository-slice restart: $label', async testCase => {
+    mockFindExistingReview.mockResolvedValue({
+      id: 'review-1',
+      status: 'failed',
+      terminal_reason: testCase.terminalReason,
+      created_at: FROZEN_NOW.toISOString(),
+    });
+    mockListAttempts.mockResolvedValue([{ id: 'attempt-1', cli_session_id: 'ses_failed' }]);
+    mockGetSessionUsageFromBilling.mockResolvedValue(testCase.usage);
+
+    const summary = await recoverMissedReviews({ now: FROZEN_NOW });
+
+    expect(mockGetSessionUsageFromBilling).toHaveBeenCalledWith(
+      'ses_failed',
+      FROZEN_NOW.toISOString()
+    );
+    expect(mockRetryFailedCodeReview).toHaveBeenCalledTimes(testCase.retried);
+    expect(summary.skippedRetrySpend).toBe(1 - testCase.retried);
+  });
+
   it('skips an access-blocked organization before restarting its failed review', async () => {
     mockGetAgentConfig.mockResolvedValue({ config: { model_slug: 'kilo/test' }, is_enabled: true });
     mockFindExistingReview.mockResolvedValue({

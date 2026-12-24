@@ -27,12 +27,13 @@ import {
   kilo_pass_subscriptions,
 } from '@kilocode/db/schema';
 import { KiloPassCadence, KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
+import { getStripePriceIdForKiloPass } from '@kilocode/web-shared/lib/kilo-pass/stripe-price-ids.server';
 import { buildKiloPassCheckoutMetadata } from '@/lib/kilo-pass/checkout-metadata';
 
 jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
   const client = {
     checkout: {
-      sessions: { list: jest.fn(), expire: jest.fn() },
+      sessions: { list: jest.fn(), listLineItems: jest.fn(), expire: jest.fn() },
     },
     subscriptions: { list: jest.fn() },
   };
@@ -67,6 +68,7 @@ type StripeClientMock = {
     checkout: {
       sessions: {
         list: jest.Mock<() => Promise<{ data: Stripe.Checkout.Session[]; has_more: boolean }>>;
+        listLineItems: jest.Mock<() => Promise<{ data: { price: { id: string } }[] }>>;
         expire: jest.Mock<(sessionId: string, options?: unknown) => Promise<unknown>>;
       };
     };
@@ -77,6 +79,7 @@ type StripeClientMock = {
 };
 const stripeClient = jest.requireMock<StripeClientMock>('@kilocode/web-shared/lib/stripe-client');
 const mockListSessions = stripeClient.client.checkout.sessions.list;
+const mockListLineItems = stripeClient.client.checkout.sessions.listLineItems;
 const mockExpireSession = stripeClient.client.checkout.sessions.expire;
 const mockListSubscriptions = stripeClient.client.subscriptions.list;
 
@@ -108,8 +111,8 @@ type OnSessionMock = Parameters<typeof createOrReuseKiloPassCheckoutSession>[0][
 const METADATA = {
   type: 'kilo-pass',
   kiloUserId: 'placeholder',
-  tier: 'tier19',
-  cadence: 'monthly',
+  tier: KiloPassTier.Tier19,
+  cadence: KiloPassCadence.Monthly,
 };
 
 function stripeSession(id: string, overrides: Partial<Stripe.Checkout.Session> = {}) {
@@ -167,6 +170,18 @@ describe('createOrReuseKiloPassCheckoutSession durable reporting', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockListSessions.mockResolvedValue({ data: [], has_more: false });
+    mockListLineItems.mockResolvedValue({
+      data: [
+        {
+          price: {
+            id: getStripePriceIdForKiloPass({
+              tier: KiloPassTier.Tier19,
+              cadence: KiloPassCadence.Monthly,
+            }),
+          },
+        },
+      ],
+    });
     mockListSubscriptions.mockResolvedValue({ data: [], has_more: false });
     mockExpireSession.mockResolvedValue({});
   });
@@ -291,6 +306,29 @@ describe('createOrReuseKiloPassCheckoutSession durable reporting', () => {
     expect(mockExpireSession).toHaveBeenCalledWith('cs_legacy_terms', expect.anything());
     expect(createSession).toHaveBeenCalledTimes(1);
     expect(result.url).toBe('https://checkout.stripe.test/cs_one_year_terms');
+  });
+
+  it('expires an open session that carries a superseded price', async () => {
+    const user = await insertOwner();
+    const metadata = { ...METADATA, kiloUserId: user.id };
+    mockListSessions.mockResolvedValue({
+      data: [stripeSession('cs_old_price', { metadata })],
+      has_more: false,
+    });
+    mockListLineItems.mockResolvedValue({ data: [{ price: { id: 'price_superseded' } }] });
+    const createSession = jest.fn<CreateSessionMock>(async () =>
+      stripeSession('cs_new_price', { metadata })
+    );
+
+    const result = await createOrReuseKiloPassCheckoutSession({
+      userId: user.id,
+      stripeCustomerId: 'cus_test',
+      metadata,
+      createSession,
+    });
+
+    expect(mockExpireSession).toHaveBeenCalledWith('cs_old_price', expect.anything());
+    expect(result.url).toBe('https://checkout.stripe.test/cs_new_price');
   });
 
   it('expires an open session created for a different KiloClaw instance', async () => {

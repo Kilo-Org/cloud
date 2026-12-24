@@ -1155,6 +1155,67 @@ describe('User', () => {
       expect(providerRow?.display_name).toBe('Ada Lovelace');
     });
 
+    it('writes no profile fields when the account is erased during the sign-in', async () => {
+      const existingUser = await insertTestUserAndGoogleAuth({
+        google_user_email: 'sync-erased@example.com',
+        google_user_image_url: 'https://lh3.googleusercontent.com/a/before',
+        hosted_domain: 'before.example.com',
+      });
+      const originalUpdate = db.update.bind(db);
+      const updateSpy = jest.spyOn(db, 'update');
+      updateSpy.mockImplementationOnce(table => {
+        const update = originalUpdate(table);
+        const originalSet = update.set.bind(update);
+        jest.spyOn(update, 'set').mockImplementation(values => {
+          const built = originalSet(values);
+          const originalWhere = built.where.bind(built);
+          jest.spyOn(built, 'where').mockImplementation(condition => {
+            const query = originalWhere(condition);
+            const originalReturning = query.returning.bind(query);
+            // Erase the account after the sign-in read it and before its first write.
+            Object.assign(query, {
+              returning: async (fields: { id: typeof kilocode_users.id }) => {
+                await originalUpdate(kilocode_users)
+                  .set({
+                    blocked_reason: 'soft-deleted at 2026-01-01T00:00:00.000Z',
+                    google_user_name: 'erased',
+                    google_user_image_url: '',
+                    hosted_domain: null,
+                  })
+                  .where(eq(kilocode_users.id, existingUser.id));
+                return originalReturning(fields);
+              },
+            });
+            return query;
+          });
+          return built;
+        });
+        return update;
+      });
+
+      try {
+        await findAndSyncExistingUser({
+          google_user_email: existingUser.google_user_email,
+          google_user_name: 'Ada Lovelace',
+          google_user_image_url: 'https://lh3.googleusercontent.com/a/after',
+          hosted_domain: 'after.example.com',
+          provider: 'google',
+          provider_account_id: `google-${existingUser.id}`,
+        });
+      } finally {
+        updateSpy.mockRestore();
+      }
+
+      const persisted = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, existingUser.id),
+      });
+      expect(persisted).toMatchObject({
+        google_user_name: 'erased',
+        google_user_image_url: '',
+        hosted_domain: null,
+      });
+    });
+
     it('preserves existing google_user_image_url and provider avatar_url when incoming image is empty', async () => {
       const existingUser = await insertTestUserAndGoogleAuth({
         google_user_email: 'sync-photo-preserve@example.com',

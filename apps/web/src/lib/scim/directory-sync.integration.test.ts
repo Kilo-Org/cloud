@@ -3273,6 +3273,42 @@ describe('directory membership', () => {
 });
 
 describe('revokeAllDirectoryMemberships', () => {
+  test('revokes more groups than one chunk holds, and the parent last', async () => {
+    const parentId = await seedOrganization();
+    const userId = await seedUser();
+    await seedSubOrganization();
+    await addDirectoryMembership({ directoryGroupId, externalId });
+    const groups = await db
+      .insert(organizations)
+      .values(
+        Array.from({ length: 70 }, (_, index) => ({
+          name: `bulk ${index} ${suffix}`,
+          parent_organization_id: parentId,
+          directory_id: directoryId,
+          directory_group_id: `bulk_group_${index}_${suffix}`,
+        }))
+      )
+      .returning({ id: organizations.id });
+    for (const { id } of groups) trackOrganization(id);
+    await db.insert(organization_memberships).values(
+      groups.map(({ id }) => ({
+        organization_id: id,
+        kilo_user_id: userId,
+        role: 'member' as const,
+      }))
+    );
+
+    const result = await revokeAllDirectoryMemberships(externalId, { directoryId });
+
+    expect(result.revokedOrganizationIds).toHaveLength(72);
+    expect(result.revokedOrganizationIds.at(-1)).toBe(parentId);
+    await expect(
+      db
+        .select({ id: organization_memberships.organization_id })
+        .from(organization_memberships)
+        .where(eq(organization_memberships.kilo_user_id, userId))
+    ).resolves.toEqual([]);
+  });
   test('a user in two sibling groups loses both and the parent', async () => {
     const parentId = await seedOrganization();
     const childId = await seedSubOrganization();

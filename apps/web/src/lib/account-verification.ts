@@ -1,9 +1,12 @@
-import type { User } from '@kilocode/db/schema';
+import { and, eq, isNull, ne, or } from 'drizzle-orm';
+import { device_auth_requests, type User } from '@kilocode/db/schema';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { normalizeDeviceAuthUserCode } from '@/lib/device-auth/user-code';
 import { getStytchStatus, handleSignupPromotion, type SignupSource } from '@/lib/stytch';
 import { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
 import { browserLandingPath } from '@/lib/app-link-safe-redirect';
 import { maybeInterceptWithSurvey } from '@/lib/survey-redirect';
-import { isOpenclawAdvisorCallback } from '@/lib/signup-source';
+import { openclawAdvisorCallbackCode } from '@/lib/signup-source';
 import { isCreditCampaignCallback, lookupCampaignBySlug } from '@/lib/credit-campaigns';
 
 export type CompleteAccountVerificationOptions = {
@@ -16,6 +19,25 @@ export type CompleteAccountVerificationResult = {
   status: boolean | null;
   redirectUrl: string | null;
 };
+
+/**
+ * Whether the plugin's device-auth flow issued this code and no other account
+ * took it. Anyone can type a well-formed code, so the format proves nothing.
+ */
+async function isDeviceAuthCodeIssuedForUser(code: string, userId: string): Promise<boolean> {
+  const [request] = await db
+    .select({ id: device_auth_requests.id })
+    .from(device_auth_requests)
+    .where(
+      and(
+        eq(device_auth_requests.user_code, normalizeDeviceAuthUserCode(code)),
+        ne(device_auth_requests.status, 'denied'),
+        or(isNull(device_auth_requests.kilo_user_id), eq(device_auth_requests.kilo_user_id, userId))
+      )
+    )
+    .limit(1);
+  return request !== undefined;
+}
 
 /**
  * Resolves the post-verification redirect destination for an already-validated
@@ -68,8 +90,11 @@ export async function completeAccountVerification(
   // phantom `credit-campaign` PostHog tag or triggering a useless grant call.
   let signupSource: SignupSource = null;
   if (isValidCallback && isFirstValidation) {
-    if (isOpenclawAdvisorCallback(callbackPath)) {
-      signupSource = { kind: 'openclaw-security-advisor' };
+    const openclawCode = openclawAdvisorCallbackCode(callbackPath);
+    if (openclawCode !== null) {
+      if (await isDeviceAuthCodeIssuedForUser(openclawCode, user.id)) {
+        signupSource = { kind: 'openclaw-security-advisor' };
+      }
     } else {
       const campaignMatch = isCreditCampaignCallback(callbackPath);
       if (campaignMatch) {

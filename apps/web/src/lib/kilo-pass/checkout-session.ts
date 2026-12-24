@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { checkoutLockPool, db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { getKiloPassStateForUser } from '@kilocode/web-shared/lib/kilo-pass/state';
 import { isStripeSubscriptionEnded } from '@kilocode/web-shared/lib/kilo-pass/stripe-subscription-status';
+import { getKiloPassPriceMetadataForId } from '@kilocode/web-shared/lib/kilo-pass/stripe-price-ids.server';
 import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import type { CheckoutSessionLike } from '@kilocode/web-shared/lib/service-fees/checkout';
 import { checkoutSessionMatchesProductMetadata } from '@/lib/kilo-pass/checkout-metadata';
@@ -291,6 +292,19 @@ async function createOrReuseKiloPassCheckoutSessionLocked(
     session.metadata?.type === 'kilo-pass' && session.metadata.kiloUserId === params.userId;
   const matchesRequestedProduct = (session: Stripe.Checkout.Session) =>
     checkoutSessionMatchesProductMetadata(session.metadata, params.metadata);
+  // Metadata names the product but not its price, so a session opened before a
+  // price change still matches it. The pass is always the first line item.
+  const hasCurrentPrice = async (session: Stripe.Checkout.Session) => {
+    const { data } = await stripe.checkout.sessions.listLineItems(
+      session.id,
+      { limit: 1 },
+      { timeout: STRIPE_CHECKOUT_TIMEOUT_MS }
+    );
+    const [passItem] = data;
+    if (!passItem) return true;
+    const price = getKiloPassPriceMetadataForId(passItem.price?.id);
+    return price?.tier === params.metadata.tier && price?.cadence === params.metadata.cadence;
+  };
   let checkoutCursor: string | undefined;
   let checkoutPageCount = 0;
   let reusableSession: Stripe.Checkout.Session | undefined;
@@ -306,7 +320,12 @@ async function createOrReuseKiloPassCheckoutSessionLocked(
     );
     checkoutPageCount++;
     for (const session of openSessions.data.filter(isUserKiloPassSession)) {
-      if (!reusableSession && matchesRequestedProduct(session) && typeof session.url === 'string') {
+      if (
+        !reusableSession &&
+        matchesRequestedProduct(session) &&
+        typeof session.url === 'string' &&
+        (await hasCurrentPrice(session))
+      ) {
         reusableSession = session;
         continue;
       }

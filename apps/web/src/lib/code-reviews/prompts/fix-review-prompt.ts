@@ -14,12 +14,17 @@ function escapeForDoubleQuotedShell(value: string): string {
  * a body cannot close its own block and continue as instructions.
  */
 function neutralizeReviewCommentMarkers(body: string): string {
-  return body.replace(/=+\s*(?:BEGIN|END)\s+REVIEW COMMENT[^\n]*/gi, '[removed marker-like line]');
+  return body.replace(
+    /=+\s*(?:BEGIN|END)\s+REVIEW COMMENT[^\n\u0085\u2028\u2029]*/gi,
+    '[removed marker-like line]'
+  );
 }
 
 /** Keeps a value on its own line and out of the marker format. */
 function singleLine(value: string): string {
-  return value.replace(/[\r\n\t]+/g, ' ').replace(/=+\s*(?:BEGIN|END)\s+REVIEW COMMENT/gi, '-');
+  return value
+    .replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ')
+    .replace(/=+\s*(?:BEGIN|END)\s+REVIEW COMMENT/gi, '-');
 }
 
 function renderReviewComment(
@@ -56,7 +61,11 @@ export function buildFixReviewPrompt(input: {
   /** Per-session random token embedded in the comment markers. */
   nonce: string;
 }): string {
-  const { prUrl, repositoryFullName, pullNumber, headRef, headSha, comments, nonce } = input;
+  const { pullNumber, headSha, comments, nonce } = input;
+  const prUrl = singleLine(input.prUrl);
+  const repositoryFullName = singleLine(input.repositoryFullName);
+  // The branch name is quoted in backticks below, which a git ref can contain.
+  const headRef = singleLine(input.headRef).replaceAll('`', "'");
   if (!FULL_COMMIT_SHA_PATTERN.test(headSha)) {
     throw new Error('headSha must be a full 40- or 64-character hex commit SHA');
   }

@@ -9,6 +9,7 @@ import { toast } from 'sonner';
 
 import type { RootRouter } from '@/routers/root-router';
 import { useTRPC } from '@/lib/trpc/utils';
+import { useRetireSecretDrafts } from '@/components/auth/useRetireSecretDrafts';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -722,6 +723,7 @@ function SubstackCredentialDialog({
     setMaterial('');
     setTotpSecret('');
   };
+  useRetireSecretDrafts(resetForm);
 
   const onMaterialChange = (value: string) => {
     invalidateTest();

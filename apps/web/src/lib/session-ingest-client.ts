@@ -44,6 +44,7 @@ import {
 } from '@kilocode/sts-contracts';
 import {
   kiloSdkMessageHistorySchema,
+  projectPrivateWorktreePaths,
   sessionDiffReadSchema,
   sessionShareOptionsSchema,
   SessionSnapshotSchema,
@@ -576,23 +577,22 @@ const SessionDiffResponseSchema = z.object({
 
 /**
  * Fetch the stored cumulative diff for a Kilo session the user can read.
- * Returns `null` for sessions the user cannot read.
+ * Returns `null` for sessions the user cannot read. The credential is the same
+ * as for `fetchSessionSnapshot`.
  */
 export async function fetchSessionDiff(
   sessionId: string,
-  userId: string
+  credential: SessionIngestUserCredential
 ): Promise<SessionDiffRead | null> {
   if (!SESSION_INGEST_WORKER_URL) {
     throw new Error('SESSION_INGEST_WORKER_URL is not configured');
   }
 
-  const token = await generateBoundedInternalServiceToken(userId, {
-    audience: SESSION_INGEST_AUDIENCE,
-    expiresIn: 60 * 60,
-  });
+  const { token, ...transport } = await sessionIngestUserBearer(credential);
   const url = `${SESSION_INGEST_WORKER_URL}/api/session/${encodeURIComponent(sessionId)}/diff`;
   const response = await fetchSessionIngest(url, {
     headers: { Authorization: `Bearer ${token}` },
+    ...transport,
   });
 
   if (response.status === 404) {
@@ -875,7 +875,19 @@ export async function fetchSharedSessionSnapshot(
     throw error;
   }
 
-  return parsed.data;
+  return toPublicSharedSnapshot(parsed.data);
+}
+
+/**
+ * A share is public, so the private directory of a Cloud Agent worktree is replaced
+ * with a fixed one everywhere the transcript names it.
+ */
+function toPublicSharedSnapshot(snapshot: SessionSnapshot): SessionSnapshot {
+  return projectPrivateWorktreePaths(
+    snapshot,
+    [snapshot.info, ...snapshot.messages.map(message => message.info)],
+    '/cloud-agent/workspace'
+  );
 }
 
 export type SharedSessionWithMetadata = {
@@ -1002,7 +1014,7 @@ export async function fetchSharedSessionWithMetadata(
     }
     return {
       metadata: toSharedSessionMetadata(parsed.data.metadata),
-      snapshot: parsed.data.snapshot,
+      snapshot: toPublicSharedSnapshot(parsed.data.snapshot),
       transcriptUnavailable: false,
     };
   }
@@ -1020,7 +1032,11 @@ export async function fetchSharedSessionWithMetadata(
   }
   const metadata = await fetchSharedSessionMetadata(shareToken, remainingBudgetMs());
   if (!metadata) return null;
-  return { metadata, snapshot: parsedSnapshot.data, transcriptUnavailable: false };
+  return {
+    metadata,
+    snapshot: toPublicSharedSnapshot(parsedSnapshot.data),
+    transcriptUnavailable: false,
+  };
 }
 
 /** A public share as the read-only viewer needs it: who shared it, and what it says. */

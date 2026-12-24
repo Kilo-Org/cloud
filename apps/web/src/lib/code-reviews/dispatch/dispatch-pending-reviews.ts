@@ -363,6 +363,8 @@ async function getMaxConcurrentReviewsForOwner(
     .select({
       totalMicrodollarsAcquired: kilocode_users.total_microdollars_acquired,
       microdollarsUsed: kilocode_users.microdollars_used,
+      // The stored balance still counts credits whose due expiration is unprocessed.
+      hasCurrentBalance: sql<boolean>`COALESCE(${kilocode_users.next_credit_expiration_at} > now(), true)`,
     })
     .from(kilocode_users)
     .where(eq(kilocode_users.id, owner.id))
@@ -374,7 +376,8 @@ async function getMaxConcurrentReviewsForOwner(
   }
 
   const balanceMicrodollars = user.totalMicrodollarsAcquired - user.microdollarsUsed;
-  return balanceMicrodollars > FUNDED_CODE_REVIEW_BALANCE_THRESHOLD_MICRODOLLARS
+  return user.hasCurrentBalance &&
+    balanceMicrodollars > FUNDED_CODE_REVIEW_BALANCE_THRESHOLD_MICRODOLLARS
     ? MAX_CONCURRENT_CODE_REVIEWS_PER_FUNDED_USER
     : MAX_CONCURRENT_CODE_REVIEWS_PER_DEFAULT_USER;
 }

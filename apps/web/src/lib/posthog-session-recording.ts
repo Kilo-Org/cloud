@@ -19,14 +19,6 @@ function stripTrailingSlash(pathname: string): string {
   return pathname.replace(/\/+$/, '') || '/';
 }
 
-function decodePathname(pathname: string): string {
-  try {
-    return decodeURIComponent(pathname);
-  } catch {
-    return pathname;
-  }
-}
-
 function decodePercentGroup(encoded: string): string {
   try {
     return decodeURIComponent(encoded);
@@ -68,10 +60,11 @@ function matchesCloudAgentPath(pathname: string): boolean {
 }
 
 function isCloudAgentPath(pathname: string): boolean {
-  const raw = stripTrailingSlash(pathname);
-  if (matchesCloudAgentPath(raw)) return true;
-  const decoded = stripTrailingSlash(decodePathname(pathname));
-  return decoded !== raw && matchesCloudAgentPath(decoded);
+  // An organization id can hold an encoded slash, so the raw spelling counts too.
+  return (
+    matchesCloudAgentPath(stripTrailingSlash(pathname)) ||
+    matchesCloudAgentPath(normalizeRestrictedPathname(pathname))
+  );
 }
 
 export function shouldDisablePostHog(pathname: string): boolean {

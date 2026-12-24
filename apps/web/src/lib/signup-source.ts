@@ -43,30 +43,35 @@ const OPENCLAW_ADVISOR_PATH_RE = /^\/openclaw-advisor(?:[/?#]|$)/;
 export const DEVICE_AUTH_CODE_FORMAT = /^[A-Za-z0-9-]{1,16}$/;
 
 /**
- * True when the callback path attributes the signup to the OpenClaw
- * Security Advisor plugin: pathname exact-matches `/openclaw-advisor`
- * AND the path carries a `code` query parameter matching the device-auth
- * code format. The `code` requirement is the real-plugin-flow gate;
- * without it, a manually-constructed callbackPath could award the
- * product-specific signup bonus without the user ever completing a
- * device-auth session.
+ * The device-auth code of an OpenClaw Security Advisor callback path, or
+ * null for any other path: pathname exact-matches `/openclaw-advisor` AND
+ * the path carries a `code` query parameter in the device-auth format.
+ *
+ * Only the format is checked here. A caller that grants something of value
+ * must also confirm that the code was issued.
  *
  * Parses the callback path as if it were relative to an arbitrary
  * origin so query-string extraction uses the standard URL API. Returns
- * false on any parse failure.
+ * null on any parse failure.
  */
-export function isOpenclawAdvisorCallback(callbackPath: string | null | undefined): boolean {
-  if (typeof callbackPath !== 'string' || callbackPath.length === 0) return false;
-  if (!OPENCLAW_ADVISOR_PATH_RE.test(callbackPath)) return false;
+export function openclawAdvisorCallbackCode(
+  callbackPath: string | null | undefined
+): string | null {
+  if (typeof callbackPath !== 'string' || callbackPath.length === 0) return null;
+  if (!OPENCLAW_ADVISOR_PATH_RE.test(callbackPath)) return null;
 
   let url: URL;
   try {
     url = new URL(callbackPath, 'https://placeholder.invalid');
   } catch {
-    return false;
+    return null;
   }
 
   const code = url.searchParams.get('code');
-  if (code === null) return false;
-  return DEVICE_AUTH_CODE_FORMAT.test(code);
+  return code !== null && DEVICE_AUTH_CODE_FORMAT.test(code) ? code : null;
+}
+
+/** Whether the callback path attributes the signup to the OpenClaw Security Advisor plugin. */
+export function isOpenclawAdvisorCallback(callbackPath: string | null | undefined): boolean {
+  return openclawAdvisorCallbackCode(callbackPath) !== null;
 }

@@ -4067,7 +4067,7 @@ describe('handleSuccessfulChargeWithPayment (org/user routing & side-effects)', 
     const paymentIntent = makePaymentIntent({
       id: piId,
       metadata: withTopUpPrincipalMetadata(
-        { organizationId: org.id, kiloUserId: user.id },
+        { type: 'stripe-checkout-topup', organizationId: org.id, kiloUserId: user.id },
         amountInCents
       ),
     });
@@ -4093,6 +4093,29 @@ describe('handleSuccessfulChargeWithPayment (org/user routing & side-effects)', 
     expect(creditTx?.amount_microdollars).toBe(expectedIncrease);
     expect(creditTx?.is_free).toBe(false);
     expect(creditTx?.description).toBe('Organization top-up via stripe');
+  });
+
+  test('does not credit an organization auto top-up charge that invoice.paid credits', async () => {
+    const user = await insertTestUser();
+    const org = await createOrganization('Org Invoice Charge', user.id);
+
+    await handleSuccessfulChargeWithPayment(
+      makeCharge({
+        id: `ch_org_invoice_${Math.random()}`,
+        amount: 2300,
+        customer: user.stripe_customer_id,
+      }),
+      {
+        ...makePaymentIntent({ id: `pi_org_invoice_${Math.random()}`, metadata: {} }),
+        metadata: { type: 'org-auto-topup', organizationId: org.id, kiloUserId: user.id },
+      }
+    );
+
+    const credits = await db
+      .select({ id: credit_transactions.id })
+      .from(credit_transactions)
+      .where(eq(credit_transactions.organization_id, org.id));
+    expect(credits).toEqual([]);
   });
 
   test('org-auto-topup-setup processes initial organization top-up as auto with payment intent receipt id', async () => {
@@ -6575,7 +6598,15 @@ describe('processStripePaymentEventHook bouncer credit events', () => {
     expect(rows[0].payload.orgId).toBeUndefined();
   });
 
-  test('charge.succeeded skips a charge tied to an invoice', async () => {
+  test.each([
+    {
+      kind: 'subscription',
+      details: { parent: { subscription_details: { metadata: {} } } },
+      reported: 0,
+    },
+    { kind: 'auto top-up', details: { metadata: { type: 'auto-topup' } }, reported: 0 },
+    { kind: 'Checkout top-up', details: { parent: null, metadata: {} }, reported: 1 },
+  ])('charge.succeeded reports $reported events for a $kind invoice', async testCase => {
     const charge = sampleStripeCharge({
       id: 'ch_bouncer_invoiced',
       amount: 2500,
@@ -6590,7 +6621,7 @@ describe('processStripePaymentEventHook bouncer credit events', () => {
       data: [
         {
           id: 'inpay_bouncer_invoiced',
-          invoice: { id: 'in_bouncer_invoiced', object: 'invoice' },
+          invoice: { id: 'in_bouncer_invoiced', object: 'invoice', ...testCase.details },
           status: 'paid',
           payment: { type: 'payment_intent', payment_intent: 'pi_bouncer_invoiced' },
         },
@@ -6609,7 +6640,7 @@ describe('processStripePaymentEventHook bouncer credit events', () => {
     await processStripePaymentEventHook(event);
 
     const rows = await db.select().from(bouncer_credit_event_outbox);
-    expect(rows).toHaveLength(0);
+    expect(rows).toHaveLength(testCase.reported);
   });
 
   test('charge.failed reports the failing payer', async () => {

@@ -173,6 +173,27 @@ describe('Stytch Fingerprint Functions', () => {
   });
 
   describe('saveFingerprints', () => {
+    test('logs the decision without the address, location, or fingerprints', async () => {
+      const user = await insertTestUser();
+      const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+
+      await saveFingerprints(user, createMockFingerprintData(), createMockHeaders());
+
+      const logged = JSON.stringify(log.mock.calls);
+      log.mockRestore();
+      expect(logged).toContain(user.id);
+      for (const secret of [
+        user.google_user_email,
+        '192.168.1.1',
+        'San Francisco',
+        'ja4-digest-123',
+        'Test Browser',
+        'visitor-fp-123',
+        'test-telemetry-id',
+      ]) {
+        expect(logged).not.toContain(secret);
+      }
+    });
     test('should save fingerprint data correctly', async () => {
       const user = await insertTestUser({ google_user_email: 'fp-save-test@example.com' });
       const fingerprintData = createMockFingerprintData();

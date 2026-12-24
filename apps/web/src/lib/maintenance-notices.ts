@@ -153,8 +153,15 @@ async function releaseClaim(claimId: string): Promise<void> {
   `);
 }
 
+/** The plan is the billing parent's: a child organization's own `plan` value can be stale. */
 const enterpriseAudienceSql = (window: MaintenanceWindow) =>
-  window.audience === 'enterprise' ? sql`AND o.plan = 'enterprise'` : sql``;
+  window.audience === 'enterprise'
+    ? sql`AND EXISTS (
+        SELECT 1 FROM organizations billing
+        WHERE billing.id = COALESCE(o.parent_organization_id, o.id)
+          AND billing.plan = 'enterprise'
+      )`
+    : sql``;
 
 async function noticeRecipients(
   window: MaintenanceWindow,

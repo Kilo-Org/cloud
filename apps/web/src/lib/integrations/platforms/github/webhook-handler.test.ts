@@ -1795,19 +1795,7 @@ describe('handleGitHubWebhook', () => {
   it('handleGitHubWebhookWithContext reads the body once and reports the synchronous runtime authorization', async () => {
     const payload = pullRequestPayload();
     const rawBody = JSON.stringify(payload);
-    let textCalls = 0;
-    const request = {
-      headers: new Headers({
-        'content-type': 'application/json',
-        'x-github-delivery': 'delivery-pull_request',
-        'x-github-event': 'pull_request',
-        'x-hub-signature-256': 'sha256=test',
-      }),
-      text: async () => {
-        textCalls++;
-        return rawBody;
-      },
-    } as unknown as NextRequest;
+    const request = signedGitHubRequest('pull_request', payload);
     const parseSpy = jest.spyOn(JSON, 'parse');
     mockAssertGitHubInstallationRuntimeAuthorized.mockResolvedValue(undefined);
     try {
@@ -1817,11 +1805,33 @@ describe('handleGitHubWebhook', () => {
       expect(result.rawBody).toBe(rawBody);
       expect(result.installationId).toBe('98765');
       expect(result.runtimeAuthorization).toBe('authorized');
-      expect(textCalls).toBe(1);
       expect(parseSpy.mock.calls.filter(([value]) => value === rawBody)).toHaveLength(1);
     } finally {
       parseSpy.mockRestore();
     }
+  });
+
+  it('refuses an oversized body with 413 before the signature check', async () => {
+    const chunk = new Uint8Array(1024 * 1024);
+    let pulled = 0;
+    const request = new Request('https://app.example.com/api/webhooks/github', {
+      method: 'POST',
+      body: new ReadableStream<Uint8Array>({
+        pull(controller) {
+          pulled += 1;
+          controller.enqueue(chunk);
+        },
+      }),
+      // @ts-expect-error duplex is required by the stream body type in Node's fetch
+      duplex: 'half',
+    }) as NextRequest;
+    mockVerifyGitHubWebhookSignature.mockClear();
+
+    const result = await handleGitHubWebhookWithContext(request, 'standard');
+
+    expect(result.response.status).toBe(413);
+    expect(pulled).toBeLessThan(10);
+    expect(mockVerifyGitHubWebhookSignature).not.toHaveBeenCalled();
   });
 
   it('handleGitHubWebhookWithContext rejects an invalid signature before parsing the body', async () => {

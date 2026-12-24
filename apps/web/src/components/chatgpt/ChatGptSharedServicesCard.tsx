@@ -21,7 +21,7 @@ import {
 import { toast } from 'sonner';
 import { openAiChatGptByokPath, startOpenAiChatGptConnect } from '@/lib/auth/openai/connect';
 import type { OpenAiChatGptStatus } from '@/lib/openai-chatgpt/status';
-import { SIGN_IN_METHOD_CHANGE_ERROR_MESSAGES } from '@/lib/auth/sign-in-method-change-codes';
+import { signInMethodChangeErrorMessage } from '@/lib/auth/sign-in-method-change-codes';
 import {
   SignInMethodCodeDialog,
   type SignInMethodChallenge,
@@ -157,7 +157,7 @@ function connectionContent({
     return {
       message: (
         <p className="type-body text-muted-foreground">
-          {SIGN_IN_METHOD_CHANGE_ERROR_MESSAGES[authErrorCode] ?? CONNECT_ERROR_MESSAGE}
+          {signInMethodChangeErrorMessage(authErrorCode) ?? CONNECT_ERROR_MESSAGE}
         </p>
       ),
       actions: (

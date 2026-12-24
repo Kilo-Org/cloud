@@ -601,16 +601,26 @@ export async function findAndSyncExistingUser(args: CreateOrUpdateUserArgs) {
             [existingUser.google_user_email, args.google_user_email],
             args.display_name
           );
+  // The row was read without a lock. An account erased or blocked since then must
+  // not get the identity's profile fields back.
+  const stillAdmitted = and(
+    eq(kilocode_users.id, existingUser.id),
+    isNull(kilocode_users.blocked_at),
+    isNull(kilocode_users.blocked_reason)
+  );
   if (hostedDomainChanged) {
-    await db
+    const [updatedDomain] = await db
       .update(kilocode_users)
       .set({ hosted_domain: args.hosted_domain })
-      .where(eq(kilocode_users.id, existingUser.id));
-    //This really should only affect legacy users.
-    console.log(
-      `Updated hosted_domain for user ${existingUser.id}: ${existingUser.hosted_domain} -> ${args.hosted_domain}`
-    );
-    existingUser.hosted_domain = args.hosted_domain;
+      .where(stillAdmitted)
+      .returning({ id: kilocode_users.id });
+    if (updatedDomain) {
+      //This really should only affect legacy users.
+      console.log(
+        `Updated hosted_domain for user ${existingUser.id}: ${existingUser.hosted_domain} -> ${args.hosted_domain}`
+      );
+      existingUser.hosted_domain = args.hosted_domain;
+    }
   }
   if (imageUrlChanged) {
     // Guard unlocked writes against racing with a concurrent user.uploadAvatar edit.
@@ -626,8 +636,8 @@ export async function findAndSyncExistingUser(args: CreateOrUpdateUserArgs) {
   if (backfilledName !== null) {
     // Guard unlocked writes against racing with a concurrent user.updateProfile edit.
     const nameWhere = userEditedName
-      ? eq(kilocode_users.id, existingUser.id)
-      : and(eq(kilocode_users.id, existingUser.id), isNull(kilocode_users.display_name_edited_at));
+      ? stillAdmitted
+      : and(stillAdmitted, isNull(kilocode_users.display_name_edited_at));
     const [updatedName] = await db
       .update(kilocode_users)
       .set({ google_user_name: backfilledName })

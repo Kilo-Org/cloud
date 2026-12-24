@@ -388,9 +388,24 @@ export async function upsertCliSessionPullRequestsFromWebhook(
         ? sql`AND ${github_branch_pull_requests.pr_head_sha} = excluded.pr_head_sha`
         : sql``;
 
+    // GitHub never reopens a merged pull request, so a `reopened` delivery for
+    // one is stale. A closed one reopens unless the event is clearly older than
+    // the stored state: the tolerance covers a close and reopen in quick
+    // succession, whose deliveries are processed after the reopen happened.
+    const reopenedAt = pull_request.updated_at;
+    const staleReopen =
+      reopenedAt === undefined
+        ? sql`false`
+        : sql`${github_branch_pull_requests.pr_last_synced_at} > ${reopenedAt}::timestamptz + interval '1 minute'`;
+
     const prStateSet =
       action === GITHUB_ACTION.REOPENED
-        ? sql`excluded.pr_state`
+        ? sql`CASE
+            WHEN ${github_branch_pull_requests.pr_state} = 'merged'
+              OR (${github_branch_pull_requests.pr_state} = 'closed' AND ${staleReopen})
+            THEN ${github_branch_pull_requests.pr_state}
+            ELSE excluded.pr_state
+          END`
         : sql`CASE
             WHEN ${github_branch_pull_requests.pr_number} = excluded.pr_number
               AND ${github_branch_pull_requests.pr_state} = 'merged'
@@ -406,9 +421,11 @@ export async function upsertCliSessionPullRequestsFromWebhook(
 
     // Flip review_decision_pending only for actions that can affect the
     // review decision. For closed/edited, preserve the existing flag value.
-    const reviewDecisionPendingSet = REVIEW_DECISION_PENDING_ACTIONS.has(action)
-      ? sql`true`
-      : github_branch_pull_requests.review_decision_pending;
+    // Flagging also releases a running batch's claim, whose read can predate
+    // this event.
+    const reviewDecisionSet = REVIEW_DECISION_PENDING_ACTIONS.has(action)
+      ? { review_decision_pending: true, review_decision_fetching_at: null }
+      : {};
 
     const ownerValues =
       owner.kind === 'organization'
@@ -469,7 +486,7 @@ export async function upsertCliSessionPullRequestsFromWebhook(
           stack_number: sql`excluded.stack_number`,
           stack_position: sql`excluded.stack_position`,
           stack_size: sql`excluded.stack_size`,
-          review_decision_pending: reviewDecisionPendingSet,
+          ...reviewDecisionSet,
           pr_last_synced_at: sql`now()`,
           updated_at: sql`now()`,
         },

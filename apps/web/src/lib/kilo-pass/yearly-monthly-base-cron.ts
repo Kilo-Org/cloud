@@ -22,6 +22,10 @@ import {
   issueBaseCreditsForIssuance,
 } from '@kilocode/web-shared/lib/kilo-pass/issuance';
 import { computeIssueMonth } from '@kilocode/web-shared/lib/kilo-pass/issue-month';
+import {
+  getFundingStripeInvoiceIdForIssuance,
+  hasStripeAdversePaymentEventForInvoice,
+} from '@kilocode/web-shared/lib/kilo-pass/adverse-payment';
 import { forceImmediateExpirationRecomputation } from '@kilocode/web-shared/lib/balanceCache';
 import { dayjs } from '@kilocode/web-shared/lib/kilo-pass/dayjs';
 import { KILO_PASS_TERMINAL_SCHEDULE_STATUSES } from './scheduled-change-release';
@@ -94,7 +98,8 @@ type YearlyMonthlyBaseStepResult = {
   issuanceHeaderWasCreated: boolean;
   baseWasIssued: boolean;
   baseCreditTransactionId: string | null;
-  capReached: boolean;
+  /** The paid period funds no further month: its cap is reached or its payment was reversed. */
+  issuanceHalted: boolean;
 };
 
 type DeferredScheduledChangeInfo = {
@@ -122,6 +127,31 @@ async function issueYearlyCadenceMonthlyBaseOnce(
     nextYearlyIssueAt,
     startedAt,
   });
+
+  const halted: YearlyMonthlyBaseStepResult = {
+    issueMonth,
+    nextYearlyIssueAtNewIso,
+    issuanceId: null,
+    issuanceHeaderWasCreated: false,
+    baseWasIssued: false,
+    baseCreditTransactionId: null,
+    issuanceHalted: true,
+  };
+
+  // A refunded, charged back, or disputed yearly payment funds no more months. The
+  // cursor stays put, so a dispute that is won later resumes the skipped months.
+  const fundingInvoiceId = await getFundingStripeInvoiceIdForIssuance(tx, {
+    subscriptionId,
+    cadence: KiloPassCadence.Yearly,
+    issueMonth,
+    stripeInvoiceId: null,
+  });
+  if (
+    fundingInvoiceId &&
+    (await hasStripeAdversePaymentEventForInvoice(tx, { invoiceId: fundingInvoiceId }))
+  ) {
+    return halted;
+  }
 
   // Count total issuances since the last invoice-sourced issuance (start of yearly period)
   const lastInvoiceIssuance = await tx
@@ -153,15 +183,7 @@ async function issueYearlyCadenceMonthlyBaseOnce(
       // All 12 months issued for this yearly period. Leave the cursor at the current
       // due boundary so the previous (month 12) period remains the active bonus window
       // until the Year 2 invoice.paid handler advances it.
-      return {
-        issueMonth,
-        nextYearlyIssueAtNewIso,
-        issuanceId: null,
-        issuanceHeaderWasCreated: false,
-        baseWasIssued: false,
-        baseCreditTransactionId: null,
-        capReached: true,
-      };
+      return halted;
     }
   }
 
@@ -211,7 +233,7 @@ async function issueYearlyCadenceMonthlyBaseOnce(
     issuanceHeaderWasCreated: issuanceHeader.wasCreated,
     baseWasIssued: baseResult.wasIssued,
     baseCreditTransactionId: baseResult.creditTransactionId,
-    capReached: false,
+    issuanceHalted: false,
   };
 }
 
@@ -433,7 +455,7 @@ export async function runKiloPassYearlyMonthlyBaseCron(
             startedAt: subscription.startedAt,
           });
 
-          if (step.capReached) {
+          if (step.issuanceHalted) {
             break;
           }
 

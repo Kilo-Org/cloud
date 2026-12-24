@@ -62,7 +62,7 @@ export const getStytchStatus = async (
         level:
           err.status_code === 404 && err.error_type === 'telemetry_id_not_found' ? 'info' : 'error',
         tags: { source: 'stytch_fingerprint_lookup' },
-        extra: { telemetryId, email: user.google_user_email },
+        extra: { userId: user.id },
       });
       return null;
     });
@@ -110,7 +110,6 @@ export async function isKnownFingerprintOfOtherUser(
     if (process.env.NODE_ENV !== 'test')
       console.log('SECURITY: fingerprint found for other users:', {
         kiloUserId,
-        visitorFingerprint,
         fingerprintsOfOtherUsers: fingerprintsOfOtherUsers.map(fp => fp.kilo_user_id).join(', '),
       });
     return true;
@@ -142,13 +141,9 @@ export async function saveFingerprints(
     user.google_user_email.toLowerCase().includes('stytchfail');
 
   if (inDevModeAndStytchPassEmail) {
-    console.log(
-      `SECURITY: Auto-approving Stytch validation for ${user.google_user_email} in dev mode`
-    );
+    console.log(`SECURITY: Auto-approving Stytch validation for ${user.id} in dev mode`);
   } else if (inDevModeAndStytchFailEmail) {
-    console.log(
-      `SECURITY: Auto-failing Stytch validation for ${user.google_user_email} in dev mode`
-    );
+    console.log(`SECURITY: Auto-failing Stytch validation for ${user.id} in dev mode`);
   }
 
   // Evaluate non-fingerprint eligibility rules before taking the advisory
@@ -185,8 +180,13 @@ export async function saveFingerprints(
       fingerprint_data: fingerprintData,
       kilo_free_tier_allowed,
     };
-    if (process.env.NODE_ENV !== 'test')
-      console.log('SECURITY: saving fingerprint:', stytchFingerprint);
+    // The row holds the address, location, and device fingerprints; the log names
+    // only the account and the decision.
+    console.log('SECURITY: saving fingerprint:', {
+      kiloUserId: user.id,
+      verdictAction: verdict.action,
+      kiloFreeTierAllowed: kilo_free_tier_allowed,
+    });
     await tx.insert(stytch_fingerprints).values(stytchFingerprint);
 
     return { kilo_free_tier_allowed, stytchFingerprint };
@@ -206,7 +206,6 @@ export async function saveFingerprints(
     if (process.env.NODE_ENV !== 'test')
       console.log('SECURITY: autobanned user for SMART_RATE_LIMIT_BANNED:', {
         userId: user.id,
-        email: user.google_user_email,
       });
   }
 
@@ -228,9 +227,6 @@ export async function saveFingerprints(
           stytch_device_authentic: stytchFingerprint.is_authentic_device,
           stytch_block_reasons: stytchFingerprint.reasons,
           stytch_free_tier_allowed: stytchFingerprint.kilo_free_tier_allowed,
-          stytch_city: stytchFingerprint.http_x_vercel_ip_city,
-          stytch_country: stytchFingerprint.http_x_vercel_ip_country,
-          stytch_user_agent: stytchFingerprint.http_user_agent,
         },
       },
     });
@@ -278,7 +274,7 @@ export async function handleSignupPromotion(
           source: 'signup_promotion_credit_grant',
           credit_category: 'openclaw-security-advisor-signup-bonus',
         },
-        extra: { userId: user.id, email: user.google_user_email, signupSource },
+        extra: { userId: user.id, signupSource },
       });
     }
   }

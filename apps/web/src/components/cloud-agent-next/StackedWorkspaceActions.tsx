@@ -96,23 +96,21 @@ export function StackedWorkspaceActions({
     [dispatchInstruction]
   );
 
-  const sendConflictToAgent = useCallback(
-    async (target: WorktreeBranchOperationTarget, result: WorktreeBranchOperationResult) => {
-      await sendConflictText(target, buildBranchConflictInstruction(target, result));
-    },
-    [sendConflictText]
-  );
-
+  // A conflict instruction carries repository-controlled names, so the user
+  // reviews it before the agent receives it.
   const finish = useCallback(
-    async (result: WorktreeBranchOperationResult, target: WorktreeBranchOperationTarget) => {
+    (result: WorktreeBranchOperationResult, target: WorktreeBranchOperationTarget) => {
       if (result.status === 'conflict') {
-        setMessage('The branch operation stopped on a conflict.');
-        await sendConflictToAgent(target, result);
+        setConflict({ target, instruction: buildBranchConflictInstruction(target, result) });
+        setMessage(
+          'The branch operation stopped on a conflict. Review the instruction, then send it to the agent.'
+        );
         return;
       }
+      setConflict(null);
       setMessage(operationMessage(result));
     },
-    [sendConflictToAgent]
+    []
   );
 
   const handleRestack = async () => {
@@ -133,7 +131,7 @@ export function StackedWorkspaceActions({
         isRoot,
       };
       const result = await operations.restack(target);
-      await finish(result, target);
+      finish(result, target);
     } finally {
       setRunning(null);
     }
@@ -146,7 +144,7 @@ export function StackedWorkspaceActions({
       const { results, stopped } = await operations.restackStack(stack);
       if (stopped) {
         if (stopped.result.status === 'conflict') {
-          await finish(stopped.result, stopped.target);
+          finish(stopped.result, stopped.target);
         } else if (stopped.result.operation === 'sync') {
           setMessage(
             'The restack stopped because the server only synced this layer. Retry Restack to verify the branch.'

@@ -157,6 +157,21 @@ describe('dispatchMaintenanceNotices', () => {
     expect(recipients).not.toContain(teamsOwner.google_user_email);
   });
 
+  it('uses the billing parent plan for a child organization with a stale plan', async () => {
+    const parent = await createTestOrganization('Enterprise Parent', owner.id, 0);
+    const child = await createTestOrganization('Stale Child', orgAdmin.id, 0, undefined, true);
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id })
+      .where(eq(organizations.id, child.id));
+    const window = await insertWindow({ audience: 'enterprise' });
+
+    await dispatchMaintenanceNotices(NOW);
+
+    const recipients = (await notificationRows(window.id, 'notice')).map(row => row.recipient);
+    expect(recipients).toContain(orgAdmin.google_user_email);
+  });
+
   it('sends nothing for a window cancelled before its notice went out', async () => {
     await createTestOrganization('Acme', owner.id, 0);
     const window = await insertWindow({

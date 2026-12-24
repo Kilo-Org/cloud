@@ -1,12 +1,16 @@
 import 'server-only';
 
+import { TRPCError } from '@trpc/server';
 import { NextResponse, type NextRequest } from 'next/server';
 import * as z from 'zod';
 import { FeedbackFor, FeedbackSource } from '@/lib/feedback/enums';
 import { isFeedbackRateLimitError } from '@/lib/feedback/rate-limit';
 import { submitUserFeedback } from '@/lib/feedback/submit';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+
+const MAX_REQUEST_BYTES = 512 * 1024;
 
 /**
  * HTTP twin of the `feedback.submit` tRPC mutation. An authenticated agent
@@ -32,8 +36,12 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
   let rawBody: unknown;
   try {
-    rawBody = await request.json();
-  } catch {
+    rawBody = await readBoundedJson(request, MAX_REQUEST_BYTES);
+  } catch (error) {
+    if (!(error instanceof BoundedJsonTooLargeError)) throw error;
+    return NextResponse.json({ error: 'Feedback submission is too large' }, { status: 413 });
+  }
+  if (rawBody === undefined) {
     return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
   }
 
@@ -61,6 +69,9 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
           headers: { 'Retry-After': String(Math.ceil(error.retryAfterMs / 1000)) },
         }
       );
+    }
+    if (error instanceof TRPCError && error.code === 'PAYLOAD_TOO_LARGE') {
+      return NextResponse.json({ error: error.message }, { status: 413 });
     }
     throw error;
   }

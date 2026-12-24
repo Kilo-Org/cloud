@@ -127,22 +127,14 @@ async function handleLinearOAuthAppRevoked(
   chat: Chat,
   linearAdapter: LinearAdapter
 ): Promise<void> {
-  try {
-    // Delete the upstream adapter installation first so that if it fails we
-    // keep our own `platform_integrations` row around and can retry. Adapter
-    // already handles this internally on revoked events, but calling it
-    // explicitly is idempotent and keeps the cleanup behaviour consistent
-    // with the Slack webhook handler.
-    await linearAdapter.deleteInstallation(organizationId);
-    await deleteInstallationByOrganizationId(organizationId);
-    await unlinkTeamKiloUsers(chat.getState(), PLATFORM.LINEAR, organizationId);
-  } catch (error) {
-    captureException(error, {
-      level: 'error',
-      tags: { component: 'kilo-bot', op: 'linear-oauth-revoked' },
-      extra: { organizationId },
-    });
-  }
+  // Delete the upstream adapter installation first so that if it fails we
+  // keep our own `platform_integrations` row around and can retry. Adapter
+  // already handles this internally on revoked events, but calling it
+  // explicitly is idempotent and keeps the cleanup behaviour consistent
+  // with the Slack webhook handler.
+  await linearAdapter.deleteInstallation(organizationId);
+  await deleteInstallationByOrganizationId(organizationId);
+  await unlinkTeamKiloUsers(chat.getState(), PLATFORM.LINEAR, organizationId);
 }
 
 /**
@@ -182,11 +174,12 @@ export function createLinearWebhookHandler(chat: Chat, linearAdapter: LinearAdap
         try {
           await handleLinearOAuthAppRevoked(payload.organizationId, chat, linearAdapter);
         } catch (error) {
-          console.error('[Bot] Failed to handle Linear OAuth revoke event:', error);
+          // Every cleanup step is idempotent, so Linear's redelivery finishes it.
           captureException(error, {
             tags: { component: 'kilo-bot', op: 'linear-oauth-revoked' },
             extra: { organizationId: payload.organizationId },
           });
+          return new Response('Service unavailable', { status: 503 });
         }
 
         return new Response('ok', { status: 200 });

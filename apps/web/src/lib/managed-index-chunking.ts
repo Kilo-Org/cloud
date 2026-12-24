@@ -289,7 +289,20 @@ export async function* streamIndexedChunks(
   stream: ReadableStream<Uint8Array<ArrayBuffer>>,
   metadata: ChunkMetadata
 ): AsyncGenerator<IndexedChunk, void, unknown> {
-  const textStream = stream.pipeThrough(new TextDecoderStream());
+  // `streamChunks` counts decoded characters; the size limit is on the uploaded bytes.
+  let receivedBytes = 0;
+  const boundedStream = stream.pipeThrough(
+    new TransformStream<Uint8Array<ArrayBuffer>, Uint8Array<ArrayBuffer>>({
+      transform(bytes, controller) {
+        receivedBytes += bytes.byteLength;
+        if (receivedBytes > MAX_UPLOAD_SIZE_BYTES) {
+          throw new Error('File size exceeds maximum allowed size of 1MB.');
+        }
+        controller.enqueue(bytes);
+      },
+    })
+  );
+  const textStream = boundedStream.pipeThrough(new TextDecoderStream());
   for await (const chunk of streamChunks(textStream, metadata)) {
     // Don't attempt to embed empty chunks — it causes an OpenAI API error.
     if (!chunk.codeChunk.length) continue;

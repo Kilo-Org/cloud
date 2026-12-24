@@ -15,6 +15,14 @@ const PYPI_PACKAGE_NAME = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
 const MAX_NPM_NAME_LENGTH = 214;
 const MAX_PYPI_NAME_LENGTH = 100;
 
+/** Query parameters that carry a credential rather than select a server. */
+const CREDENTIAL_PARAMETER = /token|key|secret|auth|pass|sig|credential|session/i;
+
+/**
+ * The query is part of the identity, in a fixed parameter order: it can select
+ * another server or tenant behind the same path. Credential parameters are left
+ * out, because the identity is stored in the allow list and the audit log.
+ */
 export function normalizeRemoteMcpUrl(input: string): Normalized<string> {
   const trimmed = input.trim();
   if (trimmed.includes('{') || trimmed.includes('}')) {
@@ -33,7 +41,12 @@ export function normalizeRemoteMcpUrl(input: string): Normalized<string> {
     return { ok: false, reason: 'URLs can’t contain a username or password.' };
   }
   const path = url.pathname.replace(/\/+$/, '');
-  return { ok: true, value: `https://${url.host}${path}` };
+  for (const name of new Set(url.searchParams.keys())) {
+    if (CREDENTIAL_PARAMETER.test(name)) url.searchParams.delete(name);
+  }
+  url.searchParams.sort();
+  const query = url.searchParams.toString();
+  return { ok: true, value: `https://${url.host}${path}${query === '' ? '' : `?${query}`}` };
 }
 
 export function normalizePackageIdentifier(

@@ -22,6 +22,7 @@ import {
   type MembershipRemoval,
   type UserAuthorityEvent,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import pLimit from 'p-limit';
 import { AUTHORITY_HOLD_CHUNK_SIZE } from '@kilocode/uts-contracts';
 import {
   requiresWebAuthorityHold,
@@ -2089,6 +2090,14 @@ async function revokeParentWhenLastGroupLeft(
   return rowCount > 0;
 }
 
+const REVOCATION_CLEANUP_CONCURRENCY = 8;
+
+type RemovedDirectoryMembership = {
+  organizationId: string;
+  destroyedInstances: readonly RemovedMemberInstance[];
+  revokedOrganizationIds?: readonly string[];
+};
+
 /**
  * Revoke every membership the account bound to a directory user holds under
  * `input.directoryId`.
@@ -2254,8 +2263,8 @@ export async function revokeAllDirectoryMemberships(
     };
   };
 
-  // One transaction for every row deletion. Each removal in its own
-  // transaction, with no `txn`, also awaits an outbound session-invalidation
+  // One transaction for each bounded set of row deletions. Each removal in its
+  // own transaction, with no `txn`, also awaits an outbound session-invalidation
   // call apiece, and a user in many groups then exceeds the Worker's 15s
   // request budget — which it reads as `unavailable` and retries, re-walking
   // the groups that remain. Sharing the transaction keeps the network work out
@@ -2263,14 +2272,11 @@ export async function revokeAllDirectoryMemberships(
   const revoke = async (
     txn: DrizzleTransaction,
     { groups, parents }: { groups: readonly string[]; parents: readonly string[] },
-    held = false
+    held = false,
+    excludeChildOrganizationIds = groups
   ) => {
     const revoked: string[] = [];
-    const removedInstances: Array<{
-      organizationId: string;
-      destroyedInstances: readonly RemovedMemberInstance[];
-      revokedOrganizationIds?: readonly string[];
-    }> = [];
+    const removedInstances: RemovedDirectoryMembership[] = [];
     const effects: UserAuthorityEvent[] = [];
 
     for (const organizationId of [...groups, ...parents]) {
@@ -2280,7 +2286,7 @@ export async function revokeAllDirectoryMemberships(
         undefined,
         txn,
         held,
-        { excludeChildOrganizationIds: groups }
+        { excludeChildOrganizationIds }
       );
       if (removal.rowCount > 0) {
         revoked.push(organizationId);
@@ -2296,6 +2302,28 @@ export async function revokeAllDirectoryMemberships(
     }
 
     return { revoked, removedInstances, effects };
+  };
+  // Without a hold, each committed chunk is permanent progress: the next chunk, or a
+  // retry after a timeout, reads only the memberships that remain. The parents go last,
+  // so an interrupted run never leaves a group membership without its parent.
+  const revokeInChunks = async () => {
+    const total = {
+      revoked: new Array<string>(),
+      removedInstances: new Array<RemovedDirectoryMembership>(),
+    };
+    for (;;) {
+      const { revoked, removedInstances, hasMore } = await withWebAuthorityWriter(async tx => {
+        const plan = await lockAndRead(tx);
+        const hasMore = plan.groups.length > AUTHORITY_HOLD_CHUNK_SIZE;
+        const chunk = hasMore
+          ? { groups: plan.groups.slice(0, AUTHORITY_HOLD_CHUNK_SIZE), parents: [] }
+          : plan;
+        return { ...(await revoke(tx, chunk, false, plan.groups)), hasMore };
+      });
+      total.revoked.push(...revoked);
+      total.removedInstances.push(...removedInstances);
+      if (!hasMore || revoked.length === 0) return total;
+    }
   };
   // An enrolled account's removals commit under one prepared hold: one `membership-removed`
   // effect per membership the plan names, in the order `revoke` deletes them.
@@ -2372,28 +2400,28 @@ export async function revokeAllDirectoryMemberships(
           return { value: { revoked, removedInstances }, effects };
         },
       })) ?? { revoked: [], removedInstances: [] })
-    : await withWebAuthorityWriter(async tx => {
-        const { revoked, removedInstances } = await revoke(tx, await lockAndRead(tx));
-        return { revoked, removedInstances };
-      });
+    : await revokeInChunks();
   const revokedOrganizationIds = revocation.revoked;
 
   // Best-effort, after commit: a network call must not run inside the
   // transaction, and `removeUserFromOrganization` skipped it for every removal
-  // above because a `txn` was passed.
-  for (const {
-    organizationId,
-    destroyedInstances,
-    revokedOrganizationIds: inheritedRevokedOrganizationIds,
-  } of revocation.removedInstances) {
-    await invalidateMemberSessionAccess(organizationId, user.id);
-    for (const childOrganizationId of inheritedRevokedOrganizationIds ?? []) {
-      if (childOrganizationId !== organizationId) {
-        await closeMemberCloudAgentOrgStreams(childOrganizationId, user.id);
-      }
-    }
-    await cleanupRemovedMemberInstances(user.id, organizationId, destroyedInstances);
-  }
+  // above because a `txn` was passed. A few organizations at a time, so a large
+  // revocation does not spend the caller's budget one round trip after another.
+  const limitCleanup = pLimit(REVOCATION_CLEANUP_CONCURRENCY);
+  await Promise.all(
+    revocation.removedInstances.map(
+      ({ organizationId, destroyedInstances, revokedOrganizationIds: inheritedIds }) =>
+        limitCleanup(async () => {
+          await invalidateMemberSessionAccess(organizationId, user.id);
+          for (const childOrganizationId of inheritedIds ?? []) {
+            if (childOrganizationId !== organizationId) {
+              await closeMemberCloudAgentOrgStreams(childOrganizationId, user.id);
+            }
+          }
+          await cleanupRemovedMemberInstances(user.id, organizationId, destroyedInstances);
+        })
+    )
+  );
   if (revokedOrganizationIds.length > 0) {
     await runAfterResponse(async () => {
       await cleanupRemovedClaudeProfilesForUser(user.id).catch(() => undefined);

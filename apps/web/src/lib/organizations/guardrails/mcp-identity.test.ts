@@ -5,6 +5,11 @@ describe('normalizeRemoteMcpUrl', () => {
     ['https://MCP.Example.com/mcp/', 'https://mcp.example.com/mcp'],
     ['https://mcp.example.com', 'https://mcp.example.com'],
     ['https://mcp.example.com:443/a/b?token=1#frag', 'https://mcp.example.com/a/b'],
+    ['https://mcp.example.com/mcp?', 'https://mcp.example.com/mcp'],
+    [
+      'https://mcp.example.com/mcp?tenant=evil&API_KEY=x&a=1',
+      'https://mcp.example.com/mcp?a=1&tenant=evil',
+    ],
     ['https://mcp.example.com:8443/mcp', 'https://mcp.example.com:8443/mcp'],
     ['  https://mcp.example.com/sse  ', 'https://mcp.example.com/sse'],
   ])('normalizes %s', (input, expected) => {

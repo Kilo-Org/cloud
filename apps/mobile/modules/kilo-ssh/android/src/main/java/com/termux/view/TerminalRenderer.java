@@ -11,6 +11,9 @@ import com.termux.terminal.TerminalRow;
 import com.termux.terminal.TextStyle;
 import com.termux.terminal.WcWidth;
 
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+
 /**
  * Renderer of a {@link TerminalEmulator} into a {@link Canvas}.
  * <p/>
@@ -32,6 +35,24 @@ public final class TerminalRenderer {
     final int mFontLineSpacingAndAscent;
 
     private final float[] asciiMeasures = new float[127];
+
+    /** Maximum number of non-ASCII code point widths kept for reuse across terminal frames. */
+    private static final int GLYPH_WIDTH_CACHE_MAX_SIZE = 1024;
+    /** Age after which a cached non-ASCII code point width is re-measured. */
+    private static final long GLYPH_WIDTH_CACHE_TTL_NANOS = 30_000_000_000L;
+
+    private final LinkedHashMap<Integer, CachedGlyphWidth> mGlyphWidthCache =
+        new LinkedHashMap<>(16, 0.75f, true);
+
+    private static final class CachedGlyphWidth {
+        final float width;
+        final long timestampNanos;
+
+        CachedGlyphWidth(float width, long timestampNanos) {
+            this.width = width;
+            this.timestampNanos = timestampNanos;
+        }
+    }
 
     public TerminalRenderer(int textSize, Typeface typeface) {
         mTextSize = textSize;
@@ -107,8 +128,7 @@ public final class TerminalRenderer {
                 // This could happen for some fonts which are not truly monospace, or for more exotic characters such as
                 // smileys which android font renders as wide.
                 // If this is detected, we draw this code point scaled to match what wcwidth() expects.
-                final float measuredCodePointWidth = (codePoint < asciiMeasures.length) ? asciiMeasures[codePoint] : mTextPaint.measureText(line,
-                    currentCharIndex, charsForCodePoint);
+                final float measuredCodePointWidth = measureCodePointWidth(line, currentCharIndex, charsForCodePoint, codePoint);
                 final boolean fontWidthMismatch = Math.abs(measuredCodePointWidth / mFontWidth - codePointWcWidth) > 0.01;
 
                 if (style != lastRunStyle || insideCursor != lastRunInsideCursor || insideSelection != lastRunInsideSelection || fontWidthMismatch || lastRunFontWidthMismatch) {
@@ -156,6 +176,48 @@ public final class TerminalRenderer {
                 measuredWidthForRun, cursorColor, cursorShape, lastRunStyle, reverseVideo || invertCursorTextColor,
                 lastRunInsideSelection ? selectionColor : 0);
         }
+    }
+
+    private float measureCodePointWidth(char[] line, int charIndex, int charsForCodePoint, int codePoint) {
+        if (codePoint >= 0 && codePoint < asciiMeasures.length) {
+            return asciiMeasures[codePoint];
+        }
+
+        final long nowNanos = System.nanoTime();
+        final CachedGlyphWidth cached = mGlyphWidthCache.get(codePoint);
+        if (cached != null) {
+            if (isGlyphWidthCacheFresh(cached.timestampNanos, nowNanos)) {
+                return cached.width;
+            }
+            mGlyphWidthCache.remove(codePoint);
+        }
+
+        // Widths are cached for base font metrics, independent of per-run styling.
+        mTextPaint.setFakeBoldText(false);
+        mTextPaint.setTextSkewX(0.f);
+        final float width = mTextPaint.measureText(line, charIndex, charsForCodePoint);
+        mGlyphWidthCache.put(codePoint, new CachedGlyphWidth(width, nowNanos));
+        if (mGlyphWidthCache.size() > GLYPH_WIDTH_CACHE_MAX_SIZE) {
+            evictOldestGlyphWidth();
+        }
+        return width;
+    }
+
+    private static boolean isGlyphWidthCacheFresh(long timestampNanos, long nowNanos) {
+        final long ageNanos = nowNanos - timestampNanos;
+        return ageNanos >= 0 && ageNanos < GLYPH_WIDTH_CACHE_TTL_NANOS;
+    }
+
+    private void evictOldestGlyphWidth() {
+        final Iterator<Integer> iterator = mGlyphWidthCache.keySet().iterator();
+        if (iterator.hasNext()) {
+            mGlyphWidthCache.remove(iterator.next());
+        }
+    }
+
+    /** Drop all cached non-ASCII code point widths. */
+    public void clearGlyphWidthCache() {
+        mGlyphWidthCache.clear();
     }
 
     private void drawTextRun(Canvas canvas, char[] text, int[] palette, float y, int startColumn, int runWidthColumns,

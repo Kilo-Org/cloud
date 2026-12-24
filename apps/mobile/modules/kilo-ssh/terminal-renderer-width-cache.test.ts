@@ -1,0 +1,499 @@
+/* eslint-disable import/no-nodejs-modules, max-classes-per-file, max-lines, no-plusplus, no-continue, curly, max-params, no-new-func, typescript/no-implied-eval, unicorn/prefer-code-point, class-methods-use-this -- vitest-only behavior check that interprets the Android TerminalRenderer width-cache methods under Node */
+import { readFileSync } from 'node:fs';
+
+import { describe, expect, it } from 'vitest';
+
+const rendererSource = stripJavaComments(
+  readFileSync(
+    new URL('android/src/main/java/com/termux/view/TerminalRenderer.java', import.meta.url),
+    'utf8'
+  )
+);
+const viewSource = stripJavaComments(
+  readFileSync(
+    new URL('android/src/main/java/com/termux/view/TerminalView.java', import.meta.url),
+    'utf8'
+  )
+);
+
+function stripJavaComments(source: string): string {
+  let result = '';
+  for (let i = 0; i < source.length;) {
+    const ch = source[i];
+    const next = source[i + 1];
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      result += ch;
+      i++;
+      while (i < source.length) {
+        const current = source[i];
+        result += current;
+        i++;
+        if (current === '\\' && i < source.length) {
+          result += source[i];
+          i++;
+        } else if (current === quote) {
+          break;
+        }
+      }
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      i += 2;
+      while (i < source.length && source[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) i++;
+      i += 2;
+      continue;
+    }
+    result += ch;
+    i++;
+  }
+  return result;
+}
+
+function findClosingBrace(source: string, openIndex: number): number {
+  let depth = 0;
+  for (let i = openIndex; i < source.length;) {
+    const ch = source[i];
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      i++;
+      while (i < source.length) {
+        const current = source[i];
+        i++;
+        if (current === '\\' && i < source.length) {
+          i++;
+        } else if (current === quote) {
+          break;
+        }
+      }
+      continue;
+    }
+    if (ch === '{') depth++;
+    if (ch === '}') {
+      depth--;
+      if (depth === 0) return i;
+    }
+    i++;
+  }
+  throw new Error('Unbalanced braces in Java source');
+}
+
+function extractMethod(source: string, name: string): string {
+  const pattern = new RegExp(
+    `\\b(?:public|private|protected)\\s+(?:static\\s+)?[\\w<>\\[\\]]+\\s+${name}\\s*\\(`
+  );
+  const match = pattern.exec(source);
+  if (!match) throw new Error(`Missing Java method: ${name}`);
+  const open = source.indexOf('{', match.index);
+  const close = findClosingBrace(source, open);
+  return source.slice(match.index, close + 1);
+}
+
+function extractLongConstant(source: string, name: string): number {
+  const pattern = new RegExp(`static\\s+final\\s+long\\s+${name}\\s*=\\s*([\\d_]+)L\\s*;`);
+  const match = pattern.exec(source);
+  if (!match) throw new Error(`Missing long constant: ${name}`);
+  return Number((match[1] ?? '').replaceAll('_', ''));
+}
+
+function extractIntConstant(source: string, name: string): number {
+  const match = new RegExp(`static\\s+final\\s+int\\s+${name}\\s*=\\s*([\\d_]+)\\s*;`).exec(source);
+  if (!match) throw new Error(`Missing int constant: ${name}`);
+  return Number((match[1] ?? '').replaceAll('_', ''));
+}
+
+function translateJava(code: string): string {
+  let output = code;
+  output = output.replaceAll(
+    /\b(?:final\s+)?(?:long|int|float|boolean|CachedGlyphWidth)\s+(\w+)\s*=/g,
+    'let $1 ='
+  );
+  output = output.replaceAll(
+    /\b(?:final\s+)?(?:long|int|float|boolean|CachedGlyphWidth)\s+(\w+)\s*;/g,
+    'let $1;'
+  );
+  output = output.replaceAll(/\b(?:final\s+)?Iterator<\w+>\s+(\w+)\s*=/g, 'let $1 =');
+  output = output.replaceAll(/\b(\d+)\.f\b/g, '$1');
+  output = output.replaceAll(/\b(\d[\d_]*)L\b/g, (_match, digits: string) =>
+    digits.replaceAll('_', '')
+  );
+  output = output.replaceAll('.length()', '.length');
+  return output;
+}
+
+function translateInstanceMethod(source: string, name: string): string {
+  const method = extractMethod(source, name);
+  const header = /^[^(]*\b(\w+)\s*\(([^)]*)\)\s*\{/.exec(method);
+  if (!header) throw new Error(`Unsupported Java method header: ${name}`);
+  const rawParams = header[2] ?? '';
+  const params = rawParams
+    .split(',')
+    .map(param => param.trim())
+    .filter(Boolean)
+    .map(param => param.split(/\s+/).pop())
+    .join(', ');
+  const body = method.slice(method.indexOf('{'));
+  return `function ${header[1]}(${params}) ${translateJava(body)}`;
+}
+
+class MockLinkedHashMap {
+  private readonly entries = new Map<number, unknown>();
+  private readonly accessOrder: boolean;
+
+  constructor(_initialCapacity: number, _loadFactor: number, accessOrder: boolean) {
+    this.accessOrder = accessOrder;
+  }
+
+  get(key: number): unknown {
+    if (!this.entries.has(key)) return null;
+    const value = this.entries.get(key);
+    if (this.accessOrder) {
+      this.entries.delete(key);
+      this.entries.set(key, value);
+    }
+    return value;
+  }
+
+  put(key: number, value: unknown): void {
+    this.entries.delete(key);
+    this.entries.set(key, value);
+  }
+
+  remove(key: number): void {
+    this.entries.delete(key);
+  }
+
+  clear(): void {
+    this.entries.clear();
+  }
+
+  size(): number {
+    return this.entries.size;
+  }
+
+  keySet(): { iterator(): { hasNext(): boolean; next(): number } } {
+    return {
+      iterator: () => {
+        const keys = [...this.entries.keys()];
+        let index = 0;
+        return {
+          hasNext: () => index < keys.length,
+          next: () => keys[index++] ?? -1,
+        };
+      },
+    };
+  }
+}
+
+class MockCachedGlyphWidth {
+  readonly width: number;
+  readonly timestampNanos: number;
+
+  constructor(width: number, timestampNanos: number) {
+    this.width = width;
+    this.timestampNanos = timestampNanos;
+  }
+}
+
+function widthForText(text: string): number {
+  return 7.5 + (text.codePointAt(0) ?? 0) * 0.01;
+}
+
+type PaintCall = { text: string; fakeBoldText: boolean; textSkewX: number };
+type FakePaint = {
+  calls: PaintCall[];
+  setFakeBoldText(value: boolean): void;
+  setTextSkewX(value: number): void;
+  measureText(line: number[], charIndex: number, charCount: number): number;
+};
+
+function createPaint(): FakePaint {
+  let fakeBoldText = true;
+  let textSkewX = -0.35;
+  const calls: PaintCall[] = [];
+  return {
+    calls,
+    setFakeBoldText: value => {
+      fakeBoldText = value;
+    },
+    setTextSkewX: value => {
+      textSkewX = value;
+    },
+    measureText: (line: number[], charIndex: number, charCount: number) => {
+      const text = String.fromCharCode(...line.slice(charIndex, charIndex + charCount));
+      calls.push({ text, fakeBoldText, textSkewX });
+      return widthForText(text);
+    },
+  };
+}
+
+type WidthCacheMethods = {
+  measureCodePointWidth(
+    line: number[],
+    charIndex: number,
+    charsForCodePoint: number,
+    codePoint: number
+  ): number;
+  isGlyphWidthCacheFresh(timestampNanos: number, nowNanos: number): boolean;
+  clearGlyphWidthCache(): void;
+};
+
+type WidthCacheHarness = {
+  paint: FakePaint;
+  cache: MockLinkedHashMap;
+  asciiMeasures: number[];
+  clock: { nowNanos: number };
+  measure(codePoint: number): number;
+  clear(): void;
+  isFresh(timestampNanos: number, nowNanos: number): boolean;
+};
+
+function createWidthCacheHarness(): WidthCacheHarness {
+  const paint = createPaint();
+  const cache = new MockLinkedHashMap(16, 0.75, true);
+  const asciiMeasures = Array.from({ length: 127 }, (_value, index) => 4 + index / 100);
+  const clock = { nowNanos: 1_000_000_000 };
+  const maxSize = extractIntConstant(rendererSource, 'GLYPH_WIDTH_CACHE_MAX_SIZE');
+  const ttlNanos = extractLongConstant(rendererSource, 'GLYPH_WIDTH_CACHE_TTL_NANOS');
+  const program = [
+    translateInstanceMethod(rendererSource, 'measureCodePointWidth'),
+    translateInstanceMethod(rendererSource, 'isGlyphWidthCacheFresh'),
+    translateInstanceMethod(rendererSource, 'evictOldestGlyphWidth'),
+    translateInstanceMethod(rendererSource, 'clearGlyphWidthCache'),
+  ].join('\n');
+  const source = [
+    `'use strict';`,
+    program,
+    `return { measureCodePointWidth, isGlyphWidthCacheFresh, clearGlyphWidthCache };`,
+  ].join('\n');
+  const factory = new Function(
+    'mTextPaint',
+    'mGlyphWidthCache',
+    'asciiMeasures',
+    'GLYPH_WIDTH_CACHE_MAX_SIZE',
+    'GLYPH_WIDTH_CACHE_TTL_NANOS',
+    'CachedGlyphWidth',
+    'System',
+    source
+  ) as (
+    paintArg: FakePaint,
+    cacheArg: MockLinkedHashMap,
+    asciiArg: number[],
+    maxArg: number,
+    ttlArg: number,
+    entryCtor: typeof MockCachedGlyphWidth,
+    systemArg: { nanoTime(): number }
+  ) => WidthCacheMethods;
+  const methods = factory(paint, cache, asciiMeasures, maxSize, ttlNanos, MockCachedGlyphWidth, {
+    nanoTime: () => clock.nowNanos,
+  });
+  const measure = (codePoint: number): number => {
+    const text = String.fromCodePoint(codePoint);
+    const line = Array.from({ length: text.length }, (_value, index) => text.charCodeAt(index));
+    return methods.measureCodePointWidth(line, 0, line.length, codePoint);
+  };
+  return {
+    paint,
+    cache,
+    asciiMeasures,
+    clock,
+    measure,
+    clear: () => {
+      methods.clearGlyphWidthCache();
+    },
+    isFresh: (timestampNanos, nowNanos) => methods.isGlyphWidthCacheFresh(timestampNanos, nowNanos),
+  };
+}
+
+type FakeRenderer = {
+  mTextSize: number;
+  mTypeface: string;
+  clearGlyphWidthCache(): void;
+};
+
+type ViewRunner = {
+  setTextSize(textSize: number): void;
+  setTypeface(typeface: string): void;
+};
+
+function createFakeRenderer(
+  events: string[],
+  cleared: { count: number },
+  mTextSize: number,
+  mTypeface: string
+): FakeRenderer {
+  return {
+    mTextSize,
+    mTypeface,
+    clearGlyphWidthCache: () => {
+      cleared.count++;
+      events.push('clear');
+    },
+  };
+}
+
+function createViewRunner(
+  state: { mRenderer: FakeRenderer | null },
+  events: string[],
+  cleared: { count: number }
+): ViewRunner {
+  const TerminalRenderer = class implements FakeRenderer {
+    mTextSize: number;
+    mTypeface: string;
+    constructor(textSize: number, typeface: string) {
+      events.push('construct');
+      this.mTextSize = textSize;
+      this.mTypeface = typeface;
+    }
+    clearGlyphWidthCache(): void {
+      cleared.count++;
+      events.push('clear');
+    }
+  };
+  const methods = [
+    translateInstanceMethod(viewSource, 'setTextSize').replaceAll(
+      /\bmRenderer\b/g,
+      'state.mRenderer'
+    ),
+    translateInstanceMethod(viewSource, 'setTypeface').replaceAll(
+      /\bmRenderer\b/g,
+      'state.mRenderer'
+    ),
+  ].join('\n');
+  const factory = new Function(
+    'state',
+    'TerminalRenderer',
+    'Typeface',
+    'updateSize',
+    'invalidate',
+    `'use strict';\n${methods}\nreturn { setTextSize, setTypeface: setTypeface };`
+  ) as (
+    stateArg: { mRenderer: FakeRenderer | null },
+    rendererCtor: new (textSize: number, typeface: string) => FakeRenderer,
+    typeface: { MONOSPACE: string },
+    updateSize: () => void,
+    invalidate: () => void
+  ) => ViewRunner;
+  return factory(
+    state,
+    TerminalRenderer,
+    { MONOSPACE: 'monospace' },
+    () => {
+      events.push('updateSize');
+    },
+    () => {
+      events.push('invalidate');
+    }
+  );
+}
+
+describe('Android TerminalRenderer glyph width cache', () => {
+  it('resolves ASCII code points from asciiMeasures without measuring or caching', () => {
+    const harness = createWidthCacheHarness();
+    expect(harness.measure('A'.codePointAt(0) ?? 0)).toBe(harness.asciiMeasures[65]);
+    expect(harness.measure(127 - 1)).toBe(harness.asciiMeasures[126]);
+    expect(harness.paint.calls).toHaveLength(0);
+    expect(harness.cache.size()).toBe(0);
+  });
+
+  it('measures BMP and surrogate-pair widths once with clean base font metrics', () => {
+    const harness = createWidthCacheHarness();
+    const bmp = 'é'.codePointAt(0) ?? 0;
+    const supplementary = '😀'.codePointAt(0) ?? 0;
+    const firstBmp = harness.measure(bmp);
+    const firstSupplementary = harness.measure(supplementary);
+    for (let i = 0; i < 4; i++) {
+      expect(harness.measure(bmp)).toBe(firstBmp);
+      expect(harness.measure(supplementary)).toBe(firstSupplementary);
+    }
+    expect(firstBmp).toBe(widthForText('é'));
+    expect(firstSupplementary).toBe(widthForText('😀'));
+    expect(harness.paint.calls).toHaveLength(2);
+    expect(harness.paint.calls.map(call => call.text)).toEqual(['é', '😀']);
+    expect(harness.paint.calls.every(call => !call.fakeBoldText && call.textSkewX === 0)).toBe(
+      true
+    );
+    expect(harness.cache.size()).toBe(2);
+  });
+
+  it('bounds cached widths with LRU eviction', () => {
+    const harness = createWidthCacheHarness();
+    const maxSize = extractIntConstant(rendererSource, 'GLYPH_WIDTH_CACHE_MAX_SIZE');
+    const first = 0x100;
+    for (let i = 0; i < maxSize; i++) harness.measure(first + i);
+    expect(harness.paint.calls).toHaveLength(maxSize);
+    harness.measure(first);
+    harness.measure(first + maxSize);
+    expect(harness.paint.calls).toHaveLength(maxSize + 1);
+    expect(harness.cache.size()).toBe(maxSize);
+    harness.measure(first);
+    expect(harness.paint.calls).toHaveLength(maxSize + 1);
+    harness.measure(first + 1);
+    expect(harness.paint.calls).toHaveLength(maxSize + 2);
+    expect(harness.cache.size()).toBe(maxSize);
+  });
+
+  it('re-measures entries after the cache TTL and rejects timestamps in the future', () => {
+    const harness = createWidthCacheHarness();
+    const ttlNanos = extractLongConstant(rendererSource, 'GLYPH_WIDTH_CACHE_TTL_NANOS');
+    const codePoint = 0x2500;
+    const width = harness.measure(codePoint);
+    expect(harness.paint.calls).toHaveLength(1);
+    harness.clock.nowNanos += ttlNanos - 1;
+    expect(harness.measure(codePoint)).toBe(width);
+    expect(harness.paint.calls).toHaveLength(1);
+    harness.clock.nowNanos += 1;
+    expect(harness.measure(codePoint)).toBe(width);
+    expect(harness.paint.calls).toHaveLength(2);
+    harness.clock.nowNanos += ttlNanos - 1;
+    expect(harness.measure(codePoint)).toBe(width);
+    expect(harness.paint.calls).toHaveLength(2);
+    expect(harness.isFresh(1_000, 999)).toBe(false);
+  });
+
+  it('clears cached widths on explicit invalidation', () => {
+    const harness = createWidthCacheHarness();
+    const codePoint = 0x2500;
+    harness.measure(codePoint);
+    harness.clear();
+    expect(harness.cache.size()).toBe(0);
+    harness.measure(codePoint);
+    expect(harness.paint.calls).toHaveLength(2);
+  });
+
+  it('clears the previous renderer cache before recreating it for font changes', () => {
+    const sizeEvents: string[] = [];
+    const sizeCleared = { count: 0 };
+    const sizeState = {
+      mRenderer: createFakeRenderer(sizeEvents, sizeCleared, 12, 'old') as FakeRenderer | null,
+    };
+    const runner = createViewRunner(sizeState, sizeEvents, sizeCleared);
+    runner.setTextSize(18);
+    expect(sizeCleared.count).toBe(1);
+    expect(sizeEvents).toEqual(['clear', 'construct', 'updateSize']);
+    expect(sizeState.mRenderer?.mTextSize).toBe(18);
+    expect(sizeState.mRenderer?.mTypeface).toBe('old');
+
+    const typefaceEvents: string[] = [];
+    const typefaceCleared = { count: 0 };
+    const typefaceState = {
+      mRenderer: createFakeRenderer(
+        typefaceEvents,
+        typefaceCleared,
+        18,
+        'old'
+      ) as FakeRenderer | null,
+    };
+    const runnerForTypeface = createViewRunner(typefaceState, typefaceEvents, typefaceCleared);
+    runnerForTypeface.setTypeface('new-typeface');
+    expect(typefaceCleared.count).toBe(1);
+    expect(typefaceEvents).toEqual(['clear', 'construct', 'updateSize', 'invalidate']);
+    expect(typefaceState.mRenderer?.mTextSize).toBe(18);
+    expect(typefaceState.mRenderer?.mTypeface).toBe('new-typeface');
+  });
+});

@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
 
+import { AUTO_ROUTING_SAVINGS_MEASURES } from '@kilocode/db';
 import {
   auto_routing_usage_hourly,
   auto_routing_usage_hourly_hours,
@@ -28,7 +29,7 @@ import {
 const HOUR_MS = 60 * 60 * 1000;
 // The routing writer's per-statement limit.
 const STATEMENT_TIMEOUT_MS = 60_000;
-const SAVINGS_MEASURES = ['auto_answer_count', 'auto_answer_cost_microdollars'] as const;
+const SAVINGS_MEASURES = AUTO_ROUTING_SAVINGS_MEASURES;
 const MEASURES = ['request_count', 'cost_microdollars', ...SAVINGS_MEASURES] as const;
 
 type Totals = Record<(typeof MEASURES)[number], bigint>;

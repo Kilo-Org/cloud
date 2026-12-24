@@ -1,5 +1,6 @@
 import { sql, type SQL } from 'drizzle-orm';
 
+import { USAGE_ROLLUP_COLUMNS, USAGE_ROLLUP_LIVE_TEXT_COLUMNS } from '@kilocode/db';
 import { BENCHMARK_PROJECT_PREFIX } from '@kilocode/auto-routing-contracts';
 import { PRODUCT_BOT_TYPES, productBotUserId } from '@kilocode/uts-contracts';
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
@@ -268,44 +269,14 @@ export async function loadDailyDays(
   return new Set(result.rows.map(row => row.day));
 }
 
-const ROLLUP_COLUMNS = sql.raw(
-  [
-    'user_numeric_id',
-    'organization_numeric_id',
-    'model_id',
-    'requested_model_id',
-    'auto_model_id',
-    'provider_id',
-    'inference_provider_id',
-    'feature_id',
-    'mode_id',
-    'project_id',
-    'is_user_byok',
-    'is_free',
-    'input_tokens',
-    'output_tokens',
-    'cache_write_tokens',
-    'cache_hit_tokens',
-    'cost_microdollars',
-    'market_cost_microdollars',
-    'latency_ms_sum',
-    'generation_time_ms_sum',
-    'request_count',
-    'error_count',
-    'cancelled_count',
-    'latency_count',
-    'generation_time_count',
-  ]
-    .map(column => `u.${column}`)
-    .join(', ')
-);
+const ROLLUP_COLUMNS = sql.raw(USAGE_ROLLUP_COLUMNS.map(column => `u.${column}`).join(', '));
 
 /**
  * The text dimensions of a live row, which a rollup row stores as lookup ids.
  * Every row source carries them after `ROLLUP_COLUMNS`, as NULL on rollup
  * rows, so rollup and live rows can be read as one union.
  */
-const LIVE_TEXT_COLUMNS = ['model', 'requested_model', 'provider', 'inference_provider', 'project'];
+const LIVE_TEXT_COLUMNS = USAGE_ROLLUP_LIVE_TEXT_COLUMNS;
 const NULL_LIVE_TEXT_COLUMNS = sql.raw(
   LIVE_TEXT_COLUMNS.map(column => `NULL::text AS ${column}`).join(', ')
 );

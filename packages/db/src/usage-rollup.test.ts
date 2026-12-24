@@ -1,13 +1,24 @@
 import { describe, expect, it } from '@jest/globals';
 import { getTableColumns } from 'drizzle-orm';
-import { PgDialect } from 'drizzle-orm/pg-core';
+import { PgDialect, type PgTable } from 'drizzle-orm/pg-core';
 
-import { usage_daily } from './schema';
+import { auto_routing_usage_hourly, usage_daily, usage_hourly } from './schema';
 import {
+  AUTO_ROUTING_BIGINT_MEASURES,
+  AUTO_ROUTING_SAVINGS_MEASURES,
+  AUTO_ROUTING_TASK_DIMENSIONS,
   USAGE_DAILY_DIMENSIONS,
   USAGE_DAILY_MEASURES,
   USAGE_HOURLY_SETTLE_MS,
   USAGE_HOURLY_START,
+  USAGE_ROLLUP_GENERAL_ONLY_DIMENSIONS,
+  USAGE_ROLLUP_LIVE_TEXT_COLUMNS,
+  USAGE_ROLLUP_LOOKUP_TEXT_BY_ID_COLUMN,
+  USAGE_ROLLUP_SHARED_BIGINT_MEASURES,
+  USAGE_ROLLUP_SHARED_COUNT_MEASURES,
+  USAGE_ROLLUP_SHARED_DIMENSIONS,
+  USAGE_ROLLUP_SHARED_MEASURES,
+  USAGE_ROLLUP_SHARED_RAW_DIMENSIONS,
   HOUR_MS,
   DAY_MS,
   buildUsageDailyDaysToBuildQuery,
@@ -18,6 +29,19 @@ import {
   buildUsageHourlyPartitionDefinition,
 } from './usage-rollup';
 
+function schemaColumnOrder(table: PgTable, columns: readonly string[]): string[] {
+  const wanted = new Set(columns);
+  return Object.keys(getTableColumns(table)).filter(column => wanted.has(column));
+}
+
+function columnsOfType(table: PgTable, sqlType: string): string[] {
+  const columns = getTableColumns(table) as Record<string, { getSQLType(): string }>;
+  return Object.entries(columns)
+    .filter(([, column]) => column.getSQLType() === sqlType)
+    .map(([name]) => name)
+    .sort();
+}
+
 const dialect = new PgDialect();
 
 describe('usage rollup contract', () => {
@@ -27,6 +51,83 @@ describe('usage rollup contract', () => {
 
     expect(new Set(listed).size).toBe(listed.length);
     expect([...listed].sort()).toEqual([...schemaColumns].sort());
+  });
+
+  it('keeps the shared manifests aligned with the hourly, daily, and routing schemas', () => {
+    const shared = [...USAGE_ROLLUP_SHARED_DIMENSIONS, ...USAGE_ROLLUP_SHARED_MEASURES];
+    const dailyColumns = [...USAGE_DAILY_DIMENSIONS, ...USAGE_DAILY_MEASURES];
+    const routingColumns = [
+      ...USAGE_ROLLUP_SHARED_DIMENSIONS,
+      ...USAGE_ROLLUP_SHARED_MEASURES,
+      ...AUTO_ROUTING_TASK_DIMENSIONS,
+      ...AUTO_ROUTING_SAVINGS_MEASURES,
+    ];
+
+    for (const columns of [shared, dailyColumns, routingColumns]) {
+      expect(new Set(columns).size).toBe(columns.length);
+    }
+    expect(dailyColumns).toEqual([
+      ...USAGE_ROLLUP_SHARED_DIMENSIONS,
+      ...USAGE_ROLLUP_GENERAL_ONLY_DIMENSIONS,
+      ...USAGE_ROLLUP_SHARED_MEASURES,
+    ]);
+    expect(USAGE_DAILY_MEASURES).toEqual([
+      ...USAGE_ROLLUP_SHARED_BIGINT_MEASURES,
+      ...USAGE_ROLLUP_SHARED_COUNT_MEASURES,
+    ]);
+    expect(Object.keys(getTableColumns(usage_hourly)).sort()).toEqual(
+      [...dailyColumns, 'hour'].sort()
+    );
+    expect(Object.keys(getTableColumns(usage_daily)).sort()).toEqual(
+      ['day', ...dailyColumns].sort()
+    );
+    expect(Object.keys(getTableColumns(auto_routing_usage_hourly)).sort()).toEqual(
+      ['hour', ...routingColumns].sort()
+    );
+
+    for (const columns of [
+      USAGE_ROLLUP_SHARED_DIMENSIONS,
+      USAGE_ROLLUP_GENERAL_ONLY_DIMENSIONS,
+      USAGE_ROLLUP_SHARED_BIGINT_MEASURES,
+      USAGE_ROLLUP_SHARED_COUNT_MEASURES,
+    ]) {
+      expect(schemaColumnOrder(usage_hourly, columns)).toEqual([...columns]);
+      expect(schemaColumnOrder(usage_daily, columns)).toEqual([...columns]);
+    }
+    expect(schemaColumnOrder(usage_hourly, AUTO_ROUTING_TASK_DIMENSIONS)).toEqual([]);
+    expect(schemaColumnOrder(auto_routing_usage_hourly, AUTO_ROUTING_TASK_DIMENSIONS)).toEqual([
+      ...AUTO_ROUTING_TASK_DIMENSIONS,
+    ]);
+    expect(schemaColumnOrder(auto_routing_usage_hourly, AUTO_ROUTING_SAVINGS_MEASURES)).toEqual([
+      ...AUTO_ROUTING_SAVINGS_MEASURES,
+    ]);
+  });
+
+  it('maps raw and live text dimensions onto the shared dimension ids', () => {
+    const lookup = USAGE_ROLLUP_LOOKUP_TEXT_BY_ID_COLUMN as Readonly<Record<string, string>>;
+    expect(USAGE_ROLLUP_SHARED_RAW_DIMENSIONS).toEqual(
+      USAGE_ROLLUP_SHARED_DIMENSIONS.map(column => lookup[column] ?? column)
+    );
+    expect(USAGE_ROLLUP_LIVE_TEXT_COLUMNS).toEqual(Object.values(lookup));
+  });
+
+  it('keeps bigint and integer columns aligned with the measure manifests', () => {
+    const bigintColumns = [...USAGE_ROLLUP_SHARED_BIGINT_MEASURES].sort();
+    const integerColumns = [
+      ...USAGE_ROLLUP_SHARED_DIMENSIONS,
+      ...USAGE_ROLLUP_SHARED_COUNT_MEASURES,
+    ].sort();
+
+    for (const table of [usage_hourly, usage_daily]) {
+      expect(columnsOfType(table, 'bigint')).toEqual(bigintColumns);
+      expect(columnsOfType(table, 'integer')).toEqual(integerColumns);
+    }
+    expect(columnsOfType(auto_routing_usage_hourly, 'bigint')).toEqual(
+      [...AUTO_ROUTING_BIGINT_MEASURES].sort()
+    );
+    expect(columnsOfType(auto_routing_usage_hourly, 'integer')).toEqual(
+      [...integerColumns, 'auto_answer_count'].sort()
+    );
   });
 
   it('keeps the shared timing constants', () => {

@@ -1,7 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { and, eq, gte, isNull, lte, sql } from 'drizzle-orm';
 
-import { HOUR_MS, USAGE_HOURLY_START, USAGE_HOURLY_SETTLE_MS } from '@kilocode/db';
+import {
+  HOUR_MS,
+  USAGE_HOURLY_SETTLE_MS,
+  USAGE_HOURLY_START,
+  USAGE_ROLLUP_GENERAL_ONLY_DIMENSIONS,
+  USAGE_ROLLUP_SHARED_MEASURES,
+  USAGE_ROLLUP_SHARED_RAW_DIMENSIONS,
+} from '@kilocode/db';
 import { usage_hourly, usage_hourly_hours, usage_hourly_late_arrivals } from '@kilocode/db/schema';
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
 import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
@@ -64,21 +71,12 @@ type SliceAggregateRow = UsageHourlyKey & { unmapped: boolean; sales_demo: boole
   [K in keyof Measures]: string;
 };
 
-const MEASURE_NAMES = [
-  'request_count',
-  'input_tokens',
-  'output_tokens',
-  'cache_write_tokens',
-  'cache_hit_tokens',
-  'cost_microdollars',
-  'market_cost_microdollars',
-  'error_count',
-  'cancelled_count',
-  'latency_ms_sum',
-  'latency_count',
-  'generation_time_ms_sum',
-  'generation_time_count',
-] as const satisfies readonly (keyof Measures)[];
+const MEASURE_NAMES = USAGE_ROLLUP_SHARED_MEASURES satisfies readonly (keyof Measures)[];
+
+const RAW_DIMENSIONS = [
+  ...USAGE_ROLLUP_SHARED_RAW_DIMENSIONS,
+  ...USAGE_ROLLUP_GENERAL_ONLY_DIMENSIONS,
+] as const;
 
 /**
  * The hours that may be built at `now`, newest first, as ISO strings: every
@@ -182,20 +180,7 @@ async function aggregateSlice(
 }
 
 function keyOf(row: UsageHourlyKey): string {
-  return JSON.stringify([
-    row.user_numeric_id,
-    row.organization_numeric_id,
-    row.model,
-    row.requested_model,
-    row.auto_model_id,
-    row.provider,
-    row.inference_provider,
-    row.feature_id,
-    row.mode_id,
-    row.project,
-    row.is_user_byok,
-    row.is_free,
-  ]);
+  return JSON.stringify(RAW_DIMENSIONS.map(dimension => row[dimension]));
 }
 
 /**

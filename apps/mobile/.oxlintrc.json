@@ -572,6 +572,14 @@
       "rules": {
         "unicorn/filename-case": "off"
       }
+    },
+    {
+      // The provider keeps the recorded background interval and its timeout
+      // check with the unlock state machine so they share one source of truth.
+      "files": ["src/lib/app-unlock-context.tsx"],
+      "rules": {
+        "max-lines": ["error", { "max": 320, "skipBlankLines": true, "skipComments": true }]
+      }
     }
   ]
 }

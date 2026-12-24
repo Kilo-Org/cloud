@@ -53,7 +53,9 @@ const hoisted = vi.hoisted(() => {
     clearPersistedSshStoreForSignOut: vi.fn<(userId: string | null | undefined) => Promise<void>>(
       () => Promise.resolve(undefined)
     ),
-    clearPersistedSshStoreOnSignedOutLaunch: vi.fn(() => Promise.resolve(undefined)),
+    clearPersistedSshStoreOnSignedOutLaunch: vi.fn<(shouldRun?: () => boolean) => Promise<void>>(
+      () => Promise.resolve(undefined)
+    ),
     flushLastPostHogEvent: vi.fn(() => Promise.resolve(undefined)),
     takeLaunchUrl: vi.fn<() => string | null>(),
     protectedData: {
@@ -689,6 +691,43 @@ describe('AuthProvider SSH persistence boundaries', () => {
     await mount();
 
     expect(hoisted.clearPersistedSshStoreOnSignedOutLaunch).toHaveBeenCalledTimes(1);
+  });
+
+  it('fences the signed-out launch SSH wipe to the restore and active account', async () => {
+    await mount();
+    const shouldRun = hoisted.clearPersistedSshStoreOnSignedOutLaunch.mock.calls[0]?.[0];
+
+    expect(shouldRun).toBeTypeOf('function');
+    expect(shouldRun?.()).toBe(true);
+    hoisted.getActiveSshAccountUserId.mockReturnValueOnce('user-signed-in');
+    expect(shouldRun?.()).toBe(false);
+    setSignOutActive(true);
+    expect(shouldRun?.()).toBe(false);
+  });
+
+  it('does not republish a restored account when a sign-out supersedes SSH adoption', async () => {
+    hoisted.restoreMobileGrant.mockResolvedValueOnce(session);
+    const adoptionStarted = Promise.withResolvers<undefined>();
+    const adoption = Promise.withResolvers<undefined>();
+    hoisted.adoptPersistedLegacySshRows.mockImplementationOnce(async () => {
+      adoptionStarted.resolve(undefined);
+      await adoption.promise;
+    });
+    const ui = await renderWithProviders(createElement(Probe), { wrapper: AuthProvider });
+    mounted.push(ui);
+    await adoptionStarted.promise;
+    hoisted.setActiveSshAccountUserId.mockClear();
+
+    await act(async () => {
+      await captured?.signOut();
+    });
+    await act(() => {
+      adoption.resolve(undefined);
+    });
+    await waitFor(() => captured?.isLoading === false);
+
+    expect(hoisted.setActiveSshAccountUserId).not.toHaveBeenCalledWith(session.subject.userId);
+    expect(captured?.utsUserId).toBeUndefined();
   });
 
   it('clears legacy SSH rows before publishing a directly switched account', async () => {

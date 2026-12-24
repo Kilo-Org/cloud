@@ -48,8 +48,8 @@ export async function resetSshQueries(): Promise<void> {
   await queryClient.resetQueries({ queryKey: SSH_KEY });
 }
 
-export async function clearSshRows(): Promise<void> {
-  const db = await sshDatabase();
+export async function clearSshRows(accountUserId: string): Promise<void> {
+  const db = await sshDatabase(accountUserId);
   db.withTransactionSync(() => {
     db.runSync('delete from ssh_forwards where account_user_id = ?', [db.accountUserId]);
     db.runSync('delete from ssh_snippets where account_user_id = ?', [db.accountUserId]);
@@ -59,8 +59,8 @@ export async function clearSshRows(): Promise<void> {
   });
 }
 
-export async function seedHostList(): Promise<void> {
-  const db = await sshDatabase();
+export async function seedHostList(accountUserId: string): Promise<void> {
+  const db = await sshDatabase(accountUserId);
   const bastion = createHost(db, {
     label: 'bastion',
     hostname: 'bastion.kilo.test',
@@ -96,9 +96,9 @@ export async function seedHostList(): Promise<void> {
   }
 }
 
-export async function seedBackup(): Promise<void> {
-  await seedHostList();
-  const db = await sshDatabase();
+export async function seedBackup(accountUserId: string): Promise<void> {
+  await seedHostList(accountUserId);
+  const db = await sshDatabase(accountUserId);
   createSnippet(db, { label: 'Check disk usage', command: 'df -h' });
   createHost(db, {
     label:
@@ -109,8 +109,8 @@ export async function seedBackup(): Promise<void> {
   });
 }
 
-export async function seedEditor(keyAuth: boolean): Promise<SshHost> {
-  const db = await sshDatabase();
+export async function seedEditor(accountUserId: string, keyAuth: boolean): Promise<SshHost> {
+  const db = await sshDatabase(accountUserId);
   const key = keyAuth ? createKey(db, FIXTURE_KEY) : null;
   return createHost(db, {
     label: keyAuth ? 'web-1' : 'home-server',
@@ -122,8 +122,8 @@ export async function seedEditor(keyAuth: boolean): Promise<SshHost> {
   });
 }
 
-export async function seedKnownHosts(): Promise<void> {
-  const db = await sshDatabase();
+export async function seedKnownHosts(accountUserId: string): Promise<void> {
+  const db = await sshDatabase(accountUserId);
   for (const knownHost of KNOWN_HOSTS) {
     trustHostKey(db, knownHost);
   }
@@ -203,8 +203,8 @@ function fixturePhase(name: string): SshSessionPhase | null {
 }
 
 /** Connected and reconnecting fixtures retain a terminal with sample output. */
-export async function seedSession(name: string): Promise<string> {
-  const db = await sshDatabase();
+export async function seedSession(accountUserId: string, name: string): Promise<string> {
+  const db = await sshDatabase(accountUserId);
   const host = createHost(db, { ...SESSION_HOST, authMethod: 'password' });
   const sessionId = `fixture-session-${name}`;
   const phase = fixturePhase(name) ?? { kind: 'connected' as const };
@@ -260,8 +260,10 @@ async function openSampleShell(label: string): Promise<string> {
  * waiting state; the surfaces the gate photographs are the tray, the preview
  * and the forwards sheet over it.
  */
-export async function seedFilesSurfaces(): Promise<{ sessionId: string; hostId: string }> {
-  const db = await sshDatabase();
+export async function seedFilesSurfaces(
+  accountUserId: string
+): Promise<{ sessionId: string; hostId: string }> {
+  const db = await sshDatabase(accountUserId);
   const host = createHost(db, { ...SESSION_HOST, authMethod: 'password' });
   createForward(db, {
     hostId: host.id,

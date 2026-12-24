@@ -2,8 +2,6 @@ import { useMutation, useQuery, type UseQueryResult } from '@tanstack/react-quer
 import { useSyncExternalStore } from 'react';
 import { toast } from 'sonner-native';
 
-import { useAuth } from '@/lib/auth/auth-context';
-
 import {
   createForward,
   deleteForward,
@@ -20,7 +18,7 @@ import {
   subscribeForwards,
 } from './forwards-runtime';
 import { sshDatabase } from './store';
-import { SSH_KEY, useSshInvalidation } from './use-ssh';
+import { SSH_KEY, useSshAccount, useSshInvalidation } from './use-ssh';
 
 const EMPTY: ReadonlyMap<string, ForwardStatus> = new Map();
 
@@ -34,12 +32,11 @@ export function useForwardStatuses(sessionId: string): ReadonlyMap<string, Forwa
 export type SshForwardsQuery = UseQueryResult<SshForward[]>;
 
 export function useSshForwards(hostId: string | null): SshForwardsQuery {
-  const { utsUserId, isSigningOut } = useAuth();
-  const userId = utsUserId ?? null;
+  const { userId, enabled } = useSshAccount();
   return useQuery({
     queryKey: [...SSH_KEY, 'forwards', userId, hostId],
     networkMode: 'always',
-    enabled: hostId !== null && userId !== null && !isSigningOut,
+    enabled: hostId !== null && enabled,
     queryFn: async () =>
       hostId === null ? [] : listForwardsForHost(await sshDatabase(userId), hostId),
   });
@@ -48,11 +45,11 @@ export function useSshForwards(hostId: string | null): SshForwardsQuery {
 type SaveForwardInput = Readonly<{ id: string | null; forward: SshForwardInput }>;
 
 export function useSshForwardMutations() {
-  const { utsUserId } = useAuth();
+  const { requireUserId } = useSshAccount();
   const invalidate = useSshInvalidation();
   const save = useMutation({
     mutationFn: async (input: SaveForwardInput): Promise<SshForward> => {
-      const db = await sshDatabase(utsUserId);
+      const db = await sshDatabase(requireUserId());
       return input.id === null
         ? createForward(db, input.forward)
         : updateForward(db, input.id, input.forward);
@@ -68,8 +65,8 @@ export function useSshForwardMutations() {
   });
   const remove = useMutation({
     mutationFn: async (id: string) => {
-      const db = await sshDatabase(utsUserId);
       await stopForwardEverywhere(id);
+      const db = await sshDatabase(requireUserId());
       deleteForward(db, id);
     },
     onSuccess: () => void invalidate(),

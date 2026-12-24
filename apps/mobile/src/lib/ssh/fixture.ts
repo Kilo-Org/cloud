@@ -10,6 +10,7 @@ import {
   seedKnownHosts,
   seedSession,
 } from './fixture-seeds';
+import { waitForActiveSshAccountUserId } from './session/owner';
 import {
   SSH_HOSTS_ROUTE,
   SSH_KNOWN_HOSTS_ROUTE,
@@ -58,43 +59,49 @@ export function handleSshFixturePath(path: string): boolean {
     return false;
   }
   void (async () => {
+    // The auth restore publishes the account asynchronously, so a cold-start
+    // fixture link waits for it instead of opening the store without an account.
+    const accountUserId = await waitForActiveSshAccountUserId();
+    if (accountUserId === null) {
+      return;
+    }
     // A prompt sheet from the previous fixture is a modal over the screen the
     // next link opens, so a run of links would measure one screen repeatedly.
     if (router.canDismiss()) {
       router.dismissAll();
     }
-    await clearSshRows();
+    await clearSshRows(accountUserId);
     if (name === 'hosts') {
-      await seedHostList();
+      await seedHostList(accountUserId);
       await resetSshQueries();
       router.replace(SSH_HOSTS_ROUTE);
     } else if (name === 'empty') {
       await resetSshQueries();
       router.replace(SSH_HOSTS_ROUTE);
     } else if (name === 'known-hosts') {
-      await seedKnownHosts();
+      await seedKnownHosts(accountUserId);
       await resetSshQueries();
       router.replace(SSH_KNOWN_HOSTS_ROUTE);
     } else if (name === 'known-hosts-empty') {
       await resetSshQueries();
       router.replace(SSH_KNOWN_HOSTS_ROUTE);
     } else if (name === 'editor-password' || name === 'editor-key') {
-      const host = await seedEditor(name === 'editor-key');
+      const host = await seedEditor(accountUserId, name === 'editor-key');
       await resetSshQueries();
       router.replace(sshHostPath(host.id));
     } else if (name === 'files-transfers' || name === 'files-preview' || name === 'forwards') {
-      const seeded = await seedFilesSurfaces();
+      const seeded = await seedFilesSurfaces(accountUserId);
       await resetSshQueries();
       router.replace(sshFilesPath(seeded.sessionId, { dev: filesDevSurface(name) }));
     } else if (name === 'forwards-editor') {
-      const seeded = await seedFilesSurfaces();
+      const seeded = await seedFilesSurfaces(accountUserId);
       await resetSshQueries();
       router.replace(sshHostPath(seeded.hostId));
     } else if (name.startsWith('backup-export') || name.startsWith('backup-import')) {
       const exporting = name.startsWith('backup-export');
       const dev = name.slice((exporting ? 'backup-export' : 'backup-import').length + 1);
       if (dev !== 'empty') {
-        await seedBackup();
+        await seedBackup(accountUserId);
       }
       await resetSshQueries();
       router.replace({
@@ -102,7 +109,7 @@ export function handleSshFixturePath(path: string): boolean {
         params: { dev },
       });
     } else if (name === 'key-bar') {
-      const sessionId = await seedSession('connected');
+      const sessionId = await seedSession(accountUserId, 'connected');
       await resetSshQueries();
       router.replace({
         pathname: '/(app)/ssh/session/[session-id]',
@@ -110,7 +117,7 @@ export function handleSshFixturePath(path: string): boolean {
       });
     } else if (name.startsWith('session-')) {
       const state = name.slice('session-'.length);
-      const sessionId = await seedSession(state);
+      const sessionId = await seedSession(accountUserId, state);
       await resetSshQueries();
       router.replace(sshSessionPath(sessionId));
     }

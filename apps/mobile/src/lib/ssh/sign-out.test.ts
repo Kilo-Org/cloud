@@ -63,14 +63,14 @@ function moveToLegacy(db: ReturnType<typeof createSshTestDatabase>): void {
 }
 
 describe('clearing the SSH store at an account boundary', () => {
-  it('wipes the leaving account and legacy rows while keeping another account', () => {
+  it('wipes the leaving account and legacy rows while keeping another account', async () => {
     const accountA = createSshTestDatabase('account-a');
     const accountB = withSshTestAccount(accountA, 'account-b');
     populate(accountA, 'a');
     populate(accountB, 'b');
     accountA.runSync("update ssh_keys set account_user_id = '' where label = 'key-a'", []);
 
-    clearSshStoreForSignOut(accountA, 'account-a');
+    await clearSshStoreForSignOut(accountA, 'account-a');
 
     expect(listKeys(accountA)).toEqual([]);
     expect(listHosts(accountA)).toEqual([]);
@@ -91,13 +91,13 @@ describe('clearing the SSH store at an account boundary', () => {
     ).toEqual([{ count: 0 }]);
   });
 
-  it('wipes every account when the leaving account is unknown', () => {
+  it('wipes every account when the leaving account is unknown', async () => {
     const accountA = createSshTestDatabase('account-a');
     const accountB = withSshTestAccount(accountA, 'account-b');
     populate(accountA, 'a');
     populate(accountB, 'b');
 
-    clearSshStoreForSignOut(accountA, null);
+    await clearSshStoreForSignOut(accountA, null);
 
     for (const db of [accountA, accountB]) {
       expect(listKeys(db)).toEqual([]);
@@ -107,10 +107,36 @@ describe('clearing the SSH store at an account boundary', () => {
       expect(listForwards(db)).toEqual([]);
     }
   });
+
+  it('waits for an open shared transaction before wiping', async () => {
+    const accountA = createSshTestDatabase('account-a');
+    populate(accountA, 'a');
+    let open = true;
+    const db = { ...accountA, isInTransactionSync: () => open };
+
+    const pending = clearSshStoreForSignOut(db, 'account-a');
+    setTimeout(() => {
+      open = false;
+    }, 5);
+    await pending;
+
+    expect(listKeys(accountA)).toEqual([]);
+    expect(listHosts(accountA)).toEqual([]);
+  });
+
+  it('skips the wipe when its fence closes before the transaction opens', async () => {
+    const accountA = createSshTestDatabase('account-a');
+    populate(accountA, 'a');
+
+    await clearSshStoreForSignOut(accountA, 'account-a', () => false);
+
+    expect(listKeys(accountA)).toHaveLength(1);
+    expect(listHosts(accountA)).toHaveLength(1);
+  });
 });
 
 describe('adopting legacy SSH rows on session restore', () => {
-  it('moves legacy rows to the restored account and resolves known-host collisions', () => {
+  it('moves legacy rows to the restored account and resolves known-host collisions', async () => {
     const accountA = createSshTestDatabase('account-a');
     const accountB = withSshTestAccount(accountA, 'account-b');
     populate(accountA, 'legacy');
@@ -118,7 +144,7 @@ describe('adopting legacy SSH rows on session restore', () => {
 
     trustHostKey(accountA, { ...HOST_KEY, publicKeyBase64: 'AAAA-scoped' });
 
-    adoptLegacySshRowsForAccount(accountA, 'account-a');
+    await adoptLegacySshRowsForAccount(accountA, 'account-a');
 
     expect(listKeys(accountA).map(row => row.label)).toEqual(['key-legacy']);
     expect(listHosts(accountA).map(row => row.label)).toEqual(['host-legacy']);
@@ -137,25 +163,23 @@ describe('adopting legacy SSH rows on session restore', () => {
     ).toEqual([{ count: 0 }]);
   });
 
-  it('refuses to adopt rows without a valid account', () => {
+  it('refuses to adopt rows without a valid account', async () => {
     const db = createSshTestDatabase('account-a');
-    expect(() => {
-      adoptLegacySshRowsForAccount(db, '');
-    }).toThrow();
+    await expect(adoptLegacySshRowsForAccount(db, '')).rejects.toThrow(SshAccountRequiredError);
     for (const id of [null, '', '   ']) {
       expect(() => requireAccountUserId(id)).toThrow(SshAccountRequiredError);
     }
     expect(requireAccountUserId(' account-a ')).toBe('account-a');
   });
 
-  it('clears only legacy rows before a fresh sign-in publishes its account', () => {
+  it('clears only legacy rows before a fresh sign-in publishes its account', async () => {
     const accountA = createSshTestDatabase('account-a');
     const accountB = withSshTestAccount(accountA, 'account-b');
     populate(accountA, 'a');
     populate(accountB, 'b');
     accountA.runSync("update ssh_keys set account_user_id = '' where label = 'key-a'", []);
 
-    clearLegacySshRows(accountA);
+    await clearLegacySshRows(accountA);
 
     expect(listKeys(accountA)).toEqual([]);
     expect(listHosts(accountA).map(row => row.label)).toEqual(['host-a']);

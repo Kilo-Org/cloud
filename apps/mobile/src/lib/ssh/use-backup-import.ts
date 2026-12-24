@@ -5,7 +5,6 @@ import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner-native';
 
-import { useAuth } from '@/lib/auth/auth-context';
 import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
 
 import { trackSshImport } from './analytics';
@@ -20,10 +19,10 @@ import { BACKUP_COLLECTIONS } from './backup-payload';
 import { SSH_HOSTS_ROUTE } from './routes';
 import { sshDatabase } from './store';
 import { useSshBackup } from './use-backup';
-import { useSshInvalidation } from './use-ssh';
+import { useSshAccount, useSshInvalidation } from './use-ssh';
 
 export function useSshBackupImport(dev?: string) {
-  const { utsUserId } = useAuth();
+  const { requireUserId } = useSshAccount();
   const { t } = useTranslation();
   const router = useRouter();
   const safeReplace = useStackSafeReplace();
@@ -129,7 +128,7 @@ export function useSshBackupImport(dev?: string) {
     setBusy(true);
     setFailure(null);
     try {
-      mergeSshBackup(await sshDatabase(utsUserId), shownPlan.incoming);
+      mergeSshBackup(await sshDatabase(requireUserId()), shownPlan.incoming);
       trackSshImport('completed', null);
       await invalidate();
       toast.success(t('ssh.backup.imported'));

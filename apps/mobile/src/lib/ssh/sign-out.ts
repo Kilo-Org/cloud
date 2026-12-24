@@ -15,6 +15,32 @@ const SSH_TABLES_CHILD_FIRST = [
   'ssh_keys',
 ] as const;
 
+/**
+ * The chat SDK's SQLite store shares this encrypted connection and can hold a
+ * transaction across awaits, so a maintenance transaction must wait for that
+ * unit to close before opening one of its own.
+ */
+const TRANSACTION_WAIT_MS = 5_000;
+
+/** One turn of the loop, which is what lets an interrupted write reach its end. */
+const turn = (): Promise<void> => {
+  const { promise, resolve } = Promise.withResolvers<undefined>();
+  setTimeout(resolve, 0);
+  return promise;
+};
+
+/** Answers once no transaction is open on the shared connection, or throws. */
+async function ownTransaction(db: SshSqlExecutor): Promise<void> {
+  const until = Date.now() + TRANSACTION_WAIT_MS;
+  while (db.isInTransactionSync() && Date.now() < until) {
+    // eslint-disable-next-line no-await-in-loop -- each turn lets the write that holds the unit run on
+    await turn();
+  }
+  if (db.isInTransactionSync()) {
+    throw new Error('ssh: the shared database transaction did not finish');
+  }
+}
+
 function normalizeLeavingUserId(leavingUserId: string | null | undefined): string | null {
   const trimmed = leavingUserId?.trim() ?? '';
   return trimmed.length > 0 ? trimmed : null;
@@ -25,11 +51,16 @@ function normalizeLeavingUserId(leavingUserId: string | null | undefined): strin
  * in one child-first transaction. An unknown leaving account wipes every row so
  * nothing can survive an interrupted sign-out.
  */
-export function clearSshStoreForSignOut(
+export async function clearSshStoreForSignOut(
   db: SshSqlExecutor,
-  leavingUserId: string | null | undefined
-): void {
+  leavingUserId: string | null | undefined,
+  shouldRun?: () => boolean
+): Promise<void> {
   const userId = normalizeLeavingUserId(leavingUserId);
+  await ownTransaction(db);
+  if (shouldRun !== undefined && !shouldRun()) {
+    return;
+  }
   db.withTransactionSync(() => {
     for (const table of SSH_TABLES_CHILD_FIRST) {
       if (userId === null) {
@@ -47,7 +78,7 @@ export function clearSshStoreForSignOut(
 export async function clearPersistedSshStoreForSignOut(
   leavingUserId: string | null | undefined
 ): Promise<void> {
-  clearSshStoreForSignOut(await openMaintenanceDatabase(), leavingUserId);
+  await clearSshStoreForSignOut(await openMaintenanceDatabase(), leavingUserId);
 }
 
 /**
@@ -55,8 +86,12 @@ export async function clearPersistedSshStoreForSignOut(
  * account. A legacy known-host row that would collide with one the account
  * already trusts is dropped first so the scoped unique index holds.
  */
-export function adoptLegacySshRowsForAccount(db: SshSqlExecutor, accountUserId: string): void {
+export async function adoptLegacySshRowsForAccount(
+  db: SshSqlExecutor,
+  accountUserId: string
+): Promise<void> {
   const userId = requireAccountUserId(accountUserId);
+  await ownTransaction(db);
   db.withTransactionSync(() => {
     db.runSync(
       `delete from ssh_known_hosts
@@ -69,18 +104,19 @@ export function adoptLegacySshRowsForAccount(db: SshSqlExecutor, accountUserId: 
          )`,
       [userId]
     );
-    for (const table of SSH_TABLES_CHILD_FIRST.toReversed()) {
+    for (const table of SSH_TABLES_CHILD_FIRST) {
       db.runSync(`update ${table} set account_user_id = ? where account_user_id = ''`, [userId]);
     }
   });
 }
 
 export async function adoptPersistedLegacySshRows(accountUserId: string): Promise<void> {
-  adoptLegacySshRowsForAccount(await openMaintenanceDatabase(), accountUserId);
+  await adoptLegacySshRowsForAccount(await openMaintenanceDatabase(), accountUserId);
 }
 
 /** Drops every legacy unscoped row when a fresh account is published. */
-export function clearLegacySshRows(db: SshSqlExecutor): void {
+export async function clearLegacySshRows(db: SshSqlExecutor): Promise<void> {
+  await ownTransaction(db);
   db.withTransactionSync(() => {
     for (const table of SSH_TABLES_CHILD_FIRST) {
       db.runSync(`delete from ${table} where account_user_id = ''`, []);
@@ -89,10 +125,12 @@ export function clearLegacySshRows(db: SshSqlExecutor): void {
 }
 
 export async function clearPersistedLegacySshRows(): Promise<void> {
-  clearLegacySshRows(await openMaintenanceDatabase());
+  await clearLegacySshRows(await openMaintenanceDatabase());
 }
 
 /** Wipes every stored SSH row on a signed-out launch. */
-export async function clearPersistedSshStoreOnSignedOutLaunch(): Promise<void> {
-  clearSshStoreForSignOut(await openMaintenanceDatabase(), null);
+export async function clearPersistedSshStoreOnSignedOutLaunch(
+  shouldRun?: () => boolean
+): Promise<void> {
+  await clearSshStoreForSignOut(await openMaintenanceDatabase(), null, shouldRun);
 }

@@ -20,7 +20,7 @@ const DEFAULT_ACCOUNT_USER_ID = 'test-account';
  * hands to the migrator, so a migration that moves breaks the suites that use
  * this helper rather than passing against a copy.
  */
-export function createSshTestRawDatabase(): SshSqlExecutor {
+function createSshTestRawDatabase(): SshSqlExecutor {
   const migrationBundle = z
     .object({
       journal: z.object({ entries: z.array(z.object({ idx: z.number().int(), tag: z.string() })) }),
@@ -46,6 +46,7 @@ export function createSshTestRawDatabase(): SshSqlExecutor {
       database.exec(statement);
     },
   });
+  let inTransaction = false;
   return {
     getAllSync: <T>(source: string, params: SqlValue[]): T[] =>
       database.prepare(source).all(...params) as T[],
@@ -54,14 +55,18 @@ export function createSshTestRawDatabase(): SshSqlExecutor {
     },
     withTransactionSync: (task: () => void) => {
       database.exec('BEGIN');
+      inTransaction = true;
       try {
         task();
         database.exec('COMMIT');
       } catch (error) {
         database.exec('ROLLBACK');
         throw error;
+      } finally {
+        inTransaction = false;
       }
     },
+    isInTransactionSync: () => inTransaction,
   };
 }
 

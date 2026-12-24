@@ -88,6 +88,25 @@ async function expectQueuedRecordCanceled(clear: 'current' | 'all'): Promise<voi
   expect(state.secureStore.has(SSH_SESSION_OWNER_KEY)).toBe(false);
 }
 
+describe('SSH session owner account publication', () => {
+  it('waits for the first published account before resolving a cold-start reader', async () => {
+    const { owner } = await loadModules();
+    let settled = false;
+    const pending = (async () => {
+      const userId = await owner.waitForActiveSshAccountUserId();
+      settled = true;
+      return userId;
+    })();
+    await Promise.resolve();
+    expect(settled).toBe(false);
+
+    owner.setActiveSshAccountUserId(OWNER_A);
+
+    await expect(pending).resolves.toBe(OWNER_A);
+    await expect(owner.waitForActiveSshAccountUserId()).resolves.toBe(OWNER_A);
+  });
+});
+
 describe('SSH session owner mirror stale-write cancellation', () => {
   it('cancels a pending record when current ownership clears while the pre-runtime lookup is in flight', async () => {
     const { owner } = await loadModules();

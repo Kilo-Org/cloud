@@ -9,6 +9,8 @@ export type SshSqlExecutor = {
   readonly runSync: (source: string, params: SqlValue[]) => void;
   /** Runs `task` as one transaction: a throw rolls every write in it back. */
   readonly withTransactionSync: (task: () => void) => void;
+  /** Whether a transaction is already open on this connection. */
+  readonly isInTransactionSync: () => boolean;
 };
 
 /** A store handle bound to one authenticated account. */

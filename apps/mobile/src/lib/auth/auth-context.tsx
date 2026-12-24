@@ -298,12 +298,19 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         // A pre-upgrade install keeps its SSH rows under the empty account id;
         // adopt them to the account being restored before any screen reads them.
         await adoptPersistedLegacySshRows(session.subject.userId).catch(() => undefined);
+        if (!isRestoreCurrent()) {
+          return;
+        }
       } else {
         // A sign-out interrupted by process death, or a signed-out upgrade, must
-        // not leave credentials readable on disk.
+        // not leave credentials readable on disk. The wipe opens the database
+        // asynchronously, so it re-checks this restore and the active account
+        // before writing: a sign-in that lands first keeps its rows.
+        const isStillSignedOutLaunch = () =>
+          isRestoreCurrent() && getActiveSshAccountUserId() === null && !isSignOutActive();
         void (async () => {
           try {
-            await clearPersistedSshStoreOnSignedOutLaunch();
+            await clearPersistedSshStoreOnSignedOutLaunch(isStillSignedOutLaunch);
           } catch {
             // Best-effort cleanup: a failed wipe leaves no account and retries next launch.
           }

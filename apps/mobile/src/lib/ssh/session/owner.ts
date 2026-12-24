@@ -23,6 +23,8 @@ type OwnerState =
   | { readonly kind: 'known'; readonly userId: string | null };
 
 let activeAccountUserId: string | null = null;
+let activeAccountPublished = false;
+const accountPublishWaiters: ((userId: string | null) => void)[] = [];
 let preRuntimeOwnerState: OwnerState = { kind: 'unknown' };
 let preRuntimeLoad: Promise<string | null> | null = null;
 let preRuntimeVerified = false;
@@ -53,11 +55,28 @@ function isPreRuntimeVerified(): boolean {
 /** Updates the currently signed-in account id used to stamp new SSH sessions. */
 export function setActiveSshAccountUserId(userId: string | null | undefined): void {
   activeAccountUserId = normalizeUserId(userId);
+  activeAccountPublished = true;
+  for (const resolve of accountPublishWaiters.splice(0)) {
+    resolve(activeAccountUserId);
+  }
 }
 
 /** Returns the currently signed-in account id, or `null` when signed out. */
 export function getActiveSshAccountUserId(): string | null {
   return activeAccountUserId;
+}
+
+/**
+ * Resolves the account once the auth restore or a sign-in transition has
+ * published it, so a cold-start deep link can wait instead of reading `null`.
+ */
+export function waitForActiveSshAccountUserId(): Promise<string | null> {
+  if (activeAccountPublished) {
+    return Promise.resolve(activeAccountUserId);
+  }
+  return new Promise(resolve => {
+    accountPublishWaiters.push(resolve);
+  });
 }
 
 function chainMirror(operation: () => Promise<void>): Promise<void> {

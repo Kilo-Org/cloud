@@ -1,15 +1,27 @@
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { encryptedDatabase } from '@/lib/persist/encrypted-kv';
 import { isProtectedDataAvailable, ProtectedDataUnavailableError } from '@/lib/protected-data';
 
 import {
   requireAccountUserId,
   type SqlValue,
+  SshAccountRequiredError,
   type SshDatabase,
   type SshSqlExecutor,
 } from './database';
 import { getActiveSshAccountUserId } from './session/owner';
 
-export { SshAccountRequiredError } from './database';
+function assertActiveSshAccount(accountUserId?: string | null): string {
+  const activeUserId = getActiveSshAccountUserId();
+  if (isSignOutActive()) {
+    throw new SshAccountRequiredError('ssh: the account is not active');
+  }
+  const resolved = requireAccountUserId(accountUserId === undefined ? activeUserId : accountUserId);
+  if (accountUserId !== undefined && resolved !== activeUserId) {
+    throw new SshAccountRequiredError('ssh: the account is not active');
+  }
+  return resolved;
+}
 
 /**
  * The device's encrypted database, in the shape the ssh stores query it with.
@@ -24,10 +36,11 @@ export { SshAccountRequiredError } from './database';
  * leaves the store closed to reads and writes.
  */
 export async function sshDatabase(accountUserId?: string | null): Promise<SshDatabase> {
-  const resolved = requireAccountUserId(
-    accountUserId === undefined ? getActiveSshAccountUserId() : accountUserId
-  );
+  const requested = assertActiveSshAccount(accountUserId);
   const client = await encryptedDatabase();
+  // The open can wait on the keychain or a migration; re-check before handing
+  // out a handle so a transition during the wait cannot reach the old account.
+  const resolved = assertActiveSshAccount(requested);
   return {
     accountUserId: resolved,
     getAllSync: <T>(source: string, params: SqlValue[]): T[] =>
@@ -38,6 +51,7 @@ export async function sshDatabase(accountUserId?: string | null): Promise<SshDat
     withTransactionSync: (task: () => void) => {
       client.withTransactionSync(task);
     },
+    isInTransactionSync: () => client.isInTransactionSync(),
   };
 }
 
@@ -56,6 +70,7 @@ export async function sshMaintenanceDatabase(): Promise<SshSqlExecutor> {
     withTransactionSync: (task: () => void) => {
       client.withTransactionSync(task);
     },
+    isInTransactionSync: () => client.isInTransactionSync(),
   };
 }
 

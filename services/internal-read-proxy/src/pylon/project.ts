@@ -128,12 +128,20 @@ function findRawBlockOpenBetween(source: string, from: number, before: number): 
 function stripRawTextBlocksExact(source: string, end: number): string {
   const chunks: string[] = [];
   let copiedUntil = 0;
-  let searchFrom = 0;
+  // Cache both next-opener indices until passed so an absent tag type is never rescanned.
+  let nextScript = indexOfAsciiCI(source, '<script', 0, end);
+  let nextStyle = indexOfAsciiCI(source, '<style', 0, end);
   for (;;) {
-    const raw = findRawBlockOpenBetween(source, searchFrom, end);
+    if (nextScript !== -1 && nextScript < copiedUntil) {
+      nextScript = indexOfAsciiCI(source, '<script', copiedUntil, end);
+    }
+    if (nextStyle !== -1 && nextStyle < copiedUntil) {
+      nextStyle = indexOfAsciiCI(source, '<style', copiedUntil, end);
+    }
+    const isScript = nextScript !== -1 && (nextStyle === -1 || nextScript < nextStyle);
+    const raw = isScript ? nextScript : nextStyle;
     if (raw === -1) break;
     chunks.push(source.slice(copiedUntil, raw));
-    const isScript = matchesAsciiCI(source, raw, '<script', end);
     const close = indexOfAsciiCI(source, isScript ? '</script' : '</style', raw, end);
     const closeEnd = close === -1 ? -1 : source.indexOf('>', close);
     if (closeEnd === -1 || closeEnd >= end) {
@@ -141,7 +149,6 @@ function stripRawTextBlocksExact(source: string, end: number): string {
       break;
     }
     copiedUntil = closeEnd + 1;
-    searchFrom = copiedUntil;
   }
   chunks.push(source.slice(copiedUntil, end));
   return chunks.join(' ');
@@ -320,13 +327,43 @@ class NormalizedTextSink {
   private pendingSpace = false;
   private newlineRun = 0;
   private skipLF = false;
+  private pendingHigh = '';
 
   get length(): number {
     return this.lengthCount;
   }
 
   feedChar(char: string): void {
+    // Drop format characters without breaking a surrogate pair around them: a high surrogate
+    // followed by a removed Cf (or zero-output markup) and then a low surrogate must still be
+    // tested together as the astral code point it becomes in the assembled output.
     if (FORMAT_CHAR_ONE_RE.test(char)) return;
+    if (this.pendingHigh !== '') {
+      if (char.length === 1) {
+        const low = char.charCodeAt(0);
+        if (low >= 0xdc00 && low <= 0xdfff) {
+          const pair = this.pendingHigh + char;
+          this.pendingHigh = '';
+          if (FORMAT_CHAR_ONE_RE.test(pair)) return;
+          this.feedCodePoint(pair);
+          return;
+        }
+      }
+      const high = this.pendingHigh;
+      this.pendingHigh = '';
+      this.feedCodePoint(high);
+    }
+    if (char.length === 1) {
+      const code = char.charCodeAt(0);
+      if (code >= 0xd800 && code <= 0xdbff) {
+        this.pendingHigh = char;
+        return;
+      }
+    }
+    this.feedCodePoint(char);
+  }
+
+  private feedCodePoint(char: string): void {
     if (char === '\r') {
       char = '\n';
       this.skipLF = true;
@@ -358,12 +395,10 @@ class NormalizedTextSink {
     this.append(char);
   }
 
-  finish(): string {
-    if (this.buffer.length > 0) {
-      this.parts.push(this.buffer);
-      this.buffer = '';
-    }
-    return this.parts.join('').trim();
+  snapshot(): string {
+    const buffered = this.parts.length === 0 ? this.buffer : this.parts.join('') + this.buffer;
+    if (this.pendingHigh === '') return buffered.trim();
+    return (buffered + (this.pendingSpace ? ' ' : '') + this.pendingHigh).trim();
   }
 
   private append(value: string): void {
@@ -477,186 +512,238 @@ interface HtmlConversion {
 }
 
 /**
- * Single-pass HTML to normalized plain text over `[0, end)`. When `limit` is set, conversion
- * stops after emitting enough plain text at a token boundary (with a bounded continuation for
- * long tokens), skipping leading markup, CSS, comments, and format characters for free.
+ * Resumable single-pass HTML to normalized plain text over `[0, end)`. When `limit` is set,
+ * conversion stops after emitting enough plain text at a token boundary (with a bounded
+ * continuation measured in emitted characters for long tokens), skipping markup, CSS,
+ * comments, and format characters for free. A later `run` with a larger limit continues from
+ * the saved position and sink state, so widening a budget never rescans an already-scanned
+ * prefix. Format characters are matched after adjacent surrogate halves are paired, even when
+ * zero-output markup or an empty entity sits between them.
  */
-function convertHtml(
-  source: string,
-  end: number,
-  limit?: number,
-  allowFallback = true
-): HtmlConversion {
-  const sink = new NormalizedTextSink();
-  let finishing = limit !== undefined && sink.length >= limit;
-  let finishStartPos = 0;
-  let continued = 0;
-  let stopped = false;
-  let tokenTruncated = false;
-  let pos = 0;
+class HtmlConverter {
+  private source: string;
+  private end: number;
+  private pos = 0;
+  private sink = new NormalizedTextSink();
+  private entity = '';
+  private pending = '';
+  private allowFallback: boolean;
+  private atEnd = false;
+  private scannedTotal = 0;
 
-  const feedDecodedChar = (char: string): void => {
-    if (stopped) return;
-    if (finishing) {
-      if (isTokenSeparator(char)) {
-        stopped = true;
-        return;
-      }
-      if (continued >= PYLON_TOKEN_CONTINUATION_MAX) {
-        tokenTruncated = true;
-        stopped = true;
-        return;
-      }
-      continued += 1;
-      sink.feedChar(char);
-      return;
-    }
-    sink.feedChar(char);
-    if (limit !== undefined && sink.length >= limit) {
-      finishing = true;
-      finishStartPos = pos;
-    }
-  };
-
-  const feedDecodedString = (value: string): void => {
-    for (const char of value) {
-      if (stopped) return;
-      feedDecodedChar(char);
-    }
-  };
-
-  let entity = '';
-
-  const drainEntity = (atEnd: boolean): void => {
-    while (!stopped && entity.length > 0) {
-      if (entity[0] !== '&') {
-        const next = entity.indexOf('&', 1);
-        const take = next === -1 ? entity.length : next;
-        const chunk = entity.slice(0, take);
-        entity = entity.slice(take);
-        feedDecodedString(chunk);
-        continue;
-      }
-      const classification = classifyEntity(entity, atEnd);
-      if (classification.kind === 'incomplete') return;
-      if (classification.kind === 'none') {
-        entity = entity.slice(1);
-        feedDecodedChar('&');
-        continue;
-      }
-      const match = entity.slice(0, classification.length);
-      entity = entity.slice(classification.length);
-      feedDecodedString(decodeEntityMatch(match));
-    }
-  };
-
-  const feedRawChar = (char: string): void => {
-    if (stopped) return;
-    if (entity.length === 0) {
-      if (char === '&') {
-        entity = '&';
-        return;
-      }
-      feedDecodedChar(char);
-      return;
-    }
-    entity += char;
-    drainEntity(false);
-  };
-
-  while (pos < end && !stopped) {
-    if (finishing && pos - finishStartPos > PYLON_TOKEN_CONTINUATION_MAX) {
-      tokenTruncated = true;
-      stopped = true;
-      break;
-    }
-    const char = source[pos];
-    if (char === '<') {
-      const rawBlock = rawBlockNameAt(source, pos, end);
-      if (rawBlock !== null) {
-        feedRawChar(' ');
-        if (stopped) break;
-        const close = indexOfAsciiCI(
-          source,
-          rawBlock === 'script' ? '</script' : '</style',
-          pos,
-          end
-        );
-        if (close === -1) {
-          pos = end;
-          break;
-        }
-        const closeEnd = source.indexOf('>', close);
-        if (closeEnd === -1 || closeEnd >= end) {
-          pos = end;
-          break;
-        }
-        pos = closeEnd + 1;
-        continue;
-      }
-      if (pos + 4 <= end && source.startsWith('<!--', pos)) {
-        const commentEnd = source.indexOf('-->', pos + 4);
-        // An unclosed comment hides the rest of the text, as it does in a browser.
-        if (commentEnd === -1 || commentEnd + 3 > end) {
-          pos = end;
-          break;
-        }
-        if (allowFallback && findRawBlockOpenBetween(source, pos + 4, commentEnd) !== -1) {
-          const stripped = stripRawTextBlocksExact(source, end);
-          return convertHtml(stripped, stripped.length, limit, false);
-        }
-        pos = commentEnd + 3;
-        continue;
-      }
-      // Only `<` followed by a tag-name start opens a tag; `a < b` keeps its literal `<`.
-      const next = pos + 1 < end ? source[pos + 1] : undefined;
-      if (next === undefined || !/[A-Za-z/!?]/.test(next)) {
-        feedRawChar('<');
-        if (stopped) break;
-        pos += 1;
-        continue;
-      }
-      const close = tagEnd(source, pos, end);
-      if (close === -1) {
-        // An unclosed tag (including an unclosed quoted attribute) is discarded with the rest
-        // of the input, matching HTML5 EOF tag handling so raw markup cannot leak.
-        pos = end;
-        break;
-      }
-      if (allowFallback && findRawBlockOpenBetween(source, pos + 1, close) !== -1) {
-        const stripped = stripRawTextBlocksExact(source, end);
-        return convertHtml(stripped, stripped.length, limit, false);
-      }
-      const closing = source[pos + 1] === '/';
-      const nameStart = closing ? pos + 2 : pos + 1;
-      let nameEnd = nameStart;
-      while (nameEnd < close && /[A-Za-z0-9]/.test(source[nameEnd])) nameEnd += 1;
-      const name = source.slice(nameStart, nameEnd).toLowerCase();
-      // Inline tags (`<b>`, `<a>`, `<span>`) vanish so `<b>x</b>,` stays `x,`.
-      if (name === 'br' || name === 'hr') feedRawChar('\n');
-      else if (Object.hasOwn(BLOCK_TAGS, name)) feedRawChar(closing ? '\n' : ' ');
-      else if (Object.hasOwn(CELL_TAGS, name)) feedRawChar(' ');
-      if (stopped) break;
-      pos = close;
-      continue;
-    }
-    let charEnd = pos + 1;
-    if (char >= '\ud800' && char <= '\udbff' && pos + 1 < end) {
-      const low = source.charCodeAt(pos + 1);
-      if (low >= 0xdc00 && low <= 0xdfff) charEnd = pos + 2;
-    }
-    feedRawChar(charEnd === pos + 1 ? char : source.slice(pos, charEnd));
-    if (stopped) break;
-    pos = charEnd;
+  constructor(source: string, end = source.length, allowFallback = true) {
+    this.source = source;
+    this.end = end;
+    this.allowFallback = allowFallback;
   }
-  if (!stopped) drainEntity(true);
-  const text = sink.finish();
-  return {
-    text,
-    scannedChars: pos,
-    stoppedEarly: stopped,
-    tokenTruncated,
-  };
+
+  private advance(nextPos: number): void {
+    if (nextPos > this.pos) this.scannedTotal += nextPos - this.pos;
+    this.pos = nextPos;
+  }
+
+  private resetWithStripped(stripped: string): void {
+    this.source = stripped;
+    this.end = stripped.length;
+    this.pos = 0;
+    this.sink = new NormalizedTextSink();
+    this.entity = '';
+    this.pending = '';
+    this.allowFallback = false;
+    this.atEnd = false;
+  }
+
+  run(limit?: number): HtmlConversion {
+    const startScanned = this.scannedTotal;
+    let finishing = limit !== undefined && this.sink.length >= limit;
+    let continued = 0;
+    let stopped = false;
+    let tokenTruncated = false;
+
+    const drainPending = (atEnd: boolean): void => {
+      while (!stopped && this.pending.length > 0) {
+        const first = this.pending.charCodeAt(0);
+        if (!atEnd && first >= 0xd800 && first <= 0xdbff && this.pending.length === 1) {
+          // Wait for the next character: it may complete an astral code point (e.g. a Cf
+          // character split by a zero-output tag, comment, or empty entity).
+          return;
+        }
+        let charEnd = 1;
+        if (first >= 0xd800 && first <= 0xdbff && this.pending.length > 1) {
+          const low = this.pending.charCodeAt(1);
+          if (low >= 0xdc00 && low <= 0xdfff) charEnd = 2;
+        }
+        const char = charEnd === 1 ? this.pending[0] : this.pending.slice(0, 2);
+        if (finishing) {
+          if (isTokenSeparator(char)) {
+            stopped = true;
+            return;
+          }
+          if (FORMAT_CHAR_ONE_RE.test(char)) {
+            this.pending = this.pending.slice(charEnd);
+            this.sink.feedChar(char);
+            continue;
+          }
+          if (continued >= PYLON_TOKEN_CONTINUATION_MAX) {
+            tokenTruncated = true;
+            stopped = true;
+            return;
+          }
+          continued += 1;
+          this.pending = this.pending.slice(charEnd);
+          this.sink.feedChar(char);
+          continue;
+        }
+        this.pending = this.pending.slice(charEnd);
+        this.sink.feedChar(char);
+        if (limit !== undefined && this.sink.length >= limit) {
+          finishing = true;
+          continued = 0;
+        }
+      }
+    };
+
+    const drainEntity = (atEnd: boolean): void => {
+      while (!stopped && this.entity.length > 0) {
+        if (this.entity[0] !== '&') {
+          const next = this.entity.indexOf('&', 1);
+          const take = next === -1 ? this.entity.length : next;
+          const chunk = this.entity.slice(0, take);
+          this.entity = this.entity.slice(take);
+          this.pending += chunk;
+          drainPending(atEnd);
+          continue;
+        }
+        const classification = classifyEntity(this.entity, atEnd);
+        if (classification.kind === 'incomplete') return;
+        if (classification.kind === 'none') {
+          this.entity = this.entity.slice(1);
+          this.pending += '&';
+          drainPending(atEnd);
+          continue;
+        }
+        const match = this.entity.slice(0, classification.length);
+        this.entity = this.entity.slice(classification.length);
+        this.pending += decodeEntityMatch(match);
+        drainPending(atEnd);
+      }
+    };
+
+    const feedRawChar = (char: string): void => {
+      if (this.entity.length === 0) {
+        if (char === '&') {
+          this.entity = '&';
+          return;
+        }
+        this.pending += char;
+        drainPending(this.atEnd);
+        return;
+      }
+      this.entity += char;
+      drainEntity(false);
+    };
+
+    const restartWithStripped = (): void => {
+      const stripped = stripRawTextBlocksExact(this.source, this.end);
+      this.resetWithStripped(stripped);
+      finishing = limit !== undefined && this.sink.length >= limit;
+      continued = 0;
+      stopped = false;
+      tokenTruncated = false;
+    };
+
+    // Resume any character left pending by the previous budget stop before scanning more.
+    drainPending(this.atEnd);
+    if (!stopped && this.entity.length > 0) drainEntity(this.atEnd);
+
+    while (!stopped && this.pos < this.end) {
+      const source = this.source;
+      const pos = this.pos;
+      const char = source[pos];
+      if (char === '<') {
+        const rawBlock = rawBlockNameAt(source, pos, this.end);
+        if (rawBlock !== null) {
+          const close = indexOfAsciiCI(
+            source,
+            rawBlock === 'script' ? '</script' : '</style',
+            pos,
+            this.end
+          );
+          if (close === -1) {
+            this.advance(this.end);
+          } else {
+            const closeEnd = source.indexOf('>', close);
+            this.advance(closeEnd === -1 || closeEnd >= this.end ? this.end : closeEnd + 1);
+          }
+          feedRawChar(' ');
+          continue;
+        }
+        if (pos + 4 <= this.end && source.startsWith('<!--', pos)) {
+          const commentEnd = source.indexOf('-->', pos + 4);
+          // An unclosed comment hides the rest of the text, as it does in a browser.
+          if (commentEnd === -1 || commentEnd + 3 > this.end) {
+            this.advance(this.end);
+            break;
+          }
+          if (this.allowFallback && findRawBlockOpenBetween(source, pos + 4, commentEnd) !== -1) {
+            restartWithStripped();
+            continue;
+          }
+          this.advance(commentEnd + 3);
+          continue;
+        }
+        // Only `<` followed by a tag-name start opens a tag; `a < b` keeps its literal `<`.
+        const next = pos + 1 < this.end ? source[pos + 1] : undefined;
+        if (next === undefined || !/[A-Za-z/!?]/.test(next)) {
+          this.advance(pos + 1);
+          feedRawChar('<');
+          continue;
+        }
+        const close = tagEnd(source, pos, this.end);
+        if (close === -1) {
+          // A raw text block nested inside a tag can change quote parsing so the tag has no
+          // closing `>`; mirror the pre-pass strip before failing closed.
+          if (this.allowFallback && findRawBlockOpenBetween(source, pos + 1, this.end) !== -1) {
+            restartWithStripped();
+            continue;
+          }
+          // An unclosed tag (including an unclosed quoted attribute) is discarded with the rest
+          // of the input, matching HTML5 EOF tag handling so raw markup cannot leak.
+          this.advance(this.end);
+          break;
+        }
+        if (this.allowFallback && findRawBlockOpenBetween(source, pos + 1, close) !== -1) {
+          restartWithStripped();
+          continue;
+        }
+        const closing = source[pos + 1] === '/';
+        const nameStart = closing ? pos + 2 : pos + 1;
+        let nameEnd = nameStart;
+        while (nameEnd < close && /[A-Za-z0-9]/.test(source[nameEnd])) nameEnd += 1;
+        const name = source.slice(nameStart, nameEnd).toLowerCase();
+        this.advance(close);
+        // Inline tags (`<b>`, `<a>`, `<span>`) vanish so `<b>x</b>,` stays `x,`.
+        if (name === 'br' || name === 'hr') feedRawChar('\n');
+        else if (Object.hasOwn(BLOCK_TAGS, name)) feedRawChar(closing ? '\n' : ' ');
+        else if (Object.hasOwn(CELL_TAGS, name)) feedRawChar(' ');
+        continue;
+      }
+      this.advance(pos + 1);
+      feedRawChar(char);
+    }
+    if (!stopped && this.pos >= this.end) {
+      this.atEnd = true;
+      if (this.entity.length > 0) drainEntity(true);
+      if (!stopped && this.pending.length > 0) drainPending(true);
+    }
+    const text = this.sink.snapshot();
+    return {
+      text,
+      scannedChars: this.scannedTotal - startScanned,
+      stoppedEarly: stopped,
+      tokenTruncated,
+    };
+  }
 }
 
 /**
@@ -666,7 +753,7 @@ function convertHtml(
  * bounded number of times: an unclosed comment or tag ends the scan instead of rescanning.
  */
 export function htmlToText(html: string): string {
-  return convertHtml(html, html.length).text;
+  return new HtmlConverter(html).run().text;
 }
 
 const PYLON_HOST_RE = /usepylon\.com/gi;
@@ -809,8 +896,45 @@ function truncate(text: string, max: number): string {
   return text.slice(0, code >= 0xd800 && code <= 0xdbff ? max - 1 : max);
 }
 
+const PYLON_SCRUB_TAIL_NUMERIC_RE = /^[+\-().,#/$€£¥]*\d[\d+\-().,#/$€£¥]*$/;
+const PYLON_SCRUB_TAIL_IBAN_GROUP_RE = /^[A-Z0-9]{1,4}$/;
+
+/** Drops the trailing token that was cut mid-token by the conversion cap. */
+function dropTrailingPartialToken(text: string): string {
+  let index = text.length - 1;
+  while (index >= 0 && !isTokenSeparator(text[index])) index -= 1;
+  return index < 0 ? '' : text.slice(0, index).trimEnd();
+}
+
+/**
+ * Drops trailing tokens that could still be part of a longer spaced scrub token (card, IBAN,
+ * phone, currency) if more source followed. Patterns only span single spaces, so a double
+ * space, newline, tab, or non-token character ends the scan.
+ */
+function trimIncompleteScrubTail(text: string): string {
+  let end = text.length;
+  while (end > 0) {
+    let start = end;
+    while (start > 0 && !isTokenSeparator(text[start - 1])) start -= 1;
+    const token = text.slice(start, end);
+    if (!PYLON_SCRUB_TAIL_NUMERIC_RE.test(token) && !PYLON_SCRUB_TAIL_IBAN_GROUP_RE.test(token)) {
+      return text.slice(0, end).trimEnd();
+    }
+    if (start === 0) return '';
+    const separator = text[start - 1];
+    if (separator !== ' ' || (start >= 2 && text[start - 2] === ' ')) {
+      return text.slice(0, start - 1).trimEnd();
+    }
+    end = start - 1;
+  }
+  return '';
+}
+
 export interface PylonHtmlProjectionWork {
-  /** Total HTML source characters consumed by conversion across widening passes. */
+  /**
+   * Total HTML source characters consumed by conversion across widening passes, including
+   * fallback re-scans after a nested raw block.
+   */
   scannedHtmlChars: number;
   /** Length of the plain text handed to the scrubber on the final pass. */
   scrubbedChars: number;
@@ -824,20 +948,32 @@ export function projectPylonHtml(
 ): string {
   // Conversion stops once the plain-text budget is reached, so ordinary long inputs stay bounded
   // near `max`; leading markup, CSS, comments, and format characters are skipped without counting
-  // toward that budget, so they never hide visible content that follows them.
-  const end = html.length;
+  // toward that budget, so they never hide visible content that follows them. Widening reuses
+  // the converter's scan position and sink, so a hidden prefix is never scanned twice.
+  const converter = new HtmlConverter(html);
   let budget = Math.min(RAW_TEXT_MAX_CHARS, Math.max(1, max + PYLON_BOUNDARY_MARGIN));
   let scannedHtmlChars = 0;
   for (;;) {
-    const conversion = convertHtml(html, end, budget);
-    const scrubbed = scrubPylonText(conversion.text);
+    const conversion = converter.run(budget);
     scannedHtmlChars += conversion.scannedChars;
-    if (
-      !conversion.stoppedEarly ||
-      (!conversion.tokenTruncated && scrubbed.length >= max + PYLON_TAIL_GUARD) ||
-      budget >= RAW_TEXT_MAX_CHARS
-    ) {
-      onWork?.({ scannedHtmlChars, scrubbedChars: scrubbed.length });
+    if (!conversion.stoppedEarly) {
+      const scrubbed = scrubPylonText(conversion.text);
+      onWork?.({ scannedHtmlChars, scrubbedChars: conversion.text.length });
+      return truncate(scrubbed, max);
+    }
+    if (budget >= RAW_TEXT_MAX_CHARS) {
+      // At the cap we cannot widen further. Exclude any token the cap severed and any trailing
+      // token that could continue across spaces, then scrub only the safe prefix.
+      let scrubInput = conversion.text;
+      if (conversion.tokenTruncated) scrubInput = dropTrailingPartialToken(scrubInput);
+      scrubInput = trimIncompleteScrubTail(scrubInput);
+      const scrubbed = scrubPylonText(scrubInput);
+      onWork?.({ scannedHtmlChars, scrubbedChars: scrubInput.length });
+      return truncate(scrubbed, max);
+    }
+    const scrubbed = scrubPylonText(conversion.text);
+    if (!conversion.tokenTruncated && scrubbed.length >= max + PYLON_TAIL_GUARD) {
+      onWork?.({ scannedHtmlChars, scrubbedChars: conversion.text.length });
       return truncate(scrubbed, max);
     }
     budget = Math.min(RAW_TEXT_MAX_CHARS, budget * 2);

@@ -15,6 +15,7 @@ import { parseInternalServiceUrl } from '@kilocode/web-shared/lib/internal-servi
 import { encodeUserIdForPath } from '@kilocode/worker-utils/user-id-encoding';
 import type { SandboxAllocation } from '@kilocode/worker-utils/sandbox-allocation';
 import { TRPCError } from '@trpc/server';
+import pLimit from 'p-limit';
 import * as z from 'zod';
 import {
   CONTROL_PLANE_UPSTREAM_BUDGET_MS,
@@ -62,6 +63,11 @@ export type TriggerConfigResponse = {
 export type WorkerRequestOptions = {
   budgetMs?: number;
   signal?: AbortSignal;
+  /**
+   * Treat a non-JSON 404 as a normal 404 response instead of a parse failure.
+   * Only for routes whose absence an older worker reports as plain text.
+   */
+  tolerateNonJsonNotFound?: boolean;
 };
 
 const triggerConfigResponseSchema = z
@@ -309,12 +315,30 @@ async function workerFetch<T>(
     { budgetMs: remainingBudgetMs() }
   );
 
-  const body = await readJsonWithinBudget<{ success?: boolean; data?: T; error?: string }>(
-    response,
-    remainingBudgetMs(),
-    budgetMs,
-    signal
-  );
+  let body: { success?: boolean; data?: T; error?: string };
+  try {
+    body = await readJsonWithinBudget<{ success?: boolean; data?: T; error?: string }>(
+      response,
+      remainingBudgetMs(),
+      budgetMs,
+      signal
+    );
+  } catch (error) {
+    // Only callers that opt in (the batch execution-identity lookup, whose
+    // older worker answers the missing route with a plain-text 404) treat an
+    // unparseable 404 as the response it came with. Every other route throws,
+    // so a misrouted plain-text 404 can never look like an authoritative
+    // missing trigger.
+    if (
+      response.ok ||
+      !(error instanceof SyntaxError) ||
+      response.status !== 404 ||
+      requestOptions.tolerateNonJsonNotFound !== true
+    ) {
+      throw error;
+    }
+    body = {};
+  }
 
   if (!response.ok) {
     console.error('Webhook agent worker request failed', {
@@ -414,6 +438,144 @@ export async function getWorkerTrigger(
   }
 
   return { found: true, config };
+}
+
+const EXECUTION_IDENTITY_BATCH_SIZE = 100;
+const EXECUTION_IDENTITY_CHUNK_CONCURRENCY = 4;
+
+const executionIdentitiesResponseSchema = z.object({
+  executionUserIds: z.record(z.string(), z.string().nullable()),
+});
+
+export type OrgWorkerTriggerExecutionUserIdsResult =
+  | { supported: true; executionUserIds: Map<string, string | null> }
+  | { supported: false };
+
+type ExecutionIdentityChunkOutcome =
+  | { kind: 'supported'; entries: Record<string, string | null> }
+  | { kind: 'unsupported' }
+  | { kind: 'failed'; error: unknown }
+  | { kind: 'skipped' };
+
+/**
+ * Read execution identities for many organization triggers in batched worker
+ * requests. Returns `{ supported: false }` when the worker predates the batch
+ * endpoint (404) so the caller can fall back to per-trigger reads.
+ */
+export async function getOrgWorkerTriggerExecutionUserIds(
+  organizationId: string,
+  triggerIds: readonly string[],
+  options?: WorkerRequestOptions
+): Promise<OrgWorkerTriggerExecutionUserIdsResult> {
+  const uniqueTriggerIds = [...new Set(triggerIds)];
+  const executionUserIds = new Map<string, string | null>();
+  if (uniqueTriggerIds.length === 0) {
+    return { supported: true, executionUserIds };
+  }
+
+  const path = `/api/org/${organizationId}/triggers/execution-identities`;
+  const chunks: string[][] = [];
+  for (let i = 0; i < uniqueTriggerIds.length; i += EXECUTION_IDENTITY_BATCH_SIZE) {
+    chunks.push(uniqueTriggerIds.slice(i, i + EXECUTION_IDENTITY_BATCH_SIZE));
+  }
+
+  const controller = new AbortController();
+  const callerSignal = options?.signal;
+  let stopReason: 'failed' | 'unsupported' | undefined;
+  const stopRemainingChunks = (reason: 'failed' | 'unsupported', cause?: unknown) => {
+    if (stopReason !== undefined) return;
+    stopReason = reason;
+    controller.abort(cause);
+  };
+  const onCallerAbort = () => {
+    controller.abort(callerSignal?.reason);
+  };
+  if (callerSignal) {
+    if (callerSignal.aborted) {
+      controller.abort(callerSignal.reason);
+    } else {
+      callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+    }
+  }
+  const requestOptions: WorkerRequestOptions = {
+    ...options,
+    signal: controller.signal,
+    tolerateNonJsonNotFound: true,
+  };
+
+  const limit = pLimit(EXECUTION_IDENTITY_CHUNK_CONCURRENCY);
+  try {
+    const chunkResults = await Promise.all(
+      chunks.map(chunk =>
+        limit(async (): Promise<ExecutionIdentityChunkOutcome> => {
+          if (controller.signal.aborted) {
+            if (stopReason !== undefined) {
+              return { kind: 'skipped' };
+            }
+            throw controller.signal.reason;
+          }
+          try {
+            const result = await workerFetch<unknown>(
+              path,
+              { method: 'POST', body: JSON.stringify({ triggerIds: chunk }) },
+              requestOptions
+            );
+            if (!result.success) {
+              if (result.status === 404) {
+                stopRemainingChunks('unsupported');
+                return { kind: 'unsupported' };
+              }
+              const error = new Error(result.error);
+              stopRemainingChunks('failed', error);
+              return { kind: 'failed', error };
+            }
+            const parsed = executionIdentitiesResponseSchema.safeParse(result.data);
+            if (!parsed.success) {
+              console.error('Webhook agent worker returned invalid trigger execution identities');
+              const error = new Error('Invalid trigger execution identity response');
+              stopRemainingChunks('failed', error);
+              return { kind: 'failed', error };
+            }
+            return { kind: 'supported', entries: parsed.data.executionUserIds };
+          } catch (error) {
+            // In-flight chunks aborted because another chunk already decided
+            // the outcome are skipped rather than reported as a second failure.
+            if (stopReason !== undefined) {
+              return { kind: 'skipped' };
+            }
+            stopRemainingChunks('failed', error);
+            return { kind: 'failed', error };
+          }
+        })
+      )
+    );
+
+    let failedOutcome: { error: unknown } | undefined;
+    let unsupported = false;
+    for (const result of chunkResults) {
+      if (result.kind === 'failed') {
+        failedOutcome ??= { error: result.error };
+      } else if (result.kind === 'unsupported') {
+        unsupported = true;
+      }
+    }
+    if (failedOutcome) {
+      throw failedOutcome.error;
+    }
+    if (unsupported) {
+      return { supported: false };
+    }
+
+    for (const result of chunkResults) {
+      if (result.kind !== 'supported') continue;
+      for (const [triggerId, executionUserId] of Object.entries(result.entries)) {
+        executionUserIds.set(triggerId, executionUserId);
+      }
+    }
+    return { supported: true, executionUserIds };
+  } finally {
+    callerSignal?.removeEventListener('abort', onCallerAbort);
+  }
 }
 
 export async function updateWorkerTrigger(

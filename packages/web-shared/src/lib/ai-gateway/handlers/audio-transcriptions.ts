@@ -90,7 +90,11 @@ function parseJsonTranscriptionRequest(
 
 async function parseTranscriptionRequest(
   request: NextRequest
-): Promise<ParsedUsageRequest<ParsedTranscriptionRequest> | null> {
+): Promise<
+  | ParsedUsageRequest<ParsedTranscriptionRequest>
+  | { kind: 'rejected'; response: NextResponseType }
+  | null
+> {
   const read = await readRequestBytes(request, MAX_INFERENCE_REQUEST_BYTES);
   if (!read.ok) {
     return read.reason === 'too_large'

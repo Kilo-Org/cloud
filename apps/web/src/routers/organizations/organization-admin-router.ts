@@ -150,6 +150,7 @@ import {
 } from '@/lib/scim/directory-sync';
 import { isUniqueViolation } from '@/lib/db-errors';
 import { MAX_PAGE_NUMBER } from '@kilocode/web-shared/types/pagination';
+import { OrganizationIdInputSchema } from '@kilocode/web-shared/routers/organizations/utils';
 
 export const OrganizationListInputSchema = z.object({
   page: z.number().int().min(1).max(MAX_PAGE_NUMBER).default(1),
@@ -205,41 +206,37 @@ const OrganizationCreateInputSchema = z.object({
   parentOrganizationId: z.uuid().nullable().optional(),
 });
 
-const OrganizationIdInputSchema = z.object({
-  organizationId: z.uuid(),
-});
-
 const UpdateCreatedByInputSchema = z.object({
-  organizationId: z.uuid(),
+  ...OrganizationIdInputSchema.shape,
   userId: z.string().uuid().nullable(),
 });
 
 const SetParentOrganizationInputSchema = z.object({
-  organizationId: z.uuid().toLowerCase(),
+  ...OrganizationIdInputSchema.shape,
   parentOrganizationId: z.uuid().toLowerCase().nullable(),
 });
 
 const UpdateFreeTrialEndAtInputSchema = z.object({
-  organizationId: z.uuid(),
+  ...OrganizationIdInputSchema.shape,
   free_trial_end_at: z.string().datetime().nullable(),
 });
 
 const UpdateSuppressTrialMessagingInputSchema = z.object({
-  organizationId: z.uuid(),
+  ...OrganizationIdInputSchema.shape,
   suppress_trial_messaging: z.boolean(),
 });
 
 const UpdateKiloEncryptInputSchema = z.object({
-  organizationId: z.uuid(),
+  ...OrganizationIdInputSchema.shape,
   kilo_encrypt: z.boolean(),
 });
 
 const UpdateAllowNonSsoSignInMethodsInputSchema = z.object({
-  organizationId: z.uuid(),
+  ...OrganizationIdInputSchema.shape,
   allow_non_sso_sign_in_methods: z.boolean(),
 });
 const UpdateGitHubEgressEnabledInputSchema = z.object({
-  organizationId: z.uuid(),
+  ...OrganizationIdInputSchema.shape,
   github_egress_enabled: z.boolean(),
 });
 
@@ -264,7 +261,7 @@ const AdminOrganizationDetailsSchema = z.object({
 });
 
 const ClearKiloPassPaymentReviewInputSchema = z.object({
-  organizationId: z.uuid(),
+  ...OrganizationIdInputSchema.shape,
   reason: z.string().trim().min(3).max(500),
 });
 
@@ -301,12 +298,12 @@ const AdminOrganizationHierarchySchema = z.object({
 });
 
 const BindDirectoryGroupInputSchema = z.object({
-  organizationId: z.uuid(),
+  ...OrganizationIdInputSchema.shape,
   directoryGroupId: z.string().trim().min(1).max(255),
 });
 
 const SetServiceFeeExemptionInputSchema = z.object({
-  organizationId: z.uuid(),
+  ...OrganizationIdInputSchema.shape,
   isExempt: z.boolean(),
   reason: z
     .string()
@@ -331,7 +328,7 @@ const AdminOrganizationServiceFeeExemptionViewSchema = z.object({
 
 const GrantCreditInputSchema = z
   .object({
-    organizationId: z.uuid(),
+    ...OrganizationIdInputSchema.shape,
     amount_usd: z.number().refine(n => n !== 0, 'Amount cannot be zero'),
     description: z.string().optional(),
     creditKind: z.enum(['paid', 'promotional']).default('promotional'),
@@ -368,7 +365,7 @@ const GrantCreditOutputSchema = z.object({
 });
 
 const NullifyCreditsInputSchema = z.object({
-  organizationId: z.uuid(),
+  ...OrganizationIdInputSchema.shape,
   description: z.string().optional(),
 });
 
@@ -385,13 +382,13 @@ const OrganizationMetricsSchema = z.object({
 });
 
 const AddMemberInputSchema = z.object({
-  organizationId: z.uuid(),
+  ...OrganizationIdInputSchema.shape,
   userId: z.string(),
   role: OrganizationRoleSchema,
 });
 
 const SearchParentMembersInputSchema = z.object({
-  organizationId: z.uuid(),
+  ...OrganizationIdInputSchema.shape,
   search: z.string().trim().min(1).max(200),
 });
 

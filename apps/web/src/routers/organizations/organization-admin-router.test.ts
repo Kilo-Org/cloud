@@ -196,6 +196,39 @@ describe('organization admin router', () => {
       ).toMatchObject({ freeTrialEndAt: '2099-01-01T00:00:00.000Z' });
     });
 
+    it('normalizes an uppercase organizationId before audited writes', async () => {
+      const organizationId = '00000000-0000-4000-8000-0000000000ab';
+      await db
+        .insert(organizations)
+        .values({ id: organizationId, name: 'Uppercase Normalization Org' });
+      try {
+        const caller = await createSessionCallerForUser(adminUser.id);
+        await caller.organizations.admin.updateFreeTrialEndAt({
+          organizationId: organizationId.toUpperCase(),
+          free_trial_end_at: '2099-01-01T00:00:00.000Z',
+        });
+
+        const audits = await db
+          .select()
+          .from(admin_action_audit_logs)
+          .where(
+            and(
+              eq(admin_action_audit_logs.action, 'organization.free_trial_end.set'),
+              eq(admin_action_audit_logs.target_id, organizationId)
+            )
+          );
+
+        expect(audits).toHaveLength(1);
+        expect(audits[0]?.target_id).toBe(organizationId);
+        expect(audits[0]?.target_id).not.toBe(organizationId.toUpperCase());
+      } finally {
+        await db
+          .delete(admin_action_audit_logs)
+          .where(eq(admin_action_audit_logs.target_id, organizationId));
+        await db.delete(organizations).where(eq(organizations.id, organizationId));
+      }
+    });
+
     it('toggles GitHub Egress only for Kilo admins and audits both values', async () => {
       await expect(
         (

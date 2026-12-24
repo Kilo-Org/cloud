@@ -12,6 +12,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { useTRPC } from '@/lib/trpc/utils';
 import type { BitbucketRepositoryListStatus } from '@kilocode/app-shared/integrations-errors';
+import { formatBitbucketWorkspaceAccessTokenRequiredPermissions } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 
 type RouterOutputs = inferRouterOutputs<RootRouter>;
 type BitbucketStatus = RouterOutputs['organizations']['bitbucket']['getStatus'];
@@ -30,7 +31,7 @@ function TimestampValue({ timestamp }: { timestamp: string }) {
   );
 }
 
-function RefreshFeedback({
+export function RefreshFeedback({
   state,
   method,
 }: {
@@ -55,7 +56,7 @@ function RefreshFeedback({
       title: 'Repository refresh needs more permissions',
       description: `The ${
         method === 'oauth' ? 'OAuth connection' : 'Workspace Access Token'
-      } must include Account Read, Repository Read, Repository Write, and Webhooks Read and Write. Repository selection is disabled until access is restored. The last successful cache remains in the workspace status.`,
+      } must include ${formatBitbucketWorkspaceAccessTokenRequiredPermissions()}. Repository selection is disabled until access is restored. The last successful cache remains in the workspace status.`,
     },
     not_connected: {
       title: 'Bitbucket is not connected',

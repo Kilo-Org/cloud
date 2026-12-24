@@ -1,6 +1,8 @@
 import React, { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { buildConnectedWorkspaceAccessTokenStatus } from '@/components/integrations/BitbucketConnectSetup';
+import type * as BitbucketConnectSetupModule from '@/components/integrations/BitbucketConnectSetup';
+import { RefreshFeedback } from '@/components/integrations/BitbucketRepositoryCacheSection';
 import {
   BitbucketAdditionalPermissionsWarning,
   getRecoveryGuidance,
@@ -15,6 +17,8 @@ import {
   accountQueryRetryDelay,
   retryTransientAccountQuery,
 } from '@/components/profile/account-query-retry';
+
+(globalThis as typeof globalThis & { React: typeof React }).React = React;
 
 const mockGetStatusQueryOptions = jest.fn(
   (_input: { organizationId: string }, _options?: unknown) => ({})
@@ -38,6 +42,13 @@ jest.mock('@/lib/trpc/utils', () => ({
     organizations: {
       bitbucket: {
         getStatus: { queryOptions: mockGetStatusQueryOptions, queryKey: () => [] },
+        connect: { mutationOptions: () => ({}) },
+      },
+      cloudAgentNext: {
+        listBitbucketRepositories: { queryKey: () => [] },
+      },
+      reviewAgent: {
+        getBitbucketReadiness: { queryKey: () => [] },
       },
     },
   }),
@@ -117,6 +128,41 @@ describe('Bitbucket integration UI state', () => {
       },
       canManage: true,
     });
+  });
+
+  it('derives connect setup permissions from the shared token scope contract', () => {
+    const { BitbucketConnectSetup } = jest.requireActual<typeof BitbucketConnectSetupModule>(
+      '@/components/integrations/BitbucketConnectSetup'
+    );
+    const html = renderToStaticMarkup(
+      createElement(BitbucketConnectSetup, {
+        organizationId: 'org-1',
+        canManage: true,
+        statusRefetchFailed: false,
+      })
+    );
+
+    for (const permission of [
+      'Account Read',
+      'Repository Read',
+      'Repository Write',
+      'Pull request Read',
+      'Webhooks Read and Write',
+    ]) {
+      expect(html).toContain(`<li>${permission}</li>`);
+    }
+  });
+
+  it('lists every required permission in insufficient_permissions refresh feedback', () => {
+    for (const method of ['oauth', 'workspace_access_token'] as const) {
+      const html = renderToStaticMarkup(
+        createElement(RefreshFeedback, { state: 'insufficient_permissions', method })
+      );
+
+      expect(html).toContain(
+        'must include Account Read, Repository Read, Repository Write, Pull request Read, and Webhooks Read and Write.'
+      );
+    }
   });
 
   it('warns without rejecting a token that has additional permissions', () => {

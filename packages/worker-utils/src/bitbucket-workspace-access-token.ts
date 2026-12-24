@@ -363,6 +363,19 @@ export const BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_SCOPE_LABELS = {
   webhook: 'Webhooks Read and Write',
 } satisfies Record<BitbucketWorkspaceAccessTokenRequiredScope, string>;
 
+/** Ordered human-readable permission labels derived from the required scope contract. */
+export const BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_PERMISSION_LABELS =
+  BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_EFFECTIVE_SCOPES.map(
+    scope => BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_SCOPE_LABELS[scope]
+  );
+
+export function formatBitbucketWorkspaceAccessTokenRequiredPermissions(
+  labels: readonly string[] = BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_PERMISSION_LABELS
+): string {
+  if (labels.length <= 1) return labels[0] ?? '';
+  return `${labels.slice(0, -1).join(', ')}, and ${labels[labels.length - 1]}`;
+}
+
 export const BITBUCKET_OAUTH_SCOPES = [
   'account',
   'repository:write',

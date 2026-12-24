@@ -18,6 +18,7 @@ import {
 import {
   PolicySchema,
   PolicySnapshotSchema,
+  VercelIdentitySchema,
   bundleFolder,
   githubAppTokenGrants,
   policyFileProblems,
@@ -656,6 +657,33 @@ describe('vercel target registry cross-validation', () => {
       expect(problems).toEqual(
         expect.arrayContaining([expect.stringContaining(`invalid ${target.field}`)])
       );
+    }
+
+    const policyIdentity = {
+      kind: 'vercel-oidc',
+      teamSlug: 'example-team',
+      teamId: 'team_' + 'a'.repeat(4),
+      projectId: 'prj_' + 'a'.repeat(4),
+      projectName: 'example-project',
+      environments: ['production'],
+    };
+    expect(VercelIdentitySchema.safeParse(policyIdentity).success).toBe(true);
+    expect(
+      VercelIdentitySchema.safeParse({
+        ...policyIdentity,
+        teamId: 'team_' + 'a'.repeat(64),
+        projectId: 'prj_' + 'a'.repeat(64),
+      }).success
+    ).toBe(true);
+    for (const field of ['teamId', 'projectId'] as const) {
+      const prefix = field === 'teamId' ? 'team_' : 'prj_';
+      for (const length of [3, 65]) {
+        const result = VercelIdentitySchema.safeParse({
+          ...policyIdentity,
+          [field]: prefix + 'a'.repeat(length),
+        });
+        expect(result.success).toBe(false);
+      }
     }
   });
 

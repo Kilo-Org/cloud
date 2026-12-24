@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RuntimeAuthorization } from '@kilocode/worker-utils/runtime-authorization-contract';
+import { WORKER_ATTEMPT_TIMEOUT_MS } from '@kilocode/service-token-client';
 import { SIDEBAR_GRANT_PATH } from '@kilocode/worker-utils/workspace-sidebar-grant';
 import type * as StsSender from '@kilocode/worker-utils/sts-sender';
 import type { SessionMetadata } from './persistence/session-metadata.js';
@@ -145,7 +146,7 @@ describe('workspace UTS grant transport', () => {
         outcome = 'rejected';
       }
     );
-    await vi.advanceTimersByTimeAsync(4_999);
+    await vi.advanceTimersByTimeAsync(WORKER_ATTEMPT_TIMEOUT_MS - 1);
     expect(outcome).toBe('pending');
     await vi.advanceTimersByTimeAsync(1);
     expect(outcome).toBe('rejected');
@@ -154,12 +155,12 @@ describe('workspace UTS grant transport', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('shares one deadline budget between STS minting and the UTS fetch', async () => {
+  it('gives STS its full mint window and starts the UTS fetch deadline once a token is held', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(now);
     readStsToken.mockImplementation(async (_binding, _request, _ctx, options) => {
       await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(resolve, 4_000);
+        const timer = setTimeout(resolve, 6_000);
         options.signal?.addEventListener(
           'abort',
           () => {
@@ -193,20 +194,27 @@ describe('workspace UTS grant transport', () => {
         outcome = 'rejected';
       }
     );
-    await vi.advanceTimersByTimeAsync(4_000);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(fetchMock).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1_000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(outcome).toBe('pending');
+    await vi.advanceTimersByTimeAsync(1);
     expect(outcome).toBe('rejected');
     await call;
   });
 
-  it('does not call fetch when STS minting consumes the full deadline', async () => {
+  it('does not call fetch when STS minting consumes the full attempt window', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(now);
     readStsToken.mockImplementation(
       () =>
         new Promise(resolve =>
-          setTimeout(() => resolve({ kind: 'token', token: 'late-fixture-token' }), 5_000)
+          setTimeout(
+            () => resolve({ kind: 'token', token: 'late-fixture-token' }),
+            WORKER_ATTEMPT_TIMEOUT_MS
+          )
         )
     );
     const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ ok: true }));
@@ -221,7 +229,7 @@ describe('workspace UTS grant transport', () => {
         outcome = 'rejected';
       }
     );
-    await vi.advanceTimersByTimeAsync(5_000);
+    await vi.advanceTimersByTimeAsync(WORKER_ATTEMPT_TIMEOUT_MS);
     await vi.advanceTimersByTimeAsync(0);
     expect(outcome).toBe('rejected');
     await call;
@@ -358,6 +366,12 @@ describe('workspace UTS grant transport', () => {
   it.each([
     ['stalled', () => new Promise<void>(() => {})],
     ['rejecting', () => Promise.reject(new Error('cancel failed'))],
+    [
+      'throwing synchronously',
+      () => {
+        throw new Error('cancel threw');
+      },
+    ],
   ] as const)('does not stall or alter failure for a %s body cancel', async (_name, cancel) => {
     readStsToken.mockResolvedValue({ kind: 'token', token: 'fixture-sts-token' });
     const { response } = trackableResponse(502, { cancel });
@@ -385,5 +399,24 @@ describe('workspace UTS grant transport', () => {
     expect(accepted.cancelled()).toBe(true);
     await replaySidebarParent(env, ctx, admission, metadata(), authorization, parent);
     expect(replayed.cancelled()).toBe(true);
+  });
+
+  it('still registers when discarding a response body throws synchronously', async () => {
+    readStsToken.mockResolvedValue({ kind: 'token', token: 'fixture-sts-token' });
+    const cancel = () => {
+      throw new Error('cancel threw');
+    };
+    const accepted = trackableResponse(200, { body: '{}', cancel });
+    const replayed = trackableResponse(200, { body: '{}', cancel });
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(accepted.response)
+      .mockResolvedValueOnce(replayed.response);
+    vi.stubGlobal('fetch', fetchMock);
+
+    const parent = await acceptSidebarParent(env, ctx, admission, metadata(), authorization);
+    await expect(
+      replaySidebarParent(env, ctx, admission, metadata(), authorization, parent)
+    ).resolves.toBeUndefined();
   });
 });

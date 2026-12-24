@@ -6,7 +6,10 @@ import {
 } from '@kilocode/uts-contracts';
 import { fetchWithTimeout, withTimeoutSignal } from '@kilocode/worker-utils';
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
-import type { ServiceTokensExecutionContext } from '@kilocode/service-token-client';
+import {
+  WORKER_ATTEMPT_TIMEOUT_MS,
+  type ServiceTokensExecutionContext,
+} from '@kilocode/service-token-client';
 import type { WORKTREE_GRANT_PATH } from '@kilocode/worker-utils/worktree-runtime-grant';
 import {
   SIDEBAR_GRANT_PATH,
@@ -26,6 +29,7 @@ import type { Env } from './types.js';
 const DEFAULT_WORKSPACE_UTS_GRANT_TIMEOUT_MS = 5_000;
 
 export type WorkspaceUtsGrantCallOptions = {
+  /** Budget for the UTS request once an STS token is held; the STS mint keeps its own window. */
   timeoutMs?: number;
   signal?: AbortSignal;
 };
@@ -35,7 +39,11 @@ export type WorkspaceUtsGrantCallOptions = {
  * caller's error path.
  */
 export function cancelUnreadResponseBody(response: Response): void {
-  void response.body?.cancel().catch(() => undefined);
+  try {
+    void response.body?.cancel().catch(() => undefined);
+  } catch {
+    // Body cancellation is best-effort teardown and must not alter the caller's outcome.
+  }
 }
 
 export async function callWorkspaceUtsGrant(
@@ -54,10 +62,11 @@ export async function callWorkspaceUtsGrant(
   const timeoutMs = options?.timeoutMs ?? DEFAULT_WORKSPACE_UTS_GRANT_TIMEOUT_MS;
   const callerSignal = options?.signal;
   if (callerSignal?.aborted) throw new TRPCError(unavailable);
-  const deadline = Date.now() + timeoutMs;
+  // STS may need its full client attempt window to mint on a cold object, so the UTS fetch
+  // deadline starts once a token is held. The caller signal still caps both steps.
   let mintAborted = false;
   const caller = await withTimeoutSignal(
-    timeoutMs,
+    WORKER_ATTEMPT_TIMEOUT_MS,
     async signal => {
       const read = await readStsToken(
         env.STS,
@@ -70,11 +79,10 @@ export async function callWorkspaceUtsGrant(
     },
     callerSignal
   );
-  if (callerSignal?.aborted || mintAborted || Date.now() >= deadline || caller.kind !== 'token') {
+  if (callerSignal?.aborted || mintAborted || caller.kind !== 'token') {
     throw new TRPCError(unavailable);
   }
-  const remaining = deadline - Date.now();
-  if (remaining <= 0) throw new TRPCError(unavailable);
+  if (timeoutMs <= 0) throw new TRPCError(unavailable);
   let response: Response;
   try {
     response = await fetchWithTimeout(
@@ -87,7 +95,7 @@ export async function callWorkspaceUtsGrant(
         redirect: 'manual',
         body: JSON.stringify(body),
       },
-      remaining,
+      timeoutMs,
       callerSignal
     );
   } catch {

@@ -60,6 +60,23 @@ const auth = (revalidate: V1Auth['revalidate'], exp?: number) =>
     revalidate,
   }) as Pick<V1Auth, 'previewCredential' | 'revalidate'>;
 
+// The gate measures its cadence and shared budget on performance.now(), so fake timers must
+// control that monotonic clock as well as wall-clock Date and the timers.
+function useRelayTestTimers(): void {
+  vi.useFakeTimers({
+    toFake: [
+      'setTimeout',
+      'clearTimeout',
+      'setInterval',
+      'clearInterval',
+      'setImmediate',
+      'clearImmediate',
+      'Date',
+      'performance',
+    ],
+  });
+}
+
 describe('relayAuthorized', () => {
   beforeEach(() => {
     vi.mocked(logControlDiagnostic).mockClear();
@@ -70,7 +87,7 @@ describe('relayAuthorized', () => {
   });
 
   it('waits for one pending revalidation in both directions and closes with 4001 when revoked', async () => {
-    vi.useFakeTimers();
+    useRelayTestTimers();
     try {
       const client = new FakeSocket();
       const upstream = new FakeSocket();
@@ -107,7 +124,7 @@ describe('relayAuthorized', () => {
   });
 
   it('checks revalidation on the first frame', async () => {
-    vi.useFakeTimers();
+    useRelayTestTimers();
     try {
       const client = new FakeSocket();
       const upstream = new FakeSocket();
@@ -130,7 +147,7 @@ describe('relayAuthorized', () => {
   });
 
   it('closes with 1013 and logs when the authorization check is unavailable', async () => {
-    vi.useFakeTimers();
+    useRelayTestTimers();
     try {
       const client = new FakeSocket();
       const upstream = new FakeSocket();
@@ -159,7 +176,7 @@ describe('relayAuthorized', () => {
   });
 
   it('drains queued replay and exit before the upstream close when the first check allows', async () => {
-    vi.useFakeTimers();
+    useRelayTestTimers();
     try {
       const client = new FakeSocket();
       const upstream = new FakeSocket();
@@ -188,7 +205,7 @@ describe('relayAuthorized', () => {
   });
 
   it('drops queued frames and closes 4001 when the first check revokes the credential', async () => {
-    vi.useFakeTimers();
+    useRelayTestTimers();
     try {
       const client = new FakeSocket();
       const upstream = new FakeSocket();
@@ -216,7 +233,7 @@ describe('relayAuthorized', () => {
   });
 
   it('drops queued frames and closes 1013 when the first check is unavailable', async () => {
-    vi.useFakeTimers();
+    useRelayTestTimers();
     try {
       const client = new FakeSocket();
       const upstream = new FakeSocket();
@@ -242,7 +259,7 @@ describe('relayAuthorized', () => {
   it.each(['allow', 'revoke'] as const)(
     'drains queued frames before close after the periodic check %s',
     async outcome => {
-      vi.useFakeTimers();
+      useRelayTestTimers();
       try {
         const client = new FakeSocket();
         const upstream = new FakeSocket();
@@ -289,7 +306,7 @@ describe('relayAuthorized', () => {
   );
 
   it('drops queued frames when the credential expires before the drain completes', async () => {
-    vi.useFakeTimers();
+    useRelayTestTimers();
     try {
       const client = new FakeSocket();
       const upstream = new FakeSocket();
@@ -334,7 +351,7 @@ describe('relayAuthorized', () => {
   ])(
     'rechecks entitlement once for concurrent frames and closes $code on $status',
     async ({ status, code, reason, logReason }) => {
-      vi.useFakeTimers();
+      useRelayTestTimers();
       try {
         const client = new FakeSocket();
         const upstream = new FakeSocket();
@@ -375,7 +392,7 @@ describe('relayAuthorized', () => {
   );
 
   it('runs the credential check before entitlement and advances lastCheck only after both allow', async () => {
-    vi.useFakeTimers();
+    useRelayTestTimers();
     try {
       const client = new FakeSocket();
       const upstream = new FakeSocket();
@@ -490,7 +507,7 @@ describe('relayAuthorized', () => {
   });
 
   it('drops queued frames in both directions and closes 4001 when revalidation succeeds after expiry', async () => {
-    vi.useFakeTimers();
+    useRelayTestTimers();
     try {
       const client = new FakeSocket();
       const upstream = new FakeSocket();
@@ -522,7 +539,7 @@ describe('relayAuthorized', () => {
   });
 
   it('closes with 1013 when revalidation stalls past the timeout', async () => {
-    vi.useFakeTimers();
+    useRelayTestTimers();
     try {
       const client = new FakeSocket();
       const upstream = new FakeSocket();
@@ -565,7 +582,7 @@ describe('relayAuthorized', () => {
   });
 
   it('closes with 1013 when the entitlement check stalls past the timeout', async () => {
-    vi.useFakeTimers();
+    useRelayTestTimers();
     try {
       const client = new FakeSocket();
       const upstream = new FakeSocket();
@@ -608,7 +625,7 @@ describe('relayAuthorized', () => {
   });
 
   it('shares one ten-second budget between revalidation and entitlement', async () => {
-    vi.useFakeTimers();
+    useRelayTestTimers();
     try {
       const client = new FakeSocket();
       const upstream = new FakeSocket();
@@ -643,10 +660,7 @@ describe('relayAuthorized', () => {
     { name: 'backward', stepMs: -60_000 },
     { name: 'forward', stepMs: 60_000 },
   ])('keeps the shared budget across a $name wall-clock step', async ({ stepMs }) => {
-    vi.useFakeTimers();
-    const fakeNow = Date.now;
-    let dateOffsetMs = 0;
-    let dateNowSpy: { mockRestore: () => void } | undefined;
+    useRelayTestTimers();
     try {
       const client = new FakeSocket();
       const upstream = new FakeSocket();
@@ -660,10 +674,10 @@ describe('relayAuthorized', () => {
         auth(revalidate),
         checkEntitlement
       );
-      dateNowSpy = vi.spyOn(Date, 'now').mockImplementation(() => fakeNow() + dateOffsetMs);
       client.emit('message', { data: 'from client' });
       await vi.advanceTimersByTimeAsync(3_000);
-      dateOffsetMs = stepMs;
+      // Step only the wall clock; the fake monotonic performance clock still tracks the timers.
+      vi.setSystemTime(Date.now() + stepMs);
       await vi.advanceTimersByTimeAsync(3_000);
       expect(revalidate).toHaveBeenCalledTimes(1);
       expect(checkEntitlement).toHaveBeenCalledTimes(1);
@@ -676,13 +690,12 @@ describe('relayAuthorized', () => {
       expect(upstream.closes).toEqual([{ code: 1013, reason: 'Entitlement check unavailable' }]);
       expect(vi.getTimerCount()).toBe(0);
     } finally {
-      dateNowSpy?.mockRestore();
       vi.useRealTimers();
     }
   });
 
   it('aborts an in-flight check on socket close without logging unavailability', async () => {
-    vi.useFakeTimers();
+    useRelayTestTimers();
     try {
       const client = new FakeSocket();
       const upstream = new FakeSocket();
@@ -713,7 +726,7 @@ describe('relayAuthorized', () => {
   });
 
   it('suppresses late rejections after timeout and socket close', async () => {
-    vi.useFakeTimers();
+    useRelayTestTimers();
     const unhandled: unknown[] = [];
     const onUnhandled = (reason: unknown) => unhandled.push(reason);
     process.on('unhandledRejection', onUnhandled);

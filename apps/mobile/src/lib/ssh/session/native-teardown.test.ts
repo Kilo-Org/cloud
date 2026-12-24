@@ -17,7 +17,7 @@ const session = (sessionId: string, viaSessionId: string | null = null): Session
   forwardIds: [],
 });
 
-function fakeSsh() {
+function fakeSsh(options: { keepSessions?: boolean; failListSessions?: boolean } = {}) {
   const order: string[] = [];
   const registry = new Map<string, SessionInfo>();
   const ssh = {
@@ -27,10 +27,15 @@ function fakeSsh() {
     listForwards: () => Promise.resolve([]),
     disconnect: (sessionId: string) => {
       order.push(sessionId);
-      registry.delete(sessionId);
+      if (!options.keepSessions) {
+        registry.delete(sessionId);
+      }
       return Promise.resolve();
     },
-    listSessions: () => Promise.resolve([...registry.values()]),
+    listSessions: () =>
+      options.failListSessions
+        ? Promise.reject(new Error('listSessions failed'))
+        : Promise.resolve([...registry.values()]),
   };
   return {
     order,
@@ -108,5 +113,40 @@ describe('disconnectNativeSessions ordering', () => {
 
     expect(result).toBe(true);
     expect([...order].sort()).toEqual(['a', 'b', 'c', 'self']);
+  });
+});
+
+describe('disconnectNativeSessions post-disconnect verification', () => {
+  it('fails closed when a targeted session remains listed after disconnect resolves', async () => {
+    const target = session('target');
+    const { ssh, registry } = fakeSsh({ keepSessions: true });
+    registry.set('target', target);
+
+    const result = await disconnectNativeSessions([target], [], ssh);
+
+    expect(result).toBe(false);
+  });
+
+  it('fails closed when listing sessions rejects after disconnect resolves', async () => {
+    const target = session('target');
+    const { ssh, registry } = fakeSsh({ failListSessions: true });
+    registry.set('target', target);
+
+    const result = await disconnectNativeSessions([target], [], ssh);
+
+    expect(result).toBe(false);
+  });
+
+  it('succeeds when only unrelated sessions remain listed after disconnect', async () => {
+    const target = session('target');
+    const unrelated = session('unrelated');
+    const { ssh, registry } = fakeSsh();
+    registry.set('target', target);
+    registry.set('unrelated', unrelated);
+
+    const result = await disconnectNativeSessions([target], [], ssh);
+
+    expect(result).toBe(true);
+    expect([...registry.keys()]).toEqual(['unrelated']);
   });
 });

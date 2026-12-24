@@ -5,7 +5,7 @@ import type { ModelOption } from '@/components/shared/model-option';
  * retired. An empty catalog failed to load, so it says nothing about availability.
  */
 export function withSelectedModel(models: ModelOption[], selectedModel: string): ModelOption[] {
-  if (models.some(model => model.id === selectedModel)) return models;
+  if (!selectedModel || models.some(model => model.id === selectedModel)) return models;
   return [
     { id: selectedModel, name: selectedModel, ...(models.length > 0 && { unavailable: true }) },
     ...models,

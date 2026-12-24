@@ -3,7 +3,11 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { ModelComboboxProps } from '@/components/shared/ModelCombobox';
 import { ModelSection } from './SecurityConfigSections';
-import { buildSecurityConfigFormState } from './security-config-types';
+import {
+  buildSecurityConfigFormState,
+  type SecurityConfigFormState,
+} from './security-config-types';
+import { withSelectedModel } from './security-model-options';
 
 const pickers = new Map<string | undefined, ModelComboboxProps>();
 
@@ -21,7 +25,10 @@ const catalog = [
   { id: 'vendor/current', name: 'Current' },
 ];
 
-function renderPickers(models: ModelComboboxProps['models']) {
+function renderPickers(
+  models: ModelComboboxProps['models'],
+  setState: React.Dispatch<React.SetStateAction<SecurityConfigFormState>> = jest.fn()
+) {
   pickers.clear();
   renderToStaticMarkup(
     React.createElement(ModelSection, {
@@ -31,7 +38,7 @@ function renderPickers(models: ModelComboboxProps['models']) {
         remediationModelSlug: 'vendor/retired-remediation',
         autoRemediationEnabled: false,
       }),
-      setState: jest.fn(),
+      setState,
       models,
       isLoading: false,
     })
@@ -78,5 +85,26 @@ describe('ModelSection', () => {
 
     expect(triage?.models).toEqual([{ id: 'vendor/retired', name: 'vendor/retired' }]);
     expect(triage?.helperText).toContain('No other models were found');
+  });
+
+  it('does not add an option for an empty stored model', () => {
+    expect(withSelectedModel(catalog, '')).toBe(catalog);
+  });
+
+  it('stores a selection under the role of its picker', () => {
+    let state = buildSecurityConfigFormState(undefined);
+    const { triage, analysis, remediation } = renderPickers(catalog, update => {
+      state = typeof update === 'function' ? update(state) : update;
+    });
+
+    triage?.onValueChange('vendor/triage');
+    analysis?.onValueChange('vendor/analysis');
+    remediation?.onValueChange('vendor/remediation');
+
+    expect(state).toMatchObject({
+      triageModelSlug: 'vendor/triage',
+      analysisModelSlug: 'vendor/analysis',
+      remediationModelSlug: 'vendor/remediation',
+    });
   });
 });

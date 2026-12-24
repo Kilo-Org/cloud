@@ -178,6 +178,7 @@ describe('GlanceablePublisherMount ack hydration hold', () => {
     homeWidgetDataMock.subscribeHomeWidgetData.mockClear();
     vi.mocked(syncHomeWidgetRefresh).mockReset();
     vi.mocked(clearHomeWidgetRefresh).mockReset();
+    vi.mocked(restoreNativeHomeWidgetData).mockClear();
     followCardsMock.mockReset();
     publisherMock.handleSessions.mockReset();
     publisherMock.handleFetchStarted.mockReset();
@@ -234,6 +235,7 @@ describe('GlanceablePublisherMount App Lock gating', () => {
     homeWidgetDataMock.subscribeHomeWidgetData.mockClear();
     vi.mocked(syncHomeWidgetRefresh).mockReset();
     vi.mocked(clearHomeWidgetRefresh).mockReset();
+    vi.mocked(restoreNativeHomeWidgetData).mockClear();
     followCardsMock.mockReset();
     publisherMock.handleSessions.mockReset();
     publisherMock.handleFetchStarted.mockReset();

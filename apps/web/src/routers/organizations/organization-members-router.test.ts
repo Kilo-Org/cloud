@@ -248,11 +248,12 @@ describe('organizations members trpc router', () => {
 
     testOrganization = await createOrganization('Test Members Organization', regularUser.id);
     // The invite procedure refuses a seat-consuming invitation when the
-    // organization has no free seat, so the fixture buys enough for the invite
-    // tests; the seat-limit tests shrink it to its used count themselves.
+    // organization has no free seat, and every test here adds members and
+    // invitations to this one organization, so the fixture buys far more than
+    // the file uses; the seat-limit tests shrink it to its used count themselves.
     await db
       .update(organizations)
-      .set({ seat_count: 50 })
+      .set({ seat_count: 1000 })
       .where(eq(organizations.id, testOrganization.id));
 
     await addUserToOrganization(testOrganization.id, memberUser.id, 'member');

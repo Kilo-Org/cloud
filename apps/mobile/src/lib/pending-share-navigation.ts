@@ -59,10 +59,12 @@ export type ShellReadyForShareInput = {
 };
 
 /**
- * Conjunction of the guards the auth effect in `_layout.tsx` passes before its
- * success tail. Consumed by BOTH the pending-share gate effect and the pending
- * deep-link consumer. Keep in lockstep with that effect — do not refactor either
- * in isolation.
+ * Conjunction of the guards that decide whether the shell is ready for pending
+ * share and deep-link handling. It extends the shared bootstrap guards with
+ * App Lock, sign-out, blocked-account, and blocking startup error state, which
+ * the bootstrap decision does not consume. The root layout's `shellGate` memo
+ * must match these fields; the pending-share gate effect and the pending
+ * deep-link consumer both read the result.
  */
 export function isShellReadyForShare(input: ShellReadyForShareInput): boolean {
   return (

@@ -51,7 +51,12 @@ const TRAILING_CLOSERS = new Map([
 const NESTED_PATH_QUERY_PARAM = 'callbackpath';
 const MAX_NESTED_PATH_DEPTH = 4;
 const MAX_EMBEDDED_URL_DEPTH = 6;
-const EMAIL_ADDRESS_PATTERN = /[A-Za-z0-9._%+-]+(?:@|%40)[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+// Percent-encoded emails can be nested through several serialization layers
+// before they reach `before_send`, so decode a bounded number of layers first.
+const MAX_EMAIL_ENCODING_DEPTH = 8;
+// Quantifiers are bounded to RFC address lengths so long tokens without a
+// separator cannot trigger quadratic backtracking in `before_send`.
+const EMAIL_ADDRESS_PATTERN = /[A-Za-z0-9._%+-]{1,256}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,64}/y;
 const REDACTED_EMAIL = '[redacted-email]';
 
 function isRecord(value: unknown): value is Properties {
@@ -632,11 +637,116 @@ function sanitizeEmbeddedUrls(value: string, from = 0, depth = 0): string {
   return cursor < value.length ? `${result}${value.slice(cursor)}` : result;
 }
 
-function sanitizeTextString(value: string): string {
-  return sanitizeEmbeddedUrls(sanitizeAnalyticsText(value)).replace(
-    EMAIL_ADDRESS_PATTERN,
-    REDACTED_EMAIL
+function hexDigitValue(charCode: number): number {
+  if (charCode >= 48 && charCode <= 57) return charCode - 48;
+  if (charCode >= 65 && charCode <= 70) return charCode - 55;
+  if (charCode >= 97 && charCode <= 102) return charCode - 87;
+  return -1;
+}
+
+function isEmailLocalChar(charCode: number): boolean {
+  return (
+    (charCode >= 48 && charCode <= 57) ||
+    (charCode >= 65 && charCode <= 90) ||
+    (charCode >= 97 && charCode <= 122) ||
+    charCode === 37 || // %
+    charCode === 43 || // +
+    charCode === 45 || // -
+    charCode === 46 || // .
+    charCode === 95 // _
   );
+}
+
+interface DecodedEmailLayer {
+  text: string;
+  // `boundaries[i]` is the original string offset where decoded character `i` starts.
+  boundaries: number[];
+  changed: boolean;
+}
+
+function decodeEmailLayer(text: string, boundaries: number[] | null): DecodedEmailLayer {
+  const output: string[] = [];
+  const nextBoundaries: number[] = [];
+  let changed = false;
+  let index = 0;
+
+  while (index < text.length) {
+    const boundary = boundaries ? boundaries[index] : index;
+    if (text.charCodeAt(index) === 37 && index + 2 < text.length) {
+      const high = hexDigitValue(text.charCodeAt(index + 1));
+      const low = hexDigitValue(text.charCodeAt(index + 2));
+      if (high !== -1 && low !== -1) {
+        output.push(String.fromCharCode(high * 16 + low));
+        nextBoundaries.push(boundary);
+        changed = true;
+        index += 3;
+        continue;
+      }
+    }
+    output.push(text[index]);
+    nextBoundaries.push(boundary);
+    index += 1;
+  }
+  nextBoundaries.push(boundaries ? boundaries[text.length] : text.length);
+  return { text: output.join(''), boundaries: nextBoundaries, changed };
+}
+
+function redactEmailAddresses(value: string): string {
+  // An encoded `@` always ends in `40`, so neither form can be present otherwise.
+  if (!value.includes('@') && !value.includes('40')) return value;
+
+  let decoded = value;
+  let boundaries: number[] | null = null;
+  for (let depth = 0; depth < MAX_EMAIL_ENCODING_DEPTH && decoded.includes('%'); depth++) {
+    const layer = decodeEmailLayer(decoded, boundaries);
+    if (!layer.changed) break;
+    decoded = layer.text;
+    boundaries = layer.boundaries;
+  }
+  if (!decoded.includes('@')) return value;
+
+  let result = '';
+  let originalCursor = 0;
+  let searchFrom = 0;
+  let matchedUntil = 0;
+  let at = decoded.indexOf('@', searchFrom);
+  while (at !== -1) {
+    let localStart = at;
+    const earliestLocalStart = Math.max(matchedUntil, at - 256);
+    while (
+      localStart > earliestLocalStart &&
+      isEmailLocalChar(decoded.charCodeAt(localStart - 1))
+    ) {
+      localStart -= 1;
+    }
+    if (localStart === at) {
+      searchFrom = at + 1;
+      at = decoded.indexOf('@', searchFrom);
+      continue;
+    }
+
+    EMAIL_ADDRESS_PATTERN.lastIndex = localStart;
+    const match = EMAIL_ADDRESS_PATTERN.exec(decoded);
+    if (!match) {
+      searchFrom = at + 1;
+      at = decoded.indexOf('@', searchFrom);
+      continue;
+    }
+
+    const matchEnd = localStart + match[0].length;
+    const originalStart = boundaries ? boundaries[localStart] : localStart;
+    const originalEnd = boundaries ? boundaries[matchEnd] : matchEnd;
+    result += `${value.slice(originalCursor, originalStart)}${REDACTED_EMAIL}`;
+    originalCursor = originalEnd;
+    matchedUntil = matchEnd;
+    searchFrom = matchEnd;
+    at = decoded.indexOf('@', searchFrom);
+  }
+  return originalCursor === 0 ? value : `${result}${value.slice(originalCursor)}`;
+}
+
+function sanitizeTextString(value: string): string {
+  return redactEmailAddresses(sanitizeEmbeddedUrls(sanitizeAnalyticsText(value)));
 }
 
 function sanitizeTextValue(value: unknown): unknown {

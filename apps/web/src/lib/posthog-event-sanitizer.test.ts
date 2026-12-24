@@ -356,6 +356,117 @@ describe('sanitizePostHogEvent', () => {
     ]);
   });
 
+  it('redacts percent-encoded and domain-encoded email addresses', () => {
+    const doubleEncodedEmail = encodeURIComponent(
+      encodeURIComponent('canary.double.marker@example.test')
+    );
+    const deepEncodedEmail = 'canary.deep.marker%25252540example%252Etest';
+    const encodedDomainEmail = 'canary.domain.marker@example%2Etest';
+    const nestedCallback = `/users/sign_in?callbackPath=${encodeURIComponent(
+      `/redirect?to=${encodeURIComponent('canary.callback.marker@example.test')}`
+    )}`;
+
+    const event = sanitizePostHogEvent({
+      uuid: 'test-event',
+      event: '$autocapture',
+      properties: {
+        $el_text: `Contact ${doubleEncodedEmail} ${encodedDomainEmail} ${nestedCallback}`,
+        'attr__aria-label': `Email: ${deepEncodedEmail}`,
+      },
+    });
+
+    const serialized = JSON.stringify(event);
+    expect(serialized).not.toContain('canary.double.marker');
+    expect(serialized).not.toContain('canary.deep.marker');
+    expect(serialized).not.toContain('canary.domain.marker');
+    expect(serialized).not.toContain('canary.callback.marker');
+    expect(event.properties.$el_text).toBe(
+      'Contact [redacted-email] [redacted-email] /users/sign_in?callbackPath=%2Fredirect%3Fto%3D[redacted-email]'
+    );
+    expect(event.properties['attr__aria-label']).toBe('Email: [redacted-email]');
+  });
+
+  it('preserves encoded URL delimiters when redacting encoded email addresses', () => {
+    const encodedPath = '%2Fusers%2Fcanary.path.marker%40example.test';
+    const multiLayerPath = '%252Fusers%252Fcanary.multi.marker%2540example.test';
+    const whitespacePrefix = `Contact%2520canary.space.marker%2540example.test`;
+    const queryDelimiters =
+      'https://example.test/profile%253Fview%253Dcanary.query.marker%2540example.test';
+
+    const event = sanitizePostHogEvent({
+      uuid: 'test-event',
+      event: '$autocapture',
+      properties: {
+        $el_text: `callbackPath=${encodedPath} ${multiLayerPath} ${whitespacePrefix} ${queryDelimiters}`,
+        'attr__data-href': `https://example.test/profile?callbackPath=${encodedPath}`,
+      },
+    });
+
+    const serialized = JSON.stringify(event);
+    expect(serialized).not.toContain('canary.path.marker');
+    expect(serialized).not.toContain('canary.multi.marker');
+    expect(serialized).not.toContain('canary.space.marker');
+    expect(serialized).not.toContain('canary.query.marker');
+    expect(event.properties.$el_text).toBe(
+      'callbackPath=%2Fusers%2F[redacted-email] %252Fusers%252F[redacted-email] Contact%2520[redacted-email] https://example.test/profile%253Fview%253D[redacted-email]'
+    );
+    expect(event.properties['attr__data-href']).toBe(
+      'https://example.test/profile?callbackPath=%2Fusers%2F[redacted-email]'
+    );
+  });
+
+  it('redacts emails from long tokens without stalling', () => {
+    const email = 'canary.long.marker@example.test';
+    const longToken = `${'a'.repeat(20_000)}@${'b'.repeat(20_000)} ${'c'.repeat(20_000)}`;
+    const input = `${longToken} ${email} ${'d'.repeat(20_000)}`;
+    const script = `import { sanitizePostHogEvent } from './src/lib/posthog-event-sanitizer.ts';
+const event = sanitizePostHogEvent({
+  uuid: 'test-event',
+  event: '$autocapture',
+  properties: { $el_text: ${JSON.stringify(input)} },
+});
+process.stdout.write(JSON.stringify(event));`;
+    const result = spawnSync(process.execPath, ['--import', 'tsx', '-e', script], {
+      cwd: join(__dirname, '../..'),
+      encoding: 'utf8',
+      timeout: 5_000,
+    });
+
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe(0);
+    const sanitized = JSON.parse(result.stdout) as { properties: { $el_text: string } };
+    expect(sanitized.properties.$el_text).not.toContain('canary.long.marker');
+    expect(sanitized.properties.$el_text).toBe(
+      `${longToken} [redacted-email] ${'d'.repeat(20_000)}`
+    );
+  }, 10_000);
+
+  it('sanitizes repeated multi-layer encoded percent runs without stalling', () => {
+    const repeatedPercent = '%2525'.repeat(35);
+    const repeatedLocalChars = `${'%252E'.repeat(35)}${'%252B'.repeat(35)}${'%252D'.repeat(35)}${'%255F'.repeat(35)}`;
+    const encodedDotEmail = `${'%252E'.repeat(35)}%2540example.test`;
+    const input = `${repeatedPercent}@ ${repeatedPercent}40example.test ${repeatedLocalChars}@ ${encodedDotEmail}`;
+    const script = `import { sanitizePostHogEvent } from './src/lib/posthog-event-sanitizer.ts';
+const event = sanitizePostHogEvent({
+  uuid: 'test-event',
+  event: '$autocapture',
+  properties: { $el_text: ${JSON.stringify(input)} },
+});
+process.stdout.write(JSON.stringify(event));`;
+    const result = spawnSync(process.execPath, ['--import', 'tsx', '-e', script], {
+      cwd: join(__dirname, '../..'),
+      encoding: 'utf8',
+      timeout: 5_000,
+    });
+
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe(0);
+    const sanitized = JSON.parse(result.stdout) as { properties: { $el_text: string } };
+    expect(sanitized.properties.$el_text).toBe(
+      `${repeatedPercent}@ [redacted-email] ${repeatedLocalChars}@ [redacted-email]`
+    );
+  }, 10_000);
+
   it('scrubs sensitive query parameters from embedded URLs in element text fields', () => {
     const canaryEmail = 'canary.pii.marker@example.test';
     const canarySecret = 'canary-secret-marker-7f3a9c';

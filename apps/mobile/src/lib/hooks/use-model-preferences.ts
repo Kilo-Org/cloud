@@ -98,9 +98,17 @@ export function useModelPreferences(
     async (_data: unknown, error: unknown) => {
       if (!(error instanceof AccountChangedError)) {
         await invalidate();
+        return;
       }
+      // The save was dropped, so the optimistic value is unconfirmed. A sign-out
+      // that fails keeps this cache: it is marked stale for the next read, and
+      // nothing is fetched for whoever is signed in now.
+      await queryClient.invalidateQueries({
+        queryKey: trpc.modelPreferences.get.queryKey(),
+        refetchType: 'none',
+      });
     },
-    [invalidate]
+    [invalidate, queryClient, trpc.modelPreferences.get]
   );
 
   // Reopened forms resolve the server preference before the local saved pick,

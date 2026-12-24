@@ -157,8 +157,11 @@ export function isAllowedArtifactUrl(url: string): boolean {
   return R2_ACCOUNT_LABEL.test(accountLabel);
 }
 
-/** A code point that draws nothing, such as a soft hyphen or a zero-width space. */
-const DEFAULT_IGNORABLE = /\p{Default_Ignorable_Code_Point}/u;
+/**
+ * A code point UTS #46 maps to nothing, such as a soft hyphen or a zero-width
+ * space. U+1806, the Mongolian soft hyphen, is the one that is not ignorable.
+ */
+const IGNORED_IN_HOST = /[\u1806\p{Default_Ignorable_Code_Point}]/u;
 
 const PRIVATE_HOSTNAMES = ['localhost', 'local', 'internal', 'localdomain', 'home.arpa'];
 
@@ -250,7 +253,7 @@ export function isPublicHttpsUrl(url: string): boolean {
     return isPublicIpv6(authority.hostname);
   }
   // A client drops these code points before it connects, and no real name needs one.
-  if (DEFAULT_IGNORABLE.test(authority.hostname)) {
+  if (IGNORED_IN_HOST.test(authority.hostname)) {
     return false;
   }
   // A client folds full-width digits and dots before it connects, so the host is

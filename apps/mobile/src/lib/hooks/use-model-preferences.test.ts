@@ -158,7 +158,7 @@ describe('useModelPreferences (generation guard)', () => {
     expect(setFavoritesErrorMock).toHaveBeenCalledWith('boom');
   });
 
-  it('says and refetches nothing when the account left before a favorite was sent', async () => {
+  it('says and fetches nothing when the account left, and leaves the favorites stale', async () => {
     getQueryDataMock.mockReturnValue({ favorites: [], lastSelected: null });
     useModelPreferences(undefined);
     for (const mutation of [capturedMutations[2], capturedMutations[3]]) {
@@ -169,7 +169,11 @@ describe('useModelPreferences (generation guard)', () => {
     }
 
     expect(setFavoritesErrorMock).not.toHaveBeenCalled();
-    expect(invalidateQueriesMock).not.toHaveBeenCalled();
+    // `refetchType: 'none'` marks the unconfirmed value stale without a request.
+    expect(invalidateQueriesMock.mock.calls).toEqual([
+      [expect.objectContaining({ refetchType: 'none' })],
+      [expect.objectContaining({ refetchType: 'none' })],
+    ]);
   });
 
   it('serializes last-selected saves and refetches only for the newest pick', async () => {

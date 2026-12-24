@@ -99,18 +99,29 @@ function isIdentifierPath(path: readonly (string | number)[]): boolean {
  * the whole value a credential, so it redacts whole, and one inside a longer
  * text redacts its credential. A share-link credential
  * ({@link redactSharePaths}) and the bound parameters of a failed SQL statement
- * are removed at every path. The query and userinfo of an embedded URL are
- * removed outside an identifier path, where a component stack needs the bundle
- * position that follows its query.
+ * are removed at every path, and so are the query and userinfo of an embedded
+ * URL, except in a component stack ({@link redactComponentStack}).
  */
 export function redactString(value: string, keepIdentifiers: boolean): string {
+  return redactRuns(value, { keepIdentifiers, keepQueries: false });
+}
+
+/** A component stack, which needs the bundle position that follows a URL's query. */
+function redactComponentStack(value: string): string {
+  return redactRuns(value, { keepIdentifiers: true, keepQueries: true });
+}
+
+function redactRuns(
+  value: string,
+  { keepIdentifiers, keepQueries }: { keepIdentifiers: boolean; keepQueries: boolean }
+): string {
   if (value.startsWith('Bearer ')) {
     return '[redacted]';
   }
   const text = value
     .replace(SQL_PARAMS_PATTERN, '$1params: [redacted]')
     .replace(BEARER_PATTERN, 'Bearer [redacted]');
-  return redactSharePaths(keepIdentifiers ? text : stripEmbeddedQueries(text)).replace(
+  return redactSharePaths(keepQueries ? text : stripEmbeddedQueries(text)).replace(
     TOKEN_RUN_PATTERN,
     run => (keepIdentifiers && isIdentifierRun(run) ? run : '[redacted]')
   );
@@ -131,7 +142,9 @@ export function redactValue(
   path: readonly (string | number)[]
 ): unknown {
   if (typeof value === 'string') {
-    return redactString(value, isIdentifierPath(path));
+    return isIdentifierPath(path) && path[1] === 'componentStack'
+      ? redactComponentStack(value)
+      : redactString(value, isIdentifierPath(path));
   }
   if (value === null || typeof value !== 'object') {
     return value;

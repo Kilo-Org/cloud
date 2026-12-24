@@ -195,6 +195,8 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
   const isSigningOut = useSyncExternalStore(subscribeSignOutActive, isSignOutActive);
   const isSignedOutReference = useRef(false);
   const restoreSequence = useRef(0);
+  /** The Quick Action a sign-in took from the native slot and has not opened yet. */
+  const parkedLaunchUrl = useRef<string | null>(null);
 
   const load = useCallback(async () => {
     restoreSequence.current += 1;
@@ -331,10 +333,6 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         restoreUtsFences = () => {
           setSignOutActive(previousSignOut);
         };
-        type ParkedLaunch = {
-          url: string | null;
-        };
-        const parked: ParkedLaunch = { url: null };
         setSignOutActive(true);
         await utsStore.persistMobileGrant(session, signal, async () => {
           // Blank the prior account's glanceable surface before any credential
@@ -347,7 +345,11 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           await Promise.allSettled([releaseChatsForAccountSwitch(), clearSshSessions()]);
           // A Quick Action tapped while the app was signed out parks its launch
           // URL natively. The clear below drops that slot, so it is read first.
-          parked.url = takeAccountIndependentLaunchUrl();
+          // It waits here until a sign-in succeeds, so a failed one does not lose it.
+          parkedLaunchUrl.current = takeAccountIndependentLaunchUrl() ?? parkedLaunchUrl.current;
+          // Fence the leaving account's queued writes before the clears, so none
+          // of them can put a cleared value back.
+          bumpAuthEpoch();
           // Clear the previous account's local state and wait for its durable
           // deletes to settle before the new grant is written, so a process
           // killed around the account switch cannot restore the new session over
@@ -355,7 +357,8 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           clearAccountPreferences();
           await clearSessionScopedStateBounded();
         });
-        // Close admission before publishing the pending generation.
+        // Close admission before publishing the pending generation. The second bump
+        // fences what was scheduled while the clears and the grant write ran.
         setSignOutActive(true);
         bumpAuthEpoch();
         beginAuthenticatedOwner();
@@ -380,11 +383,15 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         setBlockedAccountExplanation(null);
         setSignOutActive(false);
         restoreUtsFences = undefined;
-        const parkedLaunchHref = parked.url === null ? null : resolveIncomingUrl(parked.url);
+        const launchUrl = parkedLaunchUrl.current;
+        parkedLaunchUrl.current = null;
+        const parkedLaunchHref = launchUrl === null ? null : resolveIncomingUrl(launchUrl);
         if (parkedLaunchHref !== null && getPendingDeepLinkSnapshot() === null) {
           setPendingDeepLink(parkedLaunchHref, 'universal-link');
         }
       } catch (error) {
+        // The clears can have moved the epoch; the tree must not keep the old one.
+        setAuthEpoch(currentAuthEpoch());
         // A grant that could not be published must not keep minting: revoke it and
         // delete its signing key, so the next attempt starts from nothing.
         const { discardMobileSession } = await import('@/lib/auth/uts-login');

@@ -79,6 +79,16 @@ describe('htmlImagesToMarkdown', () => {
     expect(htmlImagesToMarkdown(value)).toBe(value);
   });
 
+  it('keeps a tag with an escaped pipe in the code of a table cell', () => {
+    const tag = TAG.replace('|', String.raw`\|`);
+    const row = (cell: string) => `| a |\n| - |\n| ${cell} |`;
+
+    expect(htmlImagesToMarkdown(row(`\`${tag}\``))).toBe(row(`\`${tag}\``));
+    expect(htmlImagesToMarkdown(row(`\`${tag}\` ${tag}`))).toBe(
+      row(`\`${tag}\` ![a b](https://evil.example/x.png)`)
+    );
+  });
+
   it('rewrites the image and keeps the copies of the same tag in code', () => {
     const code = `\`\`\`html\n${TAG}\n\`\`\``;
     const markdown = htmlImagesToMarkdown(`${code}\n\n- \`${TAG}\` ${TAG}`);

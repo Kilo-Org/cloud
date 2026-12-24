@@ -52,6 +52,39 @@ function htmlAttribute(tag: string, name: 'alt' | 'src'): string {
 type TagUses = { inOrder: boolean[]; hasHtml: boolean };
 
 /**
+ * The image tags of a table that hold a `|`, and whether each is HTML. A table
+ * escapes every `|` in its source, code included, so a code span is found by that
+ * spelling, and a tag inside one is a copy in code.
+ */
+function pipedTableTags(table: Token): { tag: string; isHtml: boolean }[] {
+  const tags = [...table.raw.matchAll(TABLE_IMAGE_TAG)].filter(([tag]) => tag.includes('|'));
+  if (tags.length === 0) {
+    return [];
+  }
+  const spans: { start: number; end: number }[] = [];
+  let from = 0;
+  void marked.walkTokens([table], token => {
+    if (token.type === 'codespan') {
+      const spelled = token.raw.replaceAll('|', String.raw`\|`);
+      const start = table.raw.indexOf(spelled, from);
+      if (start !== -1) {
+        from = start + spelled.length;
+        spans.push({ start, end: from });
+      }
+    }
+  });
+  // Both lists run in source order, so one walk over each is enough.
+  let next = 0;
+  return tags.map(match => {
+    while ((spans[next]?.end ?? Number.POSITIVE_INFINITY) <= match.index) {
+      next += 1;
+    }
+    const start = spans[next]?.start ?? Number.POSITIVE_INFINITY;
+    return { tag: match[0], isHtml: start > match.index };
+  });
+}
+
+/**
  * How `marked` reads every `<img>` it meets, by the tag's own text. `marked` ends
  * a table cell at a `|` inside a tag and reads the halves as text, while another
  * parser can read the tag whole, so such a tag counts as HTML too.
@@ -71,10 +104,8 @@ function htmlImageTagUses(value: string): Map<string, TagUses> {
       }
     }
     if (token.type === 'table') {
-      for (const [tag] of token.raw.matchAll(TABLE_IMAGE_TAG)) {
-        if (tag.includes('|')) {
-          note(tag, true);
-        }
+      for (const { tag, isHtml } of pipedTableTags(token)) {
+        note(tag, isHtml);
       }
     }
   });
@@ -84,7 +115,7 @@ function htmlImageTagUses(value: string): Map<string, TagUses> {
 /** The markdown image an HTML tag names, or its alt text without a plain HTTPS source. */
 function markdownForHtmlImage(tag: string): string {
   // A `|` would end a table cell here too, so the alt text goes without it.
-  const alt = escapeMarkdownText(htmlAttribute(tag, 'alt').replaceAll('|', ' '));
+  const alt = escapeMarkdownText(htmlAttribute(tag, 'alt').replaceAll(/\\?\|/g, ' '));
   const src = htmlAttribute(tag, 'src');
   return PLAIN_HTTPS_URL.test(src) ? `![${alt}](${src})` : alt;
 }

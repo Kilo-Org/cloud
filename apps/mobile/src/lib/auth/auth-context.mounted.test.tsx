@@ -5,7 +5,9 @@ import { renderWithProviders, waitFor } from '@/test/render-with-providers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AuthProvider, useAuth } from './auth-context';
+import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive, setSignOutActive } from '@/lib/auth/sign-out-state';
+import { setPendingDeepLink } from '@/lib/deep-link-launch';
 import { writeOrganizationSelection } from '@/lib/organization-selection-storage';
 import {
   ACTIVE_USER_ID_KEY,
@@ -89,7 +91,7 @@ vi.mock('@/lib/deep-link-launch', () => ({
   setPendingDeepLink: vi.fn(),
 }));
 vi.mock('@kilocode/app-shared/universal-links', () => ({
-  resolveIncomingUrl: () => null,
+  resolveIncomingUrl: (url: string) => url,
 }));
 vi.mock('@/lib/glanceable/cleanup', () => ({
   writeSignedOutSnapshotAndEnd: hoisted.writeSignedOutSnapshotAndEnd,
@@ -476,6 +478,49 @@ describe('AuthProvider account boundary', () => {
     expect(hoisted.metadata.has(SESSION_FILTERS_KEY)).toBe(false);
     expect(hoisted.metadata.has(LIVE_SESSION_FILTERS_KEY)).toBe(false);
     expect(hoisted.clearToolSummaryTranslationPreference).toHaveBeenCalledTimes(1);
+  });
+
+  it('fences the leaving account’s queued writes before the clears run', async () => {
+    const auth = await mount();
+    const epoch = currentAuthEpoch();
+    const epochsAtClear: number[] = [];
+    hoisted.clearSessionScopedState.mockImplementationOnce(() => {
+      epochsAtClear.push(currentAuthEpoch());
+      return Promise.resolve();
+    });
+
+    await act(async () => {
+      await auth.signInWithUtsSession(session, new AbortController().signal);
+    });
+
+    expect(epochsAtClear).toHaveLength(1);
+    expect(epochsAtClear).not.toContain(epoch);
+  });
+
+  it('opens a parked Quick Action after a sign-in that follows a failed one', async () => {
+    const auth = await mount();
+    hoisted.takeLaunchUrl.mockReturnValueOnce('kiloapp:///cloud/sessions/new');
+    hoisted.persistMobileGrant.mockImplementationOnce(
+      async (_session: unknown, _signal: unknown, prepare?: () => Promise<void>) => {
+        await prepare?.();
+        throw new Error('keychain refused');
+      }
+    );
+
+    await act(async () => {
+      await expect(
+        auth.signInWithUtsSession(session, new AbortController().signal)
+      ).rejects.toThrow('keychain refused');
+    });
+    expect(setPendingDeepLink).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await auth.signInWithUtsSession(session, new AbortController().signal);
+    });
+    expect(setPendingDeepLink).toHaveBeenCalledExactlyOnceWith(
+      'kiloapp:///cloud/sessions/new',
+      'universal-link'
+    );
   });
 
   it('stops waiting for a clear that never answers', async () => {

@@ -59,6 +59,8 @@ describe('isPublicHttpsUrl', () => {
     'https://127.0.0.1\u00AD/a',
     'https://127.0.0.\u200B1/a',
     'https://nas.local\u2060/a',
+    'https://nas.local\u1806/a',
+    'https://169.254.169.254\u1806/a',
     'https://nas.lo\uFE0Fcal/a',
     'https://nas.lo\u{E0001}cal/a',
   ])('refuses %j', url => {

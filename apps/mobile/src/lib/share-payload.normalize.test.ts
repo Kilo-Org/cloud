@@ -292,6 +292,27 @@ describe('normalizeShareIntent bounds', () => {
     expect(payload.failedFiles).toEqual(['huge.bin']);
   });
 
+  it('gives no budget back for a negative declared size', async () => {
+    const budget = AGENT_ATTACHMENT_MAX_FILES * AGENT_ATTACHMENT_MAX_BYTES;
+
+    const payload = await normalizeShareIntent(
+      share([sharedFile('a.txt', -budget), sharedFile('b.txt', budget + 1)]),
+      copyToCache
+    );
+
+    expect(copied).toEqual(['a.txt']);
+    expect(payload.failedFiles).toEqual(['b.txt']);
+  });
+
+  it('names the files it left out when the copied ones are empty', async () => {
+    const empty = Array.from({ length: AGENT_ATTACHMENT_MAX_FILES + 1 }, (_, index) =>
+      sharedFile(`${index}.txt`, 0)
+    );
+    const files = [...empty, sharedFile('notes.txt', 1)];
+    const payload = await normalizeShareIntent(share(files), copyToCache);
+    expect(payload.failedFiles).toEqual(['notes.txt']);
+  });
+
   it('copies one file at a time', async () => {
     let running = 0;
     let most = 0;

@@ -89,6 +89,25 @@ describe('scrubEvent message redaction', () => {
     });
   });
 
+  it('drops the query and userinfo a response-derived name carries', () => {
+    const url = `https://${USERINFO}@api.example.com/v1/x?pin=1234`;
+    const result = scrubEvent({
+      contexts: {
+        network: { procedure: url },
+        'network.body': { code: 'BAD_REQUEST', path: url, invalidFields: 'a,/v1/x?pin=1234' },
+      },
+      tags: { 'trpc.procedure': url },
+    });
+
+    expect(result.contexts.network.procedure).toBe('https://api.example.com/v1/x');
+    expect(result.contexts['network.body']).toEqual({
+      code: 'BAD_REQUEST',
+      path: 'https://api.example.com/v1/x',
+      invalidFields: 'a,/v1/x',
+    });
+    expect(result.tags['trpc.procedure']).toBe('https://api.example.com/v1/x');
+  });
+
   it('applies the declared context policies together', () => {
     const event = {
       exception: {

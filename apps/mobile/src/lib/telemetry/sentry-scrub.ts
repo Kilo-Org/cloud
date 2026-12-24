@@ -15,7 +15,7 @@
 
 import { redactString, redactTokens, redactValue } from '@/lib/telemetry/sentry-redact';
 import { scrubRequest } from '@/lib/telemetry/sentry-scrub-request';
-import { scrubUrl, stripEmbeddedQueries } from '@/lib/telemetry/sentry-url-policy';
+import { scrubUrl } from '@/lib/telemetry/sentry-url-policy';
 
 /**
  * The URL form telemetry carries: {@link scrubUrl}, with a long opaque run
@@ -79,7 +79,7 @@ function stripVolatileValues(message: string): string {
  * embedded URL is reduced to its origin and path.
  */
 export function redactNamedText(text: string): string {
-  return redactString(stripEmbeddedQueries(text), true);
+  return redactString(text, true);
 }
 
 /**

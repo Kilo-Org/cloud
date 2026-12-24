@@ -561,9 +561,14 @@ async function defaultCopyToCache(args: { from: string; fileName: string }): Pro
   return destination.uri;
 }
 
-/** The file's bytes on disk, or the size the sharing app declares when it cannot be measured. */
-function sharedFileSize(file: { path: string; size?: number | null }): number {
-  const declared = file.size ?? 0;
+/**
+ * The file's bytes on disk, or the size the sharing app declares when they cannot
+ * be measured: the file system answers zero for that as well as for an empty file.
+ * Null when neither is a size a file can have.
+ */
+function sharedFileSize(file: { path: string; size?: number | null }): number | null {
+  const claimed = file.size ?? -1;
+  const declared = Number.isFinite(claimed) && claimed >= 0 ? claimed : null;
   try {
     const measured = new File(file.path).size;
     return measured > 0 ? measured : declared;
@@ -573,9 +578,9 @@ function sharedFileSize(file: { path: string; size?: number | null }): number {
 }
 
 /** Whether the composer can attach the file, so its copy counts toward the file limit. */
-function isAttachable(name: string, size: number): boolean {
+function isAttachable(name: string, size: number | null): boolean {
   // A size nobody knows is not a refusal; the gate measures the copy.
-  return classifyAttachment({ name, size: size > 0 ? size : 1 }).ok;
+  return classifyAttachment({ name, size: size ?? 1 }).ok;
 }
 
 /**
@@ -584,7 +589,8 @@ function isAttachable(name: string, size: number): boolean {
  * Another app picks the files, so the copies are bounded: at most
  * {@link SHARE_MAX_COPIES} attempts, failed ones included, and
  * {@link SHARE_MAX_COPY_BYTES} bytes. One copy past the attachment limit lets the
- * gate say that only the first files attach. A file that is refused here for any other reason is named in `failedFiles`.
+ * gate say that only the first files attach. A file that is refused here for any
+ * other reason is named in `failedFiles`.
  */
 export async function normalizeShareIntent(
   shareIntent: ShareIntentLike,
@@ -602,10 +608,10 @@ export async function normalizeShareIntent(
     const size = sharedFileSize(file);
     if (attempts >= SHARE_MAX_COPIES) {
       pastCopyLimit.push(name);
-    } else if (size > bytesLeft) {
+    } else if (size !== null && size > bytesLeft) {
       failedFiles.push(name);
     } else {
-      bytesLeft -= size;
+      bytesLeft -= size ?? 0;
       attempts += 1;
       try {
         // eslint-disable-next-line no-await-in-loop -- one copy at a time bounds the disk and memory a share takes at once

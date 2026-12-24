@@ -499,6 +499,13 @@ describe('redactSensitive', () => {
       '\\\\\\"password\\\\\\":\\\\\\"[secret]\\\\\\"'
     );
     expect(redactSensitive("\\'password\\':\\'hunter2\\'")).toBe("\\'password\\':\\'[secret]\\'");
+    expect(redactSensitive("foo='\\'token\\':hunter2' next=1")).toBe(
+      "foo='\\'token\\':\\'[secret]\\'' next=1"
+    );
+    expect(redactSensitive("foo='\\'token\\':a\\'b' next=1")).toBe(
+      "foo='\\'token\\':\\'[secret]\\'' next=1"
+    );
+    expect(redactSensitive("\\'token\\':{a:\\'}\\'}")).toBe("\\'token\\':\\'[secret]\\'");
   });
 
   it('redacts IPs embedded against word characters and terminal-compressed IPv6', () => {

@@ -968,6 +968,11 @@ export function clearToolSummaryTranslationMemory(): void {
   generation += 1;
   abortActiveBatches();
   accountResetEpoch += 1;
+  // Mark hydration complete synchronously: a fresh disk read started under the
+  // next account could otherwise load the leaving account's cached summaries
+  // before the disk scope clear settles.
+  hydrationStarted = true;
+  hydrated = true;
   queue.length = 0;
   queued.clear();
   inFlight.clear();

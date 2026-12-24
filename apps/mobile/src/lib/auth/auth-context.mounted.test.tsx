@@ -5,10 +5,18 @@ import { renderWithProviders, waitFor } from '@/test/render-with-providers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AuthProvider, useAuth } from './auth-context';
-import { bumpAuthEpoch, currentAuthEpoch } from './auth-epoch';
+import {
+  accountTransitionCoverage,
+  bumpAuthEpoch,
+  currentAuthEpoch,
+  isAccountBoundaryCleared,
+  resetLastSubscribedAccountForTests,
+  setLastSubscribedAccount,
+} from './auth-epoch';
 import { isSignOutActive, setSignOutActive } from '@/lib/auth/sign-out-state';
 import { setPendingDeepLink } from '@/lib/deep-link-launch';
 import { chainSave } from '@/lib/hooks/save-chain';
+import { clearCacheScopeForSignOut } from '@/lib/persist/read-cache';
 import { clearToolSummaryTranslationsForSignOut } from '@/lib/persist/tool-summary-translation-cache';
 import { clearToolSummaryTranslationMemoryForSignOut } from '@/lib/tool-summary-translation/tool-summary-translation-runtime';
 import { writeOrganizationSelection } from '@/lib/organization-selection-storage';
@@ -25,6 +33,7 @@ const hoisted = vi.hoisted(() => {
   const state = { refusedHandler: undefined as ((epoch: number) => Promise<void>) | undefined };
   return {
     state,
+    cachedUserId: null as string | null,
     metadata: new Map<string, string>(),
     setAccountMetadata: vi.fn(),
     deleteAccountMetadata: vi.fn(),
@@ -172,7 +181,7 @@ vi.mock('@/lib/auth/blocked-account-state', () => ({
 }));
 vi.mock('@/lib/persist/read-cache', () => ({
   clearCacheScopeForSignOut: vi.fn(() => Promise.resolve(undefined)),
-  readCachedUserId: () => null,
+  readCachedUserId: () => hoisted.cachedUserId,
 }));
 vi.mock('@/lib/persist/tool-summary-translation-cache', () => ({
   clearToolSummaryTranslationsForSignOut: vi.fn(() => Promise.resolve(undefined)),
@@ -225,8 +234,10 @@ const session = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  resetLastSubscribedAccountForTests();
   setSignOutActive(false);
   hoisted.metadata.clear();
+  hoisted.cachedUserId = null;
   hoisted.protectedData.available = true;
   hoisted.protectedData.whenAvailable.mockReset().mockResolvedValue(undefined);
   hoisted.setAccountMetadata.mockImplementation((key: string, value: string) => {
@@ -550,6 +561,96 @@ describe('AuthProvider account boundary', () => {
     });
 
     expect(events).toEqual(['memory', 'stored', 'persisted']);
+  });
+
+  it('clears the previous account read cache before the new grant is stored', async () => {
+    const auth = await mount();
+    hoisted.cachedUserId = 'user-previous';
+    const events: string[] = [];
+    const cacheGate = Promise.withResolvers<undefined>();
+    vi.mocked(clearCacheScopeForSignOut).mockImplementation(async known => {
+      await cacheGate.promise;
+      events.push(`cache:${String(known)}`);
+    });
+    hoisted.persistMobileGrant.mockImplementationOnce(
+      async (_session: unknown, _signal: unknown, prepare?: () => Promise<void>) => {
+        await prepare?.();
+        events.push('persisted');
+      }
+    );
+
+    let signingIn: Promise<void> | undefined = undefined;
+    await act(async () => {
+      signingIn = auth.signInWithUtsSession(session, new AbortController().signal);
+      await vi.waitFor(() => {
+        expect(hoisted.persistMobileGrant).toHaveBeenCalledTimes(1);
+      });
+      // All other cleanup operations have settled, but the read-cache clear is
+      // still held: the grant must not persist until it resolves.
+      await new Promise(resolve => {
+        setTimeout(resolve, 0);
+      });
+      expect(events).not.toContain('persisted');
+    });
+    expect(events).not.toContain('persisted');
+
+    await act(async () => {
+      cacheGate.resolve(undefined);
+      await signingIn;
+    });
+
+    expect(events).toEqual(['cache:user-previous', 'persisted']);
+    expect(isAccountBoundaryCleared(currentAuthEpoch())).toBe(true);
+  });
+
+  it('uses the remembered subscribed account when the cached user id is gone', async () => {
+    const auth = await mount();
+    hoisted.cachedUserId = null;
+    setLastSubscribedAccount({ userId: 'user-previous', epoch: currentAuthEpoch() });
+
+    await act(async () => {
+      await auth.signInWithUtsSession(session, new AbortController().signal);
+    });
+
+    expect(clearCacheScopeForSignOut).toHaveBeenCalledWith('user-previous');
+    const coverage = accountTransitionCoverage({
+      epoch: currentAuthEpoch(),
+      previousUserId: 'user-previous',
+      previousEpoch: currentAuthEpoch() - 1,
+      nextUserId: session.subject.userId,
+    });
+    expect(coverage).toEqual({ readCache: true, translations: true });
+  });
+
+  it('does not mark an unknown leaving account’s read cache as cleared', async () => {
+    const auth = await mount();
+    hoisted.cachedUserId = null;
+
+    await act(async () => {
+      await auth.signInWithUtsSession(session, new AbortController().signal);
+    });
+
+    expect(clearCacheScopeForSignOut).not.toHaveBeenCalled();
+    // The translation reset ran, but the read cache was not cleared because no
+    // outgoing scope was known: a later mount still owns that cleanup.
+    const coverage = accountTransitionCoverage({
+      epoch: currentAuthEpoch(),
+      previousUserId: 'remembered-a',
+      previousEpoch: currentAuthEpoch() - 1,
+      nextUserId: session.subject.userId,
+    });
+    expect(coverage).toEqual({ readCache: false, translations: true });
+  });
+
+  it('skips clearing the read cache when the same account signs in again', async () => {
+    const auth = await mount();
+    hoisted.cachedUserId = session.subject.userId;
+
+    await act(async () => {
+      await auth.signInWithUtsSession(session, new AbortController().signal);
+    });
+
+    expect(clearCacheScopeForSignOut).not.toHaveBeenCalled();
   });
 
   it('fences the leaving account’s queued writes before the clears run', async () => {

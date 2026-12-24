@@ -530,6 +530,33 @@ describe('tool summary translation hydration', () => {
     expect(requestMock).not.toHaveBeenCalled();
   });
 
+  it('does not start a new disk hydration read after an account reset', async () => {
+    const gate = Promise.withResolvers<StoreEntry[]>();
+    readMock.mockReturnValue(gate.promise);
+    const mod = await loadRuntime();
+    echoBatch();
+
+    mod.clearToolSummaryTranslationMemory();
+    mod.setConfig({ enabled: true, model: MODEL });
+    mod.ensureTranslation({
+      itemId: 'part-a',
+      text: 'Summary A',
+      language: 'de',
+      model: MODEL,
+    });
+
+    // The previous account's cached summaries must not be read into the next
+    // account's memory while the disk scope clear is still settling.
+    expect(readMock).not.toHaveBeenCalled();
+    gate.resolve([
+      storeEntry({ itemId: 'part-a', text: 'Summary A', translation: 'Zusammenfassung A' }),
+    ]);
+    await flushBatch();
+
+    expect(mod.getTranslation('part-a', 'Summary A', 'de', MODEL.id)).toBe('de:Summary A');
+    expect(requestCalls()[0]?.texts).toEqual(['Summary A']);
+  });
+
   it('does not seed the cache from a store read that settles after an account reset', async () => {
     const gate = Promise.withResolvers<StoreEntry[]>();
     readMock.mockImplementation(

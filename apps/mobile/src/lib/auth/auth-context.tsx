@@ -34,7 +34,13 @@ import { deleteAccountMetadata, setAccountMetadata } from '@/lib/auth/account-me
 import { clearOrganizationSelection } from '@/lib/organization-selection-storage';
 import { tombstoneLegacyUpgradePushRegistration } from '@/lib/auth/legacy-upgrade-retire';
 import { queryClient } from '@/lib/query-client';
-import { bumpAuthEpoch, currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import {
+  bumpAuthEpoch,
+  currentAuthEpoch,
+  getLastSubscribedAccount,
+  isCurrentAuthEpoch,
+  markAccountBoundaryCleared,
+} from '@/lib/auth/auth-epoch';
 import { deleteStoredValueWithRetry } from '@/lib/auth/secure-store-value';
 import { MobileUtsError } from '@/lib/auth/uts-error';
 import { type MobileBrowserSignInHint } from '@/lib/auth/uts-login';
@@ -335,6 +341,8 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
     // a sign-in queued behind an in-flight sign-out lands only after the
     // full teardown.
     const utsStore = await import('@/lib/auth/uts-session');
+    let leavingUserId: string | null = null;
+    let readCacheCleared = false;
     await chainSave('auth-transition', async () => {
       let restoreUtsFences: (() => void) | undefined = undefined;
       try {
@@ -368,10 +376,23 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           // killed around the account switch cannot restore the new session over
           // the previous account's stored state.
           clearAccountPreferences();
+          const cachedUserId = readCachedUserId(queryClient);
+          const previousUserId = cachedUserId ?? getLastSubscribedAccount()?.userId ?? null;
+          const clearsReadCache =
+            previousUserId !== null && previousUserId !== session.subject.userId;
+          // Fence the translation runtime synchronously first, then clear the
+          // leaving account's read-cache scope when one is known and differs.
+          const clearTranslations = clearToolSummaryTranslations();
+          const clearReadCache = clearsReadCache
+            ? clearCacheScopeForSignOut(previousUserId)
+            : undefined;
           await Promise.allSettled([
-            clearToolSummaryTranslations(),
+            clearReadCache,
+            clearTranslations,
             clearSessionScopedStateBounded(),
           ]);
+          leavingUserId = previousUserId;
+          readCacheCleared = clearsReadCache;
         });
         // Close admission before publishing the pending generation. The second bump
         // fences what was scheduled while the clears and the grant write ran.
@@ -386,6 +407,12 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         if (!isCurrentAuthEpoch(epoch)) {
           return;
         }
+        markAccountBoundaryCleared(epoch, {
+          fromUserId: leavingUserId,
+          toUserId: session.subject.userId,
+          readCacheCleared,
+          translationsCleared: true,
+        });
         isSignedOutReference.current = false;
         setSessionEnded(false);
         trackEvent('login');

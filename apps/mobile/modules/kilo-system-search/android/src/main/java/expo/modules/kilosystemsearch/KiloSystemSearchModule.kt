@@ -48,12 +48,15 @@ import java.util.concurrent.TimeoutException
 import java.security.MessageDigest
 import java.util.function.Consumer
 import kotlin.math.abs
+import org.json.JSONObject
 
 private const val NAMESPACE = "kilo"
 private const val TAG = "KiloSystemSearch"
 private const val SCHEMA_TYPE = "KiloSystemSearchEntity"
 private const val DATABASE_NAME = "kilo-system-search"
 private const val PREFERENCES_NAME = "kilo-system-search"
+private const val INDEXED_FINGERPRINTS_KEY = "kilo-system-search-indexed-fingerprints"
+private const val INDEXED_FINGERPRINTS_UPDATED_AT_KEY = "kilo-system-search-indexed-fingerprints-updated-at"
 private const val PENDING_ROUTE_KEY = "kilo-system-search-pending-route"
 private const val PENDING_ROUTE_WRITTEN_AT_KEY = "kilo-system-search-pending-route-written-at"
 private const val PENDING_ROUTE_WRITTEN_WALL_KEY = "kilo-system-search-pending-route-written-wall"
@@ -189,11 +192,31 @@ class KiloSystemSearchModule : Module() {
   // Created on the first call so the database only opens when the app indexes
   // something, and kept in a field so `OnDestroy` can close a backend that was
   // opened without opening one that was never needed. `appContext.reactContext`
-  // is the long-lived application context.
+  // is the long-lived application context. The lock also guards the ledger's
+  // lazy creation and its in-memory release on teardown.
+  private val backendLock = Any()
   private var openedBackend: SearchBackend? = null
+  private var openedLedger: FingerprintLedger? = null
+
+  // Serializes the three index-facing calls with the ledger updates that follow
+  // them, so an apply and a clear can never interleave and leave the ledger
+  // disagreeing with the index. Lock order is always indexLock -> backendLock.
+  private val indexLock = Any()
 
   private val backend: SearchBackend
-    get() = openedBackend ?: openBackend().also { openedBackend = it }
+    get() = synchronized(backendLock) {
+      openedBackend ?: openBackend().also { openedBackend = it }
+    }
+
+  private fun moduleLedger(): FingerprintLedger {
+    val context = appContext.reactContext?.applicationContext
+      ?: throw CodedException("A React context is required to use the system search ledger.")
+    return FingerprintLedger(SharedPreferencesLedgerStore(context))
+  }
+
+  private fun requireLedger(): FingerprintLedger = synchronized(backendLock) {
+    openedLedger ?: moduleLedger().also { openedLedger = it }
+  }
 
   private fun openBackend(): SearchBackend {
     val context = appContext.reactContext?.applicationContext
@@ -227,17 +250,45 @@ class KiloSystemSearchModule : Module() {
     OnNewIntent { intent -> deliverPickedResult(intent) }
 
     AsyncFunction("applyUpdate") { add: List<SystemSearchRecord>, removeIds: List<String> ->
-      backend.put(add.map(::toIndexedDocument))
-      backend.remove(removeIds)
+      synchronized(indexLock) {
+        val fingerprints = requireLedger()
+        try {
+          backend.put(add.map(::toIndexedDocument))
+          backend.remove(removeIds)
+        } catch (error: Throwable) {
+          // A partial batch leaves the index and ledger disagreeing; drop both
+          // views so the next read rescans the authoritative index.
+          fingerprints.invalidate()
+          throw error
+        }
+        fingerprints.commitUpdate(
+          add.associate { it.id to it.fingerprint },
+          removeIds,
+        )
+      }
       Unit
     }
 
     AsyncFunction("indexedFingerprints") { ->
-      backend.stored().associate { it.id to it.fingerprint }
+      synchronized(indexLock) {
+        val fingerprints = requireLedger()
+        fingerprints.readOrHydrate {
+          backend.stored().associate { it.id to it.fingerprint }
+        }
+      }
     }
 
     AsyncFunction("clear") {
-      backend.clear()
+      synchronized(indexLock) {
+        val fingerprints = requireLedger()
+        try {
+          backend.clear()
+        } catch (error: Throwable) {
+          fingerprints.invalidate()
+          throw error
+        }
+        fingerprints.commitClear()
+      }
       Unit
     }
 
@@ -250,9 +301,16 @@ class KiloSystemSearchModule : Module() {
       // Each backend owns an AppSearch session, and the platform one owns its
       // executor thread as well, so a module instance must not outlive them: a
       // reload would otherwise leak one thread and one session per instance.
-      // A module that never opened the index has nothing to close.
-      openedBackend?.close()
-      openedBackend = null
+      // A module that never opened the index has nothing to close. The ledger's
+      // in-memory snapshot is released without touching persisted state.
+      synchronized(indexLock) {
+        synchronized(backendLock) {
+          openedBackend?.close()
+          openedBackend = null
+          openedLedger?.releaseMemory()
+          openedLedger = null
+        }
+      }
     }
   }
 
@@ -487,6 +545,59 @@ private fun SharedPreferences.Editor.removePendingRoute() = this
   .remove(PENDING_ROUTE_WRITTEN_AT_KEY)
   .remove(PENDING_ROUTE_WRITTEN_WALL_KEY)
   .remove(PENDING_ROUTE_BOOT_AT_KEY)
+
+/**
+ * Stores the fingerprint ledger under its own two preference keys, separate
+ * from the pending-route slot. Parsing rejects the whole snapshot when any
+ * value is not a string, so a corrupt entry falls back to an AppSearch rescan
+ * instead of leaking a mistyped fingerprint to JavaScript.
+ */
+private class SharedPreferencesLedgerStore(context: Context) : FingerprintLedgerStore {
+  private val preferences =
+    context.applicationContext.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
+
+  override fun load(): LedgerSnapshot? {
+    val raw = preferences.getString(INDEXED_FINGERPRINTS_KEY, null) ?: return null
+    if (!preferences.contains(INDEXED_FINGERPRINTS_UPDATED_AT_KEY)) return null
+    val updatedAt = preferences.getLong(INDEXED_FINGERPRINTS_UPDATED_AT_KEY, 0L)
+    val json = try {
+      JSONObject(raw)
+    } catch (error: Exception) {
+      return null
+    }
+    val fingerprints = LinkedHashMap<String, String>()
+    val keys = json.keys()
+    while (keys.hasNext()) {
+      val key = keys.next()
+      val value = json.opt(key)
+      if (value !is String) return null
+      fingerprints[key] = value
+    }
+    return LedgerSnapshot(fingerprints, updatedAt)
+  }
+
+  override fun save(snapshot: LedgerSnapshot, synchronous: Boolean) {
+    val json = JSONObject()
+    for ((id, fingerprint) in snapshot.fingerprints) {
+      json.put(id, fingerprint)
+    }
+    val editor = preferences.edit()
+      .putString(INDEXED_FINGERPRINTS_KEY, json.toString())
+      .putLong(INDEXED_FINGERPRINTS_UPDATED_AT_KEY, snapshot.updatedAtMs)
+    if (synchronous) {
+      editor.commit()
+    } else {
+      editor.apply()
+    }
+  }
+
+  override fun invalidate() {
+    preferences.edit()
+      .remove(INDEXED_FINGERPRINTS_KEY)
+      .remove(INDEXED_FINGERPRINTS_UPDATED_AT_KEY)
+      .commit()
+  }
+}
 
 private fun toIndexedDocument(record: SystemSearchRecord) = IndexedDocument(
   id = record.id,

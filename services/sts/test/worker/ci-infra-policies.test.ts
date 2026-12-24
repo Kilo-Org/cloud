@@ -1,0 +1,247 @@
+import { describe, expect, it } from 'vitest';
+import { IdentityVerifier, type VerifyOutcome } from '../../src/identity/verify';
+import { policyIndex } from '../../src/policy';
+import { loadPolicies } from '../../src/policy/load';
+import {
+  INFRA_PLAN_POLICIES,
+  isPinnedInfraPlanPolicy,
+  policyFileProblems,
+} from '../../src/policy/schema';
+import ciInfraBouncerApply from '../../policy/ci-infra-bouncer-apply.yaml';
+import ciInfraCloudApply from '../../policy/ci-infra-cloud-apply.yaml';
+import { createProvider, providerFetch, signToken, type TestProvider } from './support';
+
+const STS_ISSUER = 'https://sts.test';
+const GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
+const MAIN = 'refs/heads/main';
+const PRODUCTION = 'production';
+
+const SOURCES: Record<string, string> = {
+  'ci-infra-cloud-apply': ciInfraCloudApply,
+  'ci-infra-bouncer-apply': ciInfraBouncerApply,
+};
+
+function claims(
+  workload: (typeof INFRA_PLAN_POLICIES)[number],
+  overrides: {
+    event?: string;
+    ref?: string;
+    environment?: string;
+    workflow?: string;
+    workflowRef?: string;
+    jobWorkflowRef?: string;
+    refProtected?: string;
+  } = {}
+): Record<string, string> {
+  const ref = overrides.ref ?? MAIN;
+  const environment = overrides.environment ?? PRODUCTION;
+  const repositoryName = workload.repository.slice(workload.repository.indexOf('/') + 1);
+  const workflow = overrides.workflow ?? 'infra-apply.yml';
+  const jobWorkflowRef =
+    overrides.jobWorkflowRef ?? `${workload.repository}/.github/workflows/${workflow}@${ref}`;
+  const workflowRef = overrides.workflowRef ?? jobWorkflowRef;
+  const subject = `repo:Kilo-Org@${workload.repositoryOwnerId}/${repositoryName}@${workload.repositoryId}`;
+  return {
+    sub: environment === '' ? `${subject}:ref:${ref}` : `${subject}:environment:${environment}`,
+    repository_id: workload.repositoryId,
+    repository_owner_id: workload.repositoryOwnerId,
+    repository: workload.repository,
+    repository_owner: 'Kilo-Org',
+    ...(environment === '' ? {} : { environment }),
+    ref,
+    ref_protected: overrides.refProtected ?? 'true',
+    event_name: overrides.event ?? 'workflow_dispatch',
+    job_workflow_ref: jobWorkflowRef,
+    workflow_ref: workflowRef,
+    run_id: '4242',
+  };
+}
+
+async function fixture(): Promise<{
+  verify: (body: Record<string, string>) => Promise<VerifyOutcome>;
+}> {
+  const github: TestProvider = await createProvider(GITHUB_ISSUER, STS_ISSUER);
+  const verifier = new IdentityVerifier({
+    policies: policyIndex.all(),
+    environment: PRODUCTION,
+    audience: STS_ISSUER,
+    fetch: providerFetch([github]).fetch,
+  });
+  return { verify: async body => verifier.verify(await signToken(github, body)) };
+}
+
+describe('shipped infra plan policies', () => {
+  it.each(INFRA_PLAN_POLICIES)(
+    '$workload is pinned to its repository, workflow and protected main environment',
+    workload => {
+      const policy = policyIndex.get(PRODUCTION, workload.workload);
+      expect(policy).not.toBeNull();
+      if (policy?.identity.kind !== 'github-oidc') throw new Error('missing github identity');
+      expect(isPinnedInfraPlanPolicy(policy, policy.identity)).toBe(true);
+      expect(policyFileProblems(policy)).toEqual([]);
+      expect(policy.identity).toMatchObject({
+        kind: 'github-oidc',
+        repository: workload.repository,
+        repositoryId: workload.repositoryId,
+        repositoryOwnerId: workload.repositoryOwnerId,
+        environment: PRODUCTION,
+        refs: [MAIN],
+        jobWorkflowRefs: [workload.workflowRef],
+        events: ['workflow_dispatch'],
+        directWorkflow: true,
+        requireRefProtected: true,
+      });
+      expect(policyIndex.get('development', workload.workload)).toBeNull();
+    }
+  );
+
+  it('declares the expanded bouncer cloudflare-private read grant', () => {
+    const policy = policyIndex.get(PRODUCTION, 'ci-infra-bouncer-apply');
+    expect(policy?.dynamic).toHaveLength(1);
+    const grant = policy?.dynamic[0];
+    if (grant?.grant !== 'cloudflare-deploy') throw new Error('missing deploy grant');
+    expect(grant.zones).toEqual([
+      '9f7103cbcadbe93a052c120f231e8507',
+      '1417bcc629d528e478b1da6615ea3799',
+      '3edc43fcb932d0f7678af035a2dc1faf',
+      '947a49e543b03ac79e48ac4d37159165',
+      'c37507f74abf24160449831e998a03cc',
+      '9015982a6cbafaed20fc9ed84b5fdaca',
+      '8db00ed640f6e40ff82a16a44fe664e6',
+    ]);
+    expect(grant.permissionGroups.map(group => group.name)).toEqual([
+      'Access: Apps and Policies Read',
+      'Access: Identity Providers Read',
+      'Turnstile Sites Read',
+      'Logs Write',
+      'Zone Read',
+      'DNS Read',
+      'Zone Settings Read',
+      'Zone WAF Read',
+      'Dynamic URL Redirects Read',
+    ]);
+  });
+
+  it.each(INFRA_PLAN_POLICIES)('$workload accepts a manual dispatch on main', async workload => {
+    const { verify } = await fixture();
+    expect(await verify(claims(workload))).toMatchObject({
+      status: 'verified',
+      workload: workload.workload,
+      provider: 'github',
+      run: { jobWorkflowRef: workload.workflowRef, runId: '4242' },
+    });
+  });
+
+  it.each(INFRA_PLAN_POLICIES)('$workload refuses branch, tag and pull refs', async workload => {
+    const { verify } = await fixture();
+    for (const ref of [
+      'refs/heads/feature',
+      'refs/heads/main2',
+      'refs/tags/v1',
+      'refs/pull/1/merge',
+    ]) {
+      for (const jobWorkflowRef of [
+        `${workload.repository}/.github/workflows/infra-apply.yml@${ref}`,
+        workload.workflowRef,
+      ]) {
+        expect(
+          await verify(claims(workload, { ref, jobWorkflowRef, workflowRef: jobWorkflowRef })),
+          `${ref} ${jobWorkflowRef}`
+        ).toMatchObject({ status: 'denied' });
+      }
+    }
+  });
+
+  it.each(INFRA_PLAN_POLICIES)(
+    '$workload refuses non-dispatch and pull request events',
+    async workload => {
+      const { verify } = await fixture();
+      for (const event of [
+        'push',
+        'schedule',
+        'workflow_run',
+        'pull_request',
+        'pull_request_target',
+        'issues',
+        'issue_comment',
+        'merge_group',
+        'workflow_call',
+      ]) {
+        expect(await verify(claims(workload, { event })), event).toMatchObject({
+          status: 'denied',
+          reason: 'identity_rejected',
+          subject: { actor: workload.workload, claims: { event_name: event } },
+        });
+      }
+    }
+  );
+
+  it.each(INFRA_PLAN_POLICIES)('$workload refuses another workflow file', async workload => {
+    const { verify } = await fixture();
+    for (const workflow of ['deploy.yml', 'ci.yml', 'infra-plan.yml', 'infra-other.yml']) {
+      expect(await verify(claims(workload, { workflow })), workflow).toMatchObject({
+        status: 'denied',
+        reason: 'identity_rejected',
+      });
+    }
+    expect(
+      await verify(
+        claims(workload, {
+          workflowRef: `${workload.repository}/.github/workflows/deploy-workers.yml@${MAIN}`,
+        })
+      )
+    ).toMatchObject({ status: 'denied', reason: 'identity_rejected' });
+  });
+
+  it.each(INFRA_PLAN_POLICIES)(
+    '$workload refuses another environment or unprotected ref',
+    async workload => {
+      const { verify } = await fixture();
+      expect(await verify(claims(workload, { environment: 'staging' }))).toMatchObject({
+        status: 'denied',
+      });
+      expect(await verify(claims(workload, { environment: '' }))).toMatchObject({
+        status: 'denied',
+      });
+      expect(await verify(claims(workload, { refProtected: 'false' }))).toMatchObject({
+        status: 'denied',
+        reason: 'identity_rejected',
+      });
+    }
+  );
+
+  it.each(INFRA_PLAN_POLICIES)(
+    '$workload loader refuses branch, pull_request and other workflows',
+    workload => {
+      const source = SOURCES[workload.workload];
+      if (source === undefined) throw new Error(`missing source for ${workload.workload}`);
+      expect(() => loadPolicies({ [`${workload.workload}.yaml`]: source })).not.toThrow();
+      const otherWorkflow = source.replace(
+        workload.workflowRef,
+        `${workload.repository}/.github/workflows/deploy.yml@refs/heads/main`
+      );
+      expect(otherWorkflow).not.toBe(source);
+      expect(() => loadPolicies({ [`${workload.workload}.yaml`]: otherWorkflow })).toThrow(
+        /infra plan policy must match/
+      );
+      const branch = source.replace('  refs: [refs/heads/main]', '  refs: [refs/heads/feature]');
+      expect(branch).not.toBe(source);
+      expect(() => loadPolicies({ [`${workload.workload}.yaml`]: branch })).toThrow(
+        /accepts only refs\/heads\/main/
+      );
+      const push = source.replace('  events: [workflow_dispatch]', '  events: [push]');
+      expect(push).not.toBe(source);
+      expect(() => loadPolicies({ [`${workload.workload}.yaml`]: push })).toThrow(
+        /infra plan policy must match/
+      );
+      const pullRequest = source.replace(
+        '  events: [workflow_dispatch]',
+        '  events: [workflow_dispatch, pull_request]'
+      );
+      expect(pullRequest).not.toBe(source);
+      expect(() => loadPolicies({ [`${workload.workload}.yaml`]: pullRequest })).toThrow(
+        /Invalid option|events/
+      );
+    }
+  );
+});

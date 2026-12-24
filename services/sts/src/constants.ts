@@ -521,6 +521,43 @@ export const CLOUDFLARE_DEPLOY_PERMISSION_GROUPS = {
     name: 'Workers R2 Storage Read',
     scope: 'account',
   },
+  // Cloudflare account/zone reads for the bouncer cloudflare-private OpenTofu plan
+  // (ci-infra-bouncer-apply). Logs Write is required for all Logpush API reads.
+  accessIdentityProvidersRead: {
+    id: '9c35051ed89842839a637f81448d8c7c',
+    name: 'Access: Identity Providers Read',
+    scope: 'account',
+  },
+  turnstileSitesRead: {
+    id: '5d78fd7895974fd0bdbbbb079482721b',
+    name: 'Turnstile Sites Read',
+    scope: 'account',
+  },
+  logsWrite: {
+    id: '96163bd1b0784f62b3e44ed8c2ab1eb6',
+    name: 'Logs Write',
+    scope: 'account',
+  },
+  dnsRead: {
+    id: '82e64a83756745bbbb1c9c2701bf816b',
+    name: 'DNS Read',
+    scope: 'zone',
+  },
+  zoneSettingsRead: {
+    id: '517b21aee92c4d89936c976ba6e4be55',
+    name: 'Zone Settings Read',
+    scope: 'zone',
+  },
+  zoneWafRead: {
+    id: 'dbc512b354774852af2b5a5f4ba3d470',
+    name: 'Zone WAF Read',
+    scope: 'zone',
+  },
+  dynamicUrlRedirectsRead: {
+    id: 'd8e12db741544d1586ec1d6f5d3c7786',
+    name: 'Dynamic URL Redirects Read',
+    scope: 'zone',
+  },
 } as const satisfies Record<string, CloudflareDeployGroupPin>;
 
 export const CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID =
@@ -537,7 +574,8 @@ export const CLOUDFLARE_PRODUCTION_ZONES = {
   'kiloclaw.ai': '3edc43fcb932d0f7678af035a2dc1faf',
   'kilosessions.ai': '947a49e543b03ac79e48ac4d37159165',
   'kilousercontent.com': 'c37507f74abf24160449831e998a03cc',
-  'kilo-sts.dev': '9015982a6cbafaed20fc9ed84b5fdaca', // dedicated STS zone; ci-deploy-sts only
+  'kilo-sts.dev': '9015982a6cbafaed20fc9ed84b5fdaca', // dedicated STS zone; ci-deploy-sts deploy and pinned infra plan read only
+  'pinchbench.com': '8db00ed640f6e40ff82a16a44fe664e6',
 } as const;
 
 /**

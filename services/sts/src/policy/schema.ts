@@ -538,6 +538,56 @@ function matchesPinnedPolicy(policy: Policy, identity: GithubIdentity): boolean 
 export const CLOUDFLARE_DEPLOY_GRANT = 'cloudflare-deploy';
 
 /**
+ * The two pinned OpenTofu infra plan policies. Their OIDC identity is the same
+ * `infra-apply.yml` workflow in the protected `production` environment on main, dispatched
+ * manually with `workflow_dispatch` and running directly; a branch, pull request, another
+ * workflow file, another environment, or extra secrets/scopes/grant entries is refused.
+ */
+export const INFRA_PLAN_POLICIES = [
+  {
+    workload: 'ci-infra-cloud-apply',
+    repository: 'Kilo-Org/cloud',
+    repositoryId: '1145038391',
+    repositoryOwnerId: '201822503',
+    workflowRef: 'Kilo-Org/cloud/.github/workflows/infra-apply.yml@refs/heads/main',
+  },
+  {
+    workload: 'ci-infra-bouncer-apply',
+    repository: 'Kilo-Org/bouncer',
+    repositoryId: '1395255492',
+    repositoryOwnerId: '201822503',
+    workflowRef: 'Kilo-Org/bouncer/.github/workflows/infra-apply.yml@refs/heads/main',
+  },
+] as const;
+
+/** True when a policy is exactly its pinned infra plan identity and carries no other grants. */
+export function isPinnedInfraPlanPolicy(policy: Policy, identity: GithubIdentity): boolean {
+  const pin = INFRA_PLAN_POLICIES.find(candidate => candidate.workload === policy.workload);
+  if (pin === undefined) return false;
+  return (
+    identity.repository === pin.repository &&
+    identity.repositoryId === pin.repositoryId &&
+    identity.repositoryOwnerId === pin.repositoryOwnerId &&
+    identity.environment === 'production' &&
+    sameList(identity.refs, [GITHUB_PRODUCTION_REF]) &&
+    sameList(identity.jobWorkflowRefs, [pin.workflowRef]) &&
+    sameList(identity.events, ['workflow_dispatch']) &&
+    identity.directWorkflow === true &&
+    identity.requireRefProtected === true &&
+    identity.callerWorkflowRefs === undefined &&
+    identity.jobWorkflowEvents === undefined &&
+    identity.legacySubject === undefined &&
+    identity.repoContextRef === undefined &&
+    sameList(policy.environments, ['production']) &&
+    policy.dynamic.length === 1 &&
+    policy.secrets.length === 0 &&
+    policy.audiences.length === 0 &&
+    policy.scopes.length === 0 &&
+    Object.keys(policy.environmentGrants).length === 0
+  );
+}
+
+/**
  * The most unexpired Cloudflare deploy tokens, and mints per hour, a policy may allow. 30 an hour
  * covers a publisher that runs once per main merge in the busiest hour.
  */
@@ -622,7 +672,7 @@ const CloudflareRoutePatternSchema = z
 export const CloudflareDeployGrantSchema = z.strictObject({
   grant: z.literal(CLOUDFLARE_DEPLOY_GRANT),
   permissionSet: z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/),
-  permissionGroups: z.array(CloudflarePermissionGroupSchema).min(1).max(8),
+  permissionGroups: z.array(CloudflarePermissionGroupSchema).min(1).max(12),
   zones: z
     .array(CloudflareIdSchema)
     .max(CLOUDFLARE_DEPLOY_PINS.allowedZones.production.length)
@@ -1714,6 +1764,12 @@ function cloudflareDeployProblems(
       );
     }
   }
+  const infraPlan = identity.kind === 'github-oidc' && isPinnedInfraPlanPolicy(policy, identity);
+  if (policy.workload.startsWith('ci-infra-') && !infraPlan) {
+    problems.push(
+      `workload ${policy.workload}: an infra plan policy must match its pinned repository, production environment, main-only refs, direct protected infra-apply.yml workflow, workflow_dispatch event, and no extra grants`
+    );
+  }
   if (entry.maxActive > CLOUDFLARE_DEPLOY_MAX_ACTIVE_CEILING) {
     problems.push(
       `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: maxActive is above ${CLOUDFLARE_DEPLOY_MAX_ACTIVE_CEILING}`
@@ -1968,7 +2024,8 @@ function cloudflareDeployProblems(
     if (
       stsZoneId !== undefined &&
       zone === stsZoneId &&
-      !(policy.workload === 'ci-deploy-sts' && matchesCustomDomainDeployIdentity(policy))
+      !(policy.workload === 'ci-deploy-sts' && matchesCustomDomainDeployIdentity(policy)) &&
+      !infraPlan
     ) {
       problems.push(
         `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: zone ${stsZoneId} (${CLOUDFLARE_STS_ZONE}) is reserved for ci-deploy-sts`

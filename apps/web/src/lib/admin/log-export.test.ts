@@ -4,7 +4,19 @@ jest.mock('@kilocode/web-shared/lib/admin/admin-action-audit', () => ({
   organizationActionTarget: jest.fn(),
   userActionTarget: jest.fn(),
 }));
+jest.mock('archiver', () => {
+  const actual = jest.requireActual('archiver');
+  const hooks: { createArchive?: () => unknown } = {};
+  const createArchive = (...args: unknown[]) => {
+    if (hooks.createArchive) return hooks.createArchive();
+    return actual(...args);
+  };
+  return { __esModule: true, default: Object.assign(createArchive, { hooks }) };
+});
 
+import { randomBytes } from 'node:crypto';
+import { Readable } from 'node:stream';
+import archiver from 'archiver';
 import { formatExportPayload, streamBatchedZipExport } from './log-export';
 
 type Row = { id: string; created_at: string };
@@ -88,6 +100,110 @@ describe('streamBatchedZipExport', () => {
     expect(nextFetchStartedDuringWrite).toBe(true);
     expect(maxInFlight).toBeLessThanOrEqual(1);
     expect(events).toEqual(['fetch:1', 'write:1', 'fetch:2', 'write:2']);
+  });
+
+  it('resolves flush when buffered entry data reaches a flowing consumer', async () => {
+    const archive = Object.assign(new Readable({ read() {} }), {
+      append: () => {},
+      finalize(this: Readable) {
+        this.push(null);
+      },
+    });
+    const hooks = (archiver as unknown as { hooks: { createArchive?: () => unknown } }).hooks;
+    hooks.createArchive = () => archive;
+
+    try {
+      let flushed = false;
+      const stream = streamBatchedZipExport<Row>({
+        startedAt: Date.now(),
+        maxDurationSeconds: 1800,
+        order: 'creation time',
+        firstBatch: [row('1')],
+        fetchBatch: async () => [],
+        remainingRows: async () => 0,
+        writeRows: async (_rows, append, flush) => {
+          append('entry body', 'first.txt');
+          await flush();
+          flushed = true;
+        },
+      });
+
+      // The writer is waiting on flush() with the consumer paused. Buffering
+      // data in the archive and emitting 'entry' before the pipe starts flowing
+      // reproduces the case where the remaining bytes reach the flowing output
+      // without another output.read() call.
+      const chunk = Buffer.alloc(1024, 1);
+      archive.push(chunk);
+      archive.push(chunk);
+      archive.emit('entry');
+
+      const reader = stream.getReader();
+      const consumed = (async () => {
+        let bytes = 0;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) return bytes;
+          bytes += value.length;
+        }
+      })();
+
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const outcome = await Promise.race([
+        consumed.then(bytes => ({ kind: 'done' as const, bytes })),
+        new Promise<{ kind: 'timeout' }>(resolve => {
+          timer = setTimeout(() => resolve({ kind: 'timeout' }), 1000);
+        }),
+      ]);
+      clearTimeout(timer);
+
+      if (outcome.kind === 'timeout') {
+        await reader.cancel();
+        await consumed.catch(() => {});
+        throw new Error('Export stalled after buffered entry data was consumed');
+      }
+      reader.releaseLock();
+
+      expect(flushed).toBe(true);
+      expect(outcome.bytes).toBe(2048);
+    } finally {
+      delete hooks.createArchive;
+    }
+  });
+
+  it('lets writeRows flush archiver backpressure mid-batch', async () => {
+    const events: string[] = [];
+    let writeRowsStarted: () => void = () => {};
+    const started = new Promise<void>(resolve => {
+      writeRowsStarted = resolve;
+    });
+    // Large enough that archiver's output queue fills and entry processing waits for a consumer.
+    const large = randomBytes(512 * 1024).toString('base64');
+
+    const stream = streamBatchedZipExport<Row>({
+      startedAt: Date.now(),
+      maxDurationSeconds: 1800,
+      order: 'creation time',
+      firstBatch: [row('1'), row('2')],
+      fetchBatch: async () => [],
+      remainingRows: async () => 0,
+      writeRows: async (_rows, append, flush) => {
+        append(large, 'first.txt');
+        writeRowsStarted();
+        await flush();
+        events.push('flushed-first');
+        append('second', 'second.txt');
+        await flush();
+        events.push('flushed-second');
+      },
+    });
+
+    await started;
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(events).toEqual([]);
+
+    await drain(stream);
+
+    expect(events).toEqual(['flushed-first', 'flushed-second']);
   });
 
   it('executes a lazy thenable fetchBatch once per batch', async () => {

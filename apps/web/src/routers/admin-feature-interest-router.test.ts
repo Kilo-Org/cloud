@@ -23,6 +23,9 @@ const {
   FEATURE_INTEREST_CACHE_MAX_ENTRIES,
   FEATURE_INTEREST_CACHE_MAX_WEIGHT,
   FEATURE_INTEREST_CACHE_TTL_MS,
+  FEATURE_INTEREST_DETAIL_DEFAULT_LIMIT,
+  FEATURE_INTEREST_DETAIL_MAX_LIMIT,
+  FEATURE_INTEREST_EVENTS,
   FEATURE_INTEREST_LOOKBACK_DAYS,
   invalidateFeatureInterestCache,
 } = jest.requireActual<typeof AdminFeatureInterestRouterModule>('./admin-feature-interest-router');
@@ -104,6 +107,62 @@ describe('adminFeatureInterestRouter', () => {
     expect(detailResult).toEqual(
       expect.objectContaining({ feature: 'Feature One', users: [], total_count: 0 })
     );
+  });
+
+  it('filters all HogQL queries with an explicit event allowlist instead of LIKE', async () => {
+    mockPosthogQuery.mockResolvedValue(ok());
+
+    const listResult = await caller.list();
+    const timelineResult = await caller.timeline({ weeks: 8 });
+    const detailResult = await caller.detail({ slug: 'feature-one', name: 'Feature One' });
+
+    const queries = [
+      listResult.leaderboardQuery,
+      listResult.bySlugQuery,
+      timelineResult.query,
+      detailResult.usersQuery,
+      detailResult.countQuery,
+    ];
+
+    expect(FEATURE_INTEREST_EVENTS.length).toBeGreaterThan(0);
+    for (const query of queries) {
+      expect(query).toContain('event IN (');
+      expect(query).not.toMatch(/event\s+LIKE/i);
+      for (const event of FEATURE_INTEREST_EVENTS) {
+        expect(query).toContain(`'${event}'`);
+      }
+    }
+  });
+
+  it('bounds detail pagination defaults and maximum limit', async () => {
+    mockPosthogQuery.mockResolvedValue(ok());
+
+    expect(FEATURE_INTEREST_DETAIL_DEFAULT_LIMIT).toBe(100);
+    expect(FEATURE_INTEREST_DETAIL_MAX_LIMIT).toBe(1000);
+
+    const defaultResult = await caller.detail({ slug: 'feature-one' });
+    expect(defaultResult.usersQuery).toContain('LIMIT 100');
+    expect(defaultResult.usersQuery).toContain('OFFSET 0');
+
+    const pagedResult = await caller.detail({ slug: 'feature-one', limit: 25, offset: 50 });
+    expect(pagedResult.usersQuery).toContain('LIMIT 25');
+    expect(pagedResult.usersQuery).toContain('OFFSET 50');
+
+    await expect(
+      caller.detail({ slug: 'feature-one', limit: FEATURE_INTEREST_DETAIL_MAX_LIMIT + 1 })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(caller.detail({ slug: 'feature-one', limit: 1.5 })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+    await expect(caller.detail({ slug: 'feature-one', offset: -1 })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+
+    const maxResult = await caller.detail({
+      slug: 'feature-one',
+      limit: FEATURE_INTEREST_DETAIL_MAX_LIMIT,
+    });
+    expect(maxResult.usersQuery).toContain(`LIMIT ${FEATURE_INTEREST_DETAIL_MAX_LIMIT}`);
   });
 
   it('serves repeated list, timeline, and detail calls from cache', async () => {

@@ -22,10 +22,12 @@ export function useFeatureInterestTimeline(weeks = 12) {
   });
 }
 
+export const FEATURE_INTEREST_DETAIL_PAGE_SIZE = 100;
+
 export function useFeatureInterestDetail(
   slug: string,
   featureName?: string | null,
-  limit = 10000,
+  limit = FEATURE_INTEREST_DETAIL_PAGE_SIZE,
   offset = 0
 ) {
   const trpc = useTRPC();

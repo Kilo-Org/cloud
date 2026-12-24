@@ -13,6 +13,9 @@ type FeatureInterestUserListProps = {
   totalCount: number;
   usersQuery?: string;
   countQuery?: string;
+  limit?: number;
+  offset?: number;
+  onOffsetChange?: (offset: number) => void;
 };
 
 export function FeatureInterestUserList({
@@ -21,8 +24,13 @@ export function FeatureInterestUserList({
   totalCount,
   usersQuery,
   countQuery,
+  limit = 100,
+  offset = 0,
+  onOffsetChange,
 }: FeatureInterestUserListProps) {
   const [showQueries, setShowQueries] = useState(false);
+  const hasPreviousPage = offset > 0;
+  const hasNextPage = offset + limit < totalCount;
 
   const downloadCSV = useCallback(() => {
     const header = ['Email', 'Name', 'Company', 'Role', 'Signed Up'];
@@ -135,6 +143,31 @@ export function FeatureInterestUserList({
             </tbody>
           </table>
         </div>
+        {onOffsetChange && (
+          <div className="mt-4 flex items-center justify-between">
+            <p className="text-muted-foreground text-sm">
+              {totalCount === 0
+                ? 'Showing 0 signups'
+                : `Showing ${offset + 1}–${Math.min(offset + users.length, totalCount)} of ${totalCount}`}
+            </p>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => onOffsetChange(Math.max(0, offset - limit))}
+                disabled={!hasPreviousPage}
+                className="hover:bg-muted rounded-md border px-3 py-1.5 text-sm transition-colors disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Previous
+              </button>
+              <button
+                onClick={() => onOffsetChange(offset + limit)}
+                disabled={!hasNextPage}
+                className="hover:bg-muted rounded-md border px-3 py-1.5 text-sm transition-colors disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Next
+              </button>
+            </div>
+          </div>
+        )}
       </CardContent>
     </Card>
   );

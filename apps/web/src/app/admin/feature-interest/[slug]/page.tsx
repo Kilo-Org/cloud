@@ -1,6 +1,6 @@
 'use client';
 
-import { use } from 'react';
+import { use, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import AdminPage from '@/app/admin/components/AdminPage';
@@ -11,7 +11,10 @@ import {
   BreadcrumbSeparator,
 } from '@/components/ui/breadcrumb';
 import { FeatureInterestUserList } from '@/app/admin/components/FeatureInterestUserList';
-import { useFeatureInterestDetail } from '@/app/admin/api/features/interest/hooks';
+import {
+  FEATURE_INTEREST_DETAIL_PAGE_SIZE,
+  useFeatureInterestDetail,
+} from '@/app/admin/api/features/interest/hooks';
 
 export default function FeatureInterestDetailPage({
   params,
@@ -22,7 +25,13 @@ export default function FeatureInterestDetailPage({
   const searchParams = useSearchParams();
   // Get the feature name from the query parameter if available
   const featureName = searchParams.get('name');
-  const { data, isLoading, error } = useFeatureInterestDetail(slug, featureName);
+  const [offset, setOffset] = useState(0);
+  const { data, isLoading, error } = useFeatureInterestDetail(
+    slug,
+    featureName,
+    FEATURE_INTEREST_DETAIL_PAGE_SIZE,
+    offset
+  );
 
   const breadcrumbs = (
     <>
@@ -88,6 +97,9 @@ export default function FeatureInterestDetailPage({
           totalCount={data.total_count}
           usersQuery={data.usersQuery}
           countQuery={data.countQuery}
+          limit={FEATURE_INTEREST_DETAIL_PAGE_SIZE}
+          offset={offset}
+          onOffsetChange={setOffset}
         />
       </div>
     </AdminPage>

@@ -33,12 +33,30 @@ const TimelineInputSchema = z.object({
   weeks: z.number().min(1).max(52).default(12),
 });
 
+export const FEATURE_INTEREST_DETAIL_DEFAULT_LIMIT = 100;
+export const FEATURE_INTEREST_DETAIL_MAX_LIMIT = 1000;
+
 const DetailInputSchema = z.object({
   slug: z.string(),
   name: z.string().nullish(),
-  limit: z.number().min(1).max(10000).default(10000),
-  offset: z.number().min(0).default(0),
+  limit: z
+    .number()
+    .int()
+    .min(1)
+    .max(FEATURE_INTEREST_DETAIL_MAX_LIMIT)
+    .default(FEATURE_INTEREST_DETAIL_DEFAULT_LIMIT),
+  offset: z.number().int().min(0).default(0),
 });
+
+// Explicit event allowlist so PostHog can prune on the event key instead of scanning with leading wildcards.
+export const FEATURE_INTEREST_EVENTS = [
+  'early_access_signup_single_feature',
+  'early_access_signup',
+  'beta_signup',
+] as const;
+const FEATURE_INTEREST_EVENT_FILTER = `event IN (${FEATURE_INTEREST_EVENTS.map(
+  event => `'${event}'`
+).join(', ')})`;
 
 // Feature-interest data is bounded to the last year so PostHog never scans full event history.
 export const FEATURE_INTEREST_LOOKBACK_DAYS = 365;
@@ -148,27 +166,25 @@ const escapeHogQLStringLiteral = (value: string) =>
 export const adminFeatureInterestRouter = createTRPCRouter({
   list: adminProcedure.query(() =>
     cachedFeatureInterest('list', async () => {
-      // Match events containing 'early' or 'beta' to include all signup sources
       const leaderboardQuery = `
         SELECT
           replaceAll(arrayJoin(JSONExtractArrayRaw(properties, 'features')), '"', '') as feature,
           count(DISTINCT properties.email) as unique_signups,
           count(*) as total_signups
         FROM events
-        WHERE (event LIKE '%early%' OR event LIKE '%beta%')
+        WHERE ${FEATURE_INTEREST_EVENT_FILTER}
           AND timestamp >= now() - INTERVAL ${FEATURE_INTEREST_LOOKBACK_DAYS} DAY
         GROUP BY feature
         ORDER BY unique_signups DESC
       `;
 
-      // Match events containing 'early' or 'beta' to include all signup sources
       const bySlugQuery = `
         SELECT
           properties.feature_slug as feature_slug,
           count(DISTINCT properties.email) as unique_signups,
           count(*) as total_signups
         FROM events
-        WHERE (event LIKE '%early%' OR event LIKE '%beta%')
+        WHERE ${FEATURE_INTEREST_EVENT_FILTER}
           AND timestamp >= now() - INTERVAL ${FEATURE_INTEREST_LOOKBACK_DAYS} DAY
           AND properties.feature_slug IS NOT NULL
         GROUP BY feature_slug
@@ -220,14 +236,13 @@ export const adminFeatureInterestRouter = createTRPCRouter({
     const { weeks } = input;
 
     return cachedFeatureInterest(`timeline:${weeks}`, async () => {
-      // Match events containing 'early' or 'beta' to include all signup sources
       const timelineQuery = `
         SELECT
           toStartOfWeek(timestamp, 1) as week_start,
           replaceAll(arrayJoin(JSONExtractArrayRaw(properties, 'features')), '"', '') as feature,
           count(DISTINCT properties.email) as signups
         FROM events
-        WHERE (event LIKE '%early%' OR event LIKE '%beta%')
+        WHERE ${FEATURE_INTEREST_EVENT_FILTER}
           AND timestamp >= now() - INTERVAL ${weeks} WEEK
         GROUP BY week_start, feature
         ORDER BY week_start, signups DESC
@@ -273,7 +288,6 @@ export const adminFeatureInterestRouter = createTRPCRouter({
         ? `properties.features LIKE '%${escapedValue}%'`
         : `(properties.feature_slug = '${escapedSlug}' OR properties.features LIKE '%${escapedValue}%')`;
 
-      // Match events containing 'early' or 'beta' to include all signup sources
       const usersQuery = `
         SELECT
           properties.email as email,
@@ -282,7 +296,7 @@ export const adminFeatureInterestRouter = createTRPCRouter({
           properties.role as role,
           timestamp as signed_up_at
         FROM events
-        WHERE (event LIKE '%early%' OR event LIKE '%beta%')
+        WHERE ${FEATURE_INTEREST_EVENT_FILTER}
           AND timestamp >= now() - INTERVAL ${FEATURE_INTEREST_LOOKBACK_DAYS} DAY
           AND ${whereCondition}
         ORDER BY timestamp DESC
@@ -293,7 +307,7 @@ export const adminFeatureInterestRouter = createTRPCRouter({
       const countQuery = `
         SELECT count(DISTINCT properties.email) as total
         FROM events
-        WHERE (event LIKE '%early%' OR event LIKE '%beta%')
+        WHERE ${FEATURE_INTEREST_EVENT_FILTER}
           AND timestamp >= now() - INTERVAL ${FEATURE_INTEREST_LOOKBACK_DAYS} DAY
           AND ${whereCondition}
       `;

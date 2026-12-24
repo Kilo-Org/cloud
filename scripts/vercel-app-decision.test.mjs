@@ -376,7 +376,7 @@ test('a mixed CI-only and app diff stages both Vercel apps', () =>
     }
   }));
 
-test('a non-allowlisted global action or root build input stages both Vercel apps', () =>
+test('a non-allowlisted global action stages both Vercel apps', () =>
   withFixture(({ write, commit, base, decide }) => {
     write('.github/actions/vercel-oidc-token/action.yml', 'name: Vercel OIDC token\n');
     commit('Vercel OIDC action');
@@ -385,9 +385,12 @@ test('a non-allowlisted global action or root build input stages both Vercel app
       assert.equal(decision.deploy, true, role);
       assert.match(decision.reason, /widened/, role);
     }
-    write('.github/actions/pnpm-store/action.yml', 'name: pnpm store\n');
+  }));
+
+test('a root build input stages both Vercel apps', () =>
+  withFixture(({ write, commit, base, decide }) => {
     write('package.json', '{"name":"root"}\n');
-    commit('root build input next to CI-only action');
+    commit('root build input');
     for (const role of ['app', 'ai_gateway']) {
       const decision = decide(role, base);
       assert.equal(decision.deploy, true, role);

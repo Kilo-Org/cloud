@@ -31,11 +31,11 @@
 //   deployment was created (`GET /v10/projects/{idOrName}/env`, metadata only:
 //   timestamps and targets; the value is never requested or read);
 // - the project itself changed after the serving deployment was created (the
-//   project `updatedAt`). A production deployment whose own succeeded `promote`
-//   alias request explains a tightly bounded `updatedAt` bump is discounted; any
-//   other project change, including a pre-promote settings edit, a late edit, a
-//   rollback, a different deployment, a failed alias job, or a custom
-//   environment, still stages the app with `project-changed-after-live`.
+//   project `updatedAt`), with no discount for the pipeline's own promotion: if
+//   Vercel moves `updatedAt` on promote, the next release stages again and the
+//   reason shows it. A promotion's timestamp bump cannot be told apart from a
+//   pre-promote settings edit it overwrote, so discounting it could skip a
+//   needed stage.
 // Either one stages the app.
 //
 // Two configuration changes leave no timestamp this selector can see: a deleted
@@ -184,37 +184,14 @@ function newestEnvironmentChange(envs, matches) {
   return newest;
 }
 
-// How long after a promotion request Vercel may still move `updatedAt` for that
-// promotion itself. A later `updatedAt` is a real settings change.
-const PROMOTE_COMPLETION_WINDOW_MS = 60_000;
-
-// Whether `lastAliasRequest` records a settled promotion of `deployment`. Only a
-// succeeded (or status-omitted) `promote` requested after the deployment was
-// created and no later than the observed project update explains `updatedAt`.
-function isPromotionOfLiveDeployment(project, deployment) {
-  if (text(deployment?.target) !== 'production') return false;
-  const request = project?.lastAliasRequest;
-  if (!request || typeof request !== 'object') return false;
-  if (text(request.type) !== 'promote') return false;
-  const deploymentId = text(deployment.id);
-  if (!deploymentId || text(request.toDeploymentId) !== deploymentId) return false;
-  const status = text(request.jobStatus).toLowerCase();
-  if (status && status !== 'succeeded') return false;
-  if (!isNumber(request.requestedAt)) return false;
-  if (request.requestedAt < deployment.createdAt) return false;
-  // A project update strictly before the promotion request is a real settings
-  // change that happened before the promotion, not the promotion itself.
-  if (project.updatedAt < request.requestedAt) return false;
-  return project.updatedAt - request.requestedAt <= PROMOTE_COMPLETION_WINDOW_MS;
-}
-
-// A project setting changed after the live build. A matching promotion of a
-// production deployment discounts the promotion's own `updatedAt` bump; every
-// other change stages again with `project-changed-after-live`.
+// A project setting changed after the live build. The promotion of the live
+// deployment is not discounted: if Vercel moves `updatedAt` on promote, every
+// release after a promotion stages again, which the summary shows as
+// `project-changed-after-live`. That cost is accepted over attributing a real
+// settings change to the promotion.
 function projectChangedAfterLive(project, deployment) {
   if (!isNumber(project?.updatedAt) || !isNumber(deployment?.createdAt)) return false;
-  if (project.updatedAt <= deployment.createdAt) return false;
-  return !isPromotionOfLiveDeployment(project, deployment);
+  return project.updatedAt > deployment.createdAt;
 }
 
 const environmentChangedAfterLive = (envs, deployment, matches) => {

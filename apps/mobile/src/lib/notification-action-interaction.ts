@@ -354,7 +354,12 @@ export async function runNeedsInputInteraction({
       ackCurrent(answeredStatus, ackRaiseId);
       return 'ok';
     } finally {
-      manager.destroy();
+      try {
+        manager.destroy();
+      } catch {
+        // Teardown runs after the outcome is decided: a rejection here must not
+        // replace an already-acked outcome with a retryable failure.
+      }
     }
   } catch {
     // Manager setup, the switch, the answer, and the ticket mint can all throw
@@ -643,8 +648,11 @@ function defaultCreateManager(options: ManagerFactoryOptions): NeedsInputSession
   return {
     ...manager,
     destroy: () => {
-      destroyConnection();
-      manager.destroy();
+      try {
+        destroyConnection();
+      } finally {
+        manager.destroy();
+      }
     },
   };
 }

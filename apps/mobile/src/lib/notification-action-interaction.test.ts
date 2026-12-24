@@ -381,6 +381,42 @@ describe('runNeedsInputInteraction', () => {
       expect(createWebTicketMutate).toHaveBeenCalledTimes(1);
       expect(connectionDestroy).toHaveBeenCalledTimes(1);
     });
+
+    it('still destroys the manager and keeps the acked outcome when connection teardown throws', async () => {
+      const store = createStore();
+      const connectionDestroy = vi.fn(() => {
+        throw new Error('native teardown failed');
+      });
+      const fake = createFakeManager({
+        store,
+        onSwitch: seeds => {
+          seeds.store.set(seeds.activePermission, { requestId: 'perm-10' });
+        },
+      });
+      createUserWebConnectionMock.mockImplementation(() => ({
+        destroy: connectionDestroy,
+      }));
+      createMobileAgentSessionManagerMock.mockImplementation(() => fake.manager);
+      createWebTicketMutate.mockResolvedValue({ token: 'ticket-10' });
+      const clock = createFakeClock();
+
+      const outcome = await runNeedsInputInteraction({
+        kiloSessionId: SESSION_ID,
+        action: 'approve',
+        deps: {
+          store,
+          now: clock.now,
+          sleep: clock.sleep,
+          waitBudgetMs: WAIT_BUDGET_MS,
+          pollIntervalMs: POLL_INTERVAL_MS,
+        },
+      });
+
+      expect(outcome).toBe('ok');
+      expect(fake.respondToPermission).toHaveBeenCalledWith('perm-10', 'once');
+      expect(connectionDestroy).toHaveBeenCalledTimes(1);
+      expect(fake.destroy).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('retryable unhappy path', () => {

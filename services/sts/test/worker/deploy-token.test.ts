@@ -43,7 +43,11 @@ import {
   type CloudflareDeployPins,
 } from '../../src/constants';
 import type { CloudflareTokenPolicy } from '../../src/cloudflare/client';
-import { deployGrantCoverageSource } from '../../src/deploy-tokens/grant-coverage';
+import {
+  deployGrantCoverageSource,
+  deployGrantCoverageTail,
+  normalizeDeployGrantCoverage,
+} from '../../src/deploy-tokens/grant-coverage';
 import { serveDeployToken } from '../../src/deploy-tokens/serve';
 import { selectDeployTokenScriptTags } from '../../src/deploy-tokens/script-selection';
 import { mintDoCapability } from '../../src/dos/capability-auth';
@@ -2899,6 +2903,26 @@ describe('reaper', () => {
     await alarmNow();
     const afterGone = await currentAlarm();
     expect(afterGone === null || afterGone > Date.now() + DEPLOY_TOKEN_REVOKE_CHECK_MS).toBe(true);
+  });
+
+  it('serializes one byte-stable coverage tail shared by token and policy fingerprints', () => {
+    const tag = 'a'.repeat(32);
+    const grant: CloudflareDeployGrant = {
+      ...bouncerGrant(),
+      scriptTags: { web: tag },
+      allowAllScripts: true,
+      intendedRoutesByScript: { web: ['example.com/*'] },
+      permissionGroupsByScript: { web: [D1_GROUP] },
+      zonesByScript: { web: [ZONE_ID] },
+    };
+    const coverage = normalizeDeployGrantCoverage(grant);
+    const tail = deployGrantCoverageTail(coverage);
+    expect(tail).toBe(
+      `:tags:[["web","${tag}"]]:allScripts:routesByScript:[["web",["example.com/*"]]]:groupsByScript:[["web",["${D1_GROUP}"]]]:zonesByScript:[["web",["${ZONE_ID}"]]]`
+    );
+    expect(deployGrantCoverageSource(grant)).toBe(
+      `${JSON.stringify(coverage.permissionGroups)}:${JSON.stringify(coverage.zones)}:${JSON.stringify(coverage.intendedScripts)}:${JSON.stringify(coverage.intendedRoutes)}${tail}`
+    );
   });
 
   it('encodes permission groups as JSON tuples so an embedding name cannot alias two groups', () => {

@@ -15,7 +15,10 @@ import {
   type CloudflareDeployPins,
 } from '../constants';
 import { sha256Base64Url } from '../crypto/hash';
-import { normalizeDeployGrantCoverage } from '../deploy-tokens/grant-coverage';
+import {
+  deployGrantCoverageTail,
+  normalizeDeployGrantCoverage,
+} from '../deploy-tokens/grant-coverage';
 import {
   CLOUDFLARE_DEPLOY_GRANT,
   CloudflareDeployGrantSchema,
@@ -94,22 +97,7 @@ function dynamicKey(entry: DynamicGrant): string {
   const perRun = entry.maxPerRun === undefined ? '' : `:run${entry.maxPerRun}`;
   const scripts = JSON.stringify(coverage.intendedScripts);
   const routes = JSON.stringify(coverage.intendedRoutes);
-  const tags =
-    coverage.scriptTags === undefined ? '' : `:tags:${JSON.stringify(coverage.scriptTags)}`;
-  const allScripts = coverage.allowAllScripts ? ':allScripts' : '';
-  const routesByScript =
-    coverage.intendedRoutesByScript === undefined
-      ? ''
-      : `:routesByScript:${JSON.stringify(coverage.intendedRoutesByScript)}`;
-  const groupsByScript =
-    coverage.permissionGroupsByScript === undefined
-      ? ''
-      : `:groupsByScript:${JSON.stringify(coverage.permissionGroupsByScript)}`;
-  const zonesByScript =
-    coverage.zonesByScript === undefined
-      ? ''
-      : `:zonesByScript:${JSON.stringify(coverage.zonesByScript)}`;
-  return `${entry.grant}:${entry.permissionSet}:${entry.ttlSeconds}:${entry.maxActive}:${entry.maxPerHour}:${groups}:${zones}:${scripts}:${routes}${perRun}${tags}${allScripts}${routesByScript}${groupsByScript}${zonesByScript}`;
+  return `${entry.grant}:${entry.permissionSet}:${entry.ttlSeconds}:${entry.maxActive}:${entry.maxPerHour}:${groups}:${zones}:${scripts}:${routes}${perRun}${deployGrantCoverageTail(coverage)}`;
 }
 
 /** The verified token claims that select a policy without parsing every sibling policy. */
@@ -513,6 +501,88 @@ export function loadPolicyDocuments(
       }
     }
   };
+  type CrossFilePolicyEntry = {
+    workload: string;
+    environments: readonly string[];
+    keys: readonly string[];
+    deployGrant: RawCloudflareDeployGrant | undefined;
+  };
+  const crossFileEntryFromPolicy = (policy: Policy): CrossFilePolicyEntry => ({
+    workload: policy.workload,
+    environments: policy.environments,
+    keys: bindingKeys(policy),
+    deployGrant: cloudflareDeployGrant(policy),
+  });
+  const verifyCrossFileInvariants = (entries: readonly CrossFilePolicyEntry[]): void => {
+    const ordered = [...entries].sort((left, right) => left.workload.localeCompare(right.workload));
+
+    const workloads = new Set<string>();
+    const bindings = new Map<string, string>();
+    for (const entry of ordered) {
+      if (workloads.has(entry.workload)) {
+        throw new Error(`more than one policy file declares workload ${entry.workload}`);
+      }
+      workloads.add(entry.workload);
+      for (const key of entry.keys) {
+        const existing = bindings.get(key);
+        if (existing !== undefined) {
+          throw new Error(`workloads ${existing} and ${entry.workload} declare the same identity`);
+        }
+        bindings.set(key, entry.workload);
+      }
+    }
+
+    // Every unexpired deploy token counts against the environment's share. Per-run grants bound
+    // simultaneous active runs (including resumed runs) by maxActive, so the reservation is
+    // maxActive times maxPerRun. The hourly cap alone does not fit the production share.
+    for (const environment of STS_ENVIRONMENTS) {
+      const most = ordered
+        .filter(entry => entry.environments.includes(environment))
+        .reduce(
+          (sum, entry) =>
+            sum +
+            (entry.deployGrant === undefined
+              ? 0
+              : entry.deployGrant.maxActive * (entry.deployGrant.maxPerRun ?? 1)),
+          0
+        );
+      if (most > DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING) {
+        throw new Error(
+          `the ${environment} cloudflare-deploy policies may hold ${String(most)} tokens at once, above the environment's share of ${String(DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING)}`
+        );
+      }
+    }
+
+    const tagOwners = new Map<string, string>();
+    for (const entry of ordered) {
+      if (entry.deployGrant !== undefined) {
+        checkReservedOwnerLockstep(entry.workload, entry.deployGrant.scriptTags);
+      }
+      const scriptTags = entry.deployGrant?.scriptTags;
+      if (scriptTags === undefined) continue;
+      for (const [script, tag] of Object.entries(scriptTags)) {
+        const dedicated = reservedPins.byScript.get(script);
+        if (dedicated !== undefined && entry.workload !== dedicated.ownerWorkload) {
+          throw new Error(
+            `workload ${entry.workload} maps the ${script} script tag; only ${dedicated.ownerWorkload} may`
+          );
+        }
+        const reserved = reservedPins.byTag.get(tag);
+        if (reserved !== undefined && entry.workload !== reserved.ownerWorkload) {
+          throw new Error(
+            `workload ${entry.workload} maps a script tag value reserved for ${reserved.ownerWorkload}`
+          );
+        }
+        const existing = tagOwners.get(tag);
+        if (existing !== undefined && existing !== entry.workload) {
+          throw new Error(
+            `workloads ${existing} and ${entry.workload} map the same Cloudflare script tag`
+          );
+        }
+        tagOwners.set(tag, entry.workload);
+      }
+    }
+  };
   const parsedByFile = new Map<string, Policy>();
   const policyForFile = (file: string): Policy => {
     const cached = parsedByFile.get(file);
@@ -546,69 +616,7 @@ export function loadPolicyDocuments(
     const policies: Policy[] = [];
     for (const file of Object.keys(documentsByFile)) policies.push(policyForFile(file));
     policies.sort((left, right) => left.workload.localeCompare(right.workload));
-
-    const workloads = new Set<string>();
-    const bindings = new Map<string, string>();
-    for (const policy of policies) {
-      if (workloads.has(policy.workload)) {
-        throw new Error(`more than one policy file declares workload ${policy.workload}`);
-      }
-      workloads.add(policy.workload);
-      for (const key of bindingKeys(policy)) {
-        const existing = bindings.get(key);
-        if (existing !== undefined) {
-          throw new Error(`workloads ${existing} and ${policy.workload} declare the same identity`);
-        }
-        bindings.set(key, policy.workload);
-      }
-    }
-
-    // Every unexpired deploy token counts against the environment's share. Per-run grants bound
-    // simultaneous active runs (including resumed runs) by maxActive, so the reservation is
-    // maxActive times maxPerRun. The hourly cap alone does not fit the production share.
-    for (const environment of STS_ENVIRONMENTS) {
-      const most = policies
-        .filter(policy => policy.environments.includes(environment))
-        .map(policy => cloudflareDeployGrant(policy))
-        .reduce(
-          (sum, grant) =>
-            sum + (grant === undefined ? 0 : grant.maxActive * (grant.maxPerRun ?? 1)),
-          0
-        );
-      if (most > DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING) {
-        throw new Error(
-          `the ${environment} cloudflare-deploy policies may hold ${String(most)} tokens at once, above the environment's share of ${String(DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING)}`
-        );
-      }
-    }
-
-    const tagOwners = new Map<string, string>();
-    for (const policy of policies) {
-      const grant = cloudflareDeployGrant(policy);
-      if (grant !== undefined) checkReservedOwnerLockstep(policy.workload, grant.scriptTags);
-      if (grant?.scriptTags === undefined) continue;
-      for (const [script, tag] of Object.entries(grant.scriptTags)) {
-        const dedicated = reservedPins.byScript.get(script);
-        if (dedicated !== undefined && policy.workload !== dedicated.ownerWorkload) {
-          throw new Error(
-            `workload ${policy.workload} maps the ${script} script tag; only ${dedicated.ownerWorkload} may`
-          );
-        }
-        const reserved = reservedPins.byTag.get(tag);
-        if (reserved !== undefined && policy.workload !== reserved.ownerWorkload) {
-          throw new Error(
-            `workload ${policy.workload} maps a script tag value reserved for ${reserved.ownerWorkload}`
-          );
-        }
-        const existing = tagOwners.get(tag);
-        if (existing !== undefined && existing !== policy.workload) {
-          throw new Error(
-            `workloads ${existing} and ${policy.workload} map the same Cloudflare script tag`
-          );
-        }
-        tagOwners.set(tag, policy.workload);
-      }
-    }
+    verifyCrossFileInvariants(policies.map(crossFileEntryFromPolicy));
 
     allPolicies = policies;
     return policies;
@@ -622,13 +630,7 @@ export function loadPolicyDocuments(
   const verifyRawCrossFileInvariants = (): void => {
     const entries = Object.entries(documentsByFile).map(([file, document]) => {
       if (typeof document !== 'object' || document === null || Array.isArray(document)) {
-        const parsed = policyForFile(file);
-        return {
-          workload: parsed.workload,
-          environments: parsed.environments as readonly string[],
-          keys: bindingKeys(parsed),
-          deployGrant: cloudflareDeployGrant(parsed),
-        };
+        return crossFileEntryFromPolicy(policyForFile(file));
       }
       const workload = rawString(document, 'workload');
       const envsRaw: unknown = Reflect.get(document, 'environments');
@@ -642,81 +644,11 @@ export function loadPolicyDocuments(
         keys === null ||
         deployGrant === null
       ) {
-        const parsed = policyForFile(file);
-        return {
-          workload: parsed.workload,
-          environments: parsed.environments as readonly string[],
-          keys: bindingKeys(parsed),
-          deployGrant: cloudflareDeployGrant(parsed),
-        };
+        return crossFileEntryFromPolicy(policyForFile(file));
       }
       return { workload, environments: envsRaw, keys, deployGrant };
     });
-    entries.sort((left, right) => left.workload.localeCompare(right.workload));
-
-    const workloads = new Set<string>();
-    const bindings = new Map<string, string>();
-    for (const entry of entries) {
-      if (workloads.has(entry.workload)) {
-        throw new Error(`more than one policy file declares workload ${entry.workload}`);
-      }
-      workloads.add(entry.workload);
-      for (const key of entry.keys) {
-        const existing = bindings.get(key);
-        if (existing !== undefined) {
-          throw new Error(`workloads ${existing} and ${entry.workload} declare the same identity`);
-        }
-        bindings.set(key, entry.workload);
-      }
-    }
-
-    for (const environment of STS_ENVIRONMENTS) {
-      const most = entries
-        .filter(entry => entry.environments.includes(environment))
-        .reduce(
-          (sum, entry) =>
-            sum +
-            (entry.deployGrant === undefined
-              ? 0
-              : entry.deployGrant.maxActive * (entry.deployGrant.maxPerRun ?? 1)),
-          0
-        );
-      if (most > DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING) {
-        throw new Error(
-          `the ${environment} cloudflare-deploy policies may hold ${String(most)} tokens at once, above the environment's share of ${String(DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING)}`
-        );
-      }
-    }
-
-    const tagOwners = new Map<string, string>();
-    for (const entry of entries) {
-      if (entry.deployGrant !== undefined) {
-        checkReservedOwnerLockstep(entry.workload, entry.deployGrant.scriptTags);
-      }
-      const scriptTags = entry.deployGrant?.scriptTags;
-      if (scriptTags === undefined) continue;
-      for (const [script, tag] of Object.entries(scriptTags)) {
-        const dedicated = reservedPins.byScript.get(script);
-        if (dedicated !== undefined && entry.workload !== dedicated.ownerWorkload) {
-          throw new Error(
-            `workload ${entry.workload} maps the ${script} script tag; only ${dedicated.ownerWorkload} may`
-          );
-        }
-        const reserved = reservedPins.byTag.get(tag);
-        if (reserved !== undefined && entry.workload !== reserved.ownerWorkload) {
-          throw new Error(
-            `workload ${entry.workload} maps a script tag value reserved for ${reserved.ownerWorkload}`
-          );
-        }
-        const existing = tagOwners.get(tag);
-        if (existing !== undefined && existing !== entry.workload) {
-          throw new Error(
-            `workloads ${existing} and ${entry.workload} map the same Cloudflare script tag`
-          );
-        }
-        tagOwners.set(tag, entry.workload);
-      }
-    }
+    verifyCrossFileInvariants(entries);
   };
   if (options.lazy === true) verifyRawCrossFileInvariants();
   else ensureAll();

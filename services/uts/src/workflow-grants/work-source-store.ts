@@ -29,6 +29,8 @@ import {
   personalGrantSsoAllows,
   resolvePersonalGrantSso,
   type PersonalGrantSso,
+  type PersonalGrantSsoTelemetry,
+  type PersonalGrantSsoTelemetryEvent,
 } from '../grants/personal-sso';
 import type { FeedEntry } from '../revocation/entries';
 import { liveFeedEntries } from '../revocation/store';
@@ -151,7 +153,8 @@ function authorityAdmits(
   authority: SourceAuthority,
   rule: WorkGrantExchangeRule,
   exchanging: boolean,
-  grantId: string
+  grantId: string,
+  telemetry?: PersonalGrantSsoTelemetry
 ): boolean {
   const proof = {
     connection: current.ssoConnectionId,
@@ -165,11 +168,16 @@ function authorityAdmits(
         sessionSso: authority.sessionSso,
         domainSso: undefined,
       } satisfies PersonalGrantSso);
-    return personalGrantSsoAllows(personal, proof, {
-      flow: 'workflow_grant',
-      clientKind: 'first_party',
-      grantId,
-    });
+    return personalGrantSsoAllows(
+      personal,
+      proof,
+      {
+        flow: 'workflow_grant',
+        clientKind: 'first_party',
+        grantId,
+      },
+      telemetry === undefined ? undefined : { telemetry }
+    );
   }
   if (!orgAuthorityIsMember(authority.answer)) return false;
   const role = orgAuthorityRole(authority.answer);
@@ -704,7 +712,9 @@ export function workSources(
           if (candidate === null) return { outcome: 'invalid_grant' };
           const source = candidate.source;
 
-          const checkAuthorities = async (): Promise<{
+          const checkAuthorities = async (
+            telemetry?: PersonalGrantSsoTelemetry
+          ): Promise<{
             authority: ChainEntry;
             ancestor: ChainEntry | undefined;
             admitted: boolean;
@@ -739,7 +749,8 @@ export function workSources(
                 ancestor,
                 rule,
                 false,
-                source.parentGrantId
+                source.parentGrantId,
+                telemetry
               );
               if (!parentAdmitted) return null;
             }
@@ -750,13 +761,24 @@ export function workSources(
               })
             )
               return null;
-            const admitted = authorityAdmits(source, authority, rule, true, grantId);
+            const admitted = authorityAdmits(source, authority, rule, true, grantId, telemetry);
             if (!admitted) return null;
             return { authority, ancestor, admitted, parentAdmitted };
           };
 
-          let checked = await checkAuthorities();
-          if (checked === null) return { outcome: 'invalid_grant' };
+          // Personal-SSO telemetry records one decision per grant per exchange. A callback can
+          // change policy, so a post-callback refresh replaces the preliminary decisions; the
+          // events are flushed once, from whichever decision governed this exchange.
+          const telemetryEvents: PersonalGrantSsoTelemetryEvent[] = [];
+          const collectTelemetry: PersonalGrantSsoTelemetry = event => {
+            telemetryEvents.push(event);
+          };
+          let telemetryFlushed = false;
+          const flushTelemetry = () => {
+            if (telemetryFlushed) return;
+            telemetryFlushed = true;
+            for (const event of telemetryEvents) console.warn(JSON.stringify(event));
+          };
 
           let membership: OrgMembership | null = null;
           const checkMembership = async (): Promise<boolean> => {
@@ -775,71 +797,81 @@ export function workSources(
             }
             return membershipAdmits(membership);
           };
-          if (!(await checkMembership())) return { outcome: 'invalid_grant' };
 
-          let validated = linkValidated;
-          let callbackRan = false;
+          let checked: Awaited<ReturnType<typeof checkAuthorities>> = null;
           let pendingLink: {
             parentGrantId: string;
             root: string | null;
             orgId: string | null;
           } | null = null;
-          if (source.parentGrantId !== null && !validated) {
-            if (validateLink === undefined) {
-              pendingLink = {
-                parentGrantId: source.parentGrantId,
-                root: source.root,
-                orgId: source.orgId,
-              };
-            } else {
-              const link = WorkGrantLinkSchema.safeParse({
-                grant_id: source.parentGrantId,
-                root: source.root,
-                org: source.orgId,
-                target,
-                scope: rule.targetScope,
-              });
-              if (!link.success) return { outcome: 'invalid_grant' };
-              const validation = await validateLink(link.data);
-              callbackRan = true;
-              if (validation === 'unavailable') return { outcome: 'unavailable' };
-              if (validation !== 'valid') return { outcome: 'invalid_grant' };
-              validated = true;
-            }
-          }
-
           let pendingResolve = false;
-          if (
-            pendingLink === null &&
-            source.principal === 'security_actor' &&
-            source.orgId !== null &&
-            resolvedSubject === null
-          ) {
-            if (resolvePrincipal === undefined) {
-              pendingResolve = true;
-            } else {
-              const request = SecurityPrincipalRequestSchema.parse({
-                org: source.orgId,
-                target: target.split(':', 2).join(':'),
-                grant_id: grantId,
-              });
-              const resolved = await resolvePrincipal(request);
-              callbackRan = true;
-              if (resolved.status === 'unavailable') return { outcome: 'unavailable' };
-              if (resolved.status !== 'resolved') return { outcome: 'invalid_grant' };
-              resolvedSubject = resolved.subject;
-            }
-          }
-
-          // The horizontal authority and membership reads above run before the external
-          // callbacks. A policy, connection or membership change during those callbacks must be
-          // observed before a token is issued, so refresh them once when a callback ran.
-          if (callbackRan) {
-            const refreshed = await checkAuthorities();
-            if (refreshed === null) return { outcome: 'invalid_grant' };
-            checked = refreshed;
+          try {
+            checked = await checkAuthorities(collectTelemetry);
+            if (checked === null) return { outcome: 'invalid_grant' };
             if (!(await checkMembership())) return { outcome: 'invalid_grant' };
+
+            let validated = linkValidated;
+            let callbackRan = false;
+            if (source.parentGrantId !== null && !validated) {
+              if (validateLink === undefined) {
+                pendingLink = {
+                  parentGrantId: source.parentGrantId,
+                  root: source.root,
+                  orgId: source.orgId,
+                };
+              } else {
+                const link = WorkGrantLinkSchema.safeParse({
+                  grant_id: source.parentGrantId,
+                  root: source.root,
+                  org: source.orgId,
+                  target,
+                  scope: rule.targetScope,
+                });
+                if (!link.success) return { outcome: 'invalid_grant' };
+                const validation = await validateLink(link.data);
+                callbackRan = true;
+                if (validation === 'unavailable') return { outcome: 'unavailable' };
+                if (validation !== 'valid') return { outcome: 'invalid_grant' };
+                validated = true;
+              }
+            }
+
+            if (
+              pendingLink === null &&
+              source.principal === 'security_actor' &&
+              source.orgId !== null &&
+              resolvedSubject === null
+            ) {
+              if (resolvePrincipal === undefined) {
+                pendingResolve = true;
+              } else {
+                const request = SecurityPrincipalRequestSchema.parse({
+                  org: source.orgId,
+                  target: target.split(':', 2).join(':'),
+                  grant_id: grantId,
+                });
+                const resolved = await resolvePrincipal(request);
+                callbackRan = true;
+                if (resolved.status === 'unavailable') return { outcome: 'unavailable' };
+                if (resolved.status !== 'resolved') return { outcome: 'invalid_grant' };
+                resolvedSubject = resolved.subject;
+              }
+            }
+
+            // The horizontal authority and membership reads above run before the external
+            // callbacks. A policy, connection or membership change during those callbacks must be
+            // observed before a token is issued, so refresh them once when a callback ran.
+            if (callbackRan) {
+              telemetryEvents.length = 0;
+              const refreshed = await checkAuthorities(collectTelemetry);
+              if (refreshed === null) return { outcome: 'invalid_grant' };
+              checked = refreshed;
+              if (!(await checkMembership())) return { outcome: 'invalid_grant' };
+            }
+          } finally {
+            flushTelemetry();
           }
+          if (checked === null) return { outcome: 'invalid_grant' };
           const { authority, ancestor, admitted, parentAdmitted } = checked;
 
           return store.transaction<WorkSourceExchange>(async tx => {

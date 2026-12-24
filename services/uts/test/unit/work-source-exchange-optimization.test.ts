@@ -700,4 +700,85 @@ describe('work source exchange optimization', () => {
       warn.mockRestore();
     }
   });
+
+  it('logs personal-domain SSO telemetry once per grant when a link callback runs', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      mocks.workSourceExchangeCandidate.mockResolvedValue(
+        candidate({
+          source: {
+            orgId: null,
+            principal: 'session',
+            ssoConnectionId: null,
+            ssoOrganizationId: null,
+            parentGrantId: PARENT_ID,
+            root,
+          },
+          parent: {
+            orgId: null,
+            principal: 'session',
+            ssoConnectionId: null,
+            ssoOrganizationId: null,
+          },
+        })
+      );
+      lockRows = [
+        parentRow({
+          orgId: null,
+          principal: 'session',
+          parentGrantId: null,
+          root: null,
+          ssoConnectionId: null,
+          ssoOrganizationId: null,
+        }),
+        childRow({
+          orgId: null,
+          principal: 'session',
+          ssoConnectionId: null,
+          ssoOrganizationId: null,
+        }),
+      ];
+      const orgs = vi.fn<OrgsDirectory>(async () => okOrgs('owner'));
+      const sso = vi.fn<SsoAuthority>(async input =>
+        input.kind === 'domain'
+          ? {
+              outcome: 'ok' as const,
+              appOrganizationId: ORG_ID,
+              orgName: 'Acme',
+              workosOrganizationId: WORKOS_ORG,
+              workosConnectionIds: [CONNECTION_ID],
+              workosConnectionId: CONNECTION_ID,
+              verifiedDomains: ['acme.example'],
+              enforcement: 'required' as const,
+            }
+          : { outcome: 'not_found' as const }
+      );
+      const { store } = workStore({ orgs, sso }, { personalDomainSsoMode: 'observe' });
+      const validateLink = vi.fn(async () => 'valid' as const);
+
+      const response = await exchangeWorkSource(
+        exchangeRequestInput({ store, validateLink, resolvePrincipal: vi.fn() })
+      );
+
+      expect(response.status).toBe(200);
+      expect(validateLink).toHaveBeenCalledTimes(1);
+      expect(orgs).not.toHaveBeenCalled();
+      // The refresh after the callback re-reads the domain policy, but telemetry logs once per
+      // grant from the decision that governed the exchange.
+      expect(sso).toHaveBeenCalledTimes(2);
+      expect(warn).toHaveBeenCalledTimes(2);
+      const events = warn.mock.calls.map(call => JSON.parse(String(call[0])));
+      expect(
+        events.every(
+          event =>
+            event.event === 'uts.grant.personal_domain_sso_mismatch' &&
+            event.flow === 'workflow_grant' &&
+            event.mode === 'observe'
+        )
+      ).toBe(true);
+      expect(new Set(events.map(event => event.grantRef)).size).toBe(2);
+    } finally {
+      warn.mockRestore();
+    }
+  });
 });

@@ -187,4 +187,126 @@ describe('GET /admin/api/users', () => {
     expect(body.users.map(user => user.id)).toEqual([unblockedMatch.id]);
     expect(body.pagination).toMatchObject({ page: 1, limit: 1, total: 1, totalPages: 1 });
   });
+
+  it('runs the list and enrichment queries in two concurrent waves', async () => {
+    const admin = await insertTestUser({
+      google_user_email: 'admin@admin.example',
+      is_admin: true,
+    });
+    mockedGetUserFromAuth.mockResolvedValue({ user: admin, authFailedResponse: null });
+    const target = await insertTestUser({ google_user_email: 'concurrent@example.com' });
+
+    const original = pool.query.bind(pool);
+    const callOriginal = original as unknown as (...queryArgs: unknown[]) => unknown;
+    let activeStage1 = 0;
+    let maxStage1 = 0;
+    let activeStage2 = 0;
+    let maxStage2 = 0;
+    const stage2Tables = new Set<string>();
+    const enrichmentTables = [
+      'payment_methods',
+      'user_admin_notes',
+      'credit_transactions',
+      'blacklisted_domains',
+    ];
+    const querySpy = jest.spyOn(pool, 'query').mockImplementation(((...args: unknown[]) => {
+      const [config] = args;
+      const text =
+        typeof config === 'string'
+          ? config
+          : String((config as { text?: unknown } | undefined)?.text ?? '');
+      const isStage1 = /from\s+"?kilocode_users"?/i.test(text);
+      let decrement: () => void;
+      if (isStage1) {
+        activeStage1++;
+        maxStage1 = Math.max(maxStage1, activeStage1);
+        decrement = () => {
+          activeStage1--;
+        };
+      } else {
+        activeStage2++;
+        maxStage2 = Math.max(maxStage2, activeStage2);
+        decrement = () => {
+          activeStage2--;
+        };
+        for (const table of enrichmentTables) {
+          if (new RegExp(`"?${table}"?`).test(text)) stage2Tables.add(table);
+        }
+      }
+
+      return new Promise((resolve, reject) => {
+        setTimeout(() => {
+          Promise.resolve(callOriginal(...args)).then(
+            value => {
+              decrement();
+              resolve(value);
+            },
+            error => {
+              decrement();
+              reject(error);
+            }
+          );
+        }, 25);
+      });
+    }) as unknown as typeof pool.query);
+
+    try {
+      const response = await GET(new NextRequest('https://example.test/admin/api/users?limit=100'));
+      const body = (await response.json()) as UsersApiResponse;
+
+      expect(response.status).toBe(200);
+      expect(body.users.map(user => user.id)).toContain(target.id);
+      expect(body.users.find(user => user.id === target.id)).toMatchObject({
+        is_blacklisted_by_domain: false,
+        admin_notes: [],
+      });
+      expect(body.pagination).toEqual({ page: 1, limit: 100, total: 2, totalPages: 1 });
+      expect(maxStage1).toBeGreaterThanOrEqual(2);
+      expect(maxStage2).toBeGreaterThanOrEqual(2);
+      expect([...stage2Tables].sort()).toEqual([...enrichmentTables].sort());
+    } finally {
+      querySpy.mockRestore();
+    }
+  });
+
+  it('skips enrichment queries when the page has no users', async () => {
+    const admin = await insertTestUser({
+      google_user_email: 'admin@admin.example',
+      is_admin: true,
+    });
+    mockedGetUserFromAuth.mockResolvedValue({ user: admin, authFailedResponse: null });
+    await insertTestUser({ google_user_email: 'not-blocked@example.com' });
+
+    const original = pool.query.bind(pool);
+    const callOriginal = original as unknown as (...queryArgs: unknown[]) => unknown;
+    const queries: string[] = [];
+    const querySpy = jest.spyOn(pool, 'query').mockImplementation(((...args: unknown[]) => {
+      const [config] = args;
+      queries.push(
+        typeof config === 'string'
+          ? config
+          : String((config as { text?: unknown } | undefined)?.text ?? '')
+      );
+      return callOriginal(...args);
+    }) as unknown as typeof pool.query);
+
+    try {
+      const response = await GET(
+        new NextRequest('https://example.test/admin/api/users?blockedStatus=blocked&limit=100')
+      );
+      const body = (await response.json()) as UsersApiResponse;
+
+      expect(response.status).toBe(200);
+      expect(body.users).toEqual([]);
+      expect(body.pagination).toEqual({ page: 1, limit: 100, total: 0, totalPages: 0 });
+      expect(
+        queries.filter(text =>
+          /payment_methods|user_admin_notes|credit_transactions|blacklisted_domains/i.test(text)
+        )
+      ).toEqual([]);
+      expect(queries.filter(text => /from\s+"?kilocode_users"?/i.test(text))).toHaveLength(2);
+    } finally {
+      querySpy.mockRestore();
+    }
+  });
 });

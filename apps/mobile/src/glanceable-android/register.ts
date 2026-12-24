@@ -164,10 +164,16 @@ async function handleWidgetApprove(
   });
   draw();
   refreshPostedCardAction();
-  // Nothing to act on, or the agent asked a free-form question the widget must
-  // never invent an answer to: open the agents list. A failed call stays on the
-  // widget, whose retry row and body tap remain offered.
-  if (result.kind === 'none' || result.kind === 'no-permission' || result.kind === 'stale') {
+  // Nothing to act on, the agent asked a free-form question the widget must
+  // never invent an answer to, or Biometric App Lock requires authenticating in
+  // the app: open the agents list. A failed call stays on the widget, whose
+  // retry row and body tap remain offered.
+  if (
+    result.kind === 'none' ||
+    result.kind === 'no-permission' ||
+    result.kind === 'stale' ||
+    result.kind === 'locked'
+  ) {
     try {
       await Linking.openURL(OPEN_AGENTS_URI);
     } catch {

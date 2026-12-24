@@ -77,6 +77,11 @@ import {
   isValidTimezone,
 } from '@/lib/cron-validation';
 import {
+  canonicalTriggerConfigFromRow,
+  isCanonicalTriggerRow,
+  triggerRegistryProjection,
+} from '@/lib/webhook-agent/canonical-trigger-config';
+import {
   createWorkerTrigger,
   getWorkerTrigger,
   updateWorkerTrigger,
@@ -369,24 +374,6 @@ async function cleanupOrphanDbRecord(dbTriggerId: string, triggerId: string): Pr
     .where(eq(cloud_agent_webhook_triggers.id, dbTriggerId));
 }
 
-/**
- * The PostgreSQL row is an ownership/listing index. Its configuration columns are
- * projections written only from an authoritative worker trigger config response.
- */
-function triggerRegistryProjection(config: TriggerConfigResponse) {
-  return {
-    target_type: config.targetType,
-    cloud_agent_session_id: config.cloudAgentSessionId ?? null,
-    kiloclaw_instance_id: config.kiloclawInstanceId ?? null,
-    activation_mode: config.activationMode,
-    cron_expression: config.cronExpression ?? null,
-    cron_timezone: config.cronTimezone ?? 'UTC',
-    github_repo: config.githubRepo,
-    is_active: config.isActive,
-    profile_id: config.profileId ?? null,
-  };
-}
-
 async function projectTriggerRegistry(
   dbTriggerId: string,
   config: TriggerConfigResponse
@@ -540,9 +527,12 @@ async function resolveTriggerViewerRole(
 async function getOrganizationTriggerExecutionUserId(
   organizationId: string,
   triggerId: string,
-  dbTriggerId: string,
+  dbTrigger: { id: string; prompt_template?: string | null; execution_user_id?: string | null },
   options?: { cleanupOnMissing?: boolean }
 ): Promise<string | null> {
+  if (isCanonicalTriggerRow(dbTrigger)) {
+    return dbTrigger.execution_user_id ?? null;
+  }
   const result = await getWorkerTrigger(undefined, organizationId, triggerId);
   if (result.found === 'error') {
     throw new TRPCError({
@@ -552,7 +542,7 @@ async function getOrganizationTriggerExecutionUserId(
   }
   if (!result.found) {
     if (options?.cleanupOnMissing !== false) {
-      await cleanupOrphanDbRecord(dbTriggerId, triggerId);
+      await cleanupOrphanDbRecord(dbTrigger.id, triggerId);
     }
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Trigger not found' });
   }
@@ -922,13 +912,26 @@ export const webhookTriggersRouter = createTRPCRouter({
           cronTimezone: cloud_agent_webhook_triggers.cron_timezone,
           createdAt: cloud_agent_webhook_triggers.created_at,
           updatedAt: cloud_agent_webhook_triggers.updated_at,
+          executionUserId: cloud_agent_webhook_triggers.execution_user_id,
+          promptTemplate: cloud_agent_webhook_triggers.prompt_template,
         })
         .from(cloud_agent_webhook_triggers)
         .where(whereClause)
         .orderBy(cloud_agent_webhook_triggers.created_at);
 
+      const configMetadata = new Map(triggers.map(trigger => [trigger.id, trigger]));
       const rows = triggers.map(trigger => ({
-        ...trigger,
+        id: trigger.id,
+        triggerId: trigger.triggerId,
+        targetType: trigger.targetType,
+        githubRepo: trigger.githubRepo,
+        kiloclawInstanceId: trigger.kiloclawInstanceId,
+        isActive: trigger.isActive,
+        activationMode: trigger.activationMode,
+        cronExpression: trigger.cronExpression,
+        cronTimezone: trigger.cronTimezone,
+        createdAt: trigger.createdAt,
+        updatedAt: trigger.updatedAt,
         inboundUrl: buildInboundUrl(
           input.organizationId ? undefined : userId,
           input.organizationId,
@@ -964,16 +967,27 @@ export const webhookTriggersRouter = createTRPCRouter({
             // unknown execution identity, not a reason to fail a list the
             // database can serve, so it degrades exactly like `found: 'error'`
             // and keeps what the viewer's role alone allows.
+            const metadata = configMetadata.get(row.id);
             let executionUserId: string | null = null;
-            try {
-              const workerResult = await getWorkerTrigger(undefined, organizationId, row.triggerId);
-              executionUserId =
-                workerResult.found === true ? (workerResult.config.executionUserId ?? null) : null;
-            } catch (error) {
-              console.error('Worker request failed while reading list editability', {
-                triggerId: row.triggerId,
-                error: error instanceof Error ? error.message : String(error),
-              });
+            if (metadata && metadata.promptTemplate != null) {
+              executionUserId = metadata.executionUserId ?? null;
+            } else {
+              try {
+                const workerResult = await getWorkerTrigger(
+                  undefined,
+                  organizationId,
+                  row.triggerId
+                );
+                executionUserId =
+                  workerResult.found === true
+                    ? (workerResult.config.executionUserId ?? null)
+                    : null;
+              } catch (error) {
+                console.error('Worker request failed while reading list editability', {
+                  triggerId: row.triggerId,
+                  error: error instanceof Error ? error.message : String(error),
+                });
+              }
             }
             const editability = triggerEditability(actorRole, executionUserId, userId);
             return projectRow(row, editability.canEdit, editability.canEditReason);
@@ -1007,6 +1021,9 @@ export const webhookTriggersRouter = createTRPCRouter({
 
       // Verify ownership via PostgreSQL
       const dbTrigger = await assertTriggerOwnership(userId, input.triggerId, input.organizationId);
+      const canonicalConfig = isCanonicalTriggerRow(dbTrigger)
+        ? canonicalTriggerConfigFromRow(dbTrigger)
+        : null;
 
       const readsCapabilities =
         input.includeCapabilities === true &&
@@ -1015,11 +1032,13 @@ export const webhookTriggersRouter = createTRPCRouter({
         actorRole !== undefined &&
         TRIGGER_WRITE_ROLES.includes(actorRole);
 
-      const workerRequest = getWorkerTrigger(
-        input.organizationId ? undefined : userId,
-        input.organizationId,
-        input.triggerId
-      );
+      const workerRequest = canonicalConfig
+        ? Promise.resolve({ found: true as const, config: canonicalConfig })
+        : getWorkerTrigger(
+            input.organizationId ? undefined : userId,
+            input.organizationId,
+            input.triggerId
+          );
       const capabilitiesRequest =
         readsCapabilities && input.organizationId
           ? resolveTriggerSandboxCapabilities(
@@ -1369,14 +1388,17 @@ export const webhookTriggersRouter = createTRPCRouter({
         actorRole = await ensureOrganizationAccess(ctx, input.organizationId, TRIGGER_WRITE_ROLES);
       }
 
-      // Verify ownership via PostgreSQL, then read live validation state from the worker.
+      // Verify ownership via PostgreSQL, then read live validation state from the
+      // canonical row when present, otherwise from the worker for legacy rows.
       const dbTrigger = await assertTriggerOwnership(userId, input.triggerId, input.organizationId);
-      const liveConfig = await readLiveTriggerConfig(
-        input.organizationId ? undefined : userId,
-        input.organizationId,
-        input.triggerId,
-        dbTrigger.id
-      );
+      const liveConfig = isCanonicalTriggerRow(dbTrigger)
+        ? canonicalTriggerConfigFromRow(dbTrigger)
+        : await readLiveTriggerConfig(
+            input.organizationId ? undefined : userId,
+            input.organizationId,
+            input.triggerId,
+            dbTrigger.id
+          );
       const liveTargetType = liveConfig.targetType;
       const liveActivationMode = liveConfig.activationMode;
       const liveGithubRepo = liveConfig.githubRepo;
@@ -1570,7 +1592,7 @@ export const webhookTriggersRouter = createTRPCRouter({
         const executionUserId = await getOrganizationTriggerExecutionUserId(
           input.organizationId,
           input.triggerId,
-          dbTrigger.id
+          dbTrigger
         );
         assertCanRunAsExecutionUser(executionUserId, userId);
       }
@@ -1641,7 +1663,7 @@ export const webhookTriggersRouter = createTRPCRouter({
         const executionUserId = await getOrganizationTriggerExecutionUserId(
           input.organizationId,
           input.triggerId,
-          dbTrigger.id
+          dbTrigger
         );
         assertCanDeleteExecutionUserTrigger(executionUserId, userId, actorRole);
       }
@@ -1691,7 +1713,7 @@ export const webhookTriggersRouter = createTRPCRouter({
         executionUserId = await getOrganizationTriggerExecutionUserId(
           input.organizationId,
           input.triggerId,
-          dbTrigger.id,
+          dbTrigger,
           // A read-only query keeps the DB record for investigation on worker 404, like `get`.
           { cleanupOnMissing: false }
         );

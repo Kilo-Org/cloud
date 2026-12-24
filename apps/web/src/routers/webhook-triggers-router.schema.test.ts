@@ -1799,6 +1799,19 @@ describe('webhook trigger variant inputs', () => {
       github_repo: 'worker/repo',
       is_active: false,
       profile_id: null,
+      execution_user_id: null,
+      mode: 'code',
+      model: 'model',
+      variant: null,
+      sandbox_allocation: null,
+      environment_id: null,
+      prompt_template: 'Run task',
+      body_schema: null,
+      auto_commit: null,
+      condense_on_complete: null,
+      skip_if_running: false,
+      webhook_auth_header: null,
+      webhook_auth_configured: false,
       updated_at: expect.any(String),
     };
     mockCreateWorkerTrigger.mockResolvedValueOnce({
@@ -2833,6 +2846,106 @@ describe('webhook trigger list editability', () => {
     expect(rows).toHaveLength(2);
     expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null });
     expect(rows[1]).toMatchObject({ canEdit: false, canEditReason: 'creator_run' });
+  });
+});
+
+describe('canonical PostgreSQL trigger configuration', () => {
+  const canonicalRow = (overrides: Record<string, unknown> = {}) => ({
+    id: '00000000-0000-4000-8000-000000000002',
+    trigger_id: 'trigger-id',
+    user_id: user.id,
+    organization_id: null,
+    target_type: 'cloud_agent',
+    cloud_agent_session_id: null,
+    kiloclaw_instance_id: null,
+    github_repo: 'owner/repo',
+    is_active: true,
+    activation_mode: 'webhook',
+    cron_expression: null,
+    cron_timezone: 'UTC',
+    profile_id: null,
+    created_at: '2026-01-01T00:00:00.000Z',
+    updated_at: '2026-01-01T00:00:00.000Z',
+    execution_user_id: null,
+    mode: 'code',
+    model: 'pg-model',
+    variant: null,
+    sandbox_allocation: null,
+    environment_id: null,
+    prompt_template: 'Postgres prompt',
+    body_schema: null,
+    auto_commit: null,
+    condense_on_complete: null,
+    skip_if_running: false,
+    webhook_auth_header: null,
+    webhook_auth_configured: false,
+    ...overrides,
+  });
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockEnsureOrganizationAccess.mockResolvedValue('member');
+    mockGetWorkerTrigger.mockResolvedValue({ found: true, config: triggerConfig });
+  });
+
+  it('serves get from PostgreSQL without reading the worker', async () => {
+    mockSelectWhere.mockResolvedValue([canonicalRow()]);
+
+    const result = await createCaller({ user }).get({ triggerId: 'trigger-id' });
+
+    expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      model: 'pg-model',
+      promptTemplate: 'Postgres prompt',
+      canEdit: true,
+      canRun: true,
+    });
+  });
+
+  it('validates updates against canonical PostgreSQL config without reading the worker', async () => {
+    mockSelectWhere.mockResolvedValue([
+      canonicalRow({ target_type: 'kiloclaw_chat', github_repo: null }),
+    ]);
+
+    await expect(
+      createCaller({ user }).update({
+        triggerId: 'trigger-id',
+        sandboxAllocation: 'isolated-standard',
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
+    expect(mockUpdateWorkerTrigger).not.toHaveBeenCalled();
+  });
+
+  it('answers list editability from PostgreSQL execution user without worker fan-out', async () => {
+    mockSelectWhere.mockResolvedValue([
+      {
+        id: '00000000-0000-4000-8000-000000000002',
+        triggerId: 'trigger-id',
+        targetType: 'cloud_agent',
+        githubRepo: 'owner/repo',
+        kiloclawInstanceId: null,
+        isActive: true,
+        activationMode: 'webhook',
+        cronExpression: null,
+        cronTimezone: null,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+        executionUserId: 'another-user',
+        promptTemplate: 'Postgres prompt',
+      },
+    ]);
+
+    const rows = await createCaller({ user }).list({
+      organizationId: '00000000-0000-4000-8000-000000000003',
+      withEditability: true,
+    });
+
+    expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
+    expect(rows[0]).toMatchObject({ canEdit: false, canEditReason: 'creator_run' });
+    expect(rows[0]).not.toHaveProperty('executionUserId');
+    expect(rows[0]).not.toHaveProperty('promptTemplate');
   });
 });
 

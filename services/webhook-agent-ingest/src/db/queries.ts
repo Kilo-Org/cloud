@@ -1,5 +1,6 @@
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import {
+  cloud_agent_webhook_triggers,
   kilocode_users,
   kiloclaw_instances,
   organizations,
@@ -27,6 +28,40 @@ export type BotUserForToken = {
   blocked_at: string | null;
   blocked_reason: string | null;
 };
+
+export type WebhookTriggerConfigRow = typeof cloud_agent_webhook_triggers.$inferSelect;
+
+/**
+ * Resolve a trigger's canonical configuration row by its Durable Object
+ * namespace (`user/<id>` or `org/<id>`) and trigger id. Returns null when no
+ * PostgreSQL row exists for that owner/trigger pair.
+ */
+export async function findWebhookTriggerConfigRow(
+  db: WorkerDb,
+  namespace: string,
+  triggerId: string
+): Promise<WebhookTriggerConfigRow | null> {
+  let ownerFilter;
+  if (namespace.startsWith('user/')) {
+    ownerFilter = and(
+      eq(cloud_agent_webhook_triggers.user_id, namespace.slice(5)),
+      isNull(cloud_agent_webhook_triggers.organization_id)
+    );
+  } else if (namespace.startsWith('org/')) {
+    ownerFilter = and(
+      eq(cloud_agent_webhook_triggers.organization_id, namespace.slice(4)),
+      isNull(cloud_agent_webhook_triggers.user_id)
+    );
+  } else {
+    return null;
+  }
+  const [row] = await db
+    .select()
+    .from(cloud_agent_webhook_triggers)
+    .where(and(eq(cloud_agent_webhook_triggers.trigger_id, triggerId), ownerFilter))
+    .limit(1);
+  return row ?? null;
+}
 
 const BOT_AVATAR_PLACEHOLDER =
   'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iNDgiIGhlaWdodD0iNDgiIHZpZXdCb3g9IjAgMCA0OCA0OCIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48Y2lyY2xlIGN4PSIyNCIgY3k9IjI0IiByPSIyNCIgZmlsbD0iIzY2NjY2NiIvPjwvc3ZnPg==';

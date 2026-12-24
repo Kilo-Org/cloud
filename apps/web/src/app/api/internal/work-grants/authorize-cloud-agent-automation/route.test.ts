@@ -480,6 +480,54 @@ it('treats PostgreSQL projection drift as non-authoritative during admission', a
   expect((await prepare()).status).toBe(204);
 });
 
+it('admits canonical PostgreSQL trigger configuration without reading the worker', async () => {
+  authorizeRuntimeAdmission();
+  const userId = `oauth/canonical-${randomUUID()}`;
+  await insertTestUser({ id: userId });
+  await db.insert(triggers).values([
+    {
+      trigger_id: 'canonical-active',
+      user_id: userId,
+      target_type: 'cloud_agent',
+      github_repo: 'acme/repo',
+      is_active: true,
+      prompt_template: 'Run the webhook task',
+      mode: 'code',
+      model: 'model',
+      execution_user_id: null,
+    },
+    {
+      trigger_id: 'canonical-inactive',
+      user_id: userId,
+      target_type: 'cloud_agent',
+      github_repo: 'acme/repo',
+      is_active: false,
+      prompt_template: 'Run the webhook task',
+      mode: 'code',
+      model: 'model',
+      execution_user_id: null,
+    },
+  ]);
+
+  const prepare = async (triggerId: string) => {
+    const source = personalSource(userId, triggerId);
+    return postAdmission({
+      source,
+      phase: 'prepare',
+      cloudAgentSessionId: await automationWorkspaceId(source),
+      repository: { platform: 'github', identity: 'acme/repo' },
+    });
+  };
+
+  mockGetWorkerTrigger.mockResolvedValue({
+    found: true,
+    config: { ...defaultWorkerConfig, isActive: true, executionUserId: null },
+  });
+  expect((await prepare('canonical-active')).status).toBe(204);
+  expect((await prepare('canonical-inactive')).status).toBe(403);
+  expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
+});
+
 it('rejects missing or blocked payers before the early 204 return', async () => {
   authorizeRuntimeAdmission();
   const userId = `oauth/payer-${randomUUID()}`;

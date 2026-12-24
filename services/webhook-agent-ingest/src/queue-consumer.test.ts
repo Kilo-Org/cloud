@@ -29,6 +29,9 @@ vi.mock('@kilocode/worker-utils/cloud-agent-session-access', async importOrigina
 // they are pure and side-effect-free.
 const mockFindActiveSandboxIdForInstance =
   vi.fn<(db: unknown, instanceId: string, userId: string) => Promise<string | null>>();
+const mockFindWebhookTriggerConfigRow = vi.fn<
+  (db: unknown, namespace: string, triggerId: string) => Promise<unknown>
+>(async () => ({ prompt_template: null }));
 const mockPostMessageAsUser =
   vi.fn<(params: PostMessageAsUserParams, auth?: string) => Promise<PostMessageAsUserResult>>();
 const { mockMintToken } = vi.hoisted(() => ({ mockMintToken: vi.fn() }));
@@ -41,6 +44,8 @@ vi.mock('./services/token-minting-service.js', async importOriginal => {
 vi.mock('./db/queries', () => ({
   findActiveSandboxIdForInstance: (db: unknown, instanceId: string, userId: string) =>
     mockFindActiveSandboxIdForInstance(db, instanceId, userId),
+  findWebhookTriggerConfigRow: (db: unknown, namespace: string, triggerId: string) =>
+    mockFindWebhookTriggerConfigRow(db, namespace, triggerId),
   getWorkerDb: () => ({}),
 }));
 
@@ -109,6 +114,43 @@ function makeTriggerConfig(overrides: Record<string, unknown> = {}) {
   } as unknown as Parameters<typeof processKiloclawChatMessage>[3];
 }
 
+function makeCanonicalTriggerRow(overrides: Record<string, unknown> = {}) {
+  return {
+    trigger_id: 'trigger-1',
+    user_id: 'user-1',
+    organization_id: null,
+    target_type: 'cloud_agent_chat',
+    cloud_agent_session_id: 'workspace_00000000-0000-4000-8000-000000000003',
+    kiloclaw_instance_id: null,
+    github_repo: null,
+    is_active: true,
+    activation_mode: 'webhook',
+    cron_expression: null,
+    cron_timezone: 'UTC',
+    profile_id: null,
+    created_at: '2026-01-01T00:00:00.000Z',
+    execution_user_id: null,
+    mode: 'code',
+    model: 'pg-model',
+    variant: 'high',
+    sandbox_allocation: null,
+    environment_id: null,
+    prompt_template: 'Canonical prompt {{body}}',
+    body_schema: null,
+    auto_commit: null,
+    condense_on_complete: null,
+    skip_if_running: false,
+    webhook_auth_header: null,
+    webhook_auth_configured: false,
+    ...overrides,
+  };
+}
+
+beforeEach(() => {
+  mockFindWebhookTriggerConfigRow.mockReset();
+  mockFindWebhookTriggerConfigRow.mockResolvedValue({ prompt_template: null });
+});
+
 function makeEnv() {
   return {
     ENVIRONMENT: 'development',
@@ -140,6 +182,7 @@ describe('existing Cloud Agent chat delivery', () => {
           variant: 'high',
           promptTemplate: '{{method}} {{body}} {{scheduledTime}}',
         }),
+      failUnclaimedRequest: vi.fn(async () => ({ failed: true })),
       updateRequest: vi.fn(async (_id: string, patch: Record<string, unknown>) => {
         if (typeof patch.process_status === 'string') request.processStatus = patch.process_status;
         if (typeof patch.cloud_agent_session_id === 'string')
@@ -217,6 +260,38 @@ describe('existing Cloud Agent chat delivery', () => {
       'req-1',
       expect.objectContaining({ process_status: 'success' })
     );
+    expect(h.ack).toHaveBeenCalledOnce();
+  });
+
+  it('resolves canonical trigger configuration from PostgreSQL over stale DO config', async () => {
+    mockFindWebhookTriggerConfigRow.mockResolvedValueOnce(makeCanonicalTriggerRow());
+    const h = harness('POST');
+    await h.deliver();
+
+    expect(mockFindWebhookTriggerConfigRow).toHaveBeenCalledWith({}, 'user/user-1', 'trigger-1');
+    expect(h.sendCalls).toHaveLength(1);
+    expect(h.sendCalls[0]?.body).toMatchObject({
+      agent: { mode: 'code', model: 'pg-model', variant: 'high' },
+    });
+    expect(JSON.stringify(h.sendCalls[0]?.body)).toContain('Canonical prompt');
+    expect(h.ack).toHaveBeenCalledOnce();
+  });
+
+  it('rejects an orphaned DO when PostgreSQL has no trigger row', async () => {
+    mockFindWebhookTriggerConfigRow.mockResolvedValueOnce(null);
+    const h = harness('POST');
+    await h.deliver();
+
+    expect(h.sendCalls).toHaveLength(0);
+    expect(h.stub.failUnclaimedRequest).toHaveBeenCalledWith(
+      'req-1',
+      expect.objectContaining({
+        process_status: 'failed',
+        error_message: 'Trigger configuration not found - trigger may have been deleted',
+      }),
+      null
+    );
+    expect(h.retry).not.toHaveBeenCalled();
     expect(h.ack).toHaveBeenCalledOnce();
   });
 

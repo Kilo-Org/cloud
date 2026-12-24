@@ -1,7 +1,7 @@
 import type { WebhookDeliveryMessage } from './util/queue';
 import type { TriggerConfig, TriggerDO } from './dos/TriggerDO';
 import { renderPromptTemplate } from './util/prompt-template';
-import { readTriggerConfig } from './util/trigger-config';
+import { resolveTriggerConfig } from './util/trigger-config';
 import { logger } from './util/logger';
 import { CreatorExecutionAuthorizationError } from './services/token-minting-service.js';
 import { getOrMintToken } from './services/token-cache';
@@ -324,7 +324,7 @@ async function processWebhookMessage(
 
     const [request, triggerConfig] = await Promise.all([
       stub.getRequest(webhook.requestId),
-      readTriggerConfig(stub),
+      resolveTriggerConfig(stub, webhook.namespace, webhook.triggerId, env),
     ]);
     requestRead = true;
 

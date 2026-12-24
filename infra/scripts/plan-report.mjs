@@ -95,16 +95,24 @@ function classifyFailure(stage, output, keys) {
   return { address: candidate ? sanitizeAddress(candidate, keys) : blockAddress, error };
 }
 
-function printFailure({ root, stage, address, error }) {
+function printFailure({ root, stage, failures }) {
+  const lines = failures.map(({ address, error }) =>
+    address ? `resource: ${address}\nerror: ${error}\n` : `error: ${error}\n`
+  );
   process.stdout.write(`root: ${root}\nstate: unchecked\nstage: ${stage}\n`);
-  if (address) process.stdout.write(`resource: ${address}\n`);
-  process.stdout.write(`error: ${error}\n`);
+  process.stdout.write([...new Set(lines)].join(''));
 }
 
 function failureFrom(root, stage, result) {
   // Errors go to stderr. Warnings go to stdout and can name a different, healthy resource.
   const text = readLog(result.stderrPath);
-  printFailure({ root, stage, ...classifyFailure(stage, text, collectHclKeys(root)) });
+  const keys = collectHclKeys(root);
+  // Classify each error alone, so a status is never paired with another error's resource.
+  const blocks = text.split(/^(?=Error: )/m).filter(block => block.startsWith('Error: '));
+  const failures = (blocks.length ? blocks : [text]).map(block =>
+    classifyFailure(stage, block, keys)
+  );
+  printFailure({ root, stage, failures });
 }
 
 function printReport({ root, state, counts, lines }) {
@@ -192,7 +200,7 @@ function summarizePlan(plan, keys) {
 
 function rejectTfLog(root) {
   if (['TF_LOG', 'TF_LOG_CORE', 'TF_LOG_PATH'].some(name => Object.hasOwn(process.env, name))) {
-    printFailure({ root, stage: 'config', error: 'config_failed' });
+    printFailure({ root, stage: 'config', failures: [{ error: 'config_failed' }] });
     return true;
   }
   return false;
@@ -236,7 +244,7 @@ function planCommand({ root, 'plan-dir': planDirArg }) {
     try {
       summary = summarizePlan(parsePlan(planJson), collectHclKeys(root));
     } catch {
-      printFailure({ root, stage: 'parse', error: 'malformed_plan' });
+      printFailure({ root, stage: 'parse', failures: [{ error: 'malformed_plan' }] });
       return 1;
     }
     const changed = summary.lines.length > 0 || Object.values(summary.counts).some(Boolean);
@@ -248,7 +256,7 @@ function planCommand({ root, 'plan-dir': planDirArg }) {
       printReport({ root, state: 'drift', ...summary });
       return 2;
     }
-    printFailure({ root, stage: 'plan', error: 'plan_exit_mismatch' });
+    printFailure({ root, stage: 'plan', failures: [{ error: 'plan_exit_mismatch' }] });
     return 1;
   } finally {
     fs.rmSync(logDir, { recursive: true, force: true });
@@ -267,11 +275,11 @@ function applyCommand({ root, 'plan-dir': planDirArg }) {
   try {
     summary = summarizePlan(parsePlan(join(planDir, 'tfplan.json')), collectHclKeys(root));
   } catch {
-    printFailure({ root, stage: 'parse', error: 'malformed_plan' });
+    printFailure({ root, stage: 'parse', failures: [{ error: 'malformed_plan' }] });
     return 1;
   }
   if (!fs.existsSync(planFile) || !fs.statSync(planFile).isFile()) {
-    printFailure({ root, stage: 'apply', error: 'apply_failed' });
+    printFailure({ root, stage: 'apply', failures: [{ error: 'apply_failed' }] });
     return 1;
   }
   const logDir = privateDir('infra-plan-logs-');

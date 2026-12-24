@@ -483,6 +483,29 @@ test('a warning on stdout never replaces the failing resource', () => {
   }
 });
 
+test('each error is reported with its own resource', () => {
+  const fixture = setup();
+  try {
+    const result = run(fixture, ['plan', '--root', fixture.root], {
+      FAKE_PLAN_EXIT: '1',
+      FAKE_PLAN_STDERR: [
+        `\nError: timeout ${CANARY}\n\n  with cloudflare_d1_database.first,\n`,
+        `\nError: HTTP 403 ${CANARY}\n\n  with cloudflare_queue.second,\n`,
+        `\nError: HTTP 403 ${CANARY}\n\n  with cloudflare_queue.second,\n`,
+      ].join(''),
+    });
+    assert.equal(result.status, 1);
+    assert.ok(
+      result.stdout.endsWith(
+        'stage: plan\nresource: cloudflare_d1_database.first\nerror: plan_failed\nresource: cloudflare_queue.second\nerror: http_403\n'
+      ),
+      result.stdout
+    );
+  } finally {
+    cleanup(fixture);
+  }
+});
+
 test('TF_LOG set fails the script before running tofu', () => {
   const fixture = setup({ planObject: plan() });
   try {

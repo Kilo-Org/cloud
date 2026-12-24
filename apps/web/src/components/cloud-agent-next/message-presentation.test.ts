@@ -606,10 +606,14 @@ describe('getVisibleAssistantParts', () => {
       visible,
     ];
 
-    const displayed = getVisibleAssistantParts(parts);
+    try {
+      const displayed = getVisibleAssistantParts(parts);
 
-    expect(displayed).toEqual([visible]);
-    expect(trim).not.toHaveBeenCalled();
+      expect(displayed).toEqual([visible]);
+      expect(trim).not.toHaveBeenCalled();
+    } finally {
+      trim.mockRestore();
+    }
   });
 
   it('preserves visible part identity without changing frozen parts or their input array', () => {

@@ -1177,7 +1177,7 @@ jobs:
       # Use 8 Jest workers per slot on 2-slot 16-vCPU warm Spot runners (16 workers/VM) and
       # 7 workers on 8-vCPU Blacksmith runners, keeping headroom for Postgres/Redis/SRH.
       JEST_MAX_WORKERS: ${{ (((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'))) && '8' || '7' }}
-      BLACKSMITH_TEST_SELECTION: ${{ startsWith(runner.name, 'kwf-spot-') && '0' || vars.BLACKSMITH_TEST_SELECTION }}
+      BLACKSMITH_TEST_SELECTION: ${{ (((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'))) && '0' || vars.BLACKSMITH_TEST_SELECTION }}
 
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -1687,7 +1687,7 @@ jobs:
 
     env:
       POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/postgres
-      BLACKSMITH_TEST_SELECTION: ${{ startsWith(runner.name, 'kwf-spot-') && '0' || vars.BLACKSMITH_TEST_SELECTION }}
+      BLACKSMITH_TEST_SELECTION: ${{ (((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'))) && '0' || vars.BLACKSMITH_TEST_SELECTION }}
 
     # Only the `other` part runs the Postgres tests; on warm GCE Spot hosts the
     # pre-started loopback tmpfs sidecar (`localhost:5432`) serves it directly.
@@ -2192,7 +2192,7 @@ jobs:
       UTS_PG_PORT: 5432
       # The suite refuses an admin URL whose host is not a loopback address.
       UTS_TEST_ADMIN_URL: postgres://uts_admin:uts-local-admin@127.0.0.1:5432/uts
-      BLACKSMITH_TEST_SELECTION: ${{ startsWith(runner.name, 'kwf-spot-') && '0' || vars.BLACKSMITH_TEST_SELECTION }}
+      BLACKSMITH_TEST_SELECTION: ${{ (((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'))) && '0' || vars.BLACKSMITH_TEST_SELECTION }}
 
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -2298,7 +2298,7 @@ jobs:
     env:
       DB_MIGRATION_LEASE_PG15_URL: postgresql://supabase_admin:postgres@127.0.0.1:55415/postgres
       DB_MIGRATION_LEASE_PG17_URL: postgresql://supabase_admin:postgres@127.0.0.1:55417/postgres
-      BLACKSMITH_TEST_SELECTION: ${{ startsWith(runner.name, 'kwf-spot-') && '0' || vars.BLACKSMITH_TEST_SELECTION }}
+      BLACKSMITH_TEST_SELECTION: ${{ (((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'))) && '0' || vars.BLACKSMITH_TEST_SELECTION }}
 
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -2409,7 +2409,7 @@ jobs:
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && matrix.workspace.suite != 'python' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && matrix.workspace.suite != 'python' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_WARM_RUNNER_LABEL))) || (matrix.workspace.runner || vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     env:
-      BLACKSMITH_TEST_SELECTION: ${{ startsWith(runner.name, 'kwf-spot-') && '0' || vars.BLACKSMITH_TEST_SELECTION }}
+      BLACKSMITH_TEST_SELECTION: ${{ matrix.workspace.suite != 'python' && (((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'))) && '0' || vars.BLACKSMITH_TEST_SELECTION }}
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:

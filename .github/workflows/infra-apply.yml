@@ -32,7 +32,7 @@ jobs:
   apply:
     name: OpenTofu ${{ github.event_name == 'workflow_dispatch' && inputs.mode || 'apply' }}
     if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 15
     environment: production
     permissions:

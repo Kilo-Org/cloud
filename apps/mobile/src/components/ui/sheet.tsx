@@ -17,6 +17,11 @@ import { holdSheetTouch, SHEET_TOUCH_SETTLE_MS, useSheetTouchHold } from '@/lib/
  */
 const DISMISS_REPORT_TIMEOUT_MS = 1000;
 
+/** Keeps the content wrapper layout-neutral beside the sheet's own sizing. */
+const SHEET_CONTENT_STYLE = { flexGrow: 1 } as const;
+/** Hides dormant content without unmounting it, so in-progress drafts survive. */
+const SHEET_CONTENT_HIDDEN_STYLE = { flexGrow: 1, opacity: 0 } as const;
+
 /**
  * The app's sheet surface. This file is the only place that imports
  * `@expo/ui/community/bottom-sheet`. See the "Unified Elements" table in
@@ -109,8 +114,7 @@ export function Sheet({
   const colors = useThemeColors();
   // The sheet presents its own native window above the app's React tree, so
   // hiding the app's screens behind the Biometric App Lock does not hide this
-  // window. Follow the lock status here: never present while loading or locked,
-  // and render no children so nothing private stays in the native window.
+  // window. Follow the lock status here: never present while loading or locked.
   const appUnlocked = useAppUnlocked();
   const effectiveVisible = visible && appUnlocked;
   // The native sheet paints a few strings of its own — the backdrop's dismiss
@@ -179,10 +183,20 @@ export function Sheet({
   // dismissal caused by the lock engaging while the caller still wants it open.
   const stateRef = useRef({ visible, unlocked: appUnlocked, dismissalPending });
   stateRef.current = { visible, unlocked: appUnlocked, dismissalPending };
+  // This dismissal belongs to the lock dismissing a sheet the caller still
+  // holds open, rather than to a caller close.
+  const lockDismissalRef = useRef(false);
+  // The lock already dismissed the native sheet while the caller still holds it
+  // open: the host and its children stay mounted but hidden until unlock.
+  const dormantRef = useRef(false);
 
   useEffect(() => {
     if (effectiveVisible) {
       setMounted(true);
+      if (!stateRef.current.dismissalPending) {
+        lockDismissalRef.current = false;
+        dormantRef.current = false;
+      }
       // A caller turning the sheet back on re-presents it, so its earlier
       // dismissal was superseded: the next self-dismissal reports again.
       forwardedSelfDismissRef.current = false;
@@ -194,6 +208,7 @@ export function Sheet({
     // that engages while the sheet is open has the same in-flight dismissal,
     // without telling the caller its sheet was closed.
     if (mountedRef.current) {
+      lockDismissalRef.current = stateRef.current.visible && !stateRef.current.unlocked;
       owedReportsRef.current = {
         close: true,
         dismiss: true,
@@ -314,7 +329,12 @@ export function Sheet({
     }
     // The lock dismissed a sheet the caller still holds open: that dismissal is
     // ours, not a user close, so the caller must not hear about it.
-    if (isVisible && !unlocked) {
+    if (isVisible && (lockDismissalRef.current || !unlocked)) {
+      owedReportsRef.current = {
+        close: false,
+        dismiss: false,
+        presentation: generation,
+      };
       return;
     }
     // A reported self-dismissal that already handed the caller the close
@@ -358,6 +378,26 @@ export function Sheet({
       // in flight. The next render hands the library `index` 0, re-presenting
       // the sheet the dismissal had taken down; the sheet stays mounted, so its
       // content never unmounts.
+      owedReportsRef.current = {
+        close: false,
+        dismiss: false,
+        presentation: presentationRef.current,
+      };
+      lockDismissalRef.current = false;
+      return;
+    }
+    // A lock-induced dismissal must not reach the caller's onDismiss. Keep the
+    // host and its children mounted but hidden while the caller still wants the
+    // sheet open, so unlocking re-presents the same draft. Clear the owed
+    // bookkeeping so a later presentation starts fresh.
+    if (isVisible && (lockDismissalRef.current || !unlocked)) {
+      dormantRef.current = !unlocked;
+      lockDismissalRef.current = lockDismissalRef.current && !unlocked;
+      owedReportsRef.current = {
+        close: false,
+        dismiss: false,
+        presentation: presentationRef.current,
+      };
       return;
     }
     // Clear the host flag before queueing, not just with `setMounted`: on
@@ -366,34 +406,28 @@ export function Sheet({
     // a dismissal is still outstanding. Otherwise it re-arms
     // `dismissalPending` for a dismissal that already reported and the next
     // reopen passes -1 and never presents.
+    lockDismissalRef.current = false;
+    dormantRef.current = false;
     mountedRef.current = false;
     setMounted(false);
-    // A lock-induced dismissal must not reach the caller's onDismiss; clear the
-    // owed bookkeeping so a later presentation starts fresh.
-    if (isVisible && !unlocked) {
-      owedReportsRef.current = {
-        close: false,
-        dismiss: false,
-        presentation: presentationRef.current,
-      };
-      return;
-    }
     onDismissRef.current?.();
   }, []);
 
-  // A lock-induced dismissal has already unmounted the native host without
-  // telling the caller its sheet closed, so a later caller close has no host
-  // left to report the close and dismissal edges. Deliver both once for that
-  // caller close while the app is still locked.
+  // A caller close while the lock holds the sheet dormant has no native host
+  // presentation left to report the close and dismissal edges. Deliver both
+  // once for that caller close, but only when this visible occurrence really
+  // presented and its lock dismissal settled.
   const previousVisibleRef = useRef(visible);
   useEffect(() => {
     const wasVisible = previousVisibleRef.current;
     previousVisibleRef.current = visible;
-    if (wasVisible && !visible && !appUnlocked && !mountedRef.current) {
+    if (wasVisible && !visible && dormantRef.current) {
+      dormantRef.current = false;
+      lockDismissalRef.current = false;
       settleClose(presentationRef.current);
       settleDismiss(presentationRef.current);
     }
-  }, [visible, appUnlocked, settleClose, settleDismiss]);
+  }, [visible, settleClose, settleDismiss]);
 
   // A dismissal torn down out of band (the OS removed the presentation) or an
   // Android `hide()` that never resolves leaves the report owed forever: bound it,
@@ -410,6 +444,11 @@ export function Sheet({
       // `mountedRef` before the close's re-render can re-arm another occurrence.
       settleClose(presentationRef.current);
       settleDismiss(presentationRef.current);
+      // A dormant lock dismissal keeps its host and content for the unlock
+      // presentation; replacing the instance would remount the draft.
+      if (dormantRef.current && stateRef.current.visible) {
+        return;
+      }
       // The instance that still holds this dismissal is replaced: its own teardown
       // state would refuse to present from an unchanged index, and its late report
       // belongs to a presentation that is over. The fresh instance presents from
@@ -429,15 +468,20 @@ export function Sheet({
   }
 
   const wrapForAndroid = Platform.OS === 'android' && !snapPoints?.length;
-  let content: ReactNode = null;
-  if (appUnlocked) {
-    content = wrapForAndroid ? (
-      // Material3 caps the sheet at 640dp; Expo UI sizes its content host to the window.
-      <View className="w-full max-w-[640px] self-center">{children}</View>
-    ) : (
-      children
-    );
-  }
+  // Keep one stable wrapper around the children across lock changes: toggling
+  // it hidden must not remount a draft. Material3 caps the sheet at 640dp;
+  // Expo UI sizes its content host to the window.
+  const content = (
+    <View
+      style={appUnlocked ? SHEET_CONTENT_STYLE : SHEET_CONTENT_HIDDEN_STYLE}
+      className={wrapForAndroid ? 'w-full max-w-[640px] self-center' : undefined}
+      pointerEvents={appUnlocked ? 'auto' : 'none'}
+      accessibilityElementsHidden={!appUnlocked}
+      importantForAccessibility={appUnlocked ? 'auto' : 'no-hide-descendants'}
+    >
+      {children}
+    </View>
+  );
 
   return (
     // The sheet clears the window's side insets on Android: its own dialog

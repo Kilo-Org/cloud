@@ -2,9 +2,10 @@
 // The native bottom-sheet window renders above the app's React tree, so the
 // Biometric App Lock screen does not cover it. This suite pins the wrapper's
 // answer: while the app is loading its unlock preference or locked, the sheet
-// never presents, renders no children, ignores self-dismissals (Android Back and
-// the iOS backdrop tap), dismisses without telling the caller its sheet closed,
-// and re-presents only when the caller still wants it open after unlocking.
+// never presents, hides any open sheet's children without unmounting them,
+// ignores self-dismissals (Android Back and the iOS backdrop tap), dismisses
+// without telling the caller its sheet closed, and re-presents only when the
+// caller still wants it open after unlocking.
 
 import { type QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
@@ -196,6 +197,14 @@ function contentCount(renderer: ReactTestRenderer): number {
   return renderer.root.findAllByProps({ testID: 'sheet-content' }).length;
 }
 
+function hiddenContentFrames(renderer: ReactTestRenderer): ReactTestInstance[] {
+  return renderer.root.findAll(
+    node =>
+      node.props.accessibilityElementsHidden === true &&
+      node.props.importantForAccessibility === 'no-hide-descendants'
+  );
+}
+
 async function reportDismiss(): Promise<void> {
   await act(async () => {
     nativeSheet.dismiss();
@@ -242,14 +251,19 @@ describe('Sheet under Biometric App Lock', () => {
 
     expect(sheet(renderer)?.props.index).toBe(-1);
     expect(sheet(renderer)?.props.presented).toBe(false);
-    expect(contentCount(renderer)).toBe(0);
+    expect(contentCount(renderer)).toBe(1);
+    const [hidden] = hiddenContentFrames(renderer);
+    expect(hidden?.props.pointerEvents).toBe('none');
+    expect(hidden?.props.style).toEqual({ flexGrow: 1, opacity: 0 });
     expect(onClose).not.toHaveBeenCalled();
     expect(onDismiss).not.toHaveBeenCalled();
 
     await reportDismiss();
 
-    expect(sheet(renderer)).toBeUndefined();
-    expect(contentCount(renderer)).toBe(0);
+    expect(sheet(renderer)?.props.index).toBe(-1);
+    expect(sheet(renderer)?.props.presented).toBe(false);
+    expect(contentCount(renderer)).toBe(1);
+    expect(hiddenContentFrames(renderer)).toHaveLength(1);
     expect(onClose).not.toHaveBeenCalled();
     expect(onDismiss).not.toHaveBeenCalled();
 
@@ -258,8 +272,53 @@ describe('Sheet under Biometric App Lock', () => {
     expect(sheet(renderer)?.props.index).toBe(0);
     expect(sheet(renderer)?.props.presented).toBe(true);
     expect(contentCount(renderer)).toBe(1);
+    expect(hiddenContentFrames(renderer)).toHaveLength(0);
     expect(onClose).not.toHaveBeenCalled();
     expect(onDismiss).not.toHaveBeenCalled();
+  });
+
+  it('keeps a mounted draft across the lock and restores it on unlock', async () => {
+    function DraftInput() {
+      const [value, setValue] = useState('');
+      return createElement('DraftInputView', {
+        testID: 'sheet-content',
+        value,
+        onChangeText: setValue,
+      });
+    }
+    const onClose = vi.fn<() => void>();
+    const { renderer } = await mount({
+      visible: true,
+      onClose,
+      children: createElement(DraftInput),
+    });
+    const input = renderer.root.findAllByType('DraftInputView')[0];
+    if (!input) {
+      throw new Error('draft input was not mounted');
+    }
+    await act(async () => {
+      const onChangeText = input.props.onChangeText as (value: string) => void;
+      onChangeText('in-progress');
+      await Promise.resolve();
+    });
+    expect(renderer.root.findAllByType('DraftInputView')[0]?.props.value).toBe('in-progress');
+
+    await updateSheet(
+      renderer,
+      { visible: true, onClose, children: createElement(DraftInput) },
+      'locked'
+    );
+    await reportDismiss();
+    expect(contentCount(renderer)).toBe(1);
+
+    await updateSheet(
+      renderer,
+      { visible: true, onClose, children: createElement(DraftInput) },
+      'unlocked'
+    );
+
+    expect(sheet(renderer)?.props.index).toBe(0);
+    expect(renderer.root.findAllByType('DraftInputView')[0]?.props.value).toBe('in-progress');
   });
 
   it('waits for the in-flight lock dismissal before re-presenting when unlocked', async () => {
@@ -309,7 +368,10 @@ describe('Sheet under Biometric App Lock', () => {
 
     await updateSheet(renderer, { visible: true, onClose, onDismiss }, 'locked');
     await reportDismiss();
-    expect(sheet(renderer)).toBeUndefined();
+    expect(sheet(renderer)?.props.index).toBe(-1);
+    expect(sheet(renderer)?.props.presented).toBe(false);
+    expect(contentCount(renderer)).toBe(1);
+    expect(hiddenContentFrames(renderer)).toHaveLength(1);
     expect(onClose).not.toHaveBeenCalled();
     expect(onDismiss).not.toHaveBeenCalled();
 
@@ -324,6 +386,27 @@ describe('Sheet under Biometric App Lock', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(onDismiss).toHaveBeenCalledTimes(1);
   });
+
+  it.each(['preference-loading', 'locked'] as const)(
+    'does not synthesize callbacks when a sheet closes before ever presenting while %s',
+    async status => {
+      const onClose = vi.fn<() => void>();
+      const onDismiss = vi.fn<() => void>();
+      const { renderer } = await mount({ visible: true, onClose, onDismiss }, status);
+      expect(sheet(renderer)).toBeUndefined();
+
+      await updateSheet(renderer, { visible: false, onClose, onDismiss }, status);
+
+      expect(onClose).not.toHaveBeenCalled();
+      expect(onDismiss).not.toHaveBeenCalled();
+      expect(sheet(renderer)).toBeUndefined();
+      expect(contentCount(renderer)).toBe(0);
+
+      await updateSheet(renderer, { visible: false, onClose, onDismiss }, 'unlocked');
+      expect(onClose).not.toHaveBeenCalled();
+      expect(onDismiss).not.toHaveBeenCalled();
+    }
+  );
 
   it('ignores Android Back while locked', async () => {
     const onClose = vi.fn<() => void>();

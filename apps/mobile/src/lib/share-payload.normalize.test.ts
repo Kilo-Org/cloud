@@ -13,15 +13,19 @@ const fsMock = vi.hoisted(() => {
   const documentPath: PathValue = { uri: 'file:///app/files' };
   const bundlePath: PathValue = { uri: 'file:///app/bundle' };
   const appleSharedContainers: Record<string, PathValue> = {};
+  function PathsMock() {
+    return undefined;
+  }
+  const paths = Object.assign(PathsMock, {
+    cache: cachePath,
+    document: documentPath,
+    bundle: bundlePath,
+    appleSharedContainers,
+  });
   const state = {
     copies,
     files,
-    paths: {
-      cache: cachePath,
-      document: documentPath,
-      bundle: bundlePath,
-      appleSharedContainers,
-    },
+    paths,
   };
 
   function FileMock(base: unknown, ...rest: unknown[]) {
@@ -49,17 +53,6 @@ const fsMock = vi.hoisted(() => {
       },
     };
   }
-
-  function PathsMock() {
-    return undefined;
-  }
-
-  Object.defineProperties(PathsMock, {
-    cache: { get: () => state.paths.cache },
-    document: { get: () => state.paths.document },
-    bundle: { get: () => state.paths.bundle },
-    appleSharedContainers: { get: () => state.paths.appleSharedContainers },
-  });
 
   return { state, Paths: PathsMock, File: FileMock };
 });

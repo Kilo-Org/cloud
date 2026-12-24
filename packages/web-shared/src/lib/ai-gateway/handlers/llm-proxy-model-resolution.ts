@@ -57,6 +57,7 @@ import {
   getConfiguredUnavailableModelIdSet,
   isConfiguredUnavailableModel,
 } from '@kilocode/web-shared/lib/ai-gateway/unavailable-models';
+import { getAutoSmallModelOverride } from '@kilocode/web-shared/lib/ai-gateway/auto-small-model-override';
 import { getAllowedClassifiers } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-classifier-policy';
 import { getCachedRoutingTable } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache';
 import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
@@ -670,6 +671,14 @@ async function resolveAutoModelId(
       ),
       isAutoFreeCandidateAllowed: modelId => isStaticCandidateAllowed(modelId, true),
       isSmallCandidateAllowed: modelId => isStaticCandidateAllowed(modelId, false),
+      smallModelOverride: async () => {
+        const caller = await ctx.callerPromise;
+        if (caller.kind !== 'signed-in') return null;
+        return await getAutoSmallModelOverride({
+          userId: isOrganizationBot(caller.botId) ? null : caller.user.id,
+          organizationId: caller.organizationId ?? null,
+        });
+      },
     },
     ctx.request,
     ctx.callerPromise.then(caller => (caller.kind === 'signed-in' ? caller.user : null)),

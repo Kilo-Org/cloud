@@ -23,6 +23,7 @@ import type {
   OpenRouterCatalogModel,
   OpenRouterModelsResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
+import { getAutoSmallModelOverrideForCatalog } from '@kilocode/web-shared/lib/ai-gateway/auto-small-model-override';
 import {
   addAutoRoutingModels,
   addCustomRouterModels,
@@ -129,11 +130,17 @@ export async function preparePersonalModelList(params: {
     kiloUserId: user.id,
   });
 
+  const smallPromise = getAutoSmallModelOverrideForCatalog({
+    userId: user.id,
+    organizationId: null,
+  });
+
   const auxPromise = Promise.all([
     byokPromise,
     customRoutersPromise,
     chatGptPromise,
     claudePromise,
+    smallPromise,
   ]);
   // Prevent unhandled rejections if `catalogPromise` rejects or returns a
   // passthrough payload before `auxPromise` is awaited.
@@ -142,7 +149,8 @@ export async function preparePersonalModelList(params: {
   const data = await catalogPromise;
   if (!Array.isArray(data.data)) return { kind: 'passthrough', response: data };
 
-  const [byok, customRoutersResult, chatGptEligibility, claudeEligibility] = await auxPromise;
+  const [byok, customRoutersResult, chatGptEligibility, claudeEligibility, small] =
+    await auxPromise;
 
   const customRouters = customRoutersResult.routers;
   const providerIds = byok.keys.map(key => key.providerId);
@@ -155,6 +163,8 @@ export async function preparePersonalModelList(params: {
     byok.directServing.size === 0 &&
     customRoutersResult.lookupSucceeded &&
     customRouters.length === 0 &&
+    small.lookupSucceeded &&
+    small.override === null &&
     chatGptEligibility.kind === 'inactive' &&
     claudeEligibility.kind === 'inactive';
 
@@ -182,11 +192,15 @@ export async function preparePersonalModelList(params: {
   ]);
   const withConnections = mergeConnectionTaggedModels(withDirectCatalog, withChatGpt, withClaude);
   const visible = await withoutUnservableByokOnlyModels(withConnections, undefined, revisionParts);
-  const withAutoRouting = await addAutoRoutingModels(visible, revisionParts);
+  const withAutoRouting = await addAutoRoutingModels(
+    visible.concat(byok.byokModels),
+    revisionParts,
+    small.override
+  );
   return {
     kind: 'personalized',
     models: appendLocalFakeDeterministicCatalogModels(
-      addCustomRouterModels(withAutoRouting.concat(byok.byokModels), customRouters)
+      addCustomRouterModels(withAutoRouting, customRouters)
     ),
   };
 }

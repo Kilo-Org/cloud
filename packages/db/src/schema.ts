@@ -13915,6 +13915,8 @@ export const user_model_preferences = pgTable(
       .references(() => kilocode_users.id, { onDelete: 'cascade', onUpdate: 'cascade' }),
     favorites: jsonb().$type<string[]>().notNull().default([]),
     last_selected: jsonb().$type<UserModelPreferenceLastSelected | null>(),
+    // The model for kilo-auto/small. Null keeps Kilo's default.
+    auto_small_model: text(),
     created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
     updated_at: timestamp({ withTimezone: true, mode: 'string' })
       .defaultNow()

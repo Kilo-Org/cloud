@@ -1,0 +1,1 @@
+ALTER TABLE "user_model_preferences" ADD COLUMN "auto_small_model" text;

@@ -35,14 +35,14 @@ export function createTRPCRouteHandler<TCaller>(
   /**
    * Wraps a tRPC procedure call with standard error handling for Next.js API routes
    * @param request - The Next.js request object
-   * @param handler - A function that receives the tRPC caller and returns the result
+   * @param handler - A function that receives the tRPC caller and its context and returns the result
    * @param uts - The UTS route scope this REST route accepts, from route code only; absent, the
    *   route takes the legacy bearer only
    * @returns A NextResponse with either the result or an error
    */
   return async function handleTRPCRequest<TResult>(
     request: NextRequest,
-    handler: (caller: TCaller) => Promise<TResult>,
+    handler: (caller: TCaller, ctx: TRPCContext) => Promise<TResult>,
     uts?: KiloApiUtsRoute
   ): Promise<NextResponse<ErrorResponse | TResult>> {
     try {
@@ -53,7 +53,7 @@ export function createTRPCRouteHandler<TCaller>(
       });
       const caller = createCaller(ctx);
 
-      const result = await handler(caller);
+      const result = await handler(caller, ctx);
       return NextResponse.json(result);
     } catch (error) {
       const mapped = options?.mapError?.(error);

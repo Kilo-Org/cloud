@@ -163,12 +163,21 @@ serves its fallback. That is deliberate; do not exempt the classifier to keep ro
 
 Apply [organization model access](../../apps/web/AGENTS.md#organization-model-access)
 independently. `gateway-settings-candidates.ts` filters Auto and custom router candidates,
-accounting for caller-funded alternatives except in Auto Free. `kilo-auto/small` and
-static fallbacks select the first target that model policy and gateway settings admit,
-including under `data_region`; concrete Organization Auto routes get the route refusal
-instead. Organization model lists keep fixed virtual entries and
+accounting for caller-funded alternatives except in Auto Free. `kilo-auto/small` probes
+`AUTO_SMALL_TARGET_MODELS.paid` in order. It and static fallbacks select the first target that
+model policy and gateway settings admit, including under `data_region`; concrete Organization
+Auto routes get the route refusal instead. Organization model lists keep fixed virtual entries and
 skip the gateway-settings filter when Vercel's catalog is unavailable. That
 exception is for listing only; it does not authorize a route.
+
+An organization or user can replace the `kilo-auto/small` list with one model
+(`auto-small-model-override.ts`, read with `readDb`). **An override is an explicit choice: never
+substitute another model for it.** If it is blocked or unavailable, return that route's refusal; if
+the lookup fails, answer 503. At a zero or negative balance it does not switch to the Kilo-funded
+Gemma: only a free or caller-funded route (BYOK, ChatGPT, Claude) serves it, otherwise the caller
+gets the usual credits refusal. Without an override, that balance uses the free Gemma alias, whose
+upstream is fixed in `auto-small-free-model.ts` and does not follow the list. Catalogs advertise
+the override only to its owner; never pass it to a catalog response that other callers can share.
 
 Deliberate limitations until users ask:
 

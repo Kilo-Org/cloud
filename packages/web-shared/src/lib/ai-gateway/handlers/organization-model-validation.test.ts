@@ -8,6 +8,9 @@ import { handleOrganizationModelValidationRequest } from './organization-model-v
 jest.mock('@kilocode/web-shared/lib/organizations/organization-settings-route-handler', () => ({
   handleOrganizationCatalogRequest: jest.fn(),
 }));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-small-model-override', () => ({
+  getAutoSmallModelOverrideForCatalog: async () => ({ override: null, lookupSucceeded: true }),
+}));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache', () => ({
   getCachedRoutingTable: jest.fn(),
 }));
@@ -57,9 +60,10 @@ describe('POST /api/organizations/[id]/models/validate', () => {
     jest.mocked(getAutoFreeCandidates).mockResolvedValue([]);
     listAvailableModels.mockResolvedValue({ data: [makeModel('available/model')] });
     mockedHandleTRPCRequest.mockImplementation(async (request, handler) => {
-      const result = await handler({
-        organizations: { settings: { listAvailableModels } },
-      } as never);
+      const result = await handler(
+        { organizations: { settings: { listAvailableModels } } } as never,
+        { user: { id: 'user-1' } } as never
+      );
       return NextResponse.json(result);
     });
   });

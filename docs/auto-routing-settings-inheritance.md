@@ -17,6 +17,30 @@ treated as unset.
 | Yes | Read failed | `best_accuracy` | `best_accuracy` |
 | Yes | Read failed | Read failed or not set | `cost_per_accuracy` (default) |
 
+## Auto Small model
+
+`kilo-auto/small` uses the same order for its model override: the request's organization, then the
+requesting user, then the default. "Default" is stored as no override and means the ordered list in
+`AUTO_SMALL_TARGET_MODELS`, which can change without a migration. An organization bot key has no
+personal override.
+
+| Organization context | Organization model | Personal model | Model used |
+|---|---|---|---|
+| No | Not read | Not set | First admitted model of the default list |
+| No | Not read | `B` | `B` |
+| Yes | Not set | Not set | First admitted model of the default list |
+| Yes | Not set | `B` | `B` |
+| Yes | `A` | Any | `A` |
+| Any | Read failed | Any | None; the request gets a retryable 503 |
+
+The organization value is `organizations.settings.auto_small_model`; the personal value is
+`user_model_preferences.auto_small_model`. Saving requires a concrete model in the owner's catalog.
+A `~latest` alias is allowed, stored as chosen and resolved on each request. A personal model still
+has to pass the organization's policies in organization context. An override that is later blocked,
+unavailable or unaffordable is refused, not replaced. The edit roles below apply.
+
+## Routers
+
 | Model ID | Router kind | Owner |
 |---|---|---|
 | `kilo-auto/efficient`, `kilo-auto/frontier` | Platform router | Kilo |

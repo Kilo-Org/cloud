@@ -15,9 +15,10 @@ export async function handleOrganizationModelValidationRequest(
   }
 
   const organizationId = (await params).id;
-  return handleOrganizationCatalogRequest<ModelValidationResponse>(request, async caller => {
-    const catalog = await loadOrganizationModelCatalog(() =>
-      caller.organizations.settings.listAvailableModels({ organizationId })
+  return handleOrganizationCatalogRequest<ModelValidationResponse>(request, async (caller, ctx) => {
+    const catalog = await loadOrganizationModelCatalog(
+      () => caller.organizations.settings.listAvailableModels({ organizationId }),
+      { userId: ctx.user.id, organizationId }
     );
     const available = catalog.data.some(model => model.id === bodyResult.data.modelId);
     return modelValidationResponse(available);

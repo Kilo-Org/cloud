@@ -155,6 +155,21 @@ describe('addAutoRoutingModels', () => {
     ]);
   });
 
+  test('advertises only the override for the small auto model when one is set', async () => {
+    const smallModel = makeModel('kilo-auto/small');
+    const paidModel = makeModel('google/gemma-4-26b-a4b-it');
+    const chosenModel = makeModel('vendor/chosen');
+    const catalog = [smallModel, paidModel, chosenModel];
+
+    expect(await addAutoRoutingModels(catalog, undefined, chosenModel.id)).toEqual([
+      { ...smallModel, autoRouting: { models: [chosenModel.id] } },
+      paidModel,
+      chosenModel,
+    ]);
+    // A blocked override must not fall back to advertising the default list.
+    expect(await addAutoRoutingModels(catalog, undefined, 'vendor/blocked')).toEqual(catalog);
+  });
+
   test('excludes virtual auto ids and dedupes and sorts candidates', async () => {
     const efficientModel = makeModel('kilo-auto/efficient');
     const balancedModel = makeModel('kilo-auto/balanced');

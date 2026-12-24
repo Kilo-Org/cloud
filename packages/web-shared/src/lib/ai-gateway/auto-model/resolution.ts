@@ -24,7 +24,6 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/auto-model/custom-router';
 import {
   AUTO_ROUTING_FALLBACK_MODELS,
-  AUTO_SMALL_PAID_FALLBACK_ALIASES,
   AUTO_SMALL_TARGET_MODELS,
   autoModelTier,
   KILO_AUTO_FREE_MODEL,
@@ -75,6 +74,8 @@ type ResolveAutoModelParams = {
   clientIp: string | null;
   isAutoFreeCandidateAllowed: ((modelId: string) => Promise<boolean>) | null;
   isSmallCandidateAllowed?: (modelId: string) => Promise<boolean>;
+  /** The owner's saved kilo-auto/small model, or null for the default list. */
+  smallModelOverride?: () => Promise<string | null>;
   /** Picks the first fallback the caller admits, instead of only the tier's static alias. */
   resolveFallback?: (tier: AutoRouter) => Promise<string | null>;
   // Decisions are lazy so only the selected router captures the request body.
@@ -406,22 +407,34 @@ export async function resolveAutoModel(
       : { kind: 'no_free_models_available' };
   }
   if (model === KILO_AUTO_SMALL_MODEL.id) {
+    let override: string | null;
+    try {
+      override = (await params.smallModelOverride?.()) ?? null;
+    } catch {
+      // Serving the default list here could use a model the owner chose to avoid.
+      return { kind: 'auto_routing_unavailable' };
+    }
+    // An explicit choice is never replaced, whatever the policy or balance: admission serves it or
+    // answers with its own refusal. Without credits only a free or caller-funded route is served.
+    if (override) {
+      return { kind: 'ok', resolved: { model: await resolveOpenRouterModelAlias(override) } };
+    }
     if ((await balancePromise) <= 0) {
       return { kind: 'ok', resolved: { model: AUTO_SMALL_TARGET_MODELS.free } };
     }
-    const paid = AUTO_SMALL_TARGET_MODELS.paid;
     const isAllowed = params.isSmallCandidateAllowed;
-    if (!isAllowed || (await isAllowed(paid))) {
-      return { kind: 'ok', resolved: { model: paid } };
-    }
-    for (const alias of AUTO_SMALL_PAID_FALLBACK_ALIASES) {
-      const candidate = await resolveOpenRouterModelAlias(alias);
+    for (const target of AUTO_SMALL_TARGET_MODELS.paid) {
+      const candidate = await resolveOpenRouterModelAlias(target);
       if (isLatestAliasId(candidate) || isVirtualAutoModelId(candidate)) continue;
-      if (await isAllowed(candidate)) {
+      if (!isAllowed || (await isAllowed(candidate))) {
         return { kind: 'ok', resolved: { model: candidate } };
       }
     }
-    return { kind: 'ok', resolved: { model: paid } };
+    // Nothing is admitted, so admission refuses the preferred model with the specific reason.
+    return {
+      kind: 'ok',
+      resolved: { model: await resolveOpenRouterModelAlias(AUTO_SMALL_TARGET_MODELS.paid[0]) },
+    };
   }
   const tier = autoModelTier(model);
   if (!tier) return { kind: 'auto_routing_unavailable' };

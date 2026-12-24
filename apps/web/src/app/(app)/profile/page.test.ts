@@ -113,6 +113,9 @@ jest.mock('@/components/auto-routing/CustomRoutersCard', () => ({
 jest.mock('@/components/auto-routing/AutoRoutingModeCard', () => ({
   AutoRoutingModeCard: () => null,
 }));
+jest.mock('@/components/auto-routing/AutoSmallModelCard', () => ({
+  AutoSmallModelCard: () => null,
+}));
 
 jest.mock('next/link', () => ({
   __esModule: true,

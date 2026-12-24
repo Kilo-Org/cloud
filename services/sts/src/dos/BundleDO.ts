@@ -15,7 +15,7 @@ import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlit
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { z } from 'zod';
 import migrations from '../../drizzle.bundle/migrations';
-import { bundleDeliveredEvent } from '../audit/events';
+import { bundleAuditStream, bundleDeliveredEvent } from '../audit/events';
 import {
   AlarmTracker,
   AuditLog,
@@ -1366,7 +1366,7 @@ export class BundleDO extends DurableObject<Env> {
   }
 
   #stream(workload: string): string {
-    return `sts:${this.#config.environment}:bundle:${workload}`;
+    return bundleAuditStream(this.#config.environment, workload);
   }
 
   /**

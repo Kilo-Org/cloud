@@ -1,7 +1,11 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { base64url } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { bundleDeliveredEvent } from '../../src/audit/events';
+import {
+  bundleAuditStream,
+  bundleAuditStreamPrefix,
+  bundleDeliveredEvent,
+} from '../../src/audit/events';
 import {
   AuditLog,
   BUNDLE_DELIVERED_KEY_CHECKPOINT,
@@ -31,6 +35,7 @@ import {
   BUNDLE_MAX_MISSING,
   BUNDLE_MAX_SECRETS,
   BUNDLE_MAX_SECRET_VALUE_BYTES,
+  decodeAuditBatch,
   type AuditEvent,
 } from '@kilocode/sts-contracts';
 import { BundleDO } from '../fixtures/worker';
@@ -2783,8 +2788,21 @@ describe('bundle audit relay', () => {
     await putBundle(stub, await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } }));
     await read(stub);
     await read(stub);
+    const sentBytes: Uint8Array[] = [];
+    const originalSend = env.AUDIT_QUEUE.send.bind(env.AUDIT_QUEUE);
+    const sendSpy = vi.spyOn(env.AUDIT_QUEUE, 'send').mockImplementation(async (body, options) => {
+      sentBytes.push(
+        body instanceof Uint8Array ? body.slice() : new Uint8Array(body as ArrayBuffer).slice()
+      );
+      return await originalSend(body, options);
+    });
 
     expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(sendSpy).toHaveBeenCalledTimes(1);
+    const sent = await decodeAuditBatch(sentBytes[0]);
+    expect(bundleAuditStream(config.environment, 'o11y')).toBe('sts:development:bundle:o11y');
+    expect(sent.stream).toBe('sts:development:bundle:o11y');
+    expect(sent.stream.startsWith(bundleAuditStreamPrefix(config.environment))).toBe(true);
     await runInDurableObject(stub, (_instance, state) => {
       expect(
         state.storage.sql

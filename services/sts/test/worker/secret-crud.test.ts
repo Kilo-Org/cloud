@@ -78,6 +78,7 @@ import {
 } from '../../src/secret-crud/gates';
 import {
   BUNDLE_DELIVERED_EVENT_TYPE,
+  bundleAuditStreamPrefix,
   bundleDeliveredEvent,
   stsSource,
 } from '../../src/audit/events';
@@ -931,6 +932,11 @@ describe('secret-crud approval state machine', () => {
 
 describe('axiom delete gate', () => {
   it('counts terminal relay signals across 744h and custody registration failures across 3h', () => {
+    const productionPrefix = bundleAuditStreamPrefix('production');
+    expect(productionPrefix).toBe('sts:production:bundle:');
+    const productionApl = relaySignalsApl('production');
+    expect(productionApl).toContain(`contains_cs(raw_message, '${productionPrefix}')`);
+    expect(productionApl).toContain(`tostring(event.stream) startswith '${productionPrefix}'`);
     expect(relaySignalsApl('production')).toBe(
       [
         `['cloudflare-logpush']`,

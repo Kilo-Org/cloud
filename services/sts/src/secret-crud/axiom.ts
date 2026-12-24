@@ -1,7 +1,7 @@
 import type { StsEnvironment } from '@kilocode/sts-contracts';
 import { fetchWithTimeout, readBoundedBody } from '@kilocode/worker-utils';
 import { z } from 'zod';
-import { BUNDLE_DELIVERED_EVENT_TYPE, stsSource } from '../audit/events';
+import { BUNDLE_DELIVERED_EVENT_TYPE, bundleAuditStreamPrefix, stsSource } from '../audit/events';
 
 /**
  * The delete gate's Axiom half (Step 14, S5): server-side APL over the `kilo-audit` dataset
@@ -118,6 +118,7 @@ export function relaySignalsApl(
   stsEnvironment: StsEnvironment,
   scriptOverride?: string | null
 ): string {
+  const bundlePrefix = bundleAuditStreamPrefix(stsEnvironment);
   return [
     `['cloudflare-logpush']`,
     `| where _time > ago(${DELETE_EVIDENCE_WINDOW_HOURS}h)`,
@@ -125,10 +126,10 @@ export function relaySignalsApl(
     `| project _time, Logs`,
     `| mv-expand Logs`,
     `| extend raw_message = tostring(Logs.Message[0]), log_time = _time`,
-    `| where contains_cs(raw_message, 'sts:${stsEnvironment}:bundle:')`,
+    `| where contains_cs(raw_message, '${bundlePrefix}')`,
     `| where ${SIGNAL_EVENTS.map(event => `contains_cs(raw_message, '${event}')`).join(' or ')}`,
     `| extend event = parse_json(raw_message)`,
-    `| where tostring(event.stream) startswith 'sts:${stsEnvironment}:bundle:'`,
+    `| where tostring(event.stream) startswith '${bundlePrefix}'`,
     `| summarize signals = countif(tostring(event.event) in ('audit_relay.dead_letter_axiom_owed', 'audit_relay.sequence_hole', 'audit_relay.hole_check_failed', 'audit_relay.batch_delivery_lost', 'audit_relay.dead_letter_archived', 'audit_relay.dead_letter_backup_held') or (tostring(event.event) == 'audit_relay.custody_register_failed' and log_time > ago(3h)))`,
   ].join(' ');
 }

@@ -78,6 +78,7 @@ function normalizeChatCompletionsToolCallIds(
     if (msg.role === 'assistant') {
       if (!Array.isArray(msg.tool_calls)) continue;
       for (const toolCall of msg.tool_calls) {
+        if (!isRecord(toolCall) || typeof toolCall.id !== 'string') continue;
         toolCall.id = normalize(toolCall.id);
       }
     }
@@ -150,6 +151,7 @@ function deduplicateToolUses(assistantMessage: OpenAI.ChatCompletionAssistantMes
 
   const toolCallIds = new Set<string>();
   assistantMessage.tool_calls = toolCalls.filter(toolCall => {
+    if (!isRecord(toolCall) || typeof toolCall.id !== 'string') return true;
     if (toolCallIds.has(toolCall.id)) return false;
     toolCallIds.add(toolCall.id);
     return true;
@@ -203,7 +205,10 @@ export function repairChatCompletionsTools(requestToMutate: OpenRouterChatComple
     // Insert missing tool results
     const missingResults = new Array<OpenAI.ChatCompletionToolMessageParam>();
     const assistantToolCalls = Array.isArray(group.assistantMessage?.tool_calls)
-      ? group.assistantMessage.tool_calls
+      ? group.assistantMessage.tool_calls.filter(
+          (toolCall): toolCall is OpenAI.ChatCompletionMessageToolCall =>
+            isRecord(toolCall) && typeof toolCall.id === 'string'
+        )
       : [];
     for (const toolCall of assistantToolCalls) {
       toolCallIdsToVerify.add(toolCall.id);
@@ -297,7 +302,13 @@ function sanitizeChatCompletionsToolResults(body: OpenRouterChatCompletionReques
     if (msg.role !== 'assistant') continue;
     if (!Array.isArray(msg.tool_calls)) continue;
     for (const call of msg.tool_calls) {
-      if (call.type === 'function' && call.function?.name) {
+      if (
+        isRecord(call) &&
+        call.type === 'function' &&
+        typeof call.id === 'string' &&
+        isRecord(call.function) &&
+        typeof call.function.name === 'string'
+      ) {
         toolNameById.set(call.id, call.function.name);
       }
     }

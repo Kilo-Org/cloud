@@ -1674,6 +1674,42 @@ describe('malformed client payload guards', () => {
     expect(request.messages).toHaveLength(1);
   });
 
+  it('skips non-object tool_calls entries during normalization, repair, and sanitization', () => {
+    const request = createRequest({
+      messages: [
+        {
+          role: 'assistant',
+          content: null,
+          tool_calls: [
+            null,
+            'primitive',
+            42,
+            { id: 'call|1', type: 'function', function: { name: 'read', arguments: '{}' } },
+          ],
+        },
+        { role: 'tool', tool_call_id: 'call|1', content: 'bad\0data' },
+      ],
+    } as unknown as Partial<OpenRouterChatCompletionRequest>);
+
+    expect(() =>
+      normalizeToolCallIds({ kind: 'chat_completions', body: request }, id => id.includes('|'))
+    ).not.toThrow();
+    expect(() => repairChatCompletionsTools(request)).not.toThrow();
+    expect(() =>
+      sanitizeBinaryToolResults({ kind: 'chat_completions', body: request })
+    ).not.toThrow();
+
+    const assistant = request.messages[0] as unknown as {
+      tool_calls: Array<{ id: string }>;
+    };
+    expect(assistant.tool_calls[3]?.id).toMatch(/^[0-9a-f]{64}$/);
+    expect(request.messages[1]).toMatchObject({
+      role: 'tool',
+      tool_call_id: expect.stringMatching(/^[0-9a-f]{64}$/),
+      content: expect.stringContaining('binary'),
+    });
+  });
+
   it('skips malformed tool messages and tool definitions without throwing', () => {
     const request = createRequest({
       tools: [

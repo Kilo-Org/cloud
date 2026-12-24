@@ -311,10 +311,12 @@ export class WebSocketWrapperStream implements WrapperTunnelStream {
 
   /** Ends the stream of a dev server that does not read, and drops its unread messages. */
   closeSlowServer(): void {
-    const socket = this.socket as (WebSocket & { terminate?: () => void }) | null;
+    const socket = this.socket;
     this.closeBoth(1013, 'Preview server is too slow');
     // A close waits for the unread messages, so only Bun's `terminate` frees them.
-    socket?.terminate?.();
+    if (socket && 'terminate' in socket && typeof socket.terminate === 'function') {
+      (socket.terminate as () => void)();
+    }
   }
 
   private relayDown(

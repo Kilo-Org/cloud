@@ -5,6 +5,7 @@ import {
 import { buildHomeWidgetDetails } from '@kilocode/app-shared/home-widget';
 import { CryptoDigestAlgorithm, digestStringAsync } from 'expo-crypto';
 
+import { isDeviceLocked } from '@/glanceable-android/live-update';
 import { buildActiveSessionsTrayInput, isAttentionStatus } from '@/lib/active-sessions-live';
 import { readStoredValue } from '@/lib/auth/secure-store-value';
 import { MobileUtsError } from '@/lib/auth/uts-error';
@@ -57,8 +58,9 @@ import { getSurfaceExtras, setSurfaceExtras } from './surface-extras';
  * place. The caller opens the app.
  * `stale` = the request the widget displayed is no longer pending; nothing is
  * answered and the caller shows the current state instead.
- * `locked` = Biometric App Lock is enabled, so the approval must authenticate
- * in the app; nothing is answered here and the caller opens the app.
+ * `locked` = the device is locked behind the keyguard or Biometric App Lock is
+ * enabled, so the approval must authenticate in the app; nothing is answered
+ * here and the caller opens the app.
  */
 type WidgetApproveResultKind =
   | 'approved'
@@ -396,6 +398,11 @@ export async function runWidgetApprove(
   // after the action, so a blank that lands while it runs wins the surface.
   const blankEpochAtStart = getTerminalBlankEpoch();
   try {
+    // A lock-screen press runs headlessly; the keyguard must win before any
+    // storage read or tRPC call, and `isDeviceLocked` already fails closed.
+    if (isDeviceLocked()) {
+      return { kind: 'locked' };
+    }
     // Biometric App Lock runs outside the mounted tree on the widget's headless
     // path, so approve must refuse in place and hand the press to the app. A
     // failed preference read fails closed rather than approving blind.

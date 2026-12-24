@@ -47,6 +47,13 @@ type Outcome =
 type UnlockState = {
   enabled: boolean;
   status: 'preference-loading' | 'locked' | 'unlocked';
+  /**
+   * Increments on every return to the foreground, including one where the
+   * status stays `unlocked`. Surfaces that mirror the lock into native storage
+   * use it to re-publish visibility on the foreground edge as well as on
+   * status changes.
+   */
+  foregroundEpoch: number;
   purpose: 'unlock' | 'setting' | null;
   phase: 'idle' | 'reading' | 'authenticating' | 'saving';
   outcome: Outcome | null;
@@ -129,6 +136,7 @@ export function AppUnlockProvider({
   const [state, setState] = useState<UnlockState>({
     enabled: false,
     status: 'preference-loading',
+    foregroundEpoch: 0,
     purpose: null,
     phase: 'idle',
     outcome: null,
@@ -298,6 +306,7 @@ export function AppUnlockProvider({
       if (next !== 'active') {
         return;
       }
+      publish({ foregroundEpoch: current.current.foregroundEpoch + 1 });
       const interval = background.current;
       background.current = null;
       if (!current.current.enabled) {
@@ -307,10 +316,11 @@ export function AppUnlockProvider({
         }
         return;
       }
+      const elapsed = interval === null ? 0 : Date.now() - interval.startedAt;
       const requiresLock =
         interval !== null &&
         interval.generation !== coveredInterval.current &&
-        Date.now() - interval.startedAt >= BACKGROUND_LOCK_MS;
+        (elapsed < 0 || elapsed >= BACKGROUND_LOCK_MS);
       if (requiresLock) {
         publish({ status: 'locked' });
       }
@@ -342,12 +352,7 @@ export function AppUnlockProvider({
       publish({ purpose: null, outcome: null });
     }
   }, [publish]);
-  const setEnabled = useCallback(
-    (enabled: boolean) => {
-      void authenticate(enabled);
-    },
-    [authenticate]
-  );
+  const setEnabled = useCallback((enabled: boolean) => void authenticate(enabled), [authenticate]);
   const value = useMemo<AppUnlockContextValue>(
     () => ({
       ...state,

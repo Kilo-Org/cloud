@@ -43,6 +43,7 @@ const SHARED_LOCK_KEYS = [
   'artifacts-provider-lock-interval',
   'artifacts-provider-lock-unlocked',
   'artifacts-provider-backgrounded-at',
+  'artifacts-provider-lock-owner',
 ];
 // The helpers expo-widgets' `ExpoWidgetsTarget` is composed from; the plugin
 // composes its target the same way instead of writing pbxproj by hand.
@@ -345,30 +346,125 @@ describe('artifacts File Provider extension contract', () => {
       expect(providerModuleSource).toContain(`= "${key}"`);
     }
     // The lock's algorithm: disabled is open, enabled with an unproven or
-    // loading launch is closed, and an elapsed (or backwards) background
-    // window closes it even before JavaScript runs.
-    expect(extensionSource).toContain('func isLocked(now: Date = Date()) -> Bool');
-    expect(extensionSource).toContain('guard let defaults = UserDefaults(suiteName:');
-    expect(extensionSource).toContain('return true');
-    expect(extensionSource).toContain('guard defaults.bool(forKey: Self.lockEnabledKey)');
-    expect(extensionSource).toContain('guard defaults.bool(forKey: Self.lockUnlockedKey)');
-    expect(extensionSource).toContain('let elapsed = now.timeIntervalSince1970 - backgroundedAt');
-    expect(extensionSource).toContain('return elapsed < 0 || elapsed >= interval');
+    // loading launch is closed, an elapsed (or backwards) background window
+    // closes it even before JavaScript runs, and a foreground launch is open
+    // only while its owner file carries the matching live token.
+    const isLockedBody = swiftFunctionBody('func isLocked(now: Date = Date()) -> Bool {');
+    const lockGuards = [
+      [
+        'guard let defaults = UserDefaults(suiteName: Self.appGroupIdentifier) else {',
+        '      return true',
+        '    }',
+      ].join('\n'),
+      [
+        'guard defaults.bool(forKey: Self.lockEnabledKey) else {',
+        '      return false',
+        '    }',
+      ].join('\n'),
+      [
+        'guard defaults.bool(forKey: Self.lockUnlockedKey) else {',
+        '      return true',
+        '    }',
+      ].join('\n'),
+    ];
+    let guardCursor = -1;
+    for (const guard of lockGuards) {
+      const at = isLockedBody.indexOf(guard);
+      expect(at, guard).toBeGreaterThan(guardCursor);
+      guardCursor = at;
+    }
+    const backgroundAndOwnerBlock = [
+      '    if let backgroundedAt = defaults.object(forKey: Self.backgroundedAtKey) as? Double {',
+      '      let interval = defaults.object(forKey: Self.lockIntervalKey) as? Double ?? 0',
+      '      let elapsed = now.timeIntervalSince1970 - backgroundedAt',
+      '      return elapsed < 0 || elapsed >= interval',
+      '    }',
+      '    guard let ownerToken = defaults.string(forKey: Self.lockOwnerKey) else {',
+      '      return true',
+      '    }',
+      '    return !Self.ownerIsAlive(token: ownerToken)',
+    ].join('\n');
+    expect(isLockedBody).toContain(backgroundAndOwnerBlock);
+    expect(isLockedBody.indexOf(backgroundAndOwnerBlock)).toBeGreaterThan(guardCursor);
+    expect(isLockedBody).not.toContain('guard Self.ownerIsAlive()');
     // The app process pushes the lock's terms and visibility, and follows the
-    // three lifecycle edges that bound the background window.
+    // lifecycle edges the module itself records. Foreground visibility is the
+    // JS owner's decision so both sides cannot disagree.
     expect(providerModuleSource).toContain('Function("setArtifactsProviderLock")');
     expect(providerModuleSource).toContain('Function("setArtifactsProviderVisible")');
     expect(providerModuleSource).toContain('UIApplication.didEnterBackgroundNotification');
-    expect(providerModuleSource).toContain('UIApplication.didBecomeActiveNotification');
+    expect(providerModuleSource).toContain('UIApplication.willEnterForegroundNotification');
+    expect(providerModuleSource).not.toContain('UIApplication.didBecomeActiveNotification');
     expect(providerModuleSource).toContain('UIApplication.willTerminateNotification');
     expect(providerModuleSource).toContain('defaults.set(false, forKey: lockUnlockedKey)');
     expect(providerBridgeSource).toContain('setArtifactsProviderLock');
     expect(providerBridgeSource).toContain('setArtifactsProviderVisible');
   });
 
+  it('holds the owner lock only in the foreground and clears stale visibility before advertising liveness', () => {
+    expect(extensionSource).toContain(
+      'static let ownerLockFileName = "artifacts-provider-owner.lock"'
+    );
+    expect(providerModuleSource).toContain(
+      'private static let ownerLockFileName = "artifacts-provider-owner.lock"'
+    );
+    expect(providerModuleSource).toContain('private static var ownerLockFD: Int32 = -1');
+    expect(providerModuleSource).not.toContain('private static let ownerLock: Int32');
+    const ownerIsAliveBody = swiftFunctionBody(
+      'private static func ownerIsAlive(token expected: String) -> Bool {'
+    );
+    expect(ownerIsAliveBody).toContain('let fd = open(url.path, O_RDWR, S_IRUSR | S_IWUSR)');
+    expect(ownerIsAliveBody).toContain('if flock(fd, LOCK_SH | LOCK_NB) == 0 {');
+    expect(ownerIsAliveBody).toContain('_ = flock(fd, LOCK_UN)');
+    expect(ownerIsAliveBody).toContain('guard errno == EWOULDBLOCK else {');
+    const ownerIsAliveProbe = ownerIsAliveBody.indexOf('if flock(fd, LOCK_SH | LOCK_NB) == 0 {');
+    const ownerIsAliveCompare = ownerIsAliveBody.indexOf(
+      'String(decoding: buffer[0..<count], as: UTF8.self) == expected'
+    );
+    expect(ownerIsAliveProbe).toBeGreaterThanOrEqual(0);
+    expect(ownerIsAliveCompare).toBeGreaterThan(ownerIsAliveProbe);
+    const acquireBody = swiftFunctionBody(
+      'private static func acquireOwnerLock(_ defaults: UserDefaults) -> Bool {',
+      providerModuleSource
+    );
+    const clearStaleVisibility = acquireBody.indexOf(
+      'defaults.set(false, forKey: lockUnlockedKey)'
+    );
+    const clearStaleOwner = acquireBody.indexOf('defaults.removeObject(forKey: lockOwnerKey)');
+    const writeToken = acquireBody.indexOf('let bytes = Array(token.utf8)');
+    const exclusiveLock = acquireBody.indexOf('while flock(fd, LOCK_EX) != 0 {');
+    expect(clearStaleVisibility).toBeGreaterThanOrEqual(0);
+    expect(clearStaleOwner).toBeGreaterThan(clearStaleVisibility);
+    expect(writeToken).toBeGreaterThan(clearStaleOwner);
+    expect(exclusiveLock).toBeGreaterThan(writeToken);
+    const didEnterBackgroundBody = swiftFunctionBody(
+      'private static func handleDidEnterBackground() {',
+      providerModuleSource
+    );
+    const recordBackground = didEnterBackgroundBody.indexOf(
+      'defaults.set(Date().timeIntervalSince1970, forKey: backgroundedAtKey)'
+    );
+    const releaseOnBackground = didEnterBackgroundBody.indexOf('releaseOwnerLock()');
+    expect(recordBackground).toBeGreaterThanOrEqual(0);
+    expect(releaseOnBackground).toBeGreaterThan(recordBackground);
+  });
+
+  it('keeps foreground visibility with the JS lock owner', () => {
+    expect(providerModuleSource).not.toContain('func handleBecameActive');
+    const observeBody = swiftFunctionBody(
+      'private static let observeApplicationLifecycle: Void = {',
+      providerModuleSource
+    );
+    expect(observeBody).toContain('UIApplication.didEnterBackgroundNotification');
+    expect(observeBody).toContain('UIApplication.willEnterForegroundNotification');
+    expect(observeBody).toContain('UIApplication.willTerminateNotification');
+    expect(observeBody).not.toContain('didBecomeActiveNotification');
+  });
+
   it('refuses every read entry point while Biometric App Lock is active', () => {
-    // Removing any of these guards would let the Files app read mirrored
-    // session titles or artifact bytes while the app lock is engaged.
+    // Removing any of these guards, inverting one, or moving one past the
+    // lookup would let the Files app read mirrored session titles or artifact
+    // bytes while the app lock is engaged.
     const itemBody = swiftFunctionBody(
       'func item(\n    for identifier: NSFileProviderItemIdentifier,'
     );
@@ -378,13 +474,66 @@ describe('artifacts File Provider extension contract', () => {
     const enumerateItemsBody = swiftFunctionBody(
       'func enumerateItems(\n    for observer: NSFileProviderEnumerationObserver,'
     );
-    expect(manifestBody).toContain('if isLocked()');
-    expect(manifestBody).toContain('cachedManifest = nil');
-    expect(manifestBody).toContain('cachedStamp = nil');
-    expect(manifestBody).toContain('return nil');
-    for (const body of [itemBody, fetchContentsBody, enumeratorBody, enumerateItemsBody]) {
-      expect(body).toContain('mirror.isLocked()');
-      expect(body).toContain('NSFileProviderError(.notAuthenticated)');
+    const manifestGuard = [
+      '    if isLocked() {',
+      '      cachedManifest = nil',
+      '      cachedStamp = nil',
+      '      return nil',
+      '    }',
+    ].join('\n');
+    expect(manifestBody).toContain(manifestGuard);
+    expect(manifestBody).not.toContain('!isLocked()');
+    expect(manifestBody.indexOf(manifestGuard)).toBeLessThan(
+      manifestBody.indexOf('guard let url = Self.manifestURL()')
+    );
+    expect(manifestBody.indexOf(manifestGuard)).toBeLessThan(
+      manifestBody.indexOf('cachedStamp == stamp')
+    );
+    const guards = [
+      {
+        body: itemBody,
+        guard: [
+          '    if mirror.isLocked() {',
+          '      completionHandler(nil, NSFileProviderError(.notAuthenticated))',
+          '      return progress',
+          '    }',
+        ].join('\n'),
+        before: 'switch ArtifactItemIdentifier(identifier)',
+      },
+      {
+        body: fetchContentsBody,
+        guard: [
+          '    if mirror.isLocked() {',
+          '      completionHandler(nil, nil, NSFileProviderError(.notAuthenticated))',
+          '      return progress',
+          '    }',
+        ].join('\n'),
+        before: 'guard case .file(let sessionId, let fileId)',
+      },
+      {
+        body: enumeratorBody,
+        guard: [
+          '    if mirror.isLocked() {',
+          '      throw NSFileProviderError(.notAuthenticated)',
+          '    }',
+        ].join('\n'),
+        before: 'switch ArtifactItemIdentifier(containerItemIdentifier)',
+      },
+      {
+        body: enumerateItemsBody,
+        guard: [
+          '    if mirror.isLocked() {',
+          '      observer.finishEnumeratingWithError(NSFileProviderError(.notAuthenticated))',
+          '      return',
+          '    }',
+        ].join('\n'),
+        before: 'observer.didEnumerate(mirror.items(in: container))',
+      },
+    ];
+    for (const { body, guard, before } of guards) {
+      expect(body).toContain(guard);
+      expect(body).not.toContain('!mirror.isLocked()');
+      expect(body.indexOf(guard)).toBeLessThan(body.indexOf(before));
     }
   });
 });
@@ -556,20 +705,20 @@ describe('artifacts provider iOS module contract', () => {
 // algorithm is exercised in JS.
 
 /** One `... {` header's body, matched by brace depth so a clause is read from the function it belongs to. */
-function swiftFunctionBody(signature: string): string {
-  const start = extensionSource.indexOf(signature);
+function swiftFunctionBody(signature: string, source: string = extensionSource): string {
+  const start = source.indexOf(signature);
   if (start === -1) {
-    throw new Error(`${TARGET_NAME}Extension.swift declares no "${signature}"`);
+    throw new Error(`Swift source declares no "${signature}"`);
   }
   let depth = 0;
-  for (let index = start + signature.length - 1; index < extensionSource.length; index += 1) {
-    const character = extensionSource[index];
+  for (let index = start + signature.length - 1; index < source.length; index += 1) {
+    const character = source[index];
     if (character === '{') {
       depth += 1;
     } else if (character === '}') {
       depth -= 1;
       if (depth === 0) {
-        return extensionSource.slice(start + signature.length, index);
+        return source.slice(start + signature.length, index);
       }
     }
   }

@@ -106,7 +106,7 @@ export function shouldSyncOnForeground({
 
 function useArtifactMirrorSync(): void {
   const { hasSession, isLoading, isSigningOut, authEpoch } = useAuth();
-  const { status, enabled } = useAppUnlock();
+  const { status, enabled, foregroundEpoch } = useAppUnlock();
   const { userId, isLoading: isUserIdLoading, isError: isUserIdError } = useCurrentUserId();
   const lastRunAt = useRef<number | null>(null);
   const signedIn =
@@ -139,9 +139,13 @@ function useArtifactMirrorSync(): void {
   // `unlocked` (including a launch still reading the preference) hides the
   // mirror. Hiding, not wiping, lets the extension recover on unlock without
   // depending on a sync that has not run yet.
+  //
+  // The foreground edge republishes the settled status even when it did not
+  // change: returning before the interval leaves the status `unlocked` but
+  // still has to clear the background window the extension was observing.
   useEffect(() => {
     setArtifactsProviderVisible(status === 'unlocked');
-  }, [status]);
+  }, [status, foregroundEpoch]);
 
   // The extension keeps the background interval itself while no JavaScript
   // runs, so the lock's switch and interval reach it once the preference read

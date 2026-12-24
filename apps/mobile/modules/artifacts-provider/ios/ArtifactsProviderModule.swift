@@ -1,3 +1,4 @@
+import Darwin
 import ExpoModulesCore
 import FileProvider
 import UIKit
@@ -32,9 +33,101 @@ public final class ArtifactsProviderModule: Module {
   private static let lockIntervalKey = "artifacts-provider-lock-interval"
   private static let lockUnlockedKey = "artifacts-provider-lock-unlocked"
   private static let backgroundedAtKey = "artifacts-provider-backgrounded-at"
+  private static let lockOwnerKey = "artifacts-provider-lock-owner"
+
+  /**
+   The shared app-group file this process holds exclusively locked while it is
+   in the foreground. The lock is released before the app can be suspended, so
+   a suspended process never keeps a file lock across the shared container; the
+   system still releases it if this process exits without running its
+   termination path.
+   */
+  private static let ownerLockFileName = "artifacts-provider-owner.lock"
 
   /** Serializes this process's mutations of the shared lock state. */
   private static let lockQueue = DispatchQueue(label: "artifacts-provider-lock")
+
+  /** The exclusive lock descriptor, held only while the app is in the foreground. */
+  private static var ownerLockFD: Int32 = -1
+
+  /** The launch token written to the shared owner file for this foreground term. */
+  private static var ownerLockToken: String?
+
+  /** Tracks whether lifecycle notifications have moved the app to the background. */
+  private static var isInBackground = false
+
+  /**
+   Takes the owner lock for a foreground term and writes a fresh token to the
+   owner file. Any visibility persisted by a previous process is invalidated
+   before the token or the lock can advertise the new term as live.
+   */
+  private static func acquireOwnerLock(_ defaults: UserDefaults) -> Bool {
+    if ownerLockFD >= 0 {
+      return true
+    }
+    defaults.set(false, forKey: lockUnlockedKey)
+    defaults.removeObject(forKey: backgroundedAtKey)
+    defaults.removeObject(forKey: lockOwnerKey)
+    guard
+      let container = FileManager.default.containerURL(
+        forSecurityApplicationGroupIdentifier: appGroupIdentifier
+      )
+    else {
+      return false
+    }
+    let url = container.appendingPathComponent(ownerLockFileName, isDirectory: false)
+    let fd = open(url.path, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
+    guard fd >= 0 else {
+      return false
+    }
+    guard ftruncate(fd, 0) == 0, lseek(fd, 0, SEEK_SET) >= 0 else {
+      close(fd)
+      return false
+    }
+    let token = UUID().uuidString
+    let bytes = Array(token.utf8)
+    var offset = 0
+    while offset < bytes.count {
+      let count = bytes.withUnsafeBufferPointer { buffer -> Int in
+        guard let base = buffer.baseAddress else {
+          return -1
+        }
+        return write(fd, UnsafeRawPointer(base.advanced(by: offset)), bytes.count - offset)
+      }
+      if count < 0 {
+        if errno == EINTR {
+          continue
+        }
+        close(fd)
+        return false
+      }
+      if count == 0 {
+        close(fd)
+        return false
+      }
+      offset += count
+    }
+    while flock(fd, LOCK_EX) != 0 {
+      if errno == EINTR {
+        continue
+      }
+      close(fd)
+      return false
+    }
+    ownerLockFD = fd
+    ownerLockToken = token
+    return true
+  }
+
+  /** Releases the foreground lock descriptor; its token stays in the shared file. */
+  private static func releaseOwnerLock() {
+    guard ownerLockFD >= 0 else {
+      return
+    }
+    close(ownerLockFD)
+    ownerLockFD = -1
+    ownerLockToken = nil
+  }
 
   public func definition() -> ModuleDefinition {
     Name("ArtifactsProvider")
@@ -93,10 +186,26 @@ public final class ArtifactsProviderModule: Module {
       guard let defaults = UserDefaults(suiteName: Self.appGroupIdentifier) else {
         return
       }
-      changed = defaults.bool(forKey: Self.lockUnlockedKey) != visible
-      defaults.set(visible, forKey: Self.lockUnlockedKey)
+      let wasVisible = defaults.bool(forKey: Self.lockUnlockedKey)
+      let hadBackgroundWindow = defaults.object(forKey: Self.backgroundedAtKey) != nil
       if visible {
+        if !Self.isInBackground && !Self.acquireOwnerLock(defaults) {
+          defaults.set(false, forKey: Self.lockUnlockedKey)
+          defaults.removeObject(forKey: Self.lockOwnerKey)
+          changed = wasVisible
+          return
+        }
+        if let token = Self.ownerLockToken {
+          defaults.set(token, forKey: Self.lockOwnerKey)
+        }
+        defaults.set(true, forKey: Self.lockUnlockedKey)
         defaults.removeObject(forKey: Self.backgroundedAtKey)
+        changed = !wasVisible || hadBackgroundWindow
+      } else {
+        defaults.set(false, forKey: Self.lockUnlockedKey)
+        defaults.removeObject(forKey: Self.lockOwnerKey)
+        Self.releaseOwnerLock()
+        changed = wasVisible
       }
     }
     _ = Self.observeApplicationLifecycle
@@ -105,64 +214,51 @@ public final class ArtifactsProviderModule: Module {
     }
   }
 
-  /** Records the instant the app left the foreground while the lock is on. */
-  private static func recordBackgroundedAt() {
+  /**
+   Records the instant the app left the foreground while the lock is on, then
+   releases the foreground lock before the system can suspend the process.
+   */
+  private static func handleDidEnterBackground() {
     lockQueue.sync {
-      guard let defaults = UserDefaults(suiteName: appGroupIdentifier),
+      isInBackground = true
+      if let defaults = UserDefaults(suiteName: appGroupIdentifier),
         defaults.bool(forKey: lockEnabledKey)
-      else {
-        return
+      {
+        defaults.set(Date().timeIntervalSince1970, forKey: backgroundedAtKey)
       }
-      defaults.set(Date().timeIntervalSince1970, forKey: backgroundedAtKey)
+      releaseOwnerLock()
     }
   }
 
-  /**
-   On return to the foreground, lock before clearing the background stamp when
-   the interval has already elapsed (or the clock moved backwards). Doing both
-   inside one queued mutation closes the window before JavaScript can observe
-   the status and push the locked visibility itself.
-   */
-  private static func handleBecameActive() {
-    var lockedNow = false
+  /** Marks the process foregrounded; the JavaScript owner pushes visibility. */
+  private static func handleWillEnterForeground() {
     lockQueue.sync {
-      guard let defaults = UserDefaults(suiteName: appGroupIdentifier) else {
-        return
-      }
-      defer { defaults.removeObject(forKey: backgroundedAtKey) }
-      guard defaults.bool(forKey: lockEnabledKey),
-        let backgroundedAt = defaults.object(forKey: backgroundedAtKey) as? Double
-      else {
-        return
-      }
-      let interval = defaults.object(forKey: lockIntervalKey) as? Double ?? 0
-      let elapsed = Date().timeIntervalSince1970 - backgroundedAt
-      if elapsed < 0 || elapsed >= interval {
-        defaults.set(false, forKey: lockUnlockedKey)
-        lockedNow = true
-      }
-    }
-    if lockedNow {
-      notifyProviderRootChanged()
+      isInBackground = false
     }
   }
 
   /** A terminated app is never visibly unlocked on the next launch. */
   private static func lockForTermination() {
     lockQueue.sync {
-      guard let defaults = UserDefaults(suiteName: appGroupIdentifier) else {
-        return
+      isInBackground = true
+      if let defaults = UserDefaults(suiteName: appGroupIdentifier) {
+        defaults.set(false, forKey: lockUnlockedKey)
+        defaults.removeObject(forKey: backgroundedAtKey)
+        defaults.removeObject(forKey: lockOwnerKey)
       }
-      defaults.set(false, forKey: lockUnlockedKey)
-      defaults.removeObject(forKey: backgroundedAtKey)
+      releaseOwnerLock()
     }
     notifyProviderRootChanged()
   }
 
   /**
-   Follows the three edges that bound the background window, registered once on
-   the first lock update. The observers are never removed: the module outlives
-   every caller, and UIKit posts these notifications on the main thread.
+   Follows the lifecycle edges the module owns, registered once on the first
+   lock update. The observers are never removed: the module outlives every
+   caller, and UIKit posts these notifications on the main thread.
+
+   Visibility is not decided here: the JavaScript lock owner observes the
+   foreground edge too and pushes the visibility it settles on, so the two
+   sides cannot disagree about whether the mirror is open.
    */
   private static let observeApplicationLifecycle: Void = {
     let center = NotificationCenter.default
@@ -171,14 +267,14 @@ public final class ArtifactsProviderModule: Module {
       object: nil,
       queue: nil
     ) { _ in
-      ArtifactsProviderModule.recordBackgroundedAt()
+      ArtifactsProviderModule.handleDidEnterBackground()
     }
     center.addObserver(
-      forName: UIApplication.didBecomeActiveNotification,
+      forName: UIApplication.willEnterForegroundNotification,
       object: nil,
       queue: nil
     ) { _ in
-      ArtifactsProviderModule.handleBecameActive()
+      ArtifactsProviderModule.handleWillEnterForeground()
     }
     center.addObserver(
       forName: UIApplication.willTerminateNotification,

@@ -1,3 +1,4 @@
+import Darwin
 import FileProvider
 import UniformTypeIdentifiers
 
@@ -507,14 +508,26 @@ final class ArtifactMirror: @unchecked Sendable {
    Biometric App Lock state, shared with the app process through the same app
    group defaults. `ArtifactsProviderModule` writes these exact keys; the
    extension only reads them. `lockUnlockedKey` is written by the app's lock
-   surface on every status change and cleared on termination; the module
+   surface on every status change and cleared on termination. The module
    records `backgroundedAtKey` when the app leaves the foreground, so the
-   extension can engage the lock even while no JavaScript runs.
+   extension can engage the lock even while no JavaScript runs; in the
+   foreground, visibility is honored only while the app process still holds
+   the shared owner lock and the token in its owner file matches.
    */
   static let lockEnabledKey = "artifacts-provider-lock-enabled"
   static let lockIntervalKey = "artifacts-provider-lock-interval"
   static let lockUnlockedKey = "artifacts-provider-lock-unlocked"
   static let backgroundedAtKey = "artifacts-provider-backgrounded-at"
+  static let lockOwnerKey = "artifacts-provider-lock-owner"
+
+  /**
+   The app-group file the app process keeps exclusively locked while it is in
+   the foreground. The persisted visibility is trusted in the foreground only
+   while that lock is held by the launch that wrote the matching token, so a
+   process that exited without running its termination path cannot leave the
+   mirror open.
+   */
+  static let ownerLockFileName = "artifacts-provider-owner.lock"
 
   /**
    Whether the app lock keeps the mirror from the Files app right now.
@@ -523,7 +536,8 @@ final class ArtifactMirror: @unchecked Sendable {
    lock disabled nothing is withheld. With it enabled, only a launch the app
    has told this process is visibly unlocked passes, and only until the
    background window has elapsed — a backwards clock counts as elapsed, the
-   same way the app's own lock treats it.
+   same way the app's own lock treats it. Outside a background window, the
+   visibility must still be backed by the live foreground owner.
    */
   func isLocked(now: Date = Date()) -> Bool {
     guard let defaults = UserDefaults(suiteName: Self.appGroupIdentifier) else {
@@ -535,12 +549,58 @@ final class ArtifactMirror: @unchecked Sendable {
     guard defaults.bool(forKey: Self.lockUnlockedKey) else {
       return true
     }
-    guard let backgroundedAt = defaults.object(forKey: Self.backgroundedAtKey) as? Double else {
+    if let backgroundedAt = defaults.object(forKey: Self.backgroundedAtKey) as? Double {
+      let interval = defaults.object(forKey: Self.lockIntervalKey) as? Double ?? 0
+      let elapsed = now.timeIntervalSince1970 - backgroundedAt
+      return elapsed < 0 || elapsed >= interval
+    }
+    guard let ownerToken = defaults.string(forKey: Self.lockOwnerKey) else {
+      return true
+    }
+    return !Self.ownerIsAlive(token: ownerToken)
+  }
+
+  /**
+   Whether the app process that published the shared visibility is alive.
+
+   The app holds an exclusive lock on the shared app-group file while it is in
+   the foreground and releases it before the process can be suspended. This
+   probe takes a shared lock non-blocking: success means no exclusive holder
+   exists, so the persisted visibility belongs to a process that is gone. With
+   a holder present, the file's launch token must match the visibility token.
+   */
+  private static func ownerIsAlive(token expected: String) -> Bool {
+    guard
+      let container = FileManager.default.containerURL(
+        forSecurityApplicationGroupIdentifier: appGroupIdentifier
+      )
+    else {
       return false
     }
-    let interval = defaults.object(forKey: Self.lockIntervalKey) as? Double ?? 0
-    let elapsed = now.timeIntervalSince1970 - backgroundedAt
-    return elapsed < 0 || elapsed >= interval
+    let url = container.appendingPathComponent(ownerLockFileName, isDirectory: false)
+    let fd = open(url.path, O_RDWR, S_IRUSR | S_IWUSR)
+    guard fd >= 0 else {
+      return false
+    }
+    defer { close(fd) }
+    if flock(fd, LOCK_SH | LOCK_NB) == 0 {
+      _ = flock(fd, LOCK_UN)
+      return false
+    }
+    guard errno == EWOULDBLOCK else {
+      return false
+    }
+    var buffer = [UInt8](repeating: 0, count: 64)
+    let count = buffer.withUnsafeMutableBufferPointer { raw -> Int in
+      guard let base = raw.baseAddress else {
+        return -1
+      }
+      return read(fd, UnsafeMutableRawPointer(base), raw.count)
+    }
+    guard count > 0 else {
+      return false
+    }
+    return String(decoding: buffer[0..<count], as: UTF8.self) == expected
   }
 
   /**

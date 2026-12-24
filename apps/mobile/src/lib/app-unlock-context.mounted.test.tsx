@@ -203,6 +203,19 @@ it.each([
   }
 });
 
+it('advances foregroundEpoch and locks when the clock moved backwards', async () => {
+  await mount('enabled');
+  const before = state().foregroundEpoch;
+  await transition('background');
+  await transition('active', 1);
+  expect(state().foregroundEpoch).toBeGreaterThan(before);
+  expectState(true, 'unlocked');
+  native.authenticateAsync.mockResolvedValueOnce({ success: false, error: 'user_cancel' });
+  await transition('background');
+  await transition('active', -1_000);
+  expectState(true, 'locked');
+});
+
 describe.each(['shell', 'disable'])('overlapping %s authentication', purpose => {
   describe.each([false, true])('native result first=%s', nativeFirst => {
     it.each([

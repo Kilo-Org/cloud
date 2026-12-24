@@ -60,6 +60,7 @@ const unlock = vi.hoisted(() => ({
   value: {
     status: 'unlocked' as 'preference-loading' | 'locked' | 'unlocked',
     enabled: false,
+    foregroundEpoch: 0,
   },
 }));
 
@@ -136,7 +137,7 @@ beforeEach(() => {
     token: 'token-1',
   };
   user.value = { isError: false, isLoading: false, userId: 'user-1' };
-  unlock.value = { status: 'unlocked', enabled: false };
+  unlock.value = { status: 'unlocked', enabled: false, foregroundEpoch: 0 };
 });
 
 afterEach(() => {
@@ -233,7 +234,7 @@ describe('ArtifactMirrorSyncMount', () => {
   });
 
   it('pushes provider visibility on every status change and defers the lock switch until the preference loads', async () => {
-    unlock.value = { status: 'preference-loading', enabled: true };
+    unlock.value = { status: 'preference-loading', enabled: true, foregroundEpoch: 0 };
     await mount();
     const renderer = mounted.at(-1);
     if (!renderer) {
@@ -246,7 +247,7 @@ describe('ArtifactMirrorSyncMount', () => {
     expect(mocks.setArtifactsProviderVisible).toHaveBeenLastCalledWith(false);
     expect(mocks.setArtifactsProviderLock).not.toHaveBeenCalled();
 
-    unlock.value = { status: 'locked', enabled: true };
+    unlock.value = { status: 'locked', enabled: true, foregroundEpoch: 0 };
     await act(async () => {
       renderer.update(createElement(ArtifactMirrorSyncMount));
       await Promise.resolve();
@@ -257,18 +258,35 @@ describe('ArtifactMirrorSyncMount', () => {
       unlock.BACKGROUND_LOCK_MS
     );
 
-    unlock.value = { status: 'unlocked', enabled: true };
+    unlock.value = { status: 'unlocked', enabled: true, foregroundEpoch: 0 };
     await act(async () => {
       renderer.update(createElement(ArtifactMirrorSyncMount));
       await Promise.resolve();
     });
     expect(mocks.setArtifactsProviderVisible).toHaveBeenLastCalledWith(true);
 
-    unlock.value = { status: 'locked', enabled: true };
+    unlock.value = { status: 'locked', enabled: true, foregroundEpoch: 0 };
     await act(async () => {
       renderer.update(createElement(ArtifactMirrorSyncMount));
       await Promise.resolve();
     });
     expect(mocks.setArtifactsProviderVisible).toHaveBeenLastCalledWith(false);
+  });
+
+  it('republishes provider visibility when the app returns to the foreground with the same status', async () => {
+    unlock.value = { status: 'unlocked', enabled: true, foregroundEpoch: 0 };
+    await mount();
+    const renderer = mounted.at(-1);
+    if (!renderer) {
+      throw new Error('ArtifactMirrorSyncMount did not mount');
+    }
+    mocks.setArtifactsProviderVisible.mockClear();
+
+    unlock.value = { status: 'unlocked', enabled: true, foregroundEpoch: 1 };
+    await act(async () => {
+      renderer.update(createElement(ArtifactMirrorSyncMount));
+      await Promise.resolve();
+    });
+    expect(mocks.setArtifactsProviderVisible).toHaveBeenCalledExactlyOnceWith(true);
   });
 });

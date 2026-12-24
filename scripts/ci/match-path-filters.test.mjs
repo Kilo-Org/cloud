@@ -433,7 +433,10 @@ test('multi-PR merge_group batch with disjoint workspace edits preserves scoped 
 
   // Non-disjoint workspaces and runtime data files (e.g. services/kilo-mcp/catalog.json) fail closed.
   const webPlusGitToken = evaluateFilters({
-    changedFiles: ['apps/web/src/routers/user-router.ts', 'services/git-token-service/src/index.ts'],
+    changedFiles: [
+      'apps/web/src/routers/user-router.ts',
+      'services/git-token-service/src/index.ts',
+    ],
     baseValid: true,
     eventName: 'merge_group',
   });

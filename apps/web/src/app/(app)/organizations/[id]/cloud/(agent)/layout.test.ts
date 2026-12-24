@@ -65,9 +65,21 @@ type ElementProps = {
 } & Record<string, unknown>;
 type Element = React.ReactElement<ElementProps>;
 
+function childNodes(node: React.ReactNode): React.ReactNode[] {
+  if (Array.isArray(node)) return node.flatMap(childNodes);
+  return node == null ? [] : [node];
+}
+
 function collectElements(node: React.ReactNode): Element[] {
   if (!React.isValidElement<ElementProps>(node)) return [];
-  return [node, ...React.Children.toArray(node.props.children).flatMap(collectElements)];
+  return [node, ...childNodes(node.props.children).flatMap(collectElements)];
+}
+
+function suspenseContaining(elements: Element[], target: Element): Element | undefined {
+  return elements.find(
+    element =>
+      element.type === React.Suspense && childNodes(element.props.children).includes(target)
+  );
 }
 
 describe('OrgCloudAgentLayout', () => {
@@ -104,5 +116,30 @@ describe('OrgCloudAgentLayout', () => {
       resolvedAuth: sidebar.props.resolvedAuth,
     });
     expect(mockGetServerComponentUserOrRedirect).toHaveBeenCalledTimes(1);
+  });
+
+  it('isolates sidebar prefetch in its own Suspense boundary beside the sidebar layout', async () => {
+    const { PrefetchedCloudSidebar } =
+      await import('@/components/cloud-agent-next/server/PrefetchedCloudSidebar');
+    const { CloudSidebarLayout } = await import('@/components/cloud-agent-next/CloudSidebarLayout');
+    const { default: OrgCloudAgentLayout } = await import('./layout');
+    const child = React.createElement('div', null, 'route');
+    const tree = await OrgCloudAgentLayout({
+      children: child,
+      params: Promise.resolve({ id: 'org-1' }),
+    });
+
+    const elements = collectElements(tree);
+    const sidebar = elements.find(element => element.type === PrefetchedCloudSidebar);
+    const sidebarLayout = elements.find(element => element.type === CloudSidebarLayout);
+    if (!sidebar || !sidebarLayout) throw new Error('missing cloud sidebar elements');
+
+    expect(sidebar.props.children).toBeUndefined();
+    expect(sidebarLayout.props.children).toBe(child);
+    const sidebarBoundary = suspenseContaining(elements, sidebar);
+    const layoutBoundary = suspenseContaining(elements, sidebarLayout);
+    expect(sidebarBoundary).toBeDefined();
+    expect(layoutBoundary).toBeDefined();
+    expect(sidebarBoundary).not.toBe(layoutBoundary);
   });
 });

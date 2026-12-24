@@ -13,24 +13,25 @@ export default async function CloudAgentLayout({ children }: { children: React.R
 
   return (
     <CloudAgentProvider key={user.id} userId={user.id}>
-      <PrefetchedCloudSidebar
-        userId={user.id}
-        organizationId={null}
-        updatedSince={updatedSince}
-        preferences={preferences}
-        resolvedAuth={auth}
-      >
-        {/* Empty, not a loading message: the page streams in complete. */}
-        <Suspense fallback={<div className="h-[calc(100dvh-3.5rem)] w-full" />}>
-          <CloudSidebarLayout
-            currentUserId={user.id}
-            sidebarUpdatedSince={updatedSince}
-            sidebarPreferences={preferences}
-          >
-            {children}
-          </CloudSidebarLayout>
-        </Suspense>
-      </PrefetchedCloudSidebar>
+      <Suspense fallback={null}>
+        <PrefetchedCloudSidebar
+          userId={user.id}
+          organizationId={null}
+          updatedSince={updatedSince}
+          preferences={preferences}
+          resolvedAuth={auth}
+        />
+      </Suspense>
+      {/* Empty, not a loading message: the page streams in complete. */}
+      <Suspense fallback={<div className="h-[calc(100dvh-3.5rem)] w-full" />}>
+        <CloudSidebarLayout
+          currentUserId={user.id}
+          sidebarUpdatedSince={updatedSince}
+          sidebarPreferences={preferences}
+        >
+          {children}
+        </CloudSidebarLayout>
+      </Suspense>
     </CloudAgentProvider>
   );
 }

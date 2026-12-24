@@ -11,6 +11,8 @@ import {
   parseSecurityConfig,
   reconcileStaleAnalysisQueueRows,
   resolveAutoAnalysisActor,
+  settlePreparedActiveRestartClaim,
+  transitionManualAnalysisQueueFromStart,
   updateQueueFromPending,
 } from './queries.js';
 
@@ -543,27 +545,35 @@ describe('getSecurityFindingsByIds', () => {
 });
 
 describe('reconcileStaleAnalysisQueueRows', () => {
-  it('reports requeued stale pending rows and failed stale running rows', async () => {
+  it('runs three canonical-to-projection statements driven by queue_status', async () => {
     const execute = vi
       .fn()
       .mockResolvedValueOnce({ rows: [] })
-      .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [{ id: 'pending-row' }] })
-      .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [{ id: 'running-row' }, { id: 'running-row-2' }] });
 
     await expect(reconcileStaleAnalysisQueueRows({ execute } as never)).resolves.toEqual({
       requeuedPendingCount: 1,
       failedRunningCount: 2,
     });
-    expect(execute).toHaveBeenCalledTimes(5);
+    expect(execute).toHaveBeenCalledTimes(3);
+    const statements = execute.mock.calls.map(([query]) => dialect.sqlToQuery(query as SQL));
+    expect(statements[0]!.sql).toContain('START_CALL_AMBIGUOUS');
+    expect(statements[0]!.params).toContain('failed');
+    expect(statements[1]!.sql).toContain("queue_status = 'queued'");
+    expect(statements[1]!.params).toContain(null);
+    expect(statements[2]!.sql).toContain('RUN_LOST');
+    expect(statements[2]!.params).toContain('failed');
+    for (const statement of statements) {
+      expect(statement.sql).not.toMatch(/queue_status\s*=\s*security_findings\.analysis_status/);
+      expect(statement.sql).toContain('UPDATE security_findings');
+      expect(statement.sql).toContain('analysis_status = $');
+    }
   });
 
   it('leaves fresh rows untouched when reconciliation queries return no stale rows', async () => {
     const execute = vi
       .fn()
-      .mockResolvedValueOnce({ rows: [] })
-      .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [] });
@@ -572,6 +582,44 @@ describe('reconcileStaleAnalysisQueueRows', () => {
       requeuedPendingCount: 0,
       failedRunningCount: 0,
     });
+  });
+});
+
+describe('manual analysis lifecycle projections', () => {
+  it('atomically projects analysis_status when transitioning a manual queue row from start', async () => {
+    const { db, execute } = createClaimDb([]);
+
+    await transitionManualAnalysisQueueFromStart(db, {
+      findingId: 'finding-1',
+      claimToken: 'claim-1',
+      status: 'completed',
+      failureCode: 'SKIPPED_NO_LONGER_ELIGIBLE',
+      errorMessage: null,
+    });
+
+    expect(execute).toHaveBeenCalledTimes(1);
+    const query = render(execute, 0);
+    expect(query.sql).toContain('queue_update');
+    expect(query.sql).toContain('UPDATE security_findings');
+    expect(query.sql).toContain('analysis_status = $');
+    expect(query.params).toContain(null);
+  });
+
+  it('atomically projects analysis_status when settling a prepared restart claim', async () => {
+    const { db, execute } = createClaimDb([]);
+
+    await settlePreparedActiveRestartClaim(db, {
+      findingId: 'finding-1',
+      commandId: 'command-1',
+      failureCode: 'TEMP_TOKEN_FAILURE',
+      errorMessage: 'temporary failure',
+    });
+
+    expect(execute).toHaveBeenCalledTimes(1);
+    const query = render(execute, 0);
+    expect(query.sql).toContain('UPDATE security_findings');
+    expect(query.sql).toContain('analysis_status = $');
+    expect(query.params).toContain('failed');
   });
 });
 

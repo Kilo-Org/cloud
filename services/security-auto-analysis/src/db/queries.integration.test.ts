@@ -552,6 +552,19 @@ describe('security analysis durable database invariants', () => {
         failureCode: 'TEMP_TOKEN_FAILURE',
         error: 'GitHub egress route lookup failed',
       });
+      const settledFindings = await client.db
+        .select({
+          id: security_findings.id,
+          analysisStatus: security_findings.analysis_status,
+        })
+        .from(security_findings)
+        .where(
+          inArray(security_findings.id, [prepared.findingId, running.findingId, other.findingId])
+        );
+      const analysisStatusById = new Map(settledFindings.map(row => [row.id, row.analysisStatus]));
+      expect(analysisStatusById.get(prepared.findingId)).toBe('failed');
+      expect(analysisStatusById.get(running.findingId)).toBe('running');
+      expect(analysisStatusById.get(other.findingId)).toBeNull();
       expect(await queueRow(running.findingId)).toEqual({
         status: 'running',
         claimToken: running.randomToken,
@@ -713,7 +726,7 @@ describe('security analysis durable database invariants', () => {
     );
   });
 
-  it('heals stale running queue state without downgrading a completed finding', async () => {
+  it('treats stale running queue state as canonical and projects failed over a completed finding', async () => {
     const completedFindingId = await insertFinding('stale-running-completed', 'completed');
     await client.db.insert(security_analysis_queue).values({
       finding_id: completedFindingId,
@@ -729,7 +742,7 @@ describe('security analysis durable database invariants', () => {
 
     await expect(reconcileStaleAnalysisQueueRows(client.db as never)).resolves.toEqual({
       requeuedPendingCount: 0,
-      failedRunningCount: 0,
+      failedRunningCount: 1,
     });
 
     const findingRows = await client.db
@@ -739,7 +752,12 @@ describe('security analysis durable database invariants', () => {
       })
       .from(security_findings)
       .where(eq(security_findings.id, completedFindingId));
-    expect(findingRows).toEqual([{ analysisStatus: 'completed', analysisError: null }]);
+    expect(findingRows).toEqual([
+      {
+        analysisStatus: 'failed',
+        analysisError: 'Analysis run lost during stale-row reconciliation',
+      },
+    ]);
 
     const queueRows = await client.db
       .select({
@@ -748,10 +766,10 @@ describe('security analysis durable database invariants', () => {
       })
       .from(security_analysis_queue)
       .where(eq(security_analysis_queue.finding_id, completedFindingId));
-    expect(queueRows).toEqual([{ status: 'completed', failureCode: null }]);
+    expect(queueRows).toEqual([{ status: 'failed', failureCode: 'RUN_LOST' }]);
   });
 
-  it('preserves a failed terminal finding while settling stale running queue state', async () => {
+  it('preserves a failed finding error while projecting a stale running queue row to failed', async () => {
     const failedFindingId = await insertFinding('stale-running-failed', 'failed');
     await client.db
       .update(security_findings)
@@ -771,7 +789,7 @@ describe('security analysis durable database invariants', () => {
 
     await expect(reconcileStaleAnalysisQueueRows(client.db as never)).resolves.toEqual({
       requeuedPendingCount: 0,
-      failedRunningCount: 0,
+      failedRunningCount: 1,
     });
 
     const findingRows = await client.db
@@ -792,7 +810,7 @@ describe('security analysis durable database invariants', () => {
     expect(queueRows).toEqual([{ status: 'failed' }]);
   });
 
-  it('preserves a failed terminal finding while settling stale pending queue state', async () => {
+  it('requeues a stale pending queue row even when the finding projection reported failed', async () => {
     const failedFindingId = await insertFinding('stale-pending-failed', 'failed');
     await client.db
       .update(security_findings)
@@ -811,7 +829,7 @@ describe('security analysis durable database invariants', () => {
     });
 
     await expect(reconcileStaleAnalysisQueueRows(client.db as never)).resolves.toEqual({
-      requeuedPendingCount: 0,
+      requeuedPendingCount: 1,
       failedRunningCount: 0,
     });
 
@@ -823,17 +841,17 @@ describe('security analysis durable database invariants', () => {
       .from(security_findings)
       .where(eq(security_findings.id, failedFindingId));
     expect(findingRows).toEqual([
-      { analysisStatus: 'failed', analysisError: 'Start failure already committed' },
+      { analysisStatus: null, analysisError: 'Start failure already committed' },
     ]);
 
     const queueRows = await client.db
       .select({ status: security_analysis_queue.queue_status })
       .from(security_analysis_queue)
       .where(eq(security_analysis_queue.finding_id, failedFindingId));
-    expect(queueRows).toEqual([{ status: 'failed' }]);
+    expect(queueRows).toEqual([{ status: 'queued' }]);
   });
 
-  it('promotes a stale pending queue row when launch already advanced the finding to running', async () => {
+  it('requeues a stale pending queue row even when the finding projection reported running', async () => {
     const runningFindingId = await insertFinding('stale-pending-running', 'running');
     await client.db.insert(security_analysis_queue).values({
       finding_id: runningFindingId,
@@ -848,7 +866,7 @@ describe('security analysis durable database invariants', () => {
     });
 
     await expect(reconcileStaleAnalysisQueueRows(client.db as never)).resolves.toEqual({
-      requeuedPendingCount: 0,
+      requeuedPendingCount: 1,
       failedRunningCount: 0,
     });
 
@@ -856,7 +874,7 @@ describe('security analysis durable database invariants', () => {
       .select({ analysisStatus: security_findings.analysis_status })
       .from(security_findings)
       .where(eq(security_findings.id, runningFindingId));
-    expect(findingRows).toEqual([{ analysisStatus: 'running' }]);
+    expect(findingRows).toEqual([{ analysisStatus: null }]);
 
     const queueRows = await client.db
       .select({
@@ -865,10 +883,10 @@ describe('security analysis durable database invariants', () => {
       })
       .from(security_analysis_queue)
       .where(eq(security_analysis_queue.finding_id, runningFindingId));
-    expect(queueRows).toEqual([{ status: 'running', claimToken: 'pending-running-claim' }]);
+    expect(queueRows).toEqual([{ status: 'queued', claimToken: null }]);
   });
 
-  it('heals a stale pending queue row when triage completion reached durable finding state', async () => {
+  it('requeues a stale pending queue row even when the finding projection reported completed', async () => {
     const completedFindingId = await insertFinding('stale-pending-completed', 'completed');
     await client.db.insert(security_analysis_queue).values({
       finding_id: completedFindingId,
@@ -883,7 +901,7 @@ describe('security analysis durable database invariants', () => {
     });
 
     await expect(reconcileStaleAnalysisQueueRows(client.db as never)).resolves.toEqual({
-      requeuedPendingCount: 0,
+      requeuedPendingCount: 1,
       failedRunningCount: 0,
     });
 
@@ -891,7 +909,7 @@ describe('security analysis durable database invariants', () => {
       .select({ analysisStatus: security_findings.analysis_status })
       .from(security_findings)
       .where(eq(security_findings.id, completedFindingId));
-    expect(findingRows).toEqual([{ analysisStatus: 'completed' }]);
+    expect(findingRows).toEqual([{ analysisStatus: null }]);
 
     const queueRows = await client.db
       .select({
@@ -900,10 +918,10 @@ describe('security analysis durable database invariants', () => {
       })
       .from(security_analysis_queue)
       .where(eq(security_analysis_queue.finding_id, completedFindingId));
-    expect(queueRows).toEqual([{ status: 'completed', failureCode: null }]);
+    expect(queueRows).toEqual([{ status: 'queued', failureCode: null }]);
   });
 
-  it('does not mark a stale running queue row lost when finding state has not reached running', async () => {
+  it('fails a stale running queue row even when the finding projection reported pending', async () => {
     const pendingFindingId = await insertFinding('stale-running-pending', 'pending');
     await client.db.insert(security_analysis_queue).values({
       finding_id: pendingFindingId,
@@ -919,20 +937,20 @@ describe('security analysis durable database invariants', () => {
 
     await expect(reconcileStaleAnalysisQueueRows(client.db as never)).resolves.toEqual({
       requeuedPendingCount: 0,
-      failedRunningCount: 0,
+      failedRunningCount: 1,
     });
 
     const findingRows = await client.db
       .select({ analysisStatus: security_findings.analysis_status })
       .from(security_findings)
       .where(eq(security_findings.id, pendingFindingId));
-    expect(findingRows).toEqual([{ analysisStatus: 'pending' }]);
+    expect(findingRows).toEqual([{ analysisStatus: 'failed' }]);
 
     const queueRows = await client.db
       .select({ status: security_analysis_queue.queue_status })
       .from(security_analysis_queue)
       .where(eq(security_analysis_queue.finding_id, pendingFindingId));
-    expect(queueRows).toEqual([{ status: 'running' }]);
+    expect(queueRows).toEqual([{ status: 'failed' }]);
   });
 
   it('leaves fresh pending and running rows untouched in real SQL', async () => {

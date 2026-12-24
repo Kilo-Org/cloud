@@ -76,13 +76,14 @@ pnpm --filter cloudflare-security-auto-analysis exec wrangler queues list
 - Exactly one queue row per finding (`UQ_security_analysis_queue_finding_id`)
 - Owner XOR: exactly one of `owned_by_organization_id` / `owned_by_user_id`
 - `claim_token` must be non-null when state is `pending` or `running`
+- `queue_status` is the single canonical analysis lifecycle state; `security_findings.analysis_status` is a backward-compatible read projection updated atomically by every lifecycle transition
 
 ### Staleness thresholds
 
 - `pending` is stale after 15 minutes
 - `running` is stale after 2 hours
 
-> **Note:** The dispatcher reconciles stale rows before enqueueing due owners: queue rows first heal to already-advanced finding states, remaining stale `pending` rows return to `queued`, and stale `running` rows become terminal `failed` rows with `RUN_LOST` only while the finding still reports `running`. Diagnostic queries below remain useful for verification and incident review.
+> **Note:** The dispatcher reconciles stale rows before enqueueing due owners. Reconciliation is driven by canonical `queue_status` and projects `analysis_status` atomically: ambiguous stale `pending` claims settle to terminal `failed`, other stale `pending` rows return to `queued`, and stale `running` rows become terminal `failed` rows with `RUN_LOST`. Diagnostic queries below remain useful for verification and incident review.
 
 ### Failure codes
 

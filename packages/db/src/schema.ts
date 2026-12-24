@@ -15318,13 +15318,45 @@ export type NewAutoRoutingCustomRouter = typeof auto_routing_custom_routers.$inf
  */
 export type SupportAccessActionClass = 'support_read' | 'support_write';
 export type SupportAccessGrantKind = 'standard' | 'emergency';
-export type SupportAccessGrantStatus =
-  | 'pending'
-  | 'active'
-  | 'expired'
-  | 'denied'
-  | 'revoked'
-  | 'cancelled';
+export const SUPPORT_ACCESS_GRANT_STATUSES = [
+  'pending',
+  'active',
+  'expired',
+  'denied',
+  'revoked',
+  'cancelled',
+] as const;
+export type SupportAccessGrantStatus = (typeof SUPPORT_ACCESS_GRANT_STATUSES)[number];
+export const OPEN_SUPPORT_ACCESS_GRANT_STATUSES = [
+  'pending',
+  'active',
+] as const satisfies readonly SupportAccessGrantStatus[];
+
+const SUPPORT_ACCESS_GRANT_STATUS_SET: ReadonlySet<SupportAccessGrantStatus> = new Set(
+  SUPPORT_ACCESS_GRANT_STATUSES
+);
+
+function supportAccessGrantStatusLiterals(statuses: readonly SupportAccessGrantStatus[]): string {
+  if (statuses.length === 0) {
+    throw new Error('Support access grant status list must not be empty');
+  }
+  return statuses
+    .map(status => {
+      if (!SUPPORT_ACCESS_GRANT_STATUS_SET.has(status)) {
+        throw new Error(`Unknown support access grant status: ${String(status)}`);
+      }
+      return `'${status.replaceAll("'", "''")}'`;
+    })
+    .join(', ');
+}
+
+/** Emits a validated literal IN predicate so PostgreSQL can match partial indexes. */
+export function supportAccessGrantStatusInSql(
+  column: AnyPgColumn,
+  statuses: readonly SupportAccessGrantStatus[]
+): SQL {
+  return sql`${column} IN (${sql.raw(supportAccessGrantStatusLiterals(statuses))})`;
+}
 
 export const support_access_grants = pgTable(
   'support_access_grants',
@@ -15373,7 +15405,7 @@ export const support_access_grants = pgTable(
     ),
     check(
       'support_access_grants_status_check',
-      sql`${table.status} IN ('pending', 'active', 'expired', 'denied', 'revoked', 'cancelled')`
+      supportAccessGrantStatusInSql(table.status, SUPPORT_ACCESS_GRANT_STATUSES)
     ),
     check(
       'support_access_grants_reason_length_check',
@@ -15430,7 +15462,7 @@ export const support_access_grants = pgTable(
     ),
     uniqueIndex('UQ_support_access_grants_open')
       .on(table.actor_kilo_user_id, table.organization_id, table.action_class)
-      .where(sql`${table.status} IN ('pending', 'active')`),
+      .where(supportAccessGrantStatusInSql(table.status, OPEN_SUPPORT_ACCESS_GRANT_STATUSES)),
     index('IDX_support_access_grants_actor_org_expires')
       .on(table.actor_kilo_user_id, table.organization_id, table.expires_at)
       .where(sql`${table.status} = 'active'`),

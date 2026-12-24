@@ -454,7 +454,7 @@ export class BundleDO extends DurableObject<Env> {
       throw new Error('sts do capability refused');
     }
     const kv = this.ctx.storage.kv;
-    const tail = this.#audit.deliveryTailIndexed(kv, key, sinceMs, ownFolderOnly);
+    const tail = this.#audit.deliveryTailIndexed(key, sinceMs, ownFolderOnly);
     // Stamped on every delivery append and never pruned with the audit rows, so an
     // idle workload can prove its own silence across the whole 720 h proof window.
     let producerLastEventAt = kv.get<number>('producer_last_event_at') ?? null;
@@ -697,7 +697,6 @@ export class BundleDO extends DurableObject<Env> {
           missing,
           run: parsedRun,
         }),
-        kv,
         {
           precomputedKeyValuesJson: deliveredKeyValuesJson,
           onCommit: (_seq, now) => {
@@ -921,7 +920,6 @@ export class BundleDO extends DurableObject<Env> {
     if (this.#backfillPending) {
       try {
         const result = this.#audit.backfillDeliveredKeys(
-          this.ctx.storage.kv,
           DELIVERED_KEY_BACKFILL_ROWS,
           DELIVERED_KEY_BACKFILL_KEYS_PER_ALARM
         );
@@ -1446,7 +1444,6 @@ export class BundleDO extends DurableObject<Env> {
             missing,
             run,
           }),
-          kv,
           {
             precomputedKeyValuesJson: deliveredKeyValuesJson,
             onCommit: (_seq, commitNow) => {

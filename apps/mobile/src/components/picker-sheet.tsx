@@ -17,6 +17,7 @@ import {
 
 export function PickerSheet({
   title,
+  eyebrow,
   onDone,
   onCancel,
   doneLabel,
@@ -37,6 +38,8 @@ export function PickerSheet({
   topInset = 'bottom-form-sheet',
 }: {
   title: string;
+  /** One line of context under the title, e.g. the account scope the sheet edits. */
+  eyebrow?: string;
   onDone: () => void;
   onCancel?: () => void;
   doneLabel?: string;
@@ -166,6 +169,7 @@ export function PickerSheet({
       <View collapsable={false}>
         <SheetHeader
           title={title}
+          eyebrow={eyebrow}
           onDone={onDone}
           onCancel={onCancel}
           doneLabel={doneLabel}

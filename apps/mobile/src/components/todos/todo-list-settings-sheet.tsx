@@ -8,6 +8,7 @@ import { ModeSelector } from '@/components/agents/mode-selector';
 import { ModelSelector } from '@/components/agents/model-selector';
 import { RepoSelector } from '@/components/agents/repo-selector';
 import { PickerSheet } from '@/components/picker-sheet';
+import { ListScopeSheet, useListSettingsScope } from '@/components/todos/list-settings-boundary';
 import { NameField } from '@/components/todos/list-settings-name-field';
 import { ListSettingsPendingSheet } from '@/components/todos/list-settings-pending-sheet';
 import { AccessibleStatus } from '@/components/ui/accessible-status';
@@ -16,7 +17,7 @@ import { Input } from '@/components/ui/input';
 import { Text } from '@/components/ui/text';
 import { useSheetDismissGuard } from '@/components/ui/use-sheet-dismiss-guard';
 import { useAvailableModels } from '@/lib/hooks/use-available-models';
-import { reportNothing, useTodoListMutations, useTodoLists } from '@/lib/hooks/use-todos';
+import { reportNothing, useTodoListMutations } from '@/lib/hooks/use-todos';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { useFormSheetHeaderTopInset } from '@/lib/navigation/sheet-header-top-inset';
 import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
@@ -30,9 +31,11 @@ import { todoListPath } from '@/lib/todos/todo-routes';
 import { type TodoList } from '@/lib/todos/todo-types';
 import { useNewSessionRepos } from '@/lib/use-new-session-repos';
 
-type ListSettingsFormProps = {
+type FormProps = {
   list: TodoList | null;
   organizationId: string | null;
+  /** The validated organization name, or Personal for a personal-scope list. */
+  eyebrow: string;
   /** `'back'` returns to the sheet that opened this one instead of opening the new list. */
   afterCreate: 'open' | 'back';
 };
@@ -41,7 +44,7 @@ function FieldLabel({ children }: Readonly<{ children: string }>) {
   return <Text className="text-sm font-medium text-foreground">{children}</Text>;
 }
 
-function ListSettingsForm({ list, organizationId, afterCreate }: Readonly<ListSettingsFormProps>) {
+function ListSettingsForm({ list, organizationId, eyebrow, afterCreate }: Readonly<FormProps>) {
   const router = useRouter();
   // The post-create hand-off swaps this sheet for the new list in one
   // native-stack commit; a literal `router.replace` crashes Android Fabric
@@ -146,6 +149,7 @@ function ListSettingsForm({ list, organizationId, afterCreate }: Readonly<ListSe
     <>
       <PickerSheet
         title={list ? t('todos.listSettings.title') : t('todos.lists.newList')}
+        eyebrow={eyebrow}
         doneLabel={t('common.save')}
         onDone={() => {
           void save();
@@ -284,11 +288,23 @@ export function TodoListSettingsSheet({
   afterCreate?: 'open' | 'back';
 }>) {
   const router = useRouter();
-  const lists = useTodoLists(organizationId, listId !== null);
+  const handleBack = () => {
+    router.back();
+  };
+  const { boundaryReady, eyebrow, lists } = useListSettingsScope(organizationId, listId);
+
+  if (organizationId !== null && !boundaryReady) {
+    return <ListScopeSheet listId={listId} organizationId={organizationId} onDone={handleBack} />;
+  }
 
   if (listId === null) {
     return (
-      <ListSettingsForm list={null} organizationId={organizationId} afterCreate={afterCreate} />
+      <ListSettingsForm
+        list={null}
+        organizationId={organizationId}
+        eyebrow={eyebrow}
+        afterCreate={afterCreate}
+      />
     );
   }
   const list = lists.data?.find(candidate => candidate.id === listId);
@@ -298,19 +314,19 @@ export function TodoListSettingsSheet({
         key={list.id}
         list={list}
         organizationId={organizationId}
+        eyebrow={eyebrow}
         afterCreate={afterCreate}
       />
     );
   }
   return (
     <ListSettingsPendingSheet
+      eyebrow={eyebrow}
       isError={lists.isError}
       isFetching={lists.isFetching}
       isSuccess={lists.isSuccess}
       onRetry={() => void lists.refetch()}
-      onDone={() => {
-        router.back();
-      }}
+      onDone={handleBack}
     />
   );
 }

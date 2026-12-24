@@ -94,6 +94,19 @@ vi.mock('expo-secure-store', () => ({}));
 vi.mock('@/lib/hooks/use-available-models', () => ({
   useAvailableModels: () => ({ models: [], isLoading: false }),
 }));
+vi.mock('@/lib/hooks/use-organization-queries', () => ({
+  useOrgBoundary: () => ({
+    organizationId: 'test-organization',
+    org: { organizationId: 'test-organization', organizationName: 'Test Organization' },
+    isResolving: false,
+    isError: false,
+    isFetching: false,
+    refetch: vi.fn(),
+  }),
+}));
+vi.mock('@/components/organization/organization-boundary', () => ({
+  OrganizationBoundary: 'OrganizationBoundary',
+}));
 vi.mock('@/lib/use-new-session-repos', () => ({
   useNewSessionRepos: () => ({ repositories: [], recents: [], groups: [] }),
 }));

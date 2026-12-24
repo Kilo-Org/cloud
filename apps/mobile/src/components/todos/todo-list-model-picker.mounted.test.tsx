@@ -66,6 +66,19 @@ vi.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }));
 vi.mock('expo-secure-store', () => ({}));
+vi.mock('@/lib/hooks/use-organization-queries', () => ({
+  useOrgBoundary: (organizationId = 'test-organization') => ({
+    organizationId,
+    org: { organizationId, organizationName: 'Test Organization' },
+    isResolving: false,
+    isError: false,
+    isFetching: false,
+    refetch: vi.fn(),
+  }),
+}));
+vi.mock('@/components/organization/organization-boundary', () => ({
+  OrganizationBoundary: 'OrganizationBoundary',
+}));
 vi.mock('@/lib/hooks/use-available-models', async importOriginal => {
   const actual = await importOriginal<typeof AvailableModels>();
   return {

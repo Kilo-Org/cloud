@@ -14,12 +14,14 @@ import { TODO_SHEET_STATE_BODY_CLASS } from './todo-sheet-body';
  * and its error state when the lists query fails.
  */
 export function ListSettingsPendingSheet({
+  eyebrow,
   isError,
   isFetching,
   isSuccess,
   onRetry,
   onDone,
 }: Readonly<{
+  eyebrow: string;
   isError: boolean;
   isFetching: boolean;
   isSuccess: boolean;
@@ -31,6 +33,7 @@ export function ListSettingsPendingSheet({
   return (
     <PickerSheet
       title={t('todos.listSettings.title')}
+      eyebrow={eyebrow}
       onDone={onDone}
       scrollable={false}
       expired={isSuccess}

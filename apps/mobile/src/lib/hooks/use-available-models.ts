@@ -165,9 +165,10 @@ export async function fetchModels(
   organizationId: string | undefined,
   audience: OrganizationModelAudience
 ): Promise<OpenRouterClientModelsResponse> {
-  const response = organizationId
-    ? await fetchOrganizationModels(organizationId, audience)
-    : await fetchPersonalModels();
+  const response =
+    organizationId !== undefined
+      ? await fetchOrganizationModels(organizationId, audience)
+      : await fetchPersonalModels();
   if (!response.ok) {
     throw new ModelCatalogFetchError({
       endpoint: 'models',
@@ -210,11 +211,23 @@ async function fetchOrganizationModels(
   });
 }
 
+/**
+ * Path of the organization defaults endpoint. Empty and dot-only ids are
+ * refused so a deep-link value always names one organization segment.
+ */
+export function organizationDefaultsPath(organizationId: string): string {
+  if (organizationId.length === 0 || organizationId === '.' || organizationId === '..') {
+    throw new Error('Invalid organization id');
+  }
+  return `/api/organizations/${encodeURIComponent(organizationId)}/defaults`;
+}
+
 export async function fetchOrgDefaults(organizationId: string): Promise<{ defaultModel: string }> {
+  const path = organizationDefaultsPath(organizationId);
   const { kiloApiAccessToken } = await import('@/lib/auth/uts-api');
   const { ORGANIZATIONS_SCOPE } = await import('@/lib/auth/uts-config');
   const token = await kiloApiAccessToken(ORGANIZATIONS_SCOPE);
-  const response = await fetch(`${WEB_BASE_URL}/api/organizations/${organizationId}/defaults`, {
+  const response = await fetch(`${WEB_BASE_URL}${path}`, {
     credentials: 'omit',
     redirect: 'error',
     headers: { Accept: 'application/json', Authorization: `Bearer ${token}` },

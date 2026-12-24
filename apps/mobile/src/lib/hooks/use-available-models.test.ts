@@ -6,6 +6,7 @@ import {
   fetchModels,
   fetchOrgDefaults,
   OpenRouterModelsResponseSchema,
+  organizationDefaultsPath,
   OrganizationDefaultsResponseSchema,
   toModelOptions,
 } from './use-available-models';
@@ -332,5 +333,22 @@ describe('model-catalog read failures', () => {
       level: 'error',
       fingerprint: ['models-fetch', 'org-defaults', 'http.503'],
     });
+  });
+});
+
+describe('organization path encoding', () => {
+  it('encodes organization ids and refuses invalid path segments', async () => {
+    expect(organizationDefaultsPath('org/2')).toBe('/api/organizations/org%2F2/defaults');
+    const calls = ['', '.', '..'].flatMap(id => {
+      expect(() => organizationDefaultsPath(id)).toThrow(/Invalid/);
+      return [fetchModels(id, 'member'), fetchOrgDefaults(id)];
+    });
+    const results = await Promise.allSettled(calls);
+    expect(results.every(r => r.status === 'rejected')).toBe(true);
+    fetchMock.mockImplementation(() => Response.json({ data: [], defaultModel: 'model/1' }));
+    await fetchModels('org/2', 'member');
+    await fetchOrgDefaults('org/2');
+    expect(fetchMock.mock.calls[0]?.[0]).toMatch('/api/organizations/org%2F2/models');
+    expect(fetchMock.mock.calls[1]?.[0]).toMatch('/api/organizations/org%2F2/defaults');
   });
 });

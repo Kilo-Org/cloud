@@ -16,10 +16,13 @@ import { withRemoteMcpFetchMarking } from '@/lib/telemetry/mcp-sse-probe';
 
 import { forgetCallResults, rememberCallResult } from './remote-mcp-call-results';
 import {
+  armCooldown,
   attempts,
+  clearCooldown,
   configOf,
   type DiscoveryAttempt,
   forgetCache,
+  isCoolingDown,
   observedConfigs,
   reconcile,
   revisionOf,
@@ -205,6 +208,7 @@ function lostConnection(
     if (attempt.generation !== generation || observedConfigs.get(server.id) !== attempt.config) {
       return;
     }
+    armCooldown(server.id);
     discovered.set(server.id, failureOf(server, error));
     publish();
   };
@@ -237,6 +241,11 @@ async function discover(
     return;
   }
   attempts.delete(server.id);
+  if (outcome.ok && outcome.tools.length > 0) {
+    clearCooldown(server.id);
+  } else {
+    armCooldown(server.id);
+  }
   discovered.set(
     server.id,
     outcome.ok ? discoveryOf(server.id, outcome.tools) : failureOf(server, outcome.error)
@@ -314,14 +323,17 @@ function unregisterApp(id: string, app: RemoteMcpApp): void {
  * Whether an entry is the answer a later ask may reuse.
  *
  * A server that named tools keeps them for the config and the account, so the
- * next chat does not open a second connection for the same list. A server that
- * answered with none is asked again: a catalog that was mid-deploy when the
- * first chat asked would otherwise leave every chat after it on no tools until
- * the app was restarted. The next ask reconnects and says what the server
- * offers now.
+ * next chat does not open a second connection for the same list. A failed or
+ * empty discovery is reused only during its cooldown, so an automatic open
+ * stops paying the discovery timeout on every chat while the next ask after
+ * the cooldown still recovers from a transient outage or a mid-deploy catalog.
+ * A person's Retry ignores the cooldown immediately.
  */
-function reusable(found: RemoteMcpDiscovery | undefined): boolean {
-  return found !== undefined && found.failed !== true && found.tools.length > 0;
+function reusable(id: string, found: RemoteMcpDiscovery | undefined, retry: boolean): boolean {
+  return (
+    found !== undefined &&
+    ((found.failed !== true && found.tools.length > 0) || (!retry && isCoolingDown(id)))
+  );
 }
 
 /**
@@ -368,7 +380,7 @@ async function ensurePass(
   }
   const missing = listRemoteMcpServers()
     .filter(server => server.enabled)
-    .filter(server => !reusable(discovered.get(server.id)))
+    .filter(server => !reusable(server.id, discovered.get(server.id), request.retry === true))
     .filter(server => !attempts.has(server.id));
   if (missing.length === 0) {
     return snapshot;
@@ -380,6 +392,7 @@ async function ensurePass(
   const planned = missing.map(server => {
     const attempt = { generation: started, config: configOf(server) };
     discovered.delete(server.id);
+    clearCooldown(server.id);
     attempts.set(server.id, attempt);
     return { server, attempt };
   });
@@ -406,9 +419,10 @@ async function ensurePass(
  * Discovers the enabled servers' tools, reusing the answers already made for the
  * same config and account.
  *
- * A discovery that failed is not an answer: asking again reconnects, which is
- * what a Retry and the next chat both are. Neither is an answer with no tools in
- * it, because the next ask is what makes a transient empty catalog recoverable.
+ * A failed discovery or one with no tools is reused during its bounded cooldown,
+ * so automatic opens do not repeat the discovery timeout on every chat; a
+ * person's Retry ignores the cooldown immediately, and the next automatic ask
+ * after the cooldown reconnects so a transient outage or empty catalog recovers.
  * One discovery pass runs per key at a time: an automatic ask made while one is
  * running joins it rather than opening a second connection, while a person's
  * Retry waits for it to settle and then asks again for whatever is still

@@ -14,6 +14,58 @@ export const observedConfigs = new Map<string, string>();
 /** The monotonic revision of each server, bumped every time its config becomes stale. */
 const revisions = new Map<string, number>();
 
+/** How long a failed or empty discovery is reused before the server is asked again. */
+export const DISCOVERY_COOLDOWN_MS = 30_000;
+
+/** The most cooldowns kept, so the map stays bounded however many servers are seen. */
+export const MAX_COOLDOWN_ENTRIES = 64;
+
+/** When each server's failed or empty discovery may be asked again, on the monotonic clock. */
+const cooldowns = new Map<string, number>();
+
+function sweepExpiredCooldowns(now: number): void {
+  for (const [id, expiresAt] of cooldowns) {
+    if (expiresAt <= now) {
+      cooldowns.delete(id);
+    }
+  }
+}
+
+/** Whether a server's failed or empty discovery is still within its cooldown. */
+export function isCoolingDown(id: string, now = performance.now()): boolean {
+  const expiresAt = cooldowns.get(id);
+  if (expiresAt === undefined) {
+    return false;
+  }
+  if (expiresAt <= now) {
+    cooldowns.delete(id);
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Arms a server's cooldown from now, sweeping expired entries first and
+ * evicting the oldest ones when the map is full.
+ */
+export function armCooldown(id: string, now = performance.now()): void {
+  sweepExpiredCooldowns(now);
+  cooldowns.delete(id);
+  while (cooldowns.size >= MAX_COOLDOWN_ENTRIES) {
+    const oldest = cooldowns.keys().next().value;
+    if (oldest === undefined) {
+      break;
+    }
+    cooldowns.delete(oldest);
+  }
+  cooldowns.set(id, now + DISCOVERY_COOLDOWN_MS);
+}
+
+/** Drops one server's cooldown, as a retry, a config change or a removal does. */
+export function clearCooldown(id: string): void {
+  cooldowns.delete(id);
+}
+
 /** What one server is at now, so deps made for an earlier revision stay fenced. */
 export function revisionOf(id: string): number {
   return revisions.get(id) ?? 0;
@@ -51,6 +103,7 @@ export function reconcile(servers: readonly StoredRemoteMcpServer[]): readonly s
     const config = configOf(server);
     if (observedConfigs.get(server.id) !== config) {
       attempts.delete(server.id);
+      clearCooldown(server.id);
       observedConfigs.set(server.id, config);
       bumpRevision(server.id);
       stale.push(server.id);
@@ -59,6 +112,7 @@ export function reconcile(servers: readonly StoredRemoteMcpServer[]): readonly s
   for (const id of observedConfigs.keys()) {
     if (!stored.has(id)) {
       attempts.delete(id);
+      clearCooldown(id);
       observedConfigs.delete(id);
       bumpRevision(id);
       stale.push(id);
@@ -67,9 +121,10 @@ export function reconcile(servers: readonly StoredRemoteMcpServer[]): readonly s
   return stale;
 }
 
-/** Drops every recorded config, attempt and revision, as a sign-out or a changed account does. */
+/** Drops every recorded config, attempt, revision and cooldown, as a sign-out or a changed account does. */
 export function forgetCache(): void {
   observedConfigs.clear();
   attempts.clear();
   revisions.clear();
+  cooldowns.clear();
 }

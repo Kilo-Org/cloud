@@ -3,6 +3,7 @@ import { request as httpRequest, type ClientRequest } from 'node:http';
 import { Readable } from 'node:stream';
 import type { ReadableStream as NodeReadableStream } from 'node:stream/web';
 import { EgressTransportError, isPublicAddress } from './destination.js';
+import { isIncomingMessageBody } from './http-message.js';
 
 export type HttpsRequestFactory = (options: HttpsRequestOptions) => ClientRequest;
 
@@ -81,11 +82,14 @@ function requestAtAddress(
     upstream.setTimeout(120_000, () => upstream.destroy(new Error('idle deadline')));
     let requestBody: Readable | undefined;
     let bodyErrorIgnored = false;
+    const preserveCallerBody = isIncomingMessageBody(request.body);
     const onBodyError = () => upstream.destroy(new Error('request body failed'));
     const ignoreBodyError = () => {};
-    // Unpipe and pause instead of destroying: `request.body` may wrap an IncomingMessage whose
-    // cancel destroys the client socket before the proxy can flush an error response back.
-    const pauseRequestBody = () => {
+    // For IncomingMessage-backed streams, unpipe and pause instead of destroying so cancelling the
+    // stream never tears down the client socket before an error response flushes. Non-socket
+    // streams (such as buffered stack-link uploads) are destroyed immediately so their buffers and
+    // slots are released as soon as the upstream closes or refuses early.
+    const stopRequestBody = () => {
       if (!requestBody) return;
       if (!bodyErrorIgnored) {
         bodyErrorIgnored = true;
@@ -93,11 +97,15 @@ function requestAtAddress(
       }
       requestBody.removeListener('error', onBodyError);
       requestBody.unpipe(upstream);
-      if (!requestBody.readableEnded) requestBody.pause();
+      if (preserveCallerBody) {
+        if (!requestBody.readableEnded) requestBody.pause();
+      } else if (!requestBody.destroyed) {
+        requestBody.destroy();
+      }
     };
     upstream.once('error', () => {
       clearTimeout(headerDeadline);
-      pauseRequestBody();
+      stopRequestBody();
       reject(new EgressTransportError('connection_failed'));
     });
     upstream.once('response', incoming => {
@@ -106,7 +114,7 @@ function requestAtAddress(
         const status = incoming.statusCode ?? 502;
         const abortIncompleteUpload =
           status >= 400 && requestBody !== undefined && !upstream.writableFinished;
-        if (abortIncompleteUpload) pauseRequestBody();
+        if (abortIncompleteUpload) stopRequestBody();
         const responseHeaders = new Headers();
         for (let i = 0; i < incoming.rawHeaders.length; i += 2)
           responseHeaders.append(incoming.rawHeaders[i], incoming.rawHeaders[i + 1]);
@@ -141,7 +149,7 @@ function requestAtAddress(
     if (request.body) {
       requestBody = Readable.fromWeb(request.body as NodeReadableStream<Uint8Array>);
       requestBody.once('error', onBodyError);
-      upstream.once('close', pauseRequestBody);
+      upstream.once('close', stopRequestBody);
       requestBody.pipe(upstream);
     } else upstream.end();
   });

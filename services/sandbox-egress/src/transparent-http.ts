@@ -11,7 +11,11 @@ import {
 } from './egress-diagnostics.js';
 import { intercepted, permitted, type EgressLease, type EgressLeases } from './egress-lease.js';
 import { sourceAddress } from './grants.js';
-import { incomingRequest, sendHttpResponse } from './http-message.js';
+import {
+  closeAfterResponseWithUnreadBody,
+  incomingRequest,
+  sendHttpResponse,
+} from './http-message.js';
 import { fetchHttpAtAddress, type PublicResolver } from './https-transport.js';
 
 function originTarget(request: IncomingMessage) {
@@ -118,8 +122,7 @@ export function createTransparentHttpServer(input: {
         throw error;
       }
       if (outbound.body !== null && !request.readableEnded) {
-        response.shouldKeepAlive = false;
-        response.once('finish', () => request.socket?.destroy());
+        closeAfterResponseWithUnreadBody(request, response);
       }
       sendHttpResponse(upstream, response, signal);
     })().catch(error => {

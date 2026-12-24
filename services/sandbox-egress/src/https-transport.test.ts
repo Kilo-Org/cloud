@@ -119,7 +119,7 @@ describe('actual pinned HTTPS transport', () => {
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('Missing server address');
     let pulls = 0;
-    let cancelled = false;
+    const cancelled = Promise.withResolvers<void>();
     const nextChunkGate = Promise.withResolvers<void>();
     const upload = new ReadableStream<Uint8Array>(
       {
@@ -139,7 +139,7 @@ describe('actual pinned HTTPS transport', () => {
           controller.enqueue(new Uint8Array(32 * 1024));
         },
         cancel() {
-          cancelled = true;
+          cancelled.resolve();
         },
       },
       { highWaterMark: 0 }
@@ -166,17 +166,15 @@ describe('actual pinned HTTPS transport', () => {
         }
       );
       expect(response.status).toBe(413);
-      // Before the 413 response body finishes or is consumed, pausing the upload must leave the
-      // source uncancelled (so an IncomingMessage client socket is not torn down early) and must
-      // stop forwarding additional upload chunks upstream.
-      expect(cancelled).toBe(false);
+      // Before the 413 response body finishes or is consumed, a non-IncomingMessage upload stream
+      // is cancelled immediately and stops sending additional chunks upstream.
+      await cancelled.promise;
       const pullsAtResponse = pulls;
       const serverChunksAtResponse = serverChunks;
       nextChunkGate.resolve();
       await new Promise<void>(resolve => setImmediate(resolve));
       await new Promise<void>(resolve => setImmediate(resolve));
-      // At most one buffered read may settle after pause, and zero additional chunks reach upstream.
-      expect(pulls).toBeLessThanOrEqual(pullsAtResponse + 1);
+      expect(pulls).toBe(pullsAtResponse);
       expect(serverChunks).toBe(serverChunksAtResponse);
 
       finishResponse.resolve();

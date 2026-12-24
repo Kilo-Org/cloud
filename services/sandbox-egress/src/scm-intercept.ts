@@ -2,7 +2,11 @@ import { createServer as createHttpServer, type IncomingMessage } from 'node:htt
 import type { Socket } from 'node:net';
 import type { Duplex } from 'node:stream';
 import { createServer as createTlsServer } from 'node:tls';
-import { incomingRequest, sendHttpResponse } from './http-message.js';
+import {
+  closeAfterResponseWithUnreadBody,
+  incomingRequest,
+  sendHttpResponse,
+} from './http-message.js';
 import {
   recordDohFailure,
   recordLeaseFailure,
@@ -109,8 +113,7 @@ export function acceptAuthorizedTls(
         }
         const upstream = await transport.forward(outbound, admitted.policy);
         if (outbound.body !== null && !request.readableEnded) {
-          response.shouldKeepAlive = false;
-          response.once('finish', () => request.socket?.destroy());
+          closeAfterResponseWithUnreadBody(request, response);
         }
         sendHttpResponse(upstream, response, signal);
       })().catch(error => {

@@ -322,7 +322,7 @@ function trackedBodyStream(bytes: Uint8Array<ArrayBuffer>, onDone: () => void): 
           return;
         }
         const end = Math.min(offset + INITIAL_BODY_BUFFER_BYTES, remaining.byteLength);
-        controller.enqueue(remaining.subarray(offset, end));
+        controller.enqueue(remaining.slice(offset, end));
         offset = end;
       },
       cancel() {

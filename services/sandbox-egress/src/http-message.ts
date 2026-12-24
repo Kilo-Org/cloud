@@ -31,6 +31,47 @@ export function sendHttpResponse(
 }
 
 const forbiddenMethods = new Set(['TRACE', 'TRACK', 'CONNECT']);
+const UNREAD_SOCKET_CLOSE_GRACE_MS = 2_000;
+const incomingMessageBodies = new WeakSet<ReadableStream<Uint8Array>>();
+
+export function markIncomingMessageBody(body: ReadableStream<Uint8Array> | null): void {
+  if (body !== null) incomingMessageBodies.add(body);
+}
+
+export function isIncomingMessageBody(body: ReadableStream<Uint8Array> | null): boolean {
+  return body !== null && incomingMessageBodies.has(body);
+}
+
+/**
+ * Gracefully half-closes a client socket that still has unread request body bytes after the
+ * response finishes flushing, so the peer can finish reading an early error response without a TCP
+ * RST, while bounding how long an unread upload socket can remain open.
+ */
+export function closeAfterResponseWithUnreadBody(
+  request: IncomingMessage,
+  response: ServerResponse
+): void {
+  response.shouldKeepAlive = false;
+  response.once('finish', () => {
+    const socket = request.socket;
+    if (!socket || socket.destroyed) return;
+    request.pause();
+    const cleanup = () => {
+      clearTimeout(timer);
+      socket.removeListener('end', forceDestroy);
+      socket.removeListener('close', cleanup);
+    };
+    const forceDestroy = () => {
+      cleanup();
+      if (!socket.destroyed) socket.destroy();
+    };
+    const timer = setTimeout(forceDestroy, UNREAD_SOCKET_CLOSE_GRACE_MS);
+    timer.unref?.();
+    socket.once('end', forceDestroy);
+    socket.once('close', cleanup);
+    socket.end();
+  });
+}
 
 /** Forward origin-form requests without hop-by-hop headers. */
 export function incomingRequest(request: IncomingMessage, target: URL, signal: AbortSignal) {
@@ -50,7 +91,9 @@ export function incomingRequest(request: IncomingMessage, target: URL, signal: A
       duplex: 'half',
       ...(hasBody ? { body: Readable.toWeb(request) as ReadableStream<Uint8Array> } : {}),
     };
-    return new Request(target, options);
+    const outgoing = new Request(target, options);
+    markIncomingMessageBody(outgoing.body);
+    return outgoing;
   } catch {
     return null;
   }

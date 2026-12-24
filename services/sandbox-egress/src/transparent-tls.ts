@@ -32,6 +32,7 @@ import {
   type EgressPolicy,
 } from './egress-lease.js';
 import { acceptAuthorizedTls, acceptScmTls } from './scm-intercept.js';
+import { isIncomingMessageBody, markIncomingMessageBody } from './http-message.js';
 import { readTlsClientHello } from './tls-client-hello.js';
 import { openTransparentTunnel, type TunnelConnect } from './tunnel.js';
 import { openWebSocketAtAddress } from './websocket-at-address.js';
@@ -284,6 +285,9 @@ function acceptRestrictedTls(
         if (routing.type === 'denied') {
           await request.body?.cancel();
           return routing.response;
+        }
+        if (routing.type === 'rewritten' && isIncomingMessageBody(request.body)) {
+          markIncomingMessageBody(routing.request.body);
         }
         return fetchAtAddress(
           routing.type === 'rewritten' ? routing.request : request,

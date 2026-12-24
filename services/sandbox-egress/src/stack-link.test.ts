@@ -2,6 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
+import { createServer as createHttpsServer, request as httpsRequest } from 'node:https';
 import { connect as connectTls } from 'node:tls';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -15,6 +16,7 @@ import { buildEgressAuditRequest } from '@kilocode/worker-utils/egress-audit';
 import { createEgressDiagnostics } from './egress-diagnostics.js';
 import { ControlPlaneUnavailable } from './egress-lease.js';
 import { createHostCertificates, createProxyAuthority } from './host-certificates.js';
+import { fetchAtAddress } from './https-transport.js';
 import {
   createStackLink,
   MAX_BODY_CARRYING_DECISIONS,
@@ -1160,6 +1162,74 @@ describe('stack proxy link', () => {
       await Promise.allSettled(readers.map(reader => reader.cancel()));
       lease.release();
       await f.stop();
+    }
+  });
+
+  it('frees the body-carrying slot when an early 200 upstream closes before the upload finishes', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'stack-link-early-200-'));
+    const certificates = await createHostCertificates(
+      directory,
+      await createProxyAuthority(directory)
+    );
+    const material = await certificates.certificate('api.github.com');
+    const server = createHttpsServer(
+      { key: material.privateKey, cert: material.certificate },
+      (incoming, response) => {
+        incoming.once('data', () => {
+          response.writeHead(200, { 'content-type': 'application/json', connection: 'close' });
+          response.end('{"data":{}}', () => incoming.socket.end());
+        });
+      }
+    );
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing server address');
+    const largePayload = JSON.stringify({
+      query: `query { viewer { login } } # ${'x'.repeat(200_000)}`,
+    });
+    const f = link({
+      upstream: request =>
+        fetchAtAddress(request, '1.1.1.1', options =>
+          httpsRequest({
+            ...options,
+            hostname: '127.0.0.1',
+            port: address.port,
+            ca: certificates.authority,
+          })
+        ),
+    });
+    const [socket] = f.sockets;
+    await handshake(socket);
+    authorizeScm(socket, { kind: 'forward', headers: [] });
+    const lease = await f.stack.grants.acquire(
+      '10.0.1.20',
+      'api.github.com',
+      () => {},
+      new AbortController().signal
+    );
+    const largeGraphqlRequest = () =>
+      new Request('https://api.github.com/graphql', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${githubAlias}`, 'content-type': 'application/json' },
+        body: largePayload,
+      });
+    try {
+      for (let index = 0; index < MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX + 1; index += 1) {
+        const response = await lease.forwardScm(
+          largeGraphqlRequest(),
+          new AbortController().signal
+        );
+        expect(response.status).toBe(200);
+        await expect(response.text()).resolves.toBe('{"data":{}}');
+      }
+    } finally {
+      lease.release();
+      await f.stop();
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      await certificates.close();
+      await rm(directory, { recursive: true, force: true });
     }
   });
 

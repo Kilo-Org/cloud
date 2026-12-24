@@ -5,6 +5,7 @@ import {
   BITBUCKET_MAX_REPOSITORY_ITEMS,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_SCOPE_LABELS,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_PROVIDER_CREDENTIAL_TYPE,
+  BitbucketWorkspaceSlugSchema,
   getMissingBitbucketWorkspaceAccessTokenScopes,
   hasBitbucketAccessTokenFamilyPrefix,
   type BitbucketRepository,
@@ -181,9 +182,7 @@ function hasNonVisibleAscii(value: string): boolean {
 }
 
 function isValidBitbucketSlug(value: string): boolean {
-  return (
-    value.length <= 255 && /^[a-z0-9][a-z0-9_.-]*$/.test(value) && value !== '.' && value !== '..'
-  );
+  return BitbucketWorkspaceSlugSchema.safeParse(value).success;
 }
 
 function requireAccessTokenFormat(accessToken: string): void {

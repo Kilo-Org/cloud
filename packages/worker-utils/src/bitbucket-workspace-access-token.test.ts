@@ -18,6 +18,7 @@ import {
   CachedBitbucketRepositorySchema,
   CachedBitbucketRepositoryListSchema,
   BitbucketWorkspaceAccessTokenMetadataSchema,
+  BitbucketWorkspaceSlugSchema,
   BitbucketWorkspaceWorkflowGrantMetadataSchema,
   CanonicalBitbucketUuidSchema,
   NonEmptyBitbucketMetadataStringSchema,
@@ -35,6 +36,7 @@ import {
   normalizeBitbucketUuid,
   normalizeBitbucketWorkspaceAccessTokenScopes,
   parseBitbucketCodeReviewWebhookCallbackPath,
+  parseBitbucketWorkspaceIdentity,
   parseBitbucketWorkspaceWorkflowGrantMetadata,
   parseCachedBitbucketRepositories,
   projectCachedBitbucketRepository,
@@ -618,6 +620,47 @@ describe('Bitbucket canonical UUID contract', () => {
     [undefined, null],
   ] as const)('normalizes %j to %j', (input, expected) => {
     expect(normalizeBitbucketUuid(input)).toBe(expected);
+  });
+});
+
+describe('Bitbucket workspace identity contract', () => {
+  const workspaceUuid = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+
+  it('accepts only canonical lowercase workspace slugs of 1..255 characters', () => {
+    expect(BitbucketWorkspaceSlugSchema.parse('acme')).toBe('acme');
+    expect(BitbucketWorkspaceSlugSchema.safeParse('a'.repeat(255)).success).toBe(true);
+    expect(BitbucketWorkspaceSlugSchema.safeParse('a'.repeat(256)).success).toBe(false);
+    expect(BitbucketWorkspaceSlugSchema.safeParse('').success).toBe(false);
+    expect(BitbucketWorkspaceSlugSchema.safeParse('Acme').success).toBe(false);
+    expect(BitbucketWorkspaceSlugSchema.safeParse('-acme').success).toBe(false);
+    expect(BitbucketWorkspaceSlugSchema.safeParse('_acme').success).toBe(false);
+    expect(BitbucketWorkspaceSlugSchema.safeParse('acme/widgets').success).toBe(false);
+  });
+
+  it.each([
+    [
+      { uuid: workspaceUuid, slug: 'acme' },
+      { uuid: workspaceUuid, slug: 'acme' },
+    ],
+    [
+      { uuid: `{${workspaceUuid.toUpperCase()}}`, slug: 'acme' },
+      { uuid: workspaceUuid, slug: 'acme' },
+    ],
+    [
+      { uuid: workspaceUuid.toUpperCase(), slug: 'acme-1.jobs' },
+      { uuid: workspaceUuid, slug: 'acme-1.jobs' },
+    ],
+    [{ uuid: 'not-a-uuid', slug: 'acme' }, null],
+    [{ uuid: workspaceUuid, slug: 'Acme' }, null],
+    [{ uuid: workspaceUuid, slug: '-acme' }, null],
+    [{ uuid: workspaceUuid, slug: '' }, null],
+    [{ uuid: workspaceUuid, slug: 'a'.repeat(256) }, null],
+    [{ uuid: null, slug: 'acme' }, null],
+    [{ uuid: workspaceUuid, slug: null }, null],
+    [null, null],
+    [undefined, null],
+  ] as const)('parses %j to %j', (input, expected) => {
+    expect(parseBitbucketWorkspaceIdentity(input)).toEqual(expected);
   });
 });
 

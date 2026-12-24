@@ -68,6 +68,21 @@ export function writeToolSummaryTranslationModel(next: ToolSummaryTranslationMod
 }
 
 /**
+ * Reset both the enabled flag and chosen model in memory, disable the runtime
+ * immediately, and delete both persisted values from SecureStore.
+ */
+export function clearToolSummaryTranslationPreference(): void {
+  setConfig({ enabled: false, model: DEFAULT_TOOL_SUMMARY_TRANSLATION_MODEL });
+  enabledStore.clear();
+  modelStore.clear();
+}
+
+/** Wait for the durable deletes scheduled by clearToolSummaryTranslationPreference. */
+export async function waitForToolSummaryTranslationPreferenceClear(): Promise<void> {
+  await Promise.all([enabledStore.whenCleared(), modelStore.whenCleared()]);
+}
+
+/**
  * True only once both disk reads have settled. The runtime must stay disabled
  * until then: the enabled preference can resolve before the persisted model, and
  * enabling on the default model would translate with a model the user did not

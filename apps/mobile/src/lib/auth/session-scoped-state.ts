@@ -49,6 +49,14 @@ import { clearSshSessionsBestEffort } from '@/lib/ssh/session/teardown';
 import { reportSystemSearchFailure } from '@/lib/system-search-telemetry';
 import { captureTelemetry } from '@/lib/telemetry/error-sink';
 import { reapTempFiles } from '@/lib/temp-file-registry';
+import {
+  clearToolSummaryTranslationPreference,
+  waitForToolSummaryTranslationPreferenceClear,
+} from '@/lib/tool-summary-translation/tool-summary-translation-preference';
+import {
+  clearGatewayTranscriptionPreference,
+  waitForGatewayTranscriptionPreferenceClear,
+} from '@/lib/voice-input/gateway/gateway-transcription-preference';
 
 // Durable deletes scheduled by the latest account-boundary clears. Each entry
 // is normalized to never reject, so awaiting them cannot fail a transition.
@@ -130,6 +138,8 @@ export function clearSystemSearchIndexOnSignedOutLaunch(): void {
   // launch instead of surviving for the whole signed-out window.
   runClear(clearTrustedHosts);
   runClear(clearTrustedImageHosts);
+  runClear(clearGatewayTranscriptionPreference);
+  runClear(clearToolSummaryTranslationPreference);
   runClear(clearRemoteMcpServers);
   runClear(clearChatBackends);
   runClear(clearSettingsToolsEnabled);
@@ -218,6 +228,15 @@ export function clearSessionScopedState(): void {
   // previous account keeps auto-loading its images for the next one.
   runDurableClear(clearTrustedHosts, waitForTrustedHostsClear);
   runDurableClear(clearTrustedImageHosts, waitForTrustedImageHostsClear);
+  // Paid gateway voice transcription and tool-summary translation are opt-in
+  // device-global preferences. An account boundary must reset both the switch
+  // and the selected model, or the next account's audio and summaries would be
+  // sent to the gateway without consent.
+  runDurableClear(clearGatewayTranscriptionPreference, waitForGatewayTranscriptionPreferenceClear);
+  runDurableClear(
+    clearToolSummaryTranslationPreference,
+    waitForToolSummaryTranslationPreferenceClear
+  );
   runClear(clearMarkdownImageConfirmMemory);
   runClear(clearToolCardImageCache);
   runClear(clearFilePartCache);

@@ -73,6 +73,17 @@ export function writeGatewayTranscriptionModel(model: GatewayTranscriptionModel 
   modelStore.set(model);
 }
 
+/** Reset both the enabled flag and chosen model in memory and delete them from SecureStore. */
+export function clearGatewayTranscriptionPreference(): void {
+  enabledStore.clear();
+  modelStore.clear();
+}
+
+/** Wait for the durable deletes scheduled by clearGatewayTranscriptionPreference. */
+export async function waitForGatewayTranscriptionPreferenceClear(): Promise<void> {
+  await Promise.all([enabledStore.whenCleared(), modelStore.whenCleared()]);
+}
+
 /** Settings UI binding for the gateway-transcription switch. */
 export function useGatewayTranscriptionPreference() {
   const gatewayTranscriptionEnabled = useSyncExternalStore(

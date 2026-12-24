@@ -1,6 +1,17 @@
 import { describe, expect, it } from 'vitest';
 
-import { hasInviteSeatCapacity, inviteConsumesSeat, seatCountReadout } from './seat-capacity';
+import {
+  ORGANIZATION_SEAT_EXEMPT_ROLES,
+  hasInviteSeatCapacity,
+  inviteConsumesSeat,
+  seatCountReadout,
+} from './seat-capacity';
+
+describe('ORGANIZATION_SEAT_EXEMPT_ROLES', () => {
+  it('exempts billing_manager and no seat-consuming role', () => {
+    expect(ORGANIZATION_SEAT_EXEMPT_ROLES).toEqual(['billing_manager']);
+  });
+});
 
 describe('inviteConsumesSeat', () => {
   it('counts every role but billing_manager', () => {

@@ -75,6 +75,7 @@ import {
   OrganizationSsoDomainMismatchError,
   resolveEffectiveOrganizationSsoPolicy,
 } from './organization-sso-policy';
+import { isSeatConsumingRoleSql } from './seat-roles';
 import { loadEffectiveMembershipRows } from './effective-membership';
 import { lockSsoDomainAuthorities } from './sso-domain-authority-lock';
 import {
@@ -206,14 +207,14 @@ export async function getUserOrganizationsWithSeats(
           SELECT 1 FROM ${organization_memberships} om
           INNER JOIN ${kilocode_users} ku ON ku.id = om.kilo_user_id
           WHERE om.organization_id = ${organizations.id}
-            AND om.role != 'billing_manager'
+            AND ${isSeatConsumingRoleSql(sql`om.role`)}
             AND ku.is_bot = false
           UNION ALL
           SELECT 1 FROM ${organization_invitations} oi
           WHERE oi.organization_id = ${organizations.id}
             AND oi.accepted_at IS NULL
             AND oi.expires_at > NOW()
-            AND oi.role != 'billing_manager'
+            AND ${isSeatConsumingRoleSql(sql`oi.role`)}
         ) combined_count
       )`,
       isSalesDemo: sql<boolean>`COALESCE((${organizations.settings}->>'is_sales_demo')::boolean, false)`,

@@ -7,6 +7,8 @@ import {
 import { findCustomRouter } from '@kilocode/web-shared/lib/ai-gateway/custom-routers';
 import { readLatestAliasTargets } from '@kilocode/web-shared/lib/ai-gateway/providers/latest-alias-targets';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import type { GatewayModelMap } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
+import type * as GatewayModelsCache from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { checkAutoDecision } from './auto-decision';
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-routers', () => ({
@@ -18,6 +20,22 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/latest-alias-targets', 
     '@kilocode/web-shared/lib/ai-gateway/providers/latest-alias-targets'
   ),
   readLatestAliasTargets: jest.fn(),
+}));
+
+const openRouterModels: GatewayModelMap = {
+  'anthropic/claude-haiku-4.5': {
+    id: 'anthropic/claude-haiku-4.5',
+    name: 'Claude Haiku 4.5',
+    endpoints: [],
+    reasoning: { mandatory: false, supported_efforts: ['max', 'high', 'medium', 'low'] },
+  },
+};
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
+  ...jest.requireActual<typeof GatewayModelsCache>(
+    '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache'
+  ),
+  getOpenRouterModelsMetadataFromDatabase: async () => openRouterModels,
 }));
 
 const mockedFindCustomRouter = jest.mocked(findCustomRouter);

@@ -41,6 +41,12 @@ export type AttributionSummary = {
 export type AttributionDebugRow = AttributionsMetadataSelect & {
   lines_added: LinesAddedSelect[];
   lines_removed: LinesRemovedSelect[];
+  /**
+   * Full stored line counts, present on paginated pages where the returned
+   * line arrays are capped.
+   */
+  lines_added_count?: number;
+  lines_removed_count?: number;
 };
 
 /** Keyset cursor for paginated debug listings, ordered by (created_at DESC, id DESC). */
@@ -105,6 +111,8 @@ const LINE_INSERT_CHUNK_SIZE = Math.floor(MAX_SQLITE_PARAMS / 3);
 const MAX_PAGE_LIMIT = 200;
 /** Default page size for the admin debug listing. */
 const DEFAULT_DEBUG_PAGE_LIMIT = 50;
+/** Upper bound on line records one paginated debug page returns per direction. */
+export const MAX_DEBUG_PAGE_LINE_ROWS_PER_DIRECTION = 500;
 
 /**
  * Upper bound on the joined rows one unpaginated event read materializes. One tracked request holds
@@ -128,6 +136,20 @@ function validatePageLimit(limit: number): number {
     );
   }
   return limit;
+}
+
+function groupLines<T extends { attributions_metadata_id: number }>(
+  rows: readonly T[],
+  groups: Map<number, T[]>
+): void {
+  for (const line of rows) {
+    const group = groups.get(line.attributions_metadata_id);
+    if (group) {
+      group.push(line);
+    } else {
+      groups.set(line.attributions_metadata_id, [line]);
+    }
+  }
 }
 
 type SummaryCounts = {
@@ -536,16 +558,21 @@ export class AttributionTrackerDO extends DurableObject<Env> {
 
   /**
    * A bounded page of attributions for `target`, ordered by (created_at DESC, id DESC).
-   * `summary` describes the selected target (and optional branch), while
-   * `instance_summary` keeps the totals of the whole object, which another target
-   * sharing this instance contributes to.
+   * Without a limit or cursor it serves the unfiltered listing pre-pagination
+   * callers expect. `summary` describes the selected target (and optional branch),
+   * while `instance_summary` keeps the totals of the whole object, which another
+   * target sharing this instance contributes to.
    */
   getDebugData(
     target: AttributionTarget,
     options: AttributionDebugDataOptions = {}
   ): AttributionDebugData {
-    const limit = validatePageLimit(options.limit ?? DEFAULT_DEBUG_PAGE_LIMIT);
     const cursor = options.cursor ?? null;
+    // A caller that never requested pagination (the pre-pagination web client)
+    // keeps the unfiltered listing it always received. A limit or cursor opts
+    // into bounded pages.
+    const paginated = options.limit !== undefined || cursor !== null;
+    const limit = paginated ? validatePageLimit(options.limit ?? DEFAULT_DEBUG_PAGE_LIMIT) : null;
 
     const targetConditions = [
       eq(attributionsMetadata.organization_id, target.organization_id),
@@ -618,73 +645,152 @@ export class AttributionTrackerDO extends DurableObject<Env> {
       instanceCounts.linesRemoved = Number(instanceRemoved[0]?.count ?? 0);
     }
 
-    const pageConditions = [...targetConditions];
-    if (cursor) {
-      pageConditions.push(
-        sql`(
-          ${attributionsMetadata.created_at} < ${cursor.created_at}
-          OR (
-            ${attributionsMetadata.created_at} = ${cursor.created_at}
-            AND ${attributionsMetadata.id} < ${cursor.id}
-          )
-        )`
-      );
+    let metadataRows: AttributionsMetadataSelect[];
+    let hasMore = false;
+    if (limit === null) {
+      metadataRows = this.db
+        .select()
+        .from(attributionsMetadata)
+        .where(and(...targetConditions))
+        .orderBy(desc(attributionsMetadata.created_at), desc(attributionsMetadata.id))
+        .all();
+    } else {
+      const pageConditions = [...targetConditions];
+      if (cursor) {
+        pageConditions.push(
+          sql`(
+            ${attributionsMetadata.created_at} < ${cursor.created_at}
+            OR (
+              ${attributionsMetadata.created_at} = ${cursor.created_at}
+              AND ${attributionsMetadata.id} < ${cursor.id}
+            )
+          )`
+        );
+      }
+
+      const fetched = this.db
+        .select()
+        .from(attributionsMetadata)
+        .where(and(...pageConditions))
+        .orderBy(desc(attributionsMetadata.created_at), desc(attributionsMetadata.id))
+        .limit(limit + 1)
+        .all();
+
+      hasMore = fetched.length > limit;
+      metadataRows = hasMore ? fetched.slice(0, limit) : fetched;
     }
-
-    const fetched = this.db
-      .select()
-      .from(attributionsMetadata)
-      .where(and(...pageConditions))
-      .orderBy(desc(attributionsMetadata.created_at), desc(attributionsMetadata.id))
-      .limit(limit + 1)
-      .all();
-
-    const hasMore = fetched.length > limit;
-    const metadataRows = hasMore ? fetched.slice(0, limit) : fetched;
 
     const linesAddedByAttribution = new Map<number, LinesAddedSelect[]>();
     const linesRemovedByAttribution = new Map<number, LinesRemovedSelect[]>();
+    const linesAddedCounts = new Map<number, number>();
+    const linesRemovedCounts = new Map<number, number>();
+    const metadataIds = metadataRows.map(row => row.id);
 
-    for (const ids of chunked(
-      metadataRows.map(row => row.id),
-      MAX_SQLITE_PARAMS
-    )) {
-      const addedRows = this.db
-        .select(getTableColumns(linesAdded))
-        .from(linesAdded)
-        .where(inArray(linesAdded.attributions_metadata_id, ids))
-        .orderBy(linesAdded.attributions_metadata_id, linesAdded.line_number)
-        .all();
-      for (const line of addedRows) {
-        const group = linesAddedByAttribution.get(line.attributions_metadata_id);
-        if (group) {
-          group.push(line);
-        } else {
-          linesAddedByAttribution.set(line.attributions_metadata_id, [line]);
+    if (limit === null) {
+      for (const ids of chunked(metadataIds, MAX_SQLITE_PARAMS)) {
+        const addedRows = this.db
+          .select(getTableColumns(linesAdded))
+          .from(linesAdded)
+          .where(inArray(linesAdded.attributions_metadata_id, ids))
+          .orderBy(linesAdded.attributions_metadata_id, linesAdded.line_number)
+          .all();
+        groupLines(addedRows, linesAddedByAttribution);
+
+        const removedRows = this.db
+          .select(getTableColumns(linesRemoved))
+          .from(linesRemoved)
+          .where(inArray(linesRemoved.attributions_metadata_id, ids))
+          .orderBy(linesRemoved.attributions_metadata_id, linesRemoved.line_number)
+          .all();
+        groupLines(removedRows, linesRemovedByAttribution);
+      }
+    } else {
+      let remainingAdded = MAX_DEBUG_PAGE_LINE_ROWS_PER_DIRECTION;
+      let remainingRemoved = MAX_DEBUG_PAGE_LINE_ROWS_PER_DIRECTION;
+
+      for (const ids of chunked(metadataIds, MAX_SQLITE_PARAMS)) {
+        if (remainingAdded > 0) {
+          const addedRows = this.db
+            .select(getTableColumns(linesAdded))
+            .from(linesAdded)
+            .where(inArray(linesAdded.attributions_metadata_id, ids))
+            .orderBy(
+              desc(linesAdded.attributions_metadata_id),
+              linesAdded.line_number,
+              linesAdded.id
+            )
+            .limit(remainingAdded)
+            .all();
+          remainingAdded -= addedRows.length;
+          groupLines(addedRows, linesAddedByAttribution);
+        }
+
+        if (remainingRemoved > 0) {
+          const removedRows = this.db
+            .select(getTableColumns(linesRemoved))
+            .from(linesRemoved)
+            .where(inArray(linesRemoved.attributions_metadata_id, ids))
+            .orderBy(
+              desc(linesRemoved.attributions_metadata_id),
+              linesRemoved.line_number,
+              linesRemoved.id
+            )
+            .limit(remainingRemoved)
+            .all();
+          remainingRemoved -= removedRows.length;
+          groupLines(removedRows, linesRemovedByAttribution);
         }
       }
 
-      const removedRows = this.db
-        .select(getTableColumns(linesRemoved))
-        .from(linesRemoved)
-        .where(inArray(linesRemoved.attributions_metadata_id, ids))
-        .orderBy(linesRemoved.attributions_metadata_id, linesRemoved.line_number)
-        .all();
-      for (const line of removedRows) {
-        const group = linesRemovedByAttribution.get(line.attributions_metadata_id);
-        if (group) {
-          group.push(line);
-        } else {
-          linesRemovedByAttribution.set(line.attributions_metadata_id, [line]);
+      // Only when a direction hits the cap can rows be truncated, so the
+      // full per-attribution counts are needed only for that direction.
+      if (remainingAdded === 0) {
+        for (const ids of chunked(metadataIds, MAX_SQLITE_PARAMS)) {
+          const countRows = this.db
+            .select({ id: linesAdded.attributions_metadata_id, count: count() })
+            .from(linesAdded)
+            .where(inArray(linesAdded.attributions_metadata_id, ids))
+            .groupBy(linesAdded.attributions_metadata_id)
+            .all();
+          for (const row of countRows) {
+            linesAddedCounts.set(row.id, Number(row.count));
+          }
+        }
+      }
+
+      if (remainingRemoved === 0) {
+        for (const ids of chunked(metadataIds, MAX_SQLITE_PARAMS)) {
+          const countRows = this.db
+            .select({ id: linesRemoved.attributions_metadata_id, count: count() })
+            .from(linesRemoved)
+            .where(inArray(linesRemoved.attributions_metadata_id, ids))
+            .groupBy(linesRemoved.attributions_metadata_id)
+            .all();
+          for (const row of countRows) {
+            linesRemovedCounts.set(row.id, Number(row.count));
+          }
         }
       }
     }
 
-    const attributions: AttributionDebugRow[] = metadataRows.map(metadata => ({
-      ...metadata,
-      lines_added: linesAddedByAttribution.get(metadata.id) ?? [],
-      lines_removed: linesRemovedByAttribution.get(metadata.id) ?? [],
-    }));
+    const attributions: AttributionDebugRow[] = metadataRows.map(metadata => {
+      const added = linesAddedByAttribution.get(metadata.id) ?? [];
+      const removed = linesRemovedByAttribution.get(metadata.id) ?? [];
+      if (limit === null) {
+        return {
+          ...metadata,
+          lines_added: added,
+          lines_removed: removed,
+        };
+      }
+      return {
+        ...metadata,
+        lines_added: added,
+        lines_removed: removed,
+        lines_added_count: linesAddedCounts.get(metadata.id) ?? added.length,
+        lines_removed_count: linesRemovedCounts.get(metadata.id) ?? removed.length,
+      };
+    });
     const last = metadataRows[metadataRows.length - 1];
     const nextCursor = hasMore && last ? { created_at: last.created_at, id: last.id } : null;
 

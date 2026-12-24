@@ -96,6 +96,8 @@ const AttributionRecord = z.object({
   created_at: z.string(),
   lines_added: z.array(LineRecord),
   lines_removed: z.array(LineRecord),
+  lines_added_count: z.number().optional(),
+  lines_removed_count: z.number().optional(),
 });
 
 const DebugDataSummary = z.object({

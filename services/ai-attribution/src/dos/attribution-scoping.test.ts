@@ -56,6 +56,7 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import {
   AttributionTrackerDO,
   MAX_ATTRIBUTION_EVENT_ROWS,
+  MAX_DEBUG_PAGE_LINE_ROWS_PER_DIRECTION,
   attributionTrackerKey,
   type AttributionTarget,
 } from './AttributionTracker.do';
@@ -384,7 +385,7 @@ describe('attribution target scoping', () => {
     expect(debug.instance_summary.total_attributions).toBe(105);
   });
 
-  it('bounds the debug listing by default and walks keyset pages deterministically', async () => {
+  it('keeps the unfiltered debug listing unless pagination is requested and walks keyset pages deterministically', async () => {
     const { tracker, ready } = openTracker();
     await ready;
     for (let i = 0; i < 55; i += 1) {
@@ -408,7 +409,11 @@ describe('attribution target scoping', () => {
       lines_removed: [],
     });
 
-    const firstPage = tracker.getDebugData(TARGET_A);
+    const legacy = tracker.getDebugData(TARGET_A);
+    expect(legacy.attributions).toHaveLength(55);
+    expect(legacy.nextCursor).toBeNull();
+
+    const firstPage = tracker.getDebugData(TARGET_A, { limit: 50 });
     expect(firstPage.attributions).toHaveLength(50);
     expect(firstPage.attributions.map(row => row.task_id)).toEqual(
       Array.from({ length: 50 }, (_, index) => `task-${54 - index}`)
@@ -418,7 +423,7 @@ describe('attribution target scoping', () => {
     expect(firstPage.summary.total_lines_added).toBe(55);
     expect(firstPage.instance_summary.total_attributions).toBe(56);
 
-    const secondPage = tracker.getDebugData(TARGET_A, { cursor: firstPage.nextCursor });
+    const secondPage = tracker.getDebugData(TARGET_A, { limit: 50, cursor: firstPage.nextCursor });
     expect(secondPage.attributions).toHaveLength(5);
     expect(secondPage.attributions.map(row => row.task_id)).toEqual([
       'task-4',
@@ -431,6 +436,53 @@ describe('attribution target scoping', () => {
     const allIds = [...firstPage.attributions, ...secondPage.attributions].map(row => row.id);
     expect(new Set(allIds).size).toBe(55);
     expect(allIds).toEqual([...allIds].sort((a, b) => b - a));
+  });
+
+  it('bounds line records on paginated debug pages and reports stored line counts', async () => {
+    const { tracker, ready } = openTracker();
+    await ready;
+    const addedLines = Array.from(
+      { length: MAX_DEBUG_PAGE_LINE_ROWS_PER_DIRECTION + 250 },
+      (_, i) => ({
+        line_number: i + 1,
+        line_hash: `${i}`.padStart(40, '0'),
+      })
+    );
+    tracker.trackAttribution({
+      ...TARGET_A,
+      user_id: 'user-bulk-lines',
+      branch: 'main',
+      status: 'accepted',
+      task_id: 'task-bulk-lines',
+      lines_added: addedLines,
+      lines_removed: [{ line_number: 1, line_hash: HASH_A }],
+    });
+    tracker.trackAttribution({
+      ...TARGET_A,
+      user_id: 'user-newer-lines',
+      branch: 'main',
+      status: 'accepted',
+      task_id: 'task-newer-lines',
+      lines_added: [{ line_number: 1, line_hash: HASH_A_FEATURE }],
+      lines_removed: [],
+    });
+
+    const legacy = tracker.getDebugData(TARGET_A);
+    const legacyBulk = legacy.attributions.find(row => row.task_id === 'task-bulk-lines');
+    expect(legacyBulk?.lines_added).toHaveLength(addedLines.length);
+    expect(legacyBulk?.lines_added_count).toBeUndefined();
+
+    const page = tracker.getDebugData(TARGET_A, { limit: 50 });
+    expect(page.attributions).toHaveLength(2);
+    const bulk = page.attributions.find(row => row.task_id === 'task-bulk-lines');
+    expect(bulk?.lines_added).toHaveLength(MAX_DEBUG_PAGE_LINE_ROWS_PER_DIRECTION - 1);
+    expect(bulk?.lines_added_count).toBe(addedLines.length);
+    expect(bulk?.lines_removed).toHaveLength(1);
+    expect(bulk?.lines_removed_count).toBe(1);
+
+    const newer = page.attributions.find(row => row.task_id === 'task-newer-lines');
+    expect(newer?.lines_added).toHaveLength(1);
+    expect(newer?.lines_added_count).toBe(1);
   });
 
   it('validates debug page limits and isolates branch filtering to the target', async () => {

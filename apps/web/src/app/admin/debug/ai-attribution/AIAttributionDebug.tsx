@@ -52,7 +52,11 @@ export function AIAttributionDebug() {
   const deleteAttributionMutation = useMutation(
     trpc.admin.aiAttribution.deleteAttribution.mutationOptions({
       onSuccess: () => {
-        void queryClient.invalidateQueries({ queryKey: queryOptions.queryKey });
+        // Pagination puts every cursor page under its own cache entry, so
+        // invalidate the whole procedure rather than only the current page.
+        void queryClient.invalidateQueries({
+          queryKey: trpc.admin.aiAttribution.getDebugData.pathKey(),
+        });
       },
     })
   );
@@ -383,15 +387,13 @@ export function AIAttributionDebug() {
                           <div className="space-y-2">
                             <div className="flex items-center gap-2 text-green-400">
                               <Plus className="h-4 w-4" />
-                              <span className="font-medium">
-                                Lines Added ({attr.lines_added.length})
-                              </span>
+                              <LineCountLabel
+                                label="Lines Added"
+                                shown={attr.lines_added.length}
+                                total={attr.lines_added_count}
+                              />
                             </div>
-                            {attr.lines_added.length === 0 ? (
-                              <div className="text-muted-foreground pl-6 text-sm">
-                                No lines added
-                              </div>
-                            ) : (
+                            {attr.lines_added.length > 0 ? (
                               <div className="max-h-48 overflow-y-auto rounded-lg border bg-black/20 p-2">
                                 {attr.lines_added.map(line => (
                                   <div
@@ -405,6 +407,17 @@ export function AIAttributionDebug() {
                                   </div>
                                 ))}
                               </div>
+                            ) : (attr.lines_added_count ?? 0) === 0 ? (
+                              <div className="text-muted-foreground pl-6 text-sm">
+                                No lines added
+                              </div>
+                            ) : null}
+                            {attr.lines_added.length <
+                              (attr.lines_added_count ?? attr.lines_added.length) && (
+                              <div className="text-muted-foreground pl-6 text-sm">
+                                Showing the first {attr.lines_added.length} of{' '}
+                                {attr.lines_added_count} lines added.
+                              </div>
                             )}
                           </div>
 
@@ -412,15 +425,13 @@ export function AIAttributionDebug() {
                           <div className="space-y-2">
                             <div className="flex items-center gap-2 text-red-400">
                               <Minus className="h-4 w-4" />
-                              <span className="font-medium">
-                                Lines Removed ({attr.lines_removed.length})
-                              </span>
+                              <LineCountLabel
+                                label="Lines Removed"
+                                shown={attr.lines_removed.length}
+                                total={attr.lines_removed_count}
+                              />
                             </div>
-                            {attr.lines_removed.length === 0 ? (
-                              <div className="text-muted-foreground pl-6 text-sm">
-                                No lines removed
-                              </div>
-                            ) : (
+                            {attr.lines_removed.length > 0 ? (
                               <div className="max-h-48 overflow-y-auto rounded-lg border bg-black/20 p-2">
                                 {attr.lines_removed.map(line => (
                                   <div
@@ -433,6 +444,17 @@ export function AIAttributionDebug() {
                                     <span className="text-primary break-all">{line.line_hash}</span>
                                   </div>
                                 ))}
+                              </div>
+                            ) : (attr.lines_removed_count ?? 0) === 0 ? (
+                              <div className="text-muted-foreground pl-6 text-sm">
+                                No lines removed
+                              </div>
+                            ) : null}
+                            {attr.lines_removed.length <
+                              (attr.lines_removed_count ?? attr.lines_removed.length) && (
+                              <div className="text-muted-foreground pl-6 text-sm">
+                                Showing the first {attr.lines_removed.length} of{' '}
+                                {attr.lines_removed_count} lines removed.
                               </div>
                             )}
                           </div>
@@ -462,7 +484,24 @@ export function AIAttributionDebug() {
           </Card>
         </>
       )}
+      {!debugData && cursorHistory.length > 0 && (
+        <Card>
+          <CardContent className="pt-6">
+            <Button variant="outline" size="sm" onClick={handlePreviousPage}>
+              Previous page
+            </Button>
+          </CardContent>
+        </Card>
+      )}
     </div>
+  );
+}
+
+function LineCountLabel({ label, shown, total }: { label: string; shown: number; total?: number }) {
+  return (
+    <span className="font-medium">
+      {label} ({total ?? shown})
+    </span>
   );
 }
 

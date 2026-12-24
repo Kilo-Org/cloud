@@ -6,7 +6,13 @@ import {
   type GlanceableAgentsSnapshot,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { bumpAuthEpoch, currentAuthEpoch } from '@/lib/auth/auth-epoch';
-import { writePrivacySnapshotAndEnd, writeSignedOutSnapshotAndEnd } from '@/lib/glanceable/cleanup';
+import { MobileUtsError } from '@/lib/auth/uts-error';
+import {
+  confirmGlanceableOrgMembership,
+  isGlanceableOrgLost,
+  writePrivacySnapshotAndEnd,
+  writeSignedOutSnapshotAndEnd,
+} from '@/lib/glanceable/cleanup';
 import {
   _resetGlanceablePersistForTests,
   _setLastGlanceableSnapshotForTests,
@@ -78,6 +84,11 @@ const mocks = vi.hoisted(() => ({
   requireOptionalNativeModule: vi.fn(),
   whenLanguagePreferenceLoaded: vi.fn(),
   languageResolved: 'en' as string,
+  hasStoredMobileGrant: vi.fn(),
+  homeWidgetRefresh: {
+    clear: vi.fn(),
+    getOperationEpoch: vi.fn(),
+  },
 }));
 
 vi.mock('react-native', () => ({
@@ -206,6 +217,12 @@ vi.mock('@/glanceable-ios/active-agents-widget', () => ({
 vi.mock('@/lib/auth/uts-api', () => ({
   kiloApiAccessToken: () => Promise.resolve('access-token'),
 }));
+vi.mock('@/lib/auth/uts-session', () => ({
+  hasStoredMobileGrant: mocks.hasStoredMobileGrant,
+  ensureMobileGrantRestored: () => Promise.resolve(true),
+  issueMobileWidgetGrant: () => Promise.resolve(null),
+  widgetGrantOwner: () => null,
+}));
 vi.mock('@/lib/trpc', () => ({
   trpcClient: {
     user: {
@@ -327,10 +344,21 @@ beforeEach(() => {
   mocks.getPermissionsAsync.mockResolvedValue({ status: 'denied' });
   mocks.requestPermissionsAsync.mockResolvedValue({ status: 'denied' });
   mocks.getExpoPushTokenAsync.mockResolvedValue({ data: 'expo-token' });
-  mocks.requireOptionalNativeModule.mockReturnValue({
-    isAgentProgressAllowed: () => true,
-    isDeviceLocked: () => false,
-  });
+  mocks.hasStoredMobileGrant.mockReset();
+  mocks.hasStoredMobileGrant.mockResolvedValue(false);
+  mocks.homeWidgetRefresh.clear.mockReset();
+  mocks.homeWidgetRefresh.clear.mockResolvedValue(undefined);
+  mocks.homeWidgetRefresh.getOperationEpoch.mockReset();
+  mocks.homeWidgetRefresh.getOperationEpoch.mockReturnValue(0);
+  mocks.requireOptionalNativeModule.mockReset();
+  mocks.requireOptionalNativeModule.mockImplementation((name: string) =>
+    name === 'HomeWidgetRefresh'
+      ? mocks.homeWidgetRefresh
+      : {
+          isAgentProgressAllowed: () => true,
+          isDeviceLocked: () => false,
+        }
+  );
   mocks.whenLanguagePreferenceLoaded.mockResolvedValue(undefined);
   mocks.languageResolved = 'en';
   mocks.lastResponse = null;
@@ -1009,6 +1037,14 @@ function makeFakeSink() {
       await Promise.resolve();
     }),
   };
+}
+
+function withNativeTerminalWait(sink: ReturnType<typeof makeFakeSink>) {
+  return Object.assign(sink, {
+    waitForNativeTerminal: vi.fn(async () => {
+      await Promise.resolve();
+    }),
+  });
 }
 
 // Key-aware expo-secure-store surface: `applyGlanceablePushData` reads both the
@@ -2459,6 +2495,42 @@ describe('runGlanceableBackgroundRefresh', () => {
   const SUCCESS = 1;
   const FAILED = 2;
 
+  afterEach(() => {
+    confirmGlanceableOrgMembership();
+    _resetGlanceablePersistForTests();
+  });
+
+  function mockRefreshScope(organizationId: string | null = 'org-9') {
+    mocks.getItemAsync.mockImplementation((key: string) => {
+      if (key === ACTIVE_USER_ID_KEY) {
+        return 'u1';
+      }
+      if (key === ORGANIZATION_STORAGE_KEY) {
+        return organizationId ?? 'personal';
+      }
+      return null;
+    });
+  }
+
+  function registerRefreshSink() {
+    _setGlanceableSinksLoaderForTests(() => undefined);
+    const sink = makeFakeSink();
+    registerGlanceableSink(sink);
+    return sink;
+  }
+
+  async function refreshFailure(error: unknown, organizationId: string | null = 'org-9') {
+    mockRefreshScope(organizationId);
+    const sink = registerRefreshSink();
+    mocks.activeSessionsList.mockRejectedValue(error);
+    try {
+      const result = await runGlanceableBackgroundRefresh();
+      return { result, sink };
+    } finally {
+      unregisterGlanceableSink(sink);
+    }
+  }
+
   it('publishes the tray it reads to every sink for the stored scope', async () => {
     mockSecureStoreKeys();
     _setGlanceableSinksLoaderForTests(() => undefined);
@@ -2522,6 +2594,325 @@ describe('runGlanceableBackgroundRefresh', () => {
 
     expect(await runGlanceableBackgroundRefresh()).toBe(FAILED);
     unregisterGlanceableSink(sink);
+  });
+
+  it.each([
+    [
+      'a context-level 401',
+      { data: { code: 'UNAUTHORIZED', authRequired: true, httpStatus: 401 } },
+    ],
+    ['a bare HTTP 401', { data: { httpStatus: 401 } }],
+    ['a shaped bare HTTP 401', { shape: { data: { httpStatus: 401 } } }],
+  ])('blanks the surfaces as signed out on %s', async (_label, error) => {
+    const { result, sink } = await refreshFailure(error);
+
+    expect(result).toBe(SUCCESS);
+    expect(sink.surface.widget).toMatchObject({ status: 'signed_out', running: 0 });
+    expect(sink.startOrUpdate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a procedure-level 401', { data: { code: 'UNAUTHORIZED', httpStatus: 401 } }],
+    ['a FORBIDDEN response', { data: { code: 'FORBIDDEN', httpStatus: 403 } }],
+    ['a bare HTTP 403', { data: { httpStatus: 403 } }],
+  ])('blanks an organization scope as lost org on %s', async (_label, error) => {
+    const { result, sink } = await refreshFailure(error, 'org-9');
+
+    expect(result).toBe(SUCCESS);
+    expect(isGlanceableOrgLost()).toBe(true);
+    expect(sink.surface.widget).toMatchObject({ status: 'privacy', running: 0 });
+  });
+
+  it.each([
+    ['a procedure-level 401', { data: { code: 'UNAUTHORIZED', httpStatus: 401 } }],
+    ['a FORBIDDEN response', { data: { code: 'FORBIDDEN', httpStatus: 403 } }],
+    ['a bare HTTP 403', { data: { httpStatus: 403 } }],
+  ])('blanks a personal scope as privacy on %s', async (_label, error) => {
+    const { result, sink } = await refreshFailure(error, null);
+
+    expect(result).toBe(SUCCESS);
+    expect(isGlanceableOrgLost()).toBe(false);
+    expect(sink.surface.widget).toMatchObject({ status: 'privacy', running: 0 });
+  });
+
+  it('blanks a blocked organization account as privacy without latching the org lost', async () => {
+    const { result, sink } = await refreshFailure(
+      { data: { code: 'FORBIDDEN', httpStatus: 403, accountBlocked: true } },
+      'org-9'
+    );
+
+    expect(result).toBe(SUCCESS);
+    expect(isGlanceableOrgLost()).toBe(false);
+    expect(sink.surface.widget).toMatchObject({ status: 'privacy', running: 0 });
+  });
+
+  it.each([
+    ['invalid_grant', 'signed_out'],
+    ['stored_grant_invalid', 'signed_out'],
+    ['invalid_scope', 'privacy'],
+  ] as const)('blanks the surfaces on a UTS %s refusal', async (code, status) => {
+    const { result, sink } = await refreshFailure(new MobileUtsError(code));
+
+    expect(result).toBe(SUCCESS);
+    expect(sink.surface.widget).toMatchObject({ status, running: 0 });
+  });
+
+  it('blanks on a UTS refusal wrapped in the error cause chain', async () => {
+    const wrapped = new Error('request failed', {
+      cause: new Error('transport failed', { cause: new MobileUtsError('invalid_grant') }),
+    });
+    const { result, sink } = await refreshFailure(wrapped);
+
+    expect(result).toBe(SUCCESS);
+    expect(sink.surface.widget).toMatchObject({ status: 'signed_out', running: 0 });
+  });
+
+  it.each([
+    [false, SUCCESS, 'signed_out'],
+    [true, FAILED, null],
+    [undefined, FAILED, null],
+  ] as const)(
+    'treats resource_not_available with stored grant %s as %s',
+    async (storedGrant, expectedResult, expectedStatus) => {
+      mocks.hasStoredMobileGrant.mockResolvedValue(storedGrant);
+      const { result, sink } = await refreshFailure(new MobileUtsError('resource_not_available'));
+
+      expect(result).toBe(expectedResult);
+      if (expectedStatus === null) {
+        expect(sink.publish).not.toHaveBeenCalled();
+      } else {
+        expect(sink.surface.widget).toMatchObject({ status: expectedStatus, running: 0 });
+      }
+    }
+  );
+
+  it('does not blank when the auth epoch advances during the tray read', async () => {
+    mockRefreshScope();
+    const sink = registerRefreshSink();
+    const started = deferred();
+    const gate = deferred();
+    mocks.activeSessionsList.mockImplementation(async () => {
+      started.resolve();
+      await gate.promise;
+      throw Object.assign(new Error('request refused'), {
+        data: { authRequired: true, httpStatus: 401 },
+      });
+    });
+
+    const pending = runGlanceableBackgroundRefresh();
+    await started.promise;
+    bumpAuthEpoch();
+    gate.resolve();
+
+    expect(await pending).toBe(FAILED);
+    expect(sink.publish).not.toHaveBeenCalled();
+    unregisterGlanceableSink(sink);
+  });
+
+  it('does not blank when a newer terminal blank lands during the tray read', async () => {
+    mockRefreshScope();
+    const sink = registerRefreshSink();
+    const started = deferred();
+    const gate = deferred();
+    mocks.activeSessionsList.mockImplementation(async () => {
+      started.resolve();
+      await gate.promise;
+      throw Object.assign(new Error('request refused'), {
+        data: { code: 'FORBIDDEN', httpStatus: 403 },
+      });
+    });
+
+    const pending = runGlanceableBackgroundRefresh();
+    await started.promise;
+    writePrivacySnapshotAndEnd();
+    expect(sink.publish).toHaveBeenCalledTimes(1);
+    gate.resolve();
+
+    expect(await pending).toBe(FAILED);
+    expect(sink.publish).toHaveBeenCalledTimes(1);
+    unregisterGlanceableSink(sink);
+  });
+
+  it.each([
+    ['logout', writeSignedOutSnapshotAndEnd],
+    ['account switch', bumpAuthEpoch],
+    ['organization switch', writePrivacySnapshotAndEnd],
+  ] as const)(
+    'does not publish or blank after %s while the organization read is pending',
+    async (_label, invalidate) => {
+      _resetGlanceablePersistForTests();
+      // A completed restore returns before reading the scope, so the deferred
+      // key read below is the refresh's own organization lookup.
+      _setLastGlanceableSnapshotForTests(glanceableSnapshot());
+      const sink = registerRefreshSink();
+      const orgReadStarted = deferred();
+      const orgReadGate = deferred();
+      let orgReadPending = true;
+      mocks.getItemAsync.mockImplementation(async (key: string) => {
+        if (key === ACTIVE_USER_ID_KEY) {
+          return 'u1';
+        }
+        if (key === ORGANIZATION_STORAGE_KEY) {
+          if (orgReadPending) {
+            orgReadPending = false;
+            orgReadStarted.resolve();
+            await orgReadGate.promise;
+          }
+          return 'org-9';
+        }
+        return null;
+      });
+      mocks.activeSessionsList.mockRejectedValue({
+        data: { code: 'FORBIDDEN', httpStatus: 403 },
+      });
+
+      try {
+        const pending = runGlanceableBackgroundRefresh();
+        await orgReadStarted.promise;
+        invalidate();
+        const publishesAfterSwitch = sink.publish.mock.calls.length;
+        orgReadGate.resolve();
+
+        expect(await pending).toBe(FAILED);
+        expect(mocks.activeSessionsList).not.toHaveBeenCalled();
+        expect(sink.publish).toHaveBeenCalledTimes(publishesAfterSwitch);
+        expect(isGlanceableOrgLost()).toBe(false);
+      } finally {
+        orgReadGate.resolve();
+        unregisterGlanceableSink(sink);
+      }
+    }
+  );
+
+  it('rechecks the auth epoch after awaiting the stored-grant check', async () => {
+    mockRefreshScope();
+    const sink = registerRefreshSink();
+    const checked = deferred();
+    const grant = deferred();
+    mocks.hasStoredMobileGrant.mockImplementation(async () => {
+      checked.resolve();
+      await grant.promise;
+      return false;
+    });
+    mocks.activeSessionsList.mockRejectedValue(new MobileUtsError('resource_not_available'));
+
+    const pending = runGlanceableBackgroundRefresh();
+    await checked.promise;
+    bumpAuthEpoch();
+    grant.resolve();
+
+    expect(await pending).toBe(FAILED);
+    expect(sink.publish).not.toHaveBeenCalled();
+    unregisterGlanceableSink(sink);
+  });
+
+  it.each([
+    ['a network error', new Error('offline')],
+    ['a 500 response', { data: { code: 'INTERNAL_SERVER_ERROR', httpStatus: 500 } }],
+    ['a 429 response', { data: { code: 'TOO_MANY_REQUESTS', httpStatus: 429 } }],
+    ['a transient UTS failure', new MobileUtsError('temporarily_unavailable')],
+    ['a superseded UTS failure', new MobileUtsError('superseded')],
+    ['a server UTS failure', new MobileUtsError('server_error')],
+    ['a request UTS failure', new MobileUtsError('request_failed')],
+  ])('leaves the last snapshot intact on %s', async (_label, error) => {
+    const { result, sink } = await refreshFailure(error);
+
+    expect(result).toBe(FAILED);
+    expect(sink.publish).not.toHaveBeenCalled();
+    expect(sink.startOrUpdate).not.toHaveBeenCalled();
+  });
+
+  it('waits for home widget clearing and native terminal work before succeeding', async () => {
+    mockRefreshScope();
+    const sink = withNativeTerminalWait(registerRefreshSink());
+    const widgetClear = deferred();
+    const terminalWait = deferred();
+    mocks.homeWidgetRefresh.clear.mockImplementation(async () => {
+      await widgetClear.promise;
+    });
+    sink.waitForNativeTerminal.mockImplementation(async () => {
+      await terminalWait.promise;
+    });
+    mocks.activeSessionsList.mockRejectedValue({
+      data: { code: 'UNAUTHORIZED', authRequired: true, httpStatus: 401 },
+    });
+
+    let settled = false;
+    const pending = (async () => {
+      try {
+        return await runGlanceableBackgroundRefresh();
+      } finally {
+        settled = true;
+      }
+    })();
+    await vi.waitFor(() => {
+      expect(mocks.homeWidgetRefresh.clear).toHaveBeenCalledOnce();
+      expect(sink.waitForNativeTerminal).toHaveBeenCalledOnce();
+    });
+    expect(settled).toBe(false);
+
+    widgetClear.resolve();
+    await flushMicrotasks();
+    expect(settled).toBe(false);
+    terminalWait.resolve();
+
+    expect(await pending).toBe(SUCCESS);
+    unregisterGlanceableSink(sink);
+  });
+
+  it('keeps waiting for home widget clearing after all native terminal waits finish', async () => {
+    mockRefreshScope();
+    const sink = withNativeTerminalWait(registerRefreshSink());
+    const widgetClear = deferred();
+    const terminalWait = deferred();
+    mocks.homeWidgetRefresh.clear.mockImplementation(async () => {
+      await widgetClear.promise;
+    });
+    sink.waitForNativeTerminal.mockImplementation(async () => {
+      await terminalWait.promise;
+    });
+    mocks.activeSessionsList.mockRejectedValue({
+      data: { code: 'UNAUTHORIZED', authRequired: true, httpStatus: 401 },
+    });
+
+    let settled = false;
+    const pending = (async () => {
+      try {
+        return await runGlanceableBackgroundRefresh();
+      } finally {
+        settled = true;
+      }
+    })();
+    try {
+      await vi.waitFor(() => {
+        expect(mocks.homeWidgetRefresh.clear).toHaveBeenCalledOnce();
+        expect(sink.waitForNativeTerminal).toHaveBeenCalledOnce();
+      });
+
+      terminalWait.resolve();
+      await flushMicrotasks();
+      expect(settled).toBe(false);
+
+      widgetClear.resolve();
+      expect(await pending).toBe(SUCCESS);
+    } finally {
+      widgetClear.resolve();
+      terminalWait.resolve();
+      unregisterGlanceableSink(sink);
+    }
+  });
+
+  it('reports failure when a native terminal wait rejects', async () => {
+    mockRefreshScope();
+    const sink = withNativeTerminalWait(registerRefreshSink());
+    sink.waitForNativeTerminal.mockRejectedValue(new Error('native end failed'));
+    mocks.activeSessionsList.mockRejectedValue({ data: { httpStatus: 401 } });
+    try {
+      expect(await runGlanceableBackgroundRefresh()).toBe(FAILED);
+      expect(sink.surface.widget).toMatchObject({ status: 'signed_out' });
+    } finally {
+      unregisterGlanceableSink(sink);
+    }
   });
 });
 

@@ -56,7 +56,9 @@ export function resolveStreamUrl(streamUrl: string): string {
   }
 
   const url = toWebSocketUrl(streamUrl, baseUrl);
-  if (!configuredUrls.some(configured => toWebSocketUrl(configured, baseUrl).origin === url.origin)) {
+  if (
+    !configuredUrls.some(configured => toWebSocketUrl(configured, baseUrl).origin === url.origin)
+  ) {
     throw new Error('Cloud Agent stream URL is not on the configured Cloud Agent origin');
   }
   if (url.protocol !== 'wss:' && process.env.NODE_ENV === 'production') {

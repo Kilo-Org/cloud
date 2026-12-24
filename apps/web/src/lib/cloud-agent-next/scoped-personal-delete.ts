@@ -8,7 +8,10 @@ import {
   staleBrowserSession,
   type ScopedBrowserContext,
 } from './scoped-browser-client';
-import { assertCurrentBrowserAuthority, resolveScopedBrowserSession } from './scoped-browser-session';
+import {
+  assertCurrentBrowserAuthority,
+  resolveScopedBrowserSession,
+} from './scoped-browser-session';
 
 const HOSTED_WORKSPACE_SESSION_DELETE_SCOPE =
   'cloud-agent-next:hosted-workspace-sessions.delete-personal';

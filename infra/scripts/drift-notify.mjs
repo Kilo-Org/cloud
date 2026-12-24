@@ -8,6 +8,9 @@ import { fileURLToPath } from 'node:url';
 const STS_AUDIENCE = 'https://sts.kilo-sts.dev';
 const STS_DEFAULT_URL = 'https://sts.kilo-sts.dev';
 const STALE_ARTIFACT = /^infra-drift-reported-([0-9a-f]{64})$/;
+const CLEAN_FINGERPRINT = createHash('sha256')
+  .update(JSON.stringify({ state: 'clean' }))
+  .digest('hex');
 const ACTIONS = new Set([
   'import',
   'create',
@@ -320,8 +323,8 @@ function normalizedReport(report) {
 }
 
 function fingerprintOf(reports) {
+  if (reports.every(report => report.state === 'clean')) return CLEAN_FINGERPRINT;
   const normalized = sortedReports(reports).map(normalizedReport);
-  // Keep the single-root fingerprint shape shared with earlier byok_lambda alerts.
   const payload = normalized.length === 1 ? normalized[0] : normalized;
   return createHash('sha256').update(JSON.stringify(payload)).digest('hex');
 }
@@ -356,11 +359,11 @@ function appendDetails(lines, report) {
 
 function buildMessage(
   reports,
-  { label, resolved = false, monday = false, changed = true, previousUnreadable = false } = {}
+  { label, monday = false, changed = true, previousUnreadable = false } = {}
 ) {
   const sorted = sortedReports(reports);
   const state = overallState(sorted);
-  const suffix = resolved ? ' (resolved)' : monday && !changed ? ' (weekly reminder)' : '';
+  const suffix = monday && !changed ? ' (weekly reminder)' : '';
   const lines = [`bot: ${label} infra drift: state=${state}${suffix}`];
   if (previousUnreadable) lines.push('note: previous fingerprint unreadable; posting anyway');
   if (sorted.length === 1) {
@@ -769,10 +772,8 @@ async function run() {
     return;
   }
   const webhook = await fetchWebhook(options, test);
-  const resolved = changed && state === 'clean' && previous !== null;
   const message = buildMessage(reports, {
     label: options.label,
-    resolved,
     monday,
     changed,
     previousUnreadable: previousResult.unreadable,

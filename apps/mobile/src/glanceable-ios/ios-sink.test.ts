@@ -11,6 +11,8 @@ import {
 import { type GlanceableLiveActivityContentState } from '@kilocode/notifications/schemas';
 import { emptyHomeWidgetDetails } from '@kilocode/app-shared/home-widget';
 import { WIDGET_STORE_CLASS_MARKER } from '@/lib/auth/secure-store-gated';
+import { GLANCEABLE_SNAPSHOT_KEY } from '@/lib/glanceable/widget-store';
+import { ACTIVE_USER_ID_KEY } from '@/lib/storage-keys';
 import {
   _resetHomeWidgetDataForTests,
   _setHomeWidgetStoreForTests,
@@ -1515,6 +1517,67 @@ describe('iosSink approve-failed notice', () => {
       canApprove: true,
       notice: "Couldn't approve. Tap Approve to try again.",
     });
+  });
+
+  it('updates only the Live Activity surface without republishing the Home widget', async () => {
+    recordWaitingAsk(recordedAsk());
+    _setLastGlanceableSnapshotForTests(stored());
+    iosSink.startOrUpdate(snapshotFor([{ status: 'permission' }], 0), CTX);
+
+    setGlanceableActionNotice('failed');
+    await renderStoredSnapshotWithNotice();
+
+    expect(mockState.updated.at(-1)).toMatchObject({ notice: 'failed', canApprove: true });
+    expect(mockState.snapshots).toEqual([]);
+    expect(mockState.timeline).toEqual([]);
+  });
+
+  it('reads the persisted mirror when called standalone with no snapshot in memory', async () => {
+    recordWaitingAsk(recordedAsk());
+    _setLastGlanceableSnapshotForTests(null);
+    secureStore.set(WIDGET_STORE_CLASS_MARKER.key, WIDGET_STORE_CLASS_MARKER.value);
+    secureStore.set(ACTIVE_USER_ID_KEY, 'u1');
+    secureStore.set(GLANCEABLE_SNAPSHOT_KEY, JSON.stringify(stored()));
+    iosSink.startOrUpdate(snapshotFor([{ status: 'permission' }], 0), CTX);
+
+    setGlanceableActionNotice('failed');
+    await renderStoredSnapshotWithNotice();
+
+    expect(mockState.updated.at(-1)).toMatchObject({ needsInput: 1, notice: 'failed' });
+    expect(mockState.snapshots).toEqual([]);
+  });
+
+  it('skips the persisted restore when a drawable signed-in snapshot is in memory', async () => {
+    recordWaitingAsk(recordedAsk());
+    _setLastGlanceableSnapshotForTests(null);
+    secureStore.set(WIDGET_STORE_CLASS_MARKER.key, WIDGET_STORE_CLASS_MARKER.value);
+    secureStore.set(ACTIVE_USER_ID_KEY, 'u1');
+    secureStore.set(GLANCEABLE_SNAPSHOT_KEY, JSON.stringify(stored()));
+    await restorePersistedGlanceable();
+    secureStore.delete(GLANCEABLE_SNAPSHOT_KEY);
+    iosSink.startOrUpdate(snapshotFor([{ status: 'permission' }], 0), CTX);
+
+    const getItem = vi.spyOn(secureStoreMock, 'getItemAsync');
+    setGlanceableActionNotice('failed');
+    await renderStoredSnapshotWithNotice();
+
+    expect(getItem).not.toHaveBeenCalled();
+    expect(mockState.updated.at(-1)).toMatchObject({ notice: 'failed', canApprove: true });
+  });
+
+  it('does not restore when the caller already restored the state', async () => {
+    recordWaitingAsk(recordedAsk());
+    _setLastGlanceableSnapshotForTests(null);
+    secureStore.set(WIDGET_STORE_CLASS_MARKER.key, WIDGET_STORE_CLASS_MARKER.value);
+    secureStore.set(ACTIVE_USER_ID_KEY, 'u1');
+    secureStore.set(GLANCEABLE_SNAPSHOT_KEY, JSON.stringify(stored()));
+
+    const getItem = vi.spyOn(secureStoreMock, 'getItemAsync');
+    setGlanceableActionNotice('failed');
+    await renderStoredSnapshotWithNotice({ skipRestore: true });
+
+    expect(getItem).not.toHaveBeenCalled();
+    expect(mockState.updated).toEqual([]);
   });
 
   it('renders nothing when no snapshot was ever published', async () => {

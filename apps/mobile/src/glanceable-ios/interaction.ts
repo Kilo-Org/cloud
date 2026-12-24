@@ -128,7 +128,7 @@ async function approveResult(): Promise<GlanceableApproveResult> {
 async function showApproveFailed(): Promise<void> {
   setGlanceableActionNotice(i18n.t(APPROVE_FAILED_KEY));
   try {
-    await renderStoredSnapshotWithNotice();
+    await renderStoredSnapshotWithNotice({ skipRestore: true });
   } catch {
     // The next publish corrects the surface; the card keeps its actions.
   }
@@ -142,7 +142,7 @@ async function showApproveFailed(): Promise<void> {
 async function showApproving(): Promise<void> {
   setGlanceableActionApproving(true);
   try {
-    await renderStoredSnapshotWithNotice();
+    await renderStoredSnapshotWithNotice({ skipRestore: true });
   } catch {
     // The answer still runs; the flag is cleared and re-rendered after it.
   }
@@ -167,10 +167,15 @@ async function approveFromCard(): Promise<GlanceableInteractionOutcome> {
   // signed-out account or another organization and answer it.
   await restorePersistedGlanceable();
   const ask = await readWaitingAsk();
-  await showApproving();
+  // Start the optimistic pill now and let the answer run alongside it; the
+  // card render is awaited before any post-answer update so ActivityKit sees
+  // the updates in order.
+  const optimistic = showApproving();
   let failureShown = false;
+  let clearedShown = false;
   try {
     const result = await approveResult();
+    await optimistic;
     // The answer is in: the published states below no longer carry the pill.
     setGlanceableActionApproving(false);
     if (result.kind === 'retryable') {
@@ -182,16 +187,24 @@ async function approveFromCard(): Promise<GlanceableInteractionOutcome> {
       await showApproveFailed();
       return result;
     }
-    if (result.kind === 'locked') {
-      // Biometric App Lock is enabled: nothing was answered. The finally block
-      // clears the in-flight pill and redraws the card with Approve still in
-      // place; there is no failure line and no republish to poll as answered.
-      return result;
-    }
     if (result.kind === 'gone') {
       // Answered elsewhere or no longer pending: dropping the record drops the
       // tap, the same way the Android headless task drops it.
       recordWaitingAsk(null);
+    }
+    // Clear the pill on the card as soon as the answer settles, before the
+    // multi-poll tray refresh: the card must never wait on that refresh.
+    try {
+      await renderStoredSnapshotWithNotice({ skipRestore: true });
+    } catch {
+      // The next publish corrects the surface.
+    }
+    clearedShown = true;
+    if (result.kind === 'locked') {
+      // Biometric App Lock is enabled: nothing was answered. The card is
+      // redrawn with Approve still in place; there is no failure line and no
+      // republish to poll as answered.
+      return result;
     }
     if (ask !== null) {
       // The republish skips that session's stale tray row only for an ended
@@ -207,12 +220,12 @@ async function approveFromCard(): Promise<GlanceableInteractionOutcome> {
   } finally {
     // Every outcome — answered, gone, nothing to answer, failed, or a throw —
     // ends the in-flight pill. The republish publishes only a changed snapshot,
-    // so the card is re-rendered here to drop the pill either way; a failure
-    // already re-rendered with its line.
+    // so the card is re-rendered here to drop the pill if it has not been yet;
+    // a failure already re-rendered with its line.
     setGlanceableActionApproving(false);
-    if (!failureShown) {
+    if (!failureShown && !clearedShown) {
       try {
-        await renderStoredSnapshotWithNotice();
+        await renderStoredSnapshotWithNotice({ skipRestore: true });
       } catch {
         // The next publish corrects the surface.
       }
@@ -279,8 +292,11 @@ async function approveFromSessionCard(activity: SessionActivity): Promise<Glance
   if (attempt === null) {
     return { kind: 'none' };
   }
-  await renderSessionCardPress(activity, key);
+  // Start the optimistic card render alongside the independent answer and
+  // await it before the final update so ActivityKit sees the updates in order.
+  const optimistic = renderSessionCardPress(activity, key);
   const result = await answerSessionCard(sessionId, approvalKey);
+  await optimistic;
   if (result.kind === 'retryable') {
     toast.error(i18n.t(APPROVE_FAILED_KEY));
     // The entry stays: the card keeps its failure line while this request is

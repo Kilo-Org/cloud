@@ -242,6 +242,45 @@ describe('handleGlanceableInteraction', () => {
     expect(mocks.renderedApproving[0]).toBe(true);
   });
 
+  it('starts the answer request before the optimistic card render settles', async () => {
+    const cardRender = Promise.withResolvers<undefined>();
+    mocks.renderStoredSnapshotWithNotice.mockImplementationOnce(async () => {
+      mocks.renderedApproving.push(mocks.approving);
+      await cardRender.promise;
+    });
+
+    const press = approveFromCard();
+
+    // The optimistic ActivityKit update must not delay dispatching the answer.
+    await vi.waitFor(
+      () => {
+        expect(mocks.runGlanceableApprove).toHaveBeenCalledTimes(1);
+      },
+      { timeout: 200 }
+    );
+
+    cardRender.resolve(undefined);
+    await expect(press).resolves.toEqual({ kind: 'approved' });
+  });
+
+  it('clears Approving… on the card before the tray republish settles', async () => {
+    const republish = Promise.withResolvers<undefined>();
+    mocks.refreshGlanceableSnapshot.mockImplementation(() => republish.promise);
+
+    const press = approveFromCard();
+
+    await vi.waitFor(() => {
+      expect(mocks.refreshGlanceableSnapshot).toHaveBeenCalled();
+    });
+    // The cleared card is drawn while the multi-poll tray refresh is still
+    // pending, not only after it finishes.
+    expect(mocks.approving).toBe(false);
+    expect(mocks.renderedApproving.at(-1)).toBe(false);
+
+    republish.resolve(undefined);
+    await expect(press).resolves.toEqual({ kind: 'approved' });
+  });
+
   it.each([
     ['approved', ASK],
     ['gone', ASK],
@@ -522,6 +561,41 @@ describe('handleGlanceableInteraction on a session card', () => {
     ]);
     expect(pressAttempt.abandon).toHaveBeenCalledTimes(1);
     expect(pressAttempt.fail).not.toHaveBeenCalled();
+  });
+
+  it('overlaps the optimistic card render with the answer and keeps update order', async () => {
+    const optimistic = Promise.withResolvers<undefined>();
+    const answer = Promise.withResolvers<{ kind: 'approved' }>();
+    mocks.renderSessionCardPress.mockImplementationOnce(() => optimistic.promise);
+    mocks.runGlanceableApprove.mockImplementation(() => answer.promise);
+
+    const press = handleGlanceableInteraction(
+      event(SESSION_ACTIVITY_ID, GLANCEABLE_APPROVE_TARGET)
+    );
+
+    await vi.waitFor(
+      () => {
+        expect(mocks.runGlanceableApprove).toHaveBeenCalledTimes(1);
+      },
+      { timeout: 200 }
+    );
+    expect(mocks.renderSessionCardPress).toHaveBeenCalledTimes(1);
+
+    answer.resolve({ kind: 'approved' });
+    await new Promise<void>(resolve => {
+      setTimeout(() => {
+        resolve();
+      }, 0);
+    });
+    // The final update waits for the optimistic ActivityKit render it follows.
+    expect(mocks.renderSessionCardPress).toHaveBeenCalledTimes(1);
+
+    optimistic.resolve(undefined);
+    await expect(press).resolves.toEqual({ kind: 'approved' });
+    expect(mocks.renderSessionCardPress.mock.calls.map(call => call.slice(1))).toEqual([
+      [PRESS_KEY],
+      [PRESS_KEY, true],
+    ]);
   });
 
   it('keeps Approve with the failure line after a retryable failure', async () => {

@@ -1,7 +1,7 @@
 import { encryptedDatabase } from '@/lib/persist/encrypted-kv';
 import { isProtectedDataAvailable, ProtectedDataUnavailableError } from '@/lib/protected-data';
 
-import { type SqlValue, type SshDatabase } from './database';
+import { clearSshTables, type SqlValue, type SshDatabase } from './database';
 
 /**
  * The device's encrypted database, in the shape the ssh stores query it with.
@@ -23,6 +23,12 @@ export async function sshDatabase(): Promise<SshDatabase> {
       client.withTransactionSync(task);
     },
   };
+}
+
+/** Removes every persisted SSH credential and configuration row. */
+export async function clearSshStore(): Promise<void> {
+  const db = await sshDatabase();
+  clearSshTables(db);
 }
 
 /**

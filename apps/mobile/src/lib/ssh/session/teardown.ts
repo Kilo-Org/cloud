@@ -1,5 +1,7 @@
 import type * as SshPackage from '../../../../modules/kilo-ssh/src';
 
+import { captureTelemetry } from '@/lib/telemetry/error-sink';
+
 import { clearCreatedKeyId } from '../created-key';
 import { clearSshFileCaches } from '../files/cache-cleanup';
 import { clearAllTransfers } from '../files/transfers-state';
@@ -77,11 +79,32 @@ export function clearSshSessions(): Promise<void> {
   const ownerClearToken = beginSshSessionOwnerClear();
 
   return enqueueSshClear(async () => {
-    const verified = await disconnectTrackedAndRegistry(tracked, openingIds, forwardsTeardown);
-    if (verified) {
+    let verified = false;
+    let storeCleared = false;
+    try {
+      verified = await disconnectTrackedAndRegistry(tracked, openingIds, forwardsTeardown);
+    } finally {
+      storeCleared = await clearSshStoreBestEffort();
+    }
+    if (verified && storeCleared) {
       await completeSshSessionOwnerClear(ownerClearToken);
     }
   });
+}
+
+async function clearSshStoreBestEffort(): Promise<boolean> {
+  try {
+    const { clearSshStore } = await import('../store');
+    await clearSshStore();
+    return true;
+  } catch (error) {
+    captureTelemetry({
+      error,
+      level: 'warning',
+      tags: { 'error.subsystem': 'ssh', 'error.operation': 'clear-store' },
+    });
+    return false;
+  }
 }
 
 /**

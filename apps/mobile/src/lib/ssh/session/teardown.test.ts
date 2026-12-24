@@ -66,6 +66,8 @@ async function tick(): Promise<void> {
   await promise;
 }
 
+const telemetryMock = vi.hoisted(() => ({ captureTelemetry: vi.fn() }));
+
 const state = vi.hoisted(() => ({
   sessions: [] as SessionInfo[],
   forwards: [] as ForwardInfo[],
@@ -81,6 +83,9 @@ const state = vi.hoisted(() => ({
   disconnect: vi.fn<(sessionId: string) => Promise<void>>(),
   listSessions: vi.fn<() => Promise<SessionInfo[]>>(),
   listForwards: vi.fn<() => Promise<ForwardInfo[]>>(),
+  clearSshStore: vi.fn<() => Promise<void>>(),
+  clearSshStoreError: false,
+  clearSshStoreGate: null as Promise<void> | null,
   closeShell: vi.fn<(shellId: string) => void>(),
   closeSftp: vi.fn<(sftpId: string) => Promise<void>>(),
   stopForwardById: vi.fn<(forwardId: string) => Promise<void>>(),
@@ -121,7 +126,11 @@ vi.mock('../native', () => ({
         }),
 }));
 
-vi.mock('../store', () => ({ sshDatabase: () => Promise.resolve({}) }));
+vi.mock('../store', () => ({
+  clearSshStore: state.clearSshStore,
+  sshDatabase: () => Promise.resolve({}),
+}));
+vi.mock('@/lib/telemetry/error-sink', () => telemetryMock);
 vi.mock('../hosts', () => ({
   getHost: vi.fn(),
   listHosts: () => [HOST],
@@ -176,6 +185,17 @@ beforeEach(() => {
   state.setItemGate = null;
   state.onSetItem = null;
   state.adoptForwards.mockClear();
+  state.clearSshStoreError = false;
+  state.clearSshStoreGate = null;
+  state.clearSshStore.mockReset();
+  state.clearSshStore.mockImplementation(async () => {
+    if (state.clearSshStoreGate !== null) {
+      await state.clearSshStoreGate;
+    }
+    if (state.clearSshStoreError) {
+      throw new Error('database unavailable');
+    }
+  });
   state.disconnect.mockImplementation(sessionId => {
     state.sessions = state.sessions.filter(session => session.sessionId !== sessionId);
     return Promise.resolve();
@@ -436,6 +456,80 @@ describe('SSH account-boundary teardown owner verification', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('clears persisted SSH tables even when the native package fails to load', async () => {
+    state.sshPackageError = true;
+    const { clearSshSessions } = await import('./teardown');
+
+    await clearSshSessions();
+
+    expect(state.clearSshStore).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears persisted SSH tables when listing native sessions fails', async () => {
+    state.listSessionsError = true;
+    const { clearSshSessions } = await import('./teardown');
+
+    await clearSshSessions();
+
+    expect(state.clearSshStore).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports a persisted SSH table clear failure without rejecting teardown', async () => {
+    state.clearSshStoreError = true;
+    state.secureStore.set(SSH_SESSION_OWNER_KEY, 'user-a');
+    state.sessions = [nativeSession({ sessionId: 'user-a-native' })];
+    const { recordSshSessionOwner } = await import('./owner');
+    const { clearSshSessions } = await import('./teardown');
+
+    await expect(clearSshSessions()).resolves.toBeUndefined();
+
+    expect(state.disconnect).toHaveBeenCalledWith('user-a-native');
+    expect(telemetryMock.captureTelemetry).toHaveBeenCalledWith(
+      expect.objectContaining({
+        level: 'warning',
+        tags: { 'error.subsystem': 'ssh', 'error.operation': 'clear-store' },
+      })
+    );
+    // The persisted owner marker stays in place so a later clean pass retries cleanup.
+    expect(state.secureStore.get(SSH_SESSION_OWNER_KEY)).toBe('user-a');
+    await recordSshSessionOwner('user-b');
+    expect(state.secureStore.get(SSH_SESSION_OWNER_KEY)).toBe('user-a');
+  });
+
+  it('keeps teardown and waitForSshClear pending until persisted SSH cleanup settles', async () => {
+    state.sessions = [nativeSession({ sessionId: 'user-a-native' })];
+    const storeGate = Promise.withResolvers<undefined>();
+    state.clearSshStoreGate = storeGate.promise;
+    const { waitForSshClear } = await import('./native-teardown');
+    const { clearSshSessions } = await import('./teardown');
+
+    const clearing = clearSshSessions();
+    let cleared = false;
+    const trackCleared = (async () => {
+      await clearing;
+      cleared = true;
+    })();
+    await vi.waitFor(() => {
+      expect(state.clearSshStore).toHaveBeenCalledTimes(1);
+    });
+    let waited = false;
+    const trackWaited = (async () => {
+      await waitForSshClear();
+      waited = true;
+    })();
+    await tick();
+
+    expect(cleared).toBe(false);
+    expect(waited).toBe(false);
+
+    storeGate.resolve(undefined);
+    await Promise.all([trackCleared, trackWaited]);
+
+    expect(cleared).toBe(true);
+    expect(waited).toBe(true);
+    expect(state.secureStore.has(SSH_SESSION_OWNER_KEY)).toBe(false);
   });
 
   it('waits for tracked forward teardown when the native package fails to load', async () => {

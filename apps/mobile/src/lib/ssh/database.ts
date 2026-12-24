@@ -61,3 +61,14 @@ export const portSchema = z.number().int().min(1).max(65535);
 export function booleanValue(value: boolean | undefined): SqlValue | undefined {
   return value === undefined ? undefined : Number(value);
 }
+
+/** Deletes every persisted SSH row, children before the keys they reference. */
+export function clearSshTables(db: SshDatabase): void {
+  db.withTransactionSync(() => {
+    db.runSync('delete from ssh_forwards', []);
+    db.runSync('delete from ssh_snippets', []);
+    db.runSync('delete from ssh_known_hosts', []);
+    db.runSync('delete from ssh_hosts', []);
+    db.runSync('delete from ssh_keys', []);
+  });
+}

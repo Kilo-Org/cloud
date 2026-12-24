@@ -36,6 +36,10 @@ const mergeOperationKeyMock = vi.hoisted(() => ({
   clearMergeOperationKeys: vi.fn(),
 }));
 
+const sshStoreMock = vi.hoisted(() => ({
+  clearSshStore: vi.fn<() => Promise<void>>(),
+}));
+
 const sshNativeMock = vi.hoisted(() => ({
   answerHostKey: vi.fn<(requestId: string, accept: boolean) => boolean>(),
   answerPrompts: vi.fn<(requestId: string, answers: string[] | null) => boolean>(),
@@ -84,6 +88,11 @@ vi.mock('expo-notifications', () => ({
 vi.mock('@/lib/ssh/native', () => ({
   sshPackage: () => Promise.resolve(sshNativeMock),
   nativeErrorCode: () => null,
+}));
+
+vi.mock('@/lib/ssh/store', () => ({
+  clearSshStore: sshStoreMock.clearSshStore,
+  sshDatabase: vi.fn(),
 }));
 
 vi.mock('@/lib/native-system-search', () => nativeSearchMock);
@@ -434,6 +443,7 @@ beforeEach(async () => {
   sshNativeMock.stopForwardById.mockResolvedValue(undefined);
   sshNativeMock.upload.mockResolvedValue(0);
   sshNativeMock.download.mockResolvedValue(0);
+  sshStoreMock.clearSshStore.mockResolvedValue(undefined);
   live.clear();
   openingNativeSessionIds.clear();
   clearSessions();
@@ -942,6 +952,7 @@ describe('clearSystemSearchIndexOnSignedOutLaunch', () => {
     expect(sshNativeMock.disconnect).toHaveBeenCalledWith('surviving-native');
     expect(secureStoreMock.items.has(SSH_SESSION_OWNER_KEY)).toBe(false);
     expect(secureStoreMock.deleteItemAsync).toHaveBeenCalledWith(SSH_SESSION_OWNER_KEY);
+    expect(sshStoreMock.clearSshStore).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -1218,6 +1229,7 @@ describe('clearSessionScopedState', () => {
       expect(sshNativeMock.disconnect).toHaveBeenCalledWith('native-untracked');
       expect(secureStoreMock.items.has(SSH_SESSION_OWNER_KEY)).toBe(false);
       expect(secureStoreMock.deleteItemAsync).toHaveBeenCalledWith(SSH_SESSION_OWNER_KEY);
+      expect(sshStoreMock.clearSshStore).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
     }

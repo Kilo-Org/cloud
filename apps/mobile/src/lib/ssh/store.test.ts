@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { type SshDatabase } from './database';
+import { clearSshTables, type SshDatabase } from './database';
 import { createSshTestDatabase } from './database.test-helpers';
 import { createForward, getForward, listForwards, type SshForwardInput } from './forwards';
 import { createHost, deleteHost, getHost, listHosts, type SshHostInput, updateHost } from './hosts';
@@ -275,6 +275,45 @@ describe('snippets', () => {
 });
 
 describe('forwards', () => {
+  it('deletes every persisted SSH table in one foreign-key-safe transaction', () => {
+    const jump = host('jump');
+    const createdKey = key('laptop', { passphrase: 'phrase' });
+    host('secure', {
+      authMethod: 'key',
+      keyId: createdKey.id,
+      jumpHostId: jump.id,
+      password: 'hunter2',
+    });
+    createSnippet(db, { label: 'deploy', command: 'make deploy' });
+    createForward(db, {
+      hostId: jump.id,
+      direction: 'local',
+      bindPort: 8080,
+      destinationHost: 'db.example.test',
+      destinationPort: 5432,
+    });
+    trustHostKey(db, {
+      hostPattern: 'example.test',
+      keyAlgorithm: 'ssh-ed25519',
+      publicKeyBase64: 'AAAAC3NzaC1lZDI1NTE5',
+      fingerprintSha256: 'SHA256:first',
+    });
+
+    clearSshTables(db);
+
+    for (const table of [
+      'ssh_forwards',
+      'ssh_snippets',
+      'ssh_known_hosts',
+      'ssh_hosts',
+      'ssh_keys',
+    ]) {
+      expect(
+        db.getAllSync<{ count: number }>(`select count(*) as count from ${table}`, [])
+      ).toEqual([{ count: 0 }]);
+    }
+  });
+
   it('defaults the bind host and auto start and rejects a bad port or direction', () => {
     const owner = host('owner');
     const created = createForward(db, {

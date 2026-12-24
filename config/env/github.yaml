@@ -147,12 +147,12 @@ vars:
       - github:repo
   KWF_FAST_RUNNER_LABEL:
     description: Dedicated fast-lane slot-0 runner label for sidecar-free merge_group/main gate and aggregator jobs ('disabled' falls back to KWF_WARM_RUNNER_LABEL).
-    production: disabled
+    production: kwf-gcp-fast-16vcpu
     targets:
       - github:repo
   KWF_PR_FAST_RUNNER_LABEL:
     description: Dedicated fast-lane slot-0 runner label for sidecar-free same-repo PR gate and aggregator jobs ('disabled' falls back to KWF_PR_WARM_RUNNER_LABEL).
-    production: disabled
+    production: kwf-gcp-pr-fast-16vcpu
     targets:
       - github:repo
   KWF_PR_WARM_RUNNER_LABEL:

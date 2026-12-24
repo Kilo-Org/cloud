@@ -48,5 +48,6 @@ resource "cloudflare_d1_database" "all" {
 
   lifecycle {
     prevent_destroy = true
+    ignore_changes  = all
   }
 }

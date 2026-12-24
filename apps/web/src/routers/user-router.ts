@@ -216,7 +216,7 @@ import { newPepperRotation } from '@kilocode/web-shared/lib/auth/pepper-rotation
 import { legacyDeliveryTokenCleanupCtes, revokeUserSessions } from '@/lib/user/session-revocation';
 import { refreshGlanceableScope } from '@kilocode/web-shared/lib/notifications-worker-client';
 import { lockActivityToken } from '@/lib/activity-token-lock';
-import { foreignRegistrationsToTakeOver, lockPushToken } from '@/lib/delivery-registration-owners';
+import { lockPushToken, withVerifiedForeignTakeover } from '@/lib/delivery-registration-owners';
 import { canonicalizeApnsDeviceToken, isApnsDeviceToken } from '@/lib/apns-device-token';
 import {
   canonicalizeStoredActivityTokens,
@@ -2715,84 +2715,85 @@ export const userRouter = createTRPCRouter({
       // of this device), decided inside the token lock below; a legacy bearer
       // never takes over another account's push token.
       const utsSid = deliveryGrantSid(ctx);
-      const registered = await db.transaction(async tx => {
-        await lockPushToken(tx, input.token);
-        const ended =
-          utsSid === null
-            ? []
-            : await foreignRegistrationsToTakeOver(
-                await tx
-                  .select({
-                    id: user_push_tokens.id,
-                    userId: user_push_tokens.user_id,
-                    utsSid: user_push_tokens.uts_sid,
-                    updatedAt: user_push_tokens.updated_at,
-                  })
-                  .from(user_push_tokens)
-                  .where(
-                    and(
-                      eq(user_push_tokens.token, input.token),
-                      ne(user_push_tokens.user_id, ctx.user.id)
-                    )
-                  ),
-                'Push token'
-              );
-        const written = await tx
-          .insert(user_push_tokens)
-          .values({
-            user_id: ctx.user.id,
-            token: input.token,
-            platform: input.platform,
-            app_version: input.appVersion ?? null,
-            locale: input.locale ?? null,
-            uts_sid: utsSid,
-          })
-          .onConflictDoUpdate({
-            target: [user_push_tokens.token],
-            set: {
+      const registered = await withVerifiedForeignTakeover(
+        {
+          utsSid,
+          what: 'Push token',
+          lock: tx => lockPushToken(tx, input.token),
+          readForeign: tx =>
+            tx
+              .select({
+                id: user_push_tokens.id,
+                userId: user_push_tokens.user_id,
+                utsSid: user_push_tokens.uts_sid,
+                updatedAt: user_push_tokens.updated_at,
+              })
+              .from(user_push_tokens)
+              .where(
+                and(
+                  eq(user_push_tokens.token, input.token),
+                  ne(user_push_tokens.user_id, ctx.user.id)
+                )
+              ),
+        },
+        async (tx, ended) => {
+          const written = await tx
+            .insert(user_push_tokens)
+            .values({
               user_id: ctx.user.id,
+              token: input.token,
               platform: input.platform,
               app_version: input.appVersion ?? null,
               locale: input.locale ?? null,
               uts_sid: utsSid,
-              updated_at: sql`now()`,
-            },
-            setWhere: or(
-              eq(user_push_tokens.user_id, ctx.user.id),
-              ...ended.map(row =>
-                and(
-                  eq(user_push_tokens.id, row.id),
-                  eq(user_push_tokens.user_id, row.userId),
-                  eq(user_push_tokens.updated_at, row.updatedAt),
-                  row.utsSid === null
-                    ? isNull(user_push_tokens.uts_sid)
-                    : eq(user_push_tokens.uts_sid, row.utsSid)
+            })
+            .onConflictDoUpdate({
+              target: [user_push_tokens.token],
+              set: {
+                user_id: ctx.user.id,
+                platform: input.platform,
+                app_version: input.appVersion ?? null,
+                locale: input.locale ?? null,
+                uts_sid: utsSid,
+                updated_at: sql`now()`,
+              },
+              setWhere: or(
+                eq(user_push_tokens.user_id, ctx.user.id),
+                ...ended.map(row =>
+                  and(
+                    eq(user_push_tokens.id, row.id),
+                    eq(user_push_tokens.user_id, row.userId),
+                    eq(user_push_tokens.updated_at, row.updatedAt),
+                    row.utsSid === null
+                      ? isNull(user_push_tokens.uts_sid)
+                      : eq(user_push_tokens.uts_sid, row.utsSid)
+                  )
                 )
+              ),
+            })
+            .returning({
+              id: user_push_tokens.id,
+              updatedAt: pushRegistrationVersionSql,
+            });
+          // A row another registration holds is skipped, so two registrations never wait on each
+          // other here; the next registration removes it.
+          await tx
+            .delete(user_push_tokens)
+            .where(
+              inArray(
+                user_push_tokens.id,
+                tx
+                  .select({ id: user_push_tokens.id })
+                  .from(user_push_tokens)
+                  .where(eq(user_push_tokens.user_id, ctx.user.id))
+                  .orderBy(desc(user_push_tokens.updated_at), desc(user_push_tokens.id))
+                  .offset(MAX_PUSH_TOKENS_PER_USER)
+                  .for('update', { skipLocked: true })
               )
-            ),
-          })
-          .returning({
-            id: user_push_tokens.id,
-            updatedAt: pushRegistrationVersionSql,
-          });
-        // A row another registration holds is skipped, so two registrations never wait on each
-        // other here; the next registration removes it.
-        await tx
-          .delete(user_push_tokens)
-          .where(
-            inArray(
-              user_push_tokens.id,
-              tx
-                .select({ id: user_push_tokens.id })
-                .from(user_push_tokens)
-                .where(eq(user_push_tokens.user_id, ctx.user.id))
-                .orderBy(desc(user_push_tokens.updated_at), desc(user_push_tokens.id))
-                .offset(MAX_PUSH_TOKENS_PER_USER)
-                .for('update', { skipLocked: true })
-            )
-          );
-        return written;
-      });
+            );
+          return written;
+        }
+      );
 
       const [registration] = registered;
       if (registration === undefined) {
@@ -2928,149 +2929,150 @@ export const userRouter = createTRPCRouter({
       }
 
       const utsSid = deliveryGrantSid(ctx);
-      const { retiredTokens, registration } = await db.transaction(async tx => {
-        // Every registration of one token takes this lock before any row
-        // changes, and before the scope lock below, so an owner check across
-        // all of the token's sessions cannot race another first write.
-        await lockActivityToken(tx, token);
-        // A legacy bearer keeps reassigning another account's row to the caller
-        // until legacy retires. A UTS delivery grant crosses accounts only when
-        // every other account's row of this token, in any session, as read
-        // here inside the lock, was written by a grant UTS no longer answers
-        // live. It takes over only the row of its own (token, session); the
-        // old account's other rows stay its own, and are never sent to.
-        const ended =
-          utsSid === null
-            ? []
-            : await foreignRegistrationsToTakeOver(
-                await tx
-                  .select({
-                    id: user_activity_tokens.id,
-                    userId: user_activity_tokens.user_id,
-                    utsSid: user_activity_tokens.uts_sid,
-                    updatedAt: user_activity_tokens.updated_at,
-                  })
-                  .from(user_activity_tokens)
-                  .where(
-                    and(
-                      storedActivityTokenMatches(token),
-                      ne(user_activity_tokens.user_id, ctx.user.id)
-                    )
-                  ),
-                'Activity token'
-              );
-        await canonicalizeStoredActivityTokens(tx, token);
-        // Registration is a replace. An `ios_activity` token is the app adopting
-        // its Lock Screen card, and only one card may be live per (user,
-        // organization) scope. Retire the scope's previous live row in the same
-        // transaction as the insert, so two live rows cannot exist and the
-        // partial unique index cannot reject the replacement.
-        let supersededTokens: string[] = [];
-        if (input.kind === 'ios_activity') {
-          // Registration is a replace, so two concurrent registrations for one
-          // scope would both retire the same previous row and then both insert;
-          // the second collides on the partial unique index
-          // `UQ_user_activity_tokens_live_ios_activity` and its transaction
-          // rolls back instead of converging. Serialize the replace per scope
-          // with a transaction-scoped advisory lock, so the later registration
-          // sees and supersedes the earlier one's just-inserted row.
-          const scopeKey = activityTokenScopeLockKey(ctx.user.id, input.organizationId);
-          await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${scopeKey}, 0))`);
+      const { retiredTokens, registration } = await withVerifiedForeignTakeover(
+        {
+          utsSid,
+          what: 'Activity token',
+          // Every registration of one token takes this lock before any row
+          // changes, and before the scope lock below, so an owner check across
+          // all of the token's sessions cannot race another first write.
+          lock: tx => lockActivityToken(tx, token),
+          // A legacy bearer keeps reassigning another account's row to the caller
+          // until legacy retires. A UTS delivery grant crosses accounts only when
+          // every other account's row of this token, in any session, as read
+          // here inside the lock, was written by a grant UTS no longer answers
+          // live. It takes over only the row of its own (token, session); the
+          // old account's other rows stay its own, and are never sent to.
+          readForeign: tx =>
+            tx
+              .select({
+                id: user_activity_tokens.id,
+                userId: user_activity_tokens.user_id,
+                utsSid: user_activity_tokens.uts_sid,
+                updatedAt: user_activity_tokens.updated_at,
+              })
+              .from(user_activity_tokens)
+              .where(
+                and(
+                  storedActivityTokenMatches(token),
+                  ne(user_activity_tokens.user_id, ctx.user.id)
+                )
+              ),
+        },
+        async (tx, ended) => {
+          await canonicalizeStoredActivityTokens(tx, token);
+          // Registration is a replace. An `ios_activity` token is the app adopting
+          // its Lock Screen card, and only one card may be live per (user,
+          // organization) scope. Retire the scope's previous live row in the same
+          // transaction as the insert, so two live rows cannot exist and the
+          // partial unique index cannot reject the replacement.
+          let supersededTokens: string[] = [];
+          if (input.kind === 'ios_activity') {
+            // Registration is a replace, so two concurrent registrations for one
+            // scope would both retire the same previous row and then both insert;
+            // the second collides on the partial unique index
+            // `UQ_user_activity_tokens_live_ios_activity` and its transaction
+            // rolls back instead of converging. Serialize the replace per scope
+            // with a transaction-scoped advisory lock, so the later registration
+            // sees and supersedes the earlier one's just-inserted row.
+            const scopeKey = activityTokenScopeLockKey(ctx.user.id, input.organizationId);
+            await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${scopeKey}, 0))`);
 
-          const orgPredicate =
-            input.organizationId === null
-              ? isNull(user_activity_tokens.organization_id)
-              : eq(user_activity_tokens.organization_id, input.organizationId);
-          const superseded = await tx
-            .update(user_activity_tokens)
-            .set({ superseded_at: sql`now()` })
-            .where(
-              and(
-                eq(user_activity_tokens.user_id, ctx.user.id),
-                orgPredicate,
-                eq(user_activity_tokens.kind, 'ios_activity'),
-                isNull(user_activity_tokens.superseded_at),
-                storedActivityTokenDiffers(token)
+            const orgPredicate =
+              input.organizationId === null
+                ? isNull(user_activity_tokens.organization_id)
+                : eq(user_activity_tokens.organization_id, input.organizationId);
+            const superseded = await tx
+              .update(user_activity_tokens)
+              .set({ superseded_at: sql`now()` })
+              .where(
+                and(
+                  eq(user_activity_tokens.user_id, ctx.user.id),
+                  orgPredicate,
+                  eq(user_activity_tokens.kind, 'ios_activity'),
+                  isNull(user_activity_tokens.superseded_at),
+                  storedActivityTokenDiffers(token)
+                )
               )
-            )
-            // The retired tokens are what the notification below must end.
-            .returning({ token: user_activity_tokens.token });
-          supersededTokens = superseded.map(row => row.token);
-        }
+              // The retired tokens are what the notification below must end.
+              .returning({ token: user_activity_tokens.token });
+            supersededTokens = superseded.map(row => row.token);
+          }
 
-        const registered = await tx
-          .insert(user_activity_tokens)
-          .values({
-            user_id: ctx.user.id,
-            token,
-            kind: input.kind,
-            platform: input.platform,
-            organization_id: input.organizationId,
-            session_id: sessionId,
-            uts_sid: utsSid,
-          })
-          .onConflictDoUpdate({
-            target: [user_activity_tokens.token, user_activity_tokens.session_id],
-            set: {
+          const registered = await tx
+            .insert(user_activity_tokens)
+            .values({
               user_id: ctx.user.id,
-              uts_sid: utsSid,
+              token,
               kind: input.kind,
               platform: input.platform,
               organization_id: input.organizationId,
               session_id: sessionId,
-              // The app re-adopting its own card must not leave its row marked
-              // dead: a re-registration of the same token un-supersedes it.
-              superseded_at: null,
-              updated_at: sql`now()`,
-            },
-            ...(utsSid !== null && {
-              setWhere: or(
-                eq(user_activity_tokens.user_id, ctx.user.id),
-                ...ended.map(row =>
+              uts_sid: utsSid,
+            })
+            .onConflictDoUpdate({
+              target: [user_activity_tokens.token, user_activity_tokens.session_id],
+              set: {
+                user_id: ctx.user.id,
+                uts_sid: utsSid,
+                kind: input.kind,
+                platform: input.platform,
+                organization_id: input.organizationId,
+                session_id: sessionId,
+                // The app re-adopting its own card must not leave its row marked
+                // dead: a re-registration of the same token un-supersedes it.
+                superseded_at: null,
+                updated_at: sql`now()`,
+              },
+              ...(utsSid !== null && {
+                setWhere: or(
+                  eq(user_activity_tokens.user_id, ctx.user.id),
+                  ...ended.map(row =>
+                    and(
+                      eq(user_activity_tokens.id, row.id),
+                      eq(user_activity_tokens.user_id, row.userId),
+                      eq(user_activity_tokens.updated_at, row.updatedAt),
+                      row.utsSid === null
+                        ? isNull(user_activity_tokens.uts_sid)
+                        : eq(user_activity_tokens.uts_sid, row.utsSid)
+                    )
+                  )
+                ),
+              }),
+            })
+            .returning({
+              id: user_activity_tokens.id,
+              updatedAt: sql<string>`extract(epoch from ${user_activity_tokens.updated_at})::text`,
+            });
+          const [written] = registered;
+          if (written === undefined) {
+            throw new TRPCError({
+              code: 'CONFLICT',
+              message: 'Activity token is registered to another account.',
+            });
+          }
+          // Widget rows are left out: their retired rows carry the ownership order.
+          await tx.delete(user_activity_tokens).where(
+            inArray(
+              user_activity_tokens.id,
+              tx
+                .select({ id: user_activity_tokens.id })
+                .from(user_activity_tokens)
+                .where(
                   and(
-                    eq(user_activity_tokens.id, row.id),
-                    eq(user_activity_tokens.user_id, row.userId),
-                    eq(user_activity_tokens.updated_at, row.updatedAt),
-                    row.utsSid === null
-                      ? isNull(user_activity_tokens.uts_sid)
-                      : eq(user_activity_tokens.uts_sid, row.utsSid)
+                    eq(user_activity_tokens.user_id, ctx.user.id),
+                    ne(user_activity_tokens.kind, 'ios_widget')
                   )
                 )
-              ),
-            }),
-          })
-          .returning({
-            id: user_activity_tokens.id,
-            updatedAt: sql<string>`extract(epoch from ${user_activity_tokens.updated_at})::text`,
-          });
-        const [written] = registered;
-        if (written === undefined) {
-          throw new TRPCError({
-            code: 'CONFLICT',
-            message: 'Activity token is registered to another account.',
-          });
-        }
-        // Widget rows are left out: their retired rows carry the ownership order.
-        await tx.delete(user_activity_tokens).where(
-          inArray(
-            user_activity_tokens.id,
-            tx
-              .select({ id: user_activity_tokens.id })
-              .from(user_activity_tokens)
-              .where(
-                and(
-                  eq(user_activity_tokens.user_id, ctx.user.id),
-                  ne(user_activity_tokens.kind, 'ios_widget')
-                )
-              )
-              .orderBy(desc(user_activity_tokens.updated_at), desc(user_activity_tokens.id))
-              .offset(MAX_ACTIVITY_TOKENS_PER_USER)
-              .for('update', { skipLocked: true })
-          )
-        );
+                .orderBy(desc(user_activity_tokens.updated_at), desc(user_activity_tokens.id))
+                .offset(MAX_ACTIVITY_TOKENS_PER_USER)
+                .for('update', { skipLocked: true })
+            )
+          );
 
-        return { retiredTokens: supersededTokens, registration: written };
-      });
+          return { retiredTokens: supersededTokens, registration: written };
+        }
+      );
 
       // Retiring the row is not enough on its own: the retired card stays
       // stacked on the Lock Screen until a delivery pass sends it an `end`, and

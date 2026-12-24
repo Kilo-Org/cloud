@@ -4715,7 +4715,7 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
       }
 
       test.each(['push', 'activity'] as const)(
-        'a %s takeover asks UTS once the lock is held, so a sign-out that lands while it waits is honored',
+        'a %s takeover reads the rows under the lock before asking UTS, so a sign-out that lands while it waits is honored',
         async kind => {
           const first = await insertTestUser();
           const second = await insertTestUser();
@@ -4744,7 +4744,7 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
           );
 
           await registration(response);
-          expect(lockHeldWhenAsked).toEqual([true]);
+          expect(lockHeldWhenAsked).toEqual([false]);
           const owners =
             kind === 'push'
               ? await pushRow(token)

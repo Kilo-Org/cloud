@@ -231,6 +231,28 @@ it('gives only the target its app row id while keeping hop connections anonymous
   expect(entry.nativeSessionId).toBe('target');
 });
 
+it('tracks the target of each in-flight connection hop for prompt attribution', async () => {
+  const target: SshHost = { ...state.host, jumpHostId: 'jump' };
+  const jump: SshHost = { ...state.host, id: 'jump', hostname: 'jump.test' };
+  state.getHost.mockImplementation((_db, id) => (id === 'jump' ? jump : target));
+  const seen: (string | null | undefined)[] = [];
+  state.connect.mockImplementationOnce(() => {
+    seen.push(entry.connectAttemptTarget);
+    return Promise.resolve('hop');
+  });
+  state.connectVia.mockImplementationOnce(() => {
+    seen.push(entry.connectAttemptTarget);
+    return Promise.resolve('target');
+  });
+  entry.nativeSessionId = null;
+  entry.jumpSessionIds = [];
+
+  await attempt(entry);
+
+  expect(seen).toEqual(['user@jump.test:22', 'user@host.test:22']);
+  expect(entry.connectAttemptTarget).toBeNull();
+});
+
 it.each(['typed-password', 'saved-password', 'keyboard-interactive'])(
   'reconnects %s in the background without waiting for an unlock',
   async authentication => {

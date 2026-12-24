@@ -18,6 +18,7 @@ type ConnectingSession = Pick<
   LiveSession,
   | 'connecting'
   | 'connectAttemptId'
+  | 'connectAttemptTarget'
   | 'prompts'
   | 'hostKey'
   | 'id'
@@ -211,10 +212,12 @@ describe('keyboard-interactive rounds', () => {
 
   it('still presents rounds that ask for an answer', () => {
     const entry = connect('attempt-1');
+    entry.connectAttemptTarget = 'jump@bastion.test:22';
     const prompts = [{ text: 'Password', echo: false }];
 
     handlePrompts(request(prompts));
 
+    expect(entry.prompts?.hostTarget).toBe('jump@bastion.test:22');
     expect(entry.prompts?.prompts).toEqual(prompts);
     expect(state.setPhase).toHaveBeenCalledWith(entry, {
       kind: 'awaiting-prompts',

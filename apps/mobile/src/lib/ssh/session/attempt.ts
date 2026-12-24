@@ -9,6 +9,7 @@ import { type SshDatabase } from '../database';
 import { listForwardsForHost } from '../forwards';
 import { autoStartForwards } from '../forwards-runtime';
 import { getHost, type SshHost, updateHost } from '../hosts';
+import { hostTarget } from '../host-target';
 import { getKey } from '../keys';
 import { nativeErrorCode, sshPackage } from '../native';
 import { newId } from '../id';
@@ -88,6 +89,7 @@ async function openChain(
   }
   const { auth } = result;
   entry.connectAttemptId = newId();
+  entry.connectAttemptTarget = hostTarget(hop);
   const options: SshPackage.ConnectOptions = {
     // Only the session the person opened carries its row's id: a jump hop's
     // connection has no screen of its own, so a reload must not adopt it.
@@ -103,6 +105,7 @@ async function openChain(
       via === null ? ssh.connect(options) : ssh.connectVia(via, options)
     );
     entry.connectAttemptId = null;
+    entry.connectAttemptTarget = null;
     opened.push(nativeSessionId);
     openingNativeSessionIds.set(nativeSessionId, {
       appSessionId: entry.id,
@@ -227,6 +230,7 @@ export async function attempt(entry: LiveSession): Promise<void> {
     entry.attemptAbort = null;
     entry.connecting = false;
     entry.connectAttemptId = null;
+    entry.connectAttemptTarget = null;
   }
 }
 

@@ -64,7 +64,13 @@ export function SshPromptSheet({ sessionId }: Readonly<{ sessionId: string }>) {
       );
     }
     case 'awaiting-prompts': {
-      return <PromptsForm sessionId={sessionId} phase={phase} />;
+      return (
+        <PromptsForm
+          sessionId={sessionId}
+          phase={phase}
+          hostLabel={firstNonEmpty(session?.target, session?.label)}
+        />
+      );
     }
     case 'connecting':
     case 'connected':
@@ -213,15 +219,29 @@ function SecretForm({
   );
 }
 
+function firstNonEmpty(...values: readonly (string | null | undefined)[]): string {
+  for (const value of values) {
+    if (value !== undefined && value !== null && value.length > 0) {
+      return value;
+    }
+  }
+  return '';
+}
+
 function PromptsForm({
   sessionId,
   phase,
+  hostLabel,
 }: Readonly<{
   sessionId: string;
   phase: Extract<SshSessionPhase, { kind: 'awaiting-prompts' }>;
+  /** The client-owned target of the session, when the hop did not identify itself. */
+  hostLabel: string;
 }>) {
   const { t } = useTranslation();
   const answers = useRef<string[]>(phase.prompts.prompts.map(() => ''));
+  const serverName = phase.prompts.name.trim();
+  const instructions = phase.prompts.instructions.trim();
 
   function submit() {
     submitPrompts(
@@ -237,7 +257,8 @@ function PromptsForm({
   return (
     <PickerSheet
       topInset="android-window-top"
-      title={phase.prompts.name.trim() || t('ssh.session.promptTitle')}
+      title={t('ssh.session.promptTitle')}
+      eyebrow={firstNonEmpty(phase.prompts.hostTarget, hostLabel)}
       doneLabel={t('ssh.session.promptsSubmit')}
       onDone={submit}
       onCancel={cancel}
@@ -247,8 +268,15 @@ function PromptsForm({
       }}
     >
       <View className="gap-4 px-4 pt-2">
-        {phase.prompts.instructions.trim().length === 0 ? null : (
-          <Text className="text-sm text-muted-foreground">{phase.prompts.instructions}</Text>
+        {serverName.length === 0 && instructions.length === 0 ? null : (
+          <Card>
+            {serverName.length === 0 ? null : (
+              <Text className="text-base font-medium text-foreground">{serverName}</Text>
+            )}
+            {instructions.length === 0 ? null : (
+              <Text className="text-sm text-muted-foreground">{instructions}</Text>
+            )}
+          </Card>
         )}
         {phase.prompts.prompts.map((prompt, index) => {
           const label =

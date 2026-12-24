@@ -123,6 +123,7 @@ export function handlePrompts(request: KeyboardInteractiveRequest): void {
   }
   entry.prompts = {
     requestId: request.requestId,
+    hostTarget: entry.connectAttemptTarget ?? null,
     name: request.name,
     instructions: request.instructions,
     prompts: request.prompts.map(prompt => ({ text: prompt.text, echo: prompt.echo })),

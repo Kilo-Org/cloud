@@ -40,6 +40,8 @@ type SshPrompt = {
 /** A keyboard-interactive round the server is waiting on. */
 export type SshPromptsAwaiting = {
   readonly requestId: string;
+  /** The client-derived target of the hop that is prompting, for attribution. */
+  readonly hostTarget?: string | null;
   readonly name: string;
   readonly instructions: string;
   readonly prompts: readonly SshPrompt[];

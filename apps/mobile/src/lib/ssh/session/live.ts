@@ -33,6 +33,8 @@ export type LiveSession = {
   connecting: boolean;
   attemptAbort: AbortController | null;
   connectAttemptId: string | null;
+  /** Client-derived target of the hop the in-flight attempt is connecting to. */
+  connectAttemptTarget?: string | null;
 };
 
 /** The sessions with a screen somewhere in the app, by the id that screen holds. */

@@ -6868,8 +6868,22 @@ describe('kiloPassRouter', () => {
       expect(getStripeMock().checkout.sessions.list).not.toHaveBeenCalled();
     });
 
+    /** The line items of an open session at the current price; reuse requires them. */
+    function currentPassLineItems(tier: KiloPassTier, cadence: KiloPassCadence) {
+      const { getStripePriceIdForKiloPass } = jest.requireActual<typeof KiloPassPriceIds>(
+        '@kilocode/web-shared/lib/kilo-pass/stripe-price-ids.server'
+      );
+      return {
+        data: [{ price: { id: getStripePriceIdForKiloPass({ tier, cadence }) } }],
+        has_more: false,
+      };
+    }
+
     it('reuses one open Stripe session for concurrent initial checkout requests', async () => {
       const stripeMock = getStripeMock();
+      stripeMock.checkout.sessions.listLineItems.mockResolvedValue(
+        currentPassLineItems(KiloPassTier.Tier19, KiloPassCadence.Monthly)
+      );
       const user = await insertTestUser({
         google_user_email: 'kilo-pass-create-session-concurrent@example.com',
       });
@@ -6984,6 +6998,9 @@ describe('kiloPassRouter', () => {
 
     it('finds an open Kilo Pass session on a later Stripe page', async () => {
       const stripeMock = getStripeMock();
+      stripeMock.checkout.sessions.listLineItems.mockResolvedValue(
+        currentPassLineItems(KiloPassTier.Tier19, KiloPassCadence.Monthly)
+      );
       const user = await insertTestUser({
         google_user_email: 'kilo-pass-create-session-paginated@example.com',
       });
@@ -7242,6 +7259,9 @@ describe('kiloPassRouter', () => {
 
     it('reuses an open checkout only when it captured the current paid credit terms', async () => {
       const stripeMock = getStripeMock();
+      stripeMock.checkout.sessions.listLineItems.mockResolvedValue(
+        currentPassLineItems(KiloPassTier.Tier49, KiloPassCadence.Yearly)
+      );
       const user = await insertTestUser({
         google_user_email: 'kilo-pass-create-session-terms@example.com',
       });

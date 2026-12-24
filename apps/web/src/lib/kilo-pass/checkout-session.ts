@@ -301,7 +301,7 @@ async function createOrReuseKiloPassCheckoutSessionLocked(
       { timeout: STRIPE_CHECKOUT_TIMEOUT_MS }
     );
     const [passItem] = data;
-    if (!passItem) return true;
+    if (!passItem) return false;
     const price = getKiloPassPriceMetadataForId(passItem.price?.id);
     return price?.tier === params.metadata.tier && price?.cadence === params.metadata.cadence;
   };

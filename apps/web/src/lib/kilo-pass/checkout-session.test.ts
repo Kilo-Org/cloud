@@ -308,14 +308,17 @@ describe('createOrReuseKiloPassCheckoutSession durable reporting', () => {
     expect(result.url).toBe('https://checkout.stripe.test/cs_one_year_terms');
   });
 
-  it('expires an open session that carries a superseded price', async () => {
+  it.each([
+    { label: 'carries a superseded price', lineItems: [{ price: { id: 'price_superseded' } }] },
+    { label: 'reports no line item', lineItems: [] },
+  ])('expires an open session that $label', async ({ lineItems }) => {
     const user = await insertOwner();
     const metadata = { ...METADATA, kiloUserId: user.id };
     mockListSessions.mockResolvedValue({
       data: [stripeSession('cs_old_price', { metadata })],
       has_more: false,
     });
-    mockListLineItems.mockResolvedValue({ data: [{ price: { id: 'price_superseded' } }] });
+    mockListLineItems.mockResolvedValue({ data: lineItems });
     const createSession = jest.fn<CreateSessionMock>(async () =>
       stripeSession('cs_new_price', { metadata })
     );

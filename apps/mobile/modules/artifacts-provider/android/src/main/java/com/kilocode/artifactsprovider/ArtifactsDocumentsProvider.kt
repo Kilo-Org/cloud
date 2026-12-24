@@ -188,6 +188,11 @@ class ArtifactsDocumentsProvider : DocumentsProvider() {
    * cache. `@Synchronized` because DocumentsProvider callbacks arrive on binder
    * threads.
    *
+   * Biometric App Lock is checked before the cache or the manifest: while the
+   * app is locked or past its background window the provider returns an empty
+   * location and drops its cache, so neither session titles nor artifact files
+   * can be enumerated or opened.
+   *
    * Serving the mirror in-process from `context.filesDir` is the capability
    * Android has and iOS does not: Android has no app group. iOS's counterpart,
    * `targets/ArtifactsFileProvider/ArtifactsFileProviderExtension.swift`,
@@ -197,6 +202,12 @@ class ArtifactsDocumentsProvider : DocumentsProvider() {
    */
   @Synchronized
   private fun readSessions(): List<ManifestSession> {
+    val current = requireNotNull(context) { CONTEXT_MISSING_MESSAGE }
+    if (ArtifactsLockStore.isWithheld(current)) {
+      cachedSessions = null
+      cachedManifestStamp = null
+      return emptyList()
+    }
     val manifest = File(artifactsDirectory, MANIFEST_FILE_NAME)
     if (!manifest.isFile) {
       cachedSessions = null

@@ -55,9 +55,19 @@ const user = vi.hoisted(() => ({
   },
 }));
 
+const unlock = vi.hoisted(() => ({
+  value: {
+    enabled: false,
+    status: 'unlocked' as 'preference-loading' | 'locked' | 'unlocked',
+  },
+}));
+
 const mocks = vi.hoisted(() => ({
+  BACKGROUND_LOCK_MS: 300_000,
   MIRROR_SYNC_MIN_INTERVAL_MS: 5 * 60 * 1000,
   registerArtifactsProviderDomain: vi.fn(),
+  setArtifactsProviderLock: vi.fn(),
+  setArtifactsProviderVisible: vi.fn(),
   syncArtifactMirror: vi.fn(),
 }));
 
@@ -68,6 +78,12 @@ vi.mock('@/lib/artifacts/artifact-mirror-sync', () => ({
 }));
 vi.mock('@/lib/artifacts/artifact-provider-native', () => ({
   registerArtifactsProviderDomain: mocks.registerArtifactsProviderDomain,
+  setArtifactsProviderLock: mocks.setArtifactsProviderLock,
+  setArtifactsProviderVisible: mocks.setArtifactsProviderVisible,
+}));
+vi.mock('@/lib/app-unlock-context', () => ({
+  BACKGROUND_LOCK_MS: mocks.BACKGROUND_LOCK_MS,
+  useAppUnlock: () => unlock.value,
 }));
 vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => auth.value }));
 vi.mock('@/lib/hooks/use-current-user-id', () => ({ useCurrentUserId: () => user.value }));
@@ -106,6 +122,14 @@ function unmountAll(): void {
   }
 }
 
+function currentRenderer(): TestRenderer.ReactTestRenderer {
+  const renderer = mounted.at(-1);
+  if (!renderer) {
+    throw new Error('ArtifactMirrorSyncMount is not mounted');
+  }
+  return renderer;
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   vi.useFakeTimers();
@@ -120,6 +144,7 @@ beforeEach(() => {
     token: 'token-1',
   };
   user.value = { isError: false, isLoading: false, userId: 'user-1' };
+  unlock.value = { enabled: false, status: 'unlocked' };
 });
 
 afterEach(() => {
@@ -213,5 +238,62 @@ describe('ArtifactMirrorSyncMount', () => {
     unmountAll();
 
     expect(appState.count()).toBe(0);
+  });
+
+  it('mirrors the settled lock terms and unlocked visibility to the provider', async () => {
+    unlock.value = { enabled: true, status: 'unlocked' };
+
+    await mount();
+
+    expect(mocks.setArtifactsProviderVisible).toHaveBeenCalledExactlyOnceWith(true);
+    expect(mocks.setArtifactsProviderLock).toHaveBeenCalledExactlyOnceWith(
+      true,
+      mocks.BACKGROUND_LOCK_MS
+    );
+  });
+
+  it('does not push lock terms while the preference is loading', async () => {
+    unlock.value = { enabled: false, status: 'preference-loading' };
+
+    await mount();
+
+    // Hiding is always safe while preferences load, but pushing the default
+    // `enabled: false` would overwrite a persisted enabled lock.
+    expect(mocks.setArtifactsProviderVisible).toHaveBeenCalledExactlyOnceWith(false);
+    expect(mocks.setArtifactsProviderLock).not.toHaveBeenCalled();
+  });
+
+  it('follows lock status transitions into and out of the unlock screen', async () => {
+    unlock.value = { enabled: true, status: 'locked' };
+    await mount();
+    expect(mocks.setArtifactsProviderVisible).toHaveBeenLastCalledWith(false);
+
+    await act(() => {
+      unlock.value = { enabled: true, status: 'unlocked' };
+      // Re-rendering the same component picks up the new provider status.
+      currentRenderer().update(createElement(ArtifactMirrorSyncMount));
+    });
+    expect(mocks.setArtifactsProviderVisible).toHaveBeenLastCalledWith(true);
+
+    await act(() => {
+      unlock.value = { enabled: true, status: 'locked' };
+      currentRenderer().update(createElement(ArtifactMirrorSyncMount));
+    });
+    expect(mocks.setArtifactsProviderVisible).toHaveBeenLastCalledWith(false);
+  });
+
+  it('pushes lock terms once the preference settles even if enabled is unchanged', async () => {
+    unlock.value = { enabled: true, status: 'preference-loading' };
+    await mount();
+    expect(mocks.setArtifactsProviderLock).not.toHaveBeenCalled();
+
+    await act(() => {
+      unlock.value = { enabled: true, status: 'unlocked' };
+      currentRenderer().update(createElement(ArtifactMirrorSyncMount));
+    });
+    expect(mocks.setArtifactsProviderLock).toHaveBeenCalledExactlyOnceWith(
+      true,
+      mocks.BACKGROUND_LOCK_MS
+    );
   });
 });

@@ -13,9 +13,29 @@ import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { liveDeviceSessionCondition } from '@kilocode/db/device-session-condition';
+import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
+import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 
 /** The one passkey-management action a grant authorizes. */
 export type PasskeyManagementOperation = 'enroll' | 'rename' | 'remove';
+
+/** The live SSO authority for an email domain; a domainless address reads as not required. */
+export async function resolvePasskeyManagementSsoAuthority(email: string) {
+  const domain = getLowerDomainFromEmail(email);
+  return domain ? resolveSsoAuthorityForDomain(domain) : ({ status: 'not_required' } as const);
+}
+
+/** The expected organization the live domain policy still requires, else null. */
+export async function verifyPasskeyManagementSsoOrganization(
+  email: string,
+  expectedOrganizationId: string | null
+): Promise<string | null> {
+  if (!expectedOrganizationId) return null;
+  const sso = await resolvePasskeyManagementSsoAuthority(email);
+  return sso.status === 'required' && sso.sourceOrganizationId === expectedOrganizationId
+    ? sso.sourceOrganizationId
+    : null;
+}
 
 /**
  * A management grant is redeemed within minutes of the primary proof that

@@ -161,6 +161,24 @@ describe('evaluatePasskeyManagementApproval', () => {
     ).resolves.toEqual({ status: 'organization_not_required' });
   });
 
+  it('refuses once the domain requires another organization', async () => {
+    const user = await insertTestUser();
+    const requestId = await startRequest(user.id);
+    mockResolveAuthority.mockResolvedValue({
+      status: 'required',
+      domain,
+      sourceOrganizationId: 'org_other',
+      workosOrganizationId: null,
+    });
+
+    await expect(
+      evaluatePasskeyManagementApproval({
+        requestId,
+        session: freshSession(user.id, user.google_user_email, ORGANIZATION_ID),
+      })
+    ).resolves.toEqual({ status: 'organization_not_required' });
+  });
+
   it('is ready for the owning account with fresh SSO provenance', async () => {
     const user = await insertTestUser();
     const requestId = await startRequest(user.id);

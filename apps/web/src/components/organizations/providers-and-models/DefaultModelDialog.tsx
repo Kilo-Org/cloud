@@ -38,7 +38,13 @@ import {
   isOrganizationCustomRouterTarget,
 } from '@kilocode/web-shared/lib/organizations/organization-auto-model-shared';
 import { ORGANIZATION_AUTO_MODEL_FLAG } from '@kilocode/app-shared/feature-flags';
+import { CLOUD_AGENT_METADATA_STALE_TIME } from '@/lib/cloud-agent/constants';
 import { cn } from '@/lib/utils';
+
+const MODEL_CATALOG_CACHE_OPTIONS = {
+  staleTime: CLOUD_AGENT_METADATA_STALE_TIME,
+  gcTime: CLOUD_AGENT_METADATA_STALE_TIME,
+};
 
 type DefaultModelDialogProps = {
   open: boolean;
@@ -163,7 +169,9 @@ export function DefaultModelDialog({
 }: DefaultModelDialogProps) {
   const { data: openRouterModels, isLoading: modelsLoading } = useModelSelectorList(
     organizationId,
-    open
+    open,
+    'member',
+    MODEL_CATALOG_CACHE_OPTIONS
   );
   const configureMutation = useConfigureOrganizationDefaultBehavior();
   const organizationAutoFeatureEnabled = useFeatureFlagEnabled(ORGANIZATION_AUTO_MODEL_FLAG);

@@ -37,6 +37,9 @@ jest.mock('@/lib/trpc/utils', () => ({
       },
       withMembers: { queryKey: () => ['members'] },
     },
+    models: {
+      selectorList: { pathKey: () => ['model-selector-list'] },
+    },
   }),
 }));
 
@@ -134,6 +137,7 @@ describe('AdvancedPoliciesTab', () => {
     expect(mockInvalidateQueries).toHaveBeenCalledWith({
       queryKey: ['providers-and-models-summary'],
     });
+    expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ['model-selector-list'] });
   });
 
   it('invalidates the model lists and summary after saving the new models policy', async () => {
@@ -152,5 +156,6 @@ describe('AdvancedPoliciesTab', () => {
     expect(mockInvalidateQueries).toHaveBeenCalledWith({
       queryKey: ['providers-and-models-summary'],
     });
+    expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ['model-selector-list'] });
   });
 });

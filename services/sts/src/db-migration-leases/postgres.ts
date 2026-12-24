@@ -9,7 +9,11 @@ import {
 } from '@kilocode/sts-contracts';
 import { SCRAM_VERIFIER_PATTERN } from '@kilocode/worker-utils';
 import { z } from 'zod';
-import { DB_MIGRATION_LEASE_STEP_TIMEOUT_MS } from '../constants';
+import {
+  DB_MIGRATION_ISSUER_APP_PASSWORD_SECRET,
+  DB_MIGRATION_ISSUER_UTS_PASSWORD_SECRET,
+  DB_MIGRATION_LEASE_STEP_TIMEOUT_MS,
+} from '../constants';
 
 /**
  * The bound on one PostgreSQL statement, set on both sides: the client's `query_timeout` never
@@ -24,7 +28,15 @@ export const DB_LEASE_QUERY_TIMEOUT_MS = DB_MIGRATION_LEASE_STEP_TIMEOUT_MS;
  */
 export const DB_LEASE_CLOSE_TIMEOUT_MS = 1_000;
 
-export type DbMigrationSslMode = 'verify-full' | 'require' | 'disable';
+export function isLoopbackHost(host: string): boolean {
+  return host === '127.0.0.1' || host === 'localhost' || host === '::1';
+}
+
+const SUPABASE_POOLER_HOST_PATTERN = /(^|\.)pooler\.supabase\.(com|co)$/i;
+
+export const DbMigrationSslModeSchema = z.enum(['verify-full', 'require', 'disable']);
+
+export type DbMigrationSslMode = z.infer<typeof DbMigrationSslModeSchema>;
 
 /**
  * How STS connects to one target database as `kilo_lease_issuer` and how it builds the
@@ -36,26 +48,56 @@ export type DbMigrationSslMode = 'verify-full' | 'require' | 'disable';
  * - `direct`: connects directly via `pg.Client` over `cloudflare:sockets` with a password read from
  *   Infisical `/ci/minting` (used for public-CA Postgres endpoints and loopback integration tests).
  */
-export type DbMigrationTargetConfig =
-  | {
-      mode: 'hyperdrive';
-      binding: string;
-      clientHost: string;
-      clientPort: number;
-      clientDatabase: string;
-      sslMode: DbMigrationSslMode;
+export const DbMigrationTargetConfigSchema = z
+  .discriminatedUnion('mode', [
+    z.strictObject({
+      mode: z.literal('hyperdrive'),
+      binding: z.string().regex(/^DB_MIGRATION_LEASE_[A-Z0-9_]{1,40}$/),
+      clientHost: z.string().min(1).max(255),
+      clientPort: z.number().int().min(1).max(65535).default(5432),
+      clientDatabase: z.string().min(1).max(63).default('postgres'),
+      sslMode: DbMigrationSslModeSchema.default('verify-full'),
+    }),
+    z.strictObject({
+      mode: z.literal('direct'),
+      host: z.string().min(1).max(255),
+      port: z.number().int().min(1).max(65535).default(5432),
+      database: z.string().min(1).max(63).default('postgres'),
+      user: z.string().min(1).max(128),
+      passwordSecret: z.enum([
+        DB_MIGRATION_ISSUER_APP_PASSWORD_SECRET,
+        DB_MIGRATION_ISSUER_UTS_PASSWORD_SECRET,
+      ]),
+      clientHost: z.string().min(1).max(255).optional(),
+      clientPort: z.number().int().min(1).max(65535).optional(),
+      sslMode: DbMigrationSslModeSchema.default('verify-full'),
+    }),
+  ])
+  .refine(
+    target => {
+      const clientHost =
+        target.mode === 'hyperdrive' ? target.clientHost : (target.clientHost ?? target.host);
+      const issuerLoopback = target.mode === 'hyperdrive' ? true : isLoopbackHost(target.host);
+      return target.sslMode === 'verify-full' || (isLoopbackHost(clientHost) && issuerLoopback);
+    },
+    { message: 'sslMode must be verify-full for non-loopback hosts' }
+  )
+  .refine(
+    target => {
+      const clientHost =
+        target.mode === 'hyperdrive' ? target.clientHost : (target.clientHost ?? target.host);
+      const issuerHost = target.mode === 'direct' ? target.host : null;
+      return (
+        !SUPABASE_POOLER_HOST_PATTERN.test(clientHost) &&
+        (issuerHost === null || !SUPABASE_POOLER_HOST_PATTERN.test(issuerHost))
+      );
+    },
+    {
+      message: 'DB migration lease targets must connect directly, not through a Supabase pooler',
     }
-  | {
-      mode: 'direct';
-      host: string;
-      port: number;
-      database: string;
-      user: string;
-      passwordSecret: 'DB_MIGRATION_ISSUER_APP_PASSWORD' | 'DB_MIGRATION_ISSUER_UTS_PASSWORD';
-      clientHost?: string;
-      clientPort?: number;
-      sslMode: DbMigrationSslMode;
-    };
+  );
+
+export type DbMigrationTargetConfig = z.infer<typeof DbMigrationTargetConfigSchema>;
 
 /** Resolved connection details handed to `DbMigrationPostgresClient` (memory only). */
 export type DbMigrationIssuerConnection =
@@ -162,10 +204,6 @@ const SAFE_DIAGNOSTIC_PHRASES: readonly (readonly [RegExp, string])[] = [
 
 class NotScramError extends Error {
   override readonly name = 'NotScramError';
-}
-
-export function isLoopbackHost(host: string): boolean {
-  return host === '127.0.0.1' || host === 'localhost' || host === '::1';
 }
 
 /**

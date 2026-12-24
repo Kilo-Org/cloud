@@ -40,6 +40,10 @@ export const profileSummaryWithOwnerSchema = profileSummarySchema.extend({
   ownerType: profileOwnerTypeSchema,
 });
 
+export const profileOverviewSchema = profileSummarySchema.extend({
+  lastUsedAt: z.iso.datetime().nullable(),
+});
+
 export const profileVarResponseSchema = z.object({
   delivery: z.enum(['env', 'network']).optional(),
   allowedHosts: z.array(z.string()).nullable().optional(),

@@ -35,6 +35,7 @@ import {
   profileInstructionResponseSchema as ProfileInstructionResponseSchema,
   profileKiloCommandResponseSchema as ProfileKiloCommandResponseSchema,
   profileMcpServerResponseSchema as ProfileMcpServerResponseSchema,
+  profileOverviewSchema as ProfileOverviewSchema,
   profileResponseSchema as ProfileResponseSchema,
   profileSkillResponseSchema as ProfileSkillResponseSchema,
   profileSummarySchema as ProfileSummarySchema,
@@ -290,7 +291,7 @@ export const agentProfilesRouter = createTRPCRouter({
   overview: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesRead })
     .input(ProfileIdSchema.extend({ organizationId: z.uuid().optional() }))
-    .output(ProfileSummarySchema)
+    .output(ProfileOverviewSchema)
     .query(async ({ ctx, input }) => {
       const owner = await resolveProfileOwner(ctx, input.organizationId, 'read');
       return profileService.getProfileOverview(db, input.profileId, owner);

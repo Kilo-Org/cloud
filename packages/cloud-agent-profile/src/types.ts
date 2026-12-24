@@ -9,6 +9,7 @@ import type {
   profileKiloCommandResponseSchema,
   profileMcpServerResponseSchema,
   profileMetadataSchema,
+  profileOverviewSchema,
   profileOwnerTypeSchema,
   profileResponseSchema,
   profileResponseWithOwnerSchema,
@@ -80,6 +81,8 @@ export type ProfileMetadata = z.infer<typeof profileMetadataSchema>;
 export type ProfileSummary = z.infer<typeof profileSummarySchema>;
 
 export type ProfileSummaryWithOwner = z.infer<typeof profileSummaryWithOwnerSchema>;
+
+export type ProfileOverview = z.infer<typeof profileOverviewSchema>;
 
 /** Combined profiles result for org context - returns both org and personal profiles with effective default. */
 export type CombinedProfilesResult = z.infer<typeof combinedProfilesResultSchema>;

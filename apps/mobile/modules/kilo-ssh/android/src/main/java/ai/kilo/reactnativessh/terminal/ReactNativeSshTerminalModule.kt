@@ -77,7 +77,7 @@ class ReactNativeSshTerminalModule : Module() {
       }
 
       AsyncFunction("paste") { view: ReactNativeSshTerminalView, text: String ->
-        view.sendText(text)
+        view.paste(text)
       }
 
       AsyncFunction("pasteFromClipboard") { view: ReactNativeSshTerminalView ->

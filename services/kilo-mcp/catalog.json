@@ -40340,6 +40340,31 @@
         "endDate": {
           "type": "string",
           "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "severity": {
+          "type": "string",
+          "enum": [
+            "critical",
+            "high",
+            "medium",
+            "low"
+          ]
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "open",
+            "fixed",
+            "ignored",
+            "closed",
+            "dismissed",
+            "superseded",
+            "deleted"
+          ]
+        },
+        "repoFullName": {
+          "type": "string",
+          "minLength": 1
         }
       },
       "required": [
@@ -40352,9 +40377,12 @@
       "getauditreport",
       "organizationid",
       "startdate",
-      "enddate"
+      "enddate",
+      "severity",
+      "state",
+      "repofullname"
     ],
-    "searchBlob": "organizations.securityAgent.getAuditReport Generate a security audit report for the organization (billing gated). organizations securityagent getauditreport organizationid startdate enddate organizationId startDate endDate"
+    "searchBlob": "organizations.securityAgent.getAuditReport Generate a security audit report for the organization (billing gated). organizations securityagent getauditreport organizationid startdate enddate severity state repofullname organizationId startDate endDate severity state repoFullName"
   },
   "organizations.securityAgent.getAutoDismissEligible": {
     "path": "organizations.securityAgent.getAutoDismissEligible",
@@ -47052,6 +47080,31 @@
         "endDate": {
           "type": "string",
           "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "severity": {
+          "type": "string",
+          "enum": [
+            "critical",
+            "high",
+            "medium",
+            "low"
+          ]
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "open",
+            "fixed",
+            "ignored",
+            "closed",
+            "dismissed",
+            "superseded",
+            "deleted"
+          ]
+        },
+        "repoFullName": {
+          "type": "string",
+          "minLength": 1
         }
       }
     },
@@ -47059,9 +47112,12 @@
       "securityagent",
       "getauditreport",
       "startdate",
-      "enddate"
+      "enddate",
+      "severity",
+      "state",
+      "repofullname"
     ],
-    "searchBlob": "securityAgent.getAuditReport Generate or retrieve a security audit report, typically for a specific repository. securityagent getauditreport startdate enddate startDate endDate"
+    "searchBlob": "securityAgent.getAuditReport Generate or retrieve a security audit report, typically for a specific repository. securityagent getauditreport startdate enddate severity state repofullname startDate endDate severity state repoFullName"
   },
   "securityAgent.getAutoDismissEligible": {
     "path": "securityAgent.getAutoDismissEligible",

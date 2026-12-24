@@ -10,9 +10,12 @@ resource "cloudflare_d1_database" "pages_auth" {
   account_id = var.cloudflare_account_id
   name       = "pages-auth"
 
+  read_replication = {
+    mode = "disabled"
+  }
+
   lifecycle {
     prevent_destroy = true
-    ignore_changes  = all
   }
 }
 
@@ -25,9 +28,12 @@ resource "cloudflare_d1_database" "pages_usage" {
   account_id = var.cloudflare_account_id
   name       = "pages-usage"
 
+  read_replication = {
+    mode = "disabled"
+  }
+
   lifecycle {
     prevent_destroy = true
-    ignore_changes  = all
   }
 }
 
@@ -40,9 +46,12 @@ resource "cloudflare_d1_database" "pages_auth_enam" {
   account_id = var.cloudflare_account_id
   name       = "pages-auth-enam"
 
+  read_replication = {
+    mode = "disabled"
+  }
+
   lifecycle {
     prevent_destroy = true
-    ignore_changes  = all
   }
 }
 
@@ -55,9 +64,12 @@ resource "cloudflare_d1_database" "pages_usage_enam" {
   account_id = var.cloudflare_account_id
   name       = "pages-usage-enam"
 
+  read_replication = {
+    mode = "disabled"
+  }
+
   lifecycle {
     prevent_destroy = true
-    ignore_changes  = all
   }
 }
 
@@ -73,6 +85,5 @@ resource "cloudflare_r2_bucket" "pages_assets" {
 
   lifecycle {
     prevent_destroy = true
-    ignore_changes  = all
   }
 }

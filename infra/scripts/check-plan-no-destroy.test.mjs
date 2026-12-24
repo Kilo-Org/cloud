@@ -47,6 +47,19 @@ test('blocks replace actions (delete+create and create+delete)', () => {
   assert.equal(result.violations.length, 2);
 });
 
+test('import-only mode allows imports and rejects every resource change', () => {
+  const plan = (...actions) => ({
+    resource_changes: [{ address: 'cloudflare_queue.all["x"]', change: { actions } }],
+  });
+  const importOnly = { importOnly: true };
+  assert.equal(checkPlanNoDestroy(plan('no-op'), importOnly).ok, true);
+  assert.equal(checkPlanNoDestroy(plan('read'), importOnly).ok, true);
+  assert.equal(checkPlanNoDestroy(plan('update'), importOnly).ok, false);
+  assert.equal(checkPlanNoDestroy(plan('create'), importOnly).ok, false);
+  assert.equal(checkPlanNoDestroy(plan('delete'), importOnly).ok, false);
+  assert.equal(checkPlanNoDestroy(plan(), importOnly).ok, false);
+});
+
 test('fails closed on malformed plan objects', () => {
   assert.equal(checkPlanNoDestroy(null).ok, false);
   assert.equal(checkPlanNoDestroy([]).ok, false);

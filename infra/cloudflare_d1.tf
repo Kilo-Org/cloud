@@ -46,8 +46,11 @@ resource "cloudflare_d1_database" "all" {
   account_id = var.cloudflare_account_id
   name       = each.value.name
 
+  read_replication = {
+    mode = "disabled"
+  }
+
   lifecycle {
     prevent_destroy = true
-    ignore_changes  = all
   }
 }

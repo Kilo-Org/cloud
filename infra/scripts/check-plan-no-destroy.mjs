@@ -2,11 +2,12 @@
 /**
  * Fails closed if an OpenTofu JSON plan (`tofu show -json <planfile>`) contains
  * any `delete` action (including `replace` = `["delete", "create"]` or `["create", "delete"]`).
+ * With `--import-only`, it also rejects creates and in-place updates, so apply can only import.
  */
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
-export function checkPlanNoDestroy(plan) {
+export function checkPlanNoDestroy(plan, { importOnly = false } = {}) {
   if (!plan || typeof plan !== 'object' || Array.isArray(plan)) {
     return {
       ok: false,
@@ -34,7 +35,8 @@ export function checkPlanNoDestroy(plan) {
         error: `Invalid plan JSON: missing change.actions for ${String(rc?.address ?? 'unknown')}`,
       };
     }
-    if (actions.includes('delete')) {
+    const harmless = actions.length === 1 && (actions[0] === 'no-op' || actions[0] === 'read');
+    if (importOnly ? !harmless : actions.includes('delete')) {
       violations.push({
         address: String(rc.address ?? 'unknown'),
         actions,
@@ -46,7 +48,7 @@ export function checkPlanNoDestroy(plan) {
     return {
       ok: false,
       violations,
-      error: `Refusing plan with destructive actions: ${violations
+      error: `Refusing plan with ${importOnly ? 'resource changes' : 'destructive actions'}: ${violations
         .map(v => `${v.address} (${v.actions.join(',')})`)
         .join('; ')}`,
     };
@@ -56,9 +58,11 @@ export function checkPlanNoDestroy(plan) {
 }
 
 function main() {
-  const planPath = process.argv[2];
-  if (!planPath) {
-    console.error('Usage: node infra/scripts/check-plan-no-destroy.mjs <plan.json>');
+  const [planPath, flag] = process.argv.slice(2);
+  if (!planPath || (flag !== undefined && flag !== '--import-only')) {
+    console.error(
+      'Usage: node infra/scripts/check-plan-no-destroy.mjs <plan.json> [--import-only]'
+    );
     process.exit(2);
   }
 
@@ -72,7 +76,7 @@ function main() {
     process.exit(1);
   }
 
-  const result = checkPlanNoDestroy(parsed);
+  const result = checkPlanNoDestroy(parsed, { importOnly: flag === '--import-only' });
   if (!result.ok) {
     console.error(`::error::${result.error}`);
     process.exit(1);

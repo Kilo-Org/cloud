@@ -51,6 +51,19 @@ describe('findKiloUserPepper', () => {
       query_timeout: 2_000,
     });
   });
+
+  it.each([
+    ['blocked_at', { blocked_at: new Date(), blocked_reason: null }],
+    ['blocked_reason', { blocked_at: null, blocked_reason: 'fixture block' }],
+  ])('reports an account blocked by %s alone', async (_column, row) => {
+    const { db } = fakeDb([{ api_token_pepper: 'pepper-current', ...row }]);
+    vi.mocked(getWorkerDb).mockReturnValue(db as unknown as ReturnType<typeof getWorkerDb>);
+
+    await expect(findKiloUserPepper('fixture-connection', 'fixture-user')).resolves.toEqual({
+      pepper: 'pepper-current',
+      blocked: true,
+    });
+  });
 });
 
 describe('findKiloUserPepperWithDeviceSession', () => {

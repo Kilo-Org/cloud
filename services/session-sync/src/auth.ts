@@ -2,6 +2,7 @@ import type { WorkerDb } from '@kilocode/db/client';
 import { device_sessions, kilocode_users, organizations } from '@kilocode/db/schema';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { developmentScopeEntry } from '@kilocode/uts-contracts';
+import { isBlockedAccount } from '@kilocode/worker-utils/account-access';
 import { clientGeoContext } from '@kilocode/worker-utils/client-geo';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import {
@@ -454,7 +455,7 @@ async function checkAccount(
   if (!user || (credential.kind === 'legacy' && user.pepper !== credential.pepper)) {
     return { denied: invalidCredential() };
   }
-  if (user.blockedReason !== null || user.blockedAt !== null) {
+  if (isBlockedAccount(user)) {
     if (denial !== undefined) denial.code = 'account_blocked';
     return { denied: failure(403, 'account_blocked', 'The account is blocked') };
   }

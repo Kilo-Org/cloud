@@ -63,7 +63,10 @@ const CompleteStoreCreditPurchaseOutputSchema = z.object({
 });
 
 const CompleteAppStorePurchaseInputSchema = z.object({
-  signedTransactionJws: z.string().min(1).max(64 * 1024),
+  signedTransactionJws: z
+    .string()
+    .min(1)
+    .max(64 * 1024),
 });
 
 const CompletePlayPurchaseInputSchema = z.object({

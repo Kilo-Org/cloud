@@ -2749,18 +2749,20 @@ export const userRouter = createTRPCRouter({
           });
         // A row another registration holds is skipped, so two registrations never wait on each
         // other here; the next registration removes it.
-        await tx.delete(user_push_tokens).where(
-          inArray(
-            user_push_tokens.id,
-            tx
-              .select({ id: user_push_tokens.id })
-              .from(user_push_tokens)
-              .where(eq(user_push_tokens.user_id, ctx.user.id))
-              .orderBy(desc(user_push_tokens.updated_at), desc(user_push_tokens.id))
-              .offset(MAX_PUSH_TOKENS_PER_USER)
-              .for('update', { skipLocked: true })
-          )
-        );
+        await tx
+          .delete(user_push_tokens)
+          .where(
+            inArray(
+              user_push_tokens.id,
+              tx
+                .select({ id: user_push_tokens.id })
+                .from(user_push_tokens)
+                .where(eq(user_push_tokens.user_id, ctx.user.id))
+                .orderBy(desc(user_push_tokens.updated_at), desc(user_push_tokens.id))
+                .offset(MAX_PUSH_TOKENS_PER_USER)
+                .for('update', { skipLocked: true })
+            )
+          );
         return written;
       });
 

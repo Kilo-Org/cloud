@@ -25,9 +25,10 @@ const USER_PROCEDURES_WITH_ORGANIZATION = [
 ];
 
 const personalProcedures: [router: string, procedure: string][] = [
-  ...Object.keys(moderationRouter._def.procedures).map(
-    (name): [string, string] => ['moderation', name]
-  ),
+  ...Object.keys(moderationRouter._def.procedures).map((name): [string, string] => [
+    'moderation',
+    name,
+  ]),
   ...Object.keys(creditsRouter._def.procedures).map((name): [string, string] => ['credits', name]),
   ...Object.keys(modelPreferencesRouter._def.procedures)
     .filter(name => name !== 'get')

@@ -2417,9 +2417,7 @@ describe('coding plans router', () => {
     const user = await insertTestUser();
     const caller = await createCallerForUser(user.id);
     const internal = 'connect ECONNREFUSED db-internal.example:5432';
-    const transaction = jest
-      .spyOn(db, 'transaction')
-      .mockRejectedValueOnce(new Error(internal));
+    const transaction = jest.spyOn(db, 'transaction').mockRejectedValueOnce(new Error(internal));
     await expect(
       caller.codingPlans.requestAvailabilityNotification({ planId: BYTEPLUS_PRO_PLAN_ID })
     ).rejects.toMatchObject({

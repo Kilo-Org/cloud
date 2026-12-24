@@ -3,6 +3,7 @@ import 'server-only';
 import { USAGE_INGEST_PRODUCTION_ORIGIN } from '@kilocode/sts-contracts';
 import { usageIngestPublishUrl } from '@kilocode/usage-contracts';
 import type { VercelRuntime } from '@kilocode/web-shared/lib/service-sender-auth';
+import { isConfirmedVercelProduction } from '@kilocode/web-shared/lib/sts-deployment';
 
 export type PublishEnvironment = 'production';
 
@@ -25,9 +26,7 @@ export const USAGE_INGEST_STS_URLS: Readonly<Record<PublishEnvironment, string>>
  * destination.
  */
 export function usagePublishEnvironment(runtime: VercelRuntime): PublishEnvironment | null {
-  const { VERCEL_ENV: environment, VERCEL_TARGET_ENV: target } = runtime;
-  if (environment === 'production' && target === 'production') return 'production';
-  return null;
+  return isConfirmedVercelProduction(runtime) ? 'production' : null;
 }
 
 export type StsPublishTarget = { origin: string; environment: PublishEnvironment };

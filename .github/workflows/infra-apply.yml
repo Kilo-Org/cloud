@@ -5,6 +5,16 @@ name: Infra Apply
 on:
   workflow_dispatch:
     inputs:
+      root:
+        description: 'OpenTofu root directory to plan or apply'
+        required: true
+        default: infra/gcp
+        type: choice
+        options:
+          - infra
+          - infra/gcp
+          - infra/supabase
+          - infra/github
       mode:
         description: 'Run plan-only or apply'
         required: true
@@ -56,23 +66,37 @@ jobs:
           service_account: opentofu-cloud-iac@kilocode.iam.gserviceaccount.com
 
       - name: Init and plan
-        working-directory: infra
+        working-directory: ${{ inputs.root }}
+        env:
+          TF_ROOT: ${{ inputs.root }}
         run: |
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
-          : "${CLOUDFLARE_API_TOKEN:?CLOUDFLARE_API_TOKEN must be minted via STS ci-infra-apply before running infra-apply}"
-          tofu init -input=false -lockfile=readonly
+          if [ "$TF_ROOT" = "infra" ]; then
+            : "${CLOUDFLARE_API_TOKEN:?CLOUDFLARE_API_TOKEN must be minted via STS ci-infra-apply before running infra-apply}"
+          fi
+          if [ -f .terraform.lock.hcl ]; then
+            tofu init -input=false -lockfile=readonly
+          else
+            tofu init -input=false
+          fi
           tofu plan -input=false -out=tfplan
           tofu show -json tfplan > tfplan.json
 
       - name: Enforce no-destroy plan guard
+        env:
+          TF_ROOT: ${{ inputs.root }}
         run: |
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
-          node infra/scripts/check-plan-no-destroy.mjs infra/tfplan.json
+          node infra/scripts/check-plan-no-destroy.mjs "$TF_ROOT/tfplan.json"
 
       - name: Apply plan
         if: inputs.mode == 'apply'
-        working-directory: infra
+        working-directory: ${{ inputs.root }}
+        env:
+          TF_ROOT: ${{ inputs.root }}
         run: |
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
-          : "${CLOUDFLARE_API_TOKEN:?CLOUDFLARE_API_TOKEN must be minted via STS ci-infra-apply before running infra-apply}"
+          if [ "$TF_ROOT" = "infra" ]; then
+            : "${CLOUDFLARE_API_TOKEN:?CLOUDFLARE_API_TOKEN must be minted via STS ci-infra-apply before running infra-apply}"
+          fi
           tofu apply -input=false -auto-approve tfplan

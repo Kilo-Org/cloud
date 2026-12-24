@@ -73,6 +73,7 @@ const announceMock = vi.hoisted(() => vi.fn());
 vi.mock('react-native', () => ({
   AccessibilityInfo: { announceForAccessibility: announceMock },
   Alert: { alert: alertMock },
+  Platform: { OS: 'ios' },
   Pressable: 'Pressable',
   View: 'View',
   useWindowDimensions: () => ({ width: 390, height: 844 }),

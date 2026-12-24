@@ -12,7 +12,7 @@ const fsMock = vi.hoisted(() => {
   const cachePath: PathValue = { uri: 'file:///cache' };
   const documentPath: PathValue = { uri: 'file:///app/files' };
   const bundlePath: PathValue = { uri: 'file:///app/bundle' };
-  const appleSharedContainers: Record<string, string> = {};
+  const appleSharedContainers: Record<string, PathValue> = {};
   const state = {
     copies,
     files,
@@ -50,8 +50,21 @@ const fsMock = vi.hoisted(() => {
     };
   }
 
-  return { state, Paths: state.paths, File: FileMock };
+  function PathsMock() {
+    return undefined;
+  }
+
+  Object.defineProperties(PathsMock, {
+    cache: { get: () => state.paths.cache },
+    document: { get: () => state.paths.document },
+    bundle: { get: () => state.paths.bundle },
+    appleSharedContainers: { get: () => state.paths.appleSharedContainers },
+  });
+
+  return { state, Paths: PathsMock, File: FileMock };
 });
+
+const platformMock = vi.hoisted(() => ({ OS: 'android' as 'android' | 'ios' }));
 
 vi.mock('expo-crypto', () => ({
   randomUUID: () => '00000000-0000-4000-8000-000000000001',
@@ -60,6 +73,10 @@ vi.mock('expo-crypto', () => ({
 vi.mock('expo-file-system', () => ({
   File: fsMock.File,
   Paths: fsMock.Paths,
+}));
+
+vi.mock('react-native', () => ({
+  Platform: platformMock,
 }));
 
 const ANDROID_ROOT = '/data/user/0/com.kilocode.kiloapp';
@@ -84,6 +101,7 @@ function makeIntent(files: { path: string; name?: string }[]) {
 }
 
 function setAndroidPaths(): void {
+  platformMock.OS = 'android';
   fsMock.state.paths.cache = { uri: `file://${ANDROID_ROOT}/cache` };
   fsMock.state.paths.document = { uri: `file://${ANDROID_ROOT}/files` };
   fsMock.state.paths.bundle = { uri: `file://${ANDROID_ROOT}/files/bundle` };
@@ -91,13 +109,14 @@ function setAndroidPaths(): void {
 }
 
 function setIosPaths(): void {
+  platformMock.OS = 'ios';
   fsMock.state.paths.cache = { uri: `file://${IOS_APP_ROOT}/Library/Caches` };
   fsMock.state.paths.document = { uri: `file://${IOS_APP_ROOT}/Documents` };
   fsMock.state.paths.bundle = {
     uri: 'file:///var/mobile/Containers/Bundle/Application/APP/kilo.app',
   };
   fsMock.state.paths.appleSharedContainers = {
-    'group.com.kilocode.kiloapp': `file://${IOS_APP_GROUP}`,
+    'group.com.kilocode.kiloapp': { uri: `file://${IOS_APP_GROUP}` },
   };
 }
 
@@ -181,12 +200,39 @@ describe('share source path validation', () => {
           path: `content://10${providerUserSeparator}com.thirdparty.provider/document/43`,
           name: 'notes.txt',
         },
+        { path: '/storage/emulated/0/Download/100% done.txt', name: '100% done.txt' },
+        { path: '/storage/emulated/0/Download/what?really#1.txt', name: 'what?really#1.txt' },
       ])
     );
 
     expect(payload.failedFiles).toEqual([]);
-    expect(payload.files.map(file => file.name)).toEqual(['photo.jpg', 'report.pdf', 'notes.txt']);
-    expect(fsMock.state.copies).toHaveLength(3);
+    expect(payload.files.map(file => file.name)).toEqual([
+      'photo.jpg',
+      'report.pdf',
+      'notes.txt',
+      '100% done.txt',
+      'what?really#1.txt',
+    ]);
+    expect(fsMock.state.copies).toHaveLength(5);
+  });
+
+  it('rejects iOS sources when the App Group container is unavailable', async () => {
+    setIosPaths();
+    fsMock.state.paths.appleSharedContainers = {};
+
+    await expectRejectedPaths([
+      `file://${IOS_APP_GROUP}/Inbox/photo.jpg`,
+      `file://${IOS_APP_ROOT}/Documents/secret.db`,
+      '/storage/emulated/0/Download/photo.jpg',
+      'content://com.thirdparty.provider/document/42',
+    ]);
+  });
+
+  it('rejects sources when configured paths cannot be parsed', async () => {
+    setAndroidPaths();
+    fsMock.state.paths.document = { uri: 123 } as unknown as { uri: string };
+
+    await expectRejectedPaths(['/storage/emulated/0/Download/photo.jpg']);
   });
 
   it('rejects app-private Android sources, aliases, traversal, and malformed sources', async () => {
@@ -215,6 +261,9 @@ describe('share source path validation', () => {
       'file:///storage/emulated/0/Download/bad%00name.txt',
       'file:///storage/emulated/0/Download/bad%ZZname.txt',
       'file://host/storage/emulated/0/Download/photo.jpg',
+      String.raw`/storage/emulated/0/Download/bad\name.txt`,
+      '/storage/emulated/0/Download/../secret.db',
+      '/storage/emulated/0/Download/bad\0name.txt',
       'content://com.kilocode.kiloapp/document/1',
       'content://com.kilocode.kiloapp.artifacts/document/1',
       `content://0${providerUserSeparator}com.kilocode.kiloapp.fileprovider/shared/secret.db`,
@@ -232,6 +281,7 @@ describe('share source path validation', () => {
   it('uses the configured Android application id to block app-private aliases and providers', async () => {
     const appId = 'ai.kilo.mobile.custom';
     const root = `/data/user/0/${appId}`;
+    platformMock.OS = 'android';
     fsMock.state.paths.cache = { uri: `file://${root}/cache` };
     fsMock.state.paths.document = { uri: `file://${root}/files` };
     fsMock.state.paths.bundle = { uri: `file://${root}/files/bundle` };

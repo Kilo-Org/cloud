@@ -24,6 +24,8 @@ vi.mock('expo-file-system', () => ({
   Paths: expoFileSystemMock.Paths,
 }));
 
+vi.mock('react-native', () => ({ Platform: { OS: 'android' } }));
+
 /** The staged share id, read back from the href the delivery path consumes. */
 function shareIdFrom(href: string): string {
   const queryStart = href.indexOf('?');

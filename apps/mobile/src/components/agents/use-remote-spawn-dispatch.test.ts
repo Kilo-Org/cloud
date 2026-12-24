@@ -96,6 +96,8 @@ vi.mock('expo-file-system', () => ({
   Paths: expoFileSystemMock.Paths,
 }));
 
+vi.mock('react-native', () => ({ Platform: { OS: 'android' } }));
+
 vi.mock('expo-share-intent', () => ({}));
 
 // Keep the real input builder; only stub the RN-touching spawn hook.

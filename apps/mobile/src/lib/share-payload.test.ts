@@ -97,6 +97,8 @@ vi.mock('expo-file-system', () => ({
   Paths: expoFileSystemMock.Paths,
 }));
 
+vi.mock('react-native', () => ({ Platform: { OS: 'android' } }));
+
 function storageKey(scope: string, k: string): string {
   return `${scope}\u0000${k}`;
 }

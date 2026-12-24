@@ -3,6 +3,7 @@ import { CLOUD_AGENT_PROMPT_MAX_LENGTH } from '@kilocode/cloud-agent-sdk/limits'
 import * as Crypto from 'expo-crypto';
 import { File, Paths } from 'expo-file-system';
 import { type ShareIntent } from 'expo-share-intent';
+import { Platform } from 'react-native';
 import { z } from 'zod';
 
 import { type AgentAttachmentCandidate } from '@/lib/agent-attachments/use-agent-attachment-upload';
@@ -585,50 +586,66 @@ function normalizeAbsoluteSharePath(path: string): string | null {
 }
 
 function canonicalShareFilePath(raw: string): string | null {
-  if (
-    raw === '' ||
-    raw.includes('\0') ||
-    raw.includes('\\') ||
-    raw.includes('?') ||
-    raw.includes('#')
-  ) {
+  if (raw === '' || raw.includes('\0') || raw.includes('\\')) {
     return null;
   }
-  let rawPath = raw;
+  let candidate = raw;
   if (raw.toLowerCase().startsWith('file://')) {
-    const rest = raw.slice('file://'.length);
-    // A file URI share source must have an empty host, so its path starts at `/`.
-    if (!rest.startsWith('/')) {
+    if (raw.includes('?') || raw.includes('#')) {
       return null;
     }
-    rawPath = rest;
+    const rest = raw.slice('file://'.length);
+    // A file URI share source must have an empty host, so its path starts at `/`.
+    if (!rest.startsWith('/') || rest.split('/').includes('..')) {
+      return null;
+    }
+    try {
+      candidate = decodeURIComponent(rest);
+    } catch {
+      return null;
+    }
+    if (
+      candidate.includes('\0') ||
+      candidate.includes('\\') ||
+      candidate.includes('?') ||
+      candidate.includes('#') ||
+      candidate.split('/').includes('..')
+    ) {
+      return null;
+    }
   } else if (!raw.startsWith('/')) {
     return null;
   }
-  if (rawPath.split('/').includes('..')) {
-    return null;
+  return normalizeAbsoluteSharePath(candidate);
+}
+
+function snapshotSharePaths() {
+  const containers = Paths.appleSharedContainers;
+  return {
+    document: { uri: Paths.document.uri },
+    cache: { uri: Paths.cache.uri },
+    bundle: { uri: Paths.bundle.uri },
+    appleSharedContainers: Object.fromEntries(
+      Object.entries(containers).map(([key, value]) => [key, { uri: value.uri }])
+    ),
+  };
+}
+
+function readSharePaths(): z.infer<typeof sharePathsSchema> {
+  const parsed = sharePathsSchema.safeParse(snapshotSharePaths());
+  if (!parsed.success) {
+    throw new Error('Unable to resolve share path configuration');
   }
-  let decoded = '';
-  try {
-    decoded = decodeURIComponent(rawPath);
-  } catch {
-    return null;
-  }
-  if (decoded.includes('\0') || decoded.includes('\\') || decoded.split('/').includes('..')) {
-    return null;
-  }
-  return normalizeAbsoluteSharePath(decoded);
+  return parsed.data;
 }
 
 function readConfiguredSharePath(name: 'document' | 'cache' | 'bundle'): string | null {
-  const parsed = sharePathsSchema.safeParse(Paths);
-  const uri = parsed.success ? parsed.data[name] : undefined;
+  const uri = readSharePaths()[name];
   return uri === undefined ? null : canonicalShareFilePath(uri);
 }
 
 function readShareAppGroupContainer(): string | null {
-  const parsed = sharePathsSchema.safeParse(Paths);
-  const uri = parsed.success ? parsed.data.appleSharedContainers?.[SHARE_APP_GROUP_ID] : undefined;
+  const uri = readSharePaths().appleSharedContainers?.[SHARE_APP_GROUP_ID];
   return uri === undefined ? null : canonicalShareFilePath(uri);
 }
 
@@ -733,7 +750,7 @@ function assertAllowedShareSource(raw: string): void {
     if (collectShareAppIds().some(appId => lowerAuthority.startsWith(appId))) {
       throw new Error('Share source belongs to this app');
     }
-    if (readShareAppGroupContainer() !== null) {
+    if (Platform.OS === 'ios') {
       throw new Error('Content URIs are not accepted on this platform');
     }
     return;
@@ -753,8 +770,11 @@ function assertAllowedShareSource(raw: string): void {
     throw new Error('Share source targets app-private storage');
   }
 
-  const appGroup = readShareAppGroupContainer();
-  if (appGroup !== null) {
+  if (Platform.OS === 'ios') {
+    const appGroup = readShareAppGroupContainer();
+    if (appGroup === null) {
+      throw new Error('Share source is outside the app group container');
+    }
     if (!isSharePathStrictlyWithin(canonical, appGroup)) {
       throw new Error('Share source is outside the app group container');
     }

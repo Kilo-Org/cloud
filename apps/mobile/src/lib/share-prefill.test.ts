@@ -73,7 +73,7 @@ vi.mock('@sentry/react-native', () => ({
 // share-prefill also exports the React hook (expo-router). Keep the pure core
 // testable without a renderer by stubbing RN + router so vitest never parses
 // react-native's Flow sources.
-vi.mock('react-native', () => ({}));
+vi.mock('react-native', () => ({ Platform: { OS: 'android' } }));
 vi.mock('expo-router', () => ({
   useRouter: () => ({
     setParams: vi.fn(),

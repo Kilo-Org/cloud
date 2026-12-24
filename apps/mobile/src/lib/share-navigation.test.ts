@@ -67,6 +67,8 @@ vi.mock('expo-file-system', () => ({
   Paths: expoFileSystemMock.Paths,
 }));
 
+vi.mock('react-native', () => ({ Platform: { OS: 'android' } }));
+
 // The drafts module (lazy-required by share-navigation) imports the native
 // encrypted-kv chain; the fake mirrors its upsert semantics.
 const kvStore = vi.hoisted(

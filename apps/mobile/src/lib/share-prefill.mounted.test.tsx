@@ -24,6 +24,8 @@ vi.mock('expo-file-system', () => ({
   Paths: { cache: { uri: 'file:///cache/' } },
 }));
 
+vi.mock('react-native', () => ({ Platform: { OS: 'ios' } }));
+
 // The hook only reads the router to clear the param; the payload store, the
 // retry state and the text it applies are what these cases assert.
 const routerMock = vi.hoisted(() => {

@@ -23,6 +23,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { SharePayloadNavigator } from './share-payload-navigator';
 
+vi.mock('react-native', () => ({ Platform: { OS: 'ios' } }));
+
 type Pending = { href: string; shareId: string | null };
 
 const nav = vi.hoisted(() => {

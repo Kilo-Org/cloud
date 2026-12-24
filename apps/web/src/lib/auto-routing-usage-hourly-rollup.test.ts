@@ -596,7 +596,7 @@ function lookupJoinWork(plan: PlanNode): number {
     node['Relation Name'] === 'kilocode_users' ||
     node['Relation Name'] === 'organizations' ||
     (node.Plans ?? []).some(touchesLookup);
-  if ((plan['Node Type'] ?? '').includes('Join') && touchesLookup(plan)) {
+  if (/Join|Nested Loop/.test(plan['Node Type'] ?? '') && touchesLookup(plan)) {
     return (plan['Actual Rows'] ?? 0) * (plan['Actual Loops'] ?? 1);
   }
   return (plan.Plans ?? []).reduce((work, child) => work + lookupJoinWork(child), 0);

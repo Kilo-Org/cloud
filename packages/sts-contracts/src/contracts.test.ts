@@ -69,7 +69,10 @@ import {
   FEED_HEAD_TYPE,
   FEED_INLINE_LIST_MAX_BYTES,
   FEED_SHARD_COUNT,
+  FeedHeadPayloadShape,
+  FeedListHashSchema,
   parseIncompleteSignersHeader,
+  RevocationListWireShape,
   signerOfTokenKid,
   UTS_FEED_KID_PREFIX,
   UTS_JWKS_INCOMPLETE_SIGNERS_HEADER,
@@ -509,6 +512,35 @@ describe('UTS verification contract', () => {
     expect(FEED_HEAD_TYPE).toBe('kilo-feed-head+jwt');
     expect(FEED_SHARD_COUNT).toBe(16);
     expect(FEED_INLINE_LIST_MAX_BYTES).toBe(512 * 1024);
+  });
+
+  it('fixes the canonical revocation feed wire field constraints', () => {
+    const hash = 'A'.repeat(43);
+    expect(FeedListHashSchema.safeParse(hash).success).toBe(true);
+    for (const invalid of ['A'.repeat(42), 'A'.repeat(44), `${'A'.repeat(42)}+`]) {
+      expect(FeedListHashSchema.safeParse(invalid).success).toBe(false);
+    }
+    expect(FeedHeadPayloadShape.iat.safeParse(0).success).toBe(true);
+    expect(FeedHeadPayloadShape.iat.safeParse(-1).success).toBe(false);
+    expect(FeedHeadPayloadShape.list_hash.safeParse(hash).success).toBe(true);
+    expect(FeedHeadPayloadShape.list_hash.safeParse('A'.repeat(42)).success).toBe(false);
+    expect(FeedHeadPayloadShape.rev.safeParse(0).success).toBe(true);
+    expect(FeedHeadPayloadShape.rev.safeParse(Number.MAX_SAFE_INTEGER + 1).success).toBe(false);
+    const shards = Array.from({ length: FEED_SHARD_COUNT }, () => hash);
+    expect(FeedHeadPayloadShape.shards.safeParse(shards).success).toBe(true);
+    expect(FeedHeadPayloadShape.shards.safeParse(shards.slice(1)).success).toBe(false);
+    expect(RevocationListWireShape.revoked_before.safeParse({ u: 0 }).success).toBe(true);
+    expect(RevocationListWireShape.revoked_before.safeParse({ '': 0 }).success).toBe(false);
+    expect(RevocationListWireShape.revoked_before.safeParse({ u: -1 }).success).toBe(false);
+    for (const key of [
+      'revoked_sids',
+      'revoked_kids',
+      'revoked_pat_ids',
+      'blocked_accounts',
+    ] as const) {
+      expect(RevocationListWireShape[key].safeParse(['id']).success).toBe(true);
+      expect(RevocationListWireShape[key].safeParse(['']).success).toBe(false);
+    }
   });
 
   it('parses token kids and refuses signers outside the range', () => {

@@ -180,11 +180,11 @@ vi.mock('@/lib/auth/blocked-account-state', () => ({
   setBlockedAccountExplanation: vi.fn(),
 }));
 vi.mock('@/lib/persist/read-cache', () => ({
-  clearCacheScopeForSignOut: vi.fn(() => Promise.resolve(undefined)),
+  clearCacheScopeForSignOut: vi.fn(() => Promise.resolve(true)),
   readCachedUserId: () => hoisted.cachedUserId,
 }));
 vi.mock('@/lib/persist/tool-summary-translation-cache', () => ({
-  clearToolSummaryTranslationsForSignOut: vi.fn(() => Promise.resolve(undefined)),
+  clearToolSummaryTranslationsForSignOut: vi.fn(() => Promise.resolve(true)),
 }));
 vi.mock('@/lib/tool-summary-translation/tool-summary-translation-runtime', () => ({
   clearToolSummaryTranslationMemoryForSignOut: vi.fn(() => Promise.resolve(undefined)),
@@ -263,6 +263,10 @@ beforeEach(() => {
   hoisted.clearSessionScopedState.mockResolvedValue(undefined);
   hoisted.flushLastPostHogEvent.mockResolvedValue(undefined);
   hoisted.takeLaunchUrl.mockReturnValue(null);
+  hoisted.writeSignedOutSnapshotAndEnd.mockReset();
+  vi.mocked(clearCacheScopeForSignOut).mockReset().mockResolvedValue(true);
+  vi.mocked(clearToolSummaryTranslationsForSignOut).mockReset().mockResolvedValue(true);
+  vi.mocked(clearToolSummaryTranslationMemoryForSignOut).mockReset().mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -270,6 +274,10 @@ afterEach(() => {
     ui.unmount();
   }
   setSignOutActive(false);
+  hoisted.writeSignedOutSnapshotAndEnd.mockReset();
+  vi.mocked(clearCacheScopeForSignOut).mockReset().mockResolvedValue(true);
+  vi.mocked(clearToolSummaryTranslationsForSignOut).mockReset().mockResolvedValue(true);
+  vi.mocked(clearToolSummaryTranslationMemoryForSignOut).mockReset().mockResolvedValue(undefined);
 });
 
 describe('AuthProvider protected-data restore', () => {
@@ -548,6 +556,7 @@ describe('AuthProvider account boundary', () => {
     vi.mocked(clearToolSummaryTranslationsForSignOut).mockImplementationOnce(async () => {
       await Promise.resolve();
       events.push('stored');
+      return true;
     });
     hoisted.persistMobileGrant.mockImplementationOnce(
       async (_session: unknown, _signal: unknown, prepare?: () => Promise<void>) => {
@@ -568,9 +577,10 @@ describe('AuthProvider account boundary', () => {
     hoisted.cachedUserId = 'user-previous';
     const events: string[] = [];
     const cacheGate = Promise.withResolvers<undefined>();
-    vi.mocked(clearCacheScopeForSignOut).mockImplementation(async known => {
+    vi.mocked(clearCacheScopeForSignOut).mockImplementationOnce(async known => {
       await cacheGate.promise;
       events.push(`cache:${String(known)}`);
+      return true;
     });
     hoisted.persistMobileGrant.mockImplementationOnce(
       async (_session: unknown, _signal: unknown, prepare?: () => Promise<void>) => {
@@ -622,7 +632,7 @@ describe('AuthProvider account boundary', () => {
     expect(coverage).toEqual({ readCache: true, translations: true });
   });
 
-  it('does not mark an unknown leaving account’s read cache as cleared', async () => {
+  it('clears every cache scope when the leaving account is unknown', async () => {
     const auth = await mount();
     hoisted.cachedUserId = null;
 
@@ -630,16 +640,33 @@ describe('AuthProvider account boundary', () => {
       await auth.signInWithUtsSession(session, new AbortController().signal);
     });
 
-    expect(clearCacheScopeForSignOut).not.toHaveBeenCalled();
-    // The translation reset ran, but the read cache was not cleared because no
-    // outgoing scope was known: a later mount still owns that cleanup.
+    expect(clearCacheScopeForSignOut).toHaveBeenCalledWith(null);
     const coverage = accountTransitionCoverage({
       epoch: currentAuthEpoch(),
       previousUserId: 'remembered-a',
       previousEpoch: currentAuthEpoch() - 1,
       nextUserId: session.subject.userId,
     });
-    expect(coverage).toEqual({ readCache: false, translations: true });
+    expect(coverage).toEqual({ readCache: true, translations: true });
+  });
+
+  it('leaves the boundary uncovered when a clear reports failure', async () => {
+    const auth = await mount();
+    hoisted.cachedUserId = 'user-previous';
+    vi.mocked(clearCacheScopeForSignOut).mockResolvedValueOnce(false);
+    vi.mocked(clearToolSummaryTranslationsForSignOut).mockResolvedValueOnce(false);
+
+    await act(async () => {
+      await auth.signInWithUtsSession(session, new AbortController().signal);
+    });
+
+    const coverage = accountTransitionCoverage({
+      epoch: currentAuthEpoch(),
+      previousUserId: 'user-previous',
+      previousEpoch: currentAuthEpoch() - 1,
+      nextUserId: session.subject.userId,
+    });
+    expect(coverage).toEqual({ readCache: false, translations: false });
   });
 
   it('skips clearing the read cache when the same account signs in again', async () => {
@@ -716,6 +743,35 @@ describe('AuthProvider account boundary', () => {
       vi.useRealTimers();
     }
     expect(hoisted.publishMobileGrant).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops waiting for a read-cache clear that never answers', async () => {
+    const auth = await mount();
+    hoisted.cachedUserId = 'user-previous';
+    const started = Promise.withResolvers<undefined>();
+    vi.mocked(clearCacheScopeForSignOut).mockImplementationOnce(() => {
+      started.resolve(undefined);
+      return new Promise<boolean>(() => undefined);
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await act(async () => {
+        const signingIn = auth.signInWithUtsSession(session, new AbortController().signal);
+        await started.promise;
+        await vi.advanceTimersByTimeAsync(5000);
+        await signingIn;
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(hoisted.publishMobileGrant).toHaveBeenCalledTimes(1);
+    const coverage = accountTransitionCoverage({
+      epoch: currentAuthEpoch(),
+      previousUserId: 'user-previous',
+      previousEpoch: currentAuthEpoch() - 1,
+      nextUserId: session.subject.userId,
+    });
+    expect(coverage.readCache).toBe(false);
   });
 
   it('blanks the glanceable surface while the leaving account can still be named', async () => {

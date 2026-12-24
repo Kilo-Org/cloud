@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one module owns the read-cache allowlist, persistence fence, cold-start restore, and sign-out scope clear */
 import { type Query, type QueryClient } from '@tanstack/react-query';
 import { createAsyncStoragePersister } from '@tanstack/query-async-storage-persister';
 import {
@@ -492,6 +493,9 @@ export function takeOverColdStartRestore(): string | null {
 
 // ── Sign-out cleanup ───────────────────────────────────────────────────────
 
+/** Longest a read-cache scope clear waits before the caller continues. */
+export const READ_CACHE_SCOPE_CLEAR_TIMEOUT_MS = 5000;
+
 /**
  * Removes every read-cache scope of the signed-out user, or every `cache:`
  * scope when the identity is unknown — privacy wins over a warm start. The
@@ -499,14 +503,28 @@ export function takeOverColdStartRestore(): string | null {
  * (a bump would otherwise leave the previous version's blob on the device
  * forever) and matches neither another user's scope nor the `draft:` scopes.
  * Best effort: a storage failure is swallowed so a failed cleanup can never
- * abort sign-out; the stale blob only costs a future warm start.
+ * abort sign-out; the stale blob only costs a future warm start. The clear is
+ * bounded, and resolves `true` only when it completed within the bound.
  */
-export async function clearCacheScopeForSignOut(knownUserId: string | null): Promise<void> {
+export async function clearCacheScopeForSignOut(knownUserId: string | null): Promise<boolean> {
+  const clear = (async (): Promise<boolean> => {
+    try {
+      await encryptedKv.clearScopePrefix(
+        knownUserId ? `${READ_CACHE_SCOPE_PREFIX}${knownUserId}:` : READ_CACHE_SCOPE_PREFIX
+      );
+      return true;
+    } catch {
+      // Best effort: query and auth state reset still run after this returns.
+      return false;
+    }
+  })();
+  const { promise: timeout, resolve } = Promise.withResolvers<boolean>();
+  const timer = setTimeout(() => {
+    resolve(false);
+  }, READ_CACHE_SCOPE_CLEAR_TIMEOUT_MS);
   try {
-    await encryptedKv.clearScopePrefix(
-      knownUserId ? `${READ_CACHE_SCOPE_PREFIX}${knownUserId}:` : READ_CACHE_SCOPE_PREFIX
-    );
-  } catch {
-    // Best effort: query and auth state reset still run after this returns.
+    return await Promise.race([clear, timeout]);
+  } finally {
+    clearTimeout(timer);
   }
 }

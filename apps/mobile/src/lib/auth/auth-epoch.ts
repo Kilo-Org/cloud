@@ -65,6 +65,21 @@ export function isAccountBoundaryCleared(epoch: number): boolean {
   return clearedAccountBoundary?.epoch === epoch;
 }
 
+/** The boundary marker for this epoch and destination, when one was recorded. */
+export function accountBoundaryFor(
+  epoch: number,
+  nextUserId: string
+): AccountBoundaryCleanup | null {
+  const boundary = clearedAccountBoundary;
+  if (boundary === null || boundary.epoch !== epoch) {
+    return null;
+  }
+  if (boundary.toUserId !== null && boundary.toUserId !== nextUserId) {
+    return null;
+  }
+  return boundary;
+}
+
 const NO_TRANSITION_COVERAGE: AccountTransitionCoverage = {
   readCache: false,
   translations: false,
@@ -83,16 +98,13 @@ export function accountTransitionCoverage(input: {
   previousEpoch: number;
   nextUserId: string;
 }): AccountTransitionCoverage {
-  const boundary = clearedAccountBoundary;
-  if (boundary === null || boundary.epoch !== input.epoch) {
+  const boundary = accountBoundaryFor(input.epoch, input.nextUserId);
+  if (boundary === null) {
     return NO_TRANSITION_COVERAGE;
   }
   // The leaving account subscribed at or after the boundary ran, so whatever
   // it cached was written after that cleanup and still needs dropping.
   if (input.previousEpoch >= boundary.epoch) {
-    return NO_TRANSITION_COVERAGE;
-  }
-  if (boundary.toUserId !== null && boundary.toUserId !== input.nextUserId) {
     return NO_TRANSITION_COVERAGE;
   }
   const fromMatches = boundary.fromUserId === null || boundary.fromUserId === input.previousUserId;

@@ -258,15 +258,15 @@ describe('tool summary translation cache', () => {
   });
 
   it('clears a missing scope as a no-op', async () => {
-    await expect(clearToolSummaryTranslationsForSignOut()).resolves.toBeUndefined();
+    await expect(clearToolSummaryTranslationsForSignOut()).resolves.toBe(true);
     expect(kvMock.clearScope).toHaveBeenCalledWith(SCOPE);
   });
 
-  it('swallows a KV clear failure so sign-out can continue', async () => {
+  it('reports a KV clear failure so sign-out can continue', async () => {
     await writeToolSummaryTranslation(makeEntry());
     kvMock.clearScope.mockRejectedValueOnce(new Error('kv down'));
 
-    await expect(clearToolSummaryTranslationsForSignOut()).resolves.toBeUndefined();
+    await expect(clearToolSummaryTranslationsForSignOut()).resolves.toBe(false);
   });
 
   it('resolves the sign-out clear when the KV clear never settles', async () => {
@@ -281,15 +281,14 @@ describe('tool summary translation cache', () => {
     );
     await writeToolSummaryTranslation(makeEntry());
 
-    let settled = false;
+    let outcome: boolean | undefined = undefined;
     const clear = (async () => {
-      await clearToolSummaryTranslationsForSignOut();
-      settled = true;
+      outcome = await clearToolSummaryTranslationsForSignOut();
     })();
     await vi.advanceTimersByTimeAsync(TOOL_SUMMARY_TRANSLATION_SCOPE_CLEAR_TIMEOUT_MS + 1);
     await clear;
 
-    expect(settled).toBe(true);
+    expect(outcome).toBe(false);
   });
 
   it('removes a write that lands after an auth transition cleared the scope', async () => {

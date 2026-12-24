@@ -9,7 +9,7 @@ import {
 } from '@tanstack/react-query';
 import { type PersistedClient, persistQueryClientSave } from '@tanstack/react-query-persist-client';
 import * as SecureStore from 'expo-secure-store';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { bumpAuthEpoch, currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
@@ -76,6 +76,7 @@ import {
   isReadCacheAllowedKey,
   READ_CACHE_MAX_AGE_MS,
   READ_CACHE_MAX_BYTES,
+  READ_CACHE_SCOPE_CLEAR_TIMEOUT_MS,
   readCachedUserId,
   readCacheScope,
   resetReadCacheForTests,
@@ -1190,19 +1191,40 @@ describe('sign-out cleanup', () => {
     expect(kv.clearScope).not.toHaveBeenCalled();
   });
 
-  it('is best effort: a failing scope clear never rejects sign-out cleanup', async () => {
+  it('reports a failed scope clear without rejecting sign-out cleanup', async () => {
     const { kv } = createFakeKv();
     kv.clearScopePrefix.mockRejectedValueOnce(new Error('kv down'));
 
-    await expect(clearCacheScopeForSignOut('u1')).resolves.toBeUndefined();
+    await expect(clearCacheScopeForSignOut('u1')).resolves.toBe(false);
     expect(kv.clearScopePrefix).toHaveBeenCalledWith('cache:u1:');
   });
 
-  it('is best effort when clearing every scope fails', async () => {
+  it('reports a failed clear of every scope without rejecting', async () => {
     const { kv } = createFakeKv();
     kv.clearScopePrefix.mockRejectedValueOnce(new Error('kv down'));
 
-    await expect(clearCacheScopeForSignOut(null)).resolves.toBeUndefined();
+    await expect(clearCacheScopeForSignOut(null)).resolves.toBe(false);
     expect(kv.clearScopePrefix).toHaveBeenCalledWith('cache:');
+  });
+
+  it('stops waiting for a scope clear that never settles and reports failure', async () => {
+    const { kv } = createFakeKv();
+    kv.clearScopePrefix.mockImplementationOnce(
+      // eslint-disable-next-line @typescript-eslint/promise-function-async -- the mock hands back a promise that never settles
+      () => new Promise<void>(() => undefined)
+    );
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+
+    let result: boolean | undefined = undefined;
+    const clear = (async () => {
+      result = await clearCacheScopeForSignOut('u1');
+    })();
+    await vi.advanceTimersByTimeAsync(READ_CACHE_SCOPE_CLEAR_TIMEOUT_MS + 1);
+    await clear;
+
+    expect(result).toBe(false);
   });
 });

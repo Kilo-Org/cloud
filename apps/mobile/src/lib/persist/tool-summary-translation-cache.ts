@@ -180,16 +180,15 @@ export async function writeToolSummaryTranslation(
  * a late rejection of the losing clear must not escape as an unhandled
  * rejection. The clear keeps running past the bound; a late clear is harmless.
  */
-async function clearScopeBestEffort(): Promise<void> {
+async function clearScopeBestEffort(): Promise<boolean> {
   try {
     await encryptedKv.clearScope(TOOL_SUMMARY_TRANSLATION_CACHE_SCOPE);
+    return true;
   } catch {
     // Best effort: sign-out continues; the orphaned blob is re-fetched away.
+    return false;
   }
 }
-
-/** Initial value before the promise executor installs the real resolver. */
-const noopVoidResolution = (): void => undefined;
 
 /**
  * Sign-out cleanup: drop the whole translation scope.
@@ -214,16 +213,13 @@ const noopVoidResolution = (): void => undefined;
  * answers resolves the caller after the bound instead of holding sign-out
  * teardown.
  */
-export async function clearToolSummaryTranslationsForSignOut(): Promise<void> {
-  let resolveTimeout: () => void = noopVoidResolution;
-  const timeout = new Promise<'timeout'>(resolve => {
-    resolveTimeout = () => {
-      resolve('timeout');
-    };
-  });
-  const timeoutId = setTimeout(resolveTimeout, TOOL_SUMMARY_TRANSLATION_SCOPE_CLEAR_TIMEOUT_MS);
+export async function clearToolSummaryTranslationsForSignOut(): Promise<boolean> {
+  const { promise: timeout, resolve } = Promise.withResolvers<boolean>();
+  const timeoutId = setTimeout(() => {
+    resolve(false);
+  }, TOOL_SUMMARY_TRANSLATION_SCOPE_CLEAR_TIMEOUT_MS);
   try {
-    await Promise.race([clearScopeBestEffort(), timeout]);
+    return await Promise.race([clearScopeBestEffort(), timeout]);
   } finally {
     clearTimeout(timeoutId);
   }

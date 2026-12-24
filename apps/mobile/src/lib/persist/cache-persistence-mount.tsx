@@ -3,6 +3,7 @@ import { useEffect } from 'react';
 
 import { setAccountMetadata } from '@/lib/auth/account-metadata-write';
 import {
+  accountBoundaryFor,
   accountTransitionCoverage,
   getLastSubscribedAccount,
   isCurrentAuthEpoch,
@@ -32,12 +33,15 @@ type PendingTranslationCleanup = {
 };
 
 const CACHE_PERSISTENCE_CLEANUP_KEY = 'cache-persistence-cleanup';
+/** Longest a single cache clear may hold the serialized cleanup chain. */
+const CACHE_PERSISTENCE_CLEAR_TIMEOUT_MS = 5000;
 
 // Cleanup obligations are kept at module scope so they survive effect teardown
 // and a replacement effect joins the same serialized chain instead of skipping
 // or repeating the work.
 const pendingScopeClears = new Set<string>();
 const pendingLeavingUsers = new Set<string>();
+let pendingAllCacheScopesClear = false;
 let pendingTranslation: PendingTranslationCleanup | null = null;
 // Chained promise of every in-memory translation reset dispatched so far, so
 // a disk clear or activation waits for all of them, including a reset started
@@ -48,8 +52,21 @@ export function resetCachePersistenceMountForTests(): void {
   resetLastSubscribedAccountForTests();
   pendingScopeClears.clear();
   pendingLeavingUsers.clear();
+  pendingAllCacheScopesClear = false;
   pendingTranslation = null;
   translationDrain = Promise.resolve();
+}
+
+async function runBoundedClear(clear: Promise<boolean>): Promise<boolean> {
+  const { promise: timeout, resolve } = Promise.withResolvers<boolean>();
+  const timer = setTimeout(() => {
+    resolve(false);
+  }, CACHE_PERSISTENCE_CLEAR_TIMEOUT_MS);
+  try {
+    return await Promise.race([clear.catch(() => false), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function resetTranslationMemoryForSignOut(): Promise<void> {
@@ -135,6 +152,7 @@ export function CachePersistenceMount() {
     // auth boundary already cleared that exact transition in this epoch.
     const subscribed = getLastSubscribedAccount();
     const previousAccount = subscribed !== null && subscribed.userId !== userId ? subscribed : null;
+    const boundary = accountBoundaryFor(epoch, userId);
     const coverage =
       previousAccount !== null
         ? accountTransitionCoverage({
@@ -146,13 +164,23 @@ export function CachePersistenceMount() {
         : { readCache: false, translations: false };
 
     if (pendingTranslation !== null) {
-      // A newer epoch supersedes the pending disk clear; a boundary that
-      // already reset translations for this switch covers it too.
-      const superseded =
-        pendingTranslation.epoch !== epoch || (previousAccount !== null && coverage.translations);
-      pendingTranslation = superseded ? null : pendingTranslation;
+      // A boundary that actually cleared the stored scope covers the pending
+      // clear. Otherwise keep the obligation when the epoch moves, so a newer
+      // epoch that failed before clearing still gets the stored scope dropped.
+      if (boundary?.translationsCleared) {
+        pendingTranslation = null;
+      } else if (pendingTranslation.epoch !== epoch) {
+        pendingTranslation = { ...pendingTranslation, epoch, targetUserId: userId };
+      }
     }
 
+    if (boundary !== null && !boundary.readCacheCleared) {
+      if (boundary.fromUserId === null) {
+        pendingAllCacheScopesClear = true;
+      } else {
+        pendingLeavingUsers.add(boundary.fromUserId);
+      }
+    }
     if (previousAccount !== null && !coverage.readCache) {
       pendingLeavingUsers.add(previousAccount.userId);
     }
@@ -160,21 +188,21 @@ export function CachePersistenceMount() {
     const pendingEpoch = pendingTranslation?.epoch;
     const pendingTargetUserId = pendingTranslation?.targetUserId;
     const pendingPreviousUserId = pendingTranslation?.previousUserId;
+    const leavingUserId = previousAccount?.userId ?? boundary?.fromUserId ?? null;
     const samePendingTarget = pendingEpoch === epoch && pendingTargetUserId === userId;
-    const samePendingSwitch =
-      samePendingTarget &&
-      previousAccount !== null &&
-      pendingPreviousUserId === previousAccount.userId;
+    const samePendingSwitch = samePendingTarget && pendingPreviousUserId === leavingUserId;
     const needsMismatchTranslationFence =
       mismatchedScope !== null || (pendingScopeClears.size > 0 && !samePendingTarget);
-    const needsSwitchTranslationFence = previousAccount !== null && !coverage.translations;
+    const needsSwitchTranslationFence =
+      (previousAccount !== null && !coverage.translations) ||
+      (boundary !== null && !boundary.translationsCleared);
     if ((needsSwitchTranslationFence && !samePendingSwitch) || needsMismatchTranslationFence) {
       // Fence memory synchronously at the identity boundary, before awaiting
       // read-cache deletion: translation consumers must not read or retry the
       // leaving account's in-memory text while unrelated storage settles.
       fenceTranslationMemory({
         epoch,
-        previousUserId: previousAccount?.userId ?? null,
+        previousUserId: leavingUserId,
         targetUserId: userId,
       });
     }
@@ -182,14 +210,36 @@ export function CachePersistenceMount() {
     const run = async (): Promise<void> => {
       const scopes = [...pendingScopeClears];
       if (scopes.length > 0) {
-        // Best effort: a failed scope clear only costs a future warm start.
-        await Promise.allSettled(scopes.map(scope => clearScope(scope)));
+        // Best effort: a failed or hung scope clear stays pending for a retry.
+        await Promise.all(
+          scopes.map(async scope => {
+            const cleared = await runBoundedClear(
+              clearScope(scope).then(
+                () => true,
+                () => false
+              )
+            );
+            if (cleared) {
+              pendingScopeClears.delete(scope);
+            }
+          })
+        );
       }
       const leavingUsers = [...pendingLeavingUsers];
       if (leavingUsers.length > 0) {
         await Promise.all(
-          leavingUsers.map(leavingUserId => clearCacheScopeForSignOut(leavingUserId))
+          leavingUsers.map(async leavingUser => {
+            if (await runBoundedClear(clearCacheScopeForSignOut(leavingUser))) {
+              pendingLeavingUsers.delete(leavingUser);
+            }
+          })
         );
+      }
+      if (pendingAllCacheScopesClear) {
+        const cleared = await runBoundedClear(clearCacheScopeForSignOut(null));
+        if (cleared) {
+          pendingAllCacheScopesClear = false;
+        }
       }
 
       const pendingBeforeDrain = pendingTranslation;
@@ -204,21 +254,16 @@ export function CachePersistenceMount() {
         // the disk scope only after its in-memory reset settled and while this
         // epoch still owns it, so a superseded switch cannot wipe a newer
         // account's entries.
+        let cleared = false;
         try {
-          await clearToolSummaryTranslationsForSignOut();
+          cleared = await runBoundedClear(clearToolSummaryTranslationsForSignOut());
         } catch {
           // Best effort: cleanup must not escape as an unhandled rejection.
+          cleared = false;
         }
-        if (pendingTranslation === pendingBeforeDrain) {
+        if (cleared && pendingTranslation === pendingBeforeDrain) {
           pendingTranslation = null;
         }
-      }
-
-      for (const scope of scopes) {
-        pendingScopeClears.delete(scope);
-      }
-      for (const leavingUserId of leavingUsers) {
-        pendingLeavingUsers.delete(leavingUserId);
       }
 
       if (cancelled || !isCurrentAuthEpoch(epoch)) {

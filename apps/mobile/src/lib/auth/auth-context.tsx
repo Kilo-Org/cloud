@@ -157,17 +157,38 @@ async function clearSessionScopedStateBounded(): Promise<void> {
   }
 }
 
+async function runBoundedClear(clear: Promise<boolean>): Promise<boolean> {
+  const { promise: timeout, resolve } = Promise.withResolvers<boolean>();
+  const timer = setTimeout(() => {
+    resolve(false);
+  }, BOUNDARY_CLEAR_TIMEOUT_MS);
+  try {
+    return await Promise.race([clear.catch(() => false), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Drops the translated tool summaries, which hold the leaving account's tool
  * text. The memory goes first, so no pending write lands after the stored scope
- * is cleared. Both parts are time-bounded.
+ * is cleared. Both parts are time-bounded; `true` means both completed within
+ * the bound.
  */
-async function clearToolSummaryTranslations(): Promise<void> {
+async function clearToolSummaryTranslations(): Promise<boolean> {
+  let memoryCleared = true;
   try {
     await clearToolSummaryTranslationMemoryForSignOut();
-  } finally {
-    await clearToolSummaryTranslationsForSignOut();
+  } catch {
+    memoryCleared = false;
   }
+  let diskCleared = false;
+  try {
+    diskCleared = await clearToolSummaryTranslationsForSignOut();
+  } catch {
+    diskCleared = false;
+  }
+  return memoryCleared && diskCleared;
 }
 
 type AuthContextValue = {
@@ -343,6 +364,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
     const utsStore = await import('@/lib/auth/uts-session');
     let leavingUserId: string | null = null;
     let readCacheCleared = false;
+    let translationsCleared = false;
     await chainSave('auth-transition', async () => {
       let restoreUtsFences: (() => void) | undefined = undefined;
       try {
@@ -378,21 +400,22 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           clearAccountPreferences();
           const cachedUserId = readCachedUserId(queryClient);
           const previousUserId = cachedUserId ?? getLastSubscribedAccount()?.userId ?? null;
-          const clearsReadCache =
-            previousUserId !== null && previousUserId !== session.subject.userId;
+          const sameAccount = previousUserId === session.subject.userId;
           // Fence the translation runtime synchronously first, then clear the
-          // leaving account's read-cache scope when one is known and differs.
+          // leaving account's read-cache scope (every scope when the identity
+          // is unknown) unless the same account is signing in again.
           const clearTranslations = clearToolSummaryTranslations();
-          const clearReadCache = clearsReadCache
-            ? clearCacheScopeForSignOut(previousUserId)
-            : undefined;
-          await Promise.allSettled([
-            clearReadCache,
-            clearTranslations,
-            clearSessionScopedStateBounded(),
+          const clearReadCache = sameAccount
+            ? undefined
+            : clearCacheScopeForSignOut(previousUserId);
+          const [readCacheOutcome, translationsOutcome] = await Promise.all([
+            runBoundedClear(clearReadCache ?? Promise.resolve(true)),
+            runBoundedClear(clearTranslations),
+            clearSessionScopedStateBounded().catch(() => undefined),
           ]);
           leavingUserId = previousUserId;
-          readCacheCleared = clearsReadCache;
+          readCacheCleared = readCacheOutcome;
+          translationsCleared = translationsOutcome;
         });
         // Close admission before publishing the pending generation. The second bump
         // fences what was scheduled while the clears and the grant write ran.
@@ -411,7 +434,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           fromUserId: leavingUserId,
           toUserId: session.subject.userId,
           readCacheCleared,
-          translationsCleared: true,
+          translationsCleared,
         });
         isSignedOutReference.current = false;
         setSessionEnded(false);

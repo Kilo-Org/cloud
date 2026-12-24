@@ -78,6 +78,7 @@ import {
   releaseSignInCode,
   reserveSignInCode,
 } from '@kilocode/web-shared/lib/auth/magic-link-tokens';
+import { MAGIC_LINK_TOKEN_PURPOSE } from '@kilocode/web-shared/lib/auth/email-code-policy';
 import {
   deletePasskey as deleteOwnedPasskey,
   listPasskeysForUser,
@@ -2501,7 +2502,7 @@ export const userRouter = createTRPCRouter({
       }
 
       const { code, challengeId } = await createSignInCode(userEmail, {
-        purpose: 'account_deletion',
+        purpose: MAGIC_LINK_TOKEN_PURPOSE.accountDeletion,
       });
       const sendResult = await sendSignInCodeEmail(userEmail, code);
       const includeDevCode = process.env.NODE_ENV !== 'production';
@@ -2520,7 +2521,7 @@ export const userRouter = createTRPCRouter({
         // treat this like any other send failure: discard the code and fail so
         // the user is not left stuck with a cooldown and no code.
         if (!includeDevCode) {
-          await deleteSignInCode(userEmail, code, 'account_deletion');
+          await deleteSignInCode(userEmail, code, MAGIC_LINK_TOKEN_PURPOSE.accountDeletion);
           throw new TRPCError({
             code: 'INTERNAL_SERVER_ERROR',
             message: 'Failed to send confirmation code. Please try again.',
@@ -2535,7 +2536,7 @@ export const userRouter = createTRPCRouter({
 
       // Discard the code and leave the stamp untouched so a retry / resend
       // stays available.
-      await deleteSignInCode(userEmail, code, 'account_deletion');
+      await deleteSignInCode(userEmail, code, MAGIC_LINK_TOKEN_PURPOSE.accountDeletion);
       throw new TRPCError({
         code: 'INTERNAL_SERVER_ERROR',
         message: 'Failed to send confirmation code. Please try again.',
@@ -2595,9 +2596,9 @@ export const userRouter = createTRPCRouter({
       // this expand deploy is at 100% and in-flight 10-minute codes have drained.
       const deletionCodePurpose =
         (await findEmailCodeChallengePurpose(userEmail, input.challengeId, [
-          'account_deletion',
-          'sign_in_code',
-        ])) ?? 'account_deletion';
+          MAGIC_LINK_TOKEN_PURPOSE.accountDeletion,
+          MAGIC_LINK_TOKEN_PURPOSE.signInCode,
+        ])) ?? MAGIC_LINK_TOKEN_PURPOSE.accountDeletion;
       const reserveResult = await reserveSignInCode(
         userEmail,
         input.code,

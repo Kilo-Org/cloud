@@ -5,6 +5,9 @@ jest.mock('@/lib/organizations/organization-auth', () => ({
 jest.mock('@/lib/organizations/organization-name', () => ({
   getLiveOrganizationName: jest.fn(),
 }));
+jest.mock('@/lib/auth/server-component-auth', () => ({
+  getServerComponentAuth: jest.fn(),
+}));
 
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   signInUrlWithCallbackPath: jest.fn(),
@@ -51,6 +54,7 @@ import type {
 } from '@/lib/organizations/organization-auth';
 import type * as OrganizationAuth from '@/lib/organizations/organization-auth';
 import type * as OrganizationName from '@/lib/organizations/organization-name';
+import type * as ServerComponentAuth from '@/lib/auth/server-component-auth';
 import type { SupportAccessReason } from '@kilocode/web-shared/lib/admin/support-access';
 
 import type * as NextNavigation from 'next/navigation';
@@ -73,6 +77,13 @@ const { redirect: mockRedirect } = jest.requireMock<typeof NextNavigation>('next
 const mockAuth = jest.mocked(mockGetAuthorizedOrgContext);
 const mockSupportAuth = jest.mocked(mockGetAuthorizedOrgContextOrSupport);
 
+const { getServerComponentAuth: mockGetServerComponentAuthRaw } = jest.requireMock<
+  typeof ServerComponentAuth
+>('@/lib/auth/server-component-auth');
+const mockRequestAuth = { user: { id: 'user-1' } } as unknown as Awaited<
+  ReturnType<typeof ServerComponentAuth.getServerComponentAuth>
+>;
+const mockGetServerComponentAuth = jest.mocked(mockGetServerComponentAuthRaw);
 const mockOrganizationName = jest.mocked(mockGetLiveOrganizationName);
 const mockRedirectFn = jest.mocked(mockRedirect);
 let OrganizationByPageLayout: typeof Layout;
@@ -92,6 +103,7 @@ const params = Promise.resolve({ id: 'org-1' });
 describe('OrganizationByPageLayout', () => {
   beforeEach(() => {
     jest.resetAllMocks();
+    mockGetServerComponentAuth.mockResolvedValue(mockRequestAuth);
   });
 
   it.each(['owner', 'admin', 'billing_manager'] as const)(
@@ -114,6 +126,7 @@ describe('OrganizationByPageLayout', () => {
 
       expect(mockAuth).toHaveBeenCalledWith('org-1', undefined, {
         surface: 'server-component',
+        resolvedAuth: mockRequestAuth,
       });
       expect(mockSupportAuth).not.toHaveBeenCalled();
       expect(render).toHaveBeenCalledWith({
@@ -163,6 +176,7 @@ describe('OrganizationByPageLayout', () => {
 
       expect(mockSupportAuth).toHaveBeenCalledWith('org-1', supportRead, undefined, {
         surface: 'server-component',
+        resolvedAuth: mockRequestAuth,
       });
       expect(mockAuth).not.toHaveBeenCalled();
       expect(render).toHaveBeenCalledWith({

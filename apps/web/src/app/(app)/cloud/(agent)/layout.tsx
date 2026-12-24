@@ -4,10 +4,10 @@ import { CloudSidebarLayout } from '@/components/cloud-agent-next/CloudSidebarLa
 import { PrefetchedCloudSidebar } from '@/components/cloud-agent-next/server/PrefetchedCloudSidebar';
 import { readSidebarPreferences } from '@/components/cloud-agent-next/server/read-sidebar-preferences';
 import { sidebarUpdatedSince } from '@/components/cloud-agent-next/hooks/sidebar-queries';
-import { getUserFromAuthOrRedirect } from '@kilocode/web-shared/lib/user/server';
+import { getServerComponentUserOrRedirect } from '@/lib/auth/server-component-auth';
 
 export default async function CloudAgentLayout({ children }: { children: React.ReactNode }) {
-  const user = await getUserFromAuthOrRedirect();
+  const { auth, user } = await getServerComponentUserOrRedirect();
   const updatedSince = sidebarUpdatedSince(new Date());
   const preferences = await readSidebarPreferences(user.id);
 
@@ -18,6 +18,7 @@ export default async function CloudAgentLayout({ children }: { children: React.R
         organizationId={null}
         updatedSince={updatedSince}
         preferences={preferences}
+        resolvedAuth={auth}
       >
         {/* Empty, not a loading message: the page streams in complete. */}
         <Suspense fallback={<div className="h-[calc(100dvh-3.5rem)] w-full" />}>

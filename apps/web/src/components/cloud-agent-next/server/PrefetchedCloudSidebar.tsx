@@ -4,6 +4,7 @@ import * as Sentry from '@sentry/nextjs';
 import { dehydrate, HydrationBoundary, QueryClient } from '@tanstack/react-query';
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
 import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
+import type { GetAuthResponse } from '@kilocode/web-shared/lib/user/server';
 import { rootRouter } from '@/routers/root-router';
 import {
   createdOnPlatformForFilter,
@@ -23,6 +24,8 @@ type SidebarScope = {
   organizationId: string | null;
   updatedSince: string;
   preferences: SidebarPreferences | null;
+  /** Request auth already resolved by the layout; ignored when a context requires UTS. */
+  resolvedAuth?: GetAuthResponse;
 };
 
 /**
@@ -54,11 +57,11 @@ export async function PrefetchedCloudSidebar({
 
 async function prefetchSidebar(
   queryClient: QueryClient,
-  { userId, organizationId, updatedSince, preferences }: SidebarScope,
+  { userId, organizationId, updatedSince, preferences, resolvedAuth }: SidebarScope,
   deadlineAt: number
 ): Promise<void> {
   const { platformFilter, projectFilter } = preferences ?? DEFAULT_SIDEBAR_PREFERENCES;
-  const ctx = await createTRPCContext();
+  const ctx = await createTRPCContext(resolvedAuth === undefined ? undefined : { resolvedAuth });
   if (Date.now() >= deadlineAt) return;
   const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
   const filters = {

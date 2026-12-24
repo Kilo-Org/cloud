@@ -340,6 +340,9 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           // and before the active user id goes: the token cleanup this starts
           // reads it to name the account whose registrations it retires.
           writeSignedOutSnapshotAndEnd();
+          // Fence the leaving account's queued writes before any account-metadata
+          // or session-scoped clears, so none of them can put a cleared value back.
+          bumpAuthEpoch();
           await deleteAccountMetadata(ACTIVE_USER_ID_KEY);
           await deleteAccountBoundMetadata();
           await Promise.allSettled([releaseChatsForAccountSwitch(), clearSshSessions()]);
@@ -347,9 +350,6 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           // URL natively. The clear below drops that slot, so it is read first.
           // It waits here until a sign-in succeeds, so a failed one does not lose it.
           parkedLaunchUrl.current = takeAccountIndependentLaunchUrl() ?? parkedLaunchUrl.current;
-          // Fence the leaving account's queued writes before the clears, so none
-          // of them can put a cleared value back.
-          bumpAuthEpoch();
           // Clear the previous account's local state and wait for its durable
           // deletes to settle before the new grant is written, so a process
           // killed around the account switch cannot restore the new session over

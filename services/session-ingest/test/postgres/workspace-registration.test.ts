@@ -76,6 +76,12 @@ beforeAll(async () => {
       kilo_user_id text NOT NULL,
       role text NOT NULL
     );
+    CREATE TEMP TABLE organization_service_accounts (
+      organization_id uuid NOT NULL,
+      kilo_user_id text NOT NULL,
+      status text NOT NULL DEFAULT 'active',
+      deleted_at timestamptz
+    );
     CREATE TEMP TABLE cli_sessions_v2 (LIKE public.cli_sessions_v2);
     CREATE TEMP TABLE cloud_agent_pr_watches (LIKE public.cloud_agent_pr_watches);
     CREATE TEMP TABLE cloud_agent_worktrees (LIKE public.cloud_agent_worktrees INCLUDING ALL)
@@ -89,7 +95,7 @@ afterAll(async () => {
 beforeEach(async () => {
   await client.db.execute(sql`
     TRUNCATE pg_temp.cloud_agent_worktrees, pg_temp.organization_memberships,
-      pg_temp.organizations
+      pg_temp.organization_service_accounts, pg_temp.organizations
   `);
   await client.db.execute(sql`
     INSERT INTO pg_temp.organizations (id, parent_organization_id, deleted_at)

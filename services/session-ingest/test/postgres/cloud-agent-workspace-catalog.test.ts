@@ -74,6 +74,12 @@ beforeAll(async () => {
       kilo_user_id text NOT NULL,
       role text NOT NULL
     );
+    CREATE TABLE organization_service_accounts (
+      organization_id uuid NOT NULL,
+      kilo_user_id text NOT NULL,
+      status text NOT NULL DEFAULT 'active',
+      deleted_at timestamptz
+    );
     CREATE TABLE cloud_agent_worktrees (
       worktree_id text PRIMARY KEY,
       kilo_user_id text NOT NULL,
@@ -127,7 +133,7 @@ afterAll(async () => {
 beforeEach(async () => {
   await client.db.execute(sql`
     TRUNCATE cli_sessions_v2, cloud_agent_worktrees,
-      organization_memberships, organizations
+      organization_memberships, organization_service_accounts, organizations
   `);
   await client.db.execute(sql`
     INSERT INTO organizations (id, parent_organization_id, deleted_at)
@@ -239,6 +245,37 @@ describe('hosted workspace catalog PostgreSQL queries', () => {
       rpc.getCloudAgentWorkspace({ kiloUserId: userId, workspaceId: firstWorkspaceId })
     ).resolves.toMatchObject({ gitBranch: expectedBranch });
     expect(getSessionIngestDO).not.toHaveBeenCalled();
+  });
+
+  it('excludes suspended and soft-deleted service accounts from organization workspaces', async () => {
+    await client.db.execute(sql`
+      INSERT INTO organization_service_accounts (organization_id, kilo_user_id, status, deleted_at)
+      VALUES (${organizationId}, ${userId}, 'suspended', NULL)
+    `);
+    await expect(
+      rpc.getCloudAgentWorkspace({ kiloUserId: userId, workspaceId: firstWorkspaceId })
+    ).resolves.toBeNull();
+    await expect(rpc.listCloudAgentWorkspaces({ kiloUserId: userId })).resolves.toMatchObject({
+      items: [expect.objectContaining({ workspaceId: secondWorkspaceId })],
+    });
+
+    await client.db.execute(sql`
+      UPDATE organization_service_accounts
+      SET status = 'active', deleted_at = now()
+      WHERE organization_id = ${organizationId} AND kilo_user_id = ${userId}
+    `);
+    await expect(
+      rpc.getCloudAgentWorkspace({ kiloUserId: userId, workspaceId: firstWorkspaceId })
+    ).resolves.toBeNull();
+
+    await client.db.execute(sql`
+      UPDATE organization_service_accounts
+      SET deleted_at = NULL
+      WHERE organization_id = ${organizationId} AND kilo_user_id = ${userId}
+    `);
+    await expect(
+      rpc.getCloudAgentWorkspace({ kiloUserId: userId, workspaceId: firstWorkspaceId })
+    ).resolves.toMatchObject({ workspaceId: firstWorkspaceId });
   });
 
   it('revokes organization visibility immediately and denies workspace ID guessing', async () => {

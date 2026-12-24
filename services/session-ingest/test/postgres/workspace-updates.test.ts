@@ -86,6 +86,12 @@ beforeAll(async () => {
       organization_id uuid NOT NULL,
       kilo_user_id text NOT NULL,
       role text NOT NULL
+    );
+    CREATE TEMP TABLE organization_service_accounts (
+      organization_id uuid NOT NULL,
+      kilo_user_id text NOT NULL,
+      status text NOT NULL DEFAULT 'active',
+      deleted_at timestamptz
     )
   `);
 });
@@ -102,7 +108,8 @@ beforeEach(async () => {
   notifyWorkspaceUpdates.mockClear();
   await client.db.execute(sql`
     TRUNCATE pg_temp.cli_sessions_v2, pg_temp.cloud_agent_worktrees,
-      pg_temp.organizations, pg_temp.organization_memberships
+      pg_temp.organizations, pg_temp.organization_memberships,
+      pg_temp.organization_service_accounts
   `);
   await client.db.execute(sql`
     INSERT INTO pg_temp.organizations (id, parent_organization_id)

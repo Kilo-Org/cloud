@@ -6,6 +6,7 @@ import type { OrganizationRole } from '@kilocode/db/schema-types';
 import {
   findEffectiveOrganizationMemberRole,
   hasEffectiveOrganizationAccess,
+  hasOrganizationAccess,
 } from '../../src/organization-membership';
 
 let client: DrizzleClient;
@@ -227,5 +228,36 @@ describe('findEffectiveOrganizationMemberRole', () => {
     await insertServiceAccount(parentOrganizationId, kiloUserId, { status: 'suspended' });
 
     await expectEffectiveRole({ kiloUserId, organizationId: childOrganizationId }, null);
+  });
+});
+
+describe('hasOrganizationAccess', () => {
+  it('accepts an active service account and rejects suspended or soft-deleted rows', async () => {
+    const kiloUserId = await insertUser();
+    const organizationId = await insertOrganization();
+    await insertMembership(organizationId, kiloUserId, 'member');
+
+    await insertServiceAccount(organizationId, kiloUserId);
+    await expect(hasOrganizationAccess(client.db, { kiloUserId, organizationId })).resolves.toBe(
+      true
+    );
+
+    await client.db.execute(sql`
+      UPDATE organization_service_accounts
+      SET status = 'suspended'
+      WHERE organization_id = ${organizationId} AND kilo_user_id = ${kiloUserId}
+    `);
+    await expect(hasOrganizationAccess(client.db, { kiloUserId, organizationId })).resolves.toBe(
+      false
+    );
+
+    await client.db.execute(sql`
+      UPDATE organization_service_accounts
+      SET status = 'active', deleted_at = now()
+      WHERE organization_id = ${organizationId} AND kilo_user_id = ${kiloUserId}
+    `);
+    await expect(hasOrganizationAccess(client.db, { kiloUserId, organizationId })).resolves.toBe(
+      false
+    );
   });
 });

@@ -85,6 +85,12 @@ beforeAll(async () => {
     kilo_user_id text NOT NULL,
     role text NOT NULL
   )`);
+  await client.db.execute(sql`CREATE TEMP TABLE organization_service_accounts (
+    organization_id uuid NOT NULL,
+    kilo_user_id text NOT NULL,
+    status text NOT NULL DEFAULT 'active',
+    deleted_at timestamptz
+  )`);
   await client.db.execute(sql`CREATE TEMP TABLE cli_sessions_v2 (
     session_id text NOT NULL,
     kilo_user_id text NOT NULL,

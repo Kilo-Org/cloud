@@ -1,8 +1,10 @@
+import { organization_memberships } from '@kilocode/db/schema';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  activeOrganizationAccessSql,
   findEffectiveOrganizationMemberRole,
   hasOrganizationAccess,
 } from './organization-membership.js';
@@ -14,8 +16,9 @@ function renderSql(fragment: unknown) {
 function expectInactiveServiceAccountPredicate(sqlText: string) {
   expect(sqlText).toContain('NOT EXISTS');
   expect(sqlText).toContain('"organization_service_accounts" AS "inactive_service_account"');
-  expect(sqlText).toContain(`"inactive_service_account"."status" <> 'active'`);
-  expect(sqlText).toContain('"inactive_service_account"."deleted_at" is not null');
+  expect(sqlText).toContain(
+    `"inactive_service_account"."status" <> 'active' or "inactive_service_account"."deleted_at" is not null`
+  );
 }
 
 type MembershipFixture = { kind: 'member' } | { kind: 'non-member' } | { kind: 'soft-deleted' };
@@ -80,6 +83,22 @@ describe('findEffectiveOrganizationMemberRole', () => {
     const inheritedJoin = db.leftJoin.mock.calls[2]?.[1];
     expectInactiveServiceAccountPredicate(renderSql(directJoin));
     expectInactiveServiceAccountPredicate(renderSql(inheritedJoin));
+  });
+});
+
+describe('activeOrganizationAccessSql', () => {
+  it('applies the inactive service-account predicate to direct and inherited access', () => {
+    const rendered = renderSql(
+      activeOrganizationAccessSql(organization_memberships.organization_id, 'usr_1')
+    );
+    expect(
+      rendered.match(/NOT EXISTS \(SELECT 1 FROM "organization_service_accounts"/g)
+    ).toHaveLength(2);
+    expect(
+      rendered.match(
+        /"inactive_service_account"\."status" <> 'active' or "inactive_service_account"\."deleted_at" is not null/g
+      )
+    ).toHaveLength(2);
   });
 });
 

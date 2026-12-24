@@ -113,7 +113,7 @@ import { bumpOrganizationGroupPolicyRevision } from '@kilocode/web-shared/lib/or
 import { createChildOrganization } from '@/lib/organizations/organization-hierarchy';
 import { readOrganizationEntitlementClassification } from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
-import { getOrganizationTrialEndDate } from '@kilocode/web-shared/lib/organizations/trial-utils';
+import { buildOrganizationTrialStatus } from '@/lib/organizations/organization-trial-status';
 import { runAfterResponse } from '@/lib/after-response';
 import {
   isGitForgeAutoEnrollCandidate,
@@ -212,23 +212,12 @@ function organizationTrialStatusProcedure({
       }
     }
 
-    return {
-      status: entitlement.displayStatus,
-      daysRemaining: entitlement.daysRemaining,
-      trialEndsAt: getOrganizationTrialEndDate(
-        billingOrganization.free_trial_end_at,
-        billingOrganization.created_at
-      ).toISOString(),
-      plan: billingOrganization.plan,
-      isParentManaged,
-      checkoutOrganization: canCheckout
-        ? {
-            id: billingOrganization.id,
-            name: billingOrganization.name,
-            plan: billingOrganization.plan,
-          }
-        : null,
-    };
+    return buildOrganizationTrialStatus({
+      organizationId: input.organizationId,
+      billingOrganization,
+      classification: entitlement,
+      canCheckout,
+    });
   });
 }
 

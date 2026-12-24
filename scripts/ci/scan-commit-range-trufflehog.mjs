@@ -98,49 +98,63 @@ function findingKey(finding) {
   return JSON.stringify([detector, decoder, finding.Raw, rawV2]);
 }
 
-function getBaseFindings(args, baseSha, relPath, cache) {
-  if (cache.has(relPath)) return cache.get(relPath);
-  const findings = new Set();
-  const content = readBaseBlob(args.repoDir, baseSha, relPath);
-  if (content !== null) {
-    const baseDir = mkdtempSync(join(tmpdir(), 'th-base-'));
-    try {
-      const target = join(baseDir, relPath);
-      const resolvedBase = resolve(baseDir);
-      if (resolve(target).startsWith(`${resolvedBase}${sep}`)) {
-        mkdirSync(dirname(target), { recursive: true });
-        writeFileSync(target, content);
-        const thArgs = ['filesystem', '.', '--no-update', '--no-verification', '--json'];
-        if (args.excludePaths) {
-          thArgs.push(`--exclude-paths=${resolve(args.repoDir, args.excludePaths)}`);
-        }
-        const result = spawnSync(args.trufflehogBin, thArgs, {
-          cwd: baseDir,
-          encoding: 'utf8',
-          maxBuffer: 256 * 1024 * 1024,
-        });
-        if (!result.error && result.signal == null && result.status === 0) {
-          for (const line of (result.stdout ?? '').split('\n')) {
-            const trimmed = line.trim();
-            if (trimmed.length === 0) continue;
-            let parsed;
-            try {
-              parsed = JSON.parse(trimmed);
-            } catch {
-              continue;
-            }
-            if (normalizeFindingPath(parsed) !== relPath) continue;
-            const key = findingKey(parsed);
-            if (key !== null) findings.add(key);
-          }
-        }
-      }
-    } finally {
-      rmSync(baseDir, { recursive: true, force: true });
-    }
+/**
+ * Loads base-blob findings for every uncached path in `relPaths` with a single
+ * staged tree and one filesystem scan, then records each path's set in `cache`.
+ * Paths that are missing or non-blob at base keep an empty set.
+ */
+function loadBaseFindings(args, baseSha, relPaths, cache) {
+  const pending = [];
+  for (const relPath of relPaths) {
+    if (cache.has(relPath)) continue;
+    pending.push(relPath);
+    cache.set(relPath, new Set());
   }
-  cache.set(relPath, findings);
-  return findings;
+  if (pending.length === 0) return;
+
+  const baseDir = mkdtempSync(join(tmpdir(), 'th-base-'));
+  try {
+    const resolvedBase = resolve(baseDir);
+    const stagedPaths = new Set();
+    for (const relPath of pending) {
+      const target = join(baseDir, relPath);
+      if (!resolve(target).startsWith(`${resolvedBase}${sep}`)) continue;
+      if (hasPathCollision(baseDir, relPath)) continue;
+      const content = readBaseBlob(args.repoDir, baseSha, relPath);
+      if (content === null) continue;
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, content);
+      stagedPaths.add(relPath);
+    }
+    if (stagedPaths.size === 0) return;
+
+    const thArgs = ['filesystem', '.', '--no-update', '--no-verification', '--json'];
+    if (args.excludePaths) {
+      thArgs.push(`--exclude-paths=${resolve(args.repoDir, args.excludePaths)}`);
+    }
+    const result = spawnSync(args.trufflehogBin, thArgs, {
+      cwd: baseDir,
+      encoding: 'utf8',
+      maxBuffer: 256 * 1024 * 1024,
+    });
+    if (result.error || result.signal != null || result.status !== 0) return;
+    for (const line of (result.stdout ?? '').split('\n')) {
+      const trimmed = line.trim();
+      if (trimmed.length === 0) continue;
+      let parsed;
+      try {
+        parsed = JSON.parse(trimmed);
+      } catch {
+        continue;
+      }
+      const relPath = normalizeFindingPath(parsed);
+      if (relPath === null || !stagedPaths.has(relPath)) continue;
+      const key = findingKey(parsed);
+      if (key !== null) cache.get(relPath).add(key);
+    }
+  } finally {
+    rmSync(baseDir, { recursive: true, force: true });
+  }
 }
 
 /**
@@ -151,13 +165,13 @@ function getBaseFindings(args, baseSha, relPath, cache) {
  * results, commit metadata, multi-part findings whose RawV2 differs from base,
  * and paths absent (or non-blob) at base are never suppressed.
  */
-function findingAlreadyInBase(finding, args, baseSha, baseFindingsCache) {
+function findingAlreadyInBase(finding, baseFindingsCache) {
   if (finding?.Verified === true) return false;
   const relPath = normalizeFindingPath(finding);
   if (relPath === null) return false;
   const key = findingKey(finding);
   if (key === null) return false;
-  return getBaseFindings(args, baseSha, relPath, baseFindingsCache).has(key);
+  return baseFindingsCache.get(relPath)?.has(key) === true;
 }
 
 function runTrufflehogFilesystem(scanDir, args, baseSha, baseFindingsCache) {
@@ -184,17 +198,30 @@ function runTrufflehogFilesystem(scanDir, args, baseSha, baseFindingsCache) {
     .map(line => line.trim())
     .filter(line => line.length > 0);
   if (lines.length === 0) return status;
-  let unsuppressed = 0;
-  for (const line of lines) {
-    let finding;
+  const entries = lines.map(line => {
     try {
-      finding = JSON.parse(line);
+      return { line, finding: JSON.parse(line) };
     } catch {
-      process.stdout.write(`${line}\n`);
-      unsuppressed++;
+      return { line, finding: null };
+    }
+  });
+  if (scanCompleted) {
+    const neededPaths = new Set();
+    for (const { finding } of entries) {
+      if (finding === null || finding.Verified === true) continue;
+      const relPath = normalizeFindingPath(finding);
+      if (relPath === null || findingKey(finding) === null) continue;
+      if (!baseFindingsCache.has(relPath)) neededPaths.add(relPath);
+    }
+    if (neededPaths.size > 0) {
+      loadBaseFindings(args, baseSha, neededPaths, baseFindingsCache);
+    }
+  }
+  let unsuppressed = 0;
+  for (const { line, finding } of entries) {
+    if (finding !== null && scanCompleted && findingAlreadyInBase(finding, baseFindingsCache)) {
       continue;
     }
-    if (scanCompleted && findingAlreadyInBase(finding, args, baseSha, baseFindingsCache)) continue;
     process.stdout.write(`${line}\n`);
     unsuppressed++;
   }

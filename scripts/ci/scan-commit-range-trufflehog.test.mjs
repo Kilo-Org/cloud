@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { generateKeyPairSync } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash, generateKeyPairSync } from 'node:crypto';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+
 import {
   extractAddedDiffLines,
   parseNumstatZ,
@@ -29,9 +30,55 @@ function commitFile(repo, relPath, content, message) {
   return execFileSync('git', ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
 }
 
-function findRealTrufflehog() {
+const PINNED_TRUFFLEHOG_VERSION = '3.93.0';
+const PINNED_TRUFFLEHOG_ASSETS = {
+  x64: {
+    asset: 'trufflehog_3.93.0_linux_amd64.tar.gz',
+    sha256: '7e8f989913207141e4c6aa9c5596419cde1ac5d89f10662cc39939ae17c979ea',
+  },
+  arm64: {
+    asset: 'trufflehog_3.93.0_linux_arm64.tar.gz',
+    sha256: 'bc99f0d867d4f1780371a4755f421332104ed21eef993cdbcbffea1d92e758e9',
+  },
+};
+
+function provisionPinnedTrufflehog(t) {
+  if (process.platform !== 'linux') return null;
+  const entry = PINNED_TRUFFLEHOG_ASSETS[process.arch];
+  if (!entry) return null;
+  const dir = mkdtempSync(join(tmpdir(), 'th-pinned-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const archive = join(dir, entry.asset);
+  const url = `https://github.com/trufflesecurity/trufflehog/releases/download/v${PINNED_TRUFFLEHOG_VERSION}/${entry.asset}`;
+  const download = spawnSync(
+    'curl',
+    ['-fsSL', '--retry', '3', '--retry-all-errors', url, '-o', archive],
+    { encoding: 'utf8' }
+  );
+  if (download.error || download.status !== 0) {
+    assert.fail(
+      `failed to download trufflehog ${PINNED_TRUFFLEHOG_VERSION}: ${download.error?.message ?? download.stderr}`
+    );
+  }
+  const digest = createHash('sha256').update(readFileSync(archive)).digest('hex');
+  if (digest !== entry.sha256) {
+    assert.fail(`trufflehog archive digest mismatch: ${digest}`);
+  }
+  const extract = spawnSync('tar', ['-xzf', archive, '-C', dir, 'trufflehog'], {
+    encoding: 'utf8',
+  });
+  if (extract.error || extract.status !== 0) {
+    assert.fail(`failed to extract trufflehog: ${extract.error?.message ?? extract.stderr}`);
+  }
+  const binary = join(dir, 'trufflehog');
+  chmodSync(binary, 0o755);
+  return binary;
+}
+
+function findRealTrufflehog(t) {
   if (spawnSync('trufflehog', ['--version']).status === 0) return 'trufflehog';
   if (spawnSync('/tmp/trufflehog', ['--version']).status === 0) return '/tmp/trufflehog';
+  if (process.env.GITHUB_ACTIONS === 'true') return provisionPinnedTrufflehog(t);
   return null;
 }
 
@@ -135,6 +182,7 @@ function fakeContentScannerBin(
     patterns,
     failExitCode = 183,
     failSignal = null,
+    callLog = null,
   }
 ) {
   const binDir = mkdtempSync(join(tmpdir(), 'th-fake-bin-'));
@@ -147,6 +195,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const hasFail = process.argv.includes('--fail');
 const patterns = ${JSON.stringify(patterns)};
+const callLog = ${JSON.stringify(callLog)};
 function walk(dir, base = '') {
   let out = [];
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -156,8 +205,12 @@ function walk(dir, base = '') {
   }
   return out;
 }
+const files = walk(process.cwd()).sort();
+if (callLog) {
+  fs.appendFileSync(callLog, JSON.stringify({ fail: hasFail, files }) + '\\n');
+}
 let emitted = 0;
-for (const file of walk(process.cwd()).sort()) {
+for (const file of files) {
   if (file === '.trufflehog-commit-metadata.txt') continue;
   const text = fs.readFileSync(file, 'utf8');
   for (const p of patterns) {
@@ -226,6 +279,59 @@ test('scanCommitRange suppresses unverified findings whose exact tuple already e
     0,
     'a finding with the same detector, Raw, and RawV2 at base is not introduced by the range'
   );
+});
+
+test('scanCommitRange stages all base paths for a single base scan', t => {
+  const repo = makeRepo(t);
+  commitFile(repo, 'src/one.ts', `export const one = ${SAMPLE_IDENT};\n`, 'init one');
+  const base = commitFile(repo, 'src/two.ts', `export const two = ${SAMPLE_IDENT};\n`, 'init two');
+  commitFile(
+    repo,
+    'src/one.ts',
+    `export const one = ${SAMPLE_IDENT};\nexport const extraOne = ${SAMPLE_IDENT};\n`,
+    'touch one'
+  );
+  const head = commitFile(
+    repo,
+    'src/two.ts',
+    `export const two = ${SAMPLE_IDENT};\nexport const extraTwo = ${SAMPLE_IDENT};\n`,
+    'touch two'
+  );
+  const logDir = mkdtempSync(join(tmpdir(), 'th-call-log-'));
+  t.after(() => rmSync(logDir, { recursive: true, force: true }));
+  const callLog = join(logDir, 'calls.log');
+  const fakeBin = fakeContentScannerBin(t, {
+    callLog,
+    patterns: [
+      {
+        require: [SAMPLE_IDENT],
+        raw: SAMPLE_IDENT,
+        rawV2: `${SAMPLE_IDENT}https://example.test`,
+      },
+    ],
+  });
+  assert.equal(
+    scanCommitRange({
+      repoDir: repo,
+      base,
+      head,
+      excludePaths: '',
+      results: 'verified,unknown',
+      noVerification: true,
+      trufflehogBin: fakeBin,
+    }),
+    0,
+    'findings present in both base files must be suppressed'
+  );
+  const calls = readFileSync(callLog, 'utf8')
+    .trim()
+    .split('\n')
+    .map(line => JSON.parse(line));
+  const rangeScans = calls.filter(call => call.fail);
+  const baseScans = calls.filter(call => !call.fail);
+  assert.equal(rangeScans.length, 1, 'the staged range must be scanned once');
+  assert.equal(baseScans.length, 1, 'all base paths must share one filesystem scan');
+  assert.deepEqual(baseScans[0].files.toSorted(), ['src/one.ts', 'src/two.ts']);
 });
 
 test('scanCommitRange keeps unverified findings absent from the base file', t => {
@@ -461,8 +567,11 @@ test('scanCommitRange ignores non-blob tree entries at base when a directory is 
 });
 
 test('scanCommitRange achieves full parity with real trufflehog (multi-line PEM, secret deletion, commit message, anchored exclude)', t => {
-  const thBin = findRealTrufflehog();
+  const thBin = findRealTrufflehog(t);
   if (!thBin) {
+    if (process.env.GITHUB_ACTIONS === 'true') {
+      assert.fail('trufflehog binary must be available in GitHub Actions');
+    }
     t.skip('trufflehog binary not installed in this environment');
     return;
   }

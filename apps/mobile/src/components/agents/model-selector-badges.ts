@@ -1,8 +1,6 @@
 import {
-  hasUserByokAvailable,
-  isFreeModelOption,
-  mayTrainOnYourPrompts,
   type ModelDataDisclosure,
+  modelDataDisclosureBadges,
 } from '@/lib/free-model-data-disclosure';
 
 type ModelBadgeOption = ModelDataDisclosure & {
@@ -24,10 +22,11 @@ type ModelBadgeOption = ModelDataDisclosure & {
  */
 export function modelSelectorBadges(option: ModelBadgeOption | undefined) {
   const showGatewayMetadata = option?.showGatewayMetadata === true;
+  const { free, byok, collectsData } = modelDataDisclosureBadges(option);
   return {
-    byok: hasUserByokAvailable(option),
-    free: showGatewayMetadata && isFreeModelOption(option),
-    collectsData: showGatewayMetadata && mayTrainOnYourPrompts(option),
+    byok,
+    free: showGatewayMetadata && free,
+    collectsData: showGatewayMetadata && collectsData,
     tools: option?.capabilities?.tools === true,
     images: option?.capabilities?.images === true,
   };

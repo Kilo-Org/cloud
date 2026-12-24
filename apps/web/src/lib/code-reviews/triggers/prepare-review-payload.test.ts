@@ -249,7 +249,7 @@ describe('prepareReviewPayload', () => {
           repository_access: 'selected',
           repositories: [
             {
-              id: BITBUCKET_REPOSITORY_UUID,
+              id: BITBUCKET_REPOSITORY_UUID.toUpperCase(),
               name: 'Review repository',
               full_name: BITBUCKET_REPO,
               private: true,
@@ -1096,7 +1096,7 @@ describe('prepareReviewPayload', () => {
     const bitbucketConfig = {
       ...baseAgentConfig,
       repository_selection_mode: 'selected' as const,
-      selected_repository_ids: [BITBUCKET_REPOSITORY_UUID],
+      selected_repository_ids: [BITBUCKET_REPOSITORY_UUID.toUpperCase()],
       gate_threshold: 'critical' as const,
       disable_review_md: false,
       review_memory_enabled: true,

@@ -485,8 +485,15 @@ export type BitbucketWorkspaceAccessTokenCredentialRow = z.infer<
   typeof BitbucketWorkspaceAccessTokenCredentialRowSchema
 >;
 
+export function buildBitbucketOwnerCredentialLockKey(owner: {
+  type: 'user' | 'org';
+  id: string;
+}): string {
+  return `bitbucket-oauth-owner:${owner.type}:${owner.id}`;
+}
+
 export function buildBitbucketOrganizationCredentialLockKey(organizationId: string): string {
-  return `bitbucket-oauth-owner:org:${organizationId}`;
+  return buildBitbucketOwnerCredentialLockKey({ type: 'org', id: organizationId });
 }
 
 export type BitbucketWorkspaceAccessTokenAadInput = {
@@ -642,6 +649,35 @@ export function normalizeBitbucketUuid(value: string | null | undefined): string
   const withoutBraces = value.startsWith('{') && value.endsWith('}') ? value.slice(1, -1) : value;
   const parsed = CanonicalBitbucketUuidSchema.safeParse(withoutBraces.toLowerCase());
   return parsed.success ? parsed.data : null;
+}
+
+/** Canonical Bitbucket workspace/repository slug: lowercase, 1..255 chars. */
+export const BitbucketWorkspaceSlugSchema = z
+  .string()
+  .min(1)
+  .max(255)
+  .regex(/^[a-z0-9][a-z0-9_.-]*$/);
+
+export type BitbucketWorkspaceIdentity = { uuid: string; slug: string };
+
+export type BitbucketWorkspaceIdentityInput = {
+  uuid?: string | null;
+  slug?: string | null;
+};
+
+/**
+ * Parses one Bitbucket workspace identity: normalizes the provider UUID via
+ * `normalizeBitbucketUuid` and validates the slug against the canonical schema.
+ * Returns null when either part is missing or malformed.
+ */
+export function parseBitbucketWorkspaceIdentity(
+  input: BitbucketWorkspaceIdentityInput | null | undefined
+): BitbucketWorkspaceIdentity | null {
+  const uuid = normalizeBitbucketUuid(input?.uuid);
+  if (!uuid) return null;
+  const slug = BitbucketWorkspaceSlugSchema.safeParse(input?.slug);
+  if (!slug.success) return null;
+  return { uuid, slug: slug.data };
 }
 
 export function buildBitbucketCodeReviewWebhookCallbackPath(integrationId: string): string {

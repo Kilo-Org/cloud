@@ -41,6 +41,7 @@ import {
   readAdmissionError,
   type StreamAdmissionError,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/stream-admission-error';
+import { isUpstreamAuthErrorCode } from '@kilocode/web-shared/lib/ai-gateway/upstream-error-codes';
 import {
   hasEncryptedReasoning,
   INVALID_ENCRYPTED_CONTENT,
@@ -355,7 +356,7 @@ async function recordClaudeBillingRefusalResponse(
   provider: Provider,
   refusal?: StreamAdmissionError
 ): Promise<void> {
-  if (response.status === 401 || refusal?.code === 'authentication_error')
+  if (response.status === 401 || (refusal && isUpstreamAuthErrorCode(refusal.code)))
     invalidateClaudeOperatorToken();
   const userProfileId = provider.claudeBillingUserProfileId;
   const connectedAt = provider.claudeBillingConnectedAt;

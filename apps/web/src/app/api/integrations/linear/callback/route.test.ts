@@ -935,7 +935,11 @@ describe('GET /api/integrations/linear/callback bot-link flow', () => {
     mockSsoPolicy = { status: 'not_required', organizationId: 'org_1' };
 
     mockedGetUserFromAuth.mockResolvedValue({
-      user: { id: USER_ID },
+      user: {
+        id: USER_ID,
+        web_session_pepper: 'web-pepper-1',
+        api_token_pepper: 'api-pepper-1',
+      },
       authFailedResponse: null,
     } as never);
 
@@ -1098,7 +1102,14 @@ describe('GET /api/integrations/linear/callback bot-link flow', () => {
         teamId: ORGANIZATION_ID,
         userId: OAUTH_VIEWER_LINEAR_ID,
       },
-      USER_ID
+      USER_ID,
+      expect.objectContaining({
+        integrationId: PLATFORM_INTEGRATION_ID,
+        organizationId: ORGANIZATION_ID,
+        webSessionPepper: 'web-pepper-1',
+        apiTokenPepper: 'api-pepper-1',
+        browserSso: {},
+      })
     );
 
     // The comment author's Linear user id must never reach linkKiloUser.

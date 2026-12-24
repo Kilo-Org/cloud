@@ -219,6 +219,69 @@ describe('Bitbucket Workspace Access Token repository cache', () => {
     expect(mockFetchBitbucketRepositoriesFromTokenService).not.toHaveBeenCalled();
   });
 
+  it('matches a braced uppercase stored workspace UUID on cache reads and refreshes', async () => {
+    const hexWorkspaceUuid = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const integration = await insertStaticIntegration(organization.id, user.id);
+    await db
+      .update(platform_integrations)
+      .set({ platform_account_id: `{${hexWorkspaceUuid.toUpperCase()}}` })
+      .where(eq(platform_integrations.id, integration.id));
+
+    await expect(
+      readCachedBitbucketWorkspaceAccessTokenRepositories({
+        organizationId: organization.id,
+      })
+    ).resolves.toEqual({
+      status: 'available',
+      repositories: [
+        {
+          id: REPOSITORY_UUID,
+          workspaceUuid: hexWorkspaceUuid,
+          name: 'API',
+          fullName: 'acme/api',
+          private: true,
+          defaultBranch: 'main',
+        },
+      ],
+      syncedAt: CACHED_AT,
+    });
+
+    mockFetchBitbucketRepositoriesFromTokenService.mockResolvedValue({
+      status: 'available',
+      repositories: [{ ...REFRESHED_REPOSITORY, workspaceUuid: hexWorkspaceUuid }],
+    });
+
+    await expect(
+      refreshBitbucketWorkspaceAccessTokenRepositories({
+        organizationId: organization.id,
+        kiloUserId: user.id,
+        expectedIntegrationId: integration.id,
+        authority: 'member',
+      })
+    ).resolves.toMatchObject({
+      status: 'available',
+      repositories: [expect.objectContaining({ id: REFRESHED_REPOSITORY.id })],
+      syncedAt: expect.any(String),
+    });
+
+    const [updated] = await db
+      .select({
+        repositories: platform_integrations.repositories,
+        syncedAt: platform_integrations.repositories_synced_at,
+      })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, integration.id));
+    expect(updated?.repositories).toEqual([
+      {
+        id: REFRESHED_REPOSITORY.id,
+        name: REFRESHED_REPOSITORY.name,
+        full_name: REFRESHED_REPOSITORY.fullName,
+        private: REFRESHED_REPOSITORY.private,
+      },
+    ]);
+    expect(updated?.syncedAt).not.toBe(CACHED_AT);
+  });
+
   it('treats a stored repository list longer than the maximum repository count as an absent cache', async () => {
     const tooLong = Array.from({ length: BITBUCKET_MAX_REPOSITORY_ITEMS + 1 }, (_, index) => ({
       ...CACHED_REPOSITORY,

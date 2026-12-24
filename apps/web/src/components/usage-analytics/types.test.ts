@@ -1,14 +1,17 @@
 import {
+  AccountTypeSchema,
   CostSourceSchema,
   DimensionSchema,
   GranularitySchema,
   MetricSchema,
 } from '@/routers/usage-analytics-schemas';
 import {
+  ACCOUNT_FILTER_LABELS,
   COST_SOURCE_LABELS,
   DIMENSION_LABELS,
   GRANULARITY_LABELS,
   METRIC_LABELS,
+  parseAccountFilter,
   parseCostSource,
   type Dimension,
 } from './types';
@@ -38,5 +41,20 @@ describe('usage analytics types', () => {
         dimension !== 'autoModel' && dimension !== 'inferenceProvider'
     );
     expect(Object.keys(DIMENSION_LABELS).sort()).toEqual([...uiDimensions].sort());
+  });
+
+  it('parses valid account filters and falls back to all', () => {
+    expect(parseAccountFilter('people')).toBe('people');
+    expect(parseAccountFilter('bots')).toBe('bots');
+    expect(parseAccountFilter('all')).toBe('all');
+    expect(parseAccountFilter('invalid')).toBe('all');
+    expect(parseAccountFilter(null)).toBe('all');
+    expect(parseAccountFilter('')).toBe('all');
+  });
+
+  it('covers every account type with a label plus the all option', () => {
+    expect(Object.keys(ACCOUNT_FILTER_LABELS).sort()).toEqual(
+      ['all', ...AccountTypeSchema.options].sort()
+    );
   });
 });

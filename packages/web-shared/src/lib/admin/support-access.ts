@@ -8,9 +8,10 @@
  */
 
 import type { OrganizationRole } from '@kilocode/app-shared/organizations';
+import type { AdminAccessSurface } from '@kilocode/web-shared/lib/admin/privileged-access';
 
 export type SupportActionClass = 'support_read' | 'support_write';
-export type SupportSurface = 'trpc' | 'rest' | 'server-component';
+export type SupportSurface = AdminAccessSurface;
 
 /**
  * Provisional policy values (coordinator decisions, pending product/security

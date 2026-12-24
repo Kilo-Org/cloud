@@ -12,7 +12,10 @@ import {
   getUnexpectedBitbucketWorkspaceAccessTokenScopes,
   hasRequiredBitbucketWorkspaceAccessTokenScopes,
   hasUniqueBitbucketRepositoryIdentities,
+  normalizeBitbucketUuid,
+  parseBitbucketWorkspaceIdentity,
   toCachedBitbucketRepository,
+  type BitbucketWorkspaceIdentity,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import {
   organization_memberships,
@@ -59,7 +62,6 @@ import {
   type ParsedCachedBitbucketRepositories,
 } from './workspace-access-token-repository-cache-parse';
 
-const WorkspaceSlugSchema = z.string().regex(/^[a-z0-9][a-z0-9_.-]*$/);
 const InvalidationReasonSchema = z.enum(BITBUCKET_WORKSPACE_ACCESS_TOKEN_INVALIDATION_REASONS);
 
 export const BitbucketWorkspaceAccessTokenRepositoryListResultSchema = z.discriminatedUnion(
@@ -105,10 +107,7 @@ type RefreshRepositoriesForMemberInput = {
   mint?: ForgeBrowserSession;
 };
 
-type WorkspaceIdentity = {
-  uuid: string;
-  slug: string;
-};
+type WorkspaceIdentity = BitbucketWorkspaceIdentity;
 
 type ParsedIntegration = NonNullable<Awaited<ReturnType<typeof loadParsedIntegration>>>;
 type RefreshableParsedIntegration = ParsedIntegration & {
@@ -215,7 +214,8 @@ async function loadCachedParsedRepositories(
   organizationId: string,
   connection: DrizzleConnection
 ): Promise<ParsedCachedBitbucketRepositories | null> {
-  if (row.repositoriesSyncedAt === null) return null;
+  const rawWorkspaceUuid = row.workspaceUuid;
+  if (row.repositoriesSyncedAt === null || rawWorkspaceUuid === null) return null;
   if (row.repositoryCount !== null) {
     if (row.repositoryCount > BITBUCKET_MAX_REPOSITORY_ITEMS) return null;
     const syncedAt = new Date(row.repositoriesSyncedAt);
@@ -247,7 +247,7 @@ async function loadCachedParsedRepositories(
           platform_integrations.integration_type,
           BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE
         ),
-        eq(platform_integrations.platform_account_id, workspace.uuid),
+        eq(platform_integrations.platform_account_id, rawWorkspaceUuid),
         eq(platform_integrations.platform_account_login, workspace.slug)
       )
     )
@@ -303,12 +303,10 @@ async function parseIntegration(
 ) {
   const disconnecting = hasBitbucketWorkspaceDisconnectingMetadata(row.metadata);
   const metadata = BitbucketWorkspaceAccessTokenMetadataSchema.safeParse(row.metadata);
-  const workspaceUuid = z.uuid().safeParse(row.workspaceUuid);
-  const workspaceSlug = WorkspaceSlugSchema.safeParse(row.workspaceSlug);
-  const workspaceIdentity: WorkspaceIdentity | null =
-    workspaceUuid.success && workspaceSlug.success
-      ? { uuid: workspaceUuid.data, slug: workspaceSlug.data }
-      : null;
+  const workspaceIdentity = parseBitbucketWorkspaceIdentity({
+    uuid: row.workspaceUuid,
+    slug: row.workspaceSlug,
+  });
   const workspace =
     metadata.success && workspaceIdentity
       ? { ...workspaceIdentity, displayName: metadata.data.displayName }
@@ -732,6 +730,11 @@ async function refreshRepositories({
   }
   const workspaceIdentity = integration.workspaceIdentity;
   const credential = integration.credential;
+  const rawWorkspaceUuid = integration.row.workspaceUuid;
+  const rawWorkspaceSlug = integration.row.workspaceSlug;
+  if (rawWorkspaceUuid === null || rawWorkspaceSlug === null) {
+    return { status: 'reconnect_required' };
+  }
   // A caller with no browser context keeps today's two-argument call shape.
   const providerOutcome =
     mint === undefined
@@ -769,7 +772,7 @@ async function refreshRepositories({
   if (
     providerResult.repositories.some(
       repository =>
-        repository.workspaceUuid !== workspaceIdentity.uuid ||
+        normalizeBitbucketUuid(repository.workspaceUuid) !== workspaceIdentity.uuid ||
         !belongsToWorkspace(repository.fullName, workspaceIdentity.slug)
     ) ||
     !hasUniqueBitbucketRepositoryIdentities(providerResult.repositories)
@@ -825,8 +828,8 @@ async function refreshRepositories({
         platformIntegrationHealthSql(),
         sql`NOT (COALESCE(${platform_integrations.metadata}, '{}'::jsonb) ? ${BITBUCKET_WORKSPACE_DISCONNECTING_KEY})`,
         isNull(platform_integrations.platform_installation_id),
-        eq(platform_integrations.platform_account_id, workspaceIdentity.uuid),
-        eq(platform_integrations.platform_account_login, workspaceIdentity.slug),
+        eq(platform_integrations.platform_account_id, rawWorkspaceUuid),
+        eq(platform_integrations.platform_account_login, rawWorkspaceSlug),
         previousCacheCondition,
         exists(currentCredential)
       );

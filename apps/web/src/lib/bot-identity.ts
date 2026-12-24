@@ -11,6 +11,7 @@ const BOT_IDENTITY_KEY_PREFIX = 'identity:';
 const LINK_ACCOUNT_CONTEXT_KEY_PREFIX = 'link-account-context:';
 const BOT_IDENTITY_TTL_MS = 90 * 24 * 60 * 60 * 1000;
 const BOT_IDENTITY_TTL_SECONDS = Math.floor(BOT_IDENTITY_TTL_MS / 1000);
+const LINEAR_BOT_LINK_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const BOT_IDENTITY_KEY_PATTERN = `${CHAT_SDK_CACHE_KEY_PREFIX}${BOT_IDENTITY_KEY_PREFIX}*`;
 const REDIS_SCAN_BATCH_SIZE = 100;
 const REDIS_DELETE_BATCH_SIZE = 100;
@@ -128,6 +129,171 @@ type VerifiedLinkToken = {
   message: SerializedMessage;
 };
 
+export type LinearBotBrowserSso = {
+  ssoOrganizationId?: string;
+  workosOrganizationId?: string;
+};
+
+/**
+ * The structured authorization record persisted for Linear bot links. It never
+ * contains a raw session or API-token pepper, only their SHA-256 bindings.
+ */
+export type StoredLinearBotLink = {
+  kiloUserId: string;
+  integrationId: string;
+  organizationId: string;
+  webSessionPepperHash: string;
+  apiTokenPepperHash: string;
+  browserSso: LinearBotBrowserSso;
+  linkedAt: string;
+  expiresAt: string;
+};
+
+export type LinearBotLinkAuthorization = StoredLinearBotLink;
+
+/**
+ * Inputs passed by the Linear link callback when persisting a new link. Raw
+ * peppers are hashed before storage; pre-hashed bindings are accepted so
+ * callers that already bound a credential do not need to pass the raw value.
+ */
+export type LinearBotLinkMetadata = {
+  integrationId: string;
+  organizationId: string;
+  webSessionPepper?: string | null;
+  apiTokenPepper?: string | null;
+  webSessionPepperHash?: string;
+  apiTokenPepperHash?: string;
+  browserSso?: LinearBotBrowserSso;
+  linkedAt?: string | number;
+  expiresAt?: string | number;
+};
+
+export function hashLinearBotLinkPepper(pepper: string | null | undefined): string {
+  return crypto
+    .createHash('sha256')
+    .update(pepper ?? '')
+    .digest('hex');
+}
+
+export function normalizeLinearBotBrowserSso(
+  browserSso: LinearBotBrowserSso | null | undefined
+): LinearBotBrowserSso {
+  const normalized: LinearBotBrowserSso = {};
+  if (
+    typeof browserSso?.ssoOrganizationId === 'string' &&
+    browserSso.ssoOrganizationId.length > 0
+  ) {
+    normalized.ssoOrganizationId = browserSso.ssoOrganizationId;
+  }
+  if (
+    typeof browserSso?.workosOrganizationId === 'string' &&
+    browserSso.workosOrganizationId.length > 0
+  ) {
+    normalized.workosOrganizationId = browserSso.workosOrganizationId;
+  }
+  return normalized;
+}
+
+function parseDateValue(value: unknown): Date | null {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    const parsed = new Date(value);
+    return Number.isNaN(parsed.getTime()) ? null : parsed;
+  }
+  if (typeof value === 'string' && value.length > 0) {
+    const parsed = new Date(value);
+    return Number.isNaN(parsed.getTime()) ? null : parsed;
+  }
+  return null;
+}
+
+function asNonEmptyString(value: unknown): string | null {
+  return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+/**
+ * Decode a structured Linear link. Legacy bare-string Linear entries and
+ * malformed records are rejected so they can never be honored as authorized.
+ */
+export function parseStoredLinearBotLink(value: unknown): StoredLinearBotLink | null {
+  let record: unknown = value;
+  if (typeof record === 'string') {
+    try {
+      record = JSON.parse(record) as unknown;
+    } catch {
+      return null;
+    }
+  }
+  if (!record || typeof record !== 'object' || Array.isArray(record)) return null;
+  const candidate = record as Record<string, unknown>;
+  const kiloUserId = asNonEmptyString(candidate.kiloUserId);
+  const integrationId = asNonEmptyString(candidate.integrationId);
+  const organizationId = asNonEmptyString(candidate.organizationId);
+  const webSessionPepperHash = asNonEmptyString(
+    candidate.webSessionPepperHash ??
+      candidate.webSessionPepperBinding ??
+      candidate.sessionPepperHash
+  );
+  const apiTokenPepperHash = asNonEmptyString(
+    candidate.apiTokenPepperHash ?? candidate.apiTokenPepperBinding
+  );
+  const linkedAt = parseDateValue(candidate.linkedAt);
+  const expiresAt = parseDateValue(candidate.expiresAt);
+  if (
+    !kiloUserId ||
+    !integrationId ||
+    !organizationId ||
+    !webSessionPepperHash ||
+    !apiTokenPepperHash ||
+    !linkedAt ||
+    !expiresAt
+  ) {
+    return null;
+  }
+  const browserSsoRecord =
+    candidate.browserSso && typeof candidate.browserSso === 'object'
+      ? (candidate.browserSso as Record<string, unknown>)
+      : {};
+  const browserSso = normalizeLinearBotBrowserSso({
+    ...(typeof browserSsoRecord.ssoOrganizationId === 'string' && {
+      ssoOrganizationId: browserSsoRecord.ssoOrganizationId,
+    }),
+    ...(typeof browserSsoRecord.workosOrganizationId === 'string' && {
+      workosOrganizationId: browserSsoRecord.workosOrganizationId,
+    }),
+  });
+  return {
+    kiloUserId,
+    integrationId,
+    organizationId,
+    webSessionPepperHash,
+    apiTokenPepperHash,
+    browserSso,
+    linkedAt: linkedAt.toISOString(),
+    expiresAt: expiresAt.toISOString(),
+  };
+}
+
+export function isStoredLinearBotLinkExpired(
+  link: StoredLinearBotLink,
+  nowMs: number = Date.now()
+): boolean {
+  const expiresAtMs = Date.parse(link.expiresAt);
+  return !Number.isFinite(expiresAtMs) || nowMs >= expiresAtMs;
+}
+
+function linkedKiloUserIdFromValue(value: unknown): string | null {
+  if (typeof value === 'string') {
+    // A bare string is either a legacy non-Linear link or a JSON-serialized
+    // structured link; parse first so structured Linear records still purge.
+    if (value.startsWith('{')) {
+      return parseStoredLinearBotLink(value)?.kiloUserId ?? null;
+    }
+    return value;
+  }
+  const parsed = parseStoredLinearBotLink(value);
+  return parsed?.kiloUserId ?? null;
+}
+
 /**
  * Look up the Kilo user ID linked to a chat-platform user.
  * Returns `null` when no mapping exists yet.
@@ -138,8 +304,20 @@ export async function resolveKiloUserId(
 ): Promise<string | null> {
   const { platform, teamId, userId } = identity;
   const key = botIdentityRedisKey(platform, teamId, userId);
-  const kiloUserId = await state.get<string>(key);
-  if (!kiloUserId) return null;
+  const stored = await state.get<unknown>(key);
+  if (stored === null || stored === undefined) return null;
+
+  if (platform === PLATFORM.LINEAR) {
+    const link = parseStoredLinearBotLink(stored);
+    if (!link) return null;
+    if (isStoredLinearBotLinkExpired(link)) return null;
+    // Linear links have a fixed, non-sliding lifetime. Never renew or rewrite
+    // their Redis TTL on lookup.
+    return link.kiloUserId;
+  }
+
+  if (typeof stored !== 'string' || stored.length === 0) return null;
+  const kiloUserId = stored;
 
   // Renew an active link's idle expiry without rewriting the value: a plain
   // EXPIRE cannot resurrect a link deleted between the read and this call.
@@ -169,10 +347,65 @@ export async function resolveKiloUserId(
 export async function linkKiloUser(
   state: StateAdapter,
   identity: PlatformIdentity,
-  kiloUserId: string
+  kiloUserId: string,
+  linearMetadata?: LinearBotLinkMetadata
 ): Promise<void> {
   const { platform, teamId, userId } = identity;
-  await state.set(botIdentityRedisKey(platform, teamId, userId), kiloUserId, BOT_IDENTITY_TTL_MS);
+  const key = botIdentityRedisKey(platform, teamId, userId);
+  if (platform !== PLATFORM.LINEAR) {
+    await state.set(key, kiloUserId, BOT_IDENTITY_TTL_MS);
+    return;
+  }
+  const inlineMetadata = identity as PlatformIdentity &
+    Partial<LinearBotLinkMetadata> & {
+      authorization?: LinearBotLinkMetadata;
+      linearAuthorization?: LinearBotLinkMetadata;
+    };
+  const resolvedMetadata =
+    linearMetadata ??
+    inlineMetadata.authorization ??
+    inlineMetadata.linearAuthorization ??
+    (inlineMetadata.integrationId && inlineMetadata.organizationId
+      ? (inlineMetadata as LinearBotLinkMetadata)
+      : undefined);
+  if (!resolvedMetadata) {
+    throw new Error('Linear bot links require authorization metadata');
+  }
+  const integrationId = asNonEmptyString(resolvedMetadata.integrationId);
+  const organizationId = asNonEmptyString(resolvedMetadata.organizationId);
+  if (!integrationId || !organizationId) {
+    throw new Error('Linear bot links require integration and organization bindings');
+  }
+  const linkedAt =
+    resolvedMetadata.linkedAt !== undefined
+      ? parseDateValue(resolvedMetadata.linkedAt)
+      : new Date(Date.now());
+  if (!linkedAt) throw new Error('Invalid Linear bot link timestamp');
+  const expiresAt =
+    resolvedMetadata.expiresAt !== undefined
+      ? parseDateValue(resolvedMetadata.expiresAt)
+      : new Date(linkedAt.getTime() + LINEAR_BOT_LINK_TTL_MS);
+  if (!expiresAt) throw new Error('Invalid Linear bot link expiry');
+  const metadata = resolvedMetadata as LinearBotLinkMetadata & {
+    webSessionPepperBinding?: string;
+    apiTokenPepperBinding?: string;
+    sessionPepper?: string | null;
+  };
+  const record: StoredLinearBotLink = {
+    kiloUserId,
+    integrationId,
+    organizationId,
+    webSessionPepperHash:
+      asNonEmptyString(metadata.webSessionPepperHash ?? metadata.webSessionPepperBinding) ??
+      hashLinearBotLinkPepper(metadata.webSessionPepper ?? metadata.sessionPepper ?? null),
+    apiTokenPepperHash:
+      asNonEmptyString(metadata.apiTokenPepperHash ?? metadata.apiTokenPepperBinding) ??
+      hashLinearBotLinkPepper(metadata.apiTokenPepper ?? null),
+    browserSso: normalizeLinearBotBrowserSso(metadata.browserSso),
+    linkedAt: linkedAt.toISOString(),
+    expiresAt: expiresAt.toISOString(),
+  };
+  await state.set(key, record, LINEAR_BOT_LINK_TTL_MS);
 }
 
 /**
@@ -245,7 +478,7 @@ export async function purgeKiloUserLinksForUsers(
         for (const rawKey of identityKeys) {
           assertWithinBudget();
           const logicalKey = rawKey.slice(CHAT_SDK_CACHE_KEY_PREFIX.length);
-          const linkedUserId = await state.get<string>(logicalKey);
+          const linkedUserId = linkedKiloUserIdFromValue(await state.get<unknown>(logicalKey));
           if (linkedUserId !== null && targets.has(linkedUserId)) {
             await client.del([rawKey]);
             deletedKeys += 1;
@@ -258,15 +491,15 @@ export async function purgeKiloUserLinksForUsers(
         rawKey.slice(CHAT_SDK_CACHE_KEY_PREFIX.length)
       );
       const decodedValues = await Promise.all(
-        logicalKeys.map(logicalKey => state.get<string>(logicalKey))
+        logicalKeys.map(logicalKey => state.get<unknown>(logicalKey))
       );
       assertWithinBudget();
 
       const keysToCompare: string[] = [];
       const expectedValues: string[] = [];
       for (let index = 0; index < identityKeys.length; index += 1) {
-        const linkedUserId = decodedValues[index];
-        if (linkedUserId === null || linkedUserId === undefined || !targets.has(linkedUserId)) {
+        const linkedUserId = linkedKiloUserIdFromValue(decodedValues[index]);
+        if (linkedUserId === null || !targets.has(linkedUserId)) {
           continue;
         }
         const identityKey = identityKeys[index];
@@ -346,7 +579,11 @@ export async function backfillKiloUserLinkTtls(
   let remaining = false;
 
   const processBatch = async (rawKeys: string[]): Promise<void> => {
-    const identityKeys = rawKeys.filter(isBotIdentityRawKey);
+    const identityKeys = rawKeys.filter(
+      rawKey =>
+        isBotIdentityRawKey(rawKey) &&
+        !rawKey.includes(`:${BOT_IDENTITY_KEY_PREFIX}${PLATFORM.LINEAR}:`)
+    );
     if (identityKeys.length === 0) return;
     const expire = client.expire;
     if (typeof expire === 'function') {

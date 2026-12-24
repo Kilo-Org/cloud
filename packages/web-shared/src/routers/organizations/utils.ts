@@ -21,7 +21,11 @@ import type {
   StaffAdmission,
   StaffAuthorization,
 } from '@kilocode/web-shared/lib/admin/admin-guard';
-import type { StepUpRequirementPayload } from '@kilocode/web-shared/lib/admin/privileged-access';
+import type {
+  AdminAccessSurface,
+  AdminRequestSurface,
+  StepUpRequirementPayload,
+} from '@kilocode/web-shared/lib/admin/privileged-access';
 import { requireStaffAuthorityForRequest } from '@kilocode/web-shared/lib/user/server';
 import type { FailureResult } from '@kilocode/web-shared/lib/maybe-result';
 import type { AdminNetworkDenialReason } from '@kilocode/web-shared/lib/admin/admin-network';
@@ -165,7 +169,7 @@ export type OrganizationAccessContext = Pick<
   | 'browserSso'
   | 'fromDb'
 > & {
-  auditSurface?: 'trpc' | 'rest' | 'server-component';
+  auditSurface?: AdminAccessSurface;
   auditMethod?: string;
   delegatedWorkload?: boolean;
   /**
@@ -185,7 +189,7 @@ export type OrganizationAccessContext = Pick<
  */
 export function organizationRestAccessContext(
   auth: OrganizationRestAuth,
-  request: { headers: Headers; method?: string; surface?: 'rest' | 'server-component' }
+  request: { headers: Headers; method?: string; surface?: AdminRequestSurface }
 ): OrganizationAccessContext & {
   credential: OrganizationRestAuth['credential'];
   headersList: Headers;

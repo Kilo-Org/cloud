@@ -1141,6 +1141,46 @@ describe('admin actions feed', () => {
     });
   });
 
+  test('preserves a revoked step-up state and its verification time in the feed', async () => {
+    const verifiedAt = '2026-12-08T00:00:00.000Z';
+    const cause = new StepUpRequiredError({
+      code: 'MFA_EXPIRED',
+      actionClass: 'support_write',
+      purpose: 'operation',
+      maxAgeSeconds: 300,
+      state: { status: 'revoked', verifiedAt },
+    });
+    const refusal = new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'MFA is required for this action',
+      cause,
+    });
+
+    await expect(
+      runAdminAuditScope({
+        spec: {
+          kind: 'declarative',
+          action: 'user.api_key.reset',
+          target: () => userActionTarget(targetId),
+        },
+        route: 'admin.users.resetAPIKey',
+        context: () => ctxFor(),
+        input: async () => ({ id: targetId }),
+        reportsInputParsing: false,
+        run: async () => {
+          throw refusal;
+        },
+        outcomeOf: () => ({ outcome: 'success' }),
+      })
+    ).rejects.toBe(refusal);
+
+    expect(feed[0]).toMatchObject({
+      outcome: 'denied',
+      errorCode: 'FORBIDDEN',
+      stepUp: { status: 'revoked', verifiedAt, actionClass: 'support_write' },
+    });
+  });
+
   test('aggregates bulk feed payloads across insert chunks', async () => {
     const userIds = Array.from({ length: 1_001 }, (_, index) => `bulk-user-${index}`);
 

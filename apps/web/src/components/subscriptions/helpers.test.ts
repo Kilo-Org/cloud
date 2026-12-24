@@ -10,7 +10,29 @@ import {
   getKiloclawStatusNote,
   isCodingPlanTerminal,
   isKiloclawPendingSettlement,
+  isKiloPassTerminal,
+  isSeatsTerminal,
 } from './helpers';
+
+describe('terminal subscription helpers', () => {
+  it('treats canceled, unpaid, and incomplete_expired as terminal for Kilo Pass', () => {
+    for (const status of ['canceled', 'unpaid', 'incomplete_expired']) {
+      expect(isKiloPassTerminal(status)).toBe(true);
+    }
+    for (const status of ['active', 'past_due', 'paused', 'trialing', 'incomplete', 'ended']) {
+      expect(isKiloPassTerminal(status)).toBe(false);
+    }
+  });
+
+  it('treats ended, canceled, and incomplete_expired as terminal for seats', () => {
+    for (const status of ['ended', 'canceled', 'incomplete_expired']) {
+      expect(isSeatsTerminal(status)).toBe(true);
+    }
+    for (const status of ['active', 'past_due', 'paused', 'trialing', 'incomplete', 'unpaid']) {
+      expect(isSeatsTerminal(status)).toBe(false);
+    }
+  });
+});
 
 describe('Coding Plan subscription helpers', () => {
   const activeSubscription = {

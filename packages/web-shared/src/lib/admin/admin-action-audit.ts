@@ -34,7 +34,10 @@ import {
   type AdminActionsFeedInput,
   type AdminActionsFeedStepUp,
 } from '@kilocode/web-shared/lib/admin/admin-actions-feed';
-import { StepUpRequiredError } from '@kilocode/web-shared/lib/admin/privileged-access';
+import {
+  StepUpRequiredError,
+  type AdminStepUpState,
+} from '@kilocode/web-shared/lib/admin/privileged-access';
 
 /**
  * Durable, identity-attributed record of a platform admin action.
@@ -432,24 +435,49 @@ async function writeAdminActions(
   return insertedIds.length === entries.length;
 }
 
+function projectStepUpState(
+  state: AdminStepUpState,
+  actionClass: string | null
+): AdminActionsFeedStepUp {
+  return {
+    status: state.status,
+    verifiedAt: 'verifiedAt' in state ? state.verifiedAt : null,
+    actionClass,
+  };
+}
+
 /**
- * The step-up verdict a refusal measured: the guard's refusal code names why no
- * proof authorized the request, so the feed reports a refused step-up instead of
- * "not applicable". The class comes from the refusal itself; there is no
- * verification time because no proof was accepted.
+ * The step-up verdict a refusal measured: the guard carries the measured state
+ * when it evaluated one, and the refusal code is only the fallback for refusals
+ * that never measured a state. The class comes from the refusal itself.
  */
 function refusedStepUp(error: unknown): AdminActionsFeedStepUp | null {
   if (!(error instanceof Error)) return null;
   const cause = error.cause;
   if (!(cause instanceof StepUpRequiredError)) return null;
-  const status: AdminActionsFeedStepUp['status'] =
-    cause.code === 'MFA_EXPIRED'
-      ? 'expired'
-      : cause.code === 'NOT_ENROLLED'
-        ? 'not_enrolled'
-        : cause.code === 'SESSION_UNBOUND'
-          ? 'session_unbound'
-          : 'required';
+  if (cause.state !== null) return projectStepUpState(cause.state, cause.actionClass);
+  let status: AdminActionsFeedStepUp['status'];
+  switch (cause.code) {
+    case 'MFA_EXPIRED':
+      status = 'expired';
+      break;
+    case 'NOT_ENROLLED':
+      status = 'not_enrolled';
+      break;
+    case 'SESSION_UNBOUND':
+      status = 'session_unbound';
+      break;
+    case 'MFA_REQUIRED':
+    case 'BEARER_NOT_ALLOWED':
+    case 'REAUTH_REQUIRED':
+    case 'STEP_UP_UNAVAILABLE':
+      status = 'required';
+      break;
+    default: {
+      const unreachable: never = cause.code;
+      return unreachable;
+    }
+  }
   return { status, verifiedAt: null, actionClass: cause.actionClass };
 }
 
@@ -461,11 +489,7 @@ function refusedStepUp(error: unknown): AdminActionsFeedStepUp | null {
 function feedStepUp(ctx: AdminActionContext): AdminActionsFeedStepUp | null {
   const state = ctx.adminStepUpState;
   if (state === undefined) return null;
-  return {
-    status: state.status,
-    verifiedAt: 'verifiedAt' in state ? state.verifiedAt : null,
-    actionClass: ctx.adminStepUpDecision?.actionClass ?? null,
-  };
+  return projectStepUpState(state, ctx.adminStepUpDecision?.actionClass ?? null);
 }
 
 /** One stable code for the group, `null` when the group's failures differ. */

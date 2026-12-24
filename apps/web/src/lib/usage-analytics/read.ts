@@ -42,6 +42,7 @@ import {
   type UsageRows,
   type UsageSource,
 } from '@/lib/usage-analytics/query';
+import { currentUsageReadScope } from '@/lib/usage-analytics/read-scope';
 import { isSalesDemoSettings } from '@/lib/organizations/sales-demo-settings';
 import type { UsageAnalyticsFilters } from '@/routers/usage-analytics-schemas';
 
@@ -294,6 +295,26 @@ async function resolveAccessibleOrganizationIds(ctx: TRPCContext): Promise<strin
   });
 }
 
+function canonicalIds(ids: readonly string[]): string[] {
+  return [...new Set(ids)].sort();
+}
+
+function numericIdsKey(ids: {
+  userIds: readonly string[];
+  organizationIds: readonly string[];
+}): string {
+  const key = [canonicalIds(ids.userIds), canonicalIds(ids.organizationIds)];
+  return `numeric:${JSON.stringify(key)}`;
+}
+
+function botIdsKey(organizationIds: readonly string[]): string {
+  return `bots:${JSON.stringify(canonicalIds(organizationIds))}`;
+}
+
+function accessibleOrganizationsKey(ctx: TRPCContext): string {
+  return `accessible:${JSON.stringify([ctx.user.id, ssoProof(ctx)])}`;
+}
+
 /**
  * Authorizes the request, then returns what it reads, over a window widened to
  * the granularity's buckets and clamped to the readable coverage. Null means
@@ -313,6 +334,7 @@ export async function authorizeAndPlan(
   filters: UsageAnalyticsFilters,
   route: string
 ): Promise<UsagePlan | null> {
+  const scope = currentUsageReadScope();
   const organizationIds = scopeOrganizationIds(filters);
   const includeAccessibleOrganizations =
     !organizationIds && filters.personalScope === 'include-orgs';
@@ -321,7 +343,10 @@ export async function authorizeAndPlan(
   if (includeAccessibleOrganizations) {
     // Deny a mismatched credential before resolving memberships or SSO policies.
     await ensureScopeAccess(ctx, filters);
-    accessibleOrganizationIds = await resolveAccessibleOrganizationIds(ctx);
+    const loadAccessibleOrganizationIds = () => resolveAccessibleOrganizationIds(ctx);
+    accessibleOrganizationIds = scope
+      ? await scope.get(accessibleOrganizationsKey(ctx), loadAccessibleOrganizationIds)
+      : await loadAccessibleOrganizationIds();
   } else {
     salesDemo = await alongsideAccess(
       ensureScopeAccess(ctx, filters),
@@ -386,6 +411,8 @@ async function rollupSegments(
   if (groupsByHour) {
     return [{ table: 'usage_hourly', start: window.start, end: window.end }];
   }
+  // Daily metadata is read in this transaction's snapshot alongside the rows,
+  // so a day rebuilt since an earlier sibling's snapshot is not read stale.
   return planRollupSegments(window, await loadDailyDays(tx, window));
 }
 
@@ -455,16 +482,22 @@ export async function queryUsage(
       snapshot: true,
     },
     async (tx, { timeoutMs }) => {
+      const usageReadScope = currentUsageReadScope();
       const accessibleOrganizationIds =
         plan.mode === 'rollup' ? plan.accessibleOrganizationIds : undefined;
-      const ids = await resolveNumericIds(
-        tx,
-        scopeIdsToResolve(filters, ctx.user.id, accessibleOrganizationIds)
-      );
+      const idsInput = scopeIdsToResolve(filters, ctx.user.id, accessibleOrganizationIds);
+      const ids = usageReadScope
+        ? await usageReadScope.get(numericIdsKey(idsInput), () => resolveNumericIds(tx, idsInput))
+        : await resolveNumericIds(tx, idsInput);
       const organizationIds = scopeOrganizationIds(filters);
+      const needsBots = Boolean(filters.accountType || resolveBots);
       const bots =
-        (filters.accountType || resolveBots) && organizationIds
-          ? await resolveBotNumericIds(tx, organizationIds)
+        needsBots && organizationIds
+          ? usageReadScope
+            ? await usageReadScope.get(botIdsKey(organizationIds), () =>
+                resolveBotNumericIds(tx, organizationIds)
+              )
+            : await resolveBotNumericIds(tx, organizationIds)
           : undefined;
       const scope = scopeConditions(
         filters,

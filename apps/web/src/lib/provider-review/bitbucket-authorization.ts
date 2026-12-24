@@ -19,7 +19,10 @@ import {
   logUnenrolledGitForgeFallback,
   mintGitForgeToken,
 } from '@/lib/integrations/platforms/git-forge-grants';
-import { parseBitbucketWorkspaceWorkflowGrantMetadata } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
+import {
+  BitbucketWorkspaceSlugSchema,
+  parseBitbucketWorkspaceWorkflowGrantMetadata,
+} from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { TRPCError } from '@trpc/server';
 import { BITBUCKET_TOKEN_MAX_LENGTH } from '@kilocode/app-shared/integrations-errors';
 import {
@@ -380,8 +383,6 @@ function releaseFailureToReviewError(status: BitbucketWorkspaceAccessTokenReleas
   }
 }
 
-const BITBUCKET_WORKSPACE_SLUG_SCHEMA = z.string().regex(/^[a-z0-9][a-z0-9_.-]*$/);
-
 function cleanSlugSegment(value: string): string {
   return value.trim().replace(/^\/+|\/+$/g, '');
 }
@@ -514,7 +515,7 @@ export async function authorizeRepository(
   const requestedWorkspace = cleanSlugSegment(workspaceSlug).toLowerCase();
   const requestedRepository = cleanSlugSegment(repoSlug).toLowerCase();
   if (
-    !BITBUCKET_WORKSPACE_SLUG_SCHEMA.safeParse(requestedWorkspace).success ||
+    !BitbucketWorkspaceSlugSchema.safeParse(requestedWorkspace).success ||
     requestedRepository.length === 0 ||
     requestedRepository.includes('/')
   ) {

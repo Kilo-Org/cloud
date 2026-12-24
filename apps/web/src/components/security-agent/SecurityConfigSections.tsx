@@ -1,6 +1,6 @@
 'use client';
 
-import { type Dispatch, type SetStateAction, useMemo } from 'react';
+import { type Dispatch, type SetStateAction, useCallback, useMemo } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -19,7 +19,10 @@ import {
   SECURITY_SEVERITIES,
   isValidDayCount,
 } from '@kilocode/app-shared/security-agent';
-import { RepositoryMultiSelect } from '@/components/code-reviews/RepositoryMultiSelect';
+import {
+  RepositoryMultiSelect,
+  type Repository,
+} from '@/components/code-reviews/RepositoryMultiSelect';
 import { ModelCombobox, type ModelOption } from '@/components/shared/ModelCombobox';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -363,13 +366,36 @@ export function RepositorySection({
   repositories: SecurityRepository[];
   isLoading?: boolean;
 }) {
-  const dependabotAlertsByRepositoryId = new Map(
-    repositories.map(repository => [repository.id, repository.dependabotAlerts])
+  const dependabotAlertsByRepositoryId = useMemo(
+    () => new Map(repositories.map(repository => [repository.id, repository.dependabotAlerts])),
+    [repositories]
   );
-  const disabledRepositories = repositories.filter(
-    repository => repository.dependabotAlerts === 'disabled'
+  const disabledRepositories = useMemo(
+    () => repositories.filter(repository => repository.dependabotAlerts === 'disabled'),
+    [repositories]
   );
-  const selectedRepositoryIds = new Set(state.selectedRepositoryIds);
+  const selectedRepositoryIds = useMemo(
+    () => new Set(state.selectedRepositoryIds),
+    [state.selectedRepositoryIds]
+  );
+  const repositoryOptions = useMemo(() => toRepositoryOptions(repositories), [repositories]);
+  const renderRepositoryAccessory = useCallback(
+    (repository: Repository<number>) => {
+      if (dependabotAlertsByRepositoryId.get(repository.id) !== 'disabled') {
+        return null;
+      }
+
+      return (
+        <Badge
+          variant="outline"
+          className="border-status-warning-border bg-status-warning-surface text-status-warning ml-auto shrink-0"
+        >
+          Dependabot alerts off
+        </Badge>
+      );
+    },
+    [dependabotAlertsByRepositoryId]
+  );
   const selectedDisabledRepositories =
     state.repositorySelectionMode === 'all'
       ? disabledRepositories
@@ -444,25 +470,12 @@ export function RepositorySection({
               <div className="space-y-2">
                 <Label>Repositories</Label>
                 <RepositoryMultiSelect
-                  repositories={toRepositoryOptions(repositories)}
+                  repositories={repositoryOptions}
                   selectedIds={state.selectedRepositoryIds}
                   onSelectionChange={selectedRepositoryIds =>
                     setState(current => ({ ...current, selectedRepositoryIds }))
                   }
-                  renderRepositoryAccessory={repository => {
-                    if (dependabotAlertsByRepositoryId.get(repository.id) !== 'disabled') {
-                      return null;
-                    }
-
-                    return (
-                      <Badge
-                        variant="outline"
-                        className="border-status-warning-border bg-status-warning-surface text-status-warning ml-auto shrink-0"
-                      >
-                        Dependabot alerts off
-                      </Badge>
-                    );
-                  }}
+                  renderRepositoryAccessory={renderRepositoryAccessory}
                 />
               </div>
             )}

@@ -20,6 +20,7 @@ let mockPicker: {
 let mockKeys: object[] = [];
 let mockCatalogModels: () => Promise<Record<string, unknown[]>>;
 let mockProviderModels: () => Promise<Record<string, unknown[]>>;
+let mockModelDetailQueries: boolean[] = [];
 const mockCreate = jest.fn(async (_input: object) => ({}));
 const mockTestUnsaved = jest.fn(async (_input: object): Promise<object> => ({}));
 const mockTestStored = jest.fn(async (_input: object): Promise<object> => ({}));
@@ -38,9 +39,16 @@ jest.mock('@/lib/trpc/utils', () => {
   const trpc = {
     byok: {
       list: query('list', () => mockKeys),
-      listModelDetails: query('models', ({ catalogMode }) =>
-        catalogMode ? mockCatalogModels() : mockProviderModels()
-      ),
+      listModelDetails: {
+        queryKey: (input: object) => ['models', input],
+        queryOptions: (input: { catalogMode?: boolean }) => ({
+          queryKey: ['models', input],
+          queryFn: async () => {
+            mockModelDetailQueries.push(!!input.catalogMode);
+            return input.catalogMode ? mockCatalogModels() : mockProviderModels();
+          },
+        }),
+      },
       listPrivateProviderCatalogModelIds: query('private-models', () => []),
       privateProvidersEnabled: query('private-enabled', () => false),
       previewRouting: { pathFilter: () => ({ queryKey: ['preview'] }) },
@@ -148,7 +156,10 @@ describe('BYOK key dialog', () => {
     await act(async () => target.click());
     await flush();
   }
-  const selectProvider = (id: string) => act(async () => mockSelectProvider(id));
+  const selectProvider = async (id: string) => {
+    await act(async () => mockSelectProvider(id));
+    await flush();
+  };
   const enterKey = (value: string) => act(async () => mockInput.onChange({ target: { value } }));
 
   beforeEach(async () => {
@@ -156,6 +167,7 @@ describe('BYOK key dialog', () => {
     mockPicker = null;
     mockCatalogModels = async () => CATALOG_MODELS;
     mockProviderModels = async () => PROVIDER_MODELS;
+    mockModelDetailQueries = [];
     mockCreate.mockClear();
     mockTestUnsaved.mockReset().mockResolvedValue(TEST_OK);
     mockTestStored.mockReset().mockResolvedValue(TEST_OK);
@@ -200,6 +212,29 @@ describe('BYOK key dialog', () => {
     await click('Add Key');
   }
   const pickModel = (id: string) => act(async () => mockPicker?.onValueChange(id));
+
+  it('does not query model catalogs until a listed key or the dialog consumes them', async () => {
+    await render();
+    await flush();
+    expect(mockModelDetailQueries).toEqual([]);
+
+    await click('Add Key');
+    await flush();
+    expect(mockModelDetailQueries).toEqual([]);
+
+    await selectProvider('openai');
+    await flush();
+    expect(mockModelDetailQueries).toEqual([false]);
+
+    await selectProvider('opencode-go');
+    await flush();
+    expect(mockModelDetailQueries).toEqual([false, true]);
+
+    await act(async () => mockSwitch.onCheckedChange(false));
+    await flush();
+    expect(mockModelDetailQueries).toEqual([false, true, false]);
+    expect(mockPicker?.value).toBe('opencode-go/glm');
+  });
 
   it('creates keys in catalog mode by default', async () => {
     await openDialog();
@@ -249,7 +284,9 @@ describe('BYOK key dialog', () => {
     await enterKey('secret');
     expect(container.textContent).toContain('We could not load the Kilo catalog models');
     expect(button('Save')?.disabled).toBe(true);
+    expect(mockPicker).toBeNull();
     await click('Use provider model IDs');
+    expect(mockPicker?.isLoading).toBe(false);
     await click('Save');
     expect(mockCreate).toHaveBeenCalledWith({ provider_id: 'opencode-go', api_key: 'secret' });
   });
@@ -318,6 +355,7 @@ describe('BYOK key dialog', () => {
     await selectProvider('opencode-go');
     await pickModel('z-ai/glm-air');
     await act(async () => mockSwitch.onCheckedChange(false));
+    await flush();
     expect(mockPicker?.value).toBe('opencode-go/glm');
   });
 
@@ -399,6 +437,19 @@ describe('BYOK key dialog', () => {
     it('offers catalog ids for a key in catalog mode', async () => {
       await openTest({ provider_id: 'opencode-go', serve_catalog_models: true });
       expect(mockPicker?.value).toBe('z-ai/glm');
+    });
+
+    it('does not query catalog models when updating a provider-mode key', async () => {
+      mockKeys = [{ ...key, supports_catalog_mode: true }];
+      await render();
+      const trigger = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Update OpenAI API key"]'
+      );
+      if (!trigger) throw new Error('Update button missing');
+      await act(async () => trigger.click());
+      await flush();
+
+      expect(mockModelDetailQueries).toEqual([false]);
     });
 
     it('tests a private provider with the model ids of its definition', async () => {

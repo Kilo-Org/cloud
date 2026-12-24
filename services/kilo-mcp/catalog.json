@@ -18189,6 +18189,9 @@
         "cursor": {
           "type": "string",
           "maxLength": 128
+        },
+        "includeStreamInfo": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -18200,9 +18203,10 @@
       "getsessionmessages",
       "reviewid",
       "attemptid",
-      "cursor"
+      "cursor",
+      "includestreaminfo"
     ],
-    "searchBlob": "codeReviews.getSessionMessages Get the underlying agent session's message log entries for a code review or specific attempt, returned as formatted log entries from v1 blob or v2 snapshot sources. codereviews getsessionmessages reviewid attemptid cursor reviewId attemptId cursor"
+    "searchBlob": "codeReviews.getSessionMessages Get the underlying agent session's message log entries for a code review or specific attempt, returned as formatted log entries from v1 blob or v2 snapshot sources. codereviews getsessionmessages reviewid attemptid cursor includestreaminfo reviewId attemptId cursor includeStreamInfo"
   },
   "codeReviews.listForOrganization": {
     "path": "codeReviews.listForOrganization",

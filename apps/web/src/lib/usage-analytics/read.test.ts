@@ -8,12 +8,17 @@ import { clearUsageCoverageCacheForTest } from '@/lib/usage-analytics/coverage';
 import {
   dimensionColumn,
   groupedUsageSql,
+  loadDailyDays,
   metricSql,
+  resolveBotNumericIds,
+  resolveNumericIds,
   USAGE_DIMENSIONS,
   usageSourceSql,
   type UsageDimensionRegistry,
   type UsageRowSource,
 } from '@/lib/usage-analytics/query';
+import type * as UsageQueryModule from '@/lib/usage-analytics/query';
+import { withUsageReadScope } from '@/lib/usage-analytics/read-scope';
 import {
   authorizeAndPlan,
   ensureScopeAccess,
@@ -37,6 +42,16 @@ jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () =
     ...actual,
     resolveEffectiveOrganizationSsoPolicies: (...args: unknown[]) =>
       mockResolveEffectiveOrganizationSsoPolicies(...args),
+  };
+});
+
+jest.mock('@/lib/usage-analytics/query', () => {
+  const actual = jest.requireActual<typeof UsageQueryModule>('@/lib/usage-analytics/query');
+  return {
+    ...actual,
+    loadDailyDays: jest.fn(actual.loadDailyDays),
+    resolveBotNumericIds: jest.fn(actual.resolveBotNumericIds),
+    resolveNumericIds: jest.fn(actual.resolveNumericIds),
   };
 });
 
@@ -125,6 +140,87 @@ describe('authorizeAndPlan', () => {
       code: 'SERVICE_UNAVAILABLE',
       message: 'Organization SSO policy is unavailable',
     });
+  });
+});
+
+async function runOverviewQuery(
+  ctx: Parameters<typeof authorizeAndPlan>[0],
+  filters: Parameters<typeof authorizeAndPlan>[1],
+  queryLabel: string
+) {
+  const plan = await authorizeAndPlan(ctx, filters, 'test');
+  if (!plan) throw new Error('Expected a plan');
+  return await queryUsage(
+    {
+      ctx,
+      filters,
+      plan,
+      route: 'test',
+      queryLabel,
+      groupsByHour: false,
+      resolveBots: true,
+    },
+    source => sql`SELECT COUNT(*)::int AS value FROM ${source.from}`
+  );
+}
+
+describe('withUsageReadScope', () => {
+  test('shares numeric and accessible-organization lookups across concurrent queries', async () => {
+    const user = await insertTestUser();
+    await createTestOrganization('Shared accessible org', user.id, 0);
+    const filters = UsageAnalyticsFiltersSchema.parse({
+      startDate: '2026-11-10T00:00:00.000Z',
+      endDate: '2026-11-12T00:00:00.000Z',
+      granularity: 'day',
+      personalScope: 'include-orgs',
+    });
+    const ctx = { user };
+    const expected = await runOverviewQuery(ctx, filters, 'standalone');
+
+    jest.mocked(loadDailyDays).mockClear();
+    jest.mocked(resolveNumericIds).mockClear();
+    mockResolveEffectiveOrganizationSsoPolicies.mockClear();
+
+    const results = await withUsageReadScope(async () =>
+      Promise.all(
+        Array.from({ length: 6 }, (_, index) => runOverviewQuery(ctx, filters, `shared-${index}`))
+      )
+    );
+
+    expect(results).toEqual(Array.from({ length: 6 }, () => expected));
+    // Daily metadata is read in each transaction's own snapshot, not shared across them.
+    expect(jest.mocked(loadDailyDays)).toHaveBeenCalledTimes(6);
+    expect(jest.mocked(resolveNumericIds)).toHaveBeenCalledTimes(1);
+    expect(mockResolveEffectiveOrganizationSsoPolicies).toHaveBeenCalledTimes(1);
+  });
+
+  test('shares numeric and bot account lookups across concurrent organization queries', async () => {
+    const user = await insertTestUser();
+    const organization = await createTestOrganization('Shared bot org', user.id, 0);
+    const filters = UsageAnalyticsFiltersSchema.parse({
+      startDate: '2026-11-10T00:00:00.000Z',
+      endDate: '2026-11-12T00:00:00.000Z',
+      granularity: 'day',
+      organizationId: organization.id,
+    });
+    const ctx = { user };
+    const expected = await runOverviewQuery(ctx, filters, 'standalone');
+
+    jest.mocked(loadDailyDays).mockClear();
+    jest.mocked(resolveNumericIds).mockClear();
+    jest.mocked(resolveBotNumericIds).mockClear();
+
+    const results = await withUsageReadScope(async () =>
+      Promise.all(
+        Array.from({ length: 6 }, (_, index) => runOverviewQuery(ctx, filters, `shared-${index}`))
+      )
+    );
+
+    expect(results).toEqual(Array.from({ length: 6 }, () => expected));
+    // Daily metadata is read in each transaction's own snapshot, not shared across them.
+    expect(jest.mocked(loadDailyDays)).toHaveBeenCalledTimes(6);
+    expect(jest.mocked(resolveNumericIds)).toHaveBeenCalledTimes(1);
+    expect(jest.mocked(resolveBotNumericIds)).toHaveBeenCalledTimes(1);
   });
 });
 

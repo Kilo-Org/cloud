@@ -38,7 +38,6 @@ export default async function PersonalBYOKPage() {
       const scopedInput = { organizationId: undefined };
       const results = await Promise.allSettled([
         queryClient.query(trpc.byok.list.queryOptions(personalInput)),
-        queryClient.query(trpc.byok.privateProvidersEnabled.queryOptions(personalInput)),
         queryClient.query(trpc.openAiChatGpt.status.queryOptions(personalInput)),
         queryClient.query(trpc.claudeBilling.status.queryOptions(scopedInput)),
         queryClient.query(trpc.byok.getKiloCreditsFallback.queryOptions(scopedInput)),

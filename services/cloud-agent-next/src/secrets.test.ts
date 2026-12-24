@@ -374,6 +374,24 @@ describe('readCloudAgentStreamTicketSecret', () => {
     await expect(readCloudAgentStreamTicketSecret(env)).resolves.toBe('bundle-stream');
   });
 
+  it('returns CLOUD_AGENT_STREAM_TICKET_SECRET outside production when present alongside NEXTAUTH_SECRET', async () => {
+    const { binding, getBundle } = stsBinding(
+      okBundle({
+        CLOUD_AGENT_STREAM_TICKET_SECRET: 'bundle-stream',
+        NEXTAUTH_SECRET: 'bundle-nextauth',
+      })
+    );
+    const env: CloudAgentNextSecretsEnv = {
+      ENVIRONMENT: 'development',
+      SECRETS_SOURCE: 'sts',
+      STS: binding,
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+    };
+
+    await expect(readCloudAgentStreamTicketSecret(env)).resolves.toBe('bundle-stream');
+    expect(getBundle).toHaveBeenCalledTimes(1);
+  });
+
   it('falls back to NEXTAUTH_SECRET outside production only when STS marks CLOUD_AGENT_STREAM_TICKET_SECRET missing', async () => {
     const { binding } = stsBinding(
       okBundle({ NEXTAUTH_SECRET: 'bundle-nextauth' }, ['CLOUD_AGENT_STREAM_TICKET_SECRET'])

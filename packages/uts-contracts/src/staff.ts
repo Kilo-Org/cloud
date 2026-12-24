@@ -16,6 +16,23 @@ export { UTS_STAFF_AUTHORIZATION_HEADER };
 /** The `amr` value of a passkey sign-in or step-up. */
 export const UTS_PASSKEY_AMR = 'passkey';
 
+/** Clock skew tolerated for a passkey `auth_time` just ahead of the current time. */
+export const UTS_PASSKEY_CLOCK_SKEW_SECONDS = 60;
+
+/**
+ * Whether a passkey `auth_time` is fresh at `nowMs`: within `maxAgeMs`, allowing
+ * {@link UTS_PASSKEY_CLOCK_SKEW_SECONDS} of future clock skew. Non-finite timestamps are stale.
+ */
+export function isFreshPasskeyAuthTimeMs(
+  authTimeMs: number,
+  maxAgeMs: number,
+  nowMs: number
+): boolean {
+  if (!Number.isFinite(authTimeMs) || !Number.isFinite(nowMs)) return false;
+  const clockSkewMs = UTS_PASSKEY_CLOCK_SKEW_SECONDS * 1_000;
+  return authTimeMs <= nowMs + clockSkewMs && nowMs - authTimeMs <= maxAgeMs;
+}
+
 /**
  * Whether `amr` names a passkey sign-in whose `auth_time` is fresh at `nowSeconds`: signed in
  * within `maxAgeSeconds`, allowing 60 seconds of clock skew for an `auth_time` just ahead of
@@ -31,7 +48,6 @@ export function isFreshPasskeyAuth(
     amr !== undefined &&
     amr.includes(UTS_PASSKEY_AMR) &&
     authTimeSeconds !== undefined &&
-    authTimeSeconds <= nowSeconds + 60 &&
-    nowSeconds - authTimeSeconds <= maxAgeSeconds
+    isFreshPasskeyAuthTimeMs(authTimeSeconds * 1_000, maxAgeSeconds * 1_000, nowSeconds * 1_000)
   );
 }

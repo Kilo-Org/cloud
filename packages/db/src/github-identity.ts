@@ -1,7 +1,7 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, like, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { WorkerDb } from './client';
-import { kilocode_users, user_github_app_tokens } from './schema';
+import { kilocode_users, oauth_refresh_exchange_leases, user_github_app_tokens } from './schema';
 import { isGoneOrDeletingBlockedReason } from './user-soft-delete-reasons';
 
 export const GitHubIdentityPreconditionSchema = z
@@ -19,6 +19,9 @@ export type GitHubIdentityReader = Pick<GitHubIdentityTransaction, 'select'>;
 const identityWritesLockKey = (userId: string) => `github-identity:${userId}`;
 const githubGrantLockKey = (githubUserId: string) =>
   `github-user-authorization:standard:${githubUserId}`;
+
+/** Attempt ids with this prefix reserve a credential row across a GitHub disconnect. */
+export const GITHUB_DISCONNECT_RESERVATION_PREFIX = 'github-disconnect:';
 
 /**
  * The authenticated GitHub user shared by every identity connection flow.
@@ -141,4 +144,27 @@ export async function tryLockGitHubGrant(
     sql`SELECT pg_try_advisory_xact_lock(hashtext(${githubGrantLockKey(githubUserId)})) AS locked`
   );
   return result.rows[0]?.locked === true;
+}
+
+/**
+ * Whether a disconnect holds a live reservation on this credential row while
+ * GitHub revokes the grant. Identity writers must reject rather than replace
+ * the credential until that bounded reservation expires or is released.
+ */
+export async function hasActiveGitHubDisconnectReservation(
+  tx: GitHubIdentityTransaction,
+  authorizationId: string
+): Promise<boolean> {
+  const [reservation] = await tx
+    .select({ attemptId: oauth_refresh_exchange_leases.attempt_id })
+    .from(oauth_refresh_exchange_leases)
+    .where(
+      and(
+        eq(oauth_refresh_exchange_leases.user_github_app_token_id, authorizationId),
+        like(oauth_refresh_exchange_leases.attempt_id, `${GITHUB_DISCONNECT_RESERVATION_PREFIX}%`),
+        sql`${oauth_refresh_exchange_leases.expires_at} > clock_timestamp()`
+      )
+    )
+    .limit(1);
+  return reservation !== undefined;
 }

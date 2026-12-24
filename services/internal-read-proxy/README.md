@@ -15,7 +15,7 @@ tokens.
 ## 1. Mint a token
 
 1. Open `https://app.kilo.ai/admin/read-proxy` and complete the passkey check.
-2. Select one target service (`db`, `axiom`, `sentry`, `r2`, `analytics-engine`, `pylon`, or `posthog`), give the token
+2. Select one target service (`db`, `axiom`, `sentry`, `r2`, `analytics-engine`, `billing`, `pylon`, or `posthog`), give the token
    a descriptive name, and pick a TTL (`1`, `7`, or `30` days).
    - For `r2`, select the specific bucket(s) the token may read; bucket scope is fixed at mint time.
 3. Click **Mint Token** (completing the passkey check if prompted) and copy the token
@@ -45,11 +45,16 @@ them as CLI flags.
 |---|---|---|---|
 | `db` | `KILO_READ_DB_TOKEN` (`KILO_READ_TOKEN`) | `sql`, `explain` | `/v1/db/query`, `/v1/db/explain` |
 | `axiom` | `KILO_READ_AXIOM_TOKEN` | `apl` | `/v1/axiom/apl` |
-| `sentry` | `KILO_READ_SENTRY_TOKEN` | `sentry` | `/v1/sentry/projects/list`, `/v1/sentry/issues/list`, `/v1/sentry/issues/get`, `/v1/sentry/issues/events`, `/v1/sentry/events/get`, `/v1/sentry/releases/get` |
+| `sentry` | `KILO_READ_SENTRY_TOKEN` | `sentry` | `/v1/sentry/projects/list`, `/v1/sentry/issues/list`, `/v1/sentry/issues/get`, `/v1/sentry/issues/events`, `/v1/sentry/events/get`, `/v1/sentry/releases/get`, `/v1/sentry/stats/get` |
 | `r2` | `KILO_READ_R2_TOKEN` | `r2` | `/v1/r2/list`, `/v1/r2/head`, `/v1/r2/get` |
 | `analytics-engine` | `KILO_READ_ANALYTICS_ENGINE_TOKEN` | `ae` | `/v1/analytics-engine/sql` |
+| `billing` | `KILO_READ_BILLING_TOKEN` | — | `/v1/billing/cloudflare/usage`, `/v1/billing/vercel/charges`, `/v1/billing/aws/cost`, `/v1/billing/axiom/ingest` |
 | `pylon` | `KILO_READ_PYLON_TOKEN` | `pylon` | `/v1/pylon/issues/search`, `/v1/pylon/issues/get`, `/v1/pylon/issues/messages` |
 | `posthog` | `KILO_READ_POSTHOG_TOKEN` | `posthog` | `/v1/posthog/flags/list`, `/v1/posthog/flags/get`, `/v1/posthog/flags/status`, `/v1/posthog/flags/dependents`, `/v1/posthog/flags/scheduled-changes` |
+| `perf-profile` (workload-only) | — | — | `/v1/cloudflare/pprof`, `/v1/traces/waterfall` |
+
+`perf-profile` is workload-only: it is never available to minted staff tokens and accepts only STS
+workload access tokens.
 
 `posthog` reads feature-flag metadata from one server-pinned PostHog project. Responses are
 privacy-projected: property filter values, payload values, creator data, and status reasons never
@@ -89,9 +94,9 @@ codes:
 | Area | Location |
 |---|---|
 | Bot skill (post-setup usage) | `services/internal-read-proxy/SKILL.md` |
-| API contracts, paths, allowlists, and limits | `packages/sts-contracts/src/internal-read-proxy.ts`, `packages/sts-contracts/src/internal-read-proxy-{axiom,sentry,r2,analytics-engine,pylon,posthog}.ts` |
+| API contracts, paths, allowlists, and limits | `packages/sts-contracts/src/internal-read-proxy.ts`, `packages/sts-contracts/src/internal-read-proxy-{axiom,billing,sentry,r2,analytics-engine,pylon,posthog,perf-profile}.ts` |
 | R2 bucket catalog | `packages/sts-contracts/src/internal-read-proxy-r2-buckets.ts` |
 | CLI entrypoint and per-service commands | `scripts/kilo-read.mjs`, `scripts/kilo-read/` |
-| Worker routing, auth, and service backends | `services/internal-read-proxy/src/routes.ts`, `services/internal-read-proxy/src/{db,axiom,sentry,r2,analytics-engine,pylon,posthog}/` |
+| Worker routing, auth, and service backends | `services/internal-read-proxy/src/routes.ts`, `services/internal-read-proxy/src/{db,axiom,billing,sentry,r2,analytics-engine,pylon,posthog,perf-profile}/` |
 | Admin UI and token management router | `apps/web/src/app/admin/read-proxy/page.tsx`, `apps/web/src/routers/admin-read-proxy-router.ts` |
 | Postgres read-only role and table grants | `services/sts/sql/setup-internal-read-proxy.sql` |

@@ -236,6 +236,11 @@ describe('verifyBitbucketReviewSummaryForCompletion', () => {
       reason: 'integration_unavailable',
     },
     {
+      name: 'a suspended connection',
+      value: integration({ suspended_at: '2026-06-24T00:00:00.000Z' }),
+      reason: 'integration_unavailable',
+    },
+    {
       name: 'a malformed workspace UUID',
       value: integration({ platform_account_id: 'not-a-uuid' }),
       reason: 'workspace_unavailable',

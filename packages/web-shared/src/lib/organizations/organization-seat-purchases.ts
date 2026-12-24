@@ -1,10 +1,11 @@
 import type { Organization, OrganizationSeatsPurchase } from '@kilocode/db/schema';
 import { organization_seats_purchases, organizations } from '@kilocode/db/schema';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { TERMINAL_ORGANIZATION_SEAT_PURCHASE_STATUSES } from '@kilocode/organization-entitlement';
 import { and, desc, eq, inArray, notInArray, sql } from 'drizzle-orm';
 
 /** Purchase statuses that terminate a subscription's seat entitlement. */
-export const TERMINAL_SEAT_PURCHASE_STATUSES = ['ended', 'canceled', 'incomplete_expired'] as const;
+export const TERMINAL_SEAT_PURCHASE_STATUSES = TERMINAL_ORGANIZATION_SEAT_PURCHASE_STATUSES;
 
 /** The append-only seat purchase table's latest row is the current subscription state. */
 export async function getMostRecentSeatPurchase(

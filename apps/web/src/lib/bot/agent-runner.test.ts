@@ -7,6 +7,7 @@ import {
 } from '@/lib/cloud-agent-next/cloud-agent-client';
 import { computeCloudAgentNextBalanceCheckEligibility } from '@/lib/cloud-agent-next/balance-check-eligibility';
 import { runBotAgent } from './agent-runner';
+import { getBotState } from '@/lib/bot/state';
 import type { SpawnCloudAgentInput as SpawnInput } from './tools/spawn-cloud-agent-session';
 import {
   buildGitLabCloneUrl,
@@ -39,6 +40,7 @@ import {
 } from './inference-authorization';
 import { isBotUserAccountAvailable } from './platform-helpers';
 import { botCloudAgentToken, BotCloudAgentReconnectRequired } from './cloud-agent-authorization';
+import { LinearBotLinkReconnectRequired } from './linear-link-authorization';
 import { generateCloudAgentWorkflowToken } from '@/lib/auth/kilo-token-signing';
 import { generateApiToken } from '@/lib/auth/kilo-token-signing';
 
@@ -65,7 +67,13 @@ const mockPrepareSession = jest.fn<
 >();
 const mockInitiateFromPreparedSession = jest.fn<Promise<void>, []>();
 const mockPromptLinkAccount = jest.fn<Promise<void>, [unknown]>(async () => {});
+const mockAssertLinearBotLinkAuthorized = jest.fn<Promise<void>, unknown[]>(async () => undefined);
+const mockUnlinkKiloUser = jest.fn<Promise<void>, unknown[]>(async () => undefined);
 let mockPostsLinkPromptToThread = false;
+
+jest.mock('@/lib/bot-identity', () => ({
+  unlinkKiloUser: (...args: unknown[]) => mockUnlinkKiloUser(...args),
+}));
 
 jest.mock('ai', () => ({
   ToolLoopAgent: jest.fn().mockImplementation((options: AgentOptions) => {
@@ -95,6 +103,15 @@ jest.mock('./cloud-agent-authorization', () => ({
   BotCloudAgentReconnectRequired: class BotCloudAgentReconnectRequired extends Error {
     constructor() {
       super('Reconnect your Kilo account for this installation, then mention Kilo again.');
+    }
+  },
+}));
+jest.mock('./linear-link-authorization', () => ({
+  assertLinearBotLinkAuthorized: (...args: unknown[]) => mockAssertLinearBotLinkAuthorized(...args),
+  LinearBotLinkReconnectRequired: class LinearBotLinkReconnectRequired extends Error {
+    linkUnlinked = true;
+    constructor() {
+      super('Reconnect your Kilo account for this Linear workspace, then mention Kilo again.');
     }
   },
 }));
@@ -254,6 +271,7 @@ function runParams(platform: 'github' | 'slack' | 'linear' = 'github') {
     platformIntegration: {
       id: 'bot-integration-1',
       platform,
+      ...(platform === 'linear' ? { platform_installation_id: 'linear-workspace-1' } : {}),
       owned_by_organization_id: 'org-1',
       owned_by_user_id: null,
       metadata: null,
@@ -266,6 +284,10 @@ function runParams(platform: 'github' | 'slack' | 'linear' = 'github') {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockAssertLinearBotLinkAuthorized.mockReset();
+  mockAssertLinearBotLinkAuthorized.mockResolvedValue(undefined);
+  mockUnlinkKiloUser.mockClear();
+  jest.mocked(getBotState).mockReturnValue(undefined as never);
   jest.mocked(botCloudAgentToken).mockResolvedValue(null);
   toolInput = { prompt: 'Review PR #42 without changing it', mode: 'ask' };
   mockGenerate.mockImplementation(async () => {
@@ -489,6 +511,125 @@ it('refuses unavailable accounts before repository lookups, token minting, or in
   expect(generateCloudAgentWorkflowToken).not.toHaveBeenCalled();
   expect(getGitLabRepositoryContext).not.toHaveBeenCalled();
   expect(mockGenerate).not.toHaveBeenCalled();
+});
+
+describe('Linear link authorization', () => {
+  it('refuses to mint a legacy inference token when the Linear link is revoked', async () => {
+    mockAssertLinearBotLinkAuthorized.mockImplementationOnce(async () => {
+      throw new LinearBotLinkReconnectRequired();
+    });
+
+    const result = await runBotAgent(runParams('linear'));
+
+    expect(result.startedCloudAgentSession).toBe(false);
+    expect(mockAssertLinearBotLinkAuthorized).toHaveBeenCalledWith(
+      expect.objectContaining({
+        identity: expect.objectContaining({
+          platform: 'linear',
+          teamId: 'linear-workspace-1',
+          userId: 'requester-1',
+        }),
+        kiloUserId: 'user-1',
+        platformIntegration: expect.objectContaining({
+          id: 'bot-integration-1',
+          platform: 'linear',
+        }),
+      })
+    );
+    expect(generateApiToken).not.toHaveBeenCalled();
+    expect(generateCloudAgentWorkflowToken).not.toHaveBeenCalled();
+    expect(mockPromptLinkAccount).toHaveBeenCalled();
+    expect(mockGenerate).not.toHaveBeenCalled();
+  });
+
+  it('refuses to mint a Cloud Agent workflow token when the Linear link stops authorizing', async () => {
+    mockAssertLinearBotLinkAuthorized
+      .mockResolvedValueOnce(undefined)
+      .mockImplementationOnce(async () => {
+        throw new LinearBotLinkReconnectRequired();
+      });
+
+    const result = await runBotAgent(runParams('linear'));
+
+    expect(result.startedCloudAgentSession).toBe(false);
+    expect(mockAssertLinearBotLinkAuthorized).toHaveBeenCalledTimes(2);
+    expect(generateCloudAgentWorkflowToken).not.toHaveBeenCalled();
+    expect(createCloudAgentNextClient).not.toHaveBeenCalled();
+    expect(mockPrepareSession).not.toHaveBeenCalled();
+    expect(mockPromptLinkAccount).toHaveBeenCalled();
+  });
+
+  it('does not use the Kilo organization id as the Linear workspace id', async () => {
+    const params = runParams('linear');
+    params.platformIntegration = {
+      ...params.platformIntegration,
+      platform_installation_id: null,
+    } as PlatformIntegration;
+
+    await runBotAgent(params);
+
+    const input = mockAssertLinearBotLinkAuthorized.mock.calls[0]?.[0];
+    expect(input).toMatchObject({ kiloUserId: 'user-1' });
+    expect((input as { identity?: unknown }).identity).toBeUndefined();
+  });
+
+  it('does not derive a Linear identity from a callback synthetic author', async () => {
+    const params: Parameters<typeof runBotAgent>[0] = runParams('linear');
+    delete params.rawMessage;
+    params.message = {
+      ...params.message,
+      author: { ...params.message.author, userId: 'user-1' },
+    } as Message;
+
+    await runBotAgent(params);
+
+    const input = mockAssertLinearBotLinkAuthorized.mock.calls[0]?.[0];
+    expect(input).toMatchObject({ kiloUserId: 'user-1' });
+    expect((input as { identity?: unknown }).identity).toBeUndefined();
+  });
+
+  it('uses the fetched source message identity for a Linear callback', async () => {
+    const params: Parameters<typeof runBotAgent>[0] = runParams('linear');
+    const sourceMessage = params.rawMessage;
+    delete params.rawMessage;
+    params.callbackSourceMessage = sourceMessage;
+    params.message = {
+      ...params.message,
+      author: { ...params.message.author, userId: 'user-1' },
+    } as Message;
+
+    await runBotAgent(params);
+
+    expect(mockAssertLinearBotLinkAuthorized).toHaveBeenCalledWith(
+      expect.objectContaining({
+        identity: expect.objectContaining({
+          platform: 'linear',
+          teamId: 'linear-workspace-1',
+          userId: 'requester-1',
+        }),
+        kiloUserId: 'user-1',
+      })
+    );
+  });
+
+  it('does not unlink a differently owned live Linear mapping on a user mismatch', async () => {
+    const state = { delete: jest.fn() };
+    jest.mocked(getBotState).mockReturnValue(state as never);
+    mockAssertLinearBotLinkAuthorized.mockImplementationOnce(async () => {
+      throw new LinearBotLinkReconnectRequired();
+    });
+
+    const result = await runBotAgent(runParams('linear'));
+
+    expect(result.startedCloudAgentSession).toBe(false);
+    expect(mockAssertLinearBotLinkAuthorized).toHaveBeenCalledWith(
+      expect.objectContaining({ kiloUserId: 'user-1' })
+    );
+    expect(mockUnlinkKiloUser).not.toHaveBeenCalled();
+    expect(generateApiToken).not.toHaveBeenCalled();
+    expect(generateCloudAgentWorkflowToken).not.toHaveBeenCalled();
+    expect(mockGenerate).not.toHaveBeenCalled();
+  });
 });
 
 describe('Cloud Agent launch token', () => {

@@ -1,4 +1,4 @@
-import { afterAll, afterEach, describe, expect, it } from '@jest/globals';
+import { afterAll, afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -15,6 +15,8 @@ type ReorderInput = ListInput & { keyIds: string[] };
 const listKey = (input: ListInput) => ['byok', 'list', input];
 let mockKeys: BYOKApiKeyResponse[] = [];
 let mockByokPrivateProvidersEnabled = false;
+let mockModelDetailQueries: boolean[] = [];
+let mockPrivateProvidersEnabledQueries = 0;
 let mockListError: unknown = undefined;
 let mockListPending = false;
 const mockReorder = jest.fn(async ({ keyIds }: ReorderInput) => {
@@ -45,9 +47,12 @@ jest.mock('@/lib/trpc/utils', () => ({
           }),
         },
         listModelDetails: {
-          queryOptions: (input: object) => ({
+          queryOptions: (input: { catalogMode?: boolean }) => ({
             queryKey: ['byok', 'models', input],
-            queryFn: async () => ({}),
+            queryFn: async () => {
+              mockModelDetailQueries.push(!!input.catalogMode);
+              return {};
+            },
           }),
         },
         listPrivateProviderCatalogModelIds: {
@@ -59,7 +64,10 @@ jest.mock('@/lib/trpc/utils', () => ({
         privateProvidersEnabled: {
           queryOptions: (input: ListInput) => ({
             queryKey: ['byok', 'private providers-enabled', input],
-            queryFn: async () => mockByokPrivateProvidersEnabled,
+            queryFn: async () => {
+              mockPrivateProvidersEnabledQueries += 1;
+              return mockByokPrivateProvidersEnabled;
+            },
           }),
         },
         previewRouting: { pathFilter: () => ({ queryKey: ['byok', 'previewRouting'] }) },
@@ -379,6 +387,11 @@ describe('BYOK key list states', () => {
       await new Promise(resolve => setTimeout(resolve, 0));
     });
 
+  beforeEach(() => {
+    mockModelDetailQueries = [];
+    mockPrivateProvidersEnabledQueries = 0;
+  });
+
   afterEach(async () => {
     await flush();
     await act(async () => root?.unmount());
@@ -388,6 +401,9 @@ describe('BYOK key list states', () => {
     mockKeys = [];
     mockListError = undefined;
     mockListPending = false;
+    mockByokPrivateProvidersEnabled = false;
+    mockModelDetailQueries = [];
+    mockPrivateProvidersEnabledQueries = 0;
   });
 
   function sampleKey(provider_id = 'anthropic'): BYOKApiKeyResponse {
@@ -407,18 +423,18 @@ describe('BYOK key list states', () => {
     };
   }
 
-  async function mount(useCache = true) {
+  async function mount(useCache = true, props: { organizationId?: string } = {}) {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     queryClient = client;
+    const listInput = props.organizationId ? { organizationId: props.organizationId } : {};
     if (useCache) {
-      client.setQueryData(listKey({}), mockKeys);
+      client.setQueryData(listKey(listInput), mockKeys);
     }
-    client.setQueryData(['byok', 'private providers-enabled', {}], false);
     const dom = installDom();
     root = createRoot(dom.container);
     await act(async () => {
       root?.render(
-        createElement(QueryClientProvider, { client }, createElement(BYOKKeysManager, {}))
+        createElement(QueryClientProvider, { client }, createElement(BYOKKeysManager, props))
       );
     });
     return dom.container;
@@ -429,6 +445,42 @@ describe('BYOK key list states', () => {
       button => button.textContent?.trim() === label
     );
   }
+
+  it('does not query model catalogs or private-provider state without consumers', async () => {
+    mockKeys = [];
+    const container = await mount();
+    await flush();
+
+    expect(mockModelDetailQueries).toEqual([]);
+    expect(mockPrivateProvidersEnabledQueries).toBe(0);
+    expect(container.textContent).toContain('No BYOK keys configured');
+  });
+
+  it.each<[string, Partial<BYOKApiKeyResponse>, boolean[]]>([
+    ['provider-mode key', { provider_id: 'anthropic' }, [false]],
+    ['catalog-mode key', { provider_id: 'anthropic', serve_catalog_models: true }, [true]],
+    ['private provider key', { provider_id: 'private-a1b2c3d4e5' }, []],
+    ['unsupported provider key', { provider_id: 'gmicloud' }, []],
+  ])('queries only the model catalog consumed by a %s', async (_name, fields, expected) => {
+    mockKeys = [{ ...sampleKey(), ...fields }];
+    await mount();
+    await flush();
+
+    expect(mockModelDetailQueries).toEqual(expected);
+    expect(mockPrivateProvidersEnabledQueries).toBe(0);
+  });
+
+  it('loads the private-provider state for an organization so managers keep private providers', async () => {
+    mockByokPrivateProvidersEnabled = true;
+    mockKeys = [];
+    const container = await mount(true, {
+      organizationId: '00000000-0000-4000-8000-000000000008',
+    });
+    await flush();
+
+    expect(mockPrivateProvidersEnabledQueries).toBe(1);
+    expect(findButton(container, 'Add private provider')).toBeDefined();
+  });
 
   it('shows skeleton placeholders while the key list loads', async () => {
     mockListPending = true;

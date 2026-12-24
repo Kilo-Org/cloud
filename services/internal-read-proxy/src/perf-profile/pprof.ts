@@ -4,10 +4,12 @@ import type {
 } from '@kilocode/sts-contracts';
 
 /**
- * Minimal, bounded decoder for gzip-compressed pprof profiles returned by Cloudflare's
- * on-demand Workers/DO profiling API. Only the fields required to build a flamegraph are read:
- * sample types, samples, locations, functions, and the string table. Invalid, oversized, or
- * decompression-bomb payloads fail closed (`null`).
+ * Minimal, bounded decoder for pprof profiles returned by Cloudflare's on-demand Workers/DO
+ * profiling API. Accepts both gzip-compressed and raw protobuf payloads. Only the fields required
+ * to build a flamegraph are read: capture time (`time_nanos` -> `capturedAt`), sample types,
+ * samples, locations, functions, and the string table. Returns a structured `PprofDecodeOutcome`:
+ * `{ kind: 'malformed' }` for invalid, oversized, or decompression-bomb input (never `null`), and
+ * `{ kind: 'empty' }` for valid zero-sample captures.
  */
 
 const DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });

@@ -337,6 +337,44 @@ it.each(['recorded', 'duplicate', 'null', 'throw'] as const)(
   }
 );
 
+it('releases a writer slot on commit while persistence is still pending', async () => {
+  const held = await holdWrites(7);
+  try {
+    const commit = Promise.withResolvers<void>();
+    const persisted = Promise.withResolvers<typeof recorded>();
+    persist.mockImplementationOnce(
+      async (_core, _metadata, _prior, _posthog, _bouncer, _context, options) => {
+        await commit.promise;
+        options?.onCommit?.();
+        return persisted.promise;
+      }
+    );
+    let writerSettled = false;
+    const writer = POST(request('queue')).finally(() => {
+      writerSettled = true;
+    });
+    while (persist.mock.calls.length < 8) await new Promise(resolve => setImmediate(resolve));
+
+    let waitingSettled = false;
+    const waiting = POST(request('queue')).finally(() => {
+      waitingSettled = true;
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    expect(waitingSettled).toBe(false);
+
+    commit.resolve();
+    const waitingResponse = await waiting;
+    expect(waitingResponse.status).toBe(200);
+    expect(writerSettled).toBe(false);
+    expect(persist).toHaveBeenCalledTimes(9);
+
+    persisted.resolve(recorded);
+    expect((await writer).status).toBe(200);
+  } finally {
+    await held.drain();
+  }
+});
+
 it('composes actual route429 with the queue writer client without acknowledgement or fallback', async () => {
   writerPool.waitingCount = 1;
   const fetchWriter: typeof fetch = async (url, init) =>

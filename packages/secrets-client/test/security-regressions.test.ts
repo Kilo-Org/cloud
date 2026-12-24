@@ -1445,4 +1445,112 @@ describe('HTTP 401/403 handling', () => {
       await Promise.allSettled(attempt2Settled);
     }
   });
+
+  it('clamps a generation-1 HTTP retry answer to the generation of a token concurrently rejected by an older attempt', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-13T00:00:00Z'));
+    const droppedOld = Promise.withResolvers<boolean>();
+    const invalidate = vi.fn((rejected: string) =>
+      rejected === 'identity-b' ? Promise.resolve(true) : droppedOld.promise
+    );
+    let token = 'identity-a';
+    const getIdentityToken = Object.assign(() => token, { invalidate });
+
+    const attempt2Started = Promise.withResolvers<void>();
+    const attempt2Refusal = Promise.withResolvers<void>();
+    const attempt3Started = Promise.withResolvers<void>();
+    const attempt3Refusal = Promise.withResolvers<void>();
+    const attempt3RetryStarted = Promise.withResolvers<void>();
+    const attempt3RetryAnswer = Promise.withResolvers<void>();
+    const seenAuthHeaders: (string | null)[] = [];
+    let fetchCalls = 0;
+
+    const fetchFn = vi.fn<typeof fetch>(async (_input, init) => {
+      fetchCalls += 1;
+      seenAuthHeaders.push(new Headers(init?.headers).get('Authorization'));
+      if (fetchCalls === 1) return Response.json(okBundle('"0123456789abcdef"', 'one'));
+      if (fetchCalls === 2) {
+        attempt2Started.resolve();
+        await attempt2Refusal.promise;
+        return new Response(null, { status: 401 });
+      }
+      if (fetchCalls === 3) {
+        attempt3Started.resolve();
+        await attempt3Refusal.promise;
+        return new Response(null, { status: 401 });
+      }
+      if (fetchCalls === 4) {
+        attempt3RetryStarted.resolve();
+        await attempt3RetryAnswer.promise;
+        return Response.json(okBundle('"fedcba9876543210"', 'stale-from-identity-a'));
+      }
+      return Response.json(okBundle('"0011223344556677"', 'fresh-after-retry'));
+    });
+
+    const secrets = createHttpSecrets({
+      stsUrl: 'https://sts.test',
+      getIdentityToken,
+      fetch: fetchFn,
+    });
+    const attempt2Settled: Promise<unknown>[] = [];
+    const attempt3Settled: Promise<unknown>[] = [];
+
+    try {
+      await expect(secrets.get('FOO')).resolves.toBe('one');
+      // Start attempt 2 under generation 0 with identity-a.
+      vi.setSystemTime(Date.now() + 241_000);
+      await expect(
+        secrets.get('FOO', { waitUntil: p => void attempt2Settled.push(p) })
+      ).resolves.toBe('one');
+      await attempt2Started.promise;
+      // Time out attempt 2, then start higher-id attempt 3 under generation 0 with identity-b.
+      vi.setSystemTime(Date.now() + 5_000);
+      await expect(secrets.get('FOO')).resolves.toBe('one');
+      token = 'identity-b';
+      vi.setSystemTime(Date.now() + 6_000);
+      await expect(
+        secrets.get('FOO', { waitUntil: p => void attempt3Settled.push(p) })
+      ).resolves.toBe('one');
+      await attempt3Started.promise;
+
+      // Attempt 3 rejects identity-b (advancing generation 0 -> 1), then retries with
+      // identity-a at tryGeneration 1 while older attempt 2 still holds identity-a in flight.
+      token = 'identity-a';
+      attempt3Refusal.resolve();
+      await attempt3RetryStarted.promise;
+      expect(fetchCalls).toBe(4);
+
+      // Older attempt 2 rejects identity-a at generation 0 while attempt 3's retry is in flight.
+      attempt2Refusal.resolve();
+      await vi.waitFor(() => expect(invalidate).toHaveBeenCalledWith('identity-a'));
+
+      // Attempt 3's 200 OK was acquired under generation 1, but identity-a was concurrently
+      // rejected at generation 0: its answer must be clamped to generation 0 and dropped.
+      attempt3RetryAnswer.resolve();
+      await attempt3Settled[0];
+      await expect(secrets.get('FOO')).rejects.toMatchObject({ reason: 'unavailable' });
+
+      // Once identity-a's invalidation completes, a retry with a fresh token under the current
+      // generation restores the cache.
+      token = 'fresh-identity';
+      droppedOld.resolve(true);
+      await vi.waitFor(async () => {
+        await expect(secrets.get('FOO')).resolves.toBe('fresh-after-retry');
+      });
+      await attempt2Settled[0];
+      expect(seenAuthHeaders).toEqual([
+        'Bearer identity-a',
+        'Bearer identity-a',
+        'Bearer identity-b',
+        'Bearer identity-a',
+        'Bearer fresh-identity',
+      ]);
+    } finally {
+      attempt2Refusal.resolve();
+      attempt3Refusal.resolve();
+      attempt3RetryAnswer.resolve();
+      droppedOld.resolve(false);
+      await Promise.allSettled([...attempt2Settled, ...attempt3Settled]);
+    }
+  });
 });

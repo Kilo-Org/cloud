@@ -61,6 +61,8 @@ const CATALOG_ACCOUNT_ISSUE_MESSAGES: Record<InternalBotAccountIssue, string> = 
   'not-a-bot': 'the account is not a bot user',
   blocked: 'the account is blocked',
   'missing-api-token-pepper': 'the account has no API token pepper',
+  staff: 'the account is a staff user',
+  'wrong-email': 'the account email is not the canonical internal bot email',
 };
 
 /**

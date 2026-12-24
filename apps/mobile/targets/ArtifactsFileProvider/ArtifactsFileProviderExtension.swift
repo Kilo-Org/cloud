@@ -1,3 +1,4 @@
+import Darwin
 import FileProvider
 import UniformTypeIdentifiers
 
@@ -461,6 +462,90 @@ final class ArtifactsEnumerator: NSObject, NSFileProviderEnumerator {
 }
 
 /**
+ Biometric App Lock terms for the Files-app location.
+
+ The app process (`modules/artifacts-provider/ios/ArtifactsProviderModule.swift`)
+ writes these keys into the shared app group defaults; this extension checks
+ them before touching the mirror. Visibility is shared through the same suite
+ because the Files app can query the extension process while the app is locked,
+ terminated, or backgrounded past the lock interval.
+
+ Fails closed: an unavailable suite or a lock switch the app has not yet
+ written withholds the mirror, so an install that has never reported its
+ settled terms cannot expose session titles or artifact bytes.
+ */
+enum ArtifactLockState {
+  static let lockEnabledKey = "artifactsLockEnabled"
+  static let lockIntervalMsKey = "artifactsLockIntervalMs"
+  static let backgroundedAtMsKey = "artifactsBackgroundedAtMs"
+  static let visibleKey = "artifactsVisible"
+  static let visibleLockFileName = "artifacts-provider-visible.lock"
+
+  static func isWithheld(now: Date = Date()) -> Bool {
+    guard let defaults = UserDefaults(suiteName: ArtifactMirror.appGroupIdentifier) else {
+      return true
+    }
+    // An absent switch is unsettled, not disabled: withhold until the app has
+    // pushed its settled terms.
+    guard defaults.object(forKey: lockEnabledKey) != nil else {
+      return true
+    }
+    guard defaults.bool(forKey: lockEnabledKey) else {
+      return false
+    }
+    guard defaults.bool(forKey: visibleKey) else {
+      return true
+    }
+    // A background window is bounded by the lock interval, which is the
+    // configured grace period after the app leaves the foreground.
+    if defaults.object(forKey: backgroundedAtMsKey) != nil {
+      let backgroundedAt = defaults.double(forKey: backgroundedAtMsKey)
+      let intervalMs = max(0, defaults.double(forKey: lockIntervalMsKey))
+      let elapsed = now.timeIntervalSince1970 * 1000 - backgroundedAt
+      return elapsed < 0 || elapsed >= intervalMs
+    }
+    // Without a background window, visibility only holds while the app process
+    // is in the foreground. The flag can be left behind when that process ends
+    // without a termination callback (a crash, force quit, or the system
+    // reaping it while the Files app still browses). The app holds an exclusive
+    // lock on this file only while foreground-visible, and the system releases
+    // that lock when the app process ends, so a probe here detects a live
+    // holder without relying on a termination hook having run.
+    return !isVisibleLockHeld()
+  }
+
+  /**
+   Whether the app process currently holds the foreground visibility lock.
+
+   The extension probes with a shared lock so concurrent probes never exclude
+   each other; only the app's exclusive hold makes the probe fail. The
+   extension never creates the lock file: a missing container, missing file,
+   or unreadable descriptor means no app process holds the lock, so the caller
+   withholds the mirror.
+   */
+  private static func isVisibleLockHeld() -> Bool {
+    guard
+      let container = FileManager.default.containerURL(
+        forSecurityApplicationGroupIdentifier: ArtifactMirror.appGroupIdentifier
+      )
+    else {
+      return false
+    }
+    let url = container.appendingPathComponent(visibleLockFileName, isDirectory: false)
+    let descriptor = open(url.path, O_RDONLY)
+    guard descriptor >= 0 else {
+      return false
+    }
+    defer { close(descriptor) }
+    if flock(descriptor, LOCK_SH | LOCK_NB) == 0 {
+      _ = flock(descriptor, LOCK_UN)
+      return false
+    }
+    return errno == EWOULDBLOCK
+  }
+}
+
+/**
  The mirror the app writes, read through the shared app group.
 
  Layout and keys mirror `src/lib/artifacts/artifact-mirror.ts` and
@@ -519,6 +604,11 @@ final class ArtifactMirror: @unchecked Sendable {
   func manifest() -> ArtifactManifest? {
     lock.lock()
     defer { lock.unlock() }
+    if ArtifactLockState.isWithheld() {
+      cachedManifest = nil
+      cachedStamp = nil
+      return nil
+    }
     guard let url = Self.manifestURL() else {
       cachedManifest = nil
       cachedStamp = nil

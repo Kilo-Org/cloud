@@ -1,6 +1,7 @@
 /* eslint-disable drizzle/enforce-delete-with-where */
 import { generateKeyPairSync } from 'node:crypto';
 import { decryptKeyedEnvelope } from '@kilocode/encryption';
+import { buildBitbucketOrganizationCredentialLockKey } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import type * as OrganizationAuditLogsModule from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
@@ -15,7 +16,7 @@ import {
   platform_integrations,
   platform_oauth_credentials,
 } from '@kilocode/db/schema';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import {
   BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
   BitbucketIntegrationConnectionConflictError,
@@ -487,6 +488,51 @@ describe('Bitbucket OAuth credential storage', () => {
     await storeBitbucketIntegration(integrationInput({ type: 'user', id: user.id }, user.id));
 
     await expect(db.select().from(organization_audit_logs)).resolves.toEqual([]);
+  });
+
+  it('serializes organization OAuth credential writes on the shared credential lock key', async () => {
+    const actor = await insertTestUser();
+    const organization = await createTestOrganization('Serialized Connect Org', actor.id, 0);
+    const owner = { type: 'org', id: organization.id } as const;
+    const holder = await db.$client.connect();
+    const lockKey = buildBitbucketOrganizationCredentialLockKey(organization.id);
+    const keyResult = await db.execute<{ key: string }>(
+      sql`SELECT hashtextextended(${lockKey}, 0)::text AS key`
+    );
+    const key = keyResult.rows[0]?.key;
+    if (key === undefined) throw new Error('Expected advisory lock key');
+    let connect: ReturnType<typeof storeBitbucketIntegration> | undefined;
+
+    try {
+      await holder.query('BEGIN');
+      await holder.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [lockKey]);
+      connect = storeBitbucketIntegration(integrationInput(owner, actor.id, 'locked'));
+
+      let waiting = 0;
+      for (let attempt = 0; attempt < 200 && waiting === 0; attempt += 1) {
+        const result = await db.execute<{ waiting: number }>(sql`
+          SELECT count(*)::int AS waiting
+          FROM pg_locks
+          WHERE locktype = 'advisory'
+            AND NOT granted
+            AND classid::bigint = ((${key}::bigint >> 32) & 4294967295)
+            AND objid::bigint = (${key}::bigint & 4294967295)
+        `);
+        waiting = result.rows[0]?.waiting ?? 0;
+        if (waiting === 0) await new Promise(resolve => setTimeout(resolve, 10));
+      }
+
+      expect(waiting).toBeGreaterThan(0);
+      await holder.query('COMMIT');
+      await expect(connect).resolves.toEqual({
+        status: 'connected',
+        integrationId: expect.any(String),
+      });
+    } finally {
+      await holder.query('ROLLBACK').catch(() => {});
+      holder.release();
+      await connect?.catch(() => {});
+    }
   });
 
   it('rolls the connect back when the organization audit write fails', async () => {

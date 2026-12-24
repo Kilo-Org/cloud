@@ -8,6 +8,7 @@ export {
   hasUserByokAvailable,
   isFreeModelOption,
   mayTrainOnYourPrompts,
+  modelDataDisclosureBadges,
 } from '@kilocode/app-shared/model-data-disclosure';
 export type { ModelDataDisclosure } from '@kilocode/app-shared/model-data-disclosure';
 

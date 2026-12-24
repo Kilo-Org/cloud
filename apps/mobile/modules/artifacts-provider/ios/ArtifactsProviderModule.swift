@@ -1,5 +1,6 @@
 import ExpoModulesCore
 import FileProvider
+import UIKit
 
 /**
  JS bridge that owns the iOS File Provider domain serving the artifact mirror.
@@ -20,6 +21,21 @@ public final class ArtifactsProviderModule: Module {
   /** The location's name in the Files app. */
   private static let domainDisplayName = "Kilo"
 
+  /** App group shared with the File Provider extension. */
+  private static let appGroupIdentifier = "group.com.kilocode.kiloapp"
+
+  /** Shared keys the extension reads to decide whether the mirror is private. */
+  private static let lockEnabledKey = "kilo-artifacts-provider-lock-enabled"
+  private static let lockIntervalKey = "kilo-artifacts-provider-lock-interval"
+  private static let lockUnlockedKey = "kilo-artifacts-provider-lock-unlocked"
+  private static let lockBackgroundedAtKey = "kilo-artifacts-provider-lock-backgrounded-at"
+  private static let lockBootTimeKey = "kilo-artifacts-provider-lock-boot-time"
+  private static let bootTimeTolerance: TimeInterval = 5
+
+  private let lockStateLock = NSLock()
+  private var lastSignaledLocked: Bool?
+  private var lifecycleObservers: [NSObjectProtocol] = []
+
   public func definition() -> ModuleDefinition {
     Name("ArtifactsProvider")
 
@@ -33,6 +49,173 @@ public final class ArtifactsProviderModule: Module {
     Function("notifyArtifactsChanged") {
       self.notifyArtifactsChanged()
     }
+
+    Function("setArtifactsProviderLock") { (enabled: Bool, intervalMs: Double) in
+      self.setLock(enabled: enabled, intervalMs: intervalMs)
+    }
+
+    Function("setArtifactsProviderUnlocked") { (unlocked: Bool) in
+      self.setUnlocked(unlocked)
+    }
+
+    OnCreate {
+      self.installLifecycleObservers()
+    }
+
+    OnDestroy {
+      self.lifecycleObservers.forEach { NotificationCenter.default.removeObserver($0) }
+      self.lifecycleObservers.removeAll()
+    }
+  }
+
+  // MARK: - Biometric App Lock state
+
+  private func installLifecycleObservers() {
+    guard lifecycleObservers.isEmpty else {
+      return
+    }
+    lockStateLock.lock()
+    lastSignaledLocked = currentLocked()
+    lockStateLock.unlock()
+    let center = NotificationCenter.default
+    lifecycleObservers = [
+      center.addObserver(
+        forName: UIApplication.didEnterBackgroundNotification,
+        object: nil,
+        queue: .main
+      ) { [weak self] _ in
+        self?.handleDidEnterBackground()
+      },
+      center.addObserver(
+        forName: UIApplication.didBecomeActiveNotification,
+        object: nil,
+        queue: .main
+      ) { [weak self] _ in
+        self?.handleDidBecomeActive()
+      },
+      center.addObserver(
+        forName: UIApplication.willTerminateNotification,
+        object: nil,
+        queue: .main
+      ) { [weak self] _ in
+        self?.handleWillTerminate()
+      },
+    ]
+  }
+
+  private static func sharedDefaults() -> UserDefaults? {
+    UserDefaults(suiteName: appGroupIdentifier)
+  }
+
+  private static func currentBootTime(now: Date = Date()) -> Double {
+    now.timeIntervalSince1970 - ProcessInfo.processInfo.systemUptime
+  }
+
+  private static func isLocked(defaults: UserDefaults, now: Date = Date()) -> Bool {
+    guard defaults.bool(forKey: lockEnabledKey) else {
+      return false
+    }
+    guard defaults.bool(forKey: lockUnlockedKey) else {
+      return true
+    }
+    guard let storedBootTime = defaults.object(forKey: lockBootTimeKey) as? Double else {
+      return true
+    }
+    let currentBootTime = now.timeIntervalSince1970 - ProcessInfo.processInfo.systemUptime
+    guard abs(currentBootTime - storedBootTime) <= bootTimeTolerance else {
+      return true
+    }
+    if let backgroundedAt = defaults.object(forKey: lockBackgroundedAtKey) as? Double {
+      let interval = defaults.object(forKey: lockIntervalKey) as? Double ?? 0
+      let elapsed = now.timeIntervalSince1970 - backgroundedAt
+      if elapsed < 0 || elapsed >= interval {
+        return true
+      }
+    }
+    return false
+  }
+
+  private func currentLocked() -> Bool {
+    guard let defaults = Self.sharedDefaults() else {
+      return true
+    }
+    return Self.isLocked(defaults: defaults)
+  }
+
+  private func signalLockStateIfChanged() {
+    lockStateLock.lock()
+    let locked = currentLocked()
+    let changed = lastSignaledLocked != locked
+    lastSignaledLocked = locked
+    lockStateLock.unlock()
+    if changed {
+      notifyArtifactsChanged()
+    }
+  }
+
+  private func setLock(enabled: Bool, intervalMs: Double) {
+    guard let defaults = Self.sharedDefaults() else {
+      return
+    }
+    defaults.set(enabled, forKey: Self.lockEnabledKey)
+    defaults.set(intervalMs / 1000.0, forKey: Self.lockIntervalKey)
+    defaults.set(Self.currentBootTime(), forKey: Self.lockBootTimeKey)
+    if !enabled {
+      defaults.removeObject(forKey: Self.lockBackgroundedAtKey)
+    }
+    signalLockStateIfChanged()
+  }
+
+  private func setUnlocked(_ unlocked: Bool) {
+    guard let defaults = Self.sharedDefaults() else {
+      return
+    }
+    defaults.set(unlocked, forKey: Self.lockUnlockedKey)
+    defaults.set(Self.currentBootTime(), forKey: Self.lockBootTimeKey)
+    if unlocked {
+      defaults.removeObject(forKey: Self.lockBackgroundedAtKey)
+    }
+    signalLockStateIfChanged()
+  }
+
+  private func handleDidEnterBackground() {
+    guard let defaults = Self.sharedDefaults(),
+      defaults.bool(forKey: Self.lockEnabledKey)
+    else {
+      return
+    }
+    defaults.set(Date().timeIntervalSince1970, forKey: Self.lockBackgroundedAtKey)
+    defaults.set(Self.currentBootTime(), forKey: Self.lockBootTimeKey)
+    signalLockStateIfChanged()
+  }
+
+  private func handleDidBecomeActive() {
+    guard let defaults = Self.sharedDefaults() else {
+      return
+    }
+    guard defaults.bool(forKey: Self.lockEnabledKey) else {
+      defaults.removeObject(forKey: Self.lockBackgroundedAtKey)
+      signalLockStateIfChanged()
+      return
+    }
+    if let backgroundedAt = defaults.object(forKey: Self.lockBackgroundedAtKey) as? Double {
+      let interval = defaults.object(forKey: Self.lockIntervalKey) as? Double ?? 0
+      let elapsed = Date().timeIntervalSince1970 - backgroundedAt
+      if elapsed < 0 || elapsed >= interval {
+        defaults.set(false, forKey: Self.lockUnlockedKey)
+      } else {
+        defaults.removeObject(forKey: Self.lockBackgroundedAtKey)
+      }
+    }
+    signalLockStateIfChanged()
+  }
+
+  private func handleWillTerminate() {
+    guard let defaults = Self.sharedDefaults() else {
+      return
+    }
+    defaults.set(false, forKey: Self.lockUnlockedKey)
+    signalLockStateIfChanged()
   }
 
   // MARK: - File Provider domain

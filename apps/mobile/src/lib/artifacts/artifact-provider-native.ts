@@ -14,6 +14,10 @@ type ArtifactsProviderModule = {
   notifyArtifactsChanged: () => void;
   /** Registers the iOS File Provider domain; Android has no domain to register. */
   registerArtifactsProviderDomain?: () => void;
+  /** Shares Biometric App Lock terms with the iOS File Provider extension. */
+  setArtifactsProviderLock?: (enabled: boolean, intervalMs: number) => void;
+  /** Shares whether this launch is showing unlocked content with the extension. */
+  setArtifactsProviderUnlocked?: (unlocked: boolean) => void;
 };
 
 const nativeModule = requireOptionalNativeModule<ArtifactsProviderModule>('ArtifactsProvider');
@@ -32,4 +36,20 @@ export function notifyArtifactsChanged(): void {
  */
 export function registerArtifactsProviderDomain(): void {
   nativeModule?.registerArtifactsProviderDomain?.();
+}
+
+/**
+ * Share the app lock's switch and background grace interval with the iOS File
+ * Provider extension. No-op without the module or on an older native binary.
+ */
+export function setArtifactsProviderLock(enabled: boolean, intervalMs: number): void {
+  nativeModule?.setArtifactsProviderLock?.(enabled, intervalMs);
+}
+
+/**
+ * Tell the iOS File Provider extension whether this launch is showing
+ * unlocked content. No-op without the module or on an older native binary.
+ */
+export function setArtifactsProviderUnlocked(unlocked: boolean): void {
+  nativeModule?.setArtifactsProviderUnlocked?.(unlocked);
 }

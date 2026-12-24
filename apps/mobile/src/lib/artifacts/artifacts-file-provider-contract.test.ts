@@ -61,6 +61,7 @@ const providerModuleSource = readMobileFile(
   'modules/artifacts-provider/ios/ArtifactsProviderModule.swift'
 );
 const providerBridgeSource = readMobileFile('src/lib/artifacts/artifact-provider-native.ts');
+const appLockPublisherSource = readMobileFile('src/components/app-lock-status-publisher.tsx');
 const mirrorPathsSource = readMobileFile('src/lib/artifacts/artifact-mirror-paths.ts');
 const mirrorSource = readMobileFile('src/lib/artifacts/artifact-mirror.ts');
 const manifestWriterSource = readMobileFile('src/lib/artifacts/artifact-mirror-manifest.ts');
@@ -324,6 +325,81 @@ describe('artifacts File Provider extension contract', () => {
       expect(extensionSource).not.toContain(capability);
     }
   });
+
+  it('keeps mirrored sessions private while Biometric App Lock is active', () => {
+    const lockKeys = [
+      'kilo-artifacts-provider-lock-enabled',
+      'kilo-artifacts-provider-lock-interval',
+      'kilo-artifacts-provider-lock-unlocked',
+      'kilo-artifacts-provider-lock-backgrounded-at',
+      'kilo-artifacts-provider-lock-boot-time',
+    ];
+    for (const key of lockKeys) {
+      expect(extensionSource).toContain(`"${key}"`);
+      expect(providerModuleSource).toContain(`"${key}"`);
+    }
+
+    const isLockedInstance = swiftFunctionBody('func isLocked(now: Date = Date()) -> Bool {');
+    const isLockedStatic = swiftFunctionBody(
+      'static func isLocked(defaults: UserDefaults, now: Date = Date()) -> Bool {'
+    );
+    // The instance check fails closed when the shared suite cannot be opened.
+    expect(isLockedInstance).toContain('UserDefaults(suiteName: Self.appGroupIdentifier)');
+    expect(isLockedInstance).toMatch(/guard let defaults = [\s\S]*?else \{\s*return true\s*\}/u);
+    // The stored state fails closed on missing lock data, reboot/clock drift,
+    // and a background window that is negative or past its interval.
+    expect(isLockedStatic).toContain('guard defaults.bool(forKey: lockEnabledKey) else');
+    expect(isLockedStatic).toContain('guard defaults.bool(forKey: lockUnlockedKey) else');
+    expect(isLockedStatic).toContain(
+      'guard let storedBootTime = defaults.object(forKey: lockBootTimeKey) as? Double else'
+    );
+    expect(isLockedStatic).toContain('abs(currentBootTime - storedBootTime) <= bootTimeTolerance');
+    expect(isLockedStatic).toContain('if elapsed < 0 || elapsed >= interval');
+
+    const itemBody = swiftFunctionBody(
+      'func item(\n    for identifier: NSFileProviderItemIdentifier,\n    request: NSFileProviderRequest,\n    completionHandler: @escaping (NSFileProviderItem?, Error?) -> Void\n  ) -> Progress {'
+    );
+    // The root container stays resolvable without exposing private data, while
+    // session and file items refuse until the app is unlocked.
+    expect(itemBody).toMatch(/case \.root:\s*completionHandler\(ArtifactItem\.root, nil\)/u);
+    expect(itemBody.match(/mirror\.isLocked\(\)/gu)).toHaveLength(2);
+    expect(itemBody.match(/NSFileProviderError\(\.notAuthenticated\)/gu)).toHaveLength(2);
+
+    expect(fetchContentsBody).toContain('guard !mirror.isLocked() else {');
+    expect(fetchContentsBody).toContain(
+      'completionHandler(nil, nil, NSFileProviderError(.notAuthenticated))'
+    );
+
+    const enumeratorBody = swiftFunctionBody(
+      'func enumerator(\n    for containerItemIdentifier: NSFileProviderItemIdentifier,\n    request: NSFileProviderRequest\n  ) throws -> NSFileProviderEnumerator {'
+    );
+    expect(enumeratorBody).toMatch(
+      /case \.root:\s*return ArtifactsEnumerator\(container: \.root\)/u
+    );
+    expect(enumeratorBody).toContain('if mirror.isLocked() {');
+    expect(enumeratorBody).toContain('throw NSFileProviderError(.notAuthenticated)');
+
+    const enumerateItemsBody = swiftFunctionBody(
+      'func enumerateItems(\n    for observer: NSFileProviderEnumerationObserver,\n    startingAt page: NSFileProviderPage\n  ) {'
+    );
+    expect(enumerateItemsBody).toMatch(
+      /if mirror\.isLocked\(\) \{[\s\S]*?observer\.finishEnumeratingWithError\(NSFileProviderError\(\.notAuthenticated\)\)/u
+    );
+
+    const fileURLBody = swiftFunctionBody(
+      'func fileURL(sessionId: String, fileId: String) -> URL? {'
+    );
+    expect(fileURLBody).toContain('!isLocked(),');
+
+    // The memoized manifest is checked under the same lock and cleared while
+    // the app is locked so no cached title or file entry survives.
+    const lockCheck = manifestBody.indexOf('if isLocked() {');
+    expect(lockCheck).toBeGreaterThan(-1);
+    expect(lockCheck).toBeLessThan(manifestBody.indexOf('guard let url = Self.manifestURL()'));
+    expect(manifestBody).toMatch(
+      /if isLocked\(\) \{[\s\S]*?cachedManifest = nil[\s\S]*?cachedStamp = nil[\s\S]*?return nil/u
+    );
+  });
 });
 
 describe('artifacts File Provider target plugin contract', () => {
@@ -447,8 +523,39 @@ describe('artifacts provider iOS module contract', () => {
   it('exposes exactly the entry points the JS bridge calls', () => {
     expect(providerBridgeSource).toContain('registerArtifactsProviderDomain');
     expect(providerBridgeSource).toContain('notifyArtifactsChanged');
+    expect(providerBridgeSource).toContain('setArtifactsProviderLock');
+    expect(providerBridgeSource).toContain('setArtifactsProviderUnlocked');
     expect(providerModuleSource).toContain('Function("registerArtifactsProviderDomain")');
     expect(providerModuleSource).toContain('Function("notifyArtifactsChanged")');
+    expect(providerModuleSource).toContain('Function("setArtifactsProviderLock")');
+    expect(providerModuleSource).toContain('Function("setArtifactsProviderUnlocked")');
+  });
+
+  it('shares Biometric App Lock state with the extension across lifecycle changes', () => {
+    expect(providerModuleSource).toContain('UserDefaults(suiteName: appGroupIdentifier)');
+    expect(providerModuleSource).toContain('func setLock(enabled: Bool, intervalMs: Double)');
+    expect(providerModuleSource).toContain('func setUnlocked(_ unlocked: Bool)');
+    expect(providerModuleSource).toContain('UIApplication.didEnterBackgroundNotification');
+    expect(providerModuleSource).toContain('UIApplication.didBecomeActiveNotification');
+    expect(providerModuleSource).toContain('UIApplication.willTerminateNotification');
+    expect(providerModuleSource).toContain('defaults.set(enabled, forKey: Self.lockEnabledKey)');
+    expect(providerModuleSource).toContain(
+      'defaults.set(intervalMs / 1000.0, forKey: Self.lockIntervalKey)'
+    );
+    expect(providerModuleSource).toContain('defaults.set(unlocked, forKey: Self.lockUnlockedKey)');
+    expect(providerModuleSource).toContain('forKey: Self.lockBackgroundedAtKey');
+    expect(providerModuleSource).toContain('forKey: Self.lockBootTimeKey');
+    // Signaling follows an effective lock-state change and nothing else.
+    expect(providerModuleSource).toMatch(/if changed \{\s*notifyArtifactsChanged\(\)\s*\}/u);
+    // The publisher writes visibility on every status edge and waits for the
+    // preference read before it writes the lock switch and interval, so a cold
+    // start cannot open a persisted lock.
+    expect(appLockPublisherSource).toContain("setArtifactsProviderUnlocked(status === 'unlocked')");
+    expect(appLockPublisherSource).toContain("if (status === 'preference-loading') {");
+    expect(appLockPublisherSource).toContain(
+      'setArtifactsProviderLock(enabled, BACKGROUND_LOCK_MS)'
+    );
+    expect(appLockPublisherSource).toContain('setAppLockStatus(status)');
   });
 
   it('registers the domain idempotently and signals the root after a sync', () => {
@@ -649,8 +756,8 @@ describe('artifacts File Provider manifest memoization', () => {
     expect(manifestBody).toContain(
       'if let cached = cachedManifest, let stamp, cachedStamp == stamp'
     );
-    expect(manifestBody.match(/cachedManifest = nil/gu)).toHaveLength(2);
-    expect(manifestBody.match(/cachedStamp = nil/gu)).toHaveLength(2);
+    expect(manifestBody.match(/cachedManifest = nil/gu)).toHaveLength(3);
+    expect(manifestBody.match(/cachedStamp = nil/gu)).toHaveLength(3);
     expect(manifestBody).toMatch(
       /guard let url = Self\.manifestURL\(\) else \{[\s\S]*?cachedManifest = nil[\s\S]*?cachedStamp = nil/u
     );

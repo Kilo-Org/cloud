@@ -58,12 +58,20 @@ final class ArtifactsFileProviderExtension: NSObject, NSFileProviderReplicatedEx
     case .root:
       completionHandler(ArtifactItem.root, nil)
     case .session(let sessionId):
+      if mirror.isLocked() {
+        completionHandler(nil, NSFileProviderError(.notAuthenticated))
+        return progress
+      }
       guard let session = mirror.session(id: sessionId) else {
         completionHandler(nil, NSFileProviderError(.noSuchItem))
         return progress
       }
       completionHandler(ArtifactItem(session: session), nil)
     case .file(let sessionId, let fileId):
+      if mirror.isLocked() {
+        completionHandler(nil, NSFileProviderError(.notAuthenticated))
+        return progress
+      }
       guard let file = mirror.file(sessionId: sessionId, fileId: fileId) else {
         completionHandler(nil, NSFileProviderError(.noSuchItem))
         return progress
@@ -92,6 +100,10 @@ final class ArtifactsFileProviderExtension: NSObject, NSFileProviderReplicatedEx
     completionHandler: @escaping (URL?, NSFileProviderItem?, Error?) -> Void
   ) -> Progress {
     let progress = Progress(totalUnitCount: 1)
+    guard !mirror.isLocked() else {
+      completionHandler(nil, nil, NSFileProviderError(.notAuthenticated))
+      return progress
+    }
     guard case .file(let sessionId, let fileId) = ArtifactItemIdentifier(itemIdentifier),
       let file = mirror.file(sessionId: sessionId, fileId: fileId),
       let source = mirror.fileURL(sessionId: sessionId, fileId: fileId),
@@ -199,6 +211,9 @@ final class ArtifactsFileProviderExtension: NSObject, NSFileProviderReplicatedEx
     case .root:
       return ArtifactsEnumerator(container: .root)
     case .session(let sessionId):
+      if mirror.isLocked() {
+        throw NSFileProviderError(.notAuthenticated)
+      }
       guard mirror.session(id: sessionId) != nil else {
         throw NSFileProviderError(.noSuchItem)
       }
@@ -445,6 +460,10 @@ final class ArtifactsEnumerator: NSObject, NSFileProviderEnumerator {
     for observer: NSFileProviderEnumerationObserver,
     startingAt page: NSFileProviderPage
   ) {
+    if mirror.isLocked() {
+      observer.finishEnumeratingWithError(NSFileProviderError(.notAuthenticated))
+      return
+    }
     observer.didEnumerate(mirror.items(in: container))
     observer.finishEnumerating(upTo: nil)
   }
@@ -488,6 +507,19 @@ final class ArtifactMirror: @unchecked Sendable {
   static let manifestFileName = "manifest.json"
   static let supportedManifestVersion = 1
 
+  /** Shared app-group keys the app process writes through `ArtifactsProviderModule`. */
+  static let lockEnabledKey = "kilo-artifacts-provider-lock-enabled"
+  static let lockIntervalKey = "kilo-artifacts-provider-lock-interval"
+  static let lockUnlockedKey = "kilo-artifacts-provider-lock-unlocked"
+  static let lockBackgroundedAtKey = "kilo-artifacts-provider-lock-backgrounded-at"
+  static let lockBootTimeKey = "kilo-artifacts-provider-lock-boot-time"
+
+  /**
+   How far the derived boot instant may move before a reboot or clock jump is
+   assumed and the mirror fails closed.
+   */
+  static let bootTimeTolerance: TimeInterval = 5
+
   /**
    The identity of the manifest file a cache entry was read from.
 
@@ -519,6 +551,11 @@ final class ArtifactMirror: @unchecked Sendable {
   func manifest() -> ArtifactManifest? {
     lock.lock()
     defer { lock.unlock() }
+    if isLocked() {
+      cachedManifest = nil
+      cachedStamp = nil
+      return nil
+    }
     guard let url = Self.manifestURL() else {
       cachedManifest = nil
       cachedStamp = nil
@@ -549,9 +586,49 @@ final class ArtifactMirror: @unchecked Sendable {
     session(id: sessionId)?.files.first { $0.id == fileId }
   }
 
+  /**
+   Whether Biometric App Lock keeps the mirror private right now.
+
+   The extension runs outside the app process, so it reads the lock state the
+   app persisted into the shared app group. Every ambiguous condition fails
+   closed: an unreachable suite, a reboot or clock jump, or a background window
+   whose elapsed time is negative or at least the configured interval.
+   */
+  func isLocked(now: Date = Date()) -> Bool {
+    guard let defaults = UserDefaults(suiteName: Self.appGroupIdentifier) else {
+      return true
+    }
+    return Self.isLocked(defaults: defaults, now: now)
+  }
+
+  static func isLocked(defaults: UserDefaults, now: Date = Date()) -> Bool {
+    guard defaults.bool(forKey: lockEnabledKey) else {
+      return false
+    }
+    guard defaults.bool(forKey: lockUnlockedKey) else {
+      return true
+    }
+    guard let storedBootTime = defaults.object(forKey: lockBootTimeKey) as? Double else {
+      return true
+    }
+    let currentBootTime = now.timeIntervalSince1970 - ProcessInfo.processInfo.systemUptime
+    guard abs(currentBootTime - storedBootTime) <= bootTimeTolerance else {
+      return true
+    }
+    if let backgroundedAt = defaults.object(forKey: lockBackgroundedAtKey) as? Double {
+      let interval = defaults.object(forKey: lockIntervalKey) as? Double ?? 0
+      let elapsed = now.timeIntervalSince1970 - backgroundedAt
+      if elapsed < 0 || elapsed >= interval {
+        return true
+      }
+    }
+    return false
+  }
+
   /** The bytes a manifest entry addresses, or nil when they are not on disk. */
   func fileURL(sessionId: String, fileId: String) -> URL? {
     guard ArtifactPath.isSafePath(sessionId: sessionId, fileId: fileId),
+      !isLocked(),
       let root = Self.rootURL()
     else {
       return nil

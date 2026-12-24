@@ -244,6 +244,8 @@ function applyOpenRouterPolicies(
         delete endpoint.provider_slug;
         endpoint.data_policy = { noTraining: false, zdr: false };
       }
+      // Models only Vercel serves through this provider keep Vercel's policy.
+      data.trainingPolicySource = 'endpoints';
       continue;
     }
     const mixed = new Set<string>();

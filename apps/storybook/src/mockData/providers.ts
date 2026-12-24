@@ -47,14 +47,17 @@ function generateModel(): OpenRouterModel {
 export function generateProvider(): OpenRouterProvider {
   const slug = randomChoice(rng, PROVIDERS);
   const providerName = toDisplayName(slug);
+  const noTraining = !randomBoolean(rng);
+  // Draw even when training rules out ZDR, so later mock values do not shift.
+  const retainsPrompts = randomBoolean(rng);
 
   return {
     name: providerName,
     displayName: providerName,
     slug,
     dataPolicy: {
-      noTraining: !randomBoolean(rng),
-      zdr: !randomBoolean(rng),
+      noTraining,
+      zdr: noTraining && !retainsPrompts,
       canPublish: randomBoolean(rng),
     },
     headquarters: randomChoice(rng, PROVIDER_HEADQUARTERS),

@@ -240,8 +240,9 @@ function mergeVercelEndpointDataPolicy(model: OpenRouterModel, dataPolicy: Endpo
  * Lists `model` under a provider OpenRouter knows. When OpenRouter already lists it there, the
  * listing keeps OpenRouter's entry with the higher of both gateways' prices and the worst data
  * policy across both gateways. Retention on Vercel-only offerings comes from the endpoints of
- * that offering, not the provider's OpenRouter default. A model Kilo serves for free is assumed
- * to train on and retain prompts.
+ * that offering, not the provider's OpenRouter default. So does training when the provider is
+ * provisional on OpenRouter, which says nothing about Vercel's route. A model Kilo serves for free
+ * is assumed to train on and retain prompts.
  */
 function addToOpenRouterProvider(
   providerData: ProviderData,
@@ -249,11 +250,12 @@ function addToOpenRouterProvider(
   offering: VercelOffering,
   endpoint: Endpoint
 ) {
-  const providerPolicy = providerData.provider.dataPolicy;
+  const { dataPolicy: providerPolicy, isProvisional } = providerData.provider;
   const endpointPolicy = getVercelEndpointDataPolicy(endpoint);
   const isFree = offering.isVercelOnly && offering.isFree;
   const mergedPolicy: EndpointDataPolicy = {
-    noTraining: !isFree && providerPolicy.noTraining && endpointPolicy.noTraining,
+    noTraining:
+      !isFree && (isProvisional || providerPolicy.noTraining) && endpointPolicy.noTraining,
     zdr: !isFree && endpointPolicy.zdr,
   };
 

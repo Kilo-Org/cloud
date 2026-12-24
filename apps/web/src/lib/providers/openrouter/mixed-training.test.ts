@@ -439,3 +439,48 @@ test('a provisional provider guarantees nothing and is ignored by requests that 
     ignore: ['mistral'],
   });
 });
+
+test.each([true, false])(
+  'a model only Vercel serves through a provisional provider keeps the Vercel policy (guaranteed: %s)',
+  async guaranteed => {
+    const other = { ...provider, slug: 'other', name: 'Other', displayName: 'Other' };
+    const snapshot = await renderProviders({
+      providerModelData: [
+        { provider: other, models: [card] },
+        {
+          provider: { ...provider, isProvisional: true },
+          models: [{ ...card, slug: 'mistralai/listed', name: 'Listed' }],
+        },
+      ],
+      openRouterModels: {},
+      zdrRoutes: new Map(),
+      openRouterCatalogModels: [],
+      customLlms: [],
+      vercelModelIdOverrides: new Map(),
+      vercelModels: Object.fromEntries(
+        ['mistral/mistral-5-nano', 'mistral/listed'].map(vercelId => [
+          vercelId,
+          {
+            id: vercelId,
+            name: vercelId,
+            endpoints: [
+              { provider_name: 'mistral', has_no_training: guaranteed, has_zdr: guaranteed },
+            ],
+          },
+        ])
+      ),
+    });
+
+    expect(mistralEndpoint(snapshot)?.data_policy).toEqual({
+      noTraining: guaranteed,
+      zdr: guaranteed,
+    });
+    const listed = snapshot.providers
+      .find(p => p.slug === 'mistral')
+      ?.models.find(m => m.slug === 'mistralai/listed');
+    expect(listed?.endpoint?.data_policy).toEqual({ noTraining: false, zdr: false });
+    const required = buildDataCollectionRequiredModelIds(snapshot);
+    expect(required.has(id)).toBe(!guaranteed);
+    expect(required).toContain('mistralai/listed');
+  }
+);

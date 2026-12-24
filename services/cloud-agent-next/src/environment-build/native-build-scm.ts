@@ -155,7 +155,10 @@ export function createNativeBuildScm(deps: {
     buildId: string,
     raw: string | null
   ): BuildScmCell {
-    if (raw === null) return undefined;
+    if (raw === null) {
+      cellCache.delete(buildId);
+      return undefined;
+    }
     const cached = cellCache.get(buildId);
     const at = now();
     if (

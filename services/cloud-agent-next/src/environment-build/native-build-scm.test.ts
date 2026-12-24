@@ -284,6 +284,40 @@ describe('createNativeBuildScm live authority', () => {
     }
   });
 
+  it('drops a cached cell when provider state is cleared', async () => {
+    const authority = vi.fn<CheckBuildAuthority>(async () => ({ ok: true as const }));
+    const h = harness(authority);
+    const alias = await issuedAlias(h);
+    const request = {
+      credential: alias,
+      outboundContainerId: CONTAINER_ID,
+      url: 'https://github.com/acme/widgets.git/info/refs?service=git-upload-pack',
+      method: 'GET',
+    };
+    await expect(h.scm.resolveCredential(request)).resolves.toEqual({
+      credential: 'kgh2.synthetic-build',
+    });
+    const granted = h.build.provider_state;
+    h.build.provider_state = null;
+    await expect(h.scm.resolveCredential(request)).resolves.toBeNull();
+    h.build.provider_state = granted;
+
+    const originalParse = JSON.parse;
+    let providerStateParses = 0;
+    const jsonParse = vi.spyOn(JSON, 'parse').mockImplementation((text, reviver) => {
+      if (typeof text === 'string' && text.includes('"format":1')) providerStateParses += 1;
+      return originalParse(text, reviver);
+    });
+    try {
+      await expect(h.scm.resolveCredential(request)).resolves.toEqual({
+        credential: 'kgh2.synthetic-build',
+      });
+      expect(providerStateParses).toBe(1);
+    } finally {
+      jsonParse.mockRestore();
+    }
+  });
+
   it('validates and persists a renewed grant, then skips the write when it is current', async () => {
     let current = NOW;
     const authority = vi.fn<CheckBuildAuthority>(async () => ({ ok: true as const }));

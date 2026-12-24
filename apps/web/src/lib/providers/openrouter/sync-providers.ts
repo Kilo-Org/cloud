@@ -304,8 +304,8 @@ function addExtraModels(
         displayName: name,
         slug,
         dataPolicy: {
-          training: extras.some(extra => extra.provider.training),
-          retainsPrompts: extras.some(extra => extra.provider.retainsPrompts),
+          noTraining: extras.every(extra => extra.provider.noTraining),
+          zdr: extras.every(extra => extra.provider.zdr),
           canPublish: false,
         },
         headquarters: 'Unknown',

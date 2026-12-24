@@ -23,7 +23,7 @@ function provider(slug: string): OpenRouterProvider {
     slug,
     name: slug,
     displayName: slug,
-    dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
+    dataPolicy: { noTraining: true, zdr: true, canPublish: false },
   };
 }
 
@@ -42,7 +42,7 @@ const card: OpenRouterModel = {
     variant: 'standard',
     is_free: false,
     pricing: { prompt: '0.00001', completion: '0.00002' },
-    data_policy: { training: false, retainsPrompts: false },
+    data_policy: { noTraining: true, zdr: true },
   },
 };
 const otherCard = { ...card, slug: 'other/model', name: 'Other' };
@@ -64,7 +64,7 @@ async function render(customLlms: CustomLlm[]) {
       {
         provider: {
           ...provider('trains'),
-          dataPolicy: { training: true, retainsPrompts: true, canPublish: false },
+          dataPolicy: { noTraining: false, zdr: false, canPublish: false },
         },
         models: [otherCard],
       },
@@ -112,7 +112,7 @@ test('lists the catalog model and its alias under an existing provider with the 
       variant: 'standard',
       is_free: false,
       pricing: { prompt: '0.000001000000', completion: '0.000002000000' },
-      data_policy: { training: false, retainsPrompts: true },
+      data_policy: { noTraining: true, zdr: false },
     },
   });
 });
@@ -148,16 +148,16 @@ test.each([
 
 test('keeps the partner training policy under a provider that trains by default', async () => {
   const providers = await render([partner('trains', { may_train_on_prompts: false })]);
-  const training = new Map(
+  const noTraining = new Map(
     providers
       .get('trains')
-      ?.models.map(model => [model.slug, model.endpoint?.data_policy?.training])
+      ?.models.map(model => [model.slug, model.endpoint?.data_policy?.noTraining])
   );
-  expect(training).toEqual(
+  expect(noTraining).toEqual(
     new Map([
-      [id, false],
-      [alias, false],
-      ['other/model', true],
+      [id, true],
+      [alias, true],
+      ['other/model', false],
     ])
   );
 });
@@ -175,14 +175,14 @@ test('synthesizes an unknown provider and keeps the policy of each of its models
   const acme = providers.get('acme-ai');
   expect(acme).toMatchObject({
     name: 'Acme Ai',
-    dataPolicy: { training: true, retainsPrompts: true, canPublish: false },
+    dataPolicy: { noTraining: false, zdr: false, canPublish: false },
     headquarters: 'Unknown',
   });
   expect(slugsOf(acme)).toEqual([id, 'acme/public', alias].sort());
-  const training = (slug: string) =>
-    acme?.models.find(model => model.slug === slug)?.endpoint?.data_policy?.training;
-  expect(training(id)).toBe(false);
-  expect(training('acme/public')).toBe(true);
+  const noTraining = (slug: string) =>
+    acme?.models.find(model => model.slug === slug)?.endpoint?.data_policy?.noTraining;
+  expect(noTraining(id)).toBe(true);
+  expect(noTraining('acme/public')).toBe(false);
 });
 
 test('uses an existing provider that serves no other model', async () => {

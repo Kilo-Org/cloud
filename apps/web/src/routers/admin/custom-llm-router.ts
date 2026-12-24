@@ -21,6 +21,7 @@ import {
   fetchLatestModelsByProviderSnapshotFromDb,
   getKiloRouteProviders,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
+import { fromStoredModelsByProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/stored-catalog';
 import { readStoredMetadata } from '@kilocode/web-shared/lib/ai-gateway/metadata-cache';
 import { openRouterProvidersSource } from '@/lib/providers/openrouter/sync-providers';
 import { getOpenRouterModelsMetadataFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
@@ -165,9 +166,10 @@ export const adminCustomLlmRouter = createTRPCRouter({
     ]);
     if (!snapshot) return null;
     return normalizeInferenceProviderIds(
-      [...getKiloRouteProviders(snapshot), ...(openRouterProviders ?? [])].map(
-        provider => provider.slug
-      )
+      [
+        ...getKiloRouteProviders(fromStoredModelsByProvider(snapshot)),
+        ...(openRouterProviders ?? []),
+      ].map(provider => provider.slug)
     );
   }),
 

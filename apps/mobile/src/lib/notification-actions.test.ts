@@ -372,6 +372,61 @@ describe('handleNeedsInputNotificationResponse — approve and reply', () => {
     });
   });
 
+  it('replaces with the unlock prompt and drops the buttons when Biometric App Lock is enabled', async () => {
+    mocks.runNeedsInputInteraction.mockResolvedValue('locked');
+    const refreshGlanceableSurfaces = vi.fn().mockResolvedValue(undefined);
+
+    const handled = await handleNeedsInputNotificationResponse(raiseResponse(), {
+      runInteraction: mocks.runNeedsInputInteraction,
+      refreshGlanceableSurfaces,
+    });
+
+    expect(handled).toBe(true);
+    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledWith({
+      identifier: 'needs-input:ses_1',
+      content: {
+        title: 'Fix the bug',
+        body: 'Unlock with biometrics',
+        data: raiseData(),
+        sound: false,
+      },
+      trigger: { channelId: 'needs-input' },
+    });
+    // The raise stays waiting: tapping the result opens the app to unlock.
+    expect(refreshGlanceableSurfaces).not.toHaveBeenCalled();
+    expect(mocks.dismissNotificationAsync).not.toHaveBeenCalled();
+  });
+
+  it('keeps a reply draft in the locked result data so it survives the unlock tap', async () => {
+    mocks.runNeedsInputInteraction.mockResolvedValue('locked');
+    const refreshGlanceableSurfaces = vi.fn().mockResolvedValue(undefined);
+
+    await handleNeedsInputNotificationResponse(
+      raiseResponse({
+        actionIdentifier: NEEDS_INPUT_ACTION_IDS.reply,
+        userText: 'ship it',
+      }),
+      {
+        runInteraction: mocks.runNeedsInputInteraction,
+        refreshGlanceableSurfaces,
+      }
+    );
+
+    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        identifier: 'needs-input:ses_1',
+        content: {
+          title: 'Fix the bug',
+          body: 'Unlock with biometrics',
+          data: raiseData({ answerDraft: 'ship it' }),
+          sound: false,
+        },
+        trigger: { channelId: 'needs-input' },
+      })
+    );
+    expect(refreshGlanceableSurfaces).not.toHaveBeenCalled();
+  });
+
   it('replaces with the unavailable body and drops the buttons when the raise is gone', async () => {
     mocks.runNeedsInputInteraction.mockResolvedValue('unavailable');
 

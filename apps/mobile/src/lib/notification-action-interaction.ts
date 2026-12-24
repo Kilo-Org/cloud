@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one headless entry point: manager construction, raise matching, and lock gating share a single lifecycle */
 /**
  * Headless entry point for the notification Approve and Reply actions.
  *
@@ -31,6 +32,8 @@
  *   expired before a live transport opened, a session that resolved read-only,
  *   or an outcome-time status read that failed): the raise may still be live,
  *   so the caller keeps the actions and the user can tap again.
+ * - `locked` — Biometric App Lock is enabled, so the action was not sent:
+ *   the caller keeps the raise and asks the person to unlock the app.
  * - `empty` — nothing was sent because the reply carried no visible
  *   characters. The raise is untouched, so the caller keeps the actions
  *   without restoring the break-through: a non-answer must not interrupt.
@@ -67,14 +70,15 @@ import {
   rowWaitsOnPresentedRaise,
 } from '@/lib/notification-raise';
 import { ackSessionAttention } from '@/lib/session-attention';
-import { ACTIVE_USER_ID_KEY } from '@/lib/storage-keys';
+import { ACTIVE_USER_ID_KEY, APP_UNLOCK_ENABLED_KEY } from '@/lib/storage-keys';
+import { reportSecureStoreFailure } from '@/lib/telemetry/secure-store-events';
 import { trpcClient } from '@/lib/trpc';
 import { readTrpcErrorField } from '@/lib/trpc-error';
 import { createNativeUserWebConnectionLifecycleHooks } from '@/lib/user-web-connection-lifecycle';
 
 export type NeedsInputAction = 'approve' | 'reply';
 
-export type NeedsInputActionOutcome = 'ok' | 'retryable' | 'unavailable' | 'empty';
+export type NeedsInputActionOutcome = 'ok' | 'locked' | 'retryable' | 'unavailable' | 'empty';
 
 /** The id-bearing shape both standalone pending-request atoms hold. */
 type PendingRequest = { requestId: string };
@@ -144,6 +148,11 @@ export type NeedsInputInteractionDeps = {
   store?: JotaiStore;
   /** Reads the authenticated user id that scopes the transcript cache. */
   getUserId?: () => Promise<string | null>;
+  /**
+   * Whether Biometric App Lock is enabled. Defaults to reading
+   * `APP_UNLOCK_ENABLED_KEY`; a rejection fails closed as retryable.
+   */
+  getAppUnlockEnabled?: () => Promise<boolean>;
   /** Records the session-attention ack after a successful interaction. */
   ack?: (kiloSessionId: string, status: string, statusUpdatedAt?: string | null) => void;
   /** Clock the wait for the raise is bounded by. */
@@ -189,6 +198,21 @@ export async function runNeedsInputInteraction({
   text,
   deps,
 }: NeedsInputInteractionInput): Promise<NeedsInputActionOutcome> {
+  // Headless actions must honor Biometric App Lock: never approve a permission
+  // or send a reply while the preference is enabled, and fail closed when the
+  // preference cannot be read instead of treating an unreadable key as off.
+  const getAppUnlockEnabled = deps?.getAppUnlockEnabled ?? defaultGetAppUnlockEnabled;
+  let appUnlockEnabled = false;
+  try {
+    appUnlockEnabled = await getAppUnlockEnabled();
+  } catch (error) {
+    reportSecureStoreFailure('read', error);
+    return 'retryable';
+  }
+  if (appUnlockEnabled) {
+    return 'locked';
+  }
+
   const replyText = text ?? '';
   // A reply with no answer text has nothing to send. Nothing is created and
   // the raise is untouched: the notification keeps its actions so the user can
@@ -497,6 +521,14 @@ async function defaultGetSession(kiloSessionId: string): Promise<SessionRow> {
  */
 async function defaultGetUserId(): Promise<string | null> {
   return readStoredValue(ACTIVE_USER_ID_KEY);
+}
+
+/**
+ * Whether Biometric App Lock is enabled, read through the same cross-platform
+ * SecureStore entry point as the user id.
+ */
+async function defaultGetAppUnlockEnabled(): Promise<boolean> {
+  return (await readStoredValue(APP_UNLOCK_ENABLED_KEY)) === 'enabled';
 }
 
 async function defaultSleep(ms: number): Promise<void> {

@@ -11,6 +11,7 @@ import {
   type NeedsInputSessionManager,
   runNeedsInputInteraction,
 } from '@/lib/notification-action-interaction';
+import { APP_UNLOCK_ENABLED_KEY } from '@/lib/storage-keys';
 
 // Keep this suite on the pure vitest project: the entry point builds the real
 // mobile manager and user-web connection, so every RN / Expo / tRPC side-effect
@@ -21,16 +22,18 @@ const {
   readStoredValueMock,
   createMobileAgentSessionManagerMock,
   createUserWebConnectionMock,
+  reportSecureStoreFailureMock,
 } = vi.hoisted(() => ({
   getSessionQuery: vi.fn(),
   createWebTicketMutate: vi.fn(),
-  readStoredValueMock: vi.fn(async () => 'user-1'),
+  readStoredValueMock: vi.fn<(key: string) => Promise<string | null>>(async () => 'user-1'),
   createMobileAgentSessionManagerMock: vi.fn(
     (_options: ManagerFactoryArgs): NeedsInputSessionManager => {
       throw new Error('createMobileAgentSessionManager not stubbed for this test');
     }
   ),
   createUserWebConnectionMock: vi.fn((_options: UserWebConnectionOptions) => ({})),
+  reportSecureStoreFailureMock: vi.fn(),
 }));
 
 // The one cross-platform SecureStore entry point is mocked, not
@@ -38,6 +41,9 @@ const {
 // under test would bypass this mock and fail the storage assertions below.
 vi.mock('@/lib/auth/secure-store-value', () => ({
   readStoredValue: readStoredValueMock,
+}));
+vi.mock('@/lib/telemetry/secure-store-events', () => ({
+  reportSecureStoreFailure: reportSecureStoreFailureMock,
 }));
 vi.mock('sonner-native', () => ({
   toast: { error: vi.fn(), success: vi.fn() },
@@ -198,9 +204,121 @@ describe('runNeedsInputInteraction', () => {
     createWebTicketMutate.mockReset();
     readStoredValueMock.mockReset();
     readStoredValueMock.mockResolvedValue('user-1');
+    reportSecureStoreFailureMock.mockReset();
     getSessionQuery.mockResolvedValue({ organization_id: 'org-1' });
     createMobileAgentSessionManagerMock.mockReset();
     createUserWebConnectionMock.mockReset();
+  });
+
+  describe('Biometric App Lock', () => {
+    it.each(['approve', 'reply'] as const)(
+      'returns locked for %s without reading the session or creating a manager when enabled',
+      async action => {
+        const fake = createFakeManager();
+        const getSession = vi.fn();
+        const getUserId = vi.fn();
+        const createManager = vi.fn();
+        const ack = vi.fn<() => void>();
+
+        const outcome = await runNeedsInputInteraction({
+          kiloSessionId: SESSION_ID,
+          action,
+          text: 'ship it',
+          deps: {
+            ...fakeManagerDeps(fake, { ack }),
+            getAppUnlockEnabled: async () => true,
+            getSession,
+            getUserId,
+            createManager,
+          },
+        });
+
+        expect(outcome).toBe('locked');
+        expect(getSession).not.toHaveBeenCalled();
+        expect(getUserId).not.toHaveBeenCalled();
+        expect(createManager).not.toHaveBeenCalled();
+        expect(ack).not.toHaveBeenCalled();
+        expect(fake.switchSession).not.toHaveBeenCalled();
+        expect(fake.respondToPermission).not.toHaveBeenCalled();
+        expect(fake.answerQuestion).not.toHaveBeenCalled();
+      }
+    );
+
+    it('reads the unlock preference through SecureStore and returns locked when enabled', async () => {
+      const fake = createFakeManager();
+      const ack = vi.fn<() => void>();
+      readStoredValueMock.mockImplementation(async (key: string) =>
+        key === APP_UNLOCK_ENABLED_KEY ? 'enabled' : 'user-1'
+      );
+
+      const outcome = await runNeedsInputInteraction({
+        kiloSessionId: SESSION_ID,
+        action: 'approve',
+        deps: fakeManagerDeps(fake, { ack }),
+      });
+
+      expect(outcome).toBe('locked');
+      expect(readStoredValueMock).toHaveBeenCalledWith(APP_UNLOCK_ENABLED_KEY);
+      expect(getSessionQuery).not.toHaveBeenCalled();
+      expect(ack).not.toHaveBeenCalled();
+    });
+
+    it.each(['disabled', null])(
+      'keeps the headless action working when the stored preference is %s',
+      async stored => {
+        const fake = createFakeManager({
+          onSwitch: seeds => {
+            seeds.store.set(seeds.activePermission, { requestId: 'perm-1' });
+          },
+        });
+        readStoredValueMock.mockImplementation(async (key: string) =>
+          key === APP_UNLOCK_ENABLED_KEY ? stored : 'user-1'
+        );
+
+        const outcome = await runNeedsInputInteraction({
+          kiloSessionId: SESSION_ID,
+          action: 'approve',
+          deps: fakeManagerDeps(fake),
+        });
+
+        expect(outcome).toBe('ok');
+        expect(fake.respondToPermission).toHaveBeenCalledWith('perm-1', 'once');
+      }
+    );
+
+    it('fails closed as retryable and reports when the preference read rejects', async () => {
+      const fake = createFakeManager();
+      const getSession = vi.fn();
+      const getUserId = vi.fn();
+      const createManager = vi.fn();
+      const ack = vi.fn<() => void>();
+      const error = new Error('keychain unavailable');
+      readStoredValueMock.mockImplementation(async (key: string) => {
+        if (key === APP_UNLOCK_ENABLED_KEY) {
+          throw error;
+        }
+        return 'user-1';
+      });
+
+      const outcome = await runNeedsInputInteraction({
+        kiloSessionId: SESSION_ID,
+        action: 'approve',
+        deps: {
+          ...fakeManagerDeps(fake, { ack }),
+          getSession,
+          getUserId,
+          createManager,
+        },
+      });
+
+      expect(outcome).toBe('retryable');
+      expect(reportSecureStoreFailureMock).toHaveBeenCalledWith('read', error);
+      expect(getSession).not.toHaveBeenCalled();
+      expect(getUserId).not.toHaveBeenCalled();
+      expect(createManager).not.toHaveBeenCalled();
+      expect(ack).not.toHaveBeenCalled();
+      expect(fake.switchSession).not.toHaveBeenCalled();
+    });
   });
 
   describe('happy path', () => {

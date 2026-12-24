@@ -506,6 +506,16 @@ function resultPresentationFor(
         interruptionLevel: null,
       };
     }
+    case 'locked': {
+      return {
+        body: i18n.t('preferences.biometricUnlock'),
+        // The raise stays waiting and the buttons come off so the next tap
+        // opens the app to unlock; the person answers there after authenticating.
+        categoryIdentifier: null,
+        raiseCleared: false,
+        interruptionLevel: null,
+      };
+    }
     case 'retryable': {
       return {
         body: i18n.t('notifications.needsInputAction.failed'),
@@ -544,12 +554,12 @@ function resultTitleFor(args: {
 /**
  * The payload the posted result carries.
  *
- * A reply that failed retryably keeps the text the person typed in the result's
- * own payload, so a tap on that result hands the text back to the composer: the
- * failure is the only outcome where the raise still waits for the answer, and
- * the typed text would otherwise be lost with the tray row. The text stays out
- * of the body — the result is visible wherever the raise was — and is capped at
- * the length the push schema admits.
+ * A reply that failed retryably or was held back by Biometric App Lock keeps
+ * the text the person typed in the result's own data, so a tap on that
+ * result hands the text back to the composer: both outcomes leave the raise
+ * waiting for the answer, and the typed text would otherwise be lost with the
+ * tray row. The text stays out of the body — the result is visible wherever
+ * the raise was — and is capped at the length the push schema admits.
  */
 function resumeAnswerDraft(
   data: NeedsInputRaiseData,
@@ -561,7 +571,7 @@ function resumeAnswerDraft(
   // of a reply that had text may carry one, so every other result drops the
   // field instead of inheriting a stale answer.
   const carried =
-    outcome === 'retryable' &&
+    (outcome === 'retryable' || outcome === 'locked') &&
     action === 'reply' &&
     text !== undefined &&
     hasVisibleComposerText(text)

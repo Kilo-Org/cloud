@@ -4,11 +4,18 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildSessionLiveActivityContentState } from '@kilocode/notifications/schemas';
 
 import { i18n } from '@/i18n';
+import { WIDGET_STORE_CLASS_MARKER } from '@/lib/auth/secure-store-gated';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
+import { writePrivacySnapshotAndEnd } from '@/lib/glanceable/cleanup';
 import {
   _resetLiveActivitySwitchForTests,
   setLiveActivityEnabledValue,
   setNotificationPermissionGrantedValue,
 } from '@/lib/glanceable/live-activity-switch';
+import {
+  _resetLockedSessionFollowsForTests,
+  _setLockedSessionFollowsStoreForTests,
+} from '@/lib/glanceable/locked-session-follows';
 
 import {
   _peekFollowedContentForTests,
@@ -20,8 +27,10 @@ import {
   getSessionFollowsRevision,
   isSessionFollowed,
   restoreFollowedSessionCards,
+  resumeFollowedSessionsAfterUnlock,
   SESSION_FINISHED_DISMISS_MS,
   subscribeSessionFollows,
+  suspendFollowedSessionsForLock,
   syncFollowedSessionCards,
   unfollowSession,
 } from './session-follow';
@@ -87,6 +96,15 @@ vi.mock('@/lib/glanceable/approve-ask', () => ({
 
 const NOW = Date.parse('2026-10-12T10:00:00.000Z');
 const CTX = { userId: 'user-1', organizationId: 'org-1' };
+const lockedStoreData = new Map<string, string>();
+const lockedStore = {
+  getItemAsync: (key: string): Promise<string | null> =>
+    Promise.resolve(lockedStoreData.get(key) ?? null),
+  setItemAsync: (key: string, value: string): Promise<void> => {
+    lockedStoreData.set(key, value);
+    return Promise.resolve();
+  },
+};
 const RUNNING = {
   id: 'session-1',
   title: 'Migrate the billing webhooks',
@@ -104,10 +122,15 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.getStoredSessionCards.mockReturnValue([]);
   _resetSessionFollowForTests();
+  _resetLockedSessionFollowsForTests();
+  _setLockedSessionFollowsStoreForTests(lockedStore);
+  lockedStoreData.clear();
+  lockedStoreData.set(WIDGET_STORE_CLASS_MARKER.key, WIDGET_STORE_CLASS_MARKER.value);
   _setStoredContextReaderForTests(null);
   _resetLiveActivitySwitchForTests();
   setLiveActivityEnabledValue(true);
   setNotificationPermissionGrantedValue(true);
+  setSignOutActive(false);
   mocks.ensureAndroidNotificationChannels.mockResolvedValue(true);
 });
 
@@ -288,6 +311,95 @@ describe('syncFollowedSessionCards', () => {
       startedAt: '2026-10-12T09:40:00.000Z',
     });
     expect(lastCard().subText).toBe(i18n.t('glanceable.planProgress', { done: '3', total: '4' }));
+  });
+});
+
+describe('app lock suspension', () => {
+  it('ends the notifications for a lock and resumes the same follow from tray rows on unlock', async () => {
+    followSession(RUNNING, CTX, NOW);
+
+    await suspendFollowedSessionsForLock();
+
+    expect(mocks.pruneSessionCards).toHaveBeenCalledWith([]);
+    expect(mocks.releaseAndroidSessionToken).toHaveBeenCalledWith('session-1');
+    expect(isSessionFollowed('session-1')).toBe(false);
+
+    mocks.postSessionCard.mockClear();
+    mocks.registerAndroidSessionToken.mockClear();
+    await resumeFollowedSessionsAfterUnlock(CTX, [RUNNING], NOW + 60_000);
+
+    expect(isSessionFollowed('session-1')).toBe(true);
+    expect(mocks.postSessionCard).toHaveBeenCalledTimes(1);
+    expect(mocks.registerAndroidSessionToken).toHaveBeenCalledWith({
+      sessionId: 'session-1',
+      userId: CTX.userId,
+      organizationId: CTX.organizationId,
+    });
+  });
+
+  it('does not resume a follow when an ending blank lands while the saved follows load', async () => {
+    followSession(RUNNING, CTX, NOW);
+    await suspendFollowedSessionsForLock();
+    mocks.postSessionCard.mockClear();
+    mocks.registerAndroidSessionToken.mockClear();
+    const writeStarted = Promise.withResolvers<undefined>();
+    const releaseWrite = Promise.withResolvers<undefined>();
+    _setLockedSessionFollowsStoreForTests({
+      getItemAsync: lockedStore.getItemAsync,
+      setItemAsync: async (key, value) => {
+        writeStarted.resolve(undefined);
+        await releaseWrite.promise;
+        lockedStoreData.set(key, value);
+      },
+    });
+
+    const resumed = resumeFollowedSessionsAfterUnlock(CTX, [RUNNING], NOW + 60_000);
+    await writeStarted.promise;
+    writePrivacySnapshotAndEnd();
+    releaseWrite.resolve(undefined);
+    await resumed;
+
+    expect(isSessionFollowed('session-1')).toBe(false);
+    expect(mocks.postSessionCard).not.toHaveBeenCalled();
+    expect(mocks.registerAndroidSessionToken).not.toHaveBeenCalled();
+  });
+
+  it('does not resume notifications while notification permission is off', async () => {
+    followSession(RUNNING, CTX, NOW);
+    await suspendFollowedSessionsForLock();
+    mocks.postSessionCard.mockClear();
+    mocks.registerAndroidSessionToken.mockClear();
+    setNotificationPermissionGrantedValue(false);
+
+    await resumeFollowedSessionsAfterUnlock(CTX, [RUNNING], NOW + 60_000);
+
+    expect(isSessionFollowed('session-1')).toBe(false);
+    expect(mocks.postSessionCard).not.toHaveBeenCalled();
+    expect(mocks.registerAndroidSessionToken).not.toHaveBeenCalled();
+  });
+
+  it('does not resume notifications while signing out', async () => {
+    followSession(RUNNING, CTX, NOW);
+    await suspendFollowedSessionsForLock();
+    mocks.postSessionCard.mockClear();
+    mocks.registerAndroidSessionToken.mockClear();
+    setSignOutActive(true);
+
+    await resumeFollowedSessionsAfterUnlock(CTX, [RUNNING], NOW + 60_000);
+
+    expect(isSessionFollowed('session-1')).toBe(false);
+    expect(mocks.postSessionCard).not.toHaveBeenCalled();
+    expect(mocks.registerAndroidSessionToken).not.toHaveBeenCalled();
+  });
+
+  it('ends the notifications even when saving the locked follows fails', async () => {
+    followSession(RUNNING, { userId: '', organizationId: null }, NOW);
+    mocks.pruneSessionCards.mockClear();
+
+    await expect(suspendFollowedSessionsForLock()).rejects.toThrow();
+
+    expect(mocks.pruneSessionCards).toHaveBeenCalledWith([]);
+    expect(isSessionFollowed('session-1')).toBe(false);
   });
 });
 

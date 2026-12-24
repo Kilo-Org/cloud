@@ -1,7 +1,11 @@
 import { hashKey, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 
-import { syncFollowedSessionCards } from '@/lib/glanceable/session-follow';
+import {
+  resumeFollowedSessionsAfterUnlock,
+  suspendFollowedSessionsForLock,
+  syncFollowedSessionCards,
+} from '@/lib/glanceable/session-follow';
 import { i18n } from '@/i18n';
 import {
   buildActiveSessionsTrayInput,
@@ -20,7 +24,7 @@ import {
 import { useTRPC } from '@/lib/trpc';
 
 import { resolveAnsweredRaises } from './attention-rows';
-import { writePrivacySnapshotAndEnd } from './cleanup';
+import { writeAppLockedSnapshot } from './cleanup';
 import { createGlanceablePublisher } from './create-publisher';
 import { getGlanceableFixtureReleases, subscribeGlanceableFixtureReleases } from './fixture-hold';
 import { setGlanceableFixtureScope } from './fixture-harness';
@@ -126,6 +130,7 @@ export function GlanceablePublisherMount(): null {
       // counts a session whose card just finished. They read the raw rows: an
       // answered raise counts as idle until its status syncs, but the session
       // has not finished.
+      void resumeFollowedSessionsAfterUnlock(ctx, sessions, checkedAt);
       syncFollowedSessionCards(sessions, checkedAt);
       // Hold the ack-derived publish while the store is still loading: it
       // answers "not acked" for every raise, so a derive now would put back a
@@ -220,8 +225,11 @@ export function GlanceablePublisherMount(): null {
     }
     if (unlockStatus === 'locked') {
       // Blank signed-in glanceable surfaces and stop background wakes while
-      // locked. Signed-out terminal blanks above are left untouched.
-      writePrivacySnapshotAndEnd();
+      // locked. Followed session cards are put away separately, keeping the
+      // follow records for the next unlock. Signed-out terminal blanks above
+      // are left untouched.
+      writeAppLockedSnapshot();
+      void suspendFollowedSessionsForLock();
       void clearHomeWidgetRefresh();
       return undefined;
     }

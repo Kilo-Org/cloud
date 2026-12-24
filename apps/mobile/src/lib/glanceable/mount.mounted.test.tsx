@@ -31,7 +31,10 @@ const unlock = vi.hoisted(() => ({
 
 const authState = vi.hoisted(() => ({ hasSession: true }));
 
-const cleanupMock = vi.hoisted(() => ({ writePrivacySnapshotAndEnd: vi.fn() }));
+const cleanupMock = vi.hoisted(() => ({
+  writeAppLockedSnapshot: vi.fn(),
+  writePrivacySnapshotAndEnd: vi.fn(),
+}));
 
 const homeWidgetRefreshMock = vi.hoisted(() => ({
   clearHomeWidgetRefresh: vi.fn().mockResolvedValue(undefined),
@@ -59,6 +62,10 @@ const sessionsKey = vi.hoisted(() => [['activeSessions', 'list'], { input: {}, t
 // hold returns, so it is this suite's positive proof that the derive really ran
 // while the store was loading.
 const followCardsMock = vi.hoisted(() => vi.fn());
+const followLockMock = vi.hoisted(() => ({
+  suspend: vi.fn().mockResolvedValue(undefined),
+  resume: vi.fn().mockResolvedValue(undefined),
+}));
 
 vi.mock('./create-publisher', () => ({
   createGlanceablePublisher: (options: unknown) => {
@@ -67,7 +74,11 @@ vi.mock('./create-publisher', () => ({
   },
 }));
 vi.mock('./cleanup', () => cleanupMock);
-vi.mock('./session-follow', () => ({ syncFollowedSessionCards: followCardsMock }));
+vi.mock('./session-follow', () => ({
+  syncFollowedSessionCards: followCardsMock,
+  suspendFollowedSessionsForLock: followLockMock.suspend,
+  resumeFollowedSessionsAfterUnlock: followLockMock.resume,
+}));
 vi.mock('./fixture-harness', () => ({ setGlanceableFixtureScope: vi.fn() }));
 // The restore pass reaches SecureStore and the native widget; this suite is
 // about the ack store's phase, so it settles immediately.
@@ -157,11 +168,14 @@ describe('GlanceablePublisherMount ack hydration hold', () => {
     unlock.status = 'unlocked';
     authState.hasSession = true;
     followCardsMock.mockReset();
+    followLockMock.suspend.mockClear();
+    followLockMock.resume.mockClear();
     createPublisherMock.mockReset();
     publisherMock.handleSessions.mockReset();
     publisherMock.handleFetchStarted.mockReset();
     publisherMock.handleFetchError.mockReset();
     publisherMock.dispose.mockReset();
+    cleanupMock.writeAppLockedSnapshot.mockReset();
     cleanupMock.writePrivacySnapshotAndEnd.mockReset();
     homeWidgetRefreshMock.clearHomeWidgetRefresh.mockReset();
     homeWidgetRefreshMock.syncHomeWidgetRefresh.mockReset();
@@ -220,11 +234,14 @@ describe('GlanceablePublisherMount biometric unlock gate', () => {
     unlock.status = 'unlocked';
     authState.hasSession = true;
     followCardsMock.mockReset();
+    followLockMock.suspend.mockClear();
+    followLockMock.resume.mockClear();
     createPublisherMock.mockReset();
     publisherMock.handleSessions.mockReset();
     publisherMock.handleFetchStarted.mockReset();
     publisherMock.handleFetchError.mockReset();
     publisherMock.dispose.mockReset();
+    cleanupMock.writeAppLockedSnapshot.mockReset();
     cleanupMock.writePrivacySnapshotAndEnd.mockReset();
     homeWidgetRefreshMock.clearHomeWidgetRefresh.mockReset();
     homeWidgetRefreshMock.syncHomeWidgetRefresh.mockReset();
@@ -249,12 +266,14 @@ describe('GlanceablePublisherMount biometric unlock gate', () => {
     expect(createPublisherMock).not.toHaveBeenCalled();
     expect(followCardsMock).not.toHaveBeenCalled();
     expect(publisherMock.handleSessions).not.toHaveBeenCalled();
+    expect(cleanupMock.writeAppLockedSnapshot).not.toHaveBeenCalled();
     expect(cleanupMock.writePrivacySnapshotAndEnd).not.toHaveBeenCalled();
+    expect(followLockMock.suspend).not.toHaveBeenCalled();
     expect(homeWidgetRefreshMock.syncHomeWidgetRefresh).not.toHaveBeenCalled();
     expect(homeWidgetRefreshMock.clearHomeWidgetRefresh).not.toHaveBeenCalled();
   });
 
-  it('blanks and clears while locked, then derives and resumes sync on unlock', async () => {
+  it('blanks and puts followed cards away while locked, then derives and resumes sync on unlock', async () => {
     unlock.status = 'locked';
     const result = await renderWithProviders(createElement(GlanceablePublisherMount), {
       queryClient: makeTestQueryClient(),
@@ -263,7 +282,9 @@ describe('GlanceablePublisherMount biometric unlock gate', () => {
     result.queryClient.setQueryData(sessionsKey, { sessions: [RAISE] });
     await flush();
 
-    expect(cleanupMock.writePrivacySnapshotAndEnd).toHaveBeenCalledTimes(1);
+    expect(cleanupMock.writeAppLockedSnapshot).toHaveBeenCalledTimes(1);
+    expect(cleanupMock.writePrivacySnapshotAndEnd).not.toHaveBeenCalled();
+    expect(followLockMock.suspend).toHaveBeenCalledTimes(1);
     expect(homeWidgetRefreshMock.clearHomeWidgetRefresh).toHaveBeenCalledTimes(1);
     expect(createPublisherMock).not.toHaveBeenCalled();
     expect(followCardsMock).not.toHaveBeenCalled();
@@ -275,6 +296,7 @@ describe('GlanceablePublisherMount biometric unlock gate', () => {
     await flush();
 
     expect(createPublisherMock).toHaveBeenCalledTimes(1);
+    expect(followLockMock.resume).toHaveBeenCalled();
     expect(followCardsMock).toHaveBeenCalled();
     expect(publisherMock.handleSessions).toHaveBeenCalledTimes(1);
     const [[rows]] = publisherMock.handleSessions.mock.calls as [[{ id: string }[]]];
@@ -300,7 +322,9 @@ describe('GlanceablePublisherMount biometric unlock gate', () => {
     await flush();
 
     expect(publisherMock.dispose).toHaveBeenCalledTimes(1);
-    expect(cleanupMock.writePrivacySnapshotAndEnd).toHaveBeenCalledTimes(1);
+    expect(cleanupMock.writeAppLockedSnapshot).toHaveBeenCalledTimes(1);
+    expect(cleanupMock.writePrivacySnapshotAndEnd).not.toHaveBeenCalled();
+    expect(followLockMock.suspend).toHaveBeenCalledTimes(1);
     expect(homeWidgetRefreshMock.clearHomeWidgetRefresh).toHaveBeenCalledTimes(1);
 
     const updated = { ...RAISE, id: 'ses_after_lock', title: 'Private title' };
@@ -316,6 +340,7 @@ describe('GlanceablePublisherMount biometric unlock gate', () => {
     await flush();
 
     expect(createPublisherMock).toHaveBeenCalledTimes(2);
+    expect(followLockMock.resume).toHaveBeenCalled();
     expect(publisherMock.handleSessions).toHaveBeenCalledTimes(publishedBeforeLock + 1);
     expect(homeWidgetRefreshMock.syncHomeWidgetRefresh.mock.calls.length).toBeGreaterThan(
       syncBeforeLock
@@ -333,7 +358,9 @@ describe('GlanceablePublisherMount biometric unlock gate', () => {
     await flush();
 
     expect(homeWidgetRefreshMock.clearHomeWidgetRefresh).toHaveBeenCalledTimes(1);
+    expect(cleanupMock.writeAppLockedSnapshot).not.toHaveBeenCalled();
     expect(cleanupMock.writePrivacySnapshotAndEnd).not.toHaveBeenCalled();
+    expect(followLockMock.suspend).not.toHaveBeenCalled();
     expect(createPublisherMock).not.toHaveBeenCalled();
     expect(publisherMock.handleSessions).not.toHaveBeenCalled();
     expect(homeWidgetRefreshMock.syncHomeWidgetRefresh).not.toHaveBeenCalled();

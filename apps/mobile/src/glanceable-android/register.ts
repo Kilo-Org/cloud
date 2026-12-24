@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the widget entry point keeps its task handlers and scope subscriptions together. */
 import { type TOptions } from 'i18next';
 import { AppState, Linking } from 'react-native';
 import {
@@ -10,6 +11,7 @@ import { z } from 'zod';
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { applyStoredLanguage } from '@/lib/glanceable/apply-stored-language';
 import { getTerminalBlankEpoch, subscribeGlanceableTerminalEnd } from '@/lib/glanceable/cleanup';
+import { clearLockedSessionFollowsForTerminalEnd } from '@/lib/glanceable/locked-session-follows';
 import { formatGlanceableCount } from '@/lib/glanceable/count-format';
 import {
   getHomeWidgetDataForSnapshot,
@@ -69,9 +71,11 @@ function sessionFollowStorage(): SessionFollowStorageLazy {
   return require('./session-follow-storage') as SessionFollowStorageLazy;
 }
 
-// A sign-out, an account change, or a privacy lock blanks every surface; the
-// followed session notifications are not snapshot sinks, so they end here.
+// A sign-out, an account change, or a lost organization blanks every surface;
+// the followed session notifications are not snapshot sinks, so they end here.
+// A lock's saved follow records belong to the ending scope too, so they go too.
 subscribeGlanceableTerminalEnd(() => {
+  void clearLockedSessionFollowsForTerminalEnd();
   sessionFollow().endAllSessionCards();
 });
 

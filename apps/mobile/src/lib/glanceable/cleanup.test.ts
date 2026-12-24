@@ -15,6 +15,8 @@ import {
   isGlanceableOrgLost,
   planOrgFenceAction,
   republishLastSnapshotStale,
+  subscribeGlanceableTerminalEnd,
+  writeAppLockedSnapshot,
   writeLostOrgSnapshotAndEnd,
   writePrivacySnapshotAndEnd,
   writeSignedOutSnapshotAndEnd,
@@ -190,6 +192,23 @@ describe('cleanup', () => {
       expect(snapshot.status).toBe('privacy');
       expect(snapshot.running + snapshot.needsInput + snapshot.idle).toBe(0);
     } finally {
+      unregisterGlanceableSink(sink);
+    }
+  });
+
+  it('blanks the locked surfaces without ending the followed session records', () => {
+    const { sink, calls } = makeSink();
+    const terminalEnd = vi.fn<() => void>();
+    const unsubscribe = subscribeGlanceableTerminalEnd(terminalEnd);
+    registerGlanceableSink(sink);
+    try {
+      writeAppLockedSnapshot();
+      const snapshot = lastSnapshot(calls);
+      expect(snapshot.status).toBe('privacy');
+      expect(snapshot.running + snapshot.needsInput + snapshot.idle).toBe(0);
+      expect(terminalEnd).not.toHaveBeenCalled();
+    } finally {
+      unsubscribe();
       unregisterGlanceableSink(sink);
     }
   });

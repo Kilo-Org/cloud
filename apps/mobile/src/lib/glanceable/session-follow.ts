@@ -11,7 +11,11 @@ import type * as AndroidFollow from '@/glanceable-android/session-follow';
 import type * as AndroidFollowStorage from '@/glanceable-android/session-follow-storage';
 import type * as IosFollow from '@/glanceable-ios/session-follow';
 
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
+
+import { getTerminalBlankEpoch } from './cleanup';
 import { isGlanceableFixtureHeld } from './fixture-hold';
+import { queueLockedSessionFollowTransition } from './locked-session-follows';
 
 /**
  * The per-session follow lifecycle, per platform
@@ -81,6 +85,28 @@ export const followSession = (
 
 export const unfollowSession = (sessionId: string): void => {
   follow().unfollowSession(sessionId);
+};
+
+// Suspending and resuming the followed cards touch the same persisted follow
+// records. Serialize the transitions so a quick lock/unlock cannot let a stale
+// suspend end the cards the unlock just started, or restore over a new lock.
+export const suspendFollowedSessionsForLock = (): Promise<void> =>
+  queueLockedSessionFollowTransition(() => follow().suspendFollowedSessionsForLock());
+
+export const resumeFollowedSessionsAfterUnlock = (
+  ctx: SessionFollowContext,
+  rows: readonly SessionCardRow[],
+  checkedAt?: number
+): Promise<void> => {
+  // Capture the ending-scope state now: a blank can land while this resume is
+  // queued behind a lock transition, before the platform resume starts.
+  const blankEpoch = getTerminalBlankEpoch();
+  return queueLockedSessionFollowTransition(async () => {
+    if (isSignOutActive() || getTerminalBlankEpoch() !== blankEpoch) {
+      return;
+    }
+    await follow().resumeFollowedSessionsAfterUnlock(ctx, rows, checkedAt);
+  });
 };
 
 export const dismissFinishedSessionCard = (sessionId: string): void => {

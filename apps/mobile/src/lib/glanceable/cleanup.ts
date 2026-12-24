@@ -140,6 +140,23 @@ function writeTerminalAndEnd(status: 'signed_out' | 'privacy'): void {
   }
 }
 
+/**
+ * Blank the signed-in surfaces while the app lock is engaged, without the
+ * terminal cleanup that ends followed session cards: the lock suspension path
+ * holds their follow records and restores them on unlock. It still retires the
+ * delivery registrations so no push can repaint a locked surface.
+ */
+export function writeAppLockedSnapshot(): void {
+  terminalBlankEpoch += 1;
+  recordWaitingAsk(null);
+  clearHomeWidgetData();
+  getGlanceableDelivery().cleanupTokens('scope');
+  const snapshot = buildTerminalSnapshot('privacy');
+  forEachSink('locked_publish', sink => {
+    sink.publish(snapshot);
+  });
+}
+
 /** Blank on logout or direct account switch. */
 export function writeSignedOutSnapshotAndEnd(): void {
   writeTerminalAndEnd('signed_out');

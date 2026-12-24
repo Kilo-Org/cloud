@@ -29,6 +29,12 @@ export const GLANCEABLE_LEGACY_SCOPE_KEY = 'glanceable-scope-key';
 export const SESSION_CARD_SCOPE_KEY = 'glanceable-session-card-scopes';
 /** The tokens each followed session's row was written with, so an unfollow can name its row. */
 export const SESSION_TOKEN_IDENTITY_KEY = 'glanceable-session-token-identities';
+/**
+ * The followed-session records held while the app is locked. The key is always
+ * written with the widget store class above, so it has no legacy class to
+ * upgrade.
+ */
+export const LOCKED_SESSION_FOLLOWS_KEY = 'glanceable-locked-session-follows';
 
 /** Every item the widget store owns, so the upgrade covers all of them. */
 const WIDGET_STORE_KEYS = [

@@ -8,6 +8,7 @@ import { addUserInteractionListener } from 'expo-widgets';
 
 import { i18n } from '@/i18n';
 import { subscribeGlanceableTerminalEnd } from '@/lib/glanceable/cleanup';
+import { clearLockedSessionFollowsForTerminalEnd } from '@/lib/glanceable/locked-session-follows';
 import {
   getGlanceableDelivery,
   guardSink,
@@ -135,8 +136,12 @@ if (Platform.OS === 'ios') {
 
   // Sign-out, an account change, an organization switch, and a lost
   // organization end every followed session card at once. The terminal blank
-  // retires the whole token scope first, session card tokens included.
-  subscribeGlanceableTerminalEnd(endAllSessionCards);
+  // retires the whole token scope first, session card tokens included. A lock's
+  // saved follow records belong to the ending scope too, so they go with it.
+  subscribeGlanceableTerminalEnd(() => {
+    void clearLockedSessionFollowsForTerminalEnd();
+    endAllSessionCards();
+  });
 
   // The layouts bake their copy in at import, when i18n still holds English: the
   // stored language is applied a few ticks later. Re-bake on every language

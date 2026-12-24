@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the followed-notification lifecycle (follow, sync, lock pause/resume, and end) shares one set of live notification and token invariants. */
 import { SESSION_CARD_FINISHED_DISMISS_MS } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import {
   buildSessionLiveActivityContentState,
@@ -5,11 +6,18 @@ import {
   type SessionLiveActivityRow,
 } from '@kilocode/notifications/schemas';
 
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { runGlanceableApprove } from '@/lib/glanceable/approve-ask';
+import { getTerminalBlankEpoch } from '@/lib/glanceable/cleanup';
 import {
   type FollowedSessionCounts,
   setFollowedSessionsSource,
 } from '@/lib/glanceable/followed-sessions';
+import {
+  type LockedSessionFollow,
+  rememberLockedSessionFollows,
+  takeLockedSessionFollows,
+} from '@/lib/glanceable/locked-session-follows';
 import {
   getLiveActivityEnabled,
   getNotificationPermissionGranted,
@@ -221,9 +229,17 @@ export function followSession(
   ) {
     return 'refused';
   }
+  return startFollowedNotification(content, ctx);
+}
+
+/** Start one notification whose follow policy already allowed it. */
+function startFollowedNotification(
+  content: SessionLiveActivityContentState,
+  ctx: SessionFollowContext
+): FollowResult {
   setAndroidSessionScope(ctx);
   render(content, ctx);
-  void registerAndroidSessionToken({ sessionId: row.id, ...ctx });
+  void registerAndroidSessionToken({ sessionId: content.sessionId, ...ctx });
   return 'started';
 }
 
@@ -265,6 +281,92 @@ export function dismissFinishedSessionCard(sessionId: string): void {
   dismissSessionCard(sessionId);
   if (stored !== undefined) {
     void endFollow(sessionId);
+  }
+}
+
+/**
+ * Put the followed notifications away for a temporary app lock. Their session,
+ * scope, and last ask are kept so `resumeFollowedSessionsAfterUnlock` can start
+ * the same follows again once the person unlocks; the notifications themselves
+ * end now so no content stays in the shade while the app is locked.
+ */
+export async function suspendFollowedSessionsForLock(): Promise<void> {
+  if (isSignOutActive()) {
+    return;
+  }
+  const blankEpoch = getTerminalBlankEpoch();
+  try {
+    const records = new Map<string, LockedSessionFollow>();
+    for (const [sessionId, entry] of followed) {
+      records.set(sessionId, {
+        sessionId,
+        userId: entry.ctx.userId,
+        organizationId: entry.ctx.organizationId,
+        approvalKey: entry.approvalKey,
+      });
+    }
+    for (const card of getStoredSessionCards()) {
+      if (card.finishedUntil === undefined && card.userId && !records.has(card.sessionId)) {
+        records.set(card.sessionId, {
+          sessionId: card.sessionId,
+          userId: card.userId,
+          organizationId: card.organizationId,
+          approvalKey: card.approvalKey,
+        });
+      }
+    }
+    if (records.size > 0 && !isSignOutActive() && getTerminalBlankEpoch() === blankEpoch) {
+      await rememberLockedSessionFollows([...records.values()]);
+    }
+  } finally {
+    endAllSessionCards();
+  }
+}
+
+/**
+ * Start the notifications a temporary app lock put away, from the tray rows
+ * that are still live for the current scope. A follow whose session finished
+ * or left the tray while the app was locked is not started again.
+ */
+export async function resumeFollowedSessionsAfterUnlock(
+  ctx: SessionFollowContext,
+  rows: readonly SessionLiveActivityRow[],
+  checkedAt: number = Date.now()
+): Promise<void> {
+  if (isSignOutActive()) {
+    return;
+  }
+  const blankEpoch = getTerminalBlankEpoch();
+  const records = await takeLockedSessionFollows();
+  if (
+    records === null ||
+    records.length === 0 ||
+    isSignOutActive() ||
+    getTerminalBlankEpoch() !== blankEpoch ||
+    !getLiveActivityEnabled() ||
+    !getNotificationPermissionGranted()
+  ) {
+    return;
+  }
+  const at = new Date(checkedAt > 0 ? checkedAt : Date.now()).toISOString();
+  for (const record of records) {
+    if (
+      record.userId === ctx.userId &&
+      record.organizationId === ctx.organizationId &&
+      !followed.has(record.sessionId)
+    ) {
+      const row = rows.find(candidate => candidate.id === record.sessionId);
+      if (row !== undefined) {
+        const content = buildSessionLiveActivityContentState(row, {
+          approvalKey: record.approvalKey,
+          updatedAt: at,
+          statusSinceFallback: at,
+        });
+        if (isLiveKind(content.statusKind)) {
+          startFollowedNotification(content, ctx);
+        }
+      }
+    }
   }
 }
 

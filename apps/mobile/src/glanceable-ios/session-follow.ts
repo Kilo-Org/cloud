@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the followed-card lifecycle (follow, sync, lock pause/resume, and end) shares one set of live ActivityKit and token invariants. */
 import { SESSION_CARD_FINISHED_DISMISS_MS } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import {
   buildSessionLiveActivityContentState,
@@ -6,6 +7,8 @@ import {
 } from '@kilocode/notifications/schemas';
 import { after } from 'expo-widgets';
 
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
+import { getTerminalBlankEpoch } from '@/lib/glanceable/cleanup';
 import {
   getLiveActivityEnabled,
   getNotificationPermissionGranted,
@@ -14,6 +17,11 @@ import {
   type FollowedSessionCounts,
   setFollowedSessionsSource,
 } from '@/lib/glanceable/followed-sessions';
+import {
+  type LockedSessionFollow,
+  rememberLockedSessionFollows,
+  takeLockedSessionFollows,
+} from '@/lib/glanceable/locked-session-follows';
 import {
   deleteSessionActivityToken,
   observedSessionActivityIds,
@@ -251,13 +259,24 @@ export function followSession(
   ) {
     return 'refused';
   }
+  return startFollowedCard(content, ctx);
+}
+
+/** Start one card whose follow policy already allowed it. */
+function startFollowedCard(
+  content: SessionLiveActivityContentState,
+  ctx: SessionFollowContext
+): FollowResult {
   const activity = startCard(content);
   if (activity === null) {
     return 'refused';
   }
-  cards.set(row.id, activity);
-  cardScopes.rememberSessionCardScope(row.id, ctx);
-  registerSessionActivityToken(activity.getId(), activity, { sessionId: row.id, ...ctx });
+  cards.set(content.sessionId, activity);
+  cardScopes.rememberSessionCardScope(content.sessionId, ctx);
+  registerSessionActivityToken(activity.getId(), activity, {
+    sessionId: content.sessionId,
+    ...ctx,
+  });
   emit();
   return 'started';
 }
@@ -284,6 +303,98 @@ export function dismissFinishedSessionCard(sessionId: string): void {
         forgetFollow(sessionId);
       }
       endCard(activity, 'immediate');
+    }
+  }
+}
+
+/**
+ * Put the followed cards away for a temporary app lock. Their session, scope,
+ * and last ask are kept so `resumeFollowedSessionsAfterUnlock` can start the
+ * same follows again once the person unlocks; the cards themselves end now so
+ * no content stays on the Lock Screen while the app is locked.
+ */
+export async function suspendFollowedSessionsForLock(): Promise<void> {
+  if (isSignOutActive()) {
+    return;
+  }
+  const blankEpoch = getTerminalBlankEpoch();
+  try {
+    discoverSessionCards();
+    if (cards.size === 0) {
+      return;
+    }
+    const scopes = await cardScopes.readSessionCardScopes();
+    if (isSignOutActive() || getTerminalBlankEpoch() !== blankEpoch) {
+      return;
+    }
+    if (scopes === null) {
+      return;
+    }
+    const records: LockedSessionFollow[] = [...cards].flatMap(([sessionId, activity]) => {
+      const scope = scopes.get(sessionId);
+      return scope === undefined
+        ? []
+        : [
+            {
+              sessionId,
+              userId: scope.userId,
+              organizationId: scope.organizationId,
+              approvalKey: activity.getProps()?.approvalKey ?? null,
+            },
+          ];
+    });
+    if (records.length > 0) {
+      await rememberLockedSessionFollows(records);
+    }
+  } finally {
+    endAllSessionCards();
+  }
+}
+
+/**
+ * Start the cards a temporary app lock put away, from the tray rows that are
+ * still live for the current scope. A follow whose session finished or left the
+ * tray while the app was locked is not started again.
+ */
+export async function resumeFollowedSessionsAfterUnlock(
+  ctx: SessionFollowContext,
+  rows: readonly SessionLiveActivityRow[],
+  checkedAt: number = Date.now()
+): Promise<void> {
+  if (isSignOutActive()) {
+    return;
+  }
+  const blankEpoch = getTerminalBlankEpoch();
+  const records = await takeLockedSessionFollows();
+  if (
+    records === null ||
+    records.length === 0 ||
+    isSignOutActive() ||
+    getTerminalBlankEpoch() !== blankEpoch ||
+    !getLiveActivityEnabled() ||
+    !getNotificationPermissionGranted() ||
+    !liveActivitiesAllowedBySystem()
+  ) {
+    return;
+  }
+  const at = new Date(checkedAt > 0 ? checkedAt : Date.now()).toISOString();
+  for (const record of records) {
+    if (
+      record.userId === ctx.userId &&
+      record.organizationId === ctx.organizationId &&
+      !cards.has(record.sessionId)
+    ) {
+      const row = rows.find(candidate => candidate.id === record.sessionId);
+      if (row !== undefined) {
+        const content = buildSessionLiveActivityContentState(row, {
+          approvalKey: record.approvalKey,
+          updatedAt: at,
+          statusSinceFallback: at,
+        });
+        if (content.statusKind !== 'idle' && content.statusKind !== 'failed') {
+          startFollowedCard(content, ctx);
+        }
+      }
     }
   }
 }

@@ -5,11 +5,18 @@ import { GLANCEABLE_STALE_MS } from '@kilocode/app-shared/glanceable-agents-snap
 import { sessionLiveActivityRelevance } from '@kilocode/notifications/schemas';
 
 import { WIDGET_STORE_CLASS_MARKER } from '@/lib/auth/secure-store-gated';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
+import { writePrivacySnapshotAndEnd } from '@/lib/glanceable/cleanup';
 import {
   _resetLiveActivitySwitchForTests,
   setLiveActivityEnabledValue,
   setNotificationPermissionGrantedValue,
 } from '@/lib/glanceable/live-activity-switch';
+import {
+  _resetLockedSessionFollowsForTests,
+  _setLockedSessionFollowsStoreForTests,
+  clearLockedSessionFollows,
+} from '@/lib/glanceable/locked-session-follows';
 import { SESSION_CARD_SCOPE_KEY } from '@/lib/glanceable/widget-store';
 import { setProtectedDataAvailable } from '@/lib/protected-data';
 
@@ -30,8 +37,10 @@ import {
   followSession,
   getSessionFollowsRevision,
   isSessionFollowed,
+  resumeFollowedSessionsAfterUnlock,
   SESSION_FINISHED_DISMISS_MS,
   subscribeSessionFollows,
+  suspendFollowedSessionsForLock,
   syncFollowedSessionCards,
   unfollowSession,
 } from './session-follow';
@@ -115,7 +124,11 @@ vi.mock('@/lib/glanceable/session-activity-tokens', () => ({
   deleteSessionActivityToken: mocks.deleteSessionActivityToken,
 }));
 vi.mock('@/lib/glanceable/sink-registry', () => ({
+  forEachSink: () => undefined,
   getGlanceableDelivery: () => ({ cleanupTokens: mocks.cleanupTokens }),
+  guardSink: (_label: string, run: () => void) => {
+    run();
+  },
 }));
 
 const NOW = Date.parse('2026-10-12T10:00:00.000Z');
@@ -180,8 +193,11 @@ beforeEach(() => {
   _resetSessionFollowForTests();
   _resetLiveActivitySwitchForTests();
   setNotificationPermissionGrantedValue(true);
+  setSignOutActive(false);
   _resetSessionCardScopeStoreForTests();
   _setSessionCardScopeStoreForTests(scopeStore);
+  _resetLockedSessionFollowsForTests();
+  _setLockedSessionFollowsStoreForTests(scopeStore);
   storedScopes.clear();
   // A keychain that has been unlocked since boot answers the probe, which is
   // what lets an absent record read as absent instead of unreadable.
@@ -582,6 +598,155 @@ describe('syncFollowedSessionCards', () => {
 
     expect(card?.update).not.toHaveBeenCalled();
     expect(card?.end).not.toHaveBeenCalled();
+  });
+});
+
+describe('app lock suspension', () => {
+  it('ends the cards for a lock and resumes the same follow on unlock', async () => {
+    followSession({ ...RUNNING, status: 'permission' }, CTX, NOW);
+    await _settleSessionCardScopeWritesForTests();
+
+    await suspendFollowedSessionsForLock();
+    await _settleSessionCardScopeWritesForTests();
+
+    const [activity] = mocks.instances;
+    expect(activity?.end).toHaveBeenCalledWith('immediate');
+    expect(isSessionFollowed('session-1')).toBe(false);
+    expect(await readSessionCardScopes()).toEqual(new Map());
+
+    await resumeFollowedSessionsAfterUnlock(
+      CTX,
+      [{ ...RUNNING, status: 'question' }],
+      NOW + 60_000
+    );
+    await _settleSessionCardScopeWritesForTests();
+
+    expect(isSessionFollowed('session-1')).toBe(true);
+    expect(mocks.start).toHaveBeenCalledTimes(2);
+    expect(mocks.registerSessionActivityToken).toHaveBeenCalledTimes(2);
+    const resumedScopes = await readSessionCardScopes();
+    expect(resumedScopes?.get('session-1')).toMatchObject({
+      userId: CTX.userId,
+      organizationId: CTX.organizationId,
+    });
+  });
+
+  it('leaves the saved follows cleared when an ending blank lands while the lock reads scopes', async () => {
+    followSession({ ...RUNNING, status: 'permission' }, CTX, NOW);
+    await _settleSessionCardScopeWritesForTests();
+    const readStarted = Promise.withResolvers<undefined>();
+    const releaseRead = Promise.withResolvers<undefined>();
+    _setSessionCardScopeStoreForTests({
+      getItemAsync: async key => {
+        if (key === SESSION_CARD_SCOPE_KEY) {
+          readStarted.resolve(undefined);
+          await releaseRead.promise;
+        }
+        return storedScopes.get(key) ?? null;
+      },
+      setItemAsync: (key, value) => {
+        storedScopes.set(key, value);
+        return Promise.resolve();
+      },
+    });
+
+    const suspended = suspendFollowedSessionsForLock();
+    await readStarted.promise;
+    writePrivacySnapshotAndEnd();
+    await clearLockedSessionFollows();
+    releaseRead.resolve(undefined);
+    await suspended;
+    await _settleSessionCardScopeWritesForTests();
+
+    const [activity] = mocks.instances;
+    expect(activity?.end).toHaveBeenCalledWith('immediate');
+    expect(isSessionFollowed('session-1')).toBe(false);
+    mocks.start.mockClear();
+    mocks.registerSessionActivityToken.mockClear();
+    await resumeFollowedSessionsAfterUnlock(CTX, [{ ...RUNNING, status: 'busy' }], NOW + 60_000);
+    expect(isSessionFollowed('session-1')).toBe(false);
+    expect(mocks.start).not.toHaveBeenCalled();
+    expect(mocks.registerSessionActivityToken).not.toHaveBeenCalled();
+  });
+
+  it('does not resume cards when an ending blank lands while the saved follows load', async () => {
+    followSession({ ...RUNNING, status: 'permission' }, CTX, NOW);
+    await _settleSessionCardScopeWritesForTests();
+    await suspendFollowedSessionsForLock();
+    await _settleSessionCardScopeWritesForTests();
+    mocks.start.mockClear();
+    mocks.registerSessionActivityToken.mockClear();
+    const writeStarted = Promise.withResolvers<undefined>();
+    const releaseWrite = Promise.withResolvers<undefined>();
+    _setLockedSessionFollowsStoreForTests({
+      getItemAsync: key => Promise.resolve(storedScopes.get(key) ?? null),
+      setItemAsync: async (key, value) => {
+        writeStarted.resolve(undefined);
+        await releaseWrite.promise;
+        storedScopes.set(key, value);
+      },
+    });
+
+    const resumed = resumeFollowedSessionsAfterUnlock(
+      CTX,
+      [{ ...RUNNING, status: 'question' }],
+      NOW + 60_000
+    );
+    await writeStarted.promise;
+    writePrivacySnapshotAndEnd();
+    releaseWrite.resolve(undefined);
+    await resumed;
+
+    expect(isSessionFollowed('session-1')).toBe(false);
+    expect(mocks.start).not.toHaveBeenCalled();
+    expect(mocks.registerSessionActivityToken).not.toHaveBeenCalled();
+  });
+
+  it('does not resume cards while notification permission is off', async () => {
+    followSession({ ...RUNNING, status: 'permission' }, CTX, NOW);
+    await _settleSessionCardScopeWritesForTests();
+    await suspendFollowedSessionsForLock();
+    await _settleSessionCardScopeWritesForTests();
+    mocks.start.mockClear();
+    mocks.registerSessionActivityToken.mockClear();
+    setNotificationPermissionGrantedValue(false);
+
+    await resumeFollowedSessionsAfterUnlock(CTX, [{ ...RUNNING, status: 'busy' }], NOW + 60_000);
+
+    expect(isSessionFollowed('session-1')).toBe(false);
+    expect(mocks.start).not.toHaveBeenCalled();
+    expect(mocks.registerSessionActivityToken).not.toHaveBeenCalled();
+  });
+
+  it('does not resume cards while signing out', async () => {
+    followSession({ ...RUNNING, status: 'permission' }, CTX, NOW);
+    await _settleSessionCardScopeWritesForTests();
+    await suspendFollowedSessionsForLock();
+    await _settleSessionCardScopeWritesForTests();
+    mocks.start.mockClear();
+    mocks.registerSessionActivityToken.mockClear();
+    setSignOutActive(true);
+
+    await resumeFollowedSessionsAfterUnlock(CTX, [{ ...RUNNING, status: 'busy' }], NOW + 60_000);
+
+    expect(isSessionFollowed('session-1')).toBe(false);
+    expect(mocks.start).not.toHaveBeenCalled();
+    expect(mocks.registerSessionActivityToken).not.toHaveBeenCalled();
+  });
+
+  it('ends the cards even when saving the locked follows fails', async () => {
+    followSession(RUNNING, CTX, NOW);
+    await _settleSessionCardScopeWritesForTests();
+    const [activity] = mocks.instances;
+    if (activity !== undefined) {
+      activity.props = { ...activity.props, approvalKey: 42 };
+    }
+
+    await expect(suspendFollowedSessionsForLock()).rejects.toThrow();
+    await _settleSessionCardScopeWritesForTests();
+
+    expect(activity?.end).toHaveBeenCalledWith('immediate');
+    expect(isSessionFollowed('session-1')).toBe(false);
   });
 });
 

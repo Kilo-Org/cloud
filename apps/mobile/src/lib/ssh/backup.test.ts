@@ -202,6 +202,7 @@ it('rejects missing references, duplicate IDs, invalid ports, unknown fields and
     { ...backup, hosts: [{ ...host, keyId: 'missing' }] },
     { ...backup, hosts: [{ ...host, port: 65536 }] },
     { ...backup, hosts: [{ ...host, jumpHostId: host.id }] },
+    { ...backup, hosts: [{ ...host, tmuxSessionName: 'work\u0003session' }] },
     { ...backup, keys: [...backup.keys, ...backup.keys] },
     { ...backup, extra: true },
   ]) {

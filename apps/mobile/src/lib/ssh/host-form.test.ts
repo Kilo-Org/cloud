@@ -61,6 +61,28 @@ describe('hostFormValuesOf', () => {
   });
 });
 
+describe('tmux session name validation', () => {
+  it('refuses a session name containing control characters', () => {
+    const input = {
+      ...toHostInput(hostFormValuesOf(hostOf('a', null))),
+      tmuxAttach: true,
+      tmuxSessionName: 'work\u0003session',
+    };
+
+    expect(validateHostInput(input).map(issue => issue.field)).toContain('tmuxSessionName');
+  });
+
+  it('accepts a printable session name', () => {
+    const input = {
+      ...toHostInput(hostFormValuesOf(hostOf('a', null))),
+      tmuxAttach: true,
+      tmuxSessionName: "my 'work' café",
+    };
+
+    expect(validateHostInput(input)).toEqual([]);
+  });
+});
+
 describe('key authentication validation', () => {
   it('requires a selected key and names its inline field', () => {
     const input = toHostInput(hostFormValuesOf(hostOf('a', null)));

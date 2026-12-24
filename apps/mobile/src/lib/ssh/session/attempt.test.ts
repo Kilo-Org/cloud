@@ -110,6 +110,30 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it('does not queue an auto-attach command when the stored tmux name contains control characters', async () => {
+  const unsafeHost = { ...state.host, tmuxAttach: true, tmuxSessionName: 'work\u0003session' };
+  state.getHost.mockReturnValue(unsafeHost);
+  entry = createLiveSession(unsafeHost);
+  live.set(entry.id, entry);
+
+  await attempt(entry);
+
+  expect(sessionById('app')?.phase.kind).toBe('connected');
+  expect(sessionById('app')?.pendingCommand).toBeNull();
+});
+
+it('queues a quoted auto-attach command for a printable tmux session name', async () => {
+  const safeHost = { ...state.host, tmuxAttach: true, tmuxSessionName: "my 'work' café" };
+  state.getHost.mockReturnValue(safeHost);
+  entry = createLiveSession(safeHost);
+  live.set(entry.id, entry);
+
+  await attempt(entry);
+
+  expect(sessionById('app')?.phase.kind).toBe('connected');
+  expect(sessionById('app')?.pendingCommand).toBe("tmux new -A -s 'my '\\''work'\\'' café'\r");
+});
+
 it('starts a requested retry immediately and clears the pending backoff timer', async () => {
   vi.useFakeTimers();
   entry.nativeSessionId = null;

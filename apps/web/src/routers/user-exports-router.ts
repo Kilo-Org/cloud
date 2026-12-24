@@ -7,6 +7,7 @@ import {
   type UserDataExportStatus,
 } from '@kilocode/uts-contracts';
 import { captureException } from '@sentry/nextjs';
+import { waitUntil } from '@vercel/functions';
 import { TRPCError } from '@trpc/server';
 import { sql } from 'drizzle-orm';
 import * as z from 'zod';
@@ -415,17 +416,21 @@ async function createExportRequest(
   if (!row)
     throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Export request failed' });
 
-  // The outbox remains authoritative if the Worker is unavailable after commit.
+  // The outbox remains authoritative if the Worker is unavailable after commit. Dispatch is
+  // best-effort: register it with waitUntil so the serverless runtime keeps the request alive
+  // for it without making the mutation wait on worker credentials or network latency.
   if (row.status === 'queued')
-    await dispatchUserDataExport({
-      exportId: row.id,
-      generation: row.dispatch_generation,
-      kiloUserId: subject.kiloUserId,
-      // Only a personal export dispatched from a UTS browser session names that session, so
-      // the Worker can authenticate the owner from it. An organization export, and every
-      // other cohort, keeps the service assertion the retry paths use.
-      ...(browserSession?.scopedUtsBrowserSession === true ? { browserSession } : {}),
-    });
+    waitUntil(
+      dispatchUserDataExport({
+        exportId: row.id,
+        generation: row.dispatch_generation,
+        kiloUserId: subject.kiloUserId,
+        // Only a personal export dispatched from a UTS browser session names that session, so
+        // the Worker can authenticate the owner from it. An organization export, and every
+        // other cohort, keeps the service assertion the retry paths use.
+        ...(browserSession?.scopedUtsBrowserSession === true ? { browserSession } : {}),
+      }).catch(() => undefined)
+    );
   return row;
 }
 

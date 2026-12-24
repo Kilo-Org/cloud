@@ -37,6 +37,7 @@ const mocks = vi.hoisted(() => ({
   refreshGlanceableSurfacesFromTray: vi.fn(),
   rememberNeedsInputReplyDraft: vi.fn(),
   captureException: vi.fn(),
+  isDeviceLocked: vi.fn(() => false),
 }));
 
 vi.mock('expo-notifications', () => ({
@@ -71,6 +72,10 @@ vi.mock('@/lib/needs-input-reply-draft', () => ({
 
 vi.mock('@sentry/react-native', () => ({
   captureException: mocks.captureException,
+}));
+
+vi.mock('@/glanceable-android/live-update', () => ({
+  isDeviceLocked: mocks.isDeviceLocked,
 }));
 
 type RaiseData = {
@@ -146,6 +151,7 @@ beforeEach(() => {
   mocks.refreshGlanceableSurfacesFromTray.mockReset().mockResolvedValue(undefined);
   mocks.rememberNeedsInputReplyDraft.mockReset();
   mocks.captureException.mockReset();
+  mocks.isDeviceLocked.mockReset().mockReturnValue(false);
 });
 
 describe('registerNeedsInputCategories', () => {
@@ -180,7 +186,7 @@ describe('registerNeedsInputCategories', () => {
       {
         identifier: NEEDS_INPUT_ACTION_IDS.approve,
         buttonTitle: 'Approve',
-        options: { opensAppToForeground: false },
+        options: { opensAppToForeground: false, isAuthenticationRequired: true },
       },
       {
         identifier: NEEDS_INPUT_ACTION_IDS.reply,
@@ -189,7 +195,7 @@ describe('registerNeedsInputCategories', () => {
           submitButtonTitle: 'Send message',
           placeholder: 'Type your own answer…',
         },
-        options: { opensAppToForeground: false },
+        options: { opensAppToForeground: false, isAuthenticationRequired: true },
       },
       {
         identifier: NEEDS_INPUT_ACTION_IDS.openSession,
@@ -258,6 +264,43 @@ describe('handleNeedsInputNotificationResponse — last response', () => {
 });
 
 describe('handleNeedsInputNotificationResponse — approve and reply', () => {
+  it.each([NEEDS_INPUT_ACTION_IDS.approve, NEEDS_INPUT_ACTION_IDS.reply])(
+    'refuses to run %s while the device is locked',
+    async actionIdentifier => {
+      const finishHandlingResponse = vi.fn<(key: string) => void>();
+
+      const handled = await handleNeedsInputNotificationResponse(
+        raiseResponse({ actionIdentifier, userText: 'ship it' }),
+        {
+          runInteraction: mocks.runNeedsInputInteraction,
+          isDeviceLocked: () => true,
+          finishHandlingResponse,
+        }
+      );
+
+      expect(handled).toBe(true);
+      expect(mocks.runNeedsInputInteraction).not.toHaveBeenCalled();
+      expect(mocks.scheduleNotificationAsync).not.toHaveBeenCalled();
+      expect(mocks.dismissNotificationAsync).not.toHaveBeenCalled();
+      expect(mocks.clearLastNotificationResponse).toHaveBeenCalled();
+      expect(finishHandlingResponse).toHaveBeenCalledWith(`needs-input:ses_1:${actionIdentifier}`);
+    }
+  );
+
+  it('runs the answer when the device is unlocked', async () => {
+    mocks.isDeviceLocked.mockReturnValue(false);
+    mocks.runNeedsInputInteraction.mockResolvedValue('ok');
+
+    const handled = await handleNeedsInputNotificationResponse(raiseResponse());
+
+    expect(handled).toBe(true);
+    expect(mocks.isDeviceLocked).toHaveBeenCalled();
+    expect(mocks.runNeedsInputInteraction).toHaveBeenCalledWith({
+      kiloSessionId: 'ses_1',
+      action: 'approve',
+    });
+  });
+
   it('runs the approve interaction headless and replaces with the confirmation', async () => {
     mocks.runNeedsInputInteraction.mockResolvedValue('ok');
 

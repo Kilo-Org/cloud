@@ -605,22 +605,28 @@ jobs:
           set -euo pipefail
           CACHE="/home/runner/actions-runner/_work/.kwf-git-cache"
           URL="https://github.com/${REPO}.git"
-          AUTH="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+          export GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           mkdir -p "$CACHE"
-          if [ ! -f "$CACHE/.ready" ] || ! git -C "$CACHE" -c "http.extraHeader=$AUTH" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null; then
+          if [ ! -f "$CACHE/.ready" ] || ! git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null; then
             find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
             git init --bare -q "$CACHE"
-            git -C "$CACHE" -c "http.extraHeader=$AUTH" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
-              git -C "$CACHE" -c "http.extraHeader=$AUTH" fetch -q --no-tags --depth=1 "$URL" "$REF"
+            git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
           fi
-          git -C "$CACHE" update-ref refs/heads/kwf-cache FETCH_HEAD
-          touch "$CACHE/.ready"
+          unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+          git -C "$CACHE" cat-file -e "${SHA}^{commit}"
+          git -C "$CACHE" update-ref refs/heads/kwf-cache "$SHA"
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           git init -q "$GITHUB_WORKSPACE"
-          git -C "$GITHUB_WORKSPACE" remote add origin "$URL"
+          git -C "$GITHUB_WORKSPACE" remote set-url origin "$URL" 2>/dev/null || \
+            git -C "$GITHUB_WORKSPACE" remote add origin "$URL"
           git -C "$GITHUB_WORKSPACE" config --local gc.auto 0
           mkdir -p "$GITHUB_WORKSPACE/.git/objects/info"
           printf '%s/objects\n' "$CACHE" > "$GITHUB_WORKSPACE/.git/objects/info/alternates"
           GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
+          touch "$CACHE/.ready"
 
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
@@ -875,22 +881,28 @@ jobs:
           set -euo pipefail
           CACHE="/home/runner/actions-runner/_work/.kwf-git-cache"
           URL="https://github.com/${REPO}.git"
-          AUTH="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+          export GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           mkdir -p "$CACHE"
-          if [ ! -f "$CACHE/.ready" ] || ! git -C "$CACHE" -c "http.extraHeader=$AUTH" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null; then
+          if [ ! -f "$CACHE/.ready" ] || ! git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null; then
             find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
             git init --bare -q "$CACHE"
-            git -C "$CACHE" -c "http.extraHeader=$AUTH" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
-              git -C "$CACHE" -c "http.extraHeader=$AUTH" fetch -q --no-tags --depth=1 "$URL" "$REF"
+            git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
           fi
-          git -C "$CACHE" update-ref refs/heads/kwf-cache FETCH_HEAD
-          touch "$CACHE/.ready"
+          unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+          git -C "$CACHE" cat-file -e "${SHA}^{commit}"
+          git -C "$CACHE" update-ref refs/heads/kwf-cache "$SHA"
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           git init -q "$GITHUB_WORKSPACE"
-          git -C "$GITHUB_WORKSPACE" remote add origin "$URL"
+          git -C "$GITHUB_WORKSPACE" remote set-url origin "$URL" 2>/dev/null || \
+            git -C "$GITHUB_WORKSPACE" remote add origin "$URL"
           git -C "$GITHUB_WORKSPACE" config --local gc.auto 0
           mkdir -p "$GITHUB_WORKSPACE/.git/objects/info"
           printf '%s/objects\n' "$CACHE" > "$GITHUB_WORKSPACE/.git/objects/info/alternates"
           GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
+          touch "$CACHE/.ready"
 
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
@@ -1016,22 +1028,28 @@ jobs:
           set -euo pipefail
           CACHE="/home/runner/actions-runner/_work/.kwf-git-cache"
           URL="https://github.com/${REPO}.git"
-          AUTH="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+          export GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           mkdir -p "$CACHE"
-          if [ ! -f "$CACHE/.ready" ] || ! git -C "$CACHE" -c "http.extraHeader=$AUTH" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null; then
+          if [ ! -f "$CACHE/.ready" ] || ! git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null; then
             find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
             git init --bare -q "$CACHE"
-            git -C "$CACHE" -c "http.extraHeader=$AUTH" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
-              git -C "$CACHE" -c "http.extraHeader=$AUTH" fetch -q --no-tags --depth=1 "$URL" "$REF"
+            git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
           fi
-          git -C "$CACHE" update-ref refs/heads/kwf-cache FETCH_HEAD
-          touch "$CACHE/.ready"
+          unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+          git -C "$CACHE" cat-file -e "${SHA}^{commit}"
+          git -C "$CACHE" update-ref refs/heads/kwf-cache "$SHA"
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           git init -q "$GITHUB_WORKSPACE"
-          git -C "$GITHUB_WORKSPACE" remote add origin "$URL"
+          git -C "$GITHUB_WORKSPACE" remote set-url origin "$URL" 2>/dev/null || \
+            git -C "$GITHUB_WORKSPACE" remote add origin "$URL"
           git -C "$GITHUB_WORKSPACE" config --local gc.auto 0
           mkdir -p "$GITHUB_WORKSPACE/.git/objects/info"
           printf '%s/objects\n' "$CACHE" > "$GITHUB_WORKSPACE/.git/objects/info/alternates"
           GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
+          touch "$CACHE/.ready"
 
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
@@ -1278,22 +1296,28 @@ jobs:
           set -euo pipefail
           CACHE="/home/runner/actions-runner/_work/.kwf-git-cache"
           URL="https://github.com/${REPO}.git"
-          AUTH="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+          export GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           mkdir -p "$CACHE"
-          if [ ! -f "$CACHE/.ready" ] || ! git -C "$CACHE" -c "http.extraHeader=$AUTH" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null; then
+          if [ ! -f "$CACHE/.ready" ] || ! git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null; then
             find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
             git init --bare -q "$CACHE"
-            git -C "$CACHE" -c "http.extraHeader=$AUTH" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
-              git -C "$CACHE" -c "http.extraHeader=$AUTH" fetch -q --no-tags --depth=1 "$URL" "$REF"
+            git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
           fi
-          git -C "$CACHE" update-ref refs/heads/kwf-cache FETCH_HEAD
-          touch "$CACHE/.ready"
+          unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+          git -C "$CACHE" cat-file -e "${SHA}^{commit}"
+          git -C "$CACHE" update-ref refs/heads/kwf-cache "$SHA"
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           git init -q "$GITHUB_WORKSPACE"
-          git -C "$GITHUB_WORKSPACE" remote add origin "$URL"
+          git -C "$GITHUB_WORKSPACE" remote set-url origin "$URL" 2>/dev/null || \
+            git -C "$GITHUB_WORKSPACE" remote add origin "$URL"
           git -C "$GITHUB_WORKSPACE" config --local gc.auto 0
           mkdir -p "$GITHUB_WORKSPACE/.git/objects/info"
           printf '%s/objects\n' "$CACHE" > "$GITHUB_WORKSPACE/.git/objects/info/alternates"
           GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
+          touch "$CACHE/.ready"
 
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
@@ -1561,22 +1585,28 @@ jobs:
           set -euo pipefail
           CACHE="/home/runner/actions-runner/_work/.kwf-git-cache"
           URL="https://github.com/${REPO}.git"
-          AUTH="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+          export GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           mkdir -p "$CACHE"
-          if [ ! -f "$CACHE/.ready" ] || ! git -C "$CACHE" -c "http.extraHeader=$AUTH" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null; then
+          if [ ! -f "$CACHE/.ready" ] || ! git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null; then
             find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
             git init --bare -q "$CACHE"
-            git -C "$CACHE" -c "http.extraHeader=$AUTH" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
-              git -C "$CACHE" -c "http.extraHeader=$AUTH" fetch -q --no-tags --depth=1 "$URL" "$REF"
+            git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
           fi
-          git -C "$CACHE" update-ref refs/heads/kwf-cache FETCH_HEAD
-          touch "$CACHE/.ready"
+          unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+          git -C "$CACHE" cat-file -e "${SHA}^{commit}"
+          git -C "$CACHE" update-ref refs/heads/kwf-cache "$SHA"
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           git init -q "$GITHUB_WORKSPACE"
-          git -C "$GITHUB_WORKSPACE" remote add origin "$URL"
+          git -C "$GITHUB_WORKSPACE" remote set-url origin "$URL" 2>/dev/null || \
+            git -C "$GITHUB_WORKSPACE" remote add origin "$URL"
           git -C "$GITHUB_WORKSPACE" config --local gc.auto 0
           mkdir -p "$GITHUB_WORKSPACE/.git/objects/info"
           printf '%s/objects\n' "$CACHE" > "$GITHUB_WORKSPACE/.git/objects/info/alternates"
           GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
+          touch "$CACHE/.ready"
 
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
@@ -1688,22 +1718,28 @@ jobs:
           set -euo pipefail
           CACHE="/home/runner/actions-runner/_work/.kwf-git-cache"
           URL="https://github.com/${REPO}.git"
-          AUTH="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+          export GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           mkdir -p "$CACHE"
-          if [ ! -f "$CACHE/.ready" ] || ! git -C "$CACHE" -c "http.extraHeader=$AUTH" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null; then
+          if [ ! -f "$CACHE/.ready" ] || ! git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null; then
             find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
             git init --bare -q "$CACHE"
-            git -C "$CACHE" -c "http.extraHeader=$AUTH" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
-              git -C "$CACHE" -c "http.extraHeader=$AUTH" fetch -q --no-tags --depth=1 "$URL" "$REF"
+            git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
           fi
-          git -C "$CACHE" update-ref refs/heads/kwf-cache FETCH_HEAD
-          touch "$CACHE/.ready"
+          unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+          git -C "$CACHE" cat-file -e "${SHA}^{commit}"
+          git -C "$CACHE" update-ref refs/heads/kwf-cache "$SHA"
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           git init -q "$GITHUB_WORKSPACE"
-          git -C "$GITHUB_WORKSPACE" remote add origin "$URL"
+          git -C "$GITHUB_WORKSPACE" remote set-url origin "$URL" 2>/dev/null || \
+            git -C "$GITHUB_WORKSPACE" remote add origin "$URL"
           git -C "$GITHUB_WORKSPACE" config --local gc.auto 0
           mkdir -p "$GITHUB_WORKSPACE/.git/objects/info"
           printf '%s/objects\n' "$CACHE" > "$GITHUB_WORKSPACE/.git/objects/info/alternates"
           GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
+          touch "$CACHE/.ready"
 
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
@@ -1890,22 +1926,28 @@ jobs:
           set -euo pipefail
           CACHE="/home/runner/actions-runner/_work/.kwf-git-cache"
           URL="https://github.com/${REPO}.git"
-          AUTH="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+          export GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           mkdir -p "$CACHE"
-          if [ ! -f "$CACHE/.ready" ] || ! git -C "$CACHE" -c "http.extraHeader=$AUTH" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null; then
+          if [ ! -f "$CACHE/.ready" ] || ! git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null; then
             find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
             git init --bare -q "$CACHE"
-            git -C "$CACHE" -c "http.extraHeader=$AUTH" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
-              git -C "$CACHE" -c "http.extraHeader=$AUTH" fetch -q --no-tags --depth=1 "$URL" "$REF"
+            git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
           fi
-          git -C "$CACHE" update-ref refs/heads/kwf-cache FETCH_HEAD
-          touch "$CACHE/.ready"
+          unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+          git -C "$CACHE" cat-file -e "${SHA}^{commit}"
+          git -C "$CACHE" update-ref refs/heads/kwf-cache "$SHA"
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           git init -q "$GITHUB_WORKSPACE"
-          git -C "$GITHUB_WORKSPACE" remote add origin "$URL"
+          git -C "$GITHUB_WORKSPACE" remote set-url origin "$URL" 2>/dev/null || \
+            git -C "$GITHUB_WORKSPACE" remote add origin "$URL"
           git -C "$GITHUB_WORKSPACE" config --local gc.auto 0
           mkdir -p "$GITHUB_WORKSPACE/.git/objects/info"
           printf '%s/objects\n' "$CACHE" > "$GITHUB_WORKSPACE/.git/objects/info/alternates"
           GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
+          touch "$CACHE/.ready"
 
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
@@ -2409,22 +2451,28 @@ jobs:
           set -euo pipefail
           CACHE="/home/runner/actions-runner/_work/.kwf-git-cache"
           URL="https://github.com/${REPO}.git"
-          AUTH="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+          export GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           mkdir -p "$CACHE"
-          if [ ! -f "$CACHE/.ready" ] || ! git -C "$CACHE" -c "http.extraHeader=$AUTH" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null; then
+          if [ ! -f "$CACHE/.ready" ] || ! git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null; then
             find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
             git init --bare -q "$CACHE"
-            git -C "$CACHE" -c "http.extraHeader=$AUTH" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
-              git -C "$CACHE" -c "http.extraHeader=$AUTH" fetch -q --no-tags --depth=1 "$URL" "$REF"
+            git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
           fi
-          git -C "$CACHE" update-ref refs/heads/kwf-cache FETCH_HEAD
-          touch "$CACHE/.ready"
+          unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+          git -C "$CACHE" cat-file -e "${SHA}^{commit}"
+          git -C "$CACHE" update-ref refs/heads/kwf-cache "$SHA"
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           git init -q "$GITHUB_WORKSPACE"
-          git -C "$GITHUB_WORKSPACE" remote add origin "$URL"
+          git -C "$GITHUB_WORKSPACE" remote set-url origin "$URL" 2>/dev/null || \
+            git -C "$GITHUB_WORKSPACE" remote add origin "$URL"
           git -C "$GITHUB_WORKSPACE" config --local gc.auto 0
           mkdir -p "$GITHUB_WORKSPACE/.git/objects/info"
           printf '%s/objects\n' "$CACHE" > "$GITHUB_WORKSPACE/.git/objects/info/alternates"
           GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
+          touch "$CACHE/.ready"
 
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
@@ -2544,22 +2592,28 @@ jobs:
           set -euo pipefail
           CACHE="/home/runner/actions-runner/_work/.kwf-git-cache"
           URL="https://github.com/${REPO}.git"
-          AUTH="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+          export GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           mkdir -p "$CACHE"
-          if [ ! -f "$CACHE/.ready" ] || ! git -C "$CACHE" -c "http.extraHeader=$AUTH" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null; then
+          if [ ! -f "$CACHE/.ready" ] || ! git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null; then
             find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
             git init --bare -q "$CACHE"
-            git -C "$CACHE" -c "http.extraHeader=$AUTH" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
-              git -C "$CACHE" -c "http.extraHeader=$AUTH" fetch -q --no-tags --depth=1 "$URL" "$REF"
+            git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
           fi
-          git -C "$CACHE" update-ref refs/heads/kwf-cache FETCH_HEAD
-          touch "$CACHE/.ready"
+          unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+          git -C "$CACHE" cat-file -e "${SHA}^{commit}"
+          git -C "$CACHE" update-ref refs/heads/kwf-cache "$SHA"
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           git init -q "$GITHUB_WORKSPACE"
-          git -C "$GITHUB_WORKSPACE" remote add origin "$URL"
+          git -C "$GITHUB_WORKSPACE" remote set-url origin "$URL" 2>/dev/null || \
+            git -C "$GITHUB_WORKSPACE" remote add origin "$URL"
           git -C "$GITHUB_WORKSPACE" config --local gc.auto 0
           mkdir -p "$GITHUB_WORKSPACE/.git/objects/info"
           printf '%s/objects\n' "$CACHE" > "$GITHUB_WORKSPACE/.git/objects/info/alternates"
           GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
+          touch "$CACHE/.ready"
 
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
@@ -2683,22 +2737,28 @@ jobs:
           set -euo pipefail
           CACHE="/home/runner/actions-runner/_work/.kwf-git-cache"
           URL="https://github.com/${REPO}.git"
-          AUTH="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+          export GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           mkdir -p "$CACHE"
-          if [ ! -f "$CACHE/.ready" ] || ! git -C "$CACHE" -c "http.extraHeader=$AUTH" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null; then
+          if [ ! -f "$CACHE/.ready" ] || ! git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null; then
             find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
             git init --bare -q "$CACHE"
-            git -C "$CACHE" -c "http.extraHeader=$AUTH" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
-              git -C "$CACHE" -c "http.extraHeader=$AUTH" fetch -q --no-tags --depth=1 "$URL" "$REF"
+            git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
           fi
-          git -C "$CACHE" update-ref refs/heads/kwf-cache FETCH_HEAD
-          touch "$CACHE/.ready"
+          unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+          git -C "$CACHE" cat-file -e "${SHA}^{commit}"
+          git -C "$CACHE" update-ref refs/heads/kwf-cache "$SHA"
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           git init -q "$GITHUB_WORKSPACE"
-          git -C "$GITHUB_WORKSPACE" remote add origin "$URL"
+          git -C "$GITHUB_WORKSPACE" remote set-url origin "$URL" 2>/dev/null || \
+            git -C "$GITHUB_WORKSPACE" remote add origin "$URL"
           git -C "$GITHUB_WORKSPACE" config --local gc.auto 0
           mkdir -p "$GITHUB_WORKSPACE/.git/objects/info"
           printf '%s/objects\n' "$CACHE" > "$GITHUB_WORKSPACE/.git/objects/info/alternates"
           GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
+          touch "$CACHE/.ready"
 
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         if: ${{ !startsWith(runner.name, 'kwf-spot-') }}

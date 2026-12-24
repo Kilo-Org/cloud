@@ -1,6 +1,13 @@
 import { Effect, Result } from 'effect';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 
+import {
+  appearance,
+  applyLanguagePreference,
+  confirmSettingChange,
+  notificationMutation,
+  resetSettingsTestMocks,
+} from './settings-test-helpers';
 import {
   getCondenseToolCalls,
   setCondenseToolCalls,
@@ -13,99 +20,15 @@ import { setTrustedHosts } from '@/lib/hooks/use-trusted-hosts';
 
 import { i18n } from '@/i18n';
 
-import type * as ConfirmModule from './confirm';
 import { GUARDED_CHANGES, guardedChangeFor } from './confirm';
 import { APP_SETTINGS, settingNamed, settingsService } from './registry';
 
-// The guarded settings reach a native confirm dialog. Its summary comes from
-// the real `guardedChangeSummary`, so the copy under test is the shipped copy;
-// only the answer is stubbed, per test.
-const confirmSettingChange = vi.hoisted(() => vi.fn<(summary: string) => Effect.Effect<boolean>>());
-vi.mock('@/lib/settings/confirm', async importOriginal => {
-  const actual = await importOriginal<typeof ConfirmModule>();
-  return { ...actual, confirmSettingChange };
-});
+beforeEach(resetSettingsTestMocks);
 
-const secureStore = vi.hoisted(() => ({
-  getItemAsync: vi.fn().mockResolvedValue(null),
-  setItemAsync: vi.fn().mockResolvedValue(undefined),
-  deleteItemAsync: vi.fn().mockResolvedValue(undefined),
-}));
-vi.mock('expo-secure-store', () => secureStore);
-
-vi.mock('@sentry/react-native', () => ({ captureException: vi.fn() }));
-vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
-
-const appearance = vi.hoisted(() => ({ setColorScheme: vi.fn() }));
-vi.mock('react-native', () => ({ Appearance: appearance }));
-
-vi.mock('expo-localization', () => ({ getLocales: () => [{ languageTag: 'en-US' }] }));
-
-// The language write runs the manual picker's apply path, which touches the
-// native i18n instance, Expo's reload and the device stores. This suite proves
-// the catalog delegates to it and reports its outcome, so the path is stubbed
-// here and its own behaviour is covered by the language-picker suite.
-const applyLanguagePreference = vi.hoisted(() =>
-  vi.fn<(preference: string, resolved: string) => Promise<{ kind: string }>>()
-);
-vi.mock('@/i18n/apply-language', () => ({ applyLanguagePreference }));
-
-const notificationMutation = vi.hoisted(() => {
-  const defaults = {
-    agentAttention: false,
-    agentUpdates: true,
-    sessionStatus: true,
-    balanceAlerts: true,
-    securityFindings: true,
-    spendAlerts: true,
-    agentPushEnabled: true,
-    notificationPreviews: 'full',
-  };
-  const stored: Record<string, unknown> = { ...defaults };
-  const mutate = vi.fn((patch: Record<string, unknown>) => {
-    Object.assign(stored, patch);
-    return Promise.resolve();
-  });
-  const query = vi.fn(() => Promise.resolve({ ...stored }));
-  return {
-    // A write lands in this record, so a read after it proves the value moved.
-    // The call history goes too, so this test's calls are its own.
-    reset: () => {
-      Object.assign(stored, defaults);
-      mutate.mockClear();
-      query.mockClear();
-    },
-    mutate,
-    query,
-  };
-});
-vi.mock('@/lib/trpc', () => ({
-  trpcClient: {
-    user: {
-      getNotificationPreferences: { query: notificationMutation.query },
-      setNotificationPreferences: { mutate: notificationMutation.mutate },
-    },
-  },
-}));
-
-const queryClientMock = vi.hoisted(() => ({
-  getQueryData: vi.fn(),
-  query: vi.fn(async ({ queryFn }: { queryFn: () => Promise<unknown> }) => {
-    const result = await queryFn();
-    return result;
-  }),
-  invalidateQueries: vi.fn().mockResolvedValue(undefined),
-}));
-vi.mock('@/lib/query-client', () => ({ queryClient: queryClientMock }));
-
-beforeEach(() => {
-  secureStore.getItemAsync.mockClear();
-  secureStore.setItemAsync.mockClear();
-  appearance.setColorScheme.mockClear();
+const answer = (confirmed: boolean) => {
   confirmSettingChange.mockReset();
-  confirmSettingChange.mockReturnValue(Effect.succeed(true));
-  notificationMutation.reset();
-});
+  confirmSettingChange.mockReturnValue(Effect.succeed(confirmed));
+};
 
 describe('APP_SETTINGS', () => {
   it('describes every setting with a name, a kind and a description', () => {
@@ -117,6 +40,7 @@ describe('APP_SETTINGS', () => {
         expect(setting.options ?? []).not.toHaveLength(0);
       }
     }
+    expect(settingNamed('liveActivity')?.kind).toBe('boolean');
   });
 
   it('carries the destructive flag on the trusted-host list only', () => {
@@ -135,24 +59,18 @@ describe('settingsService one source of truth', () => {
     expect(settingsService().settings).toBe(APP_SETTINGS);
   });
 
-  it('reads the theme a manual setter wrote', () => {
+  it('reads the theme and boolean a manual setter wrote', () => {
     setThemePreference('dark');
     expect(Effect.runSync(settingsService().read('theme'))).toBe('dark');
 
     setThemePreference('light');
     expect(Effect.runSync(settingsService().read('theme'))).toBe('light');
-  });
 
-  it('reads a boolean a manual setter wrote', () => {
     setCondenseToolCalls(true);
     expect(Effect.runSync(settingsService().read('condenseToolCalls'))).toBe(true);
 
     setCondenseToolCalls(false);
     expect(Effect.runSync(settingsService().read('condenseToolCalls'))).toBe(false);
-  });
-
-  it('lists the live activity toggle as a boolean', () => {
-    expect(settingNamed('liveActivity')?.kind).toBe('boolean');
   });
 
   it('writes the live activity toggle into the store the manual screen reads', () => {
@@ -167,9 +85,7 @@ describe('settingsService one source of truth', () => {
     expect(on).toContain('true');
     expect(getLiveActivityEnabled()).toBe(true);
     expect(Effect.runSync(settingsService().read('liveActivity'))).toBe(true);
-  });
 
-  it('refuses a non-boolean value for the live activity toggle', () => {
     const refused = Effect.runSync(Effect.result(settingsService().write('liveActivity', 'yes')));
     expect(Result.isFailure(refused)).toBe(true);
   });
@@ -204,19 +120,16 @@ describe('settingsService one source of truth', () => {
     expect(notificationMutation.query).toHaveBeenCalled();
   });
 
-  it('writes through the same store a manual read then sees', () => {
+  it('writes through the store a manual reader then sees', () => {
     const report = Effect.runSync(settingsService().write('condenseToolCalls', true));
     expect(report).toContain('condenseToolCalls');
     expect(report).toContain('true');
-
     expect(getCondenseToolCalls()).toBe(true);
     expect(Effect.runSync(settingsService().read('condenseToolCalls'))).toBe(true);
-  });
 
-  it('writes a theme the manual reader then sees', () => {
-    const report = Effect.runSync(settingsService().write('theme', 'dark'));
-    expect(report).toContain('theme');
-    expect(report).toContain('dark');
+    const theme = Effect.runSync(settingsService().write('theme', 'dark'));
+    expect(theme).toContain('theme');
+    expect(theme).toContain('dark');
     expect(appearance.setColorScheme).toHaveBeenCalledWith('dark');
     expect(Effect.runSync(settingsService().read('theme'))).toBe('dark');
   });
@@ -232,21 +145,13 @@ describe('settingsService one source of truth', () => {
     expect(Result.isFailure(write)).toBe(true);
   });
 
-  it('rejects a value outside an enum and a boolean that is not true or false', () => {
-    const badEnum = Effect.runSync(Effect.result(settingsService().write('theme', 'purple')));
-    expect(Result.isFailure(badEnum)).toBe(true);
-
-    const badBoolean = Effect.runSync(
-      Effect.result(settingsService().write('condenseToolCalls', 'yes'))
-    );
-    expect(Result.isFailure(badBoolean)).toBe(true);
-  });
-
-  it('rejects a non-list write for the trusted hosts', () => {
-    const bad = Effect.runSync(
-      Effect.result(settingsService().write('trustedHosts', 'github.com'))
-    );
-    expect(Result.isFailure(bad)).toBe(true);
+  it.each([
+    ['theme', 'purple'],
+    ['condenseToolCalls', 'yes'],
+    ['trustedHosts', 'github.com'],
+  ] as const)('rejects %s = %j, which does not match the setting kind', (name, value) => {
+    const result = Effect.runSync(Effect.result(settingsService().write(name, value)));
+    expect(Result.isFailure(result)).toBe(true);
   });
 
   it('reports what changed on every boolean write', () => {
@@ -268,10 +173,6 @@ describe('guarded settings ask the person first', () => {
     return found;
   };
   const read = (name: string) => Effect.runPromise(settingsService().read(name));
-  const answer = (confirmed: boolean) => {
-    confirmSettingChange.mockReset();
-    confirmSettingChange.mockReturnValue(Effect.succeed(confirmed));
-  };
 
   it.each(GUARDED_CHANGES.map(change => [change.name, change.direction === 'on'] as const))(
     'asks before writing the guarded direction of %s, and honours the answer',
@@ -326,6 +227,90 @@ describe('guarded settings ask the person first', () => {
     expect(confirmSettingChange).not.toHaveBeenCalled();
     expect(notificationMutation.mutate).toHaveBeenCalledWith({ spendAlerts: true });
     expect(notificationMutation.mutate).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('agent writes to model and string settings', () => {
+  const read = (name: string) => Effect.runSync(settingsService().read(name));
+  const writeResult = (name: string, value: unknown) =>
+    Effect.runSync(Effect.result(settingsService().write(name, value)));
+
+  it.each([
+    ['defaultModel', 'anthropic/claude-sonnet-4', 'openai/gpt-4o', 'common.model'],
+    ['defaultVariant', 'high', 'low', 'common.model'],
+    ['transcriptionModel', 'openai/whisper-1', 'groq/whisper-large-v3', 'transcriptionModel.title'],
+    [
+      'toolSummaryTranslationModel',
+      'openai/gpt-4o-mini',
+      'google/gemini-flash',
+      'preferences.toolSummaryTranslation',
+    ],
+  ] as const)(
+    'asks before writing %s and leaves it untouched when refused',
+    (...[name, first, second, key]) => {
+      answer(true);
+      const accepted = writeResult(name, first);
+
+      expect(Result.isSuccess(accepted)).toBe(true);
+      expect(confirmSettingChange).toHaveBeenCalledTimes(1);
+      expect(confirmSettingChange.mock.calls[0]?.[0]).toBe(`${i18n.t(key)} (${name} = ${first})`);
+      expect(read(name)).toBe(first);
+
+      answer(false);
+      const refused = writeResult(name, second);
+
+      expect(Result.isFailure(refused)).toBe(true);
+      if (Result.isFailure(refused)) {
+        expect(String(refused.failure.cause)).toContain('did not confirm');
+      }
+      expect(confirmSettingChange).toHaveBeenCalledTimes(1);
+      expect(read(name)).toBe(first);
+    }
+  );
+
+  it.each([
+    ['defaultModel', 'Claude Opus 4'],
+    ['defaultModel', 'bad\nid'],
+    ['defaultModel', 'a'.repeat(129)],
+    ['defaultVariant', 'high effort'],
+    ['defaultVariant', 'a'.repeat(65)],
+    ['transcriptionModel', 'Whisper Large'],
+    ['transcriptionModel', 'a'.repeat(129)],
+    ['toolSummaryTranslationModel', ''],
+    ['toolSummaryTranslationModel', 'gpt 4o'],
+    ['toolSummaryTranslationModel', 'a'.repeat(129)],
+    ['voiceInputLanguage', 'en_US'],
+    ['voiceInputLanguage', 'not a tag'],
+    ['voiceInputLanguage', 'en-'],
+    ['voiceInputLanguage', 'a'.repeat(36)],
+  ] as const)('rejects %s = %j before asking for confirmation', (name, value) => {
+    answer(true);
+    const refused = writeResult(name, value);
+
+    expect(Result.isFailure(refused)).toBe(true);
+    expect(confirmSettingChange).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['defaultModel', 'openai/gpt-4o'],
+    ['defaultVariant', 'high'],
+    ['transcriptionModel', 'openai/whisper-1'],
+  ] as const)('writes %s then clears it to empty with confirmation', (name, value) => {
+    answer(true);
+    expect(Result.isSuccess(writeResult(name, value))).toBe(true);
+    expect(Result.isSuccess(writeResult(name, ''))).toBe(true);
+    expect(read(name)).toBe('');
+  });
+
+  it('accepts well-formed voice language tags without asking and clears to auto', () => {
+    answer(false);
+    for (const tag of ['en-US', 'zh-Hans', 'zh-Hans-CN', 'es-419']) {
+      expect(Result.isSuccess(writeResult('voiceInputLanguage', tag))).toBe(true);
+      expect(read('voiceInputLanguage')).toBe(tag);
+    }
+    expect(Result.isSuccess(writeResult('voiceInputLanguage', ''))).toBe(true);
+    expect(read('voiceInputLanguage')).toBe('');
+    expect(confirmSettingChange).not.toHaveBeenCalled();
   });
 });
 

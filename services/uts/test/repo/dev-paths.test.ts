@@ -43,10 +43,28 @@ const ROUTE_CONSTANTS = {
 
 const ALL_DEV_CONSTANTS = ['DEV_ACCOUNT_ID', ...Object.keys(ROUTE_CONSTANTS)] as const;
 
+const REGEX_PRECEDING_KEYWORDS = new Set([
+  'return',
+  'typeof',
+  'instanceof',
+  'case',
+  'in',
+  'of',
+  'new',
+  'delete',
+  'void',
+  'throw',
+  'do',
+  'else',
+  'yield',
+  'await',
+]);
+
 /** Removes comments so checks only inspect executable source. */
 function stripComments(text: string): string {
   let output = '';
   let index = 0;
+  let regexAllowed = true;
   while (index < text.length) {
     const char = text.charAt(index);
     const next = text.charAt(index + 1);
@@ -66,6 +84,7 @@ function stripComments(text: string): string {
           break;
         }
       }
+      regexAllowed = false;
       continue;
     }
     if (char === '/' && next === '/') {
@@ -83,8 +102,47 @@ function stripComments(text: string): string {
       index += 2;
       continue;
     }
+    if (char === '/' && regexAllowed) {
+      output += char;
+      index++;
+      let inCharacterClass = false;
+      while (index < text.length) {
+        const current = text.charAt(index);
+        output += current;
+        index++;
+        if (current === '\\') {
+          if (index < text.length) {
+            output += text.charAt(index);
+            index++;
+          }
+        } else if (current === '\n') {
+          break;
+        } else if (current === '[') {
+          inCharacterClass = true;
+        } else if (current === ']') {
+          inCharacterClass = false;
+        } else if (current === '/' && !inCharacterClass) {
+          break;
+        }
+      }
+      regexAllowed = false;
+      continue;
+    }
+    if (/[A-Za-z0-9_$]/.test(char)) {
+      let word = '';
+      while (index < text.length && /[A-Za-z0-9_$]/.test(text.charAt(index))) {
+        word += text.charAt(index);
+        index++;
+      }
+      output += word;
+      regexAllowed = REGEX_PRECEDING_KEYWORDS.has(word);
+      continue;
+    }
     output += char;
     index++;
+    if (!/\s/.test(char)) {
+      regexAllowed = !/[A-Za-z0-9_$)\]]/.test(char);
+    }
   }
   return output;
 }
@@ -174,5 +232,23 @@ describe('the development fixture paths module', () => {
       expect(text, name).not.toMatch(/['"`]dev:uts-local['"`]/);
       expect(text, name).not.toMatch(/\/__dev\b/);
     }
+  });
+
+  it('keeps comment stripping in sync across regex literals containing quotes', () => {
+    const text = [
+      'const confirmation = /name="confirmation" value="([^"]+)"/.exec(html);',
+      '// DEV_SIGN_PATH = 1',
+      'const url = "https://example.test/path";',
+      'const literal = "// not a comment";',
+      'const path = "/__dev/sign";',
+      'const ratio = total / count / 2;',
+      '/* DEV_MAIL_PATH = 2 */',
+    ].join('\n');
+    const stripped = stripComments(text);
+    expect(stripped).toContain('"https://example.test/path"');
+    expect(stripped).toContain('"// not a comment"');
+    expect(stripped).toContain('"/__dev/sign"');
+    expect(stripped).not.toContain('DEV_SIGN_PATH = 1');
+    expect(stripped).not.toContain('DEV_MAIL_PATH = 2');
   });
 });

@@ -323,6 +323,33 @@ describe('AuthProvider protected-data restore', () => {
     expect(hoisted.deleteLegacySshRows).not.toHaveBeenCalled();
   });
 
+  it('retries the restore when protected data locks during the legacy SSH claim', async () => {
+    hoisted.restoreMobileGrant.mockResolvedValue(session);
+    hoisted.claimLegacySshRows
+      .mockRejectedValueOnce(new hoisted.protectedData.ProtectedDataUnavailableError())
+      .mockResolvedValueOnce(undefined);
+
+    const auth = await mount();
+
+    expect(hoisted.claimLegacySshRows).toHaveBeenCalledTimes(2);
+    expect(auth.hasSession).toBe(true);
+    expect(auth.utsUserId).toBe(session.subject.userId);
+    expect(auth.restoreFailed).toBe(false);
+    expect(hoisted.publishMobileGrant).toHaveBeenCalledExactlyOnceWith(session, expect.any(Number));
+  });
+
+  it('publishes the restored account when the legacy SSH claim fails while unlocked', async () => {
+    hoisted.restoreMobileGrant.mockResolvedValueOnce(session);
+    hoisted.claimLegacySshRows.mockRejectedValueOnce(new Error('database unavailable'));
+
+    const auth = await mount();
+
+    expect(auth.hasSession).toBe(true);
+    expect(auth.utsUserId).toBe(session.subject.userId);
+    expect(auth.restoreFailed).toBe(false);
+    expect(hoisted.publishMobileGrant).toHaveBeenCalledExactlyOnceWith(session, expect.any(Number));
+  });
+
   it('waits for the legacy SSH claim before publishing the restored account', async () => {
     const claim = Promise.withResolvers<undefined>();
     hoisted.restoreMobileGrant.mockResolvedValueOnce(session);
@@ -382,6 +409,28 @@ describe('AuthProvider protected-data restore', () => {
 
     expect(hoisted.deleteLegacySshRows).toHaveBeenCalledTimes(1);
     expect(hoisted.claimLegacySshRows).not.toHaveBeenCalled();
+  });
+
+  it('retries a signed-out launch when protected data locks during the legacy row delete', async () => {
+    hoisted.deleteLegacySshRows
+      .mockImplementationOnce(() => {
+        hoisted.protectedData.available = false;
+        return Promise.reject(new Error('keychain locked'));
+      })
+      .mockResolvedValueOnce(undefined);
+    hoisted.protectedData.whenAvailable.mockImplementationOnce(() => {
+      hoisted.protectedData.available = true;
+      return Promise.resolve(undefined);
+    });
+
+    const auth = await mount();
+
+    expect(hoisted.protectedData.whenAvailable).toHaveBeenCalledTimes(1);
+    expect(hoisted.restoreMobileGrant).toHaveBeenCalledTimes(2);
+    expect(hoisted.deleteLegacySshRows).toHaveBeenCalledTimes(2);
+    expect(auth.hasSession).toBe(false);
+    expect(auth.isLoading).toBe(false);
+    expect(auth.restoreFailed).toBe(false);
   });
 
   it('waits for protected data to unlock before restoring', async () => {

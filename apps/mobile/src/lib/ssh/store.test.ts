@@ -40,11 +40,16 @@ const kv = vi.hoisted(() => ({
     runSync: (source: string, ...params: SqlValue[]) => void;
     withTransactionSync: (task: () => void) => void;
   } | null,
+  open: null as Promise<{
+    getAllSync: <T>(source: string, ...params: SqlValue[]) => T[];
+    runSync: (source: string, ...params: SqlValue[]) => void;
+    withTransactionSync: (task: () => void) => void;
+  } | null> | null,
 }));
 
 vi.mock('expo-crypto', () => ({ randomUUID: ids.nextId }));
 vi.mock('@/lib/persist/encrypted-kv', () => ({
-  encryptedDatabase: () => Promise.resolve(kv.client),
+  encryptedDatabase: () => kv.open ?? Promise.resolve(kv.client),
 }));
 
 const OTHER_SSH_USER_ID = '00000000-0000-4000-8000-000000000002';
@@ -375,6 +380,15 @@ describe('known hosts', () => {
 });
 
 describe('snippets', () => {
+  it('ships a sort index matching the list ordering', () => {
+    const columns = db.getAllSync<{ name: string }>(
+      'pragma index_info(ssh_snippets_sort_order)',
+      []
+    );
+
+    expect(columns.map(column => column.name)).toEqual(['user_id', 'sort_order', 'label']);
+  });
+
   it('orders by sort order then label, and defaults the newline', () => {
     createSnippet(db, { label: 'zulu', command: 'z', sortOrder: 1 });
     createSnippet(db, { label: 'bravo', command: 'b' });
@@ -510,6 +524,26 @@ describe('store lifecycle', () => {
   afterEach(() => {
     setActiveSshAccountUserId(null);
     kv.client = null;
+    kv.open = null;
+  });
+
+  it('refuses a handle when the active account changes while the database opens', async () => {
+    const open = Promise.withResolvers<typeof kv.client>();
+    kv.open = open.promise;
+    setActiveSshAccountUserId(TEST_SSH_USER_ID);
+    const pending = sshDatabase();
+    setActiveSshAccountUserId(OTHER_SSH_USER_ID);
+    open.resolve(kv.client);
+
+    await expect(pending).rejects.toBeInstanceOf(SshAccountRequiredError);
+
+    const clear = Promise.withResolvers<typeof kv.client>();
+    kv.open = clear.promise;
+    const clearing = sshDatabase();
+    setActiveSshAccountUserId(null);
+    clear.resolve(kv.client);
+
+    await expect(clearing).rejects.toBeInstanceOf(SshAccountRequiredError);
   });
 
   it('refuses to open a scoped handle without an active account and binds the active account', async () => {
@@ -596,12 +630,32 @@ describe('store lifecycle', () => {
     }
   });
 
-  it('claims legacy rows for the restored account and drops conflicting known hosts', async () => {
+  it('claims legacy rows for the restored account and drops conflicting known hosts and forwards', async () => {
+    const ownerForward = listForwards(owner)[0];
+    if (!ownerForward) {
+      throw new Error('Expected the seeded owner forward');
+    }
     raw.runSync(
       `insert into ssh_known_hosts (id, user_id, host_pattern, key_algorithm, public_key_base64,
          fingerprint_sha256, added_at)
        values (?, null, ?, ?, ?, ?, ?)`,
       ['legacy-conflict', 'owner.example.com', 'ssh-ed25519', 'AQID-conflict', 'SHA256:conflict', 1]
+    );
+    raw.runSync(
+      `insert into ssh_forwards (id, user_id, host_id, direction, bind_host, bind_port,
+         destination_host, destination_port, auto_start, label)
+       values (?, null, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        'legacy-forward-conflict',
+        ownerForward.hostId,
+        ownerForward.direction,
+        ownerForward.bindHost,
+        ownerForward.bindPort,
+        'db.example.test',
+        5433,
+        0,
+        null,
+      ]
     );
 
     await claimLegacySshRows(TEST_SSH_USER_ID);
@@ -621,6 +675,10 @@ describe('store lifecycle', () => {
     expect(
       countRows(raw, 'ssh_known_hosts', { where: 'id = ?', params: ['legacy-conflict'] })
     ).toBe(0);
+    expect(
+      countRows(raw, 'ssh_forwards', { where: 'id = ?', params: ['legacy-forward-conflict'] })
+    ).toBe(0);
+    expect(listForwards(owner).map(row => row.id)).toContain(ownerForward.id);
     for (const table of SSH_TABLES) {
       expect(countRows(raw, table, { where: 'user_id is null' }), table).toBe(0);
       expect(

@@ -26,11 +26,17 @@ const SSH_TABLES = [
  * app (`encryptedDatabase`).
  */
 export async function sshDatabase(): Promise<SshDatabase> {
-  const userId = getActiveSshAccountUserId();
-  if (userId === null) {
+  const requestedUserId = getActiveSshAccountUserId();
+  if (requestedUserId === null) {
     throw new SshAccountRequiredError('ssh store: no authenticated account is active');
   }
   const client = await encryptedDatabase();
+  const userId = getActiveSshAccountUserId();
+  if (userId === null || userId !== requestedUserId) {
+    throw new SshAccountRequiredError(
+      'ssh store: active account changed while opening the database'
+    );
+  }
   return {
     userId,
     getAllSync: <T>(source: string, params: SqlValue[]): T[] =>
@@ -95,6 +101,18 @@ export async function claimLegacySshRows(userId: string): Promise<void> {
           where existing.user_id = ?
             and existing.host_pattern = ssh_known_hosts.host_pattern
             and existing.key_algorithm = ssh_known_hosts.key_algorithm
+        )`,
+      userId
+    );
+    client.runSync(
+      `delete from ssh_forwards
+        where user_id is null and exists (
+          select 1 from ssh_forwards existing
+          where existing.user_id = ?
+            and existing.host_id = ssh_forwards.host_id
+            and existing.direction = ssh_forwards.direction
+            and existing.bind_host = ssh_forwards.bind_host
+            and existing.bind_port = ssh_forwards.bind_port
         )`,
       userId
     );

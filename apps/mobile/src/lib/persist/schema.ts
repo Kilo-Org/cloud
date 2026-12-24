@@ -136,7 +136,7 @@ export const sshSnippets = sqliteTable(
     createdAt: integer('created_at').notNull(),
     updatedAt: integer('updated_at').notNull(),
   },
-  table => [index('ssh_snippets_sort_order').on(table.userId, table.hostId, table.sortOrder)]
+  table => [index('ssh_snippets_sort_order').on(table.userId, table.sortOrder, table.label)]
 );
 
 export const sshForwards = sqliteTable(

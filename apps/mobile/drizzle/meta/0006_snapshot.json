@@ -612,8 +612,8 @@
           "name": "ssh_snippets_sort_order",
           "columns": [
             "user_id",
-            "host_id",
-            "sort_order"
+            "sort_order",
+            "label"
           ],
           "isUnique": false
         }

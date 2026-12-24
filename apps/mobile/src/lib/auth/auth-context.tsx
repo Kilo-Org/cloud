@@ -223,6 +223,21 @@ type AuthContextValue = {
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
 /**
+ * Runs a startup SSH step while the keychain may have relocked: a lock failure
+ * propagates so the restore waits for unlock and retries, while any other
+ * failure stays best effort.
+ */
+async function runStartupSshStep(step: () => Promise<void>): Promise<void> {
+  try {
+    await step();
+  } catch (error) {
+    if (!isProtectedDataAvailable() || error instanceof ProtectedDataUnavailableError) {
+      throw error;
+    }
+  }
+}
+
+/**
  * Kept for the startup prefetch, which awaits the credential it used to preload. A UTS grant
  * mints its access tokens lazily per scope, so there is nothing to preload.
  */
@@ -319,7 +334,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         // Pre-upgrade SSH rows have no account yet; the restored account keeps them.
         // The account is not published until the claim finishes, so mounted SSH
         // queries cannot read an empty list and cache it for the restored account.
-        await claimLegacySshRows(session.subject.userId).catch(() => undefined);
+        await runStartupSshStep(() => claimLegacySshRows(session.subject.userId));
         if (!isRestoreCurrent()) {
           return;
         }
@@ -332,7 +347,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         await setAccountMetadata(ACTIVE_USER_ID_KEY, session.subject.userId).catch(() => undefined);
       } else {
         // A signed-out launch must not leave an unclaimed account's SSH rows behind.
-        await deleteLegacySshRows().catch(() => undefined);
+        await runStartupSshStep(() => deleteLegacySshRows());
         if (!isRestoreCurrent()) {
           return;
         }

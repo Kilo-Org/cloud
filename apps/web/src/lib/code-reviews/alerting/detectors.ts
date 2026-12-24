@@ -3,6 +3,7 @@ import { sql } from '@kilocode/web-shared/lib/drizzle';
 import { cloud_agent_code_reviews } from '@kilocode/db/schema';
 import { CODE_REVIEW_BENIGN_TERMINAL_REASONS } from '@kilocode/db/schema-types';
 import { codeReviewActivityTimestampSql } from '@/lib/code-reviews/dispatch/dispatch-constants';
+import { modelNotFoundSqlCondition } from '@/lib/code-reviews/model-not-found';
 import {
   ERROR_SPIKE_RATE_THRESHOLD,
   ERROR_SPIKE_WINDOW_MINUTES,
@@ -59,10 +60,7 @@ const systemFailureSql = sql`(
   status IN ('failed', 'interrupted')
   OR (status = 'cancelled' AND terminal_reason IS NOT NULL)
 )`;
-const modelNotFoundSql = sql`(
-  COALESCE(terminal_reason, '') = 'model_not_found'
-  OR COALESCE(error_message, '') ILIKE '%model not found%'
-)`;
+const modelNotFoundSql = modelNotFoundSqlCondition(sql`terminal_reason`, sql`error_message`);
 
 function startedReviewsCteSql(windowMinutes: number) {
   return sql`

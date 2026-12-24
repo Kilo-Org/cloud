@@ -264,6 +264,7 @@ export function stsSignInOrgAdmission(
         path: UTS_ORGS_LIST_PATH,
         body: input,
         headers: {
+          [UTS_AUTHORITY_VERSION_HEADER]: '1',
           [UTS_ORGS_PURPOSE_HEADER]: UTS_ORGS_PURPOSE_SIGNIN,
           [UTS_SIGNIN_ADMISSION_HEADER]: UTS_SIGNIN_ADMISSION_EXPLICIT,
         },
@@ -272,11 +273,15 @@ export function stsSignInOrgAdmission(
       brokerProof
     );
     const parsed = UtsOrgsListResponseSchema.safeParse(answer?.body);
-    if (!parsed.success) return 'unavailable';
-    return signInAdmissionOf(
+    if (!parsed.success) return { kind: 'unavailable' };
+    const kind = signInAdmissionOf(
       parsed.data,
       input.appOrganizationId,
       answer?.headers.get(UTS_PENDING_WORKOS_INVITE_HEADER) === '1'
     );
+    if (kind === 'unavailable') return { kind: 'unavailable' };
+    const authorityVersion =
+      parsed.data.outcome === 'ok' ? parsed.data.authority_version : undefined;
+    return authorityVersion === undefined ? { kind } : { kind, authorityVersion };
   };
 }

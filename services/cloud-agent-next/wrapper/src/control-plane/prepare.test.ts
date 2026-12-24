@@ -759,7 +759,12 @@ function routeSpec(overrides: Partial<ControlPlaneRouteSpec> = {}): ControlPlane
   };
 }
 
-type EnsureInput = { key: string; directory: string; env: Record<string, string> };
+type EnsureInput = {
+  key: string;
+  directory: string;
+  env: Record<string, string>;
+  secretEnvKeys?: readonly string[];
+};
 
 type Harness = {
   manager: ReturnType<typeof createPreparationManager>;
@@ -911,7 +916,12 @@ function createHarness(
   const defaultRuntimes: PrepareRuntimePort = {
     ensure: async input => {
       ensureCalls += 1;
-      ensureInputs.push({ key: input.key, directory: input.directory, env: input.env });
+      ensureInputs.push({
+        key: input.key,
+        directory: input.directory,
+        env: input.env,
+        secretEnvKeys: input.secretEnvKeys,
+      });
       runtimeKeys.add(input.key);
       await options.beforeEnsure?.();
       if (ensureHung) return new Promise<HarnessClient>(() => undefined);
@@ -4933,6 +4943,7 @@ describe('createPreparationManager', () => {
       .map(event => event.properties.output);
     expect(outputs).toEqual(['connecting [REDACTED]\nwarning: [REDACTED]\n']);
     expect(outputs.join('')).not.toContain('localhost');
+    expect(harness.ensureInputs[0]?.secretEnvKeys).toEqual(['DATABASE_URL']);
   });
 
   describe('managed GitHub invocation options', () => {

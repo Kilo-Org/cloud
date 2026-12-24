@@ -2,6 +2,10 @@ import 'server-only';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { PASSKEY_ENROLLMENT_CODE_LENGTH } from '@/lib/auth/passkey-enrollment-codes';
 import {
+  EMAIL_CODE_POLICY_DEFAULTS,
+  MAGIC_LINK_TOKEN_PURPOSE,
+} from '@kilocode/web-shared/lib/auth/email-code-policy';
+import {
   createPurposeEmailCodeStore,
   type PurposeEmailCodeCheck,
   type PurposeEmailCodeRefusal,
@@ -13,8 +17,8 @@ import {
  * codes count per account across codes, and at most five codes go to one
  * account per hour.
  */
-const CODE_PURPOSE = 'passkey_enrollment';
-export const PASSKEY_ENROLLMENT_CODE_EXPIRY_MINUTES = 10;
+const CODE_PURPOSE = MAGIC_LINK_TOKEN_PURPOSE.passkeyEnrollment;
+export const PASSKEY_ENROLLMENT_CODE_EXPIRY_MINUTES = EMAIL_CODE_POLICY_DEFAULTS.expiryMinutes;
 
 /** The account and browser session a code is minted for. Any other binding does not match. */
 export type PasskeyEnrollmentCodeBinding = {
@@ -60,10 +64,10 @@ const store = createPurposeEmailCodeStore<PasskeyEnrollmentCodeBinding>({
   purpose: CODE_PURPOSE,
   codeLength: PASSKEY_ENROLLMENT_CODE_LENGTH,
   expiryMinutes: PASSKEY_ENROLLMENT_CODE_EXPIRY_MINUTES,
-  maxFailedAttempts: 5,
-  lockoutMinutes: 15,
-  resendCooldownSeconds: 60,
-  maxSendsPerHour: 5,
+  maxFailedAttempts: EMAIL_CODE_POLICY_DEFAULTS.maxFailedAttempts,
+  lockoutMinutes: EMAIL_CODE_POLICY_DEFAULTS.lockoutMinutes,
+  resendCooldownSeconds: EMAIL_CODE_POLICY_DEFAULTS.resendCooldownSeconds,
+  maxSendsPerHour: EMAIL_CODE_POLICY_DEFAULTS.maxSendsPerHour,
   accountEmail: binding => binding.email,
   lockAccount: binding => binding.userId,
   // The hash binds the user and the browser session.

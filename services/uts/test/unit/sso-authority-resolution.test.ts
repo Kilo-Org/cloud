@@ -844,37 +844,62 @@ describe('stsSignInOrgAdmission', () => {
       );
 
       fetchSpy.mockResolvedValueOnce(
-        Response.json({ outcome: 'ok', organizations: [], signInAdmission: 'invited' })
+        Response.json({
+          outcome: 'ok',
+          organizations: [],
+          authority_version: 17,
+          signInAdmission: 'invited',
+        })
       );
-      expect(await admission({ appUserId: 'user-1', appOrganizationId: ORG })).toBe('invited');
+      expect(await admission({ appUserId: 'user-1', appOrganizationId: ORG })).toEqual({
+        kind: 'invited',
+        authorityVersion: 17,
+      });
       const firstInit = fetchSpy.mock.calls[0]?.[1];
       const sent = new Headers(firstInit?.headers);
+      expect(sent.get('x-uts-authority-version')).toBe('1');
       expect(sent.get('x-uts-orgs-purpose')).toBe('signin');
       expect(sent.get('x-uts-signin-admission')).toBe('explicit-v1');
 
       fetchSpy.mockResolvedValueOnce(
-        Response.json({ outcome: 'ok', organizations: [], signInAdmission: 'denied' })
+        Response.json({
+          outcome: 'ok',
+          organizations: [],
+          authority_version: 18,
+          signInAdmission: 'denied',
+        })
       );
-      expect(await admission({ appUserId: 'user-1', appOrganizationId: ORG })).toBe('denied');
+      expect(await admission({ appUserId: 'user-1', appOrganizationId: ORG })).toEqual({
+        kind: 'denied',
+        authorityVersion: 18,
+      });
 
       fetchSpy.mockResolvedValueOnce(
         Response.json({
           outcome: 'ok',
           organizations: [listed('required')],
+          authority_version: 19,
           signInAdmission: 'member',
         })
       );
-      expect(await admission({ appUserId: 'user-1', appOrganizationId: ORG })).toBe('member');
+      expect(await admission({ appUserId: 'user-1', appOrganizationId: ORG })).toEqual({
+        kind: 'member',
+        authorityVersion: 19,
+      });
 
       fetchSpy.mockResolvedValueOnce(
         Response.json({ outcome: 'not_found', signInAdmission: 'denied' })
       );
-      expect(await admission({ appUserId: 'user-1', appOrganizationId: ORG })).toBe('denied');
+      expect(await admission({ appUserId: 'user-1', appOrganizationId: ORG })).toEqual({
+        kind: 'denied',
+      });
 
       fetchSpy.mockResolvedValueOnce(
         Response.json({ outcome: 'retry', signInAdmission: 'unavailable' })
       );
-      expect(await admission({ appUserId: 'user-1', appOrganizationId: ORG })).toBe('unavailable');
+      expect(await admission({ appUserId: 'user-1', appOrganizationId: ORG })).toEqual({
+        kind: 'unavailable',
+      });
     } finally {
       fetchSpy.mockRestore();
     }
@@ -896,21 +921,31 @@ describe('stsSignInOrgAdmission', () => {
           { headers: { 'x-uts-pending-workos-invite': '1' } }
         )
       );
-      expect(await admission({ appUserId: 'user-1', appOrganizationId: ORG })).toBe('invited');
+      expect(await admission({ appUserId: 'user-1', appOrganizationId: ORG })).toEqual({
+        kind: 'invited',
+      });
 
       fetchSpy.mockResolvedValueOnce(Response.json({ outcome: 'ok', organizations: [] }));
-      expect(await admission({ appUserId: 'user-1', appOrganizationId: ORG })).toBe('denied');
+      expect(await admission({ appUserId: 'user-1', appOrganizationId: ORG })).toEqual({
+        kind: 'denied',
+      });
 
       fetchSpy.mockResolvedValueOnce(
         Response.json({ outcome: 'ok', organizations: [listed('required')] })
       );
-      expect(await admission({ appUserId: 'user-1', appOrganizationId: ORG })).toBe('member');
+      expect(await admission({ appUserId: 'user-1', appOrganizationId: ORG })).toEqual({
+        kind: 'member',
+      });
 
       fetchSpy.mockResolvedValueOnce(Response.json({ outcome: 'not_found' }));
-      expect(await admission({ appUserId: 'user-1', appOrganizationId: ORG })).toBe('denied');
+      expect(await admission({ appUserId: 'user-1', appOrganizationId: ORG })).toEqual({
+        kind: 'denied',
+      });
 
       fetchSpy.mockResolvedValueOnce(Response.json({ outcome: 'retry' }));
-      expect(await admission({ appUserId: 'user-1', appOrganizationId: ORG })).toBe('unavailable');
+      expect(await admission({ appUserId: 'user-1', appOrganizationId: ORG })).toEqual({
+        kind: 'unavailable',
+      });
     } finally {
       fetchSpy.mockRestore();
     }
@@ -932,13 +967,17 @@ describe('stsSignInOrgAdmission', () => {
           { headers: { 'x-uts-pending-workos-invite': '1' } }
         )
       );
-      expect(await admission({ appUserId: 'user-1', appOrganizationId: ORG })).toBe('denied');
+      expect(await admission({ appUserId: 'user-1', appOrganizationId: ORG })).toEqual({
+        kind: 'denied',
+      });
 
       // A verdict that contradicts its own list admits nobody: retry, never `member`.
       fetchSpy.mockResolvedValueOnce(
         Response.json({ outcome: 'ok', organizations: [], signInAdmission: 'member' })
       );
-      expect(await admission({ appUserId: 'user-1', appOrganizationId: ORG })).toBe('unavailable');
+      expect(await admission({ appUserId: 'user-1', appOrganizationId: ORG })).toEqual({
+        kind: 'unavailable',
+      });
     } finally {
       fetchSpy.mockRestore();
     }

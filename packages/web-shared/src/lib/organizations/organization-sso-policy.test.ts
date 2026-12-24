@@ -1,7 +1,12 @@
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
-import { eq, sql } from 'drizzle-orm';
+import { randomUUID } from 'node:crypto';
+import { eq, inArray, sql } from 'drizzle-orm';
 
-import { organization_sso_domains, organizations } from '@kilocode/db/schema';
+import {
+  organization_sso_domains,
+  organizations,
+  uts_web_authority_versions,
+} from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { admitsSsoPolicy, browserSsoProof } from '@kilocode/app-shared/organizations/sso-policy';
 import {
@@ -9,9 +14,75 @@ import {
   type EffectiveOrganizationSsoPolicy,
   resolveEffectiveOrganizationSsoPolicy,
   resolveEffectiveOrganizationSsoPolicies,
+  resolveOrganizationSsoSnapshot,
+  resolveOrganizationSsoSnapshotByWorkosOrganizationId,
   resolveSsoAuthoritiesForDomains,
   resolveSsoAuthorityForDomain,
 } from './organization-sso-policy';
+
+const EDGE_SNAPSHOT_ORGANIZATION_ID = '00000000-0000-0000-0000-000000000021';
+const EDGE_SNAPSHOT_WORKOS_ORGANIZATION_ID = 'org_snapshot_mixed_case';
+
+type SnapshotQuery = {
+  from: () => SnapshotQuery;
+  leftJoin: () => SnapshotQuery;
+  innerJoin: () => SnapshotQuery;
+  where: () => SnapshotQuery;
+  limit: () => Promise<unknown[]>;
+  then: Promise<unknown[]>['then'];
+};
+
+function fakeSnapshotQuery(rows: unknown[]): SnapshotQuery {
+  const promise = Promise.resolve(rows);
+  const query: SnapshotQuery = {
+    from: () => query,
+    leftJoin: () => query,
+    innerJoin: () => query,
+    where: () => query,
+    limit: () => promise,
+    then: promise.then.bind(promise),
+  };
+  return query;
+}
+
+function edgeSnapshotRow() {
+  return {
+    id: EDGE_SNAPSHOT_ORGANIZATION_ID,
+    deletedAt: null,
+    domains: ['example.οΣ'],
+    parentOrganizationId: null,
+    parentId: null,
+    parentDeletedAt: null,
+    parentDomains: [],
+    parentParentOrganizationId: null,
+    workosOrganizationId: EDGE_SNAPSHOT_WORKOS_ORGANIZATION_ID,
+    parentWorkosOrganizationId: null,
+    authorityRows: [],
+    name: 'Mixed Case Snapshot',
+    parentName: null,
+    sourceVersion: 777,
+    parentSourceVersion: null,
+  };
+}
+
+const edgeAuthorityRow = {
+  id: EDGE_SNAPSHOT_ORGANIZATION_ID,
+  domain: 'example.ος',
+  matchedDomain: 'example.ος',
+  parentOrganizationId: null,
+  workosOrganizationId: EDGE_SNAPSHOT_WORKOS_ORGANIZATION_ID,
+};
+
+const expectedEdgeSnapshot = {
+  status: 'required',
+  organizationId: EDGE_SNAPSHOT_ORGANIZATION_ID,
+  source: 'self',
+  sourceOrganizationId: EDGE_SNAPSHOT_ORGANIZATION_ID,
+  domains: ['example.ος'],
+  workosOrganizationId: EDGE_SNAPSHOT_WORKOS_ORGANIZATION_ID,
+  orgName: 'Mixed Case Snapshot',
+  organizationAuthorityVersion: 777,
+};
 
 describe('organization SSO policy', () => {
   const createdOrganizationIds: string[] = [];
@@ -46,6 +117,11 @@ describe('organization SSO policy', () => {
   }
 
   afterEach(async () => {
+    if (createdOrganizationIds.length > 0) {
+      await db
+        .delete(uts_web_authority_versions)
+        .where(inArray(uts_web_authority_versions.subject, createdOrganizationIds));
+    }
     for (const organizationId of createdOrganizationIds.toReversed()) {
       await db.delete(organizations).where(eq(organizations.id, organizationId));
     }
@@ -737,6 +813,231 @@ describe('organization SSO policy', () => {
     expect(
       admitsSsoPolicy(notRequired, browserSsoProof({ kiloSourceOrganizationId: 'any-org' }))
     ).toBe(true);
+  });
+
+  test('reads the direct organization snapshot facts in one statement', async () => {
+    const organization = await createOrganization({ name: 'Snapshot Direct' }, [
+      'snapshot-direct.example.com',
+    ]);
+    await db.insert(uts_web_authority_versions).values([
+      { stream: 'organization', subject: organization.id, source_version: 321 },
+      { stream: 'user', subject: organization.id, source_version: 999 },
+    ]);
+    const selectSpy = jest.spyOn(db, 'select');
+
+    try {
+      await expect(resolveOrganizationSsoSnapshot(organization.id.toUpperCase())).resolves.toEqual({
+        status: 'required',
+        organizationId: organization.id,
+        source: 'self',
+        sourceOrganizationId: organization.id,
+        domains: ['snapshot-direct.example.com'],
+        orgName: 'Snapshot Direct',
+        organizationAuthorityVersion: 321,
+      });
+      expect(selectSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      selectSpy.mockRestore();
+    }
+  });
+
+  test('reads inherited parent snapshot facts with the parent authority version', async () => {
+    const parent = await createOrganization({ name: 'Snapshot Parent' }, [
+      'snapshot-parent.example.com',
+    ]);
+    const child = await createOrganization({
+      name: 'Snapshot Child',
+      parent_organization_id: parent.id,
+    });
+    await db.insert(uts_web_authority_versions).values([
+      { stream: 'organization', subject: parent.id, source_version: 222 },
+      { stream: 'organization', subject: child.id, source_version: 111 },
+      { stream: 'user', subject: parent.id, source_version: 999 },
+    ]);
+
+    await expect(resolveOrganizationSsoSnapshot(child.id)).resolves.toEqual({
+      status: 'required',
+      organizationId: child.id,
+      source: 'direct_parent',
+      sourceOrganizationId: parent.id,
+      domains: ['snapshot-parent.example.com'],
+      orgName: 'Snapshot Parent',
+      organizationAuthorityVersion: 222,
+    });
+  });
+
+  test('reads an optional organization snapshot with its own name and version', async () => {
+    const organization = await createOrganization({ name: 'Snapshot Optional' });
+    await db.insert(uts_web_authority_versions).values([
+      { stream: 'organization', subject: organization.id, source_version: 55 },
+      { stream: 'user', subject: organization.id, source_version: 999 },
+    ]);
+
+    await expect(resolveOrganizationSsoSnapshot(organization.id)).resolves.toEqual({
+      status: 'not_required',
+      organizationId: organization.id,
+      orgName: 'Snapshot Optional',
+      organizationAuthorityVersion: 55,
+    });
+  });
+
+  test('fails closed for a missing or soft-deleted organization snapshot', async () => {
+    const deleted = await createOrganization({
+      name: 'Snapshot Deleted',
+      deleted_at: new Date().toISOString(),
+    });
+    const missingId = '00000000-0000-4000-8000-000000000099';
+
+    await expect(resolveOrganizationSsoSnapshot(deleted.id)).resolves.toEqual({
+      status: 'misconfigured',
+      organizationId: deleted.id,
+      reason: 'organization_not_found',
+    });
+    await expect(resolveOrganizationSsoSnapshot(missingId)).resolves.toEqual({
+      status: 'misconfigured',
+      organizationId: missingId,
+      reason: 'organization_not_found',
+    });
+  });
+
+  test('retries an edge-normalized organization snapshot inside a repeatable-read transaction', async () => {
+    const outerSelect = jest.fn(() => fakeSnapshotQuery([edgeSnapshotRow()]));
+    const txSelect = jest
+      .fn()
+      .mockImplementationOnce(() => fakeSnapshotQuery([edgeSnapshotRow()]))
+      .mockImplementationOnce(() => fakeSnapshotQuery([edgeAuthorityRow]));
+    const transaction = jest.fn(
+      async (callback: (tx: unknown) => Promise<unknown>, _config: unknown): Promise<unknown> =>
+        callback({ select: txSelect })
+    );
+    const client = { select: outerSelect, transaction } as unknown as typeof db;
+    const primarySelect = jest.spyOn(db, 'select');
+    try {
+      await expect(
+        resolveOrganizationSsoSnapshot(EDGE_SNAPSHOT_ORGANIZATION_ID, client)
+      ).resolves.toEqual(expectedEdgeSnapshot);
+      expect(outerSelect).toHaveBeenCalledTimes(1);
+      expect(transaction).toHaveBeenCalledTimes(1);
+      expect(transaction).toHaveBeenCalledWith(expect.any(Function), {
+        isolationLevel: 'repeatable read',
+        accessMode: 'read only',
+      });
+      expect(txSelect).toHaveBeenCalledTimes(2);
+      expect(primarySelect).not.toHaveBeenCalled();
+    } finally {
+      primarySelect.mockRestore();
+    }
+  });
+
+  test('retries an edge-normalized WorkOS binding snapshot inside a repeatable-read transaction', async () => {
+    const outerSelect = jest.fn(() => fakeSnapshotQuery([edgeSnapshotRow()]));
+    const txSelect = jest
+      .fn()
+      .mockImplementationOnce(() => fakeSnapshotQuery([edgeSnapshotRow()]))
+      .mockImplementationOnce(() => fakeSnapshotQuery([edgeAuthorityRow]));
+    const transaction = jest.fn(
+      async (callback: (tx: unknown) => Promise<unknown>, _config: unknown): Promise<unknown> =>
+        callback({ select: txSelect })
+    );
+    const client = { select: outerSelect, transaction } as unknown as typeof db;
+    const primarySelect = jest.spyOn(db, 'select');
+    try {
+      await expect(
+        resolveOrganizationSsoSnapshotByWorkosOrganizationId(
+          EDGE_SNAPSHOT_WORKOS_ORGANIZATION_ID,
+          client
+        )
+      ).resolves.toEqual({
+        organizationId: EDGE_SNAPSHOT_ORGANIZATION_ID,
+        snapshot: expectedEdgeSnapshot,
+      });
+      expect(outerSelect).toHaveBeenCalledTimes(1);
+      expect(transaction).toHaveBeenCalledTimes(1);
+      expect(transaction).toHaveBeenCalledWith(expect.any(Function), {
+        isolationLevel: 'repeatable read',
+        accessMode: 'read only',
+      });
+      expect(txSelect).toHaveBeenCalledTimes(2);
+      expect(primarySelect).not.toHaveBeenCalled();
+    } finally {
+      primarySelect.mockRestore();
+    }
+  });
+
+  test('does not start a nested transaction for an active transaction client', async () => {
+    const select = jest
+      .fn()
+      .mockImplementationOnce(() => fakeSnapshotQuery([edgeSnapshotRow()]))
+      .mockImplementationOnce(() => fakeSnapshotQuery([edgeAuthorityRow]))
+      .mockImplementationOnce(() => fakeSnapshotQuery([edgeSnapshotRow()]))
+      .mockImplementationOnce(() => fakeSnapshotQuery([edgeAuthorityRow]));
+    const rollback = jest.fn();
+    const transaction = jest.fn();
+    const client = { select, rollback, transaction } as unknown as typeof db;
+
+    await expect(
+      resolveOrganizationSsoSnapshot(EDGE_SNAPSHOT_ORGANIZATION_ID, client)
+    ).resolves.toEqual(expectedEdgeSnapshot);
+    await expect(
+      resolveOrganizationSsoSnapshotByWorkosOrganizationId(
+        EDGE_SNAPSHOT_WORKOS_ORGANIZATION_ID,
+        client
+      )
+    ).resolves.toEqual({
+      organizationId: EDGE_SNAPSHOT_ORGANIZATION_ID,
+      snapshot: expectedEdgeSnapshot,
+    });
+    expect(select).toHaveBeenCalledTimes(4);
+    expect(transaction).not.toHaveBeenCalled();
+    expect(rollback).not.toHaveBeenCalled();
+  });
+
+  test('resolves an organization snapshot by its WorkOS binding', async () => {
+    const workosOrganizationId = `org_snapshot_${randomUUID()}`;
+    const organization = await createOrganization(
+      { name: 'WorkOS Linked', external_org_id: workosOrganizationId },
+      ['snapshot-linked.example.com']
+    );
+    await db.insert(uts_web_authority_versions).values({
+      stream: 'organization',
+      subject: organization.id,
+      source_version: 654,
+    });
+
+    await expect(
+      resolveOrganizationSsoSnapshotByWorkosOrganizationId(workosOrganizationId)
+    ).resolves.toEqual({
+      organizationId: organization.id,
+      snapshot: {
+        status: 'required',
+        organizationId: organization.id,
+        source: 'self',
+        sourceOrganizationId: organization.id,
+        domains: ['snapshot-linked.example.com'],
+        workosOrganizationId,
+        orgName: 'WorkOS Linked',
+        organizationAuthorityVersion: 654,
+      },
+    });
+  });
+
+  test('excludes a soft-deleted organization from the WorkOS binding snapshot', async () => {
+    const workosOrganizationId = `org_snapshot_deleted_${randomUUID()}`;
+    await createOrganization({
+      name: 'Deleted Linked',
+      external_org_id: workosOrganizationId,
+      deleted_at: new Date().toISOString(),
+    });
+
+    await expect(
+      resolveOrganizationSsoSnapshotByWorkosOrganizationId(workosOrganizationId)
+    ).resolves.toBeNull();
+  });
+
+  test('returns null when no organization binds a WorkOS organization', async () => {
+    await expect(
+      resolveOrganizationSsoSnapshotByWorkosOrganizationId(`org_snapshot_missing_${randomUUID()}`)
+    ).resolves.toBeNull();
   });
 });
 

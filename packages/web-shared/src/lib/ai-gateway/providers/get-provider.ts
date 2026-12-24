@@ -5,6 +5,7 @@ import type {
 import {
   GatewayUserByokProviderIdSchema,
   UserByokProviderIdSchema,
+  compileProviderPreferences,
   getRequestIgnoredVercelProviderIds,
   type UserByokProviderId,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
@@ -84,7 +85,10 @@ import {
   getChatReasoningEffort,
   getReasoningEffort,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/reasoning-effort';
-import { isReasoningExplicitlyDisabled } from '@kilocode/web-shared/lib/ai-gateway/providers/request-helpers';
+import {
+  isReasoningExplicitlyDisabled,
+  isReasoningToggleDisabled,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/request-helpers';
 import { getSupportedReasoningEfforts } from '@kilocode/web-shared/lib/ai-gateway/providers/legacy-variants';
 import {
   ReasoningDetailsTransform,
@@ -514,12 +518,12 @@ function providerSettingsAllowPartner(
 ): boolean {
   // The slug schema keeps partner slugs lowercase; callers may send provider ids in any case.
   const slug = partner.definition.partner.inference_provider;
+  const partnerMatcher = compileProviderPreferences({ only: [slug] });
   const names = (providerIds: Iterable<string>) =>
-    [...providerIds].some(providerId => providerId.toLowerCase() === slug);
+    [...providerIds].some(providerId => partnerMatcher.allows(providerId));
   if (allowedProviders && !names(allowedProviders)) return false;
   if (!provider) return true;
-  if (provider.only && !names(provider.only)) return false;
-  if (provider.ignore && names(provider.ignore)) return false;
+  if (!compileProviderPreferences(provider).allows(slug)) return false;
   if (provider.allow_fallbacks === false && provider.order && !names(provider.order)) {
     return false;
   }
@@ -553,11 +557,7 @@ function getUpstreamReasoningEffort(
     transform === ReasoningDetailsTransform.Reasoning;
   if (replacesReasoningObject && request.kind === 'chat_completions') {
     const effort = getChatReasoningEffort(request.body);
-    if (effort) return effort;
-    // The transform drops the reasoning object, so a disable inside it never reaches the upstream.
-    const disabledOutsideReasoningObject =
-      request.body.enable_thinking === false || request.body.thinking?.type === 'disabled';
-    return disabledOutsideReasoningObject ? 'none' : null;
+    return effort || (isReasoningToggleDisabled(request.body) ? 'none' : null);
   }
   if (isReasoningExplicitlyDisabled(request)) return 'none';
   return getReasoningEffort(request);

@@ -1,7 +1,10 @@
 import { maintenance_windows, type User } from '@kilocode/db/schema';
-import { and, asc, eq, gt, lte, sql } from 'drizzle-orm';
+import { and, asc, eq } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { isMaintenanceWindowVisibleToPlans } from '@kilocode/web-shared/lib/maintenance/audience';
+import {
+  isMaintenanceWindowVisibleToPlans,
+  maintenanceWindowActiveSql,
+} from '@kilocode/web-shared/lib/maintenance/audience';
 import { type BalanceForUser, getBalanceForUser } from '@kilocode/web-shared/lib/user/balance';
 import { FIRST_TOPUP_BONUS_AMOUNT, APP_URL } from '@kilocode/web-shared/lib/constants';
 import {
@@ -303,11 +306,7 @@ async function generateMaintenanceWindowNotifications(
     .where(
       and(
         eq(maintenance_windows.status, 'scheduled'),
-        lte(
-          maintenance_windows.starts_at,
-          sql`${nowIso}::timestamptz + (${maintenance_windows.notice_lead_hours} * interval '1 hour')`
-        ),
-        gt(maintenance_windows.ends_at, nowIso)
+        maintenanceWindowActiveSql(maintenance_windows, nowIso)
       )
     )
     .orderBy(asc(maintenance_windows.starts_at));

@@ -10,7 +10,7 @@ import {
   SECURITY_FINDING_AUDIT_SYSTEM_ACTOR,
   SECURITY_FINDING_DB_STATUSES,
   SECURITY_FINDING_SUPERSEDED_REASON_PREFIX,
-  SECURITY_SEVERITIES,
+  SecuritySeveritySchema,
   deriveSecurityFindingAuditEventKey,
   insertSecurityFindingAuditEvent,
   securityFindingAuditOwnerKeyPart,
@@ -24,7 +24,7 @@ export type SecurityFindingSupersessionOwner =
   | { userId: string; organizationId?: never };
 
 const securityFindingStatusSchema = z.enum(SECURITY_FINDING_DB_STATUSES);
-export const securitySeveritySchema = z.enum(SECURITY_SEVERITIES);
+export const securitySeveritySchema = SecuritySeveritySchema;
 
 export const dbTimestampSchema = z
   .union([z.string(), z.date()])

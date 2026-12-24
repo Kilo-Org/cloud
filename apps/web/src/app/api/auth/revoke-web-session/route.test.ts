@@ -16,7 +16,11 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { isWebSessionRevoked } from '@kilocode/web-shared/lib/web-session-revocation';
 import { NextResponse } from 'next/server';
-import { setAuthActionSinkForTest, type AuthActionEvent } from '@/lib/auth/auth-audit';
+import {
+  authAuditEmailHash,
+  setAuthActionSinkForTest,
+  type AuthActionEvent,
+} from '@/lib/auth/auth-audit';
 import { POST } from './route';
 
 async function insertProofForSession(userId: string, webSessionId: string) {
@@ -151,6 +155,77 @@ describe('POST /api/auth/revoke-web-session audit', () => {
         outcome: 'failure',
         userId: null,
         failureReason: 'session_check_unavailable',
+      }),
+    ]);
+  });
+
+  it('stores the audit subject when refusing a resolved UTS browser session on the legacy route', async () => {
+    const user = await insertTestUser();
+    mockAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+      browserSessionFamily: 'uts',
+    } as never);
+
+    const response = await POST(revokeRequest({ expectedUserId: user.id }));
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: 'browser_action_unavailable' });
+    expect(
+      await db.select().from(auth_audit_logs).where(eq(auth_audit_logs.user_id, user.id))
+    ).toEqual([
+      expect.objectContaining({
+        action: 'auth.sign_out',
+        outcome: 'failure',
+        failure_reason: 'browser_action_unavailable',
+        user_id: user.id,
+        subject_email_hash: await authAuditEmailHash(user.google_user_email!),
+      }),
+    ]);
+    expect(events).toEqual([
+      expect.objectContaining({
+        userId: user.id,
+        failureReason: 'browser_action_unavailable',
+        stored: true,
+        persisted: true,
+      }),
+    ]);
+  });
+
+  it('stores the audit subject when a blacklisted-account session is refused', async () => {
+    const user = await insertTestUser();
+    mockAuth.mockResolvedValue({
+      user: null,
+      authFailedResponse: NextResponse.json(
+        { success: false, error: 'Access denied (R0)' },
+        { status: 403 }
+      ),
+      authorizationRefused: true,
+      refusalReason: 'email_domain_blocked',
+      refusedAccount: { id: user.id, email: user.google_user_email },
+    } as never);
+
+    const response = await POST(revokeRequest({ expectedUserId: user.id }));
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ success: true, revoked: false });
+    expect(
+      await db.select().from(auth_audit_logs).where(eq(auth_audit_logs.user_id, user.id))
+    ).toEqual([
+      expect.objectContaining({
+        action: 'auth.sign_out',
+        outcome: 'failure',
+        failure_reason: 'email_domain_blocked',
+        user_id: user.id,
+        subject_email_hash: await authAuditEmailHash(user.google_user_email!),
+      }),
+    ]);
+    expect(events).toEqual([
+      expect.objectContaining({
+        userId: user.id,
+        failureReason: 'email_domain_blocked',
+        stored: true,
+        persisted: true,
       }),
     ]);
   });

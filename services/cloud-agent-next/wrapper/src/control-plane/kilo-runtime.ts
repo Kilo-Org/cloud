@@ -36,6 +36,7 @@ import {
   type KiloFeedEvent,
 } from './kilo-event-feed.js';
 import { logToFile, withTimeoutAndAbort } from '../utils.js';
+import { createSecretRedactor } from '../redact-output.js';
 import {
   createKiloMemoryHold,
   workloadMemorySampler,
@@ -75,6 +76,8 @@ import {
 
 const PIDFILE_SUFFIX = '.pid.json';
 const KILO_STARTUP_OUTPUT_LIMIT = 65_536;
+/** Bound waiting for buffered startup stderr to drain after the process exits. */
+const KILO_STDERR_FLUSH_MS = 250;
 /** Stop a replaced runtime within this bound; the wrapper's own cleanup budget. */
 const KILO_STOP_TIMEOUT_MS = 30_000;
 /** Watchdog granularity: six checks per silence window detects the 30 s rule promptly. */
@@ -253,6 +256,8 @@ export function kiloServerPort(server: KiloServer | undefined): number | undefin
 export type KiloProcessSpawnInput = {
   directory: string;
   env: Record<string, string>;
+  /** Env keys whose values are secrets; redacted from startup stderr by value. */
+  secretEnvKeys?: readonly string[];
   workload?: ControlWorkload;
   /** Unprivileged OS identity for spawning `kilo serve`; drops wrapper privileges when active. */
   workloadIdentity?: WorkloadIdentity;
@@ -386,6 +391,11 @@ export async function defaultSpawnKiloProcess(
   }
   if (preparedEnv.env.BASH_ENV !== undefined) postGateEnv.BASH_ENV = preparedEnv.env.BASH_ENV;
   if (preparedEnv.env.ENV !== undefined) postGateEnv.ENV = preparedEnv.env.ENV;
+  const redact = createSecretRedactor(
+    input.env,
+    [preparedEnv.env, credential.env],
+    input.secretEnvKeys ?? []
+  );
   // Own process group via the owned-process scope's detached spawn.
   let proc: ReturnType<typeof processes.spawn>;
   try {
@@ -404,11 +414,15 @@ export async function defaultSpawnKiloProcess(
     preparedEnv.cleanup();
     throw error;
   }
-  proc.stderr.resume();
   const exited = watchKiloProcessExit(proc, () => preparedEnv.cleanup());
   try {
     const url = await new Promise<string>((resolve, reject) => {
       let output = '';
+      let stderr = '';
+      let stderrTruncated = false;
+      let stderrFinished = false;
+      let exitFlushTimer: ReturnType<typeof setTimeout> | undefined;
+      let exitFinish: (() => void) | undefined;
       const onAbort = (): void => fail(new Error('Kilo server startup aborted'));
       const onData = (chunk: Buffer): void => {
         output = (output + chunk.toString()).slice(-KILO_STARTUP_OUTPUT_LIMIT);
@@ -418,10 +432,73 @@ export async function defaultSpawnKiloProcess(
           resolve(match[1]);
         }
       };
-      const onExit = (): void => fail(new Error('Kilo server exited before startup'));
+      const onStderr = (chunk: Buffer): void => {
+        const next = stderr + chunk.toString();
+        if (next.length > KILO_STARTUP_OUTPUT_LIMIT) {
+          stderrTruncated = true;
+          stderr = next.slice(-KILO_STARTUP_OUTPUT_LIMIT);
+        } else {
+          stderr = next;
+        }
+      };
+      const onStderrFinished = (): void => {
+        stderrFinished = true;
+      };
+      const withStderrTail = (message: string): string => {
+        let tail = stderr;
+        if (stderrTruncated) {
+          const newline = tail.indexOf('\n');
+          tail = newline === -1 ? '' : tail.slice(newline + 1);
+        }
+        const redacted = redact(tail).trim();
+        return redacted.length === 0 ? message : `${message}\nKilo server stderr:\n${redacted}`;
+      };
+      const onExit = (code: number | null, signal: NodeJS.Signals | null): void => {
+        const failExit = (): void => {
+          fail(
+            new Error(
+              withStderrTail(
+                `Kilo server exited before startup (code=${code ?? 'null'}, signal=${signal ?? 'null'})`
+              )
+            )
+          );
+        };
+        if (stderrFinished) {
+          failExit();
+          return;
+        }
+        exitFinish = failExit;
+        proc.stderr.once('end', failExit);
+        proc.stderr.once('close', failExit);
+        exitFlushTimer = setTimeout(failExit, KILO_STDERR_FLUSH_MS);
+        exitFlushTimer.unref?.();
+      };
+      const onError = (error: Error): void => {
+        const errorCode = (error as NodeJS.ErrnoException).code;
+        const base = error.message.length > 0 ? error.message : 'unknown error';
+        const detail =
+          typeof errorCode === 'string' && errorCode.length > 0 && !base.includes(errorCode)
+            ? `${base} (${errorCode})`
+            : base;
+        fail(new Error(withStderrTail(`Kilo server failed to start: ${detail}`), { cause: error }));
+      };
       const cleanup = (): void => {
+        if (exitFlushTimer !== undefined) {
+          clearTimeout(exitFlushTimer);
+          exitFlushTimer = undefined;
+        }
+        if (exitFinish !== undefined) {
+          proc.stderr.removeListener('end', exitFinish);
+          proc.stderr.removeListener('close', exitFinish);
+          exitFinish = undefined;
+        }
+        proc.stderr.removeListener('end', onStderrFinished);
+        proc.stderr.removeListener('close', onStderrFinished);
         proc.stdout.removeListener('data', onData);
+        proc.stderr.removeListener('data', onStderr);
+        proc.stderr.resume();
         proc.removeListener('exit', onExit);
+        proc.off('error', onError);
         input.signal?.removeEventListener('abort', onAbort);
       };
       const fail = (error: Error): void => {
@@ -429,8 +506,11 @@ export async function defaultSpawnKiloProcess(
         reject(error);
       };
       proc.stdout.on('data', onData);
+      proc.stderr.on('data', onStderr);
+      proc.stderr.once('end', onStderrFinished);
+      proc.stderr.once('close', onStderrFinished);
       proc.once('exit', onExit);
-      proc.on('error', () => fail(new Error('Kilo server failed to start')));
+      proc.on('error', onError);
       input.signal?.addEventListener('abort', onAbort, { once: true });
       if (input.signal?.aborted) onAbort();
     });
@@ -464,6 +544,8 @@ export async function defaultSpawnKiloProcess(
 export type KiloRuntimeOptions = {
   directory: string;
   env: Record<string, string>;
+  /** Env keys whose values are secrets; redacted from startup stderr by value. */
+  secretEnvKeys?: readonly string[];
   timers: ControlPlaneTimers;
   workload?: ControlWorkload;
   /** Unprivileged OS identity for spawning `kilo serve` and owning its HOME/worktree. */
@@ -1295,6 +1377,7 @@ export function createKiloRuntime(options: KiloRuntimeOptions): KiloRuntime {
         directory: options.directory,
         env,
         signal: controller.signal,
+        ...(options.secretEnvKeys ? { secretEnvKeys: options.secretEnvKeys } : {}),
         ...(options.workload ? { workload: options.workload } : {}),
         ...(options.workloadIdentity ? { workloadIdentity: options.workloadIdentity } : {}),
         onProcessScope: scope => {
@@ -1733,6 +1816,7 @@ export type KiloRuntimesOptions = Omit<
   KiloRuntimeOptions,
   | 'directory'
   | 'env'
+  | 'secretEnvKeys'
   | 'pidfileDirectory'
   | 'onRestart'
   | 'onUnavailable'
@@ -1763,6 +1847,7 @@ export type KiloRuntimes = {
     key: string;
     directory: string;
     env: Record<string, string>;
+    secretEnvKeys?: readonly string[];
     workload?: ControlWorkload;
   }): Promise<Harness>;
   get(key: string): KiloRuntime | undefined;
@@ -2001,6 +2086,7 @@ export function createKiloRuntimes(options: KiloRuntimesOptions): KiloRuntimes {
         directory: input.directory,
         env: input.env,
         pidfileDirectory,
+        ...(input.secretEnvKeys ? { secretEnvKeys: input.secretEnvKeys } : {}),
         ...(input.workload ? { workload: input.workload } : {}),
         onEvent: event => options.onEvent?.({ ...event, runtimeKey: input.key }),
         onHarnessActivity: event =>

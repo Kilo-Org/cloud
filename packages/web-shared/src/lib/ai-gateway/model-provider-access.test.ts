@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from '@jest/globals';
 import {
+  autoProviderPreferences,
   createBatchedProviderLookup,
   resolveModelProviderAccess,
 } from '@kilocode/web-shared/lib/ai-gateway/model-provider-access';
@@ -163,6 +164,32 @@ describe('resolveModelProviderAccess', () => {
     await access({ providerLookup });
 
     expect(getEffectiveModelDecision).toHaveBeenCalledWith(policy, MODEL, providerLookup);
+  });
+});
+
+describe('autoProviderPreferences', () => {
+  it('treats an empty only list as unrestricted', () => {
+    const preferences = autoProviderPreferences({ only: [] });
+    expect(preferences.allows('openai')).toBe(true);
+    expect(preferences.allows('together')).toBe(true);
+  });
+
+  it('matches aliases and case canonically and leaves endpoint-ignored providers eligible', () => {
+    const preferences = autoProviderPreferences({
+      only: [' Togetherai '],
+      ignore: ['together/turbo', 'OpenAI'],
+    });
+    expect(preferences.allows('together')).toBe(true);
+    expect(preferences.allows('togetherai')).toBe(true);
+    expect(preferences.allows('openai/turbo')).toBe(false);
+    expect(preferences.ignores('openai')).toBe(true);
+    expect(preferences.ignoredVercel).toEqual(new Set(['openai']));
+  });
+
+  it('translates whole-provider ignores to Vercel ids for organization key checks', () => {
+    const preferences = autoProviderPreferences({ ignore: [' GOOGLE-VERTEX '] });
+    expect(preferences.ignoredVercel).toEqual(new Set(['vertex']));
+    expect(preferences.ignores('google-vertex')).toBe(true);
   });
 });
 

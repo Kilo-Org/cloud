@@ -21,7 +21,12 @@ import {
   toSecurityFindingAuditOwner,
   type SecurityFindingAuditEventFinding,
 } from '@kilocode/worker-utils/security-finding-audit';
-import { getSecuritySeverityThresholdRank } from '@kilocode/worker-utils/security-severity';
+import { getSecuritySeverityRankSql } from '@kilocode/worker-utils';
+import {
+  getSecuritySeverityThresholdRank,
+  LOWEST_SECURITY_SEVERITY_RANK,
+} from '@kilocode/worker-utils/security-severity';
+
 import { eq, and, sql, count, countDistinct, inArray, or, isNull, not, like } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
@@ -700,6 +705,9 @@ export async function enqueueBacklogFindings(params: {
 
   const executor = params.tx ?? db;
 
+  const severityRankSql = getSecuritySeverityRankSql(security_findings.severity, {
+    fallbackRank: LOWEST_SECURITY_SEVERITY_RANK,
+  });
   // severity_rank maps null severity to low (3).
   const result = await executor.execute<{ id: string }>(sql`
     INSERT INTO ${security_analysis_queue} (
@@ -717,26 +725,14 @@ export async function enqueueBacklogFindings(params: {
       ${security_findings.owned_by_organization_id},
       ${security_findings.owned_by_user_id},
       'queued',
-      CASE ${security_findings.severity}
-        WHEN 'critical' THEN 0
-        WHEN 'high' THEN 1
-        WHEN 'medium' THEN 2
-        WHEN 'low' THEN 3
-        ELSE 3
-      END,
+      ${severityRankSql},
       ${params.admittedConfigRevision},
       now(),
       now()
     FROM ${security_findings}
     WHERE ${ownerCondition}
       AND ${security_findings.status} = 'open'
-      AND CASE ${security_findings.severity}
-            WHEN 'critical' THEN 0
-            WHEN 'high' THEN 1
-            WHEN 'medium' THEN 2
-            WHEN 'low' THEN 3
-            ELSE 3
-          END <= ${maxRank}
+      AND ${severityRankSql} <= ${maxRank}
       AND (
         ${security_findings.analysis_status} IS NULL
         OR ${security_findings.analysis_status} IN ('completed', 'failed')

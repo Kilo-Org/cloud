@@ -2,6 +2,7 @@ import { decodeJwt, SignJWT } from 'jose';
 import { describe, expect, it, vi } from 'vitest';
 import {
   issueRuntimeProxyAttestation,
+  RUNTIME_PROXY_ATTESTATION_HEADER,
   RUNTIME_PROXY_ATTESTATION_ISSUER,
   RUNTIME_PROXY_ATTESTATION_MAX_VALUE_LENGTH,
   verifyRuntimeProxyAttestation,
@@ -27,6 +28,10 @@ const input = {
 };
 
 describe('runtime proxy attestation', () => {
+  it('keeps the wire header name stable', () => {
+    expect(RUNTIME_PROXY_ATTESTATION_HEADER).toBe('X-Kilo-Runtime-Proxy-Attestation');
+  });
+
   it('binds a short-lived proof to the exact bearer and runtime identity', async () => {
     const proof = await issueRuntimeProxyAttestation(input);
     await expect(verifyRuntimeProxyAttestation({ ...input, value: proof, now })).resolves.toBe(

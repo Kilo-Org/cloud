@@ -1,6 +1,10 @@
 import { z } from 'zod';
 import type { OpenRouterProviderConfig } from './providers/openrouter/types';
 import type { OrganizationSettings } from '@kilocode/web-shared/lib/organizations/organization-types';
+import {
+  canonicalInferenceProviderId,
+  compileProviderPreferences,
+} from './providers/openrouter/inference-provider-id';
 
 export const providerPrivacySchema = z.object({
   data_collection: z.enum(['allow', 'deny']).optional(),
@@ -47,19 +51,38 @@ export function composeProviderPreferences(params: {
 }): ComposedProviderPreferences {
   const { requestProvider, organizationOnly, effectivePrivacy } = params;
   const requestOnly = requestProvider?.only?.length ? requestProvider.only : undefined;
-  const requestIgnore = requestProvider?.ignore ?? [];
-  const only = organizationOnly
-    ? (requestOnly ?? organizationOnly).filter(
-        provider => organizationOnly.includes(provider) && !requestIgnore.includes(provider)
-      )
-    : requestOnly;
+  const requestMatcher = compileProviderPreferences(requestProvider);
+  const organizationMatcher = organizationOnly
+    ? compileProviderPreferences({ only: organizationOnly })
+    : undefined;
+  let only: string[] | undefined;
+  if (requestOnly) {
+    only = [];
+    for (const requestProviderId of requestOnly) {
+      if (!requestMatcher.allows(requestProviderId)) continue;
+      if (organizationMatcher) {
+        const canonicalProviderId = canonicalInferenceProviderId(requestProviderId);
+        if (!organizationMatcher.only?.has(canonicalProviderId)) continue;
+        const organizationRoute = organizationOnly?.find(
+          route => canonicalInferenceProviderId(route) === canonicalProviderId
+        );
+        if (organizationRoute !== undefined) only.push(organizationRoute);
+      } else {
+        only.push(requestProviderId);
+      }
+    }
+  } else if (organizationOnly) {
+    only = organizationOnly.filter(route => requestMatcher.allows(route));
+  } else {
+    only = undefined;
+  }
   if (only?.length === 0) return { kind: 'none' };
   if (!requestProvider && !only && Object.keys(effectivePrivacy).length === 0) {
     return { kind: 'eligible', provider: undefined };
   }
   return {
     kind: 'eligible',
-    provider: { ...requestProvider, ...effectivePrivacy, ...(only && { only }) },
+    provider: { ...requestProvider, ...effectivePrivacy, ...(only !== undefined ? { only } : {}) },
   };
 }
 

@@ -56,7 +56,7 @@ const MAX_EMBEDDED_URL_DEPTH = 6;
 const MAX_EMAIL_ENCODING_DEPTH = 8;
 // Quantifiers are bounded to RFC address lengths so long tokens without a
 // separator cannot trigger quadratic backtracking in `before_send`.
-const EMAIL_ADDRESS_PATTERN = /[A-Za-z0-9._%+-]{1,256}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,64}/y;
+const EMAIL_ADDRESS_PATTERN = /[A-Za-z0-9._%+/=?-]{1,256}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,64}/y;
 const REDACTED_EMAIL = '[redacted-email]';
 
 function isRecord(value: unknown): value is Properties {
@@ -657,9 +657,9 @@ function isEmailLocalChar(charCode: number): boolean {
   );
 }
 
-// URL delimiters that separate an encoded email from a path or query prefix.
-// Other encoded bytes (non-ASCII, punctuation, etc.) stay percent-encoded so
-// they remain valid local-part characters and cannot truncate redaction.
+// Bytes that may be percent-decoded before scanning for emails. `/`, `=`, and
+// `?` are also valid local-part characters and are only treated as URL
+// delimiters when they occupy a clear URL-delimiter position.
 const DECODABLE_EMAIL_DELIMITERS = new Set([
   9,
   10,
@@ -678,21 +678,172 @@ function isDecodableEmailCharCode(charCode: number): boolean {
   );
 }
 
+function isUrlDelimiterCharCode(charCode: number): boolean {
+  return charCode === 47 || charCode === 61 || charCode === 63;
+}
+
+function isEmailTokenBoundary(charCode: number): boolean {
+  return (
+    charCode <= 32 ||
+    charCode === 34 || // "
+    charCode === 39 || // '
+    charCode === 40 || // (
+    charCode === 41 || // )
+    charCode === 44 || // ,
+    charCode === 59 || // ;
+    charCode === 60 || // <
+    charCode === 62 || // >
+    charCode === 91 || // [
+    charCode === 92 || // \
+    charCode === 93 || // ]
+    charCode === 94 || // ^
+    charCode === 96 || // `
+    charCode === 123 || // {
+    charCode === 124 || // |
+    charCode === 125 // }
+  );
+}
+
+function isUrlValueStartCharCode(charCode: number): boolean {
+  return charCode === 38 || charCode === 61 || charCode === 63; // & = ?
+}
+
+function hasQueryKeyValueAhead(decoded: string, questionIndex: number): boolean {
+  let keyLength = 0;
+  for (let index = questionIndex + 1; index < decoded.length; index++) {
+    const charCode = decoded.charCodeAt(index);
+    if (charCode === 61) return keyLength > 0; // =
+    if (
+      charCode === 64 || // @
+      charCode === 38 || // &
+      charCode === 47 || // /
+      charCode === 63 || // ?
+      isEmailTokenBoundary(charCode)
+    ) {
+      return false;
+    }
+    keyLength += 1;
+    if (keyLength > 64) return false;
+  }
+  return false;
+}
+
+// Percent-decoded `/`, `=`, and `?` are valid RFC 5322 atext local-part
+// characters. They only act as URL delimiters in an unambiguous structural
+// position: a decoded leading `/` starts a path value (and later decoded `/`
+// stay path separators in that value), and a decoded `?`/`=` pair in a URL path
+// starts a query key/value pair. Anywhere else they remain part of the local
+// part so encoded punctuation cannot split or skip redaction.
+function computeUrlDelimiterMap(decoded: string, percentDecoded: boolean[] | null): boolean[] {
+  const urlDelimiter: boolean[] = new Array(decoded.length).fill(false);
+  let urlContext = false;
+  let encodedPath = false;
+  let atTokenStart = true;
+  let queryState: 'none' | 'key' | 'value' = 'none';
+  let encodedQueryKey = false;
+
+  for (let index = 0; index < decoded.length; index++) {
+    const charCode = decoded.charCodeAt(index);
+    if (isEmailTokenBoundary(charCode)) {
+      urlContext = false;
+      encodedPath = false;
+      atTokenStart = true;
+      queryState = 'none';
+      encodedQueryKey = false;
+      continue;
+    }
+
+    if (
+      charCode === 58 && // :
+      decoded.charCodeAt(index + 1) === 47 &&
+      decoded.charCodeAt(index + 2) === 47
+    ) {
+      urlContext = true;
+    }
+
+    const prevCharCode = decoded.charCodeAt(index - 1);
+    const atValueStart = atTokenStart || isUrlValueStartCharCode(prevCharCode);
+    const encoded = percentDecoded?.[index] === true;
+
+    if (charCode === 38) {
+      // & starts the next query key, and is never a local-part character.
+      queryState = 'key';
+      encodedQueryKey = false;
+      encodedPath = false;
+      atTokenStart = false;
+      continue;
+    }
+
+    if (isUrlDelimiterCharCode(charCode)) {
+      if (!encoded) {
+        urlDelimiter[index] = true;
+        encodedPath = false;
+        encodedQueryKey = false;
+        if (charCode === 47) {
+          if (atValueStart) urlContext = true;
+          queryState = 'none';
+        } else if (charCode === 63) {
+          queryState = 'key';
+        } else {
+          queryState = 'value';
+        }
+      } else if (charCode === 47) {
+        if (atValueStart) {
+          urlDelimiter[index] = true;
+          urlContext = true;
+          encodedPath = true;
+          queryState = 'none';
+          encodedQueryKey = false;
+        } else if (encodedPath) {
+          urlDelimiter[index] = true;
+        }
+      } else if (charCode === 63) {
+        if (queryState === 'none' && urlContext && hasQueryKeyValueAhead(decoded, index)) {
+          urlDelimiter[index] = true;
+          queryState = 'key';
+          encodedQueryKey = true;
+          encodedPath = false;
+        }
+      } else if (queryState === 'key' && encodedQueryKey) {
+        urlDelimiter[index] = true;
+        queryState = 'value';
+        encodedQueryKey = false;
+        encodedPath = false;
+      }
+    }
+    atTokenStart = false;
+  }
+  return urlDelimiter;
+}
+
+function isEmailLocalScanChar(decoded: string, index: number, urlDelimiter: boolean[]): boolean {
+  const charCode = decoded.charCodeAt(index);
+  if (isEmailLocalChar(charCode)) return true;
+  return isUrlDelimiterCharCode(charCode) && !urlDelimiter[index];
+}
+
 interface DecodedEmailLayer {
   text: string;
   // `boundaries[i]` is the original string offset where decoded character `i` starts.
   boundaries: number[];
+  percentDecoded: boolean[];
   changed: boolean;
 }
 
-function decodeEmailLayer(text: string, boundaries: number[] | null): DecodedEmailLayer {
+function decodeEmailLayer(
+  text: string,
+  boundaries: number[] | null,
+  percentDecoded: boolean[] | null
+): DecodedEmailLayer {
   const output: string[] = [];
   const nextBoundaries: number[] = [];
+  const nextPercentDecoded: boolean[] = [];
   let changed = false;
   let index = 0;
 
   while (index < text.length) {
     const boundary = boundaries ? boundaries[index] : index;
+    const wasPercentDecoded = percentDecoded ? percentDecoded[index] : false;
     if (text.charCodeAt(index) === 37 && index + 2 < text.length) {
       const high = hexDigitValue(text.charCodeAt(index + 1));
       const low = hexDigitValue(text.charCodeAt(index + 2));
@@ -701,6 +852,7 @@ function decodeEmailLayer(text: string, boundaries: number[] | null): DecodedEma
         if (isDecodableEmailCharCode(decodedCharCode)) {
           output.push(String.fromCharCode(decodedCharCode));
           nextBoundaries.push(boundary);
+          nextPercentDecoded.push(true);
           changed = true;
           index += 3;
           continue;
@@ -709,10 +861,17 @@ function decodeEmailLayer(text: string, boundaries: number[] | null): DecodedEma
     }
     output.push(text[index]);
     nextBoundaries.push(boundary);
+    nextPercentDecoded.push(wasPercentDecoded);
     index += 1;
   }
   nextBoundaries.push(boundaries ? boundaries[text.length] : text.length);
-  return { text: output.join(''), boundaries: nextBoundaries, changed };
+  nextPercentDecoded.push(false);
+  return {
+    text: output.join(''),
+    boundaries: nextBoundaries,
+    percentDecoded: nextPercentDecoded,
+    changed,
+  };
 }
 
 function redactEmailAddresses(value: string): string {
@@ -721,13 +880,17 @@ function redactEmailAddresses(value: string): string {
 
   let decoded = value;
   let boundaries: number[] | null = null;
+  let percentDecoded: boolean[] | null = null;
   for (let depth = 0; depth < MAX_EMAIL_ENCODING_DEPTH && decoded.includes('%'); depth++) {
-    const layer = decodeEmailLayer(decoded, boundaries);
+    const layer = decodeEmailLayer(decoded, boundaries, percentDecoded);
     if (!layer.changed) break;
     decoded = layer.text;
     boundaries = layer.boundaries;
+    percentDecoded = layer.percentDecoded;
   }
   if (!decoded.includes('@')) return value;
+
+  const urlDelimiter = computeUrlDelimiterMap(decoded, percentDecoded);
 
   let result = '';
   let originalCursor = 0;
@@ -739,7 +902,7 @@ function redactEmailAddresses(value: string): string {
     const earliestLocalStart = Math.max(matchedUntil, at - 256);
     while (
       localStart > earliestLocalStart &&
-      isEmailLocalChar(decoded.charCodeAt(localStart - 1))
+      isEmailLocalScanChar(decoded, localStart - 1, urlDelimiter)
     ) {
       localStart -= 1;
     }

@@ -411,6 +411,80 @@ describe('sanitizePostHogEvent', () => {
     );
   });
 
+  it('redacts percent-encoded URL delimiter characters in email local parts', () => {
+    const encodedQuestionLocal = 'user%3F@example.test';
+    const encodedMidQuestionEmail = 'first%3Flast%40example.test';
+    const encodedSlashEmail = 'first%2Flast%40example.test';
+    const encodedEqualsEmail = 'first%3Dlast%40example.test';
+    const doubleEncodedQuestionEmail = 'first%253Flast%2540example.test';
+    const queryParamEmail = 'email=query.local%3Fmarker%40example.test';
+
+    const event = sanitizePostHogEvent({
+      uuid: 'test-event',
+      event: '$autocapture',
+      properties: {
+        $el_text: `Contact ${encodedQuestionLocal} ${encodedMidQuestionEmail} ${encodedSlashEmail} ${encodedEqualsEmail} ${doubleEncodedQuestionEmail} ${queryParamEmail}`,
+      },
+    });
+
+    const serialized = JSON.stringify(event);
+    expect(serialized).not.toContain('user%3F');
+    expect(serialized).not.toContain('first%3F');
+    expect(serialized).not.toContain('first%2F');
+    expect(serialized).not.toContain('first%3D');
+    expect(serialized).not.toContain('first%253F');
+    expect(serialized).not.toContain('query.local');
+    expect(event.properties.$el_text).toBe(
+      'Contact [redacted-email] [redacted-email] [redacted-email] [redacted-email] [redacted-email] email=[redacted-email]'
+    );
+  });
+
+  it('redacts percent-encoded URL delimiter characters in email local parts inside URLs and paths', () => {
+    const urlQueryQuestion = 'https://example.com/invite?invite=user%3F%40example.test';
+    const urlQueryMidQuestion = 'https://example.com/invite?invite=first%3Flast%40example.test';
+    const rootPathQuestion = '/users/user%3F%40example.test';
+    const pathMidQuestion = '/users/first%3Flast%40example.test';
+    const pathSlash = '/users/first%2Flast%40example.test';
+    const urlPathSlash = 'https://example.com/users/first%2Flast%40example.test';
+    const urlPathEquals = 'https://example.com/users/first%3Dlast%40example.test';
+    const urlQueryEquals = 'https://example.com/invite?invite=first%3Dlast%40example.test';
+
+    const event = sanitizePostHogEvent({
+      uuid: 'test-event',
+      event: '$autocapture',
+      properties: {
+        $el_text: [
+          urlQueryQuestion,
+          urlQueryMidQuestion,
+          rootPathQuestion,
+          pathMidQuestion,
+          pathSlash,
+          urlPathSlash,
+          urlPathEquals,
+          urlQueryEquals,
+        ].join(' '),
+      },
+    });
+
+    const serialized = JSON.stringify(event);
+    expect(serialized).not.toContain('user%3F');
+    expect(serialized).not.toContain('first%3F');
+    expect(serialized).not.toContain('first%2F');
+    expect(serialized).not.toContain('first%3D');
+    expect(event.properties.$el_text).toBe(
+      [
+        'https://example.com/invite?invite=[redacted-email]',
+        'https://example.com/invite?invite=[redacted-email]',
+        '/users/[redacted-email]',
+        '/users/[redacted-email]',
+        '/users/[redacted-email]',
+        'https://example.com/users/[redacted-email]',
+        'https://example.com/users/[redacted-email]',
+        'https://example.com/invite?invite=[redacted-email]',
+      ].join(' ')
+    );
+  });
+
   it('preserves encoded URL delimiters when redacting encoded email addresses', () => {
     const encodedPath = '%2Fusers%2Fcanary.path.marker%40example.test';
     const multiLayerPath = '%252Fusers%252Fcanary.multi.marker%2540example.test';

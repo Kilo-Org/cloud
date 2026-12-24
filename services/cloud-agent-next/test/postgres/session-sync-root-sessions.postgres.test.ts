@@ -81,6 +81,8 @@ afterAll(async () => {
 it('places a listed session while another workspace has a malformed manifest', async () => {
   const env = {
     SESSION_SYNC: { fetch: async () => Response.json({}) },
+    // The read refuses to start without the binding; `readStsToken` is mocked above.
+    STS: { mintTokens: async () => ({ status: 'unavailable' }) },
     STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
     HYPERDRIVE: { connectionString },
   } as unknown as Env;

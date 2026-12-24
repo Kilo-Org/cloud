@@ -22,7 +22,8 @@ export type OrganizationGroupsDrawerRef =
     }
   | {
       type: 'named-policy-draft';
-      policy: NamedPolicyEditorValue & { id: string };
+      policyId: string;
+      policy?: NamedPolicyEditorValue & { id: string };
       onApply: (policy: NamedPolicyEditorValue) => void;
     }
   | { type: 'permission-policy-diagnostics' };

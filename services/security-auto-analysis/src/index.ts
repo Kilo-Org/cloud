@@ -244,6 +244,7 @@ async function handleFetch(request: Request, env: Env, ctx?: ExecutionContext): 
       origin: 'manual',
       owner,
       findingId: parsedPayload.data.findingId,
+      resultMetadata: { actorUserId: parsedPayload.data.actorUserId },
     });
     try {
       await env.MANUAL_ANALYSIS_QUEUE.sendBatch([

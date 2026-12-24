@@ -1023,7 +1023,9 @@ export async function consumeAnalysisCallbackBatch(
     try {
       let db: WorkerDb | undefined;
       let preloaded: PreloadedAnalysisCallbackState | undefined;
-      if (parsed.data.requireRunning) {
+      const requireRunning =
+        env.ENVIRONMENT === 'production' || parsed.data.requireRunning === true;
+      if (requireRunning) {
         const verified = parsed.data.attemptToken
           ? await verifyAnalysisCallbackAttempt(
               env,

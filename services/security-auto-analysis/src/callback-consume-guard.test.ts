@@ -145,6 +145,30 @@ describe('analysis callback consume guard', () => {
     expect(entry.ack).toHaveBeenCalledTimes(1);
   });
 
+  it('unconditionally requires attemptToken and verifies attempt proof in production even without requireRunning', async () => {
+    const prodEnv = { ...env, ENVIRONMENT: 'production' } as unknown as CloudflareEnv;
+    const missingTokenEntry = message({ findingId: ID, payload });
+    const finalize = vi.fn();
+    await consumeAnalysisCallbackBatch(batch(missingTokenEntry), prodEnv, finalize);
+    expect(getWorkerDb).not.toHaveBeenCalled();
+    expect(finalize).not.toHaveBeenCalled();
+    expect(missingTokenEntry.ack).toHaveBeenCalledTimes(1);
+
+    database([]);
+    const forgedTokenEntry = message({ findingId: ID, attemptToken: PROOF, payload });
+    await consumeAnalysisCallbackBatch(batch(forgedTokenEntry), prodEnv, finalize);
+    expect(getWorkerDb).toHaveBeenCalledTimes(1);
+    expect(finalize).not.toHaveBeenCalled();
+    expect(forgedTokenEntry.ack).toHaveBeenCalledTimes(1);
+
+    database([running]);
+    const validProdEntry = message({ findingId: ID, attemptToken: PROOF, payload });
+    finalize.mockResolvedValue({ status: 'completed-finalized' });
+    await consumeAnalysisCallbackBatch(batch(validProdEntry), prodEnv, finalize);
+    expect(finalize).toHaveBeenCalledWith(expect.objectContaining({ attemptToken: PROOF }));
+    expect(validProdEntry.ack).toHaveBeenCalledTimes(1);
+  });
+
   it('retries when the recheck cannot read the attempt', async () => {
     database(new Error(`synthetic read failure ${PROOF}`));
     const entry = message(body);
@@ -207,6 +231,16 @@ describe('remediation callback consume guard', () => {
     await consumeRemediationCallbackBatch(batch(entry), env);
     expect(reads.limit).toHaveBeenCalledTimes(1);
     expect(reads.selections).toEqual([undefined]);
+    expect(entry.ack).toHaveBeenCalledTimes(1);
+  });
+
+  it('unconditionally enforces remediation attempt proof in production even without requireRunning', async () => {
+    const prodEnv = { ...env, ENVIRONMENT: 'production' } as unknown as CloudflareEnv;
+    const reads = database([{ status: 'succeeded', tokenHash: await hashToken(PROOF) }]);
+    const entry = message({ attemptId: ID, attemptToken: PROOF, payload });
+    await consumeRemediationCallbackBatch(batch(entry), prodEnv);
+    expect(reads.limit).toHaveBeenCalledTimes(1);
+    expect(reads.selections[0]).toHaveProperty('liveRead');
     expect(entry.ack).toHaveBeenCalledTimes(1);
   });
 });

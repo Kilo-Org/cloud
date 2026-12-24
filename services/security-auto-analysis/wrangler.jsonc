@@ -6,6 +6,7 @@
   "compatibility_date": "2026-02-26",
   "compatibility_flags": ["nodejs_compat", "webcrypto_modern_algorithms"],
   "workers_dev": false,
+  "preview_urls": false,
   "dev": {
     "port": 8797,
     "local_protocol": "http",

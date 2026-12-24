@@ -1068,7 +1068,8 @@ export async function applySubjectOperation(
   tx: UtsDb,
   input: OperationInput,
   feedMode: FeedMode = 'credential',
-  recordedFeedEntries?: Set<string>
+  recordedFeedEntries?: Set<string>,
+  subjectLocked = false
 ): Promise<OperationRow> {
   if (!operationAllowed(input)) rejectAuthorityEffect('22023');
   // A generic web account-deleted revoke never deletes a reserved UTS-native or bot account:
@@ -1080,7 +1081,7 @@ export async function applySubjectOperation(
     rejectAuthorityEffect('22023');
   const { subject, workload, operation, reason, actor, sourceVersion } = input;
   const operationId = input.operationId.toLowerCase();
-  await lockSubject(tx, subject);
+  if (!subjectLocked) await lockSubject(tx, subject);
   const effect = await beginAuthorityEffect(tx, {
     operationId,
     subject,

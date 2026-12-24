@@ -14,6 +14,7 @@ import { ssfDeps } from '../../src/ssf/store';
 import type { SsfTransmitter } from '../../src/ssf/config';
 import {
   identityStoreSubjects,
+  OPERATIONS_CHUNK_SIZE,
   type OperationInput,
   type OperationRow,
 } from '../../src/subjects/store';
@@ -277,6 +278,156 @@ describe('SSF subject store connection and transaction reuse', () => {
     expect(countCommit()).toBe(0);
     expect(countRollback()).toBe(1);
     expect(clients[0]?.ended).toBe(true);
+    await Promise.all(promises);
+  });
+
+  it('locks every distinct subject in sorted order before applying any operation', async () => {
+    accountRows = ['acct-b', 'acct-a'];
+    const events: string[] = [];
+    mocks.lockSubject.mockImplementation(async (_tx: unknown, subject: string) => {
+      events.push(`lock:${subject}`);
+    });
+    mocks.applySubjectOperation.mockImplementation(async (_tx: unknown, input: OperationInput) => {
+      events.push(`apply:${input.subject}`);
+      return { outcome: 'applied', feedEntries: [] };
+    });
+    const { context, promises } = waitUntilCollector();
+    const store = ssfDeps(env, context, config, [TRANSMITTER]).store!;
+
+    await runEvent(store, ['revoke']);
+
+    expect(events).toEqual(['lock:acct-a', 'lock:acct-b', 'apply:acct-b', 'apply:acct-a']);
+    await Promise.all(promises);
+  });
+
+  it('chunks large account batches into bounded transactions', async () => {
+    const accounts = OPERATIONS_CHUNK_SIZE * 2 + 1;
+    accountRows = Array.from(
+      { length: accounts },
+      (_, index) => `acct-${String(index).padStart(2, '0')}`
+    );
+    mocks.applySubjectOperation.mockResolvedValue({ outcome: 'applied', feedEntries: [] });
+    const { context, promises } = waitUntilCollector();
+    const store = ssfDeps(env, context, config, [TRANSMITTER]).store!;
+
+    const { rows } = await runEvent(store, ['end-browser-sessions', 'end-device-sessions']);
+
+    const transactions = Math.ceil((accounts * 2) / OPERATIONS_CHUNK_SIZE);
+    expect(rows).toHaveLength(accounts * 2);
+    expect(countBegin()).toBe(transactions);
+    expect(countCommit()).toBe(transactions);
+    expect(countRollback()).toBe(0);
+    expect(clients).toHaveLength(1);
+    await Promise.all(promises);
+  });
+
+  it('rolls back only the failing subject and commits the others before rethrowing', async () => {
+    accountRows = ['acct-1', 'acct-2', 'acct-3'];
+    const applied: string[] = [];
+    mocks.applySubjectOperation.mockImplementation(async (_tx: unknown, input: OperationInput) => {
+      if (input.subject === 'acct-2') throw new Error('subject held');
+      applied.push(`${input.subject}:${input.operation}`);
+      return { outcome: 'applied', feedEntries: [] };
+    });
+    const { context, promises } = waitUntilCollector();
+    const store = ssfDeps(env, context, config, [TRANSMITTER]).store!;
+
+    await expect(runEvent(store, ['revoke', 'end-device-sessions'])).rejects.toThrow(
+      'subject held'
+    );
+
+    expect(applied).toEqual([
+      'acct-1:revoke',
+      'acct-1:end-device-sessions',
+      'acct-3:revoke',
+      'acct-3:end-device-sessions',
+    ]);
+    const texts = queryTexts();
+    expect(texts.filter(text => text === 'SAVEPOINT SUBJECT_OPERATION')).toHaveLength(3);
+    expect(texts.filter(text => text === 'ROLLBACK TO SAVEPOINT SUBJECT_OPERATION')).toHaveLength(
+      1
+    );
+    expect(countBegin()).toBe(1);
+    expect(countCommit()).toBe(1);
+    expect(countRollback()).toBe(0);
+    await Promise.all(promises);
+  });
+
+  it('keeps processing later chunks after a subject failure, then rethrows', async () => {
+    accountRows = Array.from(
+      { length: OPERATIONS_CHUNK_SIZE + 1 },
+      (_, index) => `acct-${String(index).padStart(2, '0')}`
+    );
+    const applied = new Set<string>();
+    mocks.applySubjectOperation.mockImplementation(async (_tx: unknown, input: OperationInput) => {
+      if (input.operation === 'revoke' && input.subject === 'acct-00') {
+        throw new Error('first subject held');
+      }
+      applied.add(input.subject);
+      return { outcome: 'applied', feedEntries: [] };
+    });
+    const { context, promises } = waitUntilCollector();
+    const store = ssfDeps(env, context, config, [TRANSMITTER]).store!;
+
+    await expect(runEvent(store, ['revoke'])).rejects.toThrow('first subject held');
+
+    expect(applied.size).toBe(OPERATIONS_CHUNK_SIZE);
+    expect(applied.has('acct-00')).toBe(false);
+    expect(countBegin()).toBe(2);
+    expect(countCommit()).toBe(2);
+    expect(countRollback()).toBe(0);
+    await Promise.all(promises);
+  });
+
+  it('runs later chunks after a single-subject chunk fails, then rethrows its error', async () => {
+    accountRows = ['acct-1', 'acct-2'];
+    const applied: string[] = [];
+    mocks.applySubjectOperation.mockImplementation(async (_tx: unknown, input: OperationInput) => {
+      if (input.subject === 'acct-1') throw new Error('first chunk held');
+      applied.push(input.subject);
+      return { outcome: 'applied', feedEntries: [] };
+    });
+    const { context, promises } = waitUntilCollector();
+    const store = ssfDeps(env, context, config, [TRANSMITTER]).store!;
+    const operations = Array.from(
+      { length: Math.floor(OPERATIONS_CHUNK_SIZE / 2) + 1 },
+      () => 'end-device-sessions' as const
+    );
+
+    await expect(runEvent(store, operations)).rejects.toThrow('first chunk held');
+
+    expect(applied).toHaveLength(operations.length);
+    expect(new Set(applied)).toEqual(new Set(['acct-2']));
+    expect(countBegin()).toBe(2);
+    expect(countCommit()).toBe(1);
+    expect(countRollback()).toBe(1);
+    expect(clients[0]?.ended).toBe(true);
+    await Promise.all(promises);
+  });
+
+  it('rethrows the first chunk failure when a later single-subject chunk also fails', async () => {
+    accountRows = Array.from(
+      { length: OPERATIONS_CHUNK_SIZE + 1 },
+      (_, index) => `acct-${String(index).padStart(2, '0')}`
+    );
+    const applied: string[] = [];
+    mocks.applySubjectOperation.mockImplementation(async (_tx: unknown, input: OperationInput) => {
+      if (input.subject === 'acct-00') throw new Error('first chunk held');
+      if (input.subject === 'acct-08') throw new Error('last subject held');
+      applied.push(input.subject);
+      return { outcome: 'applied', feedEntries: [] };
+    });
+    const { context, promises } = waitUntilCollector();
+    const store = ssfDeps(env, context, config, [TRANSMITTER]).store!;
+
+    await expect(runEvent(store, ['revoke'])).rejects.toThrow('first chunk held');
+
+    expect(applied).toHaveLength(OPERATIONS_CHUNK_SIZE - 1);
+    expect(applied).not.toContain('acct-00');
+    expect(applied).not.toContain('acct-08');
+    expect(countBegin()).toBe(2);
+    expect(countCommit()).toBe(1);
+    expect(countRollback()).toBe(1);
     await Promise.all(promises);
   });
 

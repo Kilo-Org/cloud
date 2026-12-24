@@ -66,7 +66,7 @@ export type SubjectLookup = { kind: 'provider_subject' | 'email'; value: string 
 export type SsfStore = {
   /** The accounts behind the transmitter's own sign-in methods that `lookup` names. */
   accounts(transmitter: SsfTransmitter, lookup: SubjectLookup): Promise<string[]>;
-  /** Applies each ordered subject operation batch. */
+  /** Applies an ordered subject operation batch in bounded transactions, isolating subjects. */
   applyOperations(inputs: readonly OperationInput[]): Promise<OperationRow[]>;
   /**
    * Runs sequential store work over one shared connection inside the request's reuse scope,

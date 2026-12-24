@@ -15,8 +15,10 @@ import {
   type WebMirrorImportRequest,
   type WorkosRelinkRequest,
 } from '@kilocode/uts-contracts';
+import { sql } from 'drizzle-orm';
 import { IdentityStoreError, type IdentityStore, type UtsDb } from '../db/client';
 import type { FeedEntry } from '../revocation/entries';
+import { lockSubject } from './authority-locks';
 import type { ImportContinuity } from './import-continuity';
 import type { OrgAuthority, SsoAuthority } from '../sso-authority/ports';
 import { ssoAuthorityForConnection, ssoAuthorityForOrganization } from '../sso-authority/ports';
@@ -157,7 +159,11 @@ export type AuthorityHoldInput = Caller &
 
 export type SubjectStore = {
   applyOperation(input: OperationInput): Promise<OperationRow>;
-  /** Applies ordered subject operations in one transaction, rolling back the batch on error. */
+  /**
+   * Applies ordered subject operations in bounded transactions. Each transaction locks its
+   * subjects up front in deterministic order; within it a subject's error rolls back only that
+   * subject while the others commit, and the first error is thrown once those commits finish.
+   */
   applyOperations(inputs: readonly OperationInput[]): Promise<OperationRow[]>;
   importAccount(input: ImportInput): Promise<ImportRow>;
   reconcileWebAccount(
@@ -190,6 +196,55 @@ export type SubjectAuthorityPorts = { sso?: SsoAuthority | null };
 
 const MIRROR_READINESS_EXPIRED = Symbol('Web authority readiness expired during copy');
 
+/** Operations one transaction applies at most: a chunk stays inside its 10-second bound. */
+export const OPERATIONS_CHUNK_SIZE = 8;
+
+type SubjectOperations = {
+  subject: string;
+  entries: { index: number; input: OperationInput }[];
+};
+
+type OperationsChunk = SubjectOperations[];
+
+/**
+ * Groups each subject's operations so they share one savepoint, then packs the groups into
+ * chunks of at most `OPERATIONS_CHUNK_SIZE` operations so a large email lookup's batch never
+ * shares one unbounded transaction. Groups larger than one chunk are split.
+ */
+function operationChunks(inputs: readonly OperationInput[]): OperationsChunk[] {
+  const groups = new Map<string, SubjectOperations>();
+  for (const [index, input] of inputs.entries()) {
+    let group = groups.get(input.subject);
+    if (group === undefined) {
+      group = { subject: input.subject, entries: [] };
+      groups.set(input.subject, group);
+    }
+    group.entries.push({ index, input });
+  }
+  const units: SubjectOperations[] = [];
+  for (const group of groups.values()) {
+    for (let start = 0; start < group.entries.length; start += OPERATIONS_CHUNK_SIZE)
+      units.push({
+        subject: group.subject,
+        entries: group.entries.slice(start, start + OPERATIONS_CHUNK_SIZE),
+      });
+  }
+  const chunks: OperationsChunk[] = [];
+  let chunk: OperationsChunk = [];
+  let size = 0;
+  for (const unit of units) {
+    if (chunk.length !== 0 && size + unit.entries.length > OPERATIONS_CHUNK_SIZE) {
+      chunks.push(chunk);
+      chunk = [];
+      size = 0;
+    }
+    chunk.push(unit);
+    size += unit.entries.length;
+  }
+  if (chunk.length !== 0) chunks.push(chunk);
+  return chunks;
+}
+
 /** Every subject statement over one identity-store connection. */
 export function identityStoreSubjects(
   store: IdentityStore,
@@ -203,24 +258,79 @@ export function identityStoreSubjects(
   const applyOperationInTransaction = async (
     tx: UtsDb,
     input: OperationInput,
-    recordedFeedEntries?: Set<string>
+    recordedFeedEntries?: Set<string>,
+    subjectLocked = false
   ) => {
-    const result = await applySubjectOperation(tx, input, 'credential', recordedFeedEntries);
+    const result = await applySubjectOperation(
+      tx,
+      input,
+      'credential',
+      recordedFeedEntries,
+      subjectLocked
+    );
     if (input.workload === 'web' && input.operation !== 'unblock' && 'feedEntries' in result)
       await advanceWebInvalidationFloor(tx, input.subject, input.sourceVersion, input.operationId);
     return result;
   };
   return {
     applyOperation: input => transaction(tx => applyOperationInTransaction(tx, input)),
-    applyOperations: inputs => {
-      if (inputs.length === 0) return Promise.resolve([]);
-      return transaction(async tx => {
-        const recordedFeedEntries = new Set<string>();
-        const rows: OperationRow[] = [];
-        for (const input of inputs)
-          rows.push(await applyOperationInTransaction(tx, input, recordedFeedEntries));
-        return rows;
-      });
+    applyOperations: async inputs => {
+      if (inputs.length === 0) return [];
+      const rows: OperationRow[] = new Array<OperationRow>(inputs.length);
+      let firstFailure: { error: unknown } | undefined;
+      for (const chunk of operationChunks(inputs)) {
+        const subjects = [...new Set(chunk.map(group => group.subject))].sort();
+        try {
+          const chunkFailure = await transaction(async tx => {
+            // Lock every subject in deterministic order before any operation writes: each
+            // revocation write takes the global feed lock, so a later subject lock must never be
+            // acquired while that lock is held.
+            for (const subject of subjects) await lockSubject(tx, subject);
+            const recordedFeedEntries = new Set<string>();
+            if (subjects.length === 1) {
+              for (const group of chunk)
+                for (const { index, input } of group.entries)
+                  rows[index] = await applyOperationInTransaction(
+                    tx,
+                    input,
+                    recordedFeedEntries,
+                    true
+                  );
+              return undefined;
+            }
+            let chunkFailure: { error: unknown } | undefined;
+            for (const group of chunk) {
+              await tx.execute(sql`SAVEPOINT subject_operation`);
+              const subjectFeedEntries = new Set(recordedFeedEntries);
+              try {
+                const groupRows: { index: number; row: OperationRow }[] = [];
+                for (const { index, input } of group.entries)
+                  groupRows.push({
+                    index,
+                    row: await applyOperationInTransaction(tx, input, subjectFeedEntries, true),
+                  });
+                await tx.execute(sql`RELEASE SAVEPOINT subject_operation`);
+                for (const key of subjectFeedEntries) recordedFeedEntries.add(key);
+                for (const { index, row } of groupRows) rows[index] = row;
+              } catch (error) {
+                // Restores this subject alone; a connection lost during rollback throws and rolls
+                // back the whole chunk.
+                await tx.execute(sql`ROLLBACK TO SAVEPOINT subject_operation`);
+                await tx.execute(sql`RELEASE SAVEPOINT subject_operation`);
+                chunkFailure ??= { error };
+              }
+            }
+            return chunkFailure;
+          });
+          if (chunkFailure !== undefined) firstFailure ??= chunkFailure;
+        } catch (error) {
+          // A single-subject chunk has no per-subject savepoint, so its error rejects the
+          // transaction; keep running the remaining chunks and rethrow the first failure.
+          firstFailure ??= { error };
+        }
+      }
+      if (firstFailure !== undefined) throw firstFailure.error;
+      return rows;
     },
     async reconcileWebAccount(request, environment, rpId) {
       // The bulk writer admits the same providers as the guided bulk import: refuse an

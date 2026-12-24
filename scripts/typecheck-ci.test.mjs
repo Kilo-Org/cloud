@@ -2562,7 +2562,7 @@ test('the extension matrix row defers to extension CI outside the merge queue', 
   );
   assert.equal(
     steps.find(step => step.name === 'Run tests').if.trim(),
-    `matrix.workspace.name != 'cloudflare-sts' && matrix.workspace.name != 'cloudflare-uts' && matrix.workspace.name != 'auto-routing-benchmark' && matrix.workspace.name != 'kilo-chat' && (${gate}) && ${cached}`
+    `matrix.workspace.name != 'cloudflare-sts' && matrix.workspace.name != 'cloudflare-uts' && matrix.workspace.name != 'auto-routing-benchmark' && matrix.workspace.name != 'kilo-chat' && matrix.workspace.name != 'cloudflare-session-sync' && (${gate}) && ${cached}`
   );
   const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
   assert.doesNotMatch(
@@ -2660,14 +2660,12 @@ test('the typecheck script caps the native compiler threads per workspace', () =
 test('the STS suite partitions are in the required test fan-in', () => {
   const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
   // The four mint files run in one row, the rest of the Workers suite runs in
-  // two shards and the node suite in one row.
-  const suites = ['mint', 'rest-1', 'rest-2', 'node'];
+  // four shards and the node suite in two shards.
+  const suites = ['mint', 'rest-1', 'rest-2', 'rest-3', 'rest-4', 'node-1', 'node-2'];
   for (const suite of suites) {
     assert.match(matrix.run, new RegExp(`suite:"${suite}"`));
   }
   assert.doesNotMatch(matrix.run, /suite:"mint-/, 'the per-file mint partitions are gone');
-  assert.doesNotMatch(matrix.run, /suite:"rest-[34]"/, 'the extra rest shards are gone');
-  assert.doesNotMatch(matrix.run, /suite:"node-/, 'the extra node shards are gone');
   const workspace = ciJobs['workspace-tests'];
   assert.deepEqual(workspace.strategy.matrix, {
     workspace: '${{ fromJson(needs.changes.outputs.workspace_matrix) }}',
@@ -2695,19 +2693,22 @@ test('the STS suite partitions are in the required test fan-in', () => {
     rest?.if,
     "matrix.workspace.name == 'cloudflare-sts' && startsWith(matrix.workspace.suite, 'rest-') && steps.check_cache.outputs.cache-hit != 'true'"
   );
-  assert.equal(rest?.env.SHARD, "${{ matrix.workspace.suite == 'rest-1' && '1' || '2' }}");
-  assert.equal(
-    rest?.run.trim(),
-    `${workerTest} --exclude 'test/worker/mint-*.test.ts' --shard="$SHARD/2"`
+  assert.equal(rest?.env.SUITE, '${{ matrix.workspace.suite }}');
+  assert.match(
+    rest?.run,
+    /SHARD="\$\{SUITE#rest-\}"\s+pnpm --filter cloudflare-sts run test:workers --exclude 'test\/worker\/mint-\*\.test\.ts' --shard="\$SHARD\/4"/
   );
 
   const node = workspace.steps.find(step => step.name === 'Run STS repo and runtime tests');
   assert.equal(
     node?.if,
-    "matrix.workspace.name == 'cloudflare-sts' && matrix.workspace.suite == 'node' && steps.check_cache.outputs.cache-hit != 'true'"
+    "matrix.workspace.name == 'cloudflare-sts' && startsWith(matrix.workspace.suite, 'node-') && steps.check_cache.outputs.cache-hit != 'true'"
   );
-  assert.equal(node?.env, undefined);
-  assert.equal(node?.run, 'pnpm --filter cloudflare-sts run test:node');
+  assert.equal(node?.env.SUITE, '${{ matrix.workspace.suite }}');
+  assert.match(
+    node?.run,
+    /SHARD="\$\{SUITE#node-\}"\s+pnpm --filter cloudflare-sts run test:node --shard="\$SHARD\/2"/
+  );
 });
 
 test('the workspace matrix narrows STS and UTS to the repository suites for Worker config changes', () => {
@@ -2717,7 +2718,7 @@ test('the workspace matrix narrows STS and UTS to the repository suites for Work
   assert.match(matrix.run, /index\("services\/uts"\)\) == null\)/);
   assert.match(
     matrix.run,
-    /test_only_files \/\/ \[\]\) \| map\(select\(startswith\("services\/sts\/test\/repo\/"\)\)\) \| length\) > 0\)\s+then \.suite == "node"/
+    /test_only_files \/\/ \[\]\) \| map\(select\(startswith\("services\/sts\/test\/repo\/"\)\)\) \| length\) > 0\)\s+then \(\.suite \| startswith\("node-"\)\)/
   );
   assert.match(
     matrix.run,
@@ -2725,20 +2726,20 @@ test('the workspace matrix narrows STS and UTS to the repository suites for Work
   );
 });
 
-test('the kilo-chat suite runs as one unsharded row', () => {
+test('the kilo-chat suite fans out across three Vitest shards', () => {
   const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
-  assert.doesNotMatch(matrix.run, /elif \$n == "kilo-chat" then/);
+  assert.match(matrix.run, /elif \$n == "kilo-chat" then/);
   const workspace = ciJobs['workspace-tests'];
   const run = workspace.steps.find(step => step.name === 'Run kilo-chat tests');
   assert.equal(
     run?.if,
-    "matrix.workspace.name == 'kilo-chat' && steps.check_cache.outputs.cache-hit != 'true'"
+    "matrix.workspace.name == 'kilo-chat' && startsWith(matrix.workspace.suite, 'shard-') && steps.check_cache.outputs.cache-hit != 'true'"
   );
-  assert.equal(run?.run, 'pnpm --filter kilo-chat run test');
-  const manifest = JSON.parse(
-    readFileSync(new URL('../services/kilo-chat/package.json', import.meta.url), 'utf8')
+  assert.equal(run?.env.SUITE, '${{ matrix.workspace.suite }}');
+  assert.match(
+    run?.run,
+    /SHARD="\$\{SUITE#shard-\}"\s+pnpm --filter kilo-chat exec vitest run --shard="\$SHARD\/3"/
   );
-  assert.equal(manifest.scripts.test, 'vitest');
 });
 
 test('the local checks restore and save a content-addressed check cache', () => {

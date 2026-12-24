@@ -1,6 +1,12 @@
 import { expect, it } from '@jest/globals';
 import { compareModelRows } from './modelOrder';
-import { matchesPolicyFilters, NO_POLICY_FILTERS, type RequirementFilter } from './policyFilters';
+import type { OrganizationDataRegion } from '@kilocode/db/schema-types';
+import {
+  matchesPolicyFilters,
+  NO_POLICY_FILTERS,
+  type RegionFilter,
+  type RequirementFilter,
+} from './policyFilters';
 
 it('lists recommended models in their order, then the rest by name', () => {
   const row = (modelName: string, preferredIndex?: number) => ({
@@ -41,6 +47,7 @@ it.each<[RequirementFilter, string[]]>([
     trains: false,
     retainsPrompts: false,
     requirements: { openRouterRequired, byokRequired, hasUnrestrictedRoute },
+    inferenceRegions: undefined,
   });
   const rows = [
     row('plain', false, false, true),
@@ -65,8 +72,28 @@ it.each([
   { trains: 'no' },
   { retainsPrompts: 'yes' },
   { retainsPrompts: 'no' },
+  { region: 'eu' },
+  { region: 'not-eu' },
 ] as const)('never selects rows with unknown values by %j', filter => {
-  const unknown = { trains: undefined, retainsPrompts: undefined, requirements: undefined };
+  const unknown = {
+    trains: undefined,
+    retainsPrompts: undefined,
+    requirements: undefined,
+    inferenceRegions: undefined,
+  };
   expect(matchesPolicyFilters(unknown, NO_POLICY_FILTERS)).toBe(true);
   expect(matchesPolicyFilters(unknown, { ...NO_POLICY_FILTERS, ...filter })).toBe(false);
+});
+
+it('separates models available in a region from unavailable ones', () => {
+  const matches = (inferenceRegions: OrganizationDataRegion[], region: RegionFilter) =>
+    matchesPolicyFilters(
+      { trains: undefined, retainsPrompts: undefined, requirements: undefined, inferenceRegions },
+      { ...NO_POLICY_FILTERS, region }
+    );
+  expect(matches(['us', 'eu'], 'eu')).toBe(true);
+  expect(matches(['us', 'eu'], 'not-eu')).toBe(false);
+  expect(matches(['us'], 'eu')).toBe(false);
+  expect(matches(['us'], 'not-eu')).toBe(true);
+  expect(matches([], 'not-eu')).toBe(true);
 });

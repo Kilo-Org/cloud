@@ -320,6 +320,15 @@ async function coreImport(
     )
       return recovery;
   }
+  if (
+    identities.some(
+      identity =>
+        identity.provider === 'email' &&
+        (identity.provider_subject !== email || identity.verified_email !== email)
+    )
+  ) {
+    return unverified;
+  }
   const known = state.known.map(row => ({
     ...row,
     ref: row.ref === null ? null : Buffer.from(row.ref, 'hex'),

@@ -1,10 +1,12 @@
 import {
   ACCESS_TOKEN_TYPE,
   DpopConfirmationSchema,
+  InternalReadProxyMintDecisionBindingSchema,
   NumericDateSchema as StsNumericDateSchema,
   StrictActorSchema,
 } from '@kilocode/sts-contracts';
 import {
+  INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
   SECRET_CRUD_APPROVAL_ACTIONS,
   SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH,
   SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH,
@@ -176,8 +178,10 @@ const UtsAccessTokenClaimShape = {
   /**
    * The signed approval-decision binding: an STS secret-CRUD decision, only on an
    * approve-scope token; one credential-recovery clear, only on a `uts:recovery.clear` token
-   * and bound to that clear's exact subject and operation id; or one signing-key removal, only
-   * on a `uts:keys.revoke-kid` token and bound to that removal's exact kid.
+   * and bound to that clear's exact subject and operation id; one signing-key removal, only
+   * on a `uts:keys.revoke-kid` token and bound to that removal's exact kid; or one
+   * internal-read-proxy mint, only on an `internal-read-proxy:staff.manage` token and bound
+   * to that mint's exact service, TTL days, and canonical parameter digest.
    */
   decision_binding: z
     .discriminatedUnion('action', [
@@ -198,6 +202,7 @@ const UtsAccessTokenClaimShape = {
         action: z.literal('revoke_kid'),
         kid: UtsSignerKidSchema,
       }),
+      InternalReadProxyMintDecisionBindingSchema,
     ])
     .optional(),
   auth_time: NumericDateSchema.optional(),
@@ -267,7 +272,8 @@ function withUtsAccessTokenRefinements<T extends z.ZodObject<typeof UtsAccessTok
         return (
           binding !== undefined &&
           binding.action !== 'recovery_clear' &&
-          binding.action !== 'revoke_kid'
+          binding.action !== 'revoke_kid' &&
+          binding.action !== 'read_proxy_mint'
         );
       }
       if (claims.scope === STS_UTS_RECOVERY_CLEAR.scope) {
@@ -275,6 +281,9 @@ function withUtsAccessTokenRefinements<T extends z.ZodObject<typeof UtsAccessTok
       }
       if (claims.scope === UTS_KEYS_REVOKE_KID_SCOPE) {
         return binding !== undefined && binding.action === 'revoke_kid';
+      }
+      if (claims.scope === INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE) {
+        return binding === undefined || binding.action === 'read_proxy_mint';
       }
       return binding === undefined;
     }, 'a decision binding belongs exactly to its own decision scope')

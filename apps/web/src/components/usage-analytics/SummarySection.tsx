@@ -47,6 +47,8 @@ export function SummarySection({
       </Card>
     );
   }
+  const bots = summary?.distinctBots ?? 0;
+  const onlyBots = bots > 0 && bots === summary?.distinctUsers;
   const metricProps = (metric: MetricKey) =>
     onSelectMetric && {
       selected: selectedMetric === metric,
@@ -95,8 +97,9 @@ export function SummarySection({
       />
       {showActiveUsers && (
         <MetricCard
-          title="Active Users"
-          value={summary ? formatLargeNumber(summary.distinctUsers) : '—'}
+          title={onlyBots ? 'Active Bots' : 'Active Users'}
+          value={summary ? formatLargeNumber(onlyBots ? bots : summary.distinctUsers - bots) : '—'}
+          subtext={!onlyBots && bots > 0 ? `+ ${bots} ${bots === 1 ? 'bot' : 'bots'}` : undefined}
           icon={Users}
           loading={loading}
         />

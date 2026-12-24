@@ -219,6 +219,18 @@ describe('startNativeTokenTelemetry', () => {
     });
   });
 
+  test('records an admission-stage caller rate limit distinctly from the pre-admission firewall rule', () => {
+    const telemetry = startNativeTokenTelemetry(mobileRequest());
+    telemetry.admissionCallerRateLimited();
+    telemetry.emit(429);
+
+    expect(lines()[0]).toMatchObject({
+      admission: 'rate_limited',
+      reason: 'play_integrity_caller_decode_rate_limited',
+      outcome: 'admission_rate_limited',
+    });
+  });
+
   test.each([
     ['invalid_json', 400],
     ['invalid_request', 400],

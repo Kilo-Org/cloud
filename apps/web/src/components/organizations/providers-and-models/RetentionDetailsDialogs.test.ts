@@ -164,20 +164,15 @@ it('shows retention and OpenRouter requirements per provider in model details', 
   );
 });
 
-it.each([
-  { showGatewayAvailability: true, datacenters: ['DE', 'FR', 'DE'] },
-  { showGatewayAvailability: false, datacenters: [] },
-  { showGatewayAvailability: true, datacenters: undefined },
-])(
-  'shows provider locations and retention, and gates regions (available: $showGatewayAvailability, datacenters: $datacenters)',
-  ({ showGatewayAvailability, datacenters }) => {
+it.each([{ showGatewayAvailability: true }, { showGatewayAvailability: false }])(
+  'shows provider headquarters and retention, and gates regions (available: $showGatewayAvailability)',
+  ({ showGatewayAvailability }) => {
     const document = renderDialog(
       createElement(ProviderDetailsDialog, {
         ...dialogProps,
         showGatewayAvailability,
         infoProvider: {
           headquarters: 'US',
-          datacenters,
           providerSlug: 'provider-0',
           providerDisplayName: 'Provider 0',
           modelCount: policies.length,
@@ -200,11 +195,6 @@ it.each([
 
     expectPrivacyStates(document);
     expect(document.body.textContent).toContain('Headquarters: 🇺🇸 United States');
-    if (datacenters?.length) {
-      expect(document.body.textContent).toContain('Datacenters: 🇫🇷 France, 🇩🇪 Germany');
-    } else {
-      expect(document.body.textContent).not.toContain('Datacenters:');
-    }
     expect(openRouterLabels(document)).toEqual([false, showGatewayAvailability, false]);
     expect(
       document.querySelector('tbody tr:nth-child(2) [aria-label="BYOK required"]')

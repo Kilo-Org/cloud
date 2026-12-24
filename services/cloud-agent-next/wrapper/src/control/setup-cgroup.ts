@@ -22,7 +22,10 @@ export const WORKLOAD_SETUP_NAME = 'kilo-setup';
 
 export type SetupCgroup = { procs: number; procsPath: string };
 
-/** `unmanaged`: this host has no workload cgroup. `unavailable`: it has one that cannot be used. */
+/**
+ * `unmanaged`: workload cgroups are off, or this host gives the wrapper none.
+ * `unavailable`: the host has one that cannot be used.
+ */
 export type SetupCgroupAdmission = SetupCgroup | 'unmanaged' | 'unavailable';
 
 /** Opens the setup leaf on first use; a failed open is tried again on the next use. */
@@ -30,8 +33,10 @@ export function createSetupCgroup(workload: ControlWorkload): () => SetupCgroupA
   let leaf: SetupCgroup | undefined;
   return () => {
     if (leaf) return leaf;
-    if (!workload.enabled || !workload.placement) return 'unmanaged';
-    const placement = admitControlWorkload(workload);
+    if (!workload.enabled || workload.unsupported || workload.failure === 'not_delegated') {
+      return 'unmanaged';
+    }
+    const placement = workload.placement && admitControlWorkload(workload);
     leaf = placement && openSetupCgroup(placement);
     return leaf ?? 'unavailable';
   };

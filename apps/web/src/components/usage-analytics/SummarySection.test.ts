@@ -19,6 +19,7 @@ const SUMMARY: UsageSummary = {
   inputTokens: 800,
   outputTokens: 400,
   distinctUsers: 7,
+  distinctBots: 0,
 } as UsageSummary;
 
 describe('SummarySection', () => {
@@ -55,6 +56,28 @@ describe('SummarySection', () => {
     expect(html).toContain('Active Users');
     expect(html).toContain('[&amp;&gt;*:last-child]:col-span-2');
     expect(html).toContain('sm:[&amp;&gt;*:last-child]:col-span-1');
+  });
+
+  it('counts people as active users and names bots separately', () => {
+    const render = (distinctUsers: number, distinctBots: number) =>
+      renderToStaticMarkup(
+        createElement(SummarySection, {
+          summary: { ...SUMMARY, distinctUsers, distinctBots },
+          loading: false,
+          costSource: 'cost',
+          showActiveUsers: true,
+        })
+      );
+
+    const mixed = render(16, 2);
+    expect(mixed).toContain('Active Users');
+    expect(mixed).toContain('>14<');
+    expect(mixed).toContain('+ 2 bots');
+
+    const onlyBots = render(2, 2);
+    expect(onlyBots).toContain('Active Bots');
+    expect(onlyBots).toContain('>2<');
+    expect(onlyBots).not.toContain('+ 2 bots');
   });
 
   it('renders loading skeletons in place of values', () => {

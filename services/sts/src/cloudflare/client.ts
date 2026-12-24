@@ -449,7 +449,8 @@ export class CloudflareTokens {
       credential,
       `/zones/${encodeURIComponent(zoneId)}/workers/routes`,
       `route list for zone ${zoneId}`,
-      ListedRoutesSchema
+      ListedRoutesSchema,
+      false
     );
     if (read.status !== 'ok') return read;
     if (read.body.result.length > DEPLOY_TOKEN_ROUTES_PER_ZONE_MAX) {
@@ -494,7 +495,8 @@ export class CloudflareTokens {
     credential: string,
     path: string,
     what: string,
-    schema: z.ZodType<T>
+    schema: z.ZodType<T>,
+    refuseOn403 = true
   ): Promise<{ status: 'ok'; body: T } | CloudflareUnreachable> {
     let response: Response;
     try {
@@ -515,7 +517,8 @@ export class CloudflareTokens {
       return {
         status: 'unreachable',
         detail: `cloudflare ${what} failed with status ${response.status}`,
-        credentialRefused: isCredentialRefused(response.status),
+        credentialRefused:
+          response.status === 401 || (refuseOn403 && isCredentialRefused(response.status)),
         retryAfterMs: retryAfterMs(response),
       };
     }

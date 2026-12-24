@@ -15,6 +15,12 @@ import {
 } from '@kilocode/uts-contracts';
 import { withIdentityStore, type IdentityStore, type WaitUntil } from '../db/client';
 import type { UtsConfig } from '../env';
+import { resolvePersonalDomainSsoMode } from '../grants/personal-domain-sso-mode';
+import {
+  noPersonalGrantSso,
+  resolvePersonalGrantSso,
+  type PersonalGrantSso,
+} from '../grants/personal-sso';
 import {
   resolveOrgAuthorityOrNull,
   ssoAuthorityForConnection,
@@ -87,7 +93,7 @@ export async function readWorkspaceBrowserAdmission(
   } as const;
 }
 
-type SessionConnectionTarget = { connection: string | null };
+type SessionConnectionTarget = { connection: string | null; primaryEmail?: string | null };
 
 /**
  * Prefetch the authority and the session connection's SSO authority in parallel before entering
@@ -101,31 +107,58 @@ export async function withWorkspaceGrantPrefetch<Result>(
   run: (
     store: IdentityStore,
     authority: OrgAuthorityAnswer | null,
-    sessionSso: OrgAuthority | null | undefined
+    sessionSso: OrgAuthority | null | undefined,
+    personal: PersonalGrantSso
   ) => Promise<Result>
 ): Promise<Result> {
+  const personalMode = resolvePersonalDomainSsoMode(deps.config.personalDomainSsoMode);
   let authorityFailed = false;
   const authority = resolveOrgAuthorityOrNull(deps.ports, binding.ownerId, binding.organizationId);
   // An early failure in authority must not reject unobserved while the store opens or queries run.
   authority.catch(() => {
     authorityFailed = true;
   });
-  const sessionSso = (async (): Promise<OrgAuthority | null | undefined> => {
+  const sessionPrefetch = (async (): Promise<{
+    sessionSso: OrgAuthority | null | undefined;
+    personal: PersonalGrantSso;
+  }> => {
     const target = await withIdentityStore(deps.connectionString, deps.ctx, async store => {
       if (authorityFailed) {
         await authority;
       }
       return await sessionConnection(store);
     });
-    if (authorityFailed || target === null) return undefined;
-    if (target.connection === null) return null;
-    return await ssoAuthorityForConnection(deps.ports.sso, target.connection);
+    if (authorityFailed) return { sessionSso: undefined, personal: noPersonalGrantSso };
+    if (binding.organizationId === null) {
+      const personal = await resolvePersonalGrantSso(
+        deps.ports,
+        target === null
+          ? null
+          : {
+              accountId: binding.ownerId,
+              orgId: null,
+              ssoConnectionId: target.connection,
+              primaryEmail: target.primaryEmail ?? null,
+            },
+        personalMode
+      );
+      return {
+        sessionSso: target === null ? undefined : personal.sessionSso,
+        personal,
+      };
+    }
+    if (target === null) return { sessionSso: undefined, personal: noPersonalGrantSso };
+    if (target.connection === null) return { sessionSso: null, personal: noPersonalGrantSso };
+    return {
+      sessionSso: await ssoAuthorityForConnection(deps.ports.sso, target.connection),
+      personal: noPersonalGrantSso,
+    };
   })();
-  const [authorityResult, sessionResult] = await Promise.allSettled([authority, sessionSso]);
+  const [authorityResult, sessionResult] = await Promise.allSettled([authority, sessionPrefetch]);
   if (authorityResult.status === 'rejected') throw authorityResult.reason;
   if (sessionResult.status === 'rejected') throw sessionResult.reason;
   return withIdentityStore(deps.connectionString, deps.ctx, store =>
-    run(store, authorityResult.value, sessionResult.value)
+    run(store, authorityResult.value, sessionResult.value.sessionSso, sessionResult.value.personal)
   );
 }
 
@@ -182,7 +215,7 @@ export async function handleWorktreeRuntimeGrant(
         source !== null
           ? store.drizzle(db => browserSessionConnectionById(db, source.id))
           : store.drizzle(db => worktreeSessionConnection(db, destination.grantId)),
-      (store, authority, sessionSso) =>
+      (store, authority, sessionSso, personal) =>
         worktreeGrant(
           store,
           deps.config.environment,
@@ -190,7 +223,8 @@ export async function handleWorktreeRuntimeGrant(
           destination,
           source,
           authority,
-          sessionSso
+          sessionSso,
+          personal
         )
     );
     const now = Math.floor(Date.now() / 1000);

@@ -18,6 +18,7 @@ import {
 import {
   getBrowserSessionState,
   getBrowserSessionStateWithAuthority,
+  readSessionAuthOptions,
 } from '@kilocode/web-shared/lib/user/server';
 import {
   browserProblemResponse,
@@ -40,6 +41,7 @@ import {
 import {
   browserSessionCookieNames,
   cookieValues,
+  SessionCheckUnavailableError,
   utsBrowserSessionEnvironment,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
@@ -48,8 +50,14 @@ import getSignInCallbackUrl, { isValidCallbackPath } from '@/lib/getSignInCallba
 import { NextRequest, NextResponse } from 'next/server';
 import { readBoundedBody } from '@kilocode/worker-utils/bounded-stream-reader';
 import { DEFAULT_BOUNDED_BODY_DEADLINE_MS } from '@/lib/auth/bounded-json';
+import { revokeLocalWebSession } from '@/lib/auth/revoke-local-web-session';
+import { z } from 'zod';
 
 const MAX_POST_BODY_BYTES = 64 * 1024;
+const NamedLegacySignOutTokenSchema = z.object({
+  kiloUserId: z.string().min(1),
+  webSessionId: z.string().min(1),
+});
 
 // GitHub recently started appending `&iss=https://github.com/login/oauth` to
 // their OAuth callback URL (per RFC 9207). NextAuth v4's openid-client sees
@@ -442,6 +450,119 @@ function hasUnsafeHeaderCharacters(value: string): boolean {
   return /[^\x20-\x7e]/.test(value);
 }
 
+function expiredNextAuthSessionCookieBaseNames(response: Response): Set<string> {
+  const baseNames = new Set<string>();
+  for (const setCookie of response.headers.getSetCookie()) {
+    if (nextAuthSessionCookieWrite(setCookie) !== 'expire') continue;
+    const name = setCookie.slice(0, setCookie.indexOf('=')).trim();
+    baseNames.add(name.replace(/\.\d+$/, ''));
+  }
+  return baseNames;
+}
+
+function decodeCookieValue(raw: string): string {
+  const unquoted =
+    raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"') ? raw.slice(1, -1) : raw;
+  if (!unquoted.includes('%')) return unquoted;
+  try {
+    return decodeURIComponent(unquoted);
+  } catch {
+    return unquoted;
+  }
+}
+
+function nextAuthSessionCookieTokens(cookieHeader: string | null, baseName: string): string[] {
+  if (cookieHeader === null) return [];
+  const tokens: string[] = [];
+  const firstChunks = new Map<number, string>();
+  const lastChunks = new Map<number, string>();
+  const chunkPrefix = `${baseName}.`;
+  for (const pair of cookieHeader.split(';')) {
+    const separator = pair.indexOf('=');
+    if (separator === -1) continue;
+    const name = pair.slice(0, separator).trim();
+    if (name !== baseName && !name.startsWith(chunkPrefix)) continue;
+    const value = decodeCookieValue(pair.slice(separator + 1).trim());
+    if (name === baseName) {
+      if (value !== '') tokens.push(value);
+      continue;
+    }
+    const indexText = name.slice(chunkPrefix.length);
+    if (/^\d+$/.test(indexText)) {
+      const index = Number(indexText);
+      if (!firstChunks.has(index)) firstChunks.set(index, value);
+      lastChunks.set(index, value);
+    }
+  }
+  for (const chunks of [firstChunks, lastChunks]) {
+    if (chunks.size === 0) continue;
+    const joined = [...chunks.entries()]
+      .sort(([a], [b]) => a - b)
+      .map(([, value]) => value)
+      .join('');
+    if (joined !== '') tokens.push(joined);
+  }
+  return tokens;
+}
+
+/**
+ * When NextAuth's `POST /api/auth/signout` has verified CSRF and is expiring a legacy session
+ * cookie, revoke any named `webSessionId` carried by that cookie before returning the
+ * cookie-clearing response. A failed signer read or revocation answers 503 without clearing the
+ * cookie so the caller can retry rather than leaving a copied JWT live behind an expired cookie.
+ * Pre-claim ID-less legacy JWTs carry no `webSessionId` and keep clearing cookies without rotating
+ * the account pepper.
+ */
+async function revokingNamedLegacySignOut(
+  request: NextRequest,
+  response: Response
+): Promise<Response> {
+  const baseNames = expiredNextAuthSessionCookieBaseNames(response);
+  if (baseNames.size === 0) return response;
+
+  const cookieHeader = request.headers.get('cookie');
+  const candidates: string[] = [];
+  for (const baseName of baseNames) {
+    candidates.push(...nextAuthSessionCookieTokens(cookieHeader, baseName));
+  }
+  if (candidates.length === 0) return response;
+
+  const sessionOptions = await readSessionAuthOptions().then(
+    options => ({ ok: true as const, options }),
+    (error: unknown) => ({ ok: false as const, error })
+  );
+  if (!sessionOptions.ok) {
+    void response.body?.cancel().catch(() => undefined);
+    return browserSessionResponse({
+      status: 503,
+      json: { error: 'revocation_unavailable', retryable: true },
+      retryAfterSeconds:
+        sessionOptions.error instanceof SessionCheckUnavailableError
+          ? sessionOptions.error.retryAfterSeconds
+          : null,
+    });
+  }
+  const { options } = sessionOptions;
+
+  const revokedIds = new Set<string>();
+  for (const token of new Set(candidates)) {
+    const decoded = await options.jwt.decode({ token, secret: options.secret }).catch(() => null);
+    const parsed = NamedLegacySignOutTokenSchema.safeParse(decoded);
+    if (!parsed.success) continue;
+    const key = `${parsed.data.kiloUserId}\0${parsed.data.webSessionId}`;
+    if (revokedIds.has(key)) continue;
+    if (!(await revokeLocalWebSession(parsed.data.kiloUserId, parsed.data.webSessionId))) {
+      void response.body?.cancel().catch(() => undefined);
+      return browserSessionResponse({
+        status: 503,
+        json: { error: 'revocation_unavailable', retryable: true },
+      });
+    }
+    revokedIds.add(key);
+  }
+  return response;
+}
+
 /**
  * Every `/api/auth/callback/*` answer — the styled HTML errors, a NextAuth redirect, or the
  * JSON `{ url }` a POST callback returns — refuses framing and leaks no referrer. The generic
@@ -556,7 +677,11 @@ async function handleRequest(
       { status: 400, headers: { 'Cache-Control': 'no-store' } }
     );
   }
-  const answer = response ?? (await handlerInner(request, context, isScoped, browserAuthority));
+  const rawAnswer = response ?? (await handlerInner(request, context, isScoped, browserAuthority));
+  const answer =
+    response === undefined && request.method === 'POST' && action === 'signout'
+      ? await revokingNamedLegacySignOut(request, rawAnswer)
+      : rawAnswer;
   if (nextauth[0] === 'callback') {
     const needsXfo = !answer.headers.has('x-frame-options');
     const needsRp = !answer.headers.has('referrer-policy');

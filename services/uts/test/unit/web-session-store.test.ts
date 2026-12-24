@@ -135,8 +135,8 @@ describe('webSessionAccess connection release', () => {
         query.text.includes('"handle_hash"');
       if (isCodeTarget || isHandleTarget) {
         const row = isCodeTarget
-          ? ['acct-1', ORG, CONNECTION, WORKOS_ORGANIZATION]
-          : ['acct-1', CONNECTION, WORKOS_ORGANIZATION];
+          ? ['acct-1', ORG, CONNECTION, WORKOS_ORGANIZATION, 'user@target.example']
+          : ['acct-1', CONNECTION, WORKOS_ORGANIZATION, 'user@target.example'];
         return {
           command: 'SELECT',
           rowCount: 1,
@@ -198,7 +198,7 @@ describe('webSessionAccess connection release', () => {
 });
 
 describe('identityStoreWebSessions exchangeCode prefetch', () => {
-  it('reads the code binding once without joining accounts', async () => {
+  it('reads the code binding and account primary email in one joined query', async () => {
     const statements: string[] = [];
     const db = drizzle.mock({
       logger: { logQuery: (query: string) => statements.push(query) },
@@ -220,12 +220,13 @@ describe('identityStoreWebSessions exchangeCode prefetch', () => {
     const statement = statements[0] ?? '';
     expect(statement).toContain('"authorization_codes"');
     expect(statement).toContain('"browser_sessions"');
-    expect(statement).not.toContain('"accounts"');
+    expect(statement).toContain('"accounts"');
     for (const column of [
       '"account_id"',
       '"org_id"',
       '"sso_connection_id"',
       '"sso_organization_id"',
+      '"primary_email"',
     ]) {
       expect(statement).toContain(column);
     }

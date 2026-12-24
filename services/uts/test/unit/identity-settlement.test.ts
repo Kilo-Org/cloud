@@ -5,6 +5,7 @@ import { createUtsDb } from '../../src/db/client';
 import {
   openBrowserSession,
   signInWithMethod,
+  ssoDecisionForAccount,
   ssoRequiredForSignIn,
 } from '../../src/signin/identity-settlement';
 
@@ -320,5 +321,71 @@ describe('signInWithMethod', () => {
     await expect(settle(db)).resolves.toEqual({ outcome: 'account_missing' });
     expect(queries).toHaveLength(1);
     expect(queries[0].text).toMatch(/for no key update/i);
+  });
+
+  it('fences optional->required domain SSO flips via DB authority_holds and subject_operations with zero in-tx HTTP', async () => {
+    const orgId = '11111111-1111-4111-8111-111111111111';
+    let ssoCalls = 0;
+    const liveSso = async () => {
+      ssoCalls += 1;
+      return {
+        outcome: 'ok' as const,
+        appOrganizationId: orgId,
+        orgName: 'Acme',
+        workosOrganizationId: 'org_workos_acme',
+        workosConnectionIds: ['conn_workos_acme'],
+        workosConnectionId: 'conn_workos_acme',
+        verifiedDomains: ['example.com'],
+        enforcement: 'optional' as const,
+        organization_authority_version: 42,
+      };
+    };
+    // Prefetch runs strictly outside the transaction and captures `organizationAuthorityVersion`.
+    const prefetched = await ssoDecisionForAccount(liveSso, {
+      id: ACCOUNT,
+      email: 'user@example.com',
+    });
+    expect(ssoCalls).toBe(1);
+    expect(prefetched.required).toBe(false);
+    expect(prefetched.domainAuthority).toMatchObject({
+      kind: 'ok',
+      appOrganizationId: orgId,
+      organizationAuthorityVersion: 42,
+    });
+
+    // When a concurrent organization authority bump (optional->required) or prepared hold causes
+    // the post-lock DB fence to exclude `inserted_session`, settlement throws retryable 40001
+    // with ZERO outbound SSO HTTP calls inside the transaction.
+    const { db, queries } = fakeDb({
+      settled: settledRow({ touchLastUsedAt: false }),
+      session: null,
+    });
+    await expect(
+      signInWithMethod(
+        db,
+        sessionInput,
+        {
+          provider: 'email',
+          subject: 'user@example.com',
+          email: 'user@example.com',
+          connectionId: null,
+          workosOrganizationId: null,
+        },
+        'email_code',
+        undefined,
+        prefetched,
+        null,
+        null
+      )
+    ).rejects.toMatchObject({ failure: 'retryable', sqlState: '40001' });
+
+    expect(ssoCalls).toBe(1);
+    expect(queries).toHaveLength(2);
+    const insertSql = queries[1]!.text;
+    expect(insertSql).toMatch(/from\s+(?:"uts"\.)?"authority_holds"\s+as h/i);
+    expect(insertSql).toMatch(/from\s+(?:"uts"\.)?"subject_operations"\s+as so/i);
+    expect(insertSql).toMatch(/"source_version"\s*>/i);
+    expect(queries[1]!.values).toContain(orgId);
+    expect(queries[1]!.values).toContain('42');
   });
 });

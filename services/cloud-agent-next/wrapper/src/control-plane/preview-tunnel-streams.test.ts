@@ -8,8 +8,10 @@ import {
   HttpWrapperStream,
   PREVIEW_SOCKET_MAX_BUFFERED_BYTES,
   PREVIEW_TUNNEL_MAX_BUFFERED_BYTES,
+  PREVIEW_TUNNEL_MAX_DOWNSTREAM_BUFFERED_BYTES,
   PREVIEW_TUNNEL_MAX_HTTP_BUFFERED_BYTES,
   WebSocketWrapperStream,
+  reserveDownstream,
 } from './preview-tunnel-streams.js';
 
 const STREAM = PREVIEW_TUNNEL_WS_ID_BASE + 1;
@@ -22,6 +24,7 @@ class DevServerSocket extends EventTarget {
   sendFails = false;
   received: unknown[] = [];
   closeCode: number | null = null;
+  terminated = false;
 
   send(data: unknown): void {
     if (this.sendFails) throw new Error('socket is broken');
@@ -31,15 +34,20 @@ class DevServerSocket extends EventTarget {
   close(code: number): void {
     this.closeCode = code;
   }
+
+  terminate(): void {
+    this.terminated = true;
+  }
 }
 
-async function openStream() {
+/** `streams` holds the open streams of the tunnel that this stream shares. */
+async function openStream(streams = new Map<number, WebSocketWrapperStream>(), id = STREAM) {
   const socket = new DevServerSocket();
   const sent: PreviewTunnelFrame[] = [];
   const finished: number[] = [];
   const tunnel = { bufferedBytes: 0 };
   const stream = new WebSocketWrapperStream(
-    STREAM,
+    id,
     { port: 3000, path: '/hmr', headers: [], protocols: [] },
     {
       send: frame => {
@@ -47,13 +55,18 @@ async function openStream() {
         return true;
       },
       bufferedBytes: () => tunnel.bufferedBytes,
-      finish: id => finished.push(id),
+      reserveDownstream: bytes => reserveDownstream(streams.values(), bytes),
+      finish: ended => {
+        streams.delete(ended);
+        finished.push(ended);
+      },
     },
     {
       fetch: async () => ({ ok: false, reason: 'invalid' }),
       openSocket: async () => ({ ok: true, value: socket as unknown as WebSocket }),
     }
   );
+  streams.set(id, stream);
   await stream.start();
   sent.length = 0;
   return { socket, sent, finished, tunnel, stream };
@@ -74,6 +87,7 @@ describe('preview HTTP stream on a tunnel that does not drain', () => {
           return true;
         },
         bufferedBytes: () => bufferedBytes,
+        reserveDownstream: () => undefined,
         finish: id => finished.push(id),
       },
       {
@@ -140,6 +154,33 @@ describe('preview WebSocket stream', () => {
     expect(socket.closeCode).toBe(1013);
     expect(sent).toMatchObject([{ type: 'ws_close', stream: STREAM, code: 1013 }]);
     expect(finished).toEqual([STREAM]);
+  });
+
+  it('closes only the slowest dev server when all sockets together hold too much', async () => {
+    const streams = new Map<number, WebSocketWrapperStream>();
+    const slowCount =
+      PREVIEW_TUNNEL_MAX_DOWNSTREAM_BUFFERED_BYTES / PREVIEW_SOCKET_MAX_BUFFERED_BYTES;
+    const slow = [];
+    for (let index = 0; index < slowCount; index += 1) {
+      const opened = await openStream(streams, STREAM + 1 + index);
+      opened.socket.bufferedAmount = PREVIEW_SOCKET_MAX_BUFFERED_BYTES - 1;
+      slow.push(opened);
+    }
+    const [slowest, ...others] = slow;
+    slowest.socket.bufferedAmount = PREVIEW_SOCKET_MAX_BUFFERED_BYTES;
+    const healthy = await openStream(streams);
+
+    // The seven other sockets leave seven bytes of room.
+    healthy.stream.onFrame({ type: 'ws_text', stream: STREAM, text: '1234567' });
+    expect(slowest.finished).toEqual([]);
+
+    healthy.stream.onFrame({ type: 'ws_text', stream: STREAM, text: '12345678' });
+    expect(healthy.socket.received).toEqual(['1234567', '12345678']);
+    expect(healthy.finished).toEqual([]);
+    expect(slowest.sent).toMatchObject([{ type: 'ws_close', code: 1013 }]);
+    expect(slowest.socket.closeCode).toBe(1013);
+    expect(slowest.socket.terminated).toBe(true);
+    expect(others.flatMap(other => other.finished)).toEqual([]);
   });
 
   it('closes the stream when the tunnel does not drain', async () => {

@@ -8,6 +8,7 @@ import {
 import { parseControlPlaneCredential } from '../../src/shared/control-plane-credential.js';
 import {
   closePinnedDescriptor,
+  ensureTrustedChildDirectory,
   openTrustedFileAt,
   pinTrustedHome,
   unlinkTrustedFileAt,
@@ -151,14 +152,66 @@ function isUntrustedPathError(error: unknown): boolean {
   return typeof code === 'string' && Object.hasOwn(UNTRUSTED_PATH_ERROR_CODES, code);
 }
 
+function grantAttachmentGroupAccess(
+  fd: number,
+  workloadGid: number | undefined,
+  mode: number
+): void {
+  if (workloadGid === undefined || process.getuid?.() !== 0) return;
+  fsSync.fchownSync(fd, 0, workloadGid);
+  fsSync.fchmodSync(fd, mode);
+}
+
+function pinAttachmentParentDirectory(
+  parentDir: string,
+  attachmentRoot: string,
+  workloadGid: number | undefined
+): TrustedDirectoryPin {
+  if (workloadGid === undefined || process.getuid?.() !== 0) {
+    return pinTrustedHome(parentDir);
+  }
+  const resolvedRoot = path.resolve(attachmentRoot);
+  const rootPin = pinTrustedHome(resolvedRoot);
+  let currentFd = rootPin.fd;
+  let currentPath = rootPin.path;
+  try {
+    grantAttachmentGroupAccess(currentFd, workloadGid, 0o750);
+    const relative = path.relative(resolvedRoot, parentDir);
+    if (relative !== '') {
+      for (const segment of relative.split(path.sep).filter(part => part.length > 0)) {
+        const nextFd = ensureTrustedChildDirectory(currentFd, segment, {
+          lexicalParent: currentPath,
+        });
+        closePinnedDescriptor(currentFd);
+        currentFd = nextFd;
+        currentPath = path.join(currentPath, segment);
+        grantAttachmentGroupAccess(currentFd, workloadGid, 0o750);
+      }
+    }
+    const leafStat = fsSync.fstatSync(currentFd);
+    return { fd: currentFd, path: currentPath, dev: leafStat.dev, ino: leafStat.ino };
+  } catch (error) {
+    closePinnedDescriptor(currentFd);
+    throw error;
+  }
+}
+
 /**
  * Ensures the attachment root exists and is owned exclusively by the wrapper
- * UID (mode 0700) before any unprivileged workload process executes.
+ * UID (mode 0700, or root:workloadGid 0750 when a separate workload GID reads
+ * materialized prompt attachments) before any unprivileged workload runs.
  */
-export function ensureAttachmentRoot(root: string = ATTACHMENT_ROOT): boolean {
+export function ensureAttachmentRoot(
+  root: string = ATTACHMENT_ROOT,
+  workloadGid?: number
+): boolean {
   try {
     const pin = pinTrustedHome(root);
-    closePinnedDescriptor(pin.fd);
+    try {
+      grantAttachmentGroupAccess(pin.fd, workloadGid, 0o750);
+    } finally {
+      closePinnedDescriptor(pin.fd);
+    }
     return true;
   } catch (error) {
     logToFile(
@@ -259,7 +312,8 @@ async function downloadBounded(
   parentPin: TrustedDirectoryPin,
   filename: string,
   response: Response,
-  signal: AbortSignal
+  signal: AbortSignal,
+  workloadGid?: number
 ): Promise<{ bytesWritten: number }> {
   signal.throwIfAborted();
   const body = response.body;
@@ -307,6 +361,9 @@ async function downloadBounded(
       signal.throwIfAborted();
       bytesWritten += value.byteLength;
     }
+    if (!shouldUnlink) {
+      grantAttachmentGroupAccess(fd, workloadGid, 0o640);
+    }
   } catch (error) {
     shouldUnlink = true;
     throw error;
@@ -347,7 +404,8 @@ async function downloadAndMaterializeAttachment(
   attachment: WrapperBootstrapAttachment,
   fetchImpl: typeof fetch,
   signal: AbortSignal,
-  attachmentRoot: string = ATTACHMENT_ROOT
+  attachmentRoot: string = ATTACHMENT_ROOT,
+  workloadGid?: number
 ): Promise<DownloadResult> {
   signal.throwIfAborted();
   const target = parseMaterializeTarget(attachment.localPath, attachmentRoot);
@@ -357,7 +415,7 @@ async function downloadAndMaterializeAttachment(
 
   let parentPin: TrustedDirectoryPin;
   try {
-    parentPin = pinTrustedHome(target.parentDir);
+    parentPin = pinAttachmentParentDirectory(target.parentDir, attachmentRoot, workloadGid);
   } catch (error) {
     if (isUntrustedPathError(error)) {
       const message = redactSecrets(error instanceof Error ? error.message : String(error));
@@ -385,7 +443,7 @@ async function downloadAndMaterializeAttachment(
 
     let result: { bytesWritten: number };
     try {
-      result = await downloadBounded(parentPin, target.filename, response, signal);
+      result = await downloadBounded(parentPin, target.filename, response, signal, workloadGid);
     } catch (error) {
       void response.body?.cancel().catch(() => {});
       if (error instanceof AttachmentTooLargeError) {
@@ -444,7 +502,8 @@ async function materializeAttachment(
   attachment: WrapperBootstrapAttachment,
   fetchImpl: typeof fetch,
   externalSignal?: AbortSignal,
-  attachmentRoot: string = ATTACHMENT_ROOT
+  attachmentRoot: string = ATTACHMENT_ROOT,
+  workloadGid?: number
 ): Promise<WrapperPromptPart> {
   const deadline = Date.now() + ATTACHMENT_DOWNLOAD_DEADLINE_MS;
   let attemptsMade = 0;
@@ -465,7 +524,8 @@ async function materializeAttachment(
         attachment,
         fetchImpl,
         signal,
-        attachmentRoot
+        attachmentRoot,
+        workloadGid
       );
       if (result.kind === 'ok') return result.part;
       if (!result.retryable) {
@@ -509,6 +569,8 @@ export type MaterializeDeps = {
   signal?: AbortSignal;
   /** Test seam: overrides the canonical `/tmp/attachments` root for unit tests. */
   attachmentRoot?: string;
+  /** Separate unprivileged workload GID granted read-only group access (0750/0640) under root. */
+  workloadGid?: number;
 };
 
 export async function materializeMessageAttachments(
@@ -534,7 +596,8 @@ export async function materializeMessageAttachments(
         attachments[index],
         fetchImpl,
         deps.signal,
-        attachmentRoot
+        attachmentRoot,
+        deps.workloadGid
       );
     }
   };

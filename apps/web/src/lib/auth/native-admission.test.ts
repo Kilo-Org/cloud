@@ -21,6 +21,36 @@ jest.mock('./native-admission-google', () => ({
   verifyPlayIntegrity: jest.fn(),
 }));
 
+const mockRedisCounters = new Map<string, number>();
+const mockRedisTtls = new Map<string, number>();
+const mockRedisMulti = jest.fn(() => {
+  const ops: Array<() => number> = [];
+  const pipeline = {
+    incr: (key: string) => {
+      ops.push(() => {
+        const next = (mockRedisCounters.get(key) ?? 0) + 1;
+        mockRedisCounters.set(key, next);
+        return next;
+      });
+      return pipeline;
+    },
+    expire: (key: string, seconds: number) => {
+      ops.push(() => {
+        mockRedisTtls.set(key, seconds);
+        return 1;
+      });
+      return pipeline;
+    },
+    exec: async (): Promise<unknown[]> => ops.map(op => op()),
+  };
+  return pipeline;
+});
+const mockGetRedisClient = jest.fn(async () => ({ multi: mockRedisMulti }));
+
+jest.mock('@kilocode/web-shared/lib/redis', () => ({
+  getRedisClient: () => mockGetRedisClient(),
+}));
+
 import { describe, test, expect, beforeEach, afterEach, jest as jestGlobal } from '@jest/globals';
 import {
   requireAdmissionPayload,
@@ -33,6 +63,9 @@ import {
   verifyAdmissionAsync,
   persistAttestedKey,
   reportAttestedKeyCollision,
+  PLAY_INTEGRITY_CALLER_DECODE_CAP,
+  PLAY_INTEGRITY_CALLER_DECODE_WINDOW_SECONDS,
+  PlayIntegrityCallerRateLimitError,
   PlayIntegrityDecodeBudgetExhaustedError,
   DEV_SENTINEL_PAYLOAD,
   MAX_ADMISSION_PAYLOAD_CHARS,
@@ -797,6 +830,8 @@ describe('verifyAdmissionAsync', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    mockRedisCounters.clear();
+    mockRedisTtls.clear();
     jest.mocked(db.query.native_attested_keys.findMany).mockResolvedValue([] as any);
     now = jestGlobal.spyOn(Date, 'now');
     now.mockReturnValue(6_000_000);
@@ -1620,6 +1655,8 @@ describe('verifyAdmissionAsync', () => {
 describe('play integrity decode budget', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockRedisCounters.clear();
+    mockRedisTtls.clear();
     resetAdmissionCountersForTests();
   });
 
@@ -1748,6 +1785,205 @@ describe('play integrity decode budget', () => {
     expect(values).toHaveBeenCalled();
     expect(mockVerifyPlayIntegrity).toHaveBeenCalledTimes(1);
     expect(result).toMatchObject({ ok: false, errorCode: 'ADMISSION_REQUIRED' });
+  });
+
+  test('one caller hitting its per-caller cap does not consume the global decode budget for another legitimate caller', async () => {
+    mockChallengeConsumed();
+    let globalDecodes = 0;
+    const values = jest.fn().mockImplementation(() => ({
+      onConflictDoUpdate: jest.fn().mockImplementation(() => ({
+        returning: jest.fn().mockImplementation(async () => {
+          globalDecodes += 1;
+          return [{ decodes: globalDecodes }];
+        }),
+      })),
+    }));
+    jest.mocked(db.insert).mockReturnValue({ values } as unknown as ReturnType<typeof db.insert>);
+    mockVerifyPlayIntegrity.mockResolvedValue({
+      ok: true,
+      packageName: 'com.kilocode.app',
+    });
+
+    const attackerIp = '198.51.100.10';
+    const legitimateIp = '203.0.113.42';
+    const ipv6Caller = '2001:db8::1';
+
+    // Attacker uses up its entire per-caller allowance.
+    for (let i = 0; i < PLAY_INTEGRITY_CALLER_DECODE_CAP; i += 1) {
+      const outcome = await verifyAdmissionAsync(androidAdmission, { callerAddress: attackerIp });
+      expect(outcome).toEqual({ ok: true, platform: 'android' });
+    }
+    expect(globalDecodes).toBe(PLAY_INTEGRITY_CALLER_DECODE_CAP);
+    expect(mockVerifyPlayIntegrity).toHaveBeenCalledTimes(PLAY_INTEGRITY_CALLER_DECODE_CAP);
+
+    // Subsequent attempts from the attacker are refused BEFORE charging the
+    // global decode budget or calling Google.
+    for (let i = 0; i < 5; i += 1) {
+      let caught: unknown;
+      try {
+        await verifyAdmissionAsync(androidAdmission, { callerAddress: attackerIp });
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(PlayIntegrityCallerRateLimitError);
+      const rateLimitErr = caught as PlayIntegrityCallerRateLimitError;
+      expect(rateLimitErr.retryAfterSeconds).toBeGreaterThanOrEqual(1);
+      expect(rateLimitErr.retryAfterSeconds).toBeLessThanOrEqual(
+        PLAY_INTEGRITY_CALLER_DECODE_WINDOW_SECONDS
+      );
+    }
+    expect(globalDecodes).toBe(PLAY_INTEGRITY_CALLER_DECODE_CAP);
+    expect(mockVerifyPlayIntegrity).toHaveBeenCalledTimes(PLAY_INTEGRITY_CALLER_DECODE_CAP);
+
+    // Another legitimate caller (IPv4 and IPv6) still succeeds and charges the
+    // global decode budget normally.
+    await expect(
+      verifyAdmissionAsync(androidAdmission, { callerAddress: legitimateIp })
+    ).resolves.toEqual({ ok: true, platform: 'android' });
+    await expect(
+      verifyAdmissionAsync(androidAdmission, { callerAddress: ipv6Caller })
+    ).resolves.toEqual({ ok: true, platform: 'android' });
+    expect(globalDecodes).toBe(PLAY_INTEGRITY_CALLER_DECODE_CAP + 2);
+    expect(mockVerifyPlayIntegrity).toHaveBeenCalledTimes(PLAY_INTEGRITY_CALLER_DECODE_CAP + 2);
+
+    // Raw caller IPs are hashed before hitting Redis, and every bucket carries a TTL.
+    for (const key of mockRedisCounters.keys()) {
+      expect(key).not.toContain(attackerIp);
+      expect(key).not.toContain(legitimateIp);
+      expect(key).not.toContain(ipv6Caller);
+      expect(mockRedisTtls.get(key)).toBe(PLAY_INTEGRITY_CALLER_DECODE_WINDOW_SECONDS * 2);
+    }
+  });
+
+  test('the gate maps a per-caller Play Integrity cap breach to 429 RATE_LIMITED with Retry-After', async () => {
+    mockChallengeConsumed();
+    const values = mockBudgetInsert([{ decodes: 1 }]);
+    mockVerifyPlayIntegrity.mockResolvedValue({
+      ok: true,
+      packageName: 'com.kilocode.app',
+    });
+
+    const attackerIp = '198.51.100.99';
+    for (let i = 0; i < PLAY_INTEGRITY_CALLER_DECODE_CAP; i += 1) {
+      await verifyAdmissionAsync(androidAdmission, { callerAddress: attackerIp });
+    }
+    values.mockClear();
+    mockVerifyPlayIntegrity.mockClear();
+
+    const telemetry = {
+      addressRateLimited: jest.fn(),
+      admissionCallerRateLimited: jest.fn(),
+      admissionMissing: jest.fn(),
+      admissionRefused: jest.fn(),
+      admissionPassed: jest.fn(),
+      admissionProviderFault: jest.fn(),
+    };
+    const outcome = await verifyNativeAdmissionOrRefuse(
+      { admission: androidAdmission },
+      { callerAddress: attackerIp, telemetry }
+    );
+
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) throw new Error('expected a 429 refusal');
+    expect(outcome.response.status).toBe(429);
+    const retryAfter = Number(outcome.response.headers.get('Retry-After'));
+    expect(retryAfter).toBeGreaterThanOrEqual(1);
+    expect(retryAfter).toBeLessThanOrEqual(PLAY_INTEGRITY_CALLER_DECODE_WINDOW_SECONDS);
+    await expect(outcome.response.json()).resolves.toEqual({ error: 'RATE_LIMITED' });
+    expect(telemetry.admissionCallerRateLimited).toHaveBeenCalledTimes(1);
+    expect(telemetry.addressRateLimited).not.toHaveBeenCalled();
+    expect(telemetry.admissionProviderFault).not.toHaveBeenCalled();
+    expect(mockCaptureMessage).not.toHaveBeenCalled();
+    expect(values).not.toHaveBeenCalled();
+    expect(mockVerifyPlayIntegrity).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['too short', 'short-token'],
+    ['non-base64url character', `${'A'.repeat(60)}+${'B'.repeat(60)}`],
+    ['empty dot segment', `${'A'.repeat(60)}..${'B'.repeat(60)}`],
+    ['oversized payload', 'A'.repeat(MAX_ADMISSION_PAYLOAD_CHARS + 1)],
+  ])(
+    'structurally invalid Android token (%s) fails before charging either per-caller or global decode budget',
+    async (_label, badPayload) => {
+      mockChallengeConsumed();
+      const values = mockBudgetInsert([{ decodes: 1 }]);
+
+      const result = await verifyAdmissionAsync(
+        {
+          platform: 'android',
+          kind: 'assertion',
+          challenge: 'ch123',
+          payload: badPayload,
+        },
+        { callerAddress: '203.0.113.55' }
+      );
+
+      expect(result).toEqual({
+        ok: false,
+        errorCode: 'ADMISSION_REQUIRED',
+        detail: {
+          reason: 'integrity_token_invalid',
+          source: 'play_integrity',
+          proofPlatform: 'android',
+          proofKind: 'assertion',
+        },
+      });
+      expect(mockGetRedisClient).not.toHaveBeenCalled();
+      expect(mockRedisCounters.size).toBe(0);
+      expect(values).not.toHaveBeenCalled();
+      expect(mockVerifyPlayIntegrity).not.toHaveBeenCalled();
+    }
+  );
+
+  test('fails closed before charging the global budget when Redis is unavailable or replies invalidly', async () => {
+    mockChallengeConsumed();
+    const values = mockBudgetInsert([{ decodes: 1 }]);
+
+    mockGetRedisClient.mockRejectedValueOnce(new Error('redis down'));
+    await expect(
+      verifyAdmissionAsync(androidAdmission, { callerAddress: '203.0.113.60' })
+    ).rejects.toThrow('redis down');
+    expect(values).not.toHaveBeenCalled();
+    expect(mockVerifyPlayIntegrity).not.toHaveBeenCalled();
+
+    const invalidReplyPipeline = {
+      incr: () => invalidReplyPipeline,
+      expire: () => invalidReplyPipeline,
+      exec: async (): Promise<unknown[]> => [null, 1],
+    };
+    mockRedisMulti.mockReturnValueOnce(invalidReplyPipeline);
+    await expect(
+      verifyAdmissionAsync(androidAdmission, { callerAddress: '203.0.113.60' })
+    ).rejects.toThrow('invalid Redis reply');
+    expect(values).not.toHaveBeenCalled();
+    expect(mockVerifyPlayIntegrity).not.toHaveBeenCalled();
+  });
+
+  test('omitting callerAddress still enforces the per-caller cap under the shared unknown bucket', async () => {
+    mockChallengeConsumed();
+    const values = mockBudgetInsert([{ decodes: 1 }]);
+    mockVerifyPlayIntegrity.mockResolvedValue({
+      ok: true,
+      packageName: 'com.kilocode.app',
+    });
+
+    for (let i = 0; i < PLAY_INTEGRITY_CALLER_DECODE_CAP; i += 1) {
+      await verifyAdmissionAsync(androidAdmission);
+    }
+    values.mockClear();
+    mockVerifyPlayIntegrity.mockClear();
+
+    await expect(verifyAdmissionAsync(androidAdmission)).rejects.toBeInstanceOf(
+      PlayIntegrityCallerRateLimitError
+    );
+    expect(values).not.toHaveBeenCalled();
+    expect(mockVerifyPlayIntegrity).not.toHaveBeenCalled();
+
+    await expect(
+      verifyAdmissionAsync(androidAdmission, { callerAddress: '203.0.113.77' })
+    ).resolves.toEqual({ ok: true, platform: 'android' });
+    expect(values).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -2293,6 +2529,8 @@ describe('dev sentinel', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    mockRedisCounters.clear();
+    mockRedisTtls.clear();
     mockVerifyPlayIntegrity.mockResolvedValue({ ok: true, packageName: 'com.kilocode.app' });
     const setMock = jest.fn().mockReturnValue({
       where: jest.fn().mockReturnValue({
@@ -2344,23 +2582,46 @@ describe('dev sentinel', () => {
     setNodeEnv('production');
     process.env.NATIVE_ADMISSION_DEV_SENTINEL = 'true';
 
-    await verifyAdmissionAsync(admission);
-    expect(mockVerifyPlayIntegrity).toHaveBeenCalledTimes(1);
+    // The sentinel is not honored in production, and its non-token spelling
+    // fails structural validation before a decode is charged or Google is called.
+    const result = await verifyAdmissionAsync(admission);
+    expect(result).toEqual({
+      ok: false,
+      errorCode: 'ADMISSION_REQUIRED',
+      detail: {
+        reason: 'integrity_token_invalid',
+        source: 'play_integrity',
+        proofPlatform: 'android',
+        proofKind: 'assertion',
+      },
+    });
+    expect(mockVerifyPlayIntegrity).not.toHaveBeenCalled();
   });
 
   test('ignores the sentinel when the switch is off', async () => {
     setNodeEnv('development');
 
-    await verifyAdmissionAsync(admission);
-    expect(mockVerifyPlayIntegrity).toHaveBeenCalledTimes(1);
+    const result = await verifyAdmissionAsync(admission);
+    expect(result).toEqual({
+      ok: false,
+      errorCode: 'ADMISSION_REQUIRED',
+      detail: {
+        reason: 'integrity_token_invalid',
+        source: 'play_integrity',
+        proofPlatform: 'android',
+        proofKind: 'assertion',
+      },
+    });
+    expect(mockVerifyPlayIntegrity).not.toHaveBeenCalled();
   });
 
   test('sends no other payload to the sentinel branch', async () => {
     setNodeEnv('development');
     process.env.NATIVE_ADMISSION_DEV_SENTINEL = 'true';
 
-    await verifyAdmissionAsync({ ...admission, payload: 'a-real-integrity-token' });
+    await verifyAdmissionAsync({ ...admission, payload: ANDROID_JWE });
     expect(mockVerifyPlayIntegrity).toHaveBeenCalledTimes(1);
+    expect(mockVerifyPlayIntegrity).toHaveBeenCalledWith(ANDROID_JWE, 'ch123');
   });
 });
 

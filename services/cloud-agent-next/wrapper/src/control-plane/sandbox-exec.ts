@@ -175,9 +175,13 @@ export function networkEnvironment(inherited: NodeJS.ProcessEnv): {
   return { wrapper, workload };
 }
 
-/** True when one workload name is platform-owned and must never be passed through. */
+/**
+ * True when one workload name is platform-owned and must never be passed through.
+ * A name with `=` is too: the process would read `HOME=/x` as the variable `HOME`.
+ */
 export function isReservedWorkloadEnvVar(name: string): boolean {
   return (
+    name.includes('=') ||
     isReservedProfileEnvVar(name) ||
     INHERITED_GIT_CREDENTIALS.has(name) ||
     isStrippedGitConfigEnvVar(name)
@@ -245,7 +249,7 @@ function assertProgramExists(program: string, cwd: string, searchPath: string | 
 function placedCommand(argv: string[], env: Record<string, string>, hasStdin: boolean): string[] {
   const program = argv[0] ?? '';
   const assignments = Object.entries(env)
-    .filter(([name]) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && /^[^=]/.test(name))
+    .filter(([name]) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && /^[^=]+$/.test(name))
     .map(([name, value]) => `${name}=${value}`);
   // `exec` and `env` would read such a name as an option or an assignment.
   if (program.startsWith('-') || (assignments.length > 0 && program.includes('='))) {

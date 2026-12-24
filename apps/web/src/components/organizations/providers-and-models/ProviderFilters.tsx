@@ -1,17 +1,26 @@
 import { ChevronDown } from 'lucide-react';
+import { OrganizationDataRegionSchema } from '@kilocode/db/schema-types';
+import { ORGANIZATION_DATA_REGION_NAMES } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import {
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
+  SelectLabel,
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
 import { ProviderCountry } from './ProviderCountry';
 import { ZDR_DESCRIPTION } from './PolicyPills';
-import type { PolicyFilters, ProviderPolicyFilter, RequirementFilter } from './policyFilters';
+import type {
+  PolicyFilters,
+  ProviderPolicyFilter,
+  RegionFilter,
+  RequirementFilter,
+} from './policyFilters';
 import { NO_POLICY_FILTERS } from './policyFilters';
 
 // Filter values refer to training and retention, the inverse of the displayed protections.
@@ -29,6 +38,27 @@ const requirementFilterOptions = [
   { value: 'none', label: 'None' },
 ] satisfies Array<{ value: RequirementFilter; label: string }>;
 
+type FilterOption<Value extends string> = { value: Value; label: string };
+
+const regionFilterOptions: FilterOption<RegionFilter>[] = [{ value: 'all', label: 'All' }];
+
+const regionFilterGroups: Array<{ label: string; options: FilterOption<RegionFilter>[] }> = [
+  {
+    label: 'Available',
+    options: OrganizationDataRegionSchema.options.map(region => ({
+      value: region,
+      label: ORGANIZATION_DATA_REGION_NAMES[region],
+    })),
+  },
+  {
+    label: 'Not available',
+    options: OrganizationDataRegionSchema.options.map(region => ({
+      value: `not-${region}`,
+      label: `Not in ${ORGANIZATION_DATA_REGION_NAMES[region]}`,
+    })),
+  },
+];
+
 // The group policy drawer sits above the default layer of menus.
 const MENU_LAYER = 'z-[90]';
 
@@ -36,26 +66,30 @@ function FilterSelect<Value extends string>({
   label,
   title,
   options,
+  groups = [],
   value,
   onChange,
 }: {
   label: string;
   title?: string;
-  options: ReadonlyArray<{ value: Value; label: string }>;
+  options: ReadonlyArray<FilterOption<Value>>;
+  /** Labelled options listed after `options`. */
+  groups?: ReadonlyArray<{ label: string; options: ReadonlyArray<FilterOption<Value>> }>;
   value: Value;
   onChange: (value: Value) => void;
 }) {
+  const allOptions = [...options, ...groups.flatMap(group => group.options)];
   return (
     <Select
       value={value}
       onValueChange={next => {
-        const option = options.find(item => item.value === next);
+        const option = allOptions.find(item => item.value === next);
         if (option) onChange(option.value);
       }}
     >
       <SelectTrigger
         size="sm"
-        aria-label={`${label}: ${options.find(option => option.value === value)?.label}`}
+        aria-label={`${label}: ${allOptions.find(option => option.value === value)?.label}`}
         title={title}
         className="gap-1.5"
       >
@@ -68,6 +102,16 @@ function FilterSelect<Value extends string>({
             {option.label}
           </SelectItem>
         ))}
+        {groups.map(group => (
+          <SelectGroup key={group.label}>
+            <SelectLabel>{group.label}</SelectLabel>
+            {group.options.map(option => (
+              <SelectItem key={option.value} value={option.value}>
+                {option.label}
+              </SelectItem>
+            ))}
+          </SelectGroup>
+        ))}
       </SelectContent>
     </Select>
   );
@@ -77,13 +121,15 @@ export function ProviderFilters({
   filters,
   onFiltersChange,
   showOpenRouter,
-  location,
+  showRegions = false,
+  headquarters,
 }: {
   filters: PolicyFilters;
   onFiltersChange: (filters: PolicyFilters) => void;
   /** Offer the OpenRouter requirement, which rows only show in organizations with gateway settings. */
   showOpenRouter: boolean;
-  location?: {
+  showRegions?: boolean;
+  headquarters?: {
     selected: string[];
     options: string[];
     onChange: (value: string[]) => void;
@@ -93,7 +139,8 @@ export function ProviderFilters({
     filters.trains !== 'all' ||
     filters.retainsPrompts !== 'all' ||
     filters.requirement !== 'all' ||
-    (location?.selected.length ?? 0) > 0;
+    filters.region !== 'all' ||
+    (headquarters?.selected.length ?? 0) > 0;
   return (
     <div role="group" aria-label="Filters" className="flex flex-wrap items-center gap-2">
       <FilterSelect
@@ -121,7 +168,16 @@ export function ProviderFilters({
         value={filters.requirement}
         onChange={requirement => onFiltersChange({ ...filters, requirement })}
       />
-      {location && <LocationFilter {...location} />}
+      {showRegions && (
+        <FilterSelect
+          label="Region"
+          options={regionFilterOptions}
+          groups={regionFilterGroups}
+          value={filters.region}
+          onChange={region => onFiltersChange({ ...filters, region })}
+        />
+      )}
+      {headquarters && <HeadquartersFilter {...headquarters} />}
       {hasFilters && (
         <Button
           type="button"
@@ -129,7 +185,7 @@ export function ProviderFilters({
           size="sm"
           onClick={() => {
             onFiltersChange(NO_POLICY_FILTERS);
-            location?.onChange([]);
+            headquarters?.onChange([]);
           }}
         >
           Clear filters
@@ -139,10 +195,10 @@ export function ProviderFilters({
   );
 }
 
-function LocationFilter({
-  selected: locations,
-  options: locationOptions,
-  onChange: onLocationsChange,
+function HeadquartersFilter({
+  selected,
+  options,
+  onChange,
 }: {
   selected: string[];
   options: string[];
@@ -157,34 +213,34 @@ function LocationFilter({
           size="sm"
           className="border-input bg-input/30 hover:bg-input/50 gap-1.5 text-sm font-normal"
         >
-          <span className="text-muted-foreground">Location:</span>
-          {locations.length === 0 ? (
+          <span className="text-muted-foreground">Headquarters:</span>
+          {selected.length === 0 ? (
             'All'
-          ) : locations.length === 1 ? (
-            <ProviderCountry code={locations[0]} />
+          ) : selected.length === 1 ? (
+            <ProviderCountry code={selected[0]} />
           ) : (
-            `${locations.length} selected`
+            `${selected.length} selected`
           )}
           <ChevronDown aria-hidden="true" className="size-4 opacity-50" />
         </Button>
       </PopoverTrigger>
       <PopoverContent
         align="start"
-        aria-label="Provider location"
+        aria-label="Provider headquarters"
         className={`${MENU_LAYER} max-h-72 w-60 overflow-y-auto p-1`}
       >
-        {locationOptions.map(code => (
+        {options.map(code => (
           <label
             key={code}
             className="hover:bg-accent flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-sm"
           >
             <Checkbox
-              checked={locations.includes(code)}
+              checked={selected.includes(code)}
               onCheckedChange={() =>
-                onLocationsChange(
-                  locations.includes(code)
-                    ? locations.filter(item => item !== code)
-                    : [...locations, code]
+                onChange(
+                  selected.includes(code)
+                    ? selected.filter(item => item !== code)
+                    : [...selected, code]
                 )
               }
             />

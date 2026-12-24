@@ -119,6 +119,7 @@ import { SANDBOX_V1_PAT_TARGET, handleBotKeyLookup, handlePatLookup } from './pa
 import { botKeyLastUsedTouch, patLastUsedTouch } from './pat/last-used';
 import {
   UNSERVED_RETRY_SECONDS,
+  accountPrimaryEmailLookup,
   identityStoreBotKeyLookup,
   identityStorePatLookup,
   lookupBotKeyHash,
@@ -390,7 +391,9 @@ function browserSessionDeps(
   return {
     config,
     keys: () => webClientKeys(env),
-    sessions: webSessionAccess(connectionString, ctx, lazyPorts),
+    sessions: webSessionAccess(connectionString, ctx, lazyPorts, {
+      personalDomainSsoMode: config.personalDomainSsoMode,
+    }),
     sign: options?.signer ?? signerAccess(env, config, ctx),
     scopes: gatedScopes(config, options?.scopes ?? utsScopeEntry),
     publish: feedPublisher(env, config, ctx),
@@ -546,11 +549,15 @@ function workflowGrantDeps(
     keys: () => webClientKeys(env),
     grants:
       binding.kind === 'ready' && ports !== null
-        ? workflowGrantAccess(binding.connectionString, ctx, ports)
+        ? workflowGrantAccess(binding.connectionString, ctx, ports, {
+            personalDomainSsoMode: config.personalDomainSsoMode,
+          })
         : null,
     workSources:
       binding.kind === 'ready' && ports !== null
-        ? workSources(binding.connectionString, ctx, ports)
+        ? workSources(binding.connectionString, ctx, ports, {
+            personalDomainSsoMode: config.personalDomainSsoMode,
+          })
         : null,
     scopes: mint.scopes,
     policies: workflowTokenPolicies(env, mint.scopes),
@@ -575,7 +582,9 @@ function workflowTokenDeps(
     sign: mint.signer ?? signerAccess(env, config, ctx),
     grants:
       binding.kind === 'ready' && ports !== null
-        ? workflowGrantAccess(binding.connectionString, ctx, ports)
+        ? workflowGrantAccess(binding.connectionString, ctx, ports, {
+            personalDomainSsoMode: config.personalDomainSsoMode,
+          })
         : null,
     policies: workflowTokenPolicies(env, mint.scopes),
     nowSeconds: () => Math.floor(Date.now() / 1000),
@@ -586,12 +595,15 @@ function workflowTokenDeps(
 function workflowMigrationGrants(
   env: Env,
   ctx: ExecutionContext,
+  config: UtsConfig,
   mint: MintOptions,
   ports: AuthorityPorts | null
 ): WorkflowGrantServiceDeps['grants'] {
   const binding = identityStoreBinding(env);
   return binding.kind === 'ready' && ports !== null
-    ? workflowGrantAccess(binding.connectionString, ctx, ports)
+    ? workflowGrantAccess(binding.connectionString, ctx, ports, {
+        personalDomainSsoMode: config.personalDomainSsoMode,
+      })
     : null;
 }
 
@@ -606,7 +618,7 @@ function workflowGrantServiceDeps(
     config,
     callers: mint.serviceTokens,
     scopes: mint.scopes,
-    grants: workflowMigrationGrants(env, ctx, mint, ports),
+    grants: workflowMigrationGrants(env, ctx, config, mint, ports),
     policies: workflowTokenPolicies(env, mint.scopes),
   };
 }
@@ -640,7 +652,10 @@ function accountDeps(
   };
   return {
     config,
-    account: work => accountAccess(binding.connectionString, ctx, ports)(work),
+    account: work =>
+      accountAccess(binding.connectionString, ctx, ports, undefined, {
+        personalDomainSsoMode: config.personalDomainSsoMode,
+      })(work),
     keys: shardAccessTokenKeys(env, config),
     notices,
     publish: feedPublisher(env, config, ctx),
@@ -842,7 +857,25 @@ async function handleMintRequest(
               : gatewayPatLookupLimiter,
             undefined,
             targetKey,
-            memoizedAuthorityPorts(env, ctx, config, options).sso
+            memoizedAuthorityPorts(env, ctx, config, options).sso,
+            {
+              personalDomainSsoMode: config.personalDomainSsoMode,
+              waitUntil: ctx,
+              primaryEmailLookup:
+                env.IDENTITY_STORE_REPLICA !== undefined
+                  ? accountPrimaryEmailLookup(
+                      env.IDENTITY_STORE_REPLICA.connectionString,
+                      ctx,
+                      'uts_read.accounts'
+                    )
+                  : env.IDENTITY_STORE !== undefined
+                    ? accountPrimaryEmailLookup(
+                        env.IDENTITY_STORE.connectionString,
+                        ctx,
+                        'uts.accounts'
+                      )
+                    : undefined,
+            }
           )
       ),
       touch: patLastUsedTouch(env, ctx),
@@ -1278,7 +1311,7 @@ async function handleMintRequest(
     return await handleWorkflowGrantMigrateGitForgeRevokeRequest(request, {
       config,
       callers: mintOf().serviceTokens,
-      grants: workflowMigrationGrants(env, ctx, mintOf(), lightPorts()),
+      grants: workflowMigrationGrants(env, ctx, config, mintOf(), lightPorts()),
       publish: feedPublisher(env, config, ctx),
     });
   }
@@ -1299,7 +1332,9 @@ async function handleMintRequest(
     return await handleWorkSourceDerive(request, {
       config,
       callers: mintOf().serviceTokens,
-      store: workSources(connectionString, ctx, lightPorts()),
+      store: workSources(connectionString, ctx, lightPorts(), {
+        personalDomainSsoMode: config.personalDomainSsoMode,
+      }),
       validateLink: workGrantLinkValidator(env.STS, config, ctx, () =>
         brokerProofFromEnv(env, 'uts', config.environment)
       ),
@@ -1391,7 +1426,9 @@ async function handleMintRequest(
     return await handleWorkSourceRevoke(request, {
       config,
       callers: mintOf().serviceTokens,
-      store: workSources(connectionString, ctx, lightPorts()),
+      store: workSources(connectionString, ctx, lightPorts(), {
+        personalDomainSsoMode: config.personalDomainSsoMode,
+      }),
       publish: feedPublisher(env, config, ctx),
       validateWebRevocation: workGrantLinkValidator(env.STS, config, ctx, () =>
         brokerProofFromEnv(env, 'uts', config.environment)

@@ -5180,8 +5180,8 @@ describe('restoring a workspace tail snapshot', () => {
 });
 
 describe('adopting an environment snapshot', () => {
-  function adoptHarness() {
-    const harness = createHarness(FAST_TIMERS, { hasGit: true });
+  function adoptHarness(inheritedEnv: Record<string, string> = {}) {
+    const harness = createHarness(FAST_TIMERS, { hasGit: true, inheritedEnv });
     harness.setStamp(FOREIGN_STAMP);
     harness.setGit(args => {
       if (args[0] === 'show-ref') return result(1);
@@ -5239,6 +5239,33 @@ describe('adopting an environment snapshot', () => {
       sessionId: spec.sessionId,
       workspace: 'adopted',
     });
+  });
+
+  it('gives a proxy with credentials to the wrapper checkout but not to the runtime', async () => {
+    // Built at runtime so a secret scanner does not read it as a credential URL.
+    const proxy = `http://${['SYN_user', 'SYN_value'].join(':')}@proxy.test:3128`;
+    const harness = adoptHarness({ HTTPS_PROXY: proxy });
+    const proxies = new Map<string, string | undefined>();
+    harness.setGit((args, options) => {
+      if (args[0] === 'fetch' || args[0] === 'checkout') {
+        proxies.set(args[0], options?.env?.HTTPS_PROXY);
+      }
+      if (args[0] === 'show-ref') return result(1);
+      if (args[0] === 'rev-parse') return { stdout: 'new-commit\n', stderr: '', exitCode: 0 };
+      if (args[0] === 'symbolic-ref') {
+        return { stdout: 'refs/remotes/origin/main\n', stderr: '', exitCode: 0 };
+      }
+      return result(0);
+    });
+
+    await harness.manager.prepare(routeSpec({ git: { url: REPO } }));
+
+    expect([...proxies]).toEqual([
+      ['fetch', proxy],
+      ['checkout', proxy],
+    ]);
+    expect(harness.ensureInputs).toHaveLength(1);
+    expect(JSON.stringify(harness.ensureInputs)).not.toContain('SYN_value');
   });
 
   it('adopts a stamp written by a snapshot-capturing wrapper', async () => {

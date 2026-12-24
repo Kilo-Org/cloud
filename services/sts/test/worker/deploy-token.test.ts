@@ -4178,6 +4178,92 @@ describe('window check', () => {
     expect(after?.offset).toBe(DEPLOY_TOKEN_UNEXPECTED_ROUTE_EVENTS_PER_CHECK);
   });
 
+  it('pages excess unexpected script and custom-domain evidence across retries without dropping entries', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const first = issued((await mint()).result);
+    const modifiedAt = new Date(Date.now() + 1_000).toISOString();
+    const totalScripts = DEPLOY_TOKEN_UNEXPECTED_SCRIPT_EVENTS_PER_CHECK + 4;
+    for (let index = 0; index < totalScripts; index += 1) {
+      cloudflare.scripts.push({
+        id: `stray-script-${String(index).padStart(2, '0')}`,
+        modified_on: modifiedAt,
+      });
+    }
+    const totalDomains = DEPLOY_TOKEN_UNEXPECTED_ROUTE_EVENTS_PER_CHECK + 3;
+    for (let index = 0; index < totalDomains; index += 1) {
+      cloudflare.domains.push({
+        id: `dom-${index}`,
+        hostname: `stray-${String(index).padStart(2, '0')}.example.invalid`,
+        service: `stray-svc-${index}`,
+      });
+    }
+    expect((await revoke(first.tokenId)).status).toBe(200);
+    advanceClock(3 * 60_000);
+
+    // Page 1: scripts page 1 (incomplete) -> window stays unchecked, no domain events yet.
+    await alarmNow();
+    expect(await deployTokenEvents('unexpected_script')).toHaveLength(
+      DEPLOY_TOKEN_UNEXPECTED_SCRIPT_EVENTS_PER_CHECK
+    );
+    expect(await windowCheckOf(first.tokenId)).toEqual({
+      window_check: null,
+      window_check_attempts: 0,
+    });
+
+    // Page 2: remaining scripts finish, domains page 1 runs (incomplete).
+    advanceClock(1_000);
+    await alarmNow();
+    expect(await deployTokenEvents('unexpected_script')).toHaveLength(totalScripts);
+    expect(await deployTokenEvents('unexpected_domain')).toHaveLength(
+      DEPLOY_TOKEN_UNEXPECTED_ROUTE_EVENTS_PER_CHECK
+    );
+    expect(await windowCheckOf(first.tokenId)).toEqual({
+      window_check: null,
+      window_check_attempts: 0,
+    });
+
+    // Page 3: remaining domains finish without duplicating script rows, window marks checked.
+    advanceClock(1_000);
+    await alarmNow();
+    expect(await deployTokenEvents('unexpected_script')).toHaveLength(totalScripts);
+    expect(await deployTokenEvents('unexpected_domain')).toHaveLength(totalDomains);
+    expect(await windowCheckOf(first.tokenId)).toEqual({
+      window_check: 'checked',
+      window_check_attempts: 0,
+    });
+  });
+
+  it('coalesces concurrent alarm calls and does not start a global credential hold on a zone route 403', async () => {
+    installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const originalFetch = globalThis.fetch;
+    let routeFetches = 0;
+    const gate = Promise.withResolvers<void>();
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes(`/zones/${ZONE_ID}/workers/routes`)) {
+        routeFetches += 1;
+        await gate.promise;
+        return Response.json({ success: false }, { status: 403 });
+      }
+      return await originalFetch(input, init);
+    });
+    const first = issued((await mint()).result);
+    expect((await revoke(first.tokenId)).status).toBe(200);
+    advanceClock(3 * 60_000);
+    const stub = getDeployTokenStub(env, config);
+    const concurrent = runInDurableObject(stub, async instance => {
+      const a = instance.alarm();
+      const b = instance.alarm();
+      gate.resolve();
+      await Promise.all([a, b]);
+    });
+    await concurrent;
+    expect(routeFetches).toBe(1);
+    expect(await credentialHold()).toBeUndefined();
+  });
+
   it('serializes each route-evidence tuple once when sorting and hashing the cursor', async () => {
     const cloudflare = installFakes(github);
     vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -4441,8 +4527,8 @@ describe('window check', () => {
     expect(
       (await deployTokenEvents('unexpected_domain')).map(event => event.data.attributes)
     ).toEqual([
-      expect.objectContaining({ hostname: 'www.example.invalid', firstListOfDomains: true }),
       expect.objectContaining({ hostname: 'old.example.invalid', firstListOfDomains: true }),
+      expect.objectContaining({ hostname: 'www.example.invalid', firstListOfDomains: true }),
     ]);
 
     // The next deploy repoints a domain, removes one, and adds one to an intended Worker.

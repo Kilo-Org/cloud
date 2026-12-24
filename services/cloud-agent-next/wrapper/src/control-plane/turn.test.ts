@@ -1138,6 +1138,21 @@ describe('turn queue limits', () => {
     expect(h.manager.hasPendingWork()).toBe(false);
   });
 
+  it('interrupts the runtime of the live turn after its route moves to another runtime', async () => {
+    const h = createHarness();
+    const moved = routeSpec({ runtimeIsolation: 'per-session' });
+    h.registerRoute(routeSpec());
+    h.setFlags(routeSpec(), { suspected: true });
+    for (let index = 1; index <= MAX_TURN_PROMPTS; index += 1)
+      h.manager.submit(SESSION_ID, promptPayload(`m${index}`));
+    h.registerRoute(moved);
+
+    h.manager.submit(SESSION_ID, promptPayload('over'));
+    await settle();
+    expect(h.client(routeSpec()).aborts).toEqual([KILO_SESSION]);
+    expect(h.client(moved).aborts).toEqual([]);
+  });
+
   it('fails the batch once it holds too many attachments, before a download', async () => {
     const h = createHarness();
     h.registerRoute(routeSpec());

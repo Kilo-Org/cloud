@@ -639,8 +639,9 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
   const wrapperNetwork = networkEnvironment(inheritedEnv).wrapper;
 
   /**
-   * The wrapper's own clone and fetch keep the launch proxy even when it carries
-   * credentials. The runtime environment they start from does not have it.
+   * The wrapper's own clone, fetch and checkout keep the launch proxy even when
+   * it carries credentials. The runtime environment they start from does not have
+   * it, and `runWorkloadGit` replaces this environment for a workload-owned root.
    */
   function wrapperGitEnvironment(env: NodeJS.ProcessEnv): Record<string, string> {
     const merged: Record<string, string> = { ...wrapperNetwork };
@@ -880,8 +881,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     writeRootCredential = true
   ): Promise<void> {
     const { spec, directory } = root;
-    const env = wrapperGitEnvironment(runtimeEnv);
-    if (writeRootCredential) await writeRootGitCredential(env.HOME, spec.git);
+    if (writeRootCredential) await writeRootGitCredential(runtimeEnv.HOME, spec.git);
     const review = reviewPreparations.get(root);
     const cloned = await repository.cloneRepository({
       git: spec.git,
@@ -898,7 +898,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       },
       directory,
       cloneCwd,
-      env,
+      env: wrapperGitEnvironment(runtimeEnv),
       redact,
       signal,
       onProgress: detail =>
@@ -914,7 +914,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       review.cloneMs = Math.round(performance.now() - review.cloneStartedAt);
     await checkoutWorkspace(
       root,
-      env,
+      runtimeEnv,
       redact,
       signal,
       false,
@@ -939,7 +939,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     singleBranchClone = false
   ): Promise<void> {
     const { spec, directory } = root;
-    const gitEnv = withGitLfsDisabledEnv(env);
+    const gitEnv = withGitLfsDisabledEnv(wrapperGitEnvironment(env));
     emitProgress(
       spec.sessionId,
       'checkout',
@@ -2181,6 +2181,12 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
               spawn: deps.spawnSetup,
             }),
           signal,
+          ...(deps.sandboxWorkload === undefined
+            ? {}
+            : {
+                trustedUid: deps.sandboxWorkload.uid,
+                trustedOwner: { uid: deps.sandboxWorkload.uid, gid: deps.sandboxWorkload.gid },
+              }),
           onProgress: detail => {
             if (!signal.aborted) emitProgress(sessionId, 'setup', detail);
           },

@@ -429,6 +429,9 @@ export async function exchangeDeviceCode(
   // replay by the bound DPoP key revokes the issued grant immediately.
   if (retry && !stored.jkt?.equals(jkt)) return { outcome: 'invalid_grant', feedEntries: [] };
   if (retry) {
+    if (proofRejected || !(await consumeProof(tx, proof))) {
+      return { outcome: 'dpop_replay', feedEntries: [] };
+    }
     const revoked =
       stored.grantId === null
         ? null

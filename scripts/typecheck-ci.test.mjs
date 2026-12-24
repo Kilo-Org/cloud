@@ -1811,7 +1811,7 @@ test('the web-test shards install the closure their Jest suite reads', () => {
   );
   const run = job.steps.find(step => step.name === 'Run web tests');
   assert.match(run.run, /--findRelatedTests/);
-  assert.match(run.run, /pnpm --filter web test --shard="\$SHARD\/12"/);
+  assert.match(run.run, /pnpm --filter web test --shard="\$SHARD\/24"/);
 });
 
 // The cloud-agent-next parts run one service suite, and the suite reaches
@@ -1851,7 +1851,7 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
   const affected = ciJobs.changes.steps.find(step => step.id === 'affected');
   assert.match(
     affected.run,
-    /\["unit-1", "unit-2", "unit-3", "unit-4", "workers-1", "workers-2", "workers-3", "workers-4", "workers-5", "workers-6", "workers-7", "workers-8", "wrapper-process", "wrapper-other-1", "wrapper-other-2", "wrapper-other-3", "wrapper-other-4", "other"\] as \$all/
+    /\["unit-1", "unit-2", "unit-3", "unit-4", "workers-1", "workers-2", "workers-3", "workers-4", "workers-5", "workers-6", "workers-7", "workers-8", "wrapper-process", "wrapper-other-1", "wrapper-other-2", "wrapper-other-3", "wrapper-other-4", "wrapper-other-5", "wrapper-other-6", "wrapper-other-7", "wrapper-other-8", "other"\] as \$all/
   );
   for (const part of [
     'unit-1',
@@ -1863,6 +1863,10 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
     'wrapper-other-2',
     'wrapper-other-3',
     'wrapper-other-4',
+    'wrapper-other-5',
+    'wrapper-other-6',
+    'wrapper-other-7',
+    'wrapper-other-8',
     'other',
   ]) {
     assert.match(affected.run, new RegExp(`"${part}"`), `${part} is selected`);

@@ -160,7 +160,8 @@ describe('SSF account email lookup', () => {
     const text = queries[0]!.text.toLowerCase();
     expect(text).toContain('"provider_subject" =');
     expect(text).not.toContain('inner join');
-    expect(queries[0]!.values).toEqual(['google', 'subject-1', 8]);
+    expect(text).not.toContain(' limit ');
+    expect(queries[0]!.values).toEqual(['google', 'subject-1']);
   });
 
   it('queries verified_email directly with the normalized address and no accounts join', async () => {
@@ -174,13 +175,17 @@ describe('SSF account email lookup', () => {
     expect(text).toContain('"verified_email" =');
     expect(text).not.toContain('lower(');
     expect(text).not.toContain('inner join');
-    expect(query.values).toEqual(['google', 'user@example.com', 8]);
+    expect(text).not.toContain(' limit ');
+    expect(query.values).toEqual(['google', 'user@example.com']);
   });
 
-  it('splits the WorkOS fallback into an indexable UNION', async () => {
-    const { client, queries } = fakeClient(() => [['account-verified'], ['account-primary']]);
+  it('splits the WorkOS fallback into an indexable UNION and returns every matching account past 8', async () => {
+    const many = Array.from({ length: 10 }, (_, index) => [
+      `account-${String(index).padStart(2, '0')}`,
+    ]);
+    const { client, queries } = fakeClient(() => [...many].reverse());
     const result = await lookup(client, workos, 'User@Example.COM');
-    expect(result).toEqual(['account-verified', 'account-primary']);
+    expect(result).toEqual(many.map(([id]) => id));
     expect(queries).toHaveLength(1);
     const query = queries[0]!;
     const text = query.text.toLowerCase();
@@ -189,9 +194,8 @@ describe('SSF account email lookup', () => {
     expect(text).toContain('"verified_email" is null');
     expect(text).toContain('"primary_email" =');
     expect(text).toContain('"provider" =');
-    expect(text).toMatch(/limit \$\d+$/);
+    expect(text).not.toContain(' limit ');
     expect(text.match(/"workos_connection_id" =/g)).toHaveLength(2);
-    expect(query.values).toContain(8);
     expect(query.values).toContain('conn-1');
     expect(query.values).toContain('workos');
     expect(query.values).toContain('user@example.com');

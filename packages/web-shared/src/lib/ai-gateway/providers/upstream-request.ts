@@ -636,8 +636,8 @@ async function sendUpstreamFetch({
 
     // The request below dials the hop this process opens, so it connects to the
     // addresses the policy checked for that exact URL. The secure-proxy
-    // `targetUrl` is a body field the relay dials itself, so only the policy
-    // check applies to it.
+    // `targetUrl` is a body field the relay re-validates and DNS-pins on its
+    // own hop before dialing.
     const poolTier: UpstreamPoolTier = provider.secureProxy
       ? 'default'
       : POOL_TIER_BY_PROVIDER_TYPE[provider.type];

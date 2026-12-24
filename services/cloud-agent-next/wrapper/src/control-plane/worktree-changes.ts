@@ -23,6 +23,7 @@ import {
 import { runDirectoryOperation, WorktreeDeletingError } from '../control/worktree-operations.js';
 import { captureRootSnapshots } from './root-changes.js';
 import { managedGitHubPreparationGitArgs } from './repository-preparation.js';
+import type { WorkloadIdentity } from './workload-identity.js';
 import { hasEnvironmentRoots, type RouteRoot } from './workspace-roots.js';
 import type { PreparedGitContext } from './worktree-git.js';
 
@@ -47,6 +48,8 @@ export type ControlPlaneWorktreeChangesDeps = {
   roots?: (sessionId: string) => readonly RouteRoot[] | undefined;
   /** The prepared route environment and spec, or null while not attached. */
   gitContext?: (sessionId: string) => PreparedGitContext | null;
+  /** Unprivileged workload identity to drop privileges to when invoking git. */
+  workload?: WorkloadIdentity;
   refreshRemotes?: typeof refreshChangesRemotes;
   log?: (message: string) => void;
   captureSnapshot?: (
@@ -66,14 +69,16 @@ function messageOf(error: unknown): string {
 }
 
 function environmentFor(
-  context: PreparedGitContext | null
+  context: PreparedGitContext | null,
+  workload: WorkloadIdentity | undefined
 ): WorktreeCaptureGitEnvironment | undefined {
-  if (context === null) return undefined;
+  if (context === null && workload === undefined) return undefined;
   return {
-    env: context.env,
-    ...(context.spec === undefined
+    ...(context === null ? {} : { env: context.env }),
+    ...(context?.spec === undefined
       ? {}
       : { configArgs: managedGitHubPreparationGitArgs(context.spec, 'fetch') }),
+    ...(workload === undefined ? {} : { workload }),
   };
 }
 
@@ -113,13 +118,14 @@ export function createControlPlaneWorktreeChanges(deps: ControlPlaneWorktreeChan
           return;
         }
         const context = deps.gitContext?.(session.sessionId) ?? null;
-        const environment = environmentFor(context);
+        const environment = environmentFor(context, deps.workload);
         let effectivePayload = payload;
         let baseRefFallback: { requested: string; used: string } | undefined;
         if (context !== null) {
           const executor = createWorktreeGitExecutor({
             directory: context.directory,
             env: context.env,
+            ...(deps.workload === undefined ? {} : { workload: deps.workload }),
             ...(context.spec === undefined
               ? {}
               : { configArgs: managedGitHubPreparationGitArgs(context.spec, 'fetch') }),
@@ -200,10 +206,15 @@ export function createControlPlaneWorktreeChanges(deps: ControlPlaneWorktreeChan
       deps.emit(fail(requestId, 'unsupported', 'A multi-repository route has no summary', false));
       return;
     }
+    const context = deps.gitContext?.(frame.session.sessionId) ?? null;
+    const environment = environmentFor(context, deps.workload);
     const grouped = await captureRootSnapshots({
       roots,
       revision: payload.revision,
-      capture: captureSnapshot,
+      capture:
+        environment === undefined
+          ? captureSnapshot
+          : (directory, rootPayload) => captureSnapshot(directory, rootPayload, environment),
     });
     const parsed = groupedWorktreeSnapshotSchema.safeParse(grouped);
     if (

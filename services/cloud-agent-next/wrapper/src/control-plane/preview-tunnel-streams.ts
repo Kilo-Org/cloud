@@ -27,6 +27,8 @@ import type { PreviewForwarder, PreviewForwardFailure } from './preview-forwarde
 
 /** Messages one dev server socket can leave unread before its stream closes. */
 export const PREVIEW_SOCKET_MAX_BUFFERED_BYTES = 4 * PREVIEW_TUNNEL_WS_MESSAGE_MAX_BYTES;
+/** Messages all dev server sockets of one tunnel can leave unread together. */
+export const PREVIEW_TUNNEL_MAX_DOWNSTREAM_BUFFERED_BYTES = 32 * 1024 * 1024;
 /**
  * Unsent tunnel bytes an HTTP head or body frame can reach: one full head and
  * one full credit window for each stream. Frames of streams that already ended
@@ -51,6 +53,8 @@ export type TunnelStreamPort = {
   send(frame: PreviewTunnelFrame): boolean;
   /** Bytes accepted by `send` that the tunnel socket has not written out yet. */
   bufferedBytes(): number;
+  /** Makes room for `bytes` more to a dev server socket; it can close slow streams. */
+  reserveDownstream(bytes: number): void;
   /** The stream is over; the tunnel forgets its id. */
   finish(id: number): void;
 };
@@ -204,6 +208,29 @@ export class HttpWrapperStream implements WrapperTunnelStream {
 }
 
 /**
+ * Closes the slowest dev server streams until `bytes` more fit the bound of the
+ * tunnel, so stuck dev servers never cost a stream that keeps up.
+ */
+export function reserveDownstream(streams: Iterable<WrapperTunnelStream>, bytes: number): void {
+  const slow: WebSocketWrapperStream[] = [];
+  let total = bytes;
+  for (const stream of streams) {
+    if (!(stream instanceof WebSocketWrapperStream) || stream.downstreamBufferedBytes === 0) {
+      continue;
+    }
+    slow.push(stream);
+    total += stream.downstreamBufferedBytes;
+  }
+  if (total <= PREVIEW_TUNNEL_MAX_DOWNSTREAM_BUFFERED_BYTES) return;
+  slow.sort((a, b) => b.downstreamBufferedBytes - a.downstreamBufferedBytes);
+  for (const stream of slow) {
+    if (total <= PREVIEW_TUNNEL_MAX_DOWNSTREAM_BUFFERED_BYTES) return;
+    total -= stream.downstreamBufferedBytes;
+    stream.closeSlowServer();
+  }
+}
+
+/**
  * One WebSocket. Messages pass both ways without credit, as on the Containers
  * path. A side that does not keep up closes the stream instead of growing the
  * wrapper's memory.
@@ -277,6 +304,19 @@ export class WebSocketWrapperStream implements WrapperTunnelStream {
     this.finish(1001, 'Preview tunnel closed');
   }
 
+  /** Message bytes that the dev server has not read yet. */
+  get downstreamBufferedBytes(): number {
+    return this.done || this.socket === null ? 0 : this.socket.bufferedAmount;
+  }
+
+  /** Ends the stream of a dev server that does not read, and drops its unread messages. */
+  closeSlowServer(): void {
+    const socket = this.socket as (WebSocket & { terminate?: () => void }) | null;
+    this.closeBoth(1013, 'Preview server is too slow');
+    // A close waits for the unread messages, so only Bun's `terminate` frees them.
+    socket?.terminate?.();
+  }
+
   private relayDown(
     socket: WebSocket,
     data: string | Uint8Array<ArrayBuffer>,
@@ -285,9 +325,11 @@ export class WebSocketWrapperStream implements WrapperTunnelStream {
     // A closing socket reports its end through its own close event.
     if (socket.readyState !== WebSocket.OPEN) return;
     if (socket.bufferedAmount + bytes > PREVIEW_SOCKET_MAX_BUFFERED_BYTES) {
-      this.closeBoth(1013, 'Preview server is too slow');
+      this.closeSlowServer();
       return;
     }
+    this.port.reserveDownstream(bytes);
+    if (this.done) return;
     try {
       socket.send(data);
     } catch {

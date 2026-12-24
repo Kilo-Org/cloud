@@ -1,8 +1,10 @@
 import 'server-only';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { getRedisClient } from '@kilocode/web-shared/lib/redis';
+import { playIntegrityCallerDecodeRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import {
   native_admission_challenges,
   native_attested_keys,
@@ -150,6 +152,20 @@ const ADMISSION_KEY_ID_PATTERN = /^[A-Za-z0-9+/=_-]{1,256}$/;
 const PLAY_INTEGRITY_PAYLOAD_PATTERN = /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/;
 const MIN_PLAY_INTEGRITY_PAYLOAD_CHARS = 100;
 
+/**
+ * Cheap structural check for a Play Integrity token (classic compact JWE or
+ * opaque Standard Integrity token). Enforced both at payload classification
+ * and directly inside `verifyAndroidAdmission` so malformed tokens never spend
+ * either a per-caller or global decode slot.
+ */
+function isStructurallyValidPlayIntegrityToken(payload: string): boolean {
+  return (
+    payload.length >= MIN_PLAY_INTEGRITY_PAYLOAD_CHARS &&
+    payload.length <= MAX_ADMISSION_PAYLOAD_CHARS &&
+    PLAY_INTEGRITY_PAYLOAD_PATTERN.test(payload)
+  );
+}
+
 export type AdmissionClassification =
   | { ok: true; payload: AdmissionPayload }
   | { ok: false; reason: AdmissionMissingReason };
@@ -248,8 +264,7 @@ export function classifyAdmissionPayload(raw: unknown): AdmissionClassification 
   if (
     platform === 'android' &&
     payload !== DEV_SENTINEL_PAYLOAD &&
-    (payload.length < MIN_PLAY_INTEGRITY_PAYLOAD_CHARS ||
-      !PLAY_INTEGRITY_PAYLOAD_PATTERN.test(payload))
+    !isStructurallyValidPlayIntegrityToken(payload)
   ) {
     return { ok: false, reason: 'payload_invalid' };
   }
@@ -433,6 +448,16 @@ export type VerifyAdmissionOk = {
   assertionPersisted?: boolean;
 };
 
+export type VerifyAdmissionOptions = {
+  /**
+   * Platform-observed caller address (from `callerAddressFromHeaders`). Scopes
+   * the per-caller Play Integrity decode cap so one caller cannot exhaust the
+   * project-wide daily decode budget for other callers. Defaults to `'unknown'`
+   * when omitted.
+   */
+  callerAddress?: string;
+};
+
 /**
  * Perform full async admission verification BEFORE user settlement.
  *
@@ -449,7 +474,8 @@ export type VerifyAdmissionOk = {
  * recovery hint when the client may produce a new proof.
  */
 export async function verifyAdmissionAsync(
-  admission: AdmissionPayload
+  admission: AdmissionPayload,
+  options?: VerifyAdmissionOptions
 ): Promise<VerifyAdmissionOk | AdmissionRefusal> {
   // Atomically consume the challenge
   const now = new Date().toISOString();
@@ -487,7 +513,7 @@ export async function verifyAdmissionAsync(
   // is total.
   return admission.platform === 'ios'
     ? verifyAppleAdmission(admission)
-    : verifyAndroidAdmission(admission);
+    : verifyAndroidAdmission(admission, options?.callerAddress);
 }
 
 // ── Apple (iOS) admission ──────────────────────────────────────────────────
@@ -860,8 +886,34 @@ const INTEGRITY_REFUSAL_REASONS: Record<PlayIntegrityError, AdmissionRefusalReas
  */
 export const PLAY_INTEGRITY_DECODE_BUDGET_CAP = 2000;
 
+/**
+ * Per-caller cap on Play Integrity decodes within one 24-hour window (2.5% of
+ * the daily project-wide cap). Checked before `reservePlayIntegrityDecode` so
+ * one unauthenticated IP cannot exhaust the global decode budget for other
+ * users, while remaining generous for legitimate Android users on shared NATs
+ * (refresh tokens do not consume Play Integrity decodes).
+ */
+export const PLAY_INTEGRITY_CALLER_DECODE_CAP = 50;
+
+/** Fixed window length for the per-caller Play Integrity decode cap (24 hours). */
+export const PLAY_INTEGRITY_CALLER_DECODE_WINDOW_SECONDS = 24 * 60 * 60;
+
 /** The web budget day: the database's Pacific date, shared by every isolate. */
 const PACIFIC_BUDGET_DAY = sql`(now() at time zone 'America/Los_Angeles')::date`;
+
+/**
+ * One caller spent its Play Integrity decode allowance for the current window.
+ * A typed, retryable 429 refusal thrown before the global daily budget is
+ * charged, so one caller cannot exhaust decodes for legitimate callers.
+ */
+export class PlayIntegrityCallerRateLimitError extends Error {
+  readonly retryAfterSeconds: number;
+  constructor(retryAfterSeconds: number) {
+    super('Too many Play Integrity decode attempts for this caller');
+    this.name = 'PlayIntegrityCallerRateLimitError';
+    this.retryAfterSeconds = retryAfterSeconds;
+  }
+}
 
 /**
  * The day's decode budget is spent. A typed, retryable fault — never an
@@ -887,6 +939,41 @@ async function secondsUntilPacificMidnight(): Promise<number> {
 }
 
 /**
+ * Atomically charge one Play Integrity decode against the caller's fixed-window
+ * Redis allowance before touching the global daily budget. Keyed by a SHA-256
+ * digest of the normalized caller address and window bucket so IPv6 colons
+ * never collide with key delimiters, raw IPs stay out of Redis keys, and each
+ * window self-heals on rollover. Fails closed (throws) on Redis errors or
+ * invalid replies so an outage cannot open an uncapped path to the global cap.
+ */
+async function reservePlayIntegrityCallerDecode(
+  callerAddress?: string
+): Promise<{ allowed: true } | { allowed: false; retryAfterSeconds: number }> {
+  const now = Date.now();
+  const windowMs = PLAY_INTEGRITY_CALLER_DECODE_WINDOW_SECONDS * 1000;
+  const bucket = Math.floor(now / windowMs);
+  const retryAfterSeconds = Math.max(1, Math.ceil(((bucket + 1) * windowMs - now) / 1000));
+  const normalizedCaller = callerAddress?.trim() || 'unknown';
+  const digest = createHash('sha256').update(normalizedCaller).digest('hex');
+  const key = playIntegrityCallerDecodeRedisKey(digest, bucket);
+
+  const redis = await getRedisClient();
+  const result = await redis
+    .multi()
+    .incr(key)
+    .expire(key, PLAY_INTEGRITY_CALLER_DECODE_WINDOW_SECONDS * 2)
+    .exec();
+  const count = Array.isArray(result) ? result[0] : undefined;
+  if (typeof count !== 'number' || !Number.isInteger(count) || count < 1) {
+    throw new Error('Play Integrity caller decode limiter returned an invalid Redis reply');
+  }
+  if (count > PLAY_INTEGRITY_CALLER_DECODE_CAP) {
+    return { allowed: false, retryAfterSeconds };
+  }
+  return { allowed: true };
+}
+
+/**
  * Atomically charge one decode against today's Pacific-day budget. True when
  * the charge landed; false once the day's cap is spent, charged by no one.
  */
@@ -905,7 +992,8 @@ async function reservePlayIntegrityDecode(): Promise<boolean> {
 }
 
 async function verifyAndroidAdmission(
-  admission: AdmissionPayload
+  admission: AdmissionPayload,
+  callerAddress?: string
 ): Promise<VerifyAdmissionOk | AdmissionRefusal> {
   const { kind, challenge, payload } = admission;
 
@@ -921,6 +1009,29 @@ async function verifyAndroidAdmission(
         proofKind: kind,
       },
     };
+  }
+
+  // Reject structurally invalid tokens before charging either the per-caller
+  // allowance or the global daily Play Integrity decode budget.
+  if (!isStructurallyValidPlayIntegrityToken(payload)) {
+    return {
+      ok: false,
+      errorCode: ADMISSION_REQUIRED,
+      detail: {
+        reason: 'integrity_token_invalid',
+        source: 'play_integrity',
+        proofPlatform: admission.platform,
+        proofKind: kind,
+      },
+    };
+  }
+
+  // Enforce the per-caller decode cap BEFORE charging the global daily budget
+  // so one caller cannot exhaust the project-wide quota for legitimate users.
+  const callerCharge = await reservePlayIntegrityCallerDecode(callerAddress);
+  if (!callerCharge.allowed) {
+    countAdmissionCondition('play_integrity_caller_decode_rate_limited');
+    throw new PlayIntegrityCallerRateLimitError(callerCharge.retryAfterSeconds);
   }
 
   // Charge the decode budget before Google decodes anything. An exhausted

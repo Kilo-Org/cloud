@@ -35,8 +35,9 @@ import {
 }
 
 resource "cloudflare_r2_bucket" "pages_assets" {
-  account_id = var.cloudflare_account_id
-  name       = "pages-assets"
+  account_id   = var.cloudflare_account_id
+  name         = "pages-assets"
+  jurisdiction = "default"
 
   lifecycle {
     prevent_destroy = true

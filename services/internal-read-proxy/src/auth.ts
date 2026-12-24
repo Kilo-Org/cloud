@@ -4,12 +4,14 @@ import {
   INTERNAL_READ_PROXY_AUDIENCE,
   INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
   InternalReadProxyEligibilityResponseSchema,
+  InternalReadProxyMintDecisionBindingSchema,
   InternalReadProxyTokenIdSchema,
   STS_INTERNAL_READ_PROXY_TOKENS_MANAGE,
   STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ,
   UTS_STAFF_AUTHORIZATION_HEADER,
   WEB_INTERNAL_READ_PROXY_ELIGIBILITY_PATH,
   type InternalReadProxyEligibilityResponse,
+  type InternalReadProxyMintDecisionBinding,
 } from '@kilocode/sts-contracts';
 import {
   UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
@@ -34,10 +36,13 @@ const StaffClaimsSchema = z.looseObject({
   jti: z.string().min(1),
   auth_time: z.number().int().nonnegative(),
   amr: z.array(z.string().min(1)).min(1).max(8),
+  decision_binding: InternalReadProxyMintDecisionBindingSchema.optional(),
 });
 
 export type VerifiedStaff = {
   sub: string;
+  sid: string;
+  decisionBinding?: InternalReadProxyMintDecisionBinding;
 };
 
 export type ManageAuthResult =
@@ -251,7 +256,16 @@ export async function verifyManageRequest(
   ) {
     return { ok: false, kind: 'step_up_required' };
   }
-  return { ok: true, staff: { sub: parsed.data.sub } };
+  return {
+    ok: true,
+    staff: {
+      sub: parsed.data.sub,
+      sid: parsed.data.sid,
+      ...(parsed.data.decision_binding === undefined
+        ? {}
+        : { decisionBinding: parsed.data.decision_binding }),
+    },
+  };
 }
 
 /** Starts a cold eligibility credential mint without waiting for its result. */

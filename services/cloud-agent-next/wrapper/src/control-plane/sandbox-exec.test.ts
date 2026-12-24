@@ -451,6 +451,28 @@ describe('workload cgroup placement', () => {
     }
   );
 
+  it.each([undefined, 'typed input'])(
+    'never lets an environment name with = replace a protected variable with stdin %p',
+    async stdin => {
+      const leaf = fakeLeaf();
+      const env = { 'HOME=/tmp/other': 'x', 'PATH=/tmp/other': 'x', 'dotted.name': 'kept' };
+      try {
+        for (const workloadCgroup of [() => leaf, undefined]) {
+          const test = harness({ workloadCgroup });
+          expect(start(test, ['env'], { env, stdin }).ok).toBe(true);
+          await waitFor(() => test.exits.length === 1);
+          expect(test.exits[0]?.exit.exitCode).toBe(0);
+          expect(test.text()).toContain('dotted.name=kept');
+          expect(test.text()).toContain(`HOME=${path.join(root, 'workload-home')}\n`);
+          expect(test.text()).not.toContain('/tmp/other');
+          await test.exec.abortAll();
+        }
+      } finally {
+        fsSync.closeSync(leaf.procs);
+      }
+    }
+  );
+
   it('reports the signal that ended a placed command', async () => {
     const leaf = fakeLeaf();
     const test = harness({ workloadCgroup: () => leaf });

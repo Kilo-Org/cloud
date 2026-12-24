@@ -10,6 +10,7 @@ import {
   readTrustedFileAt,
   unlinkTrustedFileAt,
   writeTrustedFileAt,
+  type TrustedOwner,
 } from './control-plane/sandbox-files.js';
 import { logToFile } from './utils.js';
 
@@ -21,10 +22,15 @@ const profileRuleFileSchema = z
   .regex(/^[a-z0-9][a-z0-9-]*\.md$/)
   .refine(filename => filename !== cloudAgentRules.CLOUD_AGENT_RULES_FILENAME);
 
-async function readProfileRuleFiles(kilocodeFd: number, kilocodePath: string): Promise<string[]> {
+async function readProfileRuleFiles(
+  kilocodeFd: number,
+  kilocodePath: string,
+  allowedUid?: number
+): Promise<string[]> {
   try {
     const manifest = readTrustedFileAt(kilocodeFd, 'profile-instructions.json', {
       lexicalParent: kilocodePath,
+      ...(allowedUid === undefined ? {} : { allowedUid }),
     });
     if (manifest === null) return [];
     const entries = z.array(z.unknown()).parse(JSON.parse(manifest));
@@ -48,20 +54,31 @@ async function readProfileRuleFiles(kilocodeFd: number, kilocodePath: string): P
 export async function writeRuntimeInstructions(
   home: string,
   instructions: readonly RuntimeInstructionInput[] | undefined,
-  options: { replaceExisting?: boolean } = {}
+  options: { replaceExisting?: boolean; trustedUid?: number; trustedOwner?: TrustedOwner } = {}
 ): Promise<void> {
   if (!instructions?.length && !options.replaceExisting) return;
-  const homePin = pinTrustedHome(home);
+  const owner = options.trustedOwner;
+  const allowedUid = owner?.uid ?? options.trustedUid;
+  const readOwnership = allowedUid === undefined ? {} : { allowedUid };
+  const writeOwnership = {
+    ...readOwnership,
+    ...(owner === undefined ? {} : { owner }),
+  };
+  const homePin = pinTrustedHome(home, readOwnership);
   let kilocodeFd: number | null = null;
   let rulesFd: number | null = null;
   try {
     const kilocodePath = path.join(homePin.path, KILOCODE_DIR);
     kilocodeFd = ensureTrustedChildDirectory(homePin.fd, KILOCODE_DIR, {
       lexicalParent: homePin.path,
+      ...writeOwnership,
     });
     const rulesDir = path.join(kilocodePath, RULES_DIR);
-    rulesFd = ensureTrustedChildDirectory(kilocodeFd, RULES_DIR, { lexicalParent: kilocodePath });
-    const previous = await readProfileRuleFiles(kilocodeFd, kilocodePath);
+    rulesFd = ensureTrustedChildDirectory(kilocodeFd, RULES_DIR, {
+      lexicalParent: kilocodePath,
+      ...writeOwnership,
+    });
+    const previous = await readProfileRuleFiles(kilocodeFd, kilocodePath, allowedUid);
     const retained = new Set<string>();
     for (const instruction of instructions ?? []) {
       // Backstop for callers bypassing profile validation; never replace built-in rules.
@@ -73,6 +90,7 @@ export async function writeRuntimeInstructions(
       writeTrustedFileAt(rulesFd, filename, instruction.content, {
         createMode: 0o600,
         lexicalParent: rulesDir,
+        ...writeOwnership,
       });
       retained.add(filename);
     }
@@ -85,6 +103,7 @@ export async function writeRuntimeInstructions(
           fd = openTrustedFileAt(rulesFd, filename, {
             mode: 'read',
             lexicalParent: rulesDir,
+            ...readOwnership,
           });
         } catch (error) {
           const code = error instanceof Error && 'code' in error ? error.code : undefined;
@@ -107,7 +126,7 @@ export async function writeRuntimeInstructions(
       JSON.stringify(
         options.replaceExisting ? [...retained] : [...new Set([...previous, ...retained])]
       ),
-      { createMode: 0o600, lexicalParent: kilocodePath }
+      { createMode: 0o600, lexicalParent: kilocodePath, ...writeOwnership }
     );
   } finally {
     if (rulesFd !== null) closePinnedDescriptor(rulesFd);

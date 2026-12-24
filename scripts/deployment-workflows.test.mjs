@@ -942,9 +942,9 @@ test('change-detection gates keep blobs lazy with shallow CI checkouts', () => {
   // so they need every commit and keep the mirror off to stay within budget: a
   // shallow clone makes `git merge-base --is-ancestor` unresolvable there, which
   // for the deploy gate leaves target_sha empty and silently stops every
-  // deployment. The CI change detectors are read-only, use the mirror, and
-  // fetch a missing base commit lazily from a shallow blobless checkout. Every
-  // gate leaves blobs lazy because its diffs compare trees only.
+  // deployment. The CI change detectors are read-only and use the mirror.
+  // CI `changes` uses an unfiltered depth-2 checkout (avoiding a 24s+10s
+  // promisor blob fetch across 23k files); the other gates leave blobs lazy.
   const kiloAppCi = workflow('kilo-app-ci');
   for (const [workflow, job, expectedDepth, expectedCheckout, mirrorFree, expectedFilter] of [
     [gate, 'check', 0, blacksmithCheckout, true, 'blob:none'],

@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the single-pass trie matcher, span mapping and post-rewrite neutralizer stay together so the gate's invariants are auditable in one file. */
 import { type TFunction } from 'i18next';
 import { marked, type Token, type Tokens, type TokensList } from 'marked';
 
@@ -73,6 +74,15 @@ function escapeMarkdownText(text: string): string {
   return text.replaceAll(/\s+/g, ' ').replaceAll(/[\\`*_[\]<>!#~|()&]/g, String.raw`\$&`);
 }
 
+/** Whether the character at `at` is preceded by an odd run of backslashes. */
+function isEscaped(value: string, at: number): boolean {
+  let backslashes = 0;
+  for (let index = at - 1; index >= 0 && value.charAt(index) === '\\'; index -= 1) {
+    backslashes += 1;
+  }
+  return backslashes % 2 === 1;
+}
+
 /**
  * Percent-encoded link destination for an image URL, or null when the URL holds
  * a lone surrogate and cannot be encoded. `image.href` comes from rendered
@@ -121,6 +131,12 @@ const MAX_IMAGE_PROBES = 8;
 /** One character per edge; `raw` marks the end of the key spelled by the path. */
 type TrieNode = { children: Map<string, TrieNode>; raw: string | null };
 
+/** A half-open source span in the value being rewritten. */
+type SourceSpan = { start: number; end: number };
+
+/** Canonical text plus the source span each of its code units came from. */
+type CanonicalText = { text: string; starts: number[]; ends: number[] };
+
 function buildTrie(keys: readonly string[]): TrieNode {
   const root: TrieNode = { children: new Map(), raw: null };
   for (const key of keys) {
@@ -141,26 +157,106 @@ function buildTrie(keys: readonly string[]): TrieNode {
 }
 
 /**
+ * Canonical form for comparing `marked` token source with the original markdown:
+ * line endings become `\n`, table-escaped pipes become `|`, NUL becomes
+ * U+FFFD, and container prefixes (indentation and blockquote markers) at line
+ * starts are dropped. `starts`/`ends` map every canonical code unit back to the
+ * exact source span it covers.
+ */
+function canonicalizeText(value: string): CanonicalText {
+  const chars: string[] = [];
+  const starts: number[] = [];
+  const ends: number[] = [];
+  let atLineStart = true;
+  let at = 0;
+  while (at < value.length) {
+    let prefixEnd = at;
+    if (atLineStart) {
+      while (prefixEnd < value.length) {
+        const char = value.charAt(prefixEnd);
+        if (char === ' ' || char === '\t' || char === '>') {
+          prefixEnd += 1;
+        } else {
+          break;
+        }
+      }
+    }
+    if (prefixEnd !== at) {
+      at = prefixEnd;
+    } else {
+      const char = value.charAt(at);
+      if (char === '\r' || char === '\n') {
+        const end = char === '\r' && value.charAt(at + 1) === '\n' ? at + 2 : at + 1;
+        chars.push('\n');
+        starts.push(at);
+        ends.push(end);
+        at = end;
+        atLineStart = true;
+      } else if (char === '\\' && value.charAt(at + 1) === '|') {
+        chars.push('|');
+        starts.push(at);
+        ends.push(at + 2);
+        at += 2;
+        atLineStart = false;
+      } else if (char === '\u0000') {
+        chars.push('\uFFFD');
+        starts.push(at);
+        ends.push(at + 1);
+        at += 1;
+        atLineStart = false;
+      } else {
+        chars.push(char);
+        starts.push(at);
+        ends.push(at + 1);
+        at += 1;
+        atLineStart = false;
+      }
+    }
+  }
+  return { text: chars.join(''), starts, ends };
+}
+
+function canonicalizeKey(key: string): string {
+  return canonicalizeText(key).text;
+}
+
+/**
  * Every occurrence of every key in `value`, overlapping ones included, from one
  * left-to-right traversal: a bucket per key, ascending, with a restart per key
  * avoided. A key that ends inside a longer key's path still gets its own hits.
+ * Matching runs over canonical text so container prefixes, line endings, and
+ * table pipe escapes map back to exact source spans.
  */
-function locateOccurrences(value: string, keys: readonly string[]): Map<string, number[]> {
-  const buckets = new Map<string, number[]>();
+function locateOccurrences(value: string, keys: readonly string[]): Map<string, SourceSpan[]> {
+  const buckets = new Map<string, SourceSpan[]>();
+  const rawsByCanonical = new Map<string, string[]>();
   for (const key of keys) {
     buckets.set(key, []);
+    const canonical = canonicalizeKey(key);
+    const raws = rawsByCanonical.get(canonical);
+    if (raws) {
+      raws.push(key);
+    } else {
+      rawsByCanonical.set(canonical, [key]);
+    }
   }
-  const root = buildTrie(keys);
-  for (let start = 0; start < value.length; start += 1) {
-    let node = root.children.get(value.charAt(start));
-    let end = start;
+  const root = buildTrie([...rawsByCanonical.keys()]);
+  const source = canonicalizeText(value);
+  for (let start = 0; start < source.text.length; start += 1) {
+    let node = root.children.get(source.text.charAt(start));
+    let last = start;
     while (node !== undefined) {
-      const key = node.raw;
-      if (key !== null) {
-        buckets.get(key)?.push(start);
+      if (node.raw !== null) {
+        const span = {
+          start: source.starts[start] ?? start,
+          end: source.ends[last] ?? last + 1,
+        };
+        for (const raw of rawsByCanonical.get(node.raw) ?? []) {
+          buckets.get(raw)?.push(span);
+        }
       }
-      end += 1;
-      node = node.children.get(value.charAt(end));
+      last += 1;
+      node = node.children.get(source.text.charAt(last));
     }
   }
   return buckets;
@@ -170,13 +266,13 @@ function locateOccurrences(value: string, keys: readonly string[]): Map<string, 
  * `indexOf` restarts at the end of the copy it just kept, so a candidate that
  * overlaps it is skipped: keep only the hits at or past the previous copy's end.
  */
-function occurrences(candidates: readonly number[], length: number): number[] {
-  const found: number[] = [];
+function occurrences(candidates: readonly SourceSpan[]): SourceSpan[] {
+  const found: SourceSpan[] = [];
   let cursor = 0;
-  for (const at of candidates) {
-    if (at >= cursor) {
-      found.push(at);
-      cursor = at + length;
+  for (const span of candidates) {
+    if (span.start >= cursor) {
+      found.push(span);
+      cursor = span.end;
     }
   }
   return found;
@@ -291,13 +387,117 @@ function substituteImageLoadLinks(value: string, hrefs: readonly string[]): stri
   return parts.join('');
 }
 
+function imageSignature(image: MarkdownImageRef): string {
+  return `${image.inLink ? '1' : '0'}\u0000${image.raw}\u0000${image.href}`;
+}
+
+function collectImageSpans(value: string, raws: readonly string[]): SourceSpan[] {
+  const buckets = locateOccurrences(value, raws);
+  const spans: SourceSpan[] = [];
+  for (const raw of raws) {
+    const found = buckets.get(raw) ?? [];
+    if (found.length > 0) {
+      spans.push(...found);
+    } else {
+      let from = 0;
+      while (from <= value.length - raw.length) {
+        const at = value.indexOf(raw, from);
+        if (at === -1) {
+          break;
+        }
+        spans.push({ start: at, end: at + raw.length });
+        from = at + raw.length;
+      }
+    }
+  }
+  return spans.sort((a, b) => a.start - b.start);
+}
+
+/**
+ * Last line of defense after the targeted rewrite: if any image that was not
+ * originally allowed still parses in `rewritten`, neutralize non-allowed `![`
+ * openers so no fetchable gated image reaches the native renderer. Allowed
+ * images keep their exact source spans and stay displayable.
+ */
+function neutralizeRemainingImages(
+  original: string,
+  rewritten: string,
+  blocked: readonly MarkdownImageRef[]
+): string {
+  if (!rewritten.includes('![')) {
+    return rewritten;
+  }
+  const remaining = findMarkdownImages(rewritten);
+  if (remaining.length === 0) {
+    return rewritten;
+  }
+  const blockedCounts = new Map<string, number>();
+  for (const image of blocked) {
+    const key = imageSignature(image);
+    blockedCounts.set(key, (blockedCounts.get(key) ?? 0) + 1);
+  }
+  const allowedCounts = new Map<string, number>();
+  for (const image of findMarkdownImages(original)) {
+    const key = imageSignature(image);
+    const blockedCount = blockedCounts.get(key) ?? 0;
+    if (blockedCount > 0) {
+      if (blockedCount === 1) {
+        blockedCounts.delete(key);
+      } else {
+        blockedCounts.set(key, blockedCount - 1);
+      }
+    } else {
+      allowedCounts.set(key, (allowedCounts.get(key) ?? 0) + 1);
+    }
+  }
+  let hasUnblockedReplacement = false;
+  const protectedRaws = new Set<string>();
+  const remainingAllowed = new Map(allowedCounts);
+  for (const image of remaining) {
+    const key = imageSignature(image);
+    const count = remainingAllowed.get(key) ?? 0;
+    if (count > 0) {
+      remainingAllowed.set(key, count - 1);
+      protectedRaws.add(image.raw);
+    } else {
+      hasUnblockedReplacement = true;
+    }
+  }
+  if (!hasUnblockedReplacement) {
+    return rewritten;
+  }
+  const protectedSpans = collectImageSpans(rewritten, [...protectedRaws]);
+  const parts: string[] = [];
+  let cursor = 0;
+  let protectedIndex = 0;
+  let currentSpan: SourceSpan | undefined = protectedSpans[protectedIndex];
+  for (let at = 0; at + 1 < rewritten.length; at += 1) {
+    while (currentSpan !== undefined && currentSpan.end <= at) {
+      protectedIndex += 1;
+      currentSpan = protectedSpans[protectedIndex];
+    }
+    if (
+      rewritten.charAt(at) === '!' &&
+      rewritten.charAt(at + 1) === '[' &&
+      !isEscaped(rewritten, at) &&
+      !(currentSpan !== undefined && at >= currentSpan.start && at < currentSpan.end)
+    ) {
+      parts.push(rewritten.slice(cursor, at + 1), String.raw`\[`);
+      cursor = at + 2;
+    }
+  }
+  parts.push(rewritten.slice(cursor));
+  return parts.join('');
+}
+
 /**
  * Rewrites every image in `blocked` so the native markdown view never fetches
  * it: HTTPS images become a "Load" link (see `parseImageLoadUrl`), http and
  * data images an "HTTPS images only" note. A copy of the image syntax that
  * `marked` reads as literal text (code, an escaped `\!`) is left alone while the
  * probe budget lasts. If a copy cannot be located, every copy is rewritten and
- * its URL is replaced so it still never loads.
+ * its URL is replaced so it still never loads. Any non-allowed image that still
+ * parses after that is neutralized before returning.
  */
 export function gateMarkdownImages(
   value: string,
@@ -321,7 +521,7 @@ export function gateMarkdownImages(
   const buckets = locateOccurrences(value, [...byRaw.keys()]);
   let probesLeft = MAX_IMAGE_PROBES;
   for (const [raw, { image, count }] of byRaw) {
-    const all = occurrences(buckets.get(raw) ?? [], raw.length);
+    const all = occurrences(buckets.get(raw) ?? []);
     // With no more copies than images every copy is an image. Otherwise, while
     // the budget lasts, tell images from literal text with the lexer: swapping
     // a copy's `!` for a letter turns a real image into a link and changes
@@ -333,8 +533,8 @@ export function gateMarkdownImages(
       probesLeft -= all.length;
     }
     const images = probe
-      ? all.filter(at => {
-          const probed = `${value.slice(0, at)}x${value.slice(at + 1)}`;
+      ? all.filter(span => {
+          const probed = `${value.slice(0, span.start)}x${value.slice(span.start + 1)}`;
           const left = collectImages(marked.lexer(probed, { gfm: true }));
           return left.filter(other => other.raw === raw).length < count;
         })
@@ -344,8 +544,17 @@ export function gateMarkdownImages(
       unfoundHrefs.push(image.href);
     }
     const text = gatedImageMarkdown(image, t);
-    for (const at of located ? images : all) {
-      edits.push({ start: at, end: at + raw.length, text });
+    for (const span of located ? images : all) {
+      const escapedLeadingBang =
+        text.startsWith('[') &&
+        span.start > 0 &&
+        value.charAt(span.start - 1) === '!' &&
+        !isEscaped(value, span.start - 1);
+      edits.push(
+        escapedLeadingBang
+          ? { start: span.start - 1, end: span.end, text: `\\!${text}` }
+          : { start: span.start, end: span.end, text }
+      );
     }
   }
   edits.sort((a, b) => a.start - b.start);
@@ -361,20 +570,20 @@ export function gateMarkdownImages(
   rewritten += value.slice(cursor);
   // One href can go unfound many times; its first appearance decides its place.
   const hrefs = [...new Set(unfoundHrefs)];
-  if (hrefs.length === 0) {
-    return rewritten;
-  }
-  if (hrefsRewriteIndependently(hrefs)) {
-    const onePass = substituteImageLoadLinks(rewritten, hrefs);
+  if (hrefs.length > 0) {
+    const onePass = hrefsRewriteIndependently(hrefs)
+      ? substituteImageLoadLinks(rewritten, hrefs)
+      : null;
     if (onePass !== null) {
-      return onePass;
+      rewritten = onePass;
+    } else {
+      // The guarded path keeps one pass per report, duplicates included: an
+      // href that overlaps the load scheme can be spelled out again by an
+      // earlier replacement, so each reported copy gets the pass it had before.
+      for (const href of unfoundHrefs) {
+        rewritten = rewritten.replaceAll(href, IMAGE_LOAD_SCHEME);
+      }
     }
   }
-  // The guarded path keeps one pass per report, duplicates included: an href
-  // that overlaps the load scheme can be spelled out again by an earlier
-  // replacement, so each reported copy gets the pass it had before.
-  for (const href of unfoundHrefs) {
-    rewritten = rewritten.replaceAll(href, IMAGE_LOAD_SCHEME);
-  }
-  return rewritten;
+  return neutralizeRemainingImages(value, rewritten, blocked);
 }

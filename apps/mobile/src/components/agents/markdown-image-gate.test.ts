@@ -91,4 +91,77 @@ describe('gateMarkdownImages', () => {
     expect(gated).not.toContain(IMAGE);
     lexer.mockRestore();
   });
+
+  it('rewrites a multiline blockquote image with an entity-encoded destination', () => {
+    const value = '> ![a](\n> https://evil.example/&#46;x.png)';
+    const gated = gate(value);
+    expect(findMarkdownImages(gated)).toEqual([]);
+    expect(gated).toContain('kilo-image-load:');
+  });
+
+  it('rewrites a multiline list image with a backslash-escaped destination', () => {
+    const value = '- ![a](\n  https://evil.example/\\.x.png)';
+    const gated = gate(value);
+    expect(findMarkdownImages(gated)).toEqual([]);
+    expect(gated).toContain('kilo-image-load:');
+  });
+
+  it('rewrites a CRLF image with an entity-encoded destination', () => {
+    const value = '![a](\r\nhttps://evil.example/&#46;x.png)';
+    const gated = gate(value);
+    expect(findMarkdownImages(gated)).toEqual([]);
+    expect(gated).toContain('kilo-image-load:');
+  });
+
+  it('rewrites a table-cell image whose destination escapes a pipe', () => {
+    const value = '| ![a](https://evil.example/x\\|y.png) |\n| --- |';
+    const gated = gate(value);
+    expect(findMarkdownImages(gated)).toEqual([]);
+    expect(gated).toContain('kilo-image-load:');
+  });
+
+  it('rewrites a reference-style image split across blockquote lines', () => {
+    const value = '> ![a\n> b][pic]\n\n[pic]: https://evil.example/&#46;x.png';
+    const gated = gate(value);
+    expect(findMarkdownImages(gated)).toEqual([]);
+    expect(gated).toContain('kilo-image-load:');
+  });
+
+  it.each([1, 8, 9])('gates a table-cell image with %i literal code-fence copies', decoys => {
+    const table = '| ![a](https://evil.example/x\\|y.png) |\n| --- |';
+    const literal = '![a](https://evil.example/x|y.png)';
+    const fence = ['```', ...Array.from({ length: decoys }, () => literal), '```'].join('\n');
+    const gated = gate(`${table}\n\n${fence}`);
+    expect(findMarkdownImages(gated)).toEqual([]);
+    if (decoys === 1) {
+      expect(gated).toContain(fence);
+    }
+  });
+
+  it('preserves a code-span literal while gating a multiline blockquote image', () => {
+    const decoy = '`![a](\nhttps://evil.example/&#46;x.png)`';
+    const value = `> ![a](\n> https://evil.example/&#46;x.png)\n\n${decoy}`;
+    const gated = gate(value);
+    expect(findMarkdownImages(gated)).toEqual([]);
+    expect(gated).toContain(decoy);
+  });
+
+  it('does not form an image when an unescaped exclamation precedes a gated image', () => {
+    const gated = gate('!![a](https://evil.example/x.png)');
+    expect(findMarkdownImages(gated)).toEqual([]);
+    expect(gated).toContain('kilo-image-load:');
+  });
+
+  it('keeps an allowed image intact while gating a blocked multiline image', () => {
+    const allowed = '![ok](https://good.example/ok.png)';
+    const value = `${allowed}\n\n> ![bad](\n> https://evil.example/&#46;x.png)`;
+    const blocked = findMarkdownImages(value).filter(image =>
+      image.href.startsWith('https://evil.example/')
+    );
+    const gated = gateMarkdownImages(value, blocked, t);
+    expect(gated).toContain(allowed);
+    const remaining = findMarkdownImages(gated);
+    expect(remaining).toHaveLength(1);
+    expect(remaining[0]?.href).toBe('https://good.example/ok.png');
+  });
 });

@@ -7,7 +7,10 @@ import {
   user_deletion_requests,
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
-import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
+import {
+  normalizeSsoDomain,
+  ssoDomainLookupSpellings,
+} from '@kilocode/app-shared/organizations/sso-domain';
 import type { AccountImportContinuityRead, WebMirrorImportRequest } from '@kilocode/uts-contracts';
 import { runAfterResponse } from '@/lib/after-response';
 import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
@@ -178,7 +181,8 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
         normalizedDomain !== null &&
         normalizedDomain === domain &&
         owner.sso_domain === normalizedDomain &&
-        ASCII_SSO_DOMAIN.test(normalizedDomain)
+        ASCII_SSO_DOMAIN.test(normalizedDomain) &&
+        ssoDomainLookupSpellings(normalizedDomain).length === 1
           ? domainAuthorityFromClaims(
               normalizedDomain,
               (owner.sso_claims ?? []).filter(claim => claim.matchedDomain === normalizedDomain)
@@ -254,7 +258,12 @@ export async function deliverSnapshot(
   const domain = getLowerDomainFromEmail(snapshot.primary_email);
   const normalizedDomain = domain === null ? null : normalizeSsoDomain(domain);
   const inlineSsoDomain =
-    normalizedDomain !== null && ASCII_SSO_DOMAIN.test(normalizedDomain) ? normalizedDomain : null;
+    normalizedDomain !== null &&
+    normalizedDomain === domain &&
+    ASCII_SSO_DOMAIN.test(normalizedDomain) &&
+    ssoDomainLookupSpellings(normalizedDomain).length === 1
+      ? normalizedDomain
+      : null;
 
   // Precompute the deletion-fence HMAC outside each snapshot read so periodic STS secret
   // revalidation never blocks inside a check or the locked compensation writer, while

@@ -67,8 +67,8 @@ function edgeSnapshotRow() {
 
 const edgeAuthorityRow = {
   id: EDGE_SNAPSHOT_ORGANIZATION_ID,
-  domain: 'example.ος',
-  matchedDomain: 'example.ος',
+  domain: 'example.xn--0xai',
+  matchedDomain: 'example.xn--0xai',
   parentOrganizationId: null,
   workosOrganizationId: EDGE_SNAPSHOT_WORKOS_ORGANIZATION_ID,
 };
@@ -78,7 +78,7 @@ const expectedEdgeSnapshot = {
   organizationId: EDGE_SNAPSHOT_ORGANIZATION_ID,
   source: 'self',
   sourceOrganizationId: EDGE_SNAPSHOT_ORGANIZATION_ID,
-  domains: ['example.ος'],
+  domains: ['example.xn--0xai'],
   workosOrganizationId: EDGE_SNAPSHOT_WORKOS_ORGANIZATION_ID,
   orgName: 'Mixed Case Snapshot',
   organizationAuthorityVersion: 777,
@@ -643,32 +643,70 @@ describe('organization SSO policy', () => {
     ).rejects.toMatchObject({ cause: { code: '23505' } });
   });
 
-  test('keeps a claim matched by the database lowercase authoritative over JavaScript folding', async () => {
+  test('resolves an equivalent Unicode spelling to its canonical punycode claim', async () => {
     const organization = await createOrganization({ name: 'Greek Case Organization' }, [
-      'example.οσ',
+      'example.xn--0xai',
     ]);
 
-    // PostgreSQL lower() maps the final sigma to σ (example.οσ), while JavaScript maps it to ς
-    // (example.ος). The claim matches the query through the database expression, so it stays
-    // authoritative; bucketing by a JavaScript fold would drop it.
+    // The stored claim is the canonical A-label. A different Unicode spelling that maps to the
+    // same A-label matches the canonical claim directly.
     const authorities = await resolveSsoAuthoritiesForDomains(['Example.Οσ']);
     expect(authorities.get('Example.Οσ')).toEqual({
       status: 'required',
-      domain: 'example.οσ',
+      domain: 'example.xn--0xai',
       sourceOrganizationId: organization.id,
       workosOrganizationId: null,
     });
   });
 
+  test('resolves a legacy Unicode stored claim for both U-label and A-label input', async () => {
+    const organization = await createOrganization({ name: 'Legacy Unicode SSO Organization' }, [
+      'example.рф',
+    ]);
+    const expected = {
+      status: 'required',
+      domain: 'example.xn--p1ai',
+      sourceOrganizationId: organization.id,
+      workosOrganizationId: null,
+    };
+
+    await expect(resolveSsoAuthorityForDomain('example.рф')).resolves.toEqual(expected);
+    await expect(resolveSsoAuthorityForDomain('EXAMPLE.РФ')).resolves.toEqual(expected);
+    await expect(resolveSsoAuthorityForDomain('example.xn--p1ai')).resolves.toEqual(expected);
+    await expect(resolveEffectiveOrganizationSsoPolicy(organization.id)).resolves.toEqual({
+      status: 'required',
+      organizationId: organization.id,
+      source: 'self',
+      sourceOrganizationId: organization.id,
+      domains: ['example.xn--p1ai'],
+    });
+  });
+
+  test('reports legacy Unicode and canonical A-label claims on one IDN as ambiguous', async () => {
+    const legacy = await createOrganization({ name: 'Legacy Claim Organization' }, ['example.рф']);
+    await createOrganization({ name: 'Canonical Claim Organization' }, ['example.xn--p1ai']);
+
+    await expect(resolveSsoAuthorityForDomain('example.рф')).resolves.toEqual({
+      status: 'misconfigured',
+      domain: 'example.xn--p1ai',
+      reason: 'ambiguous_domain',
+    });
+    await expect(resolveEffectiveOrganizationSsoPolicy(legacy.id)).resolves.toEqual({
+      status: 'misconfigured',
+      organizationId: legacy.id,
+      reason: 'ambiguous_domain',
+    });
+  });
+
   test('resolves a fallback authority when normalization changes the stored domain', async () => {
     const organizationId = '00000000-0000-0000-0000-000000000001';
-    // PostgreSQL lower() maps the final sigma of 'example.οΣ' to σ, while JavaScript
-    // lowercases it to the final ς. The inline read cannot answer for the
-    // JavaScript-normalized domain, so the fallback looks up 'example.ος' directly.
+    // The stored row still carries a Unicode spelling ('example.οΣ'), while normalization
+    // produces the canonical A-label 'example.xn--0xai'. The inline read cannot answer for the
+    // canonical domain, so the fallback looks up 'example.xn--0xai' directly.
     const authorityRow = {
       id: organizationId,
-      domain: 'example.ος',
-      matchedDomain: 'example.ος',
+      domain: 'example.xn--0xai',
+      matchedDomain: 'example.xn--0xai',
       parentOrganizationId: null,
       workosOrganizationId: 'org_sso_policy_mixed_case',
     };
@@ -714,7 +752,7 @@ describe('organization SSO policy', () => {
         organizationId,
         source: 'self',
         sourceOrganizationId: organizationId,
-        domains: ['example.ος'],
+        domains: ['example.xn--0xai'],
         workosOrganizationId: 'org_sso_policy_mixed_case',
       });
       expect(select).toHaveBeenCalledTimes(2);

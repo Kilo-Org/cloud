@@ -17,7 +17,10 @@ import * as z from 'zod';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { organization_sso_domains, organizations } from '@kilocode/db/schema';
 import { and, eq, isNull } from 'drizzle-orm';
-import { OrganizationSSODomainSchema } from '@kilocode/web-shared/lib/organizations/company-domain';
+import {
+  OrganizationSSODomainSchema,
+  normalizeSsoDomain,
+} from '@kilocode/web-shared/lib/organizations/company-domain';
 import type { OrganizationSsoConfigView } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import {
@@ -473,9 +476,12 @@ export const organizationSsoRouter = createTRPCRouter({
         }
 
         const claimedDomains = await readSsoDomains(tx, organizationId);
+        const claimedDomainKeys = new Set(
+          claimedDomains.map(claimed => normalizeSsoDomain(claimed) ?? claimed)
+        );
         if (
           claimedDomains.length >= MAX_SSO_DOMAINS_PER_ORGANIZATION &&
-          !claimedDomains.includes(domain)
+          !claimedDomainKeys.has(domain)
         ) {
           throw new TRPCError({
             code: 'BAD_REQUEST',
@@ -500,7 +506,7 @@ export const organizationSsoRouter = createTRPCRouter({
         // Enabling SSO for the first time requires all existing non-bot human
         // members (of the org and its direct children) to match the new domain.
         // Adding a domain to an already-enforced org only widens the allowed set.
-        if (claimedDomains.length === 0) {
+        if (claimedDomainKeys.size === 0) {
           const ineligible = await findIneligibleHumanMembersForSsoDomains(tx, {
             organizationId,
             allowedDomains: [domain],
@@ -513,6 +519,8 @@ export const organizationSsoRouter = createTRPCRouter({
             });
           }
         }
+
+        if (claimedDomainKeys.has(domain)) return;
 
         // The authority read answered `unmatched` when the only row belongs to a
         // soft-deleted organization, so the insert's unique conflict is the
@@ -586,8 +594,14 @@ export const organizationSsoRouter = createTRPCRouter({
 
         await lockSsoDomainAuthorities(tx, [domain]);
         const claimedDomains = await readSsoDomains(tx, organizationId);
-        const remainingDomains = claimedDomains.filter(claimed => claimed !== domain);
-        if (claimedDomains.includes(domain) && remainingDomains.length > 0) {
+        const requestedDomainKey = normalizeSsoDomain(domain);
+        const storedDomain = claimedDomains.find(
+          claimed =>
+            claimed === domain ||
+            (requestedDomainKey !== null && normalizeSsoDomain(claimed) === requestedDomainKey)
+        );
+        const remainingDomains = claimedDomains.filter(claimed => claimed !== storedDomain);
+        if (storedDomain !== undefined && remainingDomains.length > 0) {
           const ineligible = await findIneligibleHumanMembersForSsoDomains(tx, {
             organizationId,
             allowedDomains: remainingDomains,
@@ -605,7 +619,7 @@ export const organizationSsoRouter = createTRPCRouter({
           .where(
             and(
               eq(organization_sso_domains.organization_id, organizationId),
-              eq(organization_sso_domains.domain, domain)
+              eq(organization_sso_domains.domain, storedDomain ?? domain)
             )
           )
           .returning({ domain: organization_sso_domains.domain });

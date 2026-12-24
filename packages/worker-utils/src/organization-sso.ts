@@ -13,7 +13,10 @@ import {
   type SsoAuthorityRow,
   type SsoProof,
 } from '@kilocode/app-shared/organizations/sso-policy';
-import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
+import {
+  normalizeSsoDomain,
+  ssoDomainLookupSpellings,
+} from '@kilocode/app-shared/organizations/sso-domain';
 import { and, eq, inArray, isNull, sql, type SQLWrapper } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import {
@@ -37,6 +40,12 @@ async function loadLiveDomainAuthorities(
   domains: readonly string[]
 ): Promise<SsoAuthorityRow[]> {
   if (domains.length === 0) return [];
+  const spellings = new Set<string>();
+  for (const domain of domains) {
+    const forms = ssoDomainLookupSpellings(domain);
+    if (forms.length === 0) spellings.add(domain);
+    for (const form of forms) spellings.add(form);
+  }
 
   return db
     .select({
@@ -49,7 +58,10 @@ async function loadLiveDomainAuthorities(
     .from(organization_sso_domains)
     .innerJoin(organizations, eq(organizations.id, organization_sso_domains.organization_id))
     .where(
-      and(inArray(organization_sso_domains.domain, [...domains]), isNull(organizations.deleted_at))
+      and(
+        inArray(organization_sso_domains.domain, [...spellings]),
+        isNull(organizations.deleted_at)
+      )
     );
 }
 
@@ -137,22 +149,25 @@ async function effectivePolicyForRows(
       const domain = normalizeSsoDomain(rawDomain);
       if (!domain) continue;
       normalizedDomains.add(domain);
-      // The inline authority read matches stored domains, while the previous two-query
-      // implementation matched JavaScript-normalized domains. A stored value whose
-      // normalization changes it keeps the exact old lookup through the fallback.
-      if (domain !== rawDomain) edgeNormalizedDomains.add(domain);
+      // The inline authority read matches stored domains exactly, while a stored
+      // value whose normalization changes it or an internationalized domain with
+      // legacy Unicode spellings needs the canonical multi-spelling lookup.
+      if (domain !== rawDomain || ssoDomainLookupSpellings(domain).length > 1) {
+        edgeNormalizedDomains.add(domain);
+      }
     }
   }
 
   const authoritiesByDomain = new Map<string, SsoAuthorityRow[]>();
   const seenAuthorityDomains = new Set<string>();
   const addAuthority = (authority: SsoAuthorityRow) => {
-    if (!normalizedDomains.has(authority.matchedDomain)) return;
+    const key = normalizeSsoDomain(authority.domain) ?? authority.matchedDomain;
+    if (!normalizedDomains.has(key)) return;
     if (seenAuthorityDomains.has(authority.domain)) return;
     seenAuthorityDomains.add(authority.domain);
-    const matches = authoritiesByDomain.get(authority.matchedDomain) ?? [];
+    const matches = authoritiesByDomain.get(key) ?? [];
     matches.push(authority);
-    authoritiesByDomain.set(authority.matchedDomain, matches);
+    authoritiesByDomain.set(key, matches);
   };
   if (preloadedAuthorities) {
     for (const organization of organizationRows) {

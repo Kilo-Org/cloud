@@ -22,7 +22,10 @@ import {
   type SsoPolicyMisconfigurationReason,
   type SsoDomainAuthority,
 } from '@kilocode/app-shared/organizations/sso-policy';
-import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
+import {
+  normalizeSsoDomain,
+  ssoDomainLookupSpellings,
+} from '@kilocode/app-shared/organizations/sso-domain';
 import {
   db,
   type DrizzleConnection,
@@ -75,10 +78,20 @@ function domainClaimProjection() {
 }
 
 function liveDomainClaimPredicate(domains: readonly string[]) {
+  const spellings = new Set<string>();
+  for (const domain of domains) {
+    const forms = ssoDomainLookupSpellings(domain);
+    if (forms.length === 0) spellings.add(domain);
+    for (const form of forms) spellings.add(form);
+  }
   return and(
-    inArray(organization_sso_domains.domain, [...domains]),
+    inArray(organization_sso_domains.domain, [...spellings]),
     isNull(organizations.deleted_at)
   );
+}
+
+function claimDomainKey(claim: Pick<SsoAuthorityRow, 'domain' | 'matchedDomain'>): string {
+  return normalizeSsoDomain(claim.domain) ?? claim.matchedDomain;
 }
 
 function organizationStreamVersionJoin(
@@ -213,8 +226,11 @@ export async function resolveSsoAuthoritySnapshotForDomain(
     parentOrganizationId: row.parentOrganizationId,
     workosOrganizationId: row.workosOrganizationId,
   }));
-  // Bucket by PostgreSQL's own lowercase, matching `resolveSsoAuthoritiesForDomains`.
-  const matches = claims.filter(claim => claim.matchedDomain === normalizedDomain);
+  // Bucket by the canonical spelling so legacy Unicode rows and A-label rows
+  // for the same internationalized domain decide together.
+  const matches = claims.filter(
+    claim => claimDomainKey(claim) === normalizedDomain || claim.matchedDomain === normalizedDomain
+  );
   const authority = domainAuthorityFromClaims(normalizedDomain, matches);
   if (authority.status === 'not_required') {
     return { status: 'not_required', domain: normalizedDomain };
@@ -263,14 +279,14 @@ export async function resolveSsoAuthoritiesForDomains(
   if (rawByNormalized.size === 0) return authorities;
 
   const rows = await loadLiveDomainAuthorities([...rawByNormalized.keys()], dbOrTx);
-  // Bucket by PostgreSQL's own lowercase of the stored domain: the same expression the query
-  // matched with, so a database case mapping that differs from the JavaScript one cannot split
-  // or merge authorities that this read answered for.
+  // Bucket by canonical spelling so a legacy Unicode row and an A-label row that
+  // represent the same internationalized domain are decided together.
   const matchesByDomain = new Map<string, SsoAuthorityRow[]>();
   for (const row of rows) {
-    const matches = matchesByDomain.get(row.matchedDomain) ?? [];
+    const key = claimDomainKey(row);
+    const matches = matchesByDomain.get(key) ?? [];
     matches.push(row);
-    matchesByDomain.set(row.matchedDomain, matches);
+    matchesByDomain.set(key, matches);
   }
   for (const [normalized, raws] of rawByNormalized) {
     const authority = domainAuthorityFromClaims(normalized, matchesByDomain.get(normalized) ?? []);
@@ -333,10 +349,12 @@ function organizeOrganizationDomains(rows: readonly OrganizationDomainSource[]) 
       const domain = normalizeSsoDomain(rawDomain);
       if (!domain) continue;
       normalizedDomains.add(domain);
-      // The inline authority read matches stored domains, while the previous two-query
-      // implementation matched JavaScript-normalized domains. Any stored value whose
-      // normalization changes it keeps the exact old lookup through the fallback.
-      if (domain !== rawDomain) edgeNormalizedDomains.add(domain);
+      // The inline authority read matches stored domains exactly, while a stored
+      // value whose normalization changes it or an internationalized domain with
+      // legacy Unicode spellings needs the canonical multi-spelling lookup.
+      if (domain !== rawDomain || ssoDomainLookupSpellings(domain).length > 1) {
+        edgeNormalizedDomains.add(domain);
+      }
     }
   }
   return { normalizedDomains, edgeNormalizedDomains };
@@ -350,12 +368,13 @@ function buildAuthoritiesByDomain(
   const authoritiesByDomain = new Map<string, SsoAuthorityRow[]>();
   const seenAuthorityDomains = new Set<string>();
   const addAuthority = (authority: SsoAuthorityRow) => {
-    if (!normalizedDomains.has(authority.matchedDomain)) return;
+    const key = claimDomainKey(authority);
+    if (!normalizedDomains.has(key)) return;
     if (seenAuthorityDomains.has(authority.domain)) return;
     seenAuthorityDomains.add(authority.domain);
-    const matches = authoritiesByDomain.get(authority.matchedDomain) ?? [];
+    const matches = authoritiesByDomain.get(key) ?? [];
     matches.push(authority);
-    authoritiesByDomain.set(authority.matchedDomain, matches);
+    authoritiesByDomain.set(key, matches);
   };
   for (const row of rows) {
     for (const authority of row.authorityRows) addAuthority(authority);

@@ -80,7 +80,10 @@ import {
   hasPendingDeletionRequest,
   isBlockedAccount,
 } from '@kilocode/web-shared/lib/user/account-status';
-import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
+import {
+  normalizeSsoDomain,
+  ssoDomainLookupSpellings,
+} from '@kilocode/app-shared/organizations/sso-domain';
 import { normalizeDeletionEmail } from '@/lib/user/deletion-queue/deletion-intake';
 import { ssoClaimsJsonAgg } from '@kilocode/web-shared/lib/uts-bff/user-sso-authority';
 import { isBlockedTLD } from '@kilocode/web-shared/lib/user/domain-gates';
@@ -780,7 +783,8 @@ async function reconcileWorkosSignIn(
         const inlineSsoDomain =
           normalizedInputDomain !== null &&
           normalizedInputDomain === input.domain &&
-          ASCII_SSO_DOMAIN.test(normalizedInputDomain)
+          ASCII_SSO_DOMAIN.test(normalizedInputDomain) &&
+          ssoDomainLookupSpellings(normalizedInputDomain).length === 1
             ? normalizedInputDomain
             : null;
         const { rows: checkRows } = await tx.execute<{

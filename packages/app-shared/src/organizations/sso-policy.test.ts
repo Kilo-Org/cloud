@@ -517,3 +517,49 @@ describe('admitsSsoPolicy', () => {
     ).toBe(false);
   });
 });
+
+describe('IDN domain authority equivalence', () => {
+  const CANONICAL_IDN = 'xn--mnchen-3ya.de';
+
+  it('resolves U-label and A-label spellings against the same canonical authority', () => {
+    for (const rawDomain of [
+      'münchen.de',
+      'MÜNCHEN.DE',
+      'mu\u0308nchen.de',
+      'xn--mnchen-3ya.de',
+      'XN--MNCHEN-3YA.DE',
+    ]) {
+      const policy = decideOrganizationSsoPolicy(
+        input(
+          [organization({ id: ORGANIZATION_ID, domains: [rawDomain] })],
+          [authority(ORGANIZATION_ID, CANONICAL_IDN)]
+        ),
+        ORGANIZATION_ID
+      );
+
+      expect(policy, rawDomain).toEqual({
+        status: 'required',
+        organizationId: ORGANIZATION_ID,
+        source: 'self',
+        sourceOrganizationId: ORGANIZATION_ID,
+        domains: [CANONICAL_IDN],
+      });
+    }
+  });
+
+  it('treats claims under alternate IDN spellings as ambiguous on the canonical domain', () => {
+    const policy = decideOrganizationSsoPolicy(
+      input(
+        [organization({ id: ORGANIZATION_ID, domains: ['münchen.de'] })],
+        [authority(ORGANIZATION_ID, CANONICAL_IDN), authority(PARENT_ID, CANONICAL_IDN)]
+      ),
+      ORGANIZATION_ID
+    );
+
+    expect(policy).toEqual({
+      status: 'misconfigured',
+      organizationId: ORGANIZATION_ID,
+      reason: 'ambiguous_domain',
+    });
+  });
+});

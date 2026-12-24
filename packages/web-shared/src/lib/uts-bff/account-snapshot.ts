@@ -37,7 +37,10 @@ import {
   type DrizzleConnection,
   type DrizzleTransaction,
 } from '@kilocode/web-shared/lib/drizzle';
-import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
+import {
+  normalizeSsoDomain,
+  ssoDomainLookupSpellings,
+} from '@kilocode/app-shared/organizations/sso-domain';
 import {
   getDeliveredEmailAddress,
   getLowerDomainFromEmail,
@@ -848,6 +851,7 @@ async function readSnapshotRows(
       normalized !== null &&
       normalized === domain &&
       ASCII_SSO_DOMAIN.test(domain) &&
+      ssoDomainLookupSpellings(normalized).length === 1 &&
       sqlDomainByUser.get(userId) === domain
     ) {
       const authority = domainAuthorityFromClaims(

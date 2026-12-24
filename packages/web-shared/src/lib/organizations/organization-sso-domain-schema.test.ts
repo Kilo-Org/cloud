@@ -11,9 +11,13 @@ describe('OrganizationSSODomainSchema', () => {
     expect(OrganizationSSODomainSchema.parse('  ACME.COM  ')).toBe('acme.com');
   });
 
-  it('accepts a unicode domain and lowercases it', () => {
-    expect(OrganizationSSODomainSchema.parse('münchen.de')).toBe('münchen.de');
-    expect(OrganizationSSODomainSchema.parse('MÜNCHEN.DE')).toBe('münchen.de');
+  it('canonicalizes a unicode domain to its lowercase punycode A-label', () => {
+    expect(OrganizationSSODomainSchema.parse('münchen.de')).toBe('xn--mnchen-3ya.de');
+    expect(OrganizationSSODomainSchema.parse('MÜNCHEN.DE')).toBe('xn--mnchen-3ya.de');
+    expect(OrganizationSSODomainSchema.parse('mu\u0308nchen.de')).toBe('xn--mnchen-3ya.de');
+    expect(OrganizationSSODomainSchema.parse('xn--mnchen-3ya.de')).toBe('xn--mnchen-3ya.de');
+    expect(OrganizationSSODomainSchema.parse('example.рф')).toBe('example.xn--p1ai');
+    expect(OrganizationSSODomainSchema.parse('example.xn--p1ai')).toBe('example.xn--p1ai');
   });
 
   it('accepts a punycode TLD domain', () => {

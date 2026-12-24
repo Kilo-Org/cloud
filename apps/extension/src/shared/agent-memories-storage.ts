@@ -7,15 +7,34 @@ import {
   storedAgentMemoriesSchema,
 } from './agent-memories';
 import type { AgentMemory, AgentMemoryInput, PendingAgentMemoryDraft } from './agent-memories';
+import {
+  ACCOUNT_STORE_KEYS,
+  accountScopeGeneration,
+  accountStoreKey,
+  scopedStoreKey,
+} from './account-scope';
 
-export const AGENT_MEMORIES_STORAGE_KEY = 'local:kiloAgentMemories';
-export const PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY = 'local:kiloPendingAgentMemoryDraft';
+export const AGENT_MEMORIES_STORAGE_KEY = ACCOUNT_STORE_KEYS.agentMemories;
+export const PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY = ACCOUNT_STORE_KEYS.pendingAgentMemoryDraft;
 
 type MaybePromise<Value> = Promise<Value> | Value;
 
-type AgentMemoriesStorageKey =
-  | typeof AGENT_MEMORIES_STORAGE_KEY
-  | typeof PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY;
+type AgentMemoriesStorageKey = `local:${string}`;
+
+export interface MemoryWriteScope {
+  readonly generation: number;
+  readonly memoriesKey: `local:${string}`;
+  readonly pendingDraftKey: `local:${string}`;
+}
+
+export const captureMemoryWriteScope = (): MemoryWriteScope => ({
+  generation: accountScopeGeneration(),
+  memoriesKey: scopedStoreKey(AGENT_MEMORIES_STORAGE_KEY),
+  pendingDraftKey: scopedStoreKey(PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY),
+});
+
+const isScopeCurrent = (scope: MemoryWriteScope): boolean =>
+  accountScopeGeneration() === scope.generation;
 
 export interface AgentMemoriesStorageArea {
   getItem(key: AgentMemoriesStorageKey): MaybePromise<unknown>;
@@ -63,29 +82,50 @@ export const normalizeAgentMemories = (value: unknown): AgentMemory[] => {
   });
 };
 
+const loadMemoriesForScope = async (
+  storageArea: AgentMemoriesStorageArea,
+  scope: MemoryWriteScope
+): Promise<AgentMemory[]> => {
+  if (!isScopeCurrent(scope)) {
+    return [];
+  }
+  const value = await storageArea.getItem(scope.memoriesKey);
+  if (!isScopeCurrent(scope)) {
+    return [];
+  }
+  return normalizeAgentMemories(value);
+};
+
 export const loadAgentMemories = async (
   storageArea: AgentMemoriesStorageArea
-): Promise<AgentMemory[]> =>
-  normalizeAgentMemories(await storageArea.getItem(AGENT_MEMORIES_STORAGE_KEY));
+): Promise<AgentMemory[]> => {
+  const key = scopedStoreKey(AGENT_MEMORIES_STORAGE_KEY);
+  const generation = accountScopeGeneration();
+  const value = await storageArea.getItem(key);
+  if (accountScopeGeneration() !== generation) {
+    return [];
+  }
+  return normalizeAgentMemories(value);
+};
 
 export const saveAgentMemories = async (
   storageArea: AgentMemoriesStorageArea,
-  memories: readonly AgentMemory[]
+  memories: readonly AgentMemory[],
+  scope: MemoryWriteScope = captureMemoryWriteScope()
 ): Promise<void> => {
-  await storageArea.setItem(AGENT_MEMORIES_STORAGE_KEY, normalizeAgentMemories(memories));
+  const normalized = normalizeAgentMemories(memories);
+  if (!isScopeCurrent(scope)) {
+    return;
+  }
+  await storageArea.setItem(scope.memoriesKey, normalized);
 };
 
 export const addAgentMemory = async (
   storageArea: AgentMemoriesStorageArea,
-  input: AgentMemoryInput
+  input: AgentMemoryInput,
+  scope: MemoryWriteScope = captureMemoryWriteScope()
 ): Promise<AgentMemory> => {
   const parsedInput = agentMemoryInputSchema.parse(input);
-  const memories = await loadAgentMemories(storageArea);
-
-  if (memories.length >= MAX_MEMORY_COUNT) {
-    throw new AgentMemoryStoreFullError();
-  }
-
   const trimmedNote = parsedInput.note?.trim();
   const candidate: AgentMemory = {
     createdAt: parsedInput.createdAt,
@@ -96,9 +136,21 @@ export const addAgentMemory = async (
     ...(parsedInput.truncated === undefined ? {} : { truncated: parsedInput.truncated }),
     ...(trimmedNote === undefined || trimmedNote.length === 0 ? {} : { note: trimmedNote }),
   };
-
   const memory = toAgentMemory(agentMemorySchema.parse(candidate));
-  await saveAgentMemories(storageArea, [...memories, memory]);
+
+  if (!isScopeCurrent(scope)) {
+    return memory;
+  }
+  const memories = await loadMemoriesForScope(storageArea, scope);
+  if (!isScopeCurrent(scope)) {
+    return memory;
+  }
+
+  if (memories.length >= MAX_MEMORY_COUNT) {
+    throw new AgentMemoryStoreFullError();
+  }
+
+  await saveAgentMemories(storageArea, [...memories, memory], scope);
   return memory;
 };
 
@@ -106,32 +158,58 @@ export const deleteAgentMemory = async (
   storageArea: AgentMemoriesStorageArea,
   id: string
 ): Promise<void> => {
-  const memories = await loadAgentMemories(storageArea);
+  const scope = captureMemoryWriteScope();
+  const memories = await loadMemoriesForScope(storageArea, scope);
+  if (!isScopeCurrent(scope)) {
+    return;
+  }
   await saveAgentMemories(
     storageArea,
-    memories.filter(memory => memory.id !== id)
+    memories.filter(memory => memory.id !== id),
+    scope
   );
 };
 
 export const savePendingAgentMemoryDraft = async (
   storageArea: AgentMemoriesStorageArea,
+  draft: PendingAgentMemoryDraft,
+  scope: MemoryWriteScope = captureMemoryWriteScope()
+): Promise<void> => {
+  const parsed = toPendingDraft(pendingAgentMemoryDraftSchema.parse(draft));
+  if (!isScopeCurrent(scope)) {
+    return;
+  }
+  await storageArea.setItem(scope.pendingDraftKey, parsed);
+};
+
+export const savePendingAgentMemoryDraftForSubject = async (
+  storageArea: AgentMemoriesStorageArea,
+  subject: string,
   draft: PendingAgentMemoryDraft
 ): Promise<void> => {
   const parsed = toPendingDraft(pendingAgentMemoryDraftSchema.parse(draft));
-  await storageArea.setItem(PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY, parsed);
+  await storageArea.setItem(
+    accountStoreKey(PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY, subject),
+    parsed
+  );
 };
 
 export const loadPendingAgentMemoryDraft = async (
   storageArea: AgentMemoriesStorageArea
 ): Promise<PendingAgentMemoryDraft | undefined> => {
-  const value = await storageArea.getItem(PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY);
+  const key = scopedStoreKey(PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY);
+  const generation = accountScopeGeneration();
+  const value = await storageArea.getItem(key);
+  if (accountScopeGeneration() !== generation) {
+    return undefined;
+  }
   if (value === null || value === undefined) {
     return undefined;
   }
 
   const parsed = pendingAgentMemoryDraftSchema.safeParse(value);
   if (!parsed.success) {
-    await storageArea.removeItem(PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY);
+    await storageArea.removeItem(key);
     return undefined;
   }
 
@@ -139,7 +217,11 @@ export const loadPendingAgentMemoryDraft = async (
 };
 
 export const clearPendingAgentMemoryDraft = async (
-  storageArea: AgentMemoriesStorageArea
+  storageArea: AgentMemoriesStorageArea,
+  scope: MemoryWriteScope = captureMemoryWriteScope()
 ): Promise<void> => {
-  await storageArea.removeItem(PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY);
+  if (!isScopeCurrent(scope)) {
+    return;
+  }
+  await storageArea.removeItem(scope.pendingDraftKey);
 };

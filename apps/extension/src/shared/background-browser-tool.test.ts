@@ -21,6 +21,13 @@ import type { BrowserDownloadsApi } from '@/src/shared/browser-runtime';
 import type { BrowserTabGroupsApi } from '@/src/shared/browser-tab-groups';
 import { startDownloadHold } from '@/src/shared/browser-download-hold-host';
 import { ADD_TO_MEMORY_MENU_ID } from '@/src/shared/side-panel';
+import {
+  ACCOUNT_CLEANUP_KEY,
+  ACCOUNT_OWNER_KEY,
+  ACCOUNT_STORES_LOCK,
+} from '@/src/shared/account-lifecycle';
+import { accountStoreKey } from '@/src/shared/account-scope';
+import { PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY } from '@/src/shared/agent-memories-storage';
 
 /*
  * The WXT `defineBackground` global only exists inside the bundler. Stubbing
@@ -35,7 +42,7 @@ const harness = vi.hoisted(() => {
   ) => boolean | void;
   type MenuClickListener = (
     info: { menuItemId: string | number; selectionText?: string; pageUrl?: string },
-    tab?: { windowId?: number }
+    tab?: { title?: string; url?: string; windowId?: number }
   ) => void;
 
   const onMessageListeners: OnMessageListener[] = [];
@@ -98,6 +105,44 @@ const harness = vi.hoisted(() => {
     sidePanelOpens,
   };
 });
+
+const backgroundStorageState = vi.hoisted(() => {
+  const getCalls: string[] = [];
+  const setCalls: { key: string; value: unknown }[] = [];
+  const values = new Map<string, unknown>();
+  const storage = {
+    getItem: (key: string) => {
+      getCalls.push(key);
+      return values.has(key) ? values.get(key) : null;
+    },
+    getItems: (keys: readonly string[]) =>
+      Promise.resolve(keys.map(key => ({ key, value: values.get(key) }))),
+    removeItem: (key: string) => {
+      values.delete(key);
+    },
+    removeItems: (keys: readonly string[]) => {
+      for (const key of keys) {
+        values.delete(key);
+      }
+      return Promise.resolve();
+    },
+    setItem: (key: string, value: unknown) => {
+      setCalls.push({ key, value });
+      values.set(key, value);
+    },
+    setItems: (items: readonly { readonly key: string; readonly value: unknown }[]) => {
+      for (const item of items) {
+        setCalls.push({ key: item.key, value: item.value });
+        values.set(item.key, item.value);
+      }
+      return Promise.resolve();
+    },
+    watch: () => () => {},
+  };
+  return { getCalls, setCalls, storage, values };
+});
+
+vi.mock('#imports', () => ({ storage: backgroundStorageState.storage }));
 
 // eslint-disable-next-line import/first
 import {
@@ -740,6 +785,148 @@ describe('background extension global resolution', () => {
     expect(harness.onMessageListeners.length).toBeGreaterThan(0);
     expect(harness.chromeOnMessageListeners).toHaveLength(0);
     expect(harness.sidePanelBehaviorTargets).toStrictEqual(['browser']);
+  });
+
+  it('writes the pending memory draft only to the admitted account subject key', async () => {
+    backgroundStorageState.getCalls.length = 0;
+    backgroundStorageState.setCalls.length = 0;
+    backgroundStorageState.values.clear();
+    backgroundStorageState.values.set(
+      ACCOUNT_OWNER_KEY,
+      JSON.stringify({
+        grantId: '00000000-0000-4000-8000-000000000001',
+        subject: 'account-a',
+      })
+    );
+
+    const listener = harness.menuClickListeners.at(-1);
+    expect(listener).toBeDefined();
+    listener?.(
+      {
+        menuItemId: ADD_TO_MEMORY_MENU_ID,
+        pageUrl: 'https://example.com/page',
+        selectionText: 'selected text',
+      },
+      { title: 'Example', windowId: 7 }
+    );
+
+    await vi.waitFor(() => {
+      expect(
+        backgroundStorageState.values.get(
+          accountStoreKey(PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY, 'account-a')
+        )
+      ).toMatchObject({
+        pageTitle: 'Example',
+        pageUrl: 'https://example.com/page',
+        text: 'selected text',
+      });
+    });
+    expect(backgroundStorageState.values.has(PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY)).toBe(false);
+    expect(
+      backgroundStorageState.values.has(
+        accountStoreKey(PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY, 'account-b')
+      )
+    ).toBe(false);
+  });
+
+  it('drops the pending memory draft while account cleanup is pending', async () => {
+    backgroundStorageState.getCalls.length = 0;
+    backgroundStorageState.setCalls.length = 0;
+    backgroundStorageState.values.clear();
+    backgroundStorageState.values.set(
+      ACCOUNT_OWNER_KEY,
+      JSON.stringify({
+        grantId: '00000000-0000-4000-8000-000000000001',
+        subject: 'account-a',
+      })
+    );
+    backgroundStorageState.values.set(
+      ACCOUNT_CLEANUP_KEY,
+      JSON.stringify({ grant: null, reason: 'signout' })
+    );
+
+    const listener = harness.menuClickListeners.at(-1);
+    listener?.({
+      menuItemId: ADD_TO_MEMORY_MENU_ID,
+      pageUrl: 'https://example.com/page',
+      selectionText: 'selected text',
+    });
+
+    await vi.waitFor(() => {
+      expect(backgroundStorageState.getCalls).toContain(ACCOUNT_CLEANUP_KEY);
+    });
+    await new Promise(resolve => {
+      setTimeout(resolve, 0);
+    });
+    expect(backgroundStorageState.getCalls).not.toContain(ACCOUNT_OWNER_KEY);
+    expect(
+      backgroundStorageState.setCalls.filter(call =>
+        call.key.startsWith(PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY)
+      )
+    ).toHaveLength(0);
+  });
+
+  it('drops the pending memory draft when no account is admitted', async () => {
+    backgroundStorageState.getCalls.length = 0;
+    backgroundStorageState.setCalls.length = 0;
+    backgroundStorageState.values.clear();
+
+    const listener = harness.menuClickListeners.at(-1);
+    listener?.({
+      menuItemId: ADD_TO_MEMORY_MENU_ID,
+      pageUrl: 'https://example.com/page',
+      selectionText: 'selected text',
+    });
+
+    await vi.waitFor(() => {
+      expect(backgroundStorageState.getCalls).toContain(ACCOUNT_OWNER_KEY);
+    });
+    await new Promise(resolve => {
+      setTimeout(resolve, 0);
+    });
+    expect(backgroundStorageState.setCalls).toHaveLength(0);
+  });
+
+  it('waits for the account store lock before saving the pending memory draft', async () => {
+    backgroundStorageState.getCalls.length = 0;
+    backgroundStorageState.setCalls.length = 0;
+    backgroundStorageState.values.clear();
+    backgroundStorageState.values.set(
+      ACCOUNT_OWNER_KEY,
+      JSON.stringify({
+        grantId: '00000000-0000-4000-8000-000000000001',
+        subject: 'account-a',
+      })
+    );
+
+    const acquired = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const holding = navigator.locks.request(ACCOUNT_STORES_LOCK, async () => {
+      acquired.resolve();
+      await release.promise;
+    });
+    await acquired.promise;
+
+    const listener = harness.menuClickListeners.at(-1);
+    listener?.({
+      menuItemId: ADD_TO_MEMORY_MENU_ID,
+      pageUrl: 'https://example.com/page',
+      selectionText: 'selected text',
+    });
+    await new Promise(resolve => {
+      setTimeout(resolve, 0);
+    });
+    expect(backgroundStorageState.getCalls).not.toContain(ACCOUNT_CLEANUP_KEY);
+
+    release.resolve();
+    await holding;
+    await vi.waitFor(() => {
+      expect(
+        backgroundStorageState.values.has(
+          accountStoreKey(PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY, 'account-a')
+        )
+      ).toBe(true);
+    });
   });
 
   it('opens the side panel through the browser global on add-to-memory', () => {

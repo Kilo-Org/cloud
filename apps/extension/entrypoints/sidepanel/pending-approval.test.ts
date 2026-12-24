@@ -1,4 +1,4 @@
-/* eslint-disable max-lines, no-unsafe-type-assertion, require-await, jest/max-expects, jest/no-hooks, jest/valid-title, promise/avoid-new, vitest/no-hooks, vitest/prefer-expect-type-of, vitest/require-top-level-describe -- test fixture constraints */
+/* eslint-disable max-lines, no-unsafe-type-assertion, require-await, jest/max-expects, jest/no-hooks, jest/valid-title, promise/avoid-new, vitest/max-expects, vitest/no-conditional-in-test, vitest/no-hooks, vitest/prefer-expect-type-of, vitest/require-top-level-describe -- test fixture constraints */
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { createStore, getDefaultStore } from 'jotai';
 import { setAccountScope } from '@/src/shared/account-scope';
@@ -442,6 +442,45 @@ describe(applyApprovalDecision, () => {
     // Empty string must survive the round-trip without becoming null.
     expect(reloaded?.pathPrefix).toBe('');
     expect(reloaded?.startUrl).toBe('');
+  });
+
+  it('keeps a memory approval off the next account stores when the account switches mid-read', async () => {
+    const storage = createStorage();
+    const read = Promise.withResolvers<unknown>();
+    const readStarted = Promise.withResolvers<void>();
+    const getItem = storage.getItem.bind(storage);
+    storage.getItem = (key: string) => {
+      if (key === 'local:kiloAgentMemories' || key === 'local:kiloAgentMemories:account-a') {
+        readStarted.resolve();
+        return read.promise;
+      }
+      return getItem(key);
+    };
+    const memoryB = {
+      createdAt: 1,
+      id: 'memory-b',
+      pageTitle: 'Account B',
+      pageUrl: 'https://example.com/b',
+      text: 'Account B memory',
+    };
+    const draftB = memoryDraft({ text: 'Account B draft' });
+
+    storage.values.set('local:kiloAgentMemories:account-b', [memoryB]);
+    storage.values.set('local:kiloPendingAgentMemoryDraft:account-b', draftB);
+
+    setAccountScope('account-a');
+    const decision = applyApprovalDecision(storage, 'memory', memoryDraft(), true);
+    await readStarted.promise;
+    setAccountScope('account-b');
+    read.resolve([]);
+    await decision;
+
+    expect(storage.values.get('local:kiloAgentMemories:account-b')).toStrictEqual([memoryB]);
+    expect(storage.values.get('local:kiloPendingAgentMemoryDraft:account-b')).toStrictEqual(draftB);
+    expect(storage.values.has('local:kiloAgentMemories:account-a')).toBe(false);
+    expect(storage.values.has('local:kiloPendingAgentMemoryDraft:account-a')).toBe(false);
+    expect(storage.values.has('local:kiloAgentMemories')).toBe(false);
+    expect(storage.values.has('local:kiloPendingAgentMemoryDraft')).toBe(false);
   });
 
   it('keeps an approval decision off the next account stores when the account switches during hashing', async () => {

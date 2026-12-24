@@ -22,7 +22,7 @@ import {
 } from './extension-context-fixture';
 
 const AGENT_WORKFLOWS_KEY = 'kiloAgentWorkflows';
-const AGENT_MEMORIES_KEY = 'kiloAgentMemories';
+const AGENT_MEMORIES_KEY = 'kiloAgentMemories:user-1';
 const WORKFLOW_SETTINGS_KEY = 'kiloWorkflowSettings';
 const AGENT_CONVERSATIONS_KEY = 'kiloAgentConversations';
 

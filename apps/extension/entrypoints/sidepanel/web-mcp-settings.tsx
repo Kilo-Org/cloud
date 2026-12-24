@@ -1,6 +1,7 @@
 import { storage } from '#imports';
 import type { JSX } from 'react';
 import { useCallback, useEffect, useState } from 'react';
+import { accountScopeGeneration } from '@/src/shared/account-scope';
 import { loadWebMcpSettings, saveWebMcpSettings } from '@/src/shared/web-mcp-settings';
 import { SettingsToggle } from './workflow-settings';
 
@@ -38,6 +39,7 @@ export const WebMcpSettings = (): JSX.Element => {
   }, [loadSettings]);
 
   const persistSettings = useCallback(async (next: boolean, prior: boolean) => {
+    const generation = accountScopeGeneration();
     setSaveErrorValue(undefined);
     setSaving(true);
     setAllowWebMcpInSafeMode(next);
@@ -45,6 +47,9 @@ export const WebMcpSettings = (): JSX.Element => {
     try {
       await saveWebMcpSettings(storage, { allowWebMcpInSafeMode: next });
     } catch {
+      if (accountScopeGeneration() !== generation) {
+        return;
+      }
       /* Keep the prior value visible and surface the failure so the user can
          retry saving the intended value. */
       setAllowWebMcpInSafeMode(prior);

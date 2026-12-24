@@ -1191,6 +1191,43 @@ describe('workflow metadata index and cache', () => {
     expect(values.size).toBe(0);
   });
 
+  it('does not read or write the next account for an add or settings save captured earlier', async () => {
+    const storage = createStorage();
+    const workflowB: AgentWorkflow = {
+      ...baseInput,
+      approvedScriptHash: undefined,
+      createdAt: 1,
+      id: 'wf-b',
+      updatedAt: 1,
+    };
+
+    setAccountScope('account-a');
+    const scope = captureWorkflowWriteScope();
+    setAccountScope('account-b');
+    storage.values.set(`${AGENT_WORKFLOWS_STORAGE_KEY}:account-b`, [workflowB]);
+    const getItem = vi.fn(storage.getItem.bind(storage));
+    storage.getItem = getItem;
+
+    await addAgentWorkflow(storage, baseInput, scope);
+    expect(getItem).not.toHaveBeenCalled();
+
+    await saveWorkflowSettings(
+      storage,
+      {
+        allowWorkflowsInSafeMode: true,
+        autoApproveWorkflowChanges: true,
+        autoApproveWorkflowRuns: true,
+      },
+      scope
+    );
+
+    expect(storage.values.get(`${AGENT_WORKFLOWS_STORAGE_KEY}:account-b`)).toStrictEqual([
+      workflowB,
+    ]);
+    expect(storage.values.has(`${WORKFLOW_SETTINGS_STORAGE_KEY}:account-b`)).toBe(false);
+    expect(storage.values.has(`${WORKFLOW_SETTINGS_STORAGE_KEY}:account-a`)).toBe(false);
+  });
+
   it('keeps captured-scope workflow and draft writes off the next account stores', async () => {
     const storage = createStorage();
     const draft: PendingAgentWorkflowDraft = {

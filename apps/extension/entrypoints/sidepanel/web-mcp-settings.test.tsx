@@ -11,6 +11,7 @@ vi.mock('@/src/shared/web-mcp-settings', () => ({
   saveWebMcpSettings: vi.fn(),
 }));
 
+import { setAccountScope } from '@/src/shared/account-scope';
 import { loadWebMcpSettings, saveWebMcpSettings } from '@/src/shared/web-mcp-settings';
 import { WebMcpSettings } from './web-mcp-settings';
 
@@ -25,6 +26,7 @@ describe('web MCP settings toggle', () => {
   });
 
   afterEach(() => {
+    setAccountScope(null);
     vi.restoreAllMocks();
   });
 
@@ -100,6 +102,33 @@ describe('web MCP settings toggle', () => {
       expect(toggle.disabled).toBe(false);
     });
     expect(toggle.getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('does not roll back or report a failed save after the account switches', async () => {
+    mockLoad.mockResolvedValue({ allowWebMcpInSafeMode: false });
+    const write = Promise.withResolvers<void>();
+    mockSave.mockReturnValueOnce(write.promise);
+
+    const { getByLabelText, queryByText } = render(<WebMcpSettings />);
+    const toggle = getByLabelText(TOGGLE_LABEL) as HTMLButtonElement;
+
+    await waitFor(() => {
+      expect(toggle.disabled).toBe(false);
+    });
+    setAccountScope('account-a');
+    fireEvent.click(toggle);
+    await waitFor(() => {
+      expect(mockSave).toHaveBeenCalledOnce();
+    });
+
+    setAccountScope('account-b');
+    write.reject(new Error('write failed'));
+    await new Promise(resolve => {
+      setTimeout(resolve, 0);
+    });
+
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    expect(queryByText("Couldn't save the setting. Try again.")).toBeNull();
   });
 
   it('rolls back and reports a failed save', async () => {

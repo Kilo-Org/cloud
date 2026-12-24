@@ -71,8 +71,8 @@ const chromeWorkflowNames = [
   'retry waits for the model catalog to offer the conversation model',
 ] as const;
 
-const PENDING_DRAFT_KEY = 'kiloPendingAgentMemoryDraft';
-const AGENT_MEMORIES_KEY = 'kiloAgentMemories';
+const PENDING_DRAFT_KEY = 'kiloPendingAgentMemoryDraft:user-1';
+const AGENT_MEMORIES_KEY = 'kiloAgentMemories:user-1';
 const EMPTY_MEMORIES_MESSAGE =
   'No memories yet. Highlight text on any page, right-click, and choose Add to memory.';
 

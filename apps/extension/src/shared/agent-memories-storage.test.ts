@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+/* eslint-disable vitest/max-expects, vitest/no-conditional-in-test, vitest/no-hooks -- Per-account isolation tests assert each account's keys together and reset the scope after each case. */
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   MAX_MEMORY_COUNT,
   MAX_MEMORY_NOTE_LENGTH,
@@ -16,10 +17,17 @@ import {
   deleteAgentMemory,
   loadAgentMemories,
   loadPendingAgentMemoryDraft,
+  captureMemoryWriteScope,
   saveAgentMemories,
   savePendingAgentMemoryDraft,
+  savePendingAgentMemoryDraftForSubject,
 } from './agent-memories-storage';
 import type { AgentMemoriesStorageArea } from './agent-memories-storage';
+import { accountStoreKey, setAccountScope } from './account-scope';
+
+afterEach(() => {
+  setAccountScope(null);
+});
 
 const createStorage = (): AgentMemoriesStorageArea & {
   values: Map<string, unknown>;
@@ -204,5 +212,156 @@ describe('agent memories storage', () => {
 
     await expect(loadPendingAgentMemoryDraft(storage)).resolves.toBeUndefined();
     expect(storage.values.has(PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY)).toBe(false);
+  });
+
+  it('isolates memories and pending drafts by account', async () => {
+    const storage = createStorage();
+    const draftA: PendingAgentMemoryDraft = {
+      createdAt: 1,
+      pageTitle: 'Page A',
+      pageUrl: 'https://example.com/a',
+      text: 'Account A draft',
+    };
+
+    setAccountScope('account-a');
+    const memoryA = await addAgentMemory(storage, { ...baseInput, text: 'Account A memory' });
+    await savePendingAgentMemoryDraft(storage, draftA);
+
+    expect(storage.values.has(accountStoreKey(AGENT_MEMORIES_STORAGE_KEY, 'account-a'))).toBe(true);
+    expect(
+      storage.values.has(accountStoreKey(PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY, 'account-a'))
+    ).toBe(true);
+    expect(storage.values.has(AGENT_MEMORIES_STORAGE_KEY)).toBe(false);
+    expect(storage.values.has(PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY)).toBe(false);
+
+    setAccountScope('account-b');
+    await expect(loadAgentMemories(storage)).resolves.toStrictEqual([]);
+    await expect(loadPendingAgentMemoryDraft(storage)).resolves.toBeUndefined();
+
+    const memoryB = await addAgentMemory(storage, { ...baseInput, text: 'Account B memory' });
+    setAccountScope('account-a');
+    await expect(loadAgentMemories(storage)).resolves.toStrictEqual([memoryA]);
+    await expect(loadPendingAgentMemoryDraft(storage)).resolves.toStrictEqual(draftA);
+    setAccountScope('account-b');
+    await expect(loadAgentMemories(storage)).resolves.toStrictEqual([memoryB]);
+  });
+
+  it('writes a pending draft only to the named subject key', async () => {
+    const storage = createStorage();
+    const draft: PendingAgentMemoryDraft = {
+      createdAt: 1,
+      pageTitle: 'Subject A page',
+      pageUrl: 'https://example.com/a',
+      text: 'Subject A draft',
+    };
+
+    setAccountScope('account-b');
+    await savePendingAgentMemoryDraftForSubject(storage, 'account-a', draft);
+
+    expect(
+      storage.values.get(accountStoreKey(PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY, 'account-a'))
+    ).toStrictEqual(draft);
+    expect(storage.values.has(accountStoreKey(AGENT_MEMORIES_STORAGE_KEY, 'account-a'))).toBe(
+      false
+    );
+    expect(
+      storage.values.has(accountStoreKey(PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY, 'account-b'))
+    ).toBe(false);
+    expect(storage.values.has(PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY)).toBe(false);
+  });
+
+  it('returns defaults with no storage side effects when an account switch supersedes a read', async () => {
+    const memoriesRead = Promise.withResolvers<unknown>();
+    const draftRead = Promise.withResolvers<unknown>();
+    const getItem = vi.fn((key: string) =>
+      key.startsWith(AGENT_MEMORIES_STORAGE_KEY) ? memoriesRead.promise : draftRead.promise
+    );
+    const removeItem = vi.fn();
+    const guarded: AgentMemoriesStorageArea = {
+      getItem,
+      removeItem,
+      setItem: vi.fn(),
+    };
+
+    setAccountScope('account-a');
+    const pendingMemories = loadAgentMemories(guarded);
+    const pendingDraft = loadPendingAgentMemoryDraft(guarded);
+    setAccountScope('account-b');
+    memoriesRead.resolve([{ ...baseInput, id: 'memory-a' }]);
+    draftRead.resolve({ bad: true });
+
+    await expect(pendingMemories).resolves.toStrictEqual([]);
+    await expect(pendingDraft).resolves.toBeUndefined();
+    expect(removeItem).not.toHaveBeenCalled();
+  });
+
+  it('drops memory operations captured for an account after the account switches', async () => {
+    const storage = createStorage();
+    const memoryB: AgentMemory = { ...baseInput, id: 'memory-b', text: 'Account B memory' };
+    const draftB: PendingAgentMemoryDraft = {
+      createdAt: 1,
+      pageTitle: 'Page B',
+      pageUrl: 'https://example.com/b',
+      text: 'Account B draft',
+    };
+    const draftA: PendingAgentMemoryDraft = {
+      ...draftB,
+      text: 'Account A draft',
+    };
+
+    setAccountScope('account-a');
+    const scope = captureMemoryWriteScope();
+    setAccountScope('account-b');
+    storage.values.set(accountStoreKey(AGENT_MEMORIES_STORAGE_KEY, 'account-b'), [memoryB]);
+    storage.values.set(
+      accountStoreKey(PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY, 'account-b'),
+      draftB
+    );
+
+    await saveAgentMemories(storage, [], scope);
+    await addAgentMemory(storage, { ...baseInput, text: 'Stale write' }, scope);
+    await savePendingAgentMemoryDraft(storage, draftA, scope);
+    await clearPendingAgentMemoryDraft(storage, scope);
+
+    expect(
+      storage.values.get(accountStoreKey(AGENT_MEMORIES_STORAGE_KEY, 'account-b'))
+    ).toStrictEqual([memoryB]);
+    expect(
+      storage.values.get(accountStoreKey(PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY, 'account-b'))
+    ).toStrictEqual(draftB);
+    expect(storage.values.has(accountStoreKey(AGENT_MEMORIES_STORAGE_KEY, 'account-a'))).toBe(
+      false
+    );
+    expect(
+      storage.values.has(accountStoreKey(PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY, 'account-a'))
+    ).toBe(false);
+    expect(storage.values.has(AGENT_MEMORIES_STORAGE_KEY)).toBe(false);
+    expect(storage.values.has(PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY)).toBe(false);
+  });
+
+  it('drops an in-flight load-modify-save when the account switches before persistence', async () => {
+    const storage = createStorage();
+    const read = Promise.withResolvers<unknown>();
+    const readStarted = Promise.withResolvers<void>();
+    storage.getItem = () => {
+      readStarted.resolve();
+      return read.promise;
+    };
+    const memoryA: AgentMemory = { ...baseInput, id: 'memory-a' };
+
+    setAccountScope('account-a');
+    const pendingAdd = addAgentMemory(storage, { ...baseInput, text: 'Account A write' });
+    await readStarted.promise;
+    setAccountScope('account-b');
+    read.resolve([memoryA]);
+
+    await pendingAdd;
+    expect(storage.values.has(accountStoreKey(AGENT_MEMORIES_STORAGE_KEY, 'account-a'))).toBe(
+      false
+    );
+    expect(storage.values.has(accountStoreKey(AGENT_MEMORIES_STORAGE_KEY, 'account-b'))).toBe(
+      false
+    );
+    expect(storage.values.has(AGENT_MEMORIES_STORAGE_KEY)).toBe(false);
   });
 });

@@ -724,12 +724,6 @@ export const addAgentWorkflow = async (
   scope: WorkflowWriteScope = captureWorkflowWriteScope()
 ): Promise<AgentWorkflow> => {
   const parsedInput = agentWorkflowInputSchema.parse(input);
-  const workflows = await loadAgentWorkflows(storageArea);
-
-  if (workflows.length >= MAX_WORKFLOW_COUNT) {
-    throw new AgentWorkflowStoreFullError();
-  }
-
   const now = Date.now();
   const candidate: AgentWorkflow = {
     approvedScriptHash: parsedInput.approvedScriptHash,
@@ -748,6 +742,18 @@ export const addAgentWorkflow = async (
   };
 
   const workflow = toAgentWorkflow(agentWorkflowSchema.parse(candidate));
+  if (!isScopeCurrent(scope)) {
+    return workflow;
+  }
+  const workflows = await loadAgentWorkflows(storageArea);
+  if (!isScopeCurrent(scope)) {
+    return workflow;
+  }
+
+  if (workflows.length >= MAX_WORKFLOW_COUNT) {
+    throw new AgentWorkflowStoreFullError();
+  }
+
   await writeWorkflowStore(storageArea, [...workflows, workflow], workflows, scope);
   return workflow;
 };
@@ -887,9 +893,13 @@ export const loadWorkflowSettings = async (
 
 export const saveWorkflowSettings = async (
   storageArea: AgentWorkflowsStorageArea,
-  settings: AgentWorkflowSettings
+  settings: AgentWorkflowSettings,
+  scope: WorkflowWriteScope = captureWorkflowWriteScope()
 ): Promise<void> => {
   const parsed = agentWorkflowSettingsSchema.parse(settings);
+  if (!isScopeCurrent(scope)) {
+    return;
+  }
   const key = scopedStoreKey(WORKFLOW_SETTINGS_STORAGE_KEY);
   await storageArea.setItem(key, parsed);
 };

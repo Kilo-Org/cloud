@@ -6,10 +6,14 @@ import { loadMemorySettings } from '@/src/shared/agent-memory-settings';
 import type { AgentMemorySettingsStorageArea } from '@/src/shared/agent-memory-settings';
 import {
   addAgentMemory,
+  captureMemoryWriteScope,
   clearPendingAgentMemoryDraft,
   savePendingAgentMemoryDraft,
 } from '@/src/shared/agent-memories-storage';
-import type { AgentMemoriesStorageArea } from '@/src/shared/agent-memories-storage';
+import type {
+  AgentMemoriesStorageArea,
+  MemoryWriteScope,
+} from '@/src/shared/agent-memories-storage';
 import type { AgentWorkflowInput, PendingAgentWorkflowDraft } from '@/src/shared/agent-workflows';
 import { hashWorkflowScript } from '@/src/shared/agent-workflows';
 import {
@@ -248,10 +252,11 @@ const persistDraft = async (
   storage: UnifiedStorage,
   kind: ApprovalKind,
   draft: ApprovalDraft,
-  workflowScope?: WorkflowWriteScope
+  workflowScope?: WorkflowWriteScope,
+  memoryScope?: MemoryWriteScope
 ): Promise<void> => {
   if (kind === 'memory' && isMemoryDraft(draft)) {
-    await savePendingAgentMemoryDraft(storage, draft);
+    await savePendingAgentMemoryDraft(storage, draft, memoryScope);
     return;
   }
   if (kind === 'workflow' && isWorkflowDraft(draft)) {
@@ -264,10 +269,11 @@ const persistDraft = async (
 const clearDraft = async (
   storage: UnifiedStorage,
   kind: ApprovalKind,
-  workflowScope?: WorkflowWriteScope
+  workflowScope?: WorkflowWriteScope,
+  memoryScope?: MemoryWriteScope
 ): Promise<void> => {
   if (kind === 'memory') {
-    await clearPendingAgentMemoryDraft(storage);
+    await clearPendingAgentMemoryDraft(storage, memoryScope);
     return;
   }
   await clearPendingWorkflowDraft(storage, workflowScope);
@@ -289,13 +295,19 @@ export const applyApprovalDecision = async (
   kind: ApprovalKind,
   draft: ApprovalDraft,
   approved: boolean,
-  approvalScope?: WorkflowWriteScope
+  approvalScope?: WorkflowWriteScope | MemoryWriteScope
 ): Promise<ApprovalOutcome> => {
   const workflowScope =
-    kind === 'workflow' ? (approvalScope ?? captureWorkflowWriteScope()) : undefined;
+    kind === 'workflow'
+      ? ((approvalScope as WorkflowWriteScope | undefined) ?? captureWorkflowWriteScope())
+      : undefined;
+  const memoryScope =
+    kind === 'memory'
+      ? ((approvalScope as MemoryWriteScope | undefined) ?? captureMemoryWriteScope())
+      : undefined;
   if (!approved) {
     try {
-      await clearDraft(storage, kind, workflowScope);
+      await clearDraft(storage, kind, workflowScope, memoryScope);
     } catch {
       // Draft could not be cleared — still report rejected so the caller does not throw.
     }
@@ -318,8 +330,8 @@ export const applyApprovalDecision = async (
         : {}),
     };
     try {
-      const saved = await addAgentMemory(storage, input);
-      await clearPendingAgentMemoryDraft(storage);
+      const saved = await addAgentMemory(storage, input, memoryScope);
+      await clearPendingAgentMemoryDraft(storage, memoryScope);
       return { autoApproved: false, savedId: saved.id, status: 'approved' };
     } catch (error) {
       if (isStoreFullError(error)) {
@@ -483,6 +495,7 @@ export const requestApproval = async (
 ): Promise<ApprovalOutcome> => {
   const atomStore = getDefaultStore();
   const workflowScope = kind === 'workflow' ? captureWorkflowWriteScope() : undefined;
+  const memoryScope = kind === 'memory' ? captureMemoryWriteScope() : undefined;
 
   if (atomStore.get(pendingLifecycleAtom).phase !== 'idle') {
     return { reason: 'Another approval is already pending.', status: 'failed' };
@@ -534,7 +547,13 @@ export const requestApproval = async (
         if (signal.aborted) {
           return { status: 'aborted' };
         }
-        const outcome = await applyApprovalDecision(storage, kind, draft, true, workflowScope);
+        const outcome = await applyApprovalDecision(
+          storage,
+          kind,
+          draft,
+          true,
+          workflowScope ?? memoryScope
+        );
         if (!stillOwnsLock()) {
           return { status: 'aborted' };
         }
@@ -554,7 +573,7 @@ export const requestApproval = async (
     }
 
     try {
-      await persistDraft(storage, kind, draft, workflowScope);
+      await persistDraft(storage, kind, draft, workflowScope, memoryScope);
     } catch (error) {
       if (!stillOwnsLock()) {
         return { status: 'aborted' };
@@ -568,7 +587,7 @@ export const requestApproval = async (
     if (!stillOwnsLock() || signal.aborted) {
       // Canceled or aborted after persisting: remove the draft without publishing an entry.
       try {
-        await clearDraft(storage, kind, workflowScope);
+        await clearDraft(storage, kind, workflowScope, memoryScope);
       } catch {
         // Best-effort draft cleanup on abort must not reject settlement.
       }
@@ -611,7 +630,7 @@ export const requestApproval = async (
         atomStore.set(pendingLifecycleAtom, { entry, phase: 'settling' });
         const settlement = (async () => {
           try {
-            await clearDraft(storage, kind, workflowScope);
+            await clearDraft(storage, kind, workflowScope, memoryScope);
           } catch {
             // Best-effort draft cleanup on abort must not reject settlement.
           }

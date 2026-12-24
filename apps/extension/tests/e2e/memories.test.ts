@@ -14,9 +14,9 @@ import {
   startFixtureServer,
 } from './extension-context-fixture';
 
-const PENDING_DRAFT_KEY = 'kiloPendingAgentMemoryDraft';
-const AGENT_MEMORIES_KEY = 'kiloAgentMemories';
-const MEMORY_SETTINGS_KEY = 'kiloMemorySettings';
+const PENDING_DRAFT_KEY = 'kiloPendingAgentMemoryDraft:user-1';
+const AGENT_MEMORIES_KEY = 'kiloAgentMemories:user-1';
+const MEMORY_SETTINGS_KEY = 'kiloMemorySettings:user-1';
 
 const memorySettingsSchema = z.object({ autoApproveMemorySaves: z.boolean() });
 

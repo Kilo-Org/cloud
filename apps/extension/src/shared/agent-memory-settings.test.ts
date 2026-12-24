@@ -1,10 +1,17 @@
-import { describe, expect, it } from 'vitest';
+/* eslint-disable vitest/no-hooks -- Each case resets the document account scope. */
+import { afterEach, describe, expect, it } from 'vitest';
 import {
   DEFAULT_MEMORY_SETTINGS,
   MEMORY_SETTINGS_STORAGE_KEY,
+  captureMemorySettingsWriteScope,
   loadMemorySettings,
   saveMemorySettings,
 } from './agent-memory-settings';
+import { accountStoreKey, setAccountScope } from './account-scope';
+
+afterEach(() => {
+  setAccountScope(null);
+});
 
 const createStorage = () => {
   const values = new Map<string, unknown>();
@@ -45,5 +52,63 @@ describe('memory settings storage', () => {
 
     await saveMemorySettings(storage, { autoApproveMemorySaves: false });
     await expect(loadMemorySettings(storage)).resolves.toStrictEqual(DEFAULT_MEMORY_SETTINGS);
+  });
+
+  it('isolates the auto-approve setting by account', async () => {
+    const storage = createStorage();
+
+    setAccountScope('account-a');
+    await saveMemorySettings(storage, { autoApproveMemorySaves: true });
+    expect(storage.values.has(accountStoreKey(MEMORY_SETTINGS_STORAGE_KEY, 'account-a'))).toBe(
+      true
+    );
+    expect(storage.values.has(MEMORY_SETTINGS_STORAGE_KEY)).toBe(false);
+
+    setAccountScope('account-b');
+    await expect(loadMemorySettings(storage)).resolves.toStrictEqual(DEFAULT_MEMORY_SETTINGS);
+    await saveMemorySettings(storage, { autoApproveMemorySaves: false });
+
+    setAccountScope('account-a');
+    await expect(loadMemorySettings(storage)).resolves.toStrictEqual({
+      autoApproveMemorySaves: true,
+    });
+  });
+
+  it('drops a save captured for an account after the account switches', async () => {
+    const storage = createStorage();
+    const keyB = accountStoreKey(MEMORY_SETTINGS_STORAGE_KEY, 'account-b');
+    storage.values.set(keyB, { autoApproveMemorySaves: false });
+
+    setAccountScope('account-a');
+    const scope = captureMemorySettingsWriteScope();
+    setAccountScope('account-b');
+
+    await saveMemorySettings(storage, { autoApproveMemorySaves: true }, scope);
+
+    expect(storage.values.get(keyB)).toStrictEqual({ autoApproveMemorySaves: false });
+    expect(storage.values.has(accountStoreKey(MEMORY_SETTINGS_STORAGE_KEY, 'account-a'))).toBe(
+      false
+    );
+    expect(storage.values.has(MEMORY_SETTINGS_STORAGE_KEY)).toBe(false);
+  });
+
+  it('returns the default when an account switch supersedes the read', async () => {
+    const read = Promise.withResolvers<unknown>();
+    const readStarted = Promise.withResolvers<void>();
+    const storage = {
+      getItem: () => {
+        readStarted.resolve();
+        return read.promise;
+      },
+      setItem: () => undefined,
+    };
+
+    setAccountScope('account-a');
+    const pending = loadMemorySettings(storage);
+    await readStarted.promise;
+    setAccountScope('account-b');
+    read.resolve({ autoApproveMemorySaves: true });
+
+    await expect(pending).resolves.toStrictEqual(DEFAULT_MEMORY_SETTINGS);
   });
 });

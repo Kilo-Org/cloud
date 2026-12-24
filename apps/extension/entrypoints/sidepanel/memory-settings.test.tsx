@@ -46,6 +46,7 @@ vi.mock('@/src/shared/agent-memory-settings', () => ({
   saveMemorySettings: vi.fn(),
 }));
 
+import { setAccountScope } from '@/src/shared/account-scope';
 import { loadMemorySettings, saveMemorySettings } from '@/src/shared/agent-memory-settings';
 import { MemorySettings } from './memory-settings';
 import { prepareMemorySettingsEntries } from './memory-settings-state';
@@ -74,6 +75,7 @@ describe('memory settings auto-approve toggle', () => {
   });
 
   afterEach(() => {
+    setAccountScope(null);
     vi.restoreAllMocks();
   });
 
@@ -151,6 +153,37 @@ describe('memory settings auto-approve toggle', () => {
       autoApproveMemorySaves: false,
     });
     expect(toggle.getAttribute('aria-checked')).toBe('false');
+  });
+
+  it('drops a queued toggle save after the account switches', async () => {
+    mockLoad.mockResolvedValue({ autoApproveMemorySaves: false });
+    const firstSave = Promise.withResolvers<void>();
+    mockSave.mockReturnValueOnce(firstSave.promise);
+
+    const { getByLabelText } = render(<MemorySettings />);
+    const toggle = getByLabelText(TOGGLE_LABEL) as HTMLButtonElement;
+
+    await waitFor(() => {
+      expect(toggle.disabled).toBe(false);
+    });
+
+    setAccountScope('account-a');
+    fireEvent.click(toggle);
+    await waitFor(() => {
+      expect(mockSave).toHaveBeenCalledTimes(1);
+    });
+    fireEvent.click(toggle);
+
+    setAccountScope('account-b');
+    firstSave.resolve();
+    await new Promise(resolve => {
+      setTimeout(resolve, 0);
+    });
+
+    expect(mockSave).toHaveBeenCalledTimes(1);
+    expect(mockSave).toHaveBeenCalledWith(expect.anything(), {
+      autoApproveMemorySaves: true,
+    });
   });
 
   it('rolls back and reports a failed save', async () => {

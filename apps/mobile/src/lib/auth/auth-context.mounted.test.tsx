@@ -304,8 +304,16 @@ describe('AuthProvider durable session-scoped clear awaiting', () => {
   it('waits for durable session-scoped clears during a direct account switch', async () => {
     const auth = await mount();
     const gate = Promise.withResolvers<undefined>();
-    hoisted.sessionScoped.waitForSessionScopedStateClears.mockImplementationOnce(
-      () => gate.promise
+    const events: string[] = [];
+    hoisted.sessionScoped.waitForSessionScopedStateClears.mockImplementationOnce(async () => {
+      await gate.promise;
+      events.push('cleared');
+    });
+    hoisted.persistMobileGrant.mockImplementationOnce(
+      async (_session: unknown, _signal: unknown, prepare?: () => Promise<void>) => {
+        await prepare?.();
+        events.push('persisted');
+      }
     );
     let settled = false;
 
@@ -319,7 +327,8 @@ describe('AuthProvider durable session-scoped clear awaiting', () => {
     });
     expect(settled).toBe(false);
     // Admission stays closed while the previous account's durable clears settle:
-    // the new session must not be published or fenced as signed-in yet.
+    // neither the new grant nor the signed-in session may be published yet.
+    expect(events).toEqual([]);
     expect(hoisted.publishMobileGrant).not.toHaveBeenCalled();
     expect(isSignOutActive()).toBe(true);
 
@@ -328,6 +337,7 @@ describe('AuthProvider durable session-scoped clear awaiting', () => {
       await switching;
     });
     expect(settled).toBe(true);
+    expect(events).toEqual(['cleared', 'persisted']);
     expect(hoisted.publishMobileGrant).toHaveBeenCalledExactlyOnceWith(session, expect.any(Number));
     expect(isSignOutActive()).toBe(false);
     expect(hoisted.sessionScoped.clearSessionScopedState.mock.invocationCallOrder[0]).toBeLessThan(

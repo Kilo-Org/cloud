@@ -278,6 +278,12 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           await clearOrganizationSelection();
           await deleteAccountMetadata(CHAT_BACKENDS_KEY);
           await Promise.allSettled([releaseChatsForAccountSwitch(), clearSshSessions()]);
+          // Clear the previous account's session-scoped state and wait for its
+          // durable deletes to settle before the new grant is written, so a
+          // process killed around the account switch cannot restore the new
+          // session over the previous account's stored state.
+          clearSessionScopedState();
+          await waitForSessionScopedStateClears();
         });
         // Close admission before publishing the pending generation.
         setSignOutActive(true);
@@ -299,12 +305,6 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         trackEvent('login');
         resetPurchaseErrorToastDedup();
         queryClient.clear();
-        // Clear the previous account's session-scoped state and wait for its
-        // durable deletes to settle before admitting the next account, so a
-        // process killed after admission cannot restore the new session over
-        // the previous account's stored state.
-        clearSessionScopedState();
-        await waitForSessionScopedStateClears();
         utsStore.publishMobileGrant(session, epoch);
         setCurrentDeepLinkUserId(session.subject.userId);
         setActiveSshAccountUserId(session.subject.userId);

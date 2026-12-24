@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
   UTS_AUTHORITY_KIND_MEMBERSHIP_REMOVED,
+  UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS,
   isServiceAccountUserId,
   utsScopeEntry,
   webhookBotUserId,
@@ -55,6 +56,9 @@ import type { MembershipRemovalInput, SyncRow } from './store';
 const operation = 'membership_sync';
 const effectKind = UTS_AUTHORITY_KIND_MEMBERSHIP_REMOVED;
 const reason = 'member_removed';
+
+/** How long after its audit row a verifier can still accept a workflow token: its life plus skew. */
+const WORKFLOW_TOKEN_ACCEPTED_SECONDS = UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS + 60;
 
 /** Whether a plain member may hold every one of these scopes; an unregistered scope has no rule. */
 function memberMayHold(scopes: readonly string[]): boolean {
@@ -536,7 +540,7 @@ export async function syncMembershipRemoval(
             select 1 from ${auditEvents} issued
             where issued.account_id = ${subject}
               and issued.event_type = 'ai.kilo.uts.workflow_token.issued'
-              and issued.created_at > ${grantFeedCutoff}
+              and issued.created_at > now() - make_interval(secs => ${WORKFLOW_TOKEN_ACCEPTED_SECONDS})
               and lower(issued.event -> 'data' -> 'attributes' ->> 'grantId') = ${w.id}::text
           )`
         )

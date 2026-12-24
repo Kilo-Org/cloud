@@ -39,10 +39,10 @@ import { lockSubject } from '../subjects/authority-locks';
 import {
   assertAuthorityFence,
   authorityAnswerFenced,
+  membershipAdmits,
   membershipAuthorityFenced,
   orgAuthorityIsMember,
   orgAuthorityRole,
-  orgAuthorityUnavailable,
   originalConnectionLive,
   selectedOrgAuthorityIsCurrent,
   subjectAuthorityHeld,
@@ -110,19 +110,6 @@ const grantRow = alias(workflowGrants, 'grant_row');
 
 /** The Webhook bot account an organization's inbound triggers act as. */
 const webhookBot = (orgId: string) => webhookBotUserId(orgId.toLowerCase());
-
-/**
- * Whether the live membership admits the bot or principal an exchange acts as: an active
- * membership with a role the work source may name. A read that cannot answer refuses to retry.
- */
-function membershipAdmits(membership: OrgMembership | null): boolean {
-  if (membership === null) return false;
-  if (membership.kind === 'unavailable') orgAuthorityUnavailable();
-  return (
-    membership.kind === 'ok' &&
-    (membership.organization.role === 'owner' || membership.organization.role === 'member')
-  );
-}
 
 /**
  * Whether the hoisted authority admits the grant's organization: an active membership with a role

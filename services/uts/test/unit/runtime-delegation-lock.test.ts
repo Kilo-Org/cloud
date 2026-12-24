@@ -84,7 +84,7 @@ function database(
             true,
           ],
         ];
-      return [[bindingAccountId, null, null, null]];
+      return [[bindingAccountId, null, [SUBJECT_SCOPE], null, null]];
     }
     if (text.includes('from "uts"."refresh_grants" "grant_row"'))
       return [[true, true, true, [SUBJECT_SCOPE], null, null, false, false]];
@@ -167,10 +167,13 @@ beforeEach(() => {
 });
 
 describe('runtime delegation organization proof', () => {
-  it('reads the live SSO authority for a grant whose scope always carries the proof', async () => {
+  it.each([
+    ['creation', 'from "uts"."refresh_grants"'],
+    ['renewal', 'from "uts"."runtime_delegations"'],
+  ] as const)('reads the SSO authority a proof scope needs on %s', async (step, bindingFrom) => {
     const orgId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
     const { db } = fakeDatabase(query =>
-      query.text.includes('from "uts"."refresh_grants"')
+      query.text.includes(bindingFrom)
         ? [[SUBJECT, orgId, [KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE], null, null]]
         : undefined
     );
@@ -189,9 +192,11 @@ describe('runtime delegation organization proof', () => {
       sso,
     });
 
-    await expect(delegations.create({ ...createInput(), orgId })).rejects.toThrow(
-      'stop at the transaction'
-    );
+    await expect(
+      step === 'creation'
+        ? delegations.create({ ...createInput(), orgId })
+        : delegations.renew(renewInput())
+    ).rejects.toThrow('stop at the transaction');
     expect(sso).toHaveBeenCalledWith({ kind: 'organization', appOrganizationId: orgId });
   });
 });

@@ -803,7 +803,8 @@ describe('syncMembershipRemoval', () => {
       query => query.table === 'workflow_grants' && query.text.includes('audit_events')
     );
     expect(lookup?.params).toEqual(expect.arrayContaining(['security_actor', ORG, SUBJECT]));
-    expect(lookup?.whereSql).toContain("now() - interval '20 minutes'");
+    // 300 seconds of token life and 60 of verifier clock skew.
+    expect(lookup?.params).toContain(360);
     const feedWrite = hoisted.queries.find(query => /'workflow_grant'::uts/i.test(query.text));
     expect(feedWrite?.params).toContainEqual(['wf-security']);
     expect(auditEvents().at(-1)?.attributes).toMatchObject({ revokedWorkflowGrants: 1 });

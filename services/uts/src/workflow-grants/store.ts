@@ -58,11 +58,13 @@ import {
   workflowGrantBinding,
 } from '../sso-authority/prefetch';
 import {
+  orgMembershipOf,
   resolveOrgAuthorityOrNull,
   ssoAuthorityForConnection,
   type AuthorityPorts,
   type OrgAuthority,
   type OrgAuthorityAnswer,
+  type OrgMembership,
 } from '../sso-authority/ports';
 import { lockSubject } from '../subjects/authority-locks';
 import { subjectRevocationFenceSql } from '../subjects/predicates';
@@ -70,6 +72,7 @@ import {
   assertAuthorityFence,
   assertMembershipAuthorityFence,
   browserSessionSatisfiesOrgSso,
+  membershipAdmits,
   orgAuthorityIsMember,
   orgAuthorityRole,
   orgAuthorityUnavailable,
@@ -263,11 +266,17 @@ function reviewerBotOf(scope: string, orgId: string | null): string | null {
 
 /**
  * Whether the bot a token will name may still act. The consenting manager's own standing says
- * nothing about it, so the bot is locked and checked as the token's subject. A product bot can
- * have no mirrored `uts.accounts` row; its tombstones and revocations still refuse it.
+ * nothing about it, so the bot is locked and checked as the token's subject, and its prefetched
+ * membership is fenced against a change committed since. A product bot can have no mirrored
+ * `uts.accounts` row; its tombstones and revocations still refuse it.
  */
-async function reviewerBotLive(tx: UtsDb, bot: string, issued: string): Promise<boolean> {
-  await assertMembershipAuthorityFence(tx, bot, undefined);
+async function reviewerBotLive(
+  tx: UtsDb,
+  bot: string,
+  issued: string,
+  authorityVersion: number | undefined
+): Promise<boolean> {
+  await assertMembershipAuthorityFence(tx, bot, authorityVersion);
   const { rows } = await tx.execute<{ live: boolean }>(sql`
     select (not ${serviceAccountRevokingTombstone(bot)}
       and not exists (select 1 from ${accounts} a where a.id = ${bot} and a.status <> 'active')
@@ -1076,17 +1085,20 @@ export function identityStoreWorkflowGrants(
     let authority: OrgAuthorityAnswer | null = null;
     let sessionSso: OrgAuthority | null | undefined = undefined;
     let personal: PersonalGrantSso = noPersonalGrantSso;
+    const bot = reviewerBotOf(input.scope, binding?.orgId ?? null);
+    let botMembership: OrgMembership | null = null;
     if (binding !== null) {
       if (binding.orgId === null) {
         personal = await resolvePersonalGrantSso(ports, binding, personalMode);
         sessionSso = personal.sessionSso;
       } else {
         const connection = binding.ssoConnectionId ?? null;
-        [authority, sessionSso] = await Promise.all([
+        [authority, sessionSso, botMembership] = await Promise.all([
           resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId),
           connection === null
             ? Promise.resolve(null)
             : ssoAuthorityForConnection(ports.sso, connection),
+          bot === null ? Promise.resolve(null) : orgMembershipOf(ports.orgs, bot, binding.orgId),
         ]);
       }
     }
@@ -1168,9 +1180,13 @@ export function identityStoreWorkflowGrants(
       } else if (!originalConnectionLive(sessionSso, sso)) {
         return deny('grant_inactive');
       }
-      const bot = reviewerBotOf(scope, grant.orgId);
-      if (bot !== null && !(await reviewerBotLive(tx, bot, grant.createdAt)))
-        return deny('account_inactive');
+      if (bot !== null) {
+        // Web writes no local revocation when it removes a bot, so only its live answer says so.
+        if (!membershipAdmits(botMembership)) return deny('membership_denied');
+        const version = botMembership?.kind === 'ok' ? botMembership.authorityVersion : undefined;
+        if (!(await reviewerBotLive(tx, bot, grant.createdAt, version)))
+          return deny('account_inactive');
+      }
       return complete(tx, grant, null, factory);
     });
   }

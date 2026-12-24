@@ -6,7 +6,12 @@ import type { UtsConfig } from '../env';
 import type { GrantsAccess } from '../grants/store';
 import type { FeedEntry } from '../revocation/entries';
 import type { FeedPublish } from '../revocation/publish';
-import { anonymousWriteRetryAfter, releaseRefusal, reserveRefusal } from '../signin/limits';
+import {
+  type RefusalReservation,
+  anonymousWriteRetryAfter,
+  releaseRefusal,
+  reserveRefusal,
+} from '../signin/limits';
 import { requestNetwork } from '../signin/network';
 import { grantIdOfFirstPartyRefreshToken, isRandomCredential, sha256 } from '../token/credentials';
 import { identifyClient } from './clients';
@@ -41,7 +46,8 @@ import {
  * - `attest_jwt_client_auth`: public clients sending `OAuth-Client-Attestation` + PoP headers.
  * - `private_key_jwt`: `kilo-web` sending a single-use `client-authentication+jwt` assertion. One
  *   network address gets a bounded number of refused or replayed assertions a minute, reserved
- *   before the signature check, so forged ones cannot buy unlimited verification or replay writes.
+ *   before the signature check and held until the assertion proves fresh, so forged and replayed
+ *   ones cannot buy unlimited verification or replay writes, concurrent requests included.
  */
 
 export type RevokeDeps = {
@@ -78,6 +84,7 @@ export async function handleRevoke(request: Request, deps: RevokeDeps): Promise<
 
   let resolvedClientId: string;
   let webAssertion: JtiUse | null = null;
+  let assertionSlot: RefusalReservation | null = null;
   if (hasAssertion && deps.web !== undefined) {
     const authorization = request.headers.get('Authorization');
     if (authorization !== null || form.params.all('client_secret').length > 0) {
@@ -91,15 +98,16 @@ export async function handleRevoke(request: Request, deps: RevokeDeps): Promise<
       deps.config.endpoints.issuer,
       Math.floor(Date.now() / 1000)
     );
-    if (auth.status === 'authenticated' || auth.status === 'unavailable') {
+    if (auth.status === 'unavailable') {
       releaseRefusal(slot.reservation);
+      return temporarilyUnavailable();
     }
-    if (auth.status === 'unavailable') return temporarilyUnavailable();
     if (auth.status !== 'authenticated') {
       return oauthError('invalid_client', 400, 'client authentication failed');
     }
     resolvedClientId = KILO_WEB_CLIENT_ID;
     webAssertion = auth.assertion;
+    assertionSlot = slot.reservation;
   } else {
     const refused = publicClientAuthRefusal(request, form.params);
     if (refused !== null) return refused;
@@ -168,13 +176,15 @@ export async function handleRevoke(request: Request, deps: RevokeDeps): Promise<
     assertionReplayed = result.replayed;
     feedEntries = result.feedEntries;
   } catch (error) {
+    // An outage is not a refusal: the caller's retry must not find its window spent.
+    if (assertionSlot !== null) releaseRefusal(assertionSlot);
     return failureResponse(error, 'revoke');
   }
+  // A replayed assertion verifies but does not authenticate, so it keeps its slot.
   if (assertionReplayed) {
-    // A replayed assertion verifies but does not authenticate, so it spends the slot after all.
-    reserveRefusal(requestNetwork(request).clientIp, 'client_assertion');
     return oauthError('invalid_client', 400, 'client authentication failed');
   }
+  if (assertionSlot !== null) releaseRefusal(assertionSlot);
   if (feedEntries.length > 0 && (await deps.publish(feedEntries)) === 'unpublished') {
     return temporarilyUnavailable();
   }

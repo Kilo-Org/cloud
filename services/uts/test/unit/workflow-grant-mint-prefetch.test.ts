@@ -601,8 +601,16 @@ describe('workflow grant mint prefetch', () => {
     const bot = `bot-code-review-${ORG}`;
     state.binding = { accountId: ACCOUNT, orgId: ORG, ssoConnectionId: CONNECTION };
     state.grant = grantRow({ purpose: 'git-forge', requestingWorkload: 'web', scopes: [scope] });
+    let botIsMember = true;
+    const orgs = vi.fn(async () => ({
+      outcome: 'ok' as const,
+      organizations: botIsMember
+        ? [{ id: ORG, name: 'Org', role: 'member' as const, ssoEnforcement: 'off' as const }]
+        : [],
+      authority_version: 42,
+    }));
     const mint = () =>
-      identityStoreWorkflowGrants(fakeStore(), ports).mint({
+      identityStoreWorkflowGrants(fakeStore(), { ...ports, orgs }).mint({
         ...mintInput,
         workload: 'web',
         scope,
@@ -617,6 +625,13 @@ describe('workflow grant mint prefetch', () => {
           execute.sql.includes('pg_try_advisory_xact_lock_shared') && execute.params.includes(bot)
       )
     ).toBe(true);
+    expect(orgs).toHaveBeenCalledWith(
+      expect.objectContaining({ appUserId: bot, appOrganizationId: ORG })
+    );
+    const fence = executes.find(
+      execute => execute.sql.includes('fenced') && execute.params.includes(bot)
+    );
+    expect(fence?.params).toContain('42');
     const issued = executes.find(execute =>
       execute.params.includes('ai.kilo.uts.workflow_token.issued')
     );
@@ -626,6 +641,11 @@ describe('workflow grant mint prefetch', () => {
     seededFaults.reviewerBotRevoked = true;
     await expect(mint()).resolves.toEqual({ outcome: 'account_inactive' });
     expect(workflowTokenAudits()).toEqual(['ai.kilo.uts.workflow_token.denied']);
+
+    // Web removed the bot from the organization and wrote no local revocation.
+    seededFaults.reviewerBotRevoked = false;
+    botIsMember = false;
+    await expect(mint()).resolves.toEqual({ outcome: 'membership_denied' });
   });
 
   it('skips both authority prefetches when the grant binding is absent', async () => {

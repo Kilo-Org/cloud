@@ -93,6 +93,22 @@ describe('/revoke client assertion refusals', () => {
     expect(consumeJti).toHaveBeenCalledTimes(120);
   });
 
+  it('admits at most 120 concurrent replays, each holding its slot through the replay check', async () => {
+    const { keys, assertion } = await webClient();
+    const gate = Promise.withResolvers<boolean>();
+    const consumeJti = vi.fn(() => gate.promise);
+    const deps = revokeDeps(async () => keys, consumeJti);
+    const replays = Array.from({ length: 130 }, () =>
+      handleRevoke(revokeRequest('203.0.113.14', assertion), deps)
+    );
+    await vi.waitFor(() => expect(consumeJti).toHaveBeenCalledTimes(120));
+    gate.resolve(false);
+    const statuses = (await Promise.all(replays)).map(response => response.status);
+    expect(statuses.filter(status => status === 400)).toHaveLength(120);
+    expect(statuses.filter(status => status === 429)).toHaveLength(10);
+    expect(consumeJti).toHaveBeenCalledTimes(120);
+  });
+
   it('never spends the window on authenticated calls or an outage', async () => {
     const { keys, assertion } = await webClient();
     const working = revokeDeps(

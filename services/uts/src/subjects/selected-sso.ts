@@ -8,6 +8,7 @@ import {
   proofMatches,
   type OrgAuthority,
   type OrgAuthorityAnswer,
+  type OrgMembership,
 } from '../sso-authority/ports';
 import { tryLockSubjectShared, tryLockSubjectsShared } from './authority-locks';
 
@@ -41,6 +42,19 @@ export function orgAuthorityUnavailable(): never {
     table: undefined,
     systemCode: undefined,
   });
+}
+
+/**
+ * Whether the live membership admits the bot or principal a workflow token acts as: an active
+ * membership with a role the grant may name. A read that cannot answer refuses to retry.
+ */
+export function membershipAdmits(membership: OrgMembership | null): boolean {
+  if (membership === null) return false;
+  if (membership.kind === 'unavailable') orgAuthorityUnavailable();
+  return (
+    membership.kind === 'ok' &&
+    (membership.organization.role === 'owner' || membership.organization.role === 'member')
+  );
 }
 
 /**

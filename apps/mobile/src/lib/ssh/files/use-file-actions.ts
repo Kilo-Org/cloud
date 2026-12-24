@@ -80,36 +80,50 @@ export function useFileActions({
   const [busy, setBusy] = useState(false);
   const [pendingShare, setPendingShare] = useState<string | null>(null);
   const [pendingRetry, setPendingRetry] = useState<string | null>(null);
-  const transfers = useSessionTransfers(sessionId);
 
   const remotePathOf = (entry: Pick<SftpEntry, 'name'>): string =>
     joinRemotePath(path ?? '/', entry.name);
 
   // A share downloads into the tray first: the row shows the progress, and the
-  // system sheet opens once the bytes are on the device.
+  // system sheet opens once the bytes are on the device. Subscribe only while
+  // that download is pending, and settle only on its terminal status.
   useEffect(() => {
     if (pendingShare === null) {
-      return;
+      return undefined;
     }
-    const transfer = transfersForSession(transfers, sessionId).find(
-      candidate => candidate.id === pendingShare
-    );
-    if (transfer === undefined || transfer.status === 'active') {
-      return;
-    }
-    setPendingShare(null);
-    const uri = downloadedFileUri(transfer);
-    if (transfer.status !== 'done' || uri === null) {
-      return;
-    }
-    void (async () => {
-      try {
-        await shareLocalFile(uri);
-      } catch {
-        toast.error(t('ssh.files.shareFailed'));
+    let active = true;
+    const settle = (): void => {
+      if (!active) {
+        return;
       }
-    })();
-  }, [pendingShare, transfers, sessionId, t]);
+      const transfer = transfersSnapshot().find(
+        candidate => candidate.id === pendingShare && candidate.sessionId === sessionId
+      );
+      if (transfer === undefined || transfer.status === 'active') {
+        return;
+      }
+      active = false;
+      unsubscribe();
+      setPendingShare(current => (current === pendingShare ? null : current));
+      const uri = downloadedFileUri(transfer);
+      if (transfer.status !== 'done' || uri === null) {
+        return;
+      }
+      void (async () => {
+        try {
+          await shareLocalFile(uri);
+        } catch {
+          toast.error(t('ssh.files.shareFailed'));
+        }
+      })();
+    };
+    const unsubscribe = subscribeTransfers(settle);
+    settle();
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [pendingShare, sessionId, t]);
 
   function openEntry(entry: SftpEntry) {
     if (entry.kind === 'directory') {

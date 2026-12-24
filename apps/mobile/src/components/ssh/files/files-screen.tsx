@@ -1,5 +1,5 @@
 import { type SftpEntry } from '../../../../modules/kilo-ssh/src';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
@@ -11,7 +11,7 @@ import { type MenuSheetOption } from '@/components/ui/menu-sheet';
 import { collator } from '@/lib/intl-cache';
 import { joinRemotePath, previewKindOf, sortEntries } from '@/lib/ssh/files/paths';
 import { insertFixtureTransfers } from '@/lib/ssh/files/transfers';
-import { useFileActions, useSessionTransfers } from '@/lib/ssh/files/use-file-actions';
+import { useFileActions } from '@/lib/ssh/files/use-file-actions';
 import { useSftpBrowser } from '@/lib/ssh/files/use-sftp-browser';
 import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
 import { SSH_HOSTS_ROUTE, sshSessionPath } from '@/lib/ssh/routes';
@@ -54,7 +54,6 @@ export function SshFilesScreen({ sessionId, initialPath = null, dev = null }: Ss
   const connectionId = session?.nativeSessionId ?? null;
   const browser = useSftpBrowser(connectionId);
   const { confirm, dialog } = useConfirmDialog();
-  const sessionTransfers = useSessionTransfers(sessionId);
 
   const [menuEntry, setMenuEntry] = useState<SftpEntry | null>(null);
   const [uploadSource, setUploadSource] = useState(false);
@@ -78,6 +77,29 @@ export function SshFilesScreen({ sessionId, initialPath = null, dev = null }: Ss
     onChanged: browser.refresh,
     confirm,
   });
+  const actionsRef = useRef(actions);
+  useEffect(() => {
+    actionsRef.current = actions;
+  }, [actions]);
+  const openEntry = useCallback((entry: SftpEntry) => {
+    actionsRef.current.openEntry(entry);
+  }, []);
+  const openUpload = useCallback(() => {
+    setUploadSource(true);
+  }, []);
+  const backToHosts = useCallback(() => {
+    router.replace(SSH_HOSTS_ROUTE);
+  }, [router]);
+  const { open: openPath, refresh } = browser;
+  const handleRefresh = useCallback(() => {
+    refresh();
+  }, [refresh]);
+  const handleOpenPath = useCallback(
+    (path: string) => {
+      openPath(path);
+    },
+    [openPath]
+  );
 
   // A link can name the folder to open; it is applied once, after the channel
   // resolved its home directory.
@@ -162,6 +184,7 @@ export function SshFilesScreen({ sessionId, initialPath = null, dev = null }: Ss
       />
 
       <FilesContentView
+        sessionId={sessionId}
         session={session}
         connectionId={connectionId}
         sftpId={browser.sftpId}
@@ -170,23 +193,12 @@ export function SshFilesScreen({ sessionId, initialPath = null, dev = null }: Ss
         entries={entries}
         loading={browser.loading}
         refreshing={browser.refreshing}
-        transfers={sessionTransfers}
-        onRefresh={() => {
-          browser.refresh();
-        }}
-        onUpload={() => {
-          setUploadSource(true);
-        }}
-        onOpen={entry => {
-          actions.openEntry(entry);
-        }}
+        onRefresh={handleRefresh}
+        onUpload={openUpload}
+        onOpen={openEntry}
         onLongPress={setMenuEntry}
-        onBackToHosts={() => {
-          router.replace(SSH_HOSTS_ROUTE);
-        }}
-        onOpenPath={path => {
-          browser.open(path);
-        }}
+        onBackToHosts={backToHosts}
+        onOpenPath={handleOpenPath}
       />
 
       <FilesSurfaces

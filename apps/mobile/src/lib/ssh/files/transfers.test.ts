@@ -1,5 +1,12 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { clearFinishedTransfers, retryTransfer, startUpload, transfersSnapshot } from './transfers';
+import {
+  clearFinishedTransfers,
+  PROGRESS_COALESCE_MS,
+  retryTransfer,
+  startUpload,
+  subscribeTransfers,
+  transfersSnapshot,
+} from './transfers';
 import { clearAllTransfers } from './transfers-state';
 const ssh = vi.hoisted(() => ({
   upload: vi.fn<(...args: unknown[]) => Promise<void>>(() => Promise.resolve()),
@@ -37,6 +44,156 @@ it('replays a failed transfer after its active job has ended', async () => {
   clearFinishedTransfers();
   retryTransfer(id);
   expect(ssh.upload).toHaveBeenCalledTimes(2);
+});
+function captureUploadProgress() {
+  let onProgress: ((progress: { transferred: number; total: number | null }) => void) | undefined =
+    undefined;
+  let finish: (() => void) | undefined = undefined;
+  ssh.upload.mockImplementationOnce((...args: unknown[]) => {
+    const options = args[3] as {
+      onProgress: (progress: { transferred: number; total: number | null }) => void;
+    };
+    onProgress = options.onProgress;
+    return new Promise<void>(resolve => {
+      finish = resolve;
+    });
+  });
+  return {
+    progress: (transferred: number, total: number) => {
+      onProgress?.({ transferred, total });
+    },
+    finish: () => {
+      finish?.();
+    },
+  };
+}
+
+function waitPastCoalesceWindow(): Promise<void> {
+  return new Promise(resolve => {
+    setTimeout(resolve, PROGRESS_COALESCE_MS + 20);
+  });
+}
+
+function transferBytes(id: string): number | undefined {
+  return transfersSnapshot().find(row => row.id === id)?.bytes;
+}
+
+it('coalesces rapid progress ticks into a leading and trailing update', async () => {
+  const upload = captureUploadProgress();
+  const id = startUpload({
+    sessionId: 'session',
+    sftpId: 'channel',
+    localUri: 'file://upload',
+    remotePath: '/file',
+    name: 'file',
+  });
+  await vi.waitFor(() => {
+    expect(ssh.upload).toHaveBeenCalledTimes(1);
+  });
+  const publishes: number[] = [];
+  const unsubscribe = subscribeTransfers(() => {
+    publishes.push(transferBytes(id) ?? -1);
+  });
+
+  upload.progress(10, 100);
+  upload.progress(20, 100);
+  upload.progress(30, 100);
+
+  expect(transferBytes(id)).toBe(10);
+  expect(publishes).toEqual([10]);
+
+  await waitPastCoalesceWindow();
+  expect(transferBytes(id)).toBe(30);
+  expect(publishes).toEqual([10, 30]);
+
+  unsubscribe();
+  upload.finish();
+  await vi.waitFor(() => {
+    expect(transfersSnapshot().find(row => row.id === id)?.status).toBe('done');
+  });
+});
+
+it('flushes pending progress immediately on a terminal transition', async () => {
+  const upload = captureUploadProgress();
+  const id = startUpload({
+    sessionId: 'session',
+    sftpId: 'channel',
+    localUri: 'file://upload',
+    remotePath: '/file',
+    name: 'file',
+  });
+  await vi.waitFor(() => {
+    expect(ssh.upload).toHaveBeenCalledTimes(1);
+  });
+
+  upload.progress(10, 100);
+  upload.progress(40, 100);
+  upload.finish();
+
+  await vi.waitFor(() => {
+    expect(transfersSnapshot().find(row => row.id === id)?.status).toBe('done');
+  });
+  expect(transfersSnapshot().find(row => row.id === id)?.bytes).toBe(100);
+});
+
+it('suppresses duplicate progress values without publishing', async () => {
+  const upload = captureUploadProgress();
+  const id = startUpload({
+    sessionId: 'session',
+    sftpId: 'channel',
+    localUri: 'file://upload',
+    remotePath: '/file',
+    name: 'file',
+  });
+  await vi.waitFor(() => {
+    expect(ssh.upload).toHaveBeenCalledTimes(1);
+  });
+  let publishes = 0;
+  const unsubscribe = subscribeTransfers(() => {
+    publishes += 1;
+  });
+
+  upload.progress(10, 100);
+  upload.progress(10, 100);
+  await waitPastCoalesceWindow();
+
+  expect(publishes).toBe(1);
+  expect(transferBytes(id)).toBe(10);
+
+  unsubscribe();
+  upload.finish();
+  await vi.waitFor(() => {
+    expect(transfersSnapshot().find(row => row.id === id)?.status).toBe('done');
+  });
+});
+
+it('cancels pending progress timers when clearing all transfers', async () => {
+  const upload = captureUploadProgress();
+  startUpload({
+    sessionId: 'session',
+    sftpId: 'channel',
+    localUri: 'file://upload',
+    remotePath: '/file',
+    name: 'file',
+  });
+  await vi.waitFor(() => {
+    expect(ssh.upload).toHaveBeenCalledTimes(1);
+  });
+  upload.progress(10, 100);
+  upload.progress(20, 100);
+  let publishes = 0;
+  const unsubscribe = subscribeTransfers(() => {
+    publishes += 1;
+  });
+
+  clearAllTransfers();
+  const afterClear = publishes;
+  await waitPastCoalesceWindow();
+
+  expect(publishes).toBe(afterClear);
+  expect(transfersSnapshot()).toEqual([]);
+  unsubscribe();
+  upload.finish();
 });
 it('clears retry metadata of failed transfers when clearing all transfers', async () => {
   ssh.upload.mockRejectedValueOnce(new Error('offline'));

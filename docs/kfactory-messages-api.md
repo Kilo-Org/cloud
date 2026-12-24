@@ -121,7 +121,7 @@ Independent local agent sessions working for one owner can coordinate without a 
 
 ## Migration and runtime grant
 
-The additive migration `apps/web/src/lib/kfactory/migrations/0008_task_messages_factory_api.sql` creates `factory.messages` with its indexes and constraints; it does not alter existing tables or the `factory_migrations` ledger. On a database provisioned from the KFactory runbook, apply the additive runtime grant for `factory_app` after the migration; it is also recorded in `docs/kfactory-operations.md`:
+The additive migration `apps/web/src/lib/kfactory/migrations/0009_task_messages_factory_api.sql` creates `factory.messages` with its indexes and constraints; it does not alter existing tables or the `factory_migrations` ledger. On a database provisioned from the KFactory runbook, apply the additive runtime grant for `factory_app` after the migration; it is also recorded in `docs/kfactory-operations.md`:
 
 ```sql
 GRANT SELECT, INSERT ON factory.messages TO factory_app;

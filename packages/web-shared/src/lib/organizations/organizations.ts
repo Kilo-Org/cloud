@@ -91,10 +91,7 @@ import {
   bumpOrganizationGroupPolicyRevision,
   lockOrganizationGroupPolicy,
 } from '@kilocode/web-shared/lib/organizations/organization-groups';
-import {
-  lockOrganizationServiceAccountMutations,
-  teardownOrganizationServiceAccounts,
-} from './service-account-teardown';
+import { teardownOrganizationServiceAccounts } from './service-account-teardown';
 import { enforceOrganizationCreationLimit } from '@kilocode/web-shared/lib/organizations/organization-creation-limit';
 import {
   billingOrganization,
@@ -2300,7 +2297,6 @@ export async function markOrganizationAsDeleted(
   txn?: DrizzleTransaction
 ): Promise<Organization['id'][]> {
   const execute = async (tx: DrizzleTransaction): Promise<Organization['id'][]> => {
-    await lockOrganizationServiceAccountMutations(tx, organizationId);
     const [organization] = await tx
       .select({
         id: organizations.id,

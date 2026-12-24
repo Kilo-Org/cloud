@@ -8,7 +8,7 @@ import {
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import {
-  enqueueUserAuthority,
+  enqueueUserAuthorities,
   membershipRemovedEvent,
   webAuthorityEnabled,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
@@ -19,10 +19,12 @@ export const SERVICE_ACCOUNT_DELETED_REASON = 'service-account-deleted';
 const SERVICE_ACCOUNT_TEARDOWN_ACTOR = 'system:service-account-deletion';
 
 /**
- * Serializes service-account lifecycle writes for one organization. Every caller
- * takes this advisory lock before locking the organization row, so quota checks,
- * idempotent creation, single-account deletion and organization-wide teardown
- * cannot interleave.
+ * Serializes service-account lifecycle writes for one organization. Service-account
+ * writers take this advisory lock before sharing the organization row, so quota
+ * checks, idempotent creation, single-account deletion and organization-wide
+ * teardown cannot interleave. Organization soft-delete instead serializes through
+ * the organization row's exclusive lock and must not acquire this advisory lock
+ * while holding organization row locks, which would invert the lock order.
  */
 export async function lockOrganizationServiceAccountMutations(
   tx: DrizzleTransaction,
@@ -82,10 +84,12 @@ export async function teardownOrganizationServiceAccounts(
     .orderBy(asc(organization_service_accounts.id))
     .for('update');
 
-  if (liveAccounts.length === 0) return [];
+  const [firstAccount] = liveAccounts;
+  if (!firstAccount) return [];
 
   const nowIso = new Date().toISOString();
   const accountIds = liveAccounts.map(account => account.id);
+  const userIds = liveAccounts.map(account => account.kiloUserId);
 
   await tx
     .update(organization_service_accounts)
@@ -97,43 +101,55 @@ export async function teardownOrganizationServiceAccounts(
       )
     );
 
-  for (const account of liveAccounts) {
-    await tx
-      .update(kilocode_users)
-      .set({
-        api_token_pepper: randomBytes(32).toString('hex'),
-        blocked_at: sql`COALESCE(${kilocode_users.blocked_at}, ${nowIso})`,
-        blocked_reason: SERVICE_ACCOUNT_DELETED_REASON,
-      })
-      .where(eq(kilocode_users.id, account.kiloUserId));
-  }
+  const peppers = userIds.map(userId => ({
+    userId,
+    pepper: randomBytes(32).toString('hex'),
+  }));
+  const pepperCases = sql.join(
+    peppers.map(
+      ({ userId, pepper }) => sql`WHEN ${kilocode_users.id} = ${userId} THEN ${pepper}::text`
+    ),
+    sql` `
+  );
+  await tx
+    .update(kilocode_users)
+    .set({
+      api_token_pepper: sql`CASE ${pepperCases} END`,
+      blocked_at: sql`COALESCE(${kilocode_users.blocked_at}, ${nowIso})`,
+      blocked_reason: SERVICE_ACCOUNT_DELETED_REASON,
+    })
+    .where(inArray(kilocode_users.id, userIds));
 
-  for (const account of liveAccounts) {
-    await tx
-      .delete(organization_memberships)
-      .where(
-        and(
-          eq(organization_memberships.organization_id, organizationId),
-          eq(organization_memberships.kilo_user_id, account.kiloUserId)
-        )
-      );
-  }
-
-  for (const account of liveAccounts) {
-    await enqueueUserAuthority(
-      tx,
-      account.kiloUserId,
-      { kind: 'revoke', body: { actor: SERVICE_ACCOUNT_TEARDOWN_ACTOR, reason: 'access_block' } },
-      webAuthorityEnabled()
-        ? await membershipRemovedEvent(tx, {
-            subject: account.kiloUserId,
-            organizationId,
-            change: 'removed',
-            actor: SERVICE_ACCOUNT_TEARDOWN_ACTOR,
-          })
-        : undefined
+  await tx
+    .delete(organization_memberships)
+    .where(
+      and(
+        eq(organization_memberships.organization_id, organizationId),
+        inArray(organization_memberships.kilo_user_id, userIds)
+      )
     );
-  }
 
-  return liveAccounts.map(account => account.kiloUserId);
+  // Every torn-down account's membership is gone before the events are built, so the
+  // recipient list is identical for each subject and can be read once.
+  const membershipRemoved = webAuthorityEnabled()
+    ? await membershipRemovedEvent(tx, {
+        subject: firstAccount.kiloUserId,
+        organizationId,
+        change: 'removed',
+        actor: SERVICE_ACCOUNT_TEARDOWN_ACTOR,
+      })
+    : undefined;
+  await enqueueUserAuthorities(
+    tx,
+    liveAccounts.flatMap(account => [
+      {
+        subject: account.kiloUserId,
+        kind: 'revoke' as const,
+        body: { actor: SERVICE_ACCOUNT_TEARDOWN_ACTOR, reason: 'access_block' as const },
+      },
+      ...(membershipRemoved ? [{ subject: account.kiloUserId, ...membershipRemoved }] : []),
+    ])
+  );
+
+  return userIds;
 }

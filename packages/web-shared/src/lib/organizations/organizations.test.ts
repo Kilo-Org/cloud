@@ -56,6 +56,7 @@ import { bumpOrganizationGroupPolicyRevision } from './organization-groups';
 import { isOrganizationMember } from '@kilocode/worker-utils/account-access';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { DEFAULT_MEMBER_DAILY_LIMIT_USD } from '@kilocode/web-shared/lib/organizations/constants';
+import { lockOrganizationServiceAccountMutations } from './service-account-teardown';
 
 // The real hold reserves, re-plans and commits against the database; only the UTS round trip is a
 // stand-in that prepares every request.
@@ -344,6 +345,109 @@ describe('Organizations', () => {
           .delete(uts_web_authority_versions)
           .where(inArray(uts_web_authority_versions.subject, [liveUserId, deletedUserId]));
       }
+    });
+
+    test('batches teardown across multiple service accounts with distinct peppers', async () => {
+      const owner = await insertTestUser();
+      const organization = await createOrganization('Deleted multiple service accounts', owner.id);
+
+      const accounts = [randomUUID(), randomUUID(), randomUUID()].map(accountId => {
+        const userId = serviceAccountUserId(accountId);
+        return { accountId, userId, initialPepper: `initial-pepper-${accountId}` };
+      });
+      for (const account of accounts) {
+        await insertTestUser({
+          id: account.userId,
+          google_user_email: serviceAccountEmail(account.accountId),
+          normalized_email: serviceAccountEmail(account.accountId),
+          email_domain: SERVICE_ACCOUNT_EMAIL_DOMAIN,
+          is_bot: true,
+          google_user_name: `Bot ${account.accountId}`,
+          api_token_pepper: account.initialPepper,
+          stripe_customer_id: `bot_stripe_${account.userId}`,
+        });
+        await db.insert(organization_memberships).values({
+          organization_id: organization.id,
+          kilo_user_id: account.userId,
+          role: 'member',
+        });
+        await db.insert(organization_service_accounts).values({
+          id: account.accountId,
+          organization_id: organization.id,
+          kilo_user_id: account.userId,
+          name: `Bot ${account.accountId}`,
+          status: 'active',
+          created_by_user_id: owner.id,
+        });
+      }
+
+      const userIds = accounts.map(account => account.userId);
+      try {
+        await markOrganizationAsDeleted(organization.id);
+
+        const users = await db
+          .select()
+          .from(kilocode_users)
+          .where(inArray(kilocode_users.id, userIds));
+        expect(users).toHaveLength(accounts.length);
+        for (const account of accounts) {
+          const user = users.find(candidate => candidate.id === account.userId);
+          expect(user?.api_token_pepper).not.toBe(account.initialPepper);
+          expect(user?.blocked_at).not.toBeNull();
+          expect(user?.blocked_reason).toBe('service-account-deleted');
+        }
+        expect(new Set(users.map(user => user.api_token_pepper)).size).toBe(accounts.length);
+
+        expect(
+          await db
+            .select()
+            .from(organization_memberships)
+            .where(inArray(organization_memberships.kilo_user_id, userIds))
+        ).toEqual([]);
+
+        for (const userId of userIds) {
+          const events = await db
+            .select()
+            .from(uts_web_authority_outbox)
+            .where(eq(uts_web_authority_outbox.subject, userId));
+          expect(events.map(event => event.kind).sort()).toEqual(['membership-removed', 'revoke']);
+          const membershipRemoved = events.find(event => event.kind === 'membership-removed');
+          expect(membershipRemoved?.body).toMatchObject({
+            org_id: organization.id,
+            change: 'removed',
+            notify: [owner.id],
+          });
+        }
+      } finally {
+        await db
+          .delete(uts_web_authority_outbox)
+          .where(inArray(uts_web_authority_outbox.subject, userIds));
+        await db
+          .delete(uts_web_authority_versions)
+          .where(inArray(uts_web_authority_versions.subject, userIds));
+      }
+    });
+
+    test('soft-delete does not queue behind the service-account advisory lock', async () => {
+      const owner = await insertTestUser();
+      const organization = await createOrganization('Advisory lock ordering', owner.id);
+
+      const { outcome, deletion } = await db.transaction(async tx => {
+        await lockOrganizationServiceAccountMutations(tx, organization.id);
+        const deletion = markOrganizationAsDeleted(organization.id);
+        let timeout: NodeJS.Timeout | undefined;
+        const outcome = await Promise.race([
+          deletion.then(() => 'done' as const),
+          new Promise<'blocked'>(resolve => {
+            timeout = setTimeout(() => resolve('blocked'), 2_000);
+          }),
+        ]);
+        clearTimeout(timeout);
+        return { outcome, deletion };
+      });
+      await deletion;
+
+      expect(outcome).toBe('done');
     });
   });
 

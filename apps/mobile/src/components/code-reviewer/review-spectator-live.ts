@@ -52,6 +52,10 @@ export function useReviewSpectatorLiveStream(input: {
       if (cached?.liveCloudId === liveCloudId && cached.organizationId === organizationId) {
         return cached.accumulator;
       }
+      // Drop rows from any prior session so they cannot stay on screen until
+      // the replacement stream commits its first batch (or forever if it never
+      // emits). The terminal path above keeps its streamed rows.
+      setLiveRows(rows => (rows.length === 0 ? rows : []));
       const created = createSpectatorRowAccumulator();
       accumulatorRef.current = { liveCloudId, organizationId, accumulator: created };
       return created;

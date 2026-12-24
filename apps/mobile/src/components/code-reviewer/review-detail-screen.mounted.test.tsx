@@ -1873,6 +1873,16 @@ describe('ReviewDetailScreen spectator transcript', () => {
       renderer.update(createElement(ReviewDetailScreen, { scope: 'personal', reviewId: 'rev-1' }));
     });
     expect(streams).toHaveLength(2);
+    // The old stream's row must be gone once the switch settles, before the
+    // replacement stream emits anything.
+    await act(async () => {
+      await new Promise<void>(resolve => {
+        setTimeout(resolve, 60);
+      });
+    });
+    expect(collectText(renderer.toJSON())).toContain(
+      i18n.t('codeReviewer.reviewDetail.transcriptWaiting')
+    );
     await act(async () => {
       streams[1]?.onEvent?.({
         eventId: 2,

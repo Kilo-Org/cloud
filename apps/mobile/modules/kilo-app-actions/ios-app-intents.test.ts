@@ -1,6 +1,8 @@
 /* eslint-disable max-lines -- one contract suite for the App Intents surface: the Swift intents, their copy, and the app-target source set share fixtures that only read correctly together */
 // eslint-disable-next-line import/no-nodejs-modules -- vitest-only contract check, runs in node, never bundled into the app
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+// eslint-disable-next-line import/no-nodejs-modules -- vitest-only contract check, runs in node, never bundled into the app
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 // eslint-disable-next-line import/no-nodejs-modules -- vitest-only contract check, runs in node, never bundled into the app
 import { tmpdir } from 'node:os';
 // eslint-disable-next-line import/no-nodejs-modules -- vitest-only contract check, runs in node, never bundled into the app
@@ -28,6 +30,7 @@ import {
   parseAppActionUrl,
 } from '../../src/lib/app-actions/app-action-contract';
 import { SUPPORTED_LANGUAGES } from '../../src/i18n/languages';
+import { swiftToolchain, type SwiftToolchain } from '../../src/test/swift-toolchain';
 
 // The native module is not built on this host, so this suite reads the sources
 // it ships. Each check is a contract between two files that must not drift: the
@@ -317,6 +320,8 @@ describe('the session entity catalog', () => {
     expect(catalog).toContain('guard visibility.isVisible else');
     expect(catalog).toContain('UIApplication.didEnterBackgroundNotification');
     expect(catalog).toContain('UIApplication.didBecomeActiveNotification');
+    expect(catalog).toContain('KiloSessionCatalogStore.handleDidBecomeActive()');
+    expect(catalog).not.toContain('clearBackgroundedAt');
     expect(catalog).toContain('static func setVisible(');
     expect(module).toContain('func setSessionCatalogVisible(visible: Bool)');
     // The switch and the interval arrive together, and turning the lock off
@@ -384,6 +389,33 @@ describe('the session entity catalog', () => {
     expect(intent).toContain('KiloAppActionTarget.openSession');
     expect(intent).not.toContain('kiloapp:///');
   });
+
+  const toolchain = swiftToolchain();
+  const runSwiftCatalogChecks = ([command, ...compilerArgs]: SwiftToolchain) => {
+    const directory = mkdtempSync(join(tmpdir(), 'kilo-session-catalog-'));
+    const binary = join(directory, 'catalog-tests');
+    try {
+      execFileSync(command, [
+        ...compilerArgs,
+        '-parse-as-library',
+        fileURLToPath(new URL('ios/KiloSessionCatalog.swift', import.meta.url)),
+        fileURLToPath(new URL('tests/KiloSessionCatalogTests.swift', import.meta.url)),
+        '-o',
+        binary,
+      ]);
+      expect(execFileSync(binary, { encoding: 'utf8' })).toContain('all checks passed');
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  };
+
+  if (toolchain === undefined) {
+    it.skip('executes the native session catalog foreground-lock checks');
+  } else {
+    it('executes the native session catalog foreground-lock checks', () => {
+      runSwiftCatalogChecks(toolchain);
+    });
+  }
 });
 
 describe('the App Intent copy', () => {

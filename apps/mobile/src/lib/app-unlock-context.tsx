@@ -307,10 +307,11 @@ export function AppUnlockProvider({
         }
         return;
       }
+      const elapsed = interval ? Date.now() - interval.startedAt : null;
       const requiresLock =
-        interval !== null &&
-        interval.generation !== coveredInterval.current &&
-        Date.now() - interval.startedAt >= BACKGROUND_LOCK_MS;
+        elapsed !== null &&
+        interval?.generation !== coveredInterval.current &&
+        (elapsed < 0 || elapsed >= BACKGROUND_LOCK_MS);
       if (requiresLock) {
         publish({ status: 'locked' });
       }
@@ -342,22 +343,12 @@ export function AppUnlockProvider({
       publish({ purpose: null, outcome: null });
     }
   }, [publish]);
-  const setEnabled = useCallback(
-    (enabled: boolean) => {
-      void authenticate(enabled);
-    },
-    [authenticate]
-  );
+  const setEnabled = useCallback((enabled: boolean) => void authenticate(enabled), [authenticate]);
+  const busy =
+    promptMessage === null || state.status === 'preference-loading' || state.phase !== 'idle';
   const value = useMemo<AppUnlockContextValue>(
-    () => ({
-      ...state,
-      busy:
-        promptMessage === null || state.status === 'preference-loading' || state.phase !== 'idle',
-      retry,
-      setEnabled,
-      clearSettingOutcome,
-    }),
-    [promptMessage, state, retry, setEnabled, clearSettingOutcome]
+    () => ({ ...state, busy, retry, setEnabled, clearSettingOutcome }),
+    [state, busy, retry, setEnabled, clearSettingOutcome]
   );
   return <AppUnlockContext value={value}>{children}</AppUnlockContext>;
 }

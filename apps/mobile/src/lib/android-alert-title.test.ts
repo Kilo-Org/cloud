@@ -106,14 +106,33 @@ describe('Android native alert title', () => {
     await generateResources();
     const full = readFileSync(join(resDir, 'xml/kilo_backup_rules.xml'), 'utf8');
     const extraction = readFileSync(join(resDir, 'xml/kilo_data_extraction_rules.xml'), 'utf8');
-    const sidecar = '<exclude domain="sharedpref" path="SecureStore.xml.bak"/>';
-    expect(full).toContain('<exclude domain="sharedpref" path="SecureStore"/>');
-    expect(full).toContain(sidecar);
+    const expectedExcludes = [
+      '<exclude domain="sharedpref" path="SecureStore.xml"/>',
+      '<exclude domain="sharedpref" path="SecureStore.xml.bak"/>',
+      '<exclude domain="sharedpref" path="home-widget-refresh.xml"/>',
+      '<exclude domain="sharedpref" path="home-widget-refresh.xml.bak"/>',
+      '<exclude domain="sharedpref" path="appsflyer-data.xml"/>',
+      '<exclude domain="sharedpref" path="appsflyer-data.xml.bak"/>',
+      '<exclude domain="sharedpref" path="appsflyer-purchase-data.xml"/>',
+      '<exclude domain="sharedpref" path="appsflyer-purchase-data.xml.bak"/>',
+    ];
+    const assertSharedPrefRulesHaveXmlSuffix = (xml: string) => {
+      const paths = [...xml.matchAll(/<exclude\s+domain="sharedpref"\s+path="([^"]+)"\/>/g)].map(
+        match => match[1]
+      );
+      expect(paths.length).toBeGreaterThanOrEqual(expectedExcludes.length);
+      for (const path of paths) {
+        expect(path).toMatch(/\.xml(?:\.bak)?$/);
+      }
+      for (const rule of expectedExcludes) {
+        expect(xml).toContain(rule);
+      }
+    };
+    assertSharedPrefRulesHaveXmlSuffix(full);
     for (const mode of ['cloud-backup', 'device-transfer']) {
       const [, settings] = extraction.split(`<${mode}>`);
-      const section = settings?.split(`</${mode}>`)[0];
-      expect(section).toContain('<exclude domain="sharedpref" path="SecureStore"/>');
-      expect(section).toContain(sidecar);
+      const section = settings?.split(`</${mode}>`)[0] ?? '';
+      assertSharedPrefRulesHaveXmlSuffix(section);
     }
   });
 

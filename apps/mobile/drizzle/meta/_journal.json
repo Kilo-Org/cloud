@@ -43,6 +43,13 @@
       "when": 1794583901888,
       "tag": "0005_sad_famine",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1794669000000,
+      "tag": "0006_ssh_account_scope",
+      "breakpoints": true
     }
   ]
 }

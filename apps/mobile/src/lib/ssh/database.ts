@@ -5,6 +5,8 @@ export type SqlValue = string | number | null;
 
 /** The part of an Expo database these stores use, so a test can supply one. */
 export type SshDatabase = {
+  /** The authenticated account every row read and written through this handle belongs to. */
+  readonly userId: string;
   readonly getAllSync: <T>(source: string, params: SqlValue[]) => T[];
   readonly runSync: (source: string, params: SqlValue[]) => void;
   /** Runs `task` as one transaction: a throw rolls every write in it back. */
@@ -46,9 +48,10 @@ export function updateRow({ db, table, id, updates }: UpdateOptions): void {
     return;
   }
   const assignments = entries.map(([column]) => `${column} = ?`).join(', ');
-  db.runSync(`update ${table} set ${assignments} where id = ?`, [
+  db.runSync(`update ${table} set ${assignments} where id = ? and user_id = ?`, [
     ...entries.map(([, value]) => value),
     id,
+    db.userId,
   ]);
 }
 

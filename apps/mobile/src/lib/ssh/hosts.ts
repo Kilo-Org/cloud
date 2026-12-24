@@ -12,6 +12,7 @@ import {
   updateRow,
 } from './database';
 import { newId } from './id';
+import { getKey } from './keys';
 import { hasControlChars } from './shell-quote';
 
 const COLUMNS = `
@@ -85,7 +86,8 @@ export type SshHostPatch = z.input<typeof hostPatchSchema>;
 export function listHosts(db: SshDatabase): SshHost[] {
   return readRows({
     db,
-    source: `select ${COLUMNS} from ssh_hosts order by sort_order, label`,
+    source: `select ${COLUMNS} from ssh_hosts where user_id = ? order by sort_order, label`,
+    params: [db.userId],
     schema: hostRowSchema,
   });
 }
@@ -115,23 +117,34 @@ function assertJumpHostAcyclic(db: SshDatabase, id: string, jumpHostId: string |
 export function getHost(db: SshDatabase, id: string): SshHost | null {
   return readRow({
     db,
-    source: `select ${COLUMNS} from ssh_hosts where id = ?`,
-    params: [id],
+    source: `select ${COLUMNS} from ssh_hosts where id = ? and user_id = ?`,
+    params: [id, db.userId],
     schema: hostRowSchema,
   });
+}
+
+function assertHostReferences(db: SshDatabase, keyId: string | null, jumpHostId: string | null) {
+  if (keyId !== null && getKey(db, keyId) === null) {
+    throw new Error(`ssh_hosts: key ${keyId} is not available to this account`);
+  }
+  if (jumpHostId !== null && getHost(db, jumpHostId) === null) {
+    throw new Error(`ssh_hosts: jump host ${jumpHostId} is not available to this account`);
+  }
 }
 
 export function createHost(db: SshDatabase, input: SshHostInput, at: number = Date.now()): SshHost {
   const host = hostInputSchema.parse(input);
   const id = newId();
+  assertHostReferences(db, host.keyId, host.jumpHostId);
   assertJumpHostAcyclic(db, id, host.jumpHostId);
   db.runSync(
-    `insert into ssh_hosts (id, label, hostname, port, username, auth_method, password,
+    `insert into ssh_hosts (id, user_id, label, hostname, port, username, auth_method, password,
        key_id, jump_host_id, tmux_attach, tmux_session_name, sort_order,
        created_at, updated_at, last_connected_at)
-     values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       id,
+      db.userId,
       host.label,
       host.hostname,
       host.port,
@@ -157,6 +170,9 @@ export function createHost(db: SshDatabase, input: SshHostInput, at: number = Da
 
 export function updateHost(db: SshDatabase, id: string, patch: SshHostPatch): SshHost | null {
   const host = hostPatchSchema.parse(patch);
+  if (host.keyId !== undefined || host.jumpHostId !== undefined) {
+    assertHostReferences(db, host.keyId ?? null, host.jumpHostId ?? null);
+  }
   if (host.jumpHostId !== undefined) {
     assertJumpHostAcyclic(db, id, host.jumpHostId);
   }
@@ -184,5 +200,5 @@ export function updateHost(db: SshDatabase, id: string, patch: SshHostPatch): Ss
 }
 
 export function deleteHost(db: SshDatabase, id: string): void {
-  db.runSync('delete from ssh_hosts where id = ?', [id]);
+  db.runSync('delete from ssh_hosts where id = ? and user_id = ?', [id, db.userId]);
 }

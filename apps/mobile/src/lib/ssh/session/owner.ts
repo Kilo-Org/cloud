@@ -23,6 +23,7 @@ type OwnerState =
   | { readonly kind: 'known'; readonly userId: string | null };
 
 let activeAccountUserId: string | null = null;
+const activeAccountListeners = new Set<() => void>();
 let preRuntimeOwnerState: OwnerState = { kind: 'unknown' };
 let preRuntimeLoad: Promise<string | null> | null = null;
 let preRuntimeVerified = false;
@@ -81,12 +82,27 @@ export function isSshSessionOwnerClearCurrent(generation: number): boolean {
 
 /** Updates the currently signed-in account id used to stamp new SSH sessions. */
 export function setActiveSshAccountUserId(userId: string | null | undefined): void {
-  activeAccountUserId = normalizeUserId(userId);
+  const normalized = normalizeUserId(userId);
+  if (activeAccountUserId === normalized) {
+    return;
+  }
+  activeAccountUserId = normalized;
+  for (const listener of activeAccountListeners) {
+    listener();
+  }
 }
 
 /** Returns the currently signed-in account id, or `null` when signed out. */
 export function getActiveSshAccountUserId(): string | null {
   return activeAccountUserId;
+}
+
+/** `useSyncExternalStore` subscribe for {@link getActiveSshAccountUserId}. */
+export function subscribeActiveSshAccountUserId(listener: () => void): () => void {
+  activeAccountListeners.add(listener);
+  return () => {
+    activeAccountListeners.delete(listener);
+  };
 }
 
 function chainMirror(operation: () => Promise<void>): Promise<void> {

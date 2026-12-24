@@ -14,6 +14,7 @@ import {
   updateSnippet,
 } from './snippets';
 import { sshDatabase } from './store';
+import { useActiveSshAccountUserId } from './use-active-account';
 
 /** Every ssh query lives under this key, so one invalidation refreshes a screen. */
 export const SSH_KEY = ['ssh'] as const;
@@ -29,18 +30,22 @@ const SNIPPETS_KEY = [...SSH_KEY, 'snippets'] as const;
  * app reports itself offline.
  */
 export function useSshHosts() {
+  const userId = useActiveSshAccountUserId();
   return useQuery({
-    queryKey: HOSTS_KEY,
+    queryKey: [...HOSTS_KEY, userId],
     networkMode: 'always',
+    enabled: userId !== null,
     queryFn: async () => listHosts(await sshDatabase()),
   });
 }
 
 /** The keys a host can authenticate with, for the editor's picker. */
 export function useSshKnownHosts() {
+  const userId = useActiveSshAccountUserId();
   return useQuery({
-    queryKey: KNOWN_HOSTS_KEY,
+    queryKey: [...KNOWN_HOSTS_KEY, userId],
     networkMode: 'always',
+    enabled: userId !== null,
     queryFn: async () => listKnownHosts(await sshDatabase()),
   });
 }
@@ -50,9 +55,11 @@ export function useSshKnownHosts() {
  * ones plus its host's; the manage screen shows them all.
  */
 export function useSshSnippets() {
+  const userId = useActiveSshAccountUserId();
   return useQuery({
-    queryKey: SNIPPETS_KEY,
+    queryKey: [...SNIPPETS_KEY, userId],
     networkMode: 'always',
+    enabled: userId !== null,
     queryFn: async () => listSnippets(await sshDatabase()),
   });
 }
@@ -63,9 +70,11 @@ export function useSshSnippets() {
  * key picker can offer.
  */
 export function useSshHostEditor(hostId: string | null) {
+  const userId = useActiveSshAccountUserId();
   return useQuery({
-    queryKey: [...SSH_KEY, 'editor', hostId],
+    queryKey: [...SSH_KEY, 'editor', userId, hostId],
     networkMode: 'always',
+    enabled: userId !== null,
     queryFn: async () => {
       const db = await sshDatabase();
       return {

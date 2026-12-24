@@ -1,12 +1,28 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+/* eslint-disable max-lines -- one suite covers per-account isolation and legacy-row lifecycle across the SSH stores. */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { type SshDatabase } from './database';
-import { createSshTestDatabase } from './database.test-helpers';
-import { createForward, getForward, listForwards, type SshForwardInput } from './forwards';
+import { type SqlValue, type SshDatabase } from './database';
+import { createSshTestDatabase, TEST_SSH_USER_ID } from './database.test-helpers';
+import {
+  createForward,
+  getForward,
+  listForwards,
+  type SshForwardInput,
+  updateForward,
+} from './forwards';
 import { createHost, deleteHost, getHost, listHosts, type SshHostInput, updateHost } from './hosts';
 import { createKey, deleteKey, getKey, listKeys, type SshKeyInput, updateKey } from './keys';
 import { findKnownHosts, listKnownHosts, removeKnownHost, trustHostKey } from './known-hosts';
-import { createSnippet, getSnippet, listSnippets } from './snippets';
+import { getActiveSshAccountUserId, setActiveSshAccountUserId } from './session/owner';
+import { createSnippet, getSnippet, listSnippets, updateSnippet } from './snippets';
+import {
+  claimLegacySshRows,
+  clearSshRowsForAccount,
+  clearSshRowsForOtherAccounts,
+  deleteLegacySshRows,
+  SshAccountRequiredError,
+  sshDatabase,
+} from './store';
 
 const ids = vi.hoisted(() => {
   let next = 0;
@@ -18,7 +34,39 @@ const ids = vi.hoisted(() => {
   };
 });
 
+const kv = vi.hoisted(() => ({
+  client: null as {
+    getAllSync: <T>(source: string, ...params: SqlValue[]) => T[];
+    runSync: (source: string, ...params: SqlValue[]) => void;
+    withTransactionSync: (task: () => void) => void;
+  } | null,
+}));
+
 vi.mock('expo-crypto', () => ({ randomUUID: ids.nextId }));
+vi.mock('@/lib/persist/encrypted-kv', () => ({
+  encryptedDatabase: () => Promise.resolve(kv.client),
+}));
+
+const OTHER_SSH_USER_ID = '00000000-0000-4000-8000-000000000002';
+const SSH_TABLES = [
+  'ssh_forwards',
+  'ssh_snippets',
+  'ssh_known_hosts',
+  'ssh_hosts',
+  'ssh_keys',
+] as const;
+
+function exposeClient(db: SshDatabase) {
+  return {
+    getAllSync: <T>(source: string, ...params: SqlValue[]) => db.getAllSync<T>(source, params),
+    runSync: (source: string, ...params: SqlValue[]) => {
+      db.runSync(source, params);
+    },
+    withTransactionSync: (task: () => void) => {
+      db.withTransactionSync(task);
+    },
+  };
+}
 
 let db: SshDatabase = createSshTestDatabase();
 
@@ -52,6 +100,57 @@ const host = (label: string, extra: Record<string, unknown> = {}) =>
 
 const key = (label: string, extra: Record<string, unknown> = {}) =>
   createKey(db, keyInput(label, extra));
+
+function seedAccount(database: SshDatabase, label: string) {
+  const createdKey = createKey(database, keyInput(`${label}-key`));
+  const createdHost = createHost(database, hostInput(`${label}-host`, { keyId: createdKey.id }));
+  const createdSnippet = createSnippet(database, {
+    label: `${label}-snippet`,
+    command: `echo ${label}`,
+    hostId: createdHost.id,
+  });
+  const createdForward = createForward(database, {
+    hostId: createdHost.id,
+    direction: 'local',
+    bindPort: 8080,
+    destinationHost: 'db.example.test',
+    destinationPort: 5432,
+  });
+  const createdKnownHost = trustHostKey(database, {
+    hostPattern: `${label}.example.com`,
+    keyAlgorithm: 'ssh-ed25519',
+    publicKeyBase64: `AQID-${label}`,
+    fingerprintSha256: `SHA256:${label}`,
+  });
+  return {
+    key: createdKey,
+    host: createdHost,
+    snippet: createdSnippet,
+    forward: createdForward,
+    knownHost: createdKnownHost,
+  };
+}
+
+function detachUserId(database: SshDatabase, rows: ReturnType<typeof seedAccount>): void {
+  database.runSync('update ssh_keys set user_id = null where id = ?', [rows.key.id]);
+  database.runSync('update ssh_hosts set user_id = null where id = ?', [rows.host.id]);
+  database.runSync('update ssh_known_hosts set user_id = null where id = ?', [rows.knownHost.id]);
+  database.runSync('update ssh_snippets set user_id = null where id = ?', [rows.snippet.id]);
+  database.runSync('update ssh_forwards set user_id = null where id = ?', [rows.forward.id]);
+}
+
+function countRows(
+  database: SshDatabase,
+  table: (typeof SSH_TABLES)[number],
+  filter: { where?: string; params?: SqlValue[] } = {}
+): number {
+  return (
+    database.getAllSync<{ count: number }>(
+      `select count(*) as count from ${table} where ${filter.where ?? '1 = 1'}`,
+      filter.params ?? []
+    )[0]?.count ?? 0
+  );
+}
 
 describe('the connection', () => {
   it('enforces foreign keys once the migrations have run', () => {
@@ -115,10 +214,23 @@ describe('hosts', () => {
   it('still reads a stored row whose tmux session name contains control characters', () => {
     db.runSync(
       `insert into ssh_hosts (
-        id, label, hostname, port, username, auth_method, tmux_attach, tmux_session_name,
+        id, user_id, label, hostname, port, username, auth_method, tmux_attach, tmux_session_name,
         sort_order, created_at, updated_at
-      ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ['legacy', 'legacy', 'legacy.test', 22, 'igor', 'password', 1, 'work\u0003session', 0, 1, 1]
+      ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        'legacy',
+        TEST_SSH_USER_ID,
+        'legacy',
+        'legacy.test',
+        22,
+        'igor',
+        'password',
+        1,
+        'work\u0003session',
+        0,
+        1,
+        1,
+      ]
     );
 
     expect(getHost(db, 'legacy')?.tmuxSessionName).toBe('work\u0003session');
@@ -271,6 +383,251 @@ describe('snippets', () => {
     expect(listSnippets(db).map(row => row.label)).toEqual(['alpha', 'bravo', 'zulu']);
     expect(saved.appendNewline).toBe(true);
     expect(getSnippet(db, saved.id)).toEqual(saved);
+  });
+});
+
+describe('account isolation', () => {
+  it('keeps every ssh table read, write, update and delete within its account', () => {
+    const owner = createSshTestDatabase();
+    const other: SshDatabase = { ...owner, userId: OTHER_SSH_USER_ID };
+    const ownerKey = createKey(owner, keyInput('owner-key'));
+    const ownerHost = createHost(owner, hostInput('owner-host', { keyId: ownerKey.id }));
+    const ownerSnippet = createSnippet(owner, {
+      label: 'owner-snippet',
+      command: 'echo owner',
+      hostId: ownerHost.id,
+    });
+    const ownerForward = createForward(owner, {
+      hostId: ownerHost.id,
+      direction: 'local',
+      bindPort: 8080,
+      destinationHost: 'db.example.test',
+      destinationPort: 5432,
+    });
+    const ownerKnownHost = trustHostKey(owner, {
+      hostPattern: 'example.com',
+      keyAlgorithm: 'ssh-ed25519',
+      publicKeyBase64: 'AQID',
+      fingerprintSha256: 'SHA256:owner',
+    });
+
+    expect(listKeys(other)).toEqual([]);
+    expect(listHosts(other)).toEqual([]);
+    expect(listSnippets(other)).toEqual([]);
+    expect(listForwards(other)).toEqual([]);
+    expect(listKnownHosts(other)).toEqual([]);
+    expect(getKey(other, ownerKey.id)).toBeNull();
+    expect(getHost(other, ownerHost.id)).toBeNull();
+    expect(getSnippet(other, ownerSnippet.id)).toBeNull();
+    expect(getForward(other, ownerForward.id)).toBeNull();
+    expect(findKnownHosts(other, 'example.com')).toEqual([]);
+    expect(updateHost(other, ownerHost.id, { label: 'renamed' })).toBeNull();
+    expect(updateKey(other, ownerKey.id, { label: 'renamed' })).toBeNull();
+    expect(updateSnippet(other, ownerSnippet.id, { label: 'renamed' })).toBeNull();
+    expect(() =>
+      updateForward(other, ownerForward.id, {
+        hostId: ownerHost.id,
+        direction: 'local',
+        bindPort: 8080,
+        destinationHost: 'db.example.test',
+        destinationPort: 5432,
+      })
+    ).toThrow();
+    deleteHost(other, ownerHost.id);
+    deleteKey(other, ownerKey.id);
+    expect(listHosts(owner).map(row => row.label)).toEqual(['owner-host']);
+    expect(listKeys(owner).map(row => row.label)).toEqual(['owner-key']);
+    expect(getHost(owner, ownerHost.id)?.label).toBe('owner-host');
+    expect(getKey(owner, ownerKey.id)?.label).toBe('owner-key');
+    expect(findKnownHosts(owner, 'example.com')).toEqual([ownerKnownHost]);
+  });
+
+  it('allows distinct accounts to trust the same host key and rejects cross-account references', () => {
+    const owner = createSshTestDatabase();
+    const other: SshDatabase = { ...owner, userId: OTHER_SSH_USER_ID };
+    const hostKey = {
+      hostPattern: 'example.com',
+      keyAlgorithm: 'ssh-ed25519',
+      publicKeyBase64: 'AQID',
+      fingerprintSha256: 'SHA256:shared',
+    };
+    const ownerKey = createKey(owner, keyInput('owner-key'));
+    const ownerHost = createHost(owner, hostInput('owner-host'));
+    const ownerSnippet = createSnippet(owner, { label: 'owner-snippet', command: 'echo owner' });
+    const ownerForward = createForward(owner, {
+      hostId: ownerHost.id,
+      direction: 'local',
+      bindPort: 8080,
+      destinationHost: 'db.example.test',
+      destinationPort: 5432,
+    });
+
+    trustHostKey(owner, hostKey);
+    expect(() => trustHostKey(other, hostKey)).not.toThrow();
+    expect(listKnownHosts(owner)).toHaveLength(1);
+    expect(listKnownHosts(other)).toHaveLength(1);
+    expect(() =>
+      createHost(other, hostInput('with-foreign-key', { keyId: ownerKey.id }))
+    ).toThrow();
+    expect(() =>
+      createHost(other, hostInput('with-foreign-jump', { jumpHostId: ownerHost.id }))
+    ).toThrow();
+    expect(() =>
+      createSnippet(other, { label: 'foreign', command: 'echo', hostId: ownerHost.id })
+    ).toThrow();
+    expect(() =>
+      createForward(other, {
+        hostId: ownerHost.id,
+        direction: 'local',
+        bindPort: 8081,
+        destinationHost: 'db.example.test',
+        destinationPort: 5432,
+      })
+    ).toThrow();
+    expect(listHosts(other)).toEqual([]);
+    expect(getSnippet(owner, ownerSnippet.id)?.label).toBe('owner-snippet');
+    expect(getForward(owner, ownerForward.id)?.bindPort).toBe(8080);
+  });
+});
+
+describe('store lifecycle', () => {
+  let raw: SshDatabase = db;
+  let owner: SshDatabase = db;
+  let other: SshDatabase = { ...db, userId: OTHER_SSH_USER_ID };
+
+  beforeEach(() => {
+    raw = createSshTestDatabase();
+    kv.client = exposeClient(raw);
+    setActiveSshAccountUserId(TEST_SSH_USER_ID);
+    const legacy = seedAccount({ ...raw, userId: 'legacy-temp' }, 'legacy');
+    detachUserId(raw, legacy);
+    owner = raw;
+    other = { ...raw, userId: OTHER_SSH_USER_ID };
+    seedAccount(owner, 'owner');
+    seedAccount(other, 'other');
+  });
+
+  afterEach(() => {
+    setActiveSshAccountUserId(null);
+    kv.client = null;
+  });
+
+  it('refuses to open a scoped handle without an active account and binds the active account', async () => {
+    setActiveSshAccountUserId(null);
+    await expect(sshDatabase()).rejects.toBeInstanceOf(SshAccountRequiredError);
+
+    setActiveSshAccountUserId(OTHER_SSH_USER_ID);
+    const scoped = await sshDatabase();
+
+    expect(scoped.userId).toBe(OTHER_SSH_USER_ID);
+    expect(getActiveSshAccountUserId()).toBe(OTHER_SSH_USER_ID);
+    expect(listHosts(scoped).map(row => row.label)).toEqual(['other-host']);
+  });
+
+  it('removes the leaving account and legacy rows while keeping another account', async () => {
+    await clearSshRowsForAccount(TEST_SSH_USER_ID);
+
+    expect(listHosts(owner)).toEqual([]);
+    expect(listKeys(owner)).toEqual([]);
+    expect(listKnownHosts(owner)).toEqual([]);
+    expect(listSnippets(owner)).toEqual([]);
+    expect(listForwards(owner)).toEqual([]);
+    expect(listHosts(other).map(row => row.label)).toEqual(['other-host']);
+    expect(listKeys(other)).toHaveLength(1);
+    expect(listKnownHosts(other)).toHaveLength(1);
+    expect(listSnippets(other)).toHaveLength(1);
+    expect(listForwards(other)).toHaveLength(1);
+    for (const table of SSH_TABLES) {
+      expect(countRows(raw, table, { where: 'user_id is null' }), table).toBe(0);
+      expect(
+        countRows(raw, table, { where: 'user_id = ?', params: [OTHER_SSH_USER_ID] }),
+        table
+      ).toBe(1);
+    }
+  });
+
+  it('removes legacy and other accounts rows while keeping the incoming account', async () => {
+    await clearSshRowsForOtherAccounts(TEST_SSH_USER_ID);
+
+    expect(listHosts(owner).map(row => row.label)).toEqual(['owner-host']);
+    expect(listKeys(owner)).toHaveLength(1);
+    expect(listKnownHosts(owner)).toHaveLength(1);
+    expect(listSnippets(owner)).toHaveLength(1);
+    expect(listForwards(owner)).toHaveLength(1);
+    expect(listHosts(other)).toEqual([]);
+    expect(listKeys(other)).toEqual([]);
+    expect(listKnownHosts(other)).toEqual([]);
+    expect(listSnippets(other)).toEqual([]);
+    expect(listForwards(other)).toEqual([]);
+    for (const table of SSH_TABLES) {
+      expect(countRows(raw, table, { where: 'user_id is null' }), table).toBe(0);
+      expect(
+        countRows(raw, table, { where: 'user_id = ?', params: [TEST_SSH_USER_ID] }),
+        table
+      ).toBe(1);
+    }
+  });
+
+  it('removes every SSH row when the leaving account is unknown', async () => {
+    await clearSshRowsForAccount(null);
+
+    expect(listHosts(owner)).toEqual([]);
+    expect(listHosts(other)).toEqual([]);
+    for (const table of SSH_TABLES) {
+      expect(countRows(raw, table), table).toBe(0);
+    }
+  });
+
+  it('deletes only unclaimed legacy rows', async () => {
+    await deleteLegacySshRows();
+
+    expect(listHosts(owner).map(row => row.label)).toEqual(['owner-host']);
+    expect(listHosts(other).map(row => row.label)).toEqual(['other-host']);
+    for (const table of SSH_TABLES) {
+      expect(countRows(raw, table, { where: 'user_id is null' }), table).toBe(0);
+      expect(
+        countRows(raw, table, { where: 'user_id = ?', params: [TEST_SSH_USER_ID] }),
+        table
+      ).toBe(1);
+      expect(
+        countRows(raw, table, { where: 'user_id = ?', params: [OTHER_SSH_USER_ID] }),
+        table
+      ).toBe(1);
+    }
+  });
+
+  it('claims legacy rows for the restored account and drops conflicting known hosts', async () => {
+    raw.runSync(
+      `insert into ssh_known_hosts (id, user_id, host_pattern, key_algorithm, public_key_base64,
+         fingerprint_sha256, added_at)
+       values (?, null, ?, ?, ?, ?, ?)`,
+      ['legacy-conflict', 'owner.example.com', 'ssh-ed25519', 'AQID-conflict', 'SHA256:conflict', 1]
+    );
+
+    await claimLegacySshRows(TEST_SSH_USER_ID);
+
+    expect(listHosts(owner).map(row => row.label)).toEqual(['legacy-host', 'owner-host']);
+    expect(listKeys(owner)).toHaveLength(2);
+    expect(listSnippets(owner).map(row => row.label)).toEqual(['legacy-snippet', 'owner-snippet']);
+    expect(listForwards(owner)).toHaveLength(2);
+    expect(listKnownHosts(owner).map(row => row.hostPattern)).toEqual([
+      'legacy.example.com',
+      'owner.example.com',
+    ]);
+    expect(
+      listKnownHosts(owner).find(row => row.hostPattern === 'owner.example.com')
+    ).toMatchObject({ fingerprintSha256: 'SHA256:owner' });
+    expect(listHosts(other).map(row => row.label)).toEqual(['other-host']);
+    expect(
+      countRows(raw, 'ssh_known_hosts', { where: 'id = ?', params: ['legacy-conflict'] })
+    ).toBe(0);
+    for (const table of SSH_TABLES) {
+      expect(countRows(raw, table, { where: 'user_id is null' }), table).toBe(0);
+      expect(
+        countRows(raw, table, { where: 'user_id = ?', params: [OTHER_SSH_USER_ID] }),
+        table
+      ).toBe(1);
+    }
   });
 });
 

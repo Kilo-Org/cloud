@@ -75,8 +75,14 @@ import { clearToolSummaryTranslationMemoryForSignOut } from '@/lib/tool-summary-
 import { clearToolSummaryTranslationPreference } from '@/lib/tool-summary-translation/tool-summary-translation-preference';
 import { clearGatewayTranscriptionPreference } from '@/lib/voice-input/gateway/gateway-transcription-preference';
 import { clearSessionAttentionForSignOut } from '@/lib/session-attention';
-import { setActiveSshAccountUserId } from '@/lib/ssh/session/owner';
+import { getActiveSshAccountUserId, setActiveSshAccountUserId } from '@/lib/ssh/session/owner';
 import { clearSshSessions } from '@/lib/ssh/session/teardown';
+import {
+  claimLegacySshRows,
+  clearSshRowsForAccount,
+  clearSshRowsForOtherAccounts,
+  deleteLegacySshRows,
+} from '@/lib/ssh/store';
 import {
   ACTIVE_USER_ID_KEY,
   ATTEST_KEY_ID_KEY,
@@ -290,10 +296,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       setRestoreFailed(false);
       setSessionEnded(ended);
       setAuthEpoch(restore.epoch);
-      if (session) {
-        markRestoredAuthenticatedOwner();
-        restore.store.publishMobileGrant(session, restore.epoch);
-      } else {
+      if (!session) {
         clearSystemSearchIndexOnSignedOutLaunch();
         // A process killed during sign-out can leave the previous account on the
         // Home widget and its activity tokens registered: blank them again.
@@ -312,12 +315,30 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           }
         })();
       }
-      setCurrentDeepLinkUserId(session?.subject.userId ?? null);
-      setActiveSshAccountUserId(session?.subject.userId ?? null);
-      setUtsUserId(session?.subject.userId);
       if (session) {
+        // Pre-upgrade SSH rows have no account yet; the restored account keeps them.
+        // The account is not published until the claim finishes, so mounted SSH
+        // queries cannot read an empty list and cache it for the restored account.
+        await claimLegacySshRows(session.subject.userId).catch(() => undefined);
+        if (!isRestoreCurrent()) {
+          return;
+        }
+        markRestoredAuthenticatedOwner();
+        restore.store.publishMobileGrant(session, restore.epoch);
+        setCurrentDeepLinkUserId(session.subject.userId);
+        setActiveSshAccountUserId(session.subject.userId);
+        setUtsUserId(session.subject.userId);
         // Offline identity: a cold start with no network names the restored account.
         await setAccountMetadata(ACTIVE_USER_ID_KEY, session.subject.userId).catch(() => undefined);
+      } else {
+        // A signed-out launch must not leave an unclaimed account's SSH rows behind.
+        await deleteLegacySshRows().catch(() => undefined);
+        if (!isRestoreCurrent()) {
+          return;
+        }
+        setCurrentDeepLinkUserId(null);
+        setActiveSshAccountUserId(null);
+        setUtsUserId(undefined);
       }
     } catch (error) {
       if (sequence !== restoreSequence.current) {
@@ -388,7 +409,11 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           bumpAuthEpoch();
           await deleteAccountMetadata(ACTIVE_USER_ID_KEY);
           await deleteAccountBoundMetadata();
-          await Promise.allSettled([releaseChatsForAccountSwitch(), clearSshSessions()]);
+          await Promise.allSettled([
+            releaseChatsForAccountSwitch(),
+            clearSshSessions(),
+            clearSshRowsForOtherAccounts(session.subject.userId),
+          ]);
           // A Quick Action tapped while the app was signed out parks its launch
           // URL natively. The clear below drops that slot, so it is read first.
           // It waits here until a sign-in succeeds, so a failed one does not lose it.
@@ -519,8 +544,12 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         }
         let sshTeardown: Promise<void> = Promise.resolve();
         try {
+          const leavingSshUserId = getActiveSshAccountUserId();
           setActiveSshAccountUserId(null);
-          sshTeardown = clearSshSessions();
+          sshTeardown = Promise.allSettled([
+            clearSshSessions(),
+            clearSshRowsForAccount(leavingSshUserId),
+          ]).then(() => undefined);
           reportAuthBranch({ cause });
           captureEvent(LOGOUT_EVENT);
           await flushLastPostHogEvent();

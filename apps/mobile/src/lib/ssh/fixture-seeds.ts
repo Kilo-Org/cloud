@@ -9,7 +9,7 @@ import { sshPackage } from './native';
 import { writeSession } from './session/session-store';
 import { type SshSessionPhase } from './session/types';
 import { createSnippet } from './snippets';
-import { sshDatabase } from './store';
+import { clearSshRowsForAccount, sshDatabase } from './store';
 import { SSH_KEY } from './use-ssh';
 
 /** What every dev fixture writes through, and the rows each one seeds. */
@@ -49,14 +49,7 @@ export async function resetSshQueries(): Promise<void> {
 }
 
 export async function clearSshRows(): Promise<void> {
-  const db = await sshDatabase();
-  db.withTransactionSync(() => {
-    db.runSync('delete from ssh_forwards', []);
-    db.runSync('delete from ssh_snippets', []);
-    db.runSync('delete from ssh_known_hosts', []);
-    db.runSync('delete from ssh_hosts', []);
-    db.runSync('delete from ssh_keys', []);
-  });
+  await clearSshRowsForAccount(null);
 }
 
 export async function seedHostList(): Promise<void> {

@@ -92,6 +92,7 @@ import {
   bumpOrganizationGroupPolicyRevision,
   lockOrganizationGroupPolicy,
 } from '@kilocode/web-shared/lib/organizations/organization-groups';
+import { teardownOrganizationServiceAccounts } from './service-account-teardown';
 import { enforceOrganizationCreationLimit } from '@kilocode/web-shared/lib/organizations/organization-creation-limit';
 import {
   billingOrganization,
@@ -2330,6 +2331,8 @@ export async function markOrganizationAsDeleted(
       .select({ id: organization_memberships.kilo_user_id })
       .from(organization_memberships)
       .where(eq(organization_memberships.organization_id, organizationId));
+
+    await teardownOrganizationServiceAccounts(tx, organizationId);
 
     await tx
       .update(cli_sessions_v2)

@@ -3955,13 +3955,20 @@ async function enqueueResolvedItemData(
     return;
   }
   const reader = resolved.obj.body.getReader();
+  let completed = false;
   try {
     while (true) {
       const result: ReadableStreamReadResult<Uint8Array> = await reader.read();
-      if (result.done) break;
+      if (result.done) {
+        completed = true;
+        break;
+      }
       controller.enqueue(result.value);
     }
   } finally {
+    if (!completed) {
+      await reader.cancel().catch(() => {});
+    }
     reader.releaseLock();
   }
 }

@@ -143,7 +143,7 @@ import { db, auto_deleted_at } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { softDeleteUser } from '@/lib/user';
 import { createTestPaymentMethod } from '@kilocode/web-shared/tests/helpers/payment-method.helper';
-import { eq, and, count } from 'drizzle-orm';
+import { eq, and, count, sql } from 'drizzle-orm';
 import Stripe from 'stripe';
 import { createOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { releaseScheduledChangeForSubscription } from '@/lib/kilo-pass/scheduled-change-release';
@@ -4624,6 +4624,80 @@ describe('handleSuccessfulChargeWithPayment (org/user routing & side-effects)', 
       expect(transactions[0]?.count).toBe(1);
     }
   );
+
+  test('auto-topup-setup waits on the user row without deadlocking account deletion', async () => {
+    await cleanupDbForTest();
+    const user = await insertTestUser();
+    await db.insert(auto_top_up_configs).values({
+      owned_by_user_id: user.id,
+      stripe_payment_method_id: `pm_setup_delete_order_existing_${crypto.randomUUID()}`,
+      amount_cents: 2000,
+    });
+    const charge = makeCharge({
+      id: `ch_setup_delete_order_${crypto.randomUUID()}`,
+      amount: 2000,
+      customer: user.stripe_customer_id,
+    });
+    const paymentIntent = {
+      ...makePaymentIntent({
+        id: `pi_setup_delete_order_${crypto.randomUUID()}`,
+        metadata: withTopUpPrincipalMetadata(
+          { type: 'auto-topup-setup', kiloUserId: user.id },
+          2000
+        ),
+      }),
+      payment_method: `pm_setup_delete_order_${crypto.randomUUID()}`,
+    } as unknown as Stripe.PaymentIntent;
+
+    // Account deletion (anonymizeCloudUserData) locks the user row first and
+    // later deletes auto_top_up_configs. The setup transaction must take the
+    // same order; a config-before-user setup deadlocks here.
+    const userLocked = Promise.withResolvers<void>();
+    const setupStarted = Promise.withResolvers<void>();
+    const deletion = db.transaction(async tx => {
+      const { rows: pidRows } = await tx.execute<{ pid: number | string }>(
+        sql`SELECT pg_backend_pid() AS pid`
+      );
+      const deletionPid = Number(pidRows[0]?.pid);
+      await tx.execute(sql`SET LOCAL lock_timeout = '3s'`);
+      await tx
+        .select({ id: kilocode_users.id })
+        .from(kilocode_users)
+        .where(eq(kilocode_users.id, user.id))
+        .for('update');
+      userLocked.resolve();
+      await setupStarted.promise;
+
+      // Poll until setup blocks on our user-row lock. Under the old
+      // config-before-user order it also holds the config row here.
+      const deadline = Date.now() + 5_000;
+      let setupBlocked = false;
+      while (!setupBlocked && Date.now() < deadline) {
+        const waiters = await tx.execute(
+          sql`SELECT 1 FROM pg_stat_activity WHERE ${deletionPid} = ANY(pg_blocking_pids(pid))`
+        );
+        setupBlocked = waiters.rows.length > 0;
+        if (!setupBlocked) await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      expect(setupBlocked).toBe(true);
+
+      await tx.delete(auto_top_up_configs).where(eq(auto_top_up_configs.owned_by_user_id, user.id));
+    });
+    void deletion.catch(() => undefined);
+
+    await userLocked.promise;
+    const setup = handleSuccessfulChargeWithPayment(charge, paymentIntent);
+    void setup.catch(() => undefined);
+    setupStarted.resolve();
+
+    await expect(Promise.all([deletion, setup])).resolves.toHaveLength(2);
+
+    const configAfter = await db.query.auto_top_up_configs.findFirst({
+      where: eq(auto_top_up_configs.owned_by_user_id, user.id),
+    });
+    expect(configAfter?.stripe_payment_method_id).toBe(paymentIntent.payment_method);
+    expect(configAfter?.amount_cents).toBe(2000);
+  });
 
   test('concurrent auto-topup-setup first deliveries insert one credit row and persist setup once', async () => {
     const user = await insertTestUser();

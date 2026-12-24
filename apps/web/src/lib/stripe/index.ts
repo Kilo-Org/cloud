@@ -1041,9 +1041,16 @@ async function handleAutoTopUpSetup(
     serviceFeeCents: emailAmounts.serviceFeeCents,
     grossPaidCents: emailAmounts.grossPaidCents,
     paidCredit: emailAmounts.paidCredit,
-    // Lock the config row before the balance reconciliation locks the user row,
-    // matching toggleAutoTopUp and dispute auto-top-up disabling lock order.
+    // Lock the owner before the config row, matching account deletion and the
+    // auto-top-up toggle and dispute writers. Credit expiration reconciliation
+    // locks the same owner row inside this transaction.
     beforeCreditTransaction: async tx => {
+      await tx
+        .select({ id: kilocode_users.id })
+        .from(kilocode_users)
+        .where(eq(kilocode_users.id, user.id))
+        .for('no key update')
+        .limit(1);
       await tx
         .select({ id: auto_top_up_configs.id })
         .from(auto_top_up_configs)
@@ -1236,9 +1243,16 @@ export async function handleSuccessfulChargeWithPayment(
         paidCredit: settlement.paidCredit,
         ...(isOrgAutoTopUpSetup
           ? {
-              // Lock the config row before reconciliation locks the organization
-              // row, matching org auto-top-up toggle and dispute lock order.
+              // Lock the owner before the config row, matching account deletion
+              // and the org auto-top-up toggle and dispute writers. Credit
+              // expiration reconciliation locks the same organization row.
               beforeCreditTransaction: async (tx: DrizzleTransaction) => {
+                await tx
+                  .select({ id: organizations.id })
+                  .from(organizations)
+                  .where(eq(organizations.id, organizationId))
+                  .for('no key update')
+                  .limit(1);
                 await tx
                   .select({ id: auto_top_up_configs.id })
                   .from(auto_top_up_configs)

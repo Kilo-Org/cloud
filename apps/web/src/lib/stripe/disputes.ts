@@ -515,14 +515,8 @@ async function disableAutoTopUpForAcceptedDispute(params: {
   }
 
   const disabledRows = await db.transaction(async tx => {
-    const configResult = await tx
-      .update(auto_top_up_configs)
-      .set({
-        disabled_reason: reason,
-        attempt_started_at: null,
-      })
-      .where(ownerFilter);
-
+    // Lock the owner before the config row, matching account deletion and the
+    // auto-top-up setup writers.
     const ownerResult = params.caseRow.kilo_user_id
       ? await tx
           .update(kilocode_users)
@@ -534,6 +528,14 @@ async function disableAutoTopUpForAcceptedDispute(params: {
             .set({ auto_top_up_enabled: false })
             .where(eq(organizations.id, params.caseRow.organization_id))
         : null;
+
+    const configResult = await tx
+      .update(auto_top_up_configs)
+      .set({
+        disabled_reason: reason,
+        attempt_started_at: null,
+      })
+      .where(ownerFilter);
 
     return (configResult.rowCount ?? 0) + (ownerResult?.rowCount ?? 0);
   });

@@ -2083,9 +2083,17 @@ export const userRouter = createTRPCRouter({
           .where(eq(kilocode_users.id, ctx.user.id));
         return { enabled: false } as const;
       } else {
-        // Enabling auto-top-up: lock the config row so re-enabling cannot clear
-        // an active in-flight attempt lock and permit duplicate charges.
+        // Enabling auto-top-up: lock the owner before the config row, then lock
+        // the config row so re-enabling cannot clear an active in-flight attempt
+        // lock and permit duplicate charges. Account deletion uses the same order.
         const hasPaymentMethod = await db.transaction(async tx => {
+          await tx
+            .select({ id: kilocode_users.id })
+            .from(kilocode_users)
+            .where(eq(kilocode_users.id, ctx.user.id))
+            .for('no key update')
+            .limit(1);
+
           const [config] = await tx
             .select()
             .from(auto_top_up_configs)

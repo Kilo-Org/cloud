@@ -41,6 +41,14 @@ describe('sensitive aliases', () => {
     expect(derived.has('c0x')).toBe(true);
   });
 
+  it('follows a deeply dotted name without building every prefix', () => {
+    // Every prefix of this name together would be tens of gigabytes.
+    const dotted = Array.from({ length: 200_000 }, () => 'a').join('.');
+    const derived = sensitiveDerivedNames([column('c', 'a.a'), column(dotted, 'password')]);
+    expect(derived.size).toBe(2);
+    expect(derived.has('c')).toBe(true);
+  });
+
   it('treats a name too long to judge as sensitive', () => {
     const long = 'a_'.repeat(200);
     expect(sensitiveDerivedNames([column('c', long)])).toEqual(new Set(['c']));

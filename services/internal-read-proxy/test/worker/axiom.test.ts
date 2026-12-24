@@ -286,6 +286,9 @@ describe('Axiom APL query route', () => {
     ["extend ['x.y'] = password | summarize max(['x.y']) | project c = ['max_x.y']", 'c', true],
     ['serialize c = password | project c', 'c', true],
     ['extend b = password | extend p = pack_all() | project c = p', 'c', true],
+    ["extend b = password | project c = ['\\u0062']", 'c', true],
+    ["extend ['\\u0061'] = message | project c = id", 'c', false],
+    ["project ['a\\.b'], c = id", 'c', false],
     ['extend b = password | summarize dcount(b) | project c = dcount_b', 'c', false],
     ['extend b = password | project c = blob, b', 'c', false],
     ['extend c = message | where password == "x"', 'c', false],
@@ -317,6 +320,16 @@ describe('Axiom APL query route', () => {
     'summarize arg_max(_time, session_id) by id',
     'extend b = password | project strcat(b, message)',
     'serialize tolower(password)',
+    "extend ['\\u0061'] = password",
+    "extend ['\\x61'] = password",
+    "extend ['\\141'] = password",
+    "extend ['a\\nb'] = password",
+    "extend ['a\\.b'] = password",
+    "extend [@'a''b'] = password",
+    "project-rename x['\\u0061'] = password",
+    "parse password with * '=' ['\\u0061']",
+    "extend b = password | project ['\\u0062']",
+    "extend b = password | summarize max(['\\u0062'])",
   ])('refuses %s, whose sensitive output has no explicit alias', async stages => {
     const fetchImpl = vi.fn<typeof fetch>();
     const { status, result } = await postApl({ ...BODY, apl: `['vercel'] | ${stages}` }, fetchImpl);

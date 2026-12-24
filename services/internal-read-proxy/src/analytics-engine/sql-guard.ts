@@ -56,8 +56,11 @@ function lex(sql: string): { tokens: Token[]; previewSql: string } | null {
     if (char === "'" || char === '`' || char === '"') {
       const end = quotedEnd(sql, i, char);
       if (end === undefined) return null;
+      // A doubled quote stands for one, as in the column name the upstream returns.
       tokens.push(
-        char === "'" ? { kind: 'literal' } : { kind: 'identifier', text: sql.slice(i + 1, end - 1) }
+        char === "'"
+          ? { kind: 'literal' }
+          : { kind: 'identifier', text: sql.slice(i + 1, end - 1).replaceAll(char + char, char) }
       );
       previewParts.push(sql.slice(previewStart, i), '?');
       previewStart = end;

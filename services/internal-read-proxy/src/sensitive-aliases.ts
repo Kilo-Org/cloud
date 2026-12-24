@@ -162,9 +162,13 @@ export function sensitiveDerivedNames(columns: readonly DerivedColumn[]): Readon
     }
   }
   for (const name of derived) {
-    // Reading `a` also reads a derived `a.b`.
-    const segments = name.split('.');
-    const read = [ANY_COLUMN, ...segments.map((_, i) => segments.slice(0, i + 1).join('.'))];
+    // Reading `a` also reads a derived `a.b`. No key in `readers` is longer than the bound.
+    const read = [ANY_COLUMN, name];
+    let dot = name.indexOf('.');
+    while (dot !== -1 && dot <= MAX_NAME_LENGTH) {
+      read.push(name.slice(0, dot));
+      dot = name.indexOf('.', dot + 1);
+    }
     for (const key of read) {
       for (const column of readers.get(key) ?? []) {
         for (const reader of column.names) derived.add(reader);

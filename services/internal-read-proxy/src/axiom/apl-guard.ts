@@ -108,21 +108,41 @@ function lex(apl: string): { tokens: Token[]; source: string; preview: string } 
   return { tokens, source: source.join(''), preview: preview.join('') };
 }
 
-/** The field a quoted index names; an escape that spells a character out counts as sensitive. */
-function quotedFieldName(text: string): string {
-  const inner = text.slice(text.search(/['"]/) + 1, -1);
-  return /\\[xuU0-7]/.test(inner) ? 'secret' : inner.replace(/\\(.)/g, '$1');
+/** `escaped`: the field name was written with an escape, so its output spelling is uncertain. */
+type AplToken = ExpressionToken & { escaped?: boolean };
+
+/**
+ * The field a quoted index names. Reading a name whose escape stands for another character
+ * (`\u0061`, `\n`) counts as reading a sensitive one.
+ */
+function quotedField(text: string): AplToken {
+  const open = text.search(/['"]/);
+  const quote = text.charAt(open);
+  const inner = text.slice(open + 1, -1);
+  const escaped = inner.includes('\\') || inner.includes(quote);
+  if (text.slice(0, open).includes('@')) {
+    return { kind: 'name', text: inner.replaceAll(quote + quote, quote), escaped };
+  }
+  const name = /\\[a-zA-Z0-9]/.test(inner) ? 'secret' : inner.replace(/\\(.)/g, '$1');
+  return { kind: 'name', text: name, escaped };
+}
+
+/** The columns an assignment or `parse` target names; an escaped name is `UNNAMED_COLUMN`. */
+function targetNames(target: readonly AplToken[]): string[] {
+  return target.flatMap(({ kind, text, escaped }) =>
+    kind === 'name' ? [escaped ? UNNAMED_COLUMN : text] : []
+  );
 }
 
 /** Tokens as expression names: identifiers, `['field']` indexes and `column_ifexists` fields. */
-function expressionTokens(tokens: readonly Token[]): ExpressionToken[] {
+function expressionTokens(tokens: readonly Token[]): AplToken[] {
   return tokens.map(({ kind, text }, i) => {
     if (kind === 'syntax') return { kind: /^[a-zA-Z_$]/.test(text) ? 'name' : 'other', text };
     const before = tokens[i - 1]?.text;
     const isField =
       (before === '[' && tokens[i + 1]?.text === ']') ||
       (before === '(' && tokens[i - 2]?.text.toLowerCase() === 'column_ifexists');
-    return isField ? { kind: 'name', text: quotedFieldName(text) } : { kind: 'other', text: '' };
+    return isField ? quotedField(text) : { kind: 'other', text: '' };
   });
 }
 
@@ -162,18 +182,18 @@ function isAssignment(tokens: readonly ExpressionToken[], index: number): boolea
   return !['=', '!', '<', '>'].includes(before) && after !== '=' && after !== '~';
 }
 
-function derivedItem(item: readonly ExpressionToken[], isAggregate: boolean): DerivedColumn | null {
+function derivedItem(item: readonly AplToken[], isAggregate: boolean): DerivedColumn | null {
   const assignment = topLevelIndex(item, (_token, index) => isAssignment(item, index));
   if (assignment !== -1) {
     const target = item.slice(0, assignment);
     const path = fieldPath(target);
-    return {
-      // `(a, b) = f()` names several columns; a plain target names one, possibly dotted.
-      names:
-        path === null ? target.flatMap(t => (t.kind === 'name' ? [t.text] : [])) : [path.join('.')],
-      expression: item.slice(assignment + 1),
-    };
+    let names = targetNames(target);
+    if (names.length === 0) names = [UNNAMED_COLUMN];
+    // `(a, b) = f()` names several columns; a plain target names one, possibly dotted.
+    else if (path !== null && !names.includes(UNNAMED_COLUMN)) names = [path.join('.')];
+    return { names, expression: item.slice(assignment + 1) };
   }
+  if (item.some(token => token.escaped)) return { names: [UNNAMED_COLUMN], expression: item };
   if (fieldPath(item) !== null) return null;
   // `max(field)` is output as `max_field`, which still names its source.
   const isNamedAggregate =
@@ -186,13 +206,13 @@ function derivedItem(item: readonly ExpressionToken[], isAggregate: boolean): De
 }
 
 /** Every column each pipeline stage derives, at any nesting depth. */
-function derivedColumns(tokens: readonly ExpressionToken[]): DerivedColumn[] {
+function derivedColumns(tokens: readonly AplToken[]): DerivedColumn[] {
   const columns: DerivedColumn[] = [];
   for (let i = 0; i < tokens.length; i += 1) {
     if (tokens[i].text !== '|') continue;
     const stage = tokens[i + 1]?.text.toLowerCase();
     if (stage === undefined || !Object.hasOwn(DERIVING_STAGES, stage)) continue;
-    const args: ExpressionToken[] = [];
+    const args: AplToken[] = [];
     let depth = 0;
     for (let j = i + 2; j < tokens.length; j += 1) {
       const change = depthChange(tokens[j]);
@@ -208,13 +228,13 @@ function derivedColumns(tokens: readonly ExpressionToken[]): DerivedColumn[] {
         at === -1
           ? { names: [UNNAMED_COLUMN], expression: args }
           : {
-              names: args.slice(at + 1).flatMap(t => (t.kind === 'name' ? [t.text] : [])),
+              names: targetNames(args.slice(at + 1)),
               expression: args.slice(0, at),
             }
       );
       continue;
     }
-    let item: ExpressionToken[] = [];
+    let item: AplToken[] = [];
     let isAggregate = stage === 'summarize';
     depth = 0;
     const endItem = (): void => {

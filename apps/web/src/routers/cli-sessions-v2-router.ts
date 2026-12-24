@@ -141,6 +141,7 @@ import {
   attachStackObservedAt,
   buildStackCacheConflictSet,
   normalizeStackMetadata,
+  normalizeStackObservedAt,
 } from '@/lib/integrations/platforms/github/pr-stack-cache';
 import { fetchPullRequestObservations } from '@/lib/integrations/platforms/github/pr-status';
 import {
@@ -3182,9 +3183,10 @@ export const cliSessionsV2Router = createTRPCRouter({
 
       const conflictTargetWhere = sql`${github_branch_pull_requests.pr_number} IS NOT NULL`;
 
-      // A fresh refresh observes the live GitHub stack now, which also lets it
-      // clear a stack that was unstacked after a newer webhook watermark.
-      const stackObservedAt = new Date().toISOString();
+      // A fresh refresh observes the live GitHub stack at the PR's GitHub
+      // `updated_at`, so its watermark orders against webhook deliveries on the
+      // same clock and cannot beat a stack change that happened after the fetch.
+      const stackObservedAt = normalizeStackObservedAt(fetched.updatedAt);
       const stack = normalizeStackMetadata(
         {
           number: fetched.stackNumber,
@@ -3250,7 +3252,7 @@ export const cliSessionsV2Router = createTRPCRouter({
               : github_branch_pull_requests.review_decision_fetching_at,
             pr_last_synced_at: sql`now()`,
             updated_at: sql`now()`,
-            pr_base_ref: sql`excluded.pr_base_ref`,
+            pr_base_ref: stackConflictSet.pr_base_ref,
             stack_number: stackConflictSet.stack_number,
             stack_position: stackConflictSet.stack_position,
             stack_size: stackConflictSet.stack_size,

@@ -70,6 +70,25 @@ describe('normalizeStackMetadata', () => {
       size: 3,
     });
   });
+
+  it('bounds values to the PostgreSQL integer range', () => {
+    expect(normalizeStackMetadata({ number: 2_147_483_647, position: 1, size: 2 }, 100)).toEqual({
+      number: 2_147_483_647,
+      position: 1,
+      size: 2,
+    });
+    expect(normalizeStackMetadata({ number: 2_147_483_648, position: 1, size: 2 }, 100)).toEqual({
+      number: null,
+      position: null,
+      size: null,
+    });
+    expect(
+      normalizeStackMetadata(
+        { number: 9, pull_requests: [{ number: 100 }, { number: 2 ** 31 }] },
+        2 ** 31
+      )
+    ).toEqual({ number: 9, position: null, size: 2 });
+  });
 });
 
 describe('normalizeStackObservedAt', () => {
@@ -114,6 +133,7 @@ describe('buildStackCacheConflictSet', () => {
       set.stack_number,
       set.stack_position,
       set.stack_size,
+      set.pr_base_ref,
       set.pr_observations,
     ]) {
       const query = dialect.sqlToQuery(expression);
@@ -121,6 +141,7 @@ describe('buildStackCacheConflictSet', () => {
       expect(query.sql).toContain('CASE WHEN');
       expect(query.params).toContain('2026-01-02T00:00:00.000Z');
     }
+    expect(dialect.sqlToQuery(set.stack_number).sql).toContain('extract(epoch from');
   });
 
   it('requires a newer timestamp or a base-ref retarget to clear a stack', () => {
@@ -136,5 +157,12 @@ describe('buildStackCacheConflictSet', () => {
     const query = dialect.sqlToQuery(set.stack_size);
     expect(query.sql).toContain("->>'stackObservedAt' IS NULL");
     expect(query.sql).not.toContain('::timestamptz');
+  });
+
+  it('exposes the watermark guard for writers that must skip the whole update', () => {
+    const set = build({ number: 5, position: 2, size: 3 }, '2026-01-02T00:00:00.000Z');
+    const query = dialect.sqlToQuery(set.applies);
+    expect(query.sql).toContain('stackObservedAt');
+    expect(query.params).toContain('2026-01-02T00:00:00.000Z');
   });
 });

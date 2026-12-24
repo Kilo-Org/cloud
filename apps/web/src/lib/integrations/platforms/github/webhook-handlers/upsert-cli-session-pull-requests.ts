@@ -503,7 +503,7 @@ export async function upsertCliSessionPullRequestsFromWebhook(
           pr_title: sql`excluded.pr_title`,
           pr_head_sha: sql`excluded.pr_head_sha`,
           pr_observations: stackConflictSet.pr_observations,
-          pr_base_ref: sql`excluded.pr_base_ref`,
+          pr_base_ref: stackConflictSet.pr_base_ref,
           stack_number: stackConflictSet.stack_number,
           stack_position: stackConflictSet.stack_position,
           stack_size: stackConflictSet.stack_size,

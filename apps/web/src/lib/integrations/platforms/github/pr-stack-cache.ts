@@ -22,8 +22,15 @@ export type NormalizedPrStack = {
   size: number | null;
 };
 
+const MAX_POSTGRES_INTEGER = 2_147_483_647;
+
 function positiveInteger(value: unknown): number | null {
-  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : null;
+  return typeof value === 'number' &&
+    Number.isSafeInteger(value) &&
+    value > 0 &&
+    value <= MAX_POSTGRES_INTEGER
+    ? value
+    : null;
 }
 
 function pullRequestNumberFromEntry(entry: unknown): number | null {
@@ -104,9 +111,11 @@ export type StackCacheIncomingExpressions = {
 };
 
 export type StackCacheConflictSet = {
+  applies: SQL;
   stack_number: SQL;
   stack_position: SQL;
   stack_size: SQL;
+  pr_base_ref: SQL;
   pr_observations: SQL;
 };
 
@@ -114,6 +123,8 @@ export type StackCacheConflictSet = {
  * Build the stack-column conflict/update assignment with a single ordering
  * guard keyed on `pr_observations.stackObservedAt`.
  *
+ * - Comparisons use whole-second resolution: GitHub timestamps are second
+ *   precision, while older cached rows may carry local millisecond stamps.
  * - A non-empty stack may replace the cached stack at or below the stored
  *   observation time (same-second stacked deliveries are accepted).
  * - Clearing a stack requires a strictly newer observation, or a same-second
@@ -121,9 +132,9 @@ export type StackCacheConflictSet = {
  * - Unstamped deliveries only apply to rows that have no stored watermark, so
  *   an unstamped omitting delivery cannot erase a newer stack link.
  *
- * When the guard rejects an incoming delivery the stored stack columns and
- * `stackObservedAt` watermark are preserved while any unrelated observations
- * in `incoming.observations` still land.
+ * When the guard rejects an incoming delivery the stored stack columns,
+ * `pr_base_ref`, and `stackObservedAt` watermark are preserved while any
+ * unrelated observations in `incoming.observations` still land.
  */
 export function buildStackCacheConflictSet(args: {
   stack: NormalizedPrStack;
@@ -135,6 +146,7 @@ export function buildStackCacheConflictSet(args: {
   const incomingObject = sql`coalesce(${args.incoming.observations}, '{}'::jsonb)`;
   const existingBaseRef = github_branch_pull_requests.pr_base_ref;
   const storedObservedAt = sql`(${existingObject}->>'stackObservedAt')::timestamptz`;
+  const storedSecond = sql`floor(extract(epoch from ${storedObservedAt}))`;
   const hasStack = args.stack.number !== null;
 
   let applies: SQL;
@@ -142,16 +154,17 @@ export function buildStackCacheConflictSet(args: {
     applies = sql`${existingObservations}->>'stackObservedAt' IS NULL`;
   } else {
     const incomingObservedAt = sql`${args.observedAt}::timestamptz`;
+    const incomingSecond = sql`floor(extract(epoch from ${incomingObservedAt}))`;
     applies = hasStack
       ? sql`(
           ${existingObservations}->>'stackObservedAt' IS NULL
-          OR ${incomingObservedAt} >= ${storedObservedAt}
+          OR ${incomingSecond} >= ${storedSecond}
         )`
       : sql`(
           ${existingObservations}->>'stackObservedAt' IS NULL
-          OR ${incomingObservedAt} > ${storedObservedAt}
+          OR ${incomingSecond} > ${storedSecond}
           OR (
-            ${incomingObservedAt} = ${storedObservedAt}
+            ${incomingSecond} = ${storedSecond}
             AND ${existingBaseRef} IS DISTINCT FROM ${args.incoming.baseRef}
           )
         )`;
@@ -172,9 +185,11 @@ export function buildStackCacheConflictSet(args: {
       : sql`jsonb_set(${incomingObject}, '{stackObservedAt}', to_jsonb(${args.observedAt}::text), true)`;
 
   return {
+    applies,
     stack_number: guarded(github_branch_pull_requests.stack_number, args.incoming.number),
     stack_position: guarded(github_branch_pull_requests.stack_position, args.incoming.position),
     stack_size: guarded(github_branch_pull_requests.stack_size, args.incoming.size),
+    pr_base_ref: guarded(existingBaseRef, args.incoming.baseRef),
     pr_observations: sql`CASE WHEN ${applies} THEN ${observationsWhenApplied} ELSE ${withStoredWatermark} END`,
   };
 }

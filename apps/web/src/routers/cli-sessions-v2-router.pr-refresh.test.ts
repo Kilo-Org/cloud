@@ -619,7 +619,10 @@ describe('cliSessionsV2.refreshAssociatedPullRequest', () => {
         stack_number: 3,
         stack_position: 1,
         stack_size: 2,
-        pr_observations: expect.objectContaining({ stackObservedAt: expect.any(String) }),
+        pr_base_ref: 'main',
+        pr_observations: expect.objectContaining({
+          stackObservedAt: '2026-01-02T00:00:00.000Z',
+        }),
       })
     );
     const upsert = lastUpsertConfig();
@@ -627,6 +630,7 @@ describe('cliSessionsV2.refreshAssociatedPullRequest', () => {
       'stack_number',
       'stack_position',
       'stack_size',
+      'pr_base_ref',
       'pr_observations',
     ] as const) {
       const query = new PgDialect().sqlToQuery(upsert.set[key] as SQL);

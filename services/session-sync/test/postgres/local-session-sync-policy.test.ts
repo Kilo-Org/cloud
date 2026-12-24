@@ -50,6 +50,7 @@ beforeAll(async () => {
   for (const statement of [
     `GRANT SELECT (id, api_token_pepper, blocked_at, blocked_reason) ON kilocode_users TO ${READER}`,
     `GRANT SELECT (id, kilo_user_id, organization_id) ON organization_memberships TO ${READER}`,
+    `GRANT SELECT (organization_id, kilo_user_id, status, deleted_at) ON organization_service_accounts TO ${READER}`,
     `GRANT SELECT (id, deleted_at, parent_organization_id, external_org_id) ON organizations TO ${READER}`,
     `GRANT SELECT (organization_id, domain) ON organization_sso_domains TO ${READER}`,
     `GRANT SELECT ON organization_local_session_sync_policy TO ${READER}`,
@@ -216,15 +217,20 @@ describe('local session sync policy against the account database', () => {
     }
   });
 
-  it('grants SELECT on the policy view (and not organizations.settings) when migration 0474 runs with session_sync_reader present', async () => {
-    const migrationPath = resolve(
+  it('grants SELECT on the policy view and service-account status columns when migrations 0474 and 0562 run with session_sync_reader present', async () => {
+    const migrationsDir = resolve(
       dirname(fileURLToPath(import.meta.url)),
-      '../../../../packages/db/src/migrations/0474_organization_local_session_sync_policy.sql'
+      '../../../../packages/db/src/migrations'
     );
-    const statements = readFileSync(migrationPath, 'utf8')
-      .split('--> statement-breakpoint')
-      .map(statement => statement.trim())
-      .filter(Boolean);
+    const statements = [
+      resolve(migrationsDir, '0474_organization_local_session_sync_policy.sql'),
+      resolve(migrationsDir, '0562_session_sync_reader_service_account_grants.sql'),
+    ].flatMap(migrationPath =>
+      readFileSync(migrationPath, 'utf8')
+        .split('--> statement-breakpoint')
+        .map(statement => statement.trim())
+        .filter(Boolean)
+    );
     expect(statements.length).toBeGreaterThanOrEqual(2);
 
     const scratchDb = `session_sync_0474_${randomUUID().replaceAll('-', '').slice(0, 12)}`;
@@ -253,6 +259,16 @@ describe('local session sync policy against the account database', () => {
           deleted_at timestamptz
         )
       `);
+      await scratch.db.execute(sql`
+        CREATE TABLE public.organization_service_accounts (
+          id uuid PRIMARY KEY,
+          organization_id uuid NOT NULL,
+          kilo_user_id text NOT NULL,
+          name text NOT NULL,
+          status text NOT NULL,
+          deleted_at timestamptz
+        )
+      `);
       await scratch.db.execute(
         sql`INSERT INTO public.organizations (id, settings) VALUES (${orgId}, '{"localSessionSync":"deny"}'::jsonb)`
       );
@@ -267,9 +283,22 @@ describe('local session sync policy against the account database', () => {
       const privileges = await scratch.db.execute(sql`
         SELECT
           has_table_privilege('session_sync_reader', 'public.organization_local_session_sync_policy', 'SELECT') AS view_select,
-          has_column_privilege('session_sync_reader', 'public.organizations', 'settings', 'SELECT') AS settings_select
+          has_column_privilege('session_sync_reader', 'public.organizations', 'settings', 'SELECT') AS settings_select,
+          has_column_privilege('session_sync_reader', 'public.organization_service_accounts', 'organization_id', 'SELECT') AS service_account_org_select,
+          has_column_privilege('session_sync_reader', 'public.organization_service_accounts', 'kilo_user_id', 'SELECT') AS service_account_user_select,
+          has_column_privilege('session_sync_reader', 'public.organization_service_accounts', 'status', 'SELECT') AS service_account_status_select,
+          has_column_privilege('session_sync_reader', 'public.organization_service_accounts', 'deleted_at', 'SELECT') AS service_account_deleted_select,
+          has_column_privilege('session_sync_reader', 'public.organization_service_accounts', 'name', 'SELECT') AS service_account_name_select
       `);
-      expect(privileges.rows[0]).toEqual({ view_select: true, settings_select: false });
+      expect(privileges.rows[0]).toEqual({
+        view_select: true,
+        settings_select: false,
+        service_account_org_select: true,
+        service_account_user_select: true,
+        service_account_status_select: true,
+        service_account_deleted_select: true,
+        service_account_name_select: false,
+      });
 
       await scratch.db.transaction(async tx => {
         await tx.execute(sql.raw('SET LOCAL ROLE session_sync_reader'));

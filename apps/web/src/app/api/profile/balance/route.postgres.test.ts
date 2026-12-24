@@ -214,7 +214,7 @@ describe('GET /api/profile/balance (PostgreSQL)', () => {
     });
   });
 
-  test('returns zero for a billing manager and for a suspended service account', async () => {
+  test('returns zero for a billing manager and refuses a suspended service account', async () => {
     const owner = await createAccount();
     const organization = await createTestOrganization('Non-spending org', owner.id, 5_000_000);
 
@@ -233,10 +233,9 @@ describe('GET /api/profile/balance (PostgreSQL)', () => {
       name: 'Suspended bot',
       status: 'suspended',
     });
-    await expect(expectProfileBalance(suspendedBot, organization.id)).resolves.toEqual({
-      balance: 0,
-      isDepleted: true,
-    });
+    const response = await balanceRequest(suspendedBot, organization.id);
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({ success: false });
   });
 
   test('rejects a cross-organization request and reflects ledger changes on the next GET', async () => {

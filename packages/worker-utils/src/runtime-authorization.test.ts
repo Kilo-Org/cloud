@@ -1,4 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getWorkerDb } from '@kilocode/db';
+import type * as DbModule from '@kilocode/db';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { decodeJwt } from 'jose';
 import { signModernKiloToken, verifyKiloTokenForPolicy } from './kilo-token-policy.js';
 import {
@@ -17,6 +21,11 @@ import type {
   RuntimeAuthorizationAdapters,
   RuntimeAuthorizationPrincipal,
 } from './runtime-authorization.js';
+
+vi.mock('@kilocode/db', async importOriginal => {
+  const actual = await importOriginal<typeof DbModule>();
+  return { ...actual, getWorkerDb: vi.fn() };
+});
 
 const secret = 'runtime-authorization-test-secret-at-least-32';
 const principals = new Map<string, RuntimeAuthorizationPrincipal>([
@@ -159,6 +168,56 @@ describe('runtime authorization', () => {
     await expect(create('user', 'user')).rejects.toThrow('Invalid runtime admission');
     await expect(create('automation', 'bot')).rejects.toThrow('Invalid runtime admission');
   });
+  it('reads direct membership through the live service-account membership condition', async () => {
+    const membershipWhereConditions: unknown[] = [];
+    vi.mocked(getWorkerDb).mockReturnValue({
+      select: vi.fn((selection: Record<string, unknown>) => {
+        const isPrincipalQuery = 'apiTokenPepper' in selection;
+        const chain = {
+          from: vi.fn((): unknown => chain),
+          innerJoin: vi.fn((): unknown => chain),
+          where: vi.fn((condition: unknown) => {
+            if (!isPrincipalQuery) membershipWhereConditions.push(condition);
+            return Promise.resolve(
+              isPrincipalQuery
+                ? [
+                    {
+                      id: 'user',
+                      apiTokenPepper: 'user-pepper',
+                      blockedAt: null,
+                      blockedReason: null,
+                      isBot: false,
+                    },
+                  ]
+                : [{ id: 'membership-user', role: 'admin', organizationDeletedAt: null }]
+            );
+          }),
+        };
+        return chain;
+      }),
+    } as never);
+
+    const result = await createRuntimeAuthorization({
+      secret,
+      connectionString: 'test-membership-connection',
+      token: (await admission()).token,
+      resourceKind: 'cloud-agent-next',
+      resourceId: 'session',
+      organizationId: 'org',
+      environment: 'production',
+    });
+
+    expect(result.authorization.bindings.userMembershipId).toBe('membership-user');
+    expect(membershipWhereConditions).toHaveLength(1);
+    const query = new PgDialect().sqlToQuery(membershipWhereConditions[0] as SQL);
+    expect(query.sql).toContain(
+      'FROM "organization_service_accounts" AS "inactive_organization_service_account"'
+    );
+    expect(query.sql).toContain('"inactive_organization_service_account"."status" <> \'active\'');
+    expect(query.sql).toContain('"inactive_organization_service_account"."deleted_at" IS NOT NULL');
+    expect(query.params).toEqual(['org', 'user']);
+  });
+
   it('creates a bound authorization and issues one runtime-only token per destination', async () => {
     const control = await admission();
     const result = await createRuntimeAuthorization({

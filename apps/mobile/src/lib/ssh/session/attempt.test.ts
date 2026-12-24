@@ -13,6 +13,7 @@ import { createLiveSession } from './attempt.test-helpers';
 import { MAX_RECONNECT_ATTEMPTS } from './backoff';
 import { live } from './live';
 import { closeSession, resumeSshSessions, retrySession } from './manager';
+import { enqueueSshClear } from './native-teardown';
 import { patchSession, sessionById, writeSession } from './session-store';
 
 vi.mock('@/lib/analytics/posthog', () => ({ captureEvent: vi.fn() }));
@@ -109,6 +110,151 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
 });
+
+function tick(): Promise<void> {
+  return new Promise(resolve => {
+    setTimeout(resolve, 0);
+  });
+}
+
+it('waits for active and follow-up SSH clears before authenticating or connecting', async () => {
+  entry.nativeSessionId = null;
+  entry.jumpSessionIds = [];
+  const first = Promise.withResolvers<undefined>();
+  const second = Promise.withResolvers<undefined>();
+  let firstClear: Promise<void> | null = null;
+  let secondClear: Promise<void> | null = null;
+  let pending: Promise<void> | null = null;
+  try {
+    firstClear = enqueueSshClear(() => first.promise);
+    pending = attempt(entry);
+    await vi.waitFor(() => {
+      expect(sessionById('app')?.phase).toEqual({ kind: 'connecting', attempt: 11 });
+    });
+    await tick();
+    expect(state.access).not.toHaveBeenCalled();
+    expect(state.connect).not.toHaveBeenCalled();
+
+    secondClear = enqueueSshClear(() => second.promise);
+    first.resolve(undefined);
+    await tick();
+    expect(state.access).not.toHaveBeenCalled();
+    expect(state.connect).not.toHaveBeenCalled();
+
+    second.resolve(undefined);
+    await pending;
+    expect(state.access).toHaveBeenCalledTimes(1);
+    expect(state.connect).toHaveBeenCalledTimes(1);
+    expect(sessionById('app')?.phase.kind).toBe('connected');
+  } finally {
+    first.resolve(undefined);
+    second.resolve(undefined);
+    if (firstClear !== null) {
+      await firstClear;
+    }
+    if (secondClear !== null) {
+      await secondClear;
+    }
+    if (pending !== null) {
+      await pending;
+    }
+  }
+});
+
+it('halts a connecting attempt when sign-out starts during the SSH clear barrier', async () => {
+  const gate = Promise.withResolvers<undefined>();
+  let clear: Promise<void> | null = null;
+  let pending: Promise<void> | null = null;
+  try {
+    clear = enqueueSshClear(() => gate.promise);
+    pending = attempt(entry);
+    await vi.waitFor(() => {
+      expect(sessionById('app')?.phase).toEqual({ kind: 'connecting', attempt: 11 });
+    });
+    await tick();
+    expect(state.access).not.toHaveBeenCalled();
+    expect(state.connect).not.toHaveBeenCalled();
+
+    setSignOutActive(true);
+    gate.resolve(undefined);
+    await pending;
+
+    expect(state.access).not.toHaveBeenCalled();
+    expect(state.connect).not.toHaveBeenCalled();
+    expect(entry.connecting).toBe(false);
+    expect(entry.attemptAbort).toBeNull();
+    expect(entry.timer).toBeNull();
+    expect(sessionById('app')?.phase).toEqual({
+      kind: 'closed',
+      reason: 'disconnected',
+      retryable: true,
+    });
+    await vi.waitFor(() => {
+      expect(state.disconnect.mock.calls.map(call => call[0])).toEqual([
+        'target',
+        'inner',
+        'outer',
+      ]);
+    });
+  } finally {
+    setSignOutActive(false);
+    gate.resolve(undefined);
+    if (clear !== null) {
+      await clear;
+    }
+    if (pending !== null) {
+      await pending;
+    }
+  }
+});
+
+it.each(['close', 'failure'] as const)(
+  'halts a connecting attempt when the session is %s while awaiting the SSH clear barrier',
+  async ending => {
+    entry.nativeSessionId = null;
+    entry.jumpSessionIds = [];
+    const gate = Promise.withResolvers<undefined>();
+    let clear: Promise<void> | null = null;
+    let pending: Promise<void> | null = null;
+    try {
+      clear = enqueueSshClear(() => gate.promise);
+      pending = attempt(entry);
+      await vi.waitFor(() => {
+        expect(sessionById('app')?.phase).toEqual({ kind: 'connecting', attempt: 11 });
+      });
+      await tick();
+      if (ending === 'close') {
+        await closeSession(entry.id);
+      } else {
+        fail(entry, 'user');
+      }
+      gate.resolve(undefined);
+      await pending;
+
+      expect(state.access).not.toHaveBeenCalled();
+      expect(state.connect).not.toHaveBeenCalled();
+      expect(entry.connecting).toBe(false);
+      expect(entry.attemptAbort).toBeNull();
+      if (ending === 'close') {
+        expect(sessionById('app')).toBeNull();
+      } else {
+        expect(sessionById('app')?.phase).toEqual({
+          kind: 'closed',
+          reason: 'user',
+          retryable: false,
+        });
+      }
+    } finally {
+      gate.resolve(undefined);
+      if (clear !== null) {
+        await clear;
+      }
+      if (pending !== null) {
+        await pending;
+      }
+    }
+  }
+);
 
 it('does not queue an auto-attach command when the stored tmux name contains control characters', async () => {
   const unsafeHost = { ...state.host, tmuxAttach: true, tmuxSessionName: 'work\u0003session' };

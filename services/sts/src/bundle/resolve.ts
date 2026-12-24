@@ -2,6 +2,7 @@ import { SecretNameSchema } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import { RETAINED_LAST_GOOD_MAX_MS } from '../constants';
 import { ManagerEntrySchema, type ManagerEntry } from '../infisical/client';
+import { hasSecretReferenceSyntax, SECRET_REFERENCE_PREFIX } from '../infisical/reference';
 import { SHARED_FOLDER_PATH, type SecretAliases } from '../policy/schema';
 import type { BundleSecrets, RetainedSinceMap, SecretSource } from '../types';
 
@@ -36,9 +37,6 @@ export const FolderCopySchema = z.strictObject({
 
 export type FolderCopy = z.infer<typeof FolderCopySchema>;
 
-/** Only a whole-value reference into this environment's root `/shared` may resolve (design 4.2). */
-const REFERENCE_PREFIX = '${';
-
 export type SecretEligibilityCandidate = {
   value: string;
   source?: SecretSource;
@@ -61,7 +59,7 @@ export function isSecretEligible(
   candidate: SecretEligibilityCandidate,
   rule: SecretEligibilityRule
 ): boolean {
-  if (candidate.value.includes(REFERENCE_PREFIX)) return false;
+  if (hasSecretReferenceSyntax(candidate.value)) return false;
   const { localOnly = false, approvedAlias: approved, groupAllowed = false } = rule;
   if (localOnly && (candidate.source !== 'own' || candidate.sharedTarget !== approved)) {
     return false;
@@ -98,7 +96,7 @@ function entryKey(entry: { path: string; name: string }): string {
 export function sharedReferenceTargets(shared: FolderCopy): Map<string, ManagerEntry> {
   const targets = new Map<string, ManagerEntry>();
   for (const entry of shared.entries) {
-    if (entry.path === '/shared' && !entry.value.includes(REFERENCE_PREFIX)) {
+    if (entry.path === '/shared' && !hasSecretReferenceSyntax(entry.value)) {
       targets.set(entry.name, entry);
     }
   }
@@ -137,9 +135,9 @@ export function acceptFolderRead(
     changed = true;
     entries = [];
     references = [];
-    const prefix = `${REFERENCE_PREFIX}${environmentSlug}.shared.`;
+    const prefix = `${SECRET_REFERENCE_PREFIX}${environmentSlug}.shared.`;
     for (const entry of read) {
-      if (entry.value.includes(REFERENCE_PREFIX)) {
+      if (hasSecretReferenceSyntax(entry.value)) {
         references.push({
           path: entry.path,
           name: entry.name,
@@ -179,7 +177,7 @@ export function acceptFolderRead(
     const lastGood =
       !denied &&
       prior !== undefined &&
-      !prior.value.includes(REFERENCE_PREFIX) &&
+      !hasSecretReferenceSyntax(prior.value) &&
       (prior.sharedTarget === undefined || prior.sharedTarget === approved)
         ? prior
         : undefined;

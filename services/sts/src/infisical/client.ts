@@ -7,6 +7,7 @@ import {
 } from '@kilocode/sts-contracts';
 import { MANAGER_FETCH_TIMEOUT_MS, MINTING_FOLDER } from '../constants';
 import type { ManagerConfig } from '../env';
+import { hasSecretReferenceSyntax } from './reference';
 
 /** One minting credential; its value stays in the deploy-token object's memory. */
 export type MintingSecretRead =
@@ -499,7 +500,7 @@ export class InfisicalClient {
     const entry = read.entries.find(
       candidate => candidate.path === MINTING_FOLDER && candidate.name === name
     );
-    if (entry === undefined || entry.value === '' || entry.value.startsWith('${')) {
+    if (entry === undefined || entry.value === '' || hasSecretReferenceSyntax(entry.value)) {
       return { status: 'missing' };
     }
     return { status: 'ok', value: entry.value };

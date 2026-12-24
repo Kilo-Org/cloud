@@ -46,6 +46,21 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   readBrowserAuthority: (...args: unknown[]) => mockReadBrowserAuthority(...args),
 }));
 
+let mockBrowserSessionSetupFault: Error | null = null;
+
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => {
+  const actual = jest.requireActual<typeof BrowserSessionModule>(
+    '@kilocode/web-shared/lib/uts-bff/browser-session'
+  );
+  return {
+    ...actual,
+    browserSessionSetup: (...args: Parameters<typeof actual.browserSessionSetup>) => {
+      if (mockBrowserSessionSetupFault !== null) throw mockBrowserSessionSetupFault;
+      return actual.browserSessionSetup(...args);
+    },
+  };
+});
+
 jest.mock('@kilocode/web-shared/lib/web-session-revocation', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/web-session-revocation'),
   revokeWebSessions: (...args: unknown[]) => mockRevokeWebSessions(...args),
@@ -54,6 +69,8 @@ jest.mock('@kilocode/web-shared/lib/web-session-revocation', () => ({
 import { NextRequest } from 'next/server';
 import { encode } from 'next-auth/jwt';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
+import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
+import type * as BrowserSessionModule from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import type { withLegacyBrowserAttempt as WithLegacyBrowserAttempt } from '@/lib/auth/legacy-browser-attempt';
 import {
   AFTER_SIGN_IN_ATTRIBUTION_PROOF_COOKIE,
@@ -87,6 +104,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  mockBrowserSessionSetupFault = null;
   delete process.env.VERCEL;
   delete process.env.VERCEL_ENV;
   delete process.env.VERCEL_TARGET_ENV;
@@ -414,6 +432,22 @@ describe('GET /api/auth/[...nextauth]', () => {
     expect(response.status).toBe(303);
     const location = new URL(response.headers.get('location') ?? '');
     expect(location.origin).toBe('https://app.kilo.ai');
+    expect(location.pathname).toBe('/api/auth/uts/start');
+  });
+
+  test('a browser-session setup fault still redirects to the configured origin', async () => {
+    mockBrowserSessionSetupFault = new Error('Browser session setup unavailable');
+
+    const response = await GET(
+      new NextRequest('https://other.invalid/api/auth/signin/google', {
+        headers: { host: 'other.invalid', 'x-forwarded-host': 'other.invalid' },
+      }),
+      context(['signin', 'google'])
+    );
+
+    expect(response.status).toBe(303);
+    const location = new URL(response.headers.get('location') ?? '');
+    expect(location.origin).toBe(new URL(NEXTAUTH_URL).origin);
     expect(location.pathname).toBe('/api/auth/uts/start');
   });
 

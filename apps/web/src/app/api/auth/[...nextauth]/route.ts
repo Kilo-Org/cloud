@@ -95,6 +95,15 @@ async function nonRenewingSession(): Promise<Response> {
   );
 }
 
+/** The browser-session setup, or null when this deployment has none or it cannot be built. */
+function browserSessionSetupOrNull(): BrowserSessionSetup | null {
+  try {
+    return browserSessionSetup();
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Where UTS browser sessions are on, a NextAuth sign-in replaces a UTS session cookie that no
  * longer admits the browser (ended, unbound or refused), as a UTS sign-in retires NextAuth's
@@ -115,12 +124,7 @@ async function replacingStaleUtsSession(
   if (!setCookies.some(value => nextAuthSessionCookieWrite(value) === 'issue')) {
     return response;
   }
-  let setup: BrowserSessionSetup | null;
-  try {
-    setup = browserSessionSetup();
-  } catch {
-    setup = null;
-  }
+  const setup = browserSessionSetupOrNull();
   if (setup === null) {
     return signInNotConfirmedResponse();
   }
@@ -362,7 +366,7 @@ async function handlerInner(
       (typeof formCallback === 'string' && duplicate === undefined ? formCallback : null);
     // The entry lives on the app's registered origin. The request-derived origin follows the
     // caller's Host header, so it must decide neither the redirect nor which callback is ours.
-    const appOrigin = browserSessionSetup()?.appOrigin ?? new URL(NEXTAUTH_URL).origin;
+    const appOrigin = browserSessionSetupOrNull()?.appOrigin ?? new URL(NEXTAUTH_URL).origin;
     let callbackPath: string | null = null;
     if (callbackUrl !== null) {
       try {

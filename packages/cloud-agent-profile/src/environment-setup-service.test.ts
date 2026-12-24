@@ -12,6 +12,7 @@ import type { SQL } from 'drizzle-orm';
 import { buildAgentEnvVarAad, parseGcpKmsEnvelope } from '@kilocode/encryption';
 import { inMemoryKmsSealer } from './kms-test-double';
 import { ENVIRONMENT_LIMITS, type EnvironmentOwner } from './environment-contracts';
+import { OPEN_SETUP_RUN_STATUSES } from './environment-setup-contracts';
 import type { EnvironmentTransaction } from './environment-service';
 import {
   CLEANUP_STALE_DRAFT_LIMIT,
@@ -19,6 +20,7 @@ import {
   completeSetupRun,
   createSetupRunWithDraft,
   failSetupRunByAgent,
+  listOpenSetupRunStatuses,
   resolveNetworkRequests,
   updateDraftByAgent,
 } from './environment-setup-service';
@@ -1484,5 +1486,93 @@ describe('cleanupSetupRuns stale draft bounds and batching', () => {
     const bulkDelete = txStatements.find(statement => statement.kind === 'delete');
     expect(bulkDelete?.where?.params).toEqual(expect.arrayContaining(['draft-0']));
     expect(bulkDelete?.where?.params).not.toContain('draft-2');
+  });
+});
+
+describe('listOpenSetupRunStatuses', () => {
+  test('selects only minimal open run columns scoped to the owner', async () => {
+    const dialect = new PgDialect();
+    let selection: Record<string, unknown> | undefined;
+    let predicate: { sql: string; params: unknown[] } | undefined;
+    const rows = [
+      {
+        status: 'running',
+        target_environment_id: null,
+        draft_environment_id: DRAFT_ENV_ID,
+        published_environment_id: null,
+      },
+    ];
+
+    class CapturingQuery {
+      from() {
+        return this;
+      }
+      where(condition: unknown) {
+        predicate = dialect.sqlToQuery(condition as SQL);
+        return this;
+      }
+      then<TResult1 = unknown[], TResult2 = never>(
+        onfulfilled?: ((value: unknown[]) => TResult1 | PromiseLike<TResult1>) | null,
+        onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
+      ): Promise<TResult1 | TResult2> {
+        return Promise.resolve(rows).then(onfulfilled, onrejected);
+      }
+    }
+
+    const db = {
+      select: (columns: Record<string, unknown>) => {
+        selection = columns;
+        return new CapturingQuery();
+      },
+    };
+
+    const result = await listOpenSetupRunStatuses(
+      db as unknown as Parameters<typeof listOpenSetupRunStatuses>[0],
+      OWNER
+    );
+
+    expect(result).toEqual(rows);
+    expect(Object.keys(selection ?? {}).sort()).toEqual([
+      'draft_environment_id',
+      'published_environment_id',
+      'status',
+      'target_environment_id',
+    ]);
+    expect(predicate?.sql).toContain('"cloud_agent_environment_setup_runs"."owned_by_user_id" =');
+    expect(predicate?.sql).toContain('"cloud_agent_environment_setup_runs"."status" in');
+    expect(predicate?.params).toEqual(
+      expect.arrayContaining(['user-1', ...OPEN_SETUP_RUN_STATUSES])
+    );
+  });
+
+  test('scopes organization-owned runs to the organization', async () => {
+    const dialect = new PgDialect();
+    let predicate: { sql: string; params: unknown[] } | undefined;
+    class CapturingQuery {
+      from() {
+        return this;
+      }
+      where(condition: unknown) {
+        predicate = dialect.sqlToQuery(condition as SQL);
+        return this;
+      }
+      then<TResult1 = unknown[], TResult2 = never>(
+        onfulfilled?: ((value: unknown[]) => TResult1 | PromiseLike<TResult1>) | null,
+        onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
+      ): Promise<TResult1 | TResult2> {
+        return Promise.resolve([]).then(onfulfilled, onrejected);
+      }
+    }
+    const db = { select: () => new CapturingQuery() };
+
+    await listOpenSetupRunStatuses(
+      db as unknown as Parameters<typeof listOpenSetupRunStatuses>[0],
+      ORG_OWNER
+    );
+
+    expect(predicate?.sql).toContain(
+      '"cloud_agent_environment_setup_runs"."owned_by_organization_id" ='
+    );
+    expect(predicate?.params).toContain(ORG_ID);
   });
 });

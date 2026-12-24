@@ -12,6 +12,7 @@ const mockGetEnvironmentNames = jest.fn<(...args: unknown[]) => Promise<Map<stri
 const mockGetEnvironments = jest.fn<(...args: unknown[]) => Promise<Map<string, unknown>>>();
 const mockListSetupRunsForEnvironment =
   jest.fn<(...args: unknown[]) => Promise<CloudAgentEnvironmentSetupRun[]>>();
+const mockListOpenSetupRunStatuses = jest.fn<(...args: unknown[]) => Promise<unknown[]>>();
 const mockBuildSetupRunDiff = jest.fn<(...args: unknown[]) => null>();
 const mockUtsRead = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 const mockLegacyMint = jest.fn<(...args: unknown[]) => Promise<unknown>>();
@@ -57,6 +58,7 @@ jest.mock('@kilocode/cloud-agent-profile', () => {
     getEnvironmentNames: (...args: unknown[]) => mockGetEnvironmentNames(...args),
     getEnvironments: (...args: unknown[]) => mockGetEnvironments(...args),
     listSetupRunsForEnvironment: (...args: unknown[]) => mockListSetupRunsForEnvironment(...args),
+    listOpenSetupRunStatuses: (...args: unknown[]) => mockListOpenSetupRunStatuses(...args),
   };
 });
 
@@ -120,6 +122,14 @@ beforeEach(() => {
   jest.resetAllMocks();
   mockRequireReadOwner.mockResolvedValue(owner);
   mockListSetupRunsForEnvironment.mockResolvedValue([runFixture()]);
+  mockListOpenSetupRunStatuses.mockResolvedValue([
+    {
+      status: 'running',
+      target_environment_id: null,
+      draft_environment_id: 'draft-1',
+      published_environment_id: null,
+    },
+  ]);
   mockGetEnvironmentNames.mockResolvedValue(new Map([['draft-1', 'Draft One']]));
   mockGetEnvironments.mockResolvedValue(
     new Map([
@@ -181,4 +191,28 @@ test('listForEnvironment reads environment names without loading vars or computi
     diff: null,
     agentState: null,
   });
+});
+
+test('listOpenStatuses returns only open status rows without environment hydration', async () => {
+  const caller = callerFactory({ user } as TRPCContext).cloudEnvironmentSetupRouter;
+
+  const result = await caller.listOpenStatuses({});
+
+  expect(mockRequireReadOwner).toHaveBeenCalledWith(expect.objectContaining({ user }), undefined);
+  expect(mockListOpenSetupRunStatuses).toHaveBeenCalledWith({}, owner);
+  expect(mockListSetupRunsForEnvironment).not.toHaveBeenCalled();
+  expect(mockGetEnvironmentNames).not.toHaveBeenCalled();
+  expect(mockGetEnvironments).not.toHaveBeenCalled();
+  expect(mockBuildSetupRunDiff).not.toHaveBeenCalled();
+  expect(mockUtsRead).not.toHaveBeenCalled();
+  expect(mockLegacyGetSession).not.toHaveBeenCalled();
+  expect(mockLegacyMint).not.toHaveBeenCalled();
+  expect(result).toEqual([
+    {
+      status: 'running',
+      target_environment_id: null,
+      draft_environment_id: 'draft-1',
+      published_environment_id: null,
+    },
+  ]);
 });

@@ -22,16 +22,20 @@ Object.assign(globalThis, {
 });
 
 const rpcCalls: string[] = [];
+const queryOptionsByRpc = new Map<string, Record<string, unknown>>();
 
 function queryOptionsFor(name: string, data: unknown) {
-  return (input: unknown, options: Record<string, unknown> = {}) => ({
-    queryKey: [name, input],
-    queryFn: async () => {
-      rpcCalls.push(name);
-      return data;
-    },
-    ...options,
-  });
+  return (input: unknown, options: Record<string, unknown> = {}) => {
+    queryOptionsByRpc.set(name, options);
+    return {
+      queryKey: [name, input],
+      queryFn: async () => {
+        rpcCalls.push(name);
+        return data;
+      },
+      ...options,
+    };
+  };
 }
 
 const mockTrpc = {
@@ -41,6 +45,7 @@ const mockTrpc = {
       get: { queryOptions: queryOptionsFor('get', { status: 'completed' }) },
       getBySession: { queryOptions: queryOptionsFor('getBySession', { status: 'completed' }) },
       listForEnvironment: { queryOptions: queryOptionsFor('listForEnvironment', []) },
+      listOpenStatuses: { queryOptions: queryOptionsFor('listOpenStatuses', []) },
     },
   },
 } as unknown as ReturnType<typeof useTRPC>;
@@ -52,6 +57,7 @@ const {
   useEnvironmentSetupRun,
   useEnvironmentSetupRunBySession,
   useEnvironmentSetupRunsForEnvironment,
+  useOpenEnvironmentSetupRunStatuses,
 } = require('./useEnvironmentSetupRuns') as typeof SetupRuns;
 
 describe('environment setup run read hooks', () => {
@@ -83,6 +89,7 @@ describe('environment setup run read hooks', () => {
 
   beforeEach(() => {
     rpcCalls.length = 0;
+    queryOptionsByRpc.clear();
     queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   });
 
@@ -128,12 +135,38 @@ describe('environment setup run read hooks', () => {
     expect(rpcCalls).toEqual([]);
   });
 
+  it('starts useOpenEnvironmentSetupRunStatuses directly without an isEnabled preflight', async () => {
+    const runOptions = { organizationId: 'org-1' };
+    mount(() => {
+      useOpenEnvironmentSetupRunStatuses(runOptions);
+    });
+    await flush();
+    expect(rpcCalls).toEqual(['listOpenStatuses']);
+  });
+
+  it('polls open setup-run statuses only while any run is agent-active', async () => {
+    const runOptions = { organizationId: 'org-1' };
+    mount(() => {
+      useOpenEnvironmentSetupRunStatuses(runOptions);
+    });
+    await flush();
+    const options = queryOptionsByRpc.get('listOpenStatuses');
+    if (!options) throw new Error('missing listOpenStatuses options');
+    const refetchInterval = options.refetchInterval as (query: {
+      state: { data?: Array<{ status: string }> };
+    }) => number | false;
+    expect(refetchInterval({ state: { data: [{ status: 'running' }] } })).toBe(5000);
+    expect(refetchInterval({ state: { data: [{ status: 'failed' }] } })).toBe(false);
+    expect(refetchInterval({ state: { data: [] } })).toBe(false);
+  });
+
   it('issues zero RPCs when disabled', async () => {
     const disabled = { organizationId: 'org-1', enabled: false };
     mount(() => {
       useEnvironmentSetupRun('run-1', disabled);
       useEnvironmentSetupRunBySession('session-1', disabled);
       useEnvironmentSetupRunsForEnvironment('environment-1', disabled);
+      useOpenEnvironmentSetupRunStatuses(disabled);
     });
     await flush();
     expect(rpcCalls).toEqual([]);

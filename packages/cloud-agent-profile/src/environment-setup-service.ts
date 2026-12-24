@@ -698,6 +698,29 @@ export async function listSetupRunsForEnvironment(
   return rows.map(parseSetupRun);
 }
 
+export type OpenSetupRunStatus = Pick<
+  CloudAgentEnvironmentSetupRun,
+  'status' | 'target_environment_id' | 'draft_environment_id' | 'published_environment_id'
+>;
+
+/** Minimal open setup-run statuses for list-level environment indicators. */
+export async function listOpenSetupRunStatuses(
+  db: Pick<WorkerDb, 'select'>,
+  owner: EnvironmentOwner
+): Promise<OpenSetupRunStatus[]> {
+  return db
+    .select({
+      status: runs.status,
+      target_environment_id: runs.target_environment_id,
+      draft_environment_id: runs.draft_environment_id,
+      published_environment_id: runs.published_environment_id,
+    })
+    .from(runs)
+    .where(
+      and(setupRunOwnershipCondition(owner), inArray(runs.status, [...OPEN_SETUP_RUN_STATUSES]))
+    );
+}
+
 export type UpdateDraftByAgentInput = {
   runId: string;
   owner: EnvironmentOwner;

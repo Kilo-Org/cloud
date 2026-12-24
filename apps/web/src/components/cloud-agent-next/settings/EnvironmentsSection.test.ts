@@ -86,31 +86,61 @@ const mockStartSetup = jest.fn<(input: StartSetupInput) => Promise<{ kiloSession
 );
 const mockRouterPush = jest.fn();
 const setupModel = 'anthropic/claude-sonnet-4.5';
+let mockOpenSetupStatuses: Array<{
+  status: 'running' | 'failed' | 'needs_input' | 'verifying' | 'starting' | 'publish_conflict';
+  target_environment_id: string | null;
+  draft_environment_id: string | null;
+  published_environment_id: string | null;
+}> = [];
+let mockOpenSetupStatusCalls = 0;
+let mockOpenSetupStatusOptions: { organizationId?: string; enabled?: boolean } | null = null;
+let mockPerEnvironmentSetupCalls = 0;
 
-jest.mock('@/hooks/useEnvironmentSetupRuns', () => ({
-  useEnvironmentSetupRunsForEnvironment: () => ({ data: [] }),
-  isOpenEnvironmentSetupRun: () => false,
-  useEnvironmentSetupEnabled: () => ({
-    data: { enabled: true, canStart: mockSetupCanStart },
-    isLoading: false,
-  }),
-  useEnvironmentSetupRunMutations: () => {
-    const react = jest.requireActual<typeof React>('react');
-    const [isPending, setPending] = react.useState(false);
-    const mutateAsync = async (input: StartSetupInput) => {
-      setPending(true);
-      try {
-        return await mockStartSetup(input);
-      } finally {
-        setPending(false);
+jest.mock('@/hooks/useEnvironmentSetupRuns', () => {
+  const actual = jest.requireActual<{
+    isOpenEnvironmentSetupRun: (status: string | undefined) => boolean;
+  }>('@/hooks/useEnvironmentSetupRuns');
+  return {
+    useEnvironmentSetupRunsForEnvironment: () => {
+      mockPerEnvironmentSetupCalls += 1;
+      return { data: [] };
+    },
+    useOpenEnvironmentSetupRunStatuses: (options: {
+      organizationId?: string;
+      enabled?: boolean;
+    }) => {
+      const react = jest.requireActual<typeof React>('react');
+      const counted = react.useRef(false);
+      if (!counted.current) {
+        counted.current = true;
+        mockOpenSetupStatusCalls += 1;
       }
-    };
-    return {
-      resolveSecretRequests: { isPending: false, mutateAsync: jest.fn() },
-      start: { isPending, mutateAsync },
-    };
-  },
-}));
+      mockOpenSetupStatusOptions = options;
+      return { data: mockOpenSetupStatuses };
+    },
+    isOpenEnvironmentSetupRun: actual.isOpenEnvironmentSetupRun,
+    useEnvironmentSetupEnabled: () => ({
+      data: { enabled: true, canStart: mockSetupCanStart },
+      isLoading: false,
+    }),
+    useEnvironmentSetupRunMutations: () => {
+      const react = jest.requireActual<typeof React>('react');
+      const [isPending, setPending] = react.useState(false);
+      const mutateAsync = async (input: StartSetupInput) => {
+        setPending(true);
+        try {
+          return await mockStartSetup(input);
+        } finally {
+          setPending(false);
+        }
+      };
+      return {
+        resolveSecretRequests: { isPending: false, mutateAsync: jest.fn() },
+        start: { isPending, mutateAsync },
+      };
+    },
+  };
+});
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: mockRouterPush }),
@@ -389,6 +419,10 @@ beforeEach(() => {
   ];
   nextCreatedId = 'env-created';
   mockSetupCanStart = false;
+  mockOpenSetupStatuses = [];
+  mockOpenSetupStatusCalls = 0;
+  mockOpenSetupStatusOptions = null;
+  mockPerEnvironmentSetupCalls = 0;
   mockStartSetup.mockClear();
   mockRouterPush.mockClear();
   mockDetailErrorId = null;
@@ -1380,6 +1414,55 @@ describe('EnvironmentsSection with agent setup', () => {
       expect(findButton(mounted.container, 'Update with agent')).toBeUndefined();
     } finally {
       mounted.cleanup();
+    }
+  });
+});
+
+describe('EnvironmentsSection setup status batching', () => {
+  test('fetches open setup-run statuses once for the whole environment list', () => {
+    mockOpenSetupStatuses = [
+      {
+        status: 'running',
+        target_environment_id: null,
+        draft_environment_id: 'env-2',
+        published_environment_id: null,
+      },
+    ];
+    const mounted = mount(renderSection(true));
+    try {
+      expect(mockOpenSetupStatusCalls).toBe(1);
+      expect(mockOpenSetupStatusOptions).toEqual({ organizationId: undefined, enabled: true });
+      expect(mockPerEnvironmentSetupCalls).toBe(0);
+      expect(findButton(mounted.container, 'Other Environment')?.textContent).toContain(
+        'Setup in progress'
+      );
+      expect(findButton(mounted.container, 'Kilo Environment')?.textContent).not.toContain(
+        'Setup in progress'
+      );
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
+  test('disables the setup status query when the section is inactive or has no environments', () => {
+    const inactive = mount(
+      React.createElement(EnvironmentsSection, { canManage: true, active: false })
+    );
+    try {
+      expect(mockOpenSetupStatusCalls).toBe(1);
+      expect(mockOpenSetupStatusOptions).toEqual({ organizationId: undefined, enabled: false });
+    } finally {
+      inactive.cleanup();
+    }
+
+    mockEnvironments = [];
+    mockOpenSetupStatusCalls = 0;
+    const empty = mount(renderSection(true));
+    try {
+      expect(mockOpenSetupStatusCalls).toBe(1);
+      expect(mockOpenSetupStatusOptions).toEqual({ organizationId: undefined, enabled: false });
+    } finally {
+      empty.cleanup();
     }
   });
 });

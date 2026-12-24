@@ -22,6 +22,7 @@ import {
   getSetupRun,
   getSetupRunBySession,
   listSetupRunsForEnvironment,
+  listOpenSetupRunStatuses,
   attachSetupSession,
   cancelUnstartedSetupRun,
   resolveSecretRequests,
@@ -255,6 +256,10 @@ export const cloudEnvironmentSetupRouter = createTRPCRouter({
       const runs = await listSetupRunsForEnvironment(db, input.environmentId, owner);
       return setupRunListResponses(runs, owner);
     }),
+  listOpenStatuses: baseProcedure.input(ownerInput).query(async ({ ctx, input }) => {
+    const owner = await requireReadOwner(ctx, input.organizationId);
+    return listOpenSetupRunStatuses(db, owner);
+  }),
   resolveSecretRequests: baseProcedure
     .input(runInput.extend({ skipped: z.array(keySchema).max(20) }))
     .mutation(async ({ ctx, input }) => {

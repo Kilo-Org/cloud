@@ -4,6 +4,7 @@ import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway
 import type * as Enkrypt from '@kilocode/web-shared/lib/model-stats/enkrypt';
 import type * as Drizzle from '@kilocode/web-shared/lib/drizzle';
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { getAutoSmallModelOverrideForCatalog } from '@kilocode/web-shared/lib/ai-gateway/auto-small-model-override';
 import { invalidateCatalogResponseCache } from './catalog-cache-headers';
 import { handleModelsRequest } from './models';
 
@@ -42,6 +43,12 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/claude-billing/byok-models', () =
 }));
 jest.mock('@kilocode/web-shared/lib/organizations/organization-models', () => ({
   getAvailableModelsForOrganization: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-small-model-override', () => ({
+  getAutoSmallModelOverrideForCatalog: jest.fn(async () => ({
+    override: null,
+    lookupSucceeded: true,
+  })),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache', () => ({
   getCachedRoutingTable: jest.fn(),
@@ -168,6 +175,9 @@ describe('GET /api/openrouter/models', () => {
       organizationId: null,
       authFailedResponse: null,
     } as never);
+    jest
+      .mocked(getAutoSmallModelOverrideForCatalog)
+      .mockResolvedValue({ override: null, lookupSucceeded: true });
     mockedGetEnhancedOpenRouterModels.mockResolvedValue({ data: [makeModel('public/model')] });
     mockedGetEnkryptBenchmarks.mockResolvedValue(null);
     mockedGetDirectByokModels.mockResolvedValue([]);
@@ -871,6 +881,38 @@ describe('GET /api/openrouter/models', () => {
     expect(stringifySpy).toHaveBeenCalledTimes(2);
     expect(mockedPublishEnkryptModels).toHaveBeenCalledTimes(2);
     stringifySpy.mockRestore();
+  });
+
+  test('never serves one user’s small model override from the shared baseline cache', async () => {
+    const small = makeModel('kilo-auto/small');
+    const chosen = makeModel('vendor/chosen');
+    mockedGetEnhancedOpenRouterModels.mockResolvedValue({ data: [small, chosen] });
+    mockedGetEnabledByokProviders.mockResolvedValue([]);
+    mockedAddUserByokAvailability.mockImplementation(
+      async (models: OpenRouterCatalogModel[]) => models
+    );
+    mockedPrepareOpenAiChatGptByokEligibility.mockResolvedValue({ kind: 'inactive' });
+    mockedPrepareClaudeBillingByokEligibility.mockResolvedValue({ kind: 'inactive' });
+    mockedListUsableCustomRouters.mockResolvedValue([]);
+    jest.mocked(getAutoSmallModelOverrideForCatalog).mockImplementation(async ({ userId }) => ({
+      override: userId === 'user-a' ? chosen.id : null,
+      lookupSucceeded: true,
+    }));
+    const advertised = async (userId: string) => {
+      mockedGetUserFromAuth.mockResolvedValue({
+        user: { id: userId },
+        organizationId: null,
+        authFailedResponse: null,
+      } as never);
+      const response = await handleModelsRequest(request());
+      const body = (await response.json()) as { data: OpenRouterCatalogModel[] };
+      return body.data.find(model => model.id === small.id)?.autoRouting;
+    };
+
+    // The baseline is cached first, then the override, then the baseline is read again.
+    expect(await advertised('user-b')).toBeUndefined();
+    expect(await advertised('user-a')).toEqual({ models: [chosen.id] });
+    expect(await advertised('user-b')).toBeUndefined();
   });
 
   test('bypasses private baseline cache when custom router lookup fails', async () => {

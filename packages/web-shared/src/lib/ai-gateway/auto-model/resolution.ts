@@ -74,6 +74,8 @@ type ResolveAutoModelParams = {
   clientIp: string | null;
   isAutoFreeCandidateAllowed: ((modelId: string) => Promise<boolean>) | null;
   isSmallCandidateAllowed?: (modelId: string) => Promise<boolean>;
+  /** The owner's saved kilo-auto/small model, or null for the default list. */
+  smallModelOverride?: () => Promise<string | null>;
   /** Picks the first fallback the caller admits, instead of only the tier's static alias. */
   resolveFallback?: (tier: AutoRouter) => Promise<string | null>;
   // Decisions are lazy so only the selected router captures the request body.
@@ -405,6 +407,17 @@ export async function resolveAutoModel(
       : { kind: 'no_free_models_available' };
   }
   if (model === KILO_AUTO_SMALL_MODEL.id) {
+    let override: string | null;
+    try {
+      override = (await params.smallModelOverride?.()) ?? null;
+    } catch {
+      // Serving the default list here could use a model the owner chose to avoid.
+      return { kind: 'auto_routing_unavailable' };
+    }
+    // An explicit choice is never replaced, whatever the policy or balance: admission serves it or
+    // answers with its own refusal. Without credits only a free or caller-funded route is served.
+    // An alias stays an alias, as in a direct request, so rules that name the alias still apply.
+    if (override) return { kind: 'ok', resolved: { model: override } };
     if ((await balancePromise) <= 0) {
       return { kind: 'ok', resolved: { model: AUTO_SMALL_TARGET_MODELS.free } };
     }

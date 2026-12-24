@@ -1067,6 +1067,7 @@ export const AdminActionAuditAction = z.enum([
   'auto_routing.benchmark_registry.readmit',
   'organization.mcp_connections.report',
   'organization.auto_routing_mode.set',
+  'organization.auto_small_model.set',
   'organization.custom_router.create',
   'organization.custom_router.update',
   'organization.custom_router.delete',
@@ -1984,6 +1985,8 @@ const OrganizationSettingsSchema = z.object({
 
   default_model: z.string().optional(),
   org_auto_model: OrganizationAutoModelSettingsSchema.optional(),
+  // The model for kilo-auto/small. Absent keeps each member's own choice, then Kilo's default.
+  auto_small_model: z.string().optional(),
   data_collection: z.enum(['allow', 'deny']).nullable().optional(),
   // null means they were grandfathered in and so they have usage limits enabled
   enable_usage_limits: z.boolean().optional(),

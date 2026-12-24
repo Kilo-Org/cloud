@@ -139,6 +139,7 @@ import {
   user_sign_in_contexts,
   auto_top_up_configs,
   auto_routing_custom_routers,
+  user_model_preferences,
   manual_request_labels,
   manual_request_label_attempts,
   platform_integrations,
@@ -2370,6 +2371,7 @@ export async function assertUserCanBeSoftDeleted(userId: string): Promise<void> 
  *   slack_bot_requests, bot_requests,
  *   cloud_agent_code_reviews, review memory feedback/proposals,
  *   device_auth_requests, auto_top_up_configs, auto_routing_custom_routers,
+ *   user_model_preferences,
  *   manual_request_labels, manual_request_label_attempts,
  *   user_github_app_tokens, kiloclaw_instances/inbound_email_aliases/access_codes,
  *   kilo_pass_scheduled_changes, coding_plan_availability_intents,
@@ -3181,6 +3183,7 @@ export async function anonymizeCloudUserData(
   await tx
     .delete(auto_routing_custom_routers)
     .where(eq(auto_routing_custom_routers.owned_by_user_id, userId));
+  await tx.delete(user_model_preferences).where(eq(user_model_preferences.user_id, userId));
   await tx
     .delete(manual_request_label_attempts)
     .where(eq(manual_request_label_attempts.user_numeric_id, user.user_numeric_id));

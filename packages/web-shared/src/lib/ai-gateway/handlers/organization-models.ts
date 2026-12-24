@@ -142,15 +142,17 @@ async function handleCiBotCatalog(
   }
   const catalogOrganizationId = bearer.organizationId;
   try {
-    const result = await loadOrganizationModelCatalog(() =>
-      loadAvailableModelsForOrganization({
-        userId: auth.user.id,
-        organizationId: catalogOrganizationId,
-        audience: 'member',
-        allowNonMember: false,
-        headersList: request.headers,
-        fromDb: readDb,
-      })
+    const result = await loadOrganizationModelCatalog(
+      () =>
+        loadAvailableModelsForOrganization({
+          userId: auth.user.id,
+          organizationId: catalogOrganizationId,
+          audience: 'member',
+          allowNonMember: false,
+          headersList: request.headers,
+          fromDb: readDb,
+        }),
+      { userId: auth.user.id, organizationId: catalogOrganizationId }
     );
     return NextResponse.json(result, { headers });
   } catch {
@@ -189,15 +191,17 @@ async function handleBotRuntimeCatalog(
   }
   const catalogOrganizationId = bearer.organizationId;
   try {
-    const result = await loadOrganizationModelCatalog(() =>
-      loadAvailableModelsForOrganization({
-        userId: auth.user.id,
-        organizationId: catalogOrganizationId,
-        audience: 'member',
-        allowNonMember: false,
-        headersList: request.headers,
-        fromDb: readDb,
-      })
+    const result = await loadOrganizationModelCatalog(
+      () =>
+        loadAvailableModelsForOrganization({
+          userId: auth.user.id,
+          organizationId: catalogOrganizationId,
+          audience: 'member',
+          allowNonMember: false,
+          headersList: request.headers,
+          fromDb: readDb,
+        }),
+      { userId: auth.user.id, organizationId: catalogOrganizationId }
     );
     return NextResponse.json(result, { headers });
   } catch {
@@ -230,15 +234,17 @@ async function handleRuntimeCatalog(
       { status: 403, headers }
     );
   }
-  const result = await loadOrganizationModelCatalog(() =>
-    loadAvailableModelsForOrganization({
-      userId: auth.user.id,
-      organizationId,
-      audience: 'member',
-      allowNonMember: false,
-      headersList: request.headers,
-      fromDb: readDb,
-    })
+  const result = await loadOrganizationModelCatalog(
+    () =>
+      loadAvailableModelsForOrganization({
+        userId: auth.user.id,
+        organizationId,
+        audience: 'member',
+        allowNonMember: false,
+        headersList: request.headers,
+        fromDb: readDb,
+      }),
+    { userId: auth.user.id, organizationId }
   );
   return NextResponse.json(result, { headers });
 }
@@ -279,15 +285,17 @@ export async function handleOrganizationModelsRequest(
       );
     }
     try {
-      const result = await loadOrganizationModelCatalog(() =>
-        loadAvailableModelsForOrganization({
-          userId: bot.userId,
-          organizationId: bot.organizationId,
-          audience: 'member',
-          allowNonMember: false,
-          headersList: request.headers,
-          fromDb: readDb,
-        })
+      const result = await loadOrganizationModelCatalog(
+        () =>
+          loadAvailableModelsForOrganization({
+            userId: bot.userId,
+            organizationId: bot.organizationId,
+            audience: 'member',
+            allowNonMember: false,
+            headersList: request.headers,
+            fromDb: readDb,
+          }),
+        { userId: bot.userId, organizationId: bot.organizationId }
       );
       return NextResponse.json(result, { headers: CATALOG_CACHE_HEADERS.perCaller });
     } catch {
@@ -302,12 +310,14 @@ export async function handleOrganizationModelsRequest(
   }
   return handleOrganizationCatalogRequest<OpenRouterModelsResponse>(
     request,
-    async caller => {
-      return loadOrganizationModelCatalog(() =>
-        caller.organizations.settings.listAvailableModels({
-          organizationId,
-          audience: audience.data,
-        })
+    async (caller, ctx) => {
+      return loadOrganizationModelCatalog(
+        () =>
+          caller.organizations.settings.listAvailableModels({
+            organizationId,
+            audience: audience.data,
+          }),
+        { userId: ctx.user.id, organizationId }
       );
     },
     // A signed organization binds the token to the path organization, as on the

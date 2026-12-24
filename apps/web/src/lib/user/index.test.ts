@@ -137,6 +137,7 @@ import {
   impact_conversion_reports,
   github_branch_pull_requests,
   auto_routing_custom_routers,
+  user_model_preferences,
   manual_request_labels,
   manual_request_label_attempts,
   MANUAL_REQUEST_LABEL_STATUS_CODES,
@@ -10564,6 +10565,23 @@ describe('User', () => {
           .from(auto_routing_custom_routers)
           .where(eq(auto_routing_custom_routers.owned_by_user_id, otherUser.id))
       ).toHaveLength(1);
+    });
+
+    it('deletes the model preferences of the user only', async () => {
+      const user = await insertTestUser();
+      const otherUser = await insertTestUser();
+      await db.insert(user_model_preferences).values([
+        { user_id: user.id, auto_small_model: 'vendor/mine' },
+        { user_id: otherUser.id, auto_small_model: 'vendor/theirs' },
+      ]);
+
+      await softDeleteUser(user.id);
+
+      const rows = await db
+        .select({ userId: user_model_preferences.user_id })
+        .from(user_model_preferences)
+        .where(inArray(user_model_preferences.user_id, [user.id, otherUser.id]));
+      expect(rows).toEqual([{ userId: otherUser.id }]);
     });
 
     it('erases manual labels across partitions', async () => {

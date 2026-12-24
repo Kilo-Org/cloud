@@ -170,6 +170,11 @@ describe('resolveAutoModel Auto Small', () => {
     { balance: -1, target: AUTO_SMALL_TARGET_MODELS.free },
   ])('routes balance $balance to $target', async ({ balance, target }) => {
     expect(await resolveSmall({}, balance)).toEqual({ kind: 'ok', resolved: { model: target } });
+    // A cleared override is a null override.
+    expect(await resolveSmall({ smallModelOverride: async () => null }, balance)).toEqual({
+      kind: 'ok',
+      resolved: { model: target },
+    });
   });
 
   it.each([
@@ -188,6 +193,37 @@ describe('resolveAutoModel Auto Small', () => {
       resolved: { model: row.target },
     });
     expect(isSmallCandidateAllowed.mock.calls.map(([id]) => id)).toEqual(row.probed);
+  });
+
+  it.each([1, 0, -1])(
+    'serves the override at balance %d without probing or replacing it',
+    async balance => {
+      const isSmallCandidateAllowed = jest.fn(async () => false);
+
+      expect(
+        await resolveSmall(
+          { smallModelOverride: async () => 'vendor/chosen', isSmallCandidateAllowed },
+          balance
+        )
+      ).toEqual({ kind: 'ok', resolved: { model: 'vendor/chosen' } });
+      expect(isSmallCandidateAllowed).not.toHaveBeenCalled();
+    }
+  );
+
+  it('keeps a latest alias override so admission checks the alias and its target', async () => {
+    expect(
+      await resolveSmall({ smallModelOverride: async () => '~openai/gpt-luna-latest' })
+    ).toEqual({ kind: 'ok', resolved: { model: '~openai/gpt-luna-latest' } });
+  });
+
+  it('does not serve the default list when the override cannot be read', async () => {
+    expect(
+      await resolveSmall({
+        smallModelOverride: async () => {
+          throw new Error('replica unavailable');
+        },
+      })
+    ).toEqual({ kind: 'auto_routing_unavailable' });
   });
 });
 

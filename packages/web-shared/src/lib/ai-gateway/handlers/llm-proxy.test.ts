@@ -82,6 +82,7 @@ import {
   fetchEfficientAutoDecision,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-decision';
 import { findCustomRouter } from '@kilocode/web-shared/lib/ai-gateway/custom-routers';
+import { getAutoSmallModelOverride } from '@kilocode/web-shared/lib/ai-gateway/auto-small-model-override';
 import { findDecisionPool } from '@kilocode/web-shared/lib/ai-gateway/auto-model/decision-pool';
 import {
   signAutoDecision,
@@ -530,6 +531,9 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models', () =
     dataCollectionRequiredAutoRoutingCandidates: jest.fn().mockResolvedValue([]),
   };
 });
+jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-small-model-override', () => ({
+  getAutoSmallModelOverride: jest.fn(async () => null),
+}));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-routers', () => ({
   findCustomRouter: jest.fn(),
 }));
@@ -9520,6 +9524,127 @@ describe('auto routing with organization gateway settings', () => {
       expect(response.status).toBe(200);
       expect(mockedGetProvider.mock.calls[0]?.[0].requestedModel).toBe(lunaTarget);
       expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.model).toBe(lunaTarget);
+    });
+  });
+
+  describe('a kilo-auto/small override', () => {
+    const chosen = 'vendor/chosen';
+    const mockedOverride = jest.mocked(getAutoSmallModelOverride);
+    const small = () => makeRequest(makeBody('kilo-auto/small'));
+
+    beforeEach(() => {
+      useActualResolution();
+      mockedOverride.mockResolvedValue(chosen);
+    });
+    afterEach(() => {
+      mockedOverride.mockResolvedValue(null);
+    });
+
+    function setBalance(balance: number) {
+      mockedGetBalanceAndOrgSettings.mockResolvedValue({
+        balance,
+        settings: undefined,
+        plan: undefined,
+      });
+    }
+
+    it('serves the override and reads it for the caller and organization', async () => {
+      setOrganization({});
+
+      const response = await handleLlmProxyRequest(small());
+
+      expect(response.status).toBe(200);
+      expect(mockedOverride).toHaveBeenCalledWith({ userId: 'user-123', organizationId: 'org-1' });
+      expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.model).toBe(chosen);
+    });
+
+    it('returns the policy refusal of a blocked override instead of using the default list', async () => {
+      setOrganization({});
+      mockedGetEffectiveModelDecision.mockImplementation(async (_policy, modelId) => ({
+        allowed: modelId !== chosen,
+      }));
+
+      const response = await handleLlmProxyRequest(small());
+
+      expect(response.status).toBe(404);
+      expect(mockedGetProvider.mock.calls.map(([input]) => input.requestedModel)).toEqual([chosen]);
+      expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+    });
+
+    it.each([0, -1])('refuses a Kilo-paid override at balance %d', async balance => {
+      setBalance(balance);
+
+      const response = await handleLlmProxyRequest(small());
+
+      expect(response.status).toBe(402);
+      expect(mockedGetProvider.mock.calls.map(([input]) => input.requestedModel)).toEqual([chosen]);
+      expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+    });
+
+    it('serves an override through the caller’s own key at zero balance', async () => {
+      setBalance(0);
+      mockedGetProvider.mockResolvedValue(
+        providerResult({
+          provider: vercelProvider,
+          userByok: [{ providerId: 'openai', decryptedAPIKey: 'test-key' }] as never,
+          isFree: false,
+          bypassAccessCheck: false,
+        })
+      );
+
+      const response = await handleLlmProxyRequest(small());
+
+      expect(response.status).toBe(200);
+      expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.model).toBe(chosen);
+    });
+
+    it('refuses an unavailable alias although its target is available', async () => {
+      const alias = '~vendor/chosen-latest';
+      mockedOverride.mockResolvedValue(alias);
+      mockedResolveOpenRouterModelAlias.mockImplementation(async id =>
+        id === alias ? chosen : id
+      );
+      mockedIsConfiguredUnavailableModel.mockImplementation(async id => id === alias);
+      try {
+        const response = await handleLlmProxyRequest(small());
+
+        expect(response.status).toBe(404);
+        expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+      } finally {
+        mockedIsConfiguredUnavailableModel.mockImplementation(async () => false);
+        mockedResolveOpenRouterModelAlias.mockImplementation(async id => id);
+      }
+    });
+
+    it('does not swap a provider’s own model id for the catalog id of a catalog-mode key', async () => {
+      const bespoke = 'synthetic/hf:vendor/chosen-fast';
+      mockedOverride.mockResolvedValue(bespoke);
+      mockedGetDirectByokModel.mockResolvedValue({
+        provider: { id: 'synthetic' } as never,
+        model: {} as never,
+      });
+      mockedSupportsCatalogMode.mockReturnValue(true);
+      mockedCreateDirectByokReferenceResolver.mockReturnValue(async () => chosen);
+      mockedGetProvider.mockResolvedValue({
+        kind: 'direct-byok-catalog-only',
+        keyLabel: 'Synthetic key',
+        catalogModelId: chosen,
+      });
+      try {
+        const response = await handleLlmProxyRequest(small());
+
+        expect(response.status).toBe(400);
+        expect(await response.json()).toMatchObject({ error_type: 'direct_byok_catalog_only' });
+        expect(mockedGetProvider.mock.calls[0]?.[0].requestedModel).toBe(bespoke);
+      } finally {
+        mockedSupportsCatalogMode.mockReturnValue(false);
+      }
+    });
+
+    it('is not read for other models', async () => {
+      await handleLlmProxyRequest(makeRequest(makeBody('vendor/direct')));
+
+      expect(mockedOverride).not.toHaveBeenCalled();
     });
   });
 

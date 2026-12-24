@@ -42,14 +42,16 @@ async function loadSelectorList(
   // Same gate as `organizationMemberProcedure`, which admits members, Kilo
   // admins and parent-organization owners; the loader below trusts it.
   await resolveOrganizationAccess(ctx, organizationId);
-  return loadOrganizationModelCatalog(() =>
-    loadAvailableModelsForOrganization({
-      userId: ctx.user.id,
-      organizationId,
-      audience: input.audience,
-      headersList: ctx.headersList,
-      fromDb: ctx.fromDb,
-    })
+  return loadOrganizationModelCatalog(
+    () =>
+      loadAvailableModelsForOrganization({
+        userId: ctx.user.id,
+        organizationId,
+        audience: input.audience,
+        headersList: ctx.headersList,
+        fromDb: ctx.fromDb,
+      }),
+    { userId: ctx.user.id, organizationId }
   );
 }
 

@@ -49,6 +49,7 @@ import { usePreferredModels } from '@/components/shared/usePreferredModels';
 import { CustomRoutersCard } from '@/components/auto-routing/CustomRoutersCard';
 import { ClassifierBlockNotice } from '@/components/auto-routing/ClassifierBlockNotice';
 import { AutoRoutingModeCard } from '@/components/auto-routing/AutoRoutingModeCard';
+import { AutoSmallModelCard } from '@/components/auto-routing/AutoSmallModelCard';
 import { getOfferingDataPolicy } from '@/components/organizations/providers-and-models/offeringDataPolicy';
 import { getOfferingPricing } from '@/components/organizations/providers-and-models/offeringPricing';
 import {
@@ -84,6 +85,7 @@ function OrganizationAutoRouting({
     <div className="space-y-6">
       {visible && <ClassifierBlockNotice organizationId={organizationId} />}
       <AutoRoutingModeCard organizationId={organizationId} readonly={readonly} />
+      <AutoSmallModelCard organizationId={organizationId} readonly={readonly} />
       <CustomRoutersCard organizationId={organizationId} readonly={readonly} />
     </div>
   );

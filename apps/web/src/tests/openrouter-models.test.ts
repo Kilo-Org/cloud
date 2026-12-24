@@ -190,6 +190,9 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-models', () => {
   return { ...actual, addAutoRoutingModels: jest.fn(actual.addAutoRoutingModels) };
 });
 
+jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-small-model-override', () => ({
+  getAutoSmallModelOverrideForCatalog: async () => ({ override: null, lookupSucceeded: true }),
+}));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-routers', () => ({
   listUsableCustomRouters: jest.fn(async () => []),
 }));

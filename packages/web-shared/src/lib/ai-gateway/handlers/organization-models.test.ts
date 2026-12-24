@@ -3,10 +3,17 @@ import { NextRequest, NextResponse } from 'next/server';
 import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import { handleOrganizationCatalogRequest } from '@kilocode/web-shared/lib/organizations/organization-settings-route-handler';
 import { KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE } from '@kilocode/uts-contracts';
+import { getAutoSmallModelOverrideForCatalog } from '@kilocode/web-shared/lib/ai-gateway/auto-small-model-override';
 import { handleOrganizationModelsRequest } from './organization-models';
 
 jest.mock('@kilocode/web-shared/lib/organizations/organization-settings-route-handler', () => ({
   handleOrganizationCatalogRequest: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-small-model-override', () => ({
+  getAutoSmallModelOverrideForCatalog: jest.fn(async () => ({
+    override: null,
+    lookupSucceeded: true,
+  })),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache', () => ({
   getCachedRoutingTable: jest.fn(),
@@ -109,10 +116,14 @@ describe('GET /api/organizations/[id]/models', () => {
     jest.resetAllMocks();
     mockedGetCachedRoutingTable.mockResolvedValue(null);
     mockedGetAutoFreeCandidates.mockResolvedValue([]);
+    jest
+      .mocked(getAutoSmallModelOverrideForCatalog)
+      .mockResolvedValue({ override: null, lookupSucceeded: true });
     mockedHandleTRPCRequest.mockImplementation(async (request, handler) => {
-      const result = await handler({
-        organizations: { settings: { listAvailableModels } },
-      } as never);
+      const result = await handler(
+        { organizations: { settings: { listAvailableModels } } } as never,
+        { user: { id: 'user-1' } } as never
+      );
       return NextResponse.json(result);
     });
   });
@@ -146,6 +157,27 @@ describe('GET /api/organizations/[id]/models', () => {
     });
     await expect(response.json()).resolves.toEqual({
       data: [{ ...efficientModel, autoRouting: { models: [allowedModel.id] } }, allowedModel],
+    });
+  });
+
+  test('advertises the caller’s small model override', async () => {
+    const small = makeModel('kilo-auto/small');
+    const chosen = makeModel('vendor/chosen');
+    listAvailableModels.mockResolvedValue({ data: [small, chosen] });
+    jest
+      .mocked(getAutoSmallModelOverrideForCatalog)
+      .mockResolvedValue({ override: chosen.id, lookupSucceeded: true });
+
+    const response = await handleOrganizationModelsRequest(request(), {
+      params: Promise.resolve({ id: 'org-1' }),
+    });
+
+    expect(getAutoSmallModelOverrideForCatalog).toHaveBeenCalledWith({
+      userId: 'user-1',
+      organizationId: 'org-1',
+    });
+    await expect(response.json()).resolves.toEqual({
+      data: [{ ...small, autoRouting: { models: [chosen.id] } }, chosen],
     });
   });
 

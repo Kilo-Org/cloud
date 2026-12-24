@@ -4155,6 +4155,28 @@
     ],
     "searchBlob": "autoRouting.getPlatformMeasurements Read the platform benchmark measurements available for the efficient or frontier auto-routing base router. autorouting getplatformmeasurements organizationid router organizationId router"
   },
+  "autoRouting.getSmallModel": {
+    "path": "autoRouting.getSmallModel",
+    "kind": "query",
+    "summary": "Read the model configured for Auto Small (kilo-auto/small) for the caller's personal account or an organization. Null means the default.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      }
+    },
+    "tags": [
+      "autorouting",
+      "getsmallmodel",
+      "organizationid"
+    ],
+    "searchBlob": "autoRouting.getSmallModel Read the model configured for Auto Small (kilo-auto/small) for the caller's personal account or an organization. Null means the default. autorouting getsmallmodel organizationid organizationId"
+  },
   "autoRouting.listCustomRouters": {
     "path": "autoRouting.listCustomRouters",
     "kind": "query",
@@ -4306,6 +4328,45 @@
       "mode"
     ],
     "searchBlob": "autoRouting.setMode Set or clear the auto-routing mode for the caller's personal account or an organization. autorouting setmode organizationid mode organizationId mode"
+  },
+  "autoRouting.setSmallModel": {
+    "path": "autoRouting.setSmallModel",
+    "kind": "mutation",
+    "summary": "Set the model Auto Small (kilo-auto/small) uses for the caller's personal account or an organization, or restore the default.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A concrete model id from the catalog, or null to restore the default."
+        }
+      },
+      "required": [
+        "model"
+      ]
+    },
+    "tags": [
+      "autorouting",
+      "setsmallmodel",
+      "organizationid",
+      "model"
+    ],
+    "searchBlob": "autoRouting.setSmallModel Set the model Auto Small (kilo-auto/small) uses for the caller's personal account or an organization, or restore the default. autorouting setsmallmodel organizationid model organizationId model"
   },
   "autoRouting.updateCustomRouter": {
     "path": "autoRouting.updateCustomRouter",

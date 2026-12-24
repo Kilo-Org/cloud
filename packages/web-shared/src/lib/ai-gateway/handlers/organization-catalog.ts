@@ -5,6 +5,7 @@ import type { OpenRouterModelsResponse } from '@kilocode/web-shared/lib/ai-gatew
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { getAvailableModelsForOrganization } from '@kilocode/web-shared/lib/organizations/organization-models';
 import { listUsableCustomRouters } from '@kilocode/web-shared/lib/ai-gateway/custom-routers';
+import { getAutoSmallModelOverrideForCatalog } from '@kilocode/web-shared/lib/ai-gateway/auto-small-model-override';
 import {
   addAutoRoutingModels,
   addCustomRouterModels,
@@ -56,6 +57,11 @@ export async function organizationMemberCatalog(params: {
   /** An organization bot key: organization-scoped routers and shared-services connections only. */
   organizationBot?: boolean;
 }): Promise<OpenRouterModelsResponse> {
+  const userId = params.organizationBot === true ? null : params.kiloUserId;
+  const smallPromise = getAutoSmallModelOverrideForCatalog({
+    userId,
+    organizationId: params.organizationId,
+  });
   const catalog = getAvailableModelsForOrganization(
     params.organizationId,
     // An organization bot key is not a member: organization-level policy only, no member groups.
@@ -71,12 +77,12 @@ export async function organizationMemberCatalog(params: {
     }
   ).then(async result => ({
     result,
-    models: await addAutoRoutingModels(result.data),
+    models: await addAutoRoutingModels(result.data, undefined, (await smallPromise).override),
   }));
   const [composed, customRouters] = await Promise.all([
     catalog,
     usableCustomRouters({
-      userId: params.organizationBot === true ? null : params.kiloUserId,
+      userId,
       organizationId: params.organizationId,
       endpoint: params.endpoint,
       ...(params.requireCustomRouterLookup && { requireLookup: true }),

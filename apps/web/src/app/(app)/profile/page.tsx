@@ -34,6 +34,7 @@ import { UserProfileCard } from '@/components/profile/UserProfileCard';
 import { getContributorChampionProfileBadgeForUser } from '@/lib/contributor-champions/service';
 import { CustomRoutersCard } from '@/components/auto-routing/CustomRoutersCard';
 import { AutoRoutingModeCard } from '@/components/auto-routing/AutoRoutingModeCard';
+import { AutoSmallModelCard } from '@/components/auto-routing/AutoSmallModelCard';
 import { smartAppBannerItunes } from '@/lib/smart-app-banner';
 import { DeleteAccountDialog } from '@/components/profile/DeleteAccountDialog';
 import { AccountCredentialsCard } from '@/components/auth/AccountCredentialsCard';
@@ -207,6 +208,8 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
       </Card>
 
       <AutoRoutingModeCard />
+
+      <AutoSmallModelCard />
 
       <CustomRoutersCard />
 

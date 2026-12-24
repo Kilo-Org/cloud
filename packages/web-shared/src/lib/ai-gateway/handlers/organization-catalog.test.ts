@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, test } from '@jest/globals';
 import { listUsableCustomRouters } from '@kilocode/web-shared/lib/ai-gateway/custom-routers';
+import { getAutoSmallModelOverrideForCatalog } from '@kilocode/web-shared/lib/ai-gateway/auto-small-model-override';
 import { getAvailableModelsForOrganization } from '@kilocode/web-shared/lib/organizations/organization-models';
 import {
   addAutoRoutingModels,
@@ -10,6 +11,9 @@ import { organizationMemberCatalog, usableCustomRouters } from './organization-c
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-routers', () => ({
   listUsableCustomRouters: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-small-model-override', () => ({
+  getAutoSmallModelOverrideForCatalog: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/organizations/organization-models', () => ({
   getAvailableModelsForOrganization: jest.fn(),
@@ -61,6 +65,35 @@ describe('organizationMemberCatalog', () => {
     jest.mocked(getAvailableModelsForOrganization).mockReset();
     jest.mocked(addAutoRoutingModels).mockReset();
     jest.mocked(addCustomRouterModels).mockReset();
+    jest
+      .mocked(getAutoSmallModelOverrideForCatalog)
+      .mockReset()
+      .mockResolvedValue({ override: null, lookupSucceeded: true });
+  });
+
+  test.each([
+    { organizationBot: false, userId: 'user-1' },
+    // A bot key acts for the organization, so no person's override applies.
+    { organizationBot: true, userId: null },
+  ])('advertises the small override of user $userId', async ({ organizationBot, userId }) => {
+    const catalogResult = { data: [{ id: 'model-1' }] };
+    jest.mocked(getAvailableModelsForOrganization).mockResolvedValue(catalogResult as never);
+    jest.mocked(listUsableCustomRouters).mockResolvedValue([]);
+    jest
+      .mocked(getAutoSmallModelOverrideForCatalog)
+      .mockResolvedValue({ override: 'vendor/chosen', lookupSucceeded: true });
+
+    await organizationMemberCatalog({ ...catalogParams, organizationBot });
+
+    expect(getAutoSmallModelOverrideForCatalog).toHaveBeenCalledWith({
+      userId,
+      organizationId: 'org-1',
+    });
+    expect(addAutoRoutingModels).toHaveBeenCalledWith(
+      catalogResult.data as never,
+      undefined,
+      'vendor/chosen'
+    );
   });
 
   test('starts the custom-router lookup before the organization catalog resolves', async () => {
@@ -105,7 +138,7 @@ describe('organizationMemberCatalog', () => {
     const pending = organizationMemberCatalog(catalogParams);
 
     await new Promise(resolve => setImmediate(resolve));
-    expect(addAutoRoutingModels).toHaveBeenCalledWith(catalogResult.data as never);
+    expect(addAutoRoutingModels).toHaveBeenCalledWith(catalogResult.data as never, undefined, null);
 
     routersDeferred.resolve([]);
     await expect(pending).resolves.toEqual({ ...catalogResult, data: [{ id: 'composed' }] });

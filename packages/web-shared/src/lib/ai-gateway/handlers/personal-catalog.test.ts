@@ -29,6 +29,12 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-models', () => ({
   addAutoRoutingModels: jest.fn(async (models: unknown[]) => models),
   addCustomRouterModels: jest.fn((models: unknown[]) => models),
 }));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-small-model-override', () => ({
+  getAutoSmallModelOverrideForCatalog: jest.fn(async () => ({
+    override: null,
+    lookupSucceeded: true,
+  })),
+}));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/local-fake-llm', () => ({
   appendLocalFakeDeterministicCatalogModels: jest.fn((models: unknown[]) => models),
 }));
@@ -45,6 +51,13 @@ const { tagClaudeBillingByokModels, prepareClaudeBillingByokEligibility } = jest
 );
 const { getEnhancedOpenRouterModels } = jest.requireMock(
   '@kilocode/web-shared/lib/ai-gateway/providers/openrouter'
+);
+
+const { addAutoRoutingModels } = jest.requireMock(
+  '@kilocode/web-shared/lib/ai-gateway/auto-routing-models'
+);
+const { getAutoSmallModelOverrideForCatalog } = jest.requireMock(
+  '@kilocode/web-shared/lib/ai-gateway/auto-small-model-override'
 );
 
 function deferred<T>() {
@@ -109,6 +122,32 @@ describe('preparePersonalModelList', () => {
     jest.mocked(prepareOpenAiChatGptByokEligibility).mockReset();
     jest.mocked(prepareClaudeBillingByokEligibility).mockReset();
     jest.mocked(getEnhancedOpenRouterModels).mockReset();
+  });
+
+  // Only an unpersonalized catalog may come from the body cache that users share.
+  test.each([
+    { override: null, lookupSucceeded: true, kind: 'unpersonalized' },
+    { override: 'vendor/chosen', lookupSucceeded: true, kind: 'personalized' },
+    { override: null, lookupSucceeded: false, kind: 'personalized' },
+  ])('is $kind for small override $override (read: $lookupSucceeded)', async row => {
+    const base = [model('vendor/chosen')];
+    jest.mocked(getEnhancedOpenRouterModels).mockResolvedValue({ data: base } as never);
+    jest.mocked(prepareOpenAiChatGptByokEligibility).mockResolvedValue({ kind: 'inactive' });
+    jest.mocked(prepareClaudeBillingByokEligibility).mockResolvedValue({ kind: 'inactive' });
+    jest.mocked(getAutoSmallModelOverrideForCatalog).mockResolvedValueOnce({
+      override: row.override,
+      lookupSucceeded: row.lookupSucceeded,
+    });
+    jest.mocked(addAutoRoutingModels).mockClear();
+
+    const prepared = await preparePersonalModelList({ user: { id: 'user-1' }, countryCode: null });
+
+    expect(prepared.kind).toBe(row.kind);
+    expect(getAutoSmallModelOverrideForCatalog).toHaveBeenLastCalledWith({
+      userId: 'user-1',
+      organizationId: null,
+    });
+    expect(jest.mocked(addAutoRoutingModels).mock.calls[0]?.[2] ?? null).toBe(row.override);
   });
 
   test('starts both active connection tagging passes concurrently and merges their badges', async () => {

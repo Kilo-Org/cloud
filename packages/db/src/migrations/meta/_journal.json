@@ -3935,6 +3935,13 @@
       "when": 1798083062409,
       "tag": "0561_drop_uts_web_authority_sender_fences",
       "breakpoints": true
+    },
+    {
+      "idx": 562,
+      "version": "7",
+      "when": 1798105454485,
+      "tag": "0562_shocking_chamber",
+      "breakpoints": true
     }
   ]
 }

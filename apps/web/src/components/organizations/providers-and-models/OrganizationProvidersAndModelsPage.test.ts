@@ -224,6 +224,9 @@ jest.mock('@/components/auto-routing/AutoRoutingModeCard', () => {
     },
   };
 });
+jest.mock('@/components/auto-routing/AutoSmallModelCard', () => ({
+  AutoSmallModelCard: () => null,
+}));
 jest.mock('@/components/auto-routing/CustomRoutersCard', () => ({
   CustomRoutersCard: ({ readonly }: { readonly: boolean }) =>
     createElement('output', { 'data-card': 'custom-routers', 'data-readonly': String(readonly) }),

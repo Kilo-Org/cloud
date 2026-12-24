@@ -21,6 +21,7 @@ import {
   KILO_AUTO_BALANCED_MODEL,
   KILO_AUTO_EFFICIENT_MODEL,
   KILO_AUTO_FRONTIER_MODEL,
+  KILO_AUTO_SMALL_MODEL,
   ORG_AUTO_MODEL,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import {
@@ -57,6 +58,7 @@ import {
   getConfiguredUnavailableModelIdSet,
   isConfiguredUnavailableModel,
 } from '@kilocode/web-shared/lib/ai-gateway/unavailable-models';
+import { getAutoSmallModelOverride } from '@kilocode/web-shared/lib/ai-gateway/auto-small-model-override';
 import { getAllowedClassifiers } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-classifier-policy';
 import { getCachedRoutingTable } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache';
 import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
@@ -670,6 +672,14 @@ async function resolveAutoModelId(
       ),
       isAutoFreeCandidateAllowed: modelId => isStaticCandidateAllowed(modelId, true),
       isSmallCandidateAllowed: modelId => isStaticCandidateAllowed(modelId, false),
+      smallModelOverride: async () => {
+        const caller = await ctx.callerPromise;
+        if (caller.kind !== 'signed-in') return null;
+        return await getAutoSmallModelOverride({
+          userId: isOrganizationBot(caller.botId) ? null : caller.user.id,
+          organizationId: caller.organizationId ?? null,
+        });
+      },
     },
     ctx.request,
     ctx.callerPromise.then(caller => (caller.kind === 'signed-in' ? caller.user : null)),
@@ -782,7 +792,12 @@ export async function resolveModel(ctx: ModelResolutionContext): Promise<ModelRe
   } else if (isKiloAutoModel(requestedModelLowerCased)) {
     resolution = await resolveAutoModelId(ctx, requestedModelLowerCased);
   }
-  if (resolution.kind === 'routed') {
+  // An Auto Small override is not rewritten: `getProvider` refuses it and names the catalog id.
+  if (
+    resolution.kind === 'routed' &&
+    resolution.autoModel !== KILO_AUTO_SMALL_MODEL.id &&
+    resolution.routingTarget !== KILO_AUTO_SMALL_MODEL.id
+  ) {
     const catalogModelId = await catalogModeModelForRoutedModel(ctx.request.body.model, ctx);
     if (catalogModelId) ctx.request.body.model = catalogModelId;
   }

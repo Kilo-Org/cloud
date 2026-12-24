@@ -52,6 +52,7 @@ import {
   updateCustomRouterCore,
   type CustomRouterRequestContext,
 } from '@/lib/auto-routing-custom-routers';
+import { getConfiguredAutoSmallModel, setAutoSmallModel } from '@/lib/auto-small-model';
 
 const OwnerTypeInput = z.enum(['user', 'org']);
 const AutoRouterInput = z.enum(['efficient', 'frontier']);
@@ -96,6 +97,17 @@ const ClassifierBlockSchema = z.discriminatedUnion('reason', [
   z.object({ reason: z.literal('model_access'), model: z.string() }),
 ]);
 const SetModeInput = OrganizationIdInput.extend({ mode: AutoRoutingModeInput.nullable() });
+const GetSmallModelInput = OrganizationIdInput;
+const SetSmallModelInput = OrganizationIdInput.extend({
+  model: z
+    .string()
+    .trim()
+    .min(1)
+    .max(500)
+    .nullable()
+    .describe('A concrete model id from the catalog, or null to restore the default.'),
+});
+const SmallModelOutput = z.object({ model: z.string().nullable() });
 
 function parseContractInput<T>(schema: z.ZodType<T>, value: unknown): T {
   const parsed = schema.safeParse(value);
@@ -375,6 +387,41 @@ export const autoRoutingRouter = createTRPCRouter({
           requiredRoles: ORGANIZATION_BILLING_ROLES,
           action: 'organization.auto_routing_mode.set',
           message: 'Set the auto-routing mode',
+        },
+        write
+      );
+    }),
+
+  getSmallModel: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.autoRoutingRead, utsOrganizationBound: true })
+    .input(GetSmallModelInput)
+    .output(SmallModelOutput)
+    .query(async ({ ctx, input }) => {
+      const owner = await resolveModeOwner(ctx, input.organizationId, 'read');
+      return { model: await getConfiguredAutoSmallModel(owner) };
+    }),
+
+  setSmallModel: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.autoRoutingWrite, utsOrganizationBound: true })
+    .input(SetSmallModelInput)
+    .output(SmallModelOutput)
+    .mutation(async ({ ctx, input }) => {
+      const { model } = input;
+      const owner = await resolveModeOwner(ctx, input.organizationId, 'write');
+      const write = async () => {
+        addAdminAuditMetadata({ model });
+        await setAutoSmallModel(owner, model, ctx.user);
+        return { model };
+      };
+      if (owner.ownerType === 'user') return write();
+      await requireActiveSubscriptionOrTrial(owner.ownerId);
+      return runElevatedOrganizationWrite(
+        adminActionContextFromHeaders(ctx.user, requestHeaders(ctx)),
+        {
+          organizationId: owner.ownerId,
+          requiredRoles: ORGANIZATION_BILLING_ROLES,
+          action: 'organization.auto_small_model.set',
+          message: 'Set the Auto Small model',
         },
         write
       );

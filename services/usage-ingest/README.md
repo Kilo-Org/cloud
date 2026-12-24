@@ -501,8 +501,8 @@ database work as follows:
   waits up to **250 ms** in a per-runtime FIFO capped at the same limit (8
   waiters). `pool_busy` is not checked on arrival in this case: this runtime's
   own active writers can occupy the pool, so checked-out connections are not
-  independent evidence of additional pressure. A slot is held through awaited
-  post-commit work and can outlive its connection, so 8 active calls do not imply
+  independent evidence of additional pressure. A slot is released when the write
+  commits, before awaited post-commit work, so 8 active calls do not imply
   8 checked-out connections either way.
 - A finished call hands its slot to the oldest waiter, which is rechecked against
   both `pool_waiting` and `pool_busy` before it is admitted; a waiter that fails
@@ -517,9 +517,10 @@ decisions) and `waited: true` on a rejection after waiting. The 250 ms bounds on
 the admission wait; the rest of the request, including the write and awaited
 post-commit work, is not bounded by it.
 
-A slot remains held until the awaited persistence call completes, including
-awaited post-commit work, and is released on success, duplicate, `not_recorded`,
-or an exception. Rejection never acknowledges the usage or triggers direct
+A slot is released when the usage transaction commits, or when the call settles
+without a commit (duplicate recovery, `not_recorded`, or an exception), and
+release is idempotent. Awaited post-commit work does not extend the hold.
+Rejection never acknowledges the usage or triggers direct
 accounting fallback: the existing Cloudflare consumer individually retries failed
 messages using the native policy above, ACKs successful siblings, and rejects
 the invocation after all siblings settle. Direct gateway writes, region handoff, and

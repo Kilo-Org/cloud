@@ -185,6 +185,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   client.clear();
+  bumpAuthEpoch();
   setSignOutActive(false);
 });
 
@@ -257,6 +258,7 @@ describe('useTodoListMutations', () => {
     expect(client.getQueryData<TodoList[]>(LISTS_KEY)).toEqual([]);
 
     setSignOutActive(true);
+    bumpAuthEpoch();
     client.getQueryCache().clear();
     request.reject(new Error('delete failed'));
     await expect(pending).rejects.toThrow('delete failed');
@@ -275,6 +277,7 @@ describe('useTodoListMutations', () => {
     setSignOutActive(true);
 
     await update.mutateAsync({ id: 'a', name: 'Renamed' });
+    bumpAuthEpoch();
 
     expect(cancelQueries).not.toHaveBeenCalled();
     expect(client.getQueryData<TodoList[]>(LISTS_KEY)).toEqual([list('a')]);
@@ -290,6 +293,7 @@ describe('useTodoListMutations', () => {
     rpc.listsUpdate.mockReturnValue(request.promise);
     const reportFailure = vi.fn<(error: { message: string }) => void>();
     const { update } = useTodoListMutations(ORG_ID, reportFailure);
+    const setQueryData = vi.spyOn(client, 'setQueryData');
 
     const pending = update.mutateAsync({ id: 'a', name: 'Renamed' });
     await vi.waitFor(() => {
@@ -297,9 +301,11 @@ describe('useTodoListMutations', () => {
     });
 
     setSignOutActive(true);
+    bumpAuthEpoch();
     client.getQueryCache().clear();
     cancel.resolve(undefined);
     await waitForCalls(rpc.listsUpdate);
+    expect(setQueryData).not.toHaveBeenCalled();
     expect(client.getQueryData<TodoList[]>(LISTS_KEY)).toBeUndefined();
 
     request.reject(new Error('update failed'));
@@ -397,6 +403,7 @@ describe('useTodoListMutations', () => {
     await waitForCalls(rpc.listsCreate);
 
     setSignOutActive(true);
+    bumpAuthEpoch();
     client.getQueryCache().clear();
     request.reject(new Error('create failed'));
     await expect(pending).rejects.toThrow('create failed');
@@ -404,6 +411,50 @@ describe('useTodoListMutations', () => {
     expect(client.getQueryData<TodoList[]>(LISTS_KEY)).toBeUndefined();
     expect(reportFailure).not.toHaveBeenCalled();
     expect(isInvalidated(LISTS_KEY)).toBe(false);
+  });
+
+  it('rolls back and reports a failed list update when an aborted sign-out resumes the session', async () => {
+    seedLists([list('a')]);
+    const reportFailure = vi.fn<(error: { message: string }) => void>();
+    const { update } = useTodoListMutations(ORG_ID, reportFailure);
+    const request = deferred<undefined>();
+    rpc.listsUpdate.mockReturnValue(request.promise);
+
+    const pending = update.mutateAsync({ id: 'a', name: 'Renamed' });
+    await waitForCalls(rpc.listsUpdate);
+    expect(client.getQueryData<TodoList[]>(LISTS_KEY)).toEqual([list('a', { name: 'Renamed' })]);
+
+    setSignOutActive(true);
+    request.reject(new Error('update failed'));
+    await expect(pending).rejects.toThrow('update failed');
+    expect(client.getQueryData<TodoList[]>(LISTS_KEY)).toEqual([list('a', { name: 'Renamed' })]);
+    expect(reportFailure).not.toHaveBeenCalled();
+    expect(isInvalidated(LISTS_KEY)).toBe(false);
+
+    setSignOutActive(false);
+    expect(client.getQueryData<TodoList[]>(LISTS_KEY)).toEqual([list('a')]);
+    expect(reportFailure).toHaveBeenCalledTimes(1);
+    expect(reportFailure.mock.calls[0]?.[0].message).toBe('update failed');
+    expect(isInvalidated(LISTS_KEY)).toBe(true);
+  });
+
+  it('inserts a created list when an aborted sign-out resumes the session', async () => {
+    seedLists([list('a')]);
+    const { create } = useTodoListMutations(ORG_ID);
+    const created = list('created-a', { name: 'New list' });
+    const request = deferred<TodoList>();
+    rpc.listsCreate.mockReturnValue(request.promise);
+
+    const pending = create.mutateAsync({ organizationId: ORG_ID, name: 'New list' });
+    await waitForCalls(rpc.listsCreate);
+    setSignOutActive(true);
+    request.resolve(created);
+    await pending;
+    expect(client.getQueryData<TodoList[]>(LISTS_KEY)).toEqual([list('a')]);
+
+    setSignOutActive(false);
+    expect(client.getQueryData<TodoList[]>(LISTS_KEY)).toEqual([list('a'), created]);
+    expect(isInvalidated(LISTS_KEY)).toBe(true);
   });
 });
 
@@ -464,6 +515,7 @@ describe('useTodoItemMutations', () => {
     const request = deferred<undefined>();
     rpc.itemsUpdate.mockReturnValue(request.promise);
     const { update } = useTodoItemMutations(LIST_ID);
+    const setQueryData = vi.spyOn(client, 'setQueryData');
 
     const pending = update.mutateAsync({ id: 'a', title: 'Updated' });
     await vi.waitFor(() => {
@@ -471,9 +523,11 @@ describe('useTodoItemMutations', () => {
     });
 
     setSignOutActive(true);
+    bumpAuthEpoch();
     client.getQueryCache().clear();
     cancel.resolve(undefined);
     await waitForCalls(rpc.itemsUpdate);
+    expect(setQueryData).not.toHaveBeenCalled();
     expect(client.getQueryData<TodoItem[]>(ITEMS_KEY)).toBeUndefined();
     expect(client.getQueryData<TodoItemDetail>(detailKey('a'))).toBeUndefined();
 
@@ -481,6 +535,31 @@ describe('useTodoItemMutations', () => {
     await expect(pending).rejects.toThrow('update failed');
 
     expect(errors).toEqual([]);
+  });
+
+  it('rolls back both item caches when an aborted sign-out resumes the session', async () => {
+    const item = todo('a');
+    seedItems([item]);
+    client.setQueryData<TodoItemDetail>(detailKey('a'), todoDetail('a'));
+    const { update } = useTodoItemMutations(LIST_ID);
+    const request = deferred<undefined>();
+    rpc.itemsUpdate.mockReturnValue(request.promise);
+
+    const pending = update.mutateAsync({ id: 'a', title: 'Updated' });
+    await waitForCalls(rpc.itemsUpdate);
+    setSignOutActive(true);
+    request.reject(new Error('update failed'));
+    await expect(pending).rejects.toThrow('update failed');
+    expect(client.getQueryData<TodoItem[]>(ITEMS_KEY)?.[0]?.title).toBe('Updated');
+    expect(client.getQueryData<TodoItemDetail>(detailKey('a'))?.title).toBe('Updated');
+    expect(errors).toEqual([]);
+    expect(isInvalidated(ITEMS_KEY)).toBe(false);
+
+    setSignOutActive(false);
+    expect(client.getQueryData<TodoItem[]>(ITEMS_KEY)).toEqual([item]);
+    expect(client.getQueryData<TodoItemDetail>(detailKey('a'))).toEqual(todoDetail('a'));
+    expect(errors).toEqual(['update failed']);
+    expect(isInvalidated(ITEMS_KEY)).toBe(true);
   });
 
   it('keeps an item optimistic create out of the next account cache on failure', async () => {
@@ -557,6 +636,7 @@ describe('useTodoItemMutations', () => {
 
     if (stale === 'signOut') {
       setSignOutActive(true);
+      bumpAuthEpoch();
       client.getQueryCache().clear();
     } else {
       bumpAuthEpoch();

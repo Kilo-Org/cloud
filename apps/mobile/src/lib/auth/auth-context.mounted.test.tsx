@@ -23,6 +23,7 @@ const hoisted = vi.hoisted(() => {
     clearSshSessions: vi.fn(() => Promise.resolve(undefined)),
     setActiveSshAccountUserId: vi.fn(),
     flushLastPostHogEvent: vi.fn(() => Promise.resolve(undefined)),
+    invalidateQueries: vi.fn(() => Promise.resolve()),
     protectedData: {
       available: true,
       whenAvailable: vi.fn(() => Promise.resolve(undefined)),
@@ -85,7 +86,9 @@ vi.mock('@/lib/glanceable/cleanup', () => ({ writeSignedOutSnapshotAndEnd: vi.fn
 vi.mock('@/lib/auth/legacy-upgrade-retire', () => ({
   tombstoneLegacyUpgradePushRegistration: vi.fn(() => Promise.resolve(undefined)),
 }));
-vi.mock('@/lib/query-client', () => ({ queryClient: { clear: vi.fn() } }));
+vi.mock('@/lib/query-client', () => ({
+  queryClient: { clear: vi.fn(), invalidateQueries: hoisted.invalidateQueries },
+}));
 vi.mock('@/lib/auth/secure-store-value', () => ({
   deleteStoredValueWithRetry: vi.fn(() => Promise.resolve(undefined)),
 }));
@@ -350,6 +353,19 @@ describe('AuthProvider organization-selection cleanup', () => {
     expect(oldSaveSettled).toBe(true);
     expect(hoisted.metadata.has(ORGANIZATION_STORAGE_KEY)).toBe(false);
     expect(hoisted.metadata.has(ORGANIZATION_PERSONAL_STORAGE_KEY)).toBe(false);
+  });
+
+  it('refreshes queries when sign-out cannot retire the grant', async () => {
+    const auth = await mount();
+    hoisted.retireMobileGrant.mockRejectedValueOnce(new Error('retire failed'));
+
+    await act(async () => {
+      await auth.signOut();
+    });
+    await waitFor(() => captured?.restoreFailed === true);
+
+    expect(isSignOutActive()).toBe(false);
+    expect(hoisted.invalidateQueries).toHaveBeenCalledTimes(1);
   });
 
   it('fences an old-account selection save while sign-out clears the pair', async () => {

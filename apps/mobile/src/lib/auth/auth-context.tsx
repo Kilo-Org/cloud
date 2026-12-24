@@ -377,6 +377,9 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         isSignedOutReference.current = false;
         setSignOutActive(false);
         setRestoreFailed(true);
+        // The same session stays active, so refresh anything whose outcome
+        // was skipped while the sign-out was in progress.
+        void queryClient.invalidateQueries();
         return;
       }
       beginAuthenticatedOwner();

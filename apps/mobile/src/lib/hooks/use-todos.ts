@@ -11,8 +11,8 @@ import { useCallback } from 'react';
 import { toast } from 'sonner-native';
 
 import { i18n } from '@/i18n';
-import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
-import { isSignOutActive } from '@/lib/auth/sign-out-state';
+import { currentAuthEpoch, isCurrentAuthEpoch, subscribeAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutActive, subscribeSignOutActive } from '@/lib/auth/sign-out-state';
 import {
   isLatestMutationGeneration,
   nextMutationGeneration,
@@ -54,6 +54,52 @@ type TodoUpdateContext = OptimisticMutationContext<TodoItem> & {
 
 function isCurrentAuthSession(epoch: number | undefined): epoch is number {
   return epoch !== undefined && isCurrentAuthEpoch(epoch) && !isSignOutActive();
+}
+
+/**
+ * Applies a mutation outcome to the session that started it. A sign-out that
+ * is still running can abort and leave that session active, so the outcome
+ * waits for the transition to commit or clear: a replaced session drops it,
+ * while a resumed session applies it once.
+ */
+function runForAuthSession(
+  epoch: number | undefined,
+  outcome: () => void | Promise<void>
+): Promise<void> | undefined {
+  if (epoch === undefined || !isCurrentAuthEpoch(epoch)) {
+    return undefined;
+  }
+  if (!isSignOutActive()) {
+    return Promise.resolve(outcome());
+  }
+  let done = false;
+  let unsubscribeEpoch: () => void = () => undefined;
+  let unsubscribeSignOut: () => void = () => undefined;
+  const stop = () => {
+    done = true;
+    unsubscribeEpoch();
+    unsubscribeSignOut();
+  };
+  unsubscribeEpoch = subscribeAuthEpoch(() => {
+    if (done || isCurrentAuthEpoch(epoch)) {
+      return;
+    }
+    stop();
+  });
+  unsubscribeSignOut = subscribeSignOutActive(() => {
+    if (done || !isCurrentAuthEpoch(epoch) || isSignOutActive()) {
+      return;
+    }
+    stop();
+    void (async () => {
+      try {
+        await outcome();
+      } catch {
+        // A resumed session must still finish the transition if an outcome throws.
+      }
+    })();
+  });
+  return undefined;
 }
 
 function showMutationError(error: { message: string }) {
@@ -142,17 +188,19 @@ function useOptimisticArray<TRow>(queryKey: readonly unknown[]) {
         _input: TInput,
         context: OptimisticMutationContext<TRow> | undefined
       ) => {
-        if (!context || !isCurrentAuthSession(context.epoch)) {
+        if (!context) {
           return;
         }
-        if (
-          context.previous &&
-          context.generation !== undefined &&
-          isLatestMutationGeneration(generationKey, context.generation)
-        ) {
-          queryClient.setQueryData(queryKey, context.previous);
-        }
-        reportFailure(error);
+        void runForAuthSession(context.epoch, () => {
+          if (
+            context.previous &&
+            context.generation !== undefined &&
+            isLatestMutationGeneration(generationKey, context.generation)
+          ) {
+            queryClient.setQueryData(queryKey, context.previous);
+          }
+          reportFailure(error);
+        });
       },
       // eslint-disable-next-line max-params -- React Query passes the settled result, error, variables and context
       onSettled: async (
@@ -161,10 +209,7 @@ function useOptimisticArray<TRow>(queryKey: readonly unknown[]) {
         _input: TInput,
         context: OptimisticMutationContext<TRow> | undefined
       ) => {
-        if (!isCurrentAuthSession(context?.epoch)) {
-          return;
-        }
-        await invalidateTodoQueries(queryClient, trpc);
+        await runForAuthSession(context?.epoch, () => invalidateTodoQueries(queryClient, trpc));
       },
     };
   };
@@ -199,27 +244,22 @@ export function useTodoListMutations(
     trpc.todos.lists.create.mutationOptions({
       onMutate: (): AuthMutationContext => ({ epoch: currentAuthEpoch() }),
       onError: (error, _input, context) => {
-        if (!isCurrentAuthSession(context?.epoch)) {
-          return;
-        }
-        reportFailure(error);
+        void runForAuthSession(context?.epoch, () => {
+          reportFailure(error);
+        });
       },
       onSuccess: (created, _input, context) => {
-        if (!isCurrentAuthSession(context.epoch)) {
-          return;
-        }
-        // The created list's screen reads this cache as it mounts, before the
-        // invalidation below lands; without the row it renders its not-found state.
-        queryClient.setQueryData<TodoList[]>(listsKey, lists =>
-          lists ? [...lists.filter(list => list.id !== created.id), created] : [created]
-        );
+        void runForAuthSession(context.epoch, () => {
+          // The created list's screen reads this cache as it mounts, before the
+          // invalidation below lands; without the row it renders its not-found state.
+          queryClient.setQueryData<TodoList[]>(listsKey, lists =>
+            lists ? [...lists.filter(list => list.id !== created.id), created] : [created]
+          );
+        });
       },
       // eslint-disable-next-line max-params -- React Query passes the settled result, error, variables and context
       onSettled: async (_data, _error, _input, context) => {
-        if (!isCurrentAuthSession(context?.epoch)) {
-          return;
-        }
-        await invalidateTodoQueries(queryClient, trpc);
+        await runForAuthSession(context?.epoch, () => invalidateTodoQueries(queryClient, trpc));
       },
     })
   );
@@ -299,10 +339,9 @@ export function useTodoItemMutations(listId: string) {
       _input: unknown,
       context: AuthMutationContext | undefined
     ) => {
-      if (!isCurrentAuthSession(context?.epoch)) {
-        return;
-      }
-      showMutationError(error);
+      void runForAuthSession(context?.epoch, () => {
+        showMutationError(error);
+      });
     },
     // eslint-disable-next-line max-params -- React Query passes the settled result, error, variables and context
     onSettled: async (
@@ -311,10 +350,7 @@ export function useTodoItemMutations(listId: string) {
       _input: unknown,
       context: AuthMutationContext | undefined
     ) => {
-      if (!isCurrentAuthSession(context?.epoch)) {
-        return;
-      }
-      await invalidateTodoQueries(queryClient, trpc);
+      await runForAuthSession(context?.epoch, () => invalidateTodoQueries(queryClient, trpc));
     },
   };
 
@@ -364,18 +400,20 @@ export function useTodoItemMutations(listId: string) {
         return { ...listContext, previousDetail, detailGeneration, epoch };
       },
       onError: (error, input, context) => {
-        if (!context || !isCurrentAuthSession(context.epoch)) {
+        if (!context) {
           return;
         }
-        const detailKey = trpc.todos.items.get.queryKey({ id: input.id });
-        if (
-          context.previousDetail &&
-          context.detailGeneration !== undefined &&
-          isLatestMutationGeneration(hashKey(detailKey), context.detailGeneration)
-        ) {
-          queryClient.setQueryData(detailKey, context.previousDetail);
-        }
-        listUpdate.onError(error, input, context);
+        void runForAuthSession(context.epoch, () => {
+          const detailKey = trpc.todos.items.get.queryKey({ id: input.id });
+          if (
+            context.previousDetail &&
+            context.detailGeneration !== undefined &&
+            isLatestMutationGeneration(hashKey(detailKey), context.detailGeneration)
+          ) {
+            queryClient.setQueryData(detailKey, context.previousDetail);
+          }
+          listUpdate.onError(error, input, context);
+        });
       },
     })
   );

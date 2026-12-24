@@ -667,11 +667,14 @@ function SponsorshipsTable() {
       let exportTotal = 0;
       do {
         const result = await queryClient.fetchQuery(
-          trpc.admin.ossSponsorship.listOssSponsorships.queryOptions({
-            ...listFilters,
-            limit: EXPORT_PAGE_SIZE,
-            offset,
-          })
+          trpc.admin.ossSponsorship.listOssSponsorships.queryOptions(
+            {
+              ...listFilters,
+              limit: EXPORT_PAGE_SIZE,
+              offset,
+            },
+            { staleTime: 0 }
+          )
         );
         rows.push(...result.items);
         exportTotal = result.total;

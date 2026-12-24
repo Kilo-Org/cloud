@@ -37,6 +37,7 @@ type MockListInput = {
   sortDirection?: string;
 };
 const mockListInputs: MockListInput[] = [];
+const mockListQueryOptionArgs: Array<Record<string, unknown> | undefined> = [];
 let mockStaleSearchLoading = false;
 let mockSponsorships: MockSponsorship[] = [];
 let mockTotal: number | null = null;
@@ -122,7 +123,10 @@ jest.mock('@/lib/trpc/utils', () => ({
           },
         },
         listOssSponsorships: {
-          queryOptions: (input: object) => ({ queryKey: ['oss-list'], input }),
+          queryOptions: (input: object, options?: Record<string, unknown>) => {
+            mockListQueryOptionArgs.push(options);
+            return { queryKey: ['oss-list'], input };
+          },
           queryKey: () => ['oss-list'],
         },
         processOssCsv: { mutationOptions: (options: object) => options },
@@ -176,6 +180,7 @@ describe('OssSponsorshipPage organization search', () => {
     mockSearchQueryStates.length = 0;
     mockSearchOptionsCalls.length = 0;
     mockListInputs.length = 0;
+    mockListQueryOptionArgs.length = 0;
     mockStaleSearchLoading = false;
     mockSponsorships = [];
     mockTotal = null;
@@ -579,6 +584,7 @@ describe('OssSponsorshipPage organization search', () => {
 
     expect(mockListInputs).toContainEqual(expect.objectContaining({ limit: 200, offset: 0 }));
     expect(mockListInputs).toContainEqual(expect.objectContaining({ limit: 200, offset: 200 }));
+    expect(mockListQueryOptionArgs).toContainEqual(expect.objectContaining({ staleTime: 0 }));
     expect(downloadedBlobs).toHaveLength(1);
     const csv = await downloadedBlobs[0].text();
     expect(csv.split('\n')).toHaveLength(202);

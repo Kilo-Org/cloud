@@ -159,6 +159,15 @@ describe('useUsageDashboardState account filter persistence', () => {
     );
   });
 
+  it('opens an old provider grouping link by inference provider on popstate', () => {
+    const current = renderHook();
+    location.search = '?group=provider';
+    act(() => {
+      window.dispatchEvent(new Event('popstate'));
+    });
+    expect(current().state.groupBy).toBe('inferenceProvider');
+  });
+
   it('restores the account filter on popstate and re-serializes later updates', () => {
     mockSearchParams = new URLSearchParams('accounts=people');
     location.search = '?accounts=people';

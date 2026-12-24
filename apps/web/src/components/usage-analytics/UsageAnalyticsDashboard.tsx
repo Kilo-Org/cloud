@@ -571,7 +571,10 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
   const projectLabelFor = useCallback((value: string) => labelForProjectValue(value), []);
   const { data: providerKeys } = useQuery(
     trpc.byok.list.queryOptions(
-      showDetailedUsage && effectiveOrgId ? { organizationId: effectiveOrgId } : skipToken
+      // Support grants do not cover BYOK keys, so support sees generic private provider labels.
+      showDetailedUsage && effectiveOrgId && !isSupport
+        ? { organizationId: effectiveOrgId }
+        : skipToken
     )
   );
   const providerLabelFor = useMemo(() => {

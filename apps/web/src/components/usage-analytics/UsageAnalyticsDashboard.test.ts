@@ -31,6 +31,7 @@ const mockRefetchProject = jest.fn();
 const mockRefetchUser = jest.fn();
 const mockRefetchBenchmark = jest.fn();
 const mockRefetchTable = jest.fn();
+const mockByokListQueryOptions = jest.fn();
 const mockScopeQueryOptions = jest.fn();
 const mockResolveOrgUsers = jest.fn();
 const mockLoadUsageExport = jest.fn();
@@ -123,7 +124,14 @@ jest.mock('@/contexts/RoleTestingContext', () => ({
 
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
-    byok: { list: { queryOptions: () => ({ queryKey: ['byok.list'] }) } },
+    byok: {
+      list: {
+        queryOptions: (input: unknown) => {
+          mockByokListQueryOptions(input);
+          return { queryKey: ['byok.list'] };
+        },
+      },
+    },
     organizations: {
       list: {
         queryOptions: () => ({ queryKey: ['organizations.list'] }),
@@ -140,8 +148,13 @@ jest.mock('@/lib/trpc/utils', () => ({
   }),
 }));
 
+const skipToken = Symbol('skipToken');
+
 jest.mock('@tanstack/react-query', () => ({
   useQuery: () => ({ data: undefined }),
+  get skipToken() {
+    return skipToken;
+  },
 }));
 
 jest.mock('./hooks', () => {
@@ -411,6 +424,7 @@ beforeEach(() => {
     mockRefetchBenchmark,
     mockRefetchTable,
     mockScopeQueryOptions,
+    mockByokListQueryOptions,
     mockResolveOrgUsers,
   ]) {
     fn.mockReset();
@@ -479,6 +493,14 @@ describe('UsageAnalyticsDashboard error state', () => {
     expect(mockPanelRenders.models).toBe(1);
     expect(mockPanelRenders.timeseries).toBe(1);
     expect(mockPanelRenders.table).toBe(1);
+  });
+
+  it.each([
+    { isSupport: false, input: { organizationId: 'org-1' } },
+    { isSupport: true, input: skipToken },
+  ])('reads private provider names unless support: $isSupport', ({ isSupport, input }) => {
+    renderToStaticMarkup(renderDashboard({ ...ORG_PROPS, isSupport }));
+    expect(mockByokListQueryOptions).toHaveBeenLastCalledWith(input);
   });
 
   it.each([

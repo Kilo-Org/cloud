@@ -221,8 +221,12 @@ export function deserializeFiltersFromParams(params: URLSearchParams): UsageFilt
   return filters;
 }
 
-export function isValidDimension(value: string): value is Dimension {
-  return VALID_DIMENSIONS.includes(value as Dimension);
+/** The grouping a `group` URL parameter names, or null when it names none. */
+export function parseGroupBy(value: string | null): Dimension | 'none' | null {
+  if (value === 'none') return 'none';
+  // Links saved when Provider grouped by gateway open the Provider grouping that replaced it.
+  if (value === 'provider') return 'inferenceProvider';
+  return VALID_DIMENSIONS.find(dimension => dimension === value) ?? null;
 }
 
 /**
@@ -250,13 +254,7 @@ export function parseDashboardStateFromParams(
     ? parsedMetric.data
     : (defaultState?.chartMetric ?? ('cost' as MetricKey));
 
-  // Links saved when Provider grouped by gateway open the Provider grouping that replaced it.
-  const groupParam = params.get('group');
-  const groupByRaw = groupParam === 'provider' ? 'inferenceProvider' : groupParam;
-  const groupBy =
-    groupByRaw === 'none' || isValidDimension(groupByRaw ?? '')
-      ? (groupByRaw as Dimension | 'none')
-      : (defaultState?.groupBy ?? ('none' as const));
+  const groupBy = parseGroupBy(params.get('group')) ?? defaultState?.groupBy ?? 'none';
 
   const personalView =
     params.get('personalView') ?? defaultState?.personalView ?? PERSONAL_VIEW_PERSONAL_ONLY;

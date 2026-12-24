@@ -11,8 +11,8 @@ import {
 } from './types';
 import {
   deserializeFiltersFromParams,
-  isValidDimension,
   parseDashboardStateFromParams,
+  parseGroupBy,
   resolveDefaultOrgScope,
   resolveOrgScopeFromParams,
   serializeFiltersToParams,
@@ -87,11 +87,7 @@ export function useUsageDashboardState(defaultState?: Partial<DashboardState>): 
       const costSource = parseCostSource(params.get('costSource'));
       const parsedMetric = MetricSchema.safeParse(params.get('metric'));
       const chartMetric = parsedMetric.success ? parsedMetric.data : state.chartMetric;
-      const groupByRaw = params.get('group');
-      const groupBy =
-        groupByRaw === 'none' || isValidDimension(groupByRaw ?? '')
-          ? (groupByRaw as DashboardState['groupBy'])
-          : state.groupBy;
+      const groupBy = parseGroupBy(params.get('group')) ?? state.groupBy;
       const personalView = params.get('personalView') ?? state.personalView;
       const orgScope = resolveOrgScopeFromParams(params, defaultOrgScope);
       const usageViewRaw = params.get('view');

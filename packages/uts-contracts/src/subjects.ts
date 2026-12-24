@@ -652,6 +652,15 @@ export const UTS_AUTHORITY_KINDS = [
 export const AuthorityKindSchema = z.enum(UTS_AUTHORITY_KINDS);
 export type AuthorityKind = z.infer<typeof AuthorityKindSchema>;
 
+/** The request schema of every authority sync, keyed exhaustively by its kind. */
+export const UTS_AUTHORITY_REQUEST_SCHEMAS = {
+  [UTS_AUTHORITY_KIND_EMAIL]: EmailSyncRequestSchema,
+  [UTS_AUTHORITY_KIND_CREDENTIAL_REMOVAL]: CredentialRemovalRequestSchema,
+  [UTS_AUTHORITY_KIND_CREDENTIAL_RESET]: CredentialResetRequestSchema,
+  [UTS_AUTHORITY_KIND_WORKOS_RELINK]: WorkosRelinkRequestSchema,
+  [UTS_AUTHORITY_KIND_MEMBERSHIP_REMOVED]: MembershipRemovedRequestSchema,
+} as const satisfies Record<AuthorityKind, z.ZodType>;
+
 /** The authority kinds whose effects may leave an account needing credential recovery. */
 export const UTS_CREDENTIAL_AUTHORITY_KINDS = [
   UTS_AUTHORITY_KIND_EMAIL,

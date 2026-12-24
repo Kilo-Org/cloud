@@ -4,6 +4,7 @@ import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { periodToDateRange } from '@/components/usage-analytics/date-range';
 import { personalUsageQueryInputs } from '@/components/usage-analytics/usage-query-inputs';
+import { currentUsageReadScope } from '@/lib/usage-analytics/read-scope';
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
@@ -183,6 +184,45 @@ describe('UsagePage overview prefetch', () => {
     expect(
       collectElements(page).some(element => element.type === mockUsageAnalyticsDashboard)
     ).toBe(true);
+  });
+
+  it('runs all six overview queries in one shared read scope and clears it after prefetch', async () => {
+    const scopes: ReturnType<typeof currentUsageReadScope>[] = [];
+    let cachedLookups = 0;
+    const recordScope = () => {
+      const scope = currentUsageReadScope();
+      scopes.push(scope);
+      if (scope) {
+        void scope.get(`lookup:${cachedLookups++}`, () => 'value');
+        expect(scope.size).toBeGreaterThan(0);
+      }
+    };
+    mockGetSummary.mockImplementation(async () => {
+      recordScope();
+      return SUMMARY_DATA;
+    });
+    mockGetTimeseries.mockImplementation(async () => {
+      recordScope();
+      return TIMESERIES_DATA;
+    });
+    mockGetBreakdown.mockImplementation(async (input: { dimension: string }) => {
+      recordScope();
+      return breakdownData(input.dimension);
+    });
+    mockGetTable.mockImplementation(async () => {
+      recordScope();
+      return TABLE_DATA;
+    });
+
+    const page = await loadPageElement();
+
+    expect(hydratedState(page).queries).toHaveLength(6);
+    expect(scopes).toHaveLength(6);
+    const scope = scopes[0];
+    expect(scope).toBeDefined();
+    expect(scopes.every(candidate => candidate === scope)).toBe(true);
+    expect(scope!.size).toBe(0);
+    expect(currentUsageReadScope()).toBeUndefined();
   });
 
   it('matches the deep-linked filters, grouping, and scope that the client resolves', async () => {

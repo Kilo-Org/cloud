@@ -17,6 +17,7 @@ import {
   PERSONAL_VIEW_PERSONAL_ONLY,
 } from '@/components/usage-analytics/dashboard-state';
 import { rootRouter } from '@/routers/root-router';
+import { withUsageReadScope } from '@/lib/usage-analytics/read-scope';
 
 /** A slow backend must not hold the page; the client loads what the server did not. */
 const USAGE_PAGE_PREFETCH_TIMEOUT_MS = 1500;
@@ -98,7 +99,7 @@ export default async function UsagePage({
     const deadlineAt = Date.now() + USAGE_PAGE_PREFETCH_TIMEOUT_MS;
     let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
-      const prefetch = (async () => {
+      const prefetch = withUsageReadScope(async () => {
         const ctx = await createTRPCContext();
         if (Date.now() >= deadlineAt) return;
         const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
@@ -113,7 +114,7 @@ export default async function UsagePage({
         for (const result of results) {
           if (result.status === 'rejected') reportPrefetchError(result.reason);
         }
-      })();
+      });
       await Promise.race([
         prefetch,
         new Promise<void>(resolve => {

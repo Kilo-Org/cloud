@@ -19338,7 +19338,7 @@
         "feedback_text": {
           "default": "",
           "type": "string",
-          "maxLength": 50000
+          "maxLength": 32000
         },
         "feedback_for": {
           "default": "unknown",
@@ -51849,7 +51849,7 @@
         "feedback_text": {
           "default": "",
           "type": "string",
-          "maxLength": 50000
+          "maxLength": 32000
         },
         "feedback_for": {
           "default": "unknown",

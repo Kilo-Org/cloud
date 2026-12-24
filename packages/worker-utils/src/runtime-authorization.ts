@@ -2,10 +2,11 @@ import { ORGANIZATION_SESSION_ACCESS_ROLES } from '@kilocode/app-shared/organiza
 import { getWorkerDb, kilocode_users, organization_memberships, organizations } from '@kilocode/db';
 import { liveDeviceSessionCondition } from '@kilocode/db/device-session-condition';
 import { device_sessions } from '@kilocode/db/schema';
-import { and, eq } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { jwtVerify, SignJWT } from 'jose';
 import { z } from 'zod';
 import { signModernKiloToken, verifyKiloTokenForPolicy } from './kilo-token-policy.js';
+import { directOrganizationMembershipCondition } from './organization-membership.js';
 import { sha256Hex } from './sha256.js';
 import type {
   RuntimeAuthorization,
@@ -187,12 +188,7 @@ async function getMembership(
     })
     .from(organization_memberships)
     .innerJoin(organizations, eq(organization_memberships.organization_id, organizations.id))
-    .where(
-      and(
-        eq(organization_memberships.kilo_user_id, userId),
-        eq(organization_memberships.organization_id, organizationId)
-      )
-    );
+    .where(directOrganizationMembershipCondition({ organizationId, kiloUserId: userId }));
   return row ? membershipSchema.parse(row) : null;
 }
 

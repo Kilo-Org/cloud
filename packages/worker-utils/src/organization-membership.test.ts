@@ -1,8 +1,14 @@
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it, vi } from 'vitest';
+import { organization_memberships, organizations } from '@kilocode/db/schema';
 
 import {
+  directOrganizationMembershipCondition,
   findEffectiveOrganizationMemberRole,
   hasOrganizationAccess,
+  inheritedParentMembershipJoinCondition,
+  organizationMembershipJoinCondition,
 } from './organization-membership.js';
 
 type MembershipFixture = { kind: 'member' } | { kind: 'non-member' } | { kind: 'soft-deleted' };
@@ -80,5 +86,48 @@ describe('hasOrganizationAccess', () => {
         organizationId: 'org_deleted',
       })
     ).resolves.toBe(false);
+  });
+});
+
+describe('active service account membership condition', () => {
+  it('excludes suspended and soft-deleted service accounts from direct and inherited membership conditions', () => {
+    const conditions: Array<{ condition: SQL; expectedParams: unknown[] }> = [
+      {
+        condition: directOrganizationMembershipCondition({
+          organizationId: 'org_1',
+          kiloUserId: 'usr_1',
+        }),
+        expectedParams: ['org_1', 'usr_1'],
+      },
+      {
+        condition: organizationMembershipJoinCondition({
+          kiloUserId: 'usr_1',
+          organizationIdColumn: organizations.id,
+        }),
+        expectedParams: ['usr_1'],
+      },
+      {
+        condition: inheritedParentMembershipJoinCondition(
+          organization_memberships,
+          organizations,
+          'usr_1'
+        ),
+        expectedParams: ['usr_1', 'owner', 'admin', 'billing_manager'],
+      },
+    ];
+
+    for (const { condition, expectedParams } of conditions) {
+      const query = new PgDialect().sqlToQuery(condition);
+
+      expect(query.sql).toContain('NOT EXISTS');
+      expect(query.sql).toContain(
+        'FROM "organization_service_accounts" AS "inactive_organization_service_account"'
+      );
+      expect(query.sql).toContain('"inactive_organization_service_account"."status" <> \'active\'');
+      expect(query.sql).toContain(
+        '"inactive_organization_service_account"."deleted_at" IS NOT NULL'
+      );
+      expect(query.params).toEqual(expectedParams);
+    }
   });
 });

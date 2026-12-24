@@ -60,6 +60,12 @@ const isWorkflowWriteScope = (scope: ApprovalWriteScope | undefined): scope is W
 const isMemoryWriteScope = (scope: ApprovalWriteScope | undefined): scope is MemoryWriteScope =>
   scope !== undefined && 'memoriesKey' in scope;
 
+const resolveWorkflowWriteScope = (scope: ApprovalWriteScope | undefined): WorkflowWriteScope =>
+  isWorkflowWriteScope(scope) ? scope : captureWorkflowWriteScope();
+
+const resolveMemoryWriteScope = (scope: ApprovalWriteScope | undefined): MemoryWriteScope =>
+  isMemoryWriteScope(scope) ? scope : captureMemoryWriteScope();
+
 export type PendingApprovalEntry =
   | {
       draft: PendingAgentMemoryDraft;
@@ -324,18 +330,8 @@ export const applyApprovalDecision = async (
   approved: boolean,
   approvalScope?: ApprovalWriteScope
 ): Promise<ApprovalOutcome> => {
-  const workflowScope =
-    kind === 'workflow'
-      ? isWorkflowWriteScope(approvalScope)
-        ? approvalScope
-        : captureWorkflowWriteScope()
-      : undefined;
-  const memoryScope =
-    kind === 'memory'
-      ? isMemoryWriteScope(approvalScope)
-        ? approvalScope
-        : captureMemoryWriteScope()
-      : undefined;
+  const workflowScope = kind === 'workflow' ? resolveWorkflowWriteScope(approvalScope) : undefined;
+  const memoryScope = kind === 'memory' ? resolveMemoryWriteScope(approvalScope) : undefined;
   if (!approved) {
     try {
       await clearDraft(storage, kind, workflowScope, memoryScope);

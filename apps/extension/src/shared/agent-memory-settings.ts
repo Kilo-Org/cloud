@@ -33,6 +33,16 @@ export interface AgentMemorySettingsStorageArea {
   setItem(key: MemorySettingsStorageKey, value: unknown): MaybePromise<void>;
 }
 
+export interface MemorySettingsWriteScope {
+  readonly generation: number;
+  readonly key: MemorySettingsStorageKey;
+}
+
+export const captureMemorySettingsWriteScope = (): MemorySettingsWriteScope => ({
+  generation: accountScopeGeneration(),
+  key: scopedStoreKey(MEMORY_SETTINGS_STORAGE_KEY),
+});
+
 export const loadMemorySettings = async (
   storageArea: AgentMemorySettingsStorageArea
 ): Promise<AgentMemorySettings> => {
@@ -48,8 +58,12 @@ export const loadMemorySettings = async (
 
 export const saveMemorySettings = async (
   storageArea: AgentMemorySettingsStorageArea,
-  settings: AgentMemorySettings
+  settings: AgentMemorySettings,
+  scope: MemorySettingsWriteScope = captureMemorySettingsWriteScope()
 ): Promise<void> => {
   const parsed = agentMemorySettingsSchema.parse(settings);
-  await storageArea.setItem(scopedStoreKey(MEMORY_SETTINGS_STORAGE_KEY), parsed);
+  if (accountScopeGeneration() !== scope.generation) {
+    return;
+  }
+  await storageArea.setItem(scope.key, parsed);
 };

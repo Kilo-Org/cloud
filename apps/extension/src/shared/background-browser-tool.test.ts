@@ -21,7 +21,7 @@ import type { BrowserDownloadsApi } from '@/src/shared/browser-runtime';
 import type { BrowserTabGroupsApi } from '@/src/shared/browser-tab-groups';
 import { startDownloadHold } from '@/src/shared/browser-download-hold-host';
 import { storage } from '#imports';
-import { ACCOUNT_OWNER_KEY } from '@/src/shared/account-lifecycle';
+import { ACCOUNT_OWNER_KEY, ACCOUNT_STORES_LOCK } from '@/src/shared/account-lifecycle';
 import { ADD_TO_MEMORY_MENU_ID } from '@/src/shared/side-panel';
 
 /*
@@ -815,14 +815,15 @@ describe('background extension global resolution', () => {
   });
 
   it('stores an add-to-memory draft under the signed-in account owner', async () => {
-    const values = new Map<string, unknown>();
-    values.set(
-      ACCOUNT_OWNER_KEY,
-      JSON.stringify({
-        grantId: '00000000-0000-4000-8000-000000000001',
-        subject: 'account-1',
-      })
-    );
+    const values = new Map<string, unknown>([
+      [
+        ACCOUNT_OWNER_KEY,
+        JSON.stringify({
+          grantId: '00000000-0000-4000-8000-000000000001',
+          subject: 'account-1',
+        }),
+      ],
+    ]);
     const getItemSpy = vi
       .spyOn(storage, 'getItem')
       .mockImplementation(async key => values.get(key));
@@ -845,6 +846,60 @@ describe('background extension global resolution', () => {
       expect(values.has('local:kiloPendingAgentMemoryDraft:account-1')).toBe(true);
       expect(values.has('local:kiloPendingAgentMemoryDraft')).toBe(false);
     } finally {
+      getItemSpy.mockRestore();
+      setItemSpy.mockRestore();
+    }
+  });
+
+  it('waits for the account stores lock before reading the owner for a draft', async () => {
+    const values = new Map<string, unknown>([
+      [
+        ACCOUNT_OWNER_KEY,
+        JSON.stringify({
+          grantId: '00000000-0000-4000-8000-000000000001',
+          subject: 'account-1',
+        }),
+      ],
+    ]);
+    const getItemSpy = vi
+      .spyOn(storage, 'getItem')
+      .mockImplementation(async key => values.get(key));
+    const setItemSpy = vi.spyOn(storage, 'setItem').mockImplementation(async (key, value) => {
+      values.set(key, value);
+    });
+    const lockHeld = Promise.withResolvers<void>();
+    const releaseLock = Promise.withResolvers<void>();
+    const lockTask = navigator.locks.request(ACCOUNT_STORES_LOCK, async () => {
+      lockHeld.resolve();
+      await releaseLock.promise;
+    });
+
+    try {
+      await lockHeld.promise;
+      const listener = harness.menuClickListeners.at(-1);
+      listener?.(
+        {
+          menuItemId: ADD_TO_MEMORY_MENU_ID,
+          pageUrl: 'https://example.com/',
+          selectionText: 'selected text',
+        },
+        { windowId: 7 }
+      );
+
+      expect(getItemSpy).not.toHaveBeenCalled();
+
+      // The account cleanup deletes the owner while holding the same lock.
+      values.delete(ACCOUNT_OWNER_KEY);
+      releaseLock.resolve();
+      await lockTask;
+      await navigator.locks.request(ACCOUNT_STORES_LOCK, () => undefined);
+
+      expect(getItemSpy).toHaveBeenCalledWith(ACCOUNT_OWNER_KEY);
+      expect(setItemSpy).not.toHaveBeenCalled();
+      expect(values.has('local:kiloPendingAgentMemoryDraft:account-1')).toBe(false);
+    } finally {
+      releaseLock.resolve();
+      await lockTask;
       getItemSpy.mockRestore();
       setItemSpy.mockRestore();
     }

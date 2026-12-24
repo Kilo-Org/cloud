@@ -1,6 +1,6 @@
 /* eslint-disable import/max-dependencies, max-lines */
 import { storage } from '#imports';
-import { readOwner } from '@/src/shared/account-lifecycle';
+import { ACCOUNT_STORES_LOCK, readOwner } from '@/src/shared/account-lifecycle';
 import { buildPendingMemoryDraft } from '@/src/shared/agent-memories';
 import {
   memoryWriteScopeForSubject,
@@ -517,11 +517,17 @@ const handleAddToMemoryClick = (
   // Keep open/save non-blocking in the SW click path.
   void (async (): Promise<void> => {
     try {
-      const owner = await readOwner(storage);
-      if (owner === null) {
-        return;
-      }
-      await savePendingAgentMemoryDraft(storage, draft, memoryWriteScopeForSubject(owner.subject));
+      await navigator.locks.request(ACCOUNT_STORES_LOCK, async () => {
+        const owner = await readOwner(storage);
+        if (owner === null) {
+          return;
+        }
+        await savePendingAgentMemoryDraft(
+          storage,
+          draft,
+          memoryWriteScopeForSubject(owner.subject)
+        );
+      });
     } catch (error) {
       console.warn('Failed to save pending agent memory draft:', error);
     }

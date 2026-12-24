@@ -496,13 +496,9 @@ describe(applyApprovalDecision, () => {
     const storage = createStorage();
     const started = Promise.withResolvers<void>();
     const gate = Promise.withResolvers<unknown>();
-    const getItem = storage.getItem.bind(storage);
-    storage.getItem = async key => {
-      if (key === 'local:kiloMemorySettings:account-a') {
-        started.resolve();
-        return gate.promise;
-      }
-      return getItem(key);
+    storage.getItem = () => {
+      started.resolve();
+      return gate.promise;
     };
 
     setAccountScope('account-a');

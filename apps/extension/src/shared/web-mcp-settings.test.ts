@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { setAccountScope } from './account-scope';
 import {
   DEFAULT_WEB_MCP_SETTINGS,
@@ -17,10 +17,6 @@ const createStorage = () => {
     values,
   };
 };
-
-afterEach(() => {
-  setAccountScope(null);
-});
 
 describe('web MCP settings storage', () => {
   it('defaults allowing WebMCP in safe mode to off', () => {
@@ -74,43 +70,49 @@ describe('web MCP settings storage', () => {
 
   it('keeps each account’s WebMCP setting isolated', async () => {
     const storage = createStorage();
-    setAccountScope('account-a');
-    await saveWebMcpSettings(storage, { allowWebMcpInSafeMode: true });
-    expect(storage.values.get('local:kiloWebMcpSettings:account-a')).toStrictEqual({
-      allowWebMcpInSafeMode: true,
-    });
+    try {
+      setAccountScope('account-a');
+      await saveWebMcpSettings(storage, { allowWebMcpInSafeMode: true });
+      expect(storage.values.get('local:kiloWebMcpSettings:account-a')).toStrictEqual({
+        allowWebMcpInSafeMode: true,
+      });
 
-    setAccountScope('account-b');
-    await expect(loadWebMcpSettings(storage)).resolves.toStrictEqual(DEFAULT_WEB_MCP_SETTINGS);
-    await saveWebMcpSettings(storage, { allowWebMcpInSafeMode: false });
+      setAccountScope('account-b');
+      await expect(loadWebMcpSettings(storage)).resolves.toStrictEqual(DEFAULT_WEB_MCP_SETTINGS);
+      await saveWebMcpSettings(storage, { allowWebMcpInSafeMode: false });
 
-    setAccountScope('account-a');
-    await expect(loadWebMcpSettings(storage)).resolves.toStrictEqual({
-      allowWebMcpInSafeMode: true,
-    });
+      setAccountScope('account-a');
+      await expect(loadWebMcpSettings(storage)).resolves.toStrictEqual({
+        allowWebMcpInSafeMode: true,
+      });
+    } finally {
+      setAccountScope(null);
+    }
   });
 
   it('returns the default when the account switches during a settings read', async () => {
     const storage = createStorage();
-    setAccountScope('account-a');
-    storage.values.set('local:kiloWebMcpSettings:account-a', { allowWebMcpInSafeMode: true });
+    try {
+      setAccountScope('account-a');
+      storage.values.set('local:kiloWebMcpSettings:account-a', { allowWebMcpInSafeMode: true });
 
-    const started = Promise.withResolvers<void>();
-    const gate = Promise.withResolvers<void>();
-    const getItem = storage.getItem;
-    storage.getItem = async key => {
-      if (key === 'local:kiloWebMcpSettings:account-a') {
+      const started = Promise.withResolvers<void>();
+      const gate = Promise.withResolvers<void>();
+      const { getItem } = storage;
+      storage.getItem = async () => {
         started.resolve();
         await gate.promise;
-      }
-      return getItem(key);
-    };
+        return getItem('local:kiloWebMcpSettings:account-a');
+      };
 
-    const loaded = loadWebMcpSettings(storage);
-    await started.promise;
-    setAccountScope('account-b');
-    gate.resolve();
+      const loaded = loadWebMcpSettings(storage);
+      await started.promise;
+      setAccountScope('account-b');
+      gate.resolve();
 
-    await expect(loaded).resolves.toStrictEqual(DEFAULT_WEB_MCP_SETTINGS);
+      await expect(loaded).resolves.toStrictEqual(DEFAULT_WEB_MCP_SETTINGS);
+    } finally {
+      setAccountScope(null);
+    }
   });
 });

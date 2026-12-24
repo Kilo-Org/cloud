@@ -24,6 +24,12 @@ import {
 const GATEWAY_SEGMENT_DURATION_MS = 3000;
 
 /**
+ * Default number of segment uploads allowed in flight at once. Uploads beyond
+ * this bound queue and start as soon as a slot frees.
+ */
+const DEFAULT_MAX_CONCURRENT_UPLOADS = 3;
+
+/**
  * The slice of an expo-audio recorder the engine drives. `AudioModule.AudioRecorder`
  * satisfies it structurally; tests fake it. `release()` detaches the native
  * object — every path that stops owning a recorder must call it exactly once.
@@ -65,6 +71,11 @@ export type GatewayVoiceInputEngineDeps = {
    * drive rotations without waiting.
    */
   segmentDurationMs?: number;
+  /**
+   * Maximum number of segment uploads in flight at once. Defaults to 3; values
+   * below 1 are clamped to 1.
+   */
+  maxConcurrentUploads?: number;
 };
 
 type RecorderHandle = {
@@ -79,6 +90,22 @@ type GatewayCredentials = {
   organizationId: string | null;
 };
 
+type SegmentOutcome =
+  | { kind: 'result'; text: string }
+  | { kind: 'empty' }
+  | { kind: 'error'; code: string };
+
+type SegmentTask = {
+  sequence: number;
+  uri: string;
+  controller: AbortController | null;
+};
+
+type CredentialsResolution =
+  | { status: 'ok'; credentials: GatewayCredentials }
+  | { status: 'error'; code: string }
+  | { status: 'aborted' };
+
 type GatewaySession = {
   /** BCP-47 hint carried from `start()` into every segment upload. */
   languageTag: string;
@@ -86,8 +113,6 @@ type GatewaySession = {
   handle: RecorderHandle | null;
   /** Set when `stop()` arrives while the recorder is still preparing. */
   stopRequested: boolean;
-  /** Owns the in-flight upload; `abort()` cancels it. */
-  uploadController: AbortController | null;
   /** Set by `stop()`/`abort()`; a stopped session never rotates again. */
   stopped: boolean;
   /** True once the first recorder has started, i.e. `start` was emitted. */
@@ -100,18 +125,35 @@ type GatewaySession = {
   finalizing: boolean;
   /** True once any segment produced non-empty text. */
   producedText: boolean;
-  /**
-   * Serializes segment uploads so their results apply in recording order.
-   * Never rejects: `finalizeStop` awaits it, and a rejected chain would skip
-   * the terminal `end` and every later segment.
-   */
-  uploadChain: Promise<void>;
-  /** Session-scoped credentials, cached before the first upload. */
-  credentials: GatewayCredentials | null;
+  /** Guards the single `transcribing` transition across stop/rotation races. */
+  transcribingEmitted: boolean;
+  /** Per-session bound on concurrent segment uploads. */
+  maxConcurrentUploads: number;
+  /** Segment uploads waiting for a free concurrency slot, in recording order. */
+  uploadQueue: SegmentTask[];
+  /** Segment uploads currently in flight, keyed by recording sequence. */
+  activeUploads: Map<number, SegmentTask>;
+  /** Completed outcomes awaiting ordered emission, keyed by sequence. */
+  outcomes: Map<number, SegmentOutcome>;
+  /** Next recording sequence assigned at enqueue time. */
+  nextEnqueueSequence: number;
+  /** Next recording sequence whose outcome has not been emitted yet. */
+  nextEmitSequence: number;
+  /** Earliest segment sequence that failed; later segments are discarded. */
+  failedSequence: number | null;
+  /** Session-scoped credential resolution shared by concurrent uploads. */
+  credentialsPromise: Promise<CredentialsResolution> | null;
+  /** Resolvers waiting for every upload to settle and drain. */
+  uploadWaiters: (() => void)[];
 };
 
 /** Outcome of detaching a completed segment: its file URI, or a failed stop. */
 type CapturedSegment = { ok: true; uri: string | null } | { ok: false };
+
+/** Outcome of stopping the outgoing segment and handing off capture to the successor. */
+type HandOffResult =
+  | { ok: true; uri: string | null; nextStarted: boolean }
+  | { ok: false; nextStarted: boolean };
 
 type AnyListener = (event: VoiceInputNativeEvent[keyof VoiceInputNativeEvent]) => void;
 
@@ -202,6 +244,19 @@ function isStopped(current: GatewaySession): boolean {
 }
 
 /**
+ * Read a controller's live aborted flag after an await, where control-flow
+ * narrowing from an earlier check would otherwise hide a concurrent abort.
+ */
+function isAborted(controller: AbortController): boolean {
+  return controller.signal.aborted;
+}
+
+/** Read the live failed flag across awaits; see `isStopped`. */
+function hasFailed(current: GatewaySession): boolean {
+  return current.failedSequence !== null;
+}
+
+/**
  * Gateway transcription engine: record with expo-audio in short segments,
  * upload each finished segment to the Kilo gateway, and emit one final result
  * per segment while the session is still listening. It implements the same
@@ -219,6 +274,10 @@ export function createGatewayVoiceInputEngine(deps: GatewayVoiceInputEngineDeps)
   const upload = deps.upload ?? transcribeRecording;
   const { deleteRecording } = deps;
   const segmentDurationMs = deps.segmentDurationMs ?? GATEWAY_SEGMENT_DURATION_MS;
+  const requestedConcurrency = deps.maxConcurrentUploads ?? DEFAULT_MAX_CONCURRENT_UPLOADS;
+  const maxConcurrentUploads = Number.isFinite(requestedConcurrency)
+    ? Math.max(1, Math.floor(requestedConcurrency))
+    : DEFAULT_MAX_CONCURRENT_UPLOADS;
   const listeners = new Map<keyof VoiceInputNativeEvent, Set<AnyListener>>();
   let session: GatewaySession | null = null;
 
@@ -257,20 +316,75 @@ export function createGatewayVoiceInputEngine(deps: GatewayVoiceInputEngineDeps)
     emit('end', null);
   };
 
+  const releaseUploadWaiters = (current: GatewaySession): void => {
+    if (current.uploadWaiters.length === 0) {
+      return;
+    }
+    const waiters = current.uploadWaiters;
+    current.uploadWaiters = [];
+    for (const resolve of waiters) {
+      resolve();
+    }
+  };
+
+  const notifyUploadWaiters = (current: GatewaySession): void => {
+    if (
+      current.uploadQueue.length > 0 ||
+      current.activeUploads.size > 0 ||
+      current.outcomes.size > 0
+    ) {
+      return;
+    }
+    releaseUploadWaiters(current);
+  };
+
+  /** Abort every in-flight upload and delete the files of unstarted segments. */
+  const cancelPendingUploads = (current: GatewaySession): void => {
+    for (const task of current.activeUploads.values()) {
+      task.controller?.abort();
+    }
+    const queued = current.uploadQueue;
+    current.uploadQueue = [];
+    for (const task of queued) {
+      void deleteRecordingFile(deleteRecording, task.uri);
+    }
+  };
+
+  /** Drop queued segments matching `predicate`, deleting their files. */
+  const discardQueuedUploads = (
+    current: GatewaySession,
+    predicate: (task: SegmentTask) => boolean
+  ): void => {
+    const kept: SegmentTask[] = [];
+    for (const task of current.uploadQueue) {
+      if (predicate(task)) {
+        void deleteRecordingFile(deleteRecording, task.uri);
+      } else {
+        kept.push(task);
+      }
+    }
+    current.uploadQueue = kept;
+  };
+
   /**
    * Terminalize the session on a failure. The rotation timer is cleared and
    * any recorder the session still owns is discarded: a failure can land
    * between rotations, when a fresh segment is already recording.
    */
   const fail = (current: GatewaySession, code: string): void => {
+    if (stale(current)) {
+      return;
+    }
     emit('error', { error: code, message: `gateway-voice-input: ${code}` });
     clearRotationTimer(current);
+    cancelPendingUploads(current);
     const handle = current.handle;
     current.handle = null;
     if (handle) {
       void discardRecording(handle, deleteRecording);
     }
     endSession(current);
+    releaseUploadWaiters(current);
   };
 
   /**
@@ -304,20 +418,28 @@ export function createGatewayVoiceInputEngine(deps: GatewayVoiceInputEngineDeps)
    * is live.
    */
   const stopAndHandOff = async (
+    current: GatewaySession,
     previous: RecorderHandle,
     next: RecorderHandle
-  ): Promise<CapturedSegment> => {
+  ): Promise<HandOffResult> => {
     try {
       await previous.recorder.stop();
     } catch {
       await releaseAndDeleteRecording(previous, deleteRecording);
-      return { ok: false };
+      return { ok: false, nextStarted: false };
     }
-    try {
-      next.recorder.record();
-    } catch {
+    if (stale(current) || hasFailed(current)) {
       await releaseAndDeleteRecording(previous, deleteRecording);
-      return { ok: false };
+      return { ok: false, nextStarted: false };
+    }
+    const stoppedDuringStop = isStopped(current);
+    if (!stoppedDuringStop) {
+      try {
+        next.recorder.record();
+      } catch {
+        await releaseAndDeleteRecording(previous, deleteRecording);
+        return { ok: false, nextStarted: false };
+      }
     }
     let uri: string | null = null;
     try {
@@ -326,7 +448,7 @@ export function createGatewayVoiceInputEngine(deps: GatewayVoiceInputEngineDeps)
       // A recorder that refuses a URI read has no file to delete.
     }
     releaseRecorder(previous);
-    return { ok: true, uri };
+    return { ok: true, uri, nextStarted: !stoppedDuringStop };
   };
 
   /**
@@ -338,140 +460,272 @@ export function createGatewayVoiceInputEngine(deps: GatewayVoiceInputEngineDeps)
       handle.recorder.record();
       return true;
     } catch {
-      if (!stale(current)) {
+      if (!stale(current) && !hasFailed(current)) {
         fail(current, 'client');
       }
       return false;
     }
   };
 
-  /**
-   * Transcribe one finished segment and emit its final result. Empty or
-   * no-speech segments are skipped silently; a real failure terminalizes the
-   * session with the classified gateway code. The file is deleted on every
-   * path, including an aborted upload.
-   */
-  const uploadSegment = async (current: GatewaySession, uri: string): Promise<void> => {
+  /** Resolve session-scoped credentials once, shared by all uploads. */
+  const loadCredentials = async (current: GatewaySession): Promise<CredentialsResolution> => {
+    let model: { id: string; name: string } | null = null;
     try {
-      if (stale(current)) {
+      model = await deps.readModelId();
+    } catch {
+      return stale(current) ? { status: 'aborted' } : { status: 'error', code: 'client' };
+    }
+    if (stale(current)) {
+      return { status: 'aborted' };
+    }
+    if (model === null) {
+      return { status: 'error', code: 'gateway-no-model' };
+    }
+    let authToken: string | null = null;
+    let organizationId: string | null = null;
+    try {
+      authToken = await deps.readAuthToken();
+      organizationId = await deps.readOrganizationId();
+    } catch {
+      return stale(current) ? { status: 'aborted' } : { status: 'error', code: 'client' };
+    }
+    if (stale(current)) {
+      return { status: 'aborted' };
+    }
+    if (authToken === null || authToken === '') {
+      // Without a token the gateway will answer 401; tell the user to sign in
+      // instead of burning an upload round-trip.
+      return { status: 'error', code: 'gateway-auth' };
+    }
+    return { status: 'ok', credentials: { authToken, model, organizationId } };
+  };
+
+  const resolveCredentials = (current: GatewaySession): Promise<CredentialsResolution> => {
+    current.credentialsPromise ??= loadCredentials(current);
+    return current.credentialsPromise;
+  };
+
+  /**
+   * Transcribe one finished segment and classify its outcome. Nothing is
+   * emitted here: callers buffer the outcome and emit strictly in recording
+   * sequence order. An aborted or superseded task returns `'aborted'`.
+   */
+  const uploadSegment = async (
+    current: GatewaySession,
+    uri: string,
+    controller: AbortController
+  ): Promise<SegmentOutcome | 'aborted'> => {
+    if (stale(current)) {
+      return 'aborted';
+    }
+    const resolution = await resolveCredentials(current);
+    if (resolution.status === 'aborted' || stale(current)) {
+      return 'aborted';
+    }
+    if (resolution.status === 'error') {
+      return { kind: 'error', code: resolution.code };
+    }
+    if (controller.signal.aborted) {
+      return 'aborted';
+    }
+    const credentials = resolution.credentials;
+    let result: TranscribeRecordingResult | undefined = undefined;
+    try {
+      result = await upload({
+        recordingUri: uri,
+        model: credentials.model,
+        language: current.languageTag,
+        organizationId: credentials.organizationId,
+        authToken: credentials.authToken,
+        signal: controller.signal,
+      });
+    } catch {
+      if (isAborted(controller) || stale(current)) {
+        return 'aborted';
+      }
+      return { kind: 'error', code: 'client' };
+    }
+    if (isAborted(controller) || stale(current)) {
+      return 'aborted';
+    }
+    const classification = classifyTranscriptionFailure(result);
+    if (classification === 'success' && result.ok && result.text.trim() !== '') {
+      return { kind: 'result', text: result.text };
+    }
+    if (classification === 'no-speech') {
+      // An empty segment is skipped silently; `stop()` reports no-speech
+      // only when the whole session produced nothing.
+      return { kind: 'empty' };
+    }
+    // 'unreachable' | 'timeout' | 'model-unavailable' | 'auth' | 'server' |
+    // 'invalid-response' → 'gateway-unreachable' | 'gateway-timeout' |
+    // 'gateway-model-unavailable' | 'gateway-auth' | 'gateway-server' |
+    // 'gateway-invalid-response' — the codes voice-input-state classifies.
+    return { kind: 'error', code: `gateway-${classification}` };
+  };
+
+  /** Record the earliest failed sequence and discard everything after it. */
+  const noteSegmentFailure = (current: GatewaySession, sequence: number): void => {
+    const existing = current.failedSequence;
+    if (existing !== null && sequence >= existing) {
+      return;
+    }
+    current.failedSequence = sequence;
+    for (const key of current.outcomes.keys()) {
+      if (key > sequence) {
+        current.outcomes.delete(key);
+      }
+    }
+    for (const task of current.activeUploads.values()) {
+      if (task.sequence > sequence) {
+        task.controller?.abort();
+      }
+    }
+    discardQueuedUploads(current, task => task.sequence > sequence);
+    clearRotationTimer(current);
+    const handle = current.handle;
+    current.handle = null;
+    if (handle) {
+      void discardRecording(handle, deleteRecording);
+    }
+  };
+
+  /** Terminalize an upload failure once every earlier result has emitted. */
+  const failOrdered = (current: GatewaySession, code: string): void => {
+    if (stale(current)) {
+      return;
+    }
+    emit('error', { error: code, message: `gateway-voice-input: ${code}` });
+    clearRotationTimer(current);
+    cancelPendingUploads(current);
+    const handle = current.handle;
+    current.handle = null;
+    if (handle) {
+      void discardRecording(handle, deleteRecording);
+    }
+    endSession(current);
+    releaseUploadWaiters(current);
+  };
+
+  /** Emit the session's single `transcribing` transition at most once. */
+  const emitTranscribingOnce = (current: GatewaySession): void => {
+    if (current.transcribingEmitted) {
+      return;
+    }
+    current.transcribingEmitted = true;
+    emit('transcribing', null);
+  };
+
+  /** Emit buffered outcomes in recording sequence order. */
+  const flushOutcomes = (current: GatewaySession): void => {
+    while (!stale(current)) {
+      const outcome = current.outcomes.get(current.nextEmitSequence);
+      if (!outcome) {
         return;
       }
-      let credentials = current.credentials;
-      if (credentials === null) {
-        let model: { id: string; name: string } | null = null;
-        try {
-          model = await deps.readModelId();
-        } catch {
-          // A rejected model read must not poison the upload chain: the
-          // session terminalizes like any other client failure.
-          if (!stale(current)) {
-            fail(current, 'client');
-          }
-          return;
-        }
-        if (stale(current)) {
-          return;
-        }
-        if (model === null) {
-          fail(current, 'gateway-no-model');
-          return;
-        }
-        let authToken: string | null = null;
-        let organizationId: string | null = null;
-        try {
-          authToken = await deps.readAuthToken();
-          organizationId = await deps.readOrganizationId();
-        } catch {
-          if (!stale(current)) {
-            fail(current, 'client');
-          }
-          return;
-        }
-        if (stale(current)) {
-          return;
-        }
-        if (authToken === null || authToken === '') {
-          // Without a token the gateway will answer 401; tell the user to sign
-          // in instead of burning an upload round-trip.
-          fail(current, 'gateway-auth');
-          return;
-        }
-        credentials = { authToken, model, organizationId };
-        current.credentials = credentials;
-      }
-      const controller = new AbortController();
-      current.uploadController = controller;
-      let result: TranscribeRecordingResult | undefined = undefined;
-      try {
-        result = await upload({
-          recordingUri: uri,
-          model: credentials.model,
-          language: current.languageTag,
-          organizationId: credentials.organizationId,
-          authToken: credentials.authToken,
-          signal: controller.signal,
-        });
-      } catch {
-        if (controller.signal.aborted || stale(current)) {
-          return;
-        }
-        fail(current, 'client');
-        return;
-      }
-      if (controller.signal.aborted || stale(current)) {
-        return;
-      }
-      const classification = classifyTranscriptionFailure(result);
-      if (classification === 'success' && result.ok && result.text.trim() !== '') {
+      current.outcomes.delete(current.nextEmitSequence);
+      current.nextEmitSequence += 1;
+      if (outcome.kind === 'result') {
         current.producedText = true;
         emit('result', {
           isFinal: true,
-          results: [{ transcript: result.text, confidence: 1, segments: [] }],
+          results: [{ transcript: outcome.text, confidence: 1, segments: [] }],
         });
+        if (stale(current)) {
+          return;
+        }
+        emit('progress', null);
+      } else if (outcome.kind === 'empty') {
+        emit('progress', null);
+      } else {
+        failOrdered(current, outcome.code);
         return;
       }
-      if (classification === 'no-speech') {
-        // An empty segment is skipped silently; `stop()` reports no-speech
-        // only when the whole session produced nothing.
+    }
+  };
+
+  const runUploadTask = async (current: GatewaySession, task: SegmentTask): Promise<void> => {
+    const controller = new AbortController();
+    task.controller = controller;
+    current.activeUploads.set(task.sequence, task);
+    let outcome: SegmentOutcome | 'aborted' = 'aborted';
+    try {
+      outcome = await uploadSegment(current, task.uri, controller);
+    } catch {
+      // `uploadSegment` handles its own known failures, so reaching this catch
+      // means an unexpected defect. Never drop the segment silently, and
+      // never report the recording: only the event name is sent.
+      captureTelemetry({
+        level: 'error',
+        message: 'voice-input segment upload threw',
+        tags: { 'error.subsystem': 'voice-input', 'error.operation': 'segment-upload' },
+      });
+      outcome = { kind: 'error', code: 'client' };
+    }
+    // Free the upload slot and process the outcome before best-effort file
+    // cleanup: a slow delete must not stall slot reuse, ordered emission, or
+    // failure terminalization.
+    current.activeUploads.delete(task.sequence);
+    void deleteRecordingFile(deleteRecording, task.uri);
+    if (stale(current)) {
+      releaseUploadWaiters(current);
+      return;
+    }
+    if (current.failedSequence !== null && task.sequence > current.failedSequence) {
+      pumpUploads(current);
+      notifyUploadWaiters(current);
+      return;
+    }
+    if (outcome === 'aborted') {
+      pumpUploads(current);
+      notifyUploadWaiters(current);
+      return;
+    }
+    if (outcome.kind === 'error') {
+      noteSegmentFailure(current, task.sequence);
+      if (current.failedSequence === null || task.sequence <= current.failedSequence) {
+        current.outcomes.set(task.sequence, outcome);
+      }
+    } else {
+      current.outcomes.set(task.sequence, outcome);
+    }
+    flushOutcomes(current);
+    pumpUploads(current);
+    notifyUploadWaiters(current);
+  };
+
+  /** Start queued uploads while a concurrency slot is free. */
+  const pumpUploads = (current: GatewaySession): void => {
+    while (
+      !stale(current) &&
+      current.uploadQueue.length > 0 &&
+      current.activeUploads.size < current.maxConcurrentUploads
+    ) {
+      const task = current.uploadQueue.shift();
+      if (!task) {
         return;
       }
-      // 'unreachable' | 'timeout' | 'model-unavailable' | 'auth' | 'server' |
-      // 'invalid-response' → 'gateway-unreachable' | 'gateway-timeout' |
-      // 'gateway-model-unavailable' | 'gateway-auth' | 'gateway-server' |
-      // 'gateway-invalid-response' — the codes voice-input-state classifies.
-      fail(current, `gateway-${classification}`);
-    } finally {
-      await deleteRecordingFile(deleteRecording, uri);
+      if (current.failedSequence !== null && task.sequence > current.failedSequence) {
+        void deleteRecordingFile(deleteRecording, task.uri);
+      } else {
+        void runUploadTask(current, task);
+      }
     }
   };
 
   /**
-   * Queue one segment upload behind the previous ones. Each upload reports its
-   * own failure through `fail`.
+   * Enqueue one segment upload in recording order. The pool starts it now if
+   * a slot is free, otherwise the next settled upload starts it immediately.
    */
   const enqueueSegmentUpload = (current: GatewaySession, uri: string): void => {
-    const previous = current.uploadChain;
-    current.uploadChain = (async () => {
-      try {
-        await previous;
-        await uploadSegment(current, uri);
-        if (!stale(current)) {
-          // One finished segment: the queue advanced even when it produced no
-          // text. A stop waiting on the drain measures its silence from here.
-          emit('progress', null);
-        }
-      } catch {
-        // `uploadSegment` handles its own known failures, so reaching this
-        // catch means an unexpected defect. Keep the chain alive for the next
-        // segment and the drain in `finalizeStop`, but never drop a segment
-        // silently: the event name alone is reported, never the recording.
-        captureTelemetry({
-          level: 'error',
-          message: 'voice-input segment upload threw',
-          tags: { 'error.subsystem': 'voice-input', 'error.operation': 'segment-upload' },
-        });
-      }
-    })();
+    const sequence = current.nextEnqueueSequence;
+    current.nextEnqueueSequence += 1;
+    if (stale(current)) {
+      void deleteRecordingFile(deleteRecording, uri);
+      return;
+    }
+    current.uploadQueue.push({ sequence, uri, controller: null });
+    pumpUploads(current);
   };
 
   /**
@@ -485,7 +739,7 @@ export function createGatewayVoiceInputEngine(deps: GatewayVoiceInputEngineDeps)
     let handle: RecorderHandle | null = null;
     try {
       await deps.setAudioMode({ allowsRecording: true });
-      if (stale(current)) {
+      if (stale(current) || hasFailed(current)) {
         return null;
       }
       const recorder = deps.createRecorder();
@@ -495,12 +749,12 @@ export function createGatewayVoiceInputEngine(deps: GatewayVoiceInputEngineDeps)
       } catch {
         await releaseAndDeleteRecording(handle, deleteRecording);
         handle = null;
-        if (!stale(current)) {
+        if (!stale(current) && !hasFailed(current)) {
           fail(current, 'client');
         }
         return null;
       }
-      if (stale(current)) {
+      if (stale(current) || hasFailed(current)) {
         await releaseAndDeleteRecording(handle, deleteRecording);
         handle = null;
         return null;
@@ -510,7 +764,7 @@ export function createGatewayVoiceInputEngine(deps: GatewayVoiceInputEngineDeps)
       if (handle) {
         await releaseAndDeleteRecording(handle, deleteRecording);
       }
-      if (!stale(current)) {
+      if (!stale(current) && !hasFailed(current)) {
         fail(current, 'client');
       }
       return null;
@@ -529,7 +783,18 @@ export function createGatewayVoiceInputEngine(deps: GatewayVoiceInputEngineDeps)
     current.finalizing = true;
     clearRotationTimer(current);
     try {
-      await current.uploadChain;
+      // Wait until every enqueued segment has settled and drained in order.
+      while (
+        !stale(current) &&
+        (current.uploadQueue.length > 0 ||
+          current.activeUploads.size > 0 ||
+          current.outcomes.size > 0)
+      ) {
+        // eslint-disable-next-line no-await-in-loop -- each pass waits for the next upload state change
+        await new Promise<void>(resolve => {
+          current.uploadWaiters.push(resolve);
+        });
+      }
       if (stale(current)) {
         return;
       }
@@ -553,10 +818,14 @@ export function createGatewayVoiceInputEngine(deps: GatewayVoiceInputEngineDeps)
     handle: RecorderHandle
   ): Promise<void> => {
     const captured = await detachSegment(handle);
-    if (!captured.ok || captured.uri === null || captured.uri === '') {
-      if (!stale(current)) {
-        fail(current, 'client');
+    if (stale(current) || hasFailed(current)) {
+      if (captured.ok) {
+        await deleteRecordingFile(deleteRecording, captured.uri);
       }
+      return;
+    }
+    if (!captured.ok || captured.uri === null || captured.uri === '') {
+      fail(current, 'client');
       return;
     }
     enqueueSegmentUpload(current, captured.uri);
@@ -567,35 +836,75 @@ export function createGatewayVoiceInputEngine(deps: GatewayVoiceInputEngineDeps)
    * One segment elapsed: prepare a successor while the finished segment is
    * still recording, then stop the finished segment and start the successor in
    * one handoff — the microphone is never idle for the successor's creation,
-   * preparation or audio-mode setup. A `stop()` that raced this rotation owns
-   * the terminal signals, so the continuation emits `transcribing` and
-   * finalizes on its behalf.
+   * preparation or audio-mode setup. A `stop()` that raced this rotation
+   * already emitted `transcribing`; the continuation captures and finalizes
+   * on its behalf.
    */
   const rotateSegment = async (current: GatewaySession): Promise<void> => {
     clearRotationTimer(current);
-    if (stale(current) || current.stopped || current.finalizing) {
+    if (
+      stale(current) ||
+      current.stopped ||
+      current.finalizing ||
+      current.failedSequence !== null
+    ) {
       return;
     }
     current.rotationInFlight = true;
     try {
+      const disposeSuccessor = (handle: RecorderHandle, started: boolean): Promise<void> =>
+        started
+          ? discardRecording(handle, deleteRecording)
+          : releaseAndDeleteRecording(handle, deleteRecording);
       const next = await prepareRecorder(current);
       if (!next) {
-        // `prepareRecorder` terminalized the session, or it was taken over.
+        // `prepareRecorder` terminalized the session, or it failed/was taken over.
         return;
       }
-      if (stale(current)) {
+      if (stale(current) || hasFailed(current)) {
         await releaseAndDeleteRecording(next, deleteRecording);
+        return;
+      }
+      if (isStopped(current)) {
+        await releaseAndDeleteRecording(next, deleteRecording);
+        if (stale(current) || hasFailed(current)) {
+          return;
+        }
+        const active = current.handle;
+        current.handle = null;
+        emitTranscribingOnce(current);
+        if (active) {
+          void completeSegmentAndFinalize(current, active);
+        } else {
+          void finalizeStop(current);
+        }
         return;
       }
       const previous = current.handle;
       current.handle = null;
       if (previous) {
-        const captured = await stopAndHandOff(previous, next);
+        const captured = await stopAndHandOff(current, previous, next);
         if (!captured.ok || captured.uri === null || captured.uri === '') {
-          await releaseAndDeleteRecording(next, deleteRecording);
-          if (!stale(current)) {
+          await disposeSuccessor(next, captured.nextStarted);
+          if (!stale(current) && !hasFailed(current)) {
             fail(current, 'client');
           }
+          return;
+        }
+        if (stale(current) || hasFailed(current)) {
+          await disposeSuccessor(next, captured.nextStarted);
+          await deleteRecordingFile(deleteRecording, captured.uri);
+          return;
+        }
+        if (!captured.nextStarted) {
+          await releaseAndDeleteRecording(next, deleteRecording);
+          if (stale(current) || hasFailed(current)) {
+            await deleteRecordingFile(deleteRecording, captured.uri);
+            return;
+          }
+          enqueueSegmentUpload(current, captured.uri);
+          emitTranscribingOnce(current);
+          void finalizeStop(current);
           return;
         }
         enqueueSegmentUpload(current, captured.uri);
@@ -603,18 +912,17 @@ export function createGatewayVoiceInputEngine(deps: GatewayVoiceInputEngineDeps)
         await releaseAndDeleteRecording(next, deleteRecording);
         return;
       }
-      if (stale(current)) {
-        // The session was aborted or replaced mid-rotation; its recorder is
-        // the successor, which abort could not see while it was being handed
-        // off, so free it here.
-        current.handle = null;
-        await releaseAndDeleteRecording(next, deleteRecording);
+      if (stale(current) || hasFailed(current)) {
+        // The session was aborted, failed, or replaced mid-rotation; its
+        // recorder is the successor, which abort could not see while it was
+        // being handed off, so stop and free it here.
+        await discardRecording(next, deleteRecording);
         return;
       }
       current.handle = next;
       if (isStopped(current)) {
-        // `stop()` arrived while rotating; it left the terminal signals here.
-        emit('transcribing', null);
+        // `stop()` arrived while rotating; it already emitted `transcribing`.
+        emitTranscribingOnce(current);
         current.handle = null;
         void completeSegmentAndFinalize(current, next);
         return;
@@ -627,7 +935,12 @@ export function createGatewayVoiceInputEngine(deps: GatewayVoiceInputEngineDeps)
 
   /** Arm the next segment rotation unless the session is stopping or gone. */
   const scheduleRotation = (current: GatewaySession): void => {
-    if (stale(current) || current.stopped || current.finalizing) {
+    if (
+      stale(current) ||
+      current.stopped ||
+      current.finalizing ||
+      current.failedSequence !== null
+    ) {
       return;
     }
     current.rotationTimer = setTimeout(() => {
@@ -653,11 +966,14 @@ export function createGatewayVoiceInputEngine(deps: GatewayVoiceInputEngineDeps)
     // record; while preparing, `stop()` sets `stopRequested` instead.
     current.handle = handle;
     emit('start', null);
+    if (stale(current)) {
+      return;
+    }
     current.recordingStarted = true;
     if (current.stopped) {
       // `stop()` arrived while we were still preparing: emit transcribing
       // after start, then run the upload path so the session terminalizes.
-      emit('transcribing', null);
+      emitTranscribingOnce(current);
       current.handle = null;
       void completeSegmentAndFinalize(current, handle);
       return;
@@ -705,7 +1021,8 @@ export function createGatewayVoiceInputEngine(deps: GatewayVoiceInputEngineDeps)
       if (previous) {
         previous.stopped = true;
         clearRotationTimer(previous);
-        previous.uploadController?.abort();
+        cancelPendingUploads(previous);
+        releaseUploadWaiters(previous);
         const previousHandle = previous.handle;
         previous.handle = null;
         if (previousHandle) {
@@ -715,32 +1032,48 @@ export function createGatewayVoiceInputEngine(deps: GatewayVoiceInputEngineDeps)
       // Any previous session's upload (if still in flight) owns its own abort
       // controller and cannot emit into this one.
       const current: GatewaySession = {
-        credentials: null,
+        activeUploads: new Map(),
+        credentialsPromise: null,
+        failedSequence: null,
         finalizing: false,
         handle: null,
         languageTag: options.lang,
+        maxConcurrentUploads,
+        nextEmitSequence: 0,
+        nextEnqueueSequence: 0,
+        outcomes: new Map(),
         producedText: false,
         recordingStarted: false,
         rotationInFlight: false,
         rotationTimer: null,
         stopped: false,
         stopRequested: false,
-        uploadChain: Promise.resolve(),
-        uploadController: null,
+        transcribingEmitted: false,
+        uploadQueue: [],
+        uploadWaiters: [],
       };
       session = current;
       void startPrep(current);
     },
     stop: (): void => {
       const current = session;
-      if (!current) {
+      if (!current || current.stopped) {
         return;
       }
       current.stopped = true;
       clearRotationTimer(current);
+      if (current.failedSequence !== null) {
+        // A failed segment already stopped capture. This first stop still
+        // owns the `transcribing` transition while earlier segments drain,
+        // without capturing or uploading another segment.
+        emitTranscribingOnce(current);
+        return;
+      }
       if (current.rotationInFlight) {
-        // A rotation is mid-flight; its continuation emits `transcribing` and
-        // finalizes once it has captured the in-flight segment.
+        // A rotation is mid-flight; its continuation still captures and
+        // uploads the in-flight segment, but the stop transition is emitted
+        // now so a race with failure cleanup cannot lose it.
+        emitTranscribingOnce(current);
         return;
       }
       const handle = current.handle;
@@ -751,7 +1084,7 @@ export function createGatewayVoiceInputEngine(deps: GatewayVoiceInputEngineDeps)
       }
       // Synchronous first signal: the UI flips to "Transcribing…" before the
       // recorder stop / upload awaits begin.
-      emit('transcribing', null);
+      emitTranscribingOnce(current);
       current.handle = null;
       void completeSegmentAndFinalize(current, handle);
     },
@@ -763,13 +1096,14 @@ export function createGatewayVoiceInputEngine(deps: GatewayVoiceInputEngineDeps)
       }
       current.stopped = true;
       clearRotationTimer(current);
-      current.uploadController?.abort();
+      cancelPendingUploads(current);
       const handle = current.handle;
       current.handle = null;
       if (handle) {
         void discardRecording(handle, deleteRecording);
       }
       emit('end', null);
+      releaseUploadWaiters(current);
     },
   };
 }

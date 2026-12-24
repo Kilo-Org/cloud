@@ -6,6 +6,7 @@ import {
   EncryptionConfigurationError,
   GITHUB_USER_TOKEN_ENVELOPE_SCHEME,
   type EnvelopePrivateKeySlot,
+  type GcpKmsDekCache,
 } from '@kilocode/encryption';
 import { lockGitHubGrant } from '@kilocode/db/github-identity';
 import { getWorkerDb } from '@kilocode/db/client';
@@ -36,6 +37,112 @@ const RefreshResponseSchema = z.object({
   refresh_token_expires_in: z.number().positive(),
 });
 const RefreshErrorResponseSchema = z.object({ error: z.literal('bad_refresh_token') });
+
+const DEFAULT_GITHUB_KMS_DEK_CACHE_MAX_ENTRIES = 1000;
+const DEFAULT_GITHUB_KMS_DEK_CACHE_TTL_MS = 5 * 60 * 1000;
+
+export type GitHubKmsDekCacheOptions = {
+  maxEntries?: number;
+  ttlMs?: number;
+  /** Test seam; production uses the monotonic `performance.now()`. */
+  now?: () => number;
+};
+
+export type GitHubKmsDekCache = {
+  get(key: string): Uint8Array<ArrayBuffer> | undefined;
+  set(key: string, dek: Uint8Array<ArrayBuffer>, authorizationId?: string): void;
+  invalidateAuthorization(authorizationId: string): void;
+  clear(): void;
+};
+
+/**
+ * Bounded per-isolate DEK cache. Expiry is lazy against a monotonic clock, so it
+ * needs no timers and runs unchanged in Cloudflare Workers. Keys are cryptographic
+ * identities supplied by the KMS decrypter; entries carry the authorization that
+ * populated them so refresh, revocation, and deletion can clear them.
+ *
+ * Revocation window: a warm hit skips Cloud KMS entirely, so disabling or
+ * destroying a CryptoKeyVersion, or revoking the Worker's decrypt permission,
+ * takes effect in a given isolate only once the cached entry expires (at most
+ * `ttlMs`, 5 minutes by default) or is evicted. Row-level revocation, refresh,
+ * and deletion invalidate the matching authorization's entries immediately;
+ * recycling the isolate or deploying new code clears the whole cache.
+ */
+export function createGitHubKmsDekCache(options: GitHubKmsDekCacheOptions = {}): GitHubKmsDekCache {
+  const maxEntries = Math.max(
+    1,
+    Math.floor(options.maxEntries ?? DEFAULT_GITHUB_KMS_DEK_CACHE_MAX_ENTRIES)
+  );
+  const ttlMs = Math.max(0, options.ttlMs ?? DEFAULT_GITHUB_KMS_DEK_CACHE_TTL_MS);
+  const now = options.now ?? (() => performance.now());
+  const entries = new Map<
+    string,
+    { dek: Uint8Array<ArrayBuffer>; expiresAt: number; authorizationId?: string }
+  >();
+
+  function drop(key: string): void {
+    const entry = entries.get(key);
+    if (!entry) return;
+    entry.dek.fill(0);
+    entries.delete(key);
+  }
+
+  function sweepExpired(current: number): void {
+    for (const [key, entry] of entries) {
+      if (entry.expiresAt <= current) drop(key);
+    }
+  }
+
+  return {
+    get(key) {
+      const entry = entries.get(key);
+      if (!entry) return undefined;
+      if (entry.expiresAt <= now()) {
+        drop(key);
+        return undefined;
+      }
+      // Refresh recency without extending the insertion-based expiry.
+      entries.delete(key);
+      entries.set(key, entry);
+      return entry.dek.slice();
+    },
+    set(key, dek, authorizationId) {
+      drop(key);
+      const current = now();
+      sweepExpired(current);
+      while (entries.size >= maxEntries) {
+        const oldest = entries.keys().next();
+        if (oldest.done) break;
+        drop(oldest.value);
+      }
+      entries.set(key, {
+        dek: dek.slice(),
+        expiresAt: current + ttlMs,
+        ...(authorizationId === undefined ? {} : { authorizationId }),
+      });
+    },
+    invalidateAuthorization(authorizationId) {
+      for (const [key, entry] of entries) {
+        if (entry.authorizationId === authorizationId) drop(key);
+      }
+    },
+    clear() {
+      for (const key of entries.keys()) drop(key);
+      entries.clear();
+    },
+  };
+}
+
+const defaultGitHubKmsDekCache = createGitHubKmsDekCache();
+
+export function invalidateGitHubKmsDekCacheForAuthorization(authorizationId: string): void {
+  defaultGitHubKmsDekCache.invalidateAuthorization(authorizationId);
+}
+
+/** Operational kill switch for the per-isolate cache; tests also call it between cases. */
+export function clearGitHubKmsDekCache(): void {
+  defaultGitHubKmsDekCache.clear();
+}
 
 export type AuthorizationRow = typeof user_github_app_tokens.$inferSelect;
 type WorkerDb = ReturnType<typeof getWorkerDb>;
@@ -138,6 +245,11 @@ export class GitHubAppCredentialLifecycle {
   ) {}
 
   protected invalidateRepoPushPermissionCache(_authorizationId: string): void {}
+
+  protected invalidateCredentialCaches(authorizationId: string): void {
+    this.invalidateRepoPushPermissionCache(authorizationId);
+    invalidateGitHubKmsDekCacheForAuthorization(authorizationId);
+  }
 
   protected getDatabase(): WorkerDb {
     if (!this.env.HYPERDRIVE) {
@@ -258,7 +370,8 @@ export class GitHubAppCredentialLifecycle {
     const result = await decryptGitTokenKmsEnvelope(
       this.env,
       encrypted,
-      this.getCredentialAad(authorization, kind)
+      this.getCredentialAad(authorization, kind),
+      { dekCacheStore: this.kmsDekCacheStoreFor(authorization.id) }
     );
     switch (result.status) {
       case 'available':
@@ -269,6 +382,13 @@ export class GitHubAppCredentialLifecycle {
       case 'unreadable':
         throw new CredentialSelectionError('credential_unreadable');
     }
+  }
+
+  private kmsDekCacheStoreFor(authorizationId: string): GcpKmsDekCache {
+    return {
+      get: key => defaultGitHubKmsDekCache.get(key),
+      set: (key, dek) => defaultGitHubKmsDekCache.set(key, dek, authorizationId),
+    };
   }
 
   private async getDecryptionKeys(): Promise<Parameters<typeof decryptKeyedEnvelope>[2]> {
@@ -465,7 +585,7 @@ export class GitHubAppCredentialLifecycle {
       const result = await db.transaction(tx =>
         this.commitRefresh(tx, candidate, refreshed, attemptId, writer)
       );
-      if (result === 'refreshed') this.invalidateRepoPushPermissionCache(candidate.id);
+      if (result === 'refreshed') this.invalidateCredentialCaches(candidate.id);
       return result;
     } finally {
       writer.wipe();
@@ -541,10 +661,13 @@ export class GitHubAppCredentialLifecycle {
       .where(eq(user_github_app_tokens.id, candidate.id))
       .limit(1);
     if (!authorization) {
-      this.invalidateRepoPushPermissionCache(candidate.id);
+      this.invalidateCredentialCaches(candidate.id);
       return 'transient_failure';
     }
-    if (authorization.revoked_at) return 'terminal_rejection';
+    if (authorization.revoked_at) {
+      this.invalidateCredentialCaches(candidate.id);
+      return 'terminal_rejection';
+    }
     if (authorization.credential_source !== 'github_app') return 'refreshed';
     if (authorization.credential_version !== candidate.credential_version) {
       // Another request already refreshed/rotated this grant. The current row is
@@ -622,10 +745,13 @@ export class GitHubAppCredentialLifecycle {
       .where(eq(user_github_app_tokens.id, candidate.id))
       .limit(1);
     if (!authorization) {
-      this.invalidateRepoPushPermissionCache(candidate.id);
+      this.invalidateCredentialCaches(candidate.id);
       return 'transient_failure';
     }
-    if (authorization.revoked_at) return 'terminal_rejection';
+    if (authorization.revoked_at) {
+      this.invalidateCredentialCaches(candidate.id);
+      return 'terminal_rejection';
+    }
     if (authorization.credential_source !== 'github_app') return 'refreshed';
     if (authorization.credential_version !== candidate.credential_version) {
       // A concurrent refresh committed the new secrets while this request
@@ -671,6 +797,7 @@ export class GitHubAppCredentialLifecycle {
       .from(user_github_app_tokens)
       .where(eq(user_github_app_tokens.id, authorization.id))
       .limit(1);
+    this.invalidateCredentialCaches(candidate.id);
     if (winner && !winner.revoked_at) return 'refreshed';
     return 'transient_failure';
   }
@@ -788,6 +915,7 @@ export class GitHubAppCredentialLifecycle {
       // A concurrent writer moved the credential generation during the
       // exchange: continue the disconnect against the current generation. An
       // absent row means another writer already finished cleanup.
+      this.invalidateCredentialCaches(authorization.id);
       const [current] = await db
         .select()
         .from(user_github_app_tokens)
@@ -795,6 +923,7 @@ export class GitHubAppCredentialLifecycle {
         .limit(1);
       return current ? { authorization: current, accessToken: null } : null;
     }
+    this.invalidateCredentialCaches(authorization.id);
     return { authorization: updated, accessToken: data.access_token };
   }
 
@@ -802,7 +931,7 @@ export class GitHubAppCredentialLifecycle {
     db: WorkerTransaction,
     authorization: AuthorizationRow
   ): Promise<void> {
-    this.invalidateRepoPushPermissionCache(authorization.id);
+    this.invalidateCredentialCaches(authorization.id);
     const [current] = await db
       .select({ kmsKeyArn: user_github_app_tokens.signing_key_kms_key_arn })
       .from(user_github_app_tokens)
@@ -839,7 +968,7 @@ export class GitHubAppCredentialLifecycle {
     authorization: AuthorizationRow,
     reason: string
   ): Promise<void> {
-    this.invalidateRepoPushPermissionCache(authorization.id);
+    this.invalidateCredentialCaches(authorization.id);
     await db.transaction(async tx => {
       const [current] = await tx
         .select({ kmsKeyArn: user_github_app_tokens.signing_key_kms_key_arn })

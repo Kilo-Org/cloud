@@ -2125,12 +2125,17 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
   );
   assert.ok(
     affectedStep.run.includes(
-      `test_scripts_db_suites='["container-usage","session-ingest","worker-utils"]'`
+      `test_scripts_db_suites='["container-usage","session-ingest-do","session-ingest-pg","worker-utils"]'`
     ),
     'the data filter selects every DB suite'
   );
   assert.match(affectedStep.run, /contains\(\["container-usage-meter"\]\)/);
   assert.match(affectedStep.run, /contains\(\["cloudflare-session-ingest"\]\)/);
+  assert.match(
+    affectedStep.run,
+    /if \$session then "session-ingest-do", "session-ingest-pg" else empty end/,
+    'the session-ingest suites run as two parallel rows'
+  );
   assert.match(affectedStep.run, /if \(\$meter or \$session\) then "worker-utils" else empty end/);
   assert.match(affectedStep.run, /echo "test_scripts_db_suites=\$test_scripts_db_suites"/);
 
@@ -2203,13 +2208,13 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
     "matrix.suite == 'container-usage' && (needs.changes.outputs.test_scripts_db == 'true' || needs.changes.outputs.data_meter == 'true')",
     'the meter suite reads its filter and the detector answer'
   );
-  for (const name of [
-    'Run Session Ingest Durable Object regressions',
-    'Run Session Ingest Postgres tests',
+  for (const [name, suite] of [
+    ['Run Session Ingest Durable Object regressions', 'session-ingest-do'],
+    ['Run Session Ingest Postgres tests', 'session-ingest-pg'],
   ]) {
     assert.equal(
       dbStep(name).if,
-      "matrix.suite == 'session-ingest' && (needs.changes.outputs.test_scripts_db == 'true' || needs.changes.outputs.data_session_ingest == 'true')",
+      `matrix.suite == '${suite}' && (needs.changes.outputs.test_scripts_db == 'true' || needs.changes.outputs.data_session_ingest == 'true')`,
       `${name}: gated on the data filter, its matrix suite, and the detector answer`
     );
   }
@@ -2228,6 +2233,54 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
     'NODE_ENV=development pnpm drizzle migrate && pnpm --filter @kilocode/worker-utils test:postgres',
     'the worker-utils suite migrates its own schema'
   );
+  assert.equal(
+    dbJob['runs-on'],
+    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('[\"self-hosted\",\"{0}\"]', vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('[\"self-hosted\",\"{0}\"]', vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}"
+  );
+  for (const service of ['postgres', 'redis', 'redis-http']) {
+    assert.match(
+      String(dbJob.services[service].image),
+      /KWF_WARM_RUNNER_LABEL, 'kwf-'\)\) \|\| \(github\.event_name == 'pull_request'.*KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\)\)\) && '.*' \|\| '' \}\}$/,
+      `${service}: empty image string on warm hosts skips the duplicate container`
+    );
+  }
+  assert.equal(
+    dbJob.steps.find(step => step.name === 'Fast warm checkout')?.if,
+    "${{ startsWith(runner.name, 'kwf-spot-') }}",
+    'the warm branch checks out from the host mirror'
+  );
+  assert.equal(
+    dbJob.steps.find(step => String(step.uses).startsWith('useblacksmith/checkout@'))?.if,
+    "${{ !startsWith(runner.name, 'kwf-spot-') }}",
+    'the Blacksmith fallback checks out only off warm hosts'
+  );
+  const dbInstall = dbStep('Install dependencies');
+  assert.equal(dbInstall.env.SUITE, '${{ matrix.suite }}');
+  for (const [suite, filters] of [
+    [
+      'container-usage',
+      "--filter 'container-usage-meter...' --filter '@kilocode/db...' --filter kilocode-monorepo",
+    ],
+    [
+      'session-ingest-do',
+      "--filter 'cloudflare-session-ingest...' --filter 'notifications...' --filter 'cloudflare-security-auto-analysis...'",
+    ],
+    [
+      'session-ingest-pg',
+      "--filter 'cloudflare-session-ingest...' --filter 'notifications...' --filter 'cloudflare-security-auto-analysis...' --filter '@kilocode/db...' --filter kilocode-monorepo",
+    ],
+    [
+      'worker-utils',
+      "--filter '@kilocode/worker-utils...' --filter '@kilocode/db...' --filter kilocode-monorepo",
+    ],
+  ]) {
+    const escape = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    assert.match(
+      dbInstall.run,
+      new RegExp(`${escape(suite)}\\)\\s+args=\\(${escape(filters)}\\)`),
+      `${suite}: installs its closure, the database closure and the root project`
+    );
+  }
   const heartbeat = ciJobs['workspace-tests'].steps.find(
     candidate => candidate.name === 'Test native heartbeat attachment compatibility'
   );
@@ -2417,6 +2470,25 @@ test('the session-sync Postgres job installs the closure its steps read', () => 
     [sessionSyncPostgresInstall],
     'one install links the session-sync closure, the database closure and the root project'
   );
+  assert.equal(
+    job['runs-on'],
+    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('[\"self-hosted\",\"{0}\"]', vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('[\"self-hosted\",\"{0}\"]', vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}"
+  );
+  assert.match(
+    String(job.services.postgres.image),
+    /KWF_WARM_RUNNER_LABEL, 'kwf-'\)\) \|\| \(github\.event_name == 'pull_request'.*KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\)\)\) && 'pgvector\/pgvector@sha256:[0-9a-f]+' \|\| '' \}\}$/,
+    'the warm-postgres sidecar serves the warm branch and the service launches off it'
+  );
+  assert.equal(
+    job.steps.find(step => step.name === 'Fast warm checkout')?.if,
+    "${{ startsWith(runner.name, 'kwf-spot-') }}",
+    'the warm branch checks out from the host mirror'
+  );
+  assert.equal(
+    job.steps.find(step => String(step.uses).startsWith('useblacksmith/checkout@'))?.if,
+    "${{ !startsWith(runner.name, 'kwf-spot-') }}",
+    'the Blacksmith fallback checks out only off warm hosts'
+  );
   const run = job.steps.find(step => step.name === 'Run session-sync account database tests');
   assert.equal(
     run.run,
@@ -2547,7 +2619,22 @@ const wiringInstall =
   'pnpm install --frozen-lockfile --ignore-scripts --filter cloudflare-usage-ingest --filter @kilocode/env-config --filter kilocode-monorepo';
 
 test('the ci-wiring job installs its closure in one pass', () => {
-  const steps = ciJobs['ci-wiring'].steps;
+  const job = ciJobs['ci-wiring'];
+  const steps = job.steps;
+  assert.equal(
+    job['runs-on'],
+    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('[\"self-hosted\",\"{0}\"]', vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('[\"self-hosted\",\"{0}\"]', vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}"
+  );
+  assert.equal(
+    steps.find(step => step.name === 'Fast warm checkout')?.if,
+    "${{ startsWith(runner.name, 'kwf-spot-') }}",
+    'the warm branch checks out from the host mirror'
+  );
+  assert.equal(
+    steps.find(step => String(step.uses).startsWith('useblacksmith/checkout@'))?.if,
+    "${{ !startsWith(runner.name, 'kwf-spot-') }}",
+    'the Blacksmith fallback checks out only off warm hosts'
+  );
   const installs = steps.filter(step => /^pnpm\b.*\binstall\b/.test(step.run ?? ''));
   assert.deepEqual(
     installs.map(step => step.run),

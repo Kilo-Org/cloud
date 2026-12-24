@@ -681,6 +681,95 @@ describe('UsageBreakdownScreen connected export and scope', () => {
     ui.unmount();
   });
 
+  it('suppresses the success toast when the export resolves after the screen unmounts', async () => {
+    tableState.rows = ROWS;
+    let resolveExport: () => void = () => undefined;
+    exportState.exportUsageTableCsv.mockImplementationOnce(
+      () =>
+        new Promise<undefined>(resolve => {
+          resolveExport = () => {
+            resolve(undefined);
+          };
+        })
+    );
+    const ui = await renderWithProviders(
+      createElement(PersonalUsageBreakdownScreen, { initial: INITIAL })
+    );
+    await act(async () => {
+      (exportButton(ui.renderer).onPress as () => void)();
+      await Promise.resolve();
+    });
+    expect(exportState.exportUsageTableCsv).toHaveBeenCalledTimes(1);
+    ui.unmount();
+    await act(async () => {
+      resolveExport();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(toastState.success).not.toHaveBeenCalled();
+    expect(toastState.error).not.toHaveBeenCalled();
+  });
+
+  it('suppresses the error toast when the export rejects after the screen unmounts', async () => {
+    tableState.rows = ROWS;
+    let rejectExport: (error: Error) => void = () => undefined;
+    exportState.exportUsageTableCsv.mockImplementationOnce(
+      () =>
+        new Promise<undefined>((_resolve, reject) => {
+          rejectExport = error => {
+            reject(error);
+          };
+        })
+    );
+    const ui = await renderWithProviders(
+      createElement(PersonalUsageBreakdownScreen, { initial: INITIAL })
+    );
+    await act(async () => {
+      (exportButton(ui.renderer).onPress as () => void)();
+      await Promise.resolve();
+    });
+    expect(exportState.exportUsageTableCsv).toHaveBeenCalledTimes(1);
+    ui.unmount();
+    await act(async () => {
+      rejectExport(new Error('boom'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(toastState.error).not.toHaveBeenCalled();
+    expect(toastState.success).not.toHaveBeenCalled();
+  });
+
+  it('suppresses the sharing-unavailable error toast when it rejects after unmount', async () => {
+    tableState.rows = ROWS;
+    let rejectExport: (error: Error) => void = () => undefined;
+    exportState.exportUsageTableCsv.mockImplementationOnce(
+      () =>
+        new Promise<undefined>((_resolve, reject) => {
+          rejectExport = error => {
+            reject(error);
+          };
+        })
+    );
+    const ui = await renderWithProviders(
+      createElement(PersonalUsageBreakdownScreen, { initial: INITIAL })
+    );
+    await act(async () => {
+      (exportButton(ui.renderer).onPress as () => void)();
+      await Promise.resolve();
+    });
+    expect(exportState.exportUsageTableCsv).toHaveBeenCalledTimes(1);
+    ui.unmount();
+    await act(async () => {
+      rejectExport(
+        Object.assign(new Error('sharing-unavailable'), { reason: 'sharing-unavailable' })
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(toastState.error).not.toHaveBeenCalled();
+    expect(toastState.success).not.toHaveBeenCalled();
+  });
+
   it('only offers the user grouping to an organization-wide reader', async () => {
     tableState.rows = [];
     const initial: UsageBreakdownParams = {

@@ -24,7 +24,7 @@ import {
 import { computeIssueMonth } from '@kilocode/web-shared/lib/kilo-pass/issue-month';
 import {
   getFundingStripeInvoiceIdForIssuance,
-  hasStripeAdversePaymentEventForInvoice,
+  getStripeAdversePaymentForInvoice,
 } from '@kilocode/web-shared/lib/kilo-pass/adverse-payment';
 import { forceImmediateExpirationRecomputation } from '@kilocode/web-shared/lib/balanceCache';
 import { dayjs } from '@kilocode/web-shared/lib/kilo-pass/dayjs';
@@ -98,9 +98,11 @@ type YearlyMonthlyBaseStepResult = {
   issuanceHeaderWasCreated: boolean;
   baseWasIssued: boolean;
   baseCreditTransactionId: string | null;
-  /** The paid period funds no further month: its cap is reached or its payment was reversed. */
-  issuanceHalted: boolean;
+  /** Why the paid period funds no further month, or null when this step advanced it. */
+  halt: 'period_complete' | 'payment_reversed' | null;
 };
+
+type HaltedForReversedPayment = { issueMonth: string; nextYearlyIssueAt: string };
 
 type DeferredScheduledChangeInfo = {
   scheduledChangeId: string;
@@ -128,18 +130,20 @@ async function issueYearlyCadenceMonthlyBaseOnce(
     startedAt,
   });
 
-  const halted: YearlyMonthlyBaseStepResult = {
+  const halted = (
+    halt: NonNullable<YearlyMonthlyBaseStepResult['halt']>
+  ): YearlyMonthlyBaseStepResult => ({
     issueMonth,
     nextYearlyIssueAtNewIso,
     issuanceId: null,
     issuanceHeaderWasCreated: false,
     baseWasIssued: false,
     baseCreditTransactionId: null,
-    issuanceHalted: true,
-  };
+    halt,
+  });
 
-  // A refunded, charged back, or disputed yearly payment funds no more months. The
-  // cursor stays put, so a dispute that is won later resumes the skipped months.
+  // A fully refunded or disputed yearly payment funds no more months. The cursor
+  // stays put, so a dispute that is won later resumes the skipped months.
   const fundingInvoiceId = await getFundingStripeInvoiceIdForIssuance(tx, {
     subscriptionId,
     cadence: KiloPassCadence.Yearly,
@@ -148,9 +152,9 @@ async function issueYearlyCadenceMonthlyBaseOnce(
   });
   if (
     fundingInvoiceId &&
-    (await hasStripeAdversePaymentEventForInvoice(tx, { invoiceId: fundingInvoiceId }))
+    (await getStripeAdversePaymentForInvoice(tx, { invoiceId: fundingInvoiceId })).reversed
   ) {
-    return halted;
+    return halted('payment_reversed');
   }
 
   // Count total issuances since the last invoice-sourced issuance (start of yearly period)
@@ -183,7 +187,7 @@ async function issueYearlyCadenceMonthlyBaseOnce(
       // All 12 months issued for this yearly period. Leave the cursor at the current
       // due boundary so the previous (month 12) period remains the active bonus window
       // until the Year 2 invoice.paid handler advances it.
-      return halted;
+      return halted('period_complete');
     }
   }
 
@@ -233,7 +237,7 @@ async function issueYearlyCadenceMonthlyBaseOnce(
     issuanceHeaderWasCreated: issuanceHeader.wasCreated,
     baseWasIssued: baseResult.wasIssued,
     baseCreditTransactionId: baseResult.creditTransactionId,
-    issuanceHalted: false,
+    halt: null,
   };
 }
 
@@ -312,6 +316,7 @@ export async function runKiloPassYearlyMonthlyBaseCron(
 
     let subscriptionSteps: YearlyMonthlyBaseStepResult[] = [];
     let deferredForScheduledChange: DeferredScheduledChangeInfo | null = null;
+    let haltedForReversedPayment: HaltedForReversedPayment | null = null;
     let failedDueAt: string | null = null;
 
     try {
@@ -341,7 +346,7 @@ export async function runKiloPassYearlyMonthlyBaseCron(
           !currentSubscription.stripe_subscription_id ||
           !currentSubscription.next_yearly_issue_at
         ) {
-          return { steps: [], deferredForScheduledChange: null };
+          return { steps: [], deferredForScheduledChange: null, haltedForReversedPayment: null };
         }
 
         const activeScheduledChange = await tx.query.kilo_pass_scheduled_changes.findFirst({
@@ -410,6 +415,7 @@ export async function runKiloPassYearlyMonthlyBaseCron(
 
         const steps: YearlyMonthlyBaseStepResult[] = [];
         let deferred: DeferredScheduledChangeInfo | null = null;
+        let haltedForReversal: HaltedForReversedPayment | null = null;
         let stepsForSubscription = 0;
         let dueAt = dayjs(currentSubscription.next_yearly_issue_at).utc().toISOString();
 
@@ -455,7 +461,10 @@ export async function runKiloPassYearlyMonthlyBaseCron(
             startedAt: subscription.startedAt,
           });
 
-          if (step.issuanceHalted) {
+          if (step.halt !== null) {
+            if (step.halt === 'payment_reversed') {
+              haltedForReversal = { issueMonth: step.issueMonth, nextYearlyIssueAt: dueAt };
+            }
             break;
           }
 
@@ -464,10 +473,15 @@ export async function runKiloPassYearlyMonthlyBaseCron(
           dueAt = step.nextYearlyIssueAtNewIso;
         }
 
-        return { steps, deferredForScheduledChange: deferred };
+        return {
+          steps,
+          deferredForScheduledChange: deferred,
+          haltedForReversedPayment: haltedForReversal,
+        };
       });
       subscriptionSteps = txResult.steps;
       deferredForScheduledChange = txResult.deferredForScheduledChange;
+      haltedForReversedPayment = txResult.haltedForReversedPayment;
     } catch (error) {
       await appendKiloPassAuditLog(db, {
         action: KiloPassAuditLogAction.BaseCreditsIssued,
@@ -531,6 +545,23 @@ export async function runKiloPassYearlyMonthlyBaseCron(
           runId,
           reason: 'pending_scheduled_change',
           ...deferredForScheduledChange,
+        },
+      });
+    }
+
+    if (haltedForReversedPayment) {
+      await appendKiloPassAuditLog(db, {
+        action: KiloPassAuditLogAction.YearlyMonthlyBaseCronCompleted,
+        result: KiloPassAuditLogResult.SkippedIdempotent,
+        kiloUserId: subscription.kiloUserId,
+        kiloPassSubscriptionId: subscription.subscriptionId,
+        stripeSubscriptionId,
+        payload: {
+          scope: 'subscription',
+          kind: 'yearly_monthly_base',
+          runId,
+          reason: 'funding_payment_reversed',
+          ...haltedForReversedPayment,
         },
       });
     }

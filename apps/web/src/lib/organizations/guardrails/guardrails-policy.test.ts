@@ -260,6 +260,23 @@ describe('evaluateMcpConnect', () => {
     });
   });
 
+  it('admits any query for an entry without one, and only its own query otherwise', () => {
+    const connect = (query: string) =>
+      normalizeMcpConnectTarget({ kind: 'remote', url: `${remote.url}${query}` });
+    expect(evaluate({ allowedServers, target: connect('?project=a') })).toEqual({
+      decision: 'allowed',
+    });
+
+    const projectA = connect('?project=a');
+    if (!projectA) throw new Error('Expected a normalized target');
+    const onlyProjectA = [allowed(projectA.target, projectA.identityKey)];
+    const decide = (query: string) =>
+      evaluate({ allowedServers: onlyProjectA, target: connect(query) }).decision;
+    expect(decide('?project=a')).toBe('allowed');
+    expect(decide('?project=b')).toBe('denied');
+    expect(decide('')).toBe('denied');
+  });
+
   it('denies a server that is not on the list', () => {
     expect(evaluate({ allowedServers: [], target: remoteTarget })).toEqual({
       decision: 'denied',

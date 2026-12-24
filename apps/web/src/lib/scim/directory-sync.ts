@@ -2303,6 +2303,30 @@ export async function revokeAllDirectoryMemberships(
 
     return { revoked, removedInstances, effects };
   };
+  // Best-effort, after commit: a network call must not run inside the
+  // transaction, and `removeUserFromOrganization` skipped it for every removal
+  // because a `txn` was passed. A few organizations at a time, so a large
+  // revocation does not spend the caller's budget one round trip after another.
+  const cleanUpAfterCommit = async (removed: readonly RemovedDirectoryMembership[]) => {
+    if (removed.length === 0) return;
+    const limitCleanup = pLimit(REVOCATION_CLEANUP_CONCURRENCY);
+    await Promise.all(
+      removed.map(({ organizationId, destroyedInstances, revokedOrganizationIds: inheritedIds }) =>
+        limitCleanup(async () => {
+          await invalidateMemberSessionAccess(organizationId, user.id);
+          for (const childOrganizationId of inheritedIds ?? []) {
+            if (childOrganizationId !== organizationId) {
+              await closeMemberCloudAgentOrgStreams(childOrganizationId, user.id);
+            }
+          }
+          await cleanupRemovedMemberInstances(user.id, organizationId, destroyedInstances);
+        })
+      )
+    );
+    await runAfterResponse(async () => {
+      await cleanupRemovedClaudeProfilesForUser(user.id).catch(() => undefined);
+    });
+  };
   // Without a hold, each committed chunk is permanent progress: the next chunk, or a
   // retry after a timeout, reads only the memberships that remain. The parents go last,
   // so an interrupted run never leaves a group membership without its parent.
@@ -2311,18 +2335,25 @@ export async function revokeAllDirectoryMemberships(
       revoked: new Array<string>(),
       removedInstances: new Array<RemovedDirectoryMembership>(),
     };
-    for (;;) {
-      const { revoked, removedInstances, hasMore } = await withWebAuthorityWriter(async tx => {
-        const plan = await lockAndRead(tx);
-        const hasMore = plan.groups.length > AUTHORITY_HOLD_CHUNK_SIZE;
-        const chunk = hasMore
-          ? { groups: plan.groups.slice(0, AUTHORITY_HOLD_CHUNK_SIZE), parents: [] }
-          : plan;
-        return { ...(await revoke(tx, chunk, false, plan.groups)), hasMore };
-      });
-      total.revoked.push(...revoked);
-      total.removedInstances.push(...removedInstances);
-      if (!hasMore || revoked.length === 0) return total;
+    try {
+      for (;;) {
+        const { revoked, removedInstances, hasMore } = await withWebAuthorityWriter(async tx => {
+          const plan = await lockAndRead(tx);
+          const hasMore = plan.groups.length > AUTHORITY_HOLD_CHUNK_SIZE;
+          const chunk = hasMore
+            ? { groups: plan.groups.slice(0, AUTHORITY_HOLD_CHUNK_SIZE), parents: [] }
+            : plan;
+          return { ...(await revoke(tx, chunk, false, plan.groups)), hasMore };
+        });
+        total.revoked.push(...revoked);
+        total.removedInstances.push(...removedInstances);
+        if (!hasMore || revoked.length === 0) return total;
+      }
+    } catch (error) {
+      // A retry no longer finds the memberships the earlier chunks removed, so only
+      // this run can clean up after them.
+      await cleanUpAfterCommit(total.removedInstances);
+      throw error;
     }
   };
   // An enrolled account's removals commit under one prepared hold: one `membership-removed`
@@ -2402,31 +2433,7 @@ export async function revokeAllDirectoryMemberships(
       })) ?? { revoked: [], removedInstances: [] })
     : await revokeInChunks();
   const revokedOrganizationIds = revocation.revoked;
-
-  // Best-effort, after commit: a network call must not run inside the
-  // transaction, and `removeUserFromOrganization` skipped it for every removal
-  // above because a `txn` was passed. A few organizations at a time, so a large
-  // revocation does not spend the caller's budget one round trip after another.
-  const limitCleanup = pLimit(REVOCATION_CLEANUP_CONCURRENCY);
-  await Promise.all(
-    revocation.removedInstances.map(
-      ({ organizationId, destroyedInstances, revokedOrganizationIds: inheritedIds }) =>
-        limitCleanup(async () => {
-          await invalidateMemberSessionAccess(organizationId, user.id);
-          for (const childOrganizationId of inheritedIds ?? []) {
-            if (childOrganizationId !== organizationId) {
-              await closeMemberCloudAgentOrgStreams(childOrganizationId, user.id);
-            }
-          }
-          await cleanupRemovedMemberInstances(user.id, organizationId, destroyedInstances);
-        })
-    )
-  );
-  if (revokedOrganizationIds.length > 0) {
-    await runAfterResponse(async () => {
-      await cleanupRemovedClaudeProfilesForUser(user.id).catch(() => undefined);
-    });
-  }
+  await cleanUpAfterCommit(revocation.removedInstances);
 
   return { kiloUserId: user.id, revokedOrganizationIds };
 }

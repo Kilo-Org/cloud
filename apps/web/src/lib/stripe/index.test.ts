@@ -2525,6 +2525,7 @@ describe('processStripePaymentEventHook', () => {
       payment_intent: 'pi_invoice_context',
       amount: 1900,
       amount_refunded: 1900,
+      refunded: true,
     });
     const event: Stripe.Event = {
       ...baseStripeEvent(),
@@ -2549,6 +2550,7 @@ describe('processStripePaymentEventHook', () => {
         return payload.adverseEvent === 'refund';
       });
       expect(adverse).toHaveLength(1);
+      expect(adverse[0]?.payload_json).toMatchObject({ fullyRefunded: true });
       expect(adverse[0]?.kilo_user_id).toBe(testUser.id);
 
       const userRow = await db.query.kilocode_users.findFirst({

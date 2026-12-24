@@ -155,6 +155,8 @@ export async function recordPersonalStripeKiloPassAdversePayment(params: {
   adverseEvent: PersonalStripeKiloPassAdversePaymentEvent;
   stripeChargeId?: string | null;
   stripeDisputeId?: string | null;
+  /** For a refund: whether it returned the whole charge, not a goodwill part of it. */
+  fullyRefunded?: boolean;
 }): Promise<void> {
   const { invoice } = params;
   if (!invoice?.id) return;
@@ -226,6 +228,7 @@ export async function recordPersonalStripeKiloPassAdversePayment(params: {
         adverseEvent: params.adverseEvent,
         stripeChargeId: params.stripeChargeId ?? null,
         stripeDisputeId: params.stripeDisputeId ?? null,
+        ...(params.fullyRefunded === undefined ? {} : { fullyRefunded: params.fullyRefunded }),
       },
     });
   }
@@ -275,10 +278,20 @@ function getAdversePaymentEventKind(
   return null;
 }
 
-export async function hasStripeAdversePaymentEventForInvoice(
+export type StripeInvoiceAdversePayment = {
+  /** An adverse event that still stands. It stops bonuses and referral rewards. */
+  event: PersonalStripeKiloPassAdversePaymentEvent | null;
+  /**
+   * The money went back: a full refund or a blocking dispute. Only this stops base
+   * credits the customer prepaid. A partial refund or a fraud warning does not.
+   */
+  reversed: boolean;
+};
+
+export async function getStripeAdversePaymentForInvoice(
   db: DrizzleConnection,
   params: { invoiceId: string }
-): Promise<boolean> {
+): Promise<StripeInvoiceAdversePayment> {
   const rows = await db
     .select({ payload: kilo_pass_audit_log.payload_json })
     .from(kilo_pass_audit_log)
@@ -291,26 +304,46 @@ export async function hasStripeAdversePaymentEventForInvoice(
     );
 
   const chargebackDisputeIds: string[] = [];
+  let event: PersonalStripeKiloPassAdversePaymentEvent | null = null;
 
-  for (const row of rows) {
-    const kind = getAdversePaymentEventKind(row.payload);
+  for (const { payload } of rows) {
+    const kind = getAdversePaymentEventKind(payload);
     if (kind === null) continue;
 
     if (kind === 'chargeback') {
-      const payload = row.payload;
       const disputeId =
         isRecord(payload) && typeof payload.stripeDisputeId === 'string'
           ? payload.stripeDisputeId
           : null;
-      if (!disputeId) return true;
+      if (!disputeId) return { event: 'chargeback', reversed: true };
       chargebackDisputeIds.push(disputeId);
       continue;
     }
 
-    return true;
+    if (kind === 'refund' && isRecord(payload) && payload.fullyRefunded === true) {
+      return { event: 'refund', reversed: true };
+    }
+    event ??= kind;
   }
 
-  if (chargebackDisputeIds.length === 0) return false;
+  if (await hasBlockingDispute(db, chargebackDisputeIds)) {
+    return { event: 'chargeback', reversed: true };
+  }
+  return { event, reversed: false };
+}
+
+export async function hasStripeAdversePaymentEventForInvoice(
+  db: DrizzleConnection,
+  params: { invoiceId: string }
+): Promise<boolean> {
+  return (await getStripeAdversePaymentForInvoice(db, params)).event !== null;
+}
+
+async function hasBlockingDispute(
+  db: DrizzleConnection,
+  disputeIds: readonly string[]
+): Promise<boolean> {
+  if (disputeIds.length === 0) return false;
 
   const disputeRows = await db
     .select({
@@ -318,17 +351,14 @@ export async function hasStripeAdversePaymentEventForInvoice(
       stripeStatus: stripe_dispute_cases.stripe_status,
     })
     .from(stripe_dispute_cases)
-    .where(inArray(stripe_dispute_cases.stripe_dispute_id, chargebackDisputeIds));
+    .where(inArray(stripe_dispute_cases.stripe_dispute_id, [...disputeIds]));
 
   const statusByDisputeId = new Map(
     disputeRows.map(row => [row.disputeId, row.stripeStatus] as const)
   );
 
-  for (const disputeId of chargebackDisputeIds) {
-    if (!statusByDisputeId.has(disputeId)) return true;
+  return disputeIds.some(disputeId => {
     const status = statusByDisputeId.get(disputeId);
-    if (!status || !NON_BLOCKING_DISPUTE_STATUSES.has(status)) return true;
-  }
-
-  return false;
+    return !status || !NON_BLOCKING_DISPUTE_STATUSES.has(status);
+  });
 }

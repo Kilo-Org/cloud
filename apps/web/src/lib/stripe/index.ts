@@ -2005,6 +2005,7 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
           eventId: event.id,
           eventType: event.type,
           adverseEvent: 'refund',
+          fullyRefunded: charge.refunded,
           stripeChargeId: charge.id,
         });
         const referralAdverseCharge = await getAffiliateDisputeChargeContext(charge.id, invoice);

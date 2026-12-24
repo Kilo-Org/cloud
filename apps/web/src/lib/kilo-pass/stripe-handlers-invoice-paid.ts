@@ -30,7 +30,10 @@ import {
   issueBaseCreditsForIssuance,
 } from '@kilocode/web-shared/lib/kilo-pass/issuance';
 import { computeIssueMonth } from '@kilocode/web-shared/lib/kilo-pass/issue-month';
-import { hasStripeAdversePaymentEventForInvoice } from '@kilocode/web-shared/lib/kilo-pass/adverse-payment';
+import {
+  getStripeAdversePaymentForInvoice,
+  type PersonalStripeKiloPassAdversePaymentEvent,
+} from '@kilocode/web-shared/lib/kilo-pass/adverse-payment';
 import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import { computeMonthlyKiloPassBonusDecision } from '@kilocode/web-shared/lib/kilo-pass/bonus-decision';
 import { getMonthlyWelcomePromoAccountContext } from '@kilocode/web-shared/lib/kilo-pass/welcome-promo-context';
@@ -92,7 +95,10 @@ import {
   getKiloPassAffiliateSaleReportingFields,
   type KiloPassAffiliateSaleContext,
 } from '@/lib/kilo-pass/affiliate-sale';
-import { processPersonalKiloPassStripePaidConversion } from '@/lib/impact/kilo-pass-referrals';
+import {
+  markPersonalKiloPassReferralPaymentAdverse,
+  processPersonalKiloPassStripePaidConversion,
+} from '@/lib/impact/kilo-pass-referrals';
 import { createServiceFeeStores } from '@kilocode/web-shared/lib/service-fees/drizzle-store';
 import {
   settleKiloPassInvoiceServiceFee,
@@ -498,6 +504,32 @@ async function maybeIssueYearlyRemainingCredits(params: {
     return false;
   }
 
+  // The remaining months are paid for by the prior yearly invoice, so they are owed
+  // unless that payment was reversed.
+  if (
+    previousYearlyInvoiceId !== null &&
+    (await getStripeAdversePaymentForInvoice(tx, { invoiceId: previousYearlyInvoiceId })).reversed
+  ) {
+    await appendKiloPassAuditLog(tx, {
+      action: KiloPassAuditLogAction.IssueYearlyRemainingCredits,
+      result: KiloPassAuditLogResult.SkippedIdempotent,
+      kiloUserId: row.kilo_user_id,
+      kiloPassSubscriptionId: subscriptionId,
+      stripeEventId,
+      stripeSubscriptionId: row.stripe_subscription_id,
+      stripeInvoiceId: syntheticStripeInvoiceId,
+      payload: {
+        kind: 'yearly_remaining_base',
+        outcome: 'funding_payment_reversed',
+        triggeringStripeInvoiceId: stripeInvoiceId,
+        scheduledChangeId: row.id,
+        priorYearlyInvoiceId: previousYearlyInvoiceId,
+        remainingMonths,
+      },
+    });
+    return false;
+  }
+
   const amountCents = Math.round(remainingBaseUsd * 100);
 
   const user = (
@@ -660,12 +692,14 @@ export async function handleKiloPassInvoicePaid(params: {
     tier: KiloPassAffiliateSaleContext['tier'] | null;
     cadence: KiloPassAffiliateSaleContext['cadence'] | null;
     welcomePromoEligibilityReason: KiloPassWelcomePromoEligibilityReason | null;
+    adverseEvent: PersonalStripeKiloPassAdversePaymentEvent | null;
   } = {
     kiloPassSubscriptionId: null,
     userId: null,
     tier: null,
     cadence: null,
     welcomePromoEligibilityReason: null,
+    adverseEvent: null,
   };
 
   // Track context for failure audit logging
@@ -948,9 +982,13 @@ export async function handleKiloPassInvoicePaid(params: {
         });
       }
 
-      // Stripe can deliver the refund or dispute first. The invoice then grants no
-      // credits, and it counts as neither a purchase, a sale, nor a referral.
-      if (await hasStripeAdversePaymentEventForInvoice(tx, { invoiceId: invoice.id })) {
+      // Stripe can deliver a full refund or a dispute first. The invoice then grants no
+      // credits, and it counts as neither a purchase, a sale, nor a referral. A partial
+      // refund or a fraud warning still leaves the customer the base credits they paid for.
+      const adversePayment = await getStripeAdversePaymentForInvoice(tx, {
+        invoiceId: invoice.id,
+      });
+      if (adversePayment.reversed) {
         await appendKiloPassAuditLog(tx, {
           action: KiloPassAuditLogAction.BaseCreditsIssued,
           result: KiloPassAuditLogResult.SkippedIdempotent,
@@ -965,6 +1003,7 @@ export async function handleKiloPassInvoicePaid(params: {
         return null;
       }
 
+      referralConversionState.adverseEvent = adversePayment.event;
       referralConversionState.kiloPassSubscriptionId = kiloPassSubscriptionId;
       referralConversionState.userId = kiloUserId;
       referralConversionState.tier = tier;
@@ -1417,6 +1456,14 @@ export async function handleKiloPassInvoicePaid(params: {
       convertedAt,
     });
     affiliateSaleState.shouldEnqueueAffiliateSale = referralDisposition.shouldEnqueueAffiliateSale;
+    // The adverse webhook ran before this conversion existed, so it had no reward to cancel.
+    if (referralConversionState.adverseEvent !== null) {
+      await markPersonalKiloPassReferralPaymentAdverse({
+        sourcePaymentId: invoice.id,
+        reason: referralConversionState.adverseEvent,
+        occurredAt: convertedAt,
+      });
+    }
   }
 
   if (affiliateSaleState.shouldEnqueueAffiliateSale) {

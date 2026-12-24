@@ -3273,7 +3273,7 @@ describe('directory membership', () => {
 });
 
 describe('revokeAllDirectoryMemberships', () => {
-  test('revokes more groups than one chunk holds, and the parent last', async () => {
+  async function seedMemberOfManyGroups() {
     const parentId = await seedOrganization();
     const userId = await seedUser();
     await seedSubOrganization();
@@ -3297,6 +3297,39 @@ describe('revokeAllDirectoryMemberships', () => {
         role: 'member' as const,
       }))
     );
+    return { parentId, userId };
+  }
+
+  test('cleans up after the committed chunks when a later chunk fails', async () => {
+    const { userId } = await seedMemberOfManyGroups();
+    const invalidate = jest.mocked(invalidateOrganizationSessionAccess);
+    invalidate.mockClear();
+    const transaction = db.transaction.bind(db);
+    const intercept = jest
+      .spyOn(db, 'transaction')
+      .mockImplementationOnce(transaction)
+      .mockRejectedValueOnce(new Error('second chunk failed'));
+
+    try {
+      await expect(revokeAllDirectoryMemberships(externalId, { directoryId })).rejects.toThrow(
+        'second chunk failed'
+      );
+    } finally {
+      intercept.mockRestore();
+    }
+
+    const remaining = await db
+      .select({ id: organization_memberships.organization_id })
+      .from(organization_memberships)
+      .where(eq(organization_memberships.kilo_user_id, userId));
+    const cleaned = new Set(invalidate.mock.calls.map(([, organizationId]) => organizationId));
+    expect(remaining.length).toBeGreaterThan(0);
+    expect(cleaned.size).toBe(72 - remaining.length);
+    expect(remaining.filter(({ id }) => cleaned.has(id))).toEqual([]);
+  });
+
+  test('revokes more groups than one chunk holds, and the parent last', async () => {
+    const { parentId, userId } = await seedMemberOfManyGroups();
 
     const result = await revokeAllDirectoryMemberships(externalId, { directoryId });
 
@@ -3309,6 +3342,7 @@ describe('revokeAllDirectoryMemberships', () => {
         .where(eq(organization_memberships.kilo_user_id, userId))
     ).resolves.toEqual([]);
   });
+
   test('a user in two sibling groups loses both and the parent', async () => {
     const parentId = await seedOrganization();
     const childId = await seedSubOrganization();

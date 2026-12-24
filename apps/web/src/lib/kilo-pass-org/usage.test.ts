@@ -3,6 +3,7 @@ import { and, eq, inArray } from 'drizzle-orm';
 import {
   credit_transactions,
   kilo_pass_org_agreements,
+  kilo_pass_org_audit_records,
   kilo_pass_org_issuance_snapshots,
   organizations,
 } from '@kilocode/db/schema';
@@ -65,6 +66,18 @@ describe('organizationKiloPassService.getUsage', () => {
     jest.restoreAllMocks();
     if (!organizationIds.length) return;
     const ids = organizationIds.splice(0);
+    const agreements = await db
+      .select({ id: kilo_pass_org_agreements.id })
+      .from(kilo_pass_org_agreements)
+      .where(inArray(kilo_pass_org_agreements.parent_organization_id, ids));
+    if (agreements.length) {
+      await db.delete(kilo_pass_org_audit_records).where(
+        inArray(
+          kilo_pass_org_audit_records.agreement_id,
+          agreements.map(agreement => agreement.id)
+        )
+      );
+    }
     await db
       .delete(kilo_pass_org_issuance_snapshots)
       .where(inArray(kilo_pass_org_issuance_snapshots.allocation_container_organization_id, ids));

@@ -449,13 +449,16 @@ describe('SCIM contract NUL and C0/DEL control-character rejection (X-16be66ada2
   it('parks a dsync.user.created event with a NUL byte in firstName as terminal before calling fetch', async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
+    try {
+      const outcome = await applyEvent(
+        ctx,
+        userCreatedEvent({ ...USER, state: 'active', firstName: 'Ada\u0000Evil' })
+      );
 
-    const outcome = await applyEvent(
-      ctx,
-      userCreatedEvent({ ...USER, state: 'active', firstName: 'Ada\u0000Evil' })
-    );
-
-    expect(outcome).toMatchObject({ class: 'terminal', status: null });
-    expect(fetchMock).not.toHaveBeenCalled();
+      expect(outcome).toMatchObject({ class: 'terminal', status: null });
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

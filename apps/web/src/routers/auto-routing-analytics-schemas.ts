@@ -8,6 +8,7 @@ import {
   MAX_FILTER_VALUES,
   MAX_SCOPE_ORGANIZATION_IDS,
   MetricSchema,
+  PROVIDER_DIMENSION_DESCRIPTION,
   refineTimeseriesSpan,
   refineUsageWindow,
   SummaryOutputSchema,
@@ -109,14 +110,14 @@ export const AutoRoutingTimeseriesInputSchema = refineTimeseriesSpan(
   AutoRoutingFiltersSchema.extend({
     metric: MetricSchema,
     splitBy: AutoRoutingDimensionSchema.optional().describe(
-      `Splits the series by a task, subtask or usage dimension. ${TASK_LABELS_DESCRIPTION}`
+      `Splits the series by a task, subtask or usage dimension. ${PROVIDER_DIMENSION_DESCRIPTION} ${TASK_LABELS_DESCRIPTION}`
     ),
   })
 );
 
 export const AutoRoutingBreakdownInputSchema = AutoRoutingFiltersSchema.extend({
   dimension: AutoRoutingBreakdownDimensionSchema.describe(
-    `The task, subtask or usage dimension to rank. ${TASK_LABELS_DESCRIPTION}`
+    `The task, subtask or usage dimension to rank. ${PROVIDER_DIMENSION_DESCRIPTION} ${TASK_LABELS_DESCRIPTION}`
   ),
   metric: z.enum(['cost', 'requests', 'tokens']),
   limit: z
@@ -198,7 +199,9 @@ export const AutoRoutingTableInputSchema = AutoRoutingFiltersSchema.extend({
   groupBy: z
     .array(AutoRoutingDimensionSchema)
     .max(3)
-    .describe(`Up to three task, subtask or usage dimensions. ${TASK_LABELS_DESCRIPTION}`),
+    .describe(
+      `Up to three task, subtask or usage dimensions. ${PROVIDER_DIMENSION_DESCRIPTION} ${TASK_LABELS_DESCRIPTION}`
+    ),
   limit: z.number().int().min(1).max(10_000).default(1000),
 });
 

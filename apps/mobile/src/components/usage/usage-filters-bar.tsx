@@ -15,6 +15,7 @@ import {
   buildUsageUserLabelMap,
   usageDimensionLabelKey,
   type UsageFilters,
+  usageFilterValueLabel,
 } from './usage-filters';
 
 type UsageFiltersBarProps = {
@@ -60,7 +61,7 @@ export function UsageActiveFilters({
         >
           {active.map(filter => {
             const dimension = t(usageDimensionLabelKey(filter.dimension));
-            const value = filter.dimension === 'user' ? labelForValue(filter.value) : filter.value;
+            const value = usageFilterValueLabel(filter.dimension, filter.value, labelForValue);
             const label =
               filter.direction === 'include'
                 ? t('usage.filters.chipInclude', { dimension, value })

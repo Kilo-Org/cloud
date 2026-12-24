@@ -2,10 +2,10 @@ import {
   CANONICAL_INFERENCE_PROVIDER_IDS,
   canonicalInferenceProviderId,
 } from '@/lib/public-inference-provider';
+import { inferenceProviderName } from '@kilocode/app-shared/inference-provider-names';
 import { formatRequestLogProvider } from '@/lib/request-logs/provider-label';
-import { inferenceProviderDisplayLabel } from './inference-provider-labels';
 
-describe('inferenceProviderDisplayLabel', () => {
+describe('canonicalInferenceProviderId', () => {
   test.each([
     'bedrock',
     'amazon-bedrock',
@@ -15,20 +15,20 @@ describe('inferenceProviderDisplayLabel', () => {
     'Acme_Labs',
     'anthropic',
   ])('labels %s as request logs do', provider => {
-    expect(inferenceProviderDisplayLabel(canonicalInferenceProviderId(provider))).toBe(
+    expect(inferenceProviderName(canonicalInferenceProviderId(provider))).toBe(
       formatRequestLogProvider(provider)
     );
   });
 
   test('labels private providers and usage without a provider', () => {
     const privateId = canonicalInferenceProviderId('private-a1b2c3d4e5');
-    expect(inferenceProviderDisplayLabel(privateId)).toBe('Private');
-    expect(inferenceProviderDisplayLabel('unknown')).toBe('Unknown');
+    expect(inferenceProviderName(privateId)).toBe('Private');
+    expect(inferenceProviderName('unknown')).toBe('Unknown');
   });
 
   test('canonical ids are stable and have distinct labels', () => {
     const ids = [...new Set(Object.values(CANONICAL_INFERENCE_PROVIDER_IDS))];
     expect(ids.map(canonicalInferenceProviderId)).toEqual(ids);
-    expect(new Set(ids.map(id => inferenceProviderDisplayLabel(id))).size).toBe(ids.length);
+    expect(new Set(ids.map(id => inferenceProviderName(id))).size).toBe(ids.length);
   });
 });

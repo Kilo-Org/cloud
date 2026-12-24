@@ -295,6 +295,9 @@ describe('formatUsageTableDimensionValue', () => {
     expect(
       formatUsageTableDimensionValue('user', 'user-2', { locale: 'en', userLabels: new Map() })
     ).toBe('user-2');
+    expect(formatUsageTableDimensionValue('inferenceProvider', 'bedrock', { locale: 'en' })).toBe(
+      'Amazon Bedrock'
+    );
     expect(
       formatUsageTableDimensionValue('model', 'anthropic/claude-sonnet-4', { locale: 'en' })
     ).toBe('anthropic/claude-sonnet-4');

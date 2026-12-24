@@ -4533,6 +4533,8 @@
           }
         },
         "providers": {
+          "deprecated": true,
+          "description": "Deprecated: matches the gateway that relayed the request. Use `inferenceProviders` or `excludedInferenceProviders`, which match the provider that served it.",
           "maxItems": 500,
           "type": "array",
           "items": {
@@ -4604,6 +4606,8 @@
           }
         },
         "excludedProviders": {
+          "deprecated": true,
+          "description": "Deprecated: matches the gateway that relayed the request. Use `inferenceProviders` or `excludedInferenceProviders`, which match the provider that served it.",
           "maxItems": 500,
           "type": "array",
           "items": {
@@ -4734,7 +4738,7 @@
             "inferenceProvider",
             "organization"
           ],
-          "description": "The task, subtask or usage dimension to rank. Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged unless a task filter is applied."
+          "description": "The task, subtask or usage dimension to rank. `provider` is deprecated: it is the gateway that relayed the request. Use `inferenceProvider`, the provider that served it. Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged unless a task filter is applied."
         },
         "metric": {
           "type": "string",
@@ -4897,6 +4901,8 @@
           }
         },
         "providers": {
+          "deprecated": true,
+          "description": "Deprecated: matches the gateway that relayed the request. Use `inferenceProviders` or `excludedInferenceProviders`, which match the provider that served it.",
           "maxItems": 500,
           "type": "array",
           "items": {
@@ -4965,6 +4971,8 @@
           }
         },
         "excludedProviders": {
+          "deprecated": true,
+          "description": "Deprecated: matches the gateway that relayed the request. Use `inferenceProviders` or `excludedInferenceProviders`, which match the provider that served it.",
           "maxItems": 500,
           "type": "array",
           "items": {
@@ -5138,6 +5146,8 @@
           }
         },
         "providers": {
+          "deprecated": true,
+          "description": "Deprecated: matches the gateway that relayed the request. Use `inferenceProviders` or `excludedInferenceProviders`, which match the provider that served it.",
           "maxItems": 500,
           "type": "array",
           "items": {
@@ -5209,6 +5219,8 @@
           }
         },
         "excludedProviders": {
+          "deprecated": true,
+          "description": "Deprecated: matches the gateway that relayed the request. Use `inferenceProviders` or `excludedInferenceProviders`, which match the provider that served it.",
           "maxItems": 500,
           "type": "array",
           "items": {
@@ -5386,6 +5398,8 @@
           }
         },
         "providers": {
+          "deprecated": true,
+          "description": "Deprecated: matches the gateway that relayed the request. Use `inferenceProviders` or `excludedInferenceProviders`, which match the provider that served it.",
           "maxItems": 500,
           "type": "array",
           "items": {
@@ -5457,6 +5471,8 @@
           }
         },
         "excludedProviders": {
+          "deprecated": true,
+          "description": "Deprecated: matches the gateway that relayed the request. Use `inferenceProviders` or `excludedInferenceProviders`, which match the provider that served it.",
           "maxItems": 500,
           "type": "array",
           "items": {
@@ -5590,7 +5606,7 @@
               "inferenceProvider"
             ]
           },
-          "description": "Up to three task, subtask or usage dimensions. Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged unless a task filter is applied."
+          "description": "Up to three task, subtask or usage dimensions. `provider` is deprecated: it is the gateway that relayed the request. Use `inferenceProvider`, the provider that served it. Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged unless a task filter is applied."
         },
         "limit": {
           "default": 1000,
@@ -5759,6 +5775,8 @@
           }
         },
         "providers": {
+          "deprecated": true,
+          "description": "Deprecated: matches the gateway that relayed the request. Use `inferenceProviders` or `excludedInferenceProviders`, which match the provider that served it.",
           "maxItems": 500,
           "type": "array",
           "items": {
@@ -5830,6 +5848,8 @@
           }
         },
         "excludedProviders": {
+          "deprecated": true,
+          "description": "Deprecated: matches the gateway that relayed the request. Use `inferenceProviders` or `excludedInferenceProviders`, which match the provider that served it.",
           "maxItems": 500,
           "type": "array",
           "items": {
@@ -5963,7 +5983,7 @@
           ]
         },
         "splitBy": {
-          "description": "Splits the series by a task, subtask or usage dimension. Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged unless a task filter is applied.",
+          "description": "Splits the series by a task, subtask or usage dimension. `provider` is deprecated: it is the gateway that relayed the request. Use `inferenceProvider`, the provider that served it. Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged unless a task filter is applied.",
           "type": "string",
           "enum": [
             "taskType",
@@ -49413,6 +49433,8 @@
           }
         },
         "providers": {
+          "deprecated": true,
+          "description": "Deprecated: matches the gateway that relayed the request. Use `inferenceProviders` or `excludedInferenceProviders`, which match the provider that served it.",
           "maxItems": 500,
           "type": "array",
           "items": {
@@ -49481,6 +49503,8 @@
           }
         },
         "excludedProviders": {
+          "deprecated": true,
+          "description": "Deprecated: matches the gateway that relayed the request. Use `inferenceProviders` or `excludedInferenceProviders`, which match the provider that served it.",
           "maxItems": 500,
           "type": "array",
           "items": {
@@ -49664,6 +49688,8 @@
           }
         },
         "providers": {
+          "deprecated": true,
+          "description": "Deprecated: matches the gateway that relayed the request. Use `inferenceProviders` or `excludedInferenceProviders`, which match the provider that served it.",
           "maxItems": 500,
           "type": "array",
           "items": {
@@ -49735,6 +49761,8 @@
           }
         },
         "excludedProviders": {
+          "deprecated": true,
+          "description": "Deprecated: matches the gateway that relayed the request. Use `inferenceProviders` or `excludedInferenceProviders`, which match the provider that served it.",
           "maxItems": 500,
           "type": "array",
           "items": {
@@ -49770,7 +49798,8 @@
             "autoModel",
             "inferenceProvider",
             "organization"
-          ]
+          ],
+          "description": "`provider` is deprecated: it is the gateway that relayed the request. Use `inferenceProvider`, the provider that served it."
         },
         "metric": {
           "type": "string",
@@ -50002,6 +50031,8 @@
           }
         },
         "providers": {
+          "deprecated": true,
+          "description": "Deprecated: matches the gateway that relayed the request. Use `inferenceProviders` or `excludedInferenceProviders`, which match the provider that served it.",
           "maxItems": 500,
           "type": "array",
           "items": {
@@ -50073,6 +50104,8 @@
           }
         },
         "excludedProviders": {
+          "deprecated": true,
+          "description": "Deprecated: matches the gateway that relayed the request. Use `inferenceProviders` or `excludedInferenceProviders`, which match the provider that served it.",
           "maxItems": 500,
           "type": "array",
           "items": {
@@ -50250,6 +50283,8 @@
           }
         },
         "providers": {
+          "deprecated": true,
+          "description": "Deprecated: matches the gateway that relayed the request. Use `inferenceProviders` or `excludedInferenceProviders`, which match the provider that served it.",
           "maxItems": 500,
           "type": "array",
           "items": {
@@ -50321,6 +50356,8 @@
           }
         },
         "excludedProviders": {
+          "deprecated": true,
+          "description": "Deprecated: matches the gateway that relayed the request. Use `inferenceProviders` or `excludedInferenceProviders`, which match the provider that served it.",
           "maxItems": 500,
           "type": "array",
           "items": {
@@ -50358,7 +50395,8 @@
               "project",
               "autoModel",
               "inferenceProvider"
-            ]
+            ],
+            "description": "`provider` is deprecated: it is the gateway that relayed the request. Use `inferenceProvider`, the provider that served it."
           }
         },
         "limit": {
@@ -50524,6 +50562,8 @@
           }
         },
         "providers": {
+          "deprecated": true,
+          "description": "Deprecated: matches the gateway that relayed the request. Use `inferenceProviders` or `excludedInferenceProviders`, which match the provider that served it.",
           "maxItems": 500,
           "type": "array",
           "items": {
@@ -50595,6 +50635,8 @@
           }
         },
         "excludedProviders": {
+          "deprecated": true,
+          "description": "Deprecated: matches the gateway that relayed the request. Use `inferenceProviders` or `excludedInferenceProviders`, which match the provider that served it.",
           "maxItems": 500,
           "type": "array",
           "items": {
@@ -50646,7 +50688,8 @@
             "project",
             "autoModel",
             "inferenceProvider"
-          ]
+          ],
+          "description": "`provider` is deprecated: it is the gateway that relayed the request. Use `inferenceProvider`, the provider that served it."
         }
       },
       "required": [

@@ -41,19 +41,27 @@ export type Granularity = z.infer<typeof GranularitySchema>;
 export const CostSourceSchema = z.enum(['cost', 'market']);
 export type CostSource = z.infer<typeof CostSourceSchema>;
 
-export const DimensionSchema = z.enum([
-  'feature',
-  'model',
-  'mode',
-  'user',
-  'provider',
-  'project',
-  'autoModel',
-  'inferenceProvider',
-]);
+/** Published wherever a request can group by these dimensions; an enum value cannot carry `deprecated`. */
+export const PROVIDER_DIMENSION_DESCRIPTION =
+  '`provider` is deprecated: it is the gateway that relayed the request. Use `inferenceProvider`, the provider that served it.';
+
+export const DimensionSchema = z
+  .enum([
+    'feature',
+    'model',
+    'mode',
+    'user',
+    'provider',
+    'project',
+    'autoModel',
+    'inferenceProvider',
+  ])
+  .describe(PROVIDER_DIMENSION_DESCRIPTION);
 export type Dimension = z.infer<typeof DimensionSchema>;
 
-export const BreakdownDimensionSchema = z.enum([...DimensionSchema.options, 'organization']);
+export const BreakdownDimensionSchema = z
+  .enum([...DimensionSchema.options, 'organization'])
+  .describe(PROVIDER_DIMENSION_DESCRIPTION);
 export type BreakdownDimension = z.infer<typeof BreakdownDimensionSchema>;
 
 export const MetricSchema = z.enum([
@@ -81,6 +89,13 @@ const FilterValuesSchema = z
   .array(z.string().max(MAX_FILTER_VALUE_LENGTH))
   .max(MAX_FILTER_VALUES)
   .optional();
+
+/** Filters on the gateway that relayed a request, kept for released mobile apps and API clients. */
+const GatewayProviderFilterSchema = FilterValuesSchema.meta({
+  deprecated: true,
+  description:
+    'Deprecated: matches the gateway that relayed the request. Use `inferenceProviders` or `excludedInferenceProviders`, which match the provider that served it.',
+});
 
 /**
  * One organization id, canonical lowercase. Query and row keys come from the
@@ -113,7 +128,7 @@ const FiltersShape = {
   autoModels: FilterValuesSchema,
   modes: FilterValuesSchema,
   userIds: FilterValuesSchema,
-  providers: FilterValuesSchema,
+  providers: GatewayProviderFilterSchema,
   inferenceProviders: FilterValuesSchema,
   projects: FilterValuesSchema,
   /**
@@ -140,7 +155,7 @@ const FiltersShape = {
   excludedAutoModels: FilterValuesSchema,
   excludedModes: FilterValuesSchema,
   excludedUserIds: FilterValuesSchema,
-  excludedProviders: FilterValuesSchema,
+  excludedProviders: GatewayProviderFilterSchema,
   excludedInferenceProviders: FilterValuesSchema,
   excludedProjects: FilterValuesSchema,
 } as const;

@@ -35,7 +35,7 @@ const DEFAULT_DIMENSION_LABELS = {
   model: 'Model',
   mode: 'Mode',
   user: 'User',
-  provider: 'Provider',
+  inferenceProvider: 'Provider',
   project: 'Project',
 } satisfies Record<UsageDimension, string>;
 

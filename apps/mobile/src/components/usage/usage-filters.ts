@@ -1,3 +1,5 @@
+import { inferenceProviderName } from '@kilocode/app-shared/inference-provider-names';
+
 import { type UsageScope } from '@/lib/hooks/use-usage-analytics';
 
 /**
@@ -5,7 +7,13 @@ import { type UsageScope } from '@/lib/hooks/use-usage-analytics';
  * only meaningful for an organization-wide reader; `dimensionsForScope` keeps
  * it out of personal and self views.
  */
-export type UsageDimension = 'feature' | 'model' | 'mode' | 'provider' | 'project' | 'user';
+export type UsageDimension =
+  | 'feature'
+  | 'model'
+  | 'mode'
+  | 'inferenceProvider'
+  | 'project'
+  | 'user';
 
 export type UsageFilterDirection = 'include' | 'exclude';
 
@@ -19,8 +27,8 @@ export type UsageFilters = {
   excludedModes: string[];
   userIds: string[];
   excludedUserIds: string[];
-  providers: string[];
-  excludedProviders: string[];
+  inferenceProviders: string[];
+  excludedInferenceProviders: string[];
   projects: string[];
   excludedProjects: string[];
 };
@@ -34,7 +42,7 @@ const DIMENSION_FILTER_KEYS = {
   model: { include: 'models', exclude: 'excludedModels' },
   mode: { include: 'modes', exclude: 'excludedModes' },
   user: { include: 'userIds', exclude: 'excludedUserIds' },
-  provider: { include: 'providers', exclude: 'excludedProviders' },
+  inferenceProvider: { include: 'inferenceProviders', exclude: 'excludedInferenceProviders' },
   project: { include: 'projects', exclude: 'excludedProjects' },
 } as const satisfies Record<UsageDimension, Readonly<{ include: FilterKey; exclude: FilterKey }>>;
 
@@ -47,8 +55,8 @@ const FILTER_KEYS = [
   'excludedModes',
   'userIds',
   'excludedUserIds',
-  'providers',
-  'excludedProviders',
+  'inferenceProviders',
+  'excludedInferenceProviders',
   'projects',
   'excludedProjects',
 ] as const satisfies readonly FilterKey[];
@@ -59,7 +67,7 @@ const DIMENSION_ORDER: readonly UsageDimension[] = [
   'model',
   'mode',
   'user',
-  'provider',
+  'inferenceProvider',
   'project',
 ];
 
@@ -67,7 +75,7 @@ const PERSONAL_DIMENSIONS: readonly UsageDimension[] = [
   'feature',
   'model',
   'mode',
-  'provider',
+  'inferenceProvider',
   'project',
 ];
 
@@ -76,7 +84,7 @@ const ORG_WIDE_DIMENSIONS: readonly UsageDimension[] = [
   'model',
   'mode',
   'user',
-  'provider',
+  'inferenceProvider',
   'project',
 ];
 
@@ -89,8 +97,8 @@ export const EMPTY_USAGE_FILTERS: UsageFilters = {
   excludedModes: [],
   userIds: [],
   excludedUserIds: [],
-  providers: [],
-  excludedProviders: [],
+  inferenceProviders: [],
+  excludedInferenceProviders: [],
   projects: [],
   excludedProjects: [],
 };
@@ -205,8 +213,8 @@ export function clearUsageFilters(): UsageFilters {
     excludedModes: [],
     userIds: [],
     excludedUserIds: [],
-    providers: [],
-    excludedProviders: [],
+    inferenceProviders: [],
+    excludedInferenceProviders: [],
     projects: [],
     excludedProjects: [],
   };
@@ -228,7 +236,7 @@ const DIMENSION_LABEL_KEYS = {
   model: 'common.model',
   mode: 'todos.listSettings.mode',
   user: 'agentChat.messageDetails.roleUser',
-  provider: 'agentChat.contextUsage.provider',
+  inferenceProvider: 'agentChat.contextUsage.provider',
   project: 'agentChat.sessionFilter.project',
 } as const satisfies Record<UsageDimension, string>;
 
@@ -238,6 +246,18 @@ const DIMENSION_LABEL_KEYS = {
  */
 export function usageDimensionLabelKey(dimension: UsageDimension): string {
   return DIMENSION_LABEL_KEYS[dimension];
+}
+
+/** The label of a filter value: a member for a user id, a name for a provider, else the value. */
+export function usageFilterValueLabel(
+  dimension: UsageDimension,
+  value: string,
+  userLabel: (userId: string) => string
+): string {
+  if (dimension === 'user') {
+    return userLabel(value);
+  }
+  return dimension === 'inferenceProvider' ? inferenceProviderName(value) : value;
 }
 
 export function usageDirectionLabelKey(direction: UsageFilterDirection): string {

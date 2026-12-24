@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto';
+import { TOKEN_CLOCK_SKEW_SECONDS } from '@kilocode/sts-contracts';
 import {
   KILO_CLI_CLIENT_ID,
   UTS_AUTHORITY_KIND_MEMBERSHIP_REMOVED,
+  UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS,
   isServiceAccountUserId,
   orgMembershipRevocationKey,
   utsScopeEntry,
@@ -12,6 +14,7 @@ import { auditClientId, writeAuditEvent, writeAuditEvents } from '../audit/write
 import type { UtsDb } from '../db/client';
 import {
   accounts,
+  auditEvents,
   botRuntimeDelegations,
   browserSessions,
   ciTrustPolicies,
@@ -30,11 +33,12 @@ import {
   worktreeRuntimeGrantRevocations,
   workspaceSidebarGrants,
 } from '../db/schema';
-import { recordThirdPartyFamilyRevocations } from '../grants/end';
+import { recordThirdPartyFamilyRevocations, revokeFirstPartyGrants } from '../grants/end';
 import { enqueueBackchannelLogoutsForFamilies } from '../oauth/backchannel-logout-outbox';
 import { grantFeedCutoff } from '../grants/limits';
 import { grantFeedExpiry } from '../revocation/entries';
 import { feedEntriesOfTransaction } from '../revocation/store';
+import { roleAllowsScope } from '../scopes/policy';
 import { lockAccount } from './authority-locks';
 import { rejectAuthorityEffect, restoreHeldAccount } from './held-effects';
 import { recordOperation } from './operation-receipts';
@@ -56,6 +60,21 @@ import type { MembershipRemovalInput, SyncRow } from './store';
 const operation = 'membership_sync';
 const effectKind = UTS_AUTHORITY_KIND_MEMBERSHIP_REMOVED;
 const reason = 'member_removed';
+
+/**
+ * How long after its audit row a verifier can still accept a workflow token: its life, the skew
+ * a verifier allows past `exp`, and as much again for a verifier whose clock runs behind ours.
+ */
+const WORKFLOW_TOKEN_ACCEPTED_SECONDS =
+  UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS + 2 * TOKEN_CLOCK_SKEW_SECONDS;
+
+/** Whether a plain member may hold every one of these scopes; an unregistered scope has no rule. */
+function memberMayHold(scopes: readonly string[]): boolean {
+  return scopes.every(scope => {
+    const entry = utsScopeEntry(scope);
+    return entry === null || roleAllowsScope(entry, 'member');
+  });
+}
 
 /** `notices.details` holds at most 2,048 bytes; the audit rows name every policy. */
 const NOTICE_POLICY_IDS_MAX = 20;
@@ -101,7 +120,10 @@ async function notifyAdmins(
 /**
  * Applies Web's membership change for one organization (`/internal/authority/membership-removed`).
  * A removal revokes or ends every credential of the subject bound to that organization: PATs,
- * first-party and third-party grants, workflow grants, sandbox grants and runtime delegations.
+ * first-party and third-party grants, workflow grants, sandbox grants and runtime delegations,
+ * and the security workflow grants a live token of the subject was minted from. A demotion ends
+ * the grants of that organization a member cannot hold: those with a scope only a higher role
+ * has, and the service-account delegations an owner or admin approved.
  * A removal and a demotion both flag the bot keys the subject created in it and audit the active
  * OIDC trust policies it created there, which stay active; the owners and admins Web named in
  * `notify` get one notice of both. Credentials of other organizations and personal
@@ -257,6 +279,29 @@ export async function syncMembershipRemoval(
   let revokedServiceAccount: RevokedServiceAccountCredentials | null = null;
   let needsOrgCutoff = false;
 
+  /** Ends locked active third-party families, with their audits, count and deferred feed entries. */
+  const endFamilies = async (ids: string[]) => {
+    if (ids.length === 0) return;
+    const family = thirdPartyGrantFamilies;
+    const ended = await tx
+      .update(family)
+      .set({ status: 'revoked', revokedAt: sql`now()`, revokeReason: reason })
+      .where(inArray(family.id, ids))
+      .returning({ id: family.id, clientId: family.clientId });
+    const audits: Parameters<typeof writeAuditEvents>[1][number][] = [];
+    for (const row of ended)
+      audits.push(
+        systemAuditInput('ai.kilo.uts.grant.revoked', {
+          grantId: row.id,
+          clientId: await auditClientId(row.clientId),
+          clientKind: 'third_party',
+        })
+      );
+    if (audits.length !== 0) await writeAuditEvents(tx, audits);
+    counts.revokedGrants += ended.length;
+    thirdPartyFeedIds.push(...ended.map(row => row.id));
+  };
+
   if (change === 'removed') {
     if (isServiceAccountUserId(subject)) {
       revokedServiceAccount = await revokeServiceAccountCredentials(
@@ -378,31 +423,7 @@ export async function syncMembershipRemoval(
       .where(and(eq(f.accountId, subject), eq(f.orgId, orgId), eq(f.status, 'active')))
       .orderBy(f.id)
       .for('update');
-    const endedFamilies =
-      directFamilies.length === 0
-        ? []
-        : await tx
-            .update(f)
-            .set({ status: 'revoked', revokedAt: sql`now()`, revokeReason: reason })
-            .where(
-              inArray(
-                f.id,
-                directFamilies.map(row => row.id)
-              )
-            )
-            .returning({ id: f.id, accountId: f.accountId, clientId: f.clientId });
-    const familyAudits: Parameters<typeof writeAuditEvents>[1][number][] = [];
-    for (const row of endedFamilies)
-      familyAudits.push(
-        systemAuditInput('ai.kilo.uts.grant.revoked', {
-          grantId: row.id,
-          clientId: await auditClientId(row.clientId),
-          clientKind: 'third_party',
-        })
-      );
-    if (familyAudits.length !== 0) await writeAuditEvents(tx, familyAudits);
-    counts.revokedGrants += endedFamilies.length;
-    thirdPartyFeedIds.push(...endedFamilies.map(row => row.id));
+    await endFamilies(directFamilies.map(row => row.id));
 
     // Org-bound consents end with the membership: a later re-add must consent again
     // instead of silently reusing the pre-removal consent. Their grant families end
@@ -482,7 +503,16 @@ export async function syncMembershipRemoval(
       .set({ status: 'revoked', revokedAt: sql`now()` })
       .where(and(eq(w.accountId, subject), eq(w.orgId, orgId), eq(w.status, 'active')))
       .returning({ id: w.id });
-    let workflowIds = revokedWorkflows.map(row => row.id);
+    // The `workflow_grant_revocation_audited` trigger wants each revocation audited under the
+    // grant's own account, which for a bot or security grant is its authorizer, not the subject.
+    const endedWorkflows = new Map([[subject, revokedWorkflows.map(row => row.id)]]);
+    const recordEndedWorkflows = (rows: readonly { id: string; accountId: string }[]) => {
+      for (const row of rows) {
+        const ids = endedWorkflows.get(row.accountId);
+        if (ids === undefined) endedWorkflows.set(row.accountId, [row.id]);
+        else ids.push(row.id);
+      }
+    };
     // The webhook bot's own grants name the human authorizer as account, so a removal of
     // the bot subject itself revokes its grants by principal + organization instead.
     if (subject === webhookBotUserId(orgId)) {
@@ -506,19 +536,62 @@ export async function syncMembershipRemoval(
               eq(w.status, 'active')
             )
           )
-          .returning({ id: w.id });
-        workflowIds = [...workflowIds, ...endedBotWorkflows.map(row => row.id)];
+          .returning({ id: w.id, accountId: w.accountId });
+        recordEndedWorkflows(endedBotWorkflows);
       }
     }
-    const workflowAudits: Parameters<typeof writeAuditEvents>[1][number][] = [];
-    for (let start = 0; start < workflowIds.length; start += 100) {
-      workflowAudits.push(
-        systemAuditInput('ai.kilo.uts.workflow_grant.revoked', {
-          grantIds: workflowIds.slice(start, start + 100),
-        })
+    // A `security_actor` grant names its authorizer as account and mints as whichever member Web
+    // resolved, whose live token names only the grant (`sid`). End the grants the audit trail
+    // shows minted one for this member within a token's life; the organization's other grants
+    // serve members who stay. Minting holds the subject's shared lock, so every audit row of an
+    // issued token is committed and visible under this transaction's exclusive lock.
+    const securityWorkflows = await tx
+      .select({ id: w.id })
+      .from(w)
+      .innerJoin(workSources, eq(workSources.grantId, w.id))
+      .where(
+        and(
+          eq(workSources.principal, 'security_actor'),
+          eq(w.orgId, orgId),
+          eq(w.status, 'active'),
+          sql`exists (
+            select 1 from ${auditEvents} issued
+            where issued.account_id = ${subject}
+              and issued.event_type = 'ai.kilo.uts.workflow_token.issued'
+              and issued.created_at > now() - make_interval(secs => ${WORKFLOW_TOKEN_ACCEPTED_SECONDS})
+              and lower(issued.event -> 'data' -> 'attributes' ->> 'grantId') = ${w.id}::text
+          )`
+        )
       );
+    if (securityWorkflows.length !== 0) {
+      const endedSecurityWorkflows = await tx
+        .update(w)
+        .set({ status: 'revoked', revokedAt: sql`now()` })
+        .where(
+          and(
+            inArray(
+              w.id,
+              securityWorkflows.map(row => row.id)
+            ),
+            eq(w.status, 'active')
+          )
+        )
+        .returning({ id: w.id, accountId: w.accountId });
+      recordEndedWorkflows(endedSecurityWorkflows);
+    }
+    const workflowAudits: Parameters<typeof writeAuditEvents>[1][number][] = [];
+    for (const [accountId, ids] of endedWorkflows) {
+      for (let start = 0; start < ids.length; start += 100) {
+        workflowAudits.push({
+          ...systemAuditInput('ai.kilo.uts.workflow_grant.revoked', {
+            grantIds: ids.slice(start, start + 100),
+          }),
+          accountId,
+        });
+      }
     }
     if (workflowAudits.length !== 0) await writeAuditEvents(tx, workflowAudits);
+    const workflowIds = [...endedWorkflows.values()].flat();
     counts.revokedWorkflowGrants = workflowIds.length;
     workflowFeedIds.push(...workflowIds);
 
@@ -597,8 +670,55 @@ export async function syncMembershipRemoval(
   }
 
   if (change === 'demoted') {
-    // Role-gated durable grants do not survive a demotion: workflow grants holding a
-    // scope only elevated roles may use, and every sandbox grant in the organization.
+    // Role-gated durable grants do not survive a demotion: first-party, third-party and workflow
+    // grants holding a scope only elevated roles may use, and every sandbox grant in the
+    // organization. A refresh would drop to the live role; the tokens already issued would not.
+    const g = refreshGrants;
+    const orgGrants = await tx
+      .select({ id: g.id, clientId: g.clientId, scopes: g.allowedScopes })
+      .from(g)
+      .where(and(eq(g.accountId, subject), eq(g.orgId, orgId), eq(g.status, 'active')));
+    const elevatedGrants = new Map(
+      orgGrants.filter(row => !memberMayHold(row.scopes)).map(row => [row.id, row.clientId])
+    );
+    if (elevatedGrants.size !== 0) {
+      // Takes the parent-before-child locks, ends widget children and audits those children.
+      const ended = await revokeFirstPartyGrants(
+        tx,
+        inArray(g.id, [...elevatedGrants.keys()]),
+        reason,
+        'credential',
+        grantFeedIds
+      );
+      const grantAudits: Parameters<typeof writeAuditEvents>[1][number][] = [];
+      for (const row of ended) {
+        const clientId = elevatedGrants.get(row.id);
+        if (!row.root || clientId === undefined) continue;
+        grantAudits.push(
+          systemAuditInput('ai.kilo.uts.grant.revoked', {
+            grantId: row.id,
+            clientId: await auditClientId(clientId),
+            clientKind: 'first_party',
+          })
+        );
+      }
+      if (grantAudits.length !== 0) await writeAuditEvents(tx, grantAudits);
+      counts.revokedGrants += grantAudits.length;
+    }
+
+    const f = thirdPartyGrantFamilies;
+    const orgFamilies = await tx
+      .select({ id: f.id, scopes: f.scopes, serviceAccountId: f.serviceAccountId })
+      .from(f)
+      .where(and(eq(f.accountId, subject), eq(f.orgId, orgId), eq(f.status, 'active')))
+      .orderBy(f.id)
+      .for('update');
+    await endFamilies(
+      orgFamilies
+        .filter(row => row.serviceAccountId !== null || !memberMayHold(row.scopes))
+        .map(row => row.id)
+    );
+
     const w = workflowGrants;
     const demotedWorkflows = await tx
       .select({
@@ -618,14 +738,7 @@ export async function syncMembershipRemoval(
           principal === 'security_actor' ||
           kind === 'root' ||
           parentGrantId != null ||
-          scopes.some(scope => {
-            const subjects = utsScopeEntry(scope)?.subjects;
-            return (
-              subjects?.kind === 'org_member' &&
-              subjects.roles !== 'any' &&
-              !subjects.roles.includes('member')
-            );
-          })
+          !memberMayHold(scopes)
       )
       .map(row => row.id);
     const demotedIds: string[] = [];

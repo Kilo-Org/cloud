@@ -393,8 +393,25 @@ export async function exchangeWebCode(
           AND ${stepUps.browserSessionId} = ${session.id}
           AND ${stepUps.completedAt} > ${code.authTime}
           AND ${stepUps.completedAt} <= ${code.createdAt})`;
+  // Recovery read its session before the subject lock, so a subject revocation can have committed
+  // since. Its rows stay locked, so only the revocation cutoffs can have moved.
+  const sessionEndedSql =
+    recovered === undefined
+      ? sql<boolean>`false`
+      : sql<boolean>`(NOT EXISTS (
+          SELECT 1 FROM uts.browser_sessions AS recovered_session
+          WHERE recovered_session.id = ${session.id}
+            AND ${browserSessionLivenessSql({
+              status: sql`recovered_session.status`,
+              idleExpiresAt: sql`recovered_session.idle_expires_at`,
+              expiresAt: sql`recovered_session.expires_at`,
+              accountId: sql`recovered_session.account_id`,
+              issuedAt: sql`recovered_session.created_at`,
+            })}
+        ))`;
   const [account] = await tx
     .select({
+      sessionEnded: sessionEndedSql,
       accountActive: sql<boolean>`${accounts.status} = 'active'`,
       accountHeld: accountHeldSql,
       preparedHold: preparedHoldSql(code.accountId),
@@ -402,6 +419,7 @@ export async function exchangeWebCode(
     })
     .from(accounts)
     .where(eq(accounts.id, code.accountId));
+  if (account?.sessionEnded === true) return { outcome: 'invalid_grant' };
   const standing = standingOf(account?.accountActive, account?.accountHeld);
   const stepAt = account?.stepAt ?? null;
   if (standing === 'held') return { outcome: 'account_held' };

@@ -796,7 +796,9 @@ describe('credential removal authority', () => {
       workosOrganizationId: workosOrg,
     });
     const google = identity('google');
-    const email = `${randomBytes(5).toString('hex')}@example.com`;
+    const domain = `inactive-${randomUUID()}.example.com`;
+    authorityFixture.domain(org, domain);
+    const email = `person@${domain}`;
     const request = importRequest({
       primary_email: email,
       source_version: 9,
@@ -1093,7 +1095,7 @@ describe('credential removal authority', () => {
       const connection = `conn_${randomUUID()}`;
       const workosOrg = `org_${randomUUID()}`;
       const domain = `required-${randomUUID()}.example.com`;
-      await syncSso(org, workosOrg, [connection], 1);
+      await syncSso(org, workosOrg, [connection], 1, qualifies ? [domain] : []);
       const prior = passkey();
       const replacement = passkey();
       const request = importRequest({
@@ -1550,9 +1552,11 @@ describe('uts.import_account', () => {
     const orgId = randomUUID();
     const workosOrg = `org_${randomUUID()}`;
     const connection = `conn_${randomUUID()}`;
-    expect((await syncSso(orgId, workosOrg, [connection], 1)).outcome).toBe('applied');
+    const domain = `member-${randomUUID()}.example.com`;
+    expect((await syncSso(orgId, workosOrg, [connection], 1, [domain])).outcome).toBe('applied');
     const handle = randomBytes(32).toString('base64url');
     const request = importRequest({
+      primary_email: `member@${domain}`,
       verified_identities: [
         {
           provider: 'github',
@@ -1564,7 +1568,7 @@ describe('uts.import_account', () => {
         {
           provider: 'workos',
           provider_subject: `prof_${randomUUID()}`,
-          verified_email: 'member@example.com',
+          verified_email: `member@${domain}`,
           workos_connection_id: connection,
           linked_at: '2025-05-06T07:08:09Z',
         },
@@ -2652,6 +2656,28 @@ describe('membership removal authority', () => {
     expect(await flagNotices(admin)).toEqual([{ org: orgId, flaggedKeys: 2, stopsAt: firstStop }]);
   });
 
+  it('ends a grant whose scope a demoted member no longer holds', async () => {
+    const member = await insertAccount(owner);
+    const org = randomUUID();
+    const x = await orgCredentials(member, org);
+    await owner.query('UPDATE uts.refresh_grants SET allowed_scopes = $2 WHERE id = $1', [
+      x.grant,
+      ['git-token-service:bitbucket.code-review.pull-request'],
+    ]);
+    const answer = await membership(member, org, 'demoted');
+    expect(answer).toMatchObject({
+      outcome: 'applied',
+      feedEntries: expect.arrayContaining([
+        expect.objectContaining({ kind: 'grant', id: x.grant }),
+      ]),
+    });
+    expect(await orgStatuses(member)).toMatchObject({
+      [x.grant]: 'revoked:member_removed',
+      [x.pat]: 'active',
+      [x.workflow]: 'active',
+    });
+  });
+
   it('flags only the bot keys of a demoted member', async () => {
     const member = await insertAccount(owner);
     const admin = await insertAccount(owner);
@@ -2813,8 +2839,11 @@ describe('round-1 review fixes', () => {
     const [own, foreign, retired] = [randomUUID(), randomUUID(), randomUUID()].map(
       id => `conn_${id}`
     );
-    await syncSso(orgId, workosOrg, [own, retired], 1);
-    await syncSso(orgId, workosOrg, [own], 2);
+    const domain = `tie-${randomUUID()}.example.com`;
+    const tiedRequest = (overrides: Partial<AccountImportRequest>) =>
+      importRequest({ primary_email: `${randomUUID()}@${domain}`, ...overrides });
+    await syncSso(orgId, workosOrg, [own, retired], 1, [domain]);
+    await syncSso(orgId, workosOrg, [own], 2, [domain]);
     await syncSso(otherOrg, `org_${randomUUID()}`, [foreign], 1);
     const workos = (connection: string) => ({
       provider: 'workos' as const,
@@ -2830,23 +2859,29 @@ describe('round-1 review fixes', () => {
       role: 'member' as const,
     });
     const refused = { outcome: 'refused', error: 'sso_authority_mismatch' };
-    expect(await importAccount(importRequest({ verified_identities: [workos(own)] }))).toEqual(
+    expect(await importAccount(tiedRequest({ verified_identities: [workos(own)] }))).toEqual(
       refused
     );
     expect(
       await importAccount(
-        importRequest({ verified_identities: [workos(foreign)], sso_authority: tie(own) })
+        tiedRequest({ verified_identities: [workos(foreign)], sso_authority: tie(own) })
       )
     ).toEqual(refused);
     expect(
       await importAccount(
-        importRequest({ verified_identities: [workos(retired)], sso_authority: tie(own) })
+        tiedRequest({ verified_identities: [workos(retired)], sso_authority: tie(own) })
       )
     ).toEqual(refused);
-    expect(await importAccount(importRequest({ sso_authority: tie(retired) }))).toEqual(refused);
+    expect(await importAccount(tiedRequest({ sso_authority: tie(retired) }))).toEqual(refused);
+    // The organization did not verify this address's domain.
     expect(
       await importAccount(
         importRequest({ verified_identities: [workos(own)], sso_authority: tie(own) })
+      )
+    ).toEqual(refused);
+    expect(
+      await importAccount(
+        tiedRequest({ verified_identities: [workos(own)], sso_authority: tie(own) })
       )
     ).toEqual({ outcome: 'imported' });
   });

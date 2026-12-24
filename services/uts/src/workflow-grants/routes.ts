@@ -28,7 +28,6 @@ import {
   WorkflowTokenRequestSchema,
   WorkflowTokenResponseSchema,
   audienceOfScope,
-  bitbucketCodeReviewerSubject,
   isCanonicalGitForgeGrantScopeSet,
   sandboxV1AllowlistAdmits,
   workflowScopeEligible,
@@ -389,7 +388,7 @@ export async function handleWorkflowTokenRequest(
   if (accountOnlyRefusal([scope], stored.orgId, deps.scopes) !== null) {
     return oauthError('invalid_scope', 400, 'the scope is account-only');
   }
-  let subject = stored.subjectId;
+  const subject = stored.subjectId;
   if (
     workload === FACTORY_WORKLOAD &&
     (scope !== SANDBOX_V1_SCOPES.use ||
@@ -399,16 +398,13 @@ export async function handleWorkflowTokenRequest(
       !sandboxV1AllowlistAdmits(deps.config.sandboxV1EnabledIds, subject, stored.orgId))
   )
     return oauthError('access_denied', 403, 'grant_inactive');
-  if (BITBUCKET_SCOPES.has(scope)) {
-    if (
-      stored.purpose !== UTS_GIT_FORGE_PURPOSE ||
+  if (
+    BITBUCKET_SCOPES.has(scope) &&
+    (stored.purpose !== UTS_GIT_FORGE_PURPOSE ||
       stored.orgId === null ||
-      workload !== BITBUCKET_WORKLOAD
-    ) {
-      return oauthError('access_denied', 403, 'grant_inactive');
-    }
-    subject = bitbucketCodeReviewerSubject(stored.orgId);
-  }
+      workload !== BITBUCKET_WORKLOAD)
+  )
+    return oauthError('access_denied', 403, 'grant_inactive');
   const audience = audienceOfScope(scope);
   const claims = UtsAccessTokenClaimsSchema.parse({
     iss: deps.config.endpoints.issuer,

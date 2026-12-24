@@ -1,12 +1,20 @@
 /* eslint-disable max-lines -- DOM-free mounted repro: the floor poll's timer matrix needs one case per tick outcome. */
 import { createElement } from 'react';
-import { QueryClient } from '@tanstack/react-query';
+import { onlineManager, QueryObserver } from '@tanstack/react-query';
 import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { type CachedActiveSessionsData } from '@/lib/active-sessions-live';
 import { useActiveSessionsFloorPoll } from '@/lib/active-sessions-floor-poll';
+import {
+  isBlockedAccountActive,
+  setBlockedAccountExplanation,
+} from '@/lib/auth/blocked-account-state';
+import { bumpAuthEpoch, currentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { tagDispatchSession, tagDispatchSessionAt } from '@/lib/auth/dispatch-epoch';
 import { setTrpcUnauthorizedHandler } from '@/lib/auth/trpc-unauthorized';
+import { subscribeToForceUpdateRecheck } from '@/lib/force-update-signal';
+import { createKiloAppQueryClient, getActiveSessionsQueryMetadata } from '@/lib/query-client';
 
 const state = vi.hoisted(() => ({
   authEpoch: 0,
@@ -23,6 +31,8 @@ vi.mock('react-native', () => ({
 }));
 
 const QUERY_KEY = [['activeSessions', 'list'], { input: { organizationId: null }, type: 'query' }];
+const ORG_KEY = [['activeSessions', 'list'], { input: { organizationId: 'org-1' }, type: 'query' }];
+const ORG_LIST_KEY = [['organizations', 'list'], { type: 'query' }];
 
 type QueryFn = () => Promise<CachedActiveSessionsData>;
 
@@ -34,22 +44,23 @@ function payload(id: string, status: string): CachedActiveSessionsData {
   return { sessions: [session(id, status)] };
 }
 
-let client = new QueryClient();
+let client = createKiloAppQueryClient();
 
 type ProbeProps = {
   enabled: boolean;
   visible: boolean;
   connected: boolean;
   queryFn: QueryFn;
+  queryKey?: readonly unknown[];
 };
 
-function Probe({ enabled, visible, connected, queryFn }: ProbeProps) {
+function Probe({ enabled, visible, connected, queryFn, queryKey = QUERY_KEY }: ProbeProps) {
   useActiveSessionsFloorPoll({
     enabled,
     visible,
     connected,
     queryClient: client,
-    queryKey: QUERY_KEY,
+    queryKey,
     queryFn,
   });
   return null;
@@ -101,9 +112,15 @@ function deferred<T>(): Deferred<T> {
   };
 }
 
-/** Flushes the microtasks a resolved poll fetch schedules. */
+/** Flushes the microtasks a poll fetch and its published outcome schedule. */
 async function settle(): Promise<void> {
   await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
     await Promise.resolve();
     await Promise.resolve();
   });
@@ -112,10 +129,15 @@ async function settle(): Promise<void> {
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   state.appState = 'active';
-  state.authEpoch = 0;
+  state.authEpoch = currentAuthEpoch();
   vi.useFakeTimers();
   vi.stubGlobal('__DEV__', false);
-  client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
+  onlineManager.setOnline(true);
+  client = createKiloAppQueryClient();
+  client.setDefaultOptions({
+    queries: { retry: false, gcTime: Infinity },
+    mutations: { retry: false, gcTime: Infinity },
+  });
 });
 
 afterEach(() => {
@@ -124,8 +146,10 @@ afterEach(() => {
   });
   renderer = undefined;
   client.clear();
+  setBlockedAccountExplanation(null);
   vi.clearAllTimers();
   vi.useRealTimers();
+  onlineManager.setOnline(true);
   vi.unstubAllGlobals();
 });
 
@@ -312,6 +336,228 @@ describe('useActiveSessionsFloorPoll', () => {
       expect(handler).not.toHaveBeenCalled();
     } finally {
       release();
+    }
+  });
+
+  it('publishes an org permission denial through the query cache and drops active rows', async () => {
+    client.setQueryData(ORG_KEY, payload('a', 'running'));
+    client.setQueryData(ORG_LIST_KEY, [{ organizationId: 'org-1' }]);
+    const observerQueryFn = vi.fn<QueryFn>().mockResolvedValue(payload('a', 'idle'));
+    const observer = new QueryObserver(client, {
+      queryKey: ORG_KEY,
+      queryFn: observerQueryFn,
+      staleTime: Infinity,
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+    const query = client.getQueryCache().find({ queryKey: ORG_KEY, exact: true });
+    const originalOptions = query?.options;
+
+    const forbidden = Object.assign(new Error('forbidden'), {
+      data: { code: 'FORBIDDEN', httpStatus: 403 },
+    });
+    const queryFn = vi.fn<QueryFn>().mockRejectedValue(forbidden);
+    await render({ enabled: true, visible: false, connected: true, queryFn, queryKey: ORG_KEY });
+    await render({ enabled: true, visible: true, connected: true, queryFn, queryKey: ORG_KEY });
+    await settle();
+
+    expect(query?.isActive()).toBe(true);
+    expect(client.getQueryData(ORG_KEY)).toBeUndefined();
+    expect(getActiveSessionsQueryMetadata(query).terminalError).toEqual({
+      error: forbidden,
+      kind: 'non-retryable',
+    });
+    expect(client.getQueryState(ORG_LIST_KEY)?.isInvalidated).toBe(true);
+    expect(query?.options).toStrictEqual(originalOptions);
+
+    // A later authorized refetch runs the observer's real query function with
+    // its original options instead of replaying the floor poll's denial.
+    await act(async () => {
+      await observer.refetch();
+    });
+    expect(client.getQueryData(ORG_KEY)).toEqual(payload('a', 'idle'));
+    unsubscribe();
+  });
+
+  it('removes an unobserved org query on a floor-poll FORBIDDEN', async () => {
+    client.setQueryData(ORG_KEY, payload('a', 'running'));
+    client.setQueryData(ORG_LIST_KEY, [{ organizationId: 'org-1' }]);
+    const forbidden = Object.assign(new Error('forbidden'), {
+      data: { code: 'FORBIDDEN', httpStatus: 403 },
+    });
+    const queryFn = vi.fn<QueryFn>().mockRejectedValue(forbidden);
+    await render({ enabled: true, visible: false, connected: true, queryFn, queryKey: ORG_KEY });
+    await render({ enabled: true, visible: true, connected: true, queryFn, queryKey: ORG_KEY });
+    await settle();
+
+    expect(client.getQueryCache().find({ queryKey: ORG_KEY, exact: true })).toBeUndefined();
+    expect(client.getQueryData(ORG_KEY)).toBeUndefined();
+    expect(client.getQueryState(ORG_LIST_KEY)?.isInvalidated).toBe(true);
+  });
+
+  it.each([
+    { label: 'FORBIDDEN', data: { code: 'FORBIDDEN', httpStatus: 403 } },
+    { label: 'procedure UNAUTHORIZED', data: { code: 'UNAUTHORIZED', httpStatus: 401 } },
+  ])('treats a floor-poll $label as permission loss without signing out', async ({ data }) => {
+    const handler = vi.fn<() => void>();
+    const release = setTrpcUnauthorizedHandler(handler);
+    try {
+      client.setQueryData(ORG_KEY, payload('a', 'running'));
+      client.setQueryData(ORG_LIST_KEY, [{ organizationId: 'org-1' }]);
+      const denial = Object.assign(new Error('denied'), { data });
+      const queryFn = vi.fn<QueryFn>().mockRejectedValue(denial);
+      await render({ enabled: true, visible: false, connected: true, queryFn, queryKey: ORG_KEY });
+      await render({ enabled: true, visible: true, connected: true, queryFn, queryKey: ORG_KEY });
+      await settle();
+
+      expect(queryFn).toHaveBeenCalledTimes(1);
+      expect(handler).not.toHaveBeenCalled();
+      expect(client.getQueryCache().find({ queryKey: ORG_KEY, exact: true })).toBeUndefined();
+      expect(client.getQueryState(ORG_LIST_KEY)?.isInvalidated).toBe(true);
+    } finally {
+      release();
+    }
+  });
+
+  it('raises a blocked-account refusal from a floor poll', async () => {
+    const blocked = Object.assign(new Error('blocked'), {
+      data: {
+        code: 'FORBIDDEN',
+        httpStatus: 403,
+        accountBlocked: true,
+        accountBlockedReason: 'account_blocked',
+      },
+    });
+    tagDispatchSession(blocked);
+    client.setQueryData(QUERY_KEY, payload('a', 'running'));
+    const queryFn = vi.fn<QueryFn>().mockRejectedValue(blocked);
+    await render({ enabled: true, visible: true, connected: true, queryFn });
+    await advanceBy(30_000);
+    await settle();
+    expect(isBlockedAccountActive()).toBe(true);
+  });
+
+  it('ignores a blocked-account refusal dispatched by a previous session', async () => {
+    const stale = Object.assign(new Error('blocked'), {
+      data: { code: 'FORBIDDEN', httpStatus: 403, accountBlocked: true },
+    });
+    tagDispatchSessionAt(stale, currentAuthEpoch());
+    bumpAuthEpoch();
+    state.authEpoch = currentAuthEpoch();
+    client.setQueryData(ORG_KEY, payload('a', 'running'));
+    client.setQueryData(ORG_LIST_KEY, [{ organizationId: 'org-1' }]);
+    const observerQueryFn = vi.fn<QueryFn>().mockResolvedValue(payload('a', 'idle'));
+    const observer = new QueryObserver(client, {
+      queryKey: ORG_KEY,
+      queryFn: observerQueryFn,
+      staleTime: Infinity,
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+    const query = client.getQueryCache().find({ queryKey: ORG_KEY, exact: true });
+    const queryFn = vi.fn<QueryFn>().mockRejectedValue(stale);
+    await render({ enabled: true, visible: true, connected: true, queryFn, queryKey: ORG_KEY });
+    await advanceBy(30_000);
+    await settle();
+    expect(isBlockedAccountActive()).toBe(false);
+    expect(client.getQueryData(ORG_KEY)).toEqual(payload('a', 'running'));
+    expect(getActiveSessionsQueryMetadata(query).terminalError).toBeNull();
+    expect(client.getQueryState(ORG_LIST_KEY)?.isInvalidated).toBe(false);
+    unsubscribe();
+  });
+
+  it('ignores a denial whose tick becomes stale while canceling a paused retryer', async () => {
+    onlineManager.setOnline(false);
+    client.setQueryData(ORG_KEY, payload('a', 'running'));
+    client.setQueryData(ORG_LIST_KEY, [{ organizationId: 'org-1' }]);
+    const observerQueryFn = vi.fn<QueryFn>().mockReturnValue(new Promise(() => undefined));
+    const observer = new QueryObserver(client, {
+      queryKey: ORG_KEY,
+      queryFn: observerQueryFn,
+      staleTime: 0,
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+    const query = client.getQueryCache().find({ queryKey: ORG_KEY, exact: true });
+    expect(query?.state.fetchStatus).toBe('paused');
+
+    const originalCancel = client.cancelQueries.bind(client);
+    const cancelSpy = vi.spyOn(client, 'cancelQueries').mockImplementationOnce(async filters => {
+      bumpAuthEpoch();
+      state.authEpoch = currentAuthEpoch();
+      await originalCancel(filters);
+    });
+    const forbidden = Object.assign(new Error('forbidden'), {
+      data: { code: 'FORBIDDEN', httpStatus: 403 },
+    });
+    const queryFn = vi.fn<QueryFn>().mockRejectedValue(forbidden);
+    await render({ enabled: true, visible: false, connected: true, queryFn, queryKey: ORG_KEY });
+    await render({ enabled: true, visible: true, connected: true, queryFn, queryKey: ORG_KEY });
+    await settle();
+
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
+    expect(client.getQueryData(ORG_KEY)).toEqual(payload('a', 'running'));
+    expect(getActiveSessionsQueryMetadata(query).terminalError).toBeNull();
+    expect(client.getQueryState(ORG_LIST_KEY)?.isInvalidated).toBe(false);
+    expect(observerQueryFn).not.toHaveBeenCalled();
+    unsubscribe();
+  });
+
+  it('reports a force-update refusal while an authoritative refetch is in flight', async () => {
+    const listener = vi.fn<() => void>();
+    const unsubscribeRecheck = subscribeToForceUpdateRecheck(listener);
+    try {
+      client.setQueryData(ORG_KEY, payload('a', 'running'));
+      const pending = deferred<CachedActiveSessionsData>();
+      const observerQueryFn = vi.fn<QueryFn>().mockReturnValue(pending.promise);
+      const observer = new QueryObserver(client, {
+        queryKey: ORG_KEY,
+        queryFn: observerQueryFn,
+        staleTime: Infinity,
+      });
+      const unsubscribeObserver = observer.subscribe(() => undefined);
+      const refetch = observer.refetch();
+      const query = client.getQueryCache().find({ queryKey: ORG_KEY, exact: true });
+      expect(query?.state.fetchStatus).toBe('fetching');
+
+      const updateRequired = Object.assign(new Error('update required'), {
+        data: { code: 'FORBIDDEN', httpStatus: 403, upstreamCode: 'app_update_required' },
+      });
+      const queryFn = vi.fn<QueryFn>().mockRejectedValue(updateRequired);
+      await render({ enabled: true, visible: false, connected: true, queryFn, queryKey: ORG_KEY });
+      await render({ enabled: true, visible: true, connected: true, queryFn, queryKey: ORG_KEY });
+      await settle();
+
+      expect(queryFn).toHaveBeenCalledTimes(1);
+      expect(listener).toHaveBeenCalledTimes(1);
+      expect(query?.state.fetchStatus).toBe('fetching');
+      expect(observerQueryFn).toHaveBeenCalledTimes(1);
+      expect(client.getQueryData(ORG_KEY)).toEqual(payload('a', 'running'));
+
+      pending.resolve(payload('a', 'idle'));
+      await act(async () => {
+        await refetch;
+      });
+      expect(client.getQueryData(ORG_KEY)).toEqual(payload('a', 'idle'));
+      expect(listener).toHaveBeenCalledTimes(1);
+      unsubscribeObserver();
+    } finally {
+      unsubscribeRecheck();
+    }
+  });
+
+  it('reports a force-update refusal from a floor poll exactly once', async () => {
+    const listener = vi.fn<() => void>();
+    const unsubscribe = subscribeToForceUpdateRecheck(listener);
+    try {
+      client.setQueryData(QUERY_KEY, payload('a', 'running'));
+      const updateRequired = Object.assign(new Error('update required'), {
+        data: { code: 'FORBIDDEN', httpStatus: 403, upstreamCode: 'app_update_required' },
+      });
+      const queryFn = vi.fn<QueryFn>().mockRejectedValue(updateRequired);
+      await render({ enabled: true, visible: true, connected: true, queryFn });
+      await advanceBy(30_000);
+      await settle();
+      expect(listener).toHaveBeenCalledTimes(1);
+    } finally {
+      unsubscribe();
     }
   });
 

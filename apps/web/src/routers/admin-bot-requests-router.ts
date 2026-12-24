@@ -9,6 +9,7 @@ import {
 import * as z from 'zod';
 import { sql, asc, desc, eq, gte, count } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
+import { DEFAULT_PAGE_SIZE, PAGE_SIZE_OPTIONS } from '@kilocode/web-shared/types/pagination';
 
 const bigIntToNumber = (value: unknown): number => {
   if (value === null || value === undefined) return 0;
@@ -23,7 +24,7 @@ const DaysInput = z.object({
 
 const PaginationInput = z.object({
   page: z.number().int().min(1).default(1),
-  limit: z.union([z.literal(10), z.literal(25), z.literal(50), z.literal(100)]).default(25),
+  limit: z.union(PAGE_SIZE_OPTIONS.map(size => z.literal(size))).default(DEFAULT_PAGE_SIZE),
 });
 
 export const adminBotRequestsRouter = createTRPCRouter({

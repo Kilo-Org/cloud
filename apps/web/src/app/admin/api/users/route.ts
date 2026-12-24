@@ -34,13 +34,22 @@ import {
   sql,
 } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
+import {
+  DEFAULT_PAGE_SIZE,
+  MAX_PAGE_NUMBER,
+  MAX_PAGE_SIZE,
+} from '@kilocode/web-shared/types/pagination';
 
 export async function GET(
   request: NextRequest
 ): Promise<NextResponse<{ error: string } | UsersApiResponse>> {
   const { searchParams } = new URL(request.url);
-  const page = Math.max(1, parseInt(searchParams.get('page') || '1'));
-  const limit = Math.min(100, Math.max(1, parseInt(searchParams.get('limit') || '25')));
+  const parsedPage = Number.parseInt(searchParams.get('page') || '1', 10);
+  const page = Number.isFinite(parsedPage) ? Math.min(MAX_PAGE_NUMBER, Math.max(1, parsedPage)) : 1;
+  const parsedLimit = Number.parseInt(searchParams.get('limit') || String(DEFAULT_PAGE_SIZE), 10);
+  const limit = Number.isFinite(parsedLimit)
+    ? Math.min(MAX_PAGE_SIZE, Math.max(1, parsedLimit))
+    : DEFAULT_PAGE_SIZE;
   const sortBy = (searchParams.get('sortBy') || 'created_at') as SortableField;
   const sortOrder = searchParams.get('sortOrder') === 'asc' ? 'asc' : 'desc';
   const searchTerm = searchParams.get('search')?.trim() || '';

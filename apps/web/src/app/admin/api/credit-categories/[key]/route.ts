@@ -21,16 +21,12 @@ import * as z from 'zod';
 import {
   DEFAULT_PAGE_SIZE,
   MAX_PAGE_NUMBER,
-  PAGE_SIZE_OPTIONS,
+  isPageSize,
 } from '@kilocode/web-shared/types/pagination';
 
 const creditCategoryUsersQuerySchema = z.object({
   page: z.coerce.number().int().min(1).max(MAX_PAGE_NUMBER).default(1),
-  limit: z.coerce
-    .number()
-    .int()
-    .refine(limit => PAGE_SIZE_OPTIONS.some(option => option === limit))
-    .default(DEFAULT_PAGE_SIZE),
+  limit: z.coerce.number().int().refine(isPageSize).default(DEFAULT_PAGE_SIZE),
 });
 
 // An absent or empty query parameter keeps the default value.

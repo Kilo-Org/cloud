@@ -13,7 +13,11 @@ import { UserTablePagination } from './UserTablePagination';
 import { UserFilters } from './UserFilters';
 import type { UsersApiResponse, SortConfig, SortableField } from '@/types/admin';
 import { ascendingFirstFields } from '@/types/admin';
-import type { PageSize } from '@kilocode/web-shared/types/pagination';
+import {
+  parsePageNumber,
+  parsePageSize,
+  type PageSize,
+} from '@kilocode/web-shared/types/pagination';
 
 function toSortedSearchParams(obj: Record<string, unknown>): URLSearchParams {
   const params = new URLSearchParams();
@@ -31,8 +35,8 @@ export function UsersTable() {
 
   const queryStringState = useMemo(
     () => ({
-      page: parseInt(searchParams.get('page') || '1').toString(),
-      limit: parseInt(searchParams.get('limit') || '25') as PageSize,
+      page: parsePageNumber(searchParams.get('page')).toString(),
+      limit: parsePageSize(searchParams.get('limit')),
       sortBy: (searchParams.get('sortBy') || 'created_at') as SortableField,
       sortOrder: (searchParams.get('sortOrder') || 'desc') as 'asc' | 'desc',
       search: searchParams.get('search') || '',

@@ -28,7 +28,7 @@ export async function GET(
   }
 
   const limitParam = searchParams.get('limit');
-  let limit = ADMIN_CREDIT_TRANSACTIONS_DEFAULT_PAGE_SIZE;
+  let limit: number = ADMIN_CREDIT_TRANSACTIONS_DEFAULT_PAGE_SIZE;
   if (limitParam !== null) {
     if (!/^\d+$/.test(limitParam)) {
       return NextResponse.json({ error: 'Invalid limit' }, { status: 400 });

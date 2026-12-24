@@ -10,6 +10,22 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   signInUrlWithCallbackPath: jest.fn(),
 }));
 jest.mock('next/navigation', () => ({ redirect: jest.fn() }));
+jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
+jest.mock('@/routers/root-router', () => ({ rootRouter: {} }));
+jest.mock('@trpc/tanstack-react-query', () => ({
+  createTRPCOptionsProxy: () => ({
+    organizations: {
+      trialStatus: {
+        queryOptions: (input: { organizationId: string }) => ({
+          queryKey: ['organizations', 'trialStatus', input],
+        }),
+      },
+    },
+  }),
+}));
+jest.mock('@/lib/organizations/organization-trial-status', () => ({
+  getOrganizationTrialStatus: jest.fn(),
+}));
 jest.mock('./SupportAccessRequestDialog', () => ({
   SupportAccessRequestDialog: () => null,
 }));
@@ -44,13 +60,20 @@ jest.mock('./OrganizationTrialWrapper', () => {
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import React from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
+import { renderToStaticMarkup as renderMarkup } from 'react-dom/server';
+import {
+  HydrationBoundary,
+  QueryClient,
+  QueryClientProvider,
+  hydrate,
+} from '@tanstack/react-query';
 import type {
   getAuthorizedOrgContext,
   getAuthorizedOrgContextOrSupport,
 } from '@/lib/organizations/organization-auth';
 import type * as OrganizationAuth from '@/lib/organizations/organization-auth';
 import type * as OrganizationName from '@/lib/organizations/organization-name';
+import type * as OrganizationTrialStatus from '@/lib/organizations/organization-trial-status';
 import type { SupportAccessReason } from '@kilocode/web-shared/lib/admin/support-access';
 
 import type * as NextNavigation from 'next/navigation';
@@ -75,6 +98,10 @@ const mockSupportAuth = jest.mocked(mockGetAuthorizedOrgContextOrSupport);
 
 const mockOrganizationName = jest.mocked(mockGetLiveOrganizationName);
 const mockRedirectFn = jest.mocked(mockRedirect);
+const { getOrganizationTrialStatus: mockGetOrganizationTrialStatus } = jest.requireMock<
+  typeof OrganizationTrialStatus
+>('@/lib/organizations/organization-trial-status');
+const mockTrialStatus = jest.mocked(mockGetOrganizationTrialStatus);
 let OrganizationByPageLayout: typeof Layout;
 
 beforeAll(async () => {
@@ -89,9 +116,77 @@ afterAll(() => {
 const organization = { id: 'org-1', name: 'Org One' } as PageRenderProps['organization'];
 const params = Promise.resolve({ id: 'org-1' });
 
+type LayoutElementProps = { children?: React.ReactNode; state?: unknown };
+type LayoutElement = React.ReactElement<LayoutElementProps>;
+
+function collectLayoutElements(node: React.ReactNode): LayoutElement[] {
+  if (!React.isValidElement<LayoutElementProps>(node)) return [];
+  return [node, ...React.Children.toArray(node.props.children).flatMap(collectLayoutElements)];
+}
+
+function hydratedQueryData(node: React.ReactNode, key: readonly unknown[]): unknown {
+  const boundary = collectLayoutElements(node).find(element => element.type === HydrationBoundary);
+  if (!boundary) throw new Error('missing HydrationBoundary');
+  const client = new QueryClient();
+  hydrate(client, boundary.props.state as Parameters<typeof hydrate>[1]);
+  const data = client.getQueryData(key);
+  client.clear();
+  return data;
+}
+
+function renderHtml(node: React.ReactNode): string {
+  const client = new QueryClient();
+  const html = renderMarkup(React.createElement(QueryClientProvider, { client }, node));
+  client.clear();
+  return html;
+}
+
 describe('OrganizationByPageLayout', () => {
   beforeEach(() => {
     jest.resetAllMocks();
+  });
+
+  it('hydrates the organization trial status for the canonical and URL-cased ids', async () => {
+    const trialStatus: OrganizationTrialStatus.OrganizationTrialStatusPayload = {
+      status: 'trial_active',
+      daysRemaining: 12,
+      trialEndsAt: '2099-01-01T00:00:00.000Z',
+      plan: 'teams',
+      isParentManaged: false,
+      checkoutOrganization: null,
+    };
+    mockTrialStatus.mockResolvedValue(trialStatus);
+    const auth = {
+      user: { role: 'owner', is_admin: false },
+      organization,
+      access: { kind: 'member' as const, role: 'owner' as const },
+      webSessionId: 'web-session-1',
+    } as unknown as PageRenderProps['auth'];
+    mockAuth.mockResolvedValue({
+      success: true,
+      data: auth,
+    } as Awaited<ReturnType<typeof getAuthorizedOrgContext>>);
+    const render = jest.fn(() => React.createElement('div', null, 'organization content'));
+
+    const page = await OrganizationByPageLayout({
+      params: Promise.resolve({ id: 'ORG-1' }),
+      render,
+    });
+
+    expect(mockTrialStatus).toHaveBeenCalledWith({
+      organizationId: 'ORG-1',
+      organization,
+      access: auth.access,
+      includeCheckoutTarget: true,
+      context: { user: auth.user, browserSso: {} },
+    });
+    expect(
+      hydratedQueryData(page, ['organizations', 'trialStatus', { organizationId: 'org-1' }])
+    ).toEqual(trialStatus);
+    expect(
+      hydratedQueryData(page, ['organizations', 'trialStatus', { organizationId: 'ORG-1' }])
+    ).toEqual(trialStatus);
+    expect(renderHtml(page)).toContain('data-org-name="Org One"');
   });
 
   it.each(['owner', 'admin', 'billing_manager'] as const)(
@@ -110,7 +205,7 @@ describe('OrganizationByPageLayout', () => {
         React.createElement('div', null, `${pageRole}:${isGlobalAdmin}`)
       );
 
-      const html = renderToStaticMarkup(await OrganizationByPageLayout({ params, render }));
+      const html = renderHtml(await OrganizationByPageLayout({ params, render }));
 
       expect(mockAuth).toHaveBeenCalledWith('org-1', undefined, {
         surface: 'server-component',
@@ -157,9 +252,7 @@ describe('OrganizationByPageLayout', () => {
         React.createElement('div', null, `${role}:${isGlobalAdmin}`)
       );
 
-      const html = renderToStaticMarkup(
-        await OrganizationByPageLayout({ params, render, supportRead })
-      );
+      const html = renderHtml(await OrganizationByPageLayout({ params, render, supportRead }));
 
       expect(mockSupportAuth).toHaveBeenCalledWith('org-1', supportRead, undefined, {
         surface: 'server-component',
@@ -193,7 +286,7 @@ describe('OrganizationByPageLayout', () => {
       React.createElement('div', null, `${role}:${isGlobalAdmin}`)
     );
 
-    const html = renderToStaticMarkup(await OrganizationByPageLayout({ params, render }));
+    const html = renderHtml(await OrganizationByPageLayout({ params, render }));
 
     expect(render).toHaveBeenCalledWith({
       role: 'owner',
@@ -221,7 +314,7 @@ describe('OrganizationByPageLayout', () => {
       React.createElement('div', null, `${role}:${isGlobalAdmin}`)
     );
 
-    const html = renderToStaticMarkup(await OrganizationByPageLayout({ params, render }));
+    const html = renderHtml(await OrganizationByPageLayout({ params, render }));
 
     expect(render).toHaveBeenCalledWith({
       role: 'member',
@@ -243,7 +336,7 @@ describe('OrganizationByPageLayout', () => {
     } as unknown as Awaited<ReturnType<typeof getAuthorizedOrgContext>>);
     const render = jest.fn(() => React.createElement('div', null, 'organization content'));
 
-    const html = renderToStaticMarkup(await OrganizationByPageLayout({ params, render }));
+    const html = renderHtml(await OrganizationByPageLayout({ params, render }));
 
     expect(mockRedirectFn).not.toHaveBeenCalled();
     expect(render).not.toHaveBeenCalled();
@@ -264,7 +357,7 @@ describe('OrganizationByPageLayout', () => {
       } as unknown as Awaited<ReturnType<typeof getAuthorizedOrgContextOrSupport>>);
       const render = jest.fn(() => React.createElement('div', null, 'organization content'));
 
-      const html = renderToStaticMarkup(
+      const html = renderHtml(
         await OrganizationByPageLayout({ params, render, supportRead: '/organizations/[id]' })
       );
 
@@ -305,7 +398,7 @@ describe('OrganizationByPageLayout', () => {
         denied({ status: 403, reason: 'support_grant_required', isPlatformAdmin: true })
       );
 
-      const html = renderToStaticMarkup(
+      const html = renderHtml(
         await OrganizationByPageLayout({ params, render, supportRead: '/organizations/[id]' })
       );
 
@@ -324,7 +417,7 @@ describe('OrganizationByPageLayout', () => {
         denied({ status: 403, reason: 'support_grant_expired', isPlatformAdmin: true })
       );
 
-      const html = renderToStaticMarkup(
+      const html = renderHtml(
         await OrganizationByPageLayout({
           params,
           render,
@@ -342,7 +435,7 @@ describe('OrganizationByPageLayout', () => {
         denied({ status: 403, reason: 'support_grant_revoked', isPlatformAdmin: true })
       );
 
-      const html = renderToStaticMarkup(
+      const html = renderHtml(
         await OrganizationByPageLayout({ params, render, supportRead: '/organizations/[id]' })
       );
 
@@ -355,7 +448,7 @@ describe('OrganizationByPageLayout', () => {
         denied({ status: 403, reason: 'support_access_not_allowlisted', isPlatformAdmin: true })
       );
 
-      const html = renderToStaticMarkup(await OrganizationByPageLayout({ params, render }));
+      const html = renderHtml(await OrganizationByPageLayout({ params, render }));
 
       expect(mockRedirectFn).not.toHaveBeenCalled();
       expect(html).toContain('available through support access');
@@ -369,7 +462,7 @@ describe('OrganizationByPageLayout', () => {
         denied({ status: 503, reason: 'support_grant_lookup_failed', isPlatformAdmin: true })
       );
 
-      const html = renderToStaticMarkup(
+      const html = renderHtml(
         await OrganizationByPageLayout({ params, render, supportRead: '/organizations/[id]' })
       );
 

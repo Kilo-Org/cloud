@@ -82,7 +82,9 @@ export type AuthorizedOrgData = {
   webSessionPepper?: string | null;
   browserSessionFamily?: 'uts';
   utsBrowserSession?: GetAuthResponse['utsBrowserSession'];
+  ssoSourceOrganizationId?: string;
   browserSessionSsoOrganization?: string;
+  utsInteractiveSso?: GetAuthResponse['utsInteractiveSso'];
 };
 const UUIDSchema = z.uuid();
 
@@ -128,9 +130,13 @@ function browserSession(auth: Awaited<ReturnType<typeof getUserFromAuth>>) {
       ? {}
       : { browserSessionFamily: auth.browserSessionFamily }),
     ...(auth.utsBrowserSession === undefined ? {} : { utsBrowserSession: auth.utsBrowserSession }),
+    ...(auth.ssoSourceOrganizationId === undefined
+      ? {}
+      : { ssoSourceOrganizationId: auth.ssoSourceOrganizationId }),
     ...(auth.browserSessionSsoOrganization === undefined
       ? {}
       : { browserSessionSsoOrganization: auth.browserSessionSsoOrganization }),
+    ...(auth.utsInteractiveSso === undefined ? {} : { utsInteractiveSso: auth.utsInteractiveSso }),
   };
 }
 

@@ -1889,7 +1889,7 @@ export const userRouter = createTRPCRouter({
       };
     }),
 
-  getCreditSummary: baseProcedure
+  getCreditSummary: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(GetCreditSummaryInputSchema)
     .output(GetCreditSummaryOutputSchema)

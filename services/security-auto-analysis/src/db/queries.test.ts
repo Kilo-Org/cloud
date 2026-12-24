@@ -2,6 +2,7 @@ import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it, vi } from 'vitest';
 import { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE } from '@kilocode/worker-utils/cloud-agent-next-client';
+import { SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN } from '@kilocode/worker-utils/security-finding-audit';
 import { resolveSecurityAgentModels } from '../types.js';
 import {
   claimRowsForOwner,
@@ -569,6 +570,10 @@ describe('reconcileStaleAnalysisQueueRows', () => {
       expect(statement.sql).toContain('UPDATE security_findings');
       expect(statement.sql).toContain('analysis_status = $');
     }
+    for (const failureStatement of [statements[0]!, statements[2]!]) {
+      expect(failureStatement.sql).toContain('ignored_reason');
+      expect(failureStatement.params).toContain(SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN);
+    }
   });
 
   it('leaves fresh rows untouched when reconciliation queries return no stale rows', async () => {
@@ -594,15 +599,18 @@ describe('manual analysis lifecycle projections', () => {
       claimToken: 'claim-1',
       status: 'completed',
       failureCode: 'SKIPPED_NO_LONGER_ELIGIBLE',
-      errorMessage: null,
+      errorMessage: 'finding was superseded during launch',
     });
 
     expect(execute).toHaveBeenCalledTimes(1);
     const query = render(execute, 0);
     expect(query.sql).toContain('queue_update');
     expect(query.sql).toContain('UPDATE security_findings');
+    expect(query.sql).toContain('ignored_reason');
     expect(query.sql).toContain('analysis_status = $');
-    expect(query.params).toContain(null);
+    const statusParam = /analysis_status = \$(\d+)/.exec(query.sql);
+    expect(statusParam).not.toBeNull();
+    expect(query.params[Number(statusParam![1]) - 1]).toBeNull();
   });
 
   it('atomically projects analysis_status when settling a prepared restart claim', async () => {
@@ -618,8 +626,11 @@ describe('manual analysis lifecycle projections', () => {
     expect(execute).toHaveBeenCalledTimes(1);
     const query = render(execute, 0);
     expect(query.sql).toContain('UPDATE security_findings');
+    expect(query.sql).toContain('ignored_reason');
     expect(query.sql).toContain('analysis_status = $');
-    expect(query.params).toContain('failed');
+    const statusParam = /analysis_status = \$(\d+)/.exec(query.sql);
+    expect(statusParam).not.toBeNull();
+    expect(query.params[Number(statusParam![1]) - 1]).toBe('failed');
   });
 });
 

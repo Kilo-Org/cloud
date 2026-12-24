@@ -16,7 +16,7 @@ import {
 } from '@kilocode/worker-utils/security-severity';
 import { z } from 'zod';
 import type { QueueOwner, SecurityAgentConfig, SecurityFindingAnalysis } from '../types.js';
-import { projectFindingAnalysisStatus } from '../analysis-start-lifecycle.js';
+import { ignoredReasonGuard, projectFindingAnalysisStatus } from '../analysis-start-lifecycle.js';
 import { securityFindingSelection } from './finding-selection.js';
 import {
   AUTO_ANALYSIS_OWNER_CAP,
@@ -606,6 +606,7 @@ export async function transitionManualAnalysisQueueFromStart(
       updated_at = now()
     WHERE id = ${params.findingId}::uuid
       AND EXISTS (SELECT 1 FROM queue_update)
+      AND ${ignoredReasonGuard}
   `);
 }
 
@@ -643,6 +644,7 @@ export async function settlePreparedActiveRestartClaim(
       updated_at = now()
     WHERE id = ${params.findingId}::uuid
       AND EXISTS (SELECT 1 FROM queue_update)
+      AND ${ignoredReasonGuard}
   `);
 }
 
@@ -1038,6 +1040,7 @@ export async function reconcileStaleAnalysisQueueRows(db: WorkerDb): Promise<{
       analysis_completed_at = now(),
       updated_at = now()
     WHERE id IN (SELECT finding_id FROM unconfirmed_rows)
+      AND ${ignoredReasonGuard}
   `);
 
   const requeuedPending = await db.execute<{ id: string }>(sql`
@@ -1079,18 +1082,22 @@ export async function reconcileStaleAnalysisQueueRows(db: WorkerDb): Promise<{
       WHERE queue_status = 'running'
         AND updated_at <= now() - interval '2 hours'
       RETURNING finding_id
+    ),
+    finding_update AS (
+      UPDATE security_findings
+      SET
+        analysis_status = ${lostRunningProjection},
+        analysis_error = CASE
+          WHEN analysis_status = 'failed' AND analysis_error IS NOT NULL THEN analysis_error
+          ELSE 'Analysis run lost during stale-row reconciliation'
+        END,
+        analysis_completed_at = coalesce(analysis_completed_at, now()),
+        updated_at = now()
+      WHERE id IN (SELECT finding_id FROM failed_rows)
+        AND ${ignoredReasonGuard}
+      RETURNING id
     )
-    UPDATE security_findings
-    SET
-      analysis_status = ${lostRunningProjection},
-      analysis_error = CASE
-        WHEN analysis_status = 'failed' AND analysis_error IS NOT NULL THEN analysis_error
-        ELSE 'Analysis run lost during stale-row reconciliation'
-      END,
-      analysis_completed_at = coalesce(analysis_completed_at, now()),
-      updated_at = now()
-    WHERE id IN (SELECT finding_id FROM failed_rows)
-    RETURNING id
+    SELECT finding_id AS id FROM failed_rows
   `);
 
   return {

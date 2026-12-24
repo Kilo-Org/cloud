@@ -8,6 +8,7 @@ import {
   security_findings,
 } from '@kilocode/db/schema';
 import { eq, inArray } from 'drizzle-orm';
+import { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE } from '@kilocode/worker-utils/cloud-agent-next-client';
 import {
   discoverDueOwners,
   ensureManualAnalysisQueueRow,
@@ -17,6 +18,7 @@ import {
   reconcileStaleAnalysisQueueRows,
   releaseOrphanedStartReservation,
   settlePreparedActiveRestartClaim,
+  transitionManualAnalysisQueueFromStart,
 } from './queries.js';
 import { transitionAnalysisCallbackLifecycle } from '../analysis-start-lifecycle.js';
 
@@ -1091,6 +1093,151 @@ describe('security analysis durable database invariants', () => {
     const statusById = new Map(rows.map(row => [row.id, row.analysisStatus]));
     expect(statusById.get(completed)).toBe('completed');
     expect(statusById.get(running)).toBe('running');
+  });
+
+  it('keeps superseded findings cleared when reconciling stale pending and running queue rows', async () => {
+    const unconfirmed = await insertFinding('stale-unconfirmed-superseded', null);
+    const running = await insertFinding('stale-running-superseded', null);
+    await client.db
+      .update(security_findings)
+      .set({ ignored_reason: 'superseded:replacement-finding' })
+      .where(inArray(security_findings.id, [unconfirmed, running]));
+    await client.db.insert(security_analysis_queue).values([
+      {
+        finding_id: unconfirmed,
+        owned_by_user_id: testUserId,
+        queue_status: 'pending',
+        severity_rank: 1,
+        queued_at: '2026-05-18T06:00:00.000Z',
+        claimed_at: '2026-05-18T06:00:00.000Z',
+        claimed_by_job_id: 'unconfirmed-job',
+        claim_token: 'unconfirmed-claim',
+        failure_code: 'START_CALL_AMBIGUOUS',
+        last_error_redacted: UNCONFIRMED_SESSION_REGISTRATION_MESSAGE,
+        updated_at: '2026-05-18T06:00:00.000Z',
+      },
+      {
+        finding_id: running,
+        owned_by_user_id: testUserId,
+        queue_status: 'running',
+        severity_rank: 1,
+        queued_at: '2026-05-18T06:00:00.000Z',
+        claimed_at: '2026-05-18T06:00:00.000Z',
+        claimed_by_job_id: 'superseded-running-job',
+        claim_token: 'superseded-running-claim',
+        updated_at: '2026-05-18T06:00:00.000Z',
+      },
+    ]);
+
+    await expect(reconcileStaleAnalysisQueueRows(client.db as never)).resolves.toEqual({
+      requeuedPendingCount: 0,
+      failedRunningCount: 1,
+    });
+
+    const findings = await client.db
+      .select({
+        id: security_findings.id,
+        analysisStatus: security_findings.analysis_status,
+        analysisError: security_findings.analysis_error,
+      })
+      .from(security_findings)
+      .where(inArray(security_findings.id, [unconfirmed, running]));
+    const findingById = new Map(findings.map(row => [row.id, row]));
+    expect(findingById.get(unconfirmed)).toEqual({
+      id: unconfirmed,
+      analysisStatus: null,
+      analysisError: null,
+    });
+    expect(findingById.get(running)).toEqual({
+      id: running,
+      analysisStatus: null,
+      analysisError: null,
+    });
+    const queueRows = await client.db
+      .select({
+        findingId: security_analysis_queue.finding_id,
+        status: security_analysis_queue.queue_status,
+      })
+      .from(security_analysis_queue)
+      .where(inArray(security_analysis_queue.finding_id, [unconfirmed, running]));
+    expect(queueRows).toEqual(
+      expect.arrayContaining([
+        { findingId: unconfirmed, status: 'failed' },
+        { findingId: running, status: 'failed' },
+      ])
+    );
+  });
+
+  it('keeps superseded findings cleared when manual or restart settlement fails', async () => {
+    const manualFinding = await insertFinding('manual-settlement-superseded', null);
+    const restartFinding = await insertFinding('restart-settlement-superseded', null);
+    await client.db
+      .update(security_findings)
+      .set({ ignored_reason: 'superseded:replacement-finding' })
+      .where(inArray(security_findings.id, [manualFinding, restartFinding]));
+    const commandId = randomUUID();
+    await client.db.insert(security_analysis_queue).values([
+      {
+        finding_id: manualFinding,
+        owned_by_user_id: testUserId,
+        queue_status: 'pending',
+        severity_rank: 1,
+        queued_at: '2026-05-18T08:00:00.000Z',
+        claimed_at: '2026-05-18T08:00:00.000Z',
+        claimed_by_job_id: 'manual-settlement-job',
+        claim_token: 'manual-settlement-claim',
+        updated_at: '2026-05-18T08:00:00.000Z',
+      },
+      {
+        finding_id: restartFinding,
+        owned_by_user_id: testUserId,
+        queue_status: 'pending',
+        severity_rank: 1,
+        queued_at: '2026-05-18T08:00:00.000Z',
+        claimed_at: '2026-05-18T08:00:00.000Z',
+        claimed_by_job_id: `manual-restart:${commandId}`,
+        claim_token: randomUUID(),
+        updated_at: '2026-05-18T08:00:00.000Z',
+      },
+    ]);
+
+    await transitionManualAnalysisQueueFromStart(client.db as never, {
+      findingId: manualFinding,
+      claimToken: 'manual-settlement-claim',
+      status: 'failed',
+      failureCode: 'SKIPPED_NO_LONGER_ELIGIBLE',
+      errorMessage: 'findings superseded during launch',
+    });
+    await settlePreparedActiveRestartClaim(client.db as never, {
+      findingId: restartFinding,
+      commandId,
+      failureCode: 'TEMP_TOKEN_FAILURE',
+      errorMessage: 'temporary failure',
+    });
+
+    const findings = await client.db
+      .select({
+        id: security_findings.id,
+        analysisStatus: security_findings.analysis_status,
+      })
+      .from(security_findings)
+      .where(inArray(security_findings.id, [manualFinding, restartFinding]));
+    const statusById = new Map(findings.map(row => [row.id, row.analysisStatus]));
+    expect(statusById.get(manualFinding)).toBeNull();
+    expect(statusById.get(restartFinding)).toBeNull();
+    const queueRows = await client.db
+      .select({
+        findingId: security_analysis_queue.finding_id,
+        status: security_analysis_queue.queue_status,
+      })
+      .from(security_analysis_queue)
+      .where(inArray(security_analysis_queue.finding_id, [manualFinding, restartFinding]));
+    expect(queueRows).toEqual(
+      expect.arrayContaining([
+        { findingId: manualFinding, status: 'failed' },
+        { findingId: restartFinding, status: 'failed' },
+      ])
+    );
   });
 });
 

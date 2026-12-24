@@ -76,7 +76,7 @@ pnpm --filter cloudflare-security-auto-analysis exec wrangler queues list
 - Exactly one queue row per finding (`UQ_security_analysis_queue_finding_id`)
 - Owner XOR: exactly one of `owned_by_organization_id` / `owned_by_user_id`
 - `claim_token` must be non-null when state is `pending` or `running`
-- `queue_status` is the single canonical analysis lifecycle state; `security_findings.analysis_status` is a backward-compatible read projection updated atomically by every lifecycle transition
+- `queue_status` is the single canonical analysis lifecycle state; `security_findings.analysis_status` is a backward-compatible read projection updated atomically by lifecycle transitions, while transient claim/reservation bookkeeping and claim-settlement updates may project separately
 
 ### Staleness thresholds
 

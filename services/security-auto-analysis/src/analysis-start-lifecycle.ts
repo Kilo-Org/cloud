@@ -156,7 +156,7 @@ const terminalAuditFindingColumns = sql`
   analysis_completed_at::text AS analysis_completed_at
 `;
 
-const ignoredReasonGuard = sql`(ignored_reason IS NULL OR ignored_reason NOT LIKE ${SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN})`;
+export const ignoredReasonGuard = sql`(ignored_reason IS NULL OR ignored_reason NOT LIKE ${SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN})`;
 
 async function insertTerminalAnalysisAuditEvent(
   db: SecurityFindingAuditWriterDb,

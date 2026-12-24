@@ -1,3 +1,4 @@
+import { OPENAI_CHATGPT_PROVIDER_ID } from '@kilocode/app-shared/byok-credentials';
 import { getByokProviderDisplayName } from '@/lib/byok/provider-names';
 import type { RouteFailoverAttempt } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-decision';
 import type { RequestLogRouteFailoverAttempt } from '@/lib/request-logs/routing-details';
@@ -51,7 +52,7 @@ function partnerAttemptName(
 
 function keyName(attempt: RequestLogRouteFailoverAttempt): string {
   if (isKiloCreditsFallbackAttempt(attempt)) return 'Kilo credits fallback';
-  if (attempt.provider_type === 'openai-chatgpt') return 'ChatGPT connection';
+  if (attempt.provider_type === OPENAI_CHATGPT_PROVIDER_ID) return 'ChatGPT connection';
   if (attempt.provider_type === 'claude-billing') return 'Claude organization';
   return attempt.byok_provider_ids.length > 0
     ? attempt.byok_provider_ids.map(getByokProviderDisplayName).join(', ')

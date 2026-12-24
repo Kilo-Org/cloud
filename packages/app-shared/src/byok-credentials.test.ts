@@ -1,10 +1,17 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  OPENAI_CHATGPT_PROVIDER_ID,
   checkStructuredCredential,
   getStructuredCredentialKind,
   validateStructuredCredential,
 } from './byok-credentials';
+
+describe('OPENAI_CHATGPT_PROVIDER_ID', () => {
+  it('is the delegated ChatGPT provider id', () => {
+    expect(OPENAI_CHATGPT_PROVIDER_ID).toBe('openai-chatgpt');
+  });
+});
 
 describe('structured credentials', () => {
   it.each([

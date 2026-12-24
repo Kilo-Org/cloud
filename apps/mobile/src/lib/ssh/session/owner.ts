@@ -28,6 +28,7 @@ let preRuntimeLoad: Promise<string | null> | null = null;
 let preRuntimeVerified = false;
 let currentOwnerState: OwnerState = { kind: 'unknown' };
 let ownerMutationVersion = 0;
+let clearGeneration = 0;
 let mirrorTail: Promise<void> = Promise.resolve();
 
 function normalizeUserId(userId: string | null | undefined): string | null {
@@ -199,6 +200,46 @@ export function clearSshSessionOwner(): Promise<void> {
   preRuntimeOwnerState = { kind: 'known', userId: null };
   currentOwnerState = { kind: 'known', userId: null };
   return chainMirror(deleteOwnerMirror);
+}
+
+/**
+ * Starts an account-boundary clear whose durable mirror cleanup is deferred
+ * until native teardown is verified. Synchronously invalidates verification
+ * and forgets the owner in memory so an incoming account cannot overwrite
+ * `SSH_SESSION_OWNER_KEY` while prior-account native sessions may survive.
+ * Returns a token that only the latest clear pass can complete.
+ */
+export function beginSshSessionOwnerClear(): number {
+  ownerMutationVersion += 1;
+  clearGeneration += 1;
+  const token = clearGeneration;
+  preRuntimeVerified = false;
+  preRuntimeOwnerState = { kind: 'known', userId: null };
+  currentOwnerState = { kind: 'known', userId: null };
+  return token;
+}
+
+/**
+ * Completes a clear pass once native teardown is verified: marks ownership
+ * verified and deletes or flushes the durable mirror for the current runtime
+ * owner. A superseded pass is a no-op so it can never verify ownership after
+ * a newer clear has started.
+ */
+export function completeSshSessionOwnerClear(token: number): Promise<void> {
+  if (token !== clearGeneration) {
+    return Promise.resolve();
+  }
+  preRuntimeVerified = true;
+  const current = readCurrentState();
+  if (current.kind !== 'known') {
+    return Promise.resolve();
+  }
+  const version = ownerMutationVersion;
+  if (current.userId === null) {
+    return chainMirror(deleteOwnerMirror);
+  }
+  const targetUserId = current.userId;
+  return chainMirror(() => writeOwnerMirror(targetUserId, version));
 }
 
 /**

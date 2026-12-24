@@ -202,7 +202,9 @@ import { createHost } from '@/lib/ssh/hosts';
 import { createKey } from '@/lib/ssh/keys';
 import { trustHostKey } from '@/lib/ssh/known-hosts';
 import { createSnippet } from '@/lib/ssh/snippets';
+import { clearSshSessions } from '@/lib/ssh/session/teardown';
 import { sshDatabase } from '@/lib/ssh/store';
+import { _resetSshStoreClearStateForTests } from '@/lib/ssh/store-clear';
 import {
   isKeyAccessUnlocked,
   resetKeyAccess,
@@ -218,7 +220,7 @@ import {
   writeSession,
 } from '@/lib/ssh/session/session-store';
 import { trackInFlightConnect, waitForSshClear } from '@/lib/ssh/session/native-teardown';
-import { SSH_SESSION_OWNER_KEY } from '@/lib/storage-keys';
+import { SSH_SESSION_OWNER_KEY, SSH_STORE_CLEAR_PENDING_KEY } from '@/lib/storage-keys';
 import {
   clearSystemSearchIndexOnSignedOutLaunch,
   clearSessionScopedState,
@@ -459,7 +461,7 @@ const EMPTY_SSH_BACKUP = {
   forwards: [],
 };
 
-async function seedPriorAccountSshCredentials(): Promise<void> {
+async function seedPriorAccountSshRows(): Promise<void> {
   const db = await sshDatabase();
   const key = createKey(
     db,
@@ -502,7 +504,7 @@ async function seedPriorAccountSshCredentials(): Promise<void> {
     direction: 'local',
     bindHost: '127.0.0.1',
     bindPort: 18080,
-    destinationHost: 'localhost',
+    destinationHost: 'prior.example',
     destinationPort: 80,
     autoStart: false,
     label: 'prior-forward',
@@ -511,6 +513,18 @@ async function seedPriorAccountSshCredentials(): Promise<void> {
 
 beforeEach(async () => {
   vi.clearAllMocks();
+  _resetSshStoreClearStateForTests();
+  secureStoreMock.getItemAsync.mockImplementation(key =>
+    Promise.resolve(secureStoreMock.items.get(key) ?? null)
+  );
+  secureStoreMock.setItemAsync.mockImplementation((key, value) => {
+    secureStoreMock.items.set(key, value);
+    return Promise.resolve();
+  });
+  secureStoreMock.deleteItemAsync.mockImplementation(key => {
+    secureStoreMock.items.delete(key);
+    return Promise.resolve();
+  });
   const sshTestDb = createSshTestDatabase();
   encryptedKvMock.client = {
     getAllSync: <T>(source: string, ...params: SqlValue[]): T[] =>
@@ -1347,8 +1361,8 @@ describe('clearSessionScopedState', () => {
     }
   });
 
-  it('wipes persisted SSH keys, passphrases, and host passwords at the account boundary', async () => {
-    await seedPriorAccountSshCredentials();
+  it('wipes persisted SSH rows at the account boundary', async () => {
+    await seedPriorAccountSshRows();
     const seeded = readSshBackup(await sshDatabase());
     expect(seeded.keys[0]?.privateKeyOpenssh).toBe('prior-private-key');
     expect(seeded.keys[0]?.passphrase).toBe('prior-key-passphrase');
@@ -1360,8 +1374,8 @@ describe('clearSessionScopedState', () => {
     expect(readSshBackup(await sshDatabase())).toEqual(EMPTY_SSH_BACKUP);
   });
 
-  it('wipes persisted SSH credentials on a signed-out launch', async () => {
-    await seedPriorAccountSshCredentials();
+  it('wipes persisted SSH rows on a signed-out launch', async () => {
+    await seedPriorAccountSshRows();
 
     clearSystemSearchIndexOnSignedOutLaunch();
     await waitForSshClear();
@@ -1370,7 +1384,7 @@ describe('clearSessionScopedState', () => {
   });
 
   it('keeps the SSH store wipe pending while locked and flushes it on the next open', async () => {
-    await seedPriorAccountSshCredentials();
+    await seedPriorAccountSshRows();
     const beforeLock = await sshDatabase();
     setProtectedDataAvailable(false);
 
@@ -1384,7 +1398,7 @@ describe('clearSessionScopedState', () => {
   });
 
   it('reports a failed SSH store wipe and flushes it before the next open', async () => {
-    await seedPriorAccountSshCredentials();
+    await seedPriorAccountSshRows();
     encryptedKvMock.failOpen = true;
 
     void clearSessionScopedState();
@@ -1398,6 +1412,35 @@ describe('clearSessionScopedState', () => {
     );
 
     encryptedKvMock.failOpen = false;
+    expect(readSshBackup(await sshDatabase())).toEqual(EMPTY_SSH_BACKUP);
+  });
+
+  it('finishes an interrupted SSH store wipe on the next launch', async () => {
+    await seedPriorAccountSshRows();
+    encryptedKvMock.failOpen = true;
+
+    await clearSshSessions();
+    expect(secureStoreMock.items.has(SSH_STORE_CLEAR_PENDING_KEY)).toBe(true);
+
+    _resetSshStoreClearStateForTests();
+    encryptedKvMock.failOpen = false;
+
+    expect(readSshBackup(await sshDatabase())).toEqual(EMPTY_SSH_BACKUP);
+    expect(secureStoreMock.items.has(SSH_STORE_CLEAR_PENDING_KEY)).toBe(false);
+  });
+
+  it('rejects an account-switch clear when the pending marker cannot be stored', async () => {
+    await seedPriorAccountSshRows();
+    encryptedKvMock.failOpen = true;
+    secureStoreMock.setItemAsync.mockRejectedValue(new Error('keychain unavailable'));
+
+    await expect(clearSshSessions()).rejects.toThrow('keychain unavailable');
+
+    encryptedKvMock.failOpen = false;
+    secureStoreMock.setItemAsync.mockImplementation((key, value) => {
+      secureStoreMock.items.set(key, value);
+      return Promise.resolve();
+    });
     expect(readSshBackup(await sshDatabase())).toEqual(EMPTY_SSH_BACKUP);
   });
 

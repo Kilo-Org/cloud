@@ -95,6 +95,13 @@ export const SSH_TERMINAL_FONT_SIZE_KEY = 'ssh-terminal-font-size';
  * another account's native SSH sessions.
  */
 export const SSH_SESSION_OWNER_KEY = 'ssh-session-owner';
+/**
+ * Durable marker that the persisted SSH tables still owe an account-boundary
+ * wipe. It lives in SecureStore beside the database key so a process killed
+ * before the wipe lands leaves a record the next launch reads before handing
+ * out any SSH rows. Deleted only after the tables are cleared.
+ */
+export const SSH_STORE_CLEAR_PENDING_KEY = 'ssh-store-clear-pending';
 /** Master switch for the agent-callable settings tools (the profile settings a Quick Chat agent may change). */
 export const SETTINGS_TOOLS_ENABLED_KEY = 'settings-tools-enabled';
 /** Persisted remote MCP servers: a JSON array of `StoredRemoteMcpServer`. */

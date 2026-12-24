@@ -96,6 +96,12 @@ export function markSshStoreClearComplete(generation: number): void {
   }
 }
 
+/** Restores the generation counters to their process-start values. */
+export function resetSshStoreClearGenerationsForTests(): void {
+  requestedClearGeneration = 0;
+  completedClearGeneration = 0;
+}
+
 /**
  * Deletes every persisted SSH row in child-before-parent foreign-key order as
  * one transaction, so an account boundary never leaves a partial store behind.

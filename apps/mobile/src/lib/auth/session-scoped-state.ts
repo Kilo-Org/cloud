@@ -337,10 +337,13 @@ async function runClears(clears: readonly (() => void | Promise<void>)[]): Promi
 }
 
 /** A clear that schedules its own durable delete, settling when that delete has. */
-function durableClear(clear: () => void, whenCleared: () => Promise<void>): () => Promise<void> {
+function durableClear(
+  clear: () => void | Promise<void>,
+  whenCleared: () => Promise<void>
+): () => Promise<void> {
   return async () => {
     try {
-      clear();
+      await clear();
     } finally {
       await whenCleared();
     }

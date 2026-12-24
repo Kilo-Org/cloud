@@ -264,7 +264,7 @@ describe('account-boundary store wipe', () => {
       hostId: owner.id,
       direction: 'local',
       bindPort: 8080,
-      destinationHost: 'localhost',
+      destinationHost: 'destination.example',
       destinationPort: 80,
     });
 

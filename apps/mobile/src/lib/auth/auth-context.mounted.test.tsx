@@ -400,6 +400,25 @@ describe('AuthProvider durable session-scoped clear awaiting', () => {
       hoisted.clearSessionScopedState.mock.invocationCallOrder[0] ?? 0
     );
   });
+
+  it('blocks a direct account switch when SSH teardown cannot record the clear', async () => {
+    const auth = await mount();
+    hoisted.clearSshSessions.mockRejectedValueOnce(new Error('pending marker unavailable'));
+    let failure: unknown = null;
+
+    await act(async () => {
+      try {
+        await auth.signInWithUtsSession(session, new AbortController().signal);
+      } catch (error) {
+        failure = error;
+      }
+    });
+
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toBe('pending marker unavailable');
+    expect(hoisted.publishMobileGrant).not.toHaveBeenCalled();
+    expect(hoisted.clearSessionScopedState).not.toHaveBeenCalled();
+  });
 });
 
 describe('AuthProvider organization-selection cleanup', () => {

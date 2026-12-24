@@ -2,18 +2,9 @@ import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { encryptedDatabase } from '@/lib/persist/encrypted-kv';
 import { isProtectedDataAvailable, ProtectedDataUnavailableError } from '@/lib/protected-data';
 
-import {
-  clearSshTables,
-  isSshStoreClearComplete,
-  isSshStoreClearPending,
-  markSshStoreClearComplete,
-  pendingSshStoreClearGeneration,
-  type SqlValue,
-  type SshDatabase,
-} from './database';
+import { isSshStoreClearComplete, type SqlValue, type SshDatabase } from './database';
 import { waitForSshClear } from './session/native-teardown';
-
-export { markSshStoreClearPending } from './database';
+import { clearPersistedSshRows, flushPendingSshStoreClear } from './store-clear';
 
 type EncryptedClient = Awaited<ReturnType<typeof encryptedDatabase>>;
 
@@ -42,7 +33,7 @@ function toSshDatabase(client: EncryptedClient): SshDatabase {
  * changed while waiting for teardown or for the open is rejected, so a stale
  * pre-boundary write cannot repopulate a cleared table. Any pending persisted
  * wipe is flushed before the handle is handed out, and a failed flush rejects
- * the open instead of exposing uncleared rows.
+ * the open instead of returning uncleared rows.
  */
 export async function sshDatabase(): Promise<SshDatabase> {
   const epoch = currentAuthEpoch();
@@ -55,10 +46,9 @@ export async function sshDatabase(): Promise<SshDatabase> {
     throw new Error('SSH database access was superseded by an account change');
   }
   const db = toSshDatabase(client);
-  if (isSshStoreClearPending()) {
-    const generation = pendingSshStoreClearGeneration();
-    clearSshTables(db);
-    markSshStoreClearComplete(generation);
+  await flushPendingSshStoreClear(db);
+  if (!isCurrentAuthEpoch(epoch)) {
+    throw new Error('SSH database access was superseded by an account change');
   }
   return db;
 }
@@ -81,9 +71,7 @@ export async function clearPersistedSshStore(generation: number): Promise<void> 
   if (isSshStoreClearComplete(generation)) {
     return;
   }
-  const through = Math.max(generation, pendingSshStoreClearGeneration());
-  clearSshTables(toSshDatabase(client));
-  markSshStoreClearComplete(through);
+  await clearPersistedSshRows(toSshDatabase(client), generation);
 }
 
 /**

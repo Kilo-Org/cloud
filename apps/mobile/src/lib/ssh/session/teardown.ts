@@ -9,6 +9,7 @@ import { clearSshFileCaches } from '../files/cache-cleanup';
 import { clearAllTransfers } from '../files/transfers-state';
 import { clearAllSessionForwards } from '../forwards-runtime';
 import { sshPackage } from '../native';
+import { confirmSshStoreClearDurable, persistSshStoreClearPending } from '../store-clear';
 import { resetKeyAccess } from './biometric-state';
 import { clearIdleNotify } from './idle-notify';
 import { clearTimer, live, openingNativeSessionIds } from './live';
@@ -35,6 +36,11 @@ type TrackedSessionHandles = Readonly<{
   nativeChain: readonly string[];
 }>;
 
+type SshSessionTeardown = Readonly<{
+  generation: number;
+  cleared: Promise<void>;
+}>;
+
 /**
  * Tears down all live SSH sessions, port forwards, SFTP transfers, in-memory
  * credentials, key-unlock state, and persisted session ownership at an account
@@ -43,9 +49,18 @@ type TrackedSessionHandles = Readonly<{
  * All JavaScript state is cleared synchronously before the first `await`, so a
  * subsequent account never observes prior sessions, credentials, or timers.
  * Native disconnection and the persisted SQLCipher SSH store wipe run
- * best-effort on the serialized clear barrier and never reject.
+ * best-effort on the serialized clear barrier. Once the barrier settles, the
+ * returned promise rejects only when the store wipe could be neither completed
+ * nor durably recorded as pending, so a direct account switch stops before
+ * publishing the next account's grant.
  */
-export function clearSshSessions(): Promise<void> {
+export async function clearSshSessions(): Promise<void> {
+  const { generation, cleared } = startSshSessionTeardown();
+  await cleared;
+  await confirmSshStoreClearDurable(generation);
+}
+
+function startSshSessionTeardown(): SshSessionTeardown {
   const storeClearGeneration = markSshStoreClearPending();
   const tracked: TrackedSessionHandles[] = [];
   for (const entry of live.values()) {
@@ -81,12 +96,13 @@ export function clearSshSessions(): Promise<void> {
   clearCreatedKeyId();
   const ownerTeardown = clearSshSessionOwner();
 
-  return enqueueSshClear(async () => {
+  const cleared = enqueueSshClear(async () => {
     const storeTeardown = (async () => {
       if (!isProtectedDataAvailable()) {
         return;
       }
       try {
+        await persistSshStoreClearPending(storeClearGeneration);
         const { clearPersistedSshStore } = await import('../store');
         await clearPersistedSshStore(storeClearGeneration);
       } catch (error) {
@@ -105,6 +121,7 @@ export function clearSshSessions(): Promise<void> {
       storeTeardown,
     ]);
   });
+  return { generation: storeClearGeneration, cleared };
 }
 
 /**
@@ -112,8 +129,13 @@ export function clearSshSessions(): Promise<void> {
  * `clearSessionScopedState`. Never throws and never leaves an unhandled
  * rejection.
  */
-export function clearSshSessionsBestEffort(): void {
-  void clearSshSessions();
+export async function clearSshSessionsBestEffort(): Promise<void> {
+  try {
+    await clearSshSessions();
+  } catch {
+    // Sign-out clears the in-memory state synchronously; a direct account
+    // switch awaits clearSshSessions itself and surfaces the failure.
+  }
 }
 
 async function loadSshPackage(): Promise<typeof SshPackage | null> {

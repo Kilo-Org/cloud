@@ -358,7 +358,10 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           bumpAuthEpoch();
           await deleteAccountMetadata(ACTIVE_USER_ID_KEY);
           await deleteAccountBoundMetadata();
-          await Promise.allSettled([releaseChatsForAccountSwitch(), clearSshSessions()]);
+          await Promise.all([
+            releaseChatsForAccountSwitch().catch(() => undefined),
+            clearSshSessions(),
+          ]);
           // A Quick Action tapped while the app was signed out parks its launch
           // URL natively. The clear below drops that slot, so it is read first.
           // It waits here until a sign-in succeeds, so a failed one does not lose it.
@@ -485,7 +488,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         let sshTeardown: Promise<void> = Promise.resolve();
         try {
           setActiveSshAccountUserId(null);
-          sshTeardown = clearSshSessions();
+          sshTeardown = clearSshSessions().catch(() => undefined);
           reportAuthBranch({ cause });
           captureEvent(LOGOUT_EVENT);
           await flushLastPostHogEvent();

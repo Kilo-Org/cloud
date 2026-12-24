@@ -34,6 +34,11 @@ import {
 } from '@kilocode/uts-contracts';
 import { existingBrowserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
+  browserSessionReadEpoch,
+  isLiveRequestSession,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
+import {
   buildModernKiloTokenPayload,
   isKiloCredentialExchangeEligible,
   verifyKiloTokenForPolicy,
@@ -496,6 +501,55 @@ async function createModernControlToken(
     user: authority.user,
     tokenSource: options?.tokenSource ?? authority.tokenSource,
   };
+}
+
+const VERIFIED_BROWSER_READ_TOKEN_SECONDS = 60;
+
+export type VerifiedBrowserReadContext = Pick<
+  TRPCContext,
+  | 'user'
+  | 'headersList'
+  | 'credential'
+  | 'scopedUtsBrowserSession'
+  | 'utsBrowserSession'
+  | 'utsBrowserSessionReadEpoch'
+  | 'webSessionId'
+  | 'cloudAgentAuthority'
+>;
+
+/**
+ * A 60-second personal control token minted from the scoped UTS browser session this request's
+ * tRPC context already verified (authority row, pepper binding, primary user row), so a hot
+ * personal read skips a second issuer read. Returns null for any other request; the caller then
+ * takes the fresh path. Server-only: callers use it for read-only Worker calls and never return it.
+ */
+export async function createVerifiedBrowserReadControlToken(
+  ctx: VerifiedBrowserReadContext
+): Promise<string | null> {
+  const { headersList, utsBrowserSession: session } = ctx;
+  if (
+    !headersList ||
+    headersList.has('authorization') ||
+    ctx.credential !== 'uts_session' ||
+    ctx.scopedUtsBrowserSession !== true ||
+    !isLiveRequestSession(session) ||
+    ctx.utsBrowserSessionReadEpoch !== browserSessionReadEpoch() ||
+    !ctx.webSessionId ||
+    ctx.cloudAgentAuthority !== undefined ||
+    isBlockedAccount(ctx.user)
+  ) {
+    return null;
+  }
+  const { token } = await createModernControlToken(
+    {
+      user: ctx.user,
+      credentialKind: 'human-api',
+      expiresAt: session.expiresAt,
+      runtimeAdmission: userAdmission(ctx.user),
+    },
+    { expiresIn: VERIFIED_BROWSER_READ_TOKEN_SECONDS, tokenSource: 'cloud-agent' }
+  );
+  return token;
 }
 
 /** The claim this forwarding reads before it verifies: the one Cloud Agent scope it expects. It

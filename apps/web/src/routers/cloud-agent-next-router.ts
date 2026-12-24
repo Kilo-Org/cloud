@@ -28,7 +28,10 @@ import { sandboxStatusStreamFailureSchema } from '@/lib/cloud-agent-next/sandbox
 import { chatStreamTicketFailureSchema } from '@/lib/cloud-agent-next/chat-stream-ticket-failure';
 import { createWorktreeChat } from '@/lib/cloud-agent-next/worktree-chat';
 import { assertSessionWorktree } from '@/lib/cloud-agent-next/worktree-review-access';
-import { createCloudAgentControlToken } from '@/lib/cloud-agent-next/request-control-token';
+import {
+  createCloudAgentControlToken,
+  createCloudAgentPersonalReadToken,
+} from '@/lib/cloud-agent-next/request-control-token';
 import { mintWorkspaceBrowserAdmission } from '@/lib/cloud-agent-next/workspace-browser-admission';
 import { WORKSPACE_PARENT_SCOPE } from '@kilocode/worker-utils/workspace-sidebar-grant';
 import {
@@ -374,6 +377,27 @@ async function authorizeSessionWithControlToken(
     createCloudAgentControlToken(ctx.user, ctx.headersList),
   ]);
   return { ...ownership, authToken };
+}
+
+/**
+ * Session ownership and a personal read token, overlapped like
+ * {@link authorizeSessionWithControlToken}. The client exposes only the three hot
+ * read-only Worker calls, so the read token cannot reach a write.
+ */
+async function authorizeSessionWithPersonalReadClient(
+  ctx: Parameters<typeof createCloudAgentPersonalReadToken>[0],
+  cloudAgentSessionId: string
+) {
+  const [, authToken] = await Promise.all([
+    assertUserOwnsSession(ctx.user.id, cloudAgentSessionId),
+    createCloudAgentPersonalReadToken(ctx),
+  ]);
+  const client = createCloudAgentNextClient(authToken);
+  return {
+    getWorktreeChanges: client.getWorktreeChanges.bind(client),
+    getBackgroundActivity: client.getBackgroundActivity.bind(client),
+    getAgentBoard: client.getAgentBoard.bind(client),
+  };
 }
 
 /**
@@ -898,8 +922,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
     .input(baseWorktreeChangesNextSchema)
     .output(getWorktreeChangesOutputSchema)
     .query(async ({ ctx, input }) => {
-      const { authToken } = await authorizeSessionWithControlToken(ctx, input.cloudAgentSessionId);
-      const client = createCloudAgentNextClient(authToken);
+      const client = await authorizeSessionWithPersonalReadClient(ctx, input.cloudAgentSessionId);
       return await client.getWorktreeChanges(input.cloudAgentSessionId);
     }),
 
@@ -1614,8 +1637,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
     .output(backgroundActivityInventorySchema.nullable())
     .query(async ({ ctx, input, signal }) => {
       const ingressAt = Date.now();
-      const { authToken } = await authorizeSessionWithControlToken(ctx, input.cloudAgentSessionId);
-      const client = createCloudAgentNextClient(authToken);
+      const client = await authorizeSessionWithPersonalReadClient(ctx, input.cloudAgentSessionId);
       const readBudgetMs = controlPlaneReadBudgetMs(ctx);
       const readStartedAt = performance.now();
       try {
@@ -1649,8 +1671,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
     .output(agentBoardSchema.nullable())
     .query(async ({ ctx, input, signal }) => {
       const ingressAt = Date.now();
-      const { authToken } = await authorizeSessionWithControlToken(ctx, input.cloudAgentSessionId);
-      const client = createCloudAgentNextClient(authToken);
+      const client = await authorizeSessionWithPersonalReadClient(ctx, input.cloudAgentSessionId);
       const readBudgetMs = controlPlaneReadBudgetMs(ctx);
       const readStartedAt = performance.now();
       try {

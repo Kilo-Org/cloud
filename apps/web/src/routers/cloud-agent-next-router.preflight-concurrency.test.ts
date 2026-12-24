@@ -34,6 +34,8 @@ const mockSortRepositoriesByUsage = jest.fn(
 const mockLinkAttachmentsForDispatch = jest.fn<(...args: unknown[]) => Promise<string[]>>();
 const mockCreateCloudAgentNextClient = jest.fn((_authToken: string) => ({
   getWorktreeChanges: mockGetWorktreeChanges,
+  getBackgroundActivity: jest.fn(),
+  getAgentBoard: jest.fn(),
   sendMessage: mockSendMessage,
   getSession: mockGetSession,
   interruptSession: mockInterruptSession,
@@ -50,6 +52,8 @@ const mockCreateCloudAgentNextClientForModel = jest.fn(
 jest.mock('@/lib/cloud-agent-next/request-control-token', () => ({
   createCloudAgentControlToken: (user: User, headers?: Headers) =>
     mockCreateCloudAgentControlToken(user, headers),
+  createCloudAgentPersonalReadToken: (ctx: { user: User; headersList?: Headers }) =>
+    mockCreateCloudAgentControlToken(ctx.user, ctx.headersList),
 }));
 
 jest.mock('@/lib/cloud-agent-next/balance-check-eligibility', () => ({

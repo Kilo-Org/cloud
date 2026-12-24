@@ -71,9 +71,11 @@ import {
 import { removeUserClaudeBillingGrants } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
 import {
   clearOpenAiChatGptConnection,
+  openAiChatGptOwnerKey,
   openAiChatGptPersonalOwner,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
 import { invalidateOpenAiChatGptConnectorCache } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
+import { invalidateOpenAiChatGptLiveConnectionCache } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/live-connection-cache';
 import { evictBotInferenceTokens } from '@/lib/bot/inference-token-cache';
 import { deleteUserClaudeProfiles } from '@/lib/claude-billing/delete';
 import { lockAndFindConflictingPrimaryMailbox } from '@kilocode/web-shared/lib/mailbox-claim';
@@ -328,6 +330,9 @@ import {
   type ParsedImpactReferralTouch,
 } from '@/lib/impact/referral-utils';
 import { redactStoreAccountLinkedJson } from '@/lib/kilo-pass/store-payload-redaction';
+
+const personalOpenAiChatGptOwnerKey = (userId: string): string =>
+  openAiChatGptOwnerKey(openAiChatGptPersonalOwner(userId));
 
 export async function findUsersByIds(userIds: string[]): Promise<Map<string, User>> {
   if (userIds.length === 0) return new Map();
@@ -3730,6 +3735,7 @@ export async function softDeleteUser(userId: string) {
       },
     });
     invalidateOpenAiChatGptConnectorCache(userId);
+    invalidateOpenAiChatGptLiveConnectionCache(personalOpenAiChatGptOwnerKey(userId));
     evictBotInferenceTokens({ subject: userId });
     await releaseErasedDeviceSessions(userId, erasedDeviceSessionIds);
     await purgeDeletedUserBotLinks(userId);
@@ -3745,6 +3751,7 @@ export async function softDeleteUser(userId: string) {
       return erased.deletedDeviceSessionIds;
     })) ?? erasedDeviceSessionIds;
   invalidateOpenAiChatGptConnectorCache(userId);
+  invalidateOpenAiChatGptLiveConnectionCache(personalOpenAiChatGptOwnerKey(userId));
   evictBotInferenceTokens({ subject: userId });
   await releaseErasedDeviceSessions(userId, erasedDeviceSessionIds);
   await purgeDeletedUserBotLinks(userId);

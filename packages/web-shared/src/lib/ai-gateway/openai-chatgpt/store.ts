@@ -26,6 +26,12 @@ import { isChatGptUsageLimitCurrent, type ChatGptUsageLimit } from './usage-limi
 import { invalidateOpenAiChatGptByokEligibility } from './byok-eligibility-cache';
 import { invalidateOpenAiChatGptAccessTokenCache } from './access-token-cache';
 import { invalidateOpenAiChatGptConnectorCache } from './connector-cache';
+import {
+  invalidateOpenAiChatGptLiveConnectionCache,
+  openAiChatGptLiveConnectionCacheGeneration,
+  readOpenAiChatGptLiveConnectionCache,
+  writeOpenAiChatGptLiveConnectionCache,
+} from './live-connection-cache';
 
 /**
  * The clean usage-limit column state. A save, a reconnect, and a successful
@@ -92,6 +98,7 @@ function invalidateOpenAiChatGptConnectionCaches(owner: OpenAiChatGptOwner): voi
   const key = openAiChatGptOwnerKey(owner);
   invalidateOpenAiChatGptByokEligibility(key);
   invalidateOpenAiChatGptAccessTokenCache(key);
+  invalidateOpenAiChatGptLiveConnectionCache(key);
 }
 
 /**
@@ -430,6 +437,35 @@ export async function getOpenAiChatGptStoredConnectionFromPrimary(
   owner: OpenAiChatGptOwner
 ): Promise<OpenAiChatGptStoredConnection | null> {
   return await getStoredConnection(db, owner);
+}
+
+/**
+ * Whether the owner has a live personal connection on the primary: an enabled
+ * row whose stored payload says `connected`. Repeated checks are served from a
+ * bounded, short-lived per-owner cache holding only the derived boolean.
+ *
+ * A missing or disabled row returns false without asking the KMS service to
+ * decrypt its payload. A KMS failure and a database failure propagate and are
+ * never cached, so the next check retries.
+ */
+export async function hasLiveOpenAiChatGptConnectionFromPrimary(
+  owner: OpenAiChatGptOwner
+): Promise<boolean> {
+  const ownerKey = openAiChatGptOwnerKey(owner);
+  const cached = readOpenAiChatGptLiveConnectionCache(ownerKey);
+  if (cached !== null) return cached;
+
+  const generation = openAiChatGptLiveConnectionCacheGeneration();
+  const row = await readOpenAiChatGptConnectionRow(db, owner);
+  if (!row || !row.is_enabled) {
+    writeOpenAiChatGptLiveConnectionCache(ownerKey, false, generation);
+    return false;
+  }
+
+  const connection = await decryptOpenAiChatGptConnection(row);
+  const live = connection?.status === 'connected';
+  writeOpenAiChatGptLiveConnectionCache(ownerKey, live, generation);
+  return live;
 }
 
 /**

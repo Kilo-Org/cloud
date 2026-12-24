@@ -2,7 +2,7 @@
 // @swc/jest emits the static imports first, so the mock only reaches a module
 // that is imported after the stub is registered (see `renderChatGptUsageLink`).
 jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store', () => ({
-  getOpenAiChatGptStoredConnectionFromPrimary: jest.fn(),
+  hasLiveOpenAiChatGptConnectionFromPrimary: jest.fn(),
 }));
 
 import { describe, expect, it, jest } from '@jest/globals';
@@ -15,9 +15,8 @@ const USAGE_LINK_SUMMARY = 'View and manage your ChatGPT usage';
  * the markup, or an empty string when the component renders nothing.
  */
 async function renderChatGptUsageLink(
-  hasConnection: boolean,
-  readFailure?: 'kms' | 'database',
-  isEnabled = true
+  live: boolean,
+  readFailure?: 'kms' | 'database'
 ): Promise<string> {
   jest.resetModules();
   const [store, link, server, dualWrite] = await Promise.all([
@@ -27,7 +26,7 @@ async function renderChatGptUsageLink(
     import('@kilocode/web-shared/lib/ai-gateway/byok/kms-credential'),
   ]);
 
-  const readConnection = jest.mocked(store.getOpenAiChatGptStoredConnectionFromPrimary);
+  const readConnection = jest.mocked(store.hasLiveOpenAiChatGptConnectionFromPrimary);
   if (readFailure) {
     // Built from the module registry the component was loaded from, so `instanceof` holds.
     readConnection.mockRejectedValue(
@@ -36,15 +35,7 @@ async function renderChatGptUsageLink(
         : new Error('connection timeout')
     );
   } else {
-    readConnection.mockResolvedValue(
-      hasConnection
-        ? ({
-            connection: { status: 'connected' },
-            isEnabled,
-            createdBy: 'user-1',
-          } as Awaited<ReturnType<typeof readConnection>>)
-        : null
-    );
+    readConnection.mockResolvedValue(live);
   }
 
   const element = await link.ChatGptUsageLink({ kiloUserId: 'user-1' });
@@ -65,7 +56,7 @@ describe('ChatGptUsageLink', () => {
   });
 
   it('renders nothing when the connection is turned off', async () => {
-    expect(await renderChatGptUsageLink(true, undefined, false)).toBe('');
+    expect(await renderChatGptUsageLink(false)).toBe('');
   });
 
   it('renders nothing instead of failing the page when the KMS service cannot open the payload', async () => {

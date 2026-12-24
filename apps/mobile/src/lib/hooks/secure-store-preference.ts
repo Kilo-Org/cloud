@@ -7,6 +7,11 @@ import {
 } from '@/lib/auth/account-metadata-write';
 import { readStoredValueWithRetry } from '@/lib/auth/secure-store-read';
 import {
+  clearPendingDeleteMarker,
+  hasPendingDeleteMarker,
+  writePendingDeleteMarker,
+} from '@/lib/hooks/pending-delete-markers';
+import {
   assertProtectedDataAvailable,
   isProtectedDataAvailable,
   subscribeToProtectedDataAvailable,
@@ -228,6 +233,9 @@ export function createSecureStorePreference<T>(options: {
           }
           break;
         }
+        if (epoch === writeEpoch) {
+          clearPendingDeleteMarker(key);
+        }
         applyPersisted(target, epoch);
         inFlight = undefined;
       }
@@ -258,8 +266,8 @@ export function createSecureStorePreference<T>(options: {
    * until it does. A read that starts after the clear describes what the clear
    * left, and `load()` fences a snapshot taken before it.
    */
-  const armRetryOnUnlock = (): void => {
-    if (retryArmed || hasLoaded) {
+  const armRetryOnUnlock = (force = false): void => {
+    if (retryArmed || (hasLoaded && !force)) {
       return;
     }
     retryArmed = true;
@@ -307,12 +315,30 @@ export function createSecureStorePreference<T>(options: {
       // read must not run against it: the refusal would leave the value
       // unknown, which the catch below handles like any other locked attempt.
       assertProtectedDataAvailable();
-      if (deletion && !(await deletion)) {
-        // The delete a clear() queued never landed, so the disk still holds the
-        // snapshot that clear removed. The clear wins: drop it.
+      const deletionFailed = deletion ? !(await deletion) : false;
+      if (deletionFailed && clearEpoch !== loadEpoch) {
+        // The delete a clear() queued during this read never landed, so the
+        // disk still holds the snapshot that clear removed. The clear wins:
+        // drop it, and leave the pending-delete retry to the next read.
         return;
       }
-      const raw = await readStoredValueWithRetry(key);
+      let raw: string | null = null;
+      if (deletionFailed || hasPendingDeleteMarker(key)) {
+        // A clear() that could not reach the keychain left its marker behind.
+        // Never read the stale value it was meant to remove: retry the delete
+        // first and only then treat the key as absent.
+        const deleted = await remove();
+        if (!deleted) {
+          if (!isProtectedDataAvailable()) {
+            locked = true;
+            armRetryOnUnlock(true);
+          }
+          return;
+        }
+        raw = null;
+      } else {
+        raw = await readStoredValueWithRetry(key);
+      }
       if (clearEpoch !== loadEpoch) {
         // A clear() ran while this read was out. Its snapshot belongs to the
         // state that clear reset, so neither branch below may apply it, even
@@ -345,7 +371,7 @@ export function createSecureStorePreference<T>(options: {
         // stopping the retry: `load()` fences its snapshot with the epoch it
         // began under, so the re-read describes what the clear left.
         locked = true;
-        armRetryOnUnlock();
+        armRetryOnUnlock(hasPendingDeleteMarker(key));
       }
       // Keep the default on a read failure — this runs at construction, before
       // the user has done anything, so there's nothing actionable to tell them.
@@ -374,9 +400,15 @@ export function createSecureStorePreference<T>(options: {
   const remove = async (): Promise<boolean> => {
     try {
       await deleteAccountMetadataWithRetry(key);
+      clearPendingDeleteMarker(key);
       return true;
     } catch {
-      // Best effort; the in-memory value is already reset.
+      // Record the failed delete so a restart cannot read the stale entry, and
+      // retry it at the next unlock when the keychain is what refused.
+      writePendingDeleteMarker(key);
+      if (!isProtectedDataAvailable()) {
+        armRetryOnUnlock(true);
+      }
       return false;
     }
   };
@@ -492,6 +524,7 @@ export function createSecureStorePreference<T>(options: {
       if (epoch !== clearEpoch) {
         return false;
       }
+      clearPendingDeleteMarker(key);
       value = next;
       dirty = true;
       hasLoaded = true;

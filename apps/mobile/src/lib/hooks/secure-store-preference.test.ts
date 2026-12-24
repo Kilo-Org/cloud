@@ -32,6 +32,58 @@ vi.mock('sonner-native', () => ({ toast: { error: toastError } }));
 const configStub = vi.hoisted(() => new Proxy({}, { get: () => undefined, has: () => true }));
 vi.mock('@/lib/config', () => configStub);
 
+const fakeFs = vi.hoisted(() => {
+  const files = new Map<string, string>();
+  const join = (...parts: unknown[]): string => {
+    let joined = '';
+    for (const part of parts) {
+      const segment = typeof part === 'string' ? part : (part as { uri: string }).uri;
+      if (segment !== '') {
+        const rest = segment.replace(/^\/+/u, '');
+        joined = joined === '' ? rest : `${joined.replace(/\/+$/u, '')}/${rest}`;
+      }
+    }
+    return joined;
+  };
+  class MockFile {
+    readonly uri: string;
+    constructor(...parts: unknown[]) {
+      this.uri = join(...parts);
+    }
+    get exists(): boolean {
+      return files.has(this.uri);
+    }
+    writeSync(content: string): void {
+      files.set(this.uri, content);
+    }
+    textSync(): string {
+      const content = files.get(this.uri);
+      if (content === undefined) {
+        throw new Error(`not a file: ${this.uri}`);
+      }
+      return content;
+    }
+    delete(): void {
+      if (!files.has(this.uri)) {
+        throw new Error(`missing: ${this.uri}`);
+      }
+      files.delete(this.uri);
+    }
+  }
+  return {
+    files,
+    File: MockFile,
+    Paths: { document: 'file:///documents' },
+    reset: () => {
+      files.clear();
+    },
+  };
+});
+vi.mock('expo-file-system', () => ({
+  File: fakeFs.File,
+  Paths: fakeFs.Paths,
+}));
+
 // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
 function flushMicrotasks(): Promise<void> {
   return new Promise(resolve => {
@@ -49,6 +101,7 @@ describe('createSecureStorePreference', () => {
     deleteItemAsync.mockReset();
     captureException.mockReset();
     toastError.mockReset();
+    fakeFs.reset();
   });
 
   it('keeps the default value and files no second event on a read failure', async () => {
@@ -739,6 +792,123 @@ describe('createSecureStorePreference', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('does not read a stale value after restart when clear deletion failed', async () => {
+    getItemAsync.mockResolvedValue('true');
+    deleteItemAsync.mockRejectedValue(new Error('keychain refused'));
+    const store = createSecureStorePreference<boolean>({
+      key: 'k',
+      defaultValue: false,
+      parse: raw => raw === 'true',
+      serialize: value => (value ? 'true' : 'false'),
+    });
+    await store.whenLoaded();
+    expect(store.get()).toBe(true);
+
+    vi.useFakeTimers();
+    try {
+      store.clear();
+      const clearing = store.whenCleared();
+      await vi.runAllTimersAsync();
+      await clearing;
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(fakeFs.files.size).toBe(1);
+
+    // A fresh store models an app restart after the failed clear. The store
+    // must not read the stale value, and must retry the delete until it lands.
+    deleteItemAsync.mockReset().mockResolvedValue(undefined);
+    getItemAsync.mockClear();
+    const restarted = createSecureStorePreference<boolean>({
+      key: 'k',
+      defaultValue: false,
+      parse: raw => raw === 'true',
+      serialize: value => (value ? 'true' : 'false'),
+    });
+    await restarted.whenLoaded();
+
+    expect(getItemAsync).not.toHaveBeenCalled();
+    expect(deleteItemAsync).toHaveBeenCalledTimes(1);
+    expect(restarted.get()).toBe(false);
+    expect(restarted.getHasLoaded()).toBe(true);
+    expect(fakeFs.files.size).toBe(0);
+  });
+
+  it('retries a pending delete at unlock and clears its marker', async () => {
+    getItemAsync.mockResolvedValue('true');
+    const store = createSecureStorePreference<boolean>({
+      key: 'k',
+      defaultValue: false,
+      parse: raw => raw === 'true',
+      serialize: value => (value ? 'true' : 'false'),
+    });
+    await store.whenLoaded();
+    expect(store.get()).toBe(true);
+
+    setProtectedDataAvailable(false);
+    try {
+      store.clear();
+      await store.whenCleared();
+      expect(store.get()).toBe(false);
+      expect(deleteItemAsync).not.toHaveBeenCalled();
+      expect(fakeFs.files.size).toBe(1);
+
+      deleteItemAsync.mockResolvedValue(undefined);
+      getItemAsync.mockClear();
+      setProtectedDataAvailable(true);
+
+      await vi.waitFor(() => {
+        expect(fakeFs.files.size).toBe(0);
+      });
+      expect(deleteItemAsync).toHaveBeenCalledTimes(1);
+      expect(getItemAsync).not.toHaveBeenCalled();
+      expect(store.get()).toBe(false);
+    } finally {
+      setProtectedDataAvailable(true);
+    }
+  });
+
+  it('clears a pending-delete marker when a new value is persisted', async () => {
+    getItemAsync.mockResolvedValue('true');
+    deleteItemAsync.mockRejectedValue(new Error('keychain refused'));
+    const store = createSecureStorePreference<boolean>({
+      key: 'k',
+      defaultValue: false,
+      parse: raw => raw === 'true',
+      serialize: value => (value ? 'true' : 'false'),
+    });
+    await store.whenLoaded();
+
+    vi.useFakeTimers();
+    try {
+      store.clear();
+      const clearing = store.whenCleared();
+      await vi.runAllTimersAsync();
+      await clearing;
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(fakeFs.files.size).toBe(1);
+
+    setItemAsync.mockResolvedValue(undefined);
+    store.set(true);
+    await store.whenPersisted();
+    expect(fakeFs.files.size).toBe(0);
+
+    getItemAsync.mockClear();
+    deleteItemAsync.mockReset().mockResolvedValue(undefined);
+    const restarted = createSecureStorePreference<boolean>({
+      key: 'k',
+      defaultValue: false,
+      parse: raw => raw === 'true',
+      serialize: value => (value ? 'true' : 'false'),
+    });
+    await restarted.whenLoaded();
+
+    expect(getItemAsync).toHaveBeenCalledTimes(1);
+    expect(restarted.get()).toBe(true);
   });
 
   it('reads the stored value for a getter with no subscriber', async () => {

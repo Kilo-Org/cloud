@@ -191,6 +191,65 @@ vi.mock('expo/fetch', () => ({
   fetch: (...args: Parameters<typeof fetch>) => globalThis.fetch(...args),
 }));
 
+// `expo-file-system` loads its native module at import time, which a Node test
+// worker has no binary for. The stub answers an empty Documents/Caches
+// container; suites that assert filesystem behaviour register their own mock
+// and win.
+vi.mock('expo-file-system', () => {
+  type Node = { kind: 'file'; content: string } | { kind: 'directory' };
+  const nodes = new Map<string, Node>([['file:///documents', { kind: 'directory' }]]);
+  const join = (...parts: unknown[]): string => {
+    let joined = '';
+    for (const part of parts) {
+      const segment = typeof part === 'string' ? part : (part as { uri: string }).uri;
+      if (segment !== '') {
+        const rest = segment.replace(/^\/+/u, '');
+        joined = joined === '' ? rest : `${joined.replace(/\/+$/u, '')}/${rest}`;
+      }
+    }
+    return joined;
+  };
+  class MockFile {
+    readonly uri: string;
+    constructor(...parts: unknown[]) {
+      this.uri = join(...parts);
+    }
+    get exists(): boolean {
+      return nodes.get(this.uri)?.kind === 'file';
+    }
+    writeSync(content: string): void {
+      nodes.set(this.uri, { kind: 'file', content });
+    }
+    textSync(): string {
+      const node = nodes.get(this.uri);
+      if (node?.kind !== 'file') {
+        throw new Error(`not a file: ${this.uri}`);
+      }
+      return node.content;
+    }
+    delete(): void {
+      if (!nodes.has(this.uri)) {
+        throw new Error(`missing: ${this.uri}`);
+      }
+      nodes.delete(this.uri);
+    }
+  }
+  class MockDirectory {
+    readonly uri: string;
+    constructor(...parts: unknown[]) {
+      this.uri = join(...parts);
+    }
+    get exists(): boolean {
+      return nodes.get(this.uri)?.kind === 'directory';
+    }
+  }
+  return {
+    File: MockFile,
+    Directory: MockDirectory,
+    Paths: { document: 'file:///documents', cache: 'file:///cache' },
+  };
+});
+
 // `expo-application` answers from the native binary; a test project has none,
 // so its expo module lookup throws. The values are what a dev build reports and
 // no suite asserts on them: a suite that does mocks this module itself and wins.

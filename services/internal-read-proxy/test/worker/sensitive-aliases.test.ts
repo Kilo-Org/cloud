@@ -27,6 +27,8 @@ describe('sensitive aliases', () => {
     ['b', 'count_b', false],
     ['b', 'dcount_b', false],
     ['count_b', 'count_b', true],
+    ['count_b', 'count_b1', true],
+    ['count_x', 'count_x.y', true],
   ])('derived %s makes output %s sensitive: %s', (derived, output, expected) => {
     expect(isSensitiveOutputColumn(output, new Set([derived]))).toBe(expected);
   });

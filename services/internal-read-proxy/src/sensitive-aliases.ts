@@ -62,9 +62,9 @@ const MAX_NAME_LENGTH = 256;
  */
 function readableNames(name: string): string[] | null {
   if (name.length > MAX_NAME_LENGTH) return null;
-  if (/^d?count(?:if)?_/i.test(name)) return [name];
+  const lastStart = /^d?count(?:if)?_/i.test(name) ? 1 : name.length;
   const names: string[] = [];
-  for (let start = 0; start < name.length; start += 1) {
+  for (let start = 0; start < lastStart; start += 1) {
     if (start > 0 && /[A-Za-z0-9]/.test(name[start - 1])) continue;
     for (let end = start + 1; end <= name.length; end += 1) {
       if (end < name.length && /[A-Za-z0-9]/.test(name[end])) continue;

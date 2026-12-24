@@ -79,47 +79,61 @@ jobs:
           STS_ENVIRONMENT: production
         run: bash scripts/ci/sts-deploy-token.sh mint
 
-      - name: Init and plan
-        working-directory: ${{ inputs.root }}
+      - name: Plan and report
+        id: plan
         env:
           TF_ROOT: ${{ inputs.root }}
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
         run: |
+          set -euo pipefail
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
           if [ "$TF_ROOT" = "infra" ]; then
             : "${CLOUDFLARE_API_TOKEN:?CLOUDFLARE_API_TOKEN must be minted via STS ci-infra-cloud-apply before running infra-apply}"
           fi
-          tofu init -input=false -lockfile=readonly
-          tofu plan -input=false -out=tfplan
-          tofu show -json tfplan > tfplan.json
+          plan_dir="$(mktemp -d "${RUNNER_TEMP:?RUNNER_TEMP is required}/infra-plan-XXXXXX")"
+          chmod 700 "$plan_dir"
+          echo "plan_dir=$plan_dir" >> "$GITHUB_OUTPUT"
+          set +e
+          node infra/scripts/plan-report.mjs plan --root "$TF_ROOT" --plan-dir "$plan_dir"
+          code=$?
+          set -e
+          if [ "$code" -eq 2 ]; then
+            exit 0
+          fi
+          exit "$code"
 
       - name: Enforce no-destroy plan guard
         env:
           TF_ROOT: ${{ inputs.root }}
+          PLAN_DIR: ${{ steps.plan.outputs.plan_dir }}
         run: |
+          set -euo pipefail
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
-          node infra/scripts/check-plan-no-destroy.mjs "$TF_ROOT/tfplan.json"
+          node infra/scripts/check-plan-no-destroy.mjs "$PLAN_DIR/tfplan.json"
 
       - name: Enforce import-only apply
         if: inputs.mode == 'apply'
         env:
           TF_ROOT: ${{ inputs.root }}
+          PLAN_DIR: ${{ steps.plan.outputs.plan_dir }}
         run: |
+          set -euo pipefail
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
-          node infra/scripts/check-plan-no-destroy.mjs "$TF_ROOT/tfplan.json" --import-only
+          node infra/scripts/check-plan-no-destroy.mjs "$PLAN_DIR/tfplan.json" --import-only
 
       - name: Apply plan
         if: inputs.mode == 'apply'
-        working-directory: ${{ inputs.root }}
         env:
           TF_ROOT: ${{ inputs.root }}
+          PLAN_DIR: ${{ steps.plan.outputs.plan_dir }}
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
         run: |
+          set -euo pipefail
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
           if [ "$TF_ROOT" = "infra" ]; then
             : "${CLOUDFLARE_API_TOKEN:?CLOUDFLARE_API_TOKEN must be minted via STS ci-infra-cloud-apply before running infra-apply}"
           fi
-          tofu apply -input=false -auto-approve tfplan
+          node infra/scripts/plan-report.mjs apply --root "$TF_ROOT" --plan-dir "$PLAN_DIR"
 
       - name: Revoke STS token
         if: always() && steps.sts.outputs.token_id != ''
@@ -127,3 +141,13 @@ jobs:
           STS_ENVIRONMENT: production
           TOKEN_ID: ${{ steps.sts.outputs.token_id }}
         run: bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"
+
+      - name: Remove private plan files
+        if: always()
+        env:
+          PLAN_DIR: ${{ steps.plan.outputs.plan_dir }}
+        run: |
+          set -euo pipefail
+          if [ -n "${PLAN_DIR:-}" ] && [ -d "$PLAN_DIR" ]; then
+            rm -rf -- "$PLAN_DIR"
+          fi

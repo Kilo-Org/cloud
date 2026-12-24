@@ -119,5 +119,115 @@ it('rejects failed status requests', async () => {
   await expect(queryFn({} as Parameters<typeof queryFn>[0])).rejects.toThrow(
     'Could not load backfill status (HTTP 503)'
   );
-  expect(adminFetch).toHaveBeenCalledWith('/admin/api/safety-identifiers');
+  expect(adminFetch).toHaveBeenCalledWith('/admin/api/backfills/counts');
+});
+
+it('deduplicates the five missing-row status requests into one shared query', async () => {
+  const jobs = [
+    'normalized-email',
+    'email-domain',
+    'blocked-at',
+    'blocked-user-pepper',
+    'safety-identifiers',
+  ] as const;
+  const sharedCounts = {
+    'normalized-email': 11,
+    'email-domain': 22,
+    'blocked-at': 33,
+    'blocked-user-pepper': 44,
+    'safety-identifiers': 55,
+  };
+  mockUseQuery.mockReturnValue({
+    data: { missing: 1 },
+    isLoading: false,
+    error: null,
+  } as ReturnType<typeof useQuery>);
+
+  renderToStaticMarkup(
+    React.createElement(
+      'div',
+      null,
+      jobs.map(job =>
+        React.createElement(BackfillRow, {
+          key: job,
+          job,
+          title: job,
+          children: 'Fill missing values.',
+        })
+      )
+    )
+  );
+
+  const calls = mockUseQuery.mock.calls.map(([options]) => options);
+  expect(calls).toHaveLength(5);
+  for (const [index, options] of calls.entries()) {
+    expect(options.queryKey).toEqual(['backfill-counts']);
+    const select = options.select as
+      | ((data: typeof sharedCounts) => { missing: number })
+      | undefined;
+    if (!select) throw new Error('Expected a per-row select function');
+    expect(select(sharedCounts)).toEqual({ missing: sharedCounts[jobs[index]] });
+  }
+
+  jest
+    .mocked(adminFetch)
+    .mockResolvedValue(new Response(JSON.stringify(sharedCounts), { status: 200 }));
+  const queryFn = calls[0].queryFn;
+  if (typeof queryFn !== 'function') throw new Error('Expected a status query function');
+  await expect(queryFn({} as Parameters<typeof queryFn>[0])).resolves.toEqual(sharedCounts);
+  expect(adminFetch).toHaveBeenCalledTimes(1);
+  expect(adminFetch).toHaveBeenCalledWith('/admin/api/backfills/counts');
+});
+
+it('invalidates the shared counts query after a missing-row batch completes', async () => {
+  const invalidateQueries = jest.fn();
+  jest.mocked(useQueryClient).mockReturnValue({
+    invalidateQueries,
+  } as unknown as ReturnType<typeof useQueryClient>);
+  mockUseQuery.mockReturnValue({
+    data: { missing: 1 },
+    isLoading: false,
+    error: null,
+  } as ReturnType<typeof useQuery>);
+
+  renderToStaticMarkup(
+    React.createElement(BackfillRow, {
+      job: 'blocked-at',
+      title: 'Block timestamp',
+      children: 'Fill missing blocked_at.',
+    })
+  );
+
+  const mutationOptions = mockUseMutation.mock.calls[0][0];
+  if (!mutationOptions.onSuccess) throw new Error('Expected a mutation success handler');
+  const onSuccess = mutationOptions.onSuccess as unknown as (data: {
+    processed: number;
+    remaining: boolean;
+  }) => Promise<void>;
+  await onSuccess({ processed: 1, remaining: false });
+  expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ['backfill-counts'] });
+});
+
+it('keeps blacklisted domain counts on their own query and endpoint', async () => {
+  mockUseQuery.mockReturnValue({
+    data: { unblocked: 3 },
+    isLoading: false,
+    error: null,
+  } as ReturnType<typeof useQuery>);
+
+  renderToStaticMarkup(
+    React.createElement(BackfillRow, {
+      job: 'block-blacklisted-domains',
+      title: 'Blacklisted domains',
+      children: 'Block matching users.',
+    })
+  );
+
+  const options = mockUseQuery.mock.calls[0][0];
+  expect(options.queryKey).toEqual(['block-blacklisted-domains-counts']);
+  jest.mocked(adminFetch).mockResolvedValue(new Response(JSON.stringify({ unblocked: 3 })));
+  const queryFn = options.queryFn;
+  if (typeof queryFn !== 'function') throw new Error('Expected a status query function');
+  await queryFn({} as Parameters<typeof queryFn>[0]);
+  expect(adminFetch).toHaveBeenCalledWith('/admin/api/backfills/block-blacklisted-domains');
 });

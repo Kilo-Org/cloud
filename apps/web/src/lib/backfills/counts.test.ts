@@ -1,0 +1,78 @@
+import { db, cleanupDbForTest } from '@kilocode/web-shared/lib/drizzle';
+import { createDeletionInProgressBlockedReason } from '@kilocode/db/user-soft-delete';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { countMissingBlockedAt } from './blocked-at';
+import { countMissingBlockedUserPeppers } from './blocked-user-pepper';
+import { countMissingUserBackfills } from './counts';
+import { countMissingEmailDomains } from './email-domain';
+import { countMissingNormalizedEmails } from './normalized-email';
+import { countMissingSafetyIdentifiers } from './safety-identifiers';
+
+beforeEach(async () => {
+  await cleanupDbForTest();
+});
+
+afterEach(() => {
+  jest.restoreAllMocks();
+});
+
+it('computes all five missing counts in a single query over users', async () => {
+  // Missing all five.
+  await insertTestUser();
+  // Filled everything.
+  await insertTestUser({
+    normalized_email: 'filled@example.com',
+    email_domain: 'example.com',
+    blocked_reason: 'manual',
+    blocked_at: '2026-01-01T00:00:00.000Z',
+    api_token_pepper: 'pepper',
+    openrouter_upstream_safety_identifier: 'upstream-filled',
+    openrouter_downstream_safety_identifier: 'downstream-filled',
+    vercel_downstream_safety_identifier: 'vercel-filled',
+  });
+  // Blocked without blocked_at.
+  await insertTestUser({
+    normalized_email: 'blocked@example.com',
+    email_domain: 'example.com',
+    blocked_reason: 'manual',
+    api_token_pepper: 'pepper',
+    openrouter_upstream_safety_identifier: 'upstream-blocked',
+    openrouter_downstream_safety_identifier: 'downstream-blocked',
+    vercel_downstream_safety_identifier: 'vercel-blocked',
+  });
+  // Blocked without a pepper.
+  await insertTestUser({
+    normalized_email: 'blocked-pepper@example.com',
+    email_domain: 'example.com',
+    blocked_reason: 'manual',
+    blocked_at: '2026-01-01T00:00:00.000Z',
+    openrouter_upstream_safety_identifier: 'upstream-pepper',
+    openrouter_downstream_safety_identifier: 'downstream-pepper',
+    vercel_downstream_safety_identifier: 'vercel-pepper',
+  });
+  // Deletion in progress: still needs safety identifiers, but not email columns.
+  await insertTestUser({
+    normalized_email: null,
+    email_domain: null,
+    blocked_reason: createDeletionInProgressBlockedReason(),
+  });
+
+  const selectSpy = jest.spyOn(db, 'select');
+  const counts = await countMissingUserBackfills();
+
+  expect(selectSpy).toHaveBeenCalledTimes(1);
+  expect(counts).toEqual({
+    'normalized-email': 1,
+    'email-domain': 1,
+    'blocked-at': 1,
+    'blocked-user-pepper': 2,
+    'safety-identifiers': 2,
+  });
+
+  selectSpy.mockRestore();
+  expect(await countMissingNormalizedEmails()).toBe(counts['normalized-email']);
+  expect(await countMissingEmailDomains()).toBe(counts['email-domain']);
+  expect(await countMissingBlockedAt()).toBe(counts['blocked-at']);
+  expect(await countMissingBlockedUserPeppers()).toBe(counts['blocked-user-pepper']);
+  expect(await countMissingSafetyIdentifiers()).toBe(counts['safety-identifiers']);
+});

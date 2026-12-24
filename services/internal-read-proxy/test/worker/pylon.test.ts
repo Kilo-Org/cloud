@@ -438,6 +438,88 @@ describe('Pylon HTML-to-text projection', () => {
     expect(out).not.toContain('A'.repeat(20));
   });
 
+  it('trims label-prefixed scrub tokens cut across the raw cap', () => {
+    const max = 300;
+    const cap = 64 * 1024;
+    // A long URL redacts to `[pylon-url]` without swallowing the following space-delimited
+    // tokens, so any kept scrub fragment would surface in the returned projection. Its long
+    // uppercase path must also survive the boundary trim while labeled fragments are dropped.
+    const prefix = 'https://usepylon.com/';
+    const cases = [
+      {
+        labeled: 'card:424242424242',
+        tail: '4242 '.repeat(20),
+        forbidden: ['card:', '4242'],
+      },
+      {
+        labeled: 'card:(424242424242)',
+        tail: '4242 '.repeat(20),
+        forbidden: ['card:', '4242'],
+      },
+      {
+        labeled: 'IBAN:DE89',
+        tail: '3704 0044 0532 0130 00 '.repeat(5),
+        forbidden: ['IBAN:', 'DE89'],
+      },
+      {
+        labeled: 'IBAN:DE893704ABCD',
+        tail: '0044 0532 0130 00 '.repeat(5),
+        forbidden: ['IBAN:', 'DE89', 'ABCD'],
+      },
+      {
+        labeled: `IBAN:${'X'.repeat(31)}DE893704ABCD`,
+        tail: '0044 0532 0130 00 '.repeat(5),
+        forbidden: ['IBAN:', 'DE893704ABCD'],
+      },
+      {
+        labeled: 'phone:+1415',
+        tail: '555 0100 '.repeat(20),
+        forbidden: ['phone:', '+1415'],
+      },
+    ];
+    for (const item of cases) {
+      // The raw cap lands inside the second spaced token after the labeled head, so the trim
+      // loop removes that run and must also drop the labeled head instead of returning it.
+      const prefixLength = cap - 8 - item.labeled.length;
+      const input = `${prefix}${'A'.repeat(prefixLength - prefix.length)} ${item.labeled} ${item.tail}`;
+      const out = projectPylonHtml(input, max);
+      expect(out.length).toBeLessThanOrEqual(max);
+      expect(out).toBe('[pylon-url]');
+      for (const fragment of item.forbidden) {
+        expect(out).not.toContain(fragment);
+      }
+    }
+  });
+
+  it('drops an unlabeled numeric run at the raw cap without leaving a leading fragment', () => {
+    const max = 300;
+    const cap = 64 * 1024;
+    const prefix = 'https://usepylon.com/';
+    const payload = `424242424242 ${'4242 '.repeat(4)}${'5555 '.repeat(3)}5555`;
+    const prefixLength = cap - payload.length;
+    const input = `${prefix}${'A'.repeat(prefixLength - prefix.length)} ${payload} 9999`;
+    const out = projectPylonHtml(input, max);
+    expect(out).toBe('[pylon-url]');
+  });
+
+  it('keeps ordinary tokens before a labeled scrub head at the raw cap', () => {
+    const max = 300;
+    const cap = 64 * 1024;
+    const prefix = 'https://usepylon.com/';
+    const payload = 'MY ID IS card:4242 4242 5555 5555';
+    const prefixLength = cap - payload.length;
+    const input = `${prefix}${'A'.repeat(prefixLength - prefix.length)} ${payload} 9999`;
+    const out = projectPylonHtml(input, max);
+    expect(out).toBe('[pylon-url] MY ID IS');
+  });
+
+  it('keeps the opening of ordinary uppercase messages at the raw cap', () => {
+    const out = projectPylonHtml('ERROR '.repeat(12_000), 300);
+    expect(out).toBe('ERROR '.repeat(50));
+    const shortGroups = projectPylonHtml('OK '.repeat(30_000), 300);
+    expect(shortGroups.startsWith('OK OK OK')).toBe(true);
+  });
+
   it('stays linear on adversarial tag and entity runs', () => {
     const started = Date.now();
     htmlToText('<'.repeat(200_000));

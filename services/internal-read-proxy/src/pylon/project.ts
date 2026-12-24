@@ -897,13 +897,65 @@ function truncate(text: string, max: number): string {
 }
 
 const PYLON_SCRUB_TAIL_NUMERIC_RE = /^[+\-().,#/$€£¥]*\d[\d+\-().,#/$€£¥]*$/;
-const PYLON_SCRUB_TAIL_IBAN_GROUP_RE = /^[A-Z0-9]{1,4}$/;
+const PYLON_SCRUB_TAIL_NUMERIC_CHAR_RE = /^[+\-().,#/$€£¥\d]$/;
+const PYLON_SCRUB_TAIL_ALNUM_CHAR_RE = /^[A-Z0-9]$/;
+// A valid IBAN has at most 34 alphanumerics, so backward trimming of unlabeled uppercase
+// continuation groups stops once that span is exceeded and ordinary tokens are never erased
+// wholesale. Numeric runs are intentionally uncapped: partially trimming a card/phone/currency
+// run can leave a fragment below the scrubber's detection threshold.
+const PYLON_SCRUB_TAIL_IBAN_CHARS_MAX = 34;
+const PYLON_SCRUB_TAIL_IBAN_GROUP_MAX = 4;
 
 /** Drops the trailing token that was cut mid-token by the conversion cap. */
 function dropTrailingPartialToken(text: string): string {
   let index = text.length - 1;
   while (index >= 0 && !isTokenSeparator(text[index])) index -= 1;
   return index < 0 ? '' : text.slice(0, index).trimEnd();
+}
+
+interface ScrubTailSuffix {
+  start: number;
+  ibanChars?: number;
+}
+
+/** Start of a trailing numeric scrub-token suffix, regardless of any label prefix. */
+function trailingNumericSuffix(token: string): ScrubTailSuffix | null {
+  let start = token.length;
+  while (start > 0 && PYLON_SCRUB_TAIL_NUMERIC_CHAR_RE.test(token[start - 1])) start -= 1;
+  if (start === token.length || !PYLON_SCRUB_TAIL_NUMERIC_RE.test(token.slice(start))) return null;
+  return { start };
+}
+
+/**
+ * Uppercase alphanumerics in a trailing IBAN suffix, regardless of any label or punctuation
+ * prefix. A short trailing group (`3704`, `IBAN:DE89`) is a continuation group; a longer token
+ * is only a plausible IBAN head when a `[A-Z]{2}\d{2}...` suffix of at most 34 characters ends
+ * the token. Ordinary uppercase words (`ERROR`) have no digits and are kept.
+ */
+function trailingIbanSuffix(token: string): ScrubTailSuffix | null {
+  let runStart = token.length;
+  while (runStart > 0 && PYLON_SCRUB_TAIL_ALNUM_CHAR_RE.test(token[runStart - 1])) runStart -= 1;
+  const runLength = token.length - runStart;
+  if (runLength === 0) return null;
+  if (runLength <= PYLON_SCRUB_TAIL_IBAN_GROUP_MAX) {
+    return { start: runStart, ibanChars: runLength };
+  }
+  const earliest = Math.max(runStart, token.length - PYLON_SCRUB_TAIL_IBAN_CHARS_MAX);
+  for (let start = earliest; start <= token.length - 4; start += 1) {
+    const first = token.charCodeAt(start);
+    const second = token.charCodeAt(start + 1);
+    if (
+      first >= 65 &&
+      first <= 90 &&
+      second >= 65 &&
+      second <= 90 &&
+      isAsciiDigit(token[start + 2]) &&
+      isAsciiDigit(token[start + 3])
+    ) {
+      return { start, ibanChars: token.length - start };
+    }
+  }
+  return null;
 }
 
 /**
@@ -913,13 +965,31 @@ function dropTrailingPartialToken(text: string): string {
  */
 function trimIncompleteScrubTail(text: string): string {
   let end = text.length;
+  let ibanChars = 0;
   while (end > 0) {
     let start = end;
     while (start > 0 && !isTokenSeparator(text[start - 1])) start -= 1;
     const token = text.slice(start, end);
-    if (!PYLON_SCRUB_TAIL_NUMERIC_RE.test(token) && !PYLON_SCRUB_TAIL_IBAN_GROUP_RE.test(token)) {
-      return text.slice(0, end).trimEnd();
+    const numericSuffix = trailingNumericSuffix(token);
+    const ibanSuffix = trailingIbanSuffix(token);
+    // A labeled numeric token or a plausible IBAN head cannot continue a scrub token to the
+    // left, so drop it with the tail and stop instead of erasing ordinary tokens before it.
+    const ibanHead =
+      ibanSuffix !== null &&
+      (ibanSuffix.start > 0 || (ibanSuffix.ibanChars ?? 0) > PYLON_SCRUB_TAIL_IBAN_GROUP_MAX);
+    if ((numericSuffix !== null && numericSuffix.start > 0) || ibanHead) {
+      return start === 0 ? '' : text.slice(0, start - 1).trimEnd();
     }
+    if (numericSuffix === null) {
+      if (ibanSuffix === null) return text.slice(0, end).trimEnd();
+      const tokenIbanChars = ibanSuffix.ibanChars ?? 0;
+      if (ibanChars + tokenIbanChars > PYLON_SCRUB_TAIL_IBAN_CHARS_MAX) {
+        return text.slice(0, end).trimEnd();
+      }
+      ibanChars += tokenIbanChars;
+    }
+    // Pure numeric tokens are part of a card/phone/currency run and are always trimmed whole
+    // so the run is never cut short and left below the scrubber's detection threshold.
     if (start === 0) return '';
     const separator = text[start - 1];
     if (separator !== ' ' || (start >= 2 && text[start - 2] === ' ')) {

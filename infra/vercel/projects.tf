@@ -182,7 +182,9 @@ resource "vercel_project" "kilocode_ai_gateway_secure_proxy" {
   resource_config = {
     fluid                     = true
     function_default_cpu_type = "performance"
-    function_default_regions  = ["iad1"]
+    # Project default only. Deployments run in sfo1: `regions` in
+    # apps/ai-gateway-secure-proxy/vercel.json overrides this value.
+    function_default_regions = ["iad1"]
   }
 
   lifecycle {

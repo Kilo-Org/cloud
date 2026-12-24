@@ -190,6 +190,7 @@ type ResetResultPayload = {
   creditsGranted: number;
   skippedReason?: string;
   success: boolean;
+  error?: string;
 };
 
 function createRequest() {
@@ -865,6 +866,38 @@ describe('GET /api/cron/oss-monthly-reset', () => {
       if (holder) await holder.catch(() => undefined);
       if (runPromise) await runPromise.catch(() => undefined);
       await db.delete(organizations).where(inArray(organizations.id, fixtureIds));
+    }
+  });
+
+  it('reports failure when the transaction fails after the callback resolves', async () => {
+    await pool.query('DELETE FROM "organizations"');
+    const owner = await insertTestUser();
+    const organization = await createTestOrganization('OSS Commit Failure', owner.id, 0, {
+      oss_sponsorship_tier: 2,
+      oss_monthly_credit_amount_microdollars: MONTHLY_AMOUNT_MICRODOLLARS,
+      oss_github_url: OSS_GITHUB_URL,
+    });
+
+    const commitTransaction = db.transaction.bind(db);
+    const transactionSpy = jest.spyOn(db, 'transaction').mockImplementationOnce(async run => {
+      await commitTransaction(run);
+      throw new Error('simulated commit failure');
+    });
+
+    try {
+      const { payload, results } = await resultsFor(await GET(createRequest()), organization.id);
+
+      expect(payload.success).toBe(false);
+      expect(payload.summary.failureCount).toBe(1);
+      expect(payload.summary.successCount).toBe(0);
+      expect(results).toHaveLength(1);
+      expect(results[0]!.success).toBe(false);
+      expect(results[0]!.error).toBe('simulated commit failure');
+      expect(results[0]!.creditsGranted).toBe(0);
+      expect(results[0]!.newBalance).toBe(results[0]!.previousBalance);
+      expect(results[0]!.skippedReason).toBeUndefined();
+    } finally {
+      transactionSpy.mockRestore();
     }
   });
 });

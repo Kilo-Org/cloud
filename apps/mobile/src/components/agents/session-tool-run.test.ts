@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- cache behavior tests belong beside the condensed-row projection suite. */
 import {
   type Part,
   type ReasoningPart,
@@ -5,17 +6,34 @@ import {
   type ToolPart,
 } from '@kilocode/cloud-agent-sdk';
 import { type TFunction } from 'i18next';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
+import type * as ToolCardDisplay from './tool-card-display';
 
 import {
   buildToolRunCountLabel,
   buildToolRunLabel,
   buildToolRunRows,
+  clearToolRunRowCache,
   groupMessageParts,
   isCondensableToolPart,
 } from './session-tool-run';
+
+const { getToolDisplayCalls } = vi.hoisted(() => ({
+  getToolDisplayCalls: { count: 0 },
+}));
+
+vi.mock('./tool-card-display', async importOriginal => {
+  const actual = await importOriginal<typeof ToolCardDisplay>();
+  return {
+    ...actual,
+    getToolDisplay: (part: ToolPart) => {
+      getToolDisplayCalls.count += 1;
+      return actual.getToolDisplay(part);
+    },
+  };
+});
 
 // tool-card-display imports the Lucide icon components; the pure project cannot
 // parse the Flow-sourced react-native runtime, so stub the module.
@@ -36,6 +54,15 @@ vi.mock('@/components/ui/icons', () => ({
 }));
 
 const t = i18n.t as TFunction;
+
+beforeEach(() => {
+  clearToolRunRowCache();
+  getToolDisplayCalls.count = 0;
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 function makeToolPart(id: string, tool: string, input: Record<string, unknown> = {}): ToolPart {
   return {
@@ -256,5 +283,92 @@ describe('groupMessageParts', () => {
     expect(groups).toHaveLength(1);
     expect(groups[0]?.kind).toBe('tool-run');
     expect(groups[0]?.parts.map(part => part.id)).toEqual(['t1', 't2']);
+  });
+});
+
+describe('buildToolRunRows cache', () => {
+  it('projects only newly added or replaced parts during streaming updates', () => {
+    const settled = [
+      makeToolPart('t1', 'read', { filePath: '/repo/app.ts' }),
+      makeToolPart('t2', 'bash', { description: 'List files' }),
+      makeToolPart('t3', 'edit', { filePath: '/repo/b.ts' }),
+    ];
+
+    const first = buildToolRunRows(settled, 'en');
+    expect(getToolDisplayCalls.count).toBe(3);
+
+    getToolDisplayCalls.count = 0;
+    const unchanged = buildToolRunRows(settled, 'en');
+    expect(getToolDisplayCalls.count).toBe(0);
+    expect(unchanged).toEqual(first);
+    expect(unchanged[0]).toBe(first[0]);
+
+    getToolDisplayCalls.count = 0;
+    const appended = makeToolPart('t4', 'write', { filePath: '/repo/c.ts' });
+    const streamed = buildToolRunRows([...settled, appended], 'en');
+    expect(getToolDisplayCalls.count).toBe(1);
+    expect(streamed.map(row => row.id)).toEqual(['t1', 't2', 't3', 't4']);
+    expect(streamed[0]).toBe(first[0]);
+    expect(streamed[3]?.label).toBe('c.ts');
+
+    getToolDisplayCalls.count = 0;
+    const replaced = makeToolPart('t4', 'write', { filePath: '/repo/d.ts' });
+    const updated = buildToolRunRows([...settled, replaced], 'en');
+    expect(getToolDisplayCalls.count).toBe(1);
+    expect(updated[3]?.label).toBe('d.ts');
+  });
+
+  it('invalidates cached rows when the language changes', () => {
+    const parts = [
+      makeToolPart('t1', 'read', { filePath: '/repo/app.ts' }),
+      makeToolPart('t2', 'bash', { description: 'List files' }),
+    ];
+
+    buildToolRunRows(parts, 'en');
+    getToolDisplayCalls.count = 0;
+
+    const localized = buildToolRunRows(parts, 'fr');
+    expect(getToolDisplayCalls.count).toBe(2);
+    expect(localized.map(row => row.id)).toEqual(['t1', 't2']);
+    expect(localized[0]?.label).toBe('app.ts');
+  });
+
+  it('expires cached rows after the TTL', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    const parts = [makeToolPart('t1', 'read', { filePath: '/repo/app.ts' })];
+
+    buildToolRunRows(parts, 'en');
+    getToolDisplayCalls.count = 0;
+    vi.setSystemTime(1_000 + 60_000);
+
+    buildToolRunRows(parts, 'en');
+    expect(getToolDisplayCalls.count).toBe(1);
+  });
+
+  it('evicts the oldest rows when the cache reaches its maximum size', () => {
+    const oldest = makeToolPart('t0', 'read', { filePath: '/repo/0.ts' });
+    const parts = [oldest];
+    for (let i = 1; i < 300; i += 1) {
+      parts.push(makeToolPart(`t${i}`, 'read', { filePath: `/repo/${i}.ts` }));
+    }
+
+    buildToolRunRows(parts, 'en');
+    getToolDisplayCalls.count = 0;
+
+    const rows = buildToolRunRows([oldest], 'en');
+    expect(getToolDisplayCalls.count).toBe(1);
+    expect(rows[0]?.label).toBe('0.ts');
+  });
+
+  it('drops cached rows on explicit invalidation', () => {
+    const parts = [makeToolPart('t1', 'read', { filePath: '/repo/app.ts' })];
+
+    buildToolRunRows(parts, 'en');
+    getToolDisplayCalls.count = 0;
+    clearToolRunRowCache();
+
+    buildToolRunRows(parts, 'en');
+    expect(getToolDisplayCalls.count).toBe(1);
   });
 });

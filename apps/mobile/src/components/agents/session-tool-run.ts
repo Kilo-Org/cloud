@@ -89,13 +89,68 @@ export function groupMessageParts(
   return groups;
 }
 
+const TOOL_RUN_ROW_CACHE_MAX_ENTRIES = 200;
+const TOOL_RUN_ROW_CACHE_TTL_MS = 30_000;
+
+type ToolRunRowCacheEntry = {
+  row: ToolRunRow;
+  expiresAt: number;
+  lastUsed: number;
+};
+
+// Parts are immutable snapshots, so a settled part's projected row is reusable
+// until the language changes or the entry expires. The map is bounded and
+// evicts the least recently used entry when full; recency is tracked with a
+// plain counter instead of reordering the map on every hit.
+let toolRunRowCacheLanguage: string | undefined = undefined;
+let toolRunRowClock = 0;
+const toolRunRowCache = new Map<ToolPart, ToolRunRowCacheEntry>();
+
+/** Drops every cached condensed-run row, e.g. after a locale or catalog change. */
+export function clearToolRunRowCache(): void {
+  toolRunRowCache.clear();
+  toolRunRowCacheLanguage = undefined;
+}
+
+function evictLeastRecentlyUsedToolRunRow(): void {
+  let oldestPart: ToolPart | undefined = undefined;
+  let oldestUsed = Infinity;
+  for (const [part, entry] of toolRunRowCache) {
+    if (entry.lastUsed < oldestUsed) {
+      oldestUsed = entry.lastUsed;
+      oldestPart = part;
+    }
+  }
+  if (oldestPart !== undefined) {
+    toolRunRowCache.delete(oldestPart);
+  }
+}
+
 /**
  * One row per part, in order. `label` is the part's own fixed-row label
  * (`display.subtitle ?? display.title`), so a condensed row's label equals what
- * the part would show on its own.
+ * the part would show on its own. Rows are cached per immutable part reference
+ * and active language so streaming run updates only project changed parts.
  */
-export function buildToolRunRows(parts: readonly ToolPart[]): ToolRunRow[] {
+export function buildToolRunRows(
+  parts: readonly ToolPart[],
+  language: string = i18n.language
+): ToolRunRow[] {
+  const now = Date.now();
+  if (toolRunRowCacheLanguage !== language) {
+    toolRunRowCache.clear();
+    toolRunRowCacheLanguage = language;
+  }
   return parts.map(part => {
+    const usedAt = (toolRunRowClock += 1);
+    const entry = toolRunRowCache.get(part);
+    if (entry !== undefined) {
+      if (entry.expiresAt > now) {
+        entry.lastUsed = usedAt;
+        return entry.row;
+      }
+      toolRunRowCache.delete(part);
+    }
     const display = getToolDisplay(part);
     const row: ToolRunRow = {
       id: part.id,
@@ -105,6 +160,14 @@ export function buildToolRunRows(parts: readonly ToolPart[]): ToolRunRow[] {
     };
     if (display.badge !== undefined) {
       row.badge = display.badge;
+    }
+    toolRunRowCache.set(part, {
+      row,
+      expiresAt: now + TOOL_RUN_ROW_CACHE_TTL_MS,
+      lastUsed: usedAt,
+    });
+    while (toolRunRowCache.size > TOOL_RUN_ROW_CACHE_MAX_ENTRIES) {
+      evictLeastRecentlyUsedToolRunRow();
     }
     return row;
   });

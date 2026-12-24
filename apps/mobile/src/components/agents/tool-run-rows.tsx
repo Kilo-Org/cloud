@@ -1,4 +1,5 @@
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
+import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Rows3 } from '@/components/ui/icons';
 
@@ -67,10 +68,14 @@ export function ToolOneLineRow({
  * resolves once the gateway answers again.
  */
 export function CondensedToolRunRow({ parts }: Readonly<{ parts: readonly ToolPart[] }>) {
-  const { t } = useTranslation();
+  const { t, i18n: i18nInstance } = useTranslation();
+  const language = i18nInstance.language;
   const untrusted = useIsUntrustedTranscript();
   const openToolRun = useOpenToolRun();
-  const rows = buildToolRunRows(parts);
+  const rows = useMemo(
+    () => (parts.length <= 1 ? [] : buildToolRunRows(parts, language)),
+    [parts, language]
+  );
   const last = rows.at(-1);
   // A one-part run never reaches this component from a transcript, so the
   // translation request is skipped there rather than made for a row that its

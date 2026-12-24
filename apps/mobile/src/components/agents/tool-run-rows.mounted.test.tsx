@@ -1,4 +1,5 @@
 /* eslint-disable typescript-eslint/no-deprecated -- react-test-renderer is the DOM-free renderer used to mount React/RN trees under vitest (same pattern as src/test/renderer.tsx) */
+/* eslint-disable max-lines -- mounted suite keeps the translated-row harness and its cache cases inline. */
 import '@/i18n';
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
 import { createElement } from 'react';
@@ -8,13 +9,27 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setConfig } from '@/lib/tool-summary-translation/tool-summary-translation-runtime';
 
 import { findHost, textWithContent } from './fixed-part-row.mounted.test-helpers';
+import type * as ToolCardDisplay from './tool-card-display';
+import { clearToolRunRowCache } from './session-tool-run';
 import { CondensedToolRunRow } from './tool-run-rows';
 
-const { requestMock, readMock, writeMock } = vi.hoisted(() => ({
+const { requestMock, readMock, writeMock, getToolDisplayCalls } = vi.hoisted(() => ({
   requestMock: vi.fn(),
   readMock: vi.fn(),
   writeMock: vi.fn(),
+  getToolDisplayCalls: { count: 0 },
 }));
+
+vi.mock('./tool-card-display', async importOriginal => {
+  const actual = await importOriginal<typeof ToolCardDisplay>();
+  return {
+    ...actual,
+    getToolDisplay: (part: ToolPart) => {
+      getToolDisplayCalls.count += 1;
+      return actual.getToolDisplay(part);
+    },
+  };
+});
 
 vi.mock('@/lib/tool-summary-translation/tool-summary-translation-client', () => ({
   requestToolSummaryTranslations: requestMock,
@@ -128,6 +143,8 @@ beforeEach(() => {
   writeMock.mockReset();
   readMock.mockResolvedValue([]);
   writeMock.mockResolvedValue(undefined);
+  clearToolRunRowCache();
+  getToolDisplayCalls.count = 0;
   setConfig({ enabled: false, model: MODEL });
 });
 
@@ -251,6 +268,27 @@ describe('CondensedToolRunRow label', () => {
 
     expect(textWithContent(renderer.root, '2 items; Read plan')).toHaveLength(1);
     expect(requestMock).not.toHaveBeenCalled();
+    renderer.unmount();
+  });
+
+  it('reuses projected rows when a run re-renders unchanged and projects only appended parts', () => {
+    const parts = runOf('resolved.ts');
+    const renderer = renderCondensed(parts);
+    expect(getToolDisplayCalls.count).toBe(3);
+
+    act(() => {
+      renderer.update(createElement(CondensedToolRunRow, { parts }));
+    });
+    expect(getToolDisplayCalls.count).toBe(3);
+    expect(textWithContent(renderer.root, '3 items; resolved.ts')).toHaveLength(1);
+
+    const appended = [...parts, makePart('t4', 'read', { filePath: '/repo/extra.ts' })];
+    getToolDisplayCalls.count = 0;
+    act(() => {
+      renderer.update(createElement(CondensedToolRunRow, { parts: appended }));
+    });
+    expect(getToolDisplayCalls.count).toBe(1);
+    expect(textWithContent(renderer.root, '4 items; extra.ts')).toHaveLength(1);
     renderer.unmount();
   });
 });

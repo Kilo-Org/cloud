@@ -224,6 +224,8 @@ const mocks = vi.hoisted(() => ({
   notifyArtifactsChanged: vi.fn(),
   reapTempFiles: vi.fn(),
   resetArtifactMirrorSyncState: vi.fn(),
+  clearGatewayTranscriptionPreference: vi.fn(),
+  clearToolSummaryTranslationPreference: vi.fn(),
 }));
 
 vi.mock('expo-file-system', () => ({
@@ -302,6 +304,15 @@ vi.mock('@/lib/artifacts/artifact-provider-native', () => ({
 vi.mock('@/lib/artifacts/artifact-mirror-sync', () => ({
   resetArtifactMirrorSyncState: mocks.resetArtifactMirrorSyncState,
 }));
+// Both paid opt-ins reach SecureStore on import and belong to one account, so
+// the boundary suite observes their clears through these spies; their own
+// suites pin what each clear resets.
+vi.mock('@/lib/voice-input/gateway/gateway-transcription-preference', () => ({
+  clearGatewayTranscriptionPreference: mocks.clearGatewayTranscriptionPreference,
+}));
+vi.mock('@/lib/tool-summary-translation/tool-summary-translation-preference', () => ({
+  clearToolSummaryTranslationPreference: mocks.clearToolSummaryTranslationPreference,
+}));
 
 /** Every mocked member, in declaration order; the mirror and goal stores stay real. */
 const SESSION_MEMBERS = [
@@ -323,6 +334,8 @@ const SESSION_MEMBERS = [
   mocks.clearLauncherSurfaces,
   mocks.clearLastOpenedSession,
   mocks.clearLastRoute,
+  mocks.clearGatewayTranscriptionPreference,
+  mocks.clearToolSummaryTranslationPreference,
 ];
 
 /** Android mirror root: `Paths.document` plus the mirror folder name. */
@@ -821,6 +834,25 @@ describe('clearSessionScopedState', () => {
     clearSessionScopedState();
 
     expect(mergeOperationKeyMock.clearMergeOperationKeys).toHaveBeenCalled();
+  });
+
+  it('clears the paid gateway transcription and translation opt-ins across accounts', () => {
+    clearSessionScopedState();
+
+    expect(mocks.clearGatewayTranscriptionPreference).toHaveBeenCalledTimes(1);
+    expect(mocks.clearToolSummaryTranslationPreference).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears the other opt-in when one clear throws', () => {
+    mocks.clearGatewayTranscriptionPreference.mockImplementationOnce(() => {
+      throw new Error('preference store unavailable');
+    });
+
+    expect(() => {
+      clearSessionScopedState();
+    }).not.toThrow();
+
+    expect(mocks.clearToolSummaryTranslationPreference).toHaveBeenCalledTimes(1);
   });
 
   it('disconnects active native SSH sessions and clears all JS SSH session state', async () => {

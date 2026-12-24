@@ -73,6 +73,15 @@ export function writeGatewayTranscriptionModel(model: GatewayTranscriptionModel 
   modelStore.set(model);
 }
 
+/**
+ * Reset the opt-in gateway transcription preference and model choice in memory
+ * and on disk, so they never carry across an account boundary.
+ */
+export function clearGatewayTranscriptionPreference(): void {
+  enabledStore.clear();
+  modelStore.clear();
+}
+
 /** Settings UI binding for the gateway-transcription switch. */
 export function useGatewayTranscriptionPreference() {
   const gatewayTranscriptionEnabled = useSyncExternalStore(

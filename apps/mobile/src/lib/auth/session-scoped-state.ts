@@ -33,6 +33,8 @@ import { clearSshSessionsBestEffort } from '@/lib/ssh/session/teardown';
 import { reportSystemSearchFailure } from '@/lib/system-search-telemetry';
 import { captureTelemetry } from '@/lib/telemetry/error-sink';
 import { reapTempFiles } from '@/lib/temp-file-registry';
+import { clearToolSummaryTranslationPreference } from '@/lib/tool-summary-translation/tool-summary-translation-preference';
+import { clearGatewayTranscriptionPreference } from '@/lib/voice-input/gateway/gateway-transcription-preference';
 
 /**
  * Fire the OS search clear without awaiting, so the caller stays synchronous
@@ -238,6 +240,12 @@ export function clearSessionScopedState(): void {
   // biometric key unlock state, and native sockets belong to one authenticated
   // account and must never survive sign-out or be adopted by the next user.
   runClear(clearSshSessionsBestEffort);
+  // Gateway transcription and tool-summary translation are paid opt-ins that
+  // send private audio and tool summaries to the gateway. They must not carry
+  // across an account boundary, or the next account would transmit without
+  // having consented.
+  runClear(clearGatewayTranscriptionPreference);
+  runClear(clearToolSummaryTranslationPreference);
 }
 
 /** One best-effort clear: a throw never stops the clears that follow it. */

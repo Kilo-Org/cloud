@@ -87,6 +87,29 @@ describe('tool summary translation enabled preference', () => {
     await flushPreferences();
     expect(reloaded.isToolSummaryTranslationEnabled()).toBe(true);
   });
+
+  it('clears the enabled flag and chosen model and resets the runtime', async () => {
+    const mod = await importPreferenceModule();
+    await flushPreferences();
+    const model: toolSummaryTranslationPreference.ToolSummaryTranslationModel = {
+      id: 'kilo-auto/frontier',
+      name: 'Auto Frontier',
+    };
+    mod.setToolSummaryTranslationEnabled(true);
+    mod.writeToolSummaryTranslationModel(model);
+    await flushPreferences();
+    const runtime = await import('./tool-summary-translation-runtime');
+    expect(runtime.getConfig()).toEqual({ enabled: true, model });
+
+    mod.clearToolSummaryTranslationPreference();
+    expect(mod.isToolSummaryTranslationEnabled()).toBe(false);
+    expect(mod.readToolSummaryTranslationModel()).toEqual(DEFAULT_MODEL);
+    expect(runtime.getConfig()).toEqual({ enabled: false, model: DEFAULT_MODEL });
+    await flushPreferences();
+
+    expect(store.has(ENABLED_KEY)).toBe(false);
+    expect(store.has(MODEL_KEY)).toBe(false);
+  });
 });
 
 describe('tool summary translation model', () => {

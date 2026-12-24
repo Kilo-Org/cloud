@@ -68,6 +68,16 @@ export function writeToolSummaryTranslationModel(next: ToolSummaryTranslationMod
 }
 
 /**
+ * Reset the opt-in tool-summary translation preference and model choice in
+ * memory and on disk. Each store's emit keeps the runtime in step with the
+ * reset defaults.
+ */
+export function clearToolSummaryTranslationPreference(): void {
+  enabledStore.clear();
+  modelStore.clear();
+}
+
+/**
  * True only once both disk reads have settled. The runtime must stay disabled
  * until then: the enabled preference can resolve before the persisted model, and
  * enabling on the default model would translate with a model the user did not

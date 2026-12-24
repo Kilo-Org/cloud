@@ -90,6 +90,28 @@ describe('gateway transcription enabled preference', () => {
     expect(mod.isGatewayTranscriptionEnabled()).toBe(false);
     expect(store.get(ENABLED_KEY)).toBe('false');
   });
+
+  it('clears the enabled flag and chosen model in memory and on disk', async () => {
+    const mod = await importPreferenceModule();
+    await flushPreferences();
+    const model: gatewayTranscriptionPreference.GatewayTranscriptionModel = {
+      id: 'whisper-large-v3',
+      name: 'Whisper Large v3',
+    };
+    mod.setGatewayTranscriptionEnabled(true);
+    mod.writeGatewayTranscriptionModel(model);
+    await flushPreferences();
+    expect(store.get(ENABLED_KEY)).toBe('true');
+    expect(store.get(MODEL_KEY)).toBe(JSON.stringify(model));
+
+    mod.clearGatewayTranscriptionPreference();
+    expect(mod.isGatewayTranscriptionEnabled()).toBe(false);
+    expect(mod.readGatewayTranscriptionModel()).toBeNull();
+    await flushPreferences();
+
+    expect(store.has(ENABLED_KEY)).toBe(false);
+    expect(store.has(MODEL_KEY)).toBe(false);
+  });
 });
 
 describe('gateway transcription model', () => {

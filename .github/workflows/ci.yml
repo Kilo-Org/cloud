@@ -1323,7 +1323,7 @@ jobs:
 
   # On scoped PRs and merge-group entries affecting only web/web-shared/
   # ai-gateway sources, runs one fast `--findRelatedTests` shard; on main push
-  # or shared-input changes, fans out across 48 parallel shards.
+  # or shared-input changes, fans out across 24 parallel shards.
   web-test:
     needs: changes
     if: >-
@@ -1333,7 +1333,7 @@ jobs:
         contains(fromJSON(needs.changes.outputs.affected).test_only_packages, 'web')
       ) &&
       !(github.event_name == 'pull_request' && contains(fromJSON(needs.changes.outputs.kwf_verified_scopes), 'apps/web/package.json#test'))
-    name: ${{ needs.changes.outputs.web_test_mode == 'related' && 'web-test (related)' || format('web-test ({0}/48)', matrix.shard) }}
+    name: ${{ needs.changes.outputs.web_test_mode == 'related' && 'web-test (related)' || format('web-test ({0}/24)', matrix.shard) }}
     strategy:
       fail-fast: false
       matrix:
@@ -1471,15 +1471,24 @@ jobs:
           SHARD: ${{ matrix.shard }}
           WEB_TEST_MODE: ${{ needs.changes.outputs.web_test_mode }}
           WEB_TEST_FILES: ${{ needs.changes.outputs.web_test_files }}
+          IS_WARM_SPOT: ${{ startsWith(runner.name, 'kwf-spot-') }}
         run: |
+          cache_args=()
+          if [ "$IS_WARM_SPOT" = "true" ] && [ -d /home/runner/actions-runner/_work ] && [ -w /home/runner/actions-runner/_work ]; then
+            used_pct=$(df -P /home/runner/actions-runner/_work | awk 'NR==2 {gsub(/%/, "", $5); print $5}')
+            if [ "${used_pct:-100}" -lt 80 ]; then
+              mkdir -p /home/runner/actions-runner/_work/.kwf-jest-cache
+              cache_args=(--cacheDirectory /home/runner/actions-runner/_work/.kwf-jest-cache)
+            fi
+          fi
           if [ "$WEB_TEST_MODE" = "related" ]; then
             mapfile -t related_files < <(jq -r --arg root "$GITHUB_WORKSPACE" '.[] | "\($root)/\(.)"' <<< "$WEB_TEST_FILES")
             if [ ${#related_files[@]} -gt 0 ]; then
-              node scripts/ci/run-with-flake-telemetry.mjs --runner jest --root apps/web -- pnpm --filter web test --findRelatedTests "${related_files[@]}" --passWithNoTests
+              node scripts/ci/run-with-flake-telemetry.mjs --runner jest --root apps/web -- pnpm --filter web test "${cache_args[@]}" --findRelatedTests "${related_files[@]}" --passWithNoTests
               exit 0
             fi
           fi
-          node scripts/ci/run-with-flake-telemetry.mjs --runner jest --root apps/web -- pnpm --filter web test --shard="$SHARD/48"
+          node scripts/ci/run-with-flake-telemetry.mjs --runner jest --root apps/web -- pnpm --filter web test "${cache_args[@]}" --shard="$SHARD/24"
 
   # Containerless script-suite job: runs in parallel with test-scripts-db
   # without pulling or booting Postgres/Redis containers.

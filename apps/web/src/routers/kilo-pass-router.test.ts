@@ -2852,6 +2852,101 @@ describe('kiloPassRouter', () => {
       );
       expect(withIssuanceQueryCount).toBe(withoutIssuanceQueryCount);
     });
+
+    it('overlaps pure subscription DB reads with stripe.subscriptions.retrieve and reads kilocode_users once', async () => {
+      const stripeMock = getStripeMock();
+      const user = await insertTestUser({
+        google_user_email: 'kilo-pass-get-state-overlap-stripe@example.com',
+        kilo_pass_threshold: 19_000_000,
+        microdollars_used: 12_500_000,
+      });
+      const { id: subscriptionId } = await insertSubscription({
+        kiloUserId: user.id,
+        stripeSubscriptionId: 'sub_test_overlap_stripe_reads',
+        tier: KiloPassTier.Tier19,
+        cadence: KiloPassCadence.Monthly,
+        status: 'active',
+        currentStreakMonths: 1,
+        startedAt: '2026-01-01T00:00:00.000Z',
+      });
+      await insertBaseCreditsIssuance({
+        subscriptionId,
+        kiloUserId: user.id,
+        issueMonth: '2026-06-01',
+        stripeInvoiceId: 'in_test_overlap_stripe_base',
+        createdAt: '2026-06-02T00:00:00.000Z',
+        usageBaselineMicrodollars: 10_000_000,
+      });
+
+      const stripeGate = Promise.withResolvers<Record<string, unknown>>();
+      const stripeStarted = Promise.withResolvers<void>();
+      stripeMock.subscriptions.retrieve.mockImplementationOnce(async () => {
+        stripeStarted.resolve();
+        return stripeGate.promise;
+      });
+
+      const caller = await createCallerForUser(user.id);
+      const queriesWhileStripePending: string[] = [];
+      const allQueries: string[] = [];
+      const overlappedReadsIssued = Promise.withResolvers<void>();
+      let stripeResolved = false;
+      const clientQuery = Client.prototype.query;
+      const querySpy = jest.spyOn(Client.prototype, 'query').mockImplementation(function (
+        this: unknown,
+        ...args: unknown[]
+      ) {
+        const first = args[0];
+        const text =
+          typeof first === 'string'
+            ? first
+            : typeof first === 'object' && first !== null && 'text' in first
+              ? String(first.text ?? '')
+              : '';
+        allQueries.push(text);
+        if (!stripeResolved) {
+          queriesWhileStripePending.push(text);
+          if (
+            queriesWhileStripePending.some(q => q.includes('kilo_pass_issuance_items')) &&
+            queriesWhileStripePending.some(q => q.includes('"kilocode_users"'))
+          ) {
+            overlappedReadsIssued.resolve();
+          }
+        }
+        return Reflect.apply(clientQuery, this, args);
+      });
+
+      try {
+        const pending = caller.kiloPass.getState();
+        await Promise.all([stripeStarted.promise, overlappedReadsIssued.promise]);
+
+        expect(queriesWhileStripePending.some(q => q.includes('kilo_pass_issuance_items'))).toBe(
+          true
+        );
+        expect(queriesWhileStripePending.some(q => q.includes('"kilocode_users"'))).toBe(true);
+
+        stripeResolved = true;
+        stripeGate.resolve({
+          id: 'sub_test_overlap_stripe_reads',
+          status: 'active',
+          items: {
+            data: [
+              {
+                current_period_start: Math.floor(Date.parse('2026-06-01T00:00:00.000Z') / 1000),
+                current_period_end: Math.floor(Date.parse('2026-07-01T00:00:00.000Z') / 1000),
+              },
+            ],
+          },
+        });
+
+        const result = await pending;
+        expect(result.subscription?.currentPeriodUsageUsd).toBe(2.5);
+        expect(result.subscription?.isBonusAvailableToUnlock).toBe(true);
+        const userReads = allQueries.filter(q => q.includes('"kilocode_users"'));
+        expect(userReads).toHaveLength(1);
+      } finally {
+        querySpy.mockRestore();
+      }
+    });
   });
 
   describe('isEligibleForFirstMonthPromo in getState', () => {

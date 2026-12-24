@@ -73,7 +73,7 @@ const accountStagedClearListeners = new Set<(droppedIds: readonly ShareId[]) => 
 // Signed-in user id that scopes durable persistence. When null, every
 // persist/clear helper no-ops (DEC-01 account scope): a share captured while
 // signed out stays in-memory only so a same-process login can still open the
-// gate. `_layout.tsx` sets this on identity transitions.
+// gate. The pending-share intake hook sets this as the account resolves.
 let sharePersistUserId: string | null = null;
 
 /** Sets the signed-in user id that scopes share persistence (null = signed out). */

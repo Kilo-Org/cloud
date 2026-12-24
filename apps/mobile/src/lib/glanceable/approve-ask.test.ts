@@ -673,6 +673,33 @@ describe('runGlanceableApprove', () => {
     expect(isAttentionAcked('ses_1', { raiseId: 'permission' })).toBe(false);
   });
 
+  it('answers the tapped aggregate request when it still matches the recorded ask', async () => {
+    readWaitingAsk.mockResolvedValue(PERMISSION_ASK);
+    answerPermissionMutate.mockResolvedValue({ success: true });
+    await expect(
+      runGlanceableApprove({
+        aggregateTarget: { kiloSessionId: 'ses_1', permissionId: 'perm_1' },
+      })
+    ).resolves.toEqual({ kind: 'approved' });
+    expect(answerPermissionMutate).toHaveBeenCalledWith(
+      { sessionId: 'agent_1', permissionId: 'perm_1', response: 'once' },
+      { context: { skipBatch: true } }
+    );
+    expect(isAttentionAcked('ses_1', { raiseId: 'permission' })).toBe(true);
+  });
+
+  it('refuses an aggregate target that no longer matches the recorded ask', async () => {
+    readWaitingAsk.mockResolvedValue({ ...PERMISSION_ASK, boundPermissionId: 'perm_2' });
+    await expect(
+      runGlanceableApprove({
+        aggregateTarget: { kiloSessionId: 'ses_1', permissionId: 'perm_1' },
+      })
+    ).resolves.toEqual({ kind: 'gone', replaced: true });
+    expect(answerPermissionMutate).not.toHaveBeenCalled();
+    expect(recordWaitingAsk).not.toHaveBeenCalled();
+    expect(isAttentionAcked('ses_1', { raiseId: 'permission' })).toBe(false);
+  });
+
   it('is retryable, with no request read, while the ask names no request', async () => {
     // A record with no binding cannot name a request, so the tap resolves
     // nothing and answers nothing.

@@ -49,13 +49,22 @@ const APPROVE_AGENT_TASK_KEY = 'ActiveAgentsApprove';
 export type ApproveRunner = () => Promise<void>;
 
 /**
- * The session and request a session notification's Approve names, or null for
- * the aggregate card's tap (which carries an action but no session). The Kotlin
+ * The session and request a session notification's Approve names. The Kotlin
  * worker passes the extras as task data.
  */
 const sessionApproveTargetSchema = z.object({
   session_id: z.string().min(1),
   approval_key: z.string().min(1),
+});
+
+/**
+ * The exact session and permission an aggregate notification's Approve tap
+ * names. Both identifiers are required: an unbound or malformed tap answers
+ * nothing rather than acting on whatever ask currently occupies the record.
+ */
+const aggregateApproveTargetSchema = z.object({
+  session_id: z.string().min(1),
+  permission_id: z.string().min(1),
 });
 
 /**
@@ -77,6 +86,43 @@ function readSessionApproveTarget(
     return null;
   }
   return { sessionId: parsed.data.session_id, approvalKey: parsed.data.approval_key };
+}
+
+function readAggregateApproveTarget(
+  input: unknown
+): { sessionId: string; permissionId: string } | null {
+  const parsed = aggregateApproveTargetSchema.safeParse(input);
+  if (!parsed.success) {
+    return null;
+  }
+  return { sessionId: parsed.data.session_id, permissionId: parsed.data.permission_id };
+}
+
+function askMatchesAggregateTarget(
+  ask: WaitingAsk,
+  target: { sessionId: string; permissionId: string }
+): boolean {
+  return ask.kiloSessionId === target.sessionId && ask.boundPermissionId === target.permissionId;
+}
+
+/**
+ * Settle the record after a replaced request. A mismatch seen inside the
+ * service, or a record that now names a different request, keeps the newer
+ * ask; only a record still naming the tapped request is cleared.
+ */
+async function settleReplacedAsk(
+  aggregateTarget: { sessionId: string; permissionId: string },
+  sawMismatch: () => boolean
+): Promise<WaitingAsk | null> {
+  if (sawMismatch()) {
+    return null;
+  }
+  const current = await readWaitingAsk();
+  if (current !== null && !askMatchesAggregateTarget(current, aggregateTarget)) {
+    return current;
+  }
+  recordWaitingAsk(null);
+  return null;
 }
 
 // A headless approve run has no Activity and no app root, so nothing else has
@@ -192,6 +238,13 @@ export async function handleApproveTask(input?: unknown): Promise<void> {
     await approveFollowedSession(sessionTarget.sessionId, sessionTarget.approvalKey);
     return;
   }
+  const aggregateTarget = readAggregateApproveTarget(input);
+  if (aggregateTarget === null) {
+    // An aggregate Approve must name the exact request it was displayed for.
+    // Fail closed on an unbound or malformed tap instead of acting on the
+    // recorded ask, which may already name a different request.
+    return;
+  }
   let ask: WaitingAsk | null = null;
   let failed = false;
   let locked = false;
@@ -214,14 +267,39 @@ export async function handleApproveTask(input?: unknown): Promise<void> {
       // Nothing is recorded, so there is no ask to answer and no action to drop.
       return;
     }
+    if (!askMatchesAggregateTarget(ask, aggregateTarget)) {
+      // The recorded ask is no longer the request this tap was shown for.
+      // Redraw the current card without answering, clearing or acking it.
+      await republishAnsweredAsk(ask, false);
+      return;
+    }
     await showApproving(ask);
-    const result = await runGlanceableApprove({ now: () => Date.now() });
+    const aggregateMismatch = { value: false };
+    const result = await runGlanceableApprove({
+      now: () => Date.now(),
+      aggregateTarget: {
+        kiloSessionId: aggregateTarget.sessionId,
+        permissionId: aggregateTarget.permissionId,
+      },
+      onAggregateMismatch: () => {
+        aggregateMismatch.value = true;
+      },
+    });
     // A replaced request ends nothing: the session still waits on the live one,
     // so the republish must keep its row instead of skipping it.
     askEnded = result.kind === 'approved' || (result.kind === 'gone' && result.replaced !== true);
     if (result.kind === 'gone') {
-      // Answered elsewhere or no longer pending: dropping the record drops Approve.
-      recordWaitingAsk(null);
+      if (result.replaced === true) {
+        // A mid-flight replacement moves the recorded ask to a newer request;
+        // keep that newer record instead of wiping it, and redraw its card.
+        const newer = await settleReplacedAsk(aggregateTarget, () => aggregateMismatch.value);
+        if (newer !== null) {
+          ask = newer;
+        }
+      } else {
+        // Answered elsewhere or no longer pending: dropping the record drops Approve.
+        recordWaitingAsk(null);
+      }
     } else if (result.kind === 'retryable') {
       // Keep the record: the notification keeps Approve for another tap.
       failed = true;

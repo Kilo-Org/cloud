@@ -155,7 +155,6 @@ import {
 import { shouldRepairRestoredRoute } from '@/lib/last-route-repair';
 import { lastRouteHrefFrom } from '@/lib/last-route-recordable';
 import { useRecordLastRoute } from '@/lib/hooks/use-record-last-route';
-import { setSharePersistUserId } from '@/lib/share-payload';
 import { captureSystemSearchLaunch } from '@/lib/system-search-route';
 import { setSentryContext } from '@/lib/sentry-context';
 import { initSentry } from '@/lib/sentry-init';
@@ -406,13 +405,6 @@ function RootLayoutNav({
   // retryable error surface.
   usePendingDeepLinkRestore({ authLoading, restoreFailed });
 
-  // Scope share persistence to the current account (DEC-01): null while signed
-  // out, so a share captured signed out never persists (in-memory only, and a
-  // same-process login can still open the gate).
-  useEffect(() => {
-    setSharePersistUserId(userId ?? null);
-  }, [userId]);
-
   // Reactive hydration version so the relaunch repair below re-runs when the
   // restart read settles (a restored record lands, or reads as absent).
   const lastRouteHydratedVersion = useSyncExternalStore(
@@ -516,7 +508,10 @@ function RootLayoutNav({
     ]
   );
   const isShellReady = isShellReadyForShare(shellGate);
-  const { pendingShareId, releasePendingShare } = usePendingShareIntake({ userId, isShellReady });
+  const { pendingShareId, releasePendingShare } = usePendingShareIntake({
+    userId: accountUserId,
+    isShellReady,
+  });
 
   useEffect(() => {
     let cancelled = false;

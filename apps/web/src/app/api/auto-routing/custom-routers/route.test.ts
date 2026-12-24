@@ -15,6 +15,7 @@ import {
   auto_routing_custom_routers,
   organization_memberships,
   organizations,
+  type AutoRoutingCustomRouter,
   type User,
 } from '@kilocode/db/schema';
 import {
@@ -50,7 +51,9 @@ import { staffStepUpRefusal } from '@/tests/helpers/staff-refusal.helper';
 import {
   MAX_CUSTOM_ROUTER_BODY_BYTES,
   invalidatePlatformMeasurementsCache,
+  lockAliasPromotionExclusive,
   lockOwner,
+  withLockedCustomRouterBenchmarkSubject,
 } from '@/lib/auto-routing-custom-routers';
 import { GET as listRouters, POST as createRouter } from './route';
 import {
@@ -209,6 +212,29 @@ async function errorOf(response: NextResponse | Response) {
   return { status: response.status, body: (await response.json()) as { error: { code: string } } };
 }
 
+/** Replaces a saved router with a new row under the same owner and slug. */
+async function replaceRouterRow(row: AutoRoutingCustomRouter): Promise<AutoRoutingCustomRouter> {
+  await db.delete(auto_routing_custom_routers).where(eq(auto_routing_custom_routers.id, row.id));
+  const [replacement] = await db
+    .insert(auto_routing_custom_routers)
+    .values({
+      owned_by_organization_id: row.owned_by_organization_id,
+      owned_by_user_id: row.owned_by_user_id,
+      created_by_user_id: row.created_by_user_id,
+      slug: row.slug,
+      name: row.name,
+      base_router: row.base_router,
+      mode: row.mode,
+      entries: row.entries,
+      default_entry_key: row.default_entry_key,
+      legacy_pool: row.legacy_pool,
+      legacy_mode_inherited: row.legacy_mode_inherited,
+    })
+    .returning();
+  if (!replacement) throw new Error('Custom router replacement was not created');
+  return replacement;
+}
+
 function variants(statuses: CustomRouterVariantStatus['status'][]): CustomRouterVariantStatus[] {
   return statuses.map((status, index) => ({
     variant: index === 0 ? null : `v${index}`,
@@ -226,6 +252,19 @@ async function probeOwnerLock(
     await db.transaction(async tx => {
       await tx.execute(sql`SET LOCAL statement_timeout = '500ms'`);
       await lockOwner(tx, { type: 'user', id: owner.id });
+    });
+    return { free: true };
+  } catch (error) {
+    return { free: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+/** Proves whether the exclusive alias-promotion lock is held right now. */
+async function probeAliasPromotionLock(): Promise<{ free: true } | { free: false; error: string }> {
+  try {
+    await db.transaction(async tx => {
+      await tx.execute(sql`SET LOCAL statement_timeout = '500ms'`);
+      await lockAliasPromotionExclusive(tx);
     });
     return { free: true };
   } catch (error) {
@@ -972,6 +1011,160 @@ describe('/api/auto-routing/custom-routers', () => {
         .where(eq(auto_routing_custom_routers.owned_by_user_id, user.id));
       expect(row).toMatchObject({ base_router: 'frontier' });
       expect(row?.entries).toEqual([linked]);
+    });
+
+    test('holds no owner or alias lock while a risky edit pauses the live benchmark', async () => {
+      await create(routerBody({ entries: [gateway(SONNET), gateway(FLASH)] }));
+      let ownerLock: Awaited<ReturnType<typeof probeOwnerLock>> | undefined;
+      let aliasLock: Awaited<ReturnType<typeof probeAliasPromotionLock>> | undefined;
+      mockedPoolPause.mockImplementationOnce(async () => {
+        ownerLock = await probeOwnerLock(user);
+        aliasLock = await probeAliasPromotionLock();
+        return { ok: true, body: { status: 'empty' } };
+      });
+
+      const updated = await updateRouter(
+        request('/user/coding', {
+          method: 'PATCH',
+          body: {
+            entries: [gateway(SONNET)],
+            defaultEntryKey: customRouterEntryKey(gateway(SONNET)),
+          },
+        }),
+        params('user', 'coding')
+      );
+
+      expect(updated.status).toBe(200);
+      expect(ownerLock).toEqual({ free: true });
+      expect(aliasLock).toEqual({ free: true });
+      const [row] = await db.select().from(auto_routing_custom_routers);
+      expect(row?.entries).toEqual([gateway(SONNET)]);
+    });
+
+    test('holds no owner or alias lock while a delete pauses the live benchmark', async () => {
+      await create(routerBody());
+      let ownerLock: Awaited<ReturnType<typeof probeOwnerLock>> | undefined;
+      let aliasLock: Awaited<ReturnType<typeof probeAliasPromotionLock>> | undefined;
+      mockedPoolPause.mockImplementationOnce(async () => {
+        ownerLock = await probeOwnerLock(user);
+        aliasLock = await probeAliasPromotionLock();
+        return { ok: true, body: { status: 'empty' } };
+      });
+
+      const deleted = await deleteRouter(
+        request('/user/coding', { method: 'DELETE' }),
+        params('user', 'coding')
+      );
+
+      expect(deleted.status).toBe(204);
+      expect(ownerLock).toEqual({ free: true });
+      expect(aliasLock).toEqual({ free: true });
+      expect(await db.select().from(auto_routing_custom_routers)).toHaveLength(0);
+    });
+
+    test.each(['edit', 'delete'] as const)(
+      'serializes a paid start against a concurrent risky %s',
+      async action => {
+        await create(routerBody({ entries: [gateway(SONNET), gateway(FLASH)] }));
+        const startEntered = Promise.withResolvers<void>();
+        const releaseStart = Promise.withResolvers<void>();
+        const pauseCalled = Promise.withResolvers<void>();
+        const events: string[] = [];
+        mockedPoolPause.mockImplementation(async () => {
+          events.push('pause');
+          pauseCalled.resolve();
+          return { ok: true, body: { status: 'empty' } };
+        });
+        const pendingStart = withLockedCustomRouterBenchmarkSubject(
+          { owner: { type: 'user', id: user.id }, slug: 'coding' },
+          async () => {
+            events.push('start-begin');
+            startEntered.resolve();
+            await releaseStart.promise;
+            events.push('start-end');
+            return 'started';
+          }
+        );
+        await startEntered.promise;
+        const pendingMutation =
+          action === 'edit'
+            ? updateRouter(
+                request('/user/coding', { method: 'PATCH', body: { baseRouter: 'frontier' } }),
+                params('user', 'coding')
+              )
+            : deleteRouter(request('/user/coding', { method: 'DELETE' }), params('user', 'coding'));
+
+        const whileStartHeld = await Promise.race([
+          pauseCalled.promise.then(() => 'paused' as const),
+          new Promise<'waiting'>(resolve => setTimeout(() => resolve('waiting'), 200)),
+        ]);
+        expect(whileStartHeld).toBe('waiting');
+        expect(events).toEqual(['start-begin']);
+
+        releaseStart.resolve();
+        await expect(pendingStart).resolves.toBe('started');
+        const response = await pendingMutation;
+        expect(response.status).toBe(action === 'edit' ? 200 : 204);
+        expect(events).toEqual(['start-begin', 'start-end', 'pause']);
+      }
+    );
+
+    test('does not apply a risky edit to a router recreated while its old pool pauses', async () => {
+      await create(routerBody({ entries: [gateway(SONNET), gateway(FLASH)] }));
+      const [original] = await db.select().from(auto_routing_custom_routers);
+      if (!original) throw new Error('Expected a saved router');
+      const paused: string[] = [];
+      let replacementId: string | undefined;
+      mockedPoolPause.mockImplementation(async request => {
+        paused.push(request.routerId);
+        if (request.routerId === original.id) {
+          replacementId = (await replaceRouterRow(original)).id;
+        }
+        return { ok: true, body: { status: 'empty' } };
+      });
+
+      const updated = await updateRouter(
+        request('/user/coding', {
+          method: 'PATCH',
+          body: {
+            entries: [gateway(SONNET)],
+            defaultEntryKey: customRouterEntryKey(gateway(SONNET)),
+          },
+        }),
+        params('user', 'coding')
+      );
+
+      expect(updated.status).toBe(200);
+      expect(replacementId).toBeDefined();
+      expect(replacementId).not.toBe(original.id);
+      expect(paused).toEqual([original.id, replacementId]);
+      const [row] = await db.select().from(auto_routing_custom_routers);
+      expect(row?.id).toBe(replacementId);
+      expect(row?.entries).toEqual([gateway(SONNET)]);
+    });
+
+    test('refuses a delete whose router was replaced under the same slug while it paused', async () => {
+      await create(routerBody());
+      const [original] = await db.select().from(auto_routing_custom_routers);
+      if (!original) throw new Error('Expected a saved router');
+      let replacementId: string | undefined;
+      mockedPoolPause.mockImplementationOnce(async request => {
+        expect(request.routerId).toBe(original.id);
+        replacementId = (await replaceRouterRow(original)).id;
+        return { ok: true, body: { status: 'empty' } };
+      });
+
+      const deleted = await errorOf(
+        await deleteRouter(request('/user/coding', { method: 'DELETE' }), params('user', 'coding'))
+      );
+
+      expect(deleted).toMatchObject({
+        status: 404,
+        body: { error: { code: 'router_not_found' } },
+      });
+      const rows = await db.select().from(auto_routing_custom_routers);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.id).toBe(replacementId);
     });
 
     test('an add-only edit neither pauses nor starts work', async () => {
@@ -2316,7 +2509,7 @@ describe('/api/auto-routing/custom-routers', () => {
       expect(maxInFlight).toBe(2);
     });
 
-    test('revalidates gateway catalog eligibility inside the transaction after a concurrent removal', async () => {
+    test('revalidates gateway catalog eligibility without locks after a concurrent removal', async () => {
       mockedGetEnhanced.mockResolvedValue({
         data: [model(SONNET), model(DENIED)],
       });
@@ -2330,10 +2523,15 @@ describe('/api/auto-routing/custom-routers', () => {
       const catalogReady = Promise.withResolvers<void>();
       const releaseCatalog = Promise.withResolvers<void>();
       let catalogRequests = 0;
+      let ownerLock: Awaited<ReturnType<typeof probeOwnerLock>> | undefined;
+      let aliasLock: Awaited<ReturnType<typeof probeAliasPromotionLock>> | undefined;
       mockedGetEnhanced.mockImplementation(async () => {
         if (++catalogRequests === 1) {
           catalogReady.resolve();
           await releaseCatalog.promise;
+        } else {
+          ownerLock = await probeOwnerLock(user);
+          aliasLock = await probeAliasPromotionLock();
         }
         return { data: [model(SONNET), model(FLASH)] };
       });
@@ -2365,6 +2563,8 @@ describe('/api/auto-routing/custom-routers', () => {
       const refused = await errorOf(await reintroducing);
       expect(refused.status).toBe(400);
       expect(refused.body).toMatchObject({ error: { code: 'invalid_request' } });
+      expect(ownerLock).toEqual({ free: true });
+      expect(aliasLock).toEqual({ free: true });
       const [row] = await db.select().from(auto_routing_custom_routers);
       expect(row?.entries).toEqual([gateway(SONNET)]);
     });

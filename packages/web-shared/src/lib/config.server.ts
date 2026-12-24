@@ -347,7 +347,7 @@ export const STRIPE_KILOCLAW_EARLYBIRD_PRICE_ID = getEnvVariable(
 export const STRIPE_KILOCLAW_EARLYBIRD_COUPON_ID = getEnvVariable(
   'STRIPE_KILOCLAW_EARLYBIRD_COUPON_ID'
 );
-// Webhook Agent Ingest Worker (services/webhook-agent-ingest/wrangler.jsonc enables workers.dev)
+// Webhook Agent Ingest Worker (production is served only from hooks.kilosessions.ai)
 export const WEBHOOK_AGENT_URL = resolveProductionDefaultedUrl(
   getEnvVariable('WEBHOOK_AGENT_URL'),
   'https://hooks.kilosessions.ai',

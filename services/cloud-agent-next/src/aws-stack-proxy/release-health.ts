@@ -6,6 +6,7 @@ import {
   awsStackProxyReleaseHealthRequestSchema,
 } from '@kilocode/worker-utils/aws-stack-proxy';
 import type { Context } from 'hono';
+import { doCapabilityArgs } from '../do-capability.js';
 import type { HonoContext } from '../hono-context.js';
 
 const issuer = 'https://token.actions.githubusercontent.com';
@@ -34,11 +35,12 @@ export async function releaseHealth(c: Context<HonoContext>) {
   );
   if (!parsed.success) return new Response('Bad Request', { status: 400 });
   const { installation, account, region } = parsed.data;
+  const capability = doCapabilityArgs(c.env, 'AwsStackProxy', 'releaseHealth', installation);
   const deadlineAt = Date.now() + 5000;
   const link = await withCallScope({ deadlineAt }, async () =>
     c.env.AWS_STACK_PROXY.getByName(installation, {
       retry: stubRetryForDeadline(deadlineAt),
-    }).releaseHealth(account, region)
+    }).releaseHealth(account, region, ...capability)
   );
   c.header('Cache-Control', 'no-store');
   return c.json({

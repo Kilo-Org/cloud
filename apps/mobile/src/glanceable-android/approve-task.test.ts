@@ -9,6 +9,7 @@ import { type SupportedLanguage } from '@/i18n/languages';
 import { type GlanceableApproveResult } from '@/lib/glanceable/approve-ask';
 import { getGlanceableSinks } from '@/lib/glanceable/sink-registry';
 import { type WaitingAsk } from '@/lib/glanceable/waiting-ask';
+import { APP_UNLOCK_ENABLED_KEY } from '@/lib/storage-keys';
 
 import { type ApproveRunner, handleApproveTask, runApproveTask } from './approve-task';
 
@@ -61,8 +62,17 @@ const mocks = vi.hoisted(() => {
       order.push('approve');
     }),
     registerHeadlessTask: vi.fn(),
+    readStoredValue: vi.fn<() => Promise<string | null>>(),
+    reportSecureStoreFailure: vi.fn(),
   };
 });
+
+vi.mock('@/lib/auth/secure-store-value', () => ({
+  readStoredValue: mocks.readStoredValue,
+}));
+vi.mock('@/lib/telemetry/secure-store-events', () => ({
+  reportSecureStoreFailure: mocks.reportSecureStoreFailure,
+}));
 
 vi.mock('@/lib/glanceable/waiting-ask', () => ({
   readWaitingAsk: mocks.readWaitingAsk,
@@ -140,6 +150,7 @@ beforeEach(async () => {
   mocks.runGlanceableApprove.mockResolvedValue({ kind: 'approved' });
   mocks.refreshGlanceableSnapshot.mockResolvedValue(undefined);
   mocks.restorePersistedGlanceable.mockResolvedValue(undefined);
+  mocks.readStoredValue.mockResolvedValue(null);
   // The language case switches the shared instance; every other case is English.
   await i18n.changeLanguage('en');
   APPROVE_FAILED = i18n.t(APPROVE_FAILED_KEY);
@@ -403,6 +414,35 @@ describe('handleApproveTask', () => {
   it('registers the Android sink so the republish reaches the notification', () => {
     expect(getGlanceableSinks()).toContain(mocks.sink);
   });
+
+  it('refuses to approve when Biometric App Lock is enabled', async () => {
+    mocks.readStoredValue.mockResolvedValueOnce('enabled');
+
+    await expect(handleApproveTask()).resolves.toBeUndefined();
+
+    expect(mocks.readStoredValue).toHaveBeenCalledWith(APP_UNLOCK_ENABLED_KEY);
+    expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
+    expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
+    expect(mocks.dismissNeedsInputNotification).not.toHaveBeenCalled();
+    expect(mocks.renderStoredSnapshotWithNotice).not.toHaveBeenCalled();
+    expect(mocks.refreshGlanceableSnapshot).not.toHaveBeenCalled();
+    expect(mocks.setGlanceableActionNotice).not.toHaveBeenCalled();
+  });
+
+  it('fails closed without approving when the App Lock preference cannot be read', async () => {
+    const error = new Error('keychain locked');
+    mocks.readStoredValue.mockRejectedValueOnce(error);
+
+    await expect(handleApproveTask()).resolves.toBeUndefined();
+
+    expect(mocks.reportSecureStoreFailure).toHaveBeenCalledExactlyOnceWith('read', error);
+    expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
+    expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
+    expect(mocks.dismissNeedsInputNotification).not.toHaveBeenCalled();
+    expect(mocks.renderStoredSnapshotWithNotice).not.toHaveBeenCalled();
+    expect(mocks.refreshGlanceableSnapshot).not.toHaveBeenCalled();
+    expect(mocks.setGlanceableActionNotice).not.toHaveBeenCalled();
+  });
 });
 
 /** The injected approval: resolved or rejected, never reaching the outcome. */
@@ -432,6 +472,36 @@ describe('runApproveTask', () => {
     const approve = approveThatResolves();
 
     await expect(runApproveTask(approve)).resolves.toBeUndefined();
+    expect(approve).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses to approve when Biometric App Lock is enabled', async () => {
+    mocks.readStoredValue.mockResolvedValueOnce('enabled');
+    const approve = approveThatResolves();
+
+    await expect(runApproveTask(approve)).resolves.toBeUndefined();
+
+    expect(mocks.readStoredValue).toHaveBeenCalledWith(APP_UNLOCK_ENABLED_KEY);
+    expect(approve).not.toHaveBeenCalled();
+  });
+
+  it('fails closed without approving when the App Lock preference cannot be read', async () => {
+    const error = new Error('keychain locked');
+    mocks.readStoredValue.mockRejectedValueOnce(error);
+    const approve = approveThatResolves();
+
+    await expect(runApproveTask(approve)).resolves.toBeUndefined();
+
+    expect(mocks.reportSecureStoreFailure).toHaveBeenCalledExactlyOnceWith('read', error);
+    expect(approve).not.toHaveBeenCalled();
+  });
+
+  it('approves when Biometric App Lock is disabled', async () => {
+    mocks.readStoredValue.mockResolvedValueOnce('disabled');
+    const approve = approveThatResolves();
+
+    await expect(runApproveTask(approve)).resolves.toBeUndefined();
+
     expect(approve).toHaveBeenCalledTimes(1);
   });
 });

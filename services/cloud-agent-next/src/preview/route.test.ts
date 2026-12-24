@@ -2163,7 +2163,7 @@ describe('preview proxy lookup parallelization and coalescing', () => {
     }
   });
 
-  it('coalesces concurrent UTS session verifications and reuses cached results', async () => {
+  it('coalesces concurrent UTS session verifications and denies the next request after a revocation', async () => {
     const { deps } = fixture();
     const gate = deferred<void>();
     const verify = vi
@@ -2198,10 +2198,6 @@ describe('preview proxy lookup parallelization and coalescing', () => {
       expect(responses.map(response => response.status)).toEqual([200, 200]);
       expect(verify).toHaveBeenCalledTimes(1);
 
-      const sequential = await handlePreviewRequest(request(), selected, deps);
-      expect(sequential.status).toBe(200);
-      expect(verify).toHaveBeenCalledTimes(1);
-
       const websocket = await handlePreviewRequest(
         new Request(`https://${HOST}/ws`, {
           headers: {
@@ -2216,9 +2212,9 @@ describe('preview proxy lookup parallelization and coalescing', () => {
       expect(websocket.status).toBe(200);
       expect(verify).toHaveBeenCalledTimes(2);
 
-      invalidatePreviewProxyLookup(SESSION_ID, deps);
-      const refreshed = await handlePreviewRequest(request(), selected, deps);
-      expect(refreshed.status).toBe(200);
+      verify.mockResolvedValue({ status: 'denied', error: null, description: null });
+      const revoked = await handlePreviewRequest(request(), selected, deps);
+      expect(revoked.status).toBe(401);
       expect(verify).toHaveBeenCalledTimes(3);
     } finally {
       verify.mockRestore();

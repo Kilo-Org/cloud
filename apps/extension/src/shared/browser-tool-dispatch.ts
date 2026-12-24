@@ -16,6 +16,7 @@ import type {
 import { READ_BROWSER_TOOL_NAMES, runReadBrowserTool } from './browser-tool-read-actions';
 import type { BrowserReadToolOptions } from './browser-tool-read-actions';
 import type { BrowserToolPageSession } from './browser-tool-snapshot';
+import { toolGrantClass } from './browser-agent-checks';
 import { createAgentFrameReader, mainFrameOf, readAgentFrames } from './browser-agent-frames';
 import type { AgentFrameInventory, AgentReadScope } from './browser-agent-frames';
 import {
@@ -86,7 +87,7 @@ export type BrowserToolHandler = (
 
 const dispatchArgumentsSchema = z.record(z.string(), z.unknown());
 
-const toUpstreamToolName = (name: string): string =>
+export const toUpstreamToolName = (name: string): string =>
   name.startsWith(KILO_BROWSER_TOOL_PREFIX) ? name.slice(KILO_BROWSER_TOOL_PREFIX.length) : name;
 
 const readToolOptions = (options: BrowserToolDispatchOptions): BrowserReadToolOptions => ({
@@ -288,7 +289,14 @@ export const runKiloBrowserTool = async ({
     if (session.backend === 'scripting' && !TAB_ONLY_TOOL_NAMES.has(upstreamName)) {
       const scope = options?.agentScope;
       const readFrames = options?.readFrames ?? createAgentFrameReader(session);
-      const navigateOrigins = options?.agentAccess?.navigateOrigins;
+      const access = options?.agentAccess;
+      const navigateOrigins = access?.navigateOrigins;
+      // The document a script runs in must still hold the grant the gate checked; a navigation leaves its document.
+      const scriptOrigins = {
+        act: access?.actOrigins,
+        navigate: undefined,
+        read: access?.readableOrigins,
+      }[toolGrantClass(upstreamName)];
       const approvedSensitive = options?.agentInteractGuard?.approvedSensitive;
       const baseScope =
         scope === undefined
@@ -297,6 +305,7 @@ export const runKiloBrowserTool = async ({
               ...scope,
               ...(approvedSensitive === undefined ? {} : { approvedSensitive }),
               ...(navigateOrigins === undefined ? {} : { navigateOrigins }),
+              ...(scriptOrigins === undefined ? {} : { scriptOrigins }),
             };
       const callScope = baseScope === undefined ? undefined : { ...baseScope, readFrames };
 

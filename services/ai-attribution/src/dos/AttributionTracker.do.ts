@@ -85,6 +85,13 @@ const LINE_INSERT_CHUNK_SIZE = Math.floor(MAX_SQLITE_PARAMS / 3);
 /** Upper bound for a paginated read, keeping one page's metadata and line lookups small. */
 const MAX_PAGE_LIMIT = 200;
 
+/**
+ * Upper bound on the joined rows one unpaginated event read materializes. One tracked request holds
+ * at most `MAX_TRACK_BODY_BYTES`, so this covers many full-file events while keeping the object and
+ * its caller far from their memory limits.
+ */
+export const MAX_ATTRIBUTION_EVENT_ROWS = 50_000;
+
 function chunked<T>(items: readonly T[], size: number): T[][] {
   const chunks: T[][] = [];
   for (let i = 0; i < items.length; i += size) {
@@ -382,6 +389,10 @@ export class AttributionTrackerDO extends DurableObject<Env> {
     return { rows, nextCursor };
   }
 
+  /**
+   * Events in (created_at, id) order. A target holding more than `MAX_ATTRIBUTION_EVENT_ROWS` joined
+   * rows answers with its newest complete events only.
+   */
   getAttributionEvents(
     target: AttributionTarget,
     branch?: string
@@ -405,7 +416,12 @@ export class AttributionTrackerDO extends DurableObject<Env> {
           sql`${attributionsMetadata.branch} GLOB ${branchPattern}`
         )
       )
-      .orderBy(attributionsMetadata.created_at, attributionsMetadata.id, linesAdded.line_number)
+      .orderBy(
+        desc(attributionsMetadata.created_at),
+        desc(attributionsMetadata.id),
+        linesAdded.line_number
+      )
+      .limit(MAX_ATTRIBUTION_EVENT_ROWS + 1)
       .all();
 
     const events = new Map<number, { id: number; taskId: string | null; lineHashes: string[] }>();
@@ -421,7 +437,17 @@ export class AttributionTrackerDO extends DurableObject<Env> {
       }
     }
 
-    return [...events.values()];
+    const newestFirst = [...events.values()];
+    if (rows.length > MAX_ATTRIBUTION_EVENT_ROWS) {
+      // The limit can cut the oldest event short, so never serve that one as complete.
+      newestFirst.pop();
+      logger.warn('Attribution event read truncated to the newest events', {
+        organization_id: target.organization_id,
+        project_id: target.project_id,
+        events: newestFirst.length,
+      });
+    }
+    return newestFirst.reverse();
   }
 
   /**

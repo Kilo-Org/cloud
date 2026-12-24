@@ -1,8 +1,8 @@
 import { KILO_WEB_CLIENT_ID } from '@kilocode/uts-contracts';
-import { sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { UtsDb } from '../db/client';
-import { tickets } from '../db/schema';
+import { browserSessions, tickets } from '../db/schema';
 import {
   noPersonalGrantSso,
   personalGrantSsoAllows,
@@ -18,7 +18,11 @@ import {
 } from '../subjects/selected-sso';
 import { ticketLifetimeInterval } from '../tickets/issue';
 import { writeSessionAudit } from './session-audit';
-import { byteaParameter, readWebSessionWithAssertion } from './session-queries';
+import {
+  browserHandleEndedSql,
+  byteaParameter,
+  readWebSessionWithAssertion,
+} from './session-queries';
 import type { IssueTicketInput, IssueTicketResult } from './store';
 
 const IssuedTicketSchema = z.object({ expires_at: z.string() });
@@ -90,6 +94,22 @@ export async function issueWebSessionTicket(
     !roleAllowsScopes([input.scope], orgAuthorityRole(authority))
   )
     return { outcome: 'org_denied' };
+  // The snapshot above ran before the subject lock and holds no row lock. Lock the session under
+  // the exact handle presented and re-read its liveness: a revocation or a handle rotation that
+  // committed since then ends the ticket, and a later one waits for this transaction.
+  const [current] = await tx
+    .select({ ended: browserHandleEndedSql(live.id, input.handleHash) })
+    .from(browserSessions)
+    .where(
+      and(
+        eq(browserSessions.id, live.id),
+        eq(browserSessions.accountId, live.accountId),
+        eq(browserSessions.handleHash, byteaParameter(input.handleHash)),
+        eq(browserSessions.status, 'active')
+      )
+    )
+    .for('share');
+  if (current === undefined || current.ended) return { outcome: 'invalid_session' };
   const hash = byteaParameter(input.ticketHash);
   const result = await tx.execute(sql`INSERT INTO ${tickets}
     (ticket_hash, purpose, audience, account_id, resource, expires_at, client_id, org_id, web_session_id)

@@ -2,6 +2,12 @@ import { NextRequest } from 'next/server';
 import { eq, sql } from 'drizzle-orm';
 import { randomBytes, randomUUID } from 'crypto';
 
+jest.mock('@kilocode/web-shared/lib/redis', () => ({
+  getRedisClient: () =>
+    jest
+      .requireActual<typeof CounterRedisModule>('@/tests/helpers/counter-redis.helper')
+      .counterRedis.getClient(),
+}));
 jest.mock('@kilocode/web-shared/lib/user/server');
 jest.mock('@/lib/user');
 jest.mock('@/lib/auth/email-signin-eligibility');
@@ -52,6 +58,8 @@ import {
   type User,
 } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import type * as CounterRedisModule from '@/tests/helpers/counter-redis.helper';
+import { counterRedis } from '@/tests/helpers/counter-redis.helper';
 import {
   discardPasskeyManagementAuthorization,
   validatePasskeyManagementAuthorization,
@@ -189,6 +197,7 @@ async function refuseManagementGrantInserts() {
 describe('POST /api/auth/passkey/management/authorize', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    counterRedis.reset();
     mockCheckDomainSignInEligibility.mockResolvedValue({ ok: true, existingUser: true });
     mockVerifyAdmissionAsync.mockResolvedValue({ ok: true } as never);
     mockPersistAttestedKey.mockImplementation(realNativeAdmissionModule.persistAttestedKey);
@@ -197,6 +206,35 @@ describe('POST /api/auth/passkey/management/authorize', () => {
       realPasskeyManagementModule.discardPasskeyManagementAuthorization
     );
     mockConsumeSignInTicket.mockImplementation(realPasskeyModule.consumeSignInTicket);
+  });
+
+  it('limits device proofs per account across client addresses, before verifying one', async () => {
+    const user = await insertTestUser();
+    authenticate(user, await insertNativeSession(user.id));
+    mockVerifyAdmissionAsync.mockResolvedValue({
+      ok: false,
+      errorCode: 'ADMISSION_REQUIRED',
+    } as never);
+    const attempt = (address: string) => {
+      const request = createRequest({
+        proof: 'passkey',
+        operation: 'enroll',
+        ticket: 'unused-ticket',
+        admission,
+      });
+      request.headers.set('x-vercel-forwarded-for', address);
+      return POST(request);
+    };
+
+    for (let index = 0; index < 20; index++) {
+      expect((await attempt(`203.0.113.${index}`)).status).toBe(403);
+    }
+    expect((await attempt('203.0.113.200')).status).toBe(429);
+    expect(mockVerifyAdmissionAsync).toHaveBeenCalledTimes(20);
+
+    counterRedis.takeDown();
+    expect((await attempt('203.0.113.201')).status).toBe(503);
+    expect(mockVerifyAdmissionAsync).toHaveBeenCalledTimes(20);
   });
 
   it('refuses email proof without a challenge id before checking the code', async () => {

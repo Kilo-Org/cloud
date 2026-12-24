@@ -118,6 +118,7 @@ import {
   resolveGitLabAccessToken,
 } from '@/lib/code-reviews/platform/gitlab-access';
 import { terminalReasonFromCloudAgentFailure } from '@/lib/code-reviews/terminal-reason-from-failure';
+import { isModelNotFoundFailure } from '@/lib/code-reviews/model-not-found';
 import {
   getCodeReviewTerminalReasonCopy,
   MODEL_NOT_FOUND_SUMMARY_BODY,
@@ -166,7 +167,10 @@ import {
 } from '@/lib/code-reviews/action-required';
 import type { Owner } from '@/lib/code-reviews/core';
 import { CodeReviewPlatformSchema, type CodeReviewPlatform } from '@/lib/code-reviews/core/schemas';
-import { parseCodeReviewAnalyticsManifest } from '@/lib/code-reviews/analytics/contracts';
+import {
+  parseCodeReviewAnalyticsManifest,
+  type CodeReviewAnalyticsFinding,
+} from '@/lib/code-reviews/analytics/contracts';
 import { finalizeCompletedCodeReviewWithAnalytics } from '@/lib/code-reviews/analytics/db';
 import {
   computeCouncilResultForReview,
@@ -350,7 +354,7 @@ function normalizePayload(raw: StatusUpdatePayload): {
 
   if (
     (raw.status === 'failed' || raw.status === 'interrupted') &&
-    isModelNotFoundCodeReviewTerminalReason(terminalReason, raw.errorMessage)
+    isModelNotFoundFailure(terminalReason, raw.errorMessage)
   ) {
     status = 'cancelled';
     terminalReason = 'model_not_found';
@@ -434,17 +438,6 @@ function isBillingCodeReviewTerminalReason(
   }
 
   return isCloudAgentNextBillingErrorBody(errorMessage);
-}
-
-function isModelNotFoundCodeReviewTerminalReason(
-  terminalReason?: CodeReviewTerminalReason,
-  errorMessage?: string | null
-): boolean {
-  if (terminalReason === 'model_not_found') {
-    return true;
-  }
-
-  return /\bmodel\s+not\s+found\b/i.test(errorMessage ?? '');
 }
 
 function getActionRequiredTerminalReason(
@@ -543,7 +536,7 @@ function isKnownUnretryableCodeReviewFailure(
     hasKnownUnretryableTerminalReason(terminalReason) ||
     classifyCodeReviewActionRequiredFailure(errorMessage) !== null ||
     isBillingCodeReviewTerminalReason(terminalReason, errorMessage) ||
-    isModelNotFoundCodeReviewTerminalReason(terminalReason, errorMessage) ||
+    isModelNotFoundFailure(terminalReason, errorMessage) ||
     hasKnownUnretryableFailureMessage(errorMessage)
   );
 }
@@ -724,11 +717,22 @@ function isSupersededReview(review: CloudAgentCodeReview): boolean {
   return review.terminal_reason === 'superseded';
 }
 
+/** The finding severities each merge-gate threshold blocks on. */
+const BLOCKING_SEVERITIES: Record<
+  NonNullable<CodeReviewAgentConfig['gate_threshold']>,
+  readonly CodeReviewAnalyticsFinding['severity'][]
+> = {
+  off: [],
+  critical: ['critical'],
+  warning: ['critical', 'warning'],
+  all: ['critical', 'warning', 'suggestion'],
+};
+
 /**
- * Resolves the org/user Code Reviewer config for a review, used as the council-config source for
- * AUTOMATED (webhook) council reviews, which carry no `manual_config`. Manual reviews resolve
- * their council from `manual_config` and never need this. Returns null on any gap (no owner, no
- * config) so council finalization fails safe rather than throwing.
+ * Resolves the org/user Code Reviewer config for a review: the council-config source for
+ * AUTOMATED (webhook) council reviews, which carry no `manual_config`, and the merge-gate
+ * threshold of standard ones. Returns null on any gap (no owner, no config) so council
+ * finalization fails safe rather than throwing.
  */
 async function resolveOrgCodeReviewAgentConfig(
   review: CloudAgentCodeReview
@@ -922,8 +926,7 @@ function mapStatusToCheckRun(
       ? getActionRequiredTerminalReason(terminalReason, errorMessage)
       : null;
   const modelNotFoundCancellation =
-    reviewStatus === 'cancelled' &&
-    isModelNotFoundCodeReviewTerminalReason(terminalReason, errorMessage);
+    reviewStatus === 'cancelled' && isModelNotFoundFailure(terminalReason, errorMessage);
   const actionRequiredCopy = actionRequiredReason
     ? getCodeReviewActionRequiredCopy(actionRequiredReason)
     : null;
@@ -1006,10 +1009,7 @@ function getGitLabStatusDescription(
     return 'Kilo Code Review found issues that require attention';
   }
   if (reviewStatus === 'completed') return 'Kilo Code Review completed';
-  if (
-    reviewStatus === 'cancelled' &&
-    isModelNotFoundCodeReviewTerminalReason(terminalReason, errorMessage)
-  ) {
+  if (reviewStatus === 'cancelled' && isModelNotFoundFailure(terminalReason, errorMessage)) {
     return MODEL_NOT_FOUND_GITLAB_DESCRIPTION;
   }
   if (reviewStatus === 'cancelled') return 'Kilo Code Review cancelled';
@@ -1826,6 +1826,9 @@ export async function POST(
     // Code-owned council outcome for a completed council run. Set on whichever completion path
     // runs below, then used to drive the merge gate (the council LLM never sets `gateResult`).
     let councilResult: CodeReviewCouncilResult | null = null;
+    // Set when the findings stored with this completion reach the owner's merge-gate threshold.
+    // The agent reports `gateResult` itself, so a `pass` never overrides its own findings.
+    let storedFindingsBlockMerge = false;
     // Council-config source for AUTOMATED (webhook) council reviews, which carry no `manual_config`.
     // Fetched once (only for completed council reviews without a manual config) and reused on
     // whichever completion path runs. Manual/standard reviews skip the lookup.
@@ -1869,6 +1872,17 @@ export async function POST(
           rawPayload.lastAssistantMessageText === undefined &&
           rawPayload.lastAssistantMessageTextTruncation?.retainedUtf8ByteLength === 0,
       });
+      if (
+        capture.status === 'captured' &&
+        capture.manifest.findings.length > 0 &&
+        review.review_type !== 'council' &&
+        !isManualReview
+      ) {
+        const threshold = (await resolveOrgCodeReviewAgentConfig(review))?.gate_threshold ?? 'off';
+        storedFindingsBlockMerge = capture.manifest.findings.some(finding =>
+          BLOCKING_SEVERITIES[threshold].includes(finding.severity)
+        );
+      }
       // Compute once here: persisted atomically with the completion claim below AND reused to
       // drive the merge gate. `null` for standard (non-council) runs.
       councilResult = computeCouncilResultForReview({
@@ -2429,8 +2443,7 @@ export async function POST(
           : undefined,
     };
     const isModelNotFoundCancellation =
-      status === 'cancelled' &&
-      isModelNotFoundCodeReviewTerminalReason(terminalReason, errorMessage);
+      status === 'cancelled' && isModelNotFoundFailure(terminalReason, errorMessage);
 
     // Non-analytics completion path only: persist the council outcome BEFORE marking the
     // review completed. Writing it first means a `completed` council review always has a
@@ -2725,7 +2738,9 @@ export async function POST(
       ? councilGates && councilResult && councilDecisionBlocksMerge(councilResult.decision)
         ? 'fail'
         : 'pass'
-      : validGateResult;
+      : storedFindingsBlockMerge
+        ? 'fail'
+        : validGateResult;
     // Code-owned Council Review section (decision, governance, per-specialist table), injected into
     // the summary comment below alongside the footer/history update (one fetch + one update).
     const councilSection =

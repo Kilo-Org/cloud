@@ -38,7 +38,7 @@ const USER_ID = 'oauth/github|workspace-folder-owner';
 const OTHER_USER_ID = 'oauth/github|other-workspace-folder-owner';
 const ORGANIZATION_ID = '1c384401-b75d-4375-a1ba-e319a02e18b7';
 const OTHER_ORGANIZATION_ID = '2c384401-b75d-4375-a1ba-e319a02e18b7';
-const WORKTREE_ID = 'worktree_2a345678-1234-4234-9234-123456789abc';
+const WORKTREE_ID: CloudAgentWorktreeId = 'worktree_00000000-0000-4000-8000-000000000001';
 const WORKSPACE_ID = 'workspace_2a345678-1234-4234-9234-123456789abc';
 const SESSION_ID = 'ses_22345678901234567890123456';
 const INITIAL_TIME = '2026-08-26T00:00:00.000Z';
@@ -1268,7 +1268,7 @@ describe('workspaceFolders session moves', () => {
   it('materializes workspace metadata when filing a standalone session and unfiling keeps the link', async () => {
     const folder = await createFolder();
     const workspaceId = newWorkspaceId();
-    const worktreeId = `worktree_${workspaceId.slice('workspace_'.length)}`;
+    const worktreeId: CloudAgentWorktreeId = `worktree_${workspaceId.slice('workspace_'.length)}`;
     const session = await insertSession({
       cloud_agent_session_id: workspaceId,
       cloud_agent_worktree_id: null,
@@ -1321,7 +1321,7 @@ describe('workspaceFolders session moves', () => {
   it('appends the linked root without dropping entries from an existing manifest', async () => {
     const folder = await createFolder();
     const workspaceId = newWorkspaceId();
-    const worktreeId = 'worktree_' + workspaceId.slice('workspace_'.length);
+    const worktreeId: CloudAgentWorktreeId = `worktree_${workspaceId.slice('workspace_'.length)}`;
     const existing: NonNullable<WorktreeInsert['session_manifest']>[number] = {
       sessionId: SESSION_ID,
       cloudAgentSessionId: WORKSPACE_ID,
@@ -1349,7 +1349,7 @@ describe('workspaceFolders session moves', () => {
   it('rebuilds a malformed manifest with both existing and newly linked roots', async () => {
     const folder = await createFolder();
     const workspaceId = newWorkspaceId();
-    const worktreeId = 'worktree_' + workspaceId.slice('workspace_'.length);
+    const worktreeId: CloudAgentWorktreeId = `worktree_${workspaceId.slice('workspace_'.length)}`;
     await insertWorktree({ worktree_id: worktreeId });
     const existing = await insertSession({ cloud_agent_worktree_id: worktreeId });
     await db.execute(sql`
@@ -1384,7 +1384,7 @@ describe('workspaceFolders session moves', () => {
   it('links descendants of a standalone root when materializing its worktree', async () => {
     const folder = await createFolder();
     const workspaceId = newWorkspaceId();
-    const worktreeId = `worktree_${workspaceId.slice('workspace_'.length)}`;
+    const worktreeId: CloudAgentWorktreeId = `worktree_${workspaceId.slice('workspace_'.length)}`;
     const root = await insertSession({
       cloud_agent_session_id: workspaceId,
       cloud_agent_worktree_id: null,
@@ -1416,7 +1416,7 @@ describe('workspaceFolders session moves', () => {
   it('treats moving an ungrouped session to Ungrouped as a no-op', async () => {
     const folder = await createFolder();
     const workspaceId = newWorkspaceId();
-    const worktreeId = `worktree_${workspaceId.slice('workspace_'.length)}`;
+    const worktreeId: CloudAgentWorktreeId = `worktree_${workspaceId.slice('workspace_'.length)}`;
     const session = await insertSession({
       cloud_agent_session_id: workspaceId,
       cloud_agent_worktree_id: null,
@@ -1432,7 +1432,7 @@ describe('workspaceFolders session moves', () => {
   it('seeds runtime locations from the create_cloud ledger when filing a standalone session', async () => {
     const folder = await createFolder();
     const workspaceId = newWorkspaceId();
-    const worktreeId = `worktree_${workspaceId.slice('workspace_'.length)}`;
+    const worktreeId: CloudAgentWorktreeId = `worktree_${workspaceId.slice('workspace_'.length)}`;
     const session = await insertSession({
       cloud_agent_session_id: workspaceId,
       cloud_agent_worktree_id: null,
@@ -1471,7 +1471,7 @@ describe('workspaceFolders session moves', () => {
   it('normalizes the raw aws-ec2 ledger provider when seeding runtime locations', async () => {
     const folder = await createFolder();
     const workspaceId = newWorkspaceId();
-    const worktreeId = `worktree_${workspaceId.slice('workspace_'.length)}`;
+    const worktreeId: CloudAgentWorktreeId = `worktree_${workspaceId.slice('workspace_'.length)}`;
     const session = await insertSession({
       cloud_agent_session_id: workspaceId,
       cloud_agent_worktree_id: null,
@@ -1545,7 +1545,7 @@ describe('workspaceFolders session moves', () => {
   it('refuses to seed divergent runtime locations for a relocated workspace', async () => {
     const folder = await createFolder();
     const workspaceId = newWorkspaceId();
-    const worktreeId = `worktree_${workspaceId.slice('workspace_'.length)}`;
+    const worktreeId: CloudAgentWorktreeId = `worktree_${workspaceId.slice('workspace_'.length)}`;
     const session = await insertSession({
       cloud_agent_session_id: workspaceId,
       cloud_agent_worktree_id: null,
@@ -1659,7 +1659,7 @@ describe('workspaceFolders session moves', () => {
     async ({ sourceUserId, sourceOrganizationId, organizationId }) => {
       const folder = await createFolder(organizationId);
       const workspaceId = newWorkspaceId();
-      const worktreeId = `worktree_${workspaceId.slice('workspace_'.length)}`;
+      const worktreeId: CloudAgentWorktreeId = `worktree_${workspaceId.slice('workspace_'.length)}`;
       await insertSession({
         kilo_user_id: sourceUserId,
         organization_id: sourceOrganizationId,
@@ -1678,7 +1678,7 @@ describe('workspaceFolders session moves', () => {
   it('rejects a derived worktree owned by another user without linking the session', async () => {
     const folder = await createFolder();
     const workspaceId = newWorkspaceId();
-    const worktreeId = `worktree_${workspaceId.slice('workspace_'.length)}`;
+    const worktreeId: CloudAgentWorktreeId = `worktree_${workspaceId.slice('workspace_'.length)}`;
     const session = await insertSession({
       cloud_agent_session_id: workspaceId,
       cloud_agent_worktree_id: null,
@@ -1702,7 +1702,7 @@ describe('workspaceFolders session moves', () => {
   it('rejects a derived worktree that is being deleted without linking the session', async () => {
     const folder = await createFolder();
     const workspaceId = newWorkspaceId();
-    const worktreeId = `worktree_${workspaceId.slice('workspace_'.length)}`;
+    const worktreeId: CloudAgentWorktreeId = `worktree_${workspaceId.slice('workspace_'.length)}`;
     const session = await insertSession({
       cloud_agent_session_id: workspaceId,
       cloud_agent_worktree_id: null,
@@ -1752,6 +1752,181 @@ describe('workspaceFolders session moves', () => {
         folderId: otherMemberDestination.id,
       })
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+});
+
+describe('workspaceFolders bulk worktree positions', () => {
+  it('updates all worktrees and queues workspace updates once', async () => {
+    const folder = await createFolder();
+    const secondId = newWorktreeId();
+    await insertWorktree();
+    await insertSession({ cloud_agent_worktree_id: secondId });
+    await insertWorktree({ worktree_id: secondId });
+    jest.mocked(queueWorkspaceUpdates).mockClear();
+
+    await expect(
+      callerFor().setWorktreePositions({
+        organizationId: null,
+        folderId: folder.id,
+        positions: [
+          { worktreeId: WORKTREE_ID, position: 'a1' },
+          { worktreeId: secondId, position: 'a2' },
+        ],
+      })
+    ).resolves.toEqual({ success: true });
+
+    expect(await readWorktree()).toMatchObject({ folder_id: folder.id, sidebar_position: 'a1' });
+    expect(await readWorktree(secondId)).toMatchObject({
+      folder_id: folder.id,
+      sidebar_position: 'a2',
+    });
+    expect(queueWorkspaceUpdates).toHaveBeenCalledTimes(1);
+    expect(queueWorkspaceUpdates).toHaveBeenCalledWith(
+      { userId: USER_ID, organizationId: null },
+      expect.arrayContaining([WORKTREE_ID, secondId])
+    );
+  });
+
+  it('materializes missing worktree metadata with runtime locations and session manifest', async () => {
+    const sandboxId = 'ses-bulk-position-sandbox';
+    await db.insert(operation_ledgers).values({
+      operation_key: `create_cloud:${WORKSPACE_ID}`,
+      domain: 'session',
+      intent: 'create_cloud',
+      kilo_user_id: USER_ID,
+      organization_id: null,
+      resource_key: null,
+      taxonomy: 'session.create_cloud',
+      canonical_result: {
+        cloudAgentSessionId: WORKSPACE_ID,
+        kiloSessionId: SESSION_ID,
+        sandboxId,
+        sandboxProvider: 'cloudflare',
+      },
+      lease_expires_at: LATER_TIME,
+      expires_at: LATER_TIME,
+    });
+    expect(await readWorktree()).toBeUndefined();
+
+    await expect(
+      callerFor().setWorktreePositions({
+        organizationId: null,
+        folderId: null,
+        positions: [{ worktreeId: WORKTREE_ID, position: 'a1' }],
+      })
+    ).resolves.toEqual({ success: true });
+
+    expect(await readWorktree()).toMatchObject({
+      sidebar_position: 'a1',
+      runtime_locations: [{ sandboxId, provider: 'cloudflare' }],
+      session_manifest: [
+        { sessionId: SESSION_ID, cloudAgentSessionId: WORKSPACE_ID, createdAt: INITIAL_TIME },
+      ],
+    });
+  });
+
+  it('rolls back every position when any worktree is deleting', async () => {
+    const folder = await createFolder();
+    const deletingId = newWorktreeId();
+    await insertWorktree({ sidebar_position: 'old-first' });
+    await insertSession({ cloud_agent_worktree_id: deletingId });
+    await insertWorktree({
+      worktree_id: deletingId,
+      deletion_started_at: LATER_TIME,
+      sidebar_position: 'old-second',
+    });
+
+    await expect(
+      callerFor().setWorktreePositions({
+        organizationId: null,
+        folderId: folder.id,
+        positions: [
+          { worktreeId: WORKTREE_ID, position: 'a1' },
+          { worktreeId: deletingId, position: 'a2' },
+        ],
+      })
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+
+    expect(await readWorktree()).toMatchObject({
+      folder_id: null,
+      sidebar_position: 'old-first',
+    });
+    expect(await readWorktree(deletingId)).toMatchObject({
+      folder_id: null,
+      sidebar_position: 'old-second',
+    });
+  });
+
+  it('rolls back every position when any worktree is foreign', async () => {
+    const folder = await createFolder();
+    const foreignId = newWorktreeId();
+    await insertWorktree();
+    await insertWorktree({ worktree_id: foreignId, kilo_user_id: OTHER_USER_ID });
+    await insertSession({ cloud_agent_worktree_id: foreignId, kilo_user_id: OTHER_USER_ID });
+
+    await expect(
+      callerFor().setWorktreePositions({
+        organizationId: null,
+        folderId: folder.id,
+        positions: [
+          { worktreeId: WORKTREE_ID, position: 'a1' },
+          { worktreeId: foreignId, position: 'a2' },
+        ],
+      })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+    expect(await readWorktree()).toMatchObject({ folder_id: null, sidebar_position: null });
+  });
+
+  it('rejects smart and foreign folders plus duplicate and excessive entries', async () => {
+    const smart = await callerFor().create({
+      organizationId: null,
+      name: 'Done',
+      color: 'green',
+      kind: 'smart',
+      smartPreset: 'done',
+    });
+    const folder = await createFolder();
+    const foreignFolder = await callerFor(otherUser).create({
+      organizationId: null,
+      name: 'Foreign',
+      color: 'default',
+    });
+    await insertWorktree();
+    const positions = [{ worktreeId: WORKTREE_ID, position: 'a1' }];
+
+    await expect(
+      callerFor().setWorktreePositions({
+        organizationId: null,
+        folderId: smart.id,
+        positions,
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(
+      callerFor().setWorktreePositions({
+        organizationId: null,
+        folderId: foreignFolder.id,
+        positions,
+      })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(
+      callerFor().setWorktreePositions({
+        organizationId: null,
+        folderId: folder.id,
+        positions: [...positions, ...positions],
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(
+      callerFor().setWorktreePositions({
+        organizationId: null,
+        folderId: folder.id,
+        positions: Array.from({ length: 501 }, () => ({
+          worktreeId: newWorktreeId(),
+          position: 'a1',
+        })),
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(await readWorktree()).toMatchObject({ folder_id: null, sidebar_position: null });
   });
 });
 

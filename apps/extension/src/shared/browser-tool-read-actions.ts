@@ -19,8 +19,11 @@ import type {
 } from './browser-tool-snapshot';
 import { ambiguousSelectorError, originPatternMatches } from './browser-agent-checks';
 import { KILO_BROWSER_TOOL_PREFIX } from './browser-tool-contract';
-import type { EvalTabResult } from './tab-debugger';
-import type { BrowserConsoleMessage, BrowserNetworkRequest } from './browser-tool-session';
+import type {
+  BrowserConsoleMessage,
+  BrowserNetworkRequest,
+  BrowserToolCallResult,
+} from './browser-tool-session';
 import type {
   AgentFrameInventory,
   AgentReadScope,
@@ -51,8 +54,11 @@ import type {
 import {
   redactSensitiveBody,
   redactSensitiveHeaders,
+  redactSensitiveUrl,
   renderResponseBody,
 } from './browser-tool-redaction';
+import { compileSearchPattern, UNSAFE_PATTERN_PROBLEM } from './browser-tool-search-pattern';
+import type { SearchPattern } from './browser-tool-search-pattern';
 
 /**
  * The seven upstream Playwright MCP read-only tools (`readOnlyHint: true`)
@@ -106,7 +112,7 @@ export interface BrowserReadActionDeps extends BrowserReadToolOptions {
 export type BrowserReadActionHandler = (
   arguments_: Record<string, unknown>,
   deps: BrowserReadActionDeps
-) => Promise<EvalTabResult>;
+) => Promise<BrowserToolCallResult>;
 
 /** The screenshot value: the image the caller gates on `supportsImages`, plus its text line. */
 export interface BrowserToolScreenshotValue {
@@ -217,10 +223,10 @@ const responseBodySchema = z.object({
   body: z.string().optional(),
 });
 
-const fail = (error: string): EvalTabResult => ({ error, ok: false });
-const done = (text: string): EvalTabResult => ({ ok: true, value: text });
+const fail = (error: string): BrowserToolCallResult => ({ error, ok: false });
+const done = (text: string): BrowserToolCallResult => ({ ok: true, value: text });
 
-const invalidArguments = (name: string, error: z.ZodError): EvalTabResult =>
+const invalidArguments = (name: string, error: z.ZodError): BrowserToolCallResult =>
   fail(
     `Invalid arguments for ${name}: ${error.issues
       .map(issue => `${issue.path.join('.') || '(root)'} ${issue.message}`)
@@ -341,7 +347,7 @@ const filterConsoleMessages = (
 
 const formatConsoleMessage = (message: BrowserConsoleMessage): string => {
   const level = normalizeConsoleLevel(message.level);
-  const url = message.url === undefined ? '' : ` (${message.url})`;
+  const url = message.url === undefined ? '' : ` (${redactSensitiveUrl(message.url)})`;
 
   return `[${level}] ${message.text}${url}`;
 };
@@ -388,7 +394,7 @@ const formatNetworkRequestLine = (request: BrowserNetworkRequest, position: numb
   const status = formatLoadStatus(request);
   const mime = request.mimeType === undefined ? '' : ` (${request.mimeType})`;
 
-  return `${String(position)}. ${method} ${request.url}${type}${status}${mime}`;
+  return `${String(position)}. ${method} ${redactSensitiveUrl(request.url)}${type}${status}${mime}`;
 };
 
 const formatHeaders = (headers: Readonly<Record<string, string>> | undefined): string => {
@@ -457,7 +463,7 @@ const formatRequestDetails = (request: BrowserNetworkRequest, position: number):
   const status = formatDetailStatus(request);
 
   return [
-    `Request #${String(position)}: ${request.method ?? 'GET'} ${request.url}`,
+    `Request #${String(position)}: ${request.method ?? 'GET'} ${redactSensitiveUrl(request.url)}`,
     `Status: ${status}`,
     `Resource type: ${request.resourceType ?? '(unknown)'}`,
     `MIME type: ${request.mimeType ?? '(unknown)'}`,
@@ -480,35 +486,19 @@ const findableLineText = (line: BrowserAriaSnapshotLine): string => {
 /**
  * Accepts a plain pattern or Playwright's `/pattern/flags` form. A plain text
  * search is case-insensitive; a regex keeps its own flags (upstream semantics).
- * The `g`/`y` flags are dropped because matching is a per-line `test`, and a
- * stateful `lastIndex` would skip every other matching line.
  */
-const buildFindPattern = (query: string, { literal }: { readonly literal: boolean }): RegExp => {
+const compileFindPattern = (query: string): SearchPattern => {
   const slashWrapped = /^\/(.*)\/([dgimsuvy]*)$/su.exec(query);
 
-  if (!literal && slashWrapped !== null && slashWrapped[1] !== undefined) {
-    const flags = (slashWrapped[2] ?? '').replaceAll(/[gy]/gu, '');
-
-    return new RegExp(slashWrapped[1], flags);
-  }
-
-  if (literal) {
-    return new RegExp(query.replaceAll(/[.*+?^${}()|[\]\\]/gu, String.raw`\$&`), 'iu');
-  }
-
-  return new RegExp(query, 'u');
+  return slashWrapped === null
+    ? compileSearchPattern(query, 'u')
+    : compileSearchPattern(slashWrapped[1] ?? '', slashWrapped[2] ?? '');
 };
 
-/** `undefined` when the query is not a valid pattern, so the tool reports an argument error. */
-const compileFindPattern = (
-  query: string,
-  options: { readonly literal: boolean }
-): RegExp | undefined => {
-  try {
-    return buildFindPattern(query, options);
-  } catch {
-    return undefined;
-  }
+const literalPattern = (query: string): SearchPattern => {
+  const pattern = new RegExp(query.replaceAll(/[.*+?^${}()|[\]\\]/gu, String.raw`\$&`), 'iu');
+
+  return { ok: true, test: text => pattern.test(text) };
 };
 
 const collectAncestors = (
@@ -617,6 +607,14 @@ const captureScopedSnapshot = async (
   });
 };
 
+/**
+ * The frames whose buffered console and network entries an agent may read: the
+ * ones readable both when the call started and now. A frame can navigate in
+ * between, and its entries belong to either document. Callers copy the buffer
+ * before this read, so no entry is newer than the frames it checks, and drop
+ * what left the buffer during it: a frame that went to another origin and back
+ * looks unchanged here, but the session dropped its entries on each move.
+ */
 const allowedAgentFramesFor = async (
   deps: BrowserReadActionDeps
 ): Promise<readonly BrowserAgentFrame[] | undefined> => {
@@ -624,9 +622,39 @@ const allowedAgentFramesFor = async (
     return undefined;
   }
 
-  const { frames } = await frameReaderFor(deps)();
+  const { readableOrigins } = deps.agentScope;
+  const [started, current] = await Promise.all([
+    frameReaderFor(deps)(),
+    readAgentFrames(deps.session),
+  ]);
+  const startedIds = new Set(
+    readableFramesOf(started.frames, readableOrigins).map(frame => frame.id)
+  );
 
-  return readableFramesOf(frames, deps.agentScope.readableOrigins);
+  return readableFramesOf(current.frames, readableOrigins).filter(frame =>
+    startedIds.has(frame.id)
+  );
+};
+
+/** The requests since load this caller may read, in the order their printed numbers count. */
+const readableRequestsSinceLoad = async (
+  deps: BrowserReadActionDeps
+): Promise<readonly BrowserNetworkRequest[]> => {
+  const captured = deps.session.networkRequestsSinceLoad();
+  const allowedFrames = await allowedAgentFramesFor(deps);
+
+  if (allowedFrames === undefined) {
+    return captured;
+  }
+
+  const buffered = new Set(
+    deps.session.networkRequestsSinceLoad().map(request => request.requestId)
+  );
+
+  return filterAgentNetworkRequests(
+    captured.filter(request => buffered.has(request.requestId)),
+    allowedFrames
+  );
 };
 
 /** The captured region of an element screenshot, in CSS pixels in page coordinates. */
@@ -897,11 +925,13 @@ const browserFindHandler: BrowserReadActionHandler = async (arguments_, deps) =>
     return fail('Invalid arguments for browser_find: provide either text or regex, not both.');
   }
 
-  const pattern = compileFindPattern(regex ?? text ?? '', { literal: text !== undefined });
+  const pattern = regex === undefined ? literalPattern(text ?? '') : compileFindPattern(regex);
 
-  if (pattern === undefined) {
+  if (!pattern.ok) {
     return fail(
-      `Invalid arguments for browser_find: "${regex ?? text ?? ''}" is not a valid regular expression.`
+      `Invalid arguments for browser_find: "${regex ?? ''}" ${
+        pattern.unsafe ? UNSAFE_PATTERN_PROBLEM : 'is not a valid regular expression.'
+      }`
     );
   }
 
@@ -928,12 +958,15 @@ const browserFindHandler: BrowserReadActionHandler = async (arguments_, deps) =>
   // A search that hit its line bound must not read as a page without the text: say where it stopped.
   const stoppedAt =
     capture.truncated && lastSearched !== undefined ? describeFindLine(lastSearched) : undefined;
+  // Nor may text the snapshot had to leave out.
+  const uncheckedNote =
+    capture.uncheckedTextNote === undefined ? '' : `\n${capture.uncheckedTextNote}`;
 
   if (matches.length === 0) {
     return done(
       stoppedAt === undefined
-        ? `No matches for "${query}" in the current page snapshot.`
-        : `No match for "${query}" in the first ${String(capture.lines.length)} lines of the page snapshot. The search stopped there, after ${stoppedAt}; the rest of the page was not searched.`
+        ? `No matches for "${query}" in the current page snapshot.${uncheckedNote}`
+        : `No match for "${query}" in the first ${String(capture.lines.length)} lines of the page snapshot. The search stopped there, after ${stoppedAt}; the rest of the page was not searched.${uncheckedNote}`
     );
   }
 
@@ -945,7 +978,7 @@ const browserFindHandler: BrowserReadActionHandler = async (arguments_, deps) =>
 
   return done(
     boundBrowserToolText(
-      `Found ${String(matches.length)} match(es) for "${query}".${stoppedNote}\n\n${sections.join('\n\n')}`
+      `Found ${String(matches.length)} match(es) for "${query}".${stoppedNote}${uncheckedNote}\n\n${sections.join('\n\n')}`
     )
   );
 };
@@ -1050,6 +1083,61 @@ const inferScreenshotType = (
   return extension === 'webp' ? 'webp' : 'png';
 };
 
+/** The longest side of a full-page image, in image pixels: the texture limit of a common graphics driver. */
+const MAX_SCREENSHOT_SIDE = 16_384;
+/** The most image pixels one full-page capture renders: 160 MB once decoded. */
+const MAX_SCREENSHOT_PIXELS = 40_000_000;
+/** The longest base64 image a capture passes on to be decoded. */
+const MAX_SCREENSHOT_DATA_LENGTH = 64_000_000;
+const contentSizeSchema = z.object({
+  cssContentSize: z.object({ height: z.number().positive(), width: z.number().positive() }),
+});
+
+/**
+ * The top part of the page a full-page capture is cut to, in CSS pixels, when
+ * the whole page is too large to render; `undefined` for a page that fits. The
+ * page chooses its own size, so an uncut capture could exhaust the browser: an
+ * agent gets none of a page whose size cannot be read.
+ */
+const fullPageClip = async (
+  { agentScope, session }: BrowserReadActionDeps,
+  scale: number
+): Promise<z.infer<typeof elementClipSchema> | undefined> => {
+  const measured = contentSizeSchema.safeParse(
+    await session.send('Page.getLayoutMetrics').catch(() => ({}))
+  );
+
+  if (!measured.success) {
+    if (agentScope !== undefined) {
+      throw new Error(
+        'The size of the page could not be read, so no full-page screenshot was returned. Capture the viewport or one element instead.'
+      );
+    }
+
+    return undefined;
+  }
+
+  const { height: pageHeight, width: pageWidth } = measured.data.cssContentSize;
+  const maxSide = Math.floor(MAX_SCREENSHOT_SIDE / scale);
+  const width = Math.min(pageWidth, maxSide);
+  const height = Math.min(
+    pageHeight,
+    maxSide,
+    Math.floor(MAX_SCREENSHOT_PIXELS / (width * scale * scale))
+  );
+
+  return width === pageWidth && height === pageHeight
+    ? undefined
+    : {
+        height,
+        width,
+        // eslint-disable-next-line id-length -- CDP `clip` fields are named x and y
+        x: 0,
+        // eslint-disable-next-line id-length -- see above
+        y: 0,
+      };
+};
+
 /**
  * One image of the tab's viewport, base64: fresh when the browser can make a
  * frame on request, which a background tab otherwise refuses for up to a
@@ -1064,6 +1152,8 @@ const readScreenshotData = async (
     readonly fullPage: boolean;
     /** The measured geometry of the tab: the CSS viewport a css-scale image is cut from. */
     readonly geometry: AgentScreenshotGeometry | undefined;
+    /** The part of an oversized page a full-page capture is cut to. */
+    readonly pageClip: z.infer<typeof elementClipSchema> | undefined;
     readonly scale: 'css' | 'device';
     readonly type: 'jpeg' | 'png' | 'webp';
   }
@@ -1103,7 +1193,11 @@ const readScreenshotData = async (
           y: input.geometry.scroll.y,
         }
       : undefined;
-  const clip = input.clip === undefined ? viewportClip : { ...input.clip, scale: input.clipScale };
+  const pageClip =
+    input.pageClip === undefined
+      ? viewportClip
+      : { ...input.pageClip, scale: input.geometry?.scale ?? 1 };
+  const clip = input.clip === undefined ? pageClip : { ...input.clip, scale: input.clipScale };
   const parsed = screenshotDataSchema.safeParse(
     await deps.session.send('Page.captureScreenshot', {
       format: input.type,
@@ -1168,16 +1262,18 @@ const browserTakeScreenshotHandler: BrowserReadActionHandler = async (arguments_
     // The contract's default is a CSS-pixel image: `css` renders the viewport at 1 pixel per CSS pixel even on a 2x
     // Tab, and only `device` returns the tab's own pixels.
     const requestedScale = scale ?? 'css';
+    const pageClip = fullPage === true ? await fullPageClip(deps, geometry?.scale ?? 1) : undefined;
     const data = await readScreenshotData(deps, {
       clip,
       clipScale,
       fullPage: fullPage === true,
       geometry,
+      pageClip,
       scale: requestedScale,
       type,
     });
 
-    return { clip, clipScale, data, geometry, requestedScale };
+    return { clip, clipScale, data, geometry, pageClip, requestedScale };
   })();
 
   // A frame or a field can appear, move, or navigate while the capture is in flight. Re-read the
@@ -1196,10 +1292,16 @@ const browserTakeScreenshotHandler: BrowserReadActionHandler = async (arguments_
     probesPromise,
     verificationPromise,
   ]);
-  const { clip, clipScale, data, geometry, requestedScale } = capture;
+  const { clip, clipScale, data, geometry, pageClip, requestedScale } = capture;
 
   if (data === undefined) {
     return fail('The browser did not return screenshot data.');
+  }
+
+  if (data.length > MAX_SCREENSHOT_DATA_LENGTH) {
+    return fail(
+      'The screenshot is too large to process, so none was returned. Capture the viewport or one element instead.'
+    );
   }
 
   if (verified !== undefined && !verified.ok) {
@@ -1275,8 +1377,12 @@ const browserTakeScreenshotHandler: BrowserReadActionHandler = async (arguments_
 
   const viewportScope = fullPage === true ? 'full page' : 'viewport';
   const scope = clip === undefined ? viewportScope : `element ${String(target)}`;
+  const cutNote =
+    pageClip === undefined
+      ? ''
+      : ` The page is too large for one image: only its top-left ${String(pageClip.width)}x${String(pageClip.height)} CSS pixels are shown.`;
   const text = boundBrowserToolText(
-    `Screenshot captured (${type}, ${scope}).${filenameNote(filename)}`
+    `Screenshot captured (${type}, ${scope}).${cutNote}${filenameNote(filename)}`
   );
 
   // The screencast frame and the masker's canvas both deflate a PNG for speed; deflating it again keeps every pixel.
@@ -1363,15 +1469,19 @@ const browserConsoleMessagesHandler: BrowserReadActionHandler = async (arguments
     return invalidArguments('browser_console_messages', parsed.error);
   }
 
-  const rawMessages = filterConsoleMessages(
-    deps.session.consoleMessages({ all: parsed.data.all === true }),
-    { level: parsed.data.level ?? 'info' }
-  );
+  const range = { all: parsed.data.all === true };
+  const rawMessages = filterConsoleMessages(deps.session.consoleMessages(range), {
+    level: parsed.data.level ?? 'info',
+  });
   const allowedFrames = await allowedAgentFramesFor(deps);
+  const buffered = new Set(deps.session.consoleMessages(range));
   const messages =
     allowedFrames === undefined
       ? rawMessages
-      : filterAgentConsoleMessages(rawMessages, allowedFrames);
+      : filterAgentConsoleMessages(
+          rawMessages.filter(message => buffered.has(message)),
+          allowedFrames
+        );
 
   if (messages.length === 0) {
     return done(`No console messages.${filenameNote(parsed.data.filename)}`);
@@ -1394,24 +1504,19 @@ const browserNetworkRequestsHandler: BrowserReadActionHandler = async (arguments
 
   const rawFilter = parsed.data.filter;
   const filter =
-    rawFilter === undefined || rawFilter === ''
-      ? undefined
-      : compileFindPattern(rawFilter, { literal: false });
+    rawFilter === undefined || rawFilter === '' ? undefined : compileFindPattern(rawFilter);
 
-  if (rawFilter !== undefined && rawFilter !== '' && filter === undefined) {
+  if (filter?.ok === false) {
     return fail(
-      `Invalid arguments for browser_network_requests: "${rawFilter}" is not a valid filter regular expression.`
+      `Invalid arguments for browser_network_requests: "${rawFilter ?? ''}" ${
+        filter.unsafe ? UNSAFE_PATTERN_PROBLEM : 'is not a valid filter regular expression.'
+      }`
     );
   }
 
   // The session bounds the list at the current page load (the last main-frame Document request).
   // Every request keeps its position in that full list, so the number printed here resolves in browser_network_request whichever filter was used.
-  const rawRequests = deps.session.networkRequestsSinceLoad();
-  const allowedFrames = await allowedAgentFramesFor(deps);
-  const requests =
-    allowedFrames === undefined
-      ? rawRequests
-      : filterAgentNetworkRequests(rawRequests, allowedFrames);
+  const requests = await readableRequestsSinceLoad(deps);
   const shown = requests.filter(request => {
     if (
       parsed.data.static !== true &&
@@ -1421,7 +1526,8 @@ const browserNetworkRequestsHandler: BrowserReadActionHandler = async (arguments
       return false;
     }
 
-    return filter === undefined || filter.test(request.url);
+    // The filter reads the URL as it is printed: matching the raw one would tell a caller what was redacted.
+    return filter === undefined || filter.test(redactSensitiveUrl(request.url));
   });
 
   if (shown.length === 0) {
@@ -1445,12 +1551,7 @@ const browserNetworkRequestHandler: BrowserReadActionHandler = async (arguments_
   }
 
   // Numbers match browser_network_requests: both index the full since-load list, so a static request is reachable too.
-  const rawRequests = deps.session.networkRequestsSinceLoad();
-  const allowedFrames = await allowedAgentFramesFor(deps);
-  const requests =
-    allowedFrames === undefined
-      ? rawRequests
-      : filterAgentNetworkRequests(rawRequests, allowedFrames);
+  const requests = await readableRequestsSinceLoad(deps);
   const { index, number, part, requestId } = parsed.data;
   const position = index ?? number;
 
@@ -1498,7 +1599,7 @@ export const runReadBrowserTool = async (
   arguments_: Record<string, unknown>,
   session: BrowserToolPageSession,
   options: BrowserReadToolOptions = {}
-): Promise<EvalTabResult> => {
+): Promise<BrowserToolCallResult> => {
   const upstreamName = toUpstreamToolName(name);
 
   if (!isReadBrowserToolName(upstreamName)) {

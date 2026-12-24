@@ -46,6 +46,7 @@ import {
   listPaidRequestedPairs,
   readBenchmarkCutover,
 } from './db';
+import { formatError } from './error-log';
 import {
   catalogCandidatePrices,
   catalogModelVariants,
@@ -1122,7 +1123,7 @@ function statusResponseFromMeasurements(
 }
 
 function batchErrorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+  return formatError(error).error;
 }
 
 /**

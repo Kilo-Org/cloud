@@ -5,10 +5,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
 import type { OpenRouterProviderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import { withoutVirtualProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/virtual-models';
-import {
-  normalizeInferenceProviderId,
-  openRouterToVercelInferenceProviderId,
-} from './providers/openrouter/inference-provider-id';
+import { compileProviderPreferences } from './providers/openrouter/inference-provider-id';
 import type { OrganizationSettings } from '@kilocode/web-shared/lib/organizations/organization-types';
 import {
   getEffectiveModelDecision,
@@ -36,21 +33,11 @@ export type ModelProviderAccess = {
 export function autoProviderPreferences(
   provider: Pick<OpenRouterProviderConfig, 'only' | 'ignore'> | undefined
 ) {
-  const only = provider?.only?.length
-    ? new Set(provider.only.map(id => normalizeInferenceProviderId(id)))
-    : undefined;
-  // Ignoring an endpoint (deepinfra/turbo) leaves the provider's other endpoints eligible.
-  const ignored = new Set(
-    (provider?.ignore ?? [])
-      .filter(id => !id.includes('/'))
-      .map(id => normalizeInferenceProviderId(id))
-  );
-  const matches = (set: ReadonlySet<string>, id: string) =>
-    set.has(id) || set.has(openRouterToVercelInferenceProviderId(id));
+  const preferences = compileProviderPreferences(provider);
   return {
-    ignoredVercel: new Set([...ignored].map(openRouterToVercelInferenceProviderId)),
-    ignores: (id: string) => matches(ignored, id),
-    allows: (id: string) => !only || matches(only, id),
+    ignoredVercel: new Set(preferences.ignored),
+    ignores: preferences.ignores,
+    allows: preferences.allows,
   };
 }
 

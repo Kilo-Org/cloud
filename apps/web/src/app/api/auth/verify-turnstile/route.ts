@@ -10,6 +10,8 @@ import { signPurposeJwt } from '@/lib/auth/purpose-jwt-secret';
 import * as turnstile from '@/lib/auth/turnstile-verification';
 import { getTrustedSignupClientIp } from '@/lib/auth/trusted-signup-ip';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
+import { firewallRateLimitRefusal } from '@/lib/auth/firewall-rate-limit';
+import { consumeFixedWindowRateLimit } from '@/lib/fixed-window-rate-limit';
 import * as z from 'zod';
 
 const requestSchema = z.object({ token: z.string().min(1).max(2048) });
@@ -20,6 +22,10 @@ const verificationSchema = z.discriminatedUnion('success', [
 
 // Cloudflare's public always-pass test key reports example.com, even on loopback.
 const LOCAL_TEST_SECRET = '1x0000000000000000000000000000000AA';
+
+/** Verifications one address may ask for in a minute; offices and carriers share addresses. */
+const VERIFY_LIMIT = 60;
+const VERIFY_WINDOW_SECONDS = 60;
 
 export async function POST(request: NextRequest) {
   let payload: unknown;
@@ -46,6 +52,19 @@ export async function POST(request: NextRequest) {
     )('SECURITY: Unable to resolve the client address for Turnstile verification');
     return NextResponse.json({ error: 'Client address unavailable' }, { status: 500 });
   }
+
+  // Sign-in already needs Redis to spend the token this route mints, so a limiter that cannot
+  // answer refuses here instead of opening an uncapped path to Siteverify.
+  const limitRefusal = firewallRateLimitRefusal(
+    await consumeFixedWindowRateLimit({
+      name: 'turnstile-verify',
+      subject: clientIP,
+      limit: VERIFY_LIMIT,
+      windowSeconds: VERIFY_WINDOW_SECONDS,
+    }),
+    { retryAfterSeconds: VERIFY_WINDOW_SECONDS }
+  );
+  if (limitRefusal) return limitRefusal;
 
   const turnstileSecret = requireEnv(
     'TURNSTILE_SECRET_KEY',

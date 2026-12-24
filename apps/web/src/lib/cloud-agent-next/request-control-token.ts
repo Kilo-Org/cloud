@@ -1,7 +1,11 @@
 import 'server-only';
 
 import type { User } from '@kilocode/db/schema';
-import { createControlTokenForRequest } from '@/lib/auth/resource-delegation';
+import {
+  createControlTokenForRequest,
+  createVerifiedBrowserReadControlToken,
+  type VerifiedBrowserReadContext,
+} from '@/lib/auth/resource-delegation';
 
 export type CloudAgentControlTokenOptions = {
   organizationId?: string;
@@ -25,6 +29,19 @@ async function mintControlToken(
 // createTRPCContext supplies a new Headers object per request. Weak keys keep
 // this memo within that request, including concurrent members of a tRPC batch.
 const tokensByRequest = new WeakMap<Headers, WeakMap<User, Map<string, Promise<string>>>>();
+
+/**
+ * The control token for a personal read-only Worker call: minted from the request's verified
+ * browser session when eligible, otherwise the fresh per-request token.
+ */
+export async function createCloudAgentPersonalReadToken(
+  ctx: VerifiedBrowserReadContext
+): Promise<string> {
+  return (
+    (await createVerifiedBrowserReadControlToken(ctx)) ??
+    createCloudAgentControlToken(ctx.user, ctx.headersList)
+  );
+}
 
 export function createCloudAgentControlToken(
   user: User,

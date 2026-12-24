@@ -4763,7 +4763,7 @@ export const CustomLlmDefinitionSchema = z
     /** Requires pricing, and excludes public, organization_ids, group_ids, and country_deny_list. */
     partner: CustomLlmPartnerSchema.optional(),
     /** Hidden from model lists and refused by the gateway for requests from these countries.
-     * A request without a known country is not restricted. */
+     * Inference also refuses a request without a known country; model lists do not. */
     country_deny_list: z.array(VercelCountryCodeSchema).optional(),
     /** What Kilo bills users in USD per million tokens. Must be unset when the
      * public id matches the free model id rules, and should be set otherwise. */

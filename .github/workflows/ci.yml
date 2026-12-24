@@ -21,7 +21,7 @@ permissions:
 # - RUNNER_LARGE_LABEL=blacksmith-8vcpu-ubuntu-2404
 jobs:
   changes:
-    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)))) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_WARM_RUNNER_LABEL))))) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -266,7 +266,7 @@ jobs:
             fi
           fi
           cloud_agent_next_parts=$(jq -c --arg changed "$CLOUD_AGENT_NEXT_CHANGED" '
-            ["unit-1", "unit-2", "unit-3", "unit-4", "workers-1", "workers-2", "workers-3", "workers-4", "workers-5", "workers-6", "workers-7", "workers-8", "workers-9", "workers-10", "workers-11", "workers-12", "workers-13", "workers-14", "workers-15", "workers-16", "wrapper-process", "wrapper-other-1", "wrapper-other-2", "wrapper-other-3", "wrapper-other-4", "wrapper-other-5", "wrapper-other-6", "wrapper-other-7", "wrapper-other-8", "other"] as $all |
+            ["unit-1", "unit-2", "unit-3", "unit-4", "workers-1", "workers-2", "workers-3", "workers-4", "workers-5", "workers-6", "workers-7", "workers-8", "workers-9", "workers-10", "workers-11", "workers-12", "workers-13", "workers-14", "workers-15", "workers-16", "workers-17", "workers-18", "workers-19", "workers-20", "workers-21", "workers-22", "workers-23", "workers-24", "wrapper-process", "wrapper-other-1", "wrapper-other-2", "wrapper-other-3", "wrapper-other-4", "wrapper-other-5", "wrapper-other-6", "wrapper-other-7", "wrapper-other-8", "other", "other-pg"] as $all |
             if $changed == "true" or (.packages | index("cloud-agent-next")) then $all
             else [.test_only_files[] | select(startswith("services/cloud-agent-next/"))
               | if test("^services/cloud-agent-next/(src|scripts|test/unit)/.+\\.test\\.ts$") then "unit-1", "unit-2", "unit-3", "unit-4" else $all[] end
@@ -594,7 +594,56 @@ jobs:
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     steps:
+      - name: Fast warm checkout
+        if: ${{ startsWith(runner.name, 'kwf-spot-') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          CACHE="/home/runner/actions-runner/_work/.kwf-git-cache"
+          MIRROR="/run/kwf-warm/cloud.git"
+          URL="https://github.com/${REPO}.git"
+          mkdir -p "$CACHE/objects/info"
+          if [ ! -f "$CACHE/config" ]; then git init --bare -q "$CACHE"; fi
+          if [ -d "$MIRROR/objects" ]; then
+            printf '%s/objects\n' "$MIRROR" > "$CACHE/objects/info/alternates"
+            if mhead="$(git -C "$MIRROR" rev-parse --verify HEAD 2>/dev/null)"; then
+              git -C "$CACHE" update-ref refs/heads/kwf-mirror "$mhead" 2>/dev/null || true
+            fi
+          fi
+          if ! git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1; then
+            export GIT_CONFIG_COUNT=1
+            export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+            export GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+            git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF" 2>/dev/null || true
+            if ! git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1; then
+              MIRROR=""
+              find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+              git init --bare -q "$CACHE"
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+                git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
+            fi
+            unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+            git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null
+          fi
+          git -C "$CACHE" update-ref refs/heads/kwf-cache "$SHA"
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          git init -q "$GITHUB_WORKSPACE"
+          git -C "$GITHUB_WORKSPACE" remote set-url origin "$URL" 2>/dev/null || \
+            git -C "$GITHUB_WORKSPACE" remote add origin "$URL"
+          git -C "$GITHUB_WORKSPACE" config --local gc.auto 0
+          mkdir -p "$GITHUB_WORKSPACE/.git/objects/info"
+          { printf '%s/objects\n' "$CACHE"; if [ -d "$MIRROR/objects" ]; then printf '%s/objects\n' "$MIRROR"; fi; } > "$GITHUB_WORKSPACE/.git/objects/info/alternates"
+          if [ -f "$CACHE/shallow" ] && grep -qxF "$SHA" "$CACHE/shallow"; then printf '%s\n' "$SHA" > "$GITHUB_WORKSPACE/.git/shallow"; fi
+          GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
+          touch "$CACHE/.ready"
+
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
         with:
           persist-credentials: false
 
@@ -700,7 +749,7 @@ jobs:
       - name: Install dependencies
         if: steps.plan.outputs.any == 'true'
         run: >-
-          pnpm install --frozen-lockfile
+          pnpm install --frozen-lockfile --ignore-scripts
           --filter '@kilocode/trpc...'
           --filter 'kilo-extension...'
           --filter 'kilo-app...'
@@ -732,8 +781,8 @@ jobs:
           KILO_AFFECTED: ${{ needs.changes.outputs.affected }}
           RUN_TYPECHECK: ${{ steps.plan.outputs.typecheck }}
           RUN_LINT: ${{ steps.plan.outputs.lint }}
-          GOMEMLIMIT: ${{ startsWith(runner.name, 'kwf-spot-') && '10GiB' || 'off' }}
-          TSGO_CHECKERS: '8'
+          GOMEMLIMIT: ${{ startsWith(runner.name, 'kwf-spot-') && '14GiB' || 'off' }}
+          TSGO_CHECKERS: ${{ startsWith(runner.name, 'kwf-spot-') && '4' || '8' }}
         run: |
           set -uo pipefail
           tc_pid=""
@@ -835,7 +884,56 @@ jobs:
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     steps:
+      - name: Fast warm checkout
+        if: ${{ startsWith(runner.name, 'kwf-spot-') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          CACHE="/home/runner/actions-runner/_work/.kwf-git-cache"
+          MIRROR="/run/kwf-warm/cloud.git"
+          URL="https://github.com/${REPO}.git"
+          mkdir -p "$CACHE/objects/info"
+          if [ ! -f "$CACHE/config" ]; then git init --bare -q "$CACHE"; fi
+          if [ -d "$MIRROR/objects" ]; then
+            printf '%s/objects\n' "$MIRROR" > "$CACHE/objects/info/alternates"
+            if mhead="$(git -C "$MIRROR" rev-parse --verify HEAD 2>/dev/null)"; then
+              git -C "$CACHE" update-ref refs/heads/kwf-mirror "$mhead" 2>/dev/null || true
+            fi
+          fi
+          if ! git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1; then
+            export GIT_CONFIG_COUNT=1
+            export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+            export GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+            git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF" 2>/dev/null || true
+            if ! git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1; then
+              MIRROR=""
+              find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+              git init --bare -q "$CACHE"
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+                git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
+            fi
+            unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+            git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null
+          fi
+          git -C "$CACHE" update-ref refs/heads/kwf-cache "$SHA"
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          git init -q "$GITHUB_WORKSPACE"
+          git -C "$GITHUB_WORKSPACE" remote set-url origin "$URL" 2>/dev/null || \
+            git -C "$GITHUB_WORKSPACE" remote add origin "$URL"
+          git -C "$GITHUB_WORKSPACE" config --local gc.auto 0
+          mkdir -p "$GITHUB_WORKSPACE/.git/objects/info"
+          { printf '%s/objects\n' "$CACHE"; if [ -d "$MIRROR/objects" ]; then printf '%s/objects\n' "$MIRROR"; fi; } > "$GITHUB_WORKSPACE/.git/objects/info/alternates"
+          if [ -f "$CACHE/shallow" ] && grep -qxF "$SHA" "$CACHE/shallow"; then printf '%s\n' "$SHA" > "$GITHUB_WORKSPACE/.git/shallow"; fi
+          GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
+          touch "$CACHE/.ready"
+
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
         with:
           persist-credentials: false
 
@@ -878,7 +976,7 @@ jobs:
 
       - name: Install dependencies
         if: steps.check_cache.outputs.cache-hit != 'true'
-        run: pnpm install --frozen-lockfile
+        run: pnpm install --frozen-lockfile --ignore-scripts
 
       # The harness-sdk row of workspace-tests saves the compiled plugin; this
       # group only reads it, so a skipped saver costs a compile, never a failure.
@@ -891,8 +989,8 @@ jobs:
         env:
           KILO_AFFECTED: ${{ needs.changes.outputs.affected }}
           GROUP: ${{ matrix.group }}
-          GOMEMLIMIT: ${{ startsWith(runner.name, 'kwf-spot-') && '10GiB' || 'off' }}
-          TSGO_CHECKERS: '8'
+          GOMEMLIMIT: ${{ startsWith(runner.name, 'kwf-spot-') && '14GiB' || 'off' }}
+          TSGO_CHECKERS: ${{ startsWith(runner.name, 'kwf-spot-') && '4' || '8' }}
         run: scripts/typecheck-all.sh --group "$GROUP"
 
       - name: Write check cache marker
@@ -922,7 +1020,7 @@ jobs:
   typecheck:
     needs: [changes, typecheck-groups, trpc-checks]
     if: ${{ !cancelled() }}
-    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)))) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_WARM_RUNNER_LABEL))))) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: 5
     steps:
       - name: Check typecheck results
@@ -947,7 +1045,56 @@ jobs:
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     steps:
+      - name: Fast warm checkout
+        if: ${{ startsWith(runner.name, 'kwf-spot-') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          CACHE="/home/runner/actions-runner/_work/.kwf-git-cache"
+          MIRROR="/run/kwf-warm/cloud.git"
+          URL="https://github.com/${REPO}.git"
+          mkdir -p "$CACHE/objects/info"
+          if [ ! -f "$CACHE/config" ]; then git init --bare -q "$CACHE"; fi
+          if [ -d "$MIRROR/objects" ]; then
+            printf '%s/objects\n' "$MIRROR" > "$CACHE/objects/info/alternates"
+            if mhead="$(git -C "$MIRROR" rev-parse --verify HEAD 2>/dev/null)"; then
+              git -C "$CACHE" update-ref refs/heads/kwf-mirror "$mhead" 2>/dev/null || true
+            fi
+          fi
+          if ! git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1; then
+            export GIT_CONFIG_COUNT=1
+            export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+            export GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+            git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF" 2>/dev/null || true
+            if ! git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1; then
+              MIRROR=""
+              find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+              git init --bare -q "$CACHE"
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+                git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
+            fi
+            unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+            git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null
+          fi
+          git -C "$CACHE" update-ref refs/heads/kwf-cache "$SHA"
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          git init -q "$GITHUB_WORKSPACE"
+          git -C "$GITHUB_WORKSPACE" remote set-url origin "$URL" 2>/dev/null || \
+            git -C "$GITHUB_WORKSPACE" remote add origin "$URL"
+          git -C "$GITHUB_WORKSPACE" config --local gc.auto 0
+          mkdir -p "$GITHUB_WORKSPACE/.git/objects/info"
+          { printf '%s/objects\n' "$CACHE"; if [ -d "$MIRROR/objects" ]; then printf '%s/objects\n' "$MIRROR"; fi; } > "$GITHUB_WORKSPACE/.git/objects/info/alternates"
+          if [ -f "$CACHE/shallow" ] && grep -qxF "$SHA" "$CACHE/shallow"; then printf '%s\n' "$SHA" > "$GITHUB_WORKSPACE/.git/shallow"; fi
+          GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
+          touch "$CACHE/.ready"
+
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
         with:
           persist-credentials: false
 
@@ -990,14 +1137,14 @@ jobs:
 
       - name: Install dependencies
         if: steps.check_cache.outputs.cache-hit != 'true'
-        run: pnpm install --frozen-lockfile
+        run: pnpm install --frozen-lockfile --ignore-scripts
 
       - name: Lint
         if: steps.check_cache.outputs.cache-hit != 'true'
         env:
           KILO_AFFECTED: ${{ needs.changes.outputs.affected }}
           GROUP: ${{ matrix.group }}
-          GOMEMLIMIT: ${{ startsWith(runner.name, 'kwf-spot-') && '14GiB' || 'off' }}
+          GOMEMLIMIT: ${{ startsWith(runner.name, 'kwf-spot-') && '10GiB' || 'off' }}
         run: scripts/lint-all.sh --group "$GROUP"
 
       - name: Write check cache marker
@@ -1027,7 +1174,7 @@ jobs:
   lint:
     needs: [changes, lint-groups, trpc-checks]
     if: ${{ !cancelled() }}
-    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)))) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_WARM_RUNNER_LABEL))))) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: 5
     steps:
       - name: Check lint results
@@ -1177,10 +1324,59 @@ jobs:
       # Use 8 Jest workers per slot on 2-slot 16-vCPU warm Spot runners (16 workers/VM) and
       # 7 workers on 8-vCPU Blacksmith runners, keeping headroom for Postgres/Redis/SRH.
       JEST_MAX_WORKERS: ${{ (((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'))) && '8' || '7' }}
-      BLACKSMITH_TEST_SELECTION: ${{ vars.BLACKSMITH_TEST_SELECTION }}
+      BLACKSMITH_TEST_SELECTION: ${{ (((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'))) && '0' || vars.BLACKSMITH_TEST_SELECTION }}
 
     steps:
+      - name: Fast warm checkout
+        if: ${{ startsWith(runner.name, 'kwf-spot-') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          CACHE="/home/runner/actions-runner/_work/.kwf-git-cache"
+          MIRROR="/run/kwf-warm/cloud.git"
+          URL="https://github.com/${REPO}.git"
+          mkdir -p "$CACHE/objects/info"
+          if [ ! -f "$CACHE/config" ]; then git init --bare -q "$CACHE"; fi
+          if [ -d "$MIRROR/objects" ]; then
+            printf '%s/objects\n' "$MIRROR" > "$CACHE/objects/info/alternates"
+            if mhead="$(git -C "$MIRROR" rev-parse --verify HEAD 2>/dev/null)"; then
+              git -C "$CACHE" update-ref refs/heads/kwf-mirror "$mhead" 2>/dev/null || true
+            fi
+          fi
+          if ! git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1; then
+            export GIT_CONFIG_COUNT=1
+            export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+            export GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+            git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF" 2>/dev/null || true
+            if ! git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1; then
+              MIRROR=""
+              find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+              git init --bare -q "$CACHE"
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+                git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
+            fi
+            unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+            git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null
+          fi
+          git -C "$CACHE" update-ref refs/heads/kwf-cache "$SHA"
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          git init -q "$GITHUB_WORKSPACE"
+          git -C "$GITHUB_WORKSPACE" remote set-url origin "$URL" 2>/dev/null || \
+            git -C "$GITHUB_WORKSPACE" remote add origin "$URL"
+          git -C "$GITHUB_WORKSPACE" config --local gc.auto 0
+          mkdir -p "$GITHUB_WORKSPACE/.git/objects/info"
+          { printf '%s/objects\n' "$CACHE"; if [ -d "$MIRROR/objects" ]; then printf '%s/objects\n' "$MIRROR"; fi; } > "$GITHUB_WORKSPACE/.git/objects/info/alternates"
+          if [ -f "$CACHE/shallow" ] && grep -qxF "$SHA" "$CACHE/shallow"; then printf '%s\n' "$SHA" > "$GITHUB_WORKSPACE/.git/shallow"; fi
+          GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
+          touch "$CACHE/.ready"
+
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
         with:
           persist-credentials: false
 
@@ -1406,7 +1602,7 @@ jobs:
       - build-ai-gateway
       - build-ai-gateway-secure-proxy
     if: ${{ !cancelled() }}
-    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)))) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_WARM_RUNNER_LABEL))))) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: 5
     steps:
       - name: Check test results
@@ -1434,7 +1630,56 @@ jobs:
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     steps:
+      - name: Fast warm checkout
+        if: ${{ startsWith(runner.name, 'kwf-spot-') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          CACHE="/home/runner/actions-runner/_work/.kwf-git-cache"
+          MIRROR="/run/kwf-warm/cloud.git"
+          URL="https://github.com/${REPO}.git"
+          mkdir -p "$CACHE/objects/info"
+          if [ ! -f "$CACHE/config" ]; then git init --bare -q "$CACHE"; fi
+          if [ -d "$MIRROR/objects" ]; then
+            printf '%s/objects\n' "$MIRROR" > "$CACHE/objects/info/alternates"
+            if mhead="$(git -C "$MIRROR" rev-parse --verify HEAD 2>/dev/null)"; then
+              git -C "$CACHE" update-ref refs/heads/kwf-mirror "$mhead" 2>/dev/null || true
+            fi
+          fi
+          if ! git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1; then
+            export GIT_CONFIG_COUNT=1
+            export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+            export GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+            git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF" 2>/dev/null || true
+            if ! git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1; then
+              MIRROR=""
+              find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+              git init --bare -q "$CACHE"
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+                git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
+            fi
+            unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+            git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null
+          fi
+          git -C "$CACHE" update-ref refs/heads/kwf-cache "$SHA"
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          git init -q "$GITHUB_WORKSPACE"
+          git -C "$GITHUB_WORKSPACE" remote set-url origin "$URL" 2>/dev/null || \
+            git -C "$GITHUB_WORKSPACE" remote add origin "$URL"
+          git -C "$GITHUB_WORKSPACE" config --local gc.auto 0
+          mkdir -p "$GITHUB_WORKSPACE/.git/objects/info"
+          { printf '%s/objects\n' "$CACHE"; if [ -d "$MIRROR/objects" ]; then printf '%s/objects\n' "$MIRROR"; fi; } > "$GITHUB_WORKSPACE/.git/objects/info/alternates"
+          if [ -f "$CACHE/shallow" ] && grep -qxF "$SHA" "$CACHE/shallow"; then printf '%s\n' "$SHA" > "$GITHUB_WORKSPACE/.git/shallow"; fi
+          GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
+          touch "$CACHE/.ready"
+
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
         # Skip LFS download; the check below validates the LFS pointer directly.
         with:
           persist-credentials: false
@@ -1532,7 +1777,56 @@ jobs:
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
     timeout-minutes: 20
     steps:
+      - name: Fast warm checkout
+        if: ${{ startsWith(runner.name, 'kwf-spot-') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          CACHE="/home/runner/actions-runner/_work/.kwf-git-cache"
+          MIRROR="/run/kwf-warm/cloud.git"
+          URL="https://github.com/${REPO}.git"
+          mkdir -p "$CACHE/objects/info"
+          if [ ! -f "$CACHE/config" ]; then git init --bare -q "$CACHE"; fi
+          if [ -d "$MIRROR/objects" ]; then
+            printf '%s/objects\n' "$MIRROR" > "$CACHE/objects/info/alternates"
+            if mhead="$(git -C "$MIRROR" rev-parse --verify HEAD 2>/dev/null)"; then
+              git -C "$CACHE" update-ref refs/heads/kwf-mirror "$mhead" 2>/dev/null || true
+            fi
+          fi
+          if ! git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1; then
+            export GIT_CONFIG_COUNT=1
+            export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+            export GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+            git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF" 2>/dev/null || true
+            if ! git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1; then
+              MIRROR=""
+              find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+              git init --bare -q "$CACHE"
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+                git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
+            fi
+            unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+            git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null
+          fi
+          git -C "$CACHE" update-ref refs/heads/kwf-cache "$SHA"
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          git init -q "$GITHUB_WORKSPACE"
+          git -C "$GITHUB_WORKSPACE" remote set-url origin "$URL" 2>/dev/null || \
+            git -C "$GITHUB_WORKSPACE" remote add origin "$URL"
+          git -C "$GITHUB_WORKSPACE" config --local gc.auto 0
+          mkdir -p "$GITHUB_WORKSPACE/.git/objects/info"
+          { printf '%s/objects\n' "$CACHE"; if [ -d "$MIRROR/objects" ]; then printf '%s/objects\n' "$MIRROR"; fi; } > "$GITHUB_WORKSPACE/.git/objects/info/alternates"
+          if [ -f "$CACHE/shallow" ] && grep -qxF "$SHA" "$CACHE/shallow"; then printf '%s\n' "$SHA" > "$GITHUB_WORKSPACE/.git/shallow"; fi
+          GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
+          touch "$CACHE/.ready"
+
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
         with:
           persist-credentials: false
 
@@ -1687,13 +1981,13 @@ jobs:
 
     env:
       POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/postgres
-      BLACKSMITH_TEST_SELECTION: ${{ vars.BLACKSMITH_TEST_SELECTION }}
+      BLACKSMITH_TEST_SELECTION: ${{ (((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'))) && '0' || vars.BLACKSMITH_TEST_SELECTION }}
 
-    # Only the `other` part runs the Postgres tests; on warm GCE Spot hosts the
+    # Only the `other-pg` part runs the Postgres tests; on warm GCE Spot hosts the
     # pre-started loopback tmpfs sidecar (`localhost:5432`) serves it directly.
     services:
       postgres:
-        image: ${{ matrix.part == 'other' && !(((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'))) && 'pgvector/pgvector@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f' || '' }} # pgvector/pgvector:pg16
+        image: ${{ matrix.part == 'other-pg' && !(((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'))) && 'pgvector/pgvector@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f' || '' }} # pgvector/pgvector:pg16
         env:
           POSTGRES_HOST_AUTH_METHOD: trust
         options: >-
@@ -1705,7 +1999,56 @@ jobs:
           - 5432:5432
 
     steps:
+      - name: Fast warm checkout
+        if: ${{ startsWith(runner.name, 'kwf-spot-') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          CACHE="/home/runner/actions-runner/_work/.kwf-git-cache"
+          MIRROR="/run/kwf-warm/cloud.git"
+          URL="https://github.com/${REPO}.git"
+          mkdir -p "$CACHE/objects/info"
+          if [ ! -f "$CACHE/config" ]; then git init --bare -q "$CACHE"; fi
+          if [ -d "$MIRROR/objects" ]; then
+            printf '%s/objects\n' "$MIRROR" > "$CACHE/objects/info/alternates"
+            if mhead="$(git -C "$MIRROR" rev-parse --verify HEAD 2>/dev/null)"; then
+              git -C "$CACHE" update-ref refs/heads/kwf-mirror "$mhead" 2>/dev/null || true
+            fi
+          fi
+          if ! git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1; then
+            export GIT_CONFIG_COUNT=1
+            export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+            export GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+            git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF" 2>/dev/null || true
+            if ! git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1; then
+              MIRROR=""
+              find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+              git init --bare -q "$CACHE"
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+                git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
+            fi
+            unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+            git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null
+          fi
+          git -C "$CACHE" update-ref refs/heads/kwf-cache "$SHA"
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          git init -q "$GITHUB_WORKSPACE"
+          git -C "$GITHUB_WORKSPACE" remote set-url origin "$URL" 2>/dev/null || \
+            git -C "$GITHUB_WORKSPACE" remote add origin "$URL"
+          git -C "$GITHUB_WORKSPACE" config --local gc.auto 0
+          mkdir -p "$GITHUB_WORKSPACE/.git/objects/info"
+          { printf '%s/objects\n' "$CACHE"; if [ -d "$MIRROR/objects" ]; then printf '%s/objects\n' "$MIRROR"; fi; } > "$GITHUB_WORKSPACE/.git/objects/info/alternates"
+          if [ -f "$CACHE/shallow" ] && grep -qxF "$SHA" "$CACHE/shallow"; then printf '%s\n' "$SHA" > "$GITHUB_WORKSPACE/.git/shallow"; fi
+          GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
+          touch "$CACHE/.ready"
+
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
         with:
           persist-credentials: false
 
@@ -1774,7 +2117,7 @@ jobs:
           PART: ${{ matrix.part }}
         run: |
           SHARD="${PART#workers-}"
-          pnpm --filter cloud-agent-next run test:integration --shard="$SHARD/16"
+          pnpm --filter cloud-agent-next run test:integration --shard="$SHARD/24"
 
       - name: Build wrapper bundles with isolated production dependencies
         if: matrix.part == 'other'
@@ -1830,7 +2173,7 @@ jobs:
           bun test "${files[@]}"
 
       - name: Run Cloud Agent Postgres aggregate tests
-        if: matrix.part == 'other'
+        if: matrix.part == 'other-pg'
         run: NODE_ENV=development pnpm drizzle migrate && pnpm --filter cloud-agent-next test:postgres
 
   harness-sdk:
@@ -2195,7 +2538,56 @@ jobs:
       BLACKSMITH_TEST_SELECTION: ${{ vars.BLACKSMITH_TEST_SELECTION }}
 
     steps:
+      - name: Fast warm checkout
+        if: ${{ startsWith(runner.name, 'kwf-spot-') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          CACHE="/home/runner/actions-runner/_work/.kwf-git-cache"
+          MIRROR="/run/kwf-warm/cloud.git"
+          URL="https://github.com/${REPO}.git"
+          mkdir -p "$CACHE/objects/info"
+          if [ ! -f "$CACHE/config" ]; then git init --bare -q "$CACHE"; fi
+          if [ -d "$MIRROR/objects" ]; then
+            printf '%s/objects\n' "$MIRROR" > "$CACHE/objects/info/alternates"
+            if mhead="$(git -C "$MIRROR" rev-parse --verify HEAD 2>/dev/null)"; then
+              git -C "$CACHE" update-ref refs/heads/kwf-mirror "$mhead" 2>/dev/null || true
+            fi
+          fi
+          if ! git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1; then
+            export GIT_CONFIG_COUNT=1
+            export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+            export GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+            git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF" 2>/dev/null || true
+            if ! git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1; then
+              MIRROR=""
+              find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+              git init --bare -q "$CACHE"
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+                git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
+            fi
+            unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+            git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null
+          fi
+          git -C "$CACHE" update-ref refs/heads/kwf-cache "$SHA"
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          git init -q "$GITHUB_WORKSPACE"
+          git -C "$GITHUB_WORKSPACE" remote set-url origin "$URL" 2>/dev/null || \
+            git -C "$GITHUB_WORKSPACE" remote add origin "$URL"
+          git -C "$GITHUB_WORKSPACE" config --local gc.auto 0
+          mkdir -p "$GITHUB_WORKSPACE/.git/objects/info"
+          { printf '%s/objects\n' "$CACHE"; if [ -d "$MIRROR/objects" ]; then printf '%s/objects\n' "$MIRROR"; fi; } > "$GITHUB_WORKSPACE/.git/objects/info/alternates"
+          if [ -f "$CACHE/shallow" ] && grep -qxF "$SHA" "$CACHE/shallow"; then printf '%s\n' "$SHA" > "$GITHUB_WORKSPACE/.git/shallow"; fi
+          GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
+          touch "$CACHE/.ready"
+
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
         with:
           persist-credentials: false
 
@@ -2301,7 +2693,56 @@ jobs:
       BLACKSMITH_TEST_SELECTION: ${{ vars.BLACKSMITH_TEST_SELECTION }}
 
     steps:
+      - name: Fast warm checkout
+        if: ${{ startsWith(runner.name, 'kwf-spot-') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          CACHE="/home/runner/actions-runner/_work/.kwf-git-cache"
+          MIRROR="/run/kwf-warm/cloud.git"
+          URL="https://github.com/${REPO}.git"
+          mkdir -p "$CACHE/objects/info"
+          if [ ! -f "$CACHE/config" ]; then git init --bare -q "$CACHE"; fi
+          if [ -d "$MIRROR/objects" ]; then
+            printf '%s/objects\n' "$MIRROR" > "$CACHE/objects/info/alternates"
+            if mhead="$(git -C "$MIRROR" rev-parse --verify HEAD 2>/dev/null)"; then
+              git -C "$CACHE" update-ref refs/heads/kwf-mirror "$mhead" 2>/dev/null || true
+            fi
+          fi
+          if ! git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1; then
+            export GIT_CONFIG_COUNT=1
+            export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+            export GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+            git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF" 2>/dev/null || true
+            if ! git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1; then
+              MIRROR=""
+              find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+              git init --bare -q "$CACHE"
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+                git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
+            fi
+            unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+            git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null
+          fi
+          git -C "$CACHE" update-ref refs/heads/kwf-cache "$SHA"
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          git init -q "$GITHUB_WORKSPACE"
+          git -C "$GITHUB_WORKSPACE" remote set-url origin "$URL" 2>/dev/null || \
+            git -C "$GITHUB_WORKSPACE" remote add origin "$URL"
+          git -C "$GITHUB_WORKSPACE" config --local gc.auto 0
+          mkdir -p "$GITHUB_WORKSPACE/.git/objects/info"
+          { printf '%s/objects\n' "$CACHE"; if [ -d "$MIRROR/objects" ]; then printf '%s/objects\n' "$MIRROR"; fi; } > "$GITHUB_WORKSPACE/.git/objects/info/alternates"
+          if [ -f "$CACHE/shallow" ] && grep -qxF "$SHA" "$CACHE/shallow"; then printf '%s\n' "$SHA" > "$GITHUB_WORKSPACE/.git/shallow"; fi
+          GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
+          touch "$CACHE/.ready"
+
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
         with:
           persist-credentials: false
 
@@ -2409,9 +2850,58 @@ jobs:
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && matrix.workspace.suite != 'python' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && matrix.workspace.suite != 'python' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_WARM_RUNNER_LABEL))) || (matrix.workspace.runner || vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     env:
-      BLACKSMITH_TEST_SELECTION: ${{ vars.BLACKSMITH_TEST_SELECTION }}
+      BLACKSMITH_TEST_SELECTION: ${{ matrix.workspace.suite != 'python' && (((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'))) && '0' || vars.BLACKSMITH_TEST_SELECTION }}
     steps:
+      - name: Fast warm checkout
+        if: ${{ startsWith(runner.name, 'kwf-spot-') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          CACHE="/home/runner/actions-runner/_work/.kwf-git-cache"
+          MIRROR="/run/kwf-warm/cloud.git"
+          URL="https://github.com/${REPO}.git"
+          mkdir -p "$CACHE/objects/info"
+          if [ ! -f "$CACHE/config" ]; then git init --bare -q "$CACHE"; fi
+          if [ -d "$MIRROR/objects" ]; then
+            printf '%s/objects\n' "$MIRROR" > "$CACHE/objects/info/alternates"
+            if mhead="$(git -C "$MIRROR" rev-parse --verify HEAD 2>/dev/null)"; then
+              git -C "$CACHE" update-ref refs/heads/kwf-mirror "$mhead" 2>/dev/null || true
+            fi
+          fi
+          if ! git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1; then
+            export GIT_CONFIG_COUNT=1
+            export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+            export GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+            git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF" 2>/dev/null || true
+            if ! git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1; then
+              MIRROR=""
+              find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+              git init --bare -q "$CACHE"
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+                git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
+            fi
+            unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+            git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null
+          fi
+          git -C "$CACHE" update-ref refs/heads/kwf-cache "$SHA"
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          git init -q "$GITHUB_WORKSPACE"
+          git -C "$GITHUB_WORKSPACE" remote set-url origin "$URL" 2>/dev/null || \
+            git -C "$GITHUB_WORKSPACE" remote add origin "$URL"
+          git -C "$GITHUB_WORKSPACE" config --local gc.auto 0
+          mkdir -p "$GITHUB_WORKSPACE/.git/objects/info"
+          { printf '%s/objects\n' "$CACHE"; if [ -d "$MIRROR/objects" ]; then printf '%s/objects\n' "$MIRROR"; fi; } > "$GITHUB_WORKSPACE/.git/objects/info/alternates"
+          if [ -f "$CACHE/shallow" ] && grep -qxF "$SHA" "$CACHE/shallow"; then printf '%s\n' "$SHA" > "$GITHUB_WORKSPACE/.git/shallow"; fi
+          GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
+          touch "$CACHE/.ready"
+
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
         with:
           persist-credentials: false
 

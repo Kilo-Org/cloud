@@ -241,6 +241,30 @@ describe('tiered pricing', () => {
     }
   });
 
+  test.each([-1_000, Number.NaN, Number.NEGATIVE_INFINITY])(
+    'prices an output or cache count of %p as zero instead of a discount',
+    count => {
+      expect(
+        calculateTieredCost_mUsd(
+          windowTiers,
+          'vendor/model',
+          makeUsage({
+            inputTokens: 100,
+            outputTokens: count,
+            cacheHitTokens: count,
+            cacheWriteTokens: count,
+          })
+        )
+      ).toBe(
+        calculateTieredCost_mUsd(
+          windowTiers,
+          'vendor/model',
+          makeUsage({ inputTokens: 100, outputTokens: 0, cacheHitTokens: 0, cacheWriteTokens: 0 })
+        )
+      );
+    }
+  );
+
   test('requires the first tier to start at zero', () => {
     expect(() =>
       calculateTieredCost_mUsd(

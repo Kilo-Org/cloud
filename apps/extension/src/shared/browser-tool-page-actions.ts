@@ -861,8 +861,9 @@ const runNavigate = async (
 
 const runNavigateBack = async (
   session: BrowserToolPageActionSession,
-  now: () => number
+  options: BrowserToolPageActionOptions
 ): Promise<EvalTabResult> => {
+  const now = options.now ?? Date.now;
   const parsed = navigationHistorySchema.safeParse(await session.send('Page.getNavigationHistory'));
 
   if (!parsed.success) {
@@ -874,6 +875,30 @@ const runNavigateBack = async (
 
   if (previous === undefined) {
     return fail('There is no previous page in the history.');
+  }
+
+  if (previous.url === undefined) {
+    return fail('Going back is blocked: the browser does not name the previous page.');
+  }
+
+  // A tab opened blank can go back to its blank start, which no grant can name; every other destination follows the navigate rules.
+  const isBlankStart = previous.url === 'about:blank';
+  const granted =
+    options.agentAccess !== undefined &&
+    grantsOrigin(options.agentAccess.navigateOrigins, previous.url);
+
+  if (options.agentAccess !== undefined && !granted && !isBlankStart) {
+    return fail(
+      `Going back to ${toBrowserOrigin(previous.url) ?? 'the previous page'} needs a navigate grant for that origin (blocked).`
+    );
+  }
+
+  if (!isBlankStart) {
+    const validation = validateNavigationUrl(previous.url, granted);
+
+    if (!validation.ok) {
+      return fail(validation.error);
+    }
   }
 
   const mainFrameId =
@@ -1337,7 +1362,6 @@ export const runPageBrowserTool = async (
   options: BrowserToolPageActionOptions = {}
 ): Promise<EvalTabResult> => {
   const upstreamName = toUpstreamToolName(name);
-  const now = options.now ?? Date.now;
 
   try {
     if (upstreamName === 'browser_tabs') {
@@ -1373,7 +1397,7 @@ export const runPageBrowserTool = async (
         return await runNavigate(session, args, options);
       }
       case 'browser_navigate_back': {
-        return await runNavigateBack(session, now);
+        return await runNavigateBack(session, options);
       }
       case 'browser_resize': {
         return await runResize(session, args);

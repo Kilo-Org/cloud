@@ -1098,7 +1098,9 @@ organization a request names against the subject itself.
   applies Web's membership change for one organization, `{ operation_id, actor, source_version, subject, org_id, change, notify }`.
   `removed` revokes the member's PATs, first-party and third-party grants, workflow grants,
   sandbox grants and runtime delegations bound to that organization, and publishes their feed
-  entries; credentials of other organizations and personal ones stay. `removed` and `demoted`
+  entries; credentials of other organizations and personal ones stay. `demoted` ends the grants of
+  that organization a plain member cannot hold: those with a scope only a higher role has, and the
+  service-account delegations the member approved. `removed` and `demoted`
   both flag the bot keys the member created in that organization (they stop 7 days later unless
   an admin keeps them). The active OIDC trust policies the member created there stay active, so CI
   does not break, and each gets an `ai.kilo.uts.oidc_policy.creator_offboarded` audit row with its
@@ -2126,7 +2128,8 @@ of `src/oidc-exchange/ssrf-jwks.ts`; `aud` must be the UTS issuer and `iat` at m
 and at most 30 seconds in the future. An invalid SET answers `400 { err, description }`
 (`invalid_request`, `invalid_issuer`, `invalid_key`, `invalid_audience`); a valid one answers
 `202`. Each isolate allows one writer (an IPv4 address or an IPv6 /48) 30 refused SETs a minute;
-after that every request from it answers `429` with `Retry-After` before its body is read.
+after that every request from it answers `429` with `Retry-After` before its body is read. A SET no
+cached key verifies answers `503` and counts as refused when the forced key refresh cools down or fails.
 
 CAEP 1.0 `session-revoked`, `credential-change` (other than `create`), `assurance-level-change`
 with `change_direction: decrease`, `device-compliance-change` to `not-compliant`, and
@@ -3067,7 +3070,7 @@ primary-key probes for the rows that hang off it (`test/db/index-probes.test.ts`
 | Third-party refresh (`readThirdPartyRefresh` in `src/grants/refresh-queries.ts`) | `third_party_refresh_tokens_token_hash_key`, then `third_party_grant_families_pkey`, `third_party_clients_pkey`, `third_party_consents_pkey`, `accounts_pkey` |
 | Replaced third-party token (the rotated-token read in `src/grants/refresh-queries.ts`), only when the hash is no current token | `third_party_rotated_tokens_pkey`, then `third_party_grant_families_pkey` |
 | PAT lookup (`uts.lookup_pat`) | `personal_access_tokens_token_hash_key`, then `accounts_pkey` |
-| Org bot key lookup (`uts.lookup_bot_key`) | `org_bot_keys_token_hash_key` |
+| Org bot key lookup (`uts.lookup_bot_key_v2`) | `org_bot_keys_token_hash_key`, then `accounts_pkey` and `subject_tombstones_subject_idx` for a key a service account holds |
 | Web session check | `browser_sessions_token_hash_key` |
 
 ### Local database and tests

@@ -16,6 +16,7 @@ import {
   MAX_SLA_DAYS,
   MIN_SLA_DAYS,
   SECURITY_AUTOMATION_MIN_SEVERITIES,
+  SECURITY_SEVERITIES,
   isValidDayCount,
 } from '@kilocode/app-shared/security-agent';
 import { RepositoryMultiSelect } from '@/components/code-reviews/RepositoryMultiSelect';
@@ -315,16 +316,24 @@ const AUTO_REMEDIATION_OPTIONS: RadioOption<AutoRemediationMinSeverity>[] =
     ...AUTO_REMEDIATION_OPTION_COPY[value],
   }));
 
-const NOTIFICATION_SEVERITY_OPTIONS: RadioOption<NotificationMinSeverity>[] = [
-  { value: 'critical', label: 'Critical only', description: 'Email for critical findings.' },
-  { value: 'high', label: 'High and above', description: 'Email for high and critical findings.' },
-  {
-    value: 'medium',
+const NOTIFICATION_SEVERITY_OPTION_COPY: Record<
+  NotificationMinSeverity,
+  Omit<RadioOption<NotificationMinSeverity>, 'value'>
+> = {
+  critical: { label: 'Critical only', description: 'Email for critical findings.' },
+  high: { label: 'High and above', description: 'Email for high and critical findings.' },
+  medium: {
     label: 'Medium and above',
     description: 'Email for medium, high, and critical findings.',
   },
-  { value: 'low', label: 'Low and above', description: 'Email for every open severity.' },
-];
+  low: { label: 'Low and above', description: 'Email for every open severity.' },
+};
+
+const NOTIFICATION_SEVERITY_OPTIONS: RadioOption<NotificationMinSeverity>[] =
+  SECURITY_SEVERITIES.map(value => ({
+    value,
+    ...NOTIFICATION_SEVERITY_OPTION_COPY[value],
+  }));
 
 const DISMISS_OPTIONS: RadioOption<AutoDismissConfidenceThreshold>[] = [
   {

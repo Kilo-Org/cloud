@@ -45,6 +45,9 @@ export function useWorkspaceFolders(
   const { mutateAsync: assignWorktree } = useMutation(
     trpc.workspaceFolders.moveWorktree.mutationOptions()
   );
+  const { mutateAsync: setWorktreePositions } = useMutation(
+    trpc.workspaceFolders.setWorktreePositions.mutationOptions()
+  );
   const { mutateAsync: assignSession } = useMutation(
     trpc.workspaceFolders.moveSession.mutationOptions()
   );
@@ -86,42 +89,66 @@ export function useWorkspaceFolders(
     setCollapsedFolderIds(ids => [...new Set([...ids, ...unseen.map(folder => folder.id)])]);
   }, [currentUserId, foldersQuery.data?.folders, organizationId, setCollapsedFolderIds]);
 
-  const refresh = useCallback(async () => {
-    await Promise.all([
-      queryClient.invalidateQueries({ queryKey }),
-      queryClient.invalidateQueries({
-        ...trpc.cliSessionsV2.listWorkspaces.pathFilter(),
-        predicate: query => {
-          const input = sidebarQueryInput(query.queryKey);
-          return (
-            !!input &&
-            input.organizationId === (organizationId ?? null) &&
-            input.userId === currentUserId
-          );
-        },
-      }),
-      queryClient.invalidateQueries({
-        ...trpc.cliSessionsV2.workspaceSummaries.pathFilter(),
-        predicate: query => {
-          const input = sidebarQueryInput(query.queryKey);
-          return (
-            !!input &&
-            input.organizationId === (organizationId ?? null) &&
-            input.userId === currentUserId
-          );
-        },
-      }),
-    ]);
-  }, [currentUserId, organizationId, queryClient, queryKey, trpc]);
+  const matchesSidebarScope = useCallback(
+    (candidateKey: readonly unknown[]) => {
+      const input = sidebarQueryInput(candidateKey);
+      return (
+        !!input &&
+        input.organizationId === (organizationId ?? null) &&
+        input.userId === currentUserId
+      );
+    },
+    [currentUserId, organizationId]
+  );
+
+  const invalidateFolderList = useCallback(async () => {
+    await queryClient.invalidateQueries({ queryKey });
+  }, [queryClient, queryKey]);
+
+  const invalidateWorkspaceQueries = useCallback(
+    async (includeSessionLists = false) => {
+      const invalidations = [
+        queryClient.invalidateQueries({ queryKey }),
+        queryClient.invalidateQueries({
+          ...trpc.cliSessionsV2.listWorkspaces.pathFilter(),
+          predicate: query => matchesSidebarScope(query.queryKey),
+        }),
+        queryClient.invalidateQueries({
+          ...trpc.cliSessionsV2.workspaceSummaries.pathFilter(),
+          predicate: query => matchesSidebarScope(query.queryKey),
+        }),
+      ];
+      if (includeSessionLists) {
+        invalidations.push(
+          queryClient.invalidateQueries({
+            ...trpc.cliSessionsV2.list.pathFilter(),
+            predicate: query => matchesSidebarScope(query.queryKey),
+          }),
+          queryClient.invalidateQueries({
+            ...trpc.cliSessionsV2.search.pathFilter(),
+            predicate: query => matchesSidebarScope(query.queryKey),
+          })
+        );
+      }
+      await Promise.all(invalidations);
+    },
+    [matchesSidebarScope, queryClient, queryKey, trpc]
+  );
+
+  const refresh = useCallback(() => invalidateWorkspaceQueries(), [invalidateWorkspaceQueries]);
 
   const run = useCallback(
-    async (mutation: () => Promise<unknown>, successMessage: string): Promise<boolean> => {
+    async (
+      mutation: () => Promise<unknown>,
+      successMessage: string,
+      invalidateOnSuccess: () => Promise<unknown> = refresh
+    ): Promise<boolean> => {
       if (savingRef.current) return false;
       savingRef.current = true;
       setIsSaving(true);
       try {
         await mutation();
-        await refresh();
+        await invalidateOnSuccess();
         toast.success(successMessage);
         return true;
       } catch {
@@ -143,18 +170,20 @@ export function useWorkspaceFolders(
           folderId
             ? updateFolder({ ...values, organizationId: organizationId ?? null, folderId })
             : createFolder({ ...values, organizationId: organizationId ?? null }),
-        folderId ? 'Folder updated' : 'Folder created'
+        folderId ? 'Folder updated' : 'Folder created',
+        invalidateFolderList
       ),
-    [createFolder, organizationId, run, updateFolder]
+    [createFolder, invalidateFolderList, organizationId, run, updateFolder]
   );
 
   const setFolderColor = useCallback(
     (folderId: string, color: WorkspaceFolderColor) =>
       run(
         () => updateFolder({ folderId, color, organizationId: organizationId ?? null }),
-        'Folder color updated'
+        'Folder color updated',
+        invalidateFolderList
       ),
-    [organizationId, run, updateFolder]
+    [invalidateFolderList, organizationId, run, updateFolder]
   );
 
   const deleteFolder = useCallback(
@@ -193,43 +222,23 @@ export function useWorkspaceFolders(
             folderId,
             organizationId: organizationId ?? null,
           }),
-        folderId ? 'Session moved to folder' : 'Session moved to Ungrouped'
+        folderId ? 'Session moved to folder' : 'Session moved to Ungrouped',
+        () => invalidateWorkspaceQueries(true)
       );
-      if (moved) {
-        const matchesScope = (queryKey: readonly unknown[]) => {
-          const input = sidebarQueryInput(queryKey);
-          return (
-            !!input &&
-            input.organizationId === (organizationId ?? null) &&
-            input.userId === currentUserId
-          );
-        };
-        void queryClient.invalidateQueries({
-          ...trpc.cliSessionsV2.list.pathFilter(),
-          predicate: query => matchesScope(query.queryKey),
-        });
-        void queryClient.invalidateQueries({
-          ...trpc.cliSessionsV2.search.pathFilter(),
-          predicate: query => matchesScope(query.queryKey),
-        });
-        void queryClient.invalidateQueries({
-          ...trpc.cliSessionsV2.workspaceSummaries.pathFilter(),
-          predicate: query => matchesScope(query.queryKey),
-        });
-        if (folderId) setCollapsedFolderIds(ids => ids.filter(id => id !== folderId));
-      }
+      if (moved && folderId) setCollapsedFolderIds(ids => ids.filter(id => id !== folderId));
       return moved;
     },
-    [assignSession, currentUserId, organizationId, queryClient, run, setCollapsedFolderIds, trpc]
+    [assignSession, invalidateWorkspaceQueries, organizationId, run, setCollapsedFolderIds]
   );
 
   const reorderFolders = useCallback(
     (folderIds: string[]) =>
       run(
         () => reorder({ folderIds, organizationId: organizationId ?? null }),
-        'Folder order updated'
+        'Folder order updated',
+        invalidateFolderList
       ),
-    [organizationId, reorder, run]
+    [invalidateFolderList, organizationId, reorder, run]
   );
 
   const reorderSmartFolderWorktrees = useCallback(
@@ -247,10 +256,11 @@ export function useWorkspaceFolders(
             worktreeIds: worktreeIds.map(id => cloudAgentWorktreeIdSchema.parse(id)),
             organizationId: organizationId ?? null,
           }),
-        'Workspace order saved'
+        'Workspace order saved',
+        invalidateFolderList
       );
     },
-    [organizationId, reorderWorktrees, run]
+    [invalidateFolderList, organizationId, reorderWorktrees, run]
   );
 
   /**
@@ -266,23 +276,20 @@ export function useWorkspaceFolders(
       savingRef.current = true;
       setIsSaving(true);
       try {
-        const positions: string[] = [];
         let previous: string | null = null;
-        for (let index = 0; index < orderedWorktreeIds.length; index++) {
+        const positions = orderedWorktreeIds.map(worktreeId => {
           const position = positionBetween(previous, null);
-          positions.push(position);
           previous = position;
-        }
-        await Promise.all(
-          orderedWorktreeIds.map((worktreeId, index) =>
-            assignWorktree({
-              worktreeId: cloudAgentWorktreeIdSchema.parse(worktreeId),
-              folderId,
-              organizationId: organizationId ?? null,
-              position: positions[index],
-            })
-          )
-        );
+          return {
+            worktreeId: cloudAgentWorktreeIdSchema.parse(worktreeId),
+            position,
+          };
+        });
+        await setWorktreePositions({
+          folderId,
+          organizationId: organizationId ?? null,
+          positions,
+        });
         await refresh();
         toast.success('Workspace order saved');
         return true;
@@ -295,7 +302,7 @@ export function useWorkspaceFolders(
         setIsSaving(false);
       }
     },
-    [assignWorktree, organizationId, refresh]
+    [organizationId, refresh, setWorktreePositions]
   );
 
   const toggleFolder = useCallback(

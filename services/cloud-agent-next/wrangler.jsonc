@@ -13,22 +13,25 @@
   "upload_source_maps": true,
   "version_metadata": { "binding": "CF_VERSION_METADATA" },
   "rules": [{ "type": "Text", "globs": ["**/*.sql"], "fallthrough": true }],
-  "workers_dev": true,
+  "workers_dev": false,
   "dev": {
     "port": 8794,
     "local_protocol": "http",
     "ip": "0.0.0.0",
   },
   // Traces stay off: a trace records outbound URLs, and a Worker that binds STS records none
-  // (services/sts/test/repo/worker-configs.ts).
+  // (services/sts/test/repo/worker-configs.ts). `/stream`, `/terminal` and the preview entry carry
+  // single-use tickets in the query string, so persisted logs keep no invocation URL. Logpush
+  // already ships each invocation and stays on: it has no redacted Axiom destination to move to.
   "observability": {
     "enabled": false,
     "head_sampling_rate": 1,
+    "redact_query_string": true,
     "logs": {
       "enabled": true,
       "head_sampling_rate": 1,
       "persist": true,
-      "invocation_logs": true,
+      "invocation_logs": false,
     },
     "traces": {
       "enabled": false,
@@ -189,6 +192,7 @@
       "binding": "CONTAINER_USAGE_METER",
       "service": "container-usage-meter",
       "entrypoint": "ContainerUsageMeter",
+      "props": { "caller": "cloud-agent-next" },
     },
     // STS serves the runtime secret bundle and mints this Worker's outbound service tokens over
     // the account-internal binding. `props.caller` is what STS authorizes on and must equal this
@@ -444,6 +448,14 @@
       },
     ],
   },
+  // Per-sandbox control-log uploads. A healthy wrapper sends about 14 a minute.
+  "ratelimits": [
+    {
+      "name": "CONTROL_LOG_LIMITER",
+      "namespace_id": "1037",
+      "simple": { "limit": 120, "period": 60 },
+    },
+  ],
   /**
    * Named Environments
    * https://developers.cloudflare.com/workers/wrangler/configuration/#named-environments
@@ -528,6 +540,7 @@
           "binding": "CONTAINER_USAGE_METER",
           "service": "container-usage-meter",
           "entrypoint": "ContainerUsageMeter",
+          "props": { "caller": "cloud-agent-next" },
         },
         {
           "binding": "UTS_TICKET_REDEEMER",
@@ -648,6 +661,13 @@
           },
         ],
       },
+      "ratelimits": [
+        {
+          "name": "CONTROL_LOG_LIMITER",
+          "namespace_id": "1038",
+          "simple": { "limit": 120, "period": 60 },
+        },
+      ],
     },
   },
 }

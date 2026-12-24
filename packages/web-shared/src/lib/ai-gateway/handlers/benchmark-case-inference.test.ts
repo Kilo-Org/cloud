@@ -3,16 +3,16 @@ import { describe, it, expect } from '@jest/globals';
 // First, so the server config module sees its placeholders before it loads.
 import './benchmark-case-inference-test-env';
 
+import { rawClientIp } from '@kilocode/web-shared/lib/bouncer/inference';
 import { rebuildBenchmarkProxyRequest } from './benchmark-case-inference';
 
 /**
  * The rebuilt-request boundary of the benchmark gateway handler.
  *
  * `handleBenchmarkCaseInference` authenticates a signed assignment, then hands the normal LLM
- * proxy a rebuilt `/api/v1/<api>` request. The proxy derives the client IP from
- * `x-forwarded-for` only and refuses before any admission work when it is absent, so these
- * cases pin exactly what the rebuild carries: the hop's own transport `x-forwarded-for` and
- * `host`, and nothing invented.
+ * proxy a rebuilt `/api/v1/<api>` request. The proxy derives the client IP from the forwarding
+ * headers and refuses before any admission work when it is absent, so these cases pin exactly
+ * what the rebuild carries: the hop's own transport address and `host`, and nothing invented.
  */
 const CASE_BODY = {
   model: 'openai/gpt-4o',
@@ -23,8 +23,9 @@ describe('benchmark gateway rebuilt proxy request', () => {
   it('carries the hop x-forwarded-for so the proxy can pass its client-IP check', () => {
     const rebuilt = rebuildBenchmarkProxyRequest('chat/completions', CASE_BODY, '203.0.113.7');
 
-    // The proxy reads exactly this header; without it the call never reaches admission.
-    expect(rebuilt.headers.get('x-forwarded-for')).toBe('203.0.113.7');
+    // Without an address the call never reaches admission, on the platform as well as locally.
+    expect(rawClientIp(rebuilt, {})).toBe('203.0.113.7');
+    expect(rawClientIp(rebuilt, { VERCEL: '1' })).toBe('203.0.113.7');
     expect(rebuilt.url).toBe('https://ai-gateway.internal/api/v1/chat/completions');
     expect(rebuilt.method).toBe('POST');
   });
@@ -34,6 +35,7 @@ describe('benchmark gateway rebuilt proxy request', () => {
 
     // Nothing synthesized: the proxy's own missing-IP refusal still applies.
     expect(rebuilt.headers.get('x-forwarded-for')).toBeNull();
+    expect(rebuilt.headers.get('x-vercel-forwarded-for')).toBeNull();
   });
 
   it('sends only the transport IP and the JSON content type as headers', () => {
@@ -42,7 +44,7 @@ describe('benchmark gateway rebuilt proxy request', () => {
     const names = [...rebuilt.headers.keys()].filter(
       name => !name.startsWith('sec-') && name !== 'accept'
     );
-    expect(names.sort()).toEqual(['content-type', 'x-forwarded-for']);
+    expect(names.sort()).toEqual(['content-type', 'x-forwarded-for', 'x-vercel-forwarded-for']);
     expect(rebuilt.headers.get('content-type')).toBe('application/json');
   });
 

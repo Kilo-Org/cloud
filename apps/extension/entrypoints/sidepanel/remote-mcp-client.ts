@@ -149,6 +149,92 @@ const withoutInteractiveSignIn = (provider: RemoteMcpOAuthProvider): RemoteMcpOA
   },
 });
 
+const hasSameNonOAuthCredentials = (left: RemoteMcpAuth, right: RemoteMcpAuth): boolean => {
+  if (left.type === 'oauth' || right.type === 'oauth') {
+    return left.type === right.type;
+  }
+  switch (left.type) {
+    case 'none': {
+      return right.type === 'none';
+    }
+    case 'bearer': {
+      return right.type === 'bearer' && left.token === right.token;
+    }
+    case 'header': {
+      return (
+        right.type === 'header' &&
+        left.headerName === right.headerName &&
+        left.headerValue === right.headerValue
+      );
+    }
+  }
+};
+
+/*
+ * Every OAuth provider writes state mid-connect, and an interactive connect can
+ * block on the user for minutes. This wrapper keeps those writes out of another
+ * account's store after a scope switch and hides a server that was reconfigured
+ * (URL or auth changed) since the connect snapshot, so credentials issued for
+ * the old configuration are never read or written under the new one.
+ */
+const createConnectStorageArea = (
+  server: RemoteMcpServer,
+  storageArea: RemoteMcpStorageArea
+): RemoteMcpStorageArea => {
+  const generation = accountScopeGeneration();
+  const serverKey = scopedStoreKey(REMOTE_MCP_STORAGE_KEY);
+  const hideReconfiguredServer = (raw: unknown) =>
+    raw === undefined || raw === null
+      ? raw
+      : withoutRemoteMcpServerIf(
+          raw,
+          server.id,
+          current =>
+            current.url !== server.url || !hasSameNonOAuthCredentials(current.auth, server.auth)
+        );
+  return {
+    getItem: async key => {
+      if (accountScopeGeneration() !== generation) {
+        return;
+      }
+      const value = await storageArea.getItem(key);
+      return key === serverKey ? hideReconfiguredServer(value) : value;
+    },
+    setItem: (key, value) => {
+      if (accountScopeGeneration() !== generation) {
+        return;
+      }
+      return storageArea.setItem(key, value);
+    },
+  };
+};
+
+/*
+ * Merge one connection outcome onto the latest persisted record. A server that
+ * was removed or reconfigured since the connect snapshot keeps its current state.
+ */
+const mergeConnectOutcome = (
+  store: RemoteMcpStore,
+  original: RemoteMcpServer,
+  outcome: RemoteMcpServer
+): RemoteMcpStore => {
+  const current = store.servers.find(server => server.id === original.id);
+  if (
+    current === undefined ||
+    current.url !== original.url ||
+    !hasSameNonOAuthCredentials(current.auth, original.auth)
+  ) {
+    return store;
+  }
+  return upsertRemoteMcpServer(store, {
+    ...current,
+    cachedTools: outcome.cachedTools,
+    lastConnectedAt: outcome.lastConnectedAt,
+    lastError: outcome.lastError,
+    status: outcome.status,
+  });
+};
+
 const makeAuthProvider = (
   server: RemoteMcpServer,
   storageArea?: RemoteMcpStorageArea,
@@ -157,7 +243,10 @@ const makeAuthProvider = (
   if (server.auth.type !== 'oauth' || storageArea === undefined) {
     return undefined;
   }
-  const provider = createRemoteMcpOAuthProvider({ server, storageArea });
+  const provider = createRemoteMcpOAuthProvider({
+    server,
+    storageArea: createConnectStorageArea(server, storageArea),
+  });
   return allowInteractiveSignIn ? provider : withoutInteractiveSignIn(provider);
 };
 
@@ -806,7 +895,8 @@ const listAllTools = async (
     // eslint-disable-next-line no-await-in-loop -- pages must be fetched in cursor order.
     const result = await client.listTools(params, { signal });
 
-    for (const tool of result.tools) {
+    // One page can be arbitrarily large, so the cap bounds the copy and not only the page count.
+    for (const tool of result.tools.slice(0, MAX_CACHED_TOOLS_PER_SERVER - tools.length)) {
       tools.push({
         description: tool.description,
         inputSchema: tool.inputSchema,
@@ -909,8 +999,9 @@ export const connectRemoteMcpServer = async ({
 /*
  * Connect a server and persist the connection results. The merge runs on the
  * store the serialized update loads, so OAuth tokens written by the provider
- * mid-connect survive, and only the connection fields are saved. Returns the
- * saved servers, or undefined when the server was removed mid-connect.
+ * mid-connect survive, and only the connection fields are saved. A server that
+ * was reconfigured mid-connect keeps its current state. Returns the saved
+ * servers, or undefined when the server was removed mid-connect.
  */
 export const connectAndPersistRemoteMcpServer = async ({
   fetch: fetchFn,
@@ -924,17 +1015,10 @@ export const connectAndPersistRemoteMcpServer = async ({
   const updated = await connectRemoteMcpServer({ fetch: fetchFn, server, storageArea });
 
   const outcome = await updateRemoteMcpStore(storageArea, freshStore => {
-    const freshServer = freshStore.servers.find(found => found.id === server.id);
-    if (freshServer === undefined) {
+    if (!freshStore.servers.some(found => found.id === server.id)) {
       return { result: undefined, store: freshStore };
     }
-    const nextStore = upsertRemoteMcpServer(freshStore, {
-      ...freshServer,
-      cachedTools: updated.cachedTools,
-      lastConnectedAt: updated.lastConnectedAt,
-      lastError: updated.lastError,
-      status: updated.status,
-    });
+    const nextStore = mergeConnectOutcome(freshStore, server, updated);
     return { result: nextStore.servers, store: nextStore };
   });
   return outcome.status === 'applied' ? outcome.result : undefined;
@@ -956,91 +1040,6 @@ export const isRemoteMcpServerFresh = (
   }
   const age = now - connectedAt;
   return age >= 0 && age < REMOTE_MCP_MOUNT_REFRESH_TTL_MS;
-};
-
-const hasSameNonOAuthCredentials = (left: RemoteMcpAuth, right: RemoteMcpAuth): boolean => {
-  if (left.type === 'oauth' || right.type === 'oauth') {
-    return left.type === right.type;
-  }
-  switch (left.type) {
-    case 'none': {
-      return right.type === 'none';
-    }
-    case 'bearer': {
-      return right.type === 'bearer' && left.token === right.token;
-    }
-    case 'header': {
-      return (
-        right.type === 'header' &&
-        left.headerName === right.headerName &&
-        left.headerValue === right.headerValue
-      );
-    }
-  }
-};
-
-/*
- * OAuth providers created by a mount refresh may write state mid-connect. This
- * wrapper keeps those writes out of another account's store after a scope
- * switch and drops the write when the server was reconfigured (URL or auth
- * changed) since the refresh snapshot, matching the final merge's skip rule.
- */
-const createRefreshStorageArea = ({
-  generation,
-  server,
-  storageArea,
-}: {
-  readonly generation: number;
-  readonly server: RemoteMcpServer;
-  readonly storageArea: RemoteMcpStorageArea;
-}): RemoteMcpStorageArea => {
-  const serverKey = scopedStoreKey(REMOTE_MCP_STORAGE_KEY);
-  const hideReconfiguredServer = (raw: unknown) =>
-    raw === undefined || raw === null
-      ? raw
-      : withoutRemoteMcpServerIf(
-          raw,
-          server.id,
-          current =>
-            current.url !== server.url || !hasSameNonOAuthCredentials(current.auth, server.auth)
-        );
-  return {
-    getItem: async key => {
-      if (accountScopeGeneration() !== generation) {
-        return;
-      }
-      const value = await storageArea.getItem(key);
-      return key === serverKey ? hideReconfiguredServer(value) : value;
-    },
-    setItem: (key, value) => {
-      if (accountScopeGeneration() !== generation) {
-        return;
-      }
-      return storageArea.setItem(key, value);
-    },
-  };
-};
-
-const mergeRefreshOutcome = (
-  store: RemoteMcpStore,
-  original: RemoteMcpServer,
-  outcome: RemoteMcpServer
-): RemoteMcpStore => {
-  const current = store.servers.find(server => server.id === original.id);
-  if (
-    current === undefined ||
-    current.url !== original.url ||
-    !hasSameNonOAuthCredentials(current.auth, original.auth)
-  ) {
-    return store;
-  }
-  return upsertRemoteMcpServer(store, {
-    ...current,
-    cachedTools: outcome.cachedTools,
-    lastConnectedAt: outcome.lastConnectedAt,
-    lastError: outcome.lastError,
-    status: outcome.status,
-  });
 };
 
 /*
@@ -1094,13 +1093,13 @@ export const refreshRemoteMcpServersOnMount = async ({
         fetch: fetchFn,
         server,
         ...(signal === undefined ? {} : { signal }),
-        storageArea: createRefreshStorageArea({ generation, server, storageArea }),
+        storageArea,
       });
       if (isAborted(signal) || accountScopeGeneration() !== generation) {
         return;
       }
       outcomes.set(server.id, outcome);
-      onProgress?.(current => mergeRefreshOutcome(current, server, outcome));
+      onProgress?.(current => mergeConnectOutcome(current, server, outcome));
     }
   };
 
@@ -1121,7 +1120,7 @@ export const refreshRemoteMcpServersOnMount = async ({
       const outcome = outcomes.get(freshServer.id);
       const original = targetsById.get(freshServer.id);
       if (outcome !== undefined && original !== undefined) {
-        nextStore = mergeRefreshOutcome(nextStore, original, outcome);
+        nextStore = mergeConnectOutcome(nextStore, original, outcome);
       }
     }
     if (nextStore === freshStore) {

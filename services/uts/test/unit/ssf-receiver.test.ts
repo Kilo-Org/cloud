@@ -733,12 +733,23 @@ describe('SSF push receiver: transient JWKS failures and refresh cooldown', () =
     expect(h.applied.map(input => input.operation)).toEqual(['revoke']);
     expect(h.published.flat()).toHaveLength(1);
 
-    // None of the 503 answers spent the writer's refusal-window quota.
+    // Each SET that failed against the cached keys without a fresh key set spent one refusal.
     const untrusted = await signSet({ iss: 'https://attacker.example.com' });
-    for (let refused = 0; refused < 30; refused += 1) {
+    for (let refused = 0; refused < 28; refused += 1) {
       expect((await handleSsfEvents(post(untrusted), deps)).status).toBe(400);
     }
     expect((await handleSsfEvents(post(untrusted), deps)).status).toBe(429);
+  });
+
+  it('stops verifying forged SETs a writer sends while the forced refresh cools down', async () => {
+    const h = harness({ jwksFresh: () => false });
+    const forged = await signSet({}, { key: strangerKey });
+    for (let sent = 0; sent < 30; sent += 1) {
+      expect((await handleSsfEvents(post(forged), h.deps)).status).toBe(503);
+    }
+    const reads = h.jwksRefreshes.length;
+    expect((await handleSsfEvents(post(forged), h.deps)).status).toBe(429);
+    expect(h.jwksRefreshes).toHaveLength(reads);
   });
 
   it('does not force a redundant JWKS refresh when the initial load was already fresh', async () => {

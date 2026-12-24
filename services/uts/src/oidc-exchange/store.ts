@@ -308,23 +308,21 @@ export async function exchangeWorkloadOidcDelegated(
 }
 
 export async function listOidcPoliciesForOrg(
-  store: IdentityStore,
+  db: UtsDb,
   orgId: string,
   botUserId?: string
 ): Promise<StoredOidcTrustPolicy[]> {
-  const rows = await store.drizzle(db =>
-    db
-      .select()
-      .from(oidcTrustPolicies)
-      .where(
-        and(
-          eq(oidcTrustPolicies.orgId, orgId),
-          eq(oidcTrustPolicies.status, 'active'),
-          ...(botUserId ? [eq(oidcTrustPolicies.botUserId, botUserId)] : [])
-        )
+  const rows = await db
+    .select()
+    .from(oidcTrustPolicies)
+    .where(
+      and(
+        eq(oidcTrustPolicies.orgId, orgId),
+        eq(oidcTrustPolicies.status, 'active'),
+        ...(botUserId ? [eq(oidcTrustPolicies.botUserId, botUserId)] : [])
       )
-      .orderBy(desc(oidcTrustPolicies.createdAt))
-  );
+    )
+    .orderBy(desc(oidcTrustPolicies.createdAt));
   return rows.map(toStoredPolicy);
 }
 

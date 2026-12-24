@@ -2,6 +2,7 @@ import { awsRoleArnAccountId } from '@kilocode/worker-utils/aws-byoc';
 import { STANDARD_SCM_HOSTS } from '@kilocode/worker-utils/scm-capability-contract';
 import { awsEc2Ref, type AwsEc2Egress } from '../sandbox-control/aws-ec2-lifecycle.js';
 import { buildNativeEgressAllowlist } from '../sandbox-control/egress-policy.js';
+import { doCapabilityArgs } from '../do-capability.js';
 import type { Env } from '../types.js';
 
 /** What the allocation may reach. A build grant routes its audit and SCM requests to the build. */
@@ -38,7 +39,9 @@ export function awsStackProxyEgress(env: Env, policy: AwsStackProxyEgressPolicy)
               networkSecretHosts: policy.networkSecretHosts,
               providerRoutingTargets: [],
             });
-      await env.AWS_STACK_PROXY.getByName(workspace.config.installation).grant(
+      const { installation } = workspace.config;
+      const capability = doCapabilityArgs(env, 'AwsStackProxy', 'grant', installation);
+      await env.AWS_STACK_PROXY.getByName(installation).grant(
         { region: workspace.config.region, accountId },
         {
           address: workspace.privateIp,
@@ -53,13 +56,17 @@ export function awsStackProxyEgress(env: Env, policy: AwsStackProxyEgressPolicy)
             ? { networkSecretHosts: [...policy.networkSecretHosts] }
             : {}),
           ...(policy.build ? { build: policy.build } : {}),
-        }
+        },
+        ...capability
       );
     },
-    revoke: workspace =>
-      env.AWS_STACK_PROXY.getByName(workspace.config.installation).revoke(
+    async revoke(workspace) {
+      const { installation } = workspace.config;
+      return env.AWS_STACK_PROXY.getByName(installation).revoke(
         workspace.privateIp,
-        workspace.allocation.id
-      ),
+        workspace.allocation.id,
+        ...doCapabilityArgs(env, 'AwsStackProxy', 'revoke', installation)
+      );
+    },
   };
 }

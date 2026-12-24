@@ -1735,7 +1735,7 @@ describe('getProvider BYOK failover candidates', () => {
 
 describe('getProvider routing decision for custom LLMs', () => {
   async function routeCustomLlm({
-    countryCode = null,
+    countryCode = 'US',
     member = true,
     credentials = JSON.stringify({ type: 'api_key', api_key: 'upstream-key' }),
   }: { countryCode?: string | null; member?: boolean; credentials?: string } = {}) {

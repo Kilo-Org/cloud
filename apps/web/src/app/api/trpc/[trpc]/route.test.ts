@@ -28,6 +28,9 @@ jest.mock('@/routers/root-router', () => {
   return {
     rootRouter: t.router({
       ok: t.procedure.query(() => 'ok'),
+      echo: t.procedure
+        .input((value: unknown) => value)
+        .mutation(({ input }) => JSON.stringify(input).length),
       fail: t.procedure.query(() => {
         throw new TRPCError({
           code: 'BAD_REQUEST',
@@ -68,6 +71,41 @@ it.each(['development', 'production', 'test'] as const)(
     }
   }
 );
+
+it('bounds a chunked body before authenticating and still runs one within the bound', async () => {
+  const { POST } = await import('./route');
+  const chunked = (chunks: number) => {
+    let sent = 0;
+    const init: RequestInit & { duplex: 'half' } = {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      duplex: 'half',
+      body: new ReadableStream<Uint8Array>({
+        pull(controller) {
+          sent += 1;
+          if (sent === 1) controller.enqueue(new TextEncoder().encode('"'));
+          else if (sent <= chunks + 1) controller.enqueue(new Uint8Array(1024 * 1024).fill(0x61));
+          else {
+            controller.enqueue(new TextEncoder().encode('"'));
+            controller.close();
+          }
+        },
+      }),
+    };
+    return POST(new Request('http://localhost/api/trpc/echo', init));
+  };
+
+  const oversized = await chunked(5);
+  expect(oversized.status).toBe(413);
+  await expect(oversized.json()).resolves.toMatchObject({
+    error: { data: { code: 'PAYLOAD_TOO_LARGE' } },
+  });
+  expect(mockCreateTRPCContext).not.toHaveBeenCalled();
+
+  const admitted = await chunked(1);
+  expect(admitted.status).toBe(200);
+  await expect(admitted.json()).resolves.toEqual({ result: { data: 1024 * 1024 + 2 } });
+});
 
 it('a context that could not check the credential answers 503 for JSONL and plain JSON', async () => {
   mockCreateTRPCContext.mockRejectedValue(

@@ -311,7 +311,10 @@ test('a lint-only input lints every workspace and typechecks none', () => {
     );
     assert.deepEqual(
       selectGroups(result),
-      { typecheck_groups: [], lint_groups: ['trpc', 'web', 'packages', 'services'] },
+      {
+        typecheck_groups: [],
+        lint_groups: ['trpc', 'web', 'packages', 'services-1', 'services-2'],
+      },
       file
     );
   }
@@ -397,7 +400,7 @@ test('a full check keeps every group, including both trpc rows', () => {
     }),
     {
       typecheck_groups: ['web', 'storybook', 'trpc', 'packages-1', 'packages-2'],
-      lint_groups: ['trpc', 'web', 'packages', 'services'],
+      lint_groups: ['trpc', 'web', 'packages', 'services-1', 'services-2'],
     }
   );
 });
@@ -409,7 +412,7 @@ test('a check-script change keeps that check full and leaves the other quiet', (
   });
   assert.deepEqual(groups({ full_checks: ['lint'] }), {
     typecheck_groups: [],
-    lint_groups: ['trpc', 'web', 'packages', 'services'],
+    lint_groups: ['trpc', 'web', 'packages', 'services-1', 'services-2'],
   });
 });
 
@@ -442,16 +445,20 @@ test('a partial selection keeps only the groups its workspaces need', () => {
   });
   assert.deepEqual(groups({ dirs: ['services/leaf'] }), {
     typecheck_groups: [],
-    lint_groups: ['services'],
+    lint_groups: ['services-2'],
+  });
+  assert.deepEqual(groups({ dirs: ['services/agent'] }), {
+    typecheck_groups: [],
+    lint_groups: ['services-1'],
   });
   assert.deepEqual(groups({ dirs: ['services/leaf', 'packages/db'] }), {
     typecheck_groups: [],
-    lint_groups: ['packages', 'services'],
+    lint_groups: ['packages', 'services-2'],
   });
 });
 
 test('the lint groups cover every workspace exactly once', () => {
-  assert.deepEqual(LINT_GROUPS, ['trpc', 'web', 'packages', 'services']);
+  assert.deepEqual(LINT_GROUPS, ['trpc', 'web', 'packages', 'services-1', 'services-2']);
   const dirs = [...items.map(item => item.dir), 'apps/extension', 'apps/storybook'];
   const byGroup = new Map(LINT_GROUPS.map(group => [group, []]));
   for (const dir of dirs) {
@@ -467,8 +474,10 @@ test('the lint groups cover every workspace exactly once', () => {
   assert.deepEqual(byGroup.get('trpc'), ['apps/mobile', 'apps/extension']);
   assert.deepEqual(byGroup.get('web'), ['apps/web']);
   assert.ok(byGroup.get('packages').every(dir => !dir.startsWith('services/')));
-  assert.ok(byGroup.get('services').every(dir => dir.startsWith('services/')));
-  assert.ok(byGroup.get('services').includes('services/agent/wrapper'));
+  assert.ok(byGroup.get('services-1').every(dir => dir.startsWith('services/')));
+  assert.ok(byGroup.get('services-2').every(dir => dir.startsWith('services/')));
+  assert.ok(byGroup.get('services-1').includes('services/agent/wrapper'));
+  assert.ok(byGroup.get('services-2').includes('services/leaf'));
   assert.deepEqual(groups({ full_checks: ['lint'] }).lint_groups, LINT_GROUPS);
 });
 
@@ -489,7 +498,7 @@ test('the groups mode prints the groups for a selection on standard input', () =
   });
   assert.deepEqual(JSON.parse(full), {
     typecheck_groups: ['web', 'storybook', 'trpc', 'packages-1', 'packages-2'],
-    lint_groups: ['trpc', 'web', 'packages', 'services'],
+    lint_groups: ['trpc', 'web', 'packages', 'services-1', 'services-2'],
   });
 });
 

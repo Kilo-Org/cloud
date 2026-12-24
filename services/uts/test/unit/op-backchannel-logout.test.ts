@@ -173,7 +173,6 @@ describe('OIDC OP Back-Channel Logout 1.0', () => {
         nowSeconds: () => 1_800_000_000,
       }
     );
-    expect(outcome).toEqual({ clientId: CLIENT_ID, status: 'sent', httpStatus: 200 });
     expect(posted).toHaveLength(1);
     expect(posted[0].method).toBe('POST');
     expect(posted[0].redirect).toBe('manual');
@@ -181,6 +180,12 @@ describe('OIDC OP Back-Channel Logout 1.0', () => {
     expect(token).toBeTruthy();
     const header = decodeProtectedHeader(token!);
     const claims = decodeJwt(token!);
+    expect(outcome).toEqual({
+      clientId: CLIENT_ID,
+      status: 'sent',
+      httpStatus: 200,
+      tokenJti: claims.jti,
+    });
     expect(header.typ).toBe(UTS_LOGOUT_TOKEN_JWT_TYPE);
     expect(claims).toMatchObject({
       iss: ISSUER,
@@ -234,5 +239,83 @@ describe('OIDC OP Back-Channel Logout 1.0', () => {
     });
     expect(outcomes).toHaveLength(MAX_BACKCHANNEL_LOGOUT_TARGETS);
     expect(posted).toHaveLength(MAX_BACKCHANNEL_LOGOUT_TARGETS);
+  });
+
+  it('audits Logout Token issuance before delivery and omits tokenJti when no token is signed', async () => {
+    const events: string[] = [];
+    const audited: unknown[] = [];
+    const sid = crypto.randomUUID();
+    const target = {
+      clientId: CLIENT_ID,
+      subject: 'user-1',
+      sid,
+      backchannelLogoutUri: LOGOUT_URI,
+      signedResponseAlg: 'ML-DSA-87' as const,
+    };
+
+    const sent = await sendBackchannelLogout(target, {
+      config,
+      signLogoutToken: async () => {
+        events.push('sign');
+        return { status: 'signed', token: 'eyJ.e30.sig' };
+      },
+      auditIssuance: record => {
+        events.push('audit');
+        audited.push(record);
+      },
+      fetchImpl: (async () => {
+        events.push('fetch');
+        return new Response(null, { status: 200 });
+      }) as typeof fetch,
+    });
+    expect(events).toEqual(['sign', 'audit', 'fetch']);
+    expect(sent.status).toBe('sent');
+    expect(sent.status === 'sent' ? sent.tokenJti : undefined).toEqual(expect.any(String));
+    expect(audited).toEqual([
+      {
+        environment: 'production',
+        clientId: CLIENT_ID,
+        subject: 'user-1',
+        sid,
+        jti: sent.status === 'sent' ? sent.tokenJti : '',
+        alg: 'ML-DSA-87',
+      },
+    ]);
+
+    // Delivery failures after signing still return tokenJti and emit the issuance audit.
+    audited.length = 0;
+    const failedPost = await sendBackchannelLogout(target, {
+      config,
+      signLogoutToken: async () => ({ status: 'signed', token: 'eyJ.e30.sig' }),
+      auditIssuance: record => {
+        audited.push(record);
+      },
+      fetchImpl: (async () => new Response(null, { status: 503 })) as typeof fetch,
+    });
+    expect(failedPost).toEqual({
+      clientId: CLIENT_ID,
+      status: 'failed',
+      reason: 'http_503',
+      tokenJti: expect.any(String),
+    });
+    expect(audited).toHaveLength(1);
+
+    // Pre-sign failures (signer unavailable or refused URI) never audit issuance or return tokenJti.
+    audited.length = 0;
+    const unavailable = await sendBackchannelLogout(target, {
+      config,
+      signLogoutToken: async () => ({ status: 'unavailable' }),
+      auditIssuance: record => {
+        audited.push(record);
+      },
+      fetchImpl: (async () => new Response(null, { status: 200 })) as typeof fetch,
+    });
+    expect(unavailable).toEqual({
+      clientId: CLIENT_ID,
+      status: 'failed',
+      reason: 'unavailable',
+    });
+    expect('tokenJti' in unavailable).toBe(false);
+    expect(audited).toEqual([]);
   });
 });

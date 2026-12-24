@@ -47,6 +47,7 @@ import {
   GLOBAL_NATIVE_REFRESH_INTERVAL_MS,
   handleKiloFacadeRequest,
   publicCloudAgentDirectory,
+  MAX_PUBLIC_SUBSCRIBERS,
   UserKiloFacade,
   type KiloFacadeNativeTailOpener,
 } from './user-kilo-facade';
@@ -2942,6 +2943,143 @@ describe('hosted global native events', () => {
     } finally {
       await first.cancel();
       await second.cancel();
+    }
+  });
+});
+
+describe('public event stream bounds', () => {
+  const kiloRootId = 'ses_12345678901234567890123456';
+
+  function facadeWithRoot() {
+    const env = envStub();
+    vi.mocked(env.SESSION_INGEST.listCloudAgentRootSessions).mockResolvedValue({
+      items: [
+        {
+          kiloSessionId: kiloRootId,
+          cloudAgentSessionId: 'workspace_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+          workspaceId: 'worktree_11111111-1111-4111-8111-111111111111',
+          userId: 'usr_1',
+          organizationId: null,
+          title: 'Owned root',
+          gitUrl: null,
+          gitBranch: null,
+          profileId: null,
+          createdOnPlatform: 'unknown',
+          created: 100,
+          updated: 200,
+        },
+      ],
+      nextCursor: null,
+    });
+    const close = vi.fn();
+    const openNativeTail = vi.fn(async (): Promise<NativeTailOpenResult> => ({
+      kind: 'open',
+      tail: { run: async () => {}, close },
+    }));
+    const waitUntil = vi.fn<(promise: Promise<unknown>) => void>();
+    const facade = new UserKiloFacade({ waitUntil } as unknown as DurableObjectState, env);
+    const settle = () => Promise.all(waitUntil.mock.calls.map(([promise]) => promise));
+    return { facade, openNativeTail, close, settle };
+  }
+
+  it('shares one native tail per root and closes it with the last global subscriber', async () => {
+    const { facade, openNativeTail, close, settle } = facadeWithRoot();
+    const streams = Array.from({ length: 3 }, () =>
+      facade.openPublicGlobalEventStream('usr_1', openNativeTail)
+    );
+    await settle();
+    expect(openNativeTail).toHaveBeenCalledTimes(1);
+    await streams[0]?.body?.cancel();
+    await streams[1]?.body?.cancel();
+    expect(close).not.toHaveBeenCalled();
+    await streams[2]?.body?.cancel();
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a stream past the subscriber cap until one closes', async () => {
+    const { facade } = facadeWithRoot();
+    const streams = Array.from({ length: MAX_PUBLIC_SUBSCRIBERS }, () =>
+      facade.openPublicSessionEventStream(kiloRootId)
+    );
+    try {
+      expect(streams.every(stream => stream.status === 200)).toBe(true);
+      const tail = { run: vi.fn(async () => {}), close: vi.fn() };
+      const refused = facade.openPublicSessionEventStream(kiloRootId, { tail });
+      expect(refused.status).toBe(429);
+      expect(tail.close).toHaveBeenCalledOnce();
+      expect(tail.run).not.toHaveBeenCalled();
+
+      await streams.pop()?.body?.cancel();
+      const admitted = facade.openPublicSessionEventStream(kiloRootId);
+      expect(admitted.status).toBe(200);
+      streams.push(admitted);
+    } finally {
+      await Promise.all(
+        streams.map(async stream => {
+          await stream.body?.cancel();
+        })
+      );
+    }
+  });
+});
+
+describe('event stream limit across routes', () => {
+  it('counts system feeds and refuses a native stream before it opens a tail', async () => {
+    const facade = new UserKiloFacade(
+      { waitUntil: vi.fn() } as unknown as DurableObjectState,
+      envStub()
+    );
+    const openNativeTail = vi.fn(async (): Promise<NativeTailOpenResult> => ({
+      kind: 'open',
+      tail: nativeTailDouble(),
+    }));
+    let closeFeed: (() => void) | undefined;
+    const systemFeed = vi.fn(async (params: { onClose?: () => void }) => {
+      closeFeed = params.onClose;
+      return new Response('stream');
+    });
+    const open = (path: string) =>
+      handleKiloFacadeRequest({
+        request: new Request(
+          `http://worker.test/kilo${path}?directory=${encodeURIComponent(publicCloudAgentDirectory(kiloSessionId))}`
+        ),
+        env: envStub(),
+        userId: 'usr_1',
+        deps: {
+          resolveRootSessionForKiloSession: async () => ({
+            cloudAgentSessionId: firstWorkspaceSessionId,
+          }),
+          globalEvents: facade,
+          reserveEventStream: () => facade.reserveEventStream(),
+          openNativeTail,
+          systemFeed,
+        },
+      });
+    const streams = Array.from({ length: MAX_PUBLIC_SUBSCRIBERS - 1 }, () =>
+      facade.openPublicSessionEventStream(kiloSessionId)
+    );
+    try {
+      systemFeed.mockResolvedValueOnce(new Response(null, { status: 503 }));
+      expect((await open('/cloud-agent/event')).status).toBe(503);
+      // The failed start returned its slot, so the last one is still free.
+      expect((await open('/cloud-agent/event')).status).toBe(200);
+
+      expect((await open('/cloud-agent/event')).status).toBe(429);
+      expect(systemFeed).toHaveBeenCalledTimes(2);
+      expect((await open('/event')).status).toBe(429);
+      expect(openNativeTail).not.toHaveBeenCalled();
+
+      closeFeed?.();
+      const admitted = await open('/event');
+      streams.push(admitted);
+      expect(admitted.status).toBe(200);
+      expect(openNativeTail).toHaveBeenCalledOnce();
+    } finally {
+      await Promise.all(
+        streams.map(async stream => {
+          await stream.body?.cancel();
+        })
+      );
     }
   });
 });

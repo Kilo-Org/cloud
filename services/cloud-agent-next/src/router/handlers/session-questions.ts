@@ -26,7 +26,10 @@ import {
   throwAdmissionError,
 } from '../../session/queue-message.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
-import type { ControlPlaneAnswerReply } from '../../shared/control-plane-protocol.js';
+import {
+  controlPlaneAnswersSchema,
+  type ControlPlaneAnswerReply,
+} from '../../shared/control-plane-protocol.js';
 import type { TRPCContext } from '../../types.js';
 
 const expectedOrgSession = z.object({
@@ -168,7 +171,7 @@ export function createSessionQuestionHandlers() {
           sessionId: sessionIdSchema,
           questionId: z.string().min(1),
           organizationId: canonicalOrganizationIdSchema.optional(),
-          answers: z.array(z.array(z.string())),
+          answers: controlPlaneAnswersSchema,
         })
       )
       .mutation(async ({ input, ctx }) => {

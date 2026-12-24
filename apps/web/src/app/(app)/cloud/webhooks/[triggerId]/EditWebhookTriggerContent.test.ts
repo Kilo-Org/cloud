@@ -7,11 +7,53 @@ import type { EditWebhookTriggerContent as EditWebhookTriggerContentComponent } 
 
 let formProps: TriggerFormProps | undefined;
 let targetType = 'cloud_agent';
+let triggerQuery: {
+  data?: Record<string, unknown>;
+  isLoading?: boolean;
+  error?: Error;
+};
+let retryCapabilitiesData: Record<string, unknown> | undefined;
+let capabilitiesFetching = false;
+const queryCalls: Array<{
+  kind: string;
+  input?: Record<string, unknown>;
+  enabled?: boolean;
+}> = [];
+const mockUseModelSelectorList = jest.fn((..._args: unknown[]) => ({
+  data: { data: [] },
+  isLoading: false,
+}));
+const mockRefetchCapabilities =
+  jest.fn<() => Promise<{ data?: Record<string, unknown> } | undefined>>();
 const updateMutation = jest.fn<(input: unknown) => Promise<unknown>>();
 const invokeTrigger = jest.fn<(triggerId: string) => Promise<unknown>>();
 const invalidateQueries = jest.fn();
 const refetchTrigger = jest.fn();
 const savedEnvironmentId = '00000000-0000-4000-8000-000000000006';
+
+function defaultTriggerData() {
+  return {
+    triggerId: 'daily-report',
+    activationMode: 'scheduled',
+    cronExpression: '0 9 * * *',
+    cronTimezone: 'UTC',
+    githubRepo: 'kilo/cloud',
+    mode: 'ask',
+    model: 'alpha',
+    promptTemplate: 'Saved prompt',
+    profileId: 'profile-1',
+    environmentId: savedEnvironmentId,
+    isActive: true,
+    targetType,
+    canEdit: true,
+    canEditReason: null,
+    canRun: true,
+    canSetSandboxAllocation: true,
+    capabilitiesError: false,
+  };
+}
+
+triggerQuery = { data: defaultTriggerData() };
 
 jest.mock('@/components/webhook-triggers/TriggerForm', () => ({
   TriggerForm: (props: TriggerFormProps) => {
@@ -23,28 +65,22 @@ jest.mock('@/components/webhook-triggers', () => ({
   useInvokeWebhookTrigger: () => ({ invokeTrigger, isInvoking: false, invokingTriggerId: null }),
 }));
 jest.mock('@tanstack/react-query', () => ({
-  useQuery: (options: { kind: string }) => {
-    if (options.kind === 'capabilities') return { data: { canSetSandboxAllocation: true } };
+  useQuery: (options: { kind: string; enabled?: boolean }) => {
+    queryCalls.push(options);
+    if (options.kind === 'capabilities') {
+      return {
+        data: retryCapabilitiesData,
+        isPending: retryCapabilitiesData === undefined,
+        isFetching: options.enabled === true && capabilitiesFetching,
+        isError: false,
+        refetch: mockRefetchCapabilities,
+      };
+    }
     if (options.kind === 'trigger') {
       return {
-        data: {
-          triggerId: 'daily-report',
-          activationMode: 'scheduled',
-          cronExpression: '0 9 * * *',
-          cronTimezone: 'UTC',
-          githubRepo: 'kilo/cloud',
-          mode: 'ask',
-          model: 'alpha',
-          promptTemplate: 'Saved prompt',
-          profileId: 'profile-1',
-          environmentId: savedEnvironmentId,
-          isActive: true,
-          targetType,
-          canEdit: true,
-          canEditReason: null,
-          canRun: true,
-        },
-        isLoading: false,
+        data: triggerQuery.data,
+        isLoading: triggerQuery.isLoading ?? false,
+        error: triggerQuery.error,
         refetch: refetchTrigger,
       };
     }
@@ -72,8 +108,20 @@ jest.mock('@tanstack/react-query', () => ({
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
     webhookTriggers: {
-      capabilities: { queryOptions: () => ({ kind: 'capabilities' }) },
-      get: { queryOptions: () => ({ kind: 'trigger' }) },
+      capabilities: {
+        queryOptions: (input: Record<string, unknown>, options?: Record<string, unknown>) => ({
+          kind: 'capabilities',
+          input,
+          ...options,
+        }),
+      },
+      get: {
+        queryOptions: (input: Record<string, unknown>, options?: Record<string, unknown>) => ({
+          kind: 'trigger',
+          input,
+          ...options,
+        }),
+      },
       update: { mutationOptions: (options: object) => ({ kind: 'update', ...options }) },
       delete: { mutationOptions: (options: object) => ({ kind: 'delete', ...options }) },
       list: { queryKey: () => ['list'] },
@@ -85,7 +133,7 @@ jest.mock('@/lib/trpc/utils', () => ({
   }),
 }));
 jest.mock('@/lib/hooks/use-openrouter-models', () => ({
-  useModelSelectorList: () => ({ data: { data: [] } }),
+  useModelSelectorList: (...args: unknown[]) => mockUseModelSelectorList(...args),
 }));
 jest.mock('next/navigation', () => ({ useRouter: () => ({ push: jest.fn() }) }));
 jest.mock('next/link', () => ({
@@ -188,6 +236,12 @@ describe('EditWebhookTriggerContent save and invoke', () => {
     cleanup = undefined;
     formProps = undefined;
     targetType = 'cloud_agent';
+    triggerQuery = { data: defaultTriggerData() };
+    retryCapabilitiesData = undefined;
+    capabilitiesFetching = false;
+    queryCalls.length = 0;
+    mockUseModelSelectorList.mockClear();
+    mockRefetchCapabilities.mockReset();
     updateMutation.mockReset();
     invokeTrigger.mockReset();
   });
@@ -212,6 +266,7 @@ describe('EditWebhookTriggerContent save and invoke', () => {
 
   it('pauses an existing-chat trigger without submitting the form configuration', async () => {
     targetType = 'cloud_agent_chat';
+    triggerQuery = { data: defaultTriggerData() };
     updateMutation.mockResolvedValue(undefined);
     await render();
     const button = [...container.querySelectorAll('button')].find(
@@ -326,5 +381,141 @@ describe('EditWebhookTriggerContent save and invoke', () => {
       expect.objectContaining({ environmentId: savedEnvironmentId })
     );
     expect(invokeTrigger).toHaveBeenCalledWith('daily-report');
+  });
+});
+
+describe('EditWebhookTriggerContent query gating', () => {
+  let root: Root | undefined;
+  let cleanup: (() => void) | undefined;
+
+  afterEach(() => {
+    if (root) act(() => root?.unmount());
+    root = undefined;
+    cleanup?.();
+    cleanup = undefined;
+    formProps = undefined;
+    targetType = 'cloud_agent';
+    triggerQuery = { data: defaultTriggerData() };
+    retryCapabilitiesData = undefined;
+    capabilitiesFetching = false;
+    queryCalls.length = 0;
+    mockUseModelSelectorList.mockClear();
+    mockRefetchCapabilities.mockReset();
+  });
+
+  async function renderContent() {
+    const dom = installDom();
+    cleanup = dom.cleanup;
+    root = createRoot(dom.container);
+    await act(async () => {
+      root?.render(
+        createElement(EditWebhookTriggerContent, {
+          params: Promise.resolve({ triggerId: 'daily-report' }),
+          organizationId: 'org-1',
+        })
+      );
+      await Promise.resolve();
+    });
+  }
+
+  it.each([
+    ['read-only role', { canEdit: false, canEditReason: 'role' }],
+    ['creator-run lock', { canEdit: false, canEditReason: 'creator_run' }],
+  ])('skips repositories, models, and capabilities for a %s trigger', async (_, state) => {
+    triggerQuery = { data: { ...defaultTriggerData(), ...state } };
+    await renderContent();
+
+    expect(queryCalls.some(call => call.kind === 'repos')).toBe(false);
+    expect(mockUseModelSelectorList).toHaveBeenCalledWith('org-1', false, 'shared_services');
+    expect(queryCalls.find(call => call.kind === 'capabilities')?.enabled).toBe(false);
+    expect(formProps).toBeUndefined();
+  });
+
+  it('skips repositories and models when the trigger failed to load', async () => {
+    triggerQuery = { data: undefined, isLoading: false, error: new Error('boom') };
+    await renderContent();
+
+    expect(queryCalls.some(call => call.kind === 'repos')).toBe(false);
+    expect(mockUseModelSelectorList).toHaveBeenCalledWith('org-1', false, 'shared_services');
+    expect(queryCalls.find(call => call.kind === 'capabilities')?.enabled).toBe(false);
+    expect(formProps).toBeUndefined();
+  });
+
+  it('keeps capabilities disabled for a read-only trigger with a degraded read', async () => {
+    triggerQuery = {
+      data: {
+        ...defaultTriggerData(),
+        canEdit: false,
+        canEditReason: 'creator_run',
+        capabilitiesError: true,
+      },
+    };
+    await renderContent();
+
+    expect(mockUseModelSelectorList).toHaveBeenCalledWith('org-1', false, 'shared_services');
+    expect(queryCalls.find(call => call.kind === 'capabilities')?.enabled).toBe(false);
+    expect(formProps).toBeUndefined();
+  });
+
+  it('skips repositories, models, and capabilities for a kiloclaw_chat trigger', async () => {
+    triggerQuery = { data: { ...defaultTriggerData(), targetType: 'kiloclaw_chat' } };
+    await renderContent();
+
+    expect(queryCalls.some(call => call.kind === 'repos')).toBe(false);
+    expect(mockUseModelSelectorList).toHaveBeenCalledWith('org-1', false, 'shared_services');
+    expect(queryCalls.find(call => call.kind === 'capabilities')?.enabled).toBe(false);
+    expect(formProps).toBeUndefined();
+  });
+
+  it('requests capabilities with the trigger and does not fire a separate capabilities query', async () => {
+    retryCapabilitiesData = {
+      canSetSandboxAllocation: false,
+      sandboxSelection: { enabled: false, options: [] },
+    };
+    triggerQuery = {
+      data: {
+        ...defaultTriggerData(),
+        canSetSandboxAllocation: true,
+        sandboxSelection: { enabled: true, options: [] },
+      },
+    };
+    await renderContent();
+
+    expect(queryCalls.find(call => call.kind === 'trigger')?.input).toMatchObject({
+      triggerId: 'daily-report',
+      organizationId: 'org-1',
+      includeCapabilities: true,
+    });
+    expect(queryCalls.find(call => call.kind === 'capabilities')?.enabled).toBe(false);
+    expect(mockUseModelSelectorList).toHaveBeenCalledWith('org-1', true, 'shared_services');
+    expect(formProps?.canSetSandboxAllocation).toBe(true);
+    expect(formProps?.sandboxSelection).toEqual({ enabled: true, options: [] });
+    expect(formProps?.hasCapabilitiesError).toBe(false);
+  });
+
+  it('keeps the retry query disabled and adopts capabilities after a manual retry', async () => {
+    triggerQuery = {
+      data: { ...defaultTriggerData(), canSetSandboxAllocation: false, capabilitiesError: true },
+    };
+    await renderContent();
+
+    const capsCall = queryCalls.find(call => call.kind === 'capabilities');
+    expect(capsCall?.enabled).toBe(false);
+    expect(formProps?.hasCapabilitiesError).toBe(true);
+    expect(formProps?.canSetSandboxAllocation).toBe(false);
+
+    const retriedCapabilities = {
+      canSetSandboxAllocation: true,
+      sandboxSelection: { enabled: true, options: [] },
+    };
+    retryCapabilitiesData = retriedCapabilities;
+    mockRefetchCapabilities.mockResolvedValue({ data: retriedCapabilities });
+    await act(async () => {
+      await Promise.resolve(formProps?.onRetryCapabilities?.());
+    });
+    expect(mockRefetchCapabilities).toHaveBeenCalledTimes(1);
+    expect(formProps?.hasCapabilitiesError).toBe(false);
+    expect(formProps?.canSetSandboxAllocation).toBe(true);
+    expect(formProps?.sandboxSelection).toEqual(retriedCapabilities.sandboxSelection);
   });
 });

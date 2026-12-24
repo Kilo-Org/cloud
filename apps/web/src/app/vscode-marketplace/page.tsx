@@ -9,20 +9,26 @@ export default function VSCodeMarketplaceRedirectPage() {
   const posthog = usePostHog();
 
   useEffect(() => {
-    const performRedirect = () => {
-      window.location.href = REDIRECT_URL;
+    let cancelled = false;
+
+    // Defer to a microtask so the parent PostHogProvider's initialization effect runs first on
+    // cold loads, while avoiding any timer delay before navigation.
+    queueMicrotask(() => {
+      if (cancelled) return;
+
+      // Use sendBeacon so the capture is dispatched immediately and survives the redirect.
+      posthog?.capture(
+        'vscode_marketplace_redirect',
+        { source: 'vscode-marketplace-page' },
+        { transport: 'sendBeacon', send_instantly: true }
+      );
+
+      window.location.replace(REDIRECT_URL);
+    });
+
+    return () => {
+      cancelled = true;
     };
-
-    // Posthog Bug workaround: posthog.capture() is not working without a timeout
-    setTimeout(() => {
-      posthog?.capture('vscode_marketplace_redirect', {
-        source: 'vscode-marketplace-page',
-      });
-    }, 0); // Capture event immediately
-
-    setTimeout(() => {
-      performRedirect();
-    }, 500);
   }, [posthog]);
 
   // Optionally, render a fallback/loading state

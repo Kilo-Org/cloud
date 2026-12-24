@@ -71,9 +71,13 @@ function readText(evt: LooseEvent): string | null {
 
 function readCost(evt: LooseEvent): number | null {
   const partCost = evt.part?.cost;
-  if (typeof partCost === 'number' && Number.isFinite(partCost)) return partCost;
-  if (typeof evt.cost === 'number' && Number.isFinite(evt.cost)) return evt.cost;
+  if (isCost(partCost)) return partCost;
+  if (isCost(evt.cost)) return evt.cost;
   return null;
+}
+
+function isCost(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
 }
 
 function readTokenCount(value: unknown): number | null {

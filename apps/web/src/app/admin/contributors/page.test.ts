@@ -72,12 +72,17 @@ const mockZeroContributionRows = [
 
 const mockPermission = { canManageCredits: false, isPermissionResolved: false };
 const mockQueryKeys: Array<unknown[] | undefined> = [];
+const mockSearchKiloUserCalls: Array<{ query?: string }> = [];
+const mockSearchKiloUserQueryStates: Array<{ enabled?: boolean; query?: string }> = [];
 const mockInvalidateQueries = jest.fn();
 
 jest.mock('sonner', () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock('@tanstack/react-query', () => ({
-  useQuery: (options: { queryKey?: unknown[] }) => {
+  useQuery: (options: { queryKey?: unknown[]; enabled?: boolean; query?: string }) => {
     mockQueryKeys.push(options.queryKey);
+    if (options.queryKey?.[0] === 'contributor-user-search') {
+      mockSearchKiloUserQueryStates.push({ enabled: options.enabled, query: options.query });
+    }
     return {
       data:
         options.queryKey?.[0] === 'contributor-leaderboard'
@@ -112,7 +117,12 @@ jest.mock('@/lib/trpc/utils', () => ({
         contributionDrillIn: {
           queryOptions: () => ({ queryKey: ['contributor-drill-in'] }),
         },
-        searchKiloUsers: { queryOptions: () => ({ queryKey: ['contributor-user-search'] }) },
+        searchKiloUsers: {
+          queryOptions: (input?: { query?: string }) => {
+            mockSearchKiloUserCalls.push(input ?? {});
+            return { queryKey: ['contributor-user-search'], query: input?.query };
+          },
+        },
         syncNow: { mutationOptions: (options: object) => options },
         enroll: { mutationOptions: (options: object) => options },
         upgradeTier: { mutationOptions: (options: object) => options },
@@ -122,6 +132,13 @@ jest.mock('@/lib/trpc/utils', () => ({
     },
   }),
 }));
+jest.mock('@/components/ui/input', () => {
+  const react = jest.requireActual<typeof React>('react');
+  return {
+    Input: ({ onChange, ...props }: React.ComponentProps<'input'>) =>
+      react.createElement('input', { ...props, onInput: onChange }),
+  };
+});
 jest.mock('@/app/admin/useAdminCreditManagementPermission', () => ({
   useAdminCreditManagementPermission: () => mockPermission,
 }));
@@ -187,6 +204,8 @@ describe('ContributorChampionsAdminPage credit grants', () => {
 
   beforeEach(async () => {
     mockQueryKeys.length = 0;
+    mockSearchKiloUserCalls.length = 0;
+    mockSearchKiloUserQueryStates.length = 0;
     mockInvalidateQueries.mockClear();
     const requireFromNext = createRequire(require.resolve('next/package.json'));
     const { window, document } = (requireFromNext('linkedom') as LinkedomModule).parseHTML(
@@ -203,6 +222,7 @@ describe('ContributorChampionsAdminPage credit grants', () => {
       window,
       document,
       HTMLElement: window.HTMLElement,
+      HTMLInputElement: window.HTMLInputElement,
       DocumentFragment,
       Node: window.Node,
       Event: window.Event,
@@ -381,5 +401,53 @@ describe('ContributorChampionsAdminPage credit grants', () => {
 
     expect(buttonContaining('Sync now').disabled).toBe(false);
     expect(buttonContaining('ambassador').disabled).toBe(false);
+  });
+
+  it('debounces manual-enrollment email search until input settles', () => {
+    jest.useFakeTimers();
+    try {
+      mockPermission.canManageCredits = true;
+      mockPermission.isPermissionResolved = true;
+      render();
+
+      act(() => buttonContaining('Manual enroll').click());
+      const input = container.querySelector<HTMLInputElement>(
+        'input[placeholder="contributor@example.com"]'
+      );
+      if (!input) throw new Error('Manual enrollment email input missing');
+      const setValue = (value: string) => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+        if (!setter) throw new Error('Input value setter missing');
+        act(() => {
+          setter.call(input, value);
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+      };
+
+      setValue('al');
+      setValue('ali');
+
+      expect(mockSearchKiloUserQueryStates.some(state => state.enabled)).toBe(false);
+      expect(container.textContent).not.toContain('No matching Kilo accounts');
+      expect(container.querySelector('.animate-spin')).not.toBeNull();
+
+      act(() => {
+        jest.advanceTimersByTime(299);
+      });
+      expect(mockSearchKiloUserQueryStates.some(state => state.enabled)).toBe(false);
+
+      act(() => {
+        jest.advanceTimersByTime(1);
+      });
+      expect(mockSearchKiloUserCalls.at(-1)?.query).toBe('ali');
+      expect(mockSearchKiloUserQueryStates.at(-1)).toEqual({ enabled: true, query: 'ali' });
+      expect(container.textContent).toContain('No matching Kilo accounts');
+
+      setValue('   ');
+      expect(mockSearchKiloUserQueryStates.at(-1)?.enabled).toBe(false);
+      expect(container.textContent).not.toContain('No matching Kilo accounts');
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

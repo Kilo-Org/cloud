@@ -230,8 +230,23 @@ export async function deleteStripeCustomer(stripeCustomerId: string) {
  * rather than a failure: a missing customer owns no payment methods and needs
  * no removal.
  */
-function isMissingStripeCustomerError(error: unknown): boolean {
-  return error instanceof Error && error.message.includes('No such customer');
+export function isMissingStripeCustomerError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') {
+    return false;
+  }
+  const { type, code, message } = error as {
+    type?: unknown;
+    code?: unknown;
+    message?: unknown;
+  };
+  if (code === 'resource_missing') {
+    return true;
+  }
+  return (
+    type === 'StripeInvalidRequestError' &&
+    typeof message === 'string' &&
+    message.toLowerCase().includes('no such customer')
+  );
 }
 
 export async function safeDeleteStripeCustomer(stripeCustomerId: string) {

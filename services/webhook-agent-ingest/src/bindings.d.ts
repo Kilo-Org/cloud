@@ -8,6 +8,8 @@ declare global {
   interface Env {
     STS_ISSUER?: string;
     STS_BROKER_CALLER_HMAC_KEY?: string;
+    INBOUND_SENDER_RATE_LIMITER: RateLimit;
+    INBOUND_TRIGGER_RATE_LIMITER: RateLimit;
     STS?: Service & BundleBinding & MintBinding;
   }
 }

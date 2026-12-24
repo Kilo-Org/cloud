@@ -1,9 +1,14 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
 import { randomUUID } from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
-import { eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { code_indexing_manifest, type Organization, type User } from '@kilocode/db/schema';
+import {
+  code_indexing_manifest,
+  organization_audit_logs,
+  type Organization,
+  type User,
+} from '@kilocode/db/schema';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
@@ -77,6 +82,20 @@ function createRequest(body?: string, headers: Record<string, string | undefined
   });
 }
 
+test('refuses a body over the byte bound without authenticating or deleting', async () => {
+  mockAvailability.enabled = true;
+  mockedGetUserFromAuth.mockClear();
+  const deletesBefore = milvusDeletes().length;
+
+  const response = await POST(
+    createRequest(JSON.stringify({ projectId: 'project-1', filePaths: ['x'.repeat(1024 * 1024)] }))
+  );
+
+  expect(response.status).toBe(413);
+  expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
+  expect(milvusDeletes()).toHaveLength(deletesBefore);
+});
+
 /** A browser session of `user`, as `getUserFromAuth` resolves it. */
 function signInWithSession(user: User) {
   mockedGetUserFromAuth.mockResolvedValue({
@@ -128,6 +147,9 @@ describe('POST /api/code-indexing/delete', () => {
     await db
       .delete(code_indexing_manifest)
       .where(inArray(code_indexing_manifest.organization_id, [organization.id, member.id]));
+    await db
+      .delete(organization_audit_logs)
+      .where(eq(organization_audit_logs.organization_id, organization.id));
     await db.insert(code_indexing_manifest).values({
       organization_id: organization.id,
       kilo_user_id: owner.id,
@@ -442,6 +464,110 @@ describe('POST /api/code-indexing/delete', () => {
     expect(response.status).toBe(403);
     expect(await manifestFiles(organization.id)).toEqual(['src/old.ts']);
     expect(milvusDeletes()).toHaveLength(0);
+  });
+
+  test('returns 403 when a member requests a delete with more filePaths than the member limit', async () => {
+    signInWithSession(member);
+
+    const response = await POST(
+      createRequest(
+        JSON.stringify({
+          organizationId: organization.id,
+          projectId: 'acme/app',
+          gitBranch: 'main',
+          filePaths: [
+            'src/old.ts',
+            ...Array.from({ length: 20 }, (_, index) => `src/file-${index}.ts`),
+          ],
+        })
+      )
+    );
+
+    expect(response.status).toBe(403);
+    expect(await manifestFiles(organization.id)).toEqual(['src/old.ts']);
+    expect(milvusDeletes()).toHaveLength(0);
+  });
+
+  test('returns 403 when a member requests a delete with a blank gitBranch', async () => {
+    signInWithSession(member);
+
+    const response = await POST(
+      createRequest(
+        JSON.stringify({
+          organizationId: organization.id,
+          projectId: 'acme/app',
+          gitBranch: '   ',
+          filePaths: ['src/old.ts'],
+        })
+      )
+    );
+
+    expect(response.status).toBe(403);
+    expect(await manifestFiles(organization.id)).toEqual(['src/old.ts']);
+    expect(milvusDeletes()).toHaveLength(0);
+  });
+
+  test('returns 400 for filePaths beyond the hard delete cap', async () => {
+    signInWithSession(member);
+
+    const response = await POST(
+      createRequest(
+        JSON.stringify({
+          organizationId: organization.id,
+          projectId: 'acme/app',
+          gitBranch: 'main',
+          filePaths: Array.from({ length: 1001 }, (_, index) => `src/file-${index}.ts`),
+        })
+      )
+    );
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({ error: 'Validation failed' });
+    expect(await manifestFiles(organization.id)).toEqual(['src/old.ts']);
+  });
+
+  test('lets an owner delete more than the member filePaths limit with an audit log', async () => {
+    signInWithSession(owner);
+
+    const response = await POST(
+      createRequest(
+        JSON.stringify({
+          organizationId: organization.id,
+          projectId: 'acme/large',
+          gitBranch: 'main',
+          filePaths: [
+            'src/large.ts',
+            ...Array.from({ length: 20 }, (_, index) => `src/file-${index}.ts`),
+          ],
+        })
+      )
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ success: true, deletedFiles: 0 });
+    await expect(
+      db
+        .select({
+          actorId: organization_audit_logs.actor_id,
+          details: organization_audit_logs.details,
+        })
+        .from(organization_audit_logs)
+        .where(
+          and(
+            eq(organization_audit_logs.organization_id, organization.id),
+            eq(organization_audit_logs.action, 'organization.code_index.delete')
+          )
+        )
+    ).resolves.toEqual([
+      {
+        actorId: owner.id,
+        details: {
+          id: 'codeIndex.deleteRequested',
+          projectId: 'acme/large',
+          gitBranch: 'main',
+        },
+      },
+    ]);
   });
 
   test('lets an organization member delete files through its membership', async () => {

@@ -1,7 +1,9 @@
 import { webhookBodySchema } from '@kilocode/worker-utils/webhook-body-validation';
 import {
+  MIN_WEBHOOK_SECRET_LENGTH,
   existingChatWorkspaceSettingsError,
   hasExistingChatWorkspaceSettings,
+  meetsWebhookSecretStrength,
   skipIfRunningUnsupported,
   supportsSkipIfRunning,
   triggerChatIdRequired,
@@ -29,6 +31,8 @@ const writableSandboxAllocationSchema = sandboxAllocationSchema.refine(
   allocation => getSandboxAllocationProvider(allocation) !== 'vercel',
   'Vercel compute is retired'
 );
+
+const webhookSecretTooShort = `Webhook auth secret must be at least ${MIN_WEBHOOK_SECRET_LENGTH} characters`;
 
 const api = new Hono<HonoContext>();
 
@@ -160,7 +164,11 @@ export const TriggerConfigInput = z
     webhookAuth: z
       .object({
         header: z.string().trim().min(1, 'webhookAuth.header is required'),
-        secret: z.string().trim().min(1, 'webhookAuth.secret is required'),
+        secret: z
+          .string()
+          .trim()
+          .min(1, 'webhookAuth.secret is required')
+          .refine(meetsWebhookSecretStrength, webhookSecretTooShort),
       })
       .optional(),
     activationMode: z.enum(['webhook', 'scheduled']).default('webhook'),
@@ -316,7 +324,13 @@ export const TriggerConfigUpdateInput = z
     webhookAuth: z
       .object({
         header: z.string().trim().min(1).nullable().optional(),
-        secret: z.string().trim().min(1).nullable().optional(),
+        secret: z
+          .string()
+          .trim()
+          .min(1)
+          .refine(meetsWebhookSecretStrength, webhookSecretTooShort)
+          .nullable()
+          .optional(),
       })
       .optional(),
     // activationMode is immutable — not included here
@@ -348,6 +362,26 @@ export const TriggerConfigUpdateInput = z
       });
     }
   });
+
+async function readStoredConfigForResponse(
+  c: RouteContext,
+  doKey: string,
+  namespace: string,
+  triggerId: string
+) {
+  try {
+    return await triggerStub(c, doKey).getConfigForResponse();
+  } catch (error) {
+    // The mutation already succeeded; failing the response would make the caller
+    // roll back its registry row while the Trigger DO stays live.
+    logger.error('Failed to read trigger config for response', {
+      namespace,
+      triggerId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return null;
+  }
+}
 
 async function handleCreateTrigger(
   c: RouteContext,
@@ -394,6 +428,8 @@ async function handleCreateTrigger(
       return c.json(resError('Failed to configure trigger'), 500);
     }
 
+    const storedConfig = await readStoredConfigForResponse(c, doKey, namespace, triggerId);
+
     // Generate inbound URL (encode userId for OAuth IDs that contain '/')
     const inboundUrl = namespace.startsWith('user/')
       ? `/inbound/user/${encodeUserIdForPath(namespace.slice(5))}/${triggerId}`
@@ -410,6 +446,7 @@ async function handleCreateTrigger(
         namespace,
         message: 'Trigger created successfully',
         inboundUrl,
+        ...(storedConfig ? { config: storedConfig } : {}),
       }),
       201
     );
@@ -552,7 +589,7 @@ async function handleUpdateTrigger(c: RouteContext, namespace: string, triggerId
       triggerId,
     });
 
-    const updatedConfig = await triggerStub(c, doKey).getConfigForResponse();
+    const updatedConfig = await readStoredConfigForResponse(c, doKey, namespace, triggerId);
 
     return c.json(resSuccess(updatedConfig));
   } catch (error) {
@@ -634,12 +671,8 @@ async function handleDeleteTrigger(c: RouteContext, namespace: string, triggerId
   const doKey = buildDOKey(namespace, triggerId);
 
   try {
-    const exists = await triggerStub(c, doKey).exists();
-
-    if (!exists) {
-      return c.json(resError('Trigger not found'), 404);
-    }
-
+    // Always wipe storage, even when the config is already absent: orphaned captured
+    // requests or auth state must not survive an erasure.
     const result = await triggerStub(c, doKey).deleteTrigger();
 
     if (!result.success) {

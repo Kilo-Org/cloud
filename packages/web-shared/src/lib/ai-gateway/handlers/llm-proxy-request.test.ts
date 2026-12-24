@@ -256,6 +256,38 @@ describe('parseLlmProxyRequest for generate_content', () => {
   });
 });
 
+describe('client model ids', () => {
+  function parseModel(model: string) {
+    return parseLlmProxyRequest(
+      { kind: 'chat_completions' },
+      JSON.stringify({ model, messages: [] }),
+      '127.0.0.1'
+    );
+  }
+
+  test.each([
+    ['a line break', 'vendor/model\n[unknownModelResponse] forged log line'],
+    ['a terminal escape', 'vendor/model\u001b[31m'],
+    ['a Unicode line separator', 'vendor/model\u2028forged log line'],
+    ['a Unicode paragraph separator', 'vendor/model\u2029forged log line'],
+    ['a bidirectional override', 'vendor/\u202eledom'],
+    ['an oversized id', `vendor/${'m'.repeat(600)}`],
+  ])('answers 404 for %s without echoing it', async (_name, model) => {
+    const parsed = parseModel(model);
+
+    if (parsed.ok) throw new Error('Expected the model id to be refused');
+    expect(parsed.response.status).toBe(404);
+    expect(JSON.stringify(await parsed.response.json())).not.toContain('vendor/');
+  });
+
+  test('trims surrounding whitespace from an ordinary id', () => {
+    expect(parseModel(' vendor/model:free\n')).toMatchObject({
+      ok: true,
+      request: { body: { model: 'vendor/model:free' } },
+    });
+  });
+});
+
 describe('parseLlmProxyRequestBody', () => {
   test('normalizes an already-parsed body identically to the text parser', () => {
     const path: LlmProxyPath = { kind: 'chat_completions' };

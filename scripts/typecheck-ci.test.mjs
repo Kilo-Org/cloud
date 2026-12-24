@@ -1564,7 +1564,7 @@ test('one trpc-checks job builds the declarations once and runs typecheck and li
   assert.equal(installs.length, 1, 'one install');
   assert.equal(
     installs[0].run,
-    "pnpm install --frozen-lockfile --filter '@kilocode/trpc...' --filter 'kilo-extension...' --filter 'kilo-app...' --filter 'web...' --filter '@kilocode/harness-sdk...' --filter kilocode-monorepo",
+    "pnpm install --frozen-lockfile --ignore-scripts --filter '@kilocode/trpc...' --filter 'kilo-extension...' --filter 'kilo-app...' --filter 'web...' --filter '@kilocode/harness-sdk...' --filter kilocode-monorepo",
     'the install links the declaration, extension, mobile and harness SDK closures'
   );
   assert.equal(installs[0].if, "steps.plan.outputs.any == 'true'");
@@ -1852,7 +1852,7 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
   const affected = ciJobs.changes.steps.find(step => step.id === 'affected');
   assert.match(
     affected.run,
-    /\["unit-1", "unit-2", "unit-3", "unit-4", "workers-1", "workers-2", "workers-3", "workers-4", "workers-5", "workers-6", "workers-7", "workers-8", "workers-9", "workers-10", "workers-11", "workers-12", "workers-13", "workers-14", "workers-15", "workers-16", "wrapper-process", "wrapper-other-1", "wrapper-other-2", "wrapper-other-3", "wrapper-other-4", "wrapper-other-5", "wrapper-other-6", "wrapper-other-7", "wrapper-other-8", "other"\] as \$all/
+    /\["unit-1", "unit-2", "unit-3", "unit-4", "workers-1", "workers-2", "workers-3", "workers-4", "workers-5", "workers-6", "workers-7", "workers-8", "workers-9", "workers-10", "workers-11", "workers-12", "workers-13", "workers-14", "workers-15", "workers-16", "workers-17", "workers-18", "workers-19", "workers-20", "workers-21", "workers-22", "workers-23", "workers-24", "wrapper-process", "wrapper-other-1", "wrapper-other-2", "wrapper-other-3", "wrapper-other-4", "wrapper-other-5", "wrapper-other-6", "wrapper-other-7", "wrapper-other-8", "other", "other-pg"\] as \$all/
   );
   for (const part of [
     'unit-1',
@@ -1869,13 +1869,14 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
     'wrapper-other-7',
     'wrapper-other-8',
     'other',
+    'other-pg',
   ]) {
     assert.match(affected.run, new RegExp(`"${part}"`), `${part} is selected`);
   }
   assert.doesNotMatch(
     affected.run,
-    /"workers-17"|"workers-18"/,
-    'only the 16 worker shards are listed'
+    /"workers-25"|"workers-26"/,
+    'only the 24 worker shards are listed'
   );
   assert.doesNotMatch(affected.run, /"wrapper-other"/, 'the unsharded wrapper-other part is gone');
   const other = job.steps.find(step => step.name === 'Run the other wrapper tests');
@@ -1884,16 +1885,23 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
   assert.match(other.run, /awk -v shard="\$SHARD"/);
   assert.match(other.run, /bun test "\$\{files\[@\]\}"/);
 
-  for (let shard = 1; shard <= 16; shard += 1) {
+  for (let shard = 1; shard <= 24; shard += 1) {
     assert.match(affected.run, new RegExp(`"workers-${shard}"`), `workers-${shard} is selected`);
   }
   assert.doesNotMatch(affected.run, /"unit"/, 'the single unit part is gone');
   const workers = job.steps.find(step => step.name === 'Run cloud-agent-next Workers tests');
   assert.equal(workers.if, "startsWith(matrix.part, 'workers-')");
-  assert.match(workers.run, /"\$SHARD\/16"/);
+  assert.match(workers.run, /"\$SHARD\/24"/);
   const unit = job.steps.find(step => step.name === 'Run cloud-agent-next unit tests');
   assert.equal(unit.if, "startsWith(matrix.part, 'unit-')");
   assert.match(unit.run, /--shard="\$SHARD\/4"/);
+  const pgStep = job.steps.find(step => step.name === 'Run Cloud Agent Postgres aggregate tests');
+  assert.equal(pgStep.if, "matrix.part == 'other-pg'");
+  assert.match(
+    String(job.services?.postgres?.image ?? ''),
+    /matrix\.part == 'other-pg'/,
+    'Postgres service container matches the Postgres aggregate test part'
+  );
   assert.equal(
     job['runs-on'],
     "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('[\"self-hosted\",\"{0}\"]', vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('[\"self-hosted\",\"{0}\"]', vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}"
@@ -3525,12 +3533,12 @@ test('the lint groups cover every workspace exactly once', () => {
     assert.ok(byGroup.get(group).length > 0, `lint group ${group} covers at least one workspace`);
   }
   assert.deepEqual(
-    [...byGroup.get('services')].sort(),
+    [...byGroup.get('services-1'), ...byGroup.get('services-2')].sort(),
     workspaces
       .map(({ dir }) => dir)
       .filter(dir => dir.startsWith('services/'))
       .sort(),
-    'the services group covers every workspace under services/'
+    'the services-1 and services-2 groups cover every workspace under services/'
   );
   assert.ok(
     byGroup

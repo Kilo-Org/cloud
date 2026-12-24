@@ -3,7 +3,11 @@ import { JWKS_PATH } from '@kilocode/sts-contracts';
 import { bytesToBase64url } from '@kilocode/worker-utils/base64url';
 import { CompactSign, compactVerify, exportJWK, exportPKCS8, generateKeyPair } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { TOKEN_SIGNER_SHARDS } from '../../src/constants';
+import {
+  JWKS_SNAPSHOT_CACHE_MS,
+  TOKEN_KEY_SET_DEADLINE_MS,
+  TOKEN_SIGNER_SHARDS,
+} from '../../src/constants';
 import { getTokenKeySetStub, getTokenSignerStub } from '../../src/dos/stubs';
 import {
   JWKS_SNAPSHOT_PREFIX,
@@ -34,6 +38,44 @@ function unusedKid(): string {
   return bytesToBase64url(crypto.getRandomValues(new Uint8Array(32)));
 }
 
+/** Deterministic base64url kid for isolated fault-injection slots (fixed LCG seed). */
+function seededKid(slot: number): string {
+  const bytes = new Uint8Array(32);
+  let state = (0x9e3779b9 ^ Math.imul(slot + 1, 0x85ebca6b)) >>> 0;
+  for (let index = 0; index < bytes.length; index += 1) {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    bytes[index] = state >>> 24;
+  }
+  return bytesToBase64url(bytes);
+}
+
+/** A deterministic compact JWS the local key-set stub returns for successful snapshots. */
+const STUB_SNAPSHOT_JWS = 'eyJhbGciOiJFZERTQSJ9.eyJrZXlfdmVyc2lvbiI6InN0dWIifQ.c2lnbmF0dXJl';
+
+/**
+ * A local key-set stub namespace: the injected delays, failures and RPC counts stay inside the
+ * test isolate and exercise the HTTP handler's coalescing without touching a Durable Object.
+ */
+function keySetStub(
+  signSnapshot: (
+    version: unknown,
+    revokedKids: readonly string[],
+    capability?: string
+  ) => Promise<{ jws: string | null; cacheUntil?: number }>
+): Partial<Env> {
+  const namespace = new Proxy(env.STS_TOKEN_KEY_SET_DO, {
+    get(target, property): unknown {
+      if (property === 'getByName') return () => ({ signSnapshot });
+      return Reflect.get(target, property);
+    },
+  });
+  return { STS_TOKEN_KEY_SET_DO: namespace };
+}
+
+function snapshotSuccess(): { jws: string; cacheUntil: number } {
+  return { jws: STUB_SNAPSHOT_JWS, cacheUntil: Date.now() + JWKS_SNAPSHOT_CACHE_MS };
+}
+
 let signing: { pkcs8: string; privateKey: CryptoKey; publicKey: CryptoKey; x: string };
 
 beforeEach(async () => {
@@ -54,6 +96,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   await runInDurableObject(keySet(), (_instance, state) => state.storage.deleteAlarm());
 });
@@ -384,6 +427,227 @@ describe('signed key-set snapshot', () => {
     gate.resolve();
     expect((await owner).status).toBe(503);
     expect(calls).toBe(2);
+  });
+
+  it('limits a concurrent cold burst to one takeover when the owner is delayed past the poll window', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const revoked = seededKid(1);
+    const ownerStarted = Promise.withResolvers<void>();
+    let calls = 0;
+    const signSnapshot = async (): Promise<{ jws: string | null; cacheUntil?: number }> => {
+      calls += 1;
+      if (calls === 1) {
+        ownerStarted.resolve();
+        await new Promise<void>(resolve => setTimeout(resolve, 500));
+      }
+      return snapshotSuccess();
+    };
+    vi.useFakeTimers();
+    try {
+      const overrides = { TOKEN_SIGNING_KIDS_REVOKED: revoked, ...keySetStub(signSnapshot) };
+      const burst = Array.from({ length: 5 }, () => snapshot(overrides));
+      await ownerStarted.promise;
+      // 465 ms is the full follower poll window; the first follower takes over and succeeds.
+      await vi.advanceTimersByTimeAsync(465);
+      expect((await burst[1]).status).toBe(200);
+      // The owner answers at 500 ms, still within its deadline.
+      await vi.advanceTimersByTimeAsync(35);
+      const responses = await Promise.all(burst);
+      const bodies = await Promise.all(responses.map(response => response.text()));
+      const statuses = responses.map(response => response.status);
+      expect(statuses[0]).toBe(200);
+      expect(statuses.every(status => status === 200 || status === 503)).toBe(true);
+      expect(statuses.filter(status => status === 200).length).toBeGreaterThanOrEqual(2);
+      for (const [index, response] of responses.entries()) {
+        const body = bodies[index] ?? '';
+        if (response.status === 503) {
+          expect(response.headers.get('retry-after')).not.toBeNull();
+          expect(JSON.parse(body)).toEqual({ error: 'temporarily_unavailable' });
+        } else {
+          expect(body).toBe(STUB_SNAPSHOT_JWS);
+        }
+      }
+      expect(calls).toBe(2);
+      // The takeover populated the isolate snapshot cache; recovery needs no further RPC.
+      const recovered = await snapshot(overrides);
+      expect(recovered.status).toBe(200);
+      expect(await recovered.text()).toBe(STUB_SNAPSHOT_JWS);
+      expect(calls).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('limits a concurrent cold burst to one takeover when the owner hits the RPC deadline', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const revoked = seededKid(2);
+    const ownerStarted = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    let calls = 0;
+    const signSnapshot = async (): Promise<{ jws: string | null; cacheUntil?: number }> => {
+      calls += 1;
+      if (calls === 1) {
+        ownerStarted.resolve();
+        await gate.promise;
+        return { jws: null };
+      }
+      return snapshotSuccess();
+    };
+    vi.useFakeTimers();
+    try {
+      const overrides = { TOKEN_SIGNING_KIDS_REVOKED: revoked, ...keySetStub(signSnapshot) };
+      const burst = Array.from({ length: 5 }, () => snapshot(overrides));
+      await ownerStarted.promise;
+      // The first follower takes over at the end of the 465 ms poll window and fills the cache.
+      await vi.advanceTimersByTimeAsync(465);
+      expect((await burst[1]).status).toBe(200);
+      // Advancing to the owner's deadline leaves the stalled owner unavailable.
+      await vi.advanceTimersByTimeAsync(TOKEN_KEY_SET_DEADLINE_MS - 465);
+      gate.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      const responses = await Promise.all(burst);
+      const bodies = await Promise.all(responses.map(response => response.text()));
+      const statuses = responses.map(response => response.status);
+      expect(statuses[0]).toBe(503);
+      expect(statuses.every(status => status === 200 || status === 503)).toBe(true);
+      expect(statuses.some(status => status === 200)).toBe(true);
+      expect(calls).toBe(2);
+      for (const [index, response] of responses.entries()) {
+        const body = bodies[index] ?? '';
+        if (response.status === 503) {
+          expect(JSON.parse(body)).toEqual({ error: 'temporarily_unavailable' });
+        } else {
+          expect(body).toBe(STUB_SNAPSHOT_JWS);
+        }
+      }
+      // The fault has cleared and the in-flight marker is gone; recovery serves and caches cleanly.
+      const beforeRecovery = calls;
+      const recovered = await snapshot(overrides);
+      expect(recovered.status).toBe(200);
+      expect(await recovered.text()).toBe(STUB_SNAPSHOT_JWS);
+      expect(calls - beforeRecovery).toBeLessThanOrEqual(1);
+      const callsAfterRecovery = calls;
+      const cached = await snapshot(overrides);
+      expect(cached.status).toBe(200);
+      expect(await cached.text()).toBe(STUB_SNAPSHOT_JWS);
+      expect(calls).toBe(callsAfterRecovery);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('coalesces a transient owner failure burst into one successful takeover', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const revoked = seededKid(3);
+    const ownerStarted = Promise.withResolvers<void>();
+    const releaseOwner = Promise.withResolvers<void>();
+    let calls = 0;
+    const signSnapshot = async (): Promise<{ jws: string | null; cacheUntil?: number }> => {
+      calls += 1;
+      if (calls === 1) {
+        ownerStarted.resolve();
+        await releaseOwner.promise;
+        return { jws: null };
+      }
+      return snapshotSuccess();
+    };
+    vi.useFakeTimers();
+    try {
+      const overrides = { TOKEN_SIGNING_KIDS_REVOKED: revoked, ...keySetStub(signSnapshot) };
+      const burst = Array.from({ length: 5 }, () => snapshot(overrides));
+      await ownerStarted.promise;
+      releaseOwner.resolve();
+      expect((await burst[0]).status).toBe(503);
+      await vi.advanceTimersByTimeAsync(15);
+      expect((await burst[1]).status).toBe(200);
+      await vi.advanceTimersByTimeAsync(450);
+      const responses = await Promise.all(burst);
+      const bodies = await Promise.all(responses.map(response => response.text()));
+      expect(responses.map(response => response.status)).toEqual([503, 200, 200, 200, 200]);
+      expect(JSON.parse(bodies[0] ?? '')).toEqual({ error: 'temporarily_unavailable' });
+      for (const body of bodies.slice(1)) expect(body).toBe(STUB_SNAPSHOT_JWS);
+      expect(calls).toBe(2);
+      const recovered = await snapshot(overrides);
+      expect(recovered.status).toBe(200);
+      expect(await recovered.text()).toBe(STUB_SNAPSHOT_JWS);
+      expect(calls).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('caps a persistently failing burst at two RPCs and recovers after the fault clears', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const revoked = seededKid(4);
+    const ownerStarted = Promise.withResolvers<void>();
+    const takeoverStarted = Promise.withResolvers<void>();
+    const releaseOwner = Promise.withResolvers<void>();
+    const releaseTakeover = Promise.withResolvers<void>();
+    let calls = 0;
+    const signSnapshot = async (): Promise<{ jws: string | null; cacheUntil?: number }> => {
+      calls += 1;
+      if (calls === 1) {
+        ownerStarted.resolve();
+        await releaseOwner.promise;
+        throw new TypeError('owner down');
+      }
+      if (calls === 2) {
+        takeoverStarted.resolve();
+        await releaseTakeover.promise;
+        return { jws: null };
+      }
+      return snapshotSuccess();
+    };
+    vi.useFakeTimers();
+    try {
+      const overrides = { TOKEN_SIGNING_KIDS_REVOKED: revoked, ...keySetStub(signSnapshot) };
+      const burst = Array.from({ length: 5 }, () => snapshot(overrides));
+      const statuses: Array<number | undefined> = Array.from(
+        { length: burst.length },
+        () => undefined
+      );
+      burst.forEach((response, index) => {
+        void response.then(result => {
+          statuses[index] = result.status;
+        });
+      });
+      await ownerStarted.promise;
+      releaseOwner.resolve();
+      expect((await burst[0]).status).toBe(503);
+      await vi.advanceTimersByTimeAsync(15);
+      await takeoverStarted.promise;
+      // The takeover stalls through the followers' remaining poll window while its marker stays
+      // active: no follower may replace it or issue a third RPC.
+      await vi.advanceTimersByTimeAsync(450);
+      await vi.advanceTimersByTimeAsync(0);
+      const callsAtWindowEnd = calls;
+      const unavailableAtWindowEnd = statuses.filter(status => status === 503).length;
+      const pendingAtWindowEnd = statuses.filter(status => status === undefined).length;
+
+      releaseTakeover.resolve();
+      const responses = await Promise.all(burst);
+      const bodies = await Promise.all(responses.map(response => response.text()));
+      expect(callsAtWindowEnd).toBe(2);
+      expect(unavailableAtWindowEnd).toBe(4);
+      expect(pendingAtWindowEnd).toBe(1);
+      expect(responses.map(response => response.status)).toEqual([503, 503, 503, 503, 503]);
+      for (const body of bodies) {
+        expect(JSON.parse(body)).toEqual({ error: 'temporarily_unavailable' });
+      }
+      expect(calls).toBe(2);
+
+      // The takeover failed too; once the stub stops failing, the next request repopulates the cache.
+      const recovered = await snapshot(overrides);
+      expect(recovered.status).toBe(200);
+      expect(await recovered.text()).toBe(STUB_SNAPSHOT_JWS);
+      expect(calls).toBe(3);
+      const cached = await snapshot(overrides);
+      expect(cached.status).toBe(200);
+      expect(await cached.text()).toBe(STUB_SNAPSHOT_JWS);
+      expect(calls).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('persists the signed snapshot for a cold start and forgets it on invalidate', async () => {

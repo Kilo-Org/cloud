@@ -5,9 +5,10 @@ import { renderWithProviders, waitFor } from '@/test/render-with-providers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AuthProvider, useAuth } from './auth-context';
-import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { bumpAuthEpoch, currentAuthEpoch } from './auth-epoch';
 import { isSignOutActive, setSignOutActive } from '@/lib/auth/sign-out-state';
 import { setPendingDeepLink } from '@/lib/deep-link-launch';
+import { chainSave } from '@/lib/hooks/save-chain';
 import { clearToolSummaryTranslationsForSignOut } from '@/lib/persist/tool-summary-translation-cache';
 import { clearToolSummaryTranslationMemoryForSignOut } from '@/lib/tool-summary-translation/tool-summary-translation-runtime';
 import { writeOrganizationSelection } from '@/lib/organization-selection-storage';
@@ -21,7 +22,9 @@ import {
 
 const hoisted = vi.hoisted(() => {
   class ProtectedDataUnavailableError extends Error {}
+  const state = { refusedHandler: undefined as ((epoch: number) => Promise<void>) | undefined };
   return {
+    state,
     metadata: new Map<string, string>(),
     setAccountMetadata: vi.fn(),
     deleteAccountMetadata: vi.fn(),
@@ -32,7 +35,14 @@ const hoisted = vi.hoisted(() => {
     writeSignedOutSnapshotAndEnd: vi.fn<() => void>(),
     clearSessionScopedState: vi.fn<() => Promise<void>>(),
     clearToolSummaryTranslationPreference: vi.fn<() => void>(),
-    setMobileGrantRefusedHandler: vi.fn(() => () => undefined),
+    setMobileGrantRefusedHandler: vi.fn((handler: (epoch: number) => Promise<void>) => {
+      state.refusedHandler = handler;
+      return () => {
+        if (state.refusedHandler === handler) {
+          state.refusedHandler = undefined;
+        }
+      };
+    }),
     clearSshSessions: vi.fn(() => Promise.resolve(undefined)),
     setActiveSshAccountUserId: vi.fn(),
     flushLastPostHogEvent: vi.fn(() => Promise.resolve(undefined)),
@@ -228,6 +238,7 @@ beforeEach(() => {
     return Promise.resolve();
   });
   captured = undefined;
+  hoisted.state.refusedHandler = undefined;
   hoisted.restoreMobileGrant.mockResolvedValue(null);
   hoisted.persistMobileGrant.mockImplementation(
     async (_session: unknown, _signal: unknown, prepare?: () => Promise<void>) => {
@@ -287,6 +298,39 @@ describe('AuthProvider protected-data restore', () => {
     await waitFor(() => captured?.hasSession === true);
     expect(hoisted.restoreMobileGrant).toHaveBeenCalledTimes(1);
     expect(captured?.isLoading).toBe(false);
+  });
+});
+
+describe('AuthProvider refused-grant teardown', () => {
+  it('keeps a newer auth transition ahead of a stale refusal from signing it out', async () => {
+    await mount();
+    await vi.waitFor(() => {
+      expect(hoisted.state.refusedHandler).toBeDefined();
+    });
+    const handler = hoisted.state.refusedHandler;
+    if (!handler) {
+      throw new Error('Expected refused handler');
+    }
+
+    const refusedEpoch = currentAuthEpoch();
+    const gate = Promise.withResolvers<undefined>();
+    const blocker = chainSave('auth-transition', () => gate.promise);
+    const newerTransition = chainSave('auth-transition', () => {
+      bumpAuthEpoch();
+      return Promise.resolve();
+    });
+
+    // The refusal still sees its epoch as current, while the sign-out it requests waits behind
+    // the newer auth transition and must not retire that transition's session.
+    const handling = handler(refusedEpoch);
+
+    await act(async () => {
+      gate.resolve(undefined);
+      await Promise.all([blocker, newerTransition, handling]);
+    });
+
+    expect(hoisted.retireMobileGrant).not.toHaveBeenCalled();
+    expect(isSignOutActive()).toBe(false);
   });
 });
 

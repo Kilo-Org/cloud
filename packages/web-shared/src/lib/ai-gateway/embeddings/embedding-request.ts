@@ -18,6 +18,21 @@ export type EmbeddingProxyRequest = {
   output_dimension?: number;
 };
 
+/** The most inputs the OpenAI embeddings API takes in one request. */
+export const MAX_EMBEDDING_INPUTS = 2048;
+
+/**
+ * `input` is text, one token array, or a list of inputs. Items keep their shape: the provider
+ * validates them, and OpenRouter also accepts content objects.
+ */
+export function validateEmbeddingInput(input: unknown): string | undefined {
+  if (typeof input === 'string') return undefined;
+  if (!Array.isArray(input)) return '`input` must be a string or an array.';
+  // One token array is one input, however many tokens it holds.
+  if (typeof input[0] === 'number' || input.length <= MAX_EMBEDDING_INPUTS) return undefined;
+  return `\`input\` can have at most ${MAX_EMBEDDING_INPUTS} items per request.`;
+}
+
 export function validateEmbeddingDimensions(
   body: EmbeddingProxyRequest,
   requestedModel = body.model

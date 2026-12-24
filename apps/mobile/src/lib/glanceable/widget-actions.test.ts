@@ -42,8 +42,13 @@ const mocks = vi.hoisted(() => {
     // and the lost-org latch, driven per case.
     blankEpoch: 0,
     orgLost: false,
+    isDeviceLocked: vi.fn(() => false),
   };
 });
+
+vi.mock('@/glanceable-android/live-update', () => ({
+  isDeviceLocked: mocks.isDeviceLocked,
+}));
 
 vi.mock('@/lib/needs-input-notification', () => ({
   dismissNeedsInputNotification: mocks.dismissNeedsInputNotification,
@@ -221,6 +226,7 @@ describe('runWidgetApprove', () => {
     mocks.dismissNeedsInputNotification.mockReset();
     mocks.blankEpoch = 0;
     mocks.orgLost = false;
+    mocks.isDeviceLocked.mockReset().mockReturnValue(false);
     // An approve records the same session-attention ack the other answer paths
     // do, and the store is module-level: drop it so one case's answer cannot
     // resolve another case's raise. Then settle it, so the republish's bounded
@@ -264,6 +270,32 @@ describe('runWidgetApprove', () => {
         vi.mocked(readStoredValue).mockImplementation(defaultImpl);
       }
     }
+  });
+
+  it('returns locked without approving when the device is locked', async () => {
+    mocks.isDeviceLocked.mockReturnValue(true);
+    const rpc = wireTrpc({
+      sessions: [{ id: 'waiting', status: 'permission' }],
+      cloudAgentSessionId: 'workspace_agent_1',
+      permissions: [{ id: 'perm-1' }],
+    });
+    const { snapshots, release } = collectSink();
+    vi.mocked(readStoredValue).mockClear();
+
+    await expect(runWidgetApprove(keyFor('waiting', 'perm-1'))).resolves.toEqual({
+      kind: 'locked',
+    });
+
+    expect(readStoredValue).not.toHaveBeenCalled();
+    expect(rpc.activeSessions.list.query).not.toHaveBeenCalled();
+    expect(rpc.cliSessionsV2.get.query).not.toHaveBeenCalled();
+    expect(rpc.getPendingInteractions.query).not.toHaveBeenCalled();
+    expect(rpc.answerPermission.mutate).not.toHaveBeenCalled();
+    expect(rpc.organizationAnswerPermission.mutate).not.toHaveBeenCalled();
+    expect(mocks.dismissNeedsInputNotification).not.toHaveBeenCalled();
+    expect(isAttentionAcked('waiting', { raiseId: 'permission' })).toBe(false);
+    expect(snapshots).toEqual([]);
+    release();
   });
 
   it('returns locked without approving when Biometric App Lock is enabled', async () => {

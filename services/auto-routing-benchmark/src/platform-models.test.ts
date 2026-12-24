@@ -10,6 +10,7 @@ import {
   MIN_BENCHMARK_INPUT_TOKENS,
   catalogCandidatePrices,
   catalogModelVariants,
+  catalogUsageCostUsd,
   fetchBenchmarkModelCatalog,
   catalogSupportsBenchmarkPair,
   invalidateBenchmarkModelCatalogCache,
@@ -97,6 +98,29 @@ const catalog = BenchmarkModelCatalogSchema.parse({
     { id: 'plain/model' },
     { id: 'preset/model', opencode: { variants: { curated: { verbosity: 'high' } } } },
   ],
+});
+
+describe('catalog usage cost', () => {
+  const model = BenchmarkModelCatalogSchema.parse({
+    data: [{ id: 'vendor/priced', pricing: { prompt: '0.001', completion: '0.002' } }],
+  }).data.at(0);
+  if (!model) throw new Error('priced model missing');
+  const usage = { inputTokens: 10, cachedInputTokens: null, outputTokens: 5 };
+
+  it('prices whole non-negative counts', () => {
+    expect(catalogUsageCostUsd(model, usage)).toBeCloseTo(0.02);
+  });
+
+  it.each([
+    { inputTokens: -10 },
+    { outputTokens: -5 },
+    { cachedInputTokens: -1 },
+    { outputTokens: 1.5 },
+    { outputTokens: Number.POSITIVE_INFINITY },
+    { inputTokens: Number.MAX_VALUE },
+  ])('reports no cost for impossible usage %j', invalid => {
+    expect(catalogUsageCostUsd(model, { ...usage, ...invalid })).toBeNull();
+  });
 });
 
 describe('platform catalog expansion', () => {

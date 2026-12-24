@@ -160,6 +160,8 @@ export async function openSystemFeedStream(params: {
   userId: string;
   cloudAgentSessionId: string;
   kiloSessionId: string;
+  /** Called once when an opened feed ends for any reason; never for a failed start. */
+  onClose?: () => void;
 }): Promise<Response> {
   const pendingFrames: Uint8Array[] = [];
   // The sandbox snapshot can arrive before the event channel's replay; hold it
@@ -282,6 +284,7 @@ export async function openSystemFeedStream(params: {
     // Held frames can no longer be released once the stream is closed.
     heldSandboxFrames.length = 0;
     closeSockets();
+    params.onClose?.();
   };
   const drainReplay = (controller: ReadableStreamDefaultController<Uint8Array>): void => {
     while ((controller.desiredSize ?? 0) > 0) {

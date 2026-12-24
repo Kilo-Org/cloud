@@ -3,6 +3,9 @@ import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
 
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
+import { buildInteractiveOrganizationSsoContext } from '@/lib/integrations/oauth/common';
 import { KiloClawApiError, KiloClawInternalClient } from '@/lib/kiloclaw/kiloclaw-internal-client';
 import {
   getActiveInstance,
@@ -17,6 +20,7 @@ import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organ
 // the streamed download isn't killed mid-flight (mirrors the api-request-log
 // download route).
 export const maxDuration = 300;
+const MAX_EXPORT_BODY_BYTES = 4 * 1024;
 
 const BodySchema = z.object({
   format: z.enum(['tar.gz', 'zip']),
@@ -42,17 +46,20 @@ function jsonError(message: string, status: number, code?: string): Response {
 export async function POST(request: NextRequest): Promise<Response> {
   await connection();
 
-  const { user, authFailedResponse } = await getUserFromAuth({
-    adminOnly: false,
-  });
-  if (authFailedResponse) {
-    return authFailedResponse;
+  const auth = await getUserFromAuth({ adminOnly: false });
+  if (auth.authFailedResponse) {
+    return auth.authFailedResponse;
   }
+  const { user } = auth;
 
   let rawBody: unknown;
   try {
-    rawBody = await request.json();
-  } catch {
+    rawBody = await readBoundedJson(request, MAX_EXPORT_BODY_BYTES);
+  } catch (error) {
+    if (!(error instanceof BoundedJsonTooLargeError)) throw error;
+    return jsonError('Request body too large', 413);
+  }
+  if (rawBody === undefined) {
     return jsonError('Malformed JSON body', 400);
   }
 
@@ -78,6 +85,12 @@ export async function POST(request: NextRequest): Promise<Response> {
       // inherited) membership grants organization scope here, so no Kilo admin
       // bypass exists to audit.
       await ensureMemberOrganizationAccess(user, organizationId);
+      // The archive holds the organization's workspace, so the session must also satisfy the
+      // organization's live SSO policy.
+      await assertOrganizationSso(
+        buildInteractiveOrganizationSsoContext(auth),
+        organizationId.toLowerCase()
+      );
       await requireActiveSubscriptionOrTrial(organizationId);
       instance = await getActiveOrgInstance(user.id, organizationId);
     } else {
@@ -91,6 +104,9 @@ export async function POST(request: NextRequest): Promise<Response> {
       }
       if (err.code === 'NOT_FOUND') {
         return jsonError(err.message, 404);
+      }
+      if (err.code === 'SERVICE_UNAVAILABLE') {
+        return jsonError(err.message, 503);
       }
     }
     console.error('[openclaw-export] failed to resolve instance access:', err);

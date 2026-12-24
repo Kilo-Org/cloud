@@ -34,11 +34,14 @@ jobs:
         with:
           node-version-file: '.nvmrc'
 
-      - name: Setup OpenTofu
-        uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
-        with:
-          tofu_version: '1.9.1'
-          tofu_wrapper: false
+      - name: Install OpenTofu 1.9.1 (SHA256 verified)
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/tofu.tar.gz https://github.com/opentofu/opentofu/releases/download/v1.9.1/tofu_1.9.1_linux_amd64.tar.gz
+          echo "ebb3eb2d12833422543c3f04a7ec21d9fd260e893ad221c63dbcf0a319ff563a  /tmp/tofu.tar.gz" | sha256sum -c -
+          tar -xz -C /usr/local/bin -f /tmp/tofu.tar.gz tofu
+          rm -f /tmp/tofu.tar.gz
+          tofu version
 
       - name: Check formatting
         working-directory: infra
@@ -49,7 +52,7 @@ jobs:
           set -euo pipefail
           for dir in infra infra/gcp infra/supabase infra/github; do
             echo "=== Validating $dir ==="
-            (cd "$dir" && tofu init -backend=false -input=false && tofu validate)
+            (cd "$dir" && tofu init -backend=false -input=false -lockfile=readonly && tofu validate)
           done
 
       - name: Run plan-guard unit tests

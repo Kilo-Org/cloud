@@ -1,4 +1,4 @@
-/* eslint-disable require-await, @typescript-eslint/require-await -- the fake fetch rejects on abort without awaiting */
+/* eslint-disable max-lines, require-await, @typescript-eslint/require-await -- the request-shape, parsing, timeout and fence cases share one fetch mock harness */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { FEATURE_HEADER } from '@kilocode/app-shared/platforms';
@@ -52,6 +52,7 @@ function lastFetchCall(): { url: string; init: RequestInit } {
 function lastRequestBody(): {
   model: string;
   stream: boolean;
+  max_tokens: number;
   messages: { role: string; content: string }[];
 } {
   const body = lastFetchCall().init.body;
@@ -61,6 +62,7 @@ function lastRequestBody(): {
   return JSON.parse(body) as {
     model: string;
     stream: boolean;
+    max_tokens: number;
     messages: { role: string; content: string }[];
   };
 }
@@ -112,6 +114,7 @@ describe('requestToolSummaryTranslations', () => {
     const body = lastRequestBody();
     expect(body.model).toBe('kilo-auto/small');
     expect(body.stream).toBe(false);
+    expect(body.max_tokens).toBe(128);
     expect(body.messages[0]?.role).toBe('system');
     expect(body.messages[0]?.content).toContain('Deutsch');
     expect(body.messages[1]).toEqual({
@@ -270,7 +273,7 @@ describe('requestToolSummaryTranslations', () => {
     expect(await pending).toEqual([null, null, null]);
   });
 
-  it('caps the scaled abort timeout at 60s', async () => {
+  it('scales the abort timeout to the largest allowed batch', async () => {
     vi.useFakeTimers();
     let aborted = false;
     fetchMock.mockImplementation(
@@ -283,14 +286,54 @@ describe('requestToolSummaryTranslations', () => {
         })
     );
 
-    const texts = Array.from({ length: 40 }, (_unused, index) => `text ${index}`);
+    const texts = Array.from({ length: 20 }, (_unused, index) => `text ${index}`);
     const pending = requestToolSummaryTranslations({ ...INPUT, texts });
-    // 15s + 2s per extra text would be 93s; the deadline is capped at 60s.
-    await vi.advanceTimersByTimeAsync(59_999);
+    // 15s + 2s per extra text = 53s, under the 60s cap.
+    await vi.advanceTimersByTimeAsync(52_999);
     expect(aborted).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
 
     expect(await pending).toEqual(texts.map(() => null));
+  });
+
+  it('rejects an oversized text without fetching', async () => {
+    const oversized = 'a'.repeat(501);
+
+    expect(await requestToolSummaryTranslations({ ...INPUT, texts: [oversized] })).toEqual([null]);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(gatewayAccessToken).not.toHaveBeenCalled();
+  });
+
+  it('rejects a batch over the character or count budget without fetching', async () => {
+    const overChars = Array.from({ length: 9 }, () => 'a'.repeat(500));
+    const overCount = Array.from({ length: 21 }, () => 'a');
+
+    expect(await requestToolSummaryTranslations({ ...INPUT, texts: overChars })).toEqual(
+      overChars.map(() => null)
+    );
+    expect(await requestToolSummaryTranslations({ ...INPUT, texts: overCount })).toEqual(
+      overCount.map(() => null)
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('sends a bounded max_tokens scaled to the batch length', async () => {
+    fetchMock.mockResolvedValue(arrayContent(['ok', 'ok', 'ok', 'ok']));
+    await requestToolSummaryTranslations({
+      ...INPUT,
+      texts: Array.from({ length: 4 }, () => 'a'.repeat(500)),
+    });
+
+    expect(lastRequestBody().max_tokens).toBe(1000);
+  });
+
+  it('rejects a translated entry longer than the maximum', async () => {
+    fetchMock.mockResolvedValue(contentResponse(JSON.stringify(['ok', 'b'.repeat(2001)])));
+
+    expect(await requestToolSummaryTranslations({ ...INPUT, texts: ['a', 'b'] })).toEqual([
+      'ok',
+      null,
+    ]);
   });
 });
 

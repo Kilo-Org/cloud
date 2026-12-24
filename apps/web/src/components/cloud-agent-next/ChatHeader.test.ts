@@ -1,4 +1,4 @@
-import { describe, expect, it } from '@jest/globals';
+import { afterEach, describe, expect, it } from '@jest/globals';
 import React, { type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { SessionCostBreakdown } from './session-cost-breakdown';
@@ -17,9 +17,20 @@ let mockCompute: {
   error?: { data: { code: string } };
 } = { isError: false };
 
+type SessionChargesRefetchInterval = (query: {
+  state: { data?: SessionComputeCharges; error?: { data: { code: string } } };
+}) => number | false;
+
+let mockSessionChargesOptions: { refetchInterval?: SessionChargesRefetchInterval } | undefined;
+
 jest.mock('@tanstack/react-query', () => ({
-  useQuery: ({ queryKey }: { queryKey: string[] }) =>
-    queryKey[0] === 'compute-session-charges' ? { ...mockCompute, refetch: jest.fn() } : {},
+  useQuery: (options: { queryKey: string[]; refetchInterval?: SessionChargesRefetchInterval }) => {
+    if (options.queryKey[0] === 'compute-session-charges') {
+      mockSessionChargesOptions = options;
+      return { ...mockCompute, refetch: jest.fn() };
+    }
+    return {};
+  },
 }));
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
@@ -27,7 +38,12 @@ jest.mock('@/lib/trpc/utils', () => ({
       getSessionMessagesPage: { queryOptions: () => ({ queryKey: ['session-messages'] }) },
     },
     computeBilling: {
-      sessionCharges: { queryOptions: () => ({ queryKey: ['compute-session-charges'] }) },
+      sessionCharges: {
+        queryOptions: (
+          _input: unknown,
+          options?: { refetchInterval?: SessionChargesRefetchInterval }
+        ) => ({ queryKey: ['compute-session-charges'], ...options }),
+      },
       rates: { queryOptions: () => ({ queryKey: ['compute-rates'] }) },
     },
   }),
@@ -75,6 +91,29 @@ function renderSessionInfo(
       hasIncompleteHistory,
     })
   );
+}
+
+function readSessionChargesRefetchInterval(): SessionChargesRefetchInterval | undefined {
+  return mockSessionChargesOptions?.refetchInterval;
+}
+
+function renderSessionInfoQuery(options: {
+  open?: boolean;
+  sessionActive?: boolean;
+  computeBillingEnabled?: boolean;
+}): SessionChargesRefetchInterval | undefined {
+  mockSessionChargesOptions = undefined;
+  renderToStaticMarkup(
+    React.createElement(SessionInfoDialog, {
+      open: options.open ?? true,
+      onOpenChange: jest.fn(),
+      sessionId: 'agent_session',
+      computeBillingEnabled: options.computeBillingEnabled ?? true,
+      sessionActive: options.sessionActive,
+      model: 'anthropic/claude-sonnet-4',
+    })
+  );
+  return readSessionChargesRefetchInterval();
 }
 
 const tokenUsage: SessionTokenUsage = {
@@ -231,6 +270,116 @@ describe('SessionInfoDialog compute costs', () => {
     expect(markup).toContain('$0.00');
     expect(markup).not.toContain('Shared by all chats');
     expect(markup).not.toContain('<details');
+  });
+});
+
+describe('SessionInfoDialog compute charge polling', () => {
+  const terminalRun: SessionComputeCharges['runs'][number] = {
+    startedAt: '2026-11-10T13:00:00.000Z',
+    stoppedAt: '2026-11-10T13:10:00.000Z',
+    running: false,
+    instance: 'standard-4',
+    rateCentsPerSecond: 0.0333,
+    seconds: 600,
+    amountMicrodollars: 199_800,
+  };
+  const terminalCharges: SessionComputeCharges = {
+    amountMicrodollars: 660_000,
+    seconds: 600,
+    scope: 'session',
+    runs: [terminalRun],
+    earlierRuns: null,
+  };
+
+  afterEach(() => {
+    mockCompute = { isError: false };
+    mockSessionChargesOptions = undefined;
+  });
+
+  it('stops polling a terminal session with no active run', () => {
+    const refetchInterval = renderSessionInfoQuery({ sessionActive: false });
+    expect(refetchInterval?.({ state: { data: terminalCharges } })).toBe(false);
+    expect(
+      refetchInterval?.({
+        state: {
+          data: {
+            amountMicrodollars: 0,
+            seconds: 0,
+            scope: 'session',
+            runs: [],
+            earlierRuns: null,
+          },
+        },
+      })
+    ).toBe(false);
+  });
+
+  it('stops polling a terminal session with historical shadow-billed usage', () => {
+    const refetchInterval = renderSessionInfoQuery({ sessionActive: false });
+    expect(
+      refetchInterval?.({
+        state: {
+          data: { ...terminalCharges, hasUnchargedUsage: true },
+        },
+      })
+    ).toBe(false);
+  });
+
+  it('keeps polling while a compute run is active', () => {
+    const refetchInterval = renderSessionInfoQuery({ sessionActive: false });
+
+    expect(
+      refetchInterval?.({
+        state: {
+          data: {
+            ...terminalCharges,
+            runs: [{ ...terminalRun, running: true, stoppedAt: null }],
+          },
+        },
+      })
+    ).toBe(15_000);
+
+    expect(
+      refetchInterval?.({
+        state: {
+          data: {
+            ...terminalCharges,
+            runs: [{ ...terminalRun, running: false, stoppedAt: null }],
+          },
+        },
+      })
+    ).toBe(15_000);
+  });
+
+  it('keeps polling an active session before the first compute run is recorded', () => {
+    const refetchInterval = renderSessionInfoQuery({ sessionActive: true });
+    expect(refetchInterval?.({ state: {} })).toBe(15_000);
+    expect(refetchInterval?.({ state: { data: terminalCharges } })).toBe(15_000);
+  });
+
+  it('stops polling when loaded data is absent and the session is not active', () => {
+    const refetchInterval = renderSessionInfoQuery({ sessionActive: false });
+    expect(refetchInterval?.({ state: {} })).toBe(false);
+  });
+
+  it('stops polling when the dialog is closed or compute billing is disabled', () => {
+    const closed = renderSessionInfoQuery({ open: false, sessionActive: true });
+    expect(closed?.({ state: { data: terminalCharges } })).toBe(false);
+
+    const billingDisabled = renderSessionInfoQuery({
+      computeBillingEnabled: false,
+      sessionActive: true,
+    });
+    expect(billingDisabled?.({ state: { data: terminalCharges } })).toBe(false);
+  });
+
+  it.each(['FORBIDDEN', 'UNAUTHORIZED'])('stops polling on a terminal %s access error', code => {
+    const refetchInterval = renderSessionInfoQuery({ sessionActive: true });
+    expect(
+      refetchInterval?.({
+        state: { data: terminalCharges, error: { data: { code } } },
+      })
+    ).toBe(false);
   });
 });
 

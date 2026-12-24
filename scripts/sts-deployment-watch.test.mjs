@@ -2076,6 +2076,23 @@ test('attacker-named tokens posing as ephemeral STS deploy tokens still raise in
       },
     ],
     [
+      'zero script-tag policies on an allowAllScripts workload (ci-deploy-bouncer) is rejected',
+      {
+        id: 'e1000000000000000000000000000019',
+        name: 'sts-production-ci-deploy-bouncer-999-0',
+        status: 'active',
+        not_before: '2026-11-27T11:55:00Z',
+        expires_on: '2026-11-27T12:10:00Z',
+        policies: [
+          {
+            effect: 'allow',
+            permission_groups: [{ id: '09b2857d1c31407795e75e3fed8617a1' }],
+            resources: { 'com.cloudflare.api.account.e115e769bcdd4c3d66af59d3332cb394': '*' },
+          },
+        ],
+      },
+    ],
+    [
       'account-level permission group belonging to a different script is rejected',
       {
         ...baseValid,

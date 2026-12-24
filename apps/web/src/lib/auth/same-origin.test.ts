@@ -1,4 +1,9 @@
-import { isSameOriginSubmission, isTrustedFirstPartyDocumentNavigation } from './same-origin';
+import {
+  isDeclaredCrossOriginSubmission,
+  isForgeableCookieSubmission,
+  isSameOriginSubmission,
+  isTrustedFirstPartyDocumentNavigation,
+} from './same-origin';
 
 function navigation(headers: Record<string, string>): Request {
   return new Request('http://localhost:3000/api/auth/uts/start', { headers });
@@ -136,6 +141,26 @@ describe('isSameOriginSubmission', () => {
     });
     expect(isSameOriginSubmission(request)).toBe(false);
   });
+});
+
+describe('submission checks for routes that also serve native clients', () => {
+  const submission = (headers: Record<string, string>) =>
+    new Request('https://kilo.test/feedback', { method: 'POST', headers });
+
+  it.each([
+    [{}, true, false],
+    [{ 'sec-fetch-site': 'same-origin' }, false, false],
+    [{ 'sec-fetch-site': 'cross-site' }, true, true],
+    [{ origin: 'https://evil.example', host: 'kilo.test' }, true, true],
+    [{ origin: 'https://kilo.test', host: 'kilo.test' }, false, false],
+    [{ authorization: 'Bearer synthetic-token' }, false, false],
+  ] as [Record<string, string>, boolean, boolean][])(
+    'classifies %j',
+    (headers, forgeable, declaredCrossOrigin) => {
+      expect(isForgeableCookieSubmission(submission(headers))).toBe(forgeable);
+      expect(isDeclaredCrossOriginSubmission(submission(headers))).toBe(declaredCrossOrigin);
+    }
+  );
 });
 
 describe('isTrustedFirstPartyDocumentNavigation', () => {

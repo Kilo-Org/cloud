@@ -26,6 +26,10 @@ import {
 } from '@/lib/integrations/db/webhook-events';
 import type { Owner } from '@/lib/integrations/core/types';
 import { redactSensitiveHeaders } from '@kilocode/worker-utils/redact-headers';
+import { readBoundedRequestBytes } from '@/lib/auth/bounded-json';
+
+/** GitLab payloads carry full merge request and note bodies, like GitHub's. */
+const MAX_WEBHOOK_BODY_BYTES = 4 * 1024 * 1024;
 
 const projectWebhookMetadata = z.object({
   webhook_secret: z.string().min(1),
@@ -117,9 +121,15 @@ export async function POST(request: NextRequest) {
     }
 
     // 4. Parse JSON payload
+    const read = await readBoundedRequestBytes(request, MAX_WEBHOOK_BODY_BYTES);
+    if (!read.ok) {
+      return read.reason === 'too_large'
+        ? NextResponse.json({ error: 'Payload too large' }, { status: 413 })
+        : NextResponse.json({ error: 'Invalid request body' }, { status: 400 });
+    }
     let payload: unknown;
     try {
-      payload = await request.json();
+      payload = JSON.parse(new TextDecoder().decode(read.bytes));
     } catch (error) {
       const rawErrorName =
         typeof error === 'object' && error !== null

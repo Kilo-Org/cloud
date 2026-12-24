@@ -73,9 +73,10 @@ function extractExaPath(url: URL): ExaAllowedPath | null {
   return isExaAllowedPath(path) ? path : null;
 }
 
+/** The billed cost, 0 for a free call, or undefined when Exa reported no cost at all. */
 function extractCostMicrodollars(responseBody: unknown): number | undefined {
   const costDollars = ExaCostResponseSchema.parse(responseBody).costDollars?.total;
-  if (costDollars === undefined || costDollars === 0) return undefined;
+  if (costDollars === undefined || costDollars === 0) return costDollars;
   if (costDollars < 0) {
     throw new Error('Exa response costDollars.total must be positive.');
   }
@@ -292,7 +293,20 @@ export async function POST(request: NextRequest) {
     try {
       const body: unknown = await cloned.json();
       const costMicrodollars = extractCostMicrodollars(body);
-      if (costMicrodollars === undefined) return;
+      if (costMicrodollars === undefined) {
+        // Exa may still bill this call. No price is known to charge, so it is reported for
+        // reconciliation instead of being dropped silently.
+        captureException(new Error('Exa response omitted costDollars.total'), {
+          tags: {
+            route: '/api/exa/[...path]',
+            exaPath,
+            usage_failure_stage: 'cost_missing',
+          },
+          extra: { userId: user.id, usageId, responseStatus: response.status },
+        });
+        return;
+      }
+      if (costMicrodollars === 0) return;
 
       record = buildExaUsageRecord({
         id: usageId,

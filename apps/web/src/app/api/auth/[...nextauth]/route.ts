@@ -95,6 +95,15 @@ async function nonRenewingSession(): Promise<Response> {
   );
 }
 
+/** The browser-session setup, or null when this deployment has none or it cannot be built. */
+function browserSessionSetupOrNull(): BrowserSessionSetup | null {
+  try {
+    return browserSessionSetup();
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Where UTS browser sessions are on, a NextAuth sign-in replaces a UTS session cookie that no
  * longer admits the browser (ended, unbound or refused), as a UTS sign-in retires NextAuth's
@@ -115,12 +124,7 @@ async function replacingStaleUtsSession(
   if (!setCookies.some(value => nextAuthSessionCookieWrite(value) === 'issue')) {
     return response;
   }
-  let setup: BrowserSessionSetup | null;
-  try {
-    setup = browserSessionSetup();
-  } catch {
-    setup = null;
-  }
+  const setup = browserSessionSetupOrNull();
   if (setup === null) {
     return signInNotConfirmedResponse();
   }
@@ -360,11 +364,14 @@ async function handlerInner(
     const callbackUrl =
       request.nextUrl.searchParams.get('callbackUrl') ??
       (typeof formCallback === 'string' && duplicate === undefined ? formCallback : null);
+    // The entry lives on the app's registered origin. The request-derived origin follows the
+    // caller's Host header, so it must decide neither the redirect nor which callback is ours.
+    const appOrigin = browserSessionSetupOrNull()?.appOrigin ?? new URL(NEXTAUTH_URL).origin;
     let callbackPath: string | null = null;
     if (callbackUrl !== null) {
       try {
-        const callback = new URL(callbackUrl, request.nextUrl.origin);
-        if (callback.origin === request.nextUrl.origin) {
+        const callback = new URL(callbackUrl, appOrigin);
+        if (callback.origin === appOrigin) {
           const path = callback.pathname + callback.search;
           // An allowed API destination (a pending link, an integration connect) returns through
           // the after-sign-in page, since a return path never names an API route itself.
@@ -376,7 +383,7 @@ async function handlerInner(
         // A malformed callback must not stop sign-in.
       }
     }
-    const location = `${request.nextUrl.origin}${utsStartHref({ callbackPath })}`;
+    const location = `${appOrigin}${utsStartHref({ callbackPath })}`;
     // NextAuth's client `signIn` posts `json=true` and follows the `url` it answers.
     return request.method === 'POST' &&
       (form?.get('json') === 'true' || request.headers.has('x-auth-return-redirect'))

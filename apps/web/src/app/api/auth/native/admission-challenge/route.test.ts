@@ -33,6 +33,17 @@ describe('POST /api/auth/native/admission-challenge', () => {
     expect(mockIssueAdmissionChallenge).not.toHaveBeenCalled();
   });
 
+  it('refuses a submission a browser declares cross-origin without spending a challenge', async () => {
+    for (const headers of [
+      { 'sec-fetch-site': 'cross-site' },
+      { origin: 'https://evil.example', host: 'localhost:3000' },
+    ] as Record<string, string>[]) {
+      const response = await POST(createRequest(headers));
+      expect(response.status).toBe(403);
+    }
+    expect(mockIssueAdmissionChallenge).not.toHaveBeenCalled();
+  });
+
   it('issues the challenge for the platform-observed address', async () => {
     const response = await POST(
       createRequest({

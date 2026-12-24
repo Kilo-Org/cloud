@@ -60,7 +60,26 @@ export async function POST(request: Request): Promise<NextResponse> {
     }
     const { email } = parsedRequest.data;
 
-    const providerLookup = await getAllUserProviders(email);
+    const submittedDomain = getLowerDomainFromEmail(email);
+    const [providerLookupResult, submittedAuthorityResult] = await Promise.allSettled([
+      getAllUserProviders(email),
+      submittedDomain ? resolveSsoAuthorityForDomain(submittedDomain) : Promise.resolve(null),
+    ]);
+    if (providerLookupResult.status === 'rejected') {
+      throw providerLookupResult.reason;
+    }
+    const providerLookup = providerLookupResult.value;
+    const submittedDomainAuthority =
+      submittedDomain && submittedAuthorityResult.status === 'fulfilled'
+        ? submittedAuthorityResult.value
+        : null;
+    const getSSOResponseForDomain = (domain: string) => {
+      if (submittedDomainAuthority && domain === submittedDomain) {
+        return tryGetSSOResponse(domain, submittedDomainAuthority);
+      }
+      return tryGetSSOResponse(domain);
+    };
+
     if (providerLookup.kind === 'ambiguous') {
       warnInSentry('Ambiguous sign-in provider lookup');
       return NextResponse.json(
@@ -76,7 +95,7 @@ export async function POST(request: Request): Promise<NextResponse> {
       let checkedHostedDomain: string | null = null;
       if (userProviderInfo.workosHostedDomain) {
         checkedHostedDomain = userProviderInfo.workosHostedDomain.trim().toLowerCase();
-        const ssoResponse = await tryGetSSOResponse(userProviderInfo.workosHostedDomain);
+        const ssoResponse = await getSSOResponseForDomain(checkedHostedDomain);
         if (ssoResponse) return ssoResponse;
 
         warnInSentry('User has workos provider but no active SSO authority', {
@@ -88,7 +107,7 @@ export async function POST(request: Request): Promise<NextResponse> {
       // This prevents SSO bypass via linked personal accounts (gmail, etc.)
       const primaryEmailDomain = getLowerDomainFromEmail(userProviderInfo.primaryEmail);
       if (primaryEmailDomain && primaryEmailDomain !== checkedHostedDomain) {
-        const ssoResponse = await tryGetSSOResponse(primaryEmailDomain);
+        const ssoResponse = await getSSOResponseForDomain(primaryEmailDomain);
         if (ssoResponse) {
           return ssoResponse;
         }
@@ -104,9 +123,8 @@ export async function POST(request: Request): Promise<NextResponse> {
 
     // ─── New User Flow ────────────────────────────────────────────────────
     // Check if their email domain has SSO configured
-    const domain = getLowerDomainFromEmail(email);
-    if (domain) {
-      const ssoResponse = await tryGetSSOResponse(domain);
+    if (submittedDomain) {
+      const ssoResponse = await getSSOResponseForDomain(submittedDomain);
       if (ssoResponse) {
         return ssoResponse;
       }
@@ -146,8 +164,11 @@ export async function POST(request: Request): Promise<NextResponse> {
  * If the domain has SSO configured, returns a WorkOS response.
  * Returns null if no SSO is configured or if WorkOS organization lookup fails.
  */
-async function tryGetSSOResponse(domain: string): Promise<NextResponse | null> {
-  const authority = await resolveSsoAuthorityForDomain(domain);
+async function tryGetSSOResponse(
+  domain: string,
+  resolvedAuthority?: Awaited<ReturnType<typeof resolveSsoAuthorityForDomain>>
+): Promise<NextResponse | null> {
+  const authority = resolvedAuthority ?? (await resolveSsoAuthorityForDomain(domain));
   if (authority.status === 'not_required') {
     return null;
   }

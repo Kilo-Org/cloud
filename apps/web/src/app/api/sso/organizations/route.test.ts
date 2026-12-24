@@ -239,6 +239,86 @@ describe('POST /api/sso/organizations', () => {
     expect(mockGetWorkOSOrganization).not.toHaveBeenCalled();
   });
 
+  it('starts the submitted-domain authority lookup concurrently with provider discovery', async () => {
+    let releaseProviderLookup!: () => void;
+    const providerLookupGate = new Promise<void>(resolve => {
+      releaseProviderLookup = resolve;
+    });
+    let markProviderLookupStarted!: () => void;
+    const providerLookupStarted = new Promise<void>(resolve => {
+      markProviderLookupStarted = resolve;
+    });
+    let authorityLookupStarted = false;
+    mockGetAllUserProviders.mockImplementation(async () => {
+      markProviderLookupStarted();
+      await providerLookupGate;
+      return { kind: 'not_found' };
+    });
+    mockResolveSsoAuthorityForDomain.mockImplementation(async domain => {
+      authorityLookupStarted = true;
+      return { status: 'not_required', domain };
+    });
+
+    const responsePromise = POST(request({ email: 'new@example.com' }));
+    await providerLookupStarted;
+    const startedBeforeProviderSettled = authorityLookupStarted;
+    releaseProviderLookup();
+    const response = await responsePromise;
+
+    expect(startedBeforeProviderSettled).toBe(true);
+    expect(response.status).toBe(200);
+  });
+
+  it('falls back to a live lookup when the speculative submitted-domain lookup rejects', async () => {
+    let attempts = 0;
+    mockResolveSsoAuthorityForDomain.mockImplementation(async domain => {
+      attempts++;
+      if (attempts === 1) throw new Error('transient authority failure');
+      return {
+        status: 'required',
+        domain,
+        sourceOrganizationId: 'org-1',
+        workosOrganizationId: 'workos-bound-org',
+      };
+    });
+
+    await expect((await POST(request({ email: 'new@example.com' }))).json()).resolves.toEqual({
+      kind: 'sso',
+      organizationId: 'workos-bound-org',
+    });
+    expect(mockResolveSsoAuthorityForDomain).toHaveBeenCalledTimes(2);
+  });
+
+  it('ignores a rejected speculative lookup when the authoritative domain differs', async () => {
+    mockGetAllUserProviders.mockResolvedValue({
+      kind: 'found',
+      user: {
+        kiloUserId: 'user-1',
+        providers: ['google'],
+        primaryEmail: 'employee@example.org',
+      },
+    });
+    mockResolveSsoAuthorityForDomain.mockImplementation(async domain => {
+      if (domain === 'example.com') throw new Error('transient authority failure');
+      if (domain === 'example.org') {
+        return {
+          status: 'required',
+          domain,
+          sourceOrganizationId: 'org-1',
+          workosOrganizationId: 'workos-other-org',
+        };
+      }
+      return { status: 'not_required', domain };
+    });
+
+    await expect((await POST(request({ email: 'employee@example.com' }))).json()).resolves.toEqual({
+      kind: 'sso',
+      organizationId: 'workos-other-org',
+    });
+    expect(mockResolveSsoAuthorityForDomain).toHaveBeenCalledWith('example.com');
+    expect(mockResolveSsoAuthorityForDomain).toHaveBeenCalledWith('example.org');
+  });
+
   it('treats a blank bound WorkOS organization id as unbound legacy SSO', async () => {
     mockResolveSsoAuthorityForDomain.mockResolvedValue({
       status: 'required',

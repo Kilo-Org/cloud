@@ -2679,8 +2679,18 @@ test('the typecheck script caps the native compiler threads per workspace', () =
 test('the STS suite partitions are in the required test fan-in', () => {
   const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
   // The four mint files run in one row, the rest of the Workers suite runs in
-  // four shards and the node suite in two shards.
-  const suites = ['mint', 'rest-1', 'rest-2', 'rest-3', 'rest-4', 'node-1', 'node-2'];
+  // six shards and the node suite in two shards.
+  const suites = [
+    'mint',
+    'rest-1',
+    'rest-2',
+    'rest-3',
+    'rest-4',
+    'rest-5',
+    'rest-6',
+    'node-1',
+    'node-2',
+  ];
   for (const suite of suites) {
     assert.match(matrix.run, new RegExp(`suite:"${suite}"`));
   }
@@ -2715,7 +2725,7 @@ test('the STS suite partitions are in the required test fan-in', () => {
   assert.equal(rest?.env.SUITE, '${{ matrix.workspace.suite }}');
   assert.match(
     rest?.run,
-    /SHARD="\$\{SUITE#rest-\}"\s+pnpm --filter cloudflare-sts run test:workers --exclude 'test\/worker\/mint-\*\.test\.ts' --shard="\$SHARD\/4"/
+    /SHARD="\$\{SUITE#rest-\}"\s+pnpm --filter cloudflare-sts run test:workers --exclude 'test\/worker\/mint-\*\.test\.ts' --shard="\$SHARD\/6"/
   );
 
   const node = workspace.steps.find(step => step.name === 'Run STS repo and runtime tests');
@@ -2727,6 +2737,35 @@ test('the STS suite partitions are in the required test fan-in', () => {
   assert.match(
     node?.run,
     /SHARD="\$\{SUITE#node-\}"\s+pnpm --filter cloudflare-sts run test:node --shard="\$SHARD\/2"/
+  );
+});
+
+test('the UTS suite partitions are in the required test fan-in', () => {
+  const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
+  const suites = [
+    'shard-1',
+    'shard-2',
+    'shard-3',
+    'shard-4',
+    'shard-5',
+    'shard-6',
+    'shard-7',
+    'shard-8',
+    'repo-script',
+  ];
+  for (const suite of suites) {
+    assert.match(matrix.run, new RegExp(`suite:"${suite}"`));
+  }
+  const workspace = ciJobs['workspace-tests'];
+  const uts = workspace.steps.find(step => step.name === 'Run UTS Worker test shards');
+  assert.equal(
+    uts?.if,
+    "matrix.workspace.name == 'cloudflare-uts' && startsWith(matrix.workspace.suite, 'shard-') && steps.check_cache.outputs.cache-hit != 'true'"
+  );
+  assert.equal(uts?.env.SUITE, '${{ matrix.workspace.suite }}');
+  assert.match(
+    uts?.run,
+    /SHARD="\$\{SUITE#shard-\}"\s+pnpm --filter cloudflare-uts run test:workers --shard="\$SHARD\/8"/
   );
 });
 

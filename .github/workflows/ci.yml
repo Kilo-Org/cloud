@@ -344,6 +344,8 @@ jobs:
                 (. + {suite:"rest-2", runner:$med}),
                 (. + {suite:"rest-3", runner:$med}),
                 (. + {suite:"rest-4", runner:$med}),
+                (. + {suite:"rest-5", runner:$med}),
+                (. + {suite:"rest-6", runner:$med}),
                 (. + {suite:"node-1", runner:$med}),
                 (. + {suite:"node-2", runner:$med})
               elif $n == "cloudflare-uts" then
@@ -351,6 +353,10 @@ jobs:
                 (. + {suite:"shard-2", runner:$med}),
                 (. + {suite:"shard-3", runner:$med}),
                 (. + {suite:"shard-4", runner:$med}),
+                (. + {suite:"shard-5", runner:$med}),
+                (. + {suite:"shard-6", runner:$med}),
+                (. + {suite:"shard-7", runner:$med}),
+                (. + {suite:"shard-8", runner:$med}),
                 (. + {suite:"repo-script", runner:$med})
               elif $n == "auto-routing-benchmark" then
                 (. + {suite:"vitest-1", runner:$med}),
@@ -3073,7 +3079,7 @@ jobs:
           SUITE: ${{ matrix.workspace.suite }}
         run: |
           SHARD="${SUITE#rest-}"
-          pnpm --filter cloudflare-sts run test:workers --exclude 'test/worker/mint-*.test.ts' --shard="$SHARD/4"
+          pnpm --filter cloudflare-sts run test:workers --exclude 'test/worker/mint-*.test.ts' --shard="$SHARD/6"
 
       - name: Run STS repo and runtime tests
         if: matrix.workspace.name == 'cloudflare-sts' && startsWith(matrix.workspace.suite, 'node-') && steps.check_cache.outputs.cache-hit != 'true'
@@ -3089,7 +3095,7 @@ jobs:
           SUITE: ${{ matrix.workspace.suite }}
         run: |
           SHARD="${SUITE#shard-}"
-          pnpm --filter cloudflare-uts run test:workers --shard="$SHARD/4"
+          pnpm --filter cloudflare-uts run test:workers --shard="$SHARD/8"
 
       - name: Run UTS repo, script, and unit tests
         if: matrix.workspace.name == 'cloudflare-uts' && matrix.workspace.suite == 'repo-script' && steps.check_cache.outputs.cache-hit != 'true'

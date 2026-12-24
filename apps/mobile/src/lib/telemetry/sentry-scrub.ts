@@ -1,3 +1,5 @@
+/* oxlint-disable max-lines -- one total event and breadcrumb scrubber: field allow-lists, token redaction, and fingerprint policy share one event walk */
+
 /**
  * Pure total Sentry event and breadcrumb scrubbers.
  *
@@ -57,15 +59,29 @@ const HOST_PORT_PATTERN = /(^|[^\w.-])(?:\/[\w.-]+|localhost|(?:\d{1,3}\.){3}\d{
 /** A `?query` run: a `?` followed by non-space key/value text. */
 const QUERY_FRAGMENT_PATTERN = /\?[^\s]+/gu;
 
-/** A `#fragment` attached to a URL or path token. */
-const URL_FRAGMENT_PATTERN = /([^\s#])#[^\s'"]*/gu;
+/**
+ * A `#fragment` attached to a URL or path token: the token before `#` carries
+ * a `/`, so `C#`, `user#name`, and `color=#ff0000` are not treated as URL
+ * fragments. The fragment consumes its whole non-space value, including any
+ * quotes inside it.
+ */
+const URL_FRAGMENT_PATTERN = /([^\s#"<>{}]*\/[^\s#"<>{}]*)#[^\s]+/gu;
 
-/** Remove URL origins, fragments, and query strings from a message. */
+/** A `#fragment` that begins a whitespace-delimited token. */
+const STANDALONE_FRAGMENT_PATTERN = /(^|\s)#[^\s]+/gu;
+
+/**
+ * Remove URL queries, fragments, and origins from a message. Queries and
+ * fragments go before origins: an origin-only URL still carries a `/` in its
+ * scheme, and removing a query first also drops an empty query left in front
+ * of a fragment (`/a?#secret`), so both normalize to the same base.
+ */
 function stripUrlParts(message: string): string {
   return message
-    .replace(URL_ORIGIN_PATTERN, '<host>')
+    .replace(QUERY_FRAGMENT_PATTERN, '')
     .replace(URL_FRAGMENT_PATTERN, '$1')
-    .replace(QUERY_FRAGMENT_PATTERN, '');
+    .replace(STANDALONE_FRAGMENT_PATTERN, '$1')
+    .replace(URL_ORIGIN_PATTERN, '<host>');
 }
 
 /**
@@ -82,11 +98,25 @@ function stripVolatileValues(message: string): string {
     .replace(HOST_PORT_PATTERN, '$1<host>');
 }
 
+/** The shortest base64url run that counts as a token. */
+const TOKEN_RUN_MIN_LENGTH = 20;
+
 /** One run of 20+ consecutive base64url characters (A-Z a-z 0-9 - _). */
 const TOKEN_RUN_PATTERN = /[A-Za-z0-9_-]{20,}/g;
 
-/** A `Bearer <credential>` run anywhere in a string. */
-const BEARER_CREDENTIAL_PATTERN = /\bBearer\s+\S+/giu;
+/** One character of a base64url token run. */
+const TOKEN_RUN_CHAR_PATTERN = /[A-Za-z0-9_-]/;
+
+/**
+ * A `Bearer` credential run anywhere in a string. The credential keeps any
+ * non-delimiter character (including `:` and `%`) so a short variant is not
+ * left half-redacted, but stops at whitespace and structural delimiters
+ * (quotes, commas, braces, brackets) so one match cannot span a later value or
+ * header. A surrounding quote is kept around the replacement, including when
+ * only the opening quote is present.
+ */
+const BEARER_CREDENTIAL_PATTERN =
+  /\bBearer\s+(?:"([^\s"',{}[\]]+)"?|'([^\s"',{}[\]]+)'?|([^\s"',{}[\]]+))/giu;
 
 /** A chain of lowercase words: `agent-message-render`, `render_part`. */
 const LOWERCASE_WORD_CHAIN_PATTERN = /^[a-z]+(?:[-_][a-z]+)+$/;
@@ -107,6 +137,30 @@ function isIdentifierRun(run: string): boolean {
     CAMEL_CASE_WORD_CHAIN_PATTERN.test(run) ||
     UPPERCASE_WORD_CHAIN_PATTERN.test(run)
   );
+}
+
+/**
+ * True when one PascalCase identifier part splits into at least two words
+ * (acronyms allowed, e.g. `MissingSQLCipherError`) with no single-letter piece
+ * and at least one word of four or more letters. A random mixed-case token is
+ * not shaped like words.
+ */
+function isPascalWordPart(part: string): boolean {
+  if (!/^[A-Z][A-Za-z]*$/u.test(part)) {
+    return false;
+  }
+  const words = part.match(/[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+/gu);
+  return (
+    words?.join('') === part &&
+    words.length >= 2 &&
+    words.every(word => word.length >= 2) &&
+    words.some(word => word.length >= 4)
+  );
+}
+
+/** True when an identifier is made of word-shaped parts, not one opaque run. */
+function isWordIdentifier(value: string): boolean {
+  return isIdentifierRun(value) || value.split('_').every(part => isPascalWordPart(part));
 }
 
 /**
@@ -163,14 +217,22 @@ function isIdentifierPath(path: readonly (string | number)[]): boolean {
  * `MessageErrorBoundary` component names are delivered as `[redacted]`, and
  * they are the only copy of the diagnostic the app sends. A random token or a
  * JWT is not a word chain, so it is redacted at an identifier path too.
- * Everywhere else a run is redacted on shape alone. A `Bearer ` credential is
+ * Everywhere else a run is redacted on shape alone. A `Bearer` credential is
  * redacted whole, at the start or mid-string. A share-link credential
  * ({@link redactSharePaths}) is redacted at every path.
  */
 function redactString(value: string, keepIdentifiers: boolean): string {
-  const withoutCredentials = value.startsWith('Bearer ')
-    ? '[redacted]'
-    : redactSharePaths(value.replace(BEARER_CREDENTIAL_PATTERN, '[redacted]'));
+  const withoutCredentials = redactSharePaths(
+    value.replace(
+      BEARER_CREDENTIAL_PATTERN,
+      (_match, doubleQuoted: string | undefined, singleQuoted: string | undefined) => {
+        if (doubleQuoted !== undefined) {
+          return '"[redacted]"';
+        }
+        return singleQuoted !== undefined ? "'[redacted]'" : '[redacted]';
+      }
+    )
+  );
   return withoutCredentials.replace(TOKEN_RUN_PATTERN, run =>
     keepIdentifiers && isIdentifierRun(run) ? run : '[redacted]'
   );
@@ -295,7 +357,7 @@ function scrubNetworkContext(value: unknown): unknown {
  *
  * `code`, `path` and the comma-separated `invalidFields` are identifier-shaped
  * like the `trpc.code` and `trpc.procedure` tags ({@link IDENTIFIER_PATHS}), so
- * their word chains stay readable; a token-shaped or `Bearer ` value is redacted
+ * their word chains stay readable; a token-shaped or `Bearer` value is redacted
  * either way. The paths are capped where they are read, so no further bound is
  * applied here.
  */
@@ -343,12 +405,40 @@ function firstExceptionValue(event: Record<string, unknown>): Record<string, unk
  *
  * `beforeSend` runs on the JS thread, and an exception message is unbounded (a
  * server error body can be megabytes). A fingerprint only needs enough of the
- * message to name the defect, so the volatile-value patterns are applied to
- * this prefix rather than to the whole message; that bounds the work
- * regardless of the patterns' cost and keeps `beforeSend` off the critical
- * path.
+ * message to name the defect, so the volatile-value patterns run on a bounded
+ * window beyond this limit and the scrubbed result keeps this length; that
+ * bounds the work and keeps `beforeSend` off the critical path while a token
+ * that starts at the boundary is still seen whole and redacted.
  */
 export const FINGERPRINT_MESSAGE_LIMIT = 512;
+
+/**
+ * How much input a fingerprint scrubber reads. The extra half covers any run
+ * that starts at the output limit, so a truncated token cannot leak as a
+ * shorter prefix before the final length bound is applied.
+ */
+const FINGERPRINT_SCAN_WINDOW = FINGERPRINT_MESSAGE_LIMIT * 2;
+
+/**
+ * Bound input for a fingerprint scrubber without cutting a token run short:
+ * drop a trailing run shorter than the token threshold, since its continuation
+ * could complete a token. A longer trailing run is kept because the token pass
+ * replaces it whole.
+ */
+function boundedFingerprintInput(value: string): string {
+  if (value.length <= FINGERPRINT_SCAN_WINDOW) {
+    return value;
+  }
+  let end = FINGERPRINT_SCAN_WINDOW;
+  let runStart = end;
+  while (runStart > 0 && TOKEN_RUN_CHAR_PATTERN.test(value.charAt(runStart - 1))) {
+    runStart -= 1;
+  }
+  if (end - runStart < TOKEN_RUN_MIN_LENGTH) {
+    end = runStart;
+  }
+  return value.slice(0, end);
+}
 
 /**
  * The redacted, length-bounded message form a Sentry fingerprint uses: volatile
@@ -358,10 +448,21 @@ export const FINGERPRINT_MESSAGE_LIMIT = 512;
  * same text.
  */
 export function fingerprintMessage(message: string): string {
-  return redactString(stripVolatileValues(message.slice(0, FINGERPRINT_MESSAGE_LIMIT)), false);
+  const input = boundedFingerprintInput(message);
+  return redactString(stripVolatileValues(input), false).slice(0, FINGERPRINT_MESSAGE_LIMIT);
 }
 
 const UNKNOWN_FINGERPRINT_PART = 'unknown';
+
+/** Read an Error field as text; a non-string or throwing getter yields empty. */
+function errorStringField(error: Error, field: 'name' | 'message'): string {
+  try {
+    const value: unknown = error[field];
+    return typeof value === 'string' ? value : '';
+  } catch {
+    return '';
+  }
+}
 
 /**
  * The redacted fingerprint parts for a thrown value: its `name` and `message`,
@@ -375,16 +476,187 @@ export function errorFingerprintParts(error: unknown): [string, string] {
     return [UNKNOWN_FINGERPRINT_PART, UNKNOWN_FINGERPRINT_PART];
   }
   const part = (value: string) => fingerprintMessage(value) || UNKNOWN_FINGERPRINT_PART;
-  return [part(error.name), part(error.message)];
+  return [part(errorStringField(error, 'name')), part(errorStringField(error, 'message'))];
 }
 
 /**
- * Scrub one app-set fingerprint entry: bound its length, remove URL origins,
- * queries, and fragments, then redact credentials, share paths, and opaque
- * token runs while keeping static identifier slugs and endpoint paths.
+ * App-set fingerprint identifiers that are constants or finite producer
+ * enumerations in app code. Only these exact values are kept verbatim in
+ * `event.fingerprint`; any other entry is scrubbed as free-form text, so a
+ * word-chain run is not treated as safe just because its shape looks like a
+ * name. Add a new constant identifier here when its fingerprint array is added;
+ * producer-supplied parts are validated separately by
+ * {@link isProducerFingerprintIdentifier}.
  */
-function scrubFingerprintEntry(entry: string): string {
-  return redactString(stripUrlParts(entry.slice(0, FINGERPRINT_MESSAGE_LIMIT)), true);
+const STATIC_FINGERPRINT_IDENTIFIERS = new Set([
+  'active-sessions-refresh-storm',
+  'agent-attachments-delete-cache-file',
+  'agent-attachments-strip-image-metadata',
+  'agent-message-render',
+  'android-picker-recovery-failure',
+  'cliSessionsV2.getSessionMessagesPage',
+  'cli-command-unavailable',
+  'code-reviews-refusal',
+  'create-purchase-connector',
+  'credit-catalog-query',
+  'draft-read-shape-mismatch',
+  'draft-read-size-limit',
+  'draft-write-unsupported-value',
+  'encrypted-kv-missing-sqlcipher',
+  'kilo-pass-product-query',
+  'login-draft-retirement',
+  'outbox-read-shape-mismatch',
+  'outbox-write-unsupported-row',
+  'pending-review-invalid-items',
+  'pick-agent-documents',
+  'purchase-verification-finish-failed',
+  'refresh_token_absent',
+  'secure-store-failure',
+  'security-agent-finding-detail',
+  'session-history-page',
+  'session-titles-hydrate-failure',
+  'share-intent-provider-error',
+  'transcription-models-fetch',
+  'CLIENT_CLOSED_REQUEST',
+  'GATEWAY_TIMEOUT',
+  'INTERNAL_SERVER_ERROR',
+  'METHOD_NOT_SUPPORTED',
+  'NOT_IMPLEMENTED',
+  'PAYLOAD_TOO_LARGE',
+  'PRECONDITION_REQUIRED',
+  'SERVICE_UNAVAILABLE',
+  'TOO_MANY_REQUESTS',
+  'UNPROCESSABLE_CONTENT',
+  'UNSUPPORTED_MEDIA_TYPE',
+]);
+
+/** A store SDK failure identity produced by `storeFailureToken`. */
+const STORE_FAILURE_SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const STORE_FAILURE_SLUG_LIMIT = 48;
+
+/** An Expo error code or class name bounded by `encoderCause`. */
+const ENCODER_FAILURE_CODE_PATTERN = /^[A-Z][A-Za-z0-9_]{0,119}$/;
+
+/** A tRPC procedure path. */
+const PROCEDURE_IDENTIFIER_PATTERN = /^[A-Za-z][A-Za-z0-9_$]*(?:\.[A-Za-z][A-Za-z0-9_$]*)*$/;
+
+/** A normalized endpoint path, with `[redacted]` runs from `redactUrlText`. */
+const NETWORK_PATH_PATTERN = /^\/(?:[A-Za-z0-9._~!$&()*+,;=:@%-]|\/|\[redacted\])*$/u;
+
+/** A thrown Error class name. */
+const ERROR_CLASS_NAME_PATTERN = /^[A-Z][A-Za-z0-9_$]*$/;
+
+const MAX_DYNAMIC_FINGERPRINT_PART_LENGTH = 120;
+
+/** True when a long identifier is built from word-shaped parts, not one opaque run. */
+function isLongWordIdentifier(value: string): boolean {
+  return value.length < TOKEN_RUN_MIN_LENGTH || isWordIdentifier(value);
+}
+
+/**
+ * True when a network endpoint path is a normalized route that needs no
+ * redaction: no share-link credential, and no 20+ character run outside a word
+ * chain. A share link in the path (`/s/<credential>`) or an opaque run such as
+ * a JWT is rejected so the caller's fallback scrubbing handles it.
+ */
+function isProducerNetworkPath(entry: string): boolean {
+  if (!NETWORK_PATH_PATTERN.test(entry) || redactSharePaths(entry) !== entry) {
+    return false;
+  }
+  const runs = entry.match(TOKEN_RUN_PATTERN);
+  return runs === null || runs.every(run => isWordIdentifier(run));
+}
+
+/**
+ * True when a network procedure path is a dotted identifier whose long
+ * segments are word-shaped. A dotted token or opaque segment is rejected so
+ * the caller's fallback scrubbing handles it.
+ */
+function isProducerNetworkProcedure(entry: string): boolean {
+  return (
+    PROCEDURE_IDENTIFIER_PATTERN.test(entry) &&
+    entry.split('.').every(segment => isLongWordIdentifier(segment))
+  );
+}
+
+/**
+ * True when an entry is a dynamic identifier at a known producer position:
+ * the producer has already bounded it, and it is kept only in its fingerprint
+ * family rather than by shape everywhere.
+ */
+function isProducerFingerprintIdentifier(
+  entries: readonly unknown[],
+  index: number,
+  entry: string
+): boolean {
+  if (entry.length > FINGERPRINT_MESSAGE_LIMIT) {
+    return false;
+  }
+  const [family, second, third, fourth, fifth] = entries;
+  if (family === 'credit-catalog-query') {
+    return (
+      entries.length === 5 &&
+      (second === 'store-unavailable' || second === 'store-timeout' || second === 'store-error') &&
+      (third === 'app_store' || third === 'play') &&
+      typeof fourth === 'string' &&
+      typeof fifth === 'string' &&
+      (index === 3 || index === 4) &&
+      entry.length <= STORE_FAILURE_SLUG_LIMIT &&
+      STORE_FAILURE_SLUG_PATTERN.test(entry)
+    );
+  }
+  if (family === 'agent-attachments-strip-image-metadata') {
+    return (
+      entries.length === 4 &&
+      typeof second === 'string' &&
+      third === 'encoder' &&
+      index === 3 &&
+      ENCODER_FAILURE_CODE_PATTERN.test(entry) &&
+      isLongWordIdentifier(entry)
+    );
+  }
+  if (family === 'network-error') {
+    if (
+      entries.length !== 4 ||
+      (second !== 'trpc' && second !== 'fetch') ||
+      typeof fourth !== 'string' ||
+      index !== 2
+    ) {
+      return false;
+    }
+    return entry.startsWith('/') ? isProducerNetworkPath(entry) : isProducerNetworkProcedure(entry);
+  }
+  if (family === 'app-error') {
+    return (
+      entries.length === 4 &&
+      (second === 'query' || second === 'mutation') &&
+      typeof fourth === 'string' &&
+      index === 2 &&
+      entry.length <= MAX_DYNAMIC_FINGERPRINT_PART_LENGTH &&
+      ERROR_CLASS_NAME_PATTERN.test(entry) &&
+      isLongWordIdentifier(entry)
+    );
+  }
+  return false;
+}
+
+/**
+ * Scrub one app-set fingerprint entry: keep an exact static identifier or a
+ * validated producer identifier, and otherwise scrub the entry as free-form
+ * text with URL parts removed, credentials and long token runs redacted, and
+ * the result bounded.
+ */
+function scrubFingerprintEntry(entries: readonly unknown[], index: number, entry: string): string {
+  if (
+    STATIC_FINGERPRINT_IDENTIFIERS.has(entry) ||
+    isProducerFingerprintIdentifier(entries, index, entry)
+  ) {
+    return entry;
+  }
+  return redactString(stripUrlParts(boundedFingerprintInput(entry)), false).slice(
+    0,
+    FINGERPRINT_MESSAGE_LIMIT
+  );
 }
 
 /**
@@ -438,7 +710,7 @@ function scrubExceptions(exception: Record<string, unknown>, contexts: unknown):
  * - Rebuilds the app's payload context ({@link NETWORK_BODY_CONTEXT}) from its
  *   allow-listed fields alone and token-redacts every string it keeps, so
  *   response-body text outside that list never leaves the device.
- * - Redacts token-shaped runs (20+ base64url chars, or any `Bearer ` value) at
+ * - Redacts token-shaped runs (20+ base64url chars, or any `Bearer` value) at
  *   any depth in `event.extra`, `event.tags`, and exception-name contexts.
  *   The `network` context uses {@link scrubNetworkContext}, with app-set
  *   identifiers preserved through {@link NETWORK_IDENTIFIER_FIELDS}.
@@ -495,9 +767,10 @@ export function scrubEvent<T>(event: T): T | null {
     // Fingerprint fallback. An app-set fingerprint still gets its string
     // entries scrubbed; the fallback is built from the unredacted message, and
     // the redaction below would not change its result.
-    if (Array.isArray(e.fingerprint) && e.fingerprint.length > 0) {
-      e.fingerprint = e.fingerprint.map(entry =>
-        typeof entry === 'string' ? scrubFingerprintEntry(entry) : entry
+    const fingerprint = e.fingerprint;
+    if (Array.isArray(fingerprint) && fingerprint.length > 0) {
+      e.fingerprint = fingerprint.map((entry, index) =>
+        typeof entry === 'string' ? scrubFingerprintEntry(fingerprint, index, entry) : entry
       );
     } else {
       const fallback = fallbackFingerprint(e);

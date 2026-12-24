@@ -1,3 +1,5 @@
+/* oxlint-disable max-lines -- one suite covers fingerprint fallback, app-set entry scrubbing, and error part extraction */
+
 import { describe, expect, it } from 'vitest';
 
 import { errorFingerprintParts, FINGERPRINT_MESSAGE_LIMIT } from './sentry-scrub';
@@ -128,6 +130,163 @@ describe('scrubEvent fingerprint fallback', () => {
     ]);
   });
 
+  it('redacts an unrecognized word-chain entry in an app-set fingerprint', () => {
+    const event: FallbackEvent = {
+      fingerprint: ['my-super-secret-prod-token'],
+      exception: { values: [{ type: 'Error', value: 'boom' }] },
+    };
+
+    expect(scrubEvent(event).fingerprint).toEqual(['[redacted]']);
+  });
+
+  it('redacts share links and opaque runs in a network producer fingerprint', () => {
+    const opaque = 'EyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9';
+    const shareEvent: FallbackEvent = {
+      fingerprint: ['network-error', 'fetch', '/s/sharedTokenValue', 'http.404'],
+      exception: { values: [{ type: 'Error', value: 'boom' }] },
+    };
+    const pathEvent: FallbackEvent = {
+      fingerprint: ['network-error', 'fetch', `/api/trpc/${opaque}`, 'http.500'],
+      exception: { values: [{ type: 'Error', value: 'boom' }] },
+    };
+    const procedureEvent: FallbackEvent = {
+      fingerprint: ['network-error', 'trpc', `session.list.${opaque}`, 'http.500'],
+      exception: { values: [{ type: 'Error', value: 'boom' }] },
+    };
+
+    expect(scrubEvent(shareEvent).fingerprint).toEqual([
+      'network-error',
+      'fetch',
+      '/s/[redacted]',
+      'http.404',
+    ]);
+    expect(scrubEvent(pathEvent).fingerprint).toEqual([
+      'network-error',
+      'fetch',
+      '/api/trpc/[redacted]',
+      'http.500',
+    ]);
+    expect(scrubEvent(procedureEvent).fingerprint).toEqual([
+      'network-error',
+      'trpc',
+      'session.list.[redacted]',
+      'http.500',
+    ]);
+  });
+
+  it('does not keep a store slug when a companion producer entry is not text', () => {
+    const event: FallbackEvent = {
+      fingerprint: [
+        'credit-catalog-query',
+        'store-error',
+        'app_store',
+        'purchase-verification-v2-finish-failed',
+        42 as unknown as string,
+      ],
+      exception: { values: [{ type: 'Error', value: 'boom' }] },
+    };
+
+    expect(scrubEvent(event).fingerprint).toEqual([
+      'credit-catalog-query',
+      'store-error',
+      'app_store',
+      '[redacted]',
+      42,
+    ]);
+  });
+
+  it('redacts a token-shaped app-error class name and keeps a word-shaped one', () => {
+    const tokenEvent: FallbackEvent = {
+      fingerprint: ['app-error', 'query', 'EyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9', 'boom'],
+      exception: { values: [{ type: 'Error', value: 'boom' }] },
+    };
+    const classNameEvent: FallbackEvent = {
+      fingerprint: ['app-error', 'mutation', 'MissingSQLCipherError', 'boom'],
+      exception: { values: [{ type: 'Error', value: 'boom' }] },
+    };
+
+    expect(scrubEvent(tokenEvent).fingerprint).toEqual([
+      'app-error',
+      'query',
+      '[redacted]',
+      'boom',
+    ]);
+    expect(scrubEvent(classNameEvent).fingerprint).toEqual([
+      'app-error',
+      'mutation',
+      'MissingSQLCipherError',
+      'boom',
+    ]);
+  });
+
+  it('redacts an authorization credential that carries punctuation or percent encoding', () => {
+    const scheme = ['Bea', 'rer'].join('');
+    const event: FallbackEvent = {
+      fingerprint: [
+        `Authorization: ${scheme} acct:shortvalue`,
+        `Authorization: ${scheme} ab%2Fcd`,
+        `{"a":"${scheme} one:two","b":"${scheme} three%2Ffour"}`,
+      ],
+      exception: { values: [{ type: 'Error', value: 'boom' }] },
+    };
+
+    expect(scrubEvent(event).fingerprint).toEqual([
+      'Authorization: [redacted]',
+      'Authorization: [redacted]',
+      '{"a":"[redacted]","b":"[redacted]"}',
+    ]);
+  });
+
+  it('keeps a digit-bearing store failure slug in its producer fingerprint', () => {
+    const event: FallbackEvent = {
+      fingerprint: [
+        'credit-catalog-query',
+        'store-error',
+        'app_store',
+        'purchase-error',
+        'purchase-verification-v2-finish-failed',
+      ],
+      exception: { values: [{ type: 'Error', value: 'boom' }] },
+    };
+
+    expect(scrubEvent(event).fingerprint).toEqual([
+      'credit-catalog-query',
+      'store-error',
+      'app_store',
+      'purchase-error',
+      'purchase-verification-v2-finish-failed',
+    ]);
+  });
+
+  it('keeps a producer endpoint path and procedure identifier in its fingerprint', () => {
+    const endpoint: FallbackEvent = {
+      fingerprint: ['network-error', 'fetch', '/api/v1/transcription-models', 'http.500'],
+      exception: { values: [{ type: 'Error', value: 'boom' }] },
+    };
+    const procedure: FallbackEvent = {
+      fingerprint: [
+        'network-error',
+        'trpc',
+        'organizations.cloud_agent.get_attachment_upload_url',
+        'FORBIDDEN',
+      ],
+      exception: { values: [{ type: 'Error', value: 'boom' }] },
+    };
+
+    expect(scrubEvent(endpoint).fingerprint).toEqual([
+      'network-error',
+      'fetch',
+      '/api/v1/transcription-models',
+      'http.500',
+    ]);
+    expect(scrubEvent(procedure).fingerprint).toEqual([
+      'network-error',
+      'trpc',
+      'organizations.cloud_agent.get_attachment_upload_url',
+      'FORBIDDEN',
+    ]);
+  });
+
   it('bounds a pathologically long app-set fingerprint entry', () => {
     const event: FallbackEvent = {
       fingerprint: ['word '.repeat(200)],
@@ -136,6 +295,68 @@ describe('scrubEvent fingerprint fallback', () => {
 
     const [entry] = scrubEvent(event).fingerprint ?? [];
     expect((entry ?? '').length).toBeLessThanOrEqual(FINGERPRINT_MESSAGE_LIMIT);
+  });
+
+  it('does not keep a token prefix when the entry is cut at the bound', () => {
+    const token = 'abcdefghijklmnopqrst';
+    const event: FallbackEvent = {
+      fingerprint: [`${'word '.repeat(102)}${token}`],
+      exception: { values: [{ type: 'Error', value: 'boom' }] },
+    };
+
+    const entry = scrubEvent(event).fingerprint?.[0] ?? '';
+    expect(entry.length).toBeLessThanOrEqual(FINGERPRINT_MESSAGE_LIMIT);
+    expect(entry).not.toContain('abcdef');
+    expect(entry).not.toContain(token);
+  });
+
+  it('keeps a scrubbed app-set fingerprint entry within the bound after expansion', () => {
+    const event: FallbackEvent = {
+      fingerprint: ['/s/a'.repeat(128)],
+      exception: { values: [{ type: 'Error', value: 'boom' }] },
+    };
+
+    const entry = scrubEvent(event).fingerprint?.[0] ?? '';
+    expect(entry.length).toBeLessThanOrEqual(FINGERPRINT_MESSAGE_LIMIT);
+    expect(entry).not.toContain('/s/a');
+  });
+
+  it('redacts both header values when structural delimiters separate them', () => {
+    const scheme = ['Bea', 'rer'].join('');
+    const event: FallbackEvent = {
+      fingerprint: [`{"a":"${scheme} token1","b":"${scheme} short2"}`],
+      exception: { values: [{ type: 'Error', value: 'boom' }] },
+    };
+
+    const [entry] = scrubEvent(event).fingerprint ?? [];
+    expect(entry).toBe('{"a":"[redacted]","b":"[redacted]"}');
+  });
+
+  it('removes a quoted fragment from a URL and keeps non-URL hash text', () => {
+    const event: FallbackEvent = {
+      fingerprint: [
+        "https://api.example.com/a#token='secretvalue'",
+        'C#',
+        'user#name',
+        'color=#ff0000',
+        '#access_token=shortsecret',
+        'https://api.example.com/a?#secret',
+        'https://api.example.com#secret-fragment',
+        'error #fragment=shortsecret',
+      ],
+      exception: { values: [{ type: 'Error', value: 'boom' }] },
+    };
+
+    expect(scrubEvent(event).fingerprint).toEqual([
+      '<host>/a',
+      'C#',
+      'user#name',
+      'color=#ff0000',
+      '',
+      '<host>/a',
+      '<host>',
+      'error ',
+    ]);
   });
 
   it('redacts a mid-string Bearer credential and URL fragment in the fallback', () => {
@@ -218,6 +439,21 @@ describe('errorFingerprintParts', () => {
 
   it('falls back to unknown when a message strips to empty', () => {
     expect(errorFingerprintParts(new Error('?token=supersecret'))).toEqual(['Error', 'unknown']);
+  });
+
+  it('falls back to unknown when an Error carries non-string name or message', () => {
+    const error = new Error('placeholder');
+    Object.assign(error, { name: 42, message: { text: 'boom' } });
+    expect(() => errorFingerprintParts(error)).not.toThrow();
+    expect(errorFingerprintParts(error)).toEqual(['unknown', 'unknown']);
+
+    const getter = new Error('placeholder');
+    Object.defineProperty(getter, 'message', {
+      get() {
+        throw new Error('read failed');
+      },
+    });
+    expect(errorFingerprintParts(getter)).toEqual(['Error', 'unknown']);
   });
 
   it('redacts tokens, Bearer credentials, word-chain secrets, and sensitive URLs', () => {

@@ -3581,6 +3581,8 @@ export const OpenRouterProvider = z.object({
   displayName: z.string(),
   slug: z.string(),
   dataPolicy: CatalogProviderDataPolicy.transform(fromCatalogProviderDataPolicy),
+  /** OpenRouter has not reviewed the provider, so its `dataPolicy` guarantees nothing. */
+  isProvisional: z.boolean().optional().catch(undefined),
   headquarters: z.string().optional(),
   datacenters: z.array(z.string()).optional(),
   icon: z
@@ -3626,6 +3628,8 @@ export const NormalizedOpenRouterResponse = z.object({
   providers: z.array(NormalizedProvider),
   /** Exact model variants whose OpenRouter listing depends on enforcing data_collection: deny. */
   openRouterDenyDataCollection: OpenRouterTrainingRestrictions.optional(),
+  /** Slugs OpenRouter requests must ignore when they deny data collection or require ZDR. */
+  openRouterProvisionalProviders: z.array(z.string()).optional(),
   total_providers: z.number(),
   total_models: z.number(),
   generated_at: z.string(),

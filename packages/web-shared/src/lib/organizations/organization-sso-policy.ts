@@ -279,7 +279,7 @@ export async function resolveSsoAuthoritiesForDomains(
   return authorities;
 }
 
-function organizationDomains(organizationId: SQLWrapper) {
+export function organizationDomains(organizationId: SQLWrapper) {
   return sql<
     string[]
   >`COALESCE((SELECT array_agg(${organization_sso_domains.domain} ORDER BY ${organization_sso_domains.domain}) FROM ${organization_sso_domains} WHERE ${organization_sso_domains.organization_id} = ${organizationId}), '{}'::text[])`;
@@ -296,7 +296,7 @@ function organizationDomains(organizationId: SQLWrapper) {
  * domain and falls back to `loadLiveDomainAuthorities` when normalization changes
  * the stored value.
  */
-function organizationAuthorityRows(organizationId: SQLWrapper) {
+export function organizationAuthorityRows(organizationId: SQLWrapper) {
   return sql<SsoAuthorityRow[]>`COALESCE((
     SELECT jsonb_agg(jsonb_build_object(
       'id', authority_org.id,
@@ -615,6 +615,51 @@ export async function resolveEffectiveOrganizationSsoPolicy(
 ): Promise<EffectiveOrganizationSsoPolicy> {
   const input = await loadOrganizationSsoInput([organizationId], fromDb);
   return decideOrganizationSsoPolicy(input, organizationId);
+}
+
+/**
+ * Evaluates the effective SSO policies for organizations whose rows were already
+ * read in the caller's snapshot, when those rows carry `authorityRows` from
+ * {@link organizationAuthorityRows}. An edge-normalized stored domain needs a
+ * follow-up authority read, so outside a transaction it reports `null` and the
+ * caller re-runs its whole read in one `REPEATABLE READ READ ONLY` transaction.
+ */
+export async function resolvePreloadedOrganizationSsoPolicies(
+  organizationIds: readonly string[],
+  rows: readonly (OrganizationSsoRow & { authorityRows?: readonly SsoAuthorityRow[] })[],
+  dbOrTx: DrizzleConnection,
+  insideTransaction: boolean
+): Promise<Map<string, EffectiveOrganizationSsoPolicy> | null> {
+  const uniqueOrganizationIds = [...new Set(organizationIds)];
+  if (uniqueOrganizationIds.length === 0) {
+    return new Map();
+  }
+
+  const preparedRows: (OrganizationSsoRow & { authorityRows: SsoAuthorityRow[] })[] = rows.map(
+    row => ({
+      ...row,
+      authorityRows: row.authorityRows ? [...row.authorityRows] : [],
+    })
+  );
+  const { normalizedDomains, edgeNormalizedDomains } = organizeOrganizationDomains(preparedRows);
+  if (edgeNormalizedDomains.size > 0 && !insideTransaction) {
+    return null;
+  }
+  const fallbackRows =
+    edgeNormalizedDomains.size > 0
+      ? await loadLiveDomainAuthorities([...edgeNormalizedDomains], dbOrTx)
+      : [];
+  const organizationRows: OrganizationSsoRow[] = preparedRows;
+  const input: OrganizationSsoInput = {
+    organizationsById: new Map(organizationRows.map(row => [row.id, row])),
+    authoritiesByDomain: buildAuthoritiesByDomain(preparedRows, normalizedDomains, fallbackRows),
+  };
+  return new Map(
+    uniqueOrganizationIds.map(organizationId => [
+      organizationId,
+      decideOrganizationSsoPolicy(input, organizationId),
+    ])
+  );
 }
 
 export async function resolveEffectiveOrganizationSsoPolicies(

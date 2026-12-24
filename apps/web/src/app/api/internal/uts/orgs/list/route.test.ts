@@ -17,22 +17,11 @@ import {
   UtsOrgsListResponseSchema,
 } from '@kilocode/uts-contracts';
 import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
-import type { loadEffectiveMembershipNames } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import { POST } from './route';
 
 jest.mock('@/lib/internal-api-auth', () => ({
   verifyInternalServiceCall: jest.fn(),
 }));
-const mockEffectiveMemberships = jest.fn();
-jest.mock('@kilocode/web-shared/lib/organizations/effective-membership', () => {
-  const actual = jest.requireActual('@kilocode/web-shared/lib/organizations/effective-membership');
-  return {
-    ...actual,
-    loadEffectiveMembershipNames: (...args: unknown[]) => mockEffectiveMemberships(...args),
-  };
-});
-
-type MembershipLoader = { loadEffectiveMembershipNames: typeof loadEffectiveMembershipNames };
 
 const userIds: string[] = [];
 const organizationIds: string[] = [];
@@ -66,21 +55,49 @@ const callJson = async (body: object, includeAuthorityVersion = true) => {
     body: await response.json(),
   };
 };
+const sqlDialect = (
+  db as unknown as { dialect: { sqlToQuery: (query: unknown) => { sql: string } } }
+).dialect;
+
+function sqlText(query: unknown): string {
+  if (typeof query === 'string') return query;
+  return sqlDialect.sqlToQuery(query).sql;
+}
+
+async function recordQueries<T>(
+  run: () => Promise<T>
+): Promise<{ result: T; statements: string[] }> {
+  const execute = jest.spyOn(db, 'execute');
+  const select = jest.spyOn(db, 'select');
+  const transaction = jest.spyOn(db, 'transaction');
+  const executeBefore = execute.mock.calls.length;
+  const selectBefore = select.mock.calls.length;
+  const transactionBefore = transaction.mock.calls.length;
+  try {
+    const result = await run();
+    return {
+      result,
+      statements: [
+        ...execute.mock.calls.slice(executeBefore).map(call => sqlText(call[0])),
+        ...Array<string>(select.mock.calls.length - selectBefore).fill('select'),
+        ...Array<string>(transaction.mock.calls.length - transactionBefore).fill('begin'),
+      ],
+    };
+  } finally {
+    execute.mockRestore();
+    select.mockRestore();
+    transaction.mockRestore();
+  }
+}
+
 const admission = jest.mocked(verifyInternalServiceCall);
 
 beforeEach(() => {
   admission.mockReset().mockResolvedValue({ ok: true, deployment: development });
-  const actual = jest.requireActual<MembershipLoader>(
-    '@kilocode/web-shared/lib/organizations/effective-membership'
-  );
-  mockEffectiveMemberships
-    .mockReset()
-    .mockImplementation((...args: Parameters<typeof actual.loadEffectiveMembershipNames>) =>
-      actual.loadEffectiveMembershipNames(...args)
-    );
 });
 
 afterEach(async () => {
+  jest.restoreAllMocks();
   if (userIds.length > 0) {
     await db
       .delete(uts_web_authority_versions)
@@ -414,6 +431,36 @@ describe('the organizations list answer', () => {
 
     expect(body).toEqual({ outcome: 'ok', organizations: [], authority_version: 0 });
   });
+
+  it('reads the account, memberships, authority version and SSO policy in one statement', async () => {
+    const userId = await seedUser();
+    const organizationId = await seedOrganization({
+      name: 'Snapshot SSO',
+      domains: [`${randomUUID()}.example.test`],
+    });
+    await seedMembership(organizationId, userId, 'admin');
+    await db.insert(uts_web_authority_versions).values({
+      stream: 'user',
+      subject: userId,
+      source_version: 123_456,
+    });
+
+    const { result, statements } = await recordQueries(() => callJson({ appUserId: userId }));
+
+    expect(result.status).toBe(200);
+    expect(UtsOrgsListResponseSchema.parse(result.body)).toEqual({
+      outcome: 'ok',
+      organizations: [
+        { id: organizationId, name: 'Snapshot SSO', role: 'admin', ssoEnforcement: 'required' },
+      ],
+      authority_version: 123_456,
+    });
+    expect(statements).toHaveLength(1);
+    expect(statements[0]).toMatch(/^\s*(?:with|select)\b/i);
+    expect(statements.filter(text => /^\s*(?:begin|commit|rollback)\b/i.test(text))).toHaveLength(
+      0
+    );
+  });
 });
 
 describe('one named organization', () => {
@@ -435,8 +482,27 @@ describe('one named organization', () => {
       organizations: [{ id: named, name: 'a'.repeat(255), role: 'admin', ssoEnforcement: 'off' }],
       authority_version: 0,
     });
-    // The named organization is read by its own key: the capped list is never built for it.
-    expect(mockEffectiveMemberships).toHaveBeenCalledWith(userId, named, expect.anything());
+  });
+
+  it('reads a named organization and its SSO policy in one statement', async () => {
+    const userId = await seedUser();
+    const named = await seedOrganization({ name: 'Named Snapshot' });
+    await seedMembership(named, userId, 'member');
+
+    const { result, statements } = await recordQueries(() =>
+      callJson({ appUserId: userId, appOrganizationId: named.toUpperCase() })
+    );
+
+    expect(UtsOrgsListResponseSchema.parse(result.body)).toEqual({
+      outcome: 'ok',
+      organizations: [{ id: named, name: 'Named Snapshot', role: 'member', ssoEnforcement: 'off' }],
+      authority_version: 0,
+    });
+    expect(statements).toHaveLength(1);
+    expect(statements[0]).toMatch(/^\s*(?:with|select)\b/i);
+    expect(statements.filter(text => /^\s*(?:begin|commit|rollback)\b/i.test(text))).toHaveLength(
+      0
+    );
   });
 
   it('answers a child organization with the role its live parent confers', async () => {
@@ -523,7 +589,6 @@ describe('one named organization', () => {
     const { body } = await callJson({ appUserId: userId, appOrganizationId: elsewhere });
 
     expect(body).toEqual({ outcome: 'ok', organizations: [], authority_version: 0 });
-    expect(mockEffectiveMemberships).toHaveBeenCalledWith(userId, elsewhere, expect.anything());
   });
 
   it('answers an empty list for a soft-deleted organization', async () => {
@@ -565,7 +630,6 @@ describe('the account the list is about', () => {
       cache: 'no-store',
       body: { outcome: 'not_found' },
     });
-    expect(mockEffectiveMemberships).not.toHaveBeenCalled();
   });
 
   it('answers not_found for a blocked account', async () => {
@@ -576,14 +640,13 @@ describe('the account the list is about', () => {
     const { body } = await callJson({ appUserId: userId });
 
     expect(body).toEqual({ outcome: 'not_found' });
-    expect(mockEffectiveMemberships).not.toHaveBeenCalled();
   });
 });
 
 describe('the route itself', () => {
   it('answers retry when the membership read fails', async () => {
     const userId = await seedUser();
-    mockEffectiveMemberships.mockRejectedValue(new Error('database unavailable'));
+    jest.spyOn(db, 'execute').mockRejectedValue(new Error('database unavailable'));
 
     const { status, cache, body } = await callJson({ appUserId: userId });
 
@@ -843,7 +906,7 @@ describe('explicit sign-in admission on negotiating sign-in checks', () => {
   it('answers unavailable on a failed read only for a negotiating reader', async () => {
     const userId = await seedUser();
     const organizationId = await seedOrganization({ name: 'Retry SSO' });
-    mockEffectiveMemberships.mockRejectedValue(new Error('database unavailable'));
+    jest.spyOn(db, 'execute').mockRejectedValue(new Error('database unavailable'));
 
     const explicit = await call(
       { appUserId: userId, appOrganizationId: organizationId },

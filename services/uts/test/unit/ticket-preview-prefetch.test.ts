@@ -1,4 +1,8 @@
-import { UTS_SANDBOX_WORKLOAD } from '@kilocode/uts-contracts';
+import {
+  UTS_PREVIEW_TICKET_AUDIENCE,
+  UTS_SANDBOX_WORKLOAD,
+  previewTicketResource,
+} from '@kilocode/uts-contracts';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as DbClient from '../../src/db/client';
@@ -639,7 +643,7 @@ describe('ticket and preview-session authority prefetch', () => {
     expect(args[5]).toMatchObject({ kind: 'ok', workosConnectionId: 'conn_session' });
   });
 
-  it('preserves missing and null-parent outcomes for preview-session handlers', async () => {
+  it('short-circuits missing preview targets before authority RPCs or transactions', async () => {
     for (const mode of ['inspect', 'issue', 'verify'] as const) {
       mocks.inspectPreviewEntry.mockClear();
       mocks.issuePreviewSession.mockClear();
@@ -665,27 +669,130 @@ describe('ticket and preview-session authority prefetch', () => {
               }
             : { credential: CREDENTIAL, host: 'acme.example' };
 
-      await handlePreviewSessionRequest(previewRequest(body, mode === 'verify'), deps(orgs, sso));
+      const response = await handlePreviewSessionRequest(
+        previewRequest(body, mode === 'verify'),
+        deps(orgs, sso)
+      );
 
+      expect(response.status).toBe(403);
+      await expect(response.json()).resolves.toEqual({ error: 'access_denied' });
       expect(queries).toHaveLength(1);
-      expect(txCalls()).toBe(1);
+      expect(txCalls()).toBe(0);
       expect(orgs).not.toHaveBeenCalled();
       expect(sso).not.toHaveBeenCalled();
-      if (mode === 'inspect') {
-        const args = mocks.inspectPreviewEntry.mock.calls[0] ?? [];
-        expect(args[3]).toBeNull();
-        expect(args[4]).toBeUndefined();
-      } else if (mode === 'issue') {
-        const args = mocks.issuePreviewSession.mock.calls[0] ?? [];
-        expect(args[5]).toBeNull();
-        expect(args[6]).toBeUndefined();
-      } else {
-        const args = mocks.verifyPreviewSession.mock.calls[0] ?? [];
-        expect(args[3]).toBeNull();
-        expect(args[4]).toBeNull();
-        expect(args[5]).toBeUndefined();
+      expect(mocks.inspectPreviewEntry).not.toHaveBeenCalled();
+      expect(mocks.issuePreviewSession).not.toHaveBeenCalled();
+      expect(mocks.verifyPreviewSession).not.toHaveBeenCalled();
+    }
+  });
+
+  it('short-circuits consumed, expired, and mismatched preview tickets before authority RPCs or transactions', async () => {
+    const eligible = {
+      accountId: 'acc-1',
+      orgId: ORG_ID,
+      connection: 'conn_ticket',
+      status: 'issued',
+      unexpired: true,
+      audience: UTS_PREVIEW_TICKET_AUDIENCE,
+      purpose: 'preview',
+      resource: previewTicketResource(TARGET),
+    };
+    const cases = [
+      { label: 'consumed', override: { status: 'consumed' } },
+      { label: 'expired', override: { unexpired: false } },
+      { label: 'audience mismatch', override: { audience: 'other-audience' } },
+      { label: 'purpose mismatch', override: { purpose: 'stream' } },
+      { label: 'resource mismatch', override: { resource: 'other-resource' } },
+    ] as const;
+    for (const { override } of cases) {
+      for (const mode of ['inspect', 'issue'] as const) {
+        mocks.inspectPreviewEntry.mockClear();
+        mocks.issuePreviewSession.mockClear();
+        const queries: QueryRecord[] = [];
+        const orgs = vi.fn<OrgsDirectory>();
+        const sso = vi.fn<SsoAuthority>();
+        const { store, txCalls } = fakeStore(fakeDb(queries, [{ ...eligible, ...override }]));
+        mocks.store = store;
+        const body =
+          mode === 'inspect'
+            ? { ticket: TICKET, target: TARGET }
+            : {
+                ticket: TICKET,
+                binding: {
+                  ...TARGET,
+                  host: 'acme.example',
+                  provider: 'p',
+                  logicalSandboxId: 's',
+                  allocationRef: 'a',
+                },
+              };
+
+        const response = await handlePreviewSessionRequest(previewRequest(body), deps(orgs, sso));
+
+        expect(response.status).toBe(403);
+        await expect(response.json()).resolves.toEqual({ error: 'access_denied' });
+        expect(queries).toHaveLength(1);
+        expect(txCalls()).toBe(0);
+        expect(orgs).not.toHaveBeenCalled();
+        expect(sso).not.toHaveBeenCalled();
+        expect(mocks.inspectPreviewEntry).not.toHaveBeenCalled();
+        expect(mocks.issuePreviewSession).not.toHaveBeenCalled();
       }
     }
+  });
+
+  it('runs personal preview inspect and verify via drizzle without a transaction', async () => {
+    const personalTicket = {
+      accountId: 'acc-1',
+      orgId: null,
+      connection: null,
+      status: 'issued',
+      unexpired: true,
+      audience: UTS_PREVIEW_TICKET_AUDIENCE,
+      purpose: 'preview',
+      resource: previewTicketResource(TARGET),
+    };
+
+    const inspectQueries: QueryRecord[] = [];
+    const inspectOrgs = vi.fn<OrgsDirectory>();
+    const inspectSso = vi.fn<SsoAuthority>();
+    const inspect = fakeStore(fakeDb(inspectQueries, [personalTicket]));
+    mocks.store = inspect.store;
+    const inspectResponse = await handlePreviewSessionRequest(
+      previewRequest({ ticket: TICKET, target: TARGET }),
+      deps(inspectOrgs, inspectSso)
+    );
+    expect(inspectResponse.status).toBe(200);
+    expect(inspectQueries).toHaveLength(1);
+    expect(inspect.txCalls()).toBe(0);
+    expect(inspectOrgs).not.toHaveBeenCalled();
+    expect(inspectSso).not.toHaveBeenCalled();
+    const inspectArgs = mocks.inspectPreviewEntry.mock.calls[0] ?? [];
+    expect(inspectArgs[3]).toBeNull();
+    expect(inspectArgs[6]).toEqual({ accountId: 'acc-1', orgId: null });
+
+    mocks.verifyPreviewSession.mockClear();
+    const verifyQueries: QueryRecord[] = [];
+    const verifyOrgs = vi.fn<OrgsDirectory>();
+    const verifySso = vi.fn<SsoAuthority>();
+    const verify = fakeStore(
+      fakeDb(verifyQueries, [
+        { accountId: 'acc-1', orgId: null, sessionId: null, connection: null },
+      ])
+    );
+    mocks.store = verify.store;
+    const verifyResponse = await handlePreviewSessionRequest(
+      previewRequest({ credential: CREDENTIAL, host: 'acme.example' }, true),
+      deps(verifyOrgs, verifySso)
+    );
+    expect(verifyResponse.status).toBe(200);
+    expect(verifyQueries).toHaveLength(1);
+    expect(verify.txCalls()).toBe(0);
+    expect(verifyOrgs).not.toHaveBeenCalled();
+    expect(verifySso).not.toHaveBeenCalled();
+    const verifyArgs = mocks.verifyPreviewSession.mock.calls[0] ?? [];
+    expect(verifyArgs[3]).toBeNull();
+    expect(verifyArgs[4]).toEqual({ accountId: 'acc-1', orgId: null });
   });
 
   it('treats a preview session without its parent browser session as undefined SSO', async () => {

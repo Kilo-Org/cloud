@@ -89,6 +89,8 @@ let generation = 0;
 // rather than guess at a delay; every operation swallows its own failure, so
 // this never rejects.
 let lastWrite: Promise<void> | null = null;
+// The latest delete scheduled by clearScopeNames, so callers can await durability.
+let lastClear: Promise<void> | null = null;
 const listeners = new Set<() => void>();
 // One flush per turn. A remember or a restored name that lands inside a
 // component's mount effect must not re-render a sibling that has not finished
@@ -327,6 +329,14 @@ export function clearScopeNames(): void {
       reportSecureStoreFailure('delete', error);
     }
   });
+  lastClear = lastWrite;
+}
+
+/** Resolve once the durable delete scheduled by clearScopeNames settles. */
+export async function waitForScopeNamesClear(): Promise<void> {
+  if (lastClear !== null) {
+    await lastClear;
+  }
 }
 
 // ── Injection seams used by the pure suites ────────────────────────────────
@@ -355,6 +365,7 @@ export function _resetScopeNamesForTests(): void {
   // must not commit into this one.
   generation += 1;
   lastWrite = null;
+  lastClear = null;
   listeners.clear();
   secureStoreForTests = null;
 }

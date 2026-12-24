@@ -598,7 +598,7 @@ export async function exchange(
  * sandboxes reach this Worker through a service binding without `CF-Connecting-IP`, carrying a
  * per-sandbox origin proof instead; each gets its own bucket while every bucket stays bounded.
  */
-function exchangeRateLimitKey(request: Request): string {
+export function exchangeRateLimitKey(request: Request): string {
   const clientIP = request.headers.get('CF-Connecting-IP');
   if (clientIP) return clientIP;
   const originProof = request.headers.get(RUNTIME_PROXY_ORIGIN_HEADER);

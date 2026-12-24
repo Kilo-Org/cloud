@@ -36,15 +36,7 @@ import {
 } from '../subjects/selected-sso';
 import { allowsRefreshGrant } from '../third-party/store';
 
-/**
- * Design 5.3 first-party refresh lifetimes by client class: the idle window a renewal slides
- * by, and the absolute cap issuance stamps. The `refresh_grants_lifetime` check repeats these
- * pairs as an independent storage boundary; changing a pair here must move that check too.
- */
-export const FIRST_PARTY_REFRESH_LIFETIMES = {
-  desktop: { idleDays: 30, absoluteDays: 180 },
-  mobile: { idleDays: 60, absoluteDays: 365 },
-} as const;
+export { FIRST_PARTY_REFRESH_LIFETIMES } from './refresh-lifetimes';
 
 /**
  * How long a first-party refresh or introspection waits for another transaction's row lock on
@@ -280,6 +272,7 @@ export async function readFirstPartyRefresh(
        */
       accountHeld: preparedHoldAccountMaskSql(accounts.status, accounts.id),
       due: sql<boolean>`${refreshGrants.lastUsedAt} < now() - interval '1 hour'`,
+      at: sql<string>`now()::text`,
     })
     .from(refreshGrants)
     .innerJoin(deviceSessions, eq(deviceSessions.id, refreshGrants.deviceSessionId))

@@ -28,6 +28,7 @@ export {
   UTS_SOCKET_ISSUED_AT_HEADER,
   UTS_SOCKET_KID_HEADER,
   UTS_SOCKET_MAX_UNCHECKED_MS,
+  UTS_SOCKET_ORG_HEADER,
   UTS_SOCKET_SID_HEADER,
   UTS_SOCKET_SUB_HEADER,
   setUtsSocketHeaders,
@@ -85,11 +86,12 @@ export async function checkUtsSocketRevocation(
   record: UtsSocketRecord,
   feed: 'refresh' | 'held-only' = 'refresh'
 ): Promise<UtsSocketRevocationOutcome> {
-  const { sub, sid, issuedAt, kid } = record;
+  const { sub, sid, issuedAt, kid, org } = record;
+  const orgField = org === undefined ? {} : { org };
   const result =
     kid === undefined
-      ? await gate.checkSession({ sub, sid, issuedAt }, env, { waitUntil, feed })
-      : await gate.checkTokenRecord({ sub, sid, issuedAt, kid }, env, waitUntil, feed);
+      ? await gate.checkSession({ sub, sid, issuedAt, ...orgField }, env, { waitUntil, feed })
+      : await gate.checkTokenRecord({ sub, sid, issuedAt, kid, ...orgField }, env, waitUntil, feed);
   if (result.ok) return 'live';
   return result.status === 401 ? 'revoked' : 'unavailable';
 }
@@ -156,7 +158,7 @@ function checkUtsSocketAttachment(
   state: UtsSocketLivenessState,
   check: UtsSocketRevocationChecker
 ): Promise<UtsSocketRevocationOutcome> {
-  const { utsSub: sub, utsSid: sid, utsIssuedAt: issuedAt, utsKid: kid } = state;
+  const { utsSub: sub, utsSid: sid, utsIssuedAt: issuedAt, utsKid: kid, utsOrg: org } = state;
   if (sub === undefined || sid === undefined || issuedAt === undefined) {
     return Promise.resolve('unavailable');
   }
@@ -166,6 +168,7 @@ function checkUtsSocketAttachment(
     issuedAt,
     ...(state.utsExpiresAt !== undefined ? { expiresAt: state.utsExpiresAt } : {}),
     ...(kid !== undefined ? { kid } : {}),
+    ...(org !== undefined ? { org } : {}),
   });
 }
 

@@ -257,21 +257,6 @@ pub(crate) fn sftp_error(path: &str, error: russh_sftp::client::error::Error) ->
     }
 }
 
-/// Maps an I/O failure of an SFTP file object back to its protocol cause.
-pub(crate) fn sftp_io(path: &str, error: std::io::Error) -> SshError {
-    let message = error.to_string();
-
-    match error
-        .into_inner()
-        .map(|inner| inner.downcast::<russh_sftp::client::error::Error>())
-    {
-        Some(Ok(cause)) => sftp_error(path, *cause),
-        _ => SshError::Protocol {
-            message: format!("{path}: {message}"),
-        },
-    }
-}
-
 pub(crate) fn local_io(path: &std::path::Path, error: std::io::Error) -> SshError {
     SshError::LocalIo {
         message: format!("{}: {error}", path.display()),

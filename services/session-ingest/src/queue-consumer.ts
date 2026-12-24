@@ -28,7 +28,11 @@ import {
   isEligibleForRemoteSessionAttention,
 } from './remote-session-notifications';
 import { resolveAccessibleKiloSession } from './services/session-access';
-import { decodeIngestQueueMessage, type IngestQueueMessage } from './ingest/queue-message';
+import {
+  decodeIngestQueueMessage,
+  isValidStagedIngestKey,
+  type IngestQueueMessage,
+} from './ingest/queue-message';
 import { stripScopedUploadMutations } from './ingest/scoped-upload';
 
 export const QUEUE_RETRY_DELAY_SECONDS = 5 * 60;
@@ -54,6 +58,10 @@ async function processMessage(
   msg: IngestQueueMessage,
   ctx: ExecutionContext
 ): Promise<void> {
+  if (!isValidStagedIngestKey(msg.kiloUserId, msg.sessionId, msg.r2Key)) {
+    console.error('Refusing staged ingest queue message with mismatched R2 key identity');
+    return;
+  }
   const object = await env.SESSION_INGEST_R2.get(msg.r2Key);
   if (!object) {
     // The source can expire before a retry lands. Retire the replayable copies it staged

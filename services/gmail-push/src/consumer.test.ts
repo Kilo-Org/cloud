@@ -415,10 +415,12 @@ describe('handleQueue', () => {
       'gw-token-xyz'
     );
     const { env, queueSend } = createMockEnv(kiloclawFetch);
+    let controllerFetchStarted = false;
     const fetchStarted = Promise.withResolvers<void>();
     globalThis.fetch = vi.fn(
       (_url: Parameters<typeof fetch>[0], init?: RequestInit) =>
         new Promise<Response>((_resolve, reject) => {
+          controllerFetchStarted = true;
           fetchStarted.resolve();
           if (!init?.signal) {
             reject(new Error('missing abort signal'));
@@ -437,8 +439,10 @@ describe('handleQueue', () => {
     });
 
     const pending = handleQueue(createBatch([msg]), env);
-    // Flush the STS client's mint batch window so the KiloClaw lookups reach the controller fetch.
-    await vi.advanceTimersByTimeAsync(100);
+    // Advance fake timers iteratively until the STS mint batch window flushes and reaches the controller fetch.
+    for (let i = 0; i < 40 && !controllerFetchStarted; i += 1) {
+      await vi.advanceTimersByTimeAsync(25);
+    }
     await fetchStarted.promise;
     await vi.advanceTimersByTimeAsync(10_000);
     await pending;

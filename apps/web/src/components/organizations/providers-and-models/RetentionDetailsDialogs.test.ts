@@ -106,9 +106,23 @@ it('uses the catalog’s monochrome hint only for trusted provider logos', async
     'https://openrouter.ai/images/mono.svg',
     'https://openrouter.ai/images/color.svg',
     'https://openrouter.ai/images/dark.svg',
+    'https://placehold.co/100?text=EX&font=roboto',
   ]);
   expect(logos[0].classList.contains('invert')).toBe(true);
   expect(logos[1].classList.contains('invert')).toBe(false);
+  expect(logos[3].classList.contains('invert')).toBe(false);
+});
+
+it('shows initials without a catalog icon and a built-in logo for Virtual', async () => {
+  const { ProviderLogo } = await import('./ProviderLogo');
+  const logo = (providerSlug: string) =>
+    renderDialog(createElement(ProviderLogo, { provider: { providerSlug }, className: 'size-4' }));
+  expect(logo('custom-host').querySelector('img')?.getAttribute('src')).toBe(
+    'https://placehold.co/100?text=CU&font=roboto'
+  );
+  const virtual = logo('virtual');
+  expect(virtual.querySelector('img')).toBeNull();
+  expect(virtual.querySelector('svg')).not.toBeNull();
 });
 
 it('renders synced Vercel URLs without guessing asset names from the slug', async () => {
@@ -128,6 +142,31 @@ it('renders synced Vercel URLs without guessing asset names from the slug', asyn
   expect(logo('scx-ai', placeholder)).toBe(placeholder);
   expect(logo('unknown', placeholder)).toBe(placeholder);
   expect(logo('scx-ai', '/images/custom.svg')).toBe('https://openrouter.ai/images/custom.svg');
+});
+
+it.each([
+  ['stealth', 'Early-access models'],
+  ['virtual', 'Routers that pick a model and provider'],
+  ['openai', undefined],
+])('describes %s in provider details only when needed', (providerSlug, description) => {
+  const document = renderDialog(
+    createElement(ProviderDetailsDialog, {
+      ...dialogProps,
+      showGatewayAvailability: false,
+      infoProvider: {
+        providerSlug,
+        providerDisplayName: providerSlug,
+        modelCount: 0,
+        trains: false,
+        retainsPrompts: false,
+      },
+      infoProviderModels: [],
+      onSetModelsAllowed: jest.fn(),
+    })
+  );
+  const text = document.querySelector('p.text-sm')?.textContent;
+  if (description) expect(text).toContain(description);
+  else expect(text).toBeUndefined();
 });
 
 it('shows retention and OpenRouter requirements per provider in model details', () => {

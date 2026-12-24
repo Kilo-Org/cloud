@@ -315,7 +315,7 @@ export class PreviewTunnel extends DurableObject<Env> {
   }
 
   private checkUtsRecord(record: UtsSocketRecord): Promise<UtsSocketRevocationOutcome> {
-    const key = `${record.sub}\0${record.sid}\0${record.issuedAt}\0${record.kid ?? ''}`;
+    const key = `${record.sub}\0${record.sid}\0${record.issuedAt}\0${record.kid ?? ''}\0${record.org ?? ''}`;
     const existing = this.utsChecks.get(key);
     if (existing !== undefined) return existing;
     const pending = checkUtsSocketRevocation(

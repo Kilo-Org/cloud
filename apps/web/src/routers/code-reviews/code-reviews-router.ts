@@ -326,6 +326,8 @@ export const codeReviewRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
     .input(ListCodeReviewsForUserInputSchema)
     .query(async ({ input, ctx }) => {
+      assertSignedOrganizationScope(ctx, undefined);
+
       const owner: Owner = {
         type: 'user',
         id: ctx.user.id,

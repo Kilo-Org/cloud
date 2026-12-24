@@ -142,13 +142,17 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
-it('uses selected organization presence and closes the old scope before switching to personal', () => {
+it('uses selected organization presence and session discovery and closes the old scope before switching to personal', async () => {
   render();
   expect(mockConnectPresence).toHaveBeenLastCalledWith(expect.any(Function), 'org-owned');
+  await until(() => mockListSessions.mock.calls.length >= 1);
+  expect(mockListSessions).toHaveBeenLastCalledWith(undefined, 'org-owned');
   mockOrganizationID = null;
   render();
   expect(mockConnections[0]?.close).toHaveBeenCalledTimes(1);
   expect(mockConnectPresence).toHaveBeenLastCalledWith(expect.any(Function), undefined);
+  await until(() => mockListSessions.mock.calls.length >= 2);
+  expect(mockListSessions).toHaveBeenLastCalledWith(undefined, undefined);
 });
 
 it('renders loading then the complete paginated model catalog', async () => {

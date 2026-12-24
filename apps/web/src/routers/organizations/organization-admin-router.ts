@@ -4,8 +4,14 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { hasActiveOrganizationModelPolicy } from '@kilocode/web-shared/lib/organizations/organization-auto-model-shared';
 import {
   advanceOrganizationAuthorityVersion,
+  enqueueMembershipRemoved,
+  userAuthorityActor,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import {
+  requiresWebAuthorityHold,
+  WebAuthorityHoldUnavailable,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import { reconcileCreditExpirationsInTransaction } from '@kilocode/db/credit-expiration';
 import { resolvePaidCreditPolicy } from '@kilocode/web-shared/lib/paidCreditPolicy';
 import { getPaidCreditTerms } from '@kilocode/web-shared/lib/paidCreditPolicy.server';
@@ -22,6 +28,9 @@ import {
   kilo_pass_org_agreements,
   kilo_pass_org_term_versions,
   user_auth_provider,
+  cli_sessions_v2,
+  kiloclaw_instances,
+  shared_cloud_agent_sessions,
 } from '@kilocode/db/schema';
 import {
   ilike,
@@ -61,6 +70,13 @@ import {
   mutateOrganizationSettings,
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { OrganizationRoleSchema } from '@kilocode/web-shared/lib/organizations/organization-types';
+import {
+  ORGANIZATION_PARENT_ACCESS_ROLES,
+  ORGANIZATION_ROLE_PRIORITY,
+  canManageOrganization,
+  canManageOrganizationBilling,
+  type OrganizationRole,
+} from '@kilocode/app-shared/organizations';
 import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
 import { hasVisibleText } from '@kilocode/app-shared/text';
 import { KILO_PASS_TIERS, KiloPassTier } from '@kilocode/app-shared/commerce';
@@ -120,7 +136,10 @@ import {
   setOrganizationServiceFeeExemption,
 } from '@kilocode/web-shared/lib/service-fees/organization-exemptions';
 import { createDefaultOrganizationServiceFeeExemptionStore } from '@kilocode/web-shared/lib/service-fees/drizzle-store';
-import { invalidateOrganizationSessionAccessForUsers } from '@/lib/organizations/organization-member-removal';
+import {
+  cleanupRemovedMemberInstances,
+  invalidateOrganizationSessionAccessForUsers,
+} from '@/lib/organizations/organization-member-removal';
 import { runAfterResponse } from '@/lib/after-response';
 import { pullAnthropicUserProfileStatus } from '@/lib/admin/anthropic-user-profile-status';
 import { getWorkOsClient } from '@/lib/workos';
@@ -409,8 +428,14 @@ export const organizationAdminRouter = createTRPCRouter({
       let previous;
       let leftFamily: { organizationId: string; previousRootOrganizationId: string | null } | null =
         null;
+      const revokedFormerParentUserIds: string[] = [];
+      const destroyedFormerParentInstances: {
+        userId: string;
+        instanceId: string;
+        sandboxId: string;
+      }[] = [];
       try {
-        previous = await db.transaction(async tx => {
+        previous = await withWebAuthorityWriter(async tx => {
           const currentParentId = await lockCurrentOrganizationHierarchy(
             tx,
             input.organizationId,
@@ -443,6 +468,7 @@ export const organizationAdminRouter = createTRPCRouter({
               parent_organization_id: organizations.parent_organization_id,
               directory_id: organizations.directory_id,
               directory_group_id: organizations.directory_group_id,
+              deleted_at: organizations.deleted_at,
               require_seats: organizations.require_seats,
               free_trial_end_at: organizations.free_trial_end_at,
             })
@@ -506,6 +532,31 @@ export const organizationAdminRouter = createTRPCRouter({
             }
           }
 
+          const leavesFormerParent =
+            currentParentId !== null && input.parentOrganizationId !== currentParentId;
+          const formerParentRow = currentParentId ? lockedById.get(currentParentId) : undefined;
+          // Lock the membership rows this move classifies, after the organization row locks
+          // block inserts and the domain keys keep the documented consumer order. A concurrent
+          // role change or removal therefore commits before this snapshot or waits for it.
+          const membershipSnapshot =
+            leavesFormerParent && formerParentRow?.deleted_at === null
+              ? await tx
+                  .select({
+                    organizationId: organization_memberships.organization_id,
+                    userId: organization_memberships.kilo_user_id,
+                    role: organization_memberships.role,
+                  })
+                  .from(organization_memberships)
+                  .where(
+                    inArray(organization_memberships.organization_id, candidateOrganizationIds)
+                  )
+                  .orderBy(
+                    organization_memberships.organization_id,
+                    organization_memberships.kilo_user_id
+                  )
+                  .for('update')
+              : [];
+
           await tx
             .update(organizations)
             .set(
@@ -523,6 +574,119 @@ export const organizationAdminRouter = createTRPCRouter({
           // families it leaves and joins, so every candidate's authority version advances here.
           for (const id of candidateOrganizationIds)
             await advanceOrganizationAuthorityVersion(tx, id);
+          if (leavesFormerParent && formerParentRow?.deleted_at === null) {
+            const effectiveRole = (
+              directRole: OrganizationRole | undefined,
+              parentRole: OrganizationRole | undefined
+            ): OrganizationRole | undefined =>
+              ORGANIZATION_ROLE_PRIORITY.find(
+                candidate => candidate === directRole || candidate === parentRole
+              );
+            const formerParentManagers = membershipSnapshot.filter(
+              member =>
+                member.organizationId === currentParentId &&
+                ORGANIZATION_PARENT_ACCESS_ROLES.some(role => role === member.role)
+            );
+            if (formerParentManagers.length > 0) {
+              const directRoleByUser = new Map(
+                membershipSnapshot
+                  .filter(member => member.organizationId === input.organizationId)
+                  .map(member => [member.userId, member.role])
+              );
+              const newParentRoleByUser = new Map(
+                membershipSnapshot
+                  .filter(
+                    member =>
+                      member.organizationId === input.parentOrganizationId &&
+                      ORGANIZATION_PARENT_ACCESS_ROLES.some(role => role === member.role)
+                  )
+                  .map(member => [member.userId, member.role])
+              );
+              const actor = userAuthorityActor(ctx.user.id, 'organization-hierarchy');
+              const removals: {
+                subject: string;
+                organizationId: string;
+                change: 'removed' | 'demoted';
+                actor: string;
+              }[] = [];
+              for (const formerManager of formerParentManagers) {
+                const directRole = directRoleByUser.get(formerManager.userId);
+                const beforeRole = effectiveRole(directRole, formerManager.role);
+                const afterRole = effectiveRole(
+                  directRole,
+                  newParentRoleByUser.get(formerManager.userId)
+                );
+                if (!afterRole) {
+                  removals.push({
+                    subject: formerManager.userId,
+                    organizationId: input.organizationId,
+                    change: 'removed',
+                    actor,
+                  });
+                  revokedFormerParentUserIds.push(formerManager.userId);
+                } else if (
+                  (canManageOrganization(beforeRole) && !canManageOrganization(afterRole)) ||
+                  (canManageOrganizationBilling(beforeRole) &&
+                    !canManageOrganizationBilling(afterRole))
+                ) {
+                  removals.push({
+                    subject: formerManager.userId,
+                    organizationId: input.organizationId,
+                    change: 'demoted',
+                    actor,
+                  });
+                }
+              }
+              for (const removal of removals) {
+                if (await requiresWebAuthorityHold(removal.subject, tx)) {
+                  throw new TRPCError({
+                    code: 'SERVICE_UNAVAILABLE',
+                    message: new WebAuthorityHoldUnavailable().message,
+                  });
+                }
+              }
+              if (revokedFormerParentUserIds.length > 0) {
+                const destroyedInstances = await tx
+                  .update(kiloclaw_instances)
+                  .set({ destroyed_at: new Date().toISOString() })
+                  .where(
+                    and(
+                      inArray(kiloclaw_instances.user_id, revokedFormerParentUserIds),
+                      eq(kiloclaw_instances.organization_id, input.organizationId),
+                      isNull(kiloclaw_instances.destroyed_at)
+                    )
+                  )
+                  .returning({
+                    userId: kiloclaw_instances.user_id,
+                    instanceId: kiloclaw_instances.id,
+                    sandboxId: kiloclaw_instances.sandbox_id,
+                  });
+                destroyedFormerParentInstances.push(...destroyedInstances);
+                await tx
+                  .update(cli_sessions_v2)
+                  .set({ public_id: null })
+                  .where(
+                    and(
+                      inArray(cli_sessions_v2.kilo_user_id, revokedFormerParentUserIds),
+                      eq(cli_sessions_v2.organization_id, input.organizationId)
+                    )
+                  );
+                await tx
+                  .update(shared_cloud_agent_sessions)
+                  .set({ revoked_at: sql`now()` })
+                  .where(
+                    and(
+                      inArray(shared_cloud_agent_sessions.kilo_user_id, revokedFormerParentUserIds),
+                      eq(shared_cloud_agent_sessions.organization_id, input.organizationId),
+                      isNull(shared_cloud_agent_sessions.revoked_at)
+                    )
+                  );
+              }
+              for (const removal of removals) {
+                await enqueueMembershipRemoved(tx, removal);
+              }
+            }
+          }
           if (currentParentId !== input.parentOrganizationId) {
             await deleteGitHubReviewRepositoryAssignmentsForLeavingOrganization(
               input.organizationId,
@@ -544,6 +708,24 @@ export const organizationAdminRouter = createTRPCRouter({
           });
         }
         throw error;
+      }
+
+      // Schedule immediately after commit so later cleanup failures cannot skip invalidation.
+      if (revokedFormerParentUserIds.length > 0) {
+        const revokedUserIds = [...revokedFormerParentUserIds];
+        const destroyedInstances = [...destroyedFormerParentInstances];
+        await runAfterResponse(async () => {
+          await invalidateOrganizationSessionAccessForUsers(input.organizationId, revokedUserIds);
+          const instancesByUser = new Map<string, { instanceId: string; sandboxId: string }[]>();
+          for (const { userId, instanceId, sandboxId } of destroyedInstances) {
+            const instances = instancesByUser.get(userId);
+            if (instances) instances.push({ instanceId, sandboxId });
+            else instancesByUser.set(userId, [{ instanceId, sandboxId }]);
+          }
+          for (const [userId, instances] of instancesByUser) {
+            await cleanupRemovedMemberInstances(userId, input.organizationId, instances);
+          }
+        });
       }
 
       invalidateOrganizationEntitlementCache(input.organizationId);

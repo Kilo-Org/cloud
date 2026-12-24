@@ -183,6 +183,21 @@ export function createWorkloadSpawn(
 }
 
 /**
+ * The environment for one Git command that the wrapper starts. Git that keeps
+ * the wrapper's identity also gets the wrapper's launch proxy and CA trust. That
+ * proxy can carry credentials, so Git that drops to `workload` never gets it.
+ */
+export function withWrapperNetwork(
+  env: NodeJS.ProcessEnv,
+  wrapperNetwork: Record<string, string> | undefined,
+  workload: WorkloadIdentity | undefined
+): NodeJS.ProcessEnv {
+  if (wrapperNetwork === undefined) return env;
+  if (workload !== undefined && separatesFromWrapper(workload)) return env;
+  return { ...wrapperNetwork, ...env };
+}
+
+/**
  * Shared hardened Git execution options for wrapper operations that inspect or mutate an
  * attacker-writable repository: neutralizes repo-local hooks/fsmonitor/sshCommand/ext protocol,
  * disables system/global git config and interactive prompts, and drops to the unprivileged

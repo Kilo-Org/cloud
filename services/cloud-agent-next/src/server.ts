@@ -275,6 +275,7 @@ async function handleTerminalWebSocket(
       sid: redeemed.sid,
       issuedAt: redeemed.redeemedAt,
       expiresAt: redeemed.sourceExpiresAt,
+      ...(redeemed.organizationId ? { org: redeemed.organizationId } : {}),
     }
   );
   try {
@@ -1224,6 +1225,7 @@ app.get('/stream', async (c: Context<HonoContext>) => {
           sid: redeemed.sid,
           issuedAt: redeemed.redeemedAt,
           expiresAt: redeemed.sourceExpiresAt,
+          ...(redeemed.organizationId ? { org: redeemed.organizationId } : {}),
         })
       );
     } catch (error) {
@@ -1331,6 +1333,7 @@ app.get('/stream', async (c: Context<HonoContext>) => {
       issuedAt,
       expiresAt: utsGrantExpiresAt,
       kid: utsGrantKid,
+      ...(ticketResult.payload.organizationId ? { org: ticketResult.payload.organizationId } : {}),
     };
     const verdict = await checkUtsSocketRevocation(
       c.env,

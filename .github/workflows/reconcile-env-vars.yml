@@ -125,6 +125,7 @@ jobs:
         env:
           MODE: ${{ inputs.mode }}
           ENGINE_REF: ${{ inputs.engine_ref }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
           VISIBILITY: ${{ inputs.visibility }}
           KIND: ${{ inputs.kind }}
           FAIL_ON_DIFF: ${{ inputs.fail_on_diff }}
@@ -140,6 +141,10 @@ jobs:
           fi
           if [[ ! "$ENGINE_REF" =~ ^[0-9a-f]{40}$ ]]; then
             echo "::error::engine_ref must be an immutable 40-character commit SHA (got '$ENGINE_REF')" >&2
+            exit 1
+          fi
+          if [[ -n "$SOURCE_SHA" && ! "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::source_sha must be an immutable 40-character commit SHA (got '$SOURCE_SHA')" >&2
             exit 1
           fi
           if [[ "$VISIBILITY" != "public" ]]; then
@@ -217,7 +222,7 @@ jobs:
           set -euo pipefail
           nonce=$(openssl rand -hex 6)
           artifact_name="env-config-engine-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${nonce}"
-          files=(packages/env-config node_modules package.json)
+          files=(packages/env-config services/sts/policy node_modules package.json)
           if [[ "$SYNC_EAS_BUILD_SECRETS" == "true" ]]; then
             files+=(scripts/sync-eas-secrets.mjs)
           fi
@@ -279,18 +284,25 @@ jobs:
           filter: blob:none
           persist-credentials: false
 
-      - name: Enforce manifest freshness for automatic push apply
-        if: inputs.mode == 'apply' && github.event_name == 'push'
+      - name: Verify target source_sha provenance on main
         env:
           GH_TOKEN: ${{ github.token }}
           TARGET_SHA: ${{ inputs.source_sha || github.sha }}
-          MANIFEST_PATH: ${{ inputs.manifest_path }}
         run: |
           set -euo pipefail
-          # Full tree-only local diff against live origin/main with rename detection disabled:
-          # immune to GitHub Compare's 300-file cap and catches manifest shards moved out of
-          # MANIFEST_PATH. Uses transient GIT_CONFIG_* env auth (never persisted to .git/config,
-          # never passed to CLI) so private sibling repos also work. Runs BEFORE minting any OIDC token.
+          # Verify caller-supplied source_sha is an exact commit on the calling repo's main branch
+          # across every event and mode BEFORE minting any OIDC token. Uses transient GIT_CONFIG_*
+          # env auth (never persisted to .git/config, never passed to CLI) so private sibling repos
+          # also work.
+          if [[ ! "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::source_sha must be a 40-hex commit SHA (got '$TARGET_SHA')" >&2
+            exit 1
+          fi
+          checked_out=$(git -C target-repo rev-parse HEAD)
+          if [[ "$checked_out" != "$TARGET_SHA" ]]; then
+            echo "::error::Checked-out target-repo HEAD ($checked_out) does not match source_sha ($TARGET_SHA)" >&2
+            exit 1
+          fi
           auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           GIT_TERMINAL_PROMPT=0 \
           GIT_CONFIG_COUNT=1 \
@@ -298,12 +310,24 @@ jobs:
           GIT_CONFIG_VALUE_0="$auth_header" \
             git -C target-repo fetch --no-tags --filter=blob:none origin refs/heads/main:refs/remotes/origin/main
           live_main=$(git -C target-repo rev-parse refs/remotes/origin/main)
+          if ! git -C target-repo merge-base --is-ancestor "$TARGET_SHA" "$live_main"; then
+            echo "::error::Refusing untrusted source_sha '$TARGET_SHA': not an ancestor of origin/main ($live_main)" >&2
+            exit 1
+          fi
+
+      - name: Enforce manifest freshness for automatic push apply
+        if: inputs.mode == 'apply' && github.event_name == 'push'
+        env:
+          TARGET_SHA: ${{ inputs.source_sha || github.sha }}
+          MANIFEST_PATH: ${{ inputs.manifest_path }}
+        run: |
+          set -euo pipefail
+          # Full tree-only local diff against live origin/main (fetched above) with rename detection
+          # disabled: immune to GitHub Compare's 300-file cap and catches manifest shards moved out
+          # of MANIFEST_PATH. Runs BEFORE minting any OIDC token.
+          live_main=$(git -C target-repo rev-parse refs/remotes/origin/main)
           if [[ "$TARGET_SHA" == "$live_main" ]]; then
             exit 0
-          fi
-          if ! git -C target-repo merge-base --is-ancestor "$TARGET_SHA" "$live_main"; then
-            echo "::error::Refusing automatic apply for non-ancestor SHA $TARGET_SHA (live main is $live_main)" >&2
-            exit 1
           fi
           paths=("${MANIFEST_PATH%/}" packages/env-config)
           if [[ "$SYNC_EAS_BUILD_SECRETS" == "true" ]]; then
@@ -366,10 +390,8 @@ jobs:
             --repo-root target-repo
             --visibility "$VISIBILITY"
             --kind "$KIND"
+            --sts-policy-dir "$RUNNER_TEMP/engine/services/sts/policy"
           )
-          if [[ -d target-repo/services/sts/policy ]]; then
-            args+=(--sts-policy-dir services/sts/policy)
-          fi
           if [[ -n "$TARGET_FILTER" ]]; then
             args+=(--target "$TARGET_FILTER")
           fi
@@ -432,10 +454,8 @@ jobs:
             --repo-root target-repo
             --visibility "$VISIBILITY"
             --kind "$KIND"
+            --sts-policy-dir "$RUNNER_TEMP/engine/services/sts/policy"
           )
-          if [[ -d target-repo/services/sts/policy ]]; then
-            args+=(--sts-policy-dir services/sts/policy)
-          fi
           if [[ -n "$TARGET_FILTER" ]]; then
             args+=(--target "$TARGET_FILTER")
           fi

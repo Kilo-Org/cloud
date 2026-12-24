@@ -32,7 +32,7 @@ import {
   type ExportSubject,
   type SourcePage,
 } from './source-adapters';
-import type { SourceAdapter } from './source-adapters';
+import type { SourceAdapter, ReplicaQuery } from './source-adapters';
 import { uploadGzipStream } from './gzip';
 import { classifyFetchFailure, logExportEvent, safeError, withSpan } from './observability';
 import {
@@ -208,6 +208,19 @@ export type ExportEnv = UserDataExportSecretsEnv &
     CLIENT_GEO_HASH_KEY?: string;
   } & WebInternalAuthEnv &
   InternalReceiverEnv;
+
+export function createExportSourceAdapters(
+  env: Pick<ExportEnv, 'API_REQUEST_LOG_BUCKET'>,
+  warehouseQuery: ReplicaQuery
+) {
+  return createSourceAdapters({
+    warehouseQuery,
+    readApiRequestLogBlob: async key => {
+      const object = await env.API_REQUEST_LOG_BUCKET.get(key);
+      return object ? object.text() : null;
+    },
+  });
+}
 
 function objectKey(exportId: string): string {
   return `exports/${exportId}/kilo-data-export.jsonl.gz`;
@@ -766,7 +779,7 @@ export async function processGenerateMessage(
     const subject = exportSubject(job);
     warehouse = createReplicaDatabase(env.EXPORT_WAREHOUSE_DB, 'warehouse');
     const activeWarehouse = warehouse;
-    const allAdapters = createSourceAdapters({ warehouseQuery: activeWarehouse.query });
+    const allAdapters = createExportSourceAdapters(env, activeWarehouse.query);
 
     // Before anything is written, because the header names what is missing and cannot
     // be amended once the first part has been uploaded. One query, not one per source.

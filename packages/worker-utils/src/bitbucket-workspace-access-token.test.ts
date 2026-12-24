@@ -19,6 +19,7 @@ import {
   CachedBitbucketRepositoryListSchema,
   BitbucketWorkspaceAccessTokenMetadataSchema,
   BitbucketWorkspaceWorkflowGrantMetadataSchema,
+  CanonicalBitbucketUuidSchema,
   NonEmptyBitbucketMetadataStringSchema,
   buildBitbucketCodeReviewWebhookCallbackPath,
   buildBitbucketOrganizationCredentialLockKey,
@@ -30,6 +31,7 @@ import {
   hasRequiredBitbucketWorkspaceAccessTokenScopes,
   isValidBitbucketRepositoryPaginationUrl,
   normalizeBitbucketOAuthScopes,
+  normalizeBitbucketUuid,
   normalizeBitbucketWorkspaceAccessTokenScopes,
   parseBitbucketCodeReviewWebhookCallbackPath,
   parseBitbucketWorkspaceWorkflowGrantMetadata,
@@ -573,6 +575,36 @@ describe('Bitbucket workspace workflow grant metadata contract', () => {
   });
 });
 
+describe('Bitbucket canonical UUID contract', () => {
+  const integrationId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+
+  it('accepts only lowercase canonical UUIDs in CanonicalBitbucketUuidSchema', () => {
+    expect(CanonicalBitbucketUuidSchema.safeParse(integrationId).success).toBe(true);
+    expect(CanonicalBitbucketUuidSchema.safeParse(integrationId.toUpperCase()).success).toBe(false);
+    expect(CanonicalBitbucketUuidSchema.safeParse(`{${integrationId}}`).success).toBe(false);
+    expect(CanonicalBitbucketUuidSchema.safeParse('not-a-uuid').success).toBe(false);
+  });
+
+  it.each([
+    [integrationId, integrationId],
+    [`{${integrationId}}`, integrationId],
+    [`{${integrationId.toUpperCase()}}`, integrationId],
+    [integrationId.toUpperCase(), integrationId],
+    [` {{${integrationId}}} `, null],
+    [`{{${integrationId}}}`, null],
+    [`{${integrationId}`, null],
+    [`${integrationId}}`, null],
+    [` ${integrationId}`, null],
+    [`${integrationId} `, null],
+    ['not-a-uuid', null],
+    ['', null],
+    [null, null],
+    [undefined, null],
+  ] as const)('normalizes %j to %j', (input, expected) => {
+    expect(normalizeBitbucketUuid(input)).toBe(expected);
+  });
+});
+
 describe('Bitbucket Code Reviewer webhook callback path contract', () => {
   const integrationId = '123e4567-e89b-42d3-a456-426614174000';
 
@@ -587,8 +619,17 @@ describe('Bitbucket Code Reviewer webhook callback path contract', () => {
     ['a different path prefix', `/api/webhooks/bitbucket-review/${integrationId}`],
     ['a trailing slash', `/api/webhooks/bitbucket/${integrationId}/`],
     ['a non-UUID integration id', '/api/webhooks/bitbucket/not-a-uuid'],
+    ['an uppercase integration id', `/api/webhooks/bitbucket/${integrationId.toUpperCase()}`],
+    ['a braced integration id', `/api/webhooks/bitbucket/{${integrationId}}`],
     ['an extra path segment', `/api/webhooks/bitbucket/${integrationId}/extra`],
   ])('rejects %s', (_, path) => {
     expect(parseBitbucketCodeReviewWebhookCallbackPath(path)).toBeNull();
+  });
+
+  it('rejects non-canonical integration ids when building the callback path', () => {
+    expect(() =>
+      buildBitbucketCodeReviewWebhookCallbackPath(integrationId.toUpperCase())
+    ).toThrow();
+    expect(() => buildBitbucketCodeReviewWebhookCallbackPath(`{${integrationId}}`)).toThrow();
   });
 });

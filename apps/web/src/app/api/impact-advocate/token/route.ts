@@ -4,6 +4,7 @@ import { referral_codes } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 import {
+  IMPACT_ADVOCATE_VERIFIED_ACCESS_TOKEN_TTL_SECONDS,
   getImpactAdvocateProgramKeyForProduct,
   getImpactAdvocateWidgetId,
   issueImpactAdvocateVerifiedAccessToken,
@@ -60,10 +61,14 @@ export async function GET(request: NextRequest) {
   }
   const programKey = getImpactAdvocateProgramKeyForProduct(product);
 
-  const token = await issueImpactAdvocateVerifiedAccessToken(user, new Date(), { programKey });
+  const now = new Date();
+  const token = await issueImpactAdvocateVerifiedAccessToken(user, now, { programKey });
   if (!token) {
     return NextResponse.json({ error: 'Impact Advocate is not configured' }, { status: 503 });
   }
+
+  const expiresIn = IMPACT_ADVOCATE_VERIFIED_ACCESS_TOKEN_TTL_SECONDS;
+  const expiresAt = new Date((Math.floor(now.getTime() / 1000) + expiresIn) * 1000).toISOString();
 
   try {
     await ensureInternalReferralCode(user.id);
@@ -94,6 +99,8 @@ export async function GET(request: NextRequest) {
     {
       token,
       widgetId: getImpactAdvocateWidgetId({ programKey }),
+      expiresAt,
+      expiresIn,
     },
     { headers: { 'Cache-Control': 'no-store' } }
   );

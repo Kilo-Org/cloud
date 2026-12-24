@@ -2,6 +2,7 @@ import {
   buildOpaqueScopeKey,
   type GlanceableAgentsSnapshot,
   glanceableAgentsSnapshotSchema,
+  isTerminalGlanceableStatus,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
 
 import {
@@ -258,6 +259,11 @@ export async function getAuthenticatedGlanceableScopeKey(): Promise<string | nul
  * JS restart starts null and must restore from the persisted record.
  */
 export async function restorePersistedGlanceable(): Promise<void> {
+  // A snapshot this process already published is authoritative — including a
+  // terminal blank — so a stale persisted mirror must never replace it.
+  if (snapshotWrittenInProcess) {
+    return;
+  }
   const startEpoch = persistEpoch;
   restoreUnavailable = false;
   // Re-open the read window on every restore, not just the first: a later read
@@ -305,9 +311,12 @@ export async function restorePersistedGlanceable(): Promise<void> {
         return;
       }
       if (legacy.value !== null && legacy.value === authenticatedScopeKey) {
-        localScopeKey = legacy.value;
+        localScopeKey ??= legacy.value;
       }
       restoredScope = 'none';
+      if (localScopeKey === null || localScopeKey === authenticatedScopeKey) {
+        await restoreHomeWidgetData(authenticatedScopeKey);
+      }
     } else {
       lastSnapshot ??= stored;
       // The record's own scope key says which context wrote it, not which one
@@ -316,11 +325,15 @@ export async function restorePersistedGlanceable(): Promise<void> {
       // and leaves a cold process with none: every reader of the scope key —
       // the drawn frame and the waiting-ask fence — then refuses it.
       restoredScope = scopeRelation(stored.scopeKey, authenticatedScope);
-      if (restoredScope === 'match') {
-        localScopeKey = stored.scopeKey;
+      const terminalRecord =
+        isTerminalGlanceableStatus(stored.status) || stored.scopeKey.startsWith('terminal:');
+      if (restoredScope === 'match' && !terminalRecord) {
+        localScopeKey ??= stored.scopeKey;
+        if (localScopeKey === stored.scopeKey) {
+          await restoreHomeWidgetData(authenticatedScopeKey);
+        }
       }
     }
-    await restoreHomeWidgetData(authenticatedScopeKey);
   } catch (error) {
     // The reads above no longer reject on a keychain failure — the gate reads
     // it as unreadable. This stays for the unexpected, so a throw still records

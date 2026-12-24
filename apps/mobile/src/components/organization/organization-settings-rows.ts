@@ -47,7 +47,7 @@ import { WEB_BASE_URL } from '@/lib/config';
  * open the app's own screens instead of a page. Usage is visible to every
  * member, as on the web sidebar, and its row names the viewer's own usage for a
  * role the server answers self-scoped; the audit log's gate is the one its
- * procedure applies (billing role and the enterprise plan); groups take the
+ * procedure applies (owner role and the enterprise plan); groups take the
  * enterprise plan they are sold with; request logs and BYOK take the sidebar's
  * billing-role gate, which their procedures apply too; Model Access takes the
  * sidebar's billing-role gate and the enterprise plan its page refuses below;
@@ -163,15 +163,15 @@ const TITLE_KEYS = {
 } satisfies Record<OrgSettingsArea, string>;
 
 /**
- * The audit log's gate. The sidebar lists the destination only for a billing
- * role on the enterprise plan, and the procedure behind it answers only a
- * billing role, so both the settings row and the screen's own guard read this.
+ * The audit log's gate. Both the web page and `organizations.auditLogs.*`
+ * require the owner role on the enterprise plan, so both the settings row and
+ * the screen's own guard read this.
  */
 export function canViewOrgAuditLog(
   role: OrganizationRole | undefined,
   plan: 'teams' | 'enterprise'
 ): boolean {
-  return canManageOrganizationBilling(role) && plan === 'enterprise';
+  return role === 'owner' && plan === 'enterprise';
 }
 
 type OrgInAppSettingsRowSpec = Readonly<{

@@ -36,10 +36,7 @@ export function terminationReasonForClose(reason: SessionCloseReason): Terminati
 export type SessionMetrics = Omit<
   SessionMetricsParams,
   'kiloUserId' | 'sessionId' | 'organizationId' | 'model' | 'ingestVersion'
-> & {
-  /** The emitting session's organization, kept undefined when the session has none. */
-  organizationId: string | undefined;
-};
+>;
 
 // -- Core aggregation --
 
@@ -66,7 +63,6 @@ type Accumulator = {
   compactionCount: number;
   autoCompactionCount: number;
   platform: string;
-  organizationId: string | undefined;
 };
 
 function freshAccumulator(): Accumulator {
@@ -87,7 +83,6 @@ function freshAccumulator(): Accumulator {
     compactionCount: 0,
     autoCompactionCount: 0,
     platform: 'unknown',
-    organizationId: undefined,
   };
 }
 
@@ -113,7 +108,6 @@ function processKiloMeta(acc: Accumulator, raw: unknown) {
   const parsed = storedKiloMetaSchema.safeParse(raw);
   if (!parsed.success) return;
   if (parsed.data.platform) acc.platform = parsed.data.platform;
-  if (parsed.data.orgId) acc.organizationId = parsed.data.orgId;
 }
 
 function processSession(acc: Accumulator, raw: unknown) {
@@ -290,7 +284,6 @@ export function computeSessionMetrics(
     autoCompactionCount: acc.autoCompactionCount,
     terminationReason: closeReason,
     platform: acc.platform,
-    organizationId: acc.organizationId,
     metricsBounded: bounded,
   };
 }

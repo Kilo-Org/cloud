@@ -353,6 +353,7 @@ it('forwards the verified preview parent on WebSocket upgrades and HTTP requests
     sid: '22222222-2222-4222-8222-222222222222',
     issuedAt: now - 60,
   };
+  const organizationId = '33333333-3333-4333-8333-33333333333a';
   const verify = vi.spyOn(utsLocalCredentials, 'requestUtsLocalCredential').mockResolvedValue({
     status: 'ok',
     body: {
@@ -360,6 +361,7 @@ it('forwards the verified preview parent on WebSocket upgrades and HTTP requests
       logicalSandboxId: FENCE.logicalSandboxId,
       allocationRef: FENCE.allocationRef,
       userId: parentSession.sub,
+      organizationId,
       targetId: SESSION_ID,
       host: HOST,
       port: PORT,
@@ -376,6 +378,7 @@ it('forwards the verified preview parent on WebSocket upgrades and HTTP requests
   const headers = {
     Cookie: `${PREVIEW_HOST_COOKIE_NAME}=kilo_pvs_${'a'.repeat(43)}`,
     'x-kilo-preview-parent-sid': 'untrusted',
+    'x-kilo-preview-parent-org': 'untrusted',
   };
   try {
     expect(
@@ -390,6 +393,7 @@ it('forwards the verified preview parent on WebSocket upgrades and HTTP requests
     const upgrade = upstream.mock.calls[0]?.[2];
     expect(upgrade?.headers.get('x-kilo-preview-parent-sid')).toBe(parentSession.sid);
     expect(upgrade?.headers.get('x-kilo-preview-parent-sub')).toBe(parentSession.sub);
+    expect(upgrade?.headers.get('x-kilo-preview-parent-org')).toBe(organizationId);
     expect(upgrade?.headers.get('x-kilo-preview-parent-issued-at')).toBe(
       String(parentSession.issuedAt)
     );
@@ -399,6 +403,7 @@ it('forwards the verified preview parent on WebSocket upgrades and HTTP requests
     const http = upstream.mock.calls[1]?.[2];
     expect(http?.headers.get('x-kilo-preview-parent-sid')).toBe(parentSession.sid);
     expect(http?.headers.get('x-kilo-preview-parent-sub')).toBe(parentSession.sub);
+    expect(http?.headers.get('x-kilo-preview-parent-org')).toBe(organizationId);
     expect(http?.headers.get('x-kilo-preview-parent-issued-at')).toBe(
       String(parentSession.issuedAt)
     );
@@ -3038,8 +3043,9 @@ describe('upgraded preview WebSocket revalidation', () => {
     }
   });
 
-  it('preserves upgraded status, protocol, sanitized headers, and forwards access_token kid markers', async () => {
+  it('preserves upgraded status, protocol, sanitized headers, and forwards access_token kid and org markers', async () => {
     vi.useFakeTimers();
+    const organizationId = '33333333-3333-4333-8333-33333333333a';
     const generation = 'allocation-1';
     const nowSeconds = Math.floor(Date.now() / 1000);
     const credential = {
@@ -3070,6 +3076,7 @@ describe('upgraded preview WebSocket revalidation', () => {
         new Request(`${WORKTREE_ORIGIN}/ws`, {
           headers: {
             Cookie: `${PREVIEW_HOST_COOKIE_NAME}=${workspaceToken({
+              organizationId,
               allocationGeneration: generation,
               credential,
             })}`,
@@ -3094,6 +3101,7 @@ describe('upgraded preview WebSocket revalidation', () => {
         String(credential.issuedAt)
       );
       expect(upstream.headers.get('x-kilo-preview-parent-kid')).toBe('kid-1');
+      expect(upstream.headers.get('x-kilo-preview-parent-org')).toBe(organizationId);
       expect(upstream.headers.get('cookie')).toBeNull();
     } finally {
       proof.mockRestore();

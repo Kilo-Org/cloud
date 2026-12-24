@@ -294,6 +294,21 @@ describe('SandboxTerminals', () => {
     expect(terminals.live).toBe(1);
   });
 
+  it('keeps only the newest exited terminals for a detached client', async () => {
+    const running = startTerminals({ maxExited: 2 }, 100);
+    const ids = Array.from({ length: 3 }, () => crypto.randomUUID());
+    for (const id of ids) {
+      expect(create(id)).toEqual({ ok: true });
+      expect(running.close(id)).toEqual({ ok: true });
+      await until(() => running.live === 0, 'the terminal to exit');
+    }
+
+    const [oldest = '', ...kept] = ids;
+    // Closing an exited terminal reports whether the wrapper still holds it.
+    expect(running.close(oldest)).toMatchObject({ ok: false, code: 'not_found' });
+    for (const id of kept) expect(running.close(id)).toEqual({ ok: true });
+  });
+
   it('replaces an attached client with a newer connect', async () => {
     startTerminals();
     const id = crypto.randomUUID();

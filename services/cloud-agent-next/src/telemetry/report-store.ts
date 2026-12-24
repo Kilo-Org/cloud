@@ -85,6 +85,9 @@ export function retentionCutoff(now: string): string {
 }
 
 type ReportingParentWithRun = { parent: ReportingParent; run: StoredRunRow | undefined };
+type EnsureReportingParentResult =
+  | { outcome: 'ready'; loaded: ReportingParentWithRun }
+  | { outcome: 'missing_parent' | 'expired' | 'conflict' };
 
 async function readReportingParentWithRun(
   tx: DatabaseTransaction,
@@ -227,16 +230,18 @@ async function ensureReportingParent(
   tx: DatabaseTransaction,
   report: CloudAgentRunStateReport,
   now: string
-): Promise<ReportingParentWithRun | undefined> {
+): Promise<EnsureReportingParentResult> {
   const { kiloSessionId, initialMessageId, reportingCreatedAt } = report.session;
   if (
     kiloSessionId === undefined ||
     initialMessageId === undefined ||
     reportingCreatedAt === undefined
   ) {
-    return undefined;
+    return { outcome: 'missing_parent' };
   }
-  if (Date.parse(reportingCreatedAt) <= Date.parse(retentionCutoff(now))) return undefined;
+  if (Date.parse(reportingCreatedAt) <= Date.parse(retentionCutoff(now))) {
+    return { outcome: 'expired' };
+  }
 
   await tx
     .insert(cloud_agent_sessions)
@@ -256,10 +261,11 @@ async function ensureReportingParent(
   if (!ensured) {
     console.error('Cloud Agent report could not ensure its session parent', {
       cloudAgentSessionId: report.session.cloudAgentSessionId,
+      messageId: report.run.messageId,
     });
-    return undefined;
+    return { outcome: 'conflict' };
   }
-  return ensured;
+  return { outcome: 'ready', loaded: ensured };
 }
 
 async function lockReportingSession(
@@ -329,8 +335,9 @@ export function createCloudAgentReportStore(db: WorkerDb) {
     const cloudAgentSessionId = report.session.cloudAgentSessionId;
     let loaded = await readReportingParentWithRun(tx, cloudAgentSessionId, report.run.messageId);
     if (!loaded) {
-      loaded = await ensureReportingParent(tx, report, now);
-      if (!loaded) return { outcome: 'missing_parent' };
+      const ensured = await ensureReportingParent(tx, report, now);
+      if (ensured.outcome !== 'ready') return { outcome: ensured.outcome };
+      loaded = ensured.loaded;
     }
     const { parent, run: existing } = loaded;
     const identity = compareParentIdentity(parent, report);

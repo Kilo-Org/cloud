@@ -1,3 +1,4 @@
+import { isProtectedDataAvailable, subscribeToProtectedDataAvailable } from '@/lib/protected-data';
 import { pendingClearMarkerKey, SSH_STORAGE_CLEAR_KEY } from '@/lib/storage-keys';
 import { captureTelemetry } from '@/lib/telemetry/error-sink';
 
@@ -15,7 +16,10 @@ function markerHelpers() {
   return import('@/lib/auth/secure-store-value');
 }
 
+const MARKER_WRITE_ATTEMPTS = 2;
+
 let pendingClear = false;
+let markerRetryRelease: (() => void) | undefined = undefined;
 let storageClearGeneration = 0;
 let storageOperation: Promise<void> = Promise.resolve();
 
@@ -58,6 +62,66 @@ function assertCurrent(check?: () => void): void {
   check?.();
 }
 
+function clearMarkerRetry(): void {
+  const release = markerRetryRelease;
+  markerRetryRelease = undefined;
+  release?.();
+}
+
+function armMarkerRetry(): void {
+  if (markerRetryRelease !== undefined) {
+    return;
+  }
+  markerRetryRelease = subscribeToProtectedDataAvailable(() => {
+    const release = markerRetryRelease;
+    markerRetryRelease = undefined;
+    release?.();
+    void serializeStorageOperation(async () => {
+      if (!pendingClear) {
+        return;
+      }
+      await persistPendingClearMarkerBestEffort();
+    });
+  });
+}
+
+/**
+ * Records the durable pending-clear marker, retrying a refused write once
+ * while protected data is reachable.
+ */
+async function persistPendingClearMarker(): Promise<boolean> {
+  for (let attempt = 0; attempt < MARKER_WRITE_ATTEMPTS; attempt += 1) {
+    try {
+      // eslint-disable-next-line no-await-in-loop -- retry cadence: each attempt must settle before the next
+      const { writePendingClearMarker } = await markerHelpers();
+      // eslint-disable-next-line no-await-in-loop -- retry cadence: each attempt must settle before the next
+      if (await writePendingClearMarker(MARKER_KEY)) {
+        clearMarkerRetry();
+        return true;
+      }
+    } catch {
+      // A refused or unavailable write is retried below.
+    }
+    if (!isProtectedDataAvailable()) {
+      break;
+    }
+  }
+  return false;
+}
+
+/**
+ * Persists the pending-clear marker and, when the write is still refused,
+ * arms a retry for the next protected-data unlock so the marker becomes
+ * durable. Until it lands, the in-memory pending flag keeps this runtime
+ * from exposing the rows.
+ */
+async function persistPendingClearMarkerBestEffort(): Promise<void> {
+  if (await persistPendingClearMarker()) {
+    return;
+  }
+  armMarkerRetry();
+}
+
 async function wipeSshTables(check?: () => void): Promise<void> {
   assertCurrent(check);
   // Dynamic so importing this module (and the SSH store) does not load the
@@ -93,15 +157,11 @@ export function clearSshStorageBestEffort(): Promise<void> {
         level: 'warning',
         tags: { 'error.subsystem': 'ssh-storage', 'error.operation': 'clear' },
       });
-      try {
-        const { writePendingClearMarker } = await markerHelpers();
-        await writePendingClearMarker(MARKER_KEY);
-      } catch {
-        // The in-memory pending flag still fails closed for this runtime.
-      }
+      await persistPendingClearMarkerBestEffort();
       return;
     }
     pendingClear = false;
+    clearMarkerRetry();
     try {
       const { deletePendingClearMarker } = await markerHelpers();
       await deletePendingClearMarker(MARKER_KEY);
@@ -131,7 +191,14 @@ export function reconcileSshStorageClear(check?: () => void): Promise<void> {
       return;
     }
     pendingClear = true;
-    await wipeSshTables(check);
+    try {
+      await wipeSshTables(check);
+    } catch (error) {
+      if (!durablePending) {
+        await persistPendingClearMarkerBestEffort();
+      }
+      throw error;
+    }
     if (durablePending) {
       const removed = await deletePendingClearMarker(MARKER_KEY);
       assertCurrent(check);
@@ -140,5 +207,6 @@ export function reconcileSshStorageClear(check?: () => void): Promise<void> {
       }
     }
     pendingClear = false;
+    clearMarkerRetry();
   });
 }

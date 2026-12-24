@@ -15,6 +15,7 @@ const markerMock = vi.hoisted(() => {
     | { status: 'unreadable' };
   const markers = new Map<string, string>();
   let readResult: MarkerRead | null = null;
+  let writeFailures = 0;
   let writeOk = true;
   let deleteOk = true;
   let readGate: { promise: Promise<void>; started: () => void } | null = null;
@@ -36,6 +37,9 @@ const markerMock = vi.hoisted(() => {
     setDeleteGate(promise: Promise<void>, started?: () => void) {
       deleteGate = { promise, started: started ?? (() => undefined) };
     },
+    setWriteFailures(count: number) {
+      writeFailures = count;
+    },
     setWriteOk(ok: boolean) {
       writeOk = ok;
     },
@@ -45,6 +49,7 @@ const markerMock = vi.hoisted(() => {
     reset() {
       markers.clear();
       readResult = null;
+      writeFailures = 0;
       writeOk = true;
       deleteOk = true;
       readGate = null;
@@ -70,6 +75,10 @@ const markerMock = vi.hoisted(() => {
     },
     writePendingClearMarker: (key: string) => {
       writeCalls.push(key);
+      if (writeFailures > 0) {
+        writeFailures -= 1;
+        return Promise.resolve(false);
+      }
       if (!writeOk) {
         return Promise.resolve(false);
       }
@@ -312,7 +321,11 @@ describe('SSH SQLCipher storage clear', () => {
     await clearSshStorageBestEffort();
 
     expect(rowsAreEmpty(db)).toBe(false);
+    expect(listKeys(db)).toHaveLength(1);
     expect(listHosts(db)).toHaveLength(1);
+    expect(listKnownHosts(db)).toHaveLength(1);
+    expect(listSnippets(db)).toHaveLength(1);
+    expect(listForwards(db)).toHaveLength(1);
     expect(isSshStorageClearPending()).toBe(true);
     expect(markerMock.writeCalls).toEqual([MARKER_KEY]);
     expect(markerMock.markers.get(MARKER_KEY)).toBe('1');
@@ -321,6 +334,61 @@ describe('SSH SQLCipher storage clear', () => {
       level: 'warning',
       tags: { 'error.subsystem': 'ssh-storage', 'error.operation': 'clear' },
     });
+  });
+
+  it('retries the durable marker write when the first write is refused', async () => {
+    const base = createSshTestDatabase();
+    seedSshRows(base);
+    dbMock.setDatabase(createFailingDb(base, 'delete from ssh_hosts'));
+    markerMock.setWriteFailures(1);
+    const { clearSshStorageBestEffort } = await freshModules();
+
+    await clearSshStorageBestEffort();
+
+    expect(markerMock.writeCalls).toEqual([MARKER_KEY, MARKER_KEY]);
+    expect(markerMock.markers.get(MARKER_KEY)).toBe('1');
+  });
+
+  it('retries the durable marker once protected data becomes available again', async () => {
+    const { setProtectedDataAvailable } = await import('@/lib/protected-data');
+    const base = createSshTestDatabase();
+    seedSshRows(base);
+    dbMock.setDatabase(createFailingDb(base, 'delete from ssh_hosts'));
+    markerMock.setWriteOk(false);
+    setProtectedDataAvailable(false);
+    try {
+      const { clearSshStorageBestEffort } = await freshModules();
+
+      await clearSshStorageBestEffort();
+
+      expect(markerMock.writeCalls).toEqual([MARKER_KEY]);
+      expect(markerMock.markers.has(MARKER_KEY)).toBe(false);
+
+      markerMock.setWriteOk(true);
+      setProtectedDataAvailable(true);
+      await vi.waitFor(() => {
+        expect(markerMock.markers.get(MARKER_KEY)).toBe('1');
+      });
+    } finally {
+      setProtectedDataAvailable(true);
+    }
+  });
+
+  it('records a durable marker when a retry reconcile fails for an in-memory clear', async () => {
+    const base = createSshTestDatabase();
+    seedSshRows(base);
+    dbMock.setDatabase(createFailingDb(base, 'delete from ssh_hosts'));
+    markerMock.setWriteOk(false);
+    const { clearSshStorageBestEffort, sshDatabase } = await freshModules();
+
+    await clearSshStorageBestEffort();
+    expect(markerMock.markers.has(MARKER_KEY)).toBe(false);
+
+    markerMock.setWriteOk(true);
+    await expect(sshDatabase()).rejects.toThrow();
+
+    expect(markerMock.markers.get(MARKER_KEY)).toBe('1');
+    expect(rowsAreEmpty(base)).toBe(false);
   });
 
   it('reconciles an in-memory pending clear before returning a database handle', async () => {
@@ -332,7 +400,7 @@ describe('SSH SQLCipher storage clear', () => {
     const { clearSshStorageBestEffort } = await freshModules();
 
     await clearSshStorageBestEffort();
-    expect(markerMock.writeCalls).toEqual([MARKER_KEY]);
+    expect(markerMock.writeCalls).toEqual([MARKER_KEY, MARKER_KEY]);
     expect(markerMock.markers.has(MARKER_KEY)).toBe(false);
 
     dbMock.setDatabase(base);

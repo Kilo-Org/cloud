@@ -556,6 +556,12 @@ const EMPTY_SSH_BACKUP = {
 describe('clearSessionScopedState', () => {
   it('wipes persisted SQLite SSH credentials on sign-out and account switch', async () => {
     seedPersistedSshCredentials();
+    const seeded = readSshBackup(await sshDatabase());
+    expect(seeded.hosts).toHaveLength(1);
+    expect(seeded.keys).toHaveLength(1);
+    expect(seeded.knownHosts).toHaveLength(1);
+    expect(seeded.snippets).toHaveLength(1);
+    expect(seeded.forwards).toHaveLength(1);
 
     await clearSessionScopedState();
     await waitForSshClear();
@@ -566,6 +572,12 @@ describe('clearSessionScopedState', () => {
 
   it('wipes persisted SQLite SSH credentials on a signed-out launch', async () => {
     seedPersistedSshCredentials();
+    const seeded = readSshBackup(await sshDatabase());
+    expect(seeded.hosts).toHaveLength(1);
+    expect(seeded.keys).toHaveLength(1);
+    expect(seeded.knownHosts).toHaveLength(1);
+    expect(seeded.snippets).toHaveLength(1);
+    expect(seeded.forwards).toHaveLength(1);
 
     clearSystemSearchIndexOnSignedOutLaunch();
     await waitForSshClear();

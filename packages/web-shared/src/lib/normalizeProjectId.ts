@@ -1,3 +1,5 @@
+import { gitUrlRepoName } from '@kilocode/app-shared/git-url-project';
+
 /**
  * Normalizes a project identifier by extracting the repository name from git URLs
  * and truncating to a maximum length.
@@ -23,30 +25,20 @@ export function normalizeProjectId(projectId: string | null): string | null {
   // Truncate to 256 characters first to prevent processing extremely long strings
   const truncated = projectId.substring(0, 256);
 
-  // Check if it looks like an HTTPS git URL (with or without .git)
-  // Must not have trailing spaces, query params, or fragments
-  // Accepts any hostname to support on-premise SCM systems
-  const httpsRepoPattern = /^https?:\/\/[^/]+\/([^\s?#]+?)(?:\.git)?$/i;
-  const httpsMatch = truncated.match(httpsRepoPattern);
-  if (httpsMatch) {
-    // Extract the path after the domain and get the last component
-    const repoPath = httpsMatch[1];
-    const parts = repoPath.split('/');
-    return parts[parts.length - 1];
+  // Only recognized URL shapes are parsed. HTTP(S) and ssh URLs need a host and
+  // a non-empty path with no whitespace, query or fragment; the scp form needs
+  // no whitespace. Plain project ids and everything else stay as-is.
+  const protocolUrlPattern = /^(?:https?|ssh):\/\/[^/\s?#]+\/[^\s?#]+$/i;
+  const scpUrlPattern = /^git@[^:\s]+:[^\s]+$/i;
+  if (!protocolUrlPattern.test(truncated) && !scpUrlPattern.test(truncated)) {
+    return truncated;
   }
 
-  // Check if it looks like an SSH git URL
-  // Must not have trailing spaces
-  // Accepts any hostname to support on-premise SCM systems
-  const sshGitPattern = /^git@[^:]+:([^\s]+?)(?:\.git)?$/i;
-  const sshMatch = truncated.match(sshGitPattern);
-  if (sshMatch) {
-    // Extract the path after the colon and get the last component
-    const repoPath = sshMatch[1];
-    const parts = repoPath.split('/');
-    return parts[parts.length - 1];
+  const repoName = gitUrlRepoName(truncated);
+  // PostgreSQL text rejects NUL, which `%00` decodes to: keep the input then.
+  if (!repoName || repoName.includes('\u0000')) {
+    return truncated;
   }
 
-  // If it's not a recognized git URL, return as-is (already truncated)
-  return truncated;
+  return repoName;
 }

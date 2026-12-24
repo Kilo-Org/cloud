@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { formatGitUrlProject } from './git-url-project';
+import { formatGitUrlProject, gitUrlRepoName } from './git-url-project';
 
 describe('formatGitUrlProject (percent-decoded segments)', () => {
   it('decodes an encoded CJK repository name in an https URL', () => {
@@ -102,5 +102,31 @@ describe('formatGitUrlProject (one project-path pipeline)', () => {
         formatGitUrlProject(`git@github.com:${path}`)
       );
     }
+  });
+});
+
+describe('gitUrlRepoName', () => {
+  it('decodes a percent-encoded repository name in an ssh:// URL', () => {
+    expect(gitUrlRepoName('ssh://git@github.com/org/%E5%B1%B1%E7%94%B0-API.git')).toBe('山田-API');
+  });
+
+  it('extracts the repository name from a single-segment URL', () => {
+    expect(gitUrlRepoName('https://github.com/repo.git')).toBe('repo');
+    expect(gitUrlRepoName('git@github.com:repo.git')).toBe('repo');
+  });
+
+  it('strips a trailing .GIT case-insensitively', () => {
+    expect(gitUrlRepoName('https://github.com/owner/repo.GIT')).toBe('repo');
+    expect(gitUrlRepoName('https://github.com/owner/repo.Git')).toBe('repo');
+  });
+
+  it('uses the project path, not a GitLab resource path', () => {
+    expect(gitUrlRepoName('https://gitlab.com/group/project/-/tree/main')).toBe('project');
+  });
+
+  it('returns null for a value with no URL path or segment', () => {
+    expect(gitUrlRepoName('owner/repo')).toBe(null);
+    expect(gitUrlRepoName('https://github.com/')).toBe(null);
+    expect(gitUrlRepoName('')).toBe(null);
   });
 });

@@ -86,6 +86,46 @@ describe('normalizeProjectId', () => {
     });
   });
 
+  describe('ssh:// URLs', () => {
+    it('should extract the repository name from an ssh:// URL', () => {
+      expect(normalizeProjectId('ssh://git@github.com/Kilo-Org/handbook.git')).toBe('handbook');
+    });
+
+    it('should extract the repository name from an ssh:// URL with a port', () => {
+      expect(normalizeProjectId('ssh://git@github.com:2222/Kilo-Org/handbook.git')).toBe(
+        'handbook'
+      );
+    });
+
+    it('should extract the last segment from a nested ssh:// path', () => {
+      expect(normalizeProjectId('ssh://git@github.com/org/team/subteam/project.git')).toBe(
+        'project'
+      );
+    });
+  });
+
+  describe('shared git URL parsing', () => {
+    it('should decode percent-encoded repository names', () => {
+      expect(normalizeProjectId('https://github.com/org/%E5%B1%B1%E7%94%B0.git')).toBe('山田');
+    });
+
+    it('should drop a trailing slash instead of returning an empty value', () => {
+      expect(normalizeProjectId('https://github.com/org/repo/')).toBe('repo');
+    });
+
+    it('should use the project path for a GitLab /-/ URL', () => {
+      expect(normalizeProjectId('https://gitlab.com/group/project/-/tree/main')).toBe('project');
+    });
+
+    it('should return the truncated input when the decoded name contains NUL', () => {
+      expect(normalizeProjectId('https://github.com/org/%00')).toBe('https://github.com/org/%00');
+    });
+
+    it('should still handle an uppercase scp prefix', () => {
+      expect(normalizeProjectId('GIT@github.com:owner/repo.git')).toBe('repo');
+    });
+  });
+
   describe('plain project names', () => {
     it('should return plain project name as-is', () => {
       expect(normalizeProjectId('my-project')).toBe('my-project');

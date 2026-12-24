@@ -30,6 +30,35 @@ function formatProjectSegments(segments: readonly string[], fallback: string): s
 }
 
 /**
+ * Extract the path portion of a git URL: the part after the colon in an scp
+ * remote (`git@host:path`) or after the host in a `scheme://host/path` URL,
+ * cut at the first `?` or `#`. Returns `null` when there is no path.
+ */
+function extractGitUrlPath(gitUrl: string): string | null {
+  const sshMatch = /^git@[^:]+:(.+)$/i.exec(gitUrl);
+  const sshPath = sshMatch?.[1];
+  if (sshPath) {
+    return sshPath;
+  }
+
+  const protocolIndex = gitUrl.indexOf('://');
+  if (protocolIndex === -1) {
+    return null;
+  }
+
+  const pathStart = gitUrl.indexOf('/', protocolIndex + 3);
+  if (pathStart === -1) {
+    return null;
+  }
+
+  // The query and the fragment are not part of the path, so the first `?` or
+  // `#` ends it.
+  const pathText = gitUrl.slice(pathStart + 1);
+  const pathEnd = pathText.search(/[?#]/);
+  return pathEnd === -1 ? pathText : pathText.slice(0, pathEnd);
+}
+
+/**
  * Render a git URL as the `owner/repo` path its labels and filter keys show.
  * One normalizer serves every surface that names a repository, so an https URL,
  * an ssh URL and an already-short `owner/repo` value compare the same way on
@@ -42,26 +71,30 @@ function formatProjectSegments(segments: readonly string[], fallback: string): s
  * two parts, is returned unchanged.
  */
 export function formatGitUrlProject(gitUrl: string): string {
-  const sshMatch = /^git@[^:]+:(.+)$/.exec(gitUrl);
-  const sshPath = sshMatch?.[1];
-  if (sshPath) {
-    return formatProjectSegments(projectPathSegments(sshPath), gitUrl);
-  }
-
-  const protocolIndex = gitUrl.indexOf('://');
-  if (protocolIndex === -1) {
+  const path = extractGitUrlPath(gitUrl);
+  if (path === null) {
     return gitUrl;
   }
+  return formatProjectSegments(projectPathSegments(path), gitUrl);
+}
 
-  const pathStart = gitUrl.indexOf('/', protocolIndex + 3);
-  if (pathStart === -1) {
-    return gitUrl;
+/**
+ * The repository name a git URL names: the last project path segment, decoded
+ * once and with one trailing `.git` stripped case-insensitively. Returns `null`
+ * when the value carries no URL path or no project segment.
+ */
+export function gitUrlRepoName(gitUrl: string): string | null {
+  const path = extractGitUrlPath(gitUrl);
+  if (path === null) {
+    return null;
   }
 
-  // The query and the fragment are not part of the path, so the first `?` or
-  // `#` ends it.
-  const pathText = gitUrl.slice(pathStart + 1);
-  const pathEnd = pathText.search(/[?#]/);
-  const rawPath = pathEnd === -1 ? pathText : pathText.slice(0, pathEnd);
-  return formatProjectSegments(projectPathSegments(rawPath), gitUrl);
+  const segments = projectPathSegments(path);
+  const last = segments[segments.length - 1];
+  if (!last) {
+    return null;
+  }
+
+  const decoded = decodePercentEncodedSegments(last);
+  return decoded.toLowerCase().endsWith('.git') ? decoded.slice(0, -4) : decoded;
 }

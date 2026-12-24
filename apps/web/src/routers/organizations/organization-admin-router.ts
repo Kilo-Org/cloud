@@ -77,6 +77,7 @@ import {
   canManageOrganizationBilling,
   type OrganizationRole,
 } from '@kilocode/app-shared/organizations';
+import { isSeatConsumingRoleSql } from '@kilocode/web-shared/lib/organizations/seat-roles';
 import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
 import { hasVisibleText } from '@kilocode/app-shared/text';
 import { KILO_PASS_TIERS, KiloPassTier } from '@kilocode/app-shared/commerce';
@@ -2221,7 +2222,7 @@ export const organizationAdminRouter = createTRPCRouter({
           organization_memberships,
           and(
             eq(organizations.id, organization_memberships.organization_id),
-            ne(organization_memberships.role, 'billing_manager')
+            isSeatConsumingRoleSql(organization_memberships.role)
           )
         )
         .leftJoin(
@@ -2373,7 +2374,7 @@ export const organizationAdminRouter = createTRPCRouter({
             organization_memberships,
             and(
               eq(organizations.id, organization_memberships.organization_id),
-              ne(organization_memberships.role, 'billing_manager')
+              isSeatConsumingRoleSql(organization_memberships.role)
             )
           )
           .leftJoin(

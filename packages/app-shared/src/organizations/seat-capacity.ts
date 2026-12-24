@@ -11,12 +11,18 @@ export const ORGANIZATION_INVITE_SEAT_LIMIT_REACHED =
   'This organization has no seats left. Add seats before inviting more members.';
 
 /**
+ * Organization roles that do not consume an organization seat. Seat usage
+ * counts members and pending invitations whose role is not in this list.
+ */
+export const ORGANIZATION_SEAT_EXEMPT_ROLES: readonly OrganizationRole[] = ['billing_manager'];
+
+/**
  * Whether a membership in `role` takes one of the organization's seats. A
  * billing manager does not: seat usage counts members and pending invitations
- * whose role is not `billing_manager`.
+ * whose role is not in `ORGANIZATION_SEAT_EXEMPT_ROLES`.
  */
 export function inviteConsumesSeat(role: OrganizationRole): boolean {
-  return role !== 'billing_manager';
+  return !ORGANIZATION_SEAT_EXEMPT_ROLES.includes(role);
 }
 
 export type InviteSeatCapacity = {

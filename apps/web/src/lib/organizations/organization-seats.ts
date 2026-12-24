@@ -15,7 +15,8 @@ import {
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { eq, and, count, gt, isNull, ne, sql } from 'drizzle-orm';
+import { isSeatConsumingRoleSql } from '@kilocode/web-shared/lib/organizations/seat-roles';
+import { eq, and, count, gt, isNull, sql } from 'drizzle-orm';
 import * as z from 'zod';
 import type Stripe from 'stripe';
 import {
@@ -97,7 +98,7 @@ async function getOrganizationSeatUsageInternal(
     .where(
       and(
         eq(organization_memberships.organization_id, organizationId),
-        ne(organization_memberships.role, 'billing_manager'),
+        isSeatConsumingRoleSql(organization_memberships.role),
         eq(kilocode_users.is_bot, false)
       )
     );
@@ -107,7 +108,7 @@ async function getOrganizationSeatUsageInternal(
     .where(
       and(
         eq(organization_invitations.organization_id, organizationId),
-        ne(organization_invitations.role, 'billing_manager'),
+        isSeatConsumingRoleSql(organization_invitations.role),
         isNull(organization_invitations.accepted_at),
         gt(organization_invitations.expires_at, sql`NOW()`)
       )

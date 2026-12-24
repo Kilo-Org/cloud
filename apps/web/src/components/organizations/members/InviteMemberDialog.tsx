@@ -24,6 +24,7 @@ import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/or
 import {
   hasInviteSeatCapacity,
   invitableOrganizationRoles,
+  inviteConsumesSeat,
   ORGANIZATION_ROLES,
 } from '@kilocode/app-shared/organizations';
 import { Loader2, ChevronDown } from 'lucide-react';
@@ -145,7 +146,7 @@ export function InviteMemberDialog({
     usedSeats,
     totalSeats,
   });
-  const isSeatConsumingRole = role !== 'billing_manager';
+  const isSeatConsumingRole = inviteConsumesSeat(role);
   const hasSeatsAvailable = seatCapacityAvailable || !isSeatConsumingRole;
 
   const handleInviteMember = () => {

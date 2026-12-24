@@ -99,7 +99,9 @@ export function relayAuthorized(
   auth: Pick<V1Auth, 'previewCredential' | 'revalidate'>,
   checkEntitlement?: (signal?: AbortSignal) => Promise<void>
 ): void {
-  let lastCheck = 0;
+  // Null until the first check so a fresh worker's small performance.now cannot skip
+  // revalidation; the cadence uses a monotonic clock so wall-clock steps cannot postpone checks.
+  let lastCheck: number | null = null;
   type GateResult = { action: 'allow' } | { action: 'close'; closeCode: number; reason: string };
   const expired: GateResult = {
     action: 'close',
@@ -159,7 +161,9 @@ export function relayAuthorized(
         );
       });
     const work = async (): Promise<GateResult> => {
-      const startedAt = Date.now();
+      // Measure the shared budget on a monotonic clock so wall-clock steps cannot stretch or
+      // exhaust it; credential expiry still compares against wall-clock time below.
+      const startedAt = performance.now();
       const revalidation = await limited(
         checkSignal => auth.revalidate(checkSignal),
         REVALIDATION_TIMEOUT_MS
@@ -191,7 +195,7 @@ export function relayAuthorized(
       }
       if (checkEntitlement !== undefined) {
         if (abort.signal.aborted) return { action: 'allow' };
-        const remaining = REVALIDATION_TIMEOUT_MS - Math.max(0, Date.now() - startedAt);
+        const remaining = REVALIDATION_TIMEOUT_MS - Math.max(0, performance.now() - startedAt);
         const entitlement: LimitedResult<void> =
           remaining > 0
             ? await limited(checkSignal => checkEntitlement(checkSignal), remaining)
@@ -226,7 +230,7 @@ export function relayAuthorized(
           };
         }
       }
-      lastCheck = Date.now();
+      lastCheck = performance.now();
       return { action: 'allow' };
     };
     return work().finally(() => {
@@ -246,9 +250,11 @@ export function relayAuthorized(
     gate: {
       intervalMs: REVALIDATE_INTERVAL_MS,
       async check(signal) {
-        const now = Date.now();
-        if (now >= auth.previewCredential.exp * 1000) return expired;
-        if (now - lastCheck < REVALIDATE_INTERVAL_MS) return { action: 'allow' };
+        const now = performance.now();
+        if (Date.now() >= auth.previewCredential.exp * 1000) return expired;
+        if (lastCheck !== null && now - lastCheck < REVALIDATE_INTERVAL_MS) {
+          return { action: 'allow' };
+        }
         if (pending !== null) return expiredAfter(await pending);
         const run = runGateCheck(signal);
         pending = run;

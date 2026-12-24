@@ -264,7 +264,7 @@ describe('relayAuthorized', () => {
         await vi.advanceTimersByTimeAsync(0);
         expect(upstream.sent).toEqual(['initial']);
 
-        vi.setSystemTime(Date.now() + 60_000);
+        await vi.advanceTimersByTimeAsync(60_000);
         upstream.emit('message', { data: 'replay' });
         upstream.emit('message', { data: 'exit' });
         upstream.emit('close', { code: 1000, reason: 'Terminal exited' });
@@ -398,9 +398,10 @@ describe('relayAuthorized', () => {
       expect(revalidate).toHaveBeenCalledTimes(1);
       expect(checkEntitlement).toHaveBeenCalledTimes(1);
 
-      vi.setSystemTime(Date.now() + 60_000);
+      await vi.advanceTimersByTimeAsync(60_000);
       client.emit('message', { data: 'third' });
       await vi.advanceTimersByTimeAsync(0);
+      expect(upstream.sent).toEqual(['first', 'second', 'third']);
       expect(revalidate).toHaveBeenCalledTimes(2);
       expect(checkEntitlement).toHaveBeenCalledTimes(2);
     } finally {
@@ -634,6 +635,48 @@ describe('relayAuthorized', () => {
       expect(upstream.closes).toEqual([{ code: 1013, reason: 'Entitlement check unavailable' }]);
       expect(vi.getTimerCount()).toBe(0);
     } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    { name: 'backward', stepMs: -60_000 },
+    { name: 'forward', stepMs: 60_000 },
+  ])('keeps the shared budget across a $name wall-clock step', async ({ stepMs }) => {
+    vi.useFakeTimers();
+    const fakeNow = Date.now;
+    let dateOffsetMs = 0;
+    let dateNowSpy: { mockRestore: () => void } | undefined;
+    try {
+      const client = new FakeSocket();
+      const upstream = new FakeSocket();
+      const revalidate = vi.fn(
+        () => new Promise<boolean>(resolve => setTimeout(() => resolve(true), 6_000))
+      );
+      const checkEntitlement = vi.fn(() => new Promise<void>(() => {}));
+      relayAuthorized(
+        client as unknown as WebSocket,
+        upstream as unknown as WebSocket,
+        auth(revalidate),
+        checkEntitlement
+      );
+      dateNowSpy = vi.spyOn(Date, 'now').mockImplementation(() => fakeNow() + dateOffsetMs);
+      client.emit('message', { data: 'from client' });
+      await vi.advanceTimersByTimeAsync(3_000);
+      dateOffsetMs = stepMs;
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(revalidate).toHaveBeenCalledTimes(1);
+      expect(checkEntitlement).toHaveBeenCalledTimes(1);
+      expect(client.closes).toEqual([]);
+
+      await vi.advanceTimersByTimeAsync(3_999);
+      expect(client.closes).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(client.closes).toEqual([{ code: 1013, reason: 'Entitlement check unavailable' }]);
+      expect(upstream.closes).toEqual([{ code: 1013, reason: 'Entitlement check unavailable' }]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      dateNowSpy?.mockRestore();
       vi.useRealTimers();
     }
   });

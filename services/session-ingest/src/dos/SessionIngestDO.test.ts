@@ -3885,7 +3885,7 @@ describe('SessionIngestDO clone primitives', () => {
 
   /**
    * Recover the ingest-order cursor bound into an `afterIngestOrderCursor` SQL
-   * condition. The non-null branch binds [ingestedAt, ingestedAt, id]; the null
+   * condition. The non-null branch binds [ingestedAt, id]; the null
    * branch binds [id]; no cursor binds no numbers.
    */
   function extractIngestCursor(
@@ -3902,14 +3902,19 @@ describe('SessionIngestDO clone primitives', () => {
   /**
    * Walk a drizzle SQL condition and collect every bound Param value (string or
    * number), including Params nested inside the plain array that `inArray`
-   * inlines. `collectBoundParams` above stops at that array, so this walker is
-   * needed for the clone export condition.
+   * inlines and raw numeric chunks in `sql` templates. `collectBoundParams`
+   * above stops at that array, so this walker is needed for the clone export
+   * condition.
    */
   function collectConditionParams(
     condition: unknown,
     out: Array<string | number> = []
   ): Array<string | number> {
     if (condition == null) return out;
+    if (typeof condition === 'number') {
+      out.push(condition);
+      return out;
+    }
     if (Array.isArray(condition)) {
       for (const item of condition) collectConditionParams(item, out);
       return out;

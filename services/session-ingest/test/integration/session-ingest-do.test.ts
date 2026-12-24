@@ -565,6 +565,114 @@ describe('SessionIngestDO integration', () => {
       }
     });
 
+    it('prefetches R2-backed parts concurrently across messages within the concurrency bound while preserving order', async () => {
+      const sessionId = 'ses_roundtrip_r2_prefetch_001';
+      const stub = getStub(kiloUserId, sessionId);
+      const totalMessages = 8;
+      const items: Array<{ type: 'session' | 'message' | 'part'; data: Record<string, unknown> }> =
+        [{ type: 'session', data: { id: sessionId, title: 'Concurrent R2 Prefetch' } }];
+      const r2Keys: Record<string, string> = {};
+      const uploadedKeys: string[] = [];
+
+      for (let i = 1; i <= totalMessages; i += 1) {
+        const msgId = `msg_${String(i).padStart(2, '0')}`;
+        const partId = `part_${String(i).padStart(2, '0')}`;
+        const key = `items/${sessionId}/${msgId}/${partId}`;
+        const partData = {
+          id: partId,
+          sessionID: sessionId,
+          messageID: msgId,
+          type: 'text',
+          text: `r2-body-${i}`,
+        };
+        items.push({
+          type: 'message',
+          data: { id: msgId, sessionID: sessionId, role: 'assistant', time: { created: i * 1000 } },
+        });
+        items.push({ type: 'part', data: partData });
+        r2Keys[`part/${msgId}/${partId}`] = key;
+        uploadedKeys.push(key);
+        await env.SESSION_INGEST_R2.put(key, JSON.stringify(partData));
+      }
+
+      try {
+        await stub.ingest(items, kiloUserId, sessionId, 1, 1000, r2Keys);
+
+        const metrics = await runInDurableObject(stub, async (instance: SessionIngestDO) => {
+          const doEnv = instance['env'];
+          const originalR2 = doEnv.SESSION_INGEST_R2;
+          let inFlight = 0;
+          let maxInFlight = 0;
+          const gates = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>();
+          const reachedConcurrent = Promise.withResolvers<void>();
+
+          const wrappedR2 = {
+            get: async (key: string) => {
+              inFlight += 1;
+              if (inFlight > maxInFlight) maxInFlight = inFlight;
+              if (inFlight >= 2) reachedConcurrent.resolve();
+              let gate = gates.get(key);
+              if (!gate) {
+                gate = Promise.withResolvers<void>();
+                gates.set(key, gate);
+              }
+              try {
+                await gate.promise;
+                return await originalR2.get(key);
+              } finally {
+                inFlight -= 1;
+              }
+            },
+          };
+
+          Object.defineProperty(doEnv, 'SESSION_INGEST_R2', {
+            value: wrappedR2,
+            configurable: true,
+          });
+          try {
+            const stream = await instance.getAllStream();
+            const rawPromise = new Response(stream).text();
+            await reachedConcurrent.promise;
+            // Release in reverse order to prove export preserves strict message/part ordering.
+            for (const key of [...uploadedKeys].reverse()) {
+              let gate = gates.get(key);
+              if (!gate) {
+                gate = Promise.withResolvers<void>();
+                gates.set(key, gate);
+              }
+              gate.resolve();
+            }
+            const raw = await rawPromise;
+            const snapshot = SessionSnapshotSchema.parse(JSON.parse(raw));
+            return {
+              maxInFlight,
+              messageIds: snapshot.messages.map(m => m.info.id),
+              partTexts: snapshot.messages.map(m => m.parts[0]?.text ?? null),
+            };
+          } finally {
+            Object.defineProperty(doEnv, 'SESSION_INGEST_R2', {
+              value: originalR2,
+              configurable: true,
+            });
+          }
+        });
+
+        expect(metrics.maxInFlight).toBeGreaterThanOrEqual(2);
+        expect(metrics.maxInFlight).toBeLessThanOrEqual(6);
+        expect(metrics.messageIds).toEqual(
+          Array.from(
+            { length: totalMessages },
+            (_, idx) => `msg_${String(idx + 1).padStart(2, '0')}`
+          )
+        );
+        expect(metrics.partTexts).toEqual(
+          Array.from({ length: totalMessages }, (_, idx) => `r2-body-${idx + 1}`)
+        );
+      } finally {
+        await Promise.all(uploadedKeys.map(key => env.SESSION_INGEST_R2.delete(key)));
+      }
+    });
+
     it('ingests multiple items and exports a full snapshot', async () => {
       const sessionId = 'ses_roundtrip_multi_000000002';
       const stub = getStub(kiloUserId, sessionId);

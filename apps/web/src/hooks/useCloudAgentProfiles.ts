@@ -300,6 +300,189 @@ const ALL_PROFILE_COLLECTIONS: ProfileCollectionName[] = [
   'instructions',
 ];
 
+type ProfileMetadataPatch = { name?: string; description?: string };
+
+function applyProfileMetadataPatch<T extends { name: string; description: string | null }>(
+  profile: T,
+  patch: ProfileMetadataPatch
+): T {
+  const name = patch.name !== undefined ? patch.name : profile.name;
+  const description = patch.description !== undefined ? patch.description : profile.description;
+  if (name === profile.name && description === profile.description) {
+    return profile;
+  }
+  return { ...profile, name, description };
+}
+
+function patchProfileList<T extends { id: string; name: string; description: string | null }>(
+  profiles: T[],
+  profileId: string,
+  patch: ProfileMetadataPatch,
+  compare?: (a: T, b: T) => number
+): T[];
+function patchProfileList<T extends { id: string; name: string; description: string | null }>(
+  profiles: T[] | undefined,
+  profileId: string,
+  patch: ProfileMetadataPatch,
+  compare?: (a: T, b: T) => number
+): T[] | undefined;
+function patchProfileList<T extends { id: string; name: string; description: string | null }>(
+  profiles: T[] | undefined,
+  profileId: string,
+  patch: ProfileMetadataPatch,
+  compare: (a: T, b: T) => number = (a, b) => a.name.localeCompare(b.name)
+): T[] | undefined {
+  if (!Array.isArray(profiles)) return profiles;
+  let matched = false;
+  let changed = false;
+  const next = profiles.map(profile => {
+    if (profile.id !== profileId) return profile;
+    matched = true;
+    const patched = applyProfileMetadataPatch(profile, patch);
+    if (patched !== profile) changed = true;
+    return patched;
+  });
+  if (!matched || !changed) return profiles;
+  if (patch.name !== undefined) next.sort(compare);
+  return next;
+}
+
+function patchCachedQuery<T>(
+  queryClient: ReturnType<typeof useQueryClient>,
+  key: readonly unknown[],
+  patch: (data: T) => T
+) {
+  if (queryClient.getQueryState(key) === undefined) return;
+  queryClient.setQueryData<T>(key, old => {
+    if (old === undefined) return old;
+    return patch(old);
+  });
+}
+
+type CombinedProfilesCacheData = {
+  orgProfiles?: Array<{
+    id: string;
+    name: string;
+    description: string | null;
+    ownerType?: ProfileOwnerType;
+  }>;
+  personalProfiles?: Array<{
+    id: string;
+    name: string;
+    description: string | null;
+    ownerType?: ProfileOwnerType;
+  }>;
+  allProfiles?: Array<{
+    id: string;
+    name: string;
+    description: string | null;
+    ownerType?: ProfileOwnerType;
+  }>;
+};
+
+function patchCombinedProfileCaches(
+  queryClient: ReturnType<typeof useQueryClient>,
+  trpc: ReturnType<typeof useTRPC>,
+  organizationId: string | undefined,
+  profileId: string,
+  patch: ProfileMetadataPatch
+) {
+  const bucket = organizationId ? 'orgProfiles' : 'personalProfiles';
+  const patchCombined = (data: CombinedProfilesCacheData): CombinedProfilesCacheData => {
+    const nextBucket = patchProfileList(data[bucket], profileId, patch);
+    const hasAllProfiles = Array.isArray(data.allProfiles);
+    const nextAllProfiles = hasAllProfiles
+      ? patchProfileList(data.allProfiles, profileId, patch, (a, b) => {
+          const aPersonal = a.ownerType === 'user' ? 1 : 0;
+          const bPersonal = b.ownerType === 'user' ? 1 : 0;
+          return aPersonal - bPersonal || a.name.localeCompare(b.name);
+        })
+      : data.allProfiles;
+    if (nextBucket === data[bucket] && nextAllProfiles === data.allProfiles) return data;
+    const allProfiles = hasAllProfiles ? { allProfiles: nextAllProfiles } : {};
+    return bucket === 'orgProfiles'
+      ? { ...data, ...allProfiles, orgProfiles: nextBucket }
+      : { ...data, ...allProfiles, personalProfiles: nextBucket };
+  };
+
+  for (const method of [trpc.agentProfiles.listCombined, trpc.agentProfiles.listCombinedMetadata]) {
+    queryClient.setQueriesData<CombinedProfilesCacheData>(
+      { queryKey: organizationId ? method.queryKey({ organizationId }) : method.queryKey() },
+      old => (old ? patchCombined(old) : old)
+    );
+  }
+}
+
+function patchProfileMetadataCaches(
+  queryClient: ReturnType<typeof useQueryClient>,
+  trpc: ReturnType<typeof useTRPC>,
+  profileId: string,
+  organizationId: string | undefined,
+  patch: ProfileMetadataPatch
+) {
+  const ownerScope = { organizationId };
+
+  patchCachedQuery<ProfileResponse>(
+    queryClient,
+    trpc.agentProfiles.get.queryKey({ profileId, ...ownerScope }),
+    data => applyProfileMetadataPatch(data, patch)
+  );
+  patchCachedQuery<ProfileOverview>(
+    queryClient,
+    trpc.agentProfiles.overview.queryKey({ profileId, ...ownerScope }),
+    data => applyProfileMetadataPatch(data, patch)
+  );
+  patchCachedQuery<ProfileSummary[]>(
+    queryClient,
+    trpc.agentProfiles.list.queryKey(ownerScope),
+    data => patchProfileList(data, profileId, patch)
+  );
+  patchCachedQuery<ProfileMetadata[]>(
+    queryClient,
+    trpc.agentProfiles.listMetadata.queryKey(ownerScope),
+    data => patchProfileList(data, profileId, patch)
+  );
+
+  patchCombinedProfileCaches(queryClient, trpc, organizationId, profileId, patch);
+
+  const name = patch.name;
+  if (name === undefined) return;
+
+  type SettingsCacheData = {
+    repositories: Array<{ profileId: string | null; profileName: string | null }>;
+  };
+  type RepoBindingCacheRow = { profileId: string; profileName: string };
+
+  patchCachedQuery<SettingsCacheData>(
+    queryClient,
+    trpc.cloudAgentSettings.get.queryKey(ownerScope),
+    data => {
+      if (!Array.isArray(data.repositories)) return data;
+      let changed = false;
+      const repositories = data.repositories.map(repository => {
+        if (repository.profileId !== profileId) return repository;
+        changed = true;
+        return { ...repository, profileName: name };
+      });
+      return changed ? { ...data, repositories } : data;
+    }
+  );
+  patchCachedQuery<RepoBindingCacheRow[]>(
+    queryClient,
+    trpc.agentProfiles.listRepoBindings.queryKey(ownerScope),
+    data => {
+      if (!Array.isArray(data)) return data;
+      let changed = false;
+      const bindings = data.map(binding => {
+        if (binding.profileId !== profileId) return binding;
+        changed = true;
+        return { ...binding, profileName: name };
+      });
+      return changed ? bindings : data;
+    }
+  );
+}
+
 type UseProfileMutationsOptions = {
   organizationId?: string;
 };
@@ -367,8 +550,14 @@ export function useProfileMutations(options: UseProfileMutationsOptions = {}) {
 
   const updateProfile = useMutation(
     trpc.agentProfiles.update.mutationOptions({
-      onSuccess: async (_data, variables) => {
-        await Promise.all([invalidateProfile(variables.profileId), invalidateSettings()]);
+      onSuccess: (_data, variables) => {
+        patchProfileMetadataCaches(
+          queryClient,
+          trpc,
+          variables.profileId,
+          variables.organizationId,
+          { name: variables.name, description: variables.description }
+        );
       },
     })
   );
@@ -762,11 +951,14 @@ export function useCombinedProfileMutations(options: UseCombinedProfileMutations
 
   const updateProfile = useMutation(
     trpc.agentProfiles.update.mutationOptions({
-      onSuccess: async (_data, variables) => {
-        await Promise.all([
-          invalidateProfile(variables.profileId, variables.organizationId),
-          variables.organizationId ? invalidateOrgSettings() : invalidatePersonalSettings(),
-        ]);
+      onSuccess: (_data, variables) => {
+        patchProfileMetadataCaches(
+          queryClient,
+          trpc,
+          variables.profileId,
+          variables.organizationId,
+          { name: variables.name, description: variables.description }
+        );
       },
     })
   );

@@ -100,6 +100,14 @@ jobs:
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
           node infra/scripts/check-plan-no-destroy.mjs "$TF_ROOT/tfplan.json"
 
+      - name: Enforce import-only apply
+        if: inputs.mode == 'apply'
+        env:
+          TF_ROOT: ${{ inputs.root }}
+        run: |
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          node infra/scripts/check-plan-no-destroy.mjs "$TF_ROOT/tfplan.json" --import-only
+
       - name: Apply plan
         if: inputs.mode == 'apply'
         working-directory: ${{ inputs.root }}

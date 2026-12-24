@@ -289,7 +289,7 @@ export async function resolveCatalogVariant(
   variant: string | null
 ): Promise<ResolvedAutoModel | null> {
   if (variant === null) return { model };
-  const variants = await getModelVariants(model, true);
+  const variants = await getModelVariants(model);
   const variantSettings: OpenCodeVariant | undefined = variants?.[variant];
   if (!variantSettings) {
     return null;

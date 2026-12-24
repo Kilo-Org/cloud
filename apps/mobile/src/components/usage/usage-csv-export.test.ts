@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import { type UsageTableRow } from '@/lib/hooks/use-usage-analytics';
 
 import {
@@ -48,7 +49,9 @@ vi.mock('expo-file-system', () => {
 });
 
 const shareState = vi.hoisted(() => ({
-  shareLocalFile: vi.fn((_uri: string, _options?: unknown): Promise<void> => Promise.resolve()),
+  shareLocalFile: vi.fn((_uri: string, _options?: unknown): Promise<'cancelled' | undefined> =>
+    Promise.resolve(undefined)
+  ),
 }));
 vi.mock('@/lib/share-remote-file', () => ({
   shareLocalFile: shareState.shareLocalFile,
@@ -89,9 +92,14 @@ const labelForDimensionValue = (_dimension: string, value: string) => value;
 beforeEach(() => {
   fsState.files = [];
   fsState.failWrite = false;
+  setSignOutActive(false);
   shareState.shareLocalFile.mockReset();
   shareState.shareLocalFile.mockResolvedValue(undefined);
   tempState.registerTempFile.mockReset();
+});
+
+afterEach(() => {
+  setSignOutActive(false);
 });
 
 describe('escapeCsvField', () => {
@@ -237,5 +245,57 @@ describe('exportUsageTableCsv', () => {
     ).rejects.toThrow('write failed');
     expect(fsState.files[0]?.delete).toHaveBeenCalledTimes(1);
     expect(shareState.shareLocalFile).not.toHaveBeenCalled();
+  });
+
+  it('deletes the file and does not register it when sharing is cancelled by an account change', async () => {
+    shareState.shareLocalFile.mockResolvedValueOnce('cancelled');
+    await expect(
+      exportUsageTableCsv({
+        rows: ROWS,
+        groupBy: [],
+        granularity: 'day',
+        range: '7d',
+        filename: 'usage-cancel.csv',
+        labelForDimensionValue,
+      })
+    ).resolves.toBe('cancelled');
+    expect(fsState.files[0]?.delete).toHaveBeenCalledTimes(1);
+    expect(tempState.registerTempFile).not.toHaveBeenCalled();
+  });
+
+  it('keeps the shared file and registers it when auth changes while the sheet is open', async () => {
+    shareState.shareLocalFile.mockImplementationOnce(() => {
+      setSignOutActive(true);
+      return Promise.resolve(undefined);
+    });
+    await expect(
+      exportUsageTableCsv({
+        rows: ROWS,
+        groupBy: [],
+        granularity: 'day',
+        range: '7d',
+        filename: 'usage-open.csv',
+        labelForDimensionValue,
+      })
+    ).resolves.toBeUndefined();
+    expect(fsState.files[0]?.delete).not.toHaveBeenCalled();
+    expect(tempState.registerTempFile).toHaveBeenCalledWith(fsState.files[0]?.uri);
+  });
+
+  it('stops before writing when a sign-out is already pending', async () => {
+    setSignOutActive(true);
+    await expect(
+      exportUsageTableCsv({
+        rows: ROWS,
+        groupBy: [],
+        granularity: 'day',
+        range: '7d',
+        filename: 'usage-signing-out.csv',
+        labelForDimensionValue,
+      })
+    ).resolves.toBe('cancelled');
+    expect(fsState.files).toHaveLength(0);
+    expect(shareState.shareLocalFile).not.toHaveBeenCalled();
+    expect(tempState.registerTempFile).not.toHaveBeenCalled();
   });
 });

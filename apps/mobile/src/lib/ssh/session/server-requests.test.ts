@@ -1,21 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import {
-  type HostKeyRequest,
-  type KeyboardInteractiveRequest,
-} from '../../../../modules/kilo-ssh/src';
+import { type HostKeyRequest } from '../../../../modules/kilo-ssh/src';
+import { trustHostKey } from '../known-hosts';
 import { fail } from './fail';
 import { type LiveSession } from './live';
 import { type SshHostKeyAwaiting } from './types';
-import {
-  handleDisconnect,
-  handleHostKey,
-  handlePrompts,
-  respondToHostKey,
-} from './server-requests';
+import { handleDisconnect, handleHostKey, respondToHostKey } from './server-requests';
 
 type ConnectingSession = Pick<
   LiveSession,
+  | 'attempt'
   | 'connecting'
   | 'connectAttemptId'
   | 'prompts'
@@ -36,6 +30,8 @@ const state = vi.hoisted(() => ({
   signOutActive: false,
   canProceedWithSessionWork: vi.fn<() => boolean>(),
   sessionById: vi.fn(),
+  findKnownHosts: vi.fn(),
+  trustHostKey: vi.fn(),
 }));
 
 vi.mock('../native', () => ({
@@ -46,7 +42,10 @@ vi.mock('../native', () => ({
     }),
 }));
 vi.mock('../store', () => ({ sshDatabase: state.sshDatabase }));
-vi.mock('../known-hosts', () => ({ findKnownHost: () => null, trustHostKey: vi.fn() }));
+vi.mock('../known-hosts', () => ({
+  findKnownHosts: state.findKnownHosts,
+  trustHostKey: state.trustHostKey,
+}));
 vi.mock('./fail', () => ({ fail: vi.fn() }));
 vi.mock('./connection', () => ({ forgetSession: vi.fn() }));
 vi.mock('./session-store', () => ({
@@ -63,6 +62,7 @@ vi.mock('./live', () => ({
 function connect(attemptId: string): ConnectingSession {
   const entry: ConnectingSession = {
     id: attemptId,
+    attempt: 1,
     connecting: true,
     connectAttemptId: attemptId,
     prompts: null,
@@ -74,18 +74,6 @@ function connect(attemptId: string): ConnectingSession {
   state.live.set(attemptId, entry);
   return entry;
 }
-
-const request = (
-  prompts: KeyboardInteractiveRequest['prompts'],
-  attemptId = 'attempt-1'
-): KeyboardInteractiveRequest => ({
-  sessionId: `native-${attemptId}`,
-  attemptId,
-  requestId: `prompts-${attemptId}`,
-  name: '',
-  instructions: '',
-  prompts,
-});
 
 const hostKey = (attemptId: string): HostKeyRequest => ({
   sessionId: `native-${attemptId}`,
@@ -105,7 +93,17 @@ const awaitingHostKey = (requestId: string): SshHostKeyAwaiting => ({
   algorithm: 'ssh-ed25519',
   publicKeyBase64: 'AAAAC3NzaC1lZDI1NTE5',
   fingerprintSha256: 'SHA256:test',
+  knownAlgorithm: null,
   knownFingerprintSha256: null,
+});
+
+const pinnedKey = (keyAlgorithm: string, fingerprintSha256: string) => ({
+  id: `${keyAlgorithm}-${fingerprintSha256}`,
+  hostPattern: 'prod.test',
+  keyAlgorithm,
+  publicKeyBase64: 'AAAAC3NzaC1yc2E',
+  fingerprintSha256,
+  addedAt: 0,
 });
 
 beforeEach(() => {
@@ -117,6 +115,7 @@ beforeEach(() => {
   state.canProceedWithSessionWork.mockImplementation(
     () => state.stillOpen() && !state.signOutActive
   );
+  state.findKnownHosts.mockReturnValue([]);
 });
 
 describe('host-key requests', () => {
@@ -178,94 +177,35 @@ describe('host-key requests', () => {
     expect(entry.hostKey).toBeNull();
     expect(state.setPhase).not.toHaveBeenCalled();
   });
-});
 
-describe('keyboard-interactive rounds', () => {
-  it('routes concurrent password prompts to the originating attempt', () => {
-    const first = connect('first');
-    const second = connect('second');
-    const firstPrompts = [{ text: 'First password', echo: false }];
-    const secondPrompts = [{ text: 'Second password', echo: false }];
-
-    handlePrompts(request(secondPrompts, 'second'));
-    handlePrompts(request(firstPrompts, 'first'));
-
-    expect(second.prompts?.requestId).toBe('prompts-second');
-    expect(second.prompts?.prompts).toEqual(secondPrompts);
-    expect(first.prompts?.requestId).toBe('prompts-first');
-    expect(first.prompts?.prompts).toEqual(firstPrompts);
-    expect(state.answerPrompts).not.toHaveBeenCalled();
-  });
-
-  it('acknowledges the final empty PAM round without opening an empty sheet', async () => {
+  it('blocks an offered key whose algorithm is unpinned for a pinned host', async () => {
     const entry = connect('attempt-1');
+    state.findKnownHosts.mockReturnValue([pinnedKey('ssh-ed25519', 'SHA256:storedEd25519')]);
 
-    handlePrompts(request([]));
+    handleHostKey({ ...hostKey('attempt-1'), algorithm: 'ssh-rsa' });
 
     await vi.waitFor(() => {
-      expect(state.answerPrompts).toHaveBeenCalledWith('prompts-attempt-1', []);
+      expect(entry.hostKey?.knownFingerprintSha256).toBe('SHA256:storedEd25519');
     });
-    expect(entry.prompts).toBeNull();
-    expect(state.setPhase).not.toHaveBeenCalled();
-  });
-
-  it('still presents rounds that ask for an answer', () => {
-    const entry = connect('attempt-1');
-    const prompts = [{ text: 'Password', echo: false }];
-
-    handlePrompts(request(prompts));
-
-    expect(entry.prompts?.prompts).toEqual(prompts);
+    expect(entry.hostKey?.knownAlgorithm).toBe('ssh-ed25519');
+    expect(entry.hostKey?.algorithm).toBe('ssh-rsa');
     expect(state.setPhase).toHaveBeenCalledWith(entry, {
-      kind: 'awaiting-prompts',
-      prompts: entry.prompts,
+      kind: 'awaiting-host-key',
+      hostKey: entry.hostKey,
     });
-    expect(state.answerPrompts).not.toHaveBeenCalled();
+    expect(state.answerHostKey).not.toHaveBeenCalledWith('key-attempt-1', true);
   });
 
-  it.each(['', 'previous-attempt'])('cancels an unowned round %j', async attemptId => {
-    const entry = connect('current');
-
-    handlePrompts(request([{ text: 'Password', echo: false }], attemptId));
-
-    await vi.waitFor(() => {
-      expect(state.answerPrompts).toHaveBeenCalledWith(`prompts-${attemptId}`, null);
-    });
-    expect(entry.prompts).toBeNull();
-  });
-
-  it('cancels even an empty round when no connection owns it', async () => {
-    handlePrompts(request([]));
-    await vi.waitFor(() => {
-      expect(state.answerPrompts).toHaveBeenCalledWith('prompts-attempt-1', null);
-    });
-  });
-
-  it('cancels rounds exceeding prompt count or byte bounds without rendering them', async () => {
+  it('accepts an offered key with no pinned entries for the host', async () => {
     const entry = connect('attempt-1');
-    const oversized = 'x'.repeat(4097);
-    const chunk = 'a'.repeat(4096);
-    const single = [{ text: 'Password', echo: false }];
-    const badRounds = [
-      request(Array.from({ length: 17 }, (_, i) => ({ text: `Prompt ${i}`, echo: false }))),
-      { ...request(single), name: oversized },
-      { ...request(single), instructions: oversized },
-      request([{ text: oversized, echo: false }]),
-      request(Array.from({ length: 5 }, () => ({ text: chunk, echo: false }))),
-      // 2049 two-byte UTF-8 chars: 2049 UTF-16 code units (<4096), 4098 UTF-8 bytes (>4096).
-      request([{ text: 'é'.repeat(2049), echo: false }]),
-    ];
-    for (const round of badRounds) {
-      handlePrompts(round);
-    }
+
+    handleHostKey(hostKey('attempt-1'));
+
     await vi.waitFor(() => {
-      expect(state.answerPrompts).toHaveBeenCalledTimes(badRounds.length);
+      expect(entry.hostKey?.requestId).toBe('key-attempt-1');
     });
-    for (let i = 1; i <= badRounds.length; i += 1) {
-      expect(state.answerPrompts).toHaveBeenNthCalledWith(i, 'prompts-attempt-1', null);
-    }
-    expect(entry.prompts).toBeNull();
-    expect(state.setPhase).not.toHaveBeenCalled();
+    expect(entry.hostKey?.knownFingerprintSha256).toBeNull();
+    expect(state.answerHostKey).not.toHaveBeenCalled();
   });
 });
 
@@ -300,8 +240,76 @@ describe('disconnect notices', () => {
 });
 
 describe('host-key decision teardown safety', () => {
+  it('trusts and accepts a new key on save', async () => {
+    const entry = connect('attempt-1') as LiveSession;
+
+    respondToHostKey(entry, awaitingHostKey('hk-save'), 'save');
+
+    await vi.waitFor(() => {
+      expect(state.answerHostKey).toHaveBeenCalledWith('hk-save', true);
+    });
+    expect(trustHostKey).toHaveBeenCalledWith(
+      {},
+      {
+        hostPattern: 'prod.test',
+        keyAlgorithm: 'ssh-ed25519',
+        publicKeyBase64: 'AAAAC3NzaC1lZDI1NTE5',
+        fingerprintSha256: 'SHA256:test',
+      }
+    );
+    expect(state.setPhase).toHaveBeenCalledWith(entry, { kind: 'connecting', attempt: 1 });
+  });
+
+  it('accepts a new key once without trusting it', async () => {
+    const entry = connect('attempt-1') as LiveSession;
+
+    respondToHostKey(entry, awaitingHostKey('hk-once'), 'once');
+
+    await vi.waitFor(() => {
+      expect(state.answerHostKey).toHaveBeenCalledWith('hk-once', true);
+    });
+    expect(trustHostKey).not.toHaveBeenCalled();
+    expect(state.setPhase).toHaveBeenCalledWith(entry, { kind: 'connecting', attempt: 1 });
+  });
+
+  it.each(['once', 'save'] as const)(
+    'refuses a non-cancel %s decision on a changed host key',
+    async decision => {
+      const entry = connect('attempt-1') as LiveSession;
+      const pending = {
+        ...awaitingHostKey('hk-mismatch'),
+        knownAlgorithm: 'ssh-ed25519',
+        knownFingerprintSha256: 'SHA256:stored',
+      };
+
+      respondToHostKey(entry, pending, decision);
+
+      await vi.waitFor(() => {
+        expect(state.answerHostKey).toHaveBeenCalledWith('hk-mismatch', false);
+      });
+      expect(state.answerHostKey).not.toHaveBeenCalledWith('hk-mismatch', true);
+      expect(trustHostKey).not.toHaveBeenCalled();
+      expect(state.setPhase).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(['save', 'once'] as const)(
+    'refuses a %s decision when a different key is pinned concurrently after the offer',
+    async decision => {
+      const entry = connect('attempt-1') as LiveSession;
+      state.findKnownHosts.mockReturnValue([pinnedKey('ssh-rsa', 'SHA256:concurrentRsa')]);
+
+      respondToHostKey(entry, awaitingHostKey('hk-concurrent'), decision);
+
+      await vi.waitFor(() => {
+        expect(state.answerHostKey).toHaveBeenCalledWith('hk-concurrent', false);
+      });
+      expect(trustHostKey).not.toHaveBeenCalled();
+      expect(state.setPhase).not.toHaveBeenCalled();
+    }
+  );
+
   it('rejects without trusting when the session closes while opening sshDatabase', async () => {
-    const { trustHostKey } = await import('../known-hosts');
     const entry = connect('attempt-1') as LiveSession;
     const dbGate = Promise.withResolvers<Record<string, never>>();
     state.sshDatabase.mockReturnValueOnce(dbGate.promise);
@@ -317,7 +325,6 @@ describe('host-key decision teardown safety', () => {
   });
 
   it('rejects a host-key decision during sign-out even while the session is still open', async () => {
-    const { trustHostKey } = await import('../known-hosts');
     const entry = connect('attempt-1') as LiveSession;
     state.signOutActive = true;
 
@@ -332,7 +339,6 @@ describe('host-key decision teardown safety', () => {
   });
 
   it('rejects a host-key decision whose attempt changed while opening sshDatabase', async () => {
-    const { trustHostKey } = await import('../known-hosts');
     const entry = connect('attempt-1') as LiveSession;
     const dbGate = Promise.withResolvers<Record<string, never>>();
     state.sshDatabase.mockReturnValueOnce(dbGate.promise);

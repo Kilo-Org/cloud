@@ -291,8 +291,8 @@ export type PrivacyCandidateOptions = {
  * Denies candidates that cannot satisfy effective privacy (`data_collection: 'deny'` or `zdr: true`).
  * Under `zdr: true`, custom LLMs and free models are denied by `isDeniedByProviderPrivacy`, and
  * managed candidates are intersected against non-training providers (downstream OpenRouter/Vercel
- * `zdr: true` enforces prompt retention because `models_by_provider` stores worst-case
- * `retainsPrompts`). Direct BYOK strips `provider` flags before sending upstream, so direct BYOK
+ * `zdr: true` enforces prompt retention because the snapshot's `zdr` is the worst case across
+ * routes). Direct BYOK strips `provider` flags before sending upstream, so direct BYOK
  * keys never rescue a privacy-denied candidate; only Vercel/gateway BYOK keys that preserve
  * `provider` privacy flags can rescue a candidate when managed Kilo routes are filtered or exhausted.
  */

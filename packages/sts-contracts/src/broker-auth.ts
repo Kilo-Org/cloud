@@ -31,6 +31,10 @@ function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
  * name, so a proof minted for one workload, method or environment never verifies for another,
  * and it lives at most three 30-second buckets.
  *
+ * v3 proofs also bind the RPC arguments: the message starts with `v3` and ends with
+ * `\n<base64url(SHA-256(canonical arguments))>`. STS verifies both versions; callers keep minting
+ * v2 until every STS instance verifies v3, and only then can v2 be refused.
+ *
  * The proof travels as a trailing RPC argument, never inside a request body, so the strict
  * request schemas stay untouched. STS refuses every call without a valid proof.
  */
@@ -40,8 +44,8 @@ export const BROKER_METHODS = ['getBundle', 'mintTokens', 'secretCrudChallenge']
 export const BrokerMethodSchema = z.enum(BROKER_METHODS);
 export type BrokerMethod = z.infer<typeof BrokerMethodSchema>;
 
-// v2 carries a full 48-byte HMAC-SHA-384 tag after its prefix.
-export const BrokerCallerProofSchema = z.string().regex(/^v2\.[A-Za-z0-9_-]{64}$/);
+// v2 and v3 carry a full 48-byte HMAC-SHA-384 tag after their prefix.
+export const BrokerCallerProofSchema = z.string().regex(/^v[23]\.[A-Za-z0-9_-]{64}$/);
 export type BrokerCallerProof = z.infer<typeof BrokerCallerProofSchema>;
 
 /** A configured caller key: opaque non-whitespace secret text; its UTF-8 bytes are the HMAC key. */
@@ -64,13 +68,43 @@ function base64urlToBytes(encoded: string): Uint8Array {
   return Uint8Array.from(binString, char => char.codePointAt(0) ?? 0);
 }
 
+/** Key-order-independent text of plain RPC data; an undefined member equals an absent one. */
+function canonicalArgument(value: unknown): string {
+  if (value === undefined) return 'undefined';
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') {
+    return JSON.stringify(value);
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) return JSON.stringify(value);
+  if (Array.isArray(value)) {
+    return `[${Array.from(value, item => canonicalArgument(item)).join(',')}]`;
+  }
+  if (typeof value === 'object') {
+    const prototype: unknown = Object.getPrototypeOf(value);
+    if (prototype === Object.prototype || prototype === null) {
+      const members = Object.entries(value)
+        .filter(([, member]) => member !== undefined)
+        .sort(([left], [right]) => (left < right ? -1 : 1))
+        .map(([key, member]) => `${JSON.stringify(key)}:${canonicalArgument(member)}`);
+      return `{${members.join(',')}}`;
+    }
+  }
+  throw new TypeError('a broker RPC argument is not plain data');
+}
+
+async function brokerArgumentsDigest(args: readonly unknown[]): Promise<string> {
+  const text = TEXT_ENCODER.encode(canonicalArgument(args));
+  return bytesToBase64url(new Uint8Array(await crypto.subtle.digest('SHA-256', text)));
+}
+
 function brokerCallerMessage(
   method: BrokerMethod,
   environment: StsEnvironment,
   caller: string,
-  bucket: number
+  bucket: number,
+  argumentsDigest: string | undefined
 ): string {
-  return `v2\nSecretsBroker\n${method}\n${environment}\n${caller}\n${bucket}`;
+  const bound = `SecretsBroker\n${method}\n${environment}\n${caller}\n${bucket}`;
+  return argumentsDigest === undefined ? `v2\n${bound}` : `v3\n${bound}\n${argumentsDigest}`;
 }
 
 /**
@@ -128,12 +162,13 @@ async function signBrokerCallerMessage(
   method: BrokerMethod,
   environment: StsEnvironment,
   caller: string,
-  bucket: number
+  bucket: number,
+  argumentsDigest: string | undefined
 ): Promise<Uint8Array> {
   const mac = await crypto.subtle.sign(
     'HMAC',
     cryptoKey,
-    TEXT_ENCODER.encode(brokerCallerMessage(method, environment, caller, bucket))
+    TEXT_ENCODER.encode(brokerCallerMessage(method, environment, caller, bucket, argumentsDigest))
   );
   return new Uint8Array(mac);
 }
@@ -141,25 +176,35 @@ async function signBrokerCallerMessage(
 /**
  * The caller proof one broker RPC carries. A malformed key, method, environment or caller
  * throws: minting nothing would let the call run unauthenticated exactly when the operator
- * believes it is authenticated.
+ * believes it is authenticated. With `args`, the RPC arguments before the proof, it is a v3 proof
+ * bound to them; without, a v2 proof.
  */
 export async function mintBrokerCallerProof(
   key: string,
   method: BrokerMethod,
   environment: StsEnvironment,
   caller: string,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  args?: readonly unknown[]
 ): Promise<string> {
   const parsedKey = BrokerCallerKeySchema.parse(key);
   const parsedMethod = BrokerMethodSchema.parse(method);
   const parsedEnvironment = StsEnvironmentSchema.parse(environment);
   const parsedCaller = WorkloadNameSchema.parse(caller);
   const bucket = Math.floor(nowMs / BROKER_CALLER_BUCKET_MS);
+  const argumentsDigest = args === undefined ? undefined : await brokerArgumentsDigest(args);
   const cryptoKey = await importBrokerKey(parsedKey);
   const tag = bytesToBase64url(
-    await signBrokerCallerMessage(cryptoKey, parsedMethod, parsedEnvironment, parsedCaller, bucket)
+    await signBrokerCallerMessage(
+      cryptoKey,
+      parsedMethod,
+      parsedEnvironment,
+      parsedCaller,
+      bucket,
+      argumentsDigest
+    )
   );
-  return `v2.${tag}`;
+  return `${argumentsDigest === undefined ? 'v2' : 'v3'}.${tag}`;
 }
 
 /** Which configured key verified a presented proof: index 0 is current, index 1 is previous. */
@@ -173,13 +218,24 @@ async function matchImportedBrokerCallerProof(
   environment: StsEnvironment,
   caller: string,
   presented: string,
-  nowMs: number
+  nowMs: number,
+  args: readonly unknown[] | undefined
 ): Promise<BrokerCallerKeySlot | null> {
   if (keys.length === 0) return null;
   const parsedMethod = BrokerMethodSchema.safeParse(method);
   const parsedEnvironment = StsEnvironmentSchema.safeParse(environment);
   const parsedCaller = WorkloadNameSchema.safeParse(caller);
   if (!parsedMethod.success || !parsedEnvironment.success || !parsedCaller.success) return null;
+  let argumentsDigest: string | undefined;
+  if (presented.startsWith('v3.')) {
+    if (args === undefined) return null;
+    try {
+      argumentsDigest = await brokerArgumentsDigest(args);
+    } catch {
+      // Arguments with no canonical form cannot match any proof.
+      return null;
+    }
+  }
   const presentedBytes = base64urlToBytes(presented.slice(3));
   const bucket = Math.floor(nowMs / BROKER_CALLER_BUCKET_MS);
   for (const { key, slot } of keys) {
@@ -189,7 +245,8 @@ async function matchImportedBrokerCallerProof(
         parsedMethod.data,
         parsedEnvironment.data,
         parsedCaller.data,
-        bucket + offset
+        bucket + offset,
+        argumentsDigest
       );
       if (constantTimeEqual(expected, presentedBytes)) {
         return slot;
@@ -203,7 +260,8 @@ async function matchImportedBrokerCallerProof(
  * Verifies one presented caller proof against pre-imported non-extractable HMAC keys (current
  * first, then the previous key during a rotation) in the current bucket or one bucket either
  * side, answering the slot that matched or `null`. Every malformed input answers `null`,
- * never a throw.
+ * never a throw. `args` are the received RPC arguments before the proof; a v3 proof verifies only
+ * against them.
  */
 export async function matchBrokerCallerProofWithKeys(
   keys: readonly BrokerCallerSigningKeys[],
@@ -211,7 +269,8 @@ export async function matchBrokerCallerProofWithKeys(
   environment: StsEnvironment,
   caller: string,
   presented: unknown,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  args?: readonly unknown[]
 ): Promise<BrokerCallerKeySlot | null> {
   const proof = BrokerCallerProofSchema.safeParse(presented);
   if (!proof.success) return null;
@@ -224,7 +283,8 @@ export async function matchBrokerCallerProofWithKeys(
     environment,
     caller,
     proof.data,
-    nowMs
+    nowMs,
+    args
   );
 }
 
@@ -238,12 +298,19 @@ export async function verifyBrokerCallerProofWithKeys(
   environment: StsEnvironment,
   caller: string,
   presented: unknown,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  args?: readonly unknown[]
 ): Promise<boolean> {
-  return (
-    (await matchBrokerCallerProofWithKeys(keys, method, environment, caller, presented, nowMs)) !==
-    null
+  const slot = await matchBrokerCallerProofWithKeys(
+    keys,
+    method,
+    environment,
+    caller,
+    presented,
+    nowMs,
+    args
   );
+  return slot !== null;
 }
 
 /**
@@ -258,7 +325,8 @@ export async function matchBrokerCallerProof(
   environment: StsEnvironment,
   caller: string,
   presented: unknown,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  args?: readonly unknown[]
 ): Promise<BrokerCallerKeySlot | null> {
   const proof = BrokerCallerProofSchema.safeParse(presented);
   if (
@@ -283,7 +351,15 @@ export async function matchBrokerCallerProof(
       slot,
     }))
   );
-  return matchImportedBrokerCallerProof(imported, method, environment, caller, proof.data, nowMs);
+  return matchImportedBrokerCallerProof(
+    imported,
+    method,
+    environment,
+    caller,
+    proof.data,
+    nowMs,
+    args
+  );
 }
 
 /** Whether one presented caller proof verifies under any of `keys`; see `matchBrokerCallerProof`. */
@@ -293,10 +369,12 @@ export async function verifyBrokerCallerProof(
   environment: StsEnvironment,
   caller: string,
   presented: unknown,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  args?: readonly unknown[]
 ): Promise<boolean> {
   return (
-    (await matchBrokerCallerProof(keys, method, environment, caller, presented, nowMs)) !== null
+    (await matchBrokerCallerProof(keys, method, environment, caller, presented, nowMs, args)) !==
+    null
   );
 }
 

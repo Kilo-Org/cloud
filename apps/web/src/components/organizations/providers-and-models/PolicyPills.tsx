@@ -86,20 +86,20 @@ export function DataPrivacyCells({
   policy,
   className,
 }: {
-  policy: Pick<ProviderOffering, 'trains' | 'retainsPrompts'> &
+  policy: Pick<ProviderOffering, 'noTraining' | 'zdr'> &
     Partial<Pick<ProviderOffering, 'safetyRetention'>>;
   className?: string;
 }) {
   return (
     <>
       <TableCell className={cn('text-center', className)}>
-        <PolicyStatus reported={!policy.trains} />
+        <PolicyStatus reported={policy.noTraining} />
       </TableCell>
       <TableCell className={cn('text-center', className)}>
-        {!policy.retainsPrompts && policy.safetyRetention ? (
+        {policy.zdr && policy.safetyRetention ? (
           <SafetyOnlyPill />
         ) : (
-          <PolicyStatus reported={!policy.retainsPrompts} />
+          <PolicyStatus reported={policy.zdr} />
         )}
       </TableCell>
     </>
@@ -110,16 +110,16 @@ export function ProviderPolicyTags({
   provider,
   showScope = false,
 }: {
-  provider: Pick<ProviderRow, 'trains' | 'retainsPrompts' | 'safetyRetention'>;
+  provider: Pick<ProviderRow, 'noTraining' | 'zdr' | 'safetyRetention'>;
   showScope?: boolean;
 }) {
-  if (provider.trains && provider.retainsPrompts) return null;
+  if (!provider.noTraining && !provider.zdr) return null;
   const tag = `${PILL_BASE} border-status-success-border bg-status-success-surface text-status-success`;
   return (
     <>
       {showScope && <span className="text-muted-foreground text-xs">Enabled models:</span>}
-      {!provider.trains && <span className={tag}>No training</span>}
-      {!provider.retainsPrompts &&
+      {provider.noTraining && <span className={tag}>No training</span>}
+      {provider.zdr &&
         (provider.safetyRetention ? (
           <SafetyOnlyPill />
         ) : (

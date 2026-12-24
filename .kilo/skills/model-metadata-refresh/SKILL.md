@@ -15,10 +15,10 @@ Paths without a prefix are under `packages/web-shared/src/lib/ai-gateway/`.
 | Metadata | Location | Evidence |
 |---|---|---|
 | Display names, URLs, headquarters, data policy, favicon | `providers/direct-byok/*.ts` | Provider terms, privacy policy and imprint |
-| No-training and zero-retention claims | `training` and `retainsPrompts` in `providers/direct-byok/*.ts`, `BYTEPLUS_DATA_POLICY` in `apps/web/src/lib/coding-plans/pricing.ts`, `providers/nvidia.ts` | Provider policy for the exact product and plan |
+| No-training and zero-retention claims | `noTraining` and `zdr` in `providers/direct-byok/*.ts`, `BYTEPLUS_DATA_POLICY` in `apps/web/src/lib/coding-plans/pricing.ts`, `providers/nvidia.ts` | Provider policy for the exact product and plan |
 | Static model lists | `providers/direct-byok/byteplus-coding.ts`, `kimi-coding.ts` | Official plan docs and usage |
 | Embedding models | `embeddings/kilo-embedding-models.ts` | OpenRouter list and a real request |
-| Fallback reasoning options | `providers/reasoning-options.ts` | `reasoning` in OpenRouter's `/models` and models.dev |
+| Reasoning options of static models | `reasoning_options` in `providers/direct-byok/byteplus-coding.ts`, `kimi-coding.ts` | Official plan docs, models.dev and `reasoning` in OpenRouter's `/models` |
 | Model name classification | `providers/model-settings.ts` and the `is*Model` helpers | Synced lists in `direct_byok_model_lists` |
 | Coding plan key checks | `apps/web/src/lib/coding-plans/inventory-validation.ts` | Official plan docs; `.specs/coding-plans.md` fixes the BytePlus model |
 | Security agent models | `packages/worker-utils/src/security-agent-config.ts` | OpenRouter list and usage |
@@ -94,14 +94,16 @@ group by 1, 2, 3, 4, 5;
   - Confirm that the text covers this product: API rather than chat app, and the right plan or tier.
     Personal plans often allow training where team plans do not.
   - Look for exceptions such as opt-ins, caching, safety filters and abuse logs. Name them in the
-    comment. If prompts are routinely stored, `retainsPrompts` is `true`.
-  - If no primary source supports a claim, set the flag to `true`. Report claims in user-facing text
+    comment. If prompts are routinely stored, `zdr` is `false`.
+  - If no primary source supports a claim, set the flag to `false`. Report claims in user-facing text
     that specs require, instead of rewording them.
-  - Search for new claims: `rg -i 'zero data retention|retainsPrompts: |training: (true|false)'`.
+  - Search for new claims: `rg -i 'zero data retention|noTraining: (true|false)|\bzdr: (true|false)'`.
 - Direct BYOK providers with an `openrouter_inference_provider_id` show that provider's synced
   policy, which can differ from the plan's own terms. Report differences.
 - **Reasoning options:** do not offer `none` when reasoning is mandatory, or efforts the model
-  rejects. A missing optional effort matters less than an invalid one.
+  rejects. A missing optional effort matters less than an invalid one. All other models take their
+  options from synced metadata; do not add rules based on model names. When a synced BYOK model has
+  wrong or missing options, correct its models.dev entry.
 - **Chat Completions-only providers** need `getAiSdkProvider: () => ({ aiSdkProvider: undefined })`
   when a listed model name classifies as OpenAI or Anthropic. Otherwise clients call an API that
   the provider does not serve, and the gateway rejects the request.
@@ -114,7 +116,7 @@ group by 1, 2, 3, 4, 5;
 ## Verification
 
 ```sh
-pnpm --filter web exec jest direct-byok reasoning-options embeddings modelFamily inject-direct-byok
+pnpm --filter web exec jest direct-byok embeddings modelFamily inject-direct-byok
 pnpm --filter @kilocode/worker-utils test security-agent-config
 scripts/typecheck-all.sh --changes-only
 ```

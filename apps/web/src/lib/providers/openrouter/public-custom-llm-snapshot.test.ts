@@ -55,8 +55,8 @@ describe('buildPublicCustomLlmSnapshotModels', () => {
     );
 
     expect(models.map(entry => entry.provider)).toEqual([
-      { slug: 'acme', name: 'Acme', training: true, retainsPrompts: true },
-      { slug: 'together', name: 'Together AI', training: true, retainsPrompts: true },
+      { slug: 'acme', name: 'Acme', noTraining: false, zdr: false },
+      { slug: 'together', name: 'Together AI', noTraining: false, zdr: false },
     ]);
     expect(models[0].model).toEqual({
       slug: 'acme/model-free',
@@ -72,7 +72,7 @@ describe('buildPublicCustomLlmSnapshotModels', () => {
         provider_display_name: 'Other',
         is_free: true,
         pricing: { prompt: '0', completion: '0' },
-        data_policy: { training: true, retainsPrompts: true },
+        data_policy: { noTraining: false, zdr: false },
       },
     });
   });
@@ -104,7 +104,7 @@ describe('buildPublicCustomLlmSnapshotModels', () => {
     );
 
     expect(models.map(entry => entry.provider)).toEqual([
-      { slug, name, training: true, retainsPrompts: true },
+      { slug, name, noTraining: false, zdr: false },
     ]);
   });
 
@@ -126,13 +126,13 @@ describe('buildPublicCustomLlmSnapshotModels', () => {
         provider_display_name: 'Other',
         is_free: false,
         pricing: { prompt: '0.000002000000', completion: '0.000008000000' },
-        data_policy: { training: true, retainsPrompts: true },
+        data_policy: { noTraining: false, zdr: false },
       },
       {
         provider_display_name: 'Other',
         is_free: false,
         pricing: { prompt: '0.000002000000', completion: '0.000008000000' },
-        data_policy: { training: true, retainsPrompts: true },
+        data_policy: { noTraining: false, zdr: false },
       },
     ]);
   });
@@ -162,8 +162,8 @@ describe('buildPublicCustomLlmSnapshotModels', () => {
       new Set(),
       '2026-10-08T00:00:00.000Z'
     );
-    expect(models[0].provider).toMatchObject({ training: true, retainsPrompts: true });
-    expect(models[0].model.endpoint?.data_policy).toEqual({ training: true, retainsPrompts: true });
+    expect(models[0].provider).toMatchObject({ noTraining: false, zdr: false });
+    expect(models[0].model.endpoint?.data_policy).toEqual({ noTraining: false, zdr: false });
   });
 
   test('marks a priced public custom LLM that sets may_train_on_prompts: false as not training', async () => {
@@ -180,11 +180,11 @@ describe('buildPublicCustomLlmSnapshotModels', () => {
     );
 
     expect(models.map(entry => entry.provider)).toEqual([
-      { slug: 'acme', name: 'Acme', training: false, retainsPrompts: true },
-      { slug: 'together', name: 'Together AI', training: false, retainsPrompts: true },
+      { slug: 'acme', name: 'Acme', noTraining: true, zdr: false },
+      { slug: 'together', name: 'Together AI', noTraining: true, zdr: false },
     ]);
     expect(models[0].model.endpoint).toMatchObject({
-      data_policy: { training: false, retainsPrompts: true },
+      data_policy: { noTraining: true, zdr: false },
     });
   });
 

@@ -1304,21 +1304,13 @@ describe('reasoning variants', () => {
     global.fetch = originalFetch;
   });
 
-  it('only adds fallback variants when reasoning is supported', async () => {
-    const unsupportedId = 'anthropic/claude-without-reasoning';
-    const supportedId = 'anthropic/claude-with-reasoning';
+  it('adds no variants when a reasoning model has no reasoning metadata', async () => {
+    const id = 'anthropic/claude-with-reasoning';
     global.fetch = jest.fn(() =>
       Promise.resolve(
         createMockResponse({
           jsonData: cataloguePayload([
-            buildModel({
-              id: unsupportedId,
-              supported_parameters: ['max_tokens', 'tools'],
-            }),
-            buildModel({
-              id: supportedId,
-              supported_parameters: ['max_tokens', 'tools', 'reasoning'],
-            }),
+            buildModel({ id, supported_parameters: ['max_tokens', 'tools', 'reasoning'] }),
           ]),
         })
       )
@@ -1326,10 +1318,10 @@ describe('reasoning variants', () => {
 
     const models = await getEnhancedOpenRouterModels({ countryCode: null });
 
-    expect(
-      models.data.find(model => model.id === unsupportedId)?.opencode?.variants
-    ).toBeUndefined();
-    expect(models.data.find(model => model.id === supportedId)?.opencode?.variants).toBeDefined();
+    const model = models.data.find(candidate => candidate.id === id);
+    expect(model?.opencode).toMatchObject({ ai_sdk_provider: 'anthropic' });
+    expect(model?.opencode?.variants).toBeUndefined();
+    expect(model?.opencode?.reasoning_options).toBeUndefined();
   });
 });
 

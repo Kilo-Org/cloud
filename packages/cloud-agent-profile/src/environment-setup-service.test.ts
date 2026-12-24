@@ -644,6 +644,47 @@ describe('environment setup mutation locks', () => {
     expect(fake.statements.filter(statement => statement.kind === 'update')).toEqual([]);
   });
 
+  test.each([
+    ['another owner', { runs: [] }, {}],
+    ['a run that is not agent-writable', { status: 'cancelled' as const }, {}],
+    ['a stale revision', {}, { expectedRevision: 9 }],
+    ['a secret the agent did not generate', { stored: ['API_VALUE'] }, {}],
+  ])(
+    'updateDraftByAgent makes no Cloud KMS call for %s',
+    async (
+      _name,
+      state: { runs?: never[]; status?: 'cancelled'; stored?: string[] },
+      overrides
+    ) => {
+      let seals = 0;
+      const { sealer } = inMemoryKmsSealer(() => {
+        seals += 1;
+      });
+      const run = setupRunRow(state.status === undefined ? {} : { status: state.status });
+      const fake = createLockFakeDatabase({
+        select: ({ table }) => {
+          if (table === cloud_agent_environment_setup_runs) return state.runs ?? [run];
+          if (table === cloud_agent_environments) return [draftRow({ configuration_revision: 1 })];
+          if (table === cloud_agent_environment_vars)
+            return (state.stored ?? []).map(key => ({ key, value: '', isSecret: true }));
+          return [];
+        },
+      });
+
+      await expect(
+        updateDraftByAgent(fake.db, sealer, {
+          runId: RUN_ID,
+          owner: OWNER,
+          expectedRevision: 1,
+          secrets: [{ key: 'API_VALUE', value: 'synthetic' }],
+          ...overrides,
+        })
+      ).rejects.toBeInstanceOf(Error);
+      expect(seals).toBe(0);
+      expect(fake.statements.filter(statement => statement.kind === 'update')).toEqual([]);
+    }
+  );
+
   test('failSetupRunByAgent rejects a draft authority mismatch before mutating', async () => {
     const run = setupRunRow({ draft_environment_id: DRAFT_ENV_ID });
     const fake = createLockFakeDatabase({

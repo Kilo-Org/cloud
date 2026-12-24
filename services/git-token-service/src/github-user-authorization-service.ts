@@ -256,7 +256,7 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
       authorization.revoked_at ||
       isExpiredProvidedToken(authorization.credential_source, authorization.access_token_expires_at)
     ) {
-      this.invalidateRepoPushPermissionCache(authorization.id);
+      this.invalidateCredentialCaches(authorization.id);
       return { selected: false, reason: 'revoked' };
     }
 
@@ -285,7 +285,7 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
           )
           .limit(1);
         if (!reloaded || reloaded.revoked_at) {
-          this.invalidateRepoPushPermissionCache(authorization.id);
+          this.invalidateCredentialCaches(authorization.id);
           return { selected: false, reason: 'no_user_authorization' };
         }
         authorization = reloaded;
@@ -487,7 +487,7 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
       authorization.revoked_at !== null ||
       isExpiredProvidedToken(authorization.credential_source, authorization.access_token_expires_at)
     ) {
-      this.invalidateRepoPushPermissionCache(authorization.id);
+      this.invalidateCredentialCaches(authorization.id);
       return deny('not_connected');
     }
     const hasLegacyKey = authorization.signing_key_encrypted !== null;
@@ -650,7 +650,7 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
       authorization.revoked_at ||
       isExpiredProvidedToken(authorization.credential_source, authorization.access_token_expires_at)
     ) {
-      this.invalidateRepoPushPermissionCache(authorization.id);
+      this.invalidateCredentialCaches(authorization.id);
       return { connected: false, reason: 'revoked' };
     }
 
@@ -726,11 +726,11 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
             .where(and(eq(user_github_app_tokens.id, authorization.id), connection))
             .limit(1));
       if (!reloaded && grantId !== undefined) {
-        this.invalidateRepoPushPermissionCache(authorization.id);
+        this.invalidateCredentialCaches(authorization.id);
         return 'grant_not_bound';
       }
       if (!reloaded || reloaded.revoked_at) {
-        this.invalidateRepoPushPermissionCache(authorization.id);
+        this.invalidateCredentialCaches(authorization.id);
         return { connected: false, reason: 'not_connected' };
       }
       if (grantId === undefined && 'liveGrantId' in reloaded && reloaded.liveGrantId !== null) {

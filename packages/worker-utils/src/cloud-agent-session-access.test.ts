@@ -500,6 +500,36 @@ describe('queryAccessibleCloudAgentSessions', () => {
   });
 });
 
+describe('the retired-row fallback', () => {
+  const excludesDeletedWorkspace = (condition: unknown) => {
+    const { sql } = new PgDialect().sqlToQuery(condition as never);
+    const guard = sql.slice(sql.indexOf('NOT EXISTS'));
+    expect(sql).toContain('NOT EXISTS');
+    expect(guard).toContain(
+      '"cloud_agent_worktrees"."worktree_id" = "cli_sessions_v2"."cloud_agent_worktree_id"'
+    );
+    expect(guard).toContain('"cloud_agent_worktrees"."deletion_started_at" IS NOT NULL');
+    expect(guard).toContain('"cloud_agent_worktrees"."deletion_completed_at" IS NOT NULL');
+  };
+
+  it('excludes a chat whose workspace is being deleted from a single lookup', async () => {
+    const captured = createCapturingDb();
+    await queryAccessibleCloudAgentSession(captured.db as never, {
+      kiloUserId: 'usr_1',
+      cloudAgentSessionId: 'agent_1',
+    });
+    excludesDeletedWorkspace(captured.whereCondition);
+  });
+
+  it('excludes a chat whose workspace is being deleted from a batch lookup', async () => {
+    const captured = createSequentialCapturingDb([[], []]);
+    await queryAccessibleCloudAgentSessions(captured.db as never, [
+      { kiloUserId: 'usr_1', cloudAgentSessionId: 'agent_1' },
+    ]);
+    excludesDeletedWorkspace(captured.captures[1]?.whereConditions[0]);
+  });
+});
+
 describe('queryAccessibleKiloSession', () => {
   it('honours parent-organization inheritance in the session read predicate', async () => {
     const captured = createCapturingDb();

@@ -32,6 +32,10 @@ export function validateCronExpression(
 /**
  * Check that the minimum interval between consecutive runs is at least `minMs` milliseconds.
  * Default minimum is MIN_CRON_INTERVAL_MS (1 minute).
+ *
+ * The first two runs alone cannot prove this for an expression with a seconds field: `0,1 0 * * * *`
+ * runs twice in one second and then waits an hour. So a minimum of a minute or more also requires
+ * one fixed second.
  */
 export function enforcesMinimumInterval(
   expression: string,
@@ -39,6 +43,8 @@ export function enforcesMinimumInterval(
   createCron: CronFactory,
   minMs: number = MIN_CRON_INTERVAL_MS
 ): boolean {
+  const fields = expression.trim().split(/\s+/);
+  if (minMs >= 60_000 && fields.length >= 6 && !/^\d+$/.test(fields[0] ?? '')) return false;
   try {
     const job = createCron(expression, { timezone });
     const first = job.nextRun();

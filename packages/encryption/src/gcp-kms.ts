@@ -224,6 +224,17 @@ export type GcpKmsDekCacheOptions = {
   now?: () => number;
 };
 
+/**
+ * Caller-supplied plaintext-DEK cache, for runtimes whose timer cannot `unref`.
+ * Keys are derived from the envelope's exact cryptographic identity (key
+ * version, wrapped DEK, and SHA-256 of the AAD). `get` returns a caller-owned
+ * copy; `set` receives a DEK the caller wipes after the call.
+ */
+export type GcpKmsDekCache = {
+  get(key: string): Uint8Array<ArrayBuffer> | undefined;
+  set(key: string, dek: Uint8Array<ArrayBuffer>): void;
+};
+
 export type GcpKmsDecrypterOptions = GcpKmsCommonOptions & {
   /**
    * Opt-in plaintext-DEK cache. Bounded by `maxEntries` and `ttlMs`; the default
@@ -231,6 +242,11 @@ export type GcpKmsDecrypterOptions = GcpKmsCommonOptions & {
    * and AAD, and the cache hands each caller its own copy.
    */
   dekCache?: GcpKmsDekCacheOptions;
+  /**
+   * Caller-supplied DEK cache shared across decrypter instances. Mutually
+   * exclusive with `dekCache`; unlike it, needs no timer support.
+   */
+  dekCacheStore?: GcpKmsDekCache;
 };
 
 const commonOptionsSchema = z.object({
@@ -593,11 +609,19 @@ async function openPayload(
   }
 }
 
-type DekCache = {
-  /** Returns a caller-owned copy, or undefined on a miss. */
-  get(key: string): Uint8Array<ArrayBuffer> | undefined;
-  set(key: string, dek: Uint8Array<ArrayBuffer>): void;
-};
+type DekCache = GcpKmsDekCache;
+
+function assertDekCacheStore(store: GcpKmsDekCache): GcpKmsDekCache {
+  if (
+    store === null ||
+    typeof store !== 'object' ||
+    typeof store.get !== 'function' ||
+    typeof store.set !== 'function'
+  ) {
+    throw new GcpKmsConfigurationError('dekCacheStore must expose get and set functions');
+  }
+  return store;
+}
 
 function cacheKeyOf(versionName: string, wrappedDek: string, aadSha256: string): string {
   return `${versionName}\n${wrappedDek}\n${aadSha256}`;
@@ -813,7 +837,14 @@ export function createGcpKmsEncrypter(options: GcpKmsCommonOptions): GcpKmsEncry
 export function createGcpKmsDecrypter(options: GcpKmsDecrypterOptions): GcpKmsDecrypter {
   const transport = createKmsTransport(options);
   const { keyName } = transport;
-  const cache = options.dekCache ? createDekCache(options.dekCache) : undefined;
+  if (options.dekCache !== undefined && options.dekCacheStore !== undefined) {
+    throw new GcpKmsConfigurationError('Pass at most one of dekCache or dekCacheStore');
+  }
+  const cache = options.dekCache
+    ? createDekCache(options.dekCache)
+    : options.dekCacheStore !== undefined
+      ? assertDekCacheStore(options.dekCacheStore)
+      : undefined;
 
   return Object.freeze({
     scheme: GCP_KMS_ENVELOPE_SCHEME,
@@ -834,7 +865,17 @@ export function createGcpKmsDecrypter(options: GcpKmsDecrypterOptions): GcpKmsDe
           await aadFingerprint(boundAad)
         );
         dek = cache.get(cacheKey);
+        if (dek !== undefined) {
+          if (!(dek instanceof Uint8Array)) {
+            throw new GcpKmsFormatError('DEK cache returned a non-Uint8Array DEK');
+          }
+          if (dek.length !== DEK_BYTES) {
+            dek.fill(0);
+            throw new GcpKmsFormatError('DEK cache returned a DEK of the wrong length');
+          }
+        }
       }
+      const fromCache = dek !== undefined;
 
       if (!dek) {
         // Symmetric decrypt takes the CryptoKey, never a CryptoKeyVersion.
@@ -866,17 +907,27 @@ export function createGcpKmsDecrypter(options: GcpKmsDecrypterOptions): GcpKmsDe
           throw error;
         }
         dek = unwrapped;
-        if (cacheKey) cache?.set(cacheKey, dek);
       }
 
       try {
-        return await openPayload(
+        const plaintext = await openPayload(
           dek,
           base64Bytes(envelope.iv),
           boundAad,
           base64Bytes(envelope.ciphertext),
           base64Bytes(envelope.tag)
         );
+        // Cache only after local AES-GCM authentication succeeds, so a tampered
+        // envelope can never poison the cache with a DEK it did not authenticate.
+        // The cache is an optimization: a failed write must not fail a valid decrypt.
+        if (!fromCache && cacheKey) {
+          try {
+            cache?.set(cacheKey, dek);
+          } catch {
+            // Best-effort: the next decrypt simply unwraps through Cloud KMS again.
+          }
+        }
+        return plaintext;
       } finally {
         dek.fill(0);
       }

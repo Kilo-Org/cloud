@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, jest } from '@jest/globals';
-import { QueryClient } from '@tanstack/react-query';
+import { dehydrate, hydrate, QueryClient } from '@tanstack/react-query';
 import type { KiloSessionId, SessionSnapshotPage } from '@kilocode/cloud-agent-sdk';
 import {
   createWebSessionTranscriptCache,
@@ -90,6 +90,31 @@ describe('web session transcript cache', () => {
     expect(cacheFor(bob).read('ses-1' as KiloSessionId)).toBeNull();
     expect(cacheFor(aliceOrganization).read('ses-1' as KiloSessionId)).toBeNull();
     expect(cacheFor(alice).read('ses-1' as KiloSessionId)).not.toBeNull();
+  });
+
+  it('notifies when a hydrated transcript page arrives for the current scope', () => {
+    const cache = cacheFor(alice);
+    const seen: string[] = [];
+    const unsubscribe = cache.subscribe(sessionId => seen.push(sessionId));
+
+    // The shell creates an empty query when it renders the cached page hook;
+    // hydration then fills that existing entry as well as adding new ones.
+    queryClient
+      .getQueryCache()
+      .build(queryClient, { queryKey: transcriptCacheKey(alice, 'ses-hydrated') });
+
+    const source = new QueryClient();
+    source.setQueryData(transcriptCacheKey(alice, 'ses-hydrated'), page('ses-hydrated'));
+    source.setQueryData(transcriptCacheKey(alice, 'ses-added'), page('ses-added'));
+    source.setQueryData(transcriptCacheKey(bob, 'ses-other'), page('ses-other'));
+    hydrate(queryClient, dehydrate(source));
+    source.clear();
+
+    expect(seen.sort()).toEqual(['ses-added', 'ses-hydrated']);
+
+    unsubscribe();
+    queryClient.setQueryData(transcriptCacheKey(alice, 'ses-after'), page('ses-after'));
+    expect(seen).toHaveLength(2);
   });
 
   it('evicts only its own oldest pages, leaving another user entries intact', async () => {

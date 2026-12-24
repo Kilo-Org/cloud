@@ -1,8 +1,10 @@
 import { File, Paths } from 'expo-file-system';
 
+import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { type UsageTable, type UsageTableRow } from '@/lib/hooks/use-usage-analytics';
 import { type UsageRange } from '@/lib/hooks/usage-window';
-import { shareLocalFile } from '@/lib/share-remote-file';
+import { type ShareCancelled, shareLocalFile } from '@/lib/share-remote-file';
 import { registerTempFile } from '@/lib/temp-file-registry';
 
 import { type UsageDimension } from './usage-filters';
@@ -159,6 +161,14 @@ type ExportUsageTableCsvArgs = UsageTableCsvArgs &
 /** One process-wide counter, so two attempts in the same millisecond differ. */
 let exportAttemptCounter = 0;
 
+function deleteQuietly(file: { delete: () => void }): void {
+  try {
+    file.delete();
+  } catch {
+    // The failure path already reported the share error; a missing file is fine.
+  }
+}
+
 function uniqueCacheFilename(filename: string): string {
   exportAttemptCounter += 1;
   const token = `${exportAttemptCounter.toString(36)}${Date.now().toString(36)}`;
@@ -179,19 +189,32 @@ export async function exportUsageTableCsv({
   range,
   filename,
   ...tableArgs
-}: ExportUsageTableCsvArgs): Promise<void> {
+}: ExportUsageTableCsvArgs): Promise<ShareCancelled | undefined> {
+  const epoch = currentAuthEpoch();
+  const isCurrent = (): boolean => isCurrentAuthEpoch(epoch) && !isSignOutActive();
+  if (!isCurrent()) {
+    return 'cancelled';
+  }
   const content = buildUsageTableCsv(tableArgs);
   const baseFilename = filename ?? buildUsageCsvFilename({ range, groupBy: tableArgs.groupBy });
   const file = new File(Paths.cache, uniqueCacheFilename(baseFilename));
   try {
     await file.write(content);
-    await shareLocalFile(file.uri, { mimeType: 'text/csv' });
+    if (!isCurrent()) {
+      deleteQuietly(file);
+      return 'cancelled';
+    }
+    const outcome = await shareLocalFile(file.uri, { mimeType: 'text/csv' });
+    if (outcome === 'cancelled') {
+      deleteQuietly(file);
+      return 'cancelled';
+    }
     registerTempFile(file.uri);
+    return undefined;
   } catch (error) {
-    try {
-      file.delete();
-    } catch {
-      // The failure path already reported the share error; a missing file is fine.
+    deleteQuietly(file);
+    if (!isCurrent()) {
+      return 'cancelled';
     }
     throw error;
   }

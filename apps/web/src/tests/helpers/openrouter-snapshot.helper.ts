@@ -12,7 +12,7 @@ export function buildOpenRouterSnapshot(
     displayName: slug,
     slug,
     ...(byokOnly ? { byokOnly } : {}),
-    dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
+    dataPolicy: { noTraining: true, zdr: true, canPublish: false },
     models: models.map(modelSlug => ({
       slug: modelSlug,
       name: modelSlug,

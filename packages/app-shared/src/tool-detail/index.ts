@@ -779,7 +779,7 @@ export function buildToolDetail(
     detail.output = formatToolDetailOutput(state.output);
   }
   if (state.status === 'error') {
-    detail.error = state.error;
+    detail.error = capValue(state.error, DEFAULT_VALUE_MAX_LENGTH);
   }
   if (!exceedsCachePayloadBudget(input, output, error)) {
     let stateId = existingStateId;

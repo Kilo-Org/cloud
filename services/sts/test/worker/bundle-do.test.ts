@@ -193,6 +193,32 @@ describe('bundle delivery', () => {
       StsBundleDO.maxUnrelayedRows = 250_000;
     }
   });
+  it('refuses a full delivery past the per-minute budget without auditing it, then recovers', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+    const budget = StsBundleDO.maxDeliveriesPerMinute;
+    StsBundleDO.maxDeliveriesPerMinute = 1;
+    try {
+      const stub = getBundleStub(env, config, 'o11y');
+      await putBundle(stub, await workloadBundle({ O11Y_SLACK_WEBHOOK_PAGE: { version: 1 } }));
+      const first = await read(stub);
+      if (first.status !== 'ok') throw new Error('expected a delivery');
+      const refused = await read(stub);
+      expect(refused).toEqual({
+        status: 'unavailable',
+        reason: 'internal',
+        retryAfterSeconds: expect.any(Number),
+      });
+      expect((await auditRows(stub)).count).toBe(1);
+      // A client that holds the bundle still revalidates.
+      expect((await read(stub, first.etag)).status).toBe('not_modified');
+      now.mockReturnValue(Date.now() + 60_000);
+      expect((await read(stub)).status).toBe('ok');
+    } finally {
+      StsBundleDO.maxDeliveriesPerMinute = budget;
+    }
+  });
+
   it('keeps only alias provenance the current policy approves', async () => {
     const index = loadPolicies({
       'o11y.yaml': `
@@ -2714,6 +2740,24 @@ describe('bundle audit relay', () => {
     expect(await markers()).toEqual([]);
   });
 
+  it('ignores an early alarm() call and coalesces concurrent ones into one relay', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    await putBundle(stub, await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } }));
+    await read(stub);
+    await runInDurableObject(stub, async (instance, state) => {
+      const relay = vi.spyOn(AuditLog.prototype, 'relay');
+      const armed = Date.now() + 30_000;
+      await state.storage.setAlarm(armed);
+      await instance.alarm();
+      expect(relay).not.toHaveBeenCalled();
+      expect(await state.storage.getAlarm()).toBe(armed);
+
+      await state.storage.deleteAlarm();
+      await Promise.all([instance.alarm(), instance.alarm(), instance.alarm()]);
+      expect(relay).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('does not overwrite an earlier alarm scheduled during audit relay', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const stub = getBundleStub(env, config, 'o11y');
@@ -3548,6 +3592,7 @@ describe('bundle delivered key index (B2-M01)', () => {
     // Nothing is indexed on the cold-start path; the alarm slice indexes both rows.
     expect(await indexRows(stub)).toHaveLength(0);
     await runInDurableObject(stub, async (instance, state) => {
+      await state.storage.deleteAlarm();
       await instance.alarm();
       expect(
         state.storage.sql
@@ -3660,6 +3705,7 @@ describe('bundle delivered key index (B2-M01)', () => {
         expect(nextAlarm).not.toBeNull();
         expect(nextAlarm! - Date.now()).toBeLessThan(5_000);
         // Immediate backfill alarm must NOT invoke relay again while relay backoff is active.
+        await state.storage.deleteAlarm();
         await instance.alarm();
         expect(relaySpy).toHaveBeenCalledTimes(1);
       } finally {
@@ -3687,6 +3733,7 @@ describe('bundle delivered key index (B2-M01)', () => {
         .spyOn(AuditLog.prototype, 'backfillDeliveredKeys')
         .mockReturnValue({ done: false, checkpoint: 0, indexedKeys: 0 });
       try {
+        await state.storage.deleteAlarm();
         await instance.alarm();
         expect(state.storage.kv.get<number>('audit-relay-next-at')).toBeUndefined();
         expect(state.storage.kv.get<boolean>('delivered-key-backfill-pending')).toBe(true);
@@ -3706,6 +3753,7 @@ describe('bundle delivered key index (B2-M01)', () => {
       expect(fence! - beforeRead).toBeLessThan(60_000);
       const relaySpy = vi.spyOn(AuditLog.prototype, 'relay');
       try {
+        await state.storage.deleteAlarm();
         await instance.alarm();
         expect(relaySpy).not.toHaveBeenCalled();
         // Once the 30s relay delay expires, the next alarm relays the fresh row immediately.
@@ -3928,6 +3976,7 @@ describe('bundle delivered key index (B2-M01)', () => {
     await runInDurableObject(stub, async (instance, state) => {
       const backfill = vi.spyOn(AuditLog.prototype, 'backfillDeliveredKeys');
       try {
+        await state.storage.deleteAlarm();
         await instance.alarm();
         expect(backfill).not.toHaveBeenCalled();
         expect(state.storage.kv.get<boolean>('delivered-key-backfill-pending')).toBeUndefined();

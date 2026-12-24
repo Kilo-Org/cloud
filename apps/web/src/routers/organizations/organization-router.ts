@@ -73,7 +73,8 @@ import {
   getCreditTransactionsForOrganization,
   getCreditTransactionsForOrganizationPage,
 } from '@kilocode/web-shared/lib/creditTransactions';
-import { getCreditBlocks } from '@/lib/getCreditBlocks';
+import { getCreditBlocks, computeExpiringCreditGroups } from '@/lib/getCreditBlocks';
+import { loadOpenExpiringCreditTransactions } from '@/lib/open-expiring-credits';
 import { ORGANIZATION_CREDIT_ACTOR } from '@kilocode/db/credit-expiration';
 import {
   processOrganizationExpirations,
@@ -147,6 +148,11 @@ const MAX_CREDIT_BLOCK_DEDUCTIONS = 100;
 
 const OrganizationTransactionsPageInputSchema = OrganizationIdInputSchema.extend({
   cursor: z.string().optional(),
+});
+
+const ExpiringCreditGroupSchema = z.object({
+  expiry_date: z.string(),
+  balance_mUsd: z.number(),
 });
 
 const OrganizationInvoicesPageInputSchema = OrganizationInvoicesInputSchema.extend({
@@ -795,6 +801,34 @@ export const organizationsRouter = createTRPCRouter({
       return {
         ...blocks,
         deductions: readsLedger ? blocks.deductions.slice(0, MAX_CREDIT_BLOCK_DEDUCTIONS) : [],
+      };
+    }),
+
+  getExpiringCredits: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsBillingRead })
+    .output(z.object({ expiringCreditGroups: z.array(ExpiringCreditGroupSchema) }))
+    .query(async opts => {
+      const now = new Date();
+      const organizationId = opts.input.organizationId;
+
+      const org = await getOrganizationById(organizationId);
+      if (!org) throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
+
+      const transactions = await loadOpenExpiringCreditTransactions({
+        type: 'organization',
+        id: org.id,
+      });
+
+      return {
+        expiringCreditGroups: computeExpiringCreditGroups(
+          transactions,
+          {
+            id: org.id,
+            microdollars_used: org.microdollars_used,
+            total_microdollars_acquired: org.total_microdollars_acquired,
+          },
+          now
+        ),
       };
     }),
 

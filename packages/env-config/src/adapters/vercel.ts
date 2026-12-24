@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { ProtectedVarConflictError, type ReconcilePlan } from '../diff';
-import { fetchWithRetry, RemoteApiError, type HttpRetryOptions } from './http';
+import { fetchWithRetry, readJsonBody, RemoteApiError, type HttpRetryOptions } from './http';
 
 const VERCEL_API_BASE = 'https://api.vercel.com';
 const VERCEL_USER_AGENT = 'kilo-env-config';
@@ -112,7 +112,7 @@ export async function readVercelProductionPlainVars(
     );
   }
 
-  const body: unknown = await response.json();
+  const body = await readJsonBody(response);
   const parsed = VercelEnvListResponseSchema.parse(body);
 
   const current = new Map<string, string>();
@@ -187,7 +187,7 @@ export async function applyVercelPlan(
         response.status === 429 || response.status >= 500
       );
     }
-    const rawBody: unknown = await response.json();
+    const rawBody = await readJsonBody(response);
     const parsed = VercelCreateResponseSchema.safeParse(rawBody);
     if (!parsed.success) {
       throw new Error(`Vercel create env '${op.key}' returned an unexpected response body`);

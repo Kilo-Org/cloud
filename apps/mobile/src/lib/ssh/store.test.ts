@@ -5,7 +5,7 @@ import { createSshTestDatabase } from './database.test-helpers';
 import { createForward, getForward, listForwards, type SshForwardInput } from './forwards';
 import { createHost, deleteHost, getHost, listHosts, type SshHostInput, updateHost } from './hosts';
 import { createKey, deleteKey, getKey, listKeys, type SshKeyInput, updateKey } from './keys';
-import { findKnownHost, listKnownHosts, removeKnownHost, trustHostKey } from './known-hosts';
+import { findKnownHosts, listKnownHosts, removeKnownHost, trustHostKey } from './known-hosts';
 import { createSnippet, getSnippet, listSnippets } from './snippets';
 
 const ids = vi.hoisted(() => {
@@ -194,12 +194,17 @@ describe('known hosts', () => {
     fingerprintSha256: 'SHA256:first',
   };
 
-  it('finds a trusted key by pattern and algorithm only', () => {
-    const trusted = trustHostKey(db, hostKey);
+  it('finds trusted keys by pattern ordered by algorithm', () => {
+    const rsa = trustHostKey(db, {
+      ...hostKey,
+      keyAlgorithm: 'ssh-rsa',
+      publicKeyBase64: 'AAAAB3NzaC1yc2E',
+      fingerprintSha256: 'SHA256:rsa',
+    });
+    const ed25519 = trustHostKey(db, hostKey);
 
-    expect(findKnownHost(db, hostKey.hostPattern, hostKey.keyAlgorithm)).toEqual(trusted);
-    expect(findKnownHost(db, hostKey.hostPattern, 'ssh-rsa')).toBeNull();
-    expect(findKnownHost(db, 'example.com', hostKey.keyAlgorithm)).toBeNull();
+    expect(findKnownHosts(db, hostKey.hostPattern)).toEqual([ed25519, rsa]);
+    expect(findKnownHosts(db, 'example.com')).toEqual([]);
   });
 
   it('rejects a second key for the same pattern and algorithm', () => {
@@ -221,7 +226,7 @@ describe('known hosts', () => {
     removeKnownHost(db, trusted.id);
 
     expect(listKnownHosts(db)).toEqual([]);
-    expect(findKnownHost(db, hostKey.hostPattern, hostKey.keyAlgorithm)).toBeNull();
+    expect(findKnownHosts(db, hostKey.hostPattern)).toEqual([]);
   });
 
   it('refuses an empty pattern or key', () => {

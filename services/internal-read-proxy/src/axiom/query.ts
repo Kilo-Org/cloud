@@ -9,6 +9,7 @@ import {
 import { withTimeoutSignal } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import { encodeRouteOutput, type ProxyRouteDefinition, type RouteExecutionOutput } from '../routes';
+import { isSensitiveOutputColumn } from '../sensitive-aliases';
 import { sha256Hex } from '../token-ledger';
 import {
   UPSTREAM_UNAVAILABLE,
@@ -254,7 +255,9 @@ async function executeAxiomAplWithSignal(
   const redactMemo: RedactMemo = { entries: new Map(), totalChars: 0 };
   // The service-level dataset allowlist, guarded APL parser, and response-provenance checks are the boundary; redaction is defense in depth.
   if (sourceColumns != null) {
-    const sensitiveCols = fields.map(field => isSensitiveFieldKey(field.name));
+    const sensitiveCols = fields.map(field =>
+      isSensitiveOutputColumn(field.name, query.sensitiveNames)
+    );
     for (let i = 0; i < rowCount; i++) {
       rows.push(
         sourceColumns.map((column, columnIndex) =>

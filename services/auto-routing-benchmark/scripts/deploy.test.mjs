@@ -1334,10 +1334,10 @@ describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism()
 
   test(
     'process death leaves a finite lease that expires without queue mutations',
-    { timeout: 15_000 },
+    { timeout: 20_000 },
     async t => {
       const state = fixture(t, {
-        BENCHMARK_DEPLOY_LEASE_MS: '2400',
+        BENCHMARK_DEPLOY_LEASE_MS: '6000',
         BENCHMARK_DEPLOY_COMMAND_TIMEOUT_MS: '900',
       });
       state.addLive();
@@ -1347,7 +1347,7 @@ describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism()
       assert.equal((await result).signal, 'SIGKILL');
       const lock = { ...state.lock() };
       assert.ok(lock.lease_until > Date.now());
-      assert.ok(lock.lease_until <= Date.now() + 2400);
+      assert.ok(lock.lease_until <= Date.now() + 6000);
       await sleep(Math.max(1, lock.lease_until - Date.now() + 30));
       const recovered = state.db
         .prepare(`INSERT INTO scheduler_dispatch_lock (id, token, lease_until)

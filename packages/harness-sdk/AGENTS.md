@@ -1160,7 +1160,9 @@ The words are the failure's own cause and never `Cause.pretty` — a stack trace
 in a tool result is paid for on every request of the session from then on.
 
 The calls of one turn run at once, because the model asks for several when they
-are independent. The session serialises nothing and offers no way to ask it to:
+are independent. At most 16 run at the same time, and a turn runs at most 64: a
+call past that is answered with a failed result, because the provider decides
+how many calls a turn holds. The session serialises nothing and offers no way to ask it to:
 **a tool that must not be re-entered holds its own permit**, beside the thing it
 is protecting. `questionTool` and `todoTool` both do, in four lines each.
 

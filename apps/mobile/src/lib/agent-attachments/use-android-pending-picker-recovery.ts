@@ -19,17 +19,19 @@ import { captureTelemetry } from '@/lib/telemetry/error-sink';
 type UseAndroidPendingPickerRecoveryOptions = {
   surface: AttachmentSurface;
   sessionId: string | null;
+  organizationId: string | null;
   addCandidates: (candidates: AgentAttachmentCandidate[]) => Promise<void>;
 };
 
 /**
  * Recover a pending Android image-picker result after an Activity recreation.
  * Runs on mount and on `AppState` `'active'`. Accepts the result only when the
- * stored launch context matches the current account, surface, and session, and
- * is younger than 10 minutes. A matching context is consumed and cleared once.
- * An expired context is discarded and cleared (no composer should attach it).
- * A non-expired mismatch (wrong account/surface/session) is left untouched so
- * the matching composer — multiple composers stay mounted — can still read it.
+ * stored launch context matches the current account, surface, session, and
+ * organization, and is younger than 10 minutes. A matching context is consumed
+ * and cleared once. An expired context is discarded and cleared (no composer
+ * should attach it). A non-expired mismatch (wrong account/surface/session/
+ * organization) is left untouched so the matching composer — multiple
+ * composers stay mounted — can still read it.
  *
  * Best effort: a failed consume, candidate add, or clear is reported once and
  * swallowed, and a failed clear leaves the stored context for the next
@@ -38,7 +40,7 @@ type UseAndroidPendingPickerRecoveryOptions = {
 export function useAndroidPendingPickerRecovery(
   options: UseAndroidPendingPickerRecoveryOptions
 ): void {
-  const { surface, sessionId, addCandidates } = options;
+  const { surface, sessionId, organizationId, addCandidates } = options;
   const { userId } = useCurrentUserId();
 
   const userIdRef = useRef(userId);
@@ -47,6 +49,8 @@ export function useAndroidPendingPickerRecovery(
   surfaceRef.current = surface;
   const sessionIdRef = useRef(sessionId);
   sessionIdRef.current = sessionId;
+  const organizationIdRef = useRef(organizationId);
+  organizationIdRef.current = organizationId;
   const addCandidatesRef = useRef(addCandidates);
   addCandidatesRef.current = addCandidates;
   const inFlightRef = useRef(false);
@@ -68,19 +72,29 @@ export function useAndroidPendingPickerRecovery(
       if (currentUserId === undefined) {
         return;
       }
+      const matchesScope = () => {
+        const activeUserId = userIdRef.current;
+        return (
+          activeUserId !== undefined &&
+          Date.now() - context.launchedAt <= PICKER_LAUNCH_CONTEXT_TTL_MS &&
+          context.userId === activeUserId &&
+          context.surface === surfaceRef.current &&
+          context.sessionId === sessionIdRef.current &&
+          (context.organizationId ?? null) === organizationIdRef.current
+        );
+      };
       const expired = Date.now() - context.launchedAt > PICKER_LAUNCH_CONTEXT_TTL_MS;
-      const matches =
-        !expired &&
-        context.userId === currentUserId &&
-        context.surface === surfaceRef.current &&
-        context.sessionId === sessionIdRef.current;
-      if (matches) {
+      if (matchesScope()) {
         const assets = await consumeAndroidPendingPickerResult();
+        // The scope can change while the native result is being read. Attach
+        // only if this hook still represents the same account, surface,
+        // session, and organization after the await.
+        const stillMatches = matchesScope();
         // Attach before clearing: the result is already consumed and cannot be
         // read again, so a failed clear must not skip the assets the person
         // picked. A clear that still fails leaves the context for the next
         // app-active edge, which consumes nothing and retries the clear.
-        if (assets.length > 0) {
+        if (assets.length > 0 && stillMatches) {
           await addCandidatesRef.current(assets.map(asset => normalizeImageAsset(asset)));
         }
         await clearPickerLaunchContext();
@@ -92,9 +106,9 @@ export function useAndroidPendingPickerRecovery(
         await discardAndroidPendingPickerResult();
         await clearPickerLaunchContext();
       }
-      // Non-expired mismatch (wrong account/surface/session): another mounted
-      // composer may still match this context. Leave both the context and the
-      // native result for that composer.
+      // Non-expired mismatch (wrong account/surface/session/organization):
+      // another mounted composer may still match this context. Leave both the
+      // context and the native result for that composer.
     } catch (error) {
       // Best effort and self-contained: the call sites fire this off with
       // `void recover()`, so a rejection must not escape as an unhandled one.
@@ -121,5 +135,5 @@ export function useAndroidPendingPickerRecovery(
     return () => {
       subscription.remove();
     };
-  }, [recover, userId]);
+  }, [recover, userId, organizationId]);
 }

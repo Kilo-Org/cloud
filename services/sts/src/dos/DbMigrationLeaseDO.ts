@@ -61,6 +61,7 @@ import {
   type PolicyIdentity,
 } from '../policy/schema';
 import {
+  AlarmRuns,
   GithubHttpCallerSchema,
   consumeGithubOidcJti,
   ensureSchemaVersion,
@@ -551,7 +552,13 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
    *    `unconfirmed` and audits them.
    * 5. Relays audit events to `AUDIT_QUEUE` and prunes rows past retention.
    */
-  override async alarm(): Promise<void> {
+  override alarm(): Promise<void> {
+    return this.#alarmRuns.run(() => this.#runAlarm());
+  }
+
+  readonly #alarmRuns = new AlarmRuns();
+
+  async #runAlarm(): Promise<void> {
     const now = Date.now();
     // Pending rows whose budget elapsed without updating (isolate crash) become owed drops so any
     // role Postgres may have created is still cleaned up; a creation this instance is running is

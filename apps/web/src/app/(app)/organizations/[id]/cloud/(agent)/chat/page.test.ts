@@ -1,6 +1,9 @@
 jest.mock('@/lib/organizations/organization-auth', () => ({
   getAuthorizedOrgContext: jest.fn(),
 }));
+jest.mock('@/lib/auth/server-component-auth', () => ({
+  getServerComponentAuth: jest.fn(),
+}));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   signInUrlWithCallbackPath: jest.fn(),
 }));
@@ -27,7 +30,7 @@ jest.mock('@/components/cloud-agent-next/LegacySessionViewer', () => ({
   LegacySessionViewer: () => null,
 }));
 jest.mock('@/components/cloud-agent-next/server/PrefetchedCloudChat', () => ({
-  PrefetchedCloudChat: ({ children }: { children: unknown }) => children,
+  PrefetchedCloudChat: () => null,
 }));
 jest.mock('@/components/cloud-agent-next/server/read-known-models', () => ({
   readKnownModels: jest.fn(async () => []),
@@ -47,6 +50,8 @@ import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organ
 import type * as OrganizationAuth from '@/lib/organizations/organization-auth';
 import type * as UserServer from '@kilocode/web-shared/lib/user/server';
 import type * as NextNavigation from 'next/navigation';
+import type * as ServerComponentAuth from '@/lib/auth/server-component-auth';
+import type * as RedirectToSessionScope from '@/components/cloud-agent-next/server/redirect-to-session-scope';
 import OrganizationCloudChatPage from './page';
 
 type AuthResult = Awaited<ReturnType<typeof OrganizationAuth.getAuthorizedOrgContext>>;
@@ -55,13 +60,27 @@ const previousReact = Reflect.get(globalThis, 'React');
 const { getAuthorizedOrgContext } = jest.requireMock<typeof OrganizationAuth>(
   '@/lib/organizations/organization-auth'
 );
+const { getServerComponentAuth } = jest.requireMock<typeof ServerComponentAuth>(
+  '@/lib/auth/server-component-auth'
+);
 const { signInUrlWithCallbackPath } = jest.requireMock<typeof UserServer>(
   '@kilocode/web-shared/lib/user/server'
 );
 const { redirect } = jest.requireMock<typeof NextNavigation>('next/navigation');
+const { redirectToSessionScope } = jest.requireMock<typeof RedirectToSessionScope>(
+  '@/components/cloud-agent-next/server/redirect-to-session-scope'
+);
+const { CloudChatPageWrapperNext } = jest.requireMock<{
+  CloudChatPageWrapperNext: unknown;
+}>('./CloudChatPageWrapperNext');
+const { PrefetchedCloudChat } = jest.requireMock<{
+  PrefetchedCloudChat: unknown;
+}>('@/components/cloud-agent-next/server/PrefetchedCloudChat');
 const mockAuth = jest.mocked(getAuthorizedOrgContext);
+const mockGetServerComponentAuth = jest.mocked(getServerComponentAuth);
 const mockSignInUrl = jest.mocked(signInUrlWithCallbackPath);
 const mockRedirect = jest.mocked(redirect);
+const mockRedirectToSessionScope = jest.mocked(redirectToSessionScope);
 
 beforeAll(() => {
   Reflect.set(globalThis, 'React', React);
@@ -88,6 +107,12 @@ describe('OrganizationCloudChatPage', () => {
 
   beforeEach(async () => {
     mockAuth.mockReset();
+    mockGetServerComponentAuth.mockReset();
+    mockGetServerComponentAuth.mockResolvedValue({
+      user: { id: 'auth-user' },
+      authFailedResponse: null,
+    } as never);
+    mockRedirectToSessionScope.mockReset();
     mockRedirect.mockClear();
     mockSignInUrl.mockReset();
     const owner = await insertTestUser();
@@ -156,5 +181,59 @@ describe('OrganizationCloudChatPage', () => {
     mockAuth.mockResolvedValue(refusal(401, 'Unauthorized'));
 
     await expect(render(organization.id)).rejects.toThrow('redirect:/users/sign_in');
+  });
+
+  it('renders the shell immediately while transcript hydration streams behind Suspense with the resolved auth', async () => {
+    const member = await insertTestUser();
+    const resolvedAuth = {
+      user: { ...member, role: 'member' },
+      authFailedResponse: null,
+    };
+    const loader = async () => null;
+    mockGetServerComponentAuth.mockResolvedValue(resolvedAuth as never);
+    mockAuth.mockResolvedValue({
+      success: true,
+      data: {
+        user: { ...member, role: 'member' },
+        organization,
+        access: { kind: 'member', role: 'member' },
+      },
+    });
+    mockRedirectToSessionScope.mockResolvedValue(loader as never);
+
+    const element = await OrganizationCloudChatPage({
+      params: Promise.resolve({ id: organization.id }),
+      searchParams: Promise.resolve({ sessionId: 'ses_12345678901234567890123456' }),
+    });
+
+    expect(mockAuth).toHaveBeenCalledWith(organization.id, undefined, {
+      surface: 'server-component',
+      resolvedAuth,
+    });
+    expect(mockRedirectToSessionScope).toHaveBeenCalledWith(
+      expect.objectContaining({ resolvedAuth })
+    );
+    expect(element.type).toBe(React.Fragment);
+    const children = React.Children.toArray(
+      (element as React.ReactElement<{ children: React.ReactNode }>).props.children
+    );
+    expect(children).toHaveLength(2);
+    const [shell, hydration] = children;
+    expect(React.isValidElement(shell) ? shell.type : null).toBe(CloudChatPageWrapperNext);
+    expect(React.isValidElement(hydration) ? hydration.type : null).toBe(React.Suspense);
+    const hydrationChildren = React.Children.toArray(
+      (hydration as React.ReactElement<{ children: React.ReactNode }>).props.children
+    );
+    expect(hydrationChildren).toHaveLength(1);
+    const prefetch = hydrationChildren[0];
+    expect(React.isValidElement(prefetch) ? prefetch.type : null).toBe(PrefetchedCloudChat);
+    expect(
+      (prefetch as React.ReactElement<{ resolvedAuth?: unknown; prefetchedSession?: unknown }>)
+        .props.resolvedAuth
+    ).toBe(resolvedAuth);
+    expect(
+      (prefetch as React.ReactElement<{ resolvedAuth?: unknown; prefetchedSession?: unknown }>)
+        .props.prefetchedSession
+    ).toBe(loader);
   });
 });

@@ -14,7 +14,7 @@ import { normalizePublicInferenceProvider } from '@/lib/public-inference-provide
 /** A model added to the snapshot under a provider that may not exist upstream. */
 export type SnapshotExtraModel = {
   model: OpenRouterModel;
-  provider: { slug: string; name: string; training: boolean; retainsPrompts: boolean };
+  provider: { slug: string; name: string; noTraining: boolean; zdr: boolean };
 };
 
 /**
@@ -34,7 +34,7 @@ export async function buildPublicCustomLlmSnapshotModels(
       }
       const shortRequestPricing = definition.pricing?.[0];
       const isFree = await isFreeModel(public_id);
-      const training = customLlmMayTrainOnPrompts(definition, isFree);
+      const noTraining = !customLlmMayTrainOnPrompts(definition, isFree);
       const model: OpenRouterModel = {
         slug: normalizeModelId(public_id),
         name: definition.display_name,
@@ -54,7 +54,7 @@ export async function buildPublicCustomLlmSnapshotModels(
                 completion: formatPricePerToken(shortRequestPricing.output),
               }
             : { prompt: '0', completion: '0' },
-          data_policy: { training, retainsPrompts: true },
+          data_policy: { noTraining, zdr: false },
         },
       };
       return [...new Set(definition.public.inference_providers)].map(slug => ({
@@ -62,8 +62,8 @@ export async function buildPublicCustomLlmSnapshotModels(
         provider: {
           slug,
           name: normalizePublicInferenceProvider(slug).name,
-          training,
-          retainsPrompts: true,
+          noTraining,
+          zdr: false,
         },
       }));
     })

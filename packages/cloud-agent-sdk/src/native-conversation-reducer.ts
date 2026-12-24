@@ -4,6 +4,12 @@ import {
   kilo2EventSchema,
   kilo2MessageSchema,
 } from '@kilocode/session-ingest-contracts';
+import {
+  NATIVE_MESSAGE_CONTENT_MAX_LENGTH,
+  NATIVE_MESSAGE_MAX_PARTS,
+  NATIVE_PART_TEXT_MAX_LENGTH,
+  NATIVE_TRANSCRIPT_MAX_LENGTH,
+} from './limits';
 import type { NativeEvent } from './native-sync';
 import { messageIDFromEventID } from './message-id';
 import {
@@ -275,6 +281,364 @@ function readEventField(value: object, key: string): unknown {
   return key in value ? (value as Record<string, unknown>)[key] : undefined;
 }
 
+/** Characters a stored value holds in its strings and keys. */
+function valueLength(value: unknown): number {
+  if (typeof value === 'string') return value.length;
+  if (typeof value !== 'object' || value === null) return 0;
+  let length = 0;
+  for (const [key, item] of Object.entries(value)) length += key.length + valueLength(item);
+  return length;
+}
+
+type StoredMessage = NativeSnapshotMessage['message'];
+type StoredContentPart = NonNullable<StoredMessage['content']>[number];
+
+/**
+ * Characters live frames added to each message. A frame adjusts the count by what it replaced,
+ * so stored parts it does not touch are never read. A snapshot message starts without a count.
+ */
+const liveLengths = new WeakMap<StoredMessage, number>();
+
+/** Characters live frames added to one entry; entries from outside projection carry none. */
+const entryLengths = new WeakMap<NativeSnapshotMessage, number>();
+
+/** Live characters held by one transcript array, tracked as projection results pass through. */
+const transcriptLengths = new WeakMap<readonly NativeSnapshotMessage[], number>();
+
+/** Copies an entry with its new message, recording the live length without reading the message. */
+function withLiveMessage(
+  entry: NativeSnapshotMessage,
+  message: StoredMessage
+): NativeSnapshotMessage {
+  const next = { ...entry, message };
+  entryLengths.set(next, liveLengths.get(message) ?? 0);
+  return next;
+}
+
+/** Copies an entry marked incomplete, keeping its live length tracked. */
+function withIncomplete(entry: NativeSnapshotMessage): NativeSnapshotMessage {
+  const next = { ...entry, incomplete: true };
+  entryLengths.set(next, liveLengths.get(entry.message) ?? 0);
+  return next;
+}
+
+/** Carries the count to a message whose fields, but not its content parts, were replaced. */
+function carryLiveLength(previous: StoredMessage, next: StoredMessage): StoredMessage {
+  const growth =
+    valueLength({ ...next, content: undefined }) - valueLength({ ...previous, content: undefined });
+  liveLengths.set(next, Math.max(0, (liveLengths.get(previous) ?? 0) + growth));
+  return next;
+}
+
+/** Live characters held by a transcript array; scans entries once when it was built externally. */
+function transcriptLength(messages: readonly NativeSnapshotMessage[]): number {
+  const known = transcriptLengths.get(messages);
+  if (known !== undefined) return known;
+  let total = 0;
+  for (const entry of messages) total += entryLengths.get(entry) ?? 0;
+  transcriptLengths.set(messages, total);
+  return total;
+}
+
+/** Appends one entry, dropping the oldest entries that no longer fit the transcript budget. */
+function appendEntry(
+  messages: NativeSnapshotMessage[],
+  entry: NativeSnapshotMessage
+): NativeSnapshotMessage[] {
+  const length = valueLength(entry.message);
+  liveLengths.set(entry.message, length);
+  entryLengths.set(entry, length);
+  const total = transcriptLength(messages) + length;
+  if (total <= NATIVE_TRANSCRIPT_MAX_LENGTH) {
+    const next = [...messages, entry];
+    transcriptLengths.set(next, total);
+    return next;
+  }
+  const trimmed = trimTranscript(messages, entry);
+  const next = [...messages.slice(trimmed.start), entry];
+  transcriptLengths.set(next, trimmed.total);
+  return next;
+}
+
+/**
+ * The oldest entry that still fits the transcript budget, and the kept entries' live characters.
+ * The newest entry always stays.
+ */
+function trimTranscript(
+  messages: readonly NativeSnapshotMessage[],
+  newest?: NativeSnapshotMessage
+): { start: number; total: number } {
+  const count = messages.length + (newest === undefined ? 0 : 1);
+  let total = 0;
+  let start = count;
+  while (start > 0) {
+    const index = start - 1;
+    const entry = newest !== undefined && index === messages.length ? newest : messages[index];
+    if (!entry) break;
+    const length = entryLengths.get(entry) ?? liveLengths.get(entry.message) ?? 0;
+    if (start < count && total + length > NATIVE_TRANSCRIPT_MAX_LENGTH) break;
+    total += length;
+    start--;
+  }
+  return { start, total };
+}
+
+/** Drops the oldest entries when the transcript exceeds its budget, without scanning under it. */
+function fitTranscript(
+  messages: NativeSnapshotMessage[],
+  total: number
+): { messages: NativeSnapshotMessage[]; total: number } {
+  if (total <= NATIVE_TRANSCRIPT_MAX_LENGTH) {
+    transcriptLengths.set(messages, total);
+    return { messages, total };
+  }
+  const trimmed = trimTranscript(messages);
+  if (trimmed.start === 0) {
+    transcriptLengths.set(messages, trimmed.total);
+    return { messages, total: trimmed.total };
+  }
+  const fitted = messages.slice(trimmed.start);
+  transcriptLengths.set(fitted, trimmed.total);
+  return { messages: fitted, total: trimmed.total };
+}
+
+/** Fits a transcript after retained entries changed, given their net live-length growth. */
+function fitTranscriptUpdate(
+  previous: readonly NativeSnapshotMessage[],
+  next: NativeSnapshotMessage[],
+  growth: number
+): NativeSnapshotMessage[] {
+  return fitTranscript(next, Math.max(0, transcriptLength(previous) + growth)).messages;
+}
+
+/** Characters one part may still grow by and its message may still hold. */
+function partRoom(message: StoredMessage, previousLength: number): number {
+  return Math.min(
+    NATIVE_PART_TEXT_MAX_LENGTH - previousLength,
+    NATIVE_MESSAGE_CONTENT_MAX_LENGTH - (liveLengths.get(message) ?? 0)
+  );
+}
+
+/** Characters one replacement part may hold, capped by the part and message limits. */
+function allowedPartLength(message: StoredMessage, previousLength: number): number {
+  return previousLength + Math.max(0, partRoom(message, previousLength));
+}
+
+/** Appends live text up to what the part and its message may still hold. */
+function appendPartText(message: StoredMessage, previous: string, delta: string): string {
+  const room = partRoom(message, previous.length);
+  if (room >= delta.length) return previous + delta;
+  return room <= 0 ? previous : previous + delta.slice(0, room);
+}
+
+/** Replaces part text with what fits the part and its message limits. */
+function replacePartText(message: StoredMessage, previous: string, text: string): string {
+  const room = partRoom(message, previous.length);
+  if (room >= text.length - previous.length) return text;
+  return text.slice(0, Math.max(0, previous.length + Math.max(0, room)));
+}
+
+/** Copies a JSON value within a character budget, cutting strings and dropping entries past it. */
+function boundJson(value: unknown, budget: number): { value: unknown; length: number } {
+  if (budget <= 0) {
+    if (typeof value === 'string') return { value: '', length: 0 };
+    if (Array.isArray(value)) return { value: [], length: 0 };
+    if (typeof value === 'object' && value !== null) return { value: {}, length: 0 };
+    return { value, length: 0 };
+  }
+  const held = valueLength(value);
+  if (held <= budget) return { value, length: held };
+  if (typeof value === 'string') return { value: value.slice(0, budget), length: budget };
+  if (Array.isArray(value)) {
+    const items: unknown[] = [];
+    let used = 0;
+    for (const item of value) {
+      const keyLength = String(items.length).length;
+      if (used + keyLength > budget) break;
+      const bounded = boundJson(item, budget - used - keyLength);
+      items.push(bounded.value);
+      used += keyLength + bounded.length;
+    }
+    return { value: items, length: used };
+  }
+  if (typeof value === 'object' && value !== null) {
+    const entries: [string, unknown][] = [];
+    let used = 0;
+    for (const [key, item] of Object.entries(value)) {
+      if (used + key.length > budget) break;
+      const bounded = boundJson(item, budget - used - key.length);
+      entries.push([key, bounded.value]);
+      used += key.length + bounded.length;
+    }
+    return { value: Object.fromEntries(entries), length: used };
+  }
+  return { value, length: 0 };
+}
+
+/** Copies a JSON record within a character budget, cutting strings and dropping entries past it. */
+function boundRecord(
+  value: Record<string, unknown>,
+  budget: number
+): { value: Record<string, unknown>; length: number } {
+  if (budget <= 0) return { value: {}, length: 0 };
+  const held = valueLength(value);
+  if (held <= budget) return { value, length: held };
+  const entries: [string, unknown][] = [];
+  let used = 0;
+  for (const [key, item] of Object.entries(value)) {
+    if (used + key.length > budget) break;
+    const bounded = boundJson(item, budget - used - key.length);
+    entries.push([key, bounded.value]);
+    used += key.length + bounded.length;
+  }
+  return { value: Object.fromEntries(entries), length: used };
+}
+
+type ToolContent = z.infer<typeof toolContentSchema>[number];
+
+/**
+ * Keeps tool result entries within a character budget. Text entries are trimmed to the
+ * remaining room; an oversized file entry is dropped whole because a truncated URI is useless.
+ */
+function boundToolContent(
+  content: readonly ToolContent[],
+  room: number
+): { value: ToolContent[]; length: number } {
+  let remaining = Math.max(0, room);
+  const entries: ToolContent[] = [];
+  let used = 0;
+  for (const entry of content) {
+    if (remaining <= 0) break;
+    const keyLength = String(entries.length).length;
+    const held = valueLength(entry);
+    if (keyLength + held <= remaining) {
+      entries.push(entry);
+      remaining -= keyLength + held;
+      used += keyLength + held;
+      continue;
+    }
+    if (entry.type !== 'text' || typeof entry.text !== 'string') continue;
+    const overhead = held - entry.text.length;
+    const allowance = remaining - keyLength - overhead;
+    if (allowance <= 0) continue;
+    const text = entry.text.slice(0, allowance);
+    if (text.length === 0) continue;
+    entries.push({ ...entry, text });
+    const length = keyLength + overhead + text.length;
+    remaining -= length;
+    used += length;
+  }
+  return { value: entries, length: used };
+}
+
+/** Copies one tool content part within a character budget, keeping it schema-valid. */
+function boundToolPart(
+  part: StoredContentPart,
+  room: number
+): { part: StoredContentPart; length: number } | undefined {
+  const state = part.state;
+  if (!state) return undefined;
+  const partBase = Object.fromEntries(Object.entries(part).filter(([key]) => key !== 'native'));
+  const stateBase = Object.fromEntries(
+    Object.entries(state).filter(
+      ([key]) => key !== 'content' && key !== 'metadata' && key !== 'error'
+    )
+  );
+  stateBase['input'] = typeof state.input === 'string' ? '' : {};
+  const budgetBase = {
+    ...partBase,
+    native: undefined,
+    state: { ...stateBase, content: undefined, metadata: undefined, error: undefined },
+  };
+  let budget = room - valueLength(budgetBase);
+  if (budget < 0) return undefined;
+  let error: unknown;
+  if (state.error !== undefined) {
+    const bounded = boundRecord(state.error, budget);
+    const parsed = errorSchema.safeParse(bounded.value);
+    if (parsed.success) {
+      error = parsed.data;
+      budget -= bounded.length;
+    }
+  }
+  const input =
+    typeof state.input === 'string'
+      ? state.input.slice(0, budget)
+      : boundRecord(state.input, budget).value;
+  budget -= typeof input === 'string' ? input.length : valueLength(input);
+  let content: ToolContent[] | undefined;
+  if (state.content !== undefined) {
+    const bounded = boundToolContent(state.content, budget);
+    content = bounded.value;
+    budget -= bounded.length;
+  }
+  let metadata: Record<string, unknown> | undefined;
+  if (state.metadata !== undefined) {
+    const bounded = boundRecord(state.metadata, budget);
+    metadata = bounded.value;
+    budget -= bounded.length;
+  }
+  const rawNative = part['native'];
+  let native: unknown;
+  if (rawNative !== undefined) {
+    const bounded =
+      typeof rawNative === 'object' && rawNative !== null && !Array.isArray(rawNative)
+        ? boundRecord(rawNative as Record<string, unknown>, budget)
+        : boundJson(rawNative, budget);
+    native = bounded.value;
+    budget -= bounded.length;
+  }
+  const parsed = contentPartSchema.safeParse({
+    ...partBase,
+    ...(rawNative === undefined ? {} : { native }),
+    state: {
+      ...stateBase,
+      input,
+      ...(error === undefined ? {} : { error }),
+      ...(content === undefined ? {} : { content }),
+      ...(metadata === undefined ? {} : { metadata }),
+    },
+  });
+  if (!parsed.success) return undefined;
+  const length = valueLength(parsed.data);
+  if (length > room) return undefined;
+  return { part: parsed.data, length };
+}
+
+/** Copies content parts within the part and message character limits. */
+function boundContentParts(content: StoredContentPart[]): StoredContentPart[] {
+  let remaining = NATIVE_MESSAGE_CONTENT_MAX_LENGTH;
+  const parts: StoredContentPart[] = [];
+  let changed = false;
+  for (const part of content) {
+    if (parts.length >= NATIVE_MESSAGE_MAX_PARTS || remaining <= 0) {
+      changed = true;
+      break;
+    }
+    const limit = Math.min(NATIVE_PART_TEXT_MAX_LENGTH, remaining);
+    const held = valueLength(part);
+    if (held <= limit) {
+      parts.push(part);
+      remaining -= held;
+      continue;
+    }
+    changed = true;
+    if (part.type === 'tool' && part.state !== undefined) {
+      const bounded = boundToolPart(part, limit);
+      if (bounded === undefined) continue;
+      parts.push(bounded.part);
+      remaining -= bounded.length;
+      continue;
+    }
+    const bounded = boundJson(part, limit);
+    const parsed = contentPartSchema.safeParse(bounded.value);
+    if (!parsed.success) continue;
+    parts.push(parsed.data);
+    remaining -= bounded.length;
+  }
+  return !changed && parts.length === content.length ? content : parts;
+}
+
 /** The entries one frame replaced, or `undefined` when it may have touched untracked ones. */
 export type NativeEventProjection = {
   messages: NativeSnapshotMessage[];
@@ -314,7 +678,7 @@ export function projectNativeEvent(
     const message = messageSchema.parse(value);
     if (messages.some(item => item.message.id === message.id))
       return { messages, changed: undefined };
-    return { messages: [...messages, { message, seq: frame.seq }], changed: undefined };
+    return { messages: appendEntry(messages, { message, seq: frame.seq }), changed: undefined };
   };
   if (event.type === 'session.inbox.enqueued') {
     const { data } = event;
@@ -326,14 +690,19 @@ export function projectNativeEvent(
       type: item.type,
       time: { created },
     });
-    if (messages.some(entry => entry.message.id === message.id))
-      return {
-        messages: messages.map(entry =>
-          entry.message.id === message.id ? { ...entry, message } : entry
-        ),
-        changed: undefined,
-      };
-    return { messages: [...messages, { message, seq: frame.seq }], changed: undefined };
+    if (messages.some(entry => entry.message.id === message.id)) {
+      let growth = 0;
+      const next = messages.map(entry => {
+        if (entry.message.id !== message.id) return entry;
+        const updated = withLiveMessage(entry, carryLiveLength(entry.message, message));
+        growth +=
+          (entryLengths.get(updated) ?? 0) -
+          (entryLengths.get(entry) ?? liveLengths.get(entry.message) ?? 0);
+        return updated;
+      });
+      return { messages: fitTranscriptUpdate(messages, next, growth), changed: undefined };
+    }
+    return { messages: appendEntry(messages, { message, seq: frame.seq }), changed: undefined };
   }
   if (event.type === 'session.inbox.cancelled') {
     const { data } = event;
@@ -349,13 +718,13 @@ export function projectNativeEvent(
     return {
       messages: [
         ...messages.filter(item => item !== current),
-        {
-          ...current,
-          message: {
+        withLiveMessage(
+          current,
+          carryLiveLength(current.message, {
             ...current.message,
             time: { ...current.message.time, created: requireCreated(created) },
-          },
-        },
+          })
+        ),
       ],
       changed: undefined,
     };
@@ -428,23 +797,28 @@ export function projectNativeEvent(
   if (event.type === 'session.shell.ended') {
     const { data } = event;
     const { shell } = data;
-    return {
-      messages: messages.map(item =>
-        item.message.type !== 'shell' || item.message['shellID'] !== shell.id
-          ? item
-          : {
-              ...item,
-              message: messageSchema.parse({
-                ...item.message,
-                status: shell.status,
-                exit: shell.exit,
-                output: data.output,
-                time: { ...item.message.time, completed: created },
-              }),
-            }
-      ),
-      changed: undefined,
-    };
+    let growth = 0;
+    const next = messages.map(item => {
+      if (item.message.type !== 'shell' || item.message['shellID'] !== shell.id) return item;
+      const updated = withLiveMessage(
+        item,
+        carryLiveLength(
+          item.message,
+          messageSchema.parse({
+            ...item.message,
+            status: shell.status,
+            exit: shell.exit,
+            output: data.output,
+            time: { ...item.message.time, completed: created },
+          })
+        )
+      );
+      growth +=
+        (entryLengths.get(updated) ?? 0) -
+        (entryLengths.get(item) ?? liveLengths.get(item.message) ?? 0);
+      return updated;
+    });
+    return { messages: fitTranscriptUpdate(messages, next, growth), changed: undefined };
   }
   if (
     event.type === 'session.execution.succeeded' ||
@@ -460,7 +834,10 @@ export function projectNativeEvent(
     }
     const settled = messages.map((item, index) =>
       index === currentAssistant && item.message.retry
-        ? { ...item, message: { ...item.message, retry: undefined } }
+        ? withLiveMessage(
+            item,
+            carryLiveLength(item.message, { ...item.message, retry: undefined })
+          )
         : item
     );
     if (event.type === 'session.execution.interrupted' && event.data.reason === 'shutdown')
@@ -478,7 +855,7 @@ export function projectNativeEvent(
       metadata: event.metadata,
       time: { created },
     });
-    return { messages: [...settled, { message, seq: frame.seq }], changed: undefined };
+    return { messages: appendEntry(settled, { message, seq: frame.seq }), changed: undefined };
   }
   if (event.type === 'session.synthetic') {
     const { data } = event;
@@ -542,12 +919,19 @@ export function projectNativeEvent(
       time: current?.message.status === 'running' ? current.message.time : { created },
     };
     if (current?.message.status !== 'running') return append(value);
-    return {
-      messages: messages.map(item =>
-        item !== current ? item : { ...item, message: messageSchema.parse(value) }
-      ),
-      changed: undefined,
-    };
+    let growth = 0;
+    const next = messages.map(item => {
+      if (item !== current) return item;
+      const updated = withLiveMessage(
+        item,
+        carryLiveLength(item.message, messageSchema.parse(value))
+      );
+      growth +=
+        (entryLengths.get(updated) ?? 0) -
+        (entryLengths.get(item) ?? liveLengths.get(item.message) ?? 0);
+      return updated;
+    });
+    return { messages: fitTranscriptUpdate(messages, next, growth), changed: undefined };
   }
   const messageID =
     readEventField(event.data, 'assistantMessageID') ?? readEventField(event.data, 'messageID');
@@ -565,37 +949,37 @@ export function projectNativeEvent(
     }
     const prior = messages.map((item, index) =>
       index === priorAssistant
-        ? {
-            ...item,
-            message: validateMessageWithoutContent(
-              {
-                ...item.message,
-                retry: undefined,
-                time: { ...item.message.time, completed: created },
-              },
-              item.message.content
-            ),
-          }
+        ? withLiveMessage(
+            item,
+            carryLiveLength(
+              item.message,
+              validateMessageWithoutContent(
+                {
+                  ...item.message,
+                  retry: undefined,
+                  time: { ...item.message.time, completed: created },
+                },
+                item.message.content
+              )
+            )
+          )
         : item
     );
     const { data } = event;
     return {
-      messages: [
-        ...prior,
-        {
-          seq: frame.seq,
-          message: messageSchema.parse({
-            id: messageID,
-            type: 'assistant',
-            agent: data.agent,
-            model: data.model,
-            metadata: event.metadata,
-            time: { created: data.started },
-            content: [],
-            ...(data.snapshot ? { snapshot: { start: data.snapshot } } : {}),
-          }),
-        },
-      ],
+      messages: appendEntry(prior, {
+        seq: frame.seq,
+        message: messageSchema.parse({
+          id: messageID,
+          type: 'assistant',
+          agent: data.agent,
+          model: data.model,
+          metadata: event.metadata,
+          time: { created: data.started },
+          content: [],
+          ...(data.snapshot ? { snapshot: { start: data.snapshot } } : {}),
+        }),
+      }),
       changed: undefined,
     };
   }
@@ -610,6 +994,8 @@ export function projectNativeEvent(
       return item;
     let contentToKeep = message.content;
     let contentReplacement: NativeSnapshotMessage['message']['content'];
+    // The one part a content-only frame replaces or adds.
+    let touched = -1;
     let next: Record<string, unknown> = { ...message };
     if (event.type === 'session.step.started') {
       const { data } = event;
@@ -668,8 +1054,10 @@ export function projectNativeEvent(
       next['retry'] = { attempt: data.attempt, at: data.at, error: data.error };
     } else if (event.type === 'session.message.content.updated') {
       const { data } = event;
-      next['content'] = data.content;
-      contentToKeep = data.content;
+      if (data.content.length > NATIVE_MESSAGE_MAX_PARTS) return item;
+      const content = boundContentParts(data.content);
+      next['content'] = content;
+      contentToKeep = content;
     } else {
       const content = [...(message.content ?? [])];
       const kind = event.type.startsWith('session.reasoning.') ? 'reasoning' : 'text';
@@ -691,21 +1079,46 @@ export function projectNativeEvent(
           }
         }
         if (index === undefined) {
+          if (content.length >= NATIVE_MESSAGE_MAX_PARTS) return item;
           // A replay may start with an ephemeral delta at the durable snapshot frontier.
           // Missing preceding parts stay incomplete until native snapshot recovery succeeds.
-          if (ordinal !== seen) return { ...item, incomplete: true };
+          if (ordinal !== seen) return withIncomplete(item);
           index = content.length;
-          content.push({
+          const basePart = {
             type: kind,
             text: '',
             ...(kind === 'reasoning'
               ? {
                   time: { created: typeof created === 'number' ? created : message.time.created },
-                  native: readEventField(event.data, 'native'),
                 }
               : {}),
-          });
+          };
+          const frontierNative =
+            event.type === 'session.reasoning.ended' || event.type === 'session.text.ended'
+              ? undefined
+              : readEventField(event.data, 'native');
+          if (frontierNative === undefined) {
+            content.push(basePart);
+          } else {
+            const delta = readEventField(event.data, 'delta');
+            const reserved =
+              typeof delta === 'string' ? Math.min(delta.length, NATIVE_PART_TEXT_MAX_LENGTH) : 0;
+            const budget = Math.max(
+              0,
+              allowedPartLength(message, 0) -
+                valueLength({ ...basePart, native: undefined }) -
+                reserved
+            );
+            const bounded =
+              typeof frontierNative === 'object' &&
+              frontierNative !== null &&
+              !Array.isArray(frontierNative)
+                ? boundRecord(frontierNative as Record<string, unknown>, budget)
+                : boundJson(frontierNative, budget);
+            content.push({ ...basePart, native: bounded.value });
+          }
         }
+        touched = index;
         const previous = content[index];
         if (!previous) return item;
         if (event.type === 'session.text.delta' || event.type === 'session.reasoning.delta') {
@@ -713,7 +1126,7 @@ export function projectNativeEvent(
           // to its text, so re-validating the accumulated part would cost what it grew to.
           content[index] = {
             ...previous,
-            text: `${previous.text ?? ''}${event.data.delta}`,
+            text: appendPartText(message, previous.text ?? '', event.data.delta),
           };
         } else if (
           event.type === 'session.text.started' ||
@@ -725,19 +1138,35 @@ export function projectNativeEvent(
           });
         } else {
           const ended = event.data;
+          const reasoningTime =
+            kind === 'reasoning'
+              ? {
+                  ...previous.time,
+                  created: previous.time?.created ?? created,
+                  completed: created,
+                }
+              : undefined;
+          const text = replacePartText(message, previous.text ?? '', ended.text);
+          let native: Record<string, unknown> | undefined;
+          if (ended.native !== undefined) {
+            const allowed = allowedPartLength(message, valueLength(previous));
+            const budget = Math.max(
+              0,
+              allowed -
+                valueLength({
+                  ...previous,
+                  text,
+                  native: undefined,
+                  ...(reasoningTime === undefined ? {} : { time: reasoningTime }),
+                })
+            );
+            native = boundRecord(ended.native, budget).value;
+          }
           content[index] = contentPartSchema.parse({
             ...previous,
-            text: ended.text,
-            ...(ended.native !== undefined ? { native: ended.native } : {}),
-            ...(kind === 'reasoning'
-              ? {
-                  time: {
-                    ...previous.time,
-                    created: previous.time?.created ?? created,
-                    completed: created,
-                  },
-                }
-              : {}),
+            text,
+            ...(native === undefined ? {} : { native }),
+            ...(reasoningTime === undefined ? {} : { time: reasoningTime }),
           });
         }
       } else if (
@@ -756,6 +1185,12 @@ export function projectNativeEvent(
             break;
           }
         }
+        // A tool whose start was dropped at the part limit has no part to update.
+        if (
+          content.length >= NATIVE_MESSAGE_MAX_PARTS &&
+          (index === -1 || event.type === 'session.tool.input.started')
+        )
+          return item;
         if (event.type === 'session.tool.input.started') {
           const started = event.data;
           index = content.length;
@@ -767,57 +1202,118 @@ export function projectNativeEvent(
             state: { status: 'streaming', input: '' },
           });
         }
+        touched = index;
         const previous = content[index];
-        if (!previous?.state) return { ...item, incomplete: true };
+        if (!previous?.state) return withIncomplete(item);
         const part = { ...previous };
         content[index] = part;
         const state = previous.state;
         if (event.type === 'session.tool.input.delta' && state.status === 'streaming')
           part.state = {
             ...state,
-            input: `${z.string().parse(state.input)}${event.data.delta}`,
+            input: appendPartText(message, z.string().parse(state.input), event.data.delta),
           };
         else if (event.type === 'session.tool.input.ended' && state.status === 'streaming')
-          part.state = { ...state, input: event.data.text };
+          part.state = {
+            ...state,
+            input: replacePartText(message, z.string().parse(state.input), event.data.text),
+          };
         else if (event.type === 'session.tool.called') {
           const toolData = event.data;
-          part['executed'] = toolData.executed;
-          part['native'] = toolData.native;
-          part.time = {
+          const previousLength = valueLength(previous);
+          const allowed = allowedPartLength(message, previousLength);
+          const time = {
             ...part.time,
             created: part.time?.created ?? requireCreated(created),
             ran: requireCreated(created),
           };
-          part.state = {
-            status: 'running',
-            input: toolData.input,
-            metadata: {},
+          const base = {
+            ...previous,
+            native: undefined,
+            executed: toolData.executed,
+            time,
+            state: { status: 'running', input: {}, metadata: {} },
           };
-        } else if (event.type === 'session.tool.progress' && state.status === 'running')
-          part.state = { ...state, metadata: event.data.metadata };
-        else if (
+          let budget = Math.max(0, allowed - valueLength(base));
+          const input = boundRecord(toolData.input, budget);
+          budget -= input.length;
+          const native =
+            toolData.native === undefined
+              ? undefined
+              : boundRecord(toolData.native, Math.max(0, budget));
+          part['executed'] = toolData.executed;
+          part['native'] = native?.value;
+          part.time = time;
+          part.state = { status: 'running', input: input.value, metadata: {} };
+        } else if (event.type === 'session.tool.progress' && state.status === 'running') {
+          const allowed = allowedPartLength(message, valueLength(previous));
+          const base = { ...previous, state: { ...state, metadata: {} } };
+          const budget = Math.max(0, allowed - valueLength(base));
+          part.state = { ...state, metadata: boundRecord(event.data.metadata, budget).value };
+        } else if (
           (event.type === 'session.tool.success' && state.status === 'running') ||
           (event.type === 'session.tool.failed' &&
             (state.status === 'streaming' || state.status === 'running'))
         ) {
-          part['executed'] = event.data.executed === true || part['executed'] === true;
-          if (event.data.native !== undefined)
-            part['native'] = {
-              ...optionalRecordSchema.parse(part['native']),
-              ...event.data.native,
-            };
-          part.time = {
+          const allowed = allowedPartLength(message, valueLength(previous));
+          const status = event.type === 'session.tool.success' ? 'completed' : 'error';
+          const input = typeof state.input === 'string' ? {} : state.input;
+          const time = {
             ...part.time,
             created: part.time?.created ?? requireCreated(created),
             completed: requireCreated(created),
           };
+          const executed = event.data.executed === true || part['executed'] === true;
+          const base = {
+            ...previous,
+            executed,
+            native: undefined,
+            time,
+            state: { status, input, content: undefined, metadata: undefined, error: undefined },
+          };
+          let budget = Math.max(0, allowed - valueLength(base));
+          let error: unknown;
+          if (event.type === 'session.tool.failed') {
+            const bounded = boundRecord(event.data.error, budget);
+            const parsed = errorSchema.safeParse(bounded.value);
+            if (parsed.success) {
+              error = parsed.data;
+              budget -= bounded.length;
+            }
+          }
+          let metadata: Record<string, unknown> | undefined;
+          if (event.data.metadata !== undefined) {
+            const bounded = boundRecord(event.data.metadata, budget);
+            metadata = bounded.value;
+            budget -= bounded.length;
+          }
+          let content: ToolContent[] | undefined;
+          if (event.data.content !== undefined) {
+            const bounded = boundToolContent(event.data.content, budget);
+            content = bounded.value;
+            budget -= bounded.length;
+          }
+          const rawNative =
+            event.data.native === undefined
+              ? previous['native']
+              : { ...optionalRecordSchema.parse(part['native']), ...event.data.native };
+          part['executed'] = executed;
+          part.time = time;
+          if (rawNative !== undefined) {
+            const bounded =
+              typeof rawNative === 'object' && rawNative !== null && !Array.isArray(rawNative)
+                ? boundRecord(rawNative as Record<string, unknown>, budget)
+                : boundJson(rawNative, budget);
+            part['native'] = bounded.value;
+            budget -= bounded.length;
+          }
           // Terminal events are self-contained: do not retain ephemeral progress metadata.
           part.state = toolStateSchema.parse({
-            status: event.type === 'session.tool.success' ? 'completed' : 'error',
-            input: typeof state.input === 'string' ? {} : state.input,
-            ...(event.data.metadata === undefined ? {} : { metadata: event.data.metadata }),
-            ...(event.data.content === undefined ? {} : { content: event.data.content }),
-            ...(event.type === 'session.tool.failed' ? { error: event.data.error } : {}),
+            status,
+            input,
+            ...(metadata === undefined ? {} : { metadata }),
+            ...(content === undefined ? {} : { content }),
+            ...(error === undefined ? {} : { error }),
           });
         }
       } else return item;
@@ -831,11 +1327,19 @@ export function projectNativeEvent(
           // parts and top-level fields were validated when they entered the projection.
           { ...message, content: contentReplacement }
         : validateMessageWithoutContent(next, contentToKeep);
+    if (contentReplacement !== undefined) {
+      const growth =
+        valueLength(contentReplacement[touched]) - valueLength(message.content?.[touched]);
+      liveLengths.set(validated, Math.max(0, (liveLengths.get(message) ?? 0) + growth));
+    } else if (event.type === 'session.message.content.updated') {
+      liveLengths.set(validated, valueLength(validated));
+    } else carryLiveLength(message, validated);
     const updated: NativeSnapshotMessage = {
       ...item,
       message: validated,
     };
     if (event.type === 'session.message.content.updated') delete updated.partOrdinals;
+    entryLengths.set(updated, liveLengths.get(validated) ?? 0);
     return updated;
   };
   for (let index = messages.length - 1; index >= 0; index--) {
@@ -843,13 +1347,21 @@ export function projectNativeEvent(
     if (!item || item.message.id !== messageID || item.message.type !== 'assistant') continue;
     const updated = update(item);
     if (updated === item) return { messages, changed: [] };
-    if (mutable) {
-      messages[index] = updated;
-      return { messages, changed: [updated] };
-    }
-    const replaced = messages.slice();
+    const oldLength = liveLengths.get(item.message) ?? 0;
+    const newLength = liveLengths.get(updated.message) ?? 0;
+    const baseTotal = transcriptLength(messages);
+    const replaced = mutable ? messages : messages.slice();
     replaced[index] = updated;
-    return { messages: replaced, changed: [updated] };
+    const total = Math.max(0, baseTotal - (entryLengths.get(item) ?? oldLength) + newLength);
+    transcriptLengths.set(replaced, total);
+    if (newLength <= oldLength) return { messages: replaced, changed: [updated] };
+    const fitted = fitTranscript(replaced, total);
+    if (fitted.messages === replaced) return { messages: replaced, changed: [updated] };
+    if (mutable) {
+      replaced.splice(0, replaced.length - fitted.messages.length);
+      transcriptLengths.set(replaced, fitted.total);
+    }
+    return { messages: mutable ? replaced : fitted.messages, changed: undefined };
   }
   return { messages, changed: [] };
 }

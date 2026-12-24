@@ -103,8 +103,8 @@ export function checkZeroPolicyRefs(
  * reference into the target); the folder segments are normalized the way Infisical's
  * `path.posix.join` normalizes them, so `${production..shared.KEY}` and
  * `${production.workloads..web.KEY}` name `/shared` and `/workloads/web`. The bare forms
- * (`${<key>}`, `${<folder>/<key>}`, `${<folder>.<key>}`) name a secret of the entry's own
- * folder, so they count when the entry sits in the target environment; with
+ * (`${<key>}`, `${<folder>/<key>}`, `${<folder>.<key>}`, with or without the folder's leading
+ * slash) name no environment, so they count when the entry sits in the target environment; with
  * `relativeToTargetFolder` they also count in any environment, for a folder the delete scan
  * proved imports the target folder. Any mention counts: deletion must be safe even where a
  * reference would currently be refused at serve time.
@@ -133,23 +133,21 @@ export function valueReferencesSecret(params: {
     return false;
   }
   if (!entry.value.includes('${')) return false;
-  if (entryEnvironmentSlug === targetEnvironmentSlug || relativeToTargetFolder) {
-    const needles = [
-      `\${${targetKey}}`,
-      `\${${targetFolder}/${targetKey}}`,
-      `\${${targetFolder}.${targetKey}}`,
-    ];
-    if (needles.some(needle => entry.value.includes(needle))) return true;
-  }
+  const bareFormsCount = entryEnvironmentSlug === targetEnvironmentSlug || relativeToTargetFolder;
+  const targetFolderSegments = targetFolder.split(/[./]/).filter(Boolean).join('/');
   // `[^{}]*` never spans a `${`, so an unclosed earlier reference cannot swallow a later
   // valid one.
   for (const match of entry.value.matchAll(/\$\{([^{}]*)\}/g)) {
     const token = match[1];
-    if (
-      (entryEnvironmentSlug === targetEnvironmentSlug || relativeToTargetFolder) &&
-      token === targetKey
-    ) {
-      return true;
+    if (bareFormsCount) {
+      const segments = token.split(/[./\\]/);
+      const bareFolder = segments.slice(0, -1).filter(Boolean).join('/');
+      if (
+        segments.at(-1) === targetKey &&
+        (bareFolder === '' || bareFolder === targetFolderSegments)
+      ) {
+        return true;
+      }
     }
     if (!token.startsWith(`${targetEnvironmentSlug}.`)) continue;
     const rawSegments = token.slice(targetEnvironmentSlug.length + 1).split('.');

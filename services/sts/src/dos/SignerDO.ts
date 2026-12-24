@@ -25,7 +25,7 @@ import {
   type ManagerKeyRing,
 } from '../tokens/manager-key-ring';
 import { doCapabilityRefused } from './capability-auth';
-import { ensureSchemaVersion } from './common';
+import { AlarmRuns, ensureSchemaVersion } from './common';
 
 export type { ManagerJwk, ManagerJwks } from '@kilocode/sts-contracts';
 
@@ -141,7 +141,13 @@ export class SignerDO extends DurableObject<Env> {
     return this.#requireSigning().jwks;
   }
 
-  async alarm(): Promise<void> {
+  readonly #alarmRuns = new AlarmRuns();
+
+  alarm(): Promise<void> {
+    return this.#alarmRuns.run(() => this.#runAlarm());
+  }
+
+  async #runAlarm(): Promise<void> {
     this.#alarm.clear();
     await this.#advanceIfDue();
     const dueAt = managerKeyRingDueAt(this.#ring);

@@ -24,6 +24,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join, posix } from 'node:path';
 
 import {
+  PACKAGE_TYPECHECK_GROUPS,
   lintGroupForWorkspace,
   packageTypecheckGroups,
   relativeReferences,
@@ -211,7 +212,7 @@ function groupTarget(kind, target, workspaces) {
       const roots = dirsWhere(info => info.name === '@kilocode/storybook');
       return roots.length > 0 ? { roots, extras: [] } : null;
     }
-    if (target === 'packages-1' || target === 'packages-2') {
+    if (PACKAGE_TYPECHECK_GROUPS.includes(target)) {
       const groups = packageTypecheckGroups(
         workspaces.allDirs.map(dir => workspaces.byDir.get(dir).name)
       );
@@ -231,7 +232,7 @@ function groupTarget(kind, target, workspaces) {
       const roots = dirsWhere(info => info.dir === 'apps/web');
       return roots.length > 0 ? { roots, extras: [] } : null;
     }
-    if (target === 'packages' || target === 'services') {
+    if (target === 'packages' || target === 'services-1' || target === 'services-2') {
       const roots = dirsWhere(
         info =>
           lintGroupForWorkspace(info.dir) === target &&

@@ -121,10 +121,10 @@ export function commitRow(root: ReactTestInstance, index: number): void {
 }
 
 // eslint-disable-next-line typescript-eslint/promise-function-async -- returning the harness promise unchanged
-export function mountScreen(organizationId?: string) {
+export function mountScreen(organizationId?: string, profileId = 'profile-1') {
   return renderWithProviders(
     createElement(ProfileCommandsScreen, {
-      profileId: 'profile-1',
+      profileId,
       organizationId,
       backFallback: PROFILES_LIST_HREF,
     })
@@ -134,15 +134,15 @@ export function mountScreen(organizationId?: string) {
 export function rerenderScreen(
   renderer: ReactTestRenderer,
   queryClient: QueryClient,
-  organizationId?: string
+  options: { organizationId?: string; profileId?: string } = {}
 ): void {
   renderer.update(
     createElement(
       QueryClientProvider,
       { client: queryClient },
       createElement(ProfileCommandsScreen, {
-        profileId: 'profile-1',
-        organizationId,
+        profileId: options.profileId ?? 'profile-1',
+        organizationId: options.organizationId,
         backFallback: PROFILES_LIST_HREF,
       })
     )

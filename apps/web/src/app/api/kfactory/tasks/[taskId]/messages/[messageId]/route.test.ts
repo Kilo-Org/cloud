@@ -1,13 +1,9 @@
-const mockAdmitFactoryApiRequest = jest.fn();
+const mockAdmitKFactoryApiRequest = jest.fn();
 const mockGetKFactoryMessageForOwner = jest.fn();
 
-jest.mock('@/lib/kfactory/factory-adapter', () => {
-  const actual = jest.requireActual('@/lib/kfactory/factory-adapter');
-  return {
-    ...actual,
-    admitFactoryApiRequest: (...args: unknown[]) => mockAdmitFactoryApiRequest(...args),
-  };
-});
+jest.mock('@/lib/kfactory/api-access', () => ({
+  admitKFactoryApiRequest: (...args: unknown[]) => mockAdmitKFactoryApiRequest(...args),
+}));
 jest.mock('@/lib/kfactory/messages-runtime', () => ({
   getKFactoryMessageForOwner: (...args: unknown[]) => mockGetKFactoryMessageForOwner(...args),
 }));
@@ -67,12 +63,12 @@ describe('KFactory task message item route', () => {
     expect(response.status).toBe(405);
     expect(response.headers.get('allow')).toBe('GET, OPTIONS');
     expect(response.headers.get('cache-control')).toBe('private, no-store');
-    expect(mockAdmitFactoryApiRequest).not.toHaveBeenCalled();
+    expect(mockAdmitKFactoryApiRequest).not.toHaveBeenCalled();
   });
 
   it('returns admission refusals before reading params', async () => {
     const { GET } = await itemRoute();
-    mockAdmitFactoryApiRequest.mockResolvedValueOnce({
+    mockAdmitKFactoryApiRequest.mockResolvedValueOnce({
       allowed: false,
       response: new Response(null, { status: 404 }),
     });
@@ -83,7 +79,7 @@ describe('KFactory task message item route', () => {
 
   it('validates task and message ids and maps not found', async () => {
     const { GET } = await itemRoute();
-    mockAdmitFactoryApiRequest.mockResolvedValueOnce({
+    mockAdmitKFactoryApiRequest.mockResolvedValueOnce({
       allowed: true,
       ownerId,
       credential: 'bearer',
@@ -93,7 +89,7 @@ describe('KFactory task message item route', () => {
       404,
       'not_found'
     );
-    mockAdmitFactoryApiRequest.mockResolvedValueOnce({
+    mockAdmitKFactoryApiRequest.mockResolvedValueOnce({
       allowed: true,
       ownerId,
       credential: 'bearer',
@@ -103,7 +99,7 @@ describe('KFactory task message item route', () => {
       404,
       'not_found'
     );
-    mockAdmitFactoryApiRequest.mockResolvedValueOnce({
+    mockAdmitKFactoryApiRequest.mockResolvedValueOnce({
       allowed: true,
       ownerId,
       credential: 'bearer',
@@ -115,7 +111,7 @@ describe('KFactory task message item route', () => {
 
   it('returns the exact body only for the authenticated message read', async () => {
     const { GET } = await itemRoute();
-    mockAdmitFactoryApiRequest.mockResolvedValueOnce({
+    mockAdmitKFactoryApiRequest.mockResolvedValueOnce({
       allowed: true,
       ownerId,
       credential: 'bearer',
@@ -132,7 +128,7 @@ describe('KFactory task message item route', () => {
   it('returns a static unavailable response without logging message text', async () => {
     const { GET } = await itemRoute();
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
-    mockAdmitFactoryApiRequest.mockResolvedValueOnce({
+    mockAdmitKFactoryApiRequest.mockResolvedValueOnce({
       allowed: true,
       ownerId,
       credential: 'bearer',

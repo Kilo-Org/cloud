@@ -1,14 +1,10 @@
-const mockAdmitFactoryApiRequest = jest.fn();
+const mockAdmitKFactoryApiRequest = jest.fn();
 const mockListKFactoryMessagesForOwner = jest.fn();
 const mockCreateKFactoryMessageForOwner = jest.fn();
 
-jest.mock('@/lib/kfactory/factory-adapter', () => {
-  const actual = jest.requireActual('@/lib/kfactory/factory-adapter');
-  return {
-    ...actual,
-    admitFactoryApiRequest: (...args: unknown[]) => mockAdmitFactoryApiRequest(...args),
-  };
-});
+jest.mock('@/lib/kfactory/api-access', () => ({
+  admitKFactoryApiRequest: (...args: unknown[]) => mockAdmitKFactoryApiRequest(...args),
+}));
 jest.mock('@/lib/kfactory/messages-runtime', () => ({
   listKFactoryMessagesForOwner: (...args: unknown[]) => mockListKFactoryMessagesForOwner(...args),
   createKFactoryMessageForOwner: (...args: unknown[]) => mockCreateKFactoryMessageForOwner(...args),
@@ -78,7 +74,7 @@ async function expectErrorResponse(response: Response, status: number, error: st
 }
 
 function allowedAdmission(credential: 'bearer' | 'browser' = 'bearer') {
-  mockAdmitFactoryApiRequest.mockResolvedValueOnce({
+  mockAdmitKFactoryApiRequest.mockResolvedValueOnce({
     allowed: true,
     ownerId,
     credential,
@@ -99,18 +95,18 @@ describe('KFactory task messages collection route', () => {
     expect(response.status).toBe(405);
     expect(response.headers.get('allow')).toBe('GET, POST, OPTIONS');
     expect(response.headers.get('cache-control')).toBe('private, no-store');
-    expect(mockAdmitFactoryApiRequest).not.toHaveBeenCalled();
+    expect(mockAdmitKFactoryApiRequest).not.toHaveBeenCalled();
   });
 
   it('returns admission refusals before reading query or body', async () => {
     const { GET, POST } = await collectionRoute();
-    mockAdmitFactoryApiRequest.mockResolvedValueOnce({
+    mockAdmitKFactoryApiRequest.mockResolvedValueOnce({
       allowed: false,
       response: new Response(null, { status: 404 }),
     });
     const getResponse = await GET(request(url), params());
     expect(getResponse.status).toBe(404);
-    mockAdmitFactoryApiRequest.mockResolvedValueOnce({
+    mockAdmitKFactoryApiRequest.mockResolvedValueOnce({
       allowed: false,
       response: new Response(null, { status: 503 }),
     });

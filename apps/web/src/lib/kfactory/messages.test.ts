@@ -4,19 +4,14 @@ import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
-import {
-  applyFactoryMigrations,
-  contentVersions,
-  createFactoryConfiguration,
-  createFactoryDocument,
-  createFactoryTask,
-  getFactoryDocument,
-  getFactoryTaskSummary,
-  readFactoryJournalPage,
-  reviseFactoryDocument,
-  type FactoryBlobStore,
-  type FactoryDatabase,
-} from './factory-adapter';
+import type { KFactoryBlobStore } from './blob-store';
+import { createKFactoryConfiguration } from './configurations';
+import type { KFactoryDatabase } from './database';
+import { createKFactoryDocument, getKFactoryDocument, reviseKFactoryDocument } from './documents';
+import { readKFactoryJournalPage } from './journal';
+import { applyKFactoryMigrations } from './migrate';
+import { contentVersions } from './schema';
+import { createKFactoryTask, getKFactoryTaskSummary } from './tasks';
 import {
   KFactoryMessageCursorError,
   createKFactoryMessage,
@@ -31,7 +26,7 @@ jest.setTimeout(60_000);
 function memoryStore(options: { failPutText?: string } = {}) {
   const objects = new Map<string, string>();
   let puts = 0;
-  const store: FactoryBlobStore = {
+  const store: KFactoryBlobStore = {
     put: async (key, text) => {
       puts += 1;
       objects.set(key, text);
@@ -49,12 +44,12 @@ function memoryStore(options: { failPutText?: string } = {}) {
 }
 
 async function createTask(
-  db: FactoryDatabase,
-  store: FactoryBlobStore,
+  db: KFactoryDatabase,
+  store: KFactoryBlobStore,
   ownerId: string,
   unitIds: string[] = ['A', 'B']
 ) {
-  const configuration = await createFactoryConfiguration(db, store, {
+  const configuration = await createKFactoryConfiguration(db, store, {
     ownerId,
     idempotencyKey: `kfactory-messages-config-${randomUUID()}`,
   });
@@ -65,7 +60,7 @@ async function createTask(
     configurationId: configuration.response.id,
     configurationRevisionId: configuration.response.currentRevisionId,
   };
-  const task = await createFactoryTask(db, store, {
+  const task = await createKFactoryTask(db, store, {
     ownerId,
     idempotencyKey: `kfactory-messages-task-${randomUUID()}`,
     input: {
@@ -81,8 +76,8 @@ async function createTask(
 }
 
 async function appliedMessage(
-  db: FactoryDatabase,
-  store: FactoryBlobStore,
+  db: KFactoryDatabase,
+  store: KFactoryBlobStore,
   ownerId: string,
   taskId: string,
   input: CreateKFactoryMessageInput,
@@ -101,14 +96,14 @@ async function appliedMessage(
 }
 
 async function appliedDocument(
-  db: FactoryDatabase,
-  store: FactoryBlobStore,
+  db: KFactoryDatabase,
+  store: KFactoryBlobStore,
   ownerId: string,
   taskId: string,
   input: { name: string; content: string },
   idempotencyKey = `kfactory-message-document-${randomUUID()}`
 ) {
-  const result = await createFactoryDocument(db, store, {
+  const result = await createKFactoryDocument(db, store, {
     ownerId,
     taskId,
     idempotencyKey,
@@ -121,8 +116,8 @@ async function appliedDocument(
 }
 
 async function appliedDocumentRevision(
-  db: FactoryDatabase,
-  store: FactoryBlobStore,
+  db: KFactoryDatabase,
+  store: KFactoryBlobStore,
   ownerId: string,
   taskId: string,
   documentId: string,
@@ -130,7 +125,7 @@ async function appliedDocumentRevision(
   content: string,
   idempotencyKey = `kfactory-message-document-revise-${randomUUID()}`
 ) {
-  const result = await reviseFactoryDocument(db, store, {
+  const result = await reviseKFactoryDocument(db, store, {
     ownerId,
     taskId,
     documentId,
@@ -171,7 +166,7 @@ describe('KFactory task messages with real PostgreSQL', () => {
   let admin: pg.Client | undefined;
   let client: pg.Client | undefined;
   let pool: pg.Pool | undefined;
-  let db: FactoryDatabase;
+  let db: KFactoryDatabase;
   let created = false;
 
   beforeAll(async () => {
@@ -191,8 +186,8 @@ describe('KFactory task messages with real PostgreSQL', () => {
     created = true;
     client = new pg.Client({ ...config, database: databaseName });
     await client.connect();
-    await applyFactoryMigrations(client);
-    await applyFactoryMigrations(client);
+    await applyKFactoryMigrations(client);
+    await applyKFactoryMigrations(client);
     pool = new pg.Pool({ ...config, database: databaseName });
     pool.on('error', () => console.error('Idle KFactory test connection failed'));
     db = drizzle(pool);
@@ -342,8 +337,8 @@ describe('KFactory task messages with real PostgreSQL', () => {
     const oldRevisionId = document.currentRevision.id;
     const newRevisionId = revised.currentRevision.id;
 
-    const taskBefore = await getFactoryTaskSummary(db, ownerId, task.id);
-    const documentBefore = await getFactoryDocument(db, store, ownerId, task.id, document.id);
+    const taskBefore = await getKFactoryTaskSummary(db, ownerId, task.id);
+    const documentBefore = await getKFactoryDocument(db, store, ownerId, task.id, document.id);
 
     const update = await appliedMessage(db, store, ownerId, task.id, {
       kind: 'update',
@@ -431,8 +426,8 @@ describe('KFactory task messages with real PostgreSQL', () => {
       targetUnitId: 'B',
     });
 
-    const taskAfter = await getFactoryTaskSummary(db, ownerId, task.id);
-    const documentAfter = await getFactoryDocument(db, store, ownerId, task.id, document.id);
+    const taskAfter = await getKFactoryTaskSummary(db, ownerId, task.id);
+    const documentAfter = await getKFactoryDocument(db, store, ownerId, task.id, document.id);
     expect(taskAfter).toEqual(taskBefore);
     expect(documentAfter).toEqual(documentBefore);
 
@@ -542,7 +537,7 @@ describe('KFactory task messages with real PostgreSQL', () => {
     expect(threadPageThree.messages.map(message => message.id)).toEqual([followUp.id]);
     expect(threadPageThree.nextCursor).toBeNull();
 
-    const journal = await readFactoryJournalPage(db, { ownerId, taskId: task.id, limit: 100 });
+    const journal = await readKFactoryJournalPage(db, { ownerId, taskId: task.id, limit: 100 });
     const messageEntries = journal.entries.filter(entry => entry.target.startsWith('message:'));
     expect(messageEntries).toHaveLength(createdIds.length);
     for (const entry of messageEntries) {
@@ -848,7 +843,7 @@ describe('KFactory task messages with real PostgreSQL', () => {
     const failText = 'Message whose upload fails.';
     const base = memoryStore();
     const objects = base.objects;
-    const store: FactoryBlobStore = {
+    const store: KFactoryBlobStore = {
       ...base.store,
       put: async (key, text) => {
         if (text === failText) {
@@ -895,7 +890,7 @@ describe('KFactory task messages with real PostgreSQL', () => {
     });
     expect(conflict).toEqual({ status: 'conflict' });
     expect(await countOwnedRows(client!, 'factory.messages', ownerId)).toBe(1);
-    const replayJournal = await readFactoryJournalPage(db, {
+    const replayJournal = await readKFactoryJournalPage(db, {
       ownerId,
       taskId: task.id,
       limit: 100,
@@ -934,7 +929,7 @@ describe('KFactory task messages with real PostgreSQL', () => {
     expect(responses[0]?.id).toBe(responses[1]?.id);
     expect(await countOwnedRows(client!, 'factory.messages', ownerId)).toBe(2);
     expect(await countMessageIdempotencyRows(client!, ownerId)).toBe(2);
-    const concurrentJournal = await readFactoryJournalPage(db, {
+    const concurrentJournal = await readKFactoryJournalPage(db, {
       ownerId,
       taskId: task.id,
       limit: 100,
@@ -964,7 +959,7 @@ describe('KFactory task messages with real PostgreSQL', () => {
     );
     expect(contentsAfterFailure.rows).toHaveLength(contentBeforeMessages + 2);
     expect(contentsAfterFailure.rows.every(row => row.state === 'ready')).toBe(true);
-    const failedJournal = await readFactoryJournalPage(db, {
+    const failedJournal = await readKFactoryJournalPage(db, {
       ownerId,
       taskId: task.id,
       limit: 100,

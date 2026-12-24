@@ -5,24 +5,21 @@ import pg from 'pg';
 import { device_sessions, kilocode_users } from '@kilocode/db/schema';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { db as cloudDb } from '@kilocode/web-shared/lib/drizzle';
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { canCurrentUserAccessFactory } from '@/lib/admin/admin-permissions';
 import { generateApiToken } from '@/lib/auth/kilo-token-signing';
+import { admitKFactoryApiRequest } from '@/lib/kfactory/api-access';
+import { kfactoryBlobStore } from '@/lib/kfactory/blob';
+import type { KFactoryBlobStore } from '@/lib/kfactory/blob-store';
+import { createKFactoryConfiguration } from '@/lib/kfactory/configurations';
+import { openKFactoryDatabase } from '@/lib/kfactory/database';
 import {
-  admitFactoryApiRequest,
-  applyFactoryMigrations,
-  createFactoryConfiguration,
-  createFactoryDocument,
-  createFactoryTask,
-  factoryBlobStore,
-  getFactoryTaskSummary,
-  openFactoryDatabase,
-  readFactoryDocumentRevision,
-  readFactoryJournalPage,
-  reviseFactoryDocument,
-  type FactoryBlobStore,
-} from '@/lib/kfactory/factory-adapter';
+  createKFactoryDocument,
+  readKFactoryDocumentRevision,
+  reviseKFactoryDocument,
+} from '@/lib/kfactory/documents';
+import { readKFactoryJournalPage } from '@/lib/kfactory/journal';
+import { applyKFactoryMigrations } from '@/lib/kfactory/migrate';
+import { createKFactoryTask, getKFactoryTaskSummary } from '@/lib/kfactory/tasks';
 import {
   createKFactoryMessageInputSchema,
   type KFactoryMessage,
@@ -31,19 +28,19 @@ import {
 
 jest.setTimeout(60_000);
 
-jest.mock('@/lib/kfactory/factory-adapter', () => {
-  const actual = jest.requireActual('@/lib/kfactory/factory-adapter');
-  return {
-    ...actual,
-    admitFactoryApiRequest: jest.fn(),
-    factoryBlobStore: jest.fn(),
-    openFactoryDatabase: jest.fn(),
-  };
+jest.mock('@/lib/kfactory/api-access', () => {
+  const actual = jest.requireActual('@/lib/kfactory/api-access');
+  return { ...actual, admitKFactoryApiRequest: jest.fn(actual.admitKFactoryApiRequest) };
 });
+jest.mock('@/lib/kfactory/blob', () => ({ kfactoryBlobStore: jest.fn() }));
+jest.mock('@/lib/kfactory/database', () => ({
+  ...jest.requireActual('@/lib/kfactory/database'),
+  openKFactoryDatabase: jest.fn(),
+}));
 
 function memoryStore() {
   const objects = new Map<string, string>();
-  const store: FactoryBlobStore = {
+  const store: KFactoryBlobStore = {
     put: async (key, text) => {
       objects.set(key, text);
     },
@@ -67,57 +64,11 @@ async function createDeviceToken(user: Parameters<typeof generateApiToken>[0]) {
   return generateApiToken(user, { deviceSessionId: session.id }, { expiresIn: 3600 });
 }
 
-type AuthResult = Awaited<ReturnType<typeof getUserFromAuth>>;
-
-function personalCredential(auth: AuthResult): 'browser' | 'bearer' | null {
-  if (!auth.user || !auth.credential) return null;
-  if (auth.cloudAgentAuthority !== undefined) return null;
-  if (auth.cloudAgentRuntimeProxied) return null;
-  if (auth.internalApiUse) return null;
-  if (auth.botId !== undefined) return null;
-  if (auth.organizationId !== undefined) return null;
-  if (auth.signedOrganizationId !== undefined) return null;
-  if (auth.tokenSource !== undefined) return null;
-  if (auth.credential === 'session' || auth.credential === 'uts_session') return 'browser';
-  if (auth.credential !== 'human_bearer') return null;
-  return auth.deviceSessionId !== undefined ? 'bearer' : null;
-}
-
-function admissionRefusal(status: number) {
-  return new Response(null, {
-    status,
-    headers: { 'Cache-Control': 'private, no-store' },
-  });
-}
-
-async function localAdmit(request: Request) {
-  if (process.env.FACTORY_ENABLED !== 'true') {
-    return { allowed: false as const, response: admissionRefusal(404) };
-  }
-  const auth = await getUserFromAuth({
-    adminOnly: false,
-    requestHeaders: request.headers,
-    requestPathname: new URL(request.url).pathname,
-    requestMethod: request.method,
-  });
-  if (auth.authFailedResponse) {
-    return { allowed: false as const, response: auth.authFailedResponse };
-  }
-  const credential = personalCredential(auth);
-  if (!auth.user || !credential) {
-    return { allowed: false as const, response: admissionRefusal(404) };
-  }
-  if (!(await canCurrentUserAccessFactory(auth.user.id))) {
-    return { allowed: false as const, response: admissionRefusal(404) };
-  }
-  return { allowed: true as const, ownerId: auth.user.id, credential };
-}
-
 describe('KFactory task message routes contract', () => {
   const databaseName = `kfactory_messages_routes_test_${randomUUID().replaceAll('-', '')}`;
   let admin: pg.Client | undefined;
   let client: pg.Client | undefined;
-  let db: ReturnType<typeof openFactoryDatabase>['db'];
+  let db: ReturnType<typeof openKFactoryDatabase>['db'];
   let created = false;
   let restoreEnv: (() => void) | undefined;
 
@@ -138,8 +89,8 @@ describe('KFactory task message routes contract', () => {
     created = true;
     client = new pg.Client({ ...config, database: databaseName });
     await client.connect();
-    await applyFactoryMigrations(client);
-    await applyFactoryMigrations(client);
+    await applyKFactoryMigrations(client);
+    await applyKFactoryMigrations(client);
     const pool = new pg.Pool({ ...config, database: databaseName });
     pool.on('error', () => console.error('Idle KFactory route test connection failed'));
     db = drizzle(pool);
@@ -164,9 +115,8 @@ describe('KFactory task message routes contract', () => {
       FACTORY_DATABASE_URL: databaseName,
     });
     restoreEnv = () => env.restore();
-    jest.mocked(openFactoryDatabase).mockReturnValue({ db, pool: db.$client });
-    jest.mocked(factoryBlobStore).mockResolvedValue(store);
-    jest.mocked(admitFactoryApiRequest).mockImplementation(request => localAdmit(request));
+    jest.mocked(openKFactoryDatabase).mockReturnValue({ db, pool: db.$client });
+    jest.mocked(kfactoryBlobStore).mockResolvedValue(store);
 
     const owner = await insertTestUser({ is_admin: true, can_access_factory: true });
     const otherOwner = await insertTestUser({ is_admin: true, can_access_factory: true });
@@ -174,7 +124,7 @@ describe('KFactory task message routes contract', () => {
     const ownerTokenTwo = await createDeviceToken(owner);
     const otherOwnerToken = await createDeviceToken(otherOwner);
 
-    const configuration = await createFactoryConfiguration(db, store, {
+    const configuration = await createKFactoryConfiguration(db, store, {
       ownerId: owner.id,
       idempotencyKey: 'kfactory-messages-route-config',
     });
@@ -183,7 +133,7 @@ describe('KFactory task message routes contract', () => {
       configurationId: configuration.response.id,
       configurationRevisionId: configuration.response.currentRevisionId,
     };
-    const taskResult = await createFactoryTask(db, store, {
+    const taskResult = await createKFactoryTask(db, store, {
       ownerId: owner.id,
       idempotencyKey: 'kfactory-messages-route-task',
       input: {
@@ -197,7 +147,7 @@ describe('KFactory task message routes contract', () => {
     });
     if (taskResult.status !== 'applied') throw new Error('Expected task');
     const task = taskResult.response;
-    const otherTaskResult = await createFactoryTask(db, store, {
+    const otherTaskResult = await createKFactoryTask(db, store, {
       ownerId: owner.id,
       idempotencyKey: 'kfactory-messages-route-other-task',
       input: {
@@ -209,7 +159,7 @@ describe('KFactory task message routes contract', () => {
     if (otherTaskResult.status !== 'applied') throw new Error('Expected other task');
     const otherTask = otherTaskResult.response;
 
-    const documentResult = await createFactoryDocument(db, store, {
+    const documentResult = await createKFactoryDocument(db, store, {
       ownerId: owner.id,
       taskId: task.id,
       idempotencyKey: 'kfactory-messages-route-document',
@@ -217,7 +167,7 @@ describe('KFactory task message routes contract', () => {
     });
     if (documentResult.status !== 'applied') throw new Error('Expected document');
     const document = documentResult.response;
-    const revisedResult = await reviseFactoryDocument(db, store, {
+    const revisedResult = await reviseKFactoryDocument(db, store, {
       ownerId: owner.id,
       taskId: task.id,
       documentId: document.id,
@@ -264,7 +214,7 @@ describe('KFactory task message routes contract', () => {
         params: Promise.resolve({ taskId, messageId }),
       });
 
-    const taskBefore = await getFactoryTaskSummary(db, owner.id, task.id);
+    const taskBefore = await getKFactoryTaskSummary(db, owner.id, task.id);
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
 
     const questionResponse = await postMessage(ownerTokenOne, task.id, 'route-question-key', {
@@ -298,7 +248,7 @@ describe('KFactory task message routes contract', () => {
       documentRevisionId: oldRevisionId,
     });
 
-    const exactRevision = await readFactoryDocumentRevision(
+    const exactRevision = await readKFactoryDocumentRevision(
       db,
       store,
       owner.id,
@@ -359,7 +309,7 @@ describe('KFactory task message routes contract', () => {
     });
     expect(resultResponse.status).toBe(201);
     const resultMessage = (await resultResponse.json()) as KFactoryMessageSummary;
-    const taskAfter = await getFactoryTaskSummary(db, owner.id, task.id);
+    const taskAfter = await getKFactoryTaskSummary(db, owner.id, task.id);
     expect(taskAfter).toEqual(taskBefore);
 
     const firstPage = await listMessages(ownerTokenTwo, task.id, '?limit=2');
@@ -483,7 +433,7 @@ describe('KFactory task message routes contract', () => {
     expect(unknownUnit.status).toBe(404);
     await expect(unknownUnit.json()).resolves.toEqual({ error: 'not_found' });
 
-    jest.mocked(admitFactoryApiRequest).mockResolvedValueOnce({
+    jest.mocked(admitKFactoryApiRequest).mockResolvedValueOnce({
       allowed: true,
       ownerId: owner.id,
       credential: 'browser',
@@ -498,7 +448,7 @@ describe('KFactory task message routes contract', () => {
     expect(crossOrigin.status).toBe(403);
     await expect(crossOrigin.json()).resolves.toEqual({ error: 'cross_origin_request' });
 
-    jest.mocked(admitFactoryApiRequest).mockResolvedValueOnce({
+    jest.mocked(admitKFactoryApiRequest).mockResolvedValueOnce({
       allowed: true,
       ownerId: owner.id,
       credential: 'browser',
@@ -519,7 +469,7 @@ describe('KFactory task message routes contract', () => {
     expect(nonJson.status).toBe(415);
     await expect(nonJson.json()).resolves.toEqual({ error: 'unsupported_media_type' });
 
-    const journal = await readFactoryJournalPage(db, {
+    const journal = await readKFactoryJournalPage(db, {
       ownerId: owner.id,
       taskId: task.id,
       limit: 100,

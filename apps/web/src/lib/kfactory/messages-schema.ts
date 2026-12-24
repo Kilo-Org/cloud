@@ -5,17 +5,14 @@ import {
   foreignKey,
   index,
   integer,
-  pgSchema,
   text,
   timestamp,
   unique,
   uuid,
 } from 'drizzle-orm/pg-core';
-import { contentVersions, documentRevisions, documents, tasks } from './factory-adapter';
+import { contentVersions, documentRevisions, documents, kfactory, tasks } from './schema';
 
-const factorySchema = pgSchema('factory');
-
-export const kfactoryMessages = factorySchema.table(
+export const kfactoryMessages = kfactory.table(
   'messages',
   {
     id: uuid('id').primaryKey(),

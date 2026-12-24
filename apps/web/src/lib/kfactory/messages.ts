@@ -1,23 +1,21 @@
 import { and, asc, eq, sql, type SQL } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
+import type { KFactoryBlobStore } from './blob-store';
 import {
-  appendFactoryJournalEntry,
-  checkFactoryIdempotentWrite,
-  discardPendingFactoryContent,
-  documentRevisions,
-  documents,
-  publishFactoryContent,
-  readFactoryContent,
-  runFactoryIdempotentWrite,
-  stageFactoryContentBatch,
-  taskRevisionUnits,
-  tasks,
-  type FactoryBlobStore,
-  type FactoryDatabase,
-  type FactoryIdempotentWriteResult,
-  type FactoryTransaction,
-} from './factory-adapter';
+  discardPendingKFactoryContent,
+  publishKFactoryContent,
+  readKFactoryContent,
+  stageKFactoryContentBatch,
+} from './content';
+import type { KFactoryDatabase, KFactoryTransaction } from './database';
+import {
+  checkKFactoryIdempotentWrite,
+  runKFactoryIdempotentWrite,
+  type KFactoryIdempotentWriteResult,
+} from './idempotency';
+import { appendKFactoryJournalEntry } from './journal';
+import { documentRevisions, documents, taskRevisionUnits, tasks } from './schema';
 import { kfactoryMessages } from './messages-schema';
 
 export const MAX_KFACTORY_MESSAGE_REQUEST_BYTES = 1024 * 1024;
@@ -147,7 +145,7 @@ export const kfactoryMessageSchema: z.ZodType<KFactoryMessage> = z
   .strict();
 
 export type CreateKFactoryMessageResult =
-  | FactoryIdempotentWriteResult<KFactoryMessageSummary>
+  | KFactoryIdempotentWriteResult<KFactoryMessageSummary>
   | { status: 'invalid_request' }
   | { status: 'not_found' };
 
@@ -189,7 +187,7 @@ class KFactoryMessageInvalidContextError extends Error {
   }
 }
 
-type MessageQueryExecutor = Pick<FactoryDatabase, 'select'>;
+type MessageQueryExecutor = Pick<KFactoryDatabase, 'select'>;
 
 type MessageTaskContext = {
   taskId: string;
@@ -275,7 +273,7 @@ async function loadMessageTaskContext(
 }
 
 async function lockMessageTaskContext(
-  tx: FactoryTransaction,
+  tx: KFactoryTransaction,
   ownerId: string,
   taskId: string
 ): Promise<MessageTaskContext | null> {
@@ -379,7 +377,7 @@ async function findMessageReference(
 }
 
 export async function listKFactoryMessages(
-  db: FactoryDatabase,
+  db: KFactoryDatabase,
   ownerId: string,
   taskId: string,
   input: ListKFactoryMessagesInput = {}
@@ -494,8 +492,8 @@ export async function listKFactoryMessages(
 }
 
 export async function getKFactoryMessage(
-  db: FactoryDatabase,
-  store: FactoryBlobStore,
+  db: KFactoryDatabase,
+  store: KFactoryBlobStore,
   ownerId: string,
   taskId: string,
   messageId: string
@@ -516,7 +514,7 @@ export async function getKFactoryMessage(
     )
     .limit(1);
   if (!row) return null;
-  const stream = await readFactoryContent(db, store, ownerId, row.bodyContentId);
+  const stream = await readKFactoryContent(db, store, ownerId, row.bodyContentId);
   if (!stream) throw new Error('KFactory message content is unavailable');
   const body = await readMessageTextStream(stream);
   return { ...toMessageSummary(row), body };
@@ -561,8 +559,8 @@ async function validateMessageContext(
 }
 
 export async function createKFactoryMessage(
-  db: FactoryDatabase,
-  store: FactoryBlobStore,
+  db: KFactoryDatabase,
+  store: KFactoryBlobStore,
   input: {
     ownerId: string;
     taskId: string;
@@ -591,7 +589,7 @@ export async function createKFactoryMessage(
     request,
     storedResponseSchema: kfactoryMessageSummarySchema,
   };
-  const preflight = await checkFactoryIdempotentWrite(idempotency);
+  const preflight = await checkKFactoryIdempotentWrite(idempotency);
   if (preflight.status === 'replayed') return preflight;
   if (preflight.status === 'conflict') return preflight;
 
@@ -614,11 +612,11 @@ export async function createKFactoryMessage(
     throw error;
   }
 
-  const [contentId] = await stageFactoryContentBatch(db, store, input.ownerId, [input.input.body]);
+  const [contentId] = await stageKFactoryContentBatch(db, store, input.ownerId, [input.input.body]);
   if (!contentId) throw new Error('KFactory message content was not staged');
 
   try {
-    const result = await runFactoryIdempotentWrite({
+    const result = await runKFactoryIdempotentWrite({
       ...idempotency,
       responseSchema: kfactoryMessageSummarySchema,
       write: async tx => {
@@ -635,7 +633,7 @@ export async function createKFactoryMessage(
         });
         const messageId = randomUUID();
         const now = new Date();
-        await publishFactoryContent(tx, input.ownerId, contentId);
+        await publishKFactoryContent(tx, input.ownerId, contentId);
         await tx.insert(kfactoryMessages).values({
           id: messageId,
           ownerId: input.ownerId,
@@ -653,7 +651,7 @@ export async function createKFactoryMessage(
           version: 1,
           createdAt: now,
         });
-        await appendFactoryJournalEntry(tx, {
+        await appendKFactoryJournalEntry(tx, {
           ownerId: input.ownerId,
           actor: { kind: 'user', userId: input.ownerId },
           action: 'create_message',
@@ -682,11 +680,11 @@ export async function createKFactoryMessage(
       },
     });
     if (result.status !== 'applied') {
-      await discardPendingFactoryContent(db, store, input.ownerId, [contentId]);
+      await discardPendingKFactoryContent(db, store, input.ownerId, [contentId]);
     }
     return result;
   } catch (error) {
-    await discardPendingFactoryContent(db, store, input.ownerId, [contentId]);
+    await discardPendingKFactoryContent(db, store, input.ownerId, [contentId]);
     if (error instanceof KFactoryMessageInvalidContextError) {
       return { status: 'invalid_request' };
     }

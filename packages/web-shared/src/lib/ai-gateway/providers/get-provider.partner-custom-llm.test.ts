@@ -1,3 +1,4 @@
+import { GatewayRoutingConfigUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-config';
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { byok_api_keys, type User } from '@kilocode/db/schema';
 import type { CustomLlmDefinition, ModelPricing, ReasoningEffort } from '@kilocode/db/schema-types';
@@ -579,6 +580,20 @@ describe('getProvider skips the partner', () => {
     jest.mocked(shouldRouteToVercel).mockResolvedValue(false);
     const { result } = await routeAndRecord(input);
     expect((await result.routes[0]()).provider.type).toBe('partner');
+
+    jest
+      .mocked(shouldRouteToVercel)
+      .mockRejectedValue(new GatewayRoutingConfigUnavailableError('gatewayModels[vercel]'));
+    const { result: coldResult } = await routeAndRecord(input);
+    expect((await coldResult.routes[0]()).provider.type).toBe('partner');
+  });
+
+  test('for an organization that disables OpenRouter when a secure proxy forwards to OpenRouter', async () => {
+    await insertPartner(
+      {},
+      JSON.stringify({ type: 'secure_proxy', config: { url: 'https://openrouter.ai/api/v1' } })
+    );
+    await expectKiloRouteOnly({ openRouterDisabled: true }, 'openrouter-disabled');
   });
 
   test.each<[string, OpenRouterProviderConfig]>([

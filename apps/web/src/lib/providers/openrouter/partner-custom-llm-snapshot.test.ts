@@ -191,10 +191,17 @@ test('uses an existing provider that serves no other model', async () => {
   expect(slugsOf(providers.get('idle'))).toEqual([id, alias].sort());
 });
 
-test('leaves a model the provider already lists unchanged', async () => {
-  expect((await render([partner('mistral')])).get('mistral')).toEqual(
-    (await render([])).get('mistral')
-  );
+test('changes a model the provider already lists only to lift its OpenRouter requirement', async () => {
+  const listed = (providers: Awaited<ReturnType<typeof render>>) =>
+    providers.get('mistral')?.models.find(model => model.slug === id);
+  const original = listed(await render([]));
+  expect(original?.endpoint?.openrouter_required).toBe(true);
+
+  const { openrouter_required: _, ...endpoint } = original?.endpoint ?? {};
+  expect(listed(await render([partner('mistral')]))).toEqual({ ...original, endpoint });
+  expect(
+    listed(await render([partner('mistral', { base_url: 'https://openrouter.ai/api/v1' })]))
+  ).toEqual(original);
 });
 
 test('leaves out a partner of a model no provider lists', async () => {

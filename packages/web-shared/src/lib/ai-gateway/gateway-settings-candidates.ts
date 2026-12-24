@@ -20,9 +20,9 @@ import {
 import { getCustomLlmApiKinds } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/api-kinds';
 import { findPartnerCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import {
-  gatewaySettingsAllowPartner,
+  gatewaySettingsAllowCustomLlm,
   providerSettingsAllowPartner,
-} from '@kilocode/web-shared/lib/ai-gateway/custom-llm/partner-eligibility';
+} from '@kilocode/web-shared/lib/ai-gateway/custom-llm/eligibility';
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import type { getEffectiveProviderPrivacy } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
@@ -46,7 +46,6 @@ import {
   canRouteToVercel,
   canRouteToVercelInRegion,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
-import { getManagedGatewayFromUrl } from '@kilocode/web-shared/lib/ai-gateway/providers/organization-gateway-settings';
 import type { OrganizationSettings } from '@kilocode/web-shared/lib/organizations/organization-types';
 import {
   allowsInferenceProviderUserByok,
@@ -171,7 +170,10 @@ async function kiloRouteServes(
   const partner = await findPartnerCustomLlm(await resolveOpenRouterModelAlias(model));
   return (
     partner !== null &&
-    gatewaySettingsAllowPartner(partner, { openRouterDisabled: true, dataRegion: null }) &&
+    gatewaySettingsAllowCustomLlm(partner.definition, {
+      openRouterDisabled: true,
+      dataRegion: null,
+    }) &&
     (routing.apiKind === null ||
       getCustomLlmApiKinds(partner.definition).includes(routing.apiKind)) &&
     providerSettingsAllowPartner(partner, provider, allowedProviders, await isFreeModel(model))
@@ -276,10 +278,10 @@ async function isCandidateServable(
   // A private provider id the caller's organization cannot serve fails whatever the settings.
   if (requested.kind === 'unavailable-private-model') return true;
   if (requested.kind === 'custom-llm') {
-    return (
-      routing.region === null &&
-      getManagedGatewayFromUrl(requested.customLlm.definition.base_url) !== 'openrouter'
-    );
+    return gatewaySettingsAllowCustomLlm(requested.customLlm.definition, {
+      openRouterDisabled: true,
+      dataRegion: routing.region,
+    });
   }
   if (requested.kind === 'direct-byok-model' && routing.loadStoredByokKeys) {
     const enabledKeys = await batch.getEnabledKeys();

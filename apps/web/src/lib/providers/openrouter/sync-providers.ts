@@ -99,10 +99,8 @@ import {
   type CustomLlm,
 } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import { buildPartnerSnapshotModels } from '@/lib/providers/openrouter/partner-custom-llm-snapshot';
-import {
-  buildPublicCustomLlmSnapshotModels,
-  type SnapshotExtraModel,
-} from '@/lib/providers/openrouter/public-custom-llm-snapshot';
+import { buildPublicCustomLlmSnapshotModels } from '@/lib/providers/openrouter/public-custom-llm-snapshot';
+import type { SnapshotExtraModel } from '@/lib/providers/openrouter/custom-llm-snapshot-offering';
 import { injectDirectByokProviders } from '@/lib/providers/openrouter/inject-direct-byok-providers';
 import {
   fetchVercelProviderLogos,

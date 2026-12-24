@@ -1,3 +1,4 @@
+import type { CustomLlmDefinition } from '@kilocode/db/schema-types';
 import type { PartnerCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import { customLlmMayTrainOnPrompts } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import { compileProviderPreferences } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
@@ -7,14 +8,17 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/organization-gateway-settings';
 import type { OpenRouterProviderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 
-/** Whether the organization's gateway settings admit the partner's upstream. */
-export function gatewaySettingsAllowPartner(
-  partner: PartnerCustomLlm,
+/**
+ * Whether the organization's gateway settings admit the custom LLM, judged by its `base_url`. For
+ * secure proxy credentials that is the proxy; only routing, which decrypts them, sees the upstream.
+ */
+export function gatewaySettingsAllowCustomLlm(
+  definition: Pick<CustomLlmDefinition, 'base_url'>,
   settings: OrganizationGatewaySettings
 ): boolean {
   return (
     getGatewaySettingsRefusal(settings, {
-      provider: { type: 'partner', apiUrl: partner.definition.base_url },
+      provider: { type: 'custom', apiUrl: definition.base_url },
       userByok: null,
     }) === null
   );

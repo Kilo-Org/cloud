@@ -75,26 +75,18 @@ function stripVolatileValues(message: string): string {
 /** One run of 20+ consecutive base64url characters (A-Z a-z 0-9 - _). */
 const TOKEN_RUN_PATTERN = /[A-Za-z0-9_-]{20,}/g;
 
-/** A chain of lowercase words: `agent-message-render`, `render_part`. */
-const LOWERCASE_WORD_CHAIN_PATTERN = /^[a-z]+(?:[-_][a-z]+)+$/;
+/** A leading `Bearer ` value names the whole string a credential. */
+const LEADING_BEARER_PATTERN = /^Bearer\s+/i;
+
+/** An embedded `Bearer <token>` run, at any case. */
+const BEARER_TOKEN_PATTERN = /\bBearer\s+\S+/gi;
 
 /**
- * A camelCase or CapitalizedWords chain: tRPC's `getSessionMessagesPage`,
- * React's `MessageErrorBoundary`.
+ * A chain of words: `agent-message-render`, tRPC's `getSessionMessagesPage`,
+ * React's `MessageErrorBoundary`, or `INTERNAL_SERVER_ERROR`.
  */
-const CAMEL_CASE_WORD_CHAIN_PATTERN = /^[A-Za-z][a-z]+(?:[A-Z][a-z]+)+$/;
-
-/** A chain of uppercase words: tRPC's `INTERNAL_SERVER_ERROR` code. */
-const UPPERCASE_WORD_CHAIN_PATTERN = /^[A-Z]+(?:_[A-Z]+)+$/;
-
-/** True when a token-shaped run is a word chain, i.e. maybe a name. */
-function isIdentifierRun(run: string): boolean {
-  return (
-    LOWERCASE_WORD_CHAIN_PATTERN.test(run) ||
-    CAMEL_CASE_WORD_CHAIN_PATTERN.test(run) ||
-    UPPERCASE_WORD_CHAIN_PATTERN.test(run)
-  );
-}
+const IDENTIFIER_RUN_PATTERN =
+  /^(?:[a-z]+(?:[-_][a-z]+)+|[A-Za-z][a-z]+(?:[A-Z][a-z]+)+|[A-Z]+(?:_[A-Z]+)+)$/;
 
 /**
  * The exact event paths whose own value is a contractually app-set identifier
@@ -129,11 +121,9 @@ const IDENTIFIER_PATHS = new Set([
 
 /** True when a value reached through `path` is an app-set identifier field. */
 function isIdentifierPath(path: readonly (string | number)[]): boolean {
-  if (path.length !== 2) {
-    return false;
-  }
   const [section, field] = path;
   return (
+    path.length === 2 &&
     typeof section === 'string' &&
     typeof field === 'string' &&
     IDENTIFIER_PATHS.has(`${section}.${field}`)
@@ -155,12 +145,14 @@ function isIdentifierPath(path: readonly (string | number)[]): boolean {
  * ({@link redactSharePaths}) is redacted at every path.
  */
 function redactString(value: string, keepIdentifiers: boolean): string {
-  if (value.startsWith('Bearer ')) {
+  if (LEADING_BEARER_PATTERN.test(value)) {
     return '[redacted]';
   }
-  return redactSharePaths(value).replace(TOKEN_RUN_PATTERN, run =>
-    keepIdentifiers && isIdentifierRun(run) ? run : '[redacted]'
-  );
+  return redactSharePaths(value)
+    .replace(BEARER_TOKEN_PATTERN, '[redacted]')
+    .replace(TOKEN_RUN_PATTERN, run =>
+      keepIdentifiers && IDENTIFIER_RUN_PATTERN.test(run) ? run : '[redacted]'
+    );
 }
 
 /**
@@ -207,10 +199,9 @@ function redactTokens(
   map: Record<string, unknown> | undefined | null,
   section: string
 ): Record<string, unknown> | undefined {
-  if (map == null) {
-    return undefined;
-  }
-  return redactValue(map, new WeakMap(), [section]) as Record<string, unknown>;
+  return map == null
+    ? undefined
+    : (redactValue(map, new WeakMap(), [section]) as Record<string, unknown>);
 }
 
 /**
@@ -249,10 +240,9 @@ const NETWORK_IDENTIFIER_FIELDS: Readonly<Record<string, true>> = {
  * the fields listed in {@link NETWORK_IDENTIFIER_FIELDS}.
  */
 function scrubNetworkField(key: string, item: string): string {
-  if (key === 'url') {
-    return redactUrlText(item);
-  }
-  return redactString(item, NETWORK_IDENTIFIER_FIELDS[key] === true);
+  return key === 'url'
+    ? redactUrlText(item)
+    : redactString(item, NETWORK_IDENTIFIER_FIELDS[key] === true);
 }
 
 /**
@@ -263,15 +253,14 @@ function scrubNetworkContext(value: unknown): unknown {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     return redactValue(value, new WeakMap(), []);
   }
-  const network = value as Record<string, unknown>;
-  const result: Record<string, unknown> = {};
-  for (const [key, item] of Object.entries(network)) {
-    result[key] =
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [
+      key,
       typeof item === 'string'
         ? scrubNetworkField(key, item)
-        : redactValue(item, new WeakMap(), []);
-  }
-  return result;
+        : redactValue(item, new WeakMap(), []),
+    ])
+  );
 }
 
 /**
@@ -289,20 +278,13 @@ function scrubNetworkContext(value: unknown): unknown {
  * applied here.
  */
 function scrubPayloadField(field: string, value: unknown): unknown {
-  switch (field) {
-    case 'code':
-    case 'invalidFields':
-    case 'path': {
-      return typeof value === 'string' ? redactString(value, true) : undefined;
-    }
-    case 'httpStatus':
-    case 'formErrorCount': {
-      return typeof value === 'number' ? value : undefined;
-    }
-    default: {
-      return undefined;
-    }
+  if (field === 'code' || field === 'invalidFields' || field === 'path') {
+    return typeof value === 'string' ? redactString(value, true) : undefined;
   }
+  if (field === 'httpStatus' || field === 'formErrorCount') {
+    return typeof value === 'number' ? value : undefined;
+  }
+  return undefined;
 }
 
 /**
@@ -331,15 +313,9 @@ function stringField(value: Record<string, unknown>, key: string): string | unde
 
 /** The first `exception.values` entry, or undefined when there is none. */
 function firstExceptionValue(event: Record<string, unknown>): Record<string, unknown> | undefined {
-  const exception = event.exception;
-  if (exception == null || typeof exception !== 'object') {
-    return undefined;
-  }
-  const values = (exception as Record<string, unknown>).values;
-  if (!Array.isArray(values) || values.length === 0) {
-    return undefined;
-  }
-  const [first] = values;
+  const exception = event.exception as Record<string, unknown> | undefined;
+  const values = exception?.values;
+  const [first] = Array.isArray(values) ? values : [];
   return first != null && typeof first === 'object'
     ? (first as Record<string, unknown>)
     : undefined;
@@ -347,8 +323,7 @@ function firstExceptionValue(event: Record<string, unknown>): Record<string, unk
 
 /** True when the event already carries an app-set fingerprint. */
 function hasFingerprint(event: Record<string, unknown>): boolean {
-  const fingerprint = event.fingerprint;
-  return Array.isArray(fingerprint) && fingerprint.length > 0;
+  return Array.isArray(event.fingerprint) && event.fingerprint.length > 0;
 }
 
 /**
@@ -392,26 +367,74 @@ function fallbackFingerprint(event: Record<string, unknown>): string[] | undefin
   return [stringField(exception, 'type') ?? 'Error', fingerprintMessage(message)];
 }
 
-/** Scrub exception messages and their attached contexts in one pass. */
-function scrubExceptions(exception: Record<string, unknown>, contexts: unknown): void {
+/** Scrub exception messages in one pass. */
+function scrubExceptions(exception: Record<string, unknown>): void {
   const values = exception.values;
   if (!Array.isArray(values)) {
     return;
   }
-  const ctx =
-    contexts != null && typeof contexts === 'object'
-      ? (contexts as Record<string, unknown>)
-      : undefined;
   for (const value of values) {
     if (value != null && typeof value === 'object') {
       const entry = value as Record<string, unknown>;
-      const type = entry.type;
-      if (ctx !== undefined && typeof type === 'string' && type.length > 0 && type in ctx) {
-        ctx[type] = redactValue(ctx[type], new WeakMap(), []);
-      }
       if (typeof entry.value === 'string') {
         entry.value = redactString(entry.value, false);
       }
+    }
+  }
+}
+
+/**
+ * Scrub one caller-supplied fingerprint part. A single-token app-set identifier
+ * (`credit-catalog-query`, `/v1/latency`, a tRPC procedure name) keeps its word
+ * chains so Sentry grouping stays stable, while its URL query/fragment and any
+ * credential-shaped run are still removed. A longer run of text is a raw error
+ * message and is reduced like a fallback fingerprint message.
+ */
+function scrubFingerprintPart(part: string): string {
+  return /\s/.test(part) ? fingerprintMessage(part) : redactString(scrubUrl(part), true);
+}
+
+/** Scrub every part of a caller-supplied fingerprint array. */
+function scrubFingerprint(event: Record<string, unknown>): void {
+  if (!Array.isArray(event.fingerprint)) {
+    return;
+  }
+  const seen = new WeakMap<object, unknown>();
+  event.fingerprint = event.fingerprint.map(part =>
+    typeof part === 'string' ? scrubFingerprintPart(part) : redactValue(part, seen, ['fingerprint'])
+  );
+}
+
+/** Scrub every key of `event.contexts` that has no declared policy of its own. */
+function scrubContexts(ctx: Record<string, unknown>): void {
+  const response = ctx.response;
+  if (response != null && typeof response === 'object' && !Array.isArray(response)) {
+    const resp = response as Record<string, unknown>;
+    for (const [key, item] of Object.entries(resp)) {
+      resp[key] =
+        key === 'url'
+          ? scrubUrl(item)
+          : redactValue(item, new WeakMap(), ['contexts', 'response', key]);
+    }
+  } else if (response !== undefined) {
+    ctx.response = redactValue(response, new WeakMap(), ['contexts', 'response']);
+  }
+  for (const name of PAYLOAD_CONTEXT_NAMES) {
+    if (name in ctx) {
+      ctx[name] = scrubPayload(ctx[name]);
+    }
+  }
+  if (NETWORK_CONTEXT in ctx) {
+    ctx[NETWORK_CONTEXT] = scrubNetworkContext(ctx[NETWORK_CONTEXT]);
+  }
+  for (const [name, value] of Object.entries(ctx)) {
+    const declared =
+      name === 'response' ||
+      name === 'trace' ||
+      name === NETWORK_CONTEXT ||
+      PAYLOAD_CONTEXT_NAMES.includes(name);
+    if (!declared) {
+      ctx[name] = redactValue(value, new WeakMap(), ['contexts', name]);
     }
   }
 }
@@ -449,21 +472,7 @@ export function scrubEvent<T>(event: T): T | null {
     }
 
     if (e.contexts != null && typeof e.contexts === 'object') {
-      const ctx = e.contexts as Record<string, unknown>;
-      if (ctx.response != null && typeof ctx.response === 'object') {
-        const resp = ctx.response as Record<string, unknown>;
-        if ('url' in resp) {
-          resp.url = scrubUrl(resp.url);
-        }
-      }
-      for (const name of PAYLOAD_CONTEXT_NAMES) {
-        if (name in ctx) {
-          ctx[name] = scrubPayload(ctx[name]);
-        }
-      }
-      if (NETWORK_CONTEXT in ctx) {
-        ctx[NETWORK_CONTEXT] = scrubNetworkContext(ctx[NETWORK_CONTEXT]);
-      }
+      scrubContexts(e.contexts as Record<string, unknown>);
     }
 
     if (e.user != null && typeof e.user === 'object') {
@@ -489,11 +498,12 @@ export function scrubEvent<T>(event: T): T | null {
         e.fingerprint = fallback;
       }
     }
+    scrubFingerprint(e);
 
     // The exception messages and event.message carry the same text the issue
     // view shows, so both go through the same redaction as the fingerprint.
     if (e.exception != null && typeof e.exception === 'object') {
-      scrubExceptions(e.exception as Record<string, unknown>, e.contexts);
+      scrubExceptions(e.exception as Record<string, unknown>);
     }
     if (typeof e.message === 'string') {
       e.message = redactString(e.message, false);

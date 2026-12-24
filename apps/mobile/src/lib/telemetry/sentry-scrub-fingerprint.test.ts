@@ -145,4 +145,77 @@ describe('scrubEvent fingerprint fallback', () => {
     expect(message ?? '').not.toContain('10.0.2.2');
     expect(message ?? '').not.toContain('8080');
   });
+
+  it('scrubs caller-supplied fingerprint parts while keeping app-set identifiers', () => {
+    const event: FallbackEvent = {
+      fingerprint: [
+        'credit-catalog-query',
+        'purchase-verification-finish-failed',
+        '/v1/latency',
+        'cliSessionsV2.getSessionMessagesPage',
+        'render failed for GET https://api.example.com/page?token=shortsecret',
+        'Authorization: Bearer abcdefghijklmnopqrst',
+        '/shared/abcdefghijklmnopqrst',
+        'abcdefghijklmnopqrst',
+      ],
+      exception: { values: [{ type: 'Error', value: 'boom' }] },
+    };
+
+    const result = scrubEvent(event);
+    const serialized = JSON.stringify(result.fingerprint);
+
+    expect(result.fingerprint).toEqual([
+      'credit-catalog-query',
+      'purchase-verification-finish-failed',
+      '/v1/latency',
+      'cliSessionsV2.getSessionMessagesPage',
+      'render failed for GET <host>/page',
+      'Authorization: [redacted]',
+      '/shared/[redacted]',
+      '[redacted]',
+    ]);
+    expect(serialized).not.toContain('shortsecret');
+    expect(serialized).not.toContain('abcdefghijklmnopqrst');
+  });
+
+  it('scrubs arbitrary contexts and non-url response fields', () => {
+    const result = scrubEvent({
+      exception: { values: [{ type: 'NetworkError' }] },
+      contexts: {
+        custom: {
+          detail: 'Authorization: bearer shortsecret',
+          token: 'abcdefghijklmnopqrst',
+          nested: [{ note: 'pre BEARER anothersecret post' }],
+        },
+        response: {
+          url: 'https://cdn.example.com/file?token=secret',
+          body: 'Authorization: Bearer bodysecret',
+          status: 500,
+        },
+        network: {
+          url: 'https://api.example.com/api/trpc/session.list?input=abcdefghijklmnopqrst',
+          procedure: 'session.list',
+        },
+        trace: { trace_id: 'abcdef0123456789abcdef0123456789' },
+      },
+    });
+
+    expect(result.contexts).toEqual({
+      custom: {
+        detail: 'Authorization: [redacted]',
+        token: '[redacted]',
+        nested: [{ note: 'pre [redacted] post' }],
+      },
+      response: {
+        url: 'https://cdn.example.com/file',
+        body: 'Authorization: [redacted]',
+        status: 500,
+      },
+      network: {
+        url: 'https://api.example.com/api/trpc/session.list',
+        procedure: 'session.list',
+      },
+      trace: { trace_id: 'abcdef0123456789abcdef0123456789' },
+    });
+  });
 });

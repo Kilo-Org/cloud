@@ -310,6 +310,16 @@ describe('scrubEvent', () => {
 
     expect(result.extra).toEqual({ env: 'production', build: 123 });
   });
+
+  it('redacts embedded and case-variant Bearer tokens', () => {
+    const result = scrubEvent({
+      extra: { a: 'Authorization: Bearer one', b: 'bearer two', c: 'x BEARER three y' },
+    });
+
+    expect(result.extra.a).toBe('Authorization: [redacted]');
+    expect(result.extra.b).toBe('[redacted]');
+    expect(result.extra.c).toBe('x [redacted] y');
+  });
 });
 
 describe('scrubBreadcrumb', () => {

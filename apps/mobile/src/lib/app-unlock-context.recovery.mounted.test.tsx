@@ -87,6 +87,39 @@ it('locks after deep sleep even when monotonic time barely advances', async () =
   expect(native.authenticateAsync).toHaveBeenCalledTimes(2);
 });
 
+it.each([
+  [Number.NaN, 0],
+  [0, Number.NaN],
+])('locks when a clock reading is not finite (%s, %s)', async (elapsed, monotonicElapsed) => {
+  await mount('enabled');
+  native.authenticateAsync.mockResolvedValueOnce({ success: false, error: 'user_cancel' });
+  await transition('background');
+  await transition('active', elapsed, monotonicElapsed);
+  expectState(true, 'locked');
+  expect(native.authenticateAsync).toHaveBeenCalledTimes(2);
+});
+
+it('does not retain a partial background interval if the monotonic clock read throws', async () => {
+  await mount('enabled');
+  await transition('background');
+  await transition('active', 1_000);
+  expectState(true, 'unlocked');
+
+  // If reading the monotonic clock throws while recording a new background
+  // interval, no interval record is committed with the prior interval's
+  // monotonic timestamp, so a subsequent background report records fresh
+  // timestamps for both clocks.
+  vi.spyOn(performance, 'now').mockImplementationOnce(() => {
+    throw new Error('monotonic clock unavailable');
+  });
+  await expect(transition('background', 1_000_000)).rejects.toThrow('monotonic clock unavailable');
+  native.authenticateAsync.mockResolvedValueOnce({ success: false, error: 'user_cancel' });
+  await transition('background');
+  await transition('active', 1_000);
+  expectState(true, 'unlocked');
+  expect(native.authenticateAsync).toHaveBeenCalledTimes(1);
+});
+
 it('does not re-read a deterministic invalid value on foreground recovery', async () => {
   // An invalid stored value cannot heal across foregrounds: a re-read would
   // return the same bytes, so the fail-open stands without spending reads.

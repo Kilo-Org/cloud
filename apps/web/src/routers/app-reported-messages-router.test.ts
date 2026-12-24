@@ -1,4 +1,4 @@
-import { app_reported_messages } from '@kilocode/db/schema';
+import { app_reported_messages, cliSessions } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { generateMessageSignature } from '@/lib/app-reported-messages/messageSignature';
 import { createCallerForUser } from '@/routers/test-utils';
@@ -77,6 +77,64 @@ describe('app-reported-messages-router', () => {
     await db
       .delete(app_reported_messages)
       .where(eq(app_reported_messages.report_id, result.report_id));
+  });
+
+  it("refuses a report that names another account's session", async () => {
+    const other = await insertTestUser();
+    const [foreign, own] = await db
+      .insert(cliSessions)
+      .values([
+        { kilo_user_id: other.id, title: 'Foreign' },
+        { kilo_user_id: user.id, title: 'Own' },
+      ])
+      .returning({ id: cliSessions.session_id });
+    const caller = await createCallerForUser(user.id);
+    const report = (cli_session_id: string) =>
+      caller.appReportedMessages.createReport({
+        report_type: 'unparsed',
+        message: { a: 'b' },
+        cli_session_id,
+        mode: null,
+        model: null,
+      });
+
+    await expect(report(foreign!.id)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    const { report_id } = await report(own!.id);
+    await db.delete(app_reported_messages).where(eq(app_reported_messages.report_id, report_id));
+  });
+
+  it('refuses oversized and deeply nested messages, encoded nesting included', async () => {
+    const caller = await createCallerForUser(user.id);
+    const nested = `${'['.repeat(65)}${']'.repeat(65)}`;
+    for (const message of [
+      { text: 'x'.repeat(256 * 1024) },
+      { nested: JSON.parse(nested) as unknown },
+      { encoded: nested },
+    ]) {
+      await expect(
+        caller.appReportedMessages.createReport({
+          report_type: 'unparsed',
+          message,
+          cli_session_id: null,
+          mode: null,
+          model: null,
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    }
+  });
+
+  it('refuses unbounded feedback on both feedback procedures', async () => {
+    const caller = await createCallerForUser(user.id);
+    for (const input of [
+      { feedback_text: 'x'.repeat(50_001) },
+      { feedback_text: 'ok', source: 'x'.repeat(257) },
+      { feedback_text: 'ok', context_json: { log: 'x'.repeat(64 * 1024) } },
+    ]) {
+      await expect(caller.feedback.submit(input)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      await expect(caller.userFeedback.create(input)).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+      });
+    }
   });
 
   it('supports cli_session_id null and mode/model null', async () => {

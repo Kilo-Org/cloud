@@ -146,6 +146,7 @@ import {
   inArray,
   min,
   max,
+  getTableColumns,
 } from 'drizzle-orm';
 import type { InferColumnsDataTypes } from 'drizzle-orm';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
@@ -3433,9 +3434,15 @@ export const adminRouter = createTRPCRouter({
       .input(z.object({ session_id: sessionIdSchema }))
       .query(async ({ input }) => {
         if (isNewSession(input.session_id)) {
-          // V2 session — query cli_sessions_v2
+          // V2 session — query cli_sessions_v2. The generated briefing and live summary quote
+          // the conversation, whose reads are audited content views, so metadata leaves them out.
+          const {
+            briefing_excerpt: _briefingExcerpt,
+            live_summary: _liveSummary,
+            ...metadataColumns
+          } = getTableColumns(cli_sessions_v2);
           const [session] = await db
-            .select()
+            .select(metadataColumns)
             .from(cli_sessions_v2)
             .where(eq(cli_sessions_v2.session_id, input.session_id))
             .limit(1);

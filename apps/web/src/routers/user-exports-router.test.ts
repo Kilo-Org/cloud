@@ -1075,6 +1075,28 @@ describe('user exports organization scope and SSO policy', () => {
     });
   });
 
+  it('answers an outsider the same for an SSO organization and an unknown export', async () => {
+    const outsider = await insertTestUser();
+    const organization = await createSsoOrganization('Export SSO Oracle', owner.id);
+    const exportId = await insertReadyOrganizationExport(owner.id, organization.id);
+    const browser = (user: typeof owner) =>
+      userExportsRouter.createCaller({ user, authViaToken: false, browserSso: {} });
+
+    await expect(
+      browser(outsider).requestOrganization({ organizationId: organization.id })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    await expect(
+      browser(outsider).requestDownloadCode({ exportId: crypto.randomUUID() })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Export not found' });
+    // The owner's own sign-in is not admitted by the policy, which must not confirm the id either.
+    for (const user of [outsider, owner]) {
+      await expect(browser(user).requestDownloadCode({ exportId })).rejects.toMatchObject({
+        code: 'NOT_FOUND',
+        message: 'Export not found',
+      });
+    }
+  });
+
   it('admits matching browser and UTS interactive SSO sessions and rejects non-matching ones', async () => {
     const organization = await createSsoOrganization('Export SSO Match', owner.id);
     const exportId = await insertReadyOrganizationExport(owner.id, organization.id);

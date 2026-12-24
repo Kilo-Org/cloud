@@ -6,6 +6,7 @@ import { and, desc, eq, lt, or, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { assertSignedOrganizationScope } from '@kilocode/web-shared/routers/organizations/utils';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   content_moderation_reports,
@@ -232,8 +233,14 @@ async function listOwnedReports(input: {
   };
 }
 
+/** Reports, blocks, mutes and terms are personal: an organization credential is refused. */
+const personalProcedure = baseProcedure.use(({ ctx, next }) => {
+  assertSignedOrganizationScope(ctx, undefined);
+  return next();
+});
+
 export const moderationRouter = createTRPCRouter({
-  reportContent: baseProcedure
+  reportContent: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
     .input(ReportContentInput)
     .mutation(async ({ ctx, input }) => {
@@ -258,7 +265,7 @@ export const moderationRouter = createTRPCRouter({
       return { receiptId: row.receipt_id, triageStatus: MODERATION_TRIAGE_STATUS.received };
     }),
 
-  reportUser: baseProcedure
+  reportUser: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
     .input(ReportUserInput)
     .mutation(async ({ ctx, input }) => {
@@ -281,7 +288,7 @@ export const moderationRouter = createTRPCRouter({
       return { receiptId: row.receipt_id, triageStatus: MODERATION_TRIAGE_STATUS.received };
     }),
 
-  getReportReceipt: baseProcedure
+  getReportReceipt: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityRead })
     .input(ReceiptInput)
     .query(async ({ ctx, input }) => {
@@ -295,7 +302,7 @@ export const moderationRouter = createTRPCRouter({
       };
     }),
 
-  listReportReceipts: baseProcedure
+  listReportReceipts: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityRead })
     .input(
       z.object({
@@ -308,7 +315,7 @@ export const moderationRouter = createTRPCRouter({
       listOwnedReports({ userId: ctx.user.id, cursor: input.cursor, limit: input.limit })
     ),
 
-  appealReport: baseProcedure
+  appealReport: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
     .input(AppealInput)
     .mutation(async ({ ctx, input }) => {
@@ -330,7 +337,7 @@ export const moderationRouter = createTRPCRouter({
       return { appealStatus: MODERATION_APPEAL_STATUS.submitted };
     }),
 
-  blockUser: baseProcedure
+  blockUser: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
     .input(HiddenUserInput)
     .mutation(async ({ ctx, input }) => {
@@ -345,7 +352,7 @@ export const moderationRouter = createTRPCRouter({
       return { ok: true };
     }),
 
-  unblockUser: baseProcedure
+  unblockUser: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
     .input(HiddenUserInput)
     .mutation(async ({ ctx, input }) => {
@@ -360,7 +367,7 @@ export const moderationRouter = createTRPCRouter({
       return { ok: true };
     }),
 
-  muteUser: baseProcedure
+  muteUser: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
     .input(HiddenUserInput)
     .mutation(async ({ ctx, input }) => {
@@ -375,7 +382,7 @@ export const moderationRouter = createTRPCRouter({
       return { ok: true };
     }),
 
-  unmuteUser: baseProcedure
+  unmuteUser: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
     .input(HiddenUserInput)
     .mutation(async ({ ctx, input }) => {
@@ -390,7 +397,7 @@ export const moderationRouter = createTRPCRouter({
       return { ok: true };
     }),
 
-  listHiddenUsers: baseProcedure
+  listHiddenUsers: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityRead })
     .query(async ({ ctx }) => {
       const [blocks, mutes] = await Promise.all([
@@ -409,7 +416,7 @@ export const moderationRouter = createTRPCRouter({
       };
     }),
 
-  getTermsStatus: baseProcedure
+  getTermsStatus: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityRead })
     .query(async ({ ctx }) => {
       const [row] = await db
@@ -429,7 +436,7 @@ export const moderationRouter = createTRPCRouter({
       };
     }),
 
-  acceptTerms: baseProcedure
+  acceptTerms: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
     .input(AcceptTermsInput)
     .mutation(async ({ ctx, input }) => {

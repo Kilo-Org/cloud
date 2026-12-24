@@ -37,6 +37,8 @@ const RAW_CACHE_UPDATED_AT = '2026-01-01 00:00:00.123+00';
 
 const selectChain = {
   from: jest.fn(),
+  innerJoin: jest.fn(),
+  unionAll: jest.fn(),
   leftJoin: jest.fn(),
   leftJoinLateral: jest.fn(),
   where: jest.fn(),
@@ -48,6 +50,9 @@ selectChain.leftJoin.mockReturnValue(selectChain);
 selectChain.leftJoinLateral.mockReturnValue(selectChain);
 selectChain.where.mockReturnValue(selectChain);
 selectChain.orderBy.mockReturnValue(selectChain);
+selectChain.innerJoin.mockReturnValue(selectChain);
+// The membership read ends in `unionAll(...).orderBy(...)`; the user has no organizations.
+selectChain.unionAll.mockReturnValue({ orderBy: async () => [] });
 const mockLimit = selectChain.limit;
 
 const mockSelect = jest.fn();

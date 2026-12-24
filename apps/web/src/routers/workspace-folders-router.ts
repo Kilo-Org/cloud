@@ -934,23 +934,21 @@ export const workspaceFoldersRouter = createTRPCRouter({
       const rows = await ctx.sidebarDb
         .select({
           worktreeId: cloud_agent_worktrees.worktree_id,
-          userId: cloud_agent_worktrees.kilo_user_id,
-          organizationId: cloud_agent_worktrees.organization_id,
           deletionStartedAt: cloud_agent_worktrees.deletion_started_at,
           deletionCompletedAt: cloud_agent_worktrees.deletion_completed_at,
         })
         .from(cloud_agent_worktrees)
-        .where(inArray(cloud_agent_worktrees.worktree_id, input.worktreeIds))
+        // A foreign worktree is ignored like an unknown one, so its ID is never confirmed.
+        .where(
+          and(
+            ownerScopeCondition(cloud_agent_worktrees, ctx.sidebarScope),
+            inArray(cloud_agent_worktrees.worktree_id, input.worktreeIds)
+          )
+        )
         .orderBy(asc(cloud_agent_worktrees.worktree_id))
         .for('share');
       const deletingIds = new Set<string>();
       for (const row of rows) {
-        if (
-          row.userId !== ctx.sidebarScope.userId ||
-          row.organizationId !== ctx.sidebarScope.organizationId
-        ) {
-          throw new TRPCError({ code: 'NOT_FOUND', message: 'Worktree not found' });
-        }
         if (row.deletionStartedAt !== null || row.deletionCompletedAt !== null) {
           deletingIds.add(row.worktreeId);
         }

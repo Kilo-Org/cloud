@@ -29,6 +29,7 @@ import {
   bumpOrganizationGroupPolicyRevision,
   lockOrganizationGroupPolicy,
 } from '@kilocode/web-shared/lib/organizations/organization-groups';
+import { loadEffectiveMembershipRows } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import { lockOrganizationMembershipMutation } from '@kilocode/web-shared/lib/organizations/organizations';
 import {
   enqueueMembershipRemoved,
@@ -185,6 +186,9 @@ export async function inheritedParentAccessUserIds(
  * A caller-supplied `txn` keeps the caller's boundary. With `held`, the caller applies the removal
  * inside a prepared hold for `userId`: the event is returned in `effects` for the hold to commit,
  * never enqueued. Without it, an enrolled subject's enqueue refuses and rolls the removal back.
+ *
+ * `authorization` decides again on the locked target role and the actor's current roles, so a role
+ * change after the caller's own check cannot slip through. Its error rolls the removal back.
  */
 export async function removeUserFromOrganization(
   organizationId: Organization['id'],
@@ -192,18 +196,41 @@ export async function removeUserFromOrganization(
   removedBy?: User['id'],
   txn?: DrizzleTransaction,
   held = false,
-  options: { excludeChildOrganizationIds?: readonly Organization['id'][] } = {}
+  options: {
+    excludeChildOrganizationIds?: readonly Organization['id'][];
+    authorization?: {
+      actorId: User['id'];
+      check: (
+        lockedRole: OrganizationRole,
+        actorRoles: { role: OrganizationRole }[]
+      ) => Promise<void>;
+    };
+  } = {}
 ): Promise<MembershipRemovalResult> {
   const memberWhere = and(
     eq(organization_memberships.organization_id, organizationId),
     eq(organization_memberships.kilo_user_id, userId)
   );
+  const authorizeLockedRole = async (tx: DrizzleTransaction, lockedRole: OrganizationRole) => {
+    if (!options.authorization) return;
+    const { actorId, check } = options.authorization;
+    await check(lockedRole, await loadEffectiveMembershipRows(actorId, organizationId, tx));
+  };
   const run = async (
     tx: DrizzleTransaction,
     holding: boolean
   ): Promise<MembershipRemovalResult> => {
     await lockOrganizationMembershipMutation(tx, organizationId, userId);
+    // Takes the group-policy lock before the membership row lock, as every group mutation does.
     await bumpOrganizationGroupPolicyRevision(tx, organizationId, removedBy ?? userId);
+    if (options.authorization) {
+      const [target] = await tx
+        .select({ role: organization_memberships.role })
+        .from(organization_memberships)
+        .where(memberWhere)
+        .for('update');
+      if (target) await authorizeLockedRole(tx, target.role);
+    }
     const [membership] = await tx.delete(organization_memberships).where(memberWhere).returning({
       role: organization_memberships.role,
       organizationId: organization_memberships.organization_id,
@@ -400,6 +427,7 @@ export async function removeUserFromOrganization(
             .where(memberWhere)
             .for('update');
           if (!membership) return null;
+          await authorizeLockedRole(tx, membership.role);
           const inheritedRemovals = await inheritedOrganizationMembershipRemovals(
             tx,
             membership.organizationId,

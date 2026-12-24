@@ -1,4 +1,5 @@
-import { BottomSheet } from '@expo/ui/community/bottom-sheet';
+/* eslint-disable max-lines -- one state machine owns the native sheet's presentation, settled dismissal guard, touch hold and app-lock dormancy */
+import { BottomSheet, type BottomSheetMethods } from '@expo/ui/community/bottom-sheet';
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { BackHandler, Platform, View } from 'react-native';
@@ -189,6 +190,33 @@ export function Sheet({
   // The lock already dismissed the native sheet while the caller still holds it
   // open: the host and its children stay mounted but hidden until unlock.
   const dormantRef = useRef(false);
+  // A lock dismissal the app settles by timeout keeps its host and content for
+  // the unlock presentation, so the same native instance can still report that
+  // settled dismissal later. That report belongs to a presentation the app has
+  // already ended: while this flag is set, reports are ignored until a new
+  // dismissal is handed over. Clearing it is what makes a genuine dismissal of
+  // the re-presented sheet live again; reports arriving before that are stale.
+  const dormantReportGuardRef = useRef(false);
+  const nativeSheetRef = useRef<BottomSheetMethods>(null);
+  const [recoveringPresentation, setRecoveringPresentation] = useState(false);
+  const previousEffectiveVisibleRef = useRef(effectiveVisible);
+  // A new dismissal occurrence or a caller close supersedes the settled lock
+  // dismissal. Clear the guard synchronously during render so a report fired
+  // from the native host's own effect cannot be mistaken for the stale one.
+  if (!visible) {
+    dormantReportGuardRef.current = false;
+  }
+  const wasEffectiveVisible = previousEffectiveVisibleRef.current;
+  previousEffectiveVisibleRef.current = effectiveVisible;
+  if (wasEffectiveVisible && !effectiveVisible) {
+    dormantReportGuardRef.current = false;
+  }
+
+  useEffect(() => {
+    if (recoveringPresentation) {
+      setRecoveringPresentation(false);
+    }
+  }, [recoveringPresentation]);
 
   useEffect(() => {
     if (effectiveVisible) {
@@ -208,6 +236,7 @@ export function Sheet({
     // that engages while the sheet is open has the same in-flight dismissal,
     // without telling the caller its sheet was closed.
     if (mountedRef.current) {
+      dormantReportGuardRef.current = false;
       lockDismissalRef.current = stateRef.current.visible && !stateRef.current.unlocked;
       owedReportsRef.current = {
         close: true,
@@ -232,6 +261,7 @@ export function Sheet({
     if (onRequestDismiss?.() === false) {
       return false;
     }
+    dormantReportGuardRef.current = false;
     owedReportsRef.current = {
       close: true,
       dismiss: true,
@@ -271,6 +301,7 @@ export function Sheet({
     if (onRequestDismiss?.() === false) {
       return;
     }
+    dormantReportGuardRef.current = false;
     forwardedSelfDismissRef.current = true;
     onClose();
   };
@@ -303,115 +334,146 @@ export function Sheet({
   const onDismissRef = useRef(onDismiss);
   onDismissRef.current = onDismiss;
 
-  /** The caller's close edge, forwarded at most once per handed-over dismissal. */
-  const settleClose = useCallback((generation: number) => {
-    // A report from a presentation this one replaced describes a dismissal that
-    // is over; it must not end the presentation that took its place.
-    if (generation !== presentationRef.current) {
+  /** Re-present the same native instance after ignoring its settled report. */
+  const recoverPresentation = useCallback(() => {
+    const { visible: isVisible, unlocked } = stateRef.current;
+    if (!isVisible || !unlocked) {
       return;
     }
-    const owed = owedReportsRef.current;
-    if (!owed.close) {
-      if (owed.dismiss) {
-        // This occurrence's close edge already landed.
-        return;
-      }
-      // Nothing was handed over: the native sheet dismissed itself (a swipe),
-      // and this close edge belongs to the live presentation.
-      owedReportsRef.current = { close: true, dismiss: true, presentation: generation };
-    }
-    owedReportsRef.current.close = false;
-    const { visible: isVisible, unlocked, dismissalPending: isPending } = stateRef.current;
-    // A dismissal the caller already reopened past must not close the sheet
-    // again through the caller's own handler.
-    if (isVisible && unlocked && isPending) {
+    const present = nativeSheetRef.current?.present;
+    if (present) {
+      present.call(nativeSheetRef.current);
       return;
     }
-    // The lock dismissed a sheet the caller still holds open: that dismissal is
-    // ours, not a user close, so the caller must not hear about it.
-    if (isVisible && (lockDismissalRef.current || !unlocked)) {
-      owedReportsRef.current = {
-        close: false,
-        dismiss: false,
-        presentation: generation,
-      };
-      return;
-    }
-    // A reported self-dismissal that already handed the caller the close
-    // must not arrive a second time once the caller dropped `visible`.
-    if (forwardedSelfDismissRef.current) {
-      forwardedSelfDismissRef.current = false;
-      return;
-    }
-    onCloseRef.current();
+    // A host without the imperative handle still recovers by moving its index
+    // off and back on, which replays the presentation without remounting the
+    // content it holds.
+    setRecoveringPresentation(true);
   }, []);
 
-  /** The finished-dismissal edge: unmounts the presentation and tells the caller once. */
-  const settleDismiss = useCallback((generation: number) => {
-    if (generation !== presentationRef.current) {
-      return;
-    }
-    const owed = owedReportsRef.current;
-    if (!owed.dismiss) {
-      if (owed.close) {
-        // This occurrence's dismissal edge already landed.
+  /** The caller's close edge, forwarded at most once per handed-over dismissal. */
+  const settleClose = useCallback(
+    (generation: number) => {
+      // A report from a presentation this one replaced describes a dismissal
+      // that is over; it must not end the presentation that took its place.
+      if (generation !== presentationRef.current) {
         return;
       }
-      owedReportsRef.current = { close: true, dismiss: true, presentation: generation };
-    }
-    owedReportsRef.current.dismiss = false;
-    // Whatever started the dismissal, the finished report ends the close
-    // request lease. It also arms the settle hold directly here: the host
-    // tears the sheet's window down in the frames around this report,
-    // measured on the emulator (the window went before the report reached
-    // this tree, and a touch between the two opened the row behind it), so
-    // the lease ending together with the window's teardown leaves exactly
-    // the frames no window shields unprotected. Holding here instead of in
-    // the hook keeps the settle off the reopen path.
-    settleReleaseRef.current?.();
-    settleReleaseRef.current = holdSheetTouch(SHEET_TOUCH_SETTLE_MS);
-    setSelfDismissalStarted(false);
-    setDismissalPending(false);
-    const { visible: isVisible, unlocked, dismissalPending: isPending } = stateRef.current;
-    if (isVisible && unlocked && isPending) {
-      // Superseded: the caller reopened (or unlocked) while this dismissal was
-      // in flight. The next render hands the library `index` 0, re-presenting
-      // the sheet the dismissal had taken down; the sheet stays mounted, so its
-      // content never unmounts.
-      owedReportsRef.current = {
-        close: false,
-        dismiss: false,
-        presentation: presentationRef.current,
-      };
+      if (dormantReportGuardRef.current) {
+        recoverPresentation();
+        return;
+      }
+      const owed = owedReportsRef.current;
+      if (!owed.close) {
+        if (owed.dismiss) {
+          // This occurrence's close edge already landed.
+          return;
+        }
+        // Nothing was handed over: the native sheet dismissed itself (a swipe),
+        // and this close edge belongs to the live presentation.
+        owedReportsRef.current = { close: true, dismiss: true, presentation: generation };
+      }
+      owedReportsRef.current.close = false;
+      const { visible: isVisible, unlocked, dismissalPending: isPending } = stateRef.current;
+      // A dismissal the caller already reopened past must not close the sheet
+      // again through the caller's own handler.
+      if (isVisible && unlocked && isPending) {
+        return;
+      }
+      // The lock dismissed a sheet the caller still holds open: that dismissal is
+      // ours, not a user close, so the caller must not hear about it.
+      if (isVisible && (lockDismissalRef.current || !unlocked)) {
+        owedReportsRef.current = {
+          close: false,
+          dismiss: false,
+          presentation: generation,
+        };
+        return;
+      }
+      // A reported self-dismissal that already handed the caller the close
+      // must not arrive a second time once the caller dropped `visible`.
+      if (forwardedSelfDismissRef.current) {
+        forwardedSelfDismissRef.current = false;
+        return;
+      }
+      onCloseRef.current();
+    },
+    [recoverPresentation]
+  );
+
+  /** The finished-dismissal edge: unmounts the presentation and tells the caller once. */
+  const settleDismiss = useCallback(
+    (generation: number) => {
+      if (generation !== presentationRef.current) {
+        return;
+      }
+      if (dormantReportGuardRef.current) {
+        recoverPresentation();
+        return;
+      }
+      const owed = owedReportsRef.current;
+      if (!owed.dismiss) {
+        if (owed.close) {
+          // This occurrence's dismissal edge already landed.
+          return;
+        }
+        owedReportsRef.current = { close: true, dismiss: true, presentation: generation };
+      }
+      owedReportsRef.current.dismiss = false;
+      // Whatever started the dismissal, the finished report ends the close
+      // request lease. It also arms the settle hold directly here: the host
+      // tears the sheet's window down in the frames around this report,
+      // measured on the emulator (the window went before the report reached
+      // this tree, and a touch between the two opened the row behind it), so
+      // the lease ending together with the window's teardown leaves exactly
+      // the frames no window shields unprotected. Holding here instead of in
+      // the hook keeps the settle off the reopen path.
+      settleReleaseRef.current?.();
+      settleReleaseRef.current = holdSheetTouch(SHEET_TOUCH_SETTLE_MS);
+      setSelfDismissalStarted(false);
+      setDismissalPending(false);
+      const { visible: isVisible, unlocked, dismissalPending: isPending } = stateRef.current;
+      if (isVisible && unlocked && isPending) {
+        // Superseded: the caller reopened (or unlocked) while this dismissal was
+        // in flight. The next render hands the library `index` 0, re-presenting
+        // the sheet the dismissal had taken down; the sheet stays mounted, so its
+        // content never unmounts.
+        owedReportsRef.current = {
+          close: false,
+          dismiss: false,
+          presentation: presentationRef.current,
+        };
+        lockDismissalRef.current = false;
+        return;
+      }
+      // A lock-induced dismissal must not reach the caller's onDismiss. Keep the
+      // host and its children mounted but hidden while the caller still wants the
+      // sheet open, so unlocking re-presents the same draft. Clear the owed
+      // bookkeeping so a later presentation starts fresh.
+      if (isVisible && (lockDismissalRef.current || !unlocked)) {
+        dormantRef.current = !unlocked;
+        lockDismissalRef.current = lockDismissalRef.current && !unlocked;
+        owedReportsRef.current = {
+          close: false,
+          dismiss: false,
+          presentation: presentationRef.current,
+        };
+        return;
+      }
+      // Clear the host flag before queueing, not just with `setMounted`: on
+      // Android this report runs from the host's effect, ahead of this
+      // component's `[visible]` effect, which reads the flag to decide whether
+      // a dismissal is still outstanding. Otherwise it re-arms
+      // `dismissalPending` for a dismissal that already reported and the next
+      // reopen passes -1 and never presents.
       lockDismissalRef.current = false;
-      return;
-    }
-    // A lock-induced dismissal must not reach the caller's onDismiss. Keep the
-    // host and its children mounted but hidden while the caller still wants the
-    // sheet open, so unlocking re-presents the same draft. Clear the owed
-    // bookkeeping so a later presentation starts fresh.
-    if (isVisible && (lockDismissalRef.current || !unlocked)) {
-      dormantRef.current = !unlocked;
-      lockDismissalRef.current = lockDismissalRef.current && !unlocked;
-      owedReportsRef.current = {
-        close: false,
-        dismiss: false,
-        presentation: presentationRef.current,
-      };
-      return;
-    }
-    // Clear the host flag before queueing, not just with `setMounted`: on
-    // Android this report runs from the host's effect, ahead of this
-    // component's `[visible]` effect, which reads the flag to decide whether
-    // a dismissal is still outstanding. Otherwise it re-arms
-    // `dismissalPending` for a dismissal that already reported and the next
-    // reopen passes -1 and never presents.
-    lockDismissalRef.current = false;
-    dormantRef.current = false;
-    mountedRef.current = false;
-    setMounted(false);
-    onDismissRef.current?.();
-  }, []);
+      dormantRef.current = false;
+      mountedRef.current = false;
+      setMounted(false);
+      onDismissRef.current?.();
+    },
+    [recoverPresentation]
+  );
 
   // A caller close while the lock holds the sheet dormant has no native host
   // presentation left to report the close and dismissal edges. Deliver both
@@ -445,10 +507,14 @@ export function Sheet({
       settleClose(presentationRef.current);
       settleDismiss(presentationRef.current);
       // A dormant lock dismissal keeps its host and content for the unlock
-      // presentation; replacing the instance would remount the draft.
+      // presentation; replacing the instance would remount the draft. Guard the
+      // settled dismissal so a late native report through that same instance is
+      // ignored instead of ending the re-presented sheet.
       if (dormantRef.current && stateRef.current.visible) {
+        dormantReportGuardRef.current = true;
         return;
       }
+      dormantReportGuardRef.current = false;
       // The instance that still holds this dismissal is replaced: its own teardown
       // state would refuse to present from an unchanged index, and its late report
       // belongs to a presentation that is over. The fresh instance presents from
@@ -489,7 +555,8 @@ export function Sheet({
     <SurfaceClearsSideInsets value>
       <BottomSheet
         key={presentation}
-        index={effectiveVisible && !dismissalPending ? 0 : -1}
+        ref={nativeSheetRef}
+        index={effectiveVisible && !dismissalPending && !recoveringPresentation ? 0 : -1}
         snapPoints={snapPoints}
         // The native sheet paints the platform surface color: without this a
         // forced in-app dark theme still shows a light sheet behind themed text.

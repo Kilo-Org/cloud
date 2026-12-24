@@ -17,7 +17,7 @@ import {
   useState,
 } from 'react';
 import { act, type ReactTestInstance, type ReactTestRenderer } from '@/test/renderer';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { Sheet } from '@/components/ui/sheet';
 import { AppUnlockProvider } from '@/lib/app-unlock-context';
@@ -29,6 +29,9 @@ import {
 import { renderWithProviders, waitFor } from '@/test/render-with-providers';
 
 type Status = AppLockStatus;
+
+/** The sheet's dismissal report bound (`DISMISS_REPORT_TIMEOUT_MS` in `sheet.tsx`). */
+const DISMISS_REPORT_TIMEOUT_MS = 1000;
 
 const theme = vi.hoisted(() => ({ colors: { card: '#1F1F24' } }));
 const platform = vi.hoisted(() => ({
@@ -212,6 +215,10 @@ async function reportDismiss(): Promise<void> {
   });
 }
 
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 beforeEach(() => {
   platform.os = 'android';
   platform.backListeners.length = 0;
@@ -341,6 +348,91 @@ describe('Sheet under Biometric App Lock', () => {
     expect(contentCount(renderer)).toBe(1);
     expect(onClose).not.toHaveBeenCalled();
     expect(onDismiss).not.toHaveBeenCalled();
+  });
+
+  it('ignores a late report from the lock dismissal settled by timeout after unlock', async () => {
+    vi.useFakeTimers();
+    const onClose = vi.fn<() => void>();
+    const onDismiss = vi.fn<() => void>();
+    const { renderer } = await mount({ visible: true, onClose, onDismiss });
+
+    await updateSheet(renderer, { visible: true, onClose, onDismiss }, 'locked');
+    expect(sheet(renderer)?.props.index).toBe(-1);
+
+    // The deadline settles the lock dismissal without a native report.
+    await act(async () => {
+      vi.advanceTimersByTime(DISMISS_REPORT_TIMEOUT_MS);
+      await Promise.resolve();
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onDismiss).not.toHaveBeenCalled();
+    expect(contentCount(renderer)).toBe(1);
+
+    await updateSheet(renderer, { visible: true, onClose, onDismiss }, 'unlocked');
+    expect(sheet(renderer)?.props.index).toBe(0);
+    expect(sheet(renderer)?.props.presented).toBe(true);
+
+    // The settled dismissal reports late through the live native instance the
+    // unlock re-presented; it must not close the sheet the caller still holds
+    // open, and the re-presented sheet must stay on screen.
+    await reportDismiss();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onDismiss).not.toHaveBeenCalled();
+    expect(sheet(renderer)?.props.index).toBe(0);
+    expect(sheet(renderer)?.props.presented).toBe(true);
+    expect(contentCount(renderer)).toBe(1);
+
+    // A genuine dismissal on the live presentation still reports once.
+    const node = sheet(renderer);
+    if (!node) {
+      throw new Error('sheet not rendered');
+    }
+    await act(async () => {
+      expect((node.props.onRequestDismiss as () => boolean)()).toBe(true);
+      await Promise.resolve();
+    });
+    await reportDismiss();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    expect(sheet(renderer)).toBeUndefined();
+  });
+
+  it('closes on a genuine dismissal after a dormant lock timeout even when no late report arrives', async () => {
+    vi.useFakeTimers();
+    const onClose = vi.fn<() => void>();
+    const onDismiss = vi.fn<() => void>();
+    const { renderer } = await mount({ visible: true, onClose, onDismiss });
+
+    await updateSheet(renderer, { visible: true, onClose, onDismiss }, 'locked');
+    expect(sheet(renderer)?.props.index).toBe(-1);
+
+    await act(async () => {
+      vi.advanceTimersByTime(DISMISS_REPORT_TIMEOUT_MS);
+      await Promise.resolve();
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onDismiss).not.toHaveBeenCalled();
+    expect(contentCount(renderer)).toBe(1);
+
+    await updateSheet(renderer, { visible: true, onClose, onDismiss }, 'unlocked');
+    expect(sheet(renderer)?.props.index).toBe(0);
+    expect(sheet(renderer)?.props.presented).toBe(true);
+
+    // The timed-out lock dismissal never reports back; the user's swipe on
+    // the re-presented sheet must still close it and reach the caller.
+    const node = sheet(renderer);
+    if (!node) {
+      throw new Error('sheet not rendered');
+    }
+    await act(async () => {
+      expect((node.props.onRequestDismiss as () => boolean)()).toBe(true);
+      await Promise.resolve();
+    });
+    await reportDismiss();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    expect(sheet(renderer)).toBeUndefined();
+    expect(contentCount(renderer)).toBe(0);
   });
 
   it('delivers caller close and dismiss callbacks when closed while locked, and never re-presents', async () => {

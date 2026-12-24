@@ -89,6 +89,7 @@ import {
   SESSION_FILTERS_KEY,
 } from '@/lib/storage-keys';
 import { clearTelemetryDecision } from '@/lib/telemetry/controller';
+import { captureTelemetry } from '@/lib/telemetry/error-sink';
 import { clearSentryUser } from '@/lib/sentry-context';
 import { purgePostHogPersistence } from '@/lib/telemetry/posthog-storage';
 import { Platform } from 'react-native';
@@ -294,7 +295,22 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       if (session) {
         // Pre-scoping rows belong to the account whose session was restored.
         // A signed-out launch never reaches here, so it cannot claim them.
-        await claimLegacySshDataForAccount(session.subject.userId).catch(() => undefined);
+        try {
+          await claimLegacySshDataForAccount(session.subject.userId);
+        } catch (error) {
+          // A later restore can retry while the rows remain; report the
+          // failure instead of hiding it.
+          captureTelemetry({
+            error,
+            level: 'warning',
+            tags: { 'error.subsystem': 'ssh', 'error.operation': 'claim-account-scope' },
+          });
+        }
+        // A sign-out or newer auth transition can land while the claim awaits
+        // the database; never resurrect the superseded identity.
+        if (!isRestoreCurrent()) {
+          return;
+        }
       }
       setUtsUserId(session?.subject.userId);
       if (session) {

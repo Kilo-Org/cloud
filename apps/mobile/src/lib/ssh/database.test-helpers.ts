@@ -8,7 +8,7 @@ import { enableForeignKeys } from '../persist/foreign-keys';
 import { type SqlValue, type SshDatabase } from './database';
 
 /** The encrypted-database client surface the production store wraps. */
-export type SshTestClient = {
+type SshTestClient = {
   readonly getAllSync: <T>(source: string, ...params: SqlValue[]) => T[];
   readonly runSync: (source: string, ...params: SqlValue[]) => void;
   readonly withTransactionSync: (task: () => void) => void;
@@ -65,7 +65,7 @@ export function createSshTestClient(): SshTestClient {
   };
 }
 
-export const DEFAULT_TEST_ACCOUNT_ID = '00000000-0000-4000-8000-000000000001';
+const DEFAULT_TEST_ACCOUNT_ID = '00000000-0000-4000-8000-000000000001';
 
 export function createSshDatabaseFromClient(client: SshTestClient, accountId: string): SshDatabase {
   return {

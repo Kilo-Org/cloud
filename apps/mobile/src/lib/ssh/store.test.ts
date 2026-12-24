@@ -27,10 +27,13 @@ import {
   sshDatabase,
 } from './store';
 
-const encrypted = vi.hoisted(() => ({ client: null as unknown }));
+const encrypted = vi.hoisted(() => ({
+  client: null as unknown,
+  open: null as null | (() => Promise<unknown>),
+}));
 
 vi.mock('@/lib/persist/encrypted-kv', () => ({
-  encryptedDatabase: () => Promise.resolve(encrypted.client),
+  encryptedDatabase: () => (encrypted.open ? encrypted.open() : Promise.resolve(encrypted.client)),
 }));
 
 const ids = vi.hoisted(() => {
@@ -49,6 +52,9 @@ let db: SshDatabase = createSshTestDatabase();
 
 beforeEach(() => {
   db = createSshTestDatabase();
+  encrypted.client = null;
+  encrypted.open = null;
+  setActiveSshAccountUserId(null);
 });
 
 /** Fixture casts cover the rejection paths, which deliberately pass values the input type forbids. */
@@ -412,6 +418,32 @@ describe('account scoping', () => {
   it('fails closed when no account is active', async () => {
     setActiveSshAccountUserId(null);
     await expect(sshDatabase()).rejects.toThrow('no active account');
+  });
+
+  it('refuses a connection when the active account switches while opening', async () => {
+    const client = createSshTestClient();
+    const gate = Promise.withResolvers<unknown>();
+    encrypted.open = () => gate.promise;
+    setActiveSshAccountUserId(accountA);
+
+    const opening = sshDatabase();
+    setActiveSshAccountUserId(accountB);
+    gate.resolve(client);
+
+    await expect(opening).rejects.toThrow('ssh: active account changed');
+  });
+
+  it('refuses a connection when sign-out completes while opening', async () => {
+    const client = createSshTestClient();
+    const gate = Promise.withResolvers<unknown>();
+    encrypted.open = () => gate.promise;
+    setActiveSshAccountUserId(accountA);
+
+    const opening = sshDatabase();
+    setActiveSshAccountUserId(null);
+    gate.resolve(client);
+
+    await expect(opening).rejects.toThrow('ssh: active account changed');
   });
 
   it('claims only legacy unscoped rows once and clears the departing account plus legacy rows', async () => {

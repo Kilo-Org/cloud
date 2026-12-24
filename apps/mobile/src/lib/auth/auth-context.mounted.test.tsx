@@ -52,6 +52,7 @@ const hoisted = vi.hoisted(() => {
     clearSshAccountData: vi.fn<(accountId: string | null) => Promise<void>>(() =>
       Promise.resolve()
     ),
+    captureTelemetry: vi.fn(),
     flushLastPostHogEvent: vi.fn(() => Promise.resolve(undefined)),
     takeLaunchUrl: vi.fn<() => string | null>(),
     protectedData: {
@@ -205,6 +206,7 @@ vi.mock('@/lib/ssh/store', () => ({
   clearSshAccountData: hoisted.clearSshAccountData,
 }));
 vi.mock('@/lib/telemetry/controller', () => ({ clearTelemetryDecision: vi.fn() }));
+vi.mock('@/lib/telemetry/error-sink', () => ({ captureTelemetry: hoisted.captureTelemetry }));
 vi.mock('@/lib/sentry-context', () => ({ clearSentryUser: vi.fn() }));
 vi.mock('@/lib/telemetry/posthog-storage', () => ({ purgePostHogPersistence: vi.fn() }));
 vi.mock('react-native', () => ({ Platform: { OS: 'ios' } }));
@@ -265,6 +267,7 @@ beforeEach(() => {
   hoisted.clearSessionScopedState.mockResolvedValue(undefined);
   hoisted.flushLastPostHogEvent.mockResolvedValue(undefined);
   hoisted.takeLaunchUrl.mockReturnValue(null);
+  hoisted.claimLegacySshDataForAccount.mockReset().mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -683,6 +686,57 @@ describe('AuthProvider account boundary', () => {
   it('does not claim legacy SSH rows on a signed-out launch', async () => {
     await mount();
     expect(hoisted.claimLegacySshDataForAccount).not.toHaveBeenCalled();
+  });
+
+  it('reports a failed legacy SSH claim without blocking the restored session', async () => {
+    hoisted.restoreMobileGrant.mockResolvedValueOnce(session);
+    const failure = new Error('database busy');
+    hoisted.claimLegacySshDataForAccount.mockRejectedValueOnce(failure);
+
+    const auth = await mount();
+
+    expect(auth.utsUserId).toBe(session.subject.userId);
+    expect(hoisted.captureTelemetry).toHaveBeenCalledWith({
+      error: failure,
+      level: 'warning',
+      tags: { 'error.subsystem': 'ssh', 'error.operation': 'claim-account-scope' },
+    });
+  });
+
+  it('does not publish a restored identity when sign-out lands while the claim waits', async () => {
+    hoisted.restoreMobileGrant.mockResolvedValueOnce(session);
+    const claimStarted = Promise.withResolvers<undefined>();
+    const claimGate = Promise.withResolvers<undefined>();
+    hoisted.claimLegacySshDataForAccount.mockImplementationOnce(() => {
+      claimStarted.resolve(undefined);
+      return claimGate.promise;
+    });
+
+    const ui = await renderWithProviders(createElement(Probe), { wrapper: AuthProvider });
+    mounted.push(ui);
+    await act(async () => {
+      await claimStarted.promise;
+    });
+    const auth = captured;
+    if (!auth) {
+      throw new Error('auth context not captured');
+    }
+
+    await act(async () => {
+      await auth.signOut();
+    });
+    hoisted.setAccountMetadata.mockClear();
+    await act(async () => {
+      claimGate.resolve(undefined);
+      await new Promise(resolve => {
+        setTimeout(resolve, 0);
+      });
+    });
+
+    expect(captured?.utsUserId).toBeUndefined();
+    expect(hoisted.metadata.has(ACTIVE_USER_ID_KEY)).toBe(false);
+    expect(hoisted.setAccountMetadata).not.toHaveBeenCalled();
+    expect(hoisted.setActiveSshAccountUserId).toHaveBeenLastCalledWith(null);
   });
 
   it('deletes the departing account’s SSH rows after sign-out teardown', async () => {

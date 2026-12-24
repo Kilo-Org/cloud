@@ -31,6 +31,9 @@ export async function sshDatabase(): Promise<SshDatabase> {
     throw new Error('ssh: no active account');
   }
   const client = await encryptedDatabase();
+  if (getActiveSshAccountUserId() !== accountId) {
+    throw new Error('ssh: active account changed');
+  }
   return {
     accountId,
     getAllSync: <T>(source: string, params: SqlValue[]): T[] =>

@@ -162,3 +162,13 @@ test('redirects /organizations/:id/usage to /organizations/:id/usage-details', a
   assert.equal(rule.destination, '/organizations/:id/usage-details');
   assert.equal(rule.permanent, true);
 });
+
+test('rewrites the STS canary metadata path to the canary route metadata handler', async () => {
+  const nextConfig = await loadConfig({ NODE_ENV: 'production' });
+  const rewrites = await nextConfig.rewrites();
+  const rule = rewrites.afterFiles.find(
+    entry => entry.source === '/.well-known/oauth-protected-resource/api/internal/sts-canary'
+  );
+  assert.ok(rule, 'missing metadata rewrite for the STS canary route');
+  assert.equal(rule.destination, '/api/internal/sts-canary/metadata');
+});

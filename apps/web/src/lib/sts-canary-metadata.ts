@@ -1,13 +1,11 @@
 import {
+  STS_CANARY_WEB_METADATA_PATH,
+  STS_CANARY_WEB_ROUTE_PATH,
   STS_ENVIRONMENTS,
   STS_ISSUERS,
   WEB_CANARY_TOKEN,
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
-
-const STS_CANARY_ROUTE_PATH = '/api/internal/sts-canary';
-/** The Next rewrite repeats this RFC 9728 §3.1 path because it cannot import this module. */
-const STS_CANARY_METADATA_PATH = `/.well-known/oauth-protected-resource${STS_CANARY_ROUTE_PATH}`;
 
 type StsCanaryDiscovery = {
   environment: StsEnvironment;
@@ -42,9 +40,9 @@ export function resolveStsCanaryDiscovery(
 
   return {
     environment,
-    metadataUrl: `${app.origin}${STS_CANARY_METADATA_PATH}`,
+    metadataUrl: `${app.origin}${STS_CANARY_WEB_METADATA_PATH}`,
     document: {
-      resource: `${app.origin}${STS_CANARY_ROUTE_PATH}`,
+      resource: `${app.origin}${STS_CANARY_WEB_ROUTE_PATH}`,
       authorization_servers: [issuer],
       scopes_supported: [WEB_CANARY_TOKEN.scope],
       bearer_methods_supported: ['header'],

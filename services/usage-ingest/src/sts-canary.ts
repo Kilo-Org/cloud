@@ -8,6 +8,7 @@ import {
   STS_CANARY_VERIFY_CALL_TIMEOUT_MS,
   STS_CANARY_VERIFY_CALLS_MAX,
   STS_CANARY_VERIFY_PATH,
+  STS_CANARY_WEB_ROUTE_PATH,
   STS_CANARY_RUN_HEADER,
   StsCanaryReportSchema,
   StsCanaryRunIdSchema,
@@ -74,26 +75,21 @@ export const WEB_CALL_TIMEOUT_MS =
   3_000;
 
 /**
- * The Web app's canary route, the one `WEB_STS_CANARY_URL` names in each environment. The
- * canary presents its own STS bearer, so the destination is pinned before the token is minted.
- */
-const WEB_CANARY_PATH = '/api/internal/sts-canary';
-
-/**
  * `WEB_STS_CANARY_URL` when it is exactly the Web canary route of this environment, or an explicit
  * loopback route for local development; null for any other destination. The environment is the one
- * `stsVerifyConfig` accepts, so a mismatched URL mints nothing.
+ * `stsVerifyConfig` accepts, so a mismatched URL mints nothing, and the canary route is the one the
+ * web app serves so the destination is pinned before the token is minted.
  */
 function pinnedWebCanaryUrl(env: StsCanaryEnv): string | null {
   const environment = stsVerifyConfig(env)?.environment;
   const canonical = environment === undefined ? undefined : CANONICAL_WEB_ORIGINS[environment];
   const origin = pinnedOrigin(
     env.WEB_STS_CANARY_URL,
-    WEB_CANARY_PATH,
+    STS_CANARY_WEB_ROUTE_PATH,
     canonical,
     env.STS_ENVIRONMENT
   );
-  return origin === null ? null : `${origin}${WEB_CANARY_PATH}`;
+  return origin === null ? null : `${origin}${STS_CANARY_WEB_ROUTE_PATH}`;
 }
 
 /**

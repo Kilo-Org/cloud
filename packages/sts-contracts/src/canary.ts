@@ -4,6 +4,7 @@ import { USAGE_INGEST_CANARY_TOKEN, WEB_CANARY_TOKEN } from './service-names';
 import type { MintDeniedReason } from './token';
 
 export { USAGE_INGEST_CANARY_TOKEN, WEB_CANARY_TOKEN };
+export { STS_CANARY_WEB_METADATA_PATH, STS_CANARY_WEB_ROUTE_PATH } from './canary-paths.mjs';
 
 /**
  * The STS canary pair (decision D6c): usage-ingest, a Worker with the `worker-binding` identity,

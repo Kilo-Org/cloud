@@ -4,6 +4,10 @@ import { readFileSync, statSync } from 'fs';
 import { resolve } from 'path';
 import NextBundleAnalyzer from '@next/bundle-analyzer';
 import { buildAiGatewayRewrites } from './ai-gateway-rewrites.mjs';
+import {
+  STS_CANARY_WEB_METADATA_PATH,
+  STS_CANARY_WEB_ROUTE_PATH,
+} from '../../packages/sts-contracts/src/canary-paths.mjs';
 
 const withBundleAnalyzer = NextBundleAnalyzer({
   enabled: process.env.ANALYZE === 'true',
@@ -126,11 +130,10 @@ const nextConfig = {
         // /config.json is handled by src/app/config.json/route.ts which merges
         // Kilo-specific schema additions on top of the upstream opencode schema.
         // RFC 9728 §3.1 document for the web STS canary route. The path is the canary's own
-        // resource path, so this rewrite serves only that resource; it must stay equal to
-        // `STS_CANARY_METADATA_PATH` in src/lib/sts-canary-metadata.ts.
+        // resource path, so this rewrite serves only that resource.
         {
-          source: '/.well-known/oauth-protected-resource/api/internal/sts-canary',
-          destination: '/api/internal/sts-canary/metadata',
+          source: STS_CANARY_WEB_METADATA_PATH,
+          destination: `${STS_CANARY_WEB_ROUTE_PATH}/metadata`,
         },
         {
           source: '/.well-known/appspecific/com.chrome.devtools.json',

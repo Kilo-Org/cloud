@@ -1,8 +1,8 @@
 import type { LucideIcon } from 'lucide-react';
 import { CheckCircle, XCircle } from 'lucide-react';
-import type { StripeSubscriptionStatus } from '@kilocode/app-shared/commerce';
+import type { KnownOrganizationSeatPurchaseSubscriptionStatus } from '@kilocode/app-shared/commerce';
 
-export type SubscriptionStatus = StripeSubscriptionStatus | 'ended';
+export type SubscriptionStatus = KnownOrganizationSeatPurchaseSubscriptionStatus;
 
 export type StatusConfig = {
   variant: 'secondary-outline' | 'destructive' | 'secondary';

@@ -83,6 +83,28 @@ export type KnownOrganizationSeatPurchaseSubscriptionStatus =
   (typeof ORGANIZATION_SEAT_PURCHASE_SUBSCRIPTION_STATUSES)[number];
 
 /**
+ * Seat-purchase statuses that terminate a subscription's seat entitlement.
+ */
+export const TERMINAL_ORGANIZATION_SEAT_PURCHASE_STATUSES = [
+  'ended',
+  'canceled',
+  'incomplete_expired',
+] as const satisfies readonly KnownOrganizationSeatPurchaseSubscriptionStatus[];
+
+export type TerminalOrganizationSeatPurchaseStatus =
+  (typeof TERMINAL_ORGANIZATION_SEAT_PURCHASE_STATUSES)[number];
+
+const terminalOrganizationSeatPurchaseStatuses: ReadonlySet<string> = new Set(
+  TERMINAL_ORGANIZATION_SEAT_PURCHASE_STATUSES
+);
+
+export function isTerminalOrganizationSeatPurchaseStatus(
+  status: string
+): status is TerminalOrganizationSeatPurchaseStatus {
+  return terminalOrganizationSeatPurchaseStatuses.has(status);
+}
+
+/**
  * Sentinel for a stored seat-purchase status that is not in the known set. It
  * is never a paying state, so trial enforcement stays in force exactly as an
  * unknown raw string did before.

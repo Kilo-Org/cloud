@@ -3,11 +3,11 @@
 // (b) render the per-row status badge, and (c) constrain the admin list router
 // input so the three layers cannot drift independently.
 import {
-  STRIPE_SUBSCRIPTION_STATUSES as CANONICAL_STRIPE_SUBSCRIPTION_STATUSES,
-  type StripeSubscriptionStatus,
+  ORGANIZATION_SEAT_PURCHASE_SUBSCRIPTION_STATUSES,
+  type KnownOrganizationSeatPurchaseSubscriptionStatus,
 } from '@kilocode/app-shared/commerce';
 
-type AdminStripeSubscriptionStatus = StripeSubscriptionStatus | 'ended';
+type AdminStripeSubscriptionStatus = KnownOrganizationSeatPurchaseSubscriptionStatus;
 
 const STRIPE_SUBSCRIPTION_STATUS_METADATA = {
   active: { label: 'Active', style: 'bg-green-100 text-green-800' },
@@ -21,15 +21,12 @@ const STRIPE_SUBSCRIPTION_STATUS_METADATA = {
   ended: { label: 'Ended', style: 'bg-gray-100 text-gray-700' },
 } as const satisfies Record<AdminStripeSubscriptionStatus, { label: string; style: string }>;
 
-const ADMIN_STRIPE_SUBSCRIPTION_STATUS_VALUES = [
-  ...CANONICAL_STRIPE_SUBSCRIPTION_STATUSES,
-  'ended',
-] as const satisfies readonly AdminStripeSubscriptionStatus[];
-
-export const STRIPE_SUBSCRIPTION_STATUSES = ADMIN_STRIPE_SUBSCRIPTION_STATUS_VALUES.map(value => ({
-  value,
-  ...STRIPE_SUBSCRIPTION_STATUS_METADATA[value],
-})) as readonly {
+export const STRIPE_SUBSCRIPTION_STATUSES = ORGANIZATION_SEAT_PURCHASE_SUBSCRIPTION_STATUSES.map(
+  value => ({
+    value,
+    ...STRIPE_SUBSCRIPTION_STATUS_METADATA[value],
+  })
+) as readonly {
   readonly value: AdminStripeSubscriptionStatus;
   readonly label: string;
   readonly style: string;

@@ -3014,7 +3014,11 @@ describe('public event stream bounds', () => {
       expect(admitted.status).toBe(200);
       streams.push(admitted);
     } finally {
-      await Promise.all(streams.map(stream => stream.body?.cancel()));
+      await Promise.all(
+        streams.map(async stream => {
+          await stream.body?.cancel();
+        })
+      );
     }
   });
 });

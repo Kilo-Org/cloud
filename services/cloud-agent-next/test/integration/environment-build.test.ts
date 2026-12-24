@@ -8,6 +8,7 @@ import {
 import { containerLimitError } from '../../src/container-limit-test-helpers.js';
 import { env, reset, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type * as CloudAgentProfile from '@kilocode/cloud-agent-profile';
 import type {
   EnvironmentReference,
   EnvironmentReferenceRepository,
@@ -18,6 +19,8 @@ import {
   type CoordinatorDeps,
   type RunnerAuth,
 } from '../../src/environment-build/coordinator.js';
+import type * as EnvironmentAccess from '../../src/environment-build/access.js';
+import type * as AwsBuild from '../../src/environment-build/aws-build.js';
 import type { EnvironmentBuild } from '../../src/environment-build/environment-build-do.js';
 import type {
   BuilderAllocation,
@@ -61,7 +64,7 @@ vi.mock('../../src/container-account-admission.js', () => ({
   },
 }));
 vi.mock('../../src/environment-build/aws-build.js', async importOriginal => {
-  const actual = await importOriginal<typeof import('../../src/environment-build/aws-build.js')>();
+  const actual = await importOriginal<typeof AwsBuild>();
   return {
     ...actual,
     createAwsEnvironmentBuildServices: (
@@ -74,14 +77,14 @@ vi.mock('../../src/environment-build/aws-build.js', async importOriginal => {
   };
 });
 vi.mock('../../src/environment-build/access.js', async importOriginal => {
-  const actual = await importOriginal<typeof import('../../src/environment-build/access.js')>();
+  const actual = await importOriginal<typeof EnvironmentAccess>();
   return {
     ...actual,
     environmentActorAccess: async () => liveAuthority.actorAccess?.() ?? 'none',
   };
 });
 vi.mock('@kilocode/cloud-agent-profile', async importOriginal => {
-  const actual = await importOriginal<typeof import('@kilocode/cloud-agent-profile')>();
+  const actual = await importOriginal<typeof CloudAgentProfile>();
   return {
     ...actual,
     readEnvironmentReference: async () => liveAuthority.reference?.() ?? null,

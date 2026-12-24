@@ -372,7 +372,9 @@ describe('callback fallbacks', () => {
           }),
         })
       );
-      expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual(job.payload);
+      const rawBody = fetchMock.mock.calls[0]?.[1]?.body;
+      if (typeof rawBody !== 'string') throw new Error('Expected a JSON callback body');
+      expect(JSON.parse(rawBody)).toEqual(job.payload);
     } finally {
       fetchMock.mockRestore();
     }

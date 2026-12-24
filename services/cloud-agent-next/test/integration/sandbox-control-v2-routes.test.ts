@@ -744,7 +744,7 @@ describe('SandboxControlV2 routes and forwarding', () => {
             return;
           }
           for (const event of notification.events) {
-            const text = String(event.properties.text ?? '');
+            const text = typeof event.properties.text === 'string' ? event.properties.text : '';
             if (text === 'held') continue;
             delivered.push(Number(text.slice(0, text.indexOf(':'))));
             deliveredText += text.length;

@@ -240,6 +240,17 @@ export const LEGACY_API_TOKEN_LIFETIMES_SECONDS = [
   KILO_TOKEN_MAX_LIFETIME_SECONDS,
 ] as const;
 
+/**
+ * Lifetimes a legacy device-bound credential may carry: the one-hour access
+ * lifetime, the 30-day long-term lifetime, and the five-year lifetime minted
+ * before the 30-day cap.
+ */
+export const LEGACY_DEVICE_SESSION_LIFETIMES_SECONDS = [
+  60 * 60,
+  KILO_TOKEN_MAX_LIFETIME_SECONDS,
+  157_680_000,
+] as const;
+
 export type KiloCredentialExchangeEligibilityPolicy = {
   legacy: 'deny' | 'five-year-api';
 };

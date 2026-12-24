@@ -188,6 +188,7 @@ export type { KiloTokenPayload, SignKiloTokenExtra } from './kilo-token.js';
 export {
   KILO_TOKEN_PURPOSES,
   LEGACY_API_TOKEN_LIFETIMES_SECONDS,
+  LEGACY_DEVICE_SESSION_LIFETIMES_SECONDS,
   buildModernKiloTokenPayload,
   signModernKiloToken,
   isKiloCredentialExchangeEligible,

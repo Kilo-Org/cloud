@@ -1215,6 +1215,15 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     ],
   },
   {
+    // Invite acceptance re-checks the inviter's live role (including staff status)
+    // to compute invitableOrganizationRoles; it never grants staff authority.
+    id: 'internal.webShared.organizationsInviteAuthority',
+    file: 'packages/web-shared/src/lib/organizations/organizations.ts',
+    actionClass: 'support_write',
+    surface: 'trpc',
+    reads: [{ snippet: 'isKiloAdmin:kilocode_users.is_admin', use: 'claim' }],
+  },
+  {
     id: 'internal.webShared.organizationsUtils',
     file: 'packages/web-shared/src/routers/organizations/utils.ts',
     actionClass: 'support_write',

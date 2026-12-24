@@ -113,7 +113,11 @@ function isOversizedPromptRequest(request: KeyboardInteractiveRequest): boolean 
 /** A keyboard-interactive round the server is waiting on. */
 export function handlePrompts(request: KeyboardInteractiveRequest): void {
   const entry = findConnecting(request.attemptId);
-  if (entry?.prompts !== null || isOversizedPromptRequest(request)) {
+  if (
+    (entry !== null && !canProceedWithSessionWork(entry)) ||
+    entry?.prompts !== null ||
+    isOversizedPromptRequest(request)
+  ) {
     answerPrompts(request.requestId, null);
     return;
   }

@@ -1,4 +1,5 @@
 import { RoutingUsageMetadataSchema } from '@kilocode/usage-contracts';
+import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import worker from './index';
 import type { Env } from './publish-usage';
@@ -1246,6 +1247,17 @@ describe('tagged Enkrypt usage messages', () => {
     Response.json({ status, usageId });
   const outcomes = (logs: ReturnType<typeof setup>['processingLogs']) =>
     logs().filter(log => log.event === 'usage_ingest_processing');
+  const syntheticRecords = (count: number) =>
+    Array.from({ length: count }, (_, index) => ({
+      ...enkryptRecord,
+      id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+      microdollarUsageId: `00000000-0000-4000-8000-${String(100 + index).padStart(12, '0')}`,
+    }));
+  const batchBody = (records: unknown[]) => ({
+    kind: 'enkrypt_usage_batch',
+    v: 1,
+    record: { records },
+  });
   function expectNoRecordValues(logs: ReturnType<typeof setup>['logs']) {
     const logged = JSON.stringify(logs.flatMap(log => log.mock.calls));
     for (const value of [
@@ -1470,6 +1482,271 @@ describe('tagged Enkrypt usage messages', () => {
     expect(outcomes(processingLogs)[0]).not.toHaveProperty('invocation_failure');
   });
 
+  it.each([659_999, 660_000, 660_001])(
+    'checks the launch budget before each fallback single at %s ms',
+    async elapsed => {
+      const { fetch, processingLogs } = setup();
+      let now = 0;
+      vi.spyOn(performance, 'now').mockImplementation(() => now);
+      fetch.mockImplementation(async (_url, init) => {
+        if (typeof init?.body !== 'string') throw new Error('expected a JSON request body');
+        const body = JSON.parse(init.body) as { records?: unknown; id?: string };
+        if (body.records !== undefined) {
+          now = elapsed;
+          return new Response(null, { status: 400 });
+        }
+        return enkryptAcknowledgement('recorded', body.id);
+      });
+      const msg = message(batchBody(syntheticRecords(1)));
+      await worker.queue(batch([msg]), env);
+      const launched = elapsed <= 660_000;
+      expect(fetch).toHaveBeenCalledTimes(launched ? 2 : 1);
+      expect(credentialTest.calls).toBe(launched ? 2 : 1);
+      if (launched) {
+        expect(msg.ack).toHaveBeenCalledExactlyOnceWith();
+        expect(msg.retry).not.toHaveBeenCalled();
+      } else {
+        expect(msg.ack).not.toHaveBeenCalled();
+        expect(msg.retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 60 });
+        expect(outcomes(processingLogs).at(-1)).toMatchObject({
+          reason: 'invocation_budget',
+          queue_action: 'retry',
+        });
+      }
+    }
+  );
+  it('bounds a 32-record fallback budget and replays the batch idempotently on retry', async () => {
+    const { fetch, processingLogs } = setup();
+    const records = syntheticRecords(32);
+    let now = 0;
+    let advanceMs = 40_000;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    const committed = new Set<string>();
+    fetch.mockImplementation(async (_url, init) => {
+      if (typeof init?.body !== 'string') throw new Error('expected a JSON request body');
+      const body = JSON.parse(init.body) as { records?: unknown; id?: string };
+      if (body.records !== undefined) return new Response(null, { status: 400 });
+      now += advanceMs;
+      const status = committed.has(body.id ?? '') ? 'duplicate' : 'recorded';
+      committed.add(body.id ?? '');
+      return enkryptAcknowledgement(status, body.id);
+    });
+    const first = message(batchBody(records));
+    await worker.queue(batch([first]), env);
+    expect(first.ack).not.toHaveBeenCalled();
+    expect(first.retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 60 });
+    expect(fetch).toHaveBeenCalledTimes(18);
+    expect(committed.size).toBe(17);
+    expect(outcomes(processingLogs).at(-1)).toMatchObject({
+      reason: 'invocation_budget',
+      queue_action: 'retry',
+    });
+
+    now = 0;
+    advanceMs = 0;
+    const retried = message(batchBody(records));
+    await worker.queue(batch([retried]), env);
+    expect(retried.ack).toHaveBeenCalledExactlyOnceWith();
+    expect(retried.retry).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledTimes(18 + 33);
+    expect(committed.size).toBe(32);
+    const replayBodies = fetch.mock.calls
+      .slice(18 + 1)
+      .map(([, init]) => JSON.parse(init?.body as string));
+    expect(replayBodies).toEqual(records);
+  });
+  it('refreshes the STS token before fallback singles after the 300s token TTL', async () => {
+    const { fetch } = setup();
+    let now = 1_000_000_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    vi.spyOn(performance, 'now').mockReturnValue(0);
+    let mintCalls = 0;
+    const tokenEnv = {
+      ...env,
+      STS: {
+        mintTokens: async (request: MintRequest): Promise<MintResult> => {
+          mintCalls += 1;
+          return {
+            status: 'ok',
+            tokens: request.tokens.map(({ audience, scope }) => ({
+              status: 'issued' as const,
+              audience,
+              scope,
+              token: `synthetic.record.token.${mintCalls}`,
+              jti: `synthetic-test-token-${mintCalls}`,
+              expiresAt: Math.floor(now / 1000) + 300,
+            })),
+          };
+        },
+      },
+    } as unknown as Env;
+    const records = syntheticRecords(3);
+    fetch.mockImplementation(async (_url, init) => {
+      if (typeof init?.body !== 'string') throw new Error('expected a JSON request body');
+      const body = JSON.parse(init.body) as { records?: unknown; id?: string };
+      if (body.records !== undefined) return new Response(null, { status: 400 });
+      now += 140_000;
+      return enkryptAcknowledgement('recorded', body.id);
+    });
+    const msg = message(batchBody(records));
+    await worker.queue(batch([msg]), tokenEnv);
+    expect(msg.ack).toHaveBeenCalledExactlyOnceWith();
+    expect(mintCalls).toBe(2);
+    expect(
+      fetch.mock.calls.map(([, init]) => new Headers(init?.headers).get('authorization'))
+    ).toEqual([
+      'Bearer synthetic.record.token.1',
+      'Bearer synthetic.record.token.1',
+      'Bearer synthetic.record.token.1',
+      'Bearer synthetic.record.token.2',
+    ]);
+  });
+  it('stops fallback singles after a slow credential refresh spends the launch budget', async () => {
+    const { fetch, processingLogs } = setup();
+    let now = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    credentialTest.onCall = async call => {
+      if (call === 2) now = 700_000;
+    };
+    fetch.mockImplementation(async (_url, init) => {
+      if (typeof init?.body !== 'string') throw new Error('expected a JSON request body');
+      const body = JSON.parse(init.body) as { records?: unknown; id?: string };
+      if (body.records !== undefined) return new Response(null, { status: 400 });
+      return enkryptAcknowledgement('recorded', body.id);
+    });
+    const msg = message(batchBody(syntheticRecords(2)));
+    await worker.queue(batch([msg]), env);
+    expect(credentialTest.calls).toBe(2);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(msg.ack).not.toHaveBeenCalled();
+    expect(msg.retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 60 });
+    expect(outcomes(processingLogs).at(-1)).toMatchObject({ reason: 'invocation_budget' });
+  });
+  it('stops fallback singles when a refreshed credential becomes unavailable', async () => {
+    const { fetch, processingLogs } = setup();
+    let now = 1_000_000_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    vi.spyOn(performance, 'now').mockReturnValue(0);
+    let mintCalls = 0;
+    const tokenEnv = {
+      ...env,
+      STS: {
+        mintTokens: async (request: MintRequest): Promise<MintResult> => {
+          mintCalls += 1;
+          if (mintCalls === 1) {
+            return {
+              status: 'ok',
+              tokens: request.tokens.map(({ audience, scope }) => ({
+                status: 'issued' as const,
+                audience,
+                scope,
+                token: 'synthetic.record.token.1',
+                jti: 'synthetic-test-token-1',
+                expiresAt: Math.floor(now / 1000) + 300,
+              })),
+            };
+          }
+          return {
+            status: 'ok',
+            tokens: request.tokens.map(({ audience, scope }) => ({
+              status: 'denied' as const,
+              audience,
+              scope,
+              reason: 'scope_not_allowed' as const,
+            })),
+          };
+        },
+      },
+    } as unknown as Env;
+    const records = syntheticRecords(2);
+    fetch.mockImplementation(async (_url, init) => {
+      if (typeof init?.body !== 'string') throw new Error('expected a JSON request body');
+      const body = JSON.parse(init.body) as { records?: unknown; id?: string };
+      if (body.records !== undefined) return new Response(null, { status: 400 });
+      now += 280_000;
+      return enkryptAcknowledgement('recorded', body.id);
+    });
+    const msg = message(batchBody(records));
+    await worker.queue(batch([msg]), tokenEnv);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(msg.ack).not.toHaveBeenCalled();
+    expect(msg.retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 60 });
+    expect(outcomes(processingLogs).at(-1)).toMatchObject({
+      reason: 'writer_token_unavailable',
+      queue_action: 'retry',
+    });
+  });
+  it('preserves an earlier fallback writer failure when the launch budget is spent', async () => {
+    const { fetch, processingLogs } = setup();
+    let now = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    let singleCalls = 0;
+    fetch.mockImplementation(async (_url, init) => {
+      if (typeof init?.body !== 'string') throw new Error('expected a JSON request body');
+      const body = JSON.parse(init.body) as { records?: unknown; id?: string };
+      if (body.records !== undefined) return new Response(null, { status: 400 });
+      singleCalls += 1;
+      now += 700_000;
+      if (singleCalls === 1) return new Response(null, { status: 503 });
+      return enkryptAcknowledgement('recorded', body.id);
+    });
+    const msg = message(batchBody(syntheticRecords(2)));
+    await expect(worker.queue(batch([msg]), env)).rejects.toThrow(
+      'Usage writer overloaded (HTTP 429/503)'
+    );
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(msg.ack).not.toHaveBeenCalled();
+    expect(msg.retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 60 });
+    expect(outcomes(processingLogs).at(-1)).toMatchObject({
+      reason: 'http_error',
+      writer_status: 503,
+      invocation_failure: 'writer_overloaded',
+    });
+  });
+  it('stops fallback singles when a peer slot marks the batch overloaded', async () => {
+    const { fetch, processingLogs } = setup();
+    const records = syntheticRecords(2);
+    const peerRecord = {
+      ...enkryptRecord,
+      id: '00000000-0000-4000-8000-000000000099',
+      microdollarUsageId: '00000000-0000-4000-8000-000000000199',
+    };
+    const held = Promise.withResolvers<Response>();
+    const peerHeld = Promise.withResolvers<Response>();
+    const singleStarted = Promise.withResolvers<void>();
+    fetch.mockImplementation(async (_url, init) => {
+      if (typeof init?.body !== 'string') throw new Error('expected a JSON request body');
+      const body = JSON.parse(init.body) as { records?: unknown; id?: string };
+      if (body.records !== undefined) {
+        const firstId = (body.records as { id: string }[])[0].id;
+        if (firstId === records[0].id) return new Response(null, { status: 400 });
+        return new Response(null, { status: 503 });
+      }
+      if (body.id === peerRecord.id) return peerHeld.promise;
+      singleStarted.resolve();
+      return held.promise;
+    });
+    const batchMsg = message(batchBody(records));
+    const peerMsg = message({ kind: 'enkrypt_usage', v: 1, record: peerRecord });
+    const work = worker.queue(batch([batchMsg, peerMsg]), env);
+    await singleStarted.promise;
+    peerHeld.resolve(new Response(null, { status: 503 }));
+    await vi.waitFor(() =>
+      expect(peerMsg.retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 60 })
+    );
+    held.resolve(enkryptAcknowledgement('recorded', records[0].id));
+    await expect(work).rejects.toThrow('Usage writer overloaded (HTTP 429/503)');
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(batchMsg.ack).not.toHaveBeenCalled();
+    expect(batchMsg.retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 60 });
+    const batchOutcome = processingLogs().find(
+      log => log.event === 'usage_ingest_processing' && log.usage_id === records[0].id
+    );
+    expect(batchOutcome).toMatchObject({
+      reason: 'batch_overloaded',
+      queue_action: 'retry',
+    });
+  });
   it('conservatively retries a batch whose response does not echo every record id', async () => {
     const { fetch, processingLogs } = setup();
     fetch.mockResolvedValue(

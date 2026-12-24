@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 vi.mock('cloudflare:workers', () => ({ waitUntil: vi.fn() }));
 vi.mock('../db/queries.js', () => ({
   getWorkerDb: vi.fn(() => ({})),
+  findCreatorExecutionAuthorization: vi.fn(),
   findUserForToken: vi.fn(async () => ({
     id: 'user-1',
     api_token_pepper: 'current-pepper',

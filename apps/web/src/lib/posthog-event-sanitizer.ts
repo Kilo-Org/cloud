@@ -53,9 +53,15 @@ const TRAILING_CLOSERS = new Map([
 const NESTED_PATH_QUERY_PARAM = 'callbackpath';
 const MAX_NESTED_PATH_DEPTH = 4;
 const MAX_EMBEDDED_URL_DEPTH = 6;
-const EMAIL_ADDRESS_PATTERN =
-  /[a-z0-9_%+-]+(?:\.[a-z0-9_%+-]+)*(?:@|%40)[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+/gi;
 const REDACTED_EMAIL = '[redacted-email]';
+// Email scanning stays linear: find `@`/`%40` separators first, then walk the
+// local part backwards and the domain forwards once per candidate. A single
+// unanchored global pattern backtracks quadratically on long non-email tokens
+// (base64, minified code) that autocapture sends as element text or attributes.
+const LOCAL_PART_CHAR = /^[\p{L}\p{N}\p{M}._%+\-!#$%&'*+/?^_`{|}~]$/u;
+const LOCAL_PART_START_CHAR = /^[\p{L}\p{N}]$/u;
+const DOMAIN_LABEL_CHAR = /^[\p{L}\p{N}\p{M}]$/u;
+const LETTER_CHAR = /^\p{L}$/u;
 
 function isRecord(value: unknown): value is Properties {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -635,8 +641,130 @@ function sanitizeEmbeddedUrls(value: string, from = 0, depth = 0): string {
   return cursor < value.length ? `${result}${value.slice(cursor)}` : result;
 }
 
+function previousCodePointStart(value: string, end: number, floor: number): number {
+  const code = value.charCodeAt(end - 1);
+  if (code >= 0xdc00 && code <= 0xdfff && end - 2 >= floor) {
+    const leading = value.charCodeAt(end - 2);
+    if (leading >= 0xd800 && leading <= 0xdbff) return end - 2;
+  }
+  return end - 1;
+}
+
+function findEmailLocalStart(value: string, floor: number, separator: number): number {
+  let start = separator;
+  while (start > floor) {
+    const previous = previousCodePointStart(value, start, floor);
+    if (!LOCAL_PART_CHAR.test(value.slice(previous, start))) break;
+    start = previous;
+  }
+  // A real local part starts with a letter or digit; reader punctuation such as
+  // an opening quote before a pasted address stays in the text. Everything
+  // after that first character, including apostrophes and combining marks, is
+  // replaced so no fragment of the local part survives.
+  while (start < separator) {
+    const codePoint = value.codePointAt(start) as number;
+    const charLength = codePoint > 0xffff ? 2 : 1;
+    if (LOCAL_PART_START_CHAR.test(value.slice(start, start + charLength))) break;
+    start += charLength;
+  }
+  return start;
+}
+
+function findEmailDomainEnd(value: string, start: number): number {
+  let pos = start;
+  let labelChars = 0;
+  let labelHasLetter = false;
+  let labelStartsHyphen = false;
+  let labelEndsHyphen = false;
+  let dots = 0;
+  let labelsValid = true;
+  let bestEnd = -1;
+
+  while (pos < value.length) {
+    const codePoint = value.codePointAt(pos) as number;
+    if (codePoint === 46) {
+      if (labelChars === 0 || labelStartsHyphen || labelEndsHyphen) labelsValid = false;
+      if (labelsValid && dots > 0 && labelChars >= 2 && labelHasLetter) bestEnd = pos;
+      dots += 1;
+      pos += 1;
+      labelChars = 0;
+      labelHasLetter = false;
+      labelStartsHyphen = false;
+      labelEndsHyphen = false;
+      continue;
+    }
+    if (codePoint === 45) {
+      if (labelChars === 0) labelStartsHyphen = true;
+      labelEndsHyphen = true;
+      labelChars += 1;
+      pos += 1;
+      continue;
+    }
+    const charLength = codePoint > 0xffff ? 2 : 1;
+    const char = value.slice(pos, pos + charLength);
+    if (!DOMAIN_LABEL_CHAR.test(char)) break;
+    if (LETTER_CHAR.test(char)) labelHasLetter = true;
+    labelEndsHyphen = false;
+    labelChars += 1;
+    pos += charLength;
+    if (labelsValid && dots > 0 && labelChars >= 2 && labelHasLetter && !labelStartsHyphen) {
+      bestEnd = pos;
+    }
+  }
+
+  if (
+    labelChars > 0 &&
+    !labelStartsHyphen &&
+    !labelEndsHyphen &&
+    labelsValid &&
+    dots > 0 &&
+    labelChars >= 2 &&
+    labelHasLetter
+  ) {
+    bestEnd = pos;
+  }
+  return bestEnd;
+}
+
 function redactEmailAddresses(value: string): string {
-  return value.replace(EMAIL_ADDRESS_PATTERN, REDACTED_EMAIL);
+  if (!value.includes('@') && !value.includes('%40')) return value;
+
+  let output = '';
+  let cursor = 0;
+  let boundary = 0;
+  let scanFrom = 0;
+  let atIndex = value.indexOf('@');
+  let encodedAtIndex = value.indexOf('%40');
+
+  for (;;) {
+    if (atIndex !== -1 && atIndex < scanFrom) {
+      atIndex = value.indexOf('@', scanFrom);
+    }
+    if (encodedAtIndex !== -1 && encodedAtIndex < scanFrom) {
+      encodedAtIndex = value.indexOf('%40', scanFrom);
+    }
+    if (atIndex === -1 && encodedAtIndex === -1) break;
+    const encodedAt = atIndex === -1 || (encodedAtIndex !== -1 && encodedAtIndex < atIndex);
+    const separator = encodedAt ? encodedAtIndex : atIndex;
+    const domainStart = separator + (encodedAt ? 3 : 1);
+
+    const localStart = findEmailLocalStart(value, boundary, separator);
+    if (localStart < separator) {
+      const domainEnd = findEmailDomainEnd(value, domainStart);
+      if (domainEnd !== -1) {
+        output += value.slice(cursor, localStart) + REDACTED_EMAIL;
+        cursor = domainEnd;
+        boundary = domainEnd;
+        scanFrom = domainEnd;
+        continue;
+      }
+    }
+
+    scanFrom = domainStart;
+    boundary = domainStart;
+  }
+
+  return cursor < value.length ? output + value.slice(cursor) : output;
 }
 
 function sanitizeTextString(value: string): string {

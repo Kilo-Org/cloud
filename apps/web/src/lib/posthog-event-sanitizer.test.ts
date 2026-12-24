@@ -1360,6 +1360,80 @@ process.stdout.write(JSON.stringify(event));`;
     expect(input).toEqual(snapshot);
   });
 
+  it('redacts Unicode and apostrophe email addresses from autocapture text and attributes', () => {
+    const addresses = [
+      'josé@example.invalid',
+      'jean-zo\u0301e@example.invalid',
+      'user@münchen.de',
+      "o'brien@example.invalid",
+    ];
+
+    for (const [index, address] of addresses.entries()) {
+      const sanitized = sanitizePostHogEvent({
+        uuid: `unicode-email-${index}`,
+        event: '$autocapture',
+        properties: {
+          $el_text: `Contact ${address} now`,
+          attr__title: `Owner: ${address}`,
+        },
+      });
+
+      expect(JSON.stringify(sanitized)).not.toContain(address);
+      expect(sanitized.properties.$el_text).toBe('Contact [redacted-email] now');
+      expect(sanitized.properties.attr__title).toBe('Owner: [redacted-email]');
+    }
+  });
+
+  it('redacts email addresses immediately followed by hyphens', () => {
+    const sanitized = sanitizePostHogEvent({
+      uuid: 'trailing-hyphen-email',
+      event: '$autocapture',
+      properties: {
+        $el_text: 'Contact alice@example.invalid- or alice@example.invalid-- please',
+        attr__title: 'Owner: alice@example.invalid-',
+      },
+    });
+
+    expect(JSON.stringify(sanitized)).not.toContain('alice@example.invalid');
+    expect(sanitized.properties.$el_text).toBe(
+      'Contact [redacted-email]- or [redacted-email]-- please'
+    );
+    expect(sanitized.properties.attr__title).toBe('Owner: [redacted-email]-');
+  });
+
+  it('scans long non-email tokens in linear time', () => {
+    const longToken = 'a'.repeat(100_000);
+    const input = {
+      uuid: 'long-token',
+      event: '$autocapture',
+      properties: {
+        $el_text: longToken,
+        attr__title: `${longToken}@`,
+      },
+    };
+
+    const sanitized = sanitizePostHogEvent(input);
+    expect(sanitized.properties.$el_text).toBe(longToken);
+    expect(sanitized.properties.attr__title).toBe(`${longToken}@`);
+  });
+
+  it('scans many separators in linear time', () => {
+    const rawSeparators = '@'.repeat(50_000);
+    const encodedSeparators = '%40'.repeat(50_000);
+    const input = {
+      uuid: 'many-separators',
+      event: '$autocapture',
+      properties: {
+        $el_text: rawSeparators,
+        attr__title: encodedSeparators,
+      },
+    };
+
+    const sanitized = sanitizePostHogEvent(input);
+    expect(sanitized.properties.$el_text).toBe(rawSeparators);
+    expect(sanitized.properties.attr__title).toBe(encodedSeparators);
+  });
+
   it('preserves text with non-email @ characters', () => {
     const input = {
       uuid: 'test-event',

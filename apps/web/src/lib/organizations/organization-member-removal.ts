@@ -221,6 +221,8 @@ export async function removeUserFromOrganization(
     holding: boolean
   ): Promise<MembershipRemovalResult> => {
     await lockOrganizationMembershipMutation(tx, organizationId, userId);
+    // Takes the group-policy lock before the membership row lock, as every group mutation does.
+    await bumpOrganizationGroupPolicyRevision(tx, organizationId, removedBy ?? userId);
     if (options.authorization) {
       const [target] = await tx
         .select({ role: organization_memberships.role })
@@ -229,7 +231,6 @@ export async function removeUserFromOrganization(
         .for('update');
       if (target) await authorizeLockedRole(tx, target.role);
     }
-    await bumpOrganizationGroupPolicyRevision(tx, organizationId, removedBy ?? userId);
     const [membership] = await tx.delete(organization_memberships).where(memberWhere).returning({
       role: organization_memberships.role,
       organizationId: organization_memberships.organization_id,

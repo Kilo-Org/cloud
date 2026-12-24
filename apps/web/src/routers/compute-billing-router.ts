@@ -7,6 +7,7 @@ import {
   ensureOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
+import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { queryAccessibleCloudAgentSession } from '@kilocode/worker-utils/cloud-agent-session-access';
 import { cloudAgentSessionIdSchema } from '@kilocode/session-ingest-contracts';
 import { TRPCError } from '@trpc/server';
@@ -117,6 +118,7 @@ export const computeBillingRouter = createTRPCRouter({
         cloudAgentSessionId: input.cloudAgentSessionId,
         expectedOrganizationId: input.organizationId ?? null,
       });
+      if (session?.organizationId) await assertOrganizationSso(ctx, session.organizationId);
       const charges = session
         ? await readSessionComputeCharges(db, {
             kiloSessionId: session.kiloSessionId,

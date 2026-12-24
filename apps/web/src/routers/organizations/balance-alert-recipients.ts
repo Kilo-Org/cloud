@@ -9,40 +9,11 @@ import {
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
 
-/** Mailbox providers anyone can register at, so a shared domain says nothing about the company. */
-const PUBLIC_MAILBOX_DOMAINS = new Set([
-  'aol.com',
-  'gmail.com',
-  'gmx.com',
-  'gmx.de',
-  'gmx.net',
-  'googlemail.com',
-  'hey.com',
-  'hotmail.com',
-  'icloud.com',
-  'live.com',
-  'mac.com',
-  'mail.com',
-  'mail.ru',
-  'me.com',
-  'msn.com',
-  'outlook.com',
-  'pm.me',
-  'proton.me',
-  'protonmail.com',
-  'qq.com',
-  'web.de',
-  'yahoo.com',
-  'yandex.com',
-  'yandex.ru',
-  'zoho.com',
-  '163.com',
-]);
-
 /**
  * Balance alerts go only to people the organization can speak for: its own and its parent's
- * members, and addresses at a company domain a member or the organization's SSO uses. An address
- * already saved stays valid, so an unrelated edit never fails on it.
+ * members, and addresses at a verified SSO domain. A member's own email domain proves nothing,
+ * because anyone can register at a public mailbox provider. An address already saved stays valid,
+ * so an unrelated edit never fails on it.
  */
 export async function assertBalanceAlertRecipientsAllowed(
   organization: { id: string; parentOrganizationId: string | null },
@@ -70,21 +41,17 @@ export async function assertBalanceAlertRecipientsAllowed(
   ]);
 
   const memberEmails = new Set(members.map(member => member.email.toLowerCase()));
-  const companyDomains = new Set(ssoDomains.map(row => row.domain.toLowerCase()));
-  for (const email of memberEmails) {
-    const domain = getLowerDomainFromEmail(email);
-    if (domain && !PUBLIC_MAILBOX_DOMAINS.has(domain)) companyDomains.add(domain);
-  }
+  const verifiedDomains = new Set(ssoDomains.map(row => row.domain));
 
   const refused = added.some(email => {
     const domain = getLowerDomainFromEmail(email);
-    return !memberEmails.has(email) && !(domain && companyDomains.has(domain));
+    return !memberEmails.has(email) && !(domain && verifiedDomains.has(domain));
   });
   if (refused) {
     throw new TRPCError({
       code: 'BAD_REQUEST',
       message:
-        'Balance alerts can only go to organization members or addresses at your company domain.',
+        'Balance alerts can only go to organization members or addresses at your verified SSO domain.',
     });
   }
 }

@@ -1,8 +1,21 @@
+import { organizations } from '@kilocode/db/schema';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it } from 'vitest';
 import {
   admitsInteractiveOrganizationCredential,
+  buildSsoAuthoritiesByDomain,
+  collectOrganizationSsoDomains,
   findEffectiveOrganizationSsoStatus,
+  liveSsoDomainClaimPredicate,
+  loadLiveDomainAuthorities,
+  organizationSsoAuthorityRowsSql,
+  organizationSsoDomainsSql,
+  ssoDomainClaimProjection,
 } from './organization-sso';
+
+const dialect = new PgDialect();
+const compiledSql = (query: Parameters<PgDialect['sqlToQuery']>[0]) =>
+  dialect.sqlToQuery(query).sql;
 
 type OrganizationSsoDb = Parameters<typeof admitsInteractiveOrganizationCredential>[0];
 
@@ -225,6 +238,78 @@ describe('the interactive organization SSO admission', () => {
       )
     ).resolves.toBe(true);
     expect(admissionSelects).toBe(1);
+  });
+});
+
+describe('the shared organization SSO domain helpers', () => {
+  const authority = (id: string, domain: string) => ({
+    id,
+    domain,
+    matchedDomain: domain,
+    parentOrganizationId: null,
+    workosOrganizationId: null,
+  });
+
+  it('keeps live authority SQL filtering soft-deleted organizations', () => {
+    const predicate = liveSsoDomainClaimPredicate(['example.test']);
+    expect(predicate).toBeDefined();
+    const predicateSql = compiledSql(predicate!);
+    expect(predicateSql).toMatch(/deleted_at["\s]+is\s+null/i);
+    expect(predicateSql).toMatch(/in\s*\(/i);
+
+    const authoritySql = compiledSql(organizationSsoAuthorityRowsSql(organizations.id));
+    expect(authoritySql).toMatch(/authority_org\."?deleted_at"?\s+is\s+null/i);
+    expect(authoritySql).toMatch(/lower\(claimed\.domain\)/i);
+
+    const projection = ssoDomainClaimProjection();
+    expect(compiledSql(projection.matchedDomain)).toMatch(/lower\(/i);
+    expect(compiledSql(organizationSsoDomainsSql(organizations.id))).toMatch(/array_agg/i);
+  });
+
+  it('skips the database read when no domains are requested', async () => {
+    let selects = 0;
+    const rows = await loadLiveDomainAuthorities(
+      fakeDb([], () => {
+        selects++;
+      }),
+      []
+    );
+    expect(rows).toEqual([]);
+    expect(selects).toBe(0);
+  });
+
+  it('collects normalized domains and flags values changed by normalization', () => {
+    const collected = collectOrganizationSsoDomains([
+      {
+        domains: ['Example.COM', 'example.com', 'not a domain'],
+        parentDomains: ['PARENT.EXAMPLE.TEST'],
+      },
+    ]);
+    expect([...collected.normalizedDomains].sort()).toEqual(['example.com', 'parent.example.test']);
+    expect([...collected.edgeNormalizedDomains].sort()).toEqual([
+      'example.com',
+      'parent.example.test',
+    ]);
+  });
+
+  it('buckets inline and fallback authorities with deduplication', () => {
+    const inline = authority('id-a', 'a.test');
+    const duplicate = {
+      ...authority('id-a-duplicate', 'a.test'),
+      parentOrganizationId: 'parent',
+    };
+    const fallback = authority('id-b', 'b.test');
+    const excluded = authority('id-c', 'c.test');
+
+    const byDomain = buildSsoAuthoritiesByDomain(
+      [{ authorityRows: [inline] }],
+      new Set(['a.test', 'b.test']),
+      [duplicate, fallback, excluded]
+    );
+
+    expect(byDomain.get('a.test')).toEqual([inline]);
+    expect(byDomain.get('b.test')).toEqual([fallback]);
+    expect(byDomain.has('c.test')).toBe(false);
   });
 });
 

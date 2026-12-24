@@ -60,6 +60,7 @@ import {
   RETRY_MAX_DELAY_MS,
   RETRY_MEMORY_MS,
   SCHEDULED_HISTORY_HOURS,
+  aggregateRoutingSlice,
   buildAutoRoutingUsageHours,
   buildScheduledAutoRoutingUsageHours,
   rebuildAutoRoutingUsageHour,
@@ -581,6 +582,123 @@ largeOrgQa(
   },
   120_000
 );
+
+type PlanNode = {
+  'Node Type'?: string;
+  'Relation Name'?: string;
+  'Actual Rows'?: number;
+  'Actual Loops'?: number;
+  Plans?: PlanNode[];
+};
+
+function lookupJoinWork(plan: PlanNode): number {
+  const touchesLookup = (node: PlanNode): boolean =>
+    node['Relation Name'] === 'kilocode_users' ||
+    node['Relation Name'] === 'organizations' ||
+    (node.Plans ?? []).some(touchesLookup);
+  if ((plan['Node Type'] ?? '').includes('Join') && touchesLookup(plan)) {
+    return (plan['Actual Rows'] ?? 0) * (plan['Actual Loops'] ?? 1);
+  }
+  return (plan.Plans ?? []).reduce((work, child) => work + lookupJoinWork(child), 0);
+}
+
+test('pre-aggregates routing slices before lookup joins and merges unmapped users', async () => {
+  const [auto] = await db
+    .insert(auto_model)
+    .values({ auto_model: 'kilo-auto/efficient' })
+    .returning();
+  const demo = await createOrganization('Routing slice demo org');
+  await db
+    .update(organizations)
+    .set({ settings: demoOrganizationSettings(new Date()) })
+    .where(eq(organizations.id, demo.id));
+  const unknownOrg = randomUUID();
+  const routingMetadata = {
+    auto_model_id: auto.auto_model_id,
+    routing_outcome: ROUTING_OUTCOME_CODES.auto,
+  };
+  for (let index = 0; index < 50; index++) {
+    await insertUsage({
+      created_at: FIRST,
+      kilo_user_id: 'anon:192.0.2.1',
+      cost: 3,
+      input_tokens: 100,
+      market_cost: 2,
+      routingMetadata,
+    });
+  }
+  for (let index = 0; index < 50; index++) {
+    await insertUsage({
+      created_at: FIRST,
+      kilo_user_id: 'anon:192.0.2.2',
+      cost: 5,
+      input_tokens: 200,
+      market_cost: 2,
+      routingMetadata,
+    });
+  }
+  for (const organization_id of [unknownOrg, demo.id]) {
+    for (let index = 0; index < 5; index++) {
+      await insertUsage({
+        created_at: FIRST,
+        organization_id,
+        cost: 9_999,
+        routingMetadata,
+      });
+    }
+  }
+
+  expect(await rebuildAutoRoutingUsageHour(FIRST, { db })).toBe(1);
+  const { rows } = await db.execute<{
+    user_numeric_id: number | null;
+    organization_numeric_id: number | null;
+    request_count: number;
+    input_tokens: string;
+    cost_microdollars: string;
+    auto_answer_count: number;
+    auto_answer_cost_microdollars: string;
+  }>(sql`
+    SELECT user_numeric_id, organization_numeric_id, request_count,
+      input_tokens::text AS input_tokens,
+      cost_microdollars::text AS cost_microdollars,
+      auto_answer_count,
+      auto_answer_cost_microdollars::text AS auto_answer_cost_microdollars
+    FROM auto_routing_usage_hourly WHERE hour = ${FIRST}
+  `);
+  expect(rows).toEqual([
+    {
+      user_numeric_id: null,
+      organization_numeric_id: null,
+      request_count: 100,
+      input_tokens: '15000',
+      cost_microdollars: '400',
+      auto_answer_count: 100,
+      auto_answer_cost_microdollars: '400',
+    },
+  ]);
+
+  for (const table of [
+    'microdollar_usage',
+    'microdollar_usage_metadata',
+    'kilocode_users',
+    'organizations',
+    'auto_model',
+  ]) {
+    await db.execute(sql.raw(`ANALYZE ${table}`));
+  }
+  const explained = await db.execute<{ 'QUERY PLAN': [{ Plan: PlanNode }] }>(
+    sql`EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) ${aggregateRoutingSlice(FIRST, SECOND, {
+      start: FIRST,
+      end: SECOND,
+    })}`
+  );
+  const plan = explained.rows[0]['QUERY PLAN'][0].Plan;
+  // Two distinct anonymous users, the unmapped organization and the demo organization
+  // form at most four slice groups, so lookup joins stay far below the 110 source rows.
+  const joinWork = lookupJoinWork(plan);
+  expect(joinWork).toBeGreaterThan(0);
+  expect(joinWork).toBeLessThanOrEqual(8);
+});
 
 const FIRST = '2026-11-10T08:00:00.000Z';
 const SECOND = '2026-11-10T09:00:00.000Z';

@@ -162,7 +162,7 @@ type SliceAggregate = Omit<
 
 type Aggregate = Omit<SliceAggregate, BigintMeasure> & Record<BigintMeasure, bigint>;
 
-function aggregateRoutingSlice(
+export function aggregateRoutingSlice(
   start: string,
   end: string,
   metadataWindow: { start: string; end: string }
@@ -172,40 +172,71 @@ function aggregateRoutingSlice(
       SELECT source.*
       FROM (${usageHourlyRequestSource(start, end, metadataWindow)}) AS source
       WHERE ${isAutoRoutingUsageCohort(sql`source.auto_model_id`, sql`source.is_classifier`)}
+    ), slice AS (
+      SELECT
+        r.kilo_user_id,
+        r.organization_id,
+        r.model,
+        r.requested_model,
+        r.auto_model_id,
+        r.provider,
+        r.inference_provider,
+        r.feature_id,
+        r.mode_id,
+        r.project,
+        r.task_type,
+        r.subtask_type,
+        COUNT(*)::integer AS request_count,
+        COALESCE(SUM(r.input_tokens), 0)::bigint AS input_tokens,
+        COALESCE(SUM(r.output_tokens), 0)::bigint AS output_tokens,
+        COALESCE(SUM(r.cache_write_tokens), 0)::bigint AS cache_write_tokens,
+        COALESCE(SUM(r.cache_hit_tokens), 0)::bigint AS cache_hit_tokens,
+        SUM(r.cost_microdollars)::bigint AS cost_microdollars,
+        COALESCE(SUM(r.market_cost), 0)::bigint AS market_cost_microdollars,
+        (COUNT(*) FILTER (WHERE r.has_error))::integer AS error_count,
+        (COUNT(*) FILTER (WHERE r.cancelled))::integer AS cancelled_count,
+        COALESCE(SUM(round(r.latency)::bigint), 0)::bigint AS latency_ms_sum,
+        COUNT(r.latency)::integer AS latency_count,
+        COALESCE(SUM(round(r.generation_time)::bigint), 0)::bigint AS generation_time_ms_sum,
+        COUNT(r.generation_time)::integer AS generation_time_count,
+        (COUNT(*) FILTER (WHERE ${IS_AUTO_ANSWER}))::integer AS auto_answer_count,
+        COALESCE(SUM(r.cost_microdollars) FILTER (WHERE ${IS_AUTO_ANSWER}), 0)::bigint
+          AS auto_answer_cost_microdollars
+      FROM requests r
+      GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12
     )
     SELECT
       u.user_numeric_id,
       o.organization_numeric_id,
-      r.model,
-      r.requested_model,
-      r.auto_model_id,
-      r.provider,
-      r.inference_provider,
-      r.feature_id,
-      r.mode_id,
-      r.project,
-      r.task_type,
-      r.subtask_type,
-      COUNT(*)::integer AS request_count,
-      COALESCE(SUM(r.input_tokens), 0)::bigint AS input_tokens,
-      COALESCE(SUM(r.output_tokens), 0)::bigint AS output_tokens,
-      COALESCE(SUM(r.cache_write_tokens), 0)::bigint AS cache_write_tokens,
-      COALESCE(SUM(r.cache_hit_tokens), 0)::bigint AS cache_hit_tokens,
-      SUM(r.cost_microdollars)::bigint AS cost_microdollars,
-      COALESCE(SUM(r.market_cost), 0)::bigint AS market_cost_microdollars,
-      (COUNT(*) FILTER (WHERE r.has_error))::integer AS error_count,
-      (COUNT(*) FILTER (WHERE r.cancelled))::integer AS cancelled_count,
-      COALESCE(SUM(round(r.latency)::bigint), 0)::bigint AS latency_ms_sum,
-      COUNT(r.latency)::integer AS latency_count,
-      COALESCE(SUM(round(r.generation_time)::bigint), 0)::bigint AS generation_time_ms_sum,
-      COUNT(r.generation_time)::integer AS generation_time_count,
-      (COUNT(*) FILTER (WHERE ${IS_AUTO_ANSWER}))::integer AS auto_answer_count,
-      COALESCE(SUM(r.cost_microdollars) FILTER (WHERE ${IS_AUTO_ANSWER}), 0)::bigint
-        AS auto_answer_cost_microdollars
-    FROM requests r
-    LEFT JOIN kilocode_users u ON u.id = r.kilo_user_id
-    LEFT JOIN organizations o ON o.id = r.organization_id
-    WHERE (r.organization_id IS NULL OR o.organization_numeric_id IS NOT NULL)
+      slice.model,
+      slice.requested_model,
+      slice.auto_model_id,
+      slice.provider,
+      slice.inference_provider,
+      slice.feature_id,
+      slice.mode_id,
+      slice.project,
+      slice.task_type,
+      slice.subtask_type,
+      SUM(slice.request_count)::integer AS request_count,
+      SUM(slice.input_tokens)::bigint AS input_tokens,
+      SUM(slice.output_tokens)::bigint AS output_tokens,
+      SUM(slice.cache_write_tokens)::bigint AS cache_write_tokens,
+      SUM(slice.cache_hit_tokens)::bigint AS cache_hit_tokens,
+      SUM(slice.cost_microdollars)::bigint AS cost_microdollars,
+      SUM(slice.market_cost_microdollars)::bigint AS market_cost_microdollars,
+      SUM(slice.error_count)::integer AS error_count,
+      SUM(slice.cancelled_count)::integer AS cancelled_count,
+      SUM(slice.latency_ms_sum)::bigint AS latency_ms_sum,
+      SUM(slice.latency_count)::integer AS latency_count,
+      SUM(slice.generation_time_ms_sum)::bigint AS generation_time_ms_sum,
+      SUM(slice.generation_time_count)::integer AS generation_time_count,
+      SUM(slice.auto_answer_count)::integer AS auto_answer_count,
+      SUM(slice.auto_answer_cost_microdollars)::bigint AS auto_answer_cost_microdollars
+    FROM slice
+    LEFT JOIN kilocode_users u ON u.id = slice.kilo_user_id
+    LEFT JOIN organizations o ON o.id = slice.organization_id
+    WHERE (slice.organization_id IS NULL OR o.organization_numeric_id IS NOT NULL)
       AND NOT ${isSalesDemoSettings(sql`o.settings`)}
     GROUP BY ${sql.raw(ROUTING_DIMENSIONS.map((_, index) => String(index + 1)).join(', '))}
   `;

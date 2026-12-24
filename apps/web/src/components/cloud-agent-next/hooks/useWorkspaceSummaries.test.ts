@@ -460,6 +460,169 @@ it('loads an off-page current session in the initial open-tabs request and seeds
   }
 });
 
+it('seeds the user-scoped current session lookup', async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { gcTime: Infinity, retry: false } },
+  });
+  const workspace = workspaceSummaryFixture();
+  const worktreeId = cloudAgentWorktreeIdSchema.parse(workspace.worktreeId);
+  const openChat: ChatFixture = { ...workspaceChatFixture(), tabClosed: false };
+  const closedChat: ChatFixture = {
+    ...workspaceChatFixture({ sessionId: 'ses_closed_scoped' }),
+    tabClosed: true,
+  };
+  mockChats.mockImplementation(async input => {
+    if (typeof input === 'object' && input && 'includeSessionId' in input) {
+      return { chats: [openChat], nextCursor: null, includedChat: closedChat };
+    }
+    if (
+      typeof input === 'object' &&
+      input &&
+      'sessionId' in input &&
+      input.sessionId === closedChat.sessionId
+    ) {
+      return { chats: [closedChat], nextCursor: null };
+    }
+    return { chats: [], nextCursor: null };
+  });
+  const cleanup = await mount(client, function Probe() {
+    useWorkspaceChats({
+      organizationId: null,
+      userId: USER_ID,
+      worktreeId,
+      workspace,
+      currentSessionId: closedChat.sessionId,
+    });
+    return null;
+  });
+  try {
+    await settleQueries(client);
+    const seedInput = {
+      organizationId: null,
+      worktreeId,
+      sessionId: closedChat.sessionId,
+      limit: 1,
+    };
+    expect(
+      client.getQueryData(sidebarUserQueryKey(key('workspaceChats', seedInput), USER_ID))
+    ).toEqual({
+      pages: [{ chats: [closedChat], nextCursor: null }],
+      pageParams: [undefined],
+    });
+    expect(client.getQueryData(key('workspaceChats', seedInput))).toBeUndefined();
+  } finally {
+    await cleanup();
+  }
+});
+
+it('does not overwrite a seeded current-session entry refreshed after the open fetch started', async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { gcTime: Infinity, retry: false } },
+  });
+  const workspace = workspaceSummaryFixture();
+  const worktreeId = cloudAgentWorktreeIdSchema.parse(workspace.worktreeId);
+  const openChat: ChatFixture = { ...workspaceChatFixture(), tabClosed: false };
+  const closedChat: ChatFixture = {
+    ...workspaceChatFixture({ sessionId: 'ses_closed_refreshed' }),
+    tabClosed: true,
+  };
+  const refreshedChat: ChatFixture = {
+    ...closedChat,
+    title: 'Refreshed after the open fetch started',
+  };
+  const openResult = Promise.withResolvers<{
+    chats: ChatFixture[];
+    nextCursor: null;
+    includedChat: ChatFixture;
+  }>();
+  mockChats.mockImplementation(input => {
+    if (typeof input === 'object' && input && 'includeSessionId' in input) {
+      return openResult.promise;
+    }
+    return Promise.resolve({ chats: [openChat], nextCursor: null });
+  });
+  let setCurrentSessionId: (sessionId: string | null) => void = () => undefined;
+  const cleanup = await mount(client, function Probe() {
+    const [currentSessionId, setCurrent] = useState<string | null>(closedChat.sessionId);
+    setCurrentSessionId = setCurrent;
+    useWorkspaceChats({
+      organizationId: null,
+      worktreeId,
+      workspace,
+      currentSessionId,
+    });
+    return null;
+  });
+  try {
+    expect(mockChats).toHaveBeenCalledWith(
+      expect.objectContaining({ includeSessionId: closedChat.sessionId })
+    );
+    const seedInput = {
+      organizationId: null,
+      worktreeId,
+      sessionId: closedChat.sessionId,
+      limit: 1,
+    };
+    const seededKey = key('workspaceChats', seedInput);
+    await act(async () => {
+      client.setQueryData(
+        seededKey,
+        {
+          pages: [{ chats: [refreshedChat], nextCursor: null }],
+          pageParams: [undefined],
+        },
+        { updatedAt: Date.now() + 60_000 }
+      );
+      await client.invalidateQueries({ queryKey: seededKey, refetchType: 'none' });
+      setCurrentSessionId(null);
+    });
+    await act(async () => {
+      openResult.resolve({ chats: [openChat], nextCursor: null, includedChat: closedChat });
+    });
+    await settleQueries(client);
+    expect(client.getQueryData(seededKey)).toEqual({
+      pages: [{ chats: [refreshedChat], nextCursor: null }],
+      pageParams: [undefined],
+    });
+  } finally {
+    await cleanup();
+  }
+});
+
+it.each([
+  ['empty', ''],
+  ['oversized', 's'.repeat(201)],
+])(
+  'does not send an invalid %s currentSessionId as includeSessionId',
+  async (_label, currentSessionId) => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { gcTime: Infinity, retry: false } },
+    });
+    const workspace = workspaceSummaryFixture();
+    const worktreeId = cloudAgentWorktreeIdSchema.parse(workspace.worktreeId);
+    const openChat: ChatFixture = { ...workspaceChatFixture(), tabClosed: false };
+    mockChats.mockResolvedValue({ chats: [openChat], nextCursor: null });
+    const cleanup = await mount(client, function Probe() {
+      useWorkspaceChats({
+        organizationId: null,
+        worktreeId,
+        workspace,
+        currentSessionId,
+      });
+      return null;
+    });
+    try {
+      await settleQueries(client);
+      expect(mockChats).toHaveBeenCalled();
+      for (const [input] of mockChats.mock.calls) {
+        expect(input).not.toHaveProperty('includeSessionId');
+      }
+    } finally {
+      await cleanup();
+    }
+  }
+);
+
 it('falls back to the targeted current session lookup when the open page omits includedChat', async () => {
   const client = new QueryClient({
     defaultOptions: { queries: { gcTime: Infinity, retry: false } },

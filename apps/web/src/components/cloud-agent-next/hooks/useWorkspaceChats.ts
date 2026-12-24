@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { skipToken, useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import type { QueryFunctionContext } from '@tanstack/react-query';
 import { TRPCClientError } from '@trpc/client';
@@ -11,6 +11,7 @@ import { sidebarUserQueryKey } from './sidebar-queries';
 import { workspaceChatToStoredSession } from './sidebar-workspace-model';
 
 export const CLOSED_CHAT_TAB_PAGE_SIZE = 20;
+const MAX_SESSION_ID_LENGTH = 200;
 
 export type ChatTabPages = {
   hasMore: boolean;
@@ -107,6 +108,8 @@ export function useWorkspaceChats({
             const includeSessionId =
               ctx.pageParam === undefined &&
               currentSessionId !== null &&
+              currentSessionId.length > 0 &&
+              currentSessionId.length <= MAX_SESSION_ID_LENGTH &&
               !currentFetchingRef.current
                 ? currentSessionId
                 : undefined;
@@ -145,9 +148,7 @@ export function useWorkspaceChats({
               const existing = queryClient.getQueryState(seededKey);
               if (
                 existing?.fetchStatus !== 'fetching' &&
-                (existing === undefined ||
-                  existing.isInvalidated ||
-                  existing.dataUpdatedAt < fetchStartedAt)
+                (existing === undefined || existing.dataUpdatedAt < fetchStartedAt)
               ) {
                 queryClient.setQueryData(seededKey, {
                   pages: [
@@ -192,7 +193,9 @@ export function useWorkspaceChats({
     enabled: scope !== null && currentSessionId !== null && needsCurrent,
     staleTime: 5_000,
   });
-  currentFetchingRef.current = current.isFetching;
+  useEffect(() => {
+    currentFetchingRef.current = current.isFetching;
+  }, [current.isFetching]);
   const { openChats, closedChats } = useMemo(() => {
     const openChats = open.data?.pages.flatMap(page => page.chats) ?? [];
     const closedChats = closed.data?.pages.flatMap(page => page.chats) ?? [];

@@ -16,7 +16,10 @@ import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { normalizeGitUrl } from '@/lib/integrations/platforms/github/normalize-git-url';
 import { MAX_STACK_ANCESTRY } from '@/components/cloud-agent-next/workspace-stacks';
-import type { SessionSummary } from '@kilocode/worker-utils/session-sync-internal-contract';
+import {
+  isSessionSyncSessionID,
+  type SessionSummary,
+} from '@kilocode/worker-utils/session-sync-internal-contract';
 import {
   isDefaultSessionTitle,
   latestRunFailureKindSchema,
@@ -1757,18 +1760,9 @@ async function manifestChatPage(
   const summarySessionIds = [
     ...new Set([
       ...page.map(entry => entry.sessionId),
-      ...(includedSessionId === undefined ? [] : [includedSessionId]),
-    ]),
-  ];
-  const pageRunCloudAgentSessionIds = page.flatMap(entry =>
-    entry.cloudAgentSessionId === null ? [] : [entry.cloudAgentSessionId]
-  );
-  const runCloudAgentSessionIds = [
-    ...new Set([
-      ...pageRunCloudAgentSessionIds,
-      ...(includedManifestEntry?.cloudAgentSessionId == null
-        ? []
-        : [includedManifestEntry.cloudAgentSessionId]),
+      ...(includedSessionId !== undefined && isSessionSyncSessionID(includedSessionId)
+        ? [includedSessionId]
+        : []),
     ]),
   ];
   const legacyManifestSessionIds = [
@@ -1777,9 +1771,8 @@ async function manifestChatPage(
       ...(includedSessionId === undefined ? [] : [includedSessionId]),
     ]),
   ];
-  const [read, runs, pageLegacyByWorktree] = await Promise.all([
+  const [read, pageLegacyByWorktree] = await Promise.all([
     getHostedSessionSummaries(scope, summarySessionIds),
-    readLatestSessionRuns(scopeDb(), runCloudAgentSessionIds),
     readLegacyWorkspaceChatsBySessionIds(scope, [row.worktreeId], legacyManifestSessionIds),
   ]);
   if (!read.ok) logHostedSummaryFallback('worktree_details', scope);
@@ -1791,20 +1784,8 @@ async function manifestChatPage(
     includedSessionId === undefined || includedManifestEntry !== undefined
       ? undefined
       : legacyById.get(includedSessionId);
-  if (
-    includedLegacy !== undefined &&
-    includedLegacy.cloudAgentSessionId !== null &&
-    !runs.has(includedLegacy.cloudAgentSessionId)
-  ) {
-    const extraRuns = await readLatestSessionRuns(scopeDb(), [includedLegacy.cloudAgentSessionId]);
-    for (const [cloudAgentSessionId, outcome] of extraRuns) {
-      runs.set(cloudAgentSessionId, outcome);
-    }
-  }
   const chats = page.flatMap(entry => {
     const summary = summaries.get(entry.sessionId);
-    const run =
-      entry.cloudAgentSessionId === null ? undefined : runs.get(entry.cloudAgentSessionId);
     if (entry.isManifest) {
       return [
         manifestEntryChat(
@@ -1815,12 +1796,12 @@ async function manifestChatPage(
           },
           summary,
           legacyById.get(entry.sessionId),
-          run
+          undefined
         ),
       ];
     }
     const legacy = entry.legacy;
-    return legacy === undefined ? [] : [legacyEntryChat(legacy, summary, run)];
+    return legacy === undefined ? [] : [legacyEntryChat(legacy, summary, undefined)];
   });
 
   const wireTabChat = (chat: ManifestChat) => {
@@ -1848,10 +1829,6 @@ async function manifestChatPage(
   if (includedSessionId === undefined) return result;
   let included: ManifestChat | undefined;
   if (includedManifestEntry !== undefined) {
-    const run =
-      includedManifestEntry.cloudAgentSessionId === null
-        ? undefined
-        : runs.get(includedManifestEntry.cloudAgentSessionId);
     included = manifestEntryChat(
       {
         sessionId: includedManifestEntry.sessionId,
@@ -1860,14 +1837,10 @@ async function manifestChatPage(
       },
       summaries.get(includedManifestEntry.sessionId),
       legacyById.get(includedManifestEntry.sessionId),
-      run
+      undefined
     );
   } else if (includedLegacy !== undefined) {
-    const run =
-      includedLegacy.cloudAgentSessionId === null
-        ? undefined
-        : runs.get(includedLegacy.cloudAgentSessionId);
-    included = legacyEntryChat(includedLegacy, summaries.get(includedLegacy.sessionId), run);
+    included = legacyEntryChat(includedLegacy, summaries.get(includedLegacy.sessionId), undefined);
   }
   result.includedChat = included === undefined ? null : wireTabChat(included);
   return result;

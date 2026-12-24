@@ -969,6 +969,19 @@ describe('manifest tab paging', () => {
     }
   });
 
+  it('does not send a non-Session-Sync includeSessionId to the summary index', async () => {
+    const legacySessionId = 'legacy-include-session-id';
+    const page = await readWorkspaceChatPage(scope, {
+      worktreeId: WORKTREE,
+      limit: 10,
+      tabState: 'open',
+      includeSessionId: legacySessionId,
+    });
+    expect(page.includedChat).toBeNull();
+    const requestedIds = mockGetSummaries.mock.calls.flatMap(call => call[1]);
+    expect(requestedIds).not.toContain(legacySessionId);
+  });
+
   it('returns no includedChat field when includeSessionId is omitted', async () => {
     const page = await readWorkspaceChatPage(scope, {
       worktreeId: WORKTREE,

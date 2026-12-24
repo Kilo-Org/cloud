@@ -1,6 +1,15 @@
-import { pathToFileURL } from 'node:url';
+import { realpathSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { experimental_readRawConfig } from 'wrangler';
+
+// Load the canonical topology from the package entrypoint resolved through node_modules, even
+// when this script runs from a standalone temporary directory. The canonical module is pure
+// erasable TypeScript so plain Node 24 can import it directly.
+const workerUtilsEntry = realpathSync(fileURLToPath(import.meta.resolve('@kilocode/worker-utils')));
+const { USAGE_INGEST_PRODUCER_BINDINGS, USAGE_INGEST_QUEUES, USAGE_INGEST_WORKER_NAME } =
+  await import(pathToFileURL(join(dirname(workerUtilsEntry), 'usage-ingest-queues.ts')).href);
 
 export const supportedEnvironments = ['production'];
 
@@ -25,15 +34,12 @@ export async function prepareQueues(
     config: configPath,
   });
   const selected = config;
-  const suffix = '';
-  const globalSource = `usage-ingest-processing${suffix}`;
-  const globalDlq = `usage-ingest-processing-dlq${suffix}`;
-  const euSource = `${globalSource}-eu`;
-  const euDlq = `${globalDlq}-eu`;
+  const { source: globalSource, dlq: globalDlq } = USAGE_INGEST_QUEUES.global;
+  const { source: euSource, dlq: euDlq } = USAGE_INGEST_QUEUES.eu;
   // The dedicated tagged pair carries Enkrypt usage and Exa fallback usage; its names and
   // bindings predate Exa joining it.
-  const enkryptSource = `usage-ingest-enkrypt${suffix}-eu`;
-  const enkryptDlq = `usage-ingest-enkrypt-dlq${suffix}-eu`;
+  const { source: enkryptSource, dlq: enkryptDlq } = USAGE_INGEST_QUEUES.enkrypt;
+  const bindings = USAGE_INGEST_PRODUCER_BINDINGS;
   const worker = selected?.name;
   const producers = selected?.queues?.producers;
   const consumers = selected?.queues?.consumers;
@@ -43,18 +49,18 @@ export async function prepareQueues(
 
   // The declared topology selects which pairs are expected; exact membership then rejects
   // missing, extra, duplicate, malformed or mismatched entries in either list.
-  const source = producers.find(p => p?.binding === 'USAGE_INGEST_QUEUE')?.queue;
+  const source = producers.find(p => p?.binding === bindings.main)?.queue;
   const eu = source === euSource;
   const hedged =
-    producers.some(p => p?.binding === 'USAGE_INGEST_HEDGE_QUEUE') ||
+    producers.some(p => p?.binding === bindings.hedge) ||
     (eu && consumers.some(c => c?.queue === globalSource));
   const dlq = eu ? euDlq : globalDlq;
   const expectedProducers = [
-    { binding: 'USAGE_INGEST_QUEUE', queue: eu ? euSource : globalSource },
-    { binding: 'USAGE_INGEST_DLQ', queue: dlq },
-    ...(hedged ? [{ binding: 'USAGE_INGEST_HEDGE_QUEUE', queue: globalSource }] : []),
-    { binding: 'USAGE_INGEST_ENKRYPT_QUEUE', queue: enkryptSource },
-    { binding: 'USAGE_INGEST_ENKRYPT_DLQ', queue: enkryptDlq },
+    { binding: bindings.main, queue: eu ? euSource : globalSource },
+    { binding: bindings.mainDlq, queue: dlq },
+    ...(hedged ? [{ binding: bindings.hedge, queue: globalSource }] : []),
+    { binding: bindings.enkrypt, queue: enkryptSource },
+    { binding: bindings.enkryptDlq, queue: enkryptDlq },
   ];
   // This revision's tagged ingress publishes to the dedicated EU pair only, and the pair's
   // consumer must keep draining, so every supported topology, including a global routing
@@ -79,7 +85,7 @@ export async function prepareQueues(
     !sameMembers(consumers, expectedConsumers, c =>
       JSON.stringify([c?.queue, c?.dead_letter_queue])
     ) ||
-    worker !== `usage-ingest${suffix}` ||
+    worker !== USAGE_INGEST_WORKER_NAME ||
     !/^[a-f0-9]{32}$/.test(config.account_id)
   )
     throw configError();

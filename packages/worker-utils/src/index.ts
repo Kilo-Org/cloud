@@ -400,6 +400,12 @@ export {
 export type { SessionSnapshot, SessionMessage } from '@kilocode/session-ingest-contracts';
 
 export {
+  USAGE_INGEST_PRODUCER_BINDINGS,
+  USAGE_INGEST_QUEUES,
+  USAGE_INGEST_WORKER_NAME,
+} from './usage-ingest-queues.js';
+
+export {
   FEATURE_HEADER,
   FEATURE_VALUES,
   isServerSideProductFeature,

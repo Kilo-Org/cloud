@@ -627,7 +627,7 @@ export async function findAndSyncExistingUser(args: CreateOrUpdateUserArgs) {
     const [updatedImage] = await db
       .update(kilocode_users)
       .set({ google_user_image_url: validatedImageUrl })
-      .where(and(eq(kilocode_users.id, existingUser.id), isNull(kilocode_users.avatar_edited_at)))
+      .where(and(stillAdmitted, isNull(kilocode_users.avatar_edited_at)))
       .returning({ id: kilocode_users.id });
     if (updatedImage) {
       existingUser.google_user_image_url = validatedImageUrl;

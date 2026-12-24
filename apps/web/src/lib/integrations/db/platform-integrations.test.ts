@@ -84,6 +84,10 @@ describe('upsertPlatformIntegrationForOwner', () => {
     await db
       .delete(platform_integrations)
       .where(eq(platform_integrations.owned_by_organization_id, otherOrgId));
+    // Memberships do not cascade, so a leftover row would reach the next test.
+    await db
+      .delete(organization_memberships)
+      .where(eq(organization_memberships.organization_id, orgId));
     await db.delete(organizations).where(eq(organizations.id, orgId));
     await db.delete(organizations).where(eq(organizations.id, otherOrgId));
     await db.delete(kilocode_users).where(eq(kilocode_users.id, userId));

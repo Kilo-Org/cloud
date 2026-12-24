@@ -1644,7 +1644,7 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
         }
         return settledInvoiceChargeId;
       };
-      if (invoice.amount_paid > 0 && isReportedByInvoicePaid(invoice)) {
+      if (isReportedByInvoicePaid(invoice) && invoice.amount_paid > 0) {
         const subscriptionMetadata = invoice.parent?.subscription_details?.metadata;
         const invoiceChargeId = await resolveSettledInvoiceChargeId();
         await reportWebhookCreditEvent(

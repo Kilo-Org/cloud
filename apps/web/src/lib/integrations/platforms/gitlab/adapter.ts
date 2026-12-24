@@ -3448,9 +3448,13 @@ export type GitLabPATValidationResult = {
   warnings?: string[];
 };
 
-function patValidationFetchFailure(error: unknown): GitLabPATValidationResult {
+function patValidationFetchFailure(
+  error: unknown,
+  deadline: AbortSignal
+): GitLabPATValidationResult {
   if (error instanceof GitLabInstanceUrlError) return { valid: false, error: error.message };
-  if (error instanceof Error && error.name === 'TimeoutError') {
+  // The transport can report an elapsed deadline as an AbortError, so ask the signal.
+  if (deadline.aborted) {
     return {
       valid: false,
       error: 'Connection timed out. Please verify the URL is accessible.',
@@ -3490,7 +3494,7 @@ export async function validatePersonalAccessToken(
       signal,
     });
   } catch (error) {
-    return patValidationFetchFailure(error);
+    return patValidationFetchFailure(error, signal);
   }
 
   if (!tokenInfoResponse.ok) {
@@ -3588,7 +3592,7 @@ export async function validatePersonalAccessToken(
       signal,
     });
   } catch (error) {
-    return patValidationFetchFailure(error);
+    return patValidationFetchFailure(error, signal);
   }
 
   if (!userResponse.ok) {

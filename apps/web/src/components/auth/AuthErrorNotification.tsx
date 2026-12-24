@@ -7,6 +7,7 @@ import { BlockedNotification } from '@/components/auth/BlockedNotification';
 import { INLINE_LINK_TOUCH_TARGET } from '@/components/auth/touch-targets';
 import { getProviderById } from '@/lib/auth/provider-metadata';
 import { parseSignupStepUpMethodsParam } from '@/lib/auth/redirect-urls';
+import { MAGIC_LINK_EMAIL_ERRORS, type MagicLinkEmailError } from '@/lib/schemas/email';
 import {
   SIGN_IN_METHOD_BROWSER_SESSION_REQUIRED_ERROR,
   SIGN_IN_METHOD_CHANGE_ERROR_MESSAGES,
@@ -46,7 +47,23 @@ function signInMethodChangeCopy(code: string, title: string): ErrorCopy {
 
 const INVALID_EMAIL_TITLE = 'Invalid Email';
 
+export const MAGIC_LINK_EMAIL_ERROR_COPY: Readonly<Record<MagicLinkEmailError, ErrorCopy>> = {
+  [MAGIC_LINK_EMAIL_ERRORS.INVALID_FORMAT]: {
+    title: INVALID_EMAIL_TITLE,
+    body: 'Please enter a valid email address.',
+  },
+  [MAGIC_LINK_EMAIL_ERRORS.LOWERCASE]: {
+    title: INVALID_EMAIL_TITLE,
+    body: 'Email address must be lowercase for new account signup.',
+  },
+  [MAGIC_LINK_EMAIL_ERRORS.NO_PLUS]: {
+    title: INVALID_EMAIL_TITLE,
+    body: 'Email address cannot contain a + character for new account signup.',
+  },
+};
+
 const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
+  ...MAGIC_LINK_EMAIL_ERROR_COPY,
   'DIFFERENT-OAUTH': {
     title: 'Error',
     body: 'An account already exists with this email, and it already has this type of sign-in method linked. Sign in with the original account for that method.',
@@ -151,18 +168,6 @@ const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   'EMAIL-SIGNUP-DISABLED': {
     title: 'Email Sign-up Is Paused',
     body: "New accounts can't be created with email right now. Please choose one of the other sign-in options. Already have an account? You can still sign in with email.",
-  },
-  'EMAIL-INVALID-FORMAT': {
-    title: INVALID_EMAIL_TITLE,
-    body: 'Please enter a valid email address.',
-  },
-  'EMAIL-MUST-BE-LOWERCASE': {
-    title: INVALID_EMAIL_TITLE,
-    body: 'Email address must be lowercase for new account signup.',
-  },
-  'EMAIL-CANNOT-CONTAIN-PLUS': {
-    title: INVALID_EMAIL_TITLE,
-    body: 'Email address cannot contain a + character for new account signup.',
   },
 };
 

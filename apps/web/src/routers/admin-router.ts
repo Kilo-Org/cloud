@@ -3401,18 +3401,7 @@ export const adminRouter = createTRPCRouter({
         })
       )
       .query(async ({ input }) => {
-        // Check v1 first
-        const [v1] = await db
-          .select({ session_id: cliSessions.session_id })
-          .from(cliSessions)
-          .where(eq(cliSessions.cloud_agent_session_id, input.cloud_agent_session_id))
-          .limit(1);
-
-        if (v1) {
-          return { session_id: v1.session_id };
-        }
-
-        // Then check v2
+        // Check v2 first so a legacy v1 row cannot shadow a v2 cloud agent session.
         const [v2] = await db
           .select({ session_id: cli_sessions_v2.session_id })
           .from(cli_sessions_v2)
@@ -3421,6 +3410,17 @@ export const adminRouter = createTRPCRouter({
 
         if (v2) {
           return { session_id: v2.session_id };
+        }
+
+        // Then check legacy v1
+        const [v1] = await db
+          .select({ session_id: cliSessions.session_id })
+          .from(cliSessions)
+          .where(eq(cliSessions.cloud_agent_session_id, input.cloud_agent_session_id))
+          .limit(1);
+
+        if (v1) {
+          return { session_id: v1.session_id };
         }
 
         throw new TRPCError({

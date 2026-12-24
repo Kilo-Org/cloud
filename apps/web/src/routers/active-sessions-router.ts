@@ -522,10 +522,6 @@ type AccountWideOrganizationSso = {
   policies: Map<string, EffectiveOrganizationSsoPolicy>;
 };
 
-type AccountWideOrganizationSsoOutcome =
-  | { ok: true; value: AccountWideOrganizationSso }
-  | { ok: false; error: unknown };
-
 /**
  * Enforces every effective organization's live SSO policy for an account-wide
  * operation: no Session Ingest credential is minted or used when any
@@ -572,23 +568,16 @@ async function assertAccountWideOrganizationSso(
  * whenever the caller belongs to an organization whose SSO policy their
  * credential does not satisfy.
  */
-function prefetchAccountWideOrganizationSso(
-  ctx: OrganizationSsoContext & { user: { id: string } },
-  deadlineAt?: number
-): Promise<AccountWideOrganizationSsoOutcome> {
-  return assertAccountWideOrganizationSso(ctx, deadlineAt).then(
-    value => ({ ok: true as const, value }),
-    error => ({ ok: false as const, error })
-  );
-}
-
 async function filterActiveSessionsByOrganizationSso(
   ctx: OrganizationSsoContext & { user: { id: string } },
   sessions: ActiveSession[],
-  deadlineAt?: number,
-  prefetchedAccountWideSso?: Promise<AccountWideOrganizationSsoOutcome>
+  deadlineAt?: number
 ): Promise<ActiveSession[]> {
   if (sessions.length === 0) return sessions;
+  let policies: Map<string, EffectiveOrganizationSsoPolicy> | null = null;
+  if (sessions.some(session => session.organizationId === undefined)) {
+    ({ policies } = await assertAccountWideOrganizationSso(ctx, deadlineAt));
+  }
   const organizationIds = [
     ...new Set(
       sessions
@@ -597,18 +586,6 @@ async function filterActiveSessionsByOrganizationSso(
         .map(organizationId => organizationId.toLowerCase())
     ),
   ];
-  const needsAccountWide = sessions.some(session => session.organizationId === undefined);
-  let policies: Map<string, EffectiveOrganizationSsoPolicy> | null = null;
-  if (needsAccountWide) {
-    const outcome = prefetchedAccountWideSso
-      ? await prefetchedAccountWideSso
-      : await prefetchAccountWideOrganizationSso(ctx, deadlineAt);
-    if (!outcome.ok) throw outcome.error;
-    policies = outcome.value.policies;
-  } else if (organizationIds.length > 0 && prefetchedAccountWideSso) {
-    const outcome = await prefetchedAccountWideSso;
-    if (outcome.ok) policies = outcome.value.policies;
-  }
   if (organizationIds.length === 0) return sessions;
   // Reuse the account-wide membership policies; resolve only organizations the
   // membership read did not already cover.
@@ -1009,13 +986,8 @@ export const activeSessionsRouter = createTRPCRouter({
         assertSignedOrganizationTarget(ctx, organizationId);
         await ensureOrganizationAccess(failClosedOrganizationSsoContext(ctx), organizationId);
       }
-      // Keep the filtering read inside the caller's remaining read window, and
-      // overlap the account-wide SSO prefetch with the session list read.
+      // Keep the filtering read inside the caller's remaining read window.
       const ssoDeadlineAt = deadlineAt ?? Date.now() + sharedUpstreamBudgetMs(ctx);
-      const prefetchedAccountWideSso =
-        organizationId === undefined
-          ? prefetchAccountWideOrganizationSso(ctx, ssoDeadlineAt)
-          : undefined;
       const result = await listActiveSessions({
         userId: ctx.user.id,
         organizationId,
@@ -1025,12 +997,7 @@ export const activeSessionsRouter = createTRPCRouter({
       });
       if (organizationId !== undefined) return result;
       return {
-        sessions: await filterActiveSessionsByOrganizationSso(
-          ctx,
-          result.sessions,
-          ssoDeadlineAt,
-          prefetchedAccountWideSso
-        ),
+        sessions: await filterActiveSessionsByOrganizationSso(ctx, result.sessions, ssoDeadlineAt),
       };
     }),
 

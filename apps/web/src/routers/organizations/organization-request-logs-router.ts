@@ -218,14 +218,20 @@ export const organizationRequestLogsRouter = createTRPCRouter({
   getEnkryptRequestDetails: organizationBillingProcedure
     .input(OrganizationIdInputSchema.extend({ requestId: z.uuid() }))
     .query(async ({ input }) => {
-      const [calls, [request], metadata] = await Promise.all([
-        selectEnkryptCalls(
-          readDb,
-          and(
-            enkryptUsageOfOrganization(input.organizationId),
-            eq(enkrypt_usage_v2.microdollar_usage_id, input.requestId)
-          )
-        ).orderBy(asc(enkrypt_usage_v2.created_at)),
+      const calls = await selectEnkryptCalls(
+        readDb,
+        and(
+          enkryptUsageOfOrganization(input.organizationId),
+          eq(enkrypt_usage_v2.microdollar_usage_id, input.requestId)
+        )
+      ).orderBy(asc(enkrypt_usage_v2.created_at));
+      if (calls.length === 0) {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'Request not found.' });
+      }
+
+      // Only a request with Enkrypt calls can return details, so its inference
+      // row and archived metadata are read in parallel after that check.
+      const [[request], metadata] = await Promise.all([
         readDb
           .select({
             model: microdollar_usage.model,
@@ -243,9 +249,6 @@ export const organizationRequestLogsRouter = createTRPCRouter({
           .limit(1),
         readRequestLogMetadata(input.requestId),
       ]);
-      if (calls.length === 0) {
-        throw new TRPCError({ code: 'NOT_FOUND', message: 'Request not found.' });
-      }
 
       return {
         calls: calls.map(toEnkryptCall),

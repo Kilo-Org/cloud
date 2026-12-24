@@ -403,32 +403,49 @@ describe('active-sessions-router.list', () => {
   it('performs no DB query when the active list is empty', async () => {
     fetchSpy = mockWorkerSessions([]);
 
-    // Match by projection: account-wide SSO prefetch selects membership rows,
-    // while cloud candidates and heartbeat enrichment own their projections.
-    const isCloudSelect = (fields: unknown): boolean =>
-      fields !== null && typeof fields === 'object' && 'run_open' in fields;
-    const isEnrichmentSelect = (fields: unknown): boolean =>
+    const selectSpy = jest.spyOn(db, 'select');
+    try {
+      const caller = await createCallerForUser(regularUser.id);
+      const result = await caller.activeSessions.list();
+
+      expect(result.sessions).toEqual([]);
+      // The router short-circuits the enrichment query when there are no
+      // sessions to enrich.
+      expect(selectSpy).not.toHaveBeenCalled();
+    } finally {
+      selectSpy.mockRestore();
+    }
+  });
+
+  it('skips the account-wide membership read when every session is attributed', async () => {
+    const sessionId = 'ses_active_attributed_membership_1234';
+    fetchSpy = mockWorkerSessions([
+      {
+        id: sessionId,
+        status: 'running',
+        title: 'attributed',
+        connectionId: 'conn-attributed',
+      },
+    ]);
+
+    const originalSelect = db.select.bind(db);
+    const isMembershipSelect = (fields: unknown): boolean =>
       fields !== null &&
       typeof fields === 'object' &&
-      'session_id' in fields &&
-      !isCloudSelect(fields);
-    const originalSelect = db.select.bind(db);
-    let cloudSelects = 0;
-    let enrichmentSelects = 0;
+      'role' in fields &&
+      'organizationId' in fields;
+    let membershipSelects = 0;
     const selectSpy = jest.spyOn(db, 'select').mockImplementation((fields?: unknown) => {
-      if (isCloudSelect(fields)) cloudSelects++;
-      if (isEnrichmentSelect(fields)) enrichmentSelects++;
+      if (isMembershipSelect(fields)) membershipSelects++;
       return Reflect.apply(originalSelect, db, fields === undefined ? [] : [fields]);
     });
     try {
       const caller = await createCallerForUser(regularUser.id);
       const result = await caller.activeSessions.list();
 
-      expect(result.sessions).toEqual([]);
-      // The router short-circuits the list queries when there are no sessions
-      // to enrich.
-      expect(cloudSelects).toBe(0);
-      expect(enrichmentSelects).toBe(0);
+      expect(result.sessions).toHaveLength(1);
+      expect(result.sessions[0]).toHaveProperty('organizationId', null);
+      expect(membershipSelects).toBe(0);
     } finally {
       selectSpy.mockRestore();
     }
@@ -448,17 +465,8 @@ describe('active-sessions-router.list', () => {
     // Force the enrichment Drizzle query to throw. The router must catch
     // the failure and return the parsed sessions unenriched — NOT an empty
     // list.
-    const originalSelect = db.select.bind(db);
-    const isEnrichmentSelect = (fields: unknown): boolean =>
-      fields !== null &&
-      typeof fields === 'object' &&
-      'session_id' in fields &&
-      !('run_open' in fields);
-    const selectSpy = jest.spyOn(db, 'select').mockImplementation((fields?: unknown) => {
-      if (isEnrichmentSelect(fields)) {
-        throw new Error('synthetic enrichment db failure');
-      }
-      return Reflect.apply(originalSelect, db, fields === undefined ? [] : [fields]);
+    const selectSpy = jest.spyOn(db, 'select').mockImplementationOnce(() => {
+      throw new Error('synthetic enrichment db failure');
     });
 
     try {
@@ -758,17 +766,8 @@ describe('active-sessions-router.list', () => {
         },
       ]);
       const caller = await createCallerForUser(ssoUser.id);
-      const originalSelect = db.select.bind(db);
-      const isEnrichmentSelect = (fields: unknown): boolean =>
-        fields !== null &&
-        typeof fields === 'object' &&
-        'session_id' in fields &&
-        !('run_open' in fields);
-      const selectSpy = jest.spyOn(db, 'select').mockImplementation((fields?: unknown) => {
-        if (isEnrichmentSelect(fields)) {
-          throw new Error('synthetic enrichment db failure sso');
-        }
-        return Reflect.apply(originalSelect, db, fields === undefined ? [] : [fields]);
+      const selectSpy = jest.spyOn(db, 'select').mockImplementationOnce(() => {
+        throw new Error('synthetic enrichment db failure sso');
       });
 
       try {
@@ -927,22 +926,11 @@ describe('active-sessions-router.list', () => {
       const originalSelect = db.select.bind(db);
 
       // Unfiltered: best-effort unenriched passthrough (same contract as the
-      // existing enrichment-failure test). Account-wide SSO prefetch also
-      // selects membership rows, so match the enrichment projection instead of
-      // dispatch order.
-      const isEnrichmentSelect = (fields: unknown): boolean =>
-        fields !== null &&
-        typeof fields === 'object' &&
-        'session_id' in fields &&
-        !('run_open' in fields);
-      const unfilteredSelectSpy = jest
-        .spyOn(db, 'select')
-        .mockImplementation((fields?: unknown) => {
-          if (isEnrichmentSelect(fields)) {
-            throw new Error('synthetic enrichment db failure unfiltered');
-          }
-          return Reflect.apply(originalSelect, db, fields === undefined ? [] : [fields]);
-        });
+      // existing enrichment-failure test). No auth selects → first select is
+      // enrichment.
+      const unfilteredSelectSpy = jest.spyOn(db, 'select').mockImplementationOnce(() => {
+        throw new Error('synthetic enrichment db failure unfiltered');
+      });
       try {
         const unfiltered = await caller.activeSessions.list();
         expect(unfiltered.sessions).toEqual([
@@ -975,6 +963,8 @@ describe('active-sessions-router.list', () => {
 
       // Org filter: auth reads include the live SSO policy, so match the
       // enrichment projection instead of dispatch order.
+      const isEnrichmentSelect = (fields: unknown): boolean =>
+        fields !== null && typeof fields === 'object' && 'session_id' in fields;
       const orgSelectSpy = jest.spyOn(db, 'select');
       orgSelectSpy.mockImplementation(fields => {
         if (isEnrichmentSelect(fields)) {

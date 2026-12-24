@@ -14,6 +14,11 @@ import {
 import { TRPCError } from '@trpc/server';
 import { NextResponse, type NextRequest } from 'next/server';
 import { autoRoutingPolicyForMember } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-classifier-policy';
+import {
+  MAX_CONTROL_REQUEST_BYTES,
+  readRequestJson,
+} from '@kilocode/web-shared/lib/ai-gateway/bounded-request-body';
+import { requestTooLargeResponse } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import { productionStsRoute } from './production-sts-route';
 
@@ -100,9 +105,9 @@ export async function handleAutoRoutingDeniedModelsRequest(
 ): Promise<Response> {
   const refusal = await authorize(request);
   if (refusal !== null) return refusal;
-  const parsed = AutoRoutingDeniedModelsRequestSchema.safeParse(
-    await request.json().catch(() => undefined)
-  );
+  const body = await readRequestJson(request, MAX_CONTROL_REQUEST_BYTES);
+  if (!body.ok && body.reason === 'too_large') return requestTooLargeResponse();
+  const parsed = AutoRoutingDeniedModelsRequestSchema.safeParse(body.ok ? body.value : undefined);
   if (!parsed.success) {
     return NextResponse.json({ error: 'Invalid request' }, { status: 400 });
   }

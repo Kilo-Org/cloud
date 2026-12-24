@@ -32,6 +32,14 @@ export function getCloudAgentModelAvailability(
   );
 }
 
+/**
+ * Whether a client's model id can name a model at all. Ids reach logs, metrics and error messages,
+ * so a control character, which could forge a log line, or an oversized value is refused up front.
+ */
+export function isWellFormedModelId(model: string): boolean {
+  return /^\P{Cc}{1,512}$/u.test(model);
+}
+
 /** OpenRouter's free router, free variants, and stealth models. */
 export function isOpenRouterFreeModelId(model: string): boolean {
   return model === 'openrouter/free' || model.endsWith(':free') || model.startsWith('stealth/');

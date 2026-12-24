@@ -26,5 +26,6 @@ export function buildUpstreamBody(body: TranscriptionRequest): Record<string, un
   delete upstreamBody.plugins;
   delete upstreamBody.tools;
   delete upstreamBody.tool_choice;
+  delete upstreamBody.web_search_options;
   return upstreamBody;
 }

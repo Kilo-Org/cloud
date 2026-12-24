@@ -1,9 +1,57 @@
+import { captureMessage } from '@sentry/nextjs';
 import { calculateTieredCost_mUsd } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing';
 import { isDelegatedBillingProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-type-predicates';
 import type {
   JustTheCostsUsageStats,
   MicrodollarUsageContext,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
+import { claimReportWindow } from '@kilocode/web-shared/lib/ai-gateway/report-window';
+
+/** Rounds an upstream amount, or returns null for one the ledger must not record. */
+function ledgerAmount(value: number): number | null {
+  const amount = Math.round(value);
+  return amount >= 0 && Number.isSafeInteger(amount) ? amount : null;
+}
+
+/**
+ * Upstreams report token counts and costs that Kilo bills from. A negative one would credit the
+ * payer, and an unsafe one would fail the ledger write, so each such amount counts as not reported.
+ */
+function boundUsageAmounts(
+  usage: JustTheCostsUsageStats,
+  context: Pick<MicrodollarUsageContext, 'requested_model' | 'provider'>
+) {
+  const invalidFields: string[] = [];
+  for (const field of [
+    'cost_mUsd',
+    'inputTokens',
+    'outputTokens',
+    'cacheWriteTokens',
+    'cacheHitTokens',
+  ] as const) {
+    const amount = ledgerAmount(usage[field]);
+    if (amount === null) invalidFields.push(field);
+    usage[field] = amount ?? 0;
+  }
+  for (const field of ['market_cost', 'nonInferenceCost_mUsd', 'reasoningTokens'] as const) {
+    const value = usage[field];
+    if (value === undefined) continue;
+    const amount = ledgerAmount(value);
+    if (amount === null) invalidFields.push(field);
+    usage[field] = amount ?? undefined;
+  }
+  const { provider, requested_model } = context;
+  if (
+    invalidFields.length > 0 &&
+    claimReportWindow(`usage-cost:invalid:${provider}:${requested_model}`, Date.now())
+  ) {
+    captureMessage('SUSPICIOUS: invalid upstream usage amounts', {
+      level: 'error',
+      tags: { source: 'usage_processing' },
+      extra: { provider, model: requested_model, invalidFields },
+    });
+  }
+}
 
 /** Finalize market and billed costs. Return the inference estimate in USD only when one was needed. */
 export function applyUsagePricing(
@@ -14,6 +62,7 @@ export function applyUsagePricing(
   >
 ): number | undefined {
   const { provider, pricing, requested_model, user_byok } = context;
+  boundUsageAmounts(usage, context);
   const upstreamCost_mUsd = usage.cost_mUsd;
   const nonInferenceCost_mUsd = usage.nonInferenceCost_mUsd ?? 0;
 

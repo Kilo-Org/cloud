@@ -64,6 +64,43 @@ describe('applyUsagePricing', () => {
     expect(usage.market_cost).toBe(900_000);
   });
 
+  test.each([-900_000, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1])(
+    'never bills or credits an upstream amount of %p',
+    amount => {
+      const usage = makeUsage({
+        cost_mUsd: amount,
+        market_cost: amount,
+        nonInferenceCost_mUsd: amount,
+        inputTokens: amount,
+        outputTokens: amount,
+        cacheWriteTokens: amount,
+        cacheHitTokens: amount,
+        reasoningTokens: amount,
+      });
+
+      applyUsagePricing(usage, makeContext());
+
+      expect(usage).toMatchObject({
+        cost_mUsd: 0,
+        market_cost: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheWriteTokens: 0,
+        cacheHitTokens: 0,
+      });
+      expect(usage.nonInferenceCost_mUsd).toBeUndefined();
+      expect(usage.reasoningTokens).toBeUndefined();
+    }
+  );
+
+  test('rounds a fractional token count to the integer the ledger stores', () => {
+    const usage = makeUsage({ inputTokens: 10.6 });
+
+    applyUsagePricing(usage, makeContext());
+
+    expect(usage.inputTokens).toBe(11);
+  });
+
   describe('route pricing', () => {
     const pricing: ModelPricing = [
       {

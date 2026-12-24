@@ -292,6 +292,16 @@ describe('legacy gateway organization header policy', () => {
     expect(auth.authFailedResponse?.status).toBe(403);
   });
 
+  test('checks a signed organization when the request omits the organization header', async () => {
+    setPolicy('reject_sso_orgs');
+    ssoStatus.mockImplementation(async (_db, org) => (org === ORG ? 'required' : 'not_required'));
+
+    const auth = await getGatewayUserFromAuth(legacyHeaders());
+
+    expect(auth.user).toBeNull();
+    expect(auth.authFailedResponse?.status).toBe(403);
+  });
+
   test('reject_all refuses a non-SSO org on inference and public catalogs', async () => {
     setPolicy('reject_all');
     ssoStatus.mockResolvedValue('not_required');

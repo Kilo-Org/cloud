@@ -1264,6 +1264,15 @@ describe('handleSystemOneRequest', () => {
     expect(mockedFetch).not.toHaveBeenCalled();
   });
 
+  it('refuses an oversized body', async () => {
+    const response = await handleSystemOneRequest(
+      makeRequest(requestBody, { 'content-length': String(1024 * 1024 * 1024) })
+    );
+
+    expect(response.status).toBe(413);
+    expect(mockedFetch).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['malformed JSON', '{'],
     ['an empty model', JSON.stringify({ ...requestBody, model: ' ' })],

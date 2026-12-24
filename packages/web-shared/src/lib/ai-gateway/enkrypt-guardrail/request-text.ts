@@ -21,9 +21,10 @@ type Text = string | null | undefined;
 /**
  * Model-visible text with a header naming who wrote it and what it is, such as `user`,
  * `tool result`, or `assistant tool call: read_file`. Null `texts` marks content that is never
- * scanned, such as an image, so the scan still shows that it was there.
+ * scanned, such as an image, so the scan still shows that it was there. `clientName` is a tool name
+ * the client chose, which the model reads even when the tool has no other text.
  */
-type Piece = { header: string; texts: Text[] | null };
+type Piece = { header: string; texts: Text[] | null; clientName?: string };
 
 /** Takes an array, not rest parameters: a tool result can have more lines than a call takes. */
 function piece(header: string, texts: Text[]): Piece {
@@ -103,11 +104,18 @@ function jsonTexts(value: JsonValue | undefined): Text[] {
 }
 
 function toolCall(role: string, name: Text, input: Text): Piece {
-  return piece(name ? `${role} tool call: ${name}` : `${role} tool call`, [input]);
+  if (!name) return piece(`${role} tool call`, [input]);
+  return { ...piece(`${role} tool call: ${name}`, [input]), clientName: name };
+}
+
+/** A call of a tool the API defines, so its name alone is not client text. */
+function builtInToolCall(name: string, input: Text): Piece {
+  return piece(`assistant tool call: ${name}`, [input]);
 }
 
 function toolDefinition(name: Text, texts: Text[]): Piece {
-  return piece(name ? `tool definition: ${name}` : 'tool definition', texts);
+  if (!name) return piece('tool definition', texts);
+  return { ...piece(`tool definition: ${name}`, texts), clientName: name };
 }
 
 /** The pieces of one `RequestToolDefinition`. */
@@ -471,12 +479,15 @@ function anthropicMessageItems(message: Anthropic.Beta.BetaMessageParam): Item[]
 
 function anthropicToolDefinitionPieces(tool: Anthropic.Beta.BetaToolUnion): ToolPieces {
   const name = 'name' in tool ? tool.name : undefined;
+  const texts = [
+    'description' in tool ? tool.description : undefined,
+    'input_schema' in tool ? jsonText(tool.input_schema) : undefined,
+    'input_examples' in tool ? jsonText(tool.input_examples) : undefined,
+  ];
+  // Every type but `custom` is a tool Anthropic defines under a fixed name.
+  const isBuiltIn = 'type' in tool && tool.type != null && tool.type !== 'custom';
   return toolPieces(name, [
-    toolDefinition(name, [
-      'description' in tool ? tool.description : undefined,
-      'input_schema' in tool ? jsonText(tool.input_schema) : undefined,
-      'input_examples' in tool ? jsonText(tool.input_examples) : undefined,
-    ]),
+    isBuiltIn ? piece(`tool definition: ${name}`, texts) : toolDefinition(name, texts),
   ]);
 }
 
@@ -558,7 +569,7 @@ function responsesToolDefinitionPieces(tool: ResponsesTool): Piece[] {
         ...tool.tools.flatMap(responsesToolDefinitionPieces),
       ];
     case 'tool_search':
-      return [toolDefinition(name, [tool.description, jsonText(tool.parameters)])];
+      return [piece(`tool definition: ${name}`, [tool.description, jsonText(tool.parameters)])];
     case 'mcp':
       return [toolDefinition(name, [tool.server_description])];
     case 'file_search':
@@ -655,10 +666,10 @@ function responsesItemPieces(item: OpenAI.Responses.ResponseInputItem): Piece[] 
         piece('MCP tool result', [item.output, item.error]),
       ];
     case 'tool_search_call':
-      return [toolCall('assistant', 'tool_search', jsonText(item.arguments))];
+      return [builtInToolCall('tool_search', jsonText(item.arguments))];
     case 'file_search_call':
       return [
-        toolCall('assistant', 'file_search', item.queries.join('\n')),
+        builtInToolCall('file_search', item.queries.join('\n')),
         piece(
           'file search result',
           (item.results ?? []).map(result => result.text)
@@ -667,8 +678,7 @@ function responsesItemPieces(item: OpenAI.Responses.ResponseInputItem): Piece[] 
     case 'web_search_call':
       return item.action.type === 'search'
         ? [
-            toolCall(
-              'assistant',
+            builtInToolCall(
               'web_search',
               [item.action.query, ...(item.action.queries ?? [])].join('\n')
             ),
@@ -683,7 +693,7 @@ function responsesItemPieces(item: OpenAI.Responses.ResponseInputItem): Piece[] 
       ];
     case 'code_interpreter_call':
       return [
-        toolCall('assistant', 'code_interpreter', item.code),
+        builtInToolCall('code_interpreter', item.code),
         piece(
           'code interpreter result',
           (item.outputs ?? []).map(output => (output.type === 'logs' ? output.logs : undefined))
@@ -693,13 +703,12 @@ function responsesItemPieces(item: OpenAI.Responses.ResponseInputItem): Piece[] 
         ),
       ];
     case 'local_shell_call':
-      return [toolCall('assistant', 'local_shell', item.action.command.join(' '))];
+      return [builtInToolCall('local_shell', item.action.command.join(' '))];
     case 'shell_call':
-      return [toolCall('assistant', 'shell', item.action.commands.join('\n'))];
+      return [builtInToolCall('shell', item.action.commands.join('\n'))];
     case 'apply_patch_call':
       return [
-        toolCall(
-          'assistant',
+        builtInToolCall(
           'apply_patch',
           'diff' in item.operation
             ? `${item.operation.path}\n${item.operation.diff}`
@@ -855,8 +864,8 @@ function geminiToolDefinitionItems(tool: GeminiTool): ToolPieces[] {
       ])
     );
   }
-  // A built-in tool, such as `googleSearch`, is named by its key and carries no model-visible text.
-  return Object.keys(tool).map(name => toolPieces(name, [toolDefinition(name, [])]));
+  // A built-in tool, such as `googleSearch`, carries no model-visible text.
+  return [];
 }
 
 function generateContentParts(body: GatewayGenerateContentRequest): ScanPieces {
@@ -924,14 +933,18 @@ export function renderedSegmentLength({ header, body }: RequestSegment): number 
  */
 function itemSegments(pieces: Item): RequestSegment[] {
   const groups: { header: string; texts: string[] | null }[] = [];
-  for (const { header, texts } of pieces) {
+  for (const { header, texts, clientName } of pieces) {
     const trimmed =
       texts &&
       texts.flatMap(text => {
         const each = text?.trim();
         return each ? [each] : [];
       });
-    if (trimmed?.length === 0) continue;
+    if (trimmed?.length === 0) {
+      const name = clientName?.trim();
+      if (!name) continue;
+      trimmed.push(name);
+    }
     const previous = groups.at(-1);
     if (previous?.texts && trimmed && previous.header === header) {
       for (const text of trimmed) previous.texts.push(text);

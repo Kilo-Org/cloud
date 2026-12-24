@@ -179,7 +179,7 @@ Infisical/STS-managed `UPTIME_PROBE_SECRET` external monitor bearer.
 
 ### Security & Auth
 
-- `LEGACY_GATEWAY_ORG_HEADER_POLICY` - `kilocode-ai-gateway` only. Unset, `allow`, or an unrecognized value preserves access and logs `legacy_gateway_org_header` without credential or organization identifiers. `reject_sso_orgs` refuses legacy bearers targeting an organization that requires SSO or has a misconfigured SSO policy; an unavailable policy returns a retryable 503. `reject_all` refuses legacy bearers targeting any organization. Organization-path routes enforce the policy against the verified path organization regardless of whether the request header is present. Other legacy bearers without an organization header are unchanged. [SERVER]
+- `LEGACY_GATEWAY_ORG_HEADER_POLICY` - `kilocode-ai-gateway` only. Unset, `allow`, or an unrecognized value preserves access and logs `legacy_gateway_org_header` without credential or organization identifiers. `reject_sso_orgs` refuses legacy bearers targeting an organization that requires SSO or has a misconfigured SSO policy; an unavailable policy returns a retryable 503. `reject_all` refuses legacy bearers targeting any organization. Organization-path routes enforce the policy against the verified path organization regardless of whether the request header is present. A legacy bearer whose signed token names an organization is held to that organization's policy even without the header. Personal legacy bearers are unchanged. [SERVER]
 
 Operator note: Web rollbacks must target a build with hash-only device-auth readers.
 

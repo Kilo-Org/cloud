@@ -6,7 +6,12 @@ import {
   invalidRequestResponse,
   malformedJsonResponse,
   providerOptionsNotSupportedResponse,
+  requestTooLargeResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
+import {
+  MAX_INFERENCE_REQUEST_BYTES,
+  readRequestText,
+} from '@kilocode/web-shared/lib/ai-gateway/bounded-request-body';
 import {
   inferenceProvidersNotAllowedResponse,
   inferenceRegionRefusedResponse,
@@ -21,7 +26,9 @@ import {
   buildUpstreamBody,
   type EmbeddingProxyRequest,
   validateEmbeddingDimensions,
+  validateEmbeddingInput,
 } from '@kilocode/web-shared/lib/ai-gateway/embeddings/embedding-request';
+import { isWellFormedModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import { mapModelIdToVercel } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import { getNonChatGatewayOptions } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
 import { UPSTREAM_DURATION_BUDGET_MS } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
@@ -30,6 +37,13 @@ import {
   handleUsageEndpointRequest,
   type UsageEndpoint,
 } from '@kilocode/web-shared/lib/ai-gateway/handlers/usage-endpoint-pipeline';
+
+function invalidParameterResponse(param: string, message: string): NextResponseType {
+  return NextResponse.json(
+    { error: { message, type: 'invalid_request_error', param, code: null } },
+    { status: 400 }
+  );
+}
 
 const embeddingsEndpoint: UsageEndpoint<EmbeddingProxyRequest> = {
   apiKind: 'embeddings',
@@ -41,7 +55,15 @@ const embeddingsEndpoint: UsageEndpoint<EmbeddingProxyRequest> = {
 
   // The body is parsed before auth: whether the model is free decides anonymous access.
   async parse(request) {
-    const requestBodyText = await request.text();
+    const read = await readRequestText(request, MAX_INFERENCE_REQUEST_BYTES);
+    if (!read.ok) {
+      return {
+        kind: 'rejected',
+        response:
+          read.reason === 'too_large' ? requestTooLargeResponse() : invalidRequestResponse(),
+      };
+    }
+    const requestBodyText = read.value;
     debugSaveProxyRequest(requestBodyText);
     let body: EmbeddingProxyRequest;
     try {
@@ -50,12 +72,16 @@ const embeddingsEndpoint: UsageEndpoint<EmbeddingProxyRequest> = {
       return { kind: 'rejected', response: malformedJsonResponse(e) };
     }
 
-    if (typeof body.model !== 'string' || body.model.trim().length === 0) {
+    if (typeof body.model !== 'string' || !isWellFormedModelId(body.model.trim())) {
       return { kind: 'rejected', response: modelDoesNotExistResponse() };
     }
 
     if (body.input == null) {
       return { kind: 'rejected', response: invalidRequestResponse() };
+    }
+    const inputError = validateEmbeddingInput(body.input);
+    if (inputError) {
+      return { kind: 'rejected', response: invalidParameterResponse('input', inputError) };
     }
 
     if (body.providerOptions !== undefined) {
@@ -95,18 +121,7 @@ const embeddingsEndpoint: UsageEndpoint<EmbeddingProxyRequest> = {
 
   validate(body, requestedModelLowerCased) {
     const dimensionError = validateEmbeddingDimensions(body, requestedModelLowerCased);
-    if (!dimensionError) return null;
-    return NextResponse.json(
-      {
-        error: {
-          message: dimensionError,
-          type: 'invalid_request_error',
-          param: 'dimensions',
-          code: null,
-        },
-      },
-      { status: 400 }
-    );
+    return dimensionError ? invalidParameterResponse('dimensions', dimensionError) : null;
   },
 
   async buildUpstreamBody(input) {

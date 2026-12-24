@@ -838,6 +838,15 @@ function setSignedTokenAuth(token: string, authenticatedResult: AuthResult) {
   });
 }
 
+it('refuses an oversized inference body', async () => {
+  const response = await handleLlmProxyRequest(
+    makeRequest(makeBody(), { 'content-length': String(1024 * 1024 * 1024) })
+  );
+
+  expect(response.status).toBe(413);
+  expect(await response.json()).toMatchObject({ error: 'Request too large' });
+});
+
 describe('POST /api/v1/chat/completions bearer audiences', () => {
   beforeEach(() => {
     jest.clearAllMocks();
@@ -11195,6 +11204,11 @@ describe('Enkrypt input guardrail', () => {
       );
   }
 
+  /** The request never waits for a log-only scan, so its call can start after the response. */
+  async function enkryptScanStarted() {
+    while (enkryptRequestBodies().length === 0) await new Promise(resolve => setImmediate(resolve));
+  }
+
   /** One scan per part: the tool definitions and system prompt, when present, then the conversation. */
   function defaultScans(...texts: unknown[]) {
     return texts.map(text =>
@@ -11345,6 +11359,35 @@ describe('Enkrypt input guardrail', () => {
     expect(mockedRewriteModelResponse).toHaveBeenCalledTimes(1);
     expect(mockedRewriteModelResponse.mock.calls[0]?.[0].logging).not.toHaveProperty('enkrypt');
   });
+
+  it.each(['an unavailable model', 'a bouncer rejection'])(
+    'starts no paid scan for a request refused by %s',
+    async refusal => {
+      setOrganization({
+        enkrypt: { input_guardrail: { enabled: true, detectors: blockingDetectors } },
+      });
+      enkryptAnswers(injection);
+      if (refusal === 'an unavailable model') {
+        mockedGetProvider.mockResolvedValue({ kind: 'custom-llm-unavailable' });
+      } else {
+        mockedDecide.mockResolvedValueOnce({
+          enforced: true,
+          code: 'restricted',
+          spendWatch: false,
+          flags: [],
+        });
+      }
+
+      const response = await handleLlmProxyRequest(makeRequest(makeBody()));
+      await Promise.all(
+        jest.mocked(after).mock.calls.map(([task]) => (typeof task === 'function' ? task() : task))
+      );
+
+      expect(response.status).toBe(refusal === 'an unavailable model' ? 404 : 403);
+      expect(enkryptRequestBodies()).toEqual([]);
+      expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+    }
+  );
 
   it('makes no Enkrypt call when Kilo admins have not granted kilo_encrypt', async () => {
     setOrganization({
@@ -12152,6 +12195,7 @@ describe('Enkrypt input guardrail', () => {
       model: 'openai/gpt-4o',
       choices: [],
     });
+    await enkryptScanStarted();
     expect(enkryptRequestBodies()).toEqual([
       expect.objectContaining({
         text: HELLO_SCAN_TEXT,
@@ -12323,6 +12367,7 @@ describe('Enkrypt input guardrail', () => {
             choices: [],
           });
           expect(mockedUpstreamRequest).toHaveBeenCalledTimes(1);
+          await enkryptScanStarted();
           expect(enkryptRequestBodies()).toEqual([
             expect.objectContaining({
               text: HELLO_SCAN_TEXT,
@@ -12458,6 +12503,7 @@ describe('Enkrypt input guardrail', () => {
 
         expect(response.status).toBe(status);
         expect(mockedUpstreamRequest).toHaveBeenCalledTimes(upstreamCalls);
+        await enkryptScanStarted();
         expect(enkryptRequestBodies().map(body => Object.keys(body.detectors))).toEqual([
           ['injection_attack'],
         ]);
@@ -12507,6 +12553,7 @@ describe('Enkrypt input guardrail', () => {
         } else {
           expect(mockedUpstreamRequest).toHaveBeenCalledTimes(1);
         }
+        await enkryptScanStarted();
         expect(enkryptRequestBodies().map(body => body.detectors)).toEqual([
           { pii: defaultPiiRequest },
         ]);

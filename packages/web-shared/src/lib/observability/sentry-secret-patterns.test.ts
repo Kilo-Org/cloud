@@ -144,6 +144,38 @@ describe('redactSecretValues', () => {
     expect(redactSecretValues(input)).toBe(input);
   });
 
+  test.each([
+    [
+      'https://app.kilo.ai/done#access_token=fake-value-0000&tab=usage',
+      'https://app.kilo.ai/done#access_token=[Filtered]&tab=usage',
+    ],
+    [
+      'opened https://files.example.com/a#X-Amz-Signature=fakesignature0000',
+      'opened https://files.example.com/a#X-Amz-Signature=[Filtered]',
+    ],
+    [
+      'next=https%3A%2F%2Fapp.kilo.ai%2Fdone%23access_token%3Dfake-value-0000',
+      'next=https%3A%2F%2Fapp.kilo.ai%2Fdone%23access_token%3D[Filtered]',
+    ],
+    ['password=fake%23value-0000&tab=usage', 'password=[Filtered]&tab=usage'],
+  ])('replaces a credential in the URL fragment of %s', (input, expected) => {
+    expect(redactSecretValues(input)).toBe(expected);
+  });
+
+  test.each(['hmac', 'sig', 'signature', 'ticket', 'x-amz-signature'])(
+    'replaces a %s field in objects and JSON text',
+    name => {
+      const record = { [name]: 'fake-opaque-value', tab: 'usage' };
+
+      expect(scrubSecrets({ nested: [record] })).toEqual({
+        nested: [{ [name]: '[Filtered]', tab: 'usage' }],
+      });
+      expect(redactSecretValues(JSON.stringify(record))).toBe(
+        JSON.stringify({ [name]: '[Filtered]', tab: 'usage' })
+      );
+    }
+  );
+
   test('keeps text up to the length limit unchanged', () => {
     const text = 'a '.repeat(MAX_REDACTED_TEXT_LENGTH / 2);
 

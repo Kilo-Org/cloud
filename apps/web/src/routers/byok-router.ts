@@ -112,6 +112,8 @@ import {
   getOpenRouterTranscriptionModels,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
 import { requestCountryCode } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/country-deny-list';
+import { isEligibleForCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/access';
+import { findCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import { connectionModels } from '@/lib/byok/connection-models';
 import {
   directKeyTestTraits,
@@ -1112,13 +1114,21 @@ export const byokRouter = createTRPCRouter({
         await ensureOrganizationAccess(ctx, organizationId);
       }
       const { enabled } = await readKiloCreditsFallback(ctx.user.id, organizationId);
-      return previewByokRouting({
+      const preview = await previewByokRouting({
         fromDb: db,
         owner: byokOwner(ctx.user.id, organizationId),
         requestedModel: modelId.toLowerCase(),
         apiKind,
         kiloCreditsFallback: enabled,
       });
+      if (preview.kind === 'custom-llm') {
+        // A private custom LLM must look like any unknown id to a caller without access to it.
+        const customLlm = await findCustomLlm(modelId);
+        if (!customLlm || !(await isEligibleForCustomLlm(customLlm, ctx.user, organizationId))) {
+          return { kind: 'not-catalog-model' as const };
+        }
+      }
+      return preview;
     }),
 
   /**

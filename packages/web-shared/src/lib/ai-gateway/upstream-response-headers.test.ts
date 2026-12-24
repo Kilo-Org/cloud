@@ -38,6 +38,32 @@ describe('getOutputHeaders', () => {
     }
   );
 
+  it.each([
+    'text/html',
+    'text/html; charset=utf-8',
+    'image/svg+xml',
+    'application/xhtml+xml',
+    'text/html; x=application/json',
+    'text/event-stream-other',
+  ])('sends an upstream %s response as plain text', contentType => {
+    const headers = getOutputHeaders(
+      new Response('<script>alert(1)</script>', { headers: { 'content-type': contentType } })
+    );
+
+    expect(headers.get('content-type')).toBe('text/plain; charset=utf-8');
+  });
+
+  it.each(['application/json; charset=utf-8', 'application/problem+json', 'text/vtt'])(
+    'keeps the upstream %s type',
+    contentType => {
+      const headers = getOutputHeaders(
+        new Response(null, { headers: { 'content-type': contentType } })
+      );
+
+      expect(headers.get('content-type')).toBe(contentType);
+    }
+  );
+
   it('forwards only allowlisted upstream headers', () => {
     const headers = getOutputHeaders(
       new Response(null, {

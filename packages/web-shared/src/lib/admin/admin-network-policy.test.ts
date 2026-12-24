@@ -157,6 +157,11 @@ describe('normalizeClientAddress', () => {
     ['::ffff:192.0.2.10', { family: 'ipv4', address: '192.0.2.10' }],
     ['::FFFF:c000:20a', { family: 'ipv4', address: '192.0.2.10' }],
     ['0:0:0:0:0:ffff:192.0.2.10', { family: 'ipv4', address: '192.0.2.10' }],
+    ['0:0::ffff:192.0.2.10', { family: 'ipv4', address: '192.0.2.10' }],
+    ['::0:ffff:c000:20a', { family: 'ipv4', address: '192.0.2.10' }],
+    ['0::ffff:c000:020a', { family: 'ipv4', address: '192.0.2.10' }],
+    ['::ffff:0:c000:20a', { family: 'ipv6', address: '::ffff:0:c000:20a' }],
+    ['2001:db8::ffff:192.0.2.10', { family: 'ipv6', address: '2001:db8::ffff:192.0.2.10' }],
   ])('normalizes %s', (value, expected) => {
     expect(normalizeClientAddress(value)).toEqual(expected);
   });

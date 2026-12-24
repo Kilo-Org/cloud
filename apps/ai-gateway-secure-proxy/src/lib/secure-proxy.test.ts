@@ -104,6 +104,30 @@ describe('handleSecureProxyRequest', () => {
     });
   });
 
+  it.each(['declared', 'streamed'])('refuses a %s oversized body unforwarded', async size => {
+    const { handler, resolveMock, sendMock } = createHarness();
+    const chunk = new TextEncoder().encode(' '.repeat(1024 * 1024));
+    let sentChunks = 0;
+    const init: RequestInit & { duplex: 'half' } = {
+      method: 'POST',
+      headers: size === 'declared' ? { 'content-length': String(1024 * 1024 * 1024) } : {},
+      body: new ReadableStream<Uint8Array>({
+        pull(controller) {
+          sentChunks += 1;
+          controller.enqueue(chunk);
+        },
+      }),
+      duplex: 'half',
+    };
+
+    const response = await handler(new Request('https://secure-proxy.example.com/api/proxy', init));
+
+    expect(response.status).toBe(413);
+    expect(sentChunks).toBeLessThan(100);
+    expect(resolveMock).not.toHaveBeenCalled();
+    expect(sendMock).not.toHaveBeenCalled();
+  });
+
   it('forwards validated incoming trace context and ignores trace headers in the body config', async () => {
     const { handler, sendMock } = createHarness();
     const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';

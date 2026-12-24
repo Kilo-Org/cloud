@@ -8,6 +8,11 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import { inArray, sql } from 'drizzle-orm';
 import { microdollar_usage } from '@kilocode/db/schema';
+import {
+  MAX_CONTROL_REQUEST_BYTES,
+  readRequestJson,
+} from '@kilocode/web-shared/lib/ai-gateway/bounded-request-body';
+import { requestTooLargeResponse } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 
 /** Bounded below the route's 30 s `maxDuration` so a stall answers 503 before Vercel kills it. */
@@ -117,9 +122,9 @@ export async function handleBenchmarkUsageReceipts(
   }
   if (unauthorized) return unauthorized;
 
-  const parsed = BenchmarkUsageReceiptRequestSchema.safeParse(
-    await request.json().catch(() => null)
-  );
+  const body = await readRequestJson(request, MAX_CONTROL_REQUEST_BYTES);
+  if (!body.ok && body.reason === 'too_large') return requestTooLargeResponse();
+  const parsed = BenchmarkUsageReceiptRequestSchema.safeParse(body.ok ? body.value : null);
   if (!parsed.success) {
     return Response.json({ error: 'Invalid request' }, { status: 400 });
   }

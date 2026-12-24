@@ -65,6 +65,13 @@ describe('getFraudDetectionHeaders', () => {
     expect(headers.http_user_agent).toBe('test-agent/1.0');
   });
 
+  test('records the address the platform observed over a client-supplied one', () => {
+    const headers = getFraudDetectionHeaders(
+      new Headers({ 'x-forwarded-for': '198.51.100.1', 'x-vercel-forwarded-for': '203.0.113.7' })
+    );
+    expect(headers.http_x_forwarded_for).toBe('203.0.113.7');
+  });
+
   test('EmptyFraudDetectionHeaders holds null for both coordinates', () => {
     expect(EmptyFraudDetectionHeaders.http_x_vercel_ip_latitude).toBeNull();
     expect(EmptyFraudDetectionHeaders.http_x_vercel_ip_longitude).toBeNull();

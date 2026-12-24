@@ -1584,6 +1584,24 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
     expect(mockedFetch).not.toHaveBeenCalled();
   });
 
+  it.each(['application/json', 'multipart/form-data; boundary=x'])(
+    'refuses an oversized %s body before proxying it',
+    async contentType => {
+      setUserAuth();
+
+      const { handleAudioTranscriptionsRequest } = await import('./audio-transcriptions');
+      const response = await handleAudioTranscriptionsRequest(
+        makeRequest(
+          {},
+          { 'Content-Type': contentType, 'content-length': String(1024 * 1024 * 1024) }
+        ) as never
+      );
+
+      expect(response.status).toBe(413);
+      expect(mockedFetch).not.toHaveBeenCalled();
+    }
+  );
+
   it('rejects a malformed multipart body with a controlled 400', async () => {
     setUserAuth();
 

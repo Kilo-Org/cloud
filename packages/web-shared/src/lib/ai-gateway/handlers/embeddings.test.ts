@@ -954,6 +954,29 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
     expect(mockedFetch).not.toHaveBeenCalled();
   });
 
+  it('refuses an oversized body before proxying it', async () => {
+    const { handleEmbeddingsRequest } = await import('./embeddings');
+    const response = await handleEmbeddingsRequest(
+      makeRequest({}, { 'content-length': String(1024 * 1024 * 1024) })
+    );
+
+    expect(response.status).toBe(413);
+    expect(mockedFetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['an object', { text: 'hello' }],
+    ['a number', 7],
+    ['too many items', Array.from({ length: 2049 }, () => 'a')],
+  ])('refuses %s as the input before proxying it', async (_name, input) => {
+    const { handleEmbeddingsRequest } = await import('./embeddings');
+    const response = await handleEmbeddingsRequest(makeRequest({ input }));
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: { param: 'input' } });
+    expect(mockedFetch).not.toHaveBeenCalled();
+  });
+
   it('answers malformed JSON without reporting the body to Sentry', async () => {
     const { handleEmbeddingsRequest } = await import('./embeddings');
     const response = await handleEmbeddingsRequest(

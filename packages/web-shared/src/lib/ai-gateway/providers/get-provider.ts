@@ -93,7 +93,6 @@ import {
   type ModelPricing,
 } from '@kilocode/db/schema-types';
 import {
-  allowsAnonymousCustomLlm,
   findPartnerCustomLlm,
   isPublicCustomLlm,
   type CustomLlm,
@@ -106,8 +105,8 @@ import {
   type DirectUpstreamAuth,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/build-direct-provider';
 import { getGoogleServiceAccountAccessToken } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/google-service-account';
-import { userHasCustomLlmAccess } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/access';
-import { isCustomLlmDeniedInCountry } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/country-deny-list';
+import { isEligibleForCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/access';
+import { isCustomLlmServedInCountry } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/country-deny-list';
 import { readCustomLlmCredentials } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/credentials-encryption';
 import {
   customLlmMayTrainOnPrompts,
@@ -405,21 +404,6 @@ async function resolveDirectByokModel(
   return servedBy(route);
 }
 
-async function isEligibleForCustomLlm(
-  customLlm: CustomLlm,
-  user: User | AnonymousUserContext,
-  organizationId: string | undefined
-) {
-  // An anonymous caller has no balance to bill.
-  if (isAnonymousContext(user))
-    return (
-      allowsAnonymousCustomLlm(customLlm.definition) && (await isFreeModel(customLlm.public_id))
-    );
-  if (isPublicCustomLlm(customLlm.definition)) return true;
-  if (!organizationId) return false;
-  return await userHasCustomLlmAccess(customLlm.definition, organizationId, user.id);
-}
-
 async function resolveCustomLlmAuth(
   credentials: CustomLlmCredentials
 ): Promise<DirectUpstreamAuth> {
@@ -465,7 +449,7 @@ async function resolveCustomLlmProvider(
     decision.step({ step: 'custom-llm', outcome: 'rejected', visibility, reason });
     return { kind: 'custom-llm-unavailable' };
   };
-  if (isCustomLlmDeniedInCountry(definition, countryCode)) return reject('country-denied');
+  if (!isCustomLlmServedInCountry(definition, countryCode)) return reject('country-denied');
   if (!(await isEligibleForCustomLlm(customLlm, user, organizationId))) {
     return reject('not-eligible');
   }
@@ -1424,7 +1408,8 @@ async function previewStep(
  * key metadata only: it never decrypts a key or calls KMS. Organization model and provider
  * policies are not applied, so Kilo's gateway and the Vercel AI Gateway key assume no provider
  * restrictions, and no request-time `provider.ignore` or spend ceiling applies. A ChatGPT connection
- * is personal and its state is encrypted, so it is reported as conditional.
+ * is personal and its state is encrypted, so it is reported as conditional. The caller decides
+ * whether the user may learn that a private custom LLM owns the id.
  */
 export async function previewByokRouting({
   fromDb,

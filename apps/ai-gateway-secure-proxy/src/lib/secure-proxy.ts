@@ -74,6 +74,34 @@ type ForwardDeps = {
   sendUpstreamRequest: UpstreamTransport;
 };
 
+/** The gateway caps an inference body at the same size and adds only the small relay config. */
+const MAX_REQUEST_BYTES = 65 * 1024 * 1024;
+
+/** Reads a JSON body up to the byte cap; undefined for one that is not JSON or cannot be read. */
+async function readRequestJson(request: Request): Promise<{ tooLarge: boolean; json?: unknown }> {
+  if (Number(request.headers.get('content-length')) > MAX_REQUEST_BYTES) return { tooLarge: true };
+  const reader = request.body?.getReader();
+  if (!reader) return { tooLarge: false };
+  const decoder = new TextDecoder();
+  let text = '';
+  let totalBytes = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      totalBytes += value.byteLength;
+      if (totalBytes > MAX_REQUEST_BYTES) {
+        void reader.cancel().catch(() => undefined);
+        return { tooLarge: true };
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+    return { tooLarge: false, json: JSON.parse(text + decoder.decode()) as unknown };
+  } catch {
+    return { tooLarge: false };
+  }
+}
+
 /**
  * The relay verifies the gateway service token before reading the body.
  */
@@ -97,9 +125,12 @@ export const handleSecureProxyRequest = createSecureProxyHandler();
 async function forward(request: Request, deps: ForwardDeps): Promise<Response> {
   const traceContext = parseTraceContext(request.headers);
   const traceFields = traceLogFields(traceContext);
-  const parsed = SecureProxyRequestBodySchema.safeParse(
-    await request.json().catch(() => undefined)
-  );
+  const read = await readRequestJson(request);
+  if (read.tooLarge) {
+    console.warn('[secure-proxy] Rejected oversized request body', traceFields);
+    return errorResponse(413, 'Secure proxy request is too large');
+  }
+  const parsed = SecureProxyRequestBodySchema.safeParse(read.json);
   if (!parsed.success) {
     console.warn('[secure-proxy] Rejected invalid request body', {
       issues: parsed.error.issues.map(issue => ({ path: issue.path.join('.'), code: issue.code })),

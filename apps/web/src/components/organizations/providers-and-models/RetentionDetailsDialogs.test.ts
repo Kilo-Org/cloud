@@ -203,6 +203,74 @@ it('shows retention and OpenRouter requirements per provider in model details', 
   );
 });
 
+const detailsFooter = createElement(
+  'div',
+  { 'data-testid': 'details-footer' },
+  createElement('button', { type: 'button' }, 'Discard'),
+  createElement('button', { type: 'button' }, 'Save')
+);
+
+it('renders model details footer outside the scrollable body and omits it without a footer', () => {
+  const render = (footer?: ReactNode) =>
+    renderDialog(
+      createElement(ModelDetailsDialog, {
+        ...dialogProps,
+        showGatewayAvailability: true,
+        infoModel: null,
+        infoBaseModel: null,
+        offerings: [],
+        footer,
+      })
+    );
+
+  const withFooter = render(detailsFooter);
+  const footer = withFooter.querySelector('[data-testid="details-footer"]');
+  expect(footer).not.toBeNull();
+  expect(footer?.closest('.overflow-y-auto')).toBeNull();
+  expect([...withFooter.querySelectorAll('button')].map(button => button.textContent)).toEqual([
+    'Discard',
+    'Save',
+  ]);
+
+  for (const missingFooter of [undefined, null]) {
+    const document = render(missingFooter);
+    expect(document.querySelector('[data-testid="details-footer"]')).toBeNull();
+    expect(
+      [...document.querySelectorAll('button')].map(button => button.textContent)
+    ).not.toContain('Discard');
+  }
+});
+
+it('renders provider details footer outside the scrollable body and omits it without a footer', () => {
+  const render = (footer?: ReactNode) =>
+    renderDialog(
+      createElement(ProviderDetailsDialog, {
+        ...dialogProps,
+        showGatewayAvailability: false,
+        infoProvider: null,
+        infoProviderModels: [],
+        onSetModelsAllowed: jest.fn(),
+        footer,
+      })
+    );
+
+  const withFooter = render(detailsFooter);
+  const footer = withFooter.querySelector('[data-testid="details-footer"]');
+  expect(footer).not.toBeNull();
+  expect(footer?.closest('.overflow-y-auto')).toBeNull();
+  expect([...(footer?.querySelectorAll('button') ?? [])].map(button => button.textContent)).toEqual(
+    ['Discard', 'Save']
+  );
+
+  for (const missingFooter of [undefined, null]) {
+    const document = render(missingFooter);
+    expect(document.querySelector('[data-testid="details-footer"]')).toBeNull();
+    expect(
+      [...document.querySelectorAll('button')].map(button => button.textContent)
+    ).not.toContain('Save');
+  }
+});
+
 it.each([{ showGatewayAvailability: true }, { showGatewayAvailability: false }])(
   'shows provider headquarters and retention, and gates regions (available: $showGatewayAvailability)',
   ({ showGatewayAvailability }) => {

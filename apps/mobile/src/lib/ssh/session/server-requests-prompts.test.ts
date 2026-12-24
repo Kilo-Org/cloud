@@ -22,7 +22,10 @@ vi.mock('../native', () => ({
       answerPrompts: state.answerPrompts,
     }),
 }));
-vi.mock('../store', () => ({ sshDatabase: vi.fn() }));
+vi.mock('../store', () => ({
+  sshDatabase: vi.fn(),
+  clearSshStore: () => Promise.resolve(),
+}));
 vi.mock('../known-hosts', () => ({ findKnownHosts: () => [], trustHostKey: vi.fn() }));
 vi.mock('./fail', () => ({ fail: vi.fn() }));
 vi.mock('./connection', () => ({ forgetSession: vi.fn() }));

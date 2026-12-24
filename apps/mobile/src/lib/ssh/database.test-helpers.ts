@@ -13,7 +13,11 @@ import { type SqlValue, type SshDatabase } from './database';
  * hands to the migrator, so a migration that moves breaks the suites that use
  * this helper rather than passing against a copy.
  */
-export function createSshTestDatabase(): SshDatabase {
+export type SshTestDatabase = SshDatabase & {
+  isInTransactionSync: () => boolean;
+};
+
+export function createSshTestDatabase(): SshTestDatabase {
   const migrationBundle = z
     .object({
       journal: z.object({ entries: z.array(z.object({ idx: z.number().int(), tag: z.string() })) }),
@@ -55,5 +59,6 @@ export function createSshTestDatabase(): SshDatabase {
         throw error;
       }
     },
+    isInTransactionSync: () => database.isTransaction,
   };
 }

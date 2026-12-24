@@ -15,6 +15,12 @@ import { waitForSshClear } from './session/native-teardown';
  */
 export async function sshDatabase(): Promise<SshDatabase> {
   await waitForSshClear();
+  if (isSshStoreClearPending()) {
+    await clearSshStore();
+    if (isSshStoreClearPending()) {
+      throw new Error('SSH data could not be cleared, so the store did not open');
+    }
+  }
   const client = await encryptedDatabase();
   return {
     getAllSync: <T>(source: string, params: SqlValue[]): T[] =>
@@ -30,6 +36,14 @@ export async function sshDatabase(): Promise<SshDatabase> {
 
 /** How long the SSH wipe lets another table's transaction finish. */
 const CLEAR_TRANSACTION_WAIT_MS = 5_000;
+
+/** Set while an account boundary asked for a wipe that has not completed yet. */
+let sshStoreClearPending = false;
+let inFlightStoreClear: Promise<void> | null = null;
+
+function isSshStoreClearPending(): boolean {
+  return sshStoreClearPending;
+}
 
 /** One loop turn, which lets an interrupted SQLCipher transaction reach its end. */
 function nextTurn(): Promise<void> {
@@ -61,9 +75,28 @@ async function waitForTransactionToClose(
  * that barrier before opening would deadlock the clear. The five tables are
  * deleted in one transaction, children before parents so foreign keys stay
  * enforced. When protected data is unavailable the clear returns without
- * waiting for unlock; the next signed-out launch or sign-in repeats it.
+ * waiting for unlock; the next signed-out launch or sign-in repeats it. A
+ * failed or skipped wipe leaves the pending marker set, so the next store open
+ * retries the wipe and refuses to serve rows if it still cannot complete.
  */
 export async function clearSshStore(): Promise<void> {
+  if (inFlightStoreClear !== null) {
+    await inFlightStoreClear;
+    return;
+  }
+  sshStoreClearPending = true;
+  const clear = runStoreClear();
+  inFlightStoreClear = clear;
+  try {
+    await clear;
+  } finally {
+    if (inFlightStoreClear === clear) {
+      inFlightStoreClear = null;
+    }
+  }
+}
+
+async function runStoreClear(): Promise<void> {
   if (!isProtectedDataAvailable()) {
     return;
   }
@@ -77,6 +110,7 @@ export async function clearSshStore(): Promise<void> {
       client.runSync('delete from ssh_hosts', []);
       client.runSync('delete from ssh_keys', []);
     });
+    sshStoreClearPending = false;
   } catch (error) {
     captureTelemetry({
       error,
@@ -84,11 +118,6 @@ export async function clearSshStore(): Promise<void> {
       tags: { 'error.subsystem': 'ssh', 'error.operation': 'clear-store' },
     });
   }
-}
-
-/** Never rejects, so teardown can await the wipe without blocking other clears. */
-export async function clearSshStoreBestEffort(): Promise<void> {
-  await clearSshStore();
 }
 
 /**

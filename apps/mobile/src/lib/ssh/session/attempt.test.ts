@@ -53,7 +53,10 @@ vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
 vi.mock('./idle-notify', () => ({ forgetIdleNotify: vi.fn() }));
 vi.mock('../known-hosts', () => ({ findKnownHosts: vi.fn(), trustHostKey: vi.fn() }));
 vi.mock('../id', () => ({ newId: vi.fn(() => crypto.randomUUID()) }));
-vi.mock('../store', () => ({ sshDatabase: () => Promise.resolve({}) }));
+vi.mock('../store', () => ({
+  sshDatabase: () => Promise.resolve({}),
+  clearSshStore: () => Promise.resolve(),
+}));
 vi.mock('../hosts', () => ({ getHost: state.getHost, updateHost: vi.fn() }));
 vi.mock('../keys', () => ({ getKey: () => ({ privateKeyOpenssh: 'key', passphrase: null }) }));
 vi.mock('../forwards', () => ({ listForwardsForHost: () => [] }));

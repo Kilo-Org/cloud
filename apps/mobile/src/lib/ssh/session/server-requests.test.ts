@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one suite covers request routing, prompt replies, and cancellation. */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { type HostKeyRequest } from '../../../../modules/kilo-ssh/src';
@@ -41,7 +42,10 @@ vi.mock('../native', () => ({
       answerPrompts: state.answerPrompts,
     }),
 }));
-vi.mock('../store', () => ({ sshDatabase: state.sshDatabase }));
+vi.mock('../store', () => ({
+  sshDatabase: state.sshDatabase,
+  clearSshStore: () => Promise.resolve(),
+}));
 vi.mock('../known-hosts', () => ({
   findKnownHosts: state.findKnownHosts,
   trustHostKey: state.trustHostKey,

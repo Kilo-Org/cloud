@@ -92,6 +92,7 @@ vi.mock('../store', () => ({
     state.onDbOpen?.();
     return state.dbGate ?? Promise.resolve({});
   },
+  clearSshStore: () => Promise.resolve(),
 }));
 vi.mock('../hosts', () => ({ listHosts: () => [HOST] }));
 vi.mock('../forwards', () => ({ listForwardsForHost: () => [] }));

@@ -17,9 +17,7 @@ type RawSshClient = {
 
 const persistMock = vi.hoisted(() => {
   const noopClient: RawSshClient = {
-    runSync: (_source, _params) => {
-      // Tests install a real database client before exercising the wipe.
-    },
+    runSync: () => undefined,
     withTransactionSync: (task: () => void) => {
       task();
     },
@@ -430,7 +428,7 @@ function installPersistedSshDatabase(): PersistedSshDatabase {
     withTransactionSync: (task: () => void) => {
       db.withTransactionSync(task);
     },
-    isInTransactionSync: () => false,
+    isInTransactionSync: () => db.isInTransactionSync(),
   };
   return db;
 }

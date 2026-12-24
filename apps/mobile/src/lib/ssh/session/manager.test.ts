@@ -54,7 +54,10 @@ vi.mock('../native', () => ({
     })
   ),
 }));
-vi.mock('../store', () => ({ sshDatabase: vi.fn() }));
+vi.mock('../store', () => ({
+  sshDatabase: vi.fn(),
+  clearSshStore: () => Promise.resolve(),
+}));
 vi.mock('../known-hosts', () => ({ findKnownHosts: vi.fn(), trustHostKey: vi.fn() }));
 vi.mock('@/lib/analytics/posthog', () => ({ captureEvent: vi.fn() }));
 vi.mock('../forwards-runtime', () => ({

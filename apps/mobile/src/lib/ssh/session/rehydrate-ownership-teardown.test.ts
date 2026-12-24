@@ -127,7 +127,10 @@ vi.mock('../native', () => ({
     }),
 }));
 
-vi.mock('../store', () => ({ sshDatabase: () => Promise.resolve({}) }));
+vi.mock('../store', () => ({
+  sshDatabase: () => Promise.resolve({}),
+  clearSshStore: () => Promise.resolve(),
+}));
 vi.mock('../hosts', () => ({
   getHost: vi.fn(),
   listHosts: () => [HOST],

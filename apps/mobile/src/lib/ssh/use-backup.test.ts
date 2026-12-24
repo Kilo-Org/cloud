@@ -10,7 +10,10 @@ vi.mock('@tanstack/react-query', () => ({
   },
 }));
 vi.mock('./use-ssh', () => ({ SSH_KEY: ['ssh'] }));
-vi.mock('./store', () => ({ sshDatabase: () => Promise.resolve({}) }));
+vi.mock('./store', () => ({
+  sshDatabase: () => Promise.resolve({}),
+  clearSshStore: () => Promise.resolve(),
+}));
 vi.mock('./backup-payload', () => ({ readSshBackup: () => ({}) }));
 
 it('reads the on-device backup instead of waiting for the connectivity manager', () => {

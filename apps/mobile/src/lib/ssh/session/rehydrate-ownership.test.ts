@@ -99,7 +99,10 @@ vi.mock('../native', () => ({
     }),
 }));
 
-vi.mock('../store', () => ({ sshDatabase: () => Promise.resolve({}) }));
+vi.mock('../store', () => ({
+  sshDatabase: () => Promise.resolve({}),
+  clearSshStore: () => Promise.resolve(),
+}));
 vi.mock('../hosts', () => ({ listHosts: () => [HOST] }));
 vi.mock('../forwards', () => ({ listForwardsForHost: () => [] }));
 vi.mock('../forwards-runtime', () => ({

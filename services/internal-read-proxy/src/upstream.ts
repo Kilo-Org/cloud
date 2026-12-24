@@ -732,7 +732,12 @@ function scanDoubleEscapedQuotedValue(text: string, start: number): number {
   return text.length;
 }
 
-function scanContainerValue(text: string, start: number, escapeDepth: 0 | 1 | 3): number {
+function scanContainerValue(
+  text: string,
+  start: number,
+  escapeDepth: 0 | 1 | 3,
+  quote: '"' | "'" = '"'
+): number {
   const closers: string[] = [];
   let i = start;
   while (i < text.length) {
@@ -751,11 +756,11 @@ function scanContainerValue(text: string, start: number, escapeDepth: 0 | 1 | 3)
       continue;
     }
     if (escapeDepth === 3 && ch === '"') return i;
-    if (escapeDepth === 1 && ch === '\\' && text[i + 1] === '"') {
-      i = scanEscapedQuotedValue(text, i, '"');
+    if (escapeDepth === 1 && ch === '\\' && text[i + 1] === quote) {
+      i = scanEscapedQuotedValue(text, i, quote);
       continue;
     }
-    if (escapeDepth === 1 && ch === '"') return i;
+    if (escapeDepth === 1 && ch === quote) return i;
     if (escapeDepth === 0 && (ch === '"' || ch === "'")) {
       i = scanQuotedValue(text, i, ch);
       continue;
@@ -773,10 +778,15 @@ function scanContainerValue(text: string, start: number, escapeDepth: 0 | 1 | 3)
   return text.length;
 }
 
-function scanUnquotedScalarEnd(text: string, start: number, escapeDepth: 0 | 1 | 3 = 0): number {
+function scanUnquotedScalarEnd(
+  text: string,
+  start: number,
+  escapeDepth: 0 | 1 | 3 = 0,
+  quote: '"' | "'" = '"'
+): number {
   let i = start;
   while (i < text.length && !isRawFieldDelimiter(text, i)) {
-    if (escapeDepth > 0 && text[i] === '"') {
+    if (escapeDepth > 0 && text[i] === quote) {
       let bs = 0;
       for (let j = i - 1; j >= start && text[j] === '\\'; j -= 1) bs += 1;
       if (bs % 2 === 0) break;
@@ -793,7 +803,8 @@ function scanUnquotedScalarEnd(text: string, start: number, escapeDepth: 0 | 1 |
 function scanMaybeQuotedValue(
   text: string,
   start: number,
-  escapeDepth: 0 | 1 | 3
+  escapeDepth: 0 | 1 | 3,
+  quote: '"' | "'" = '"'
 ): { valueEnd: number; openedQuote: boolean } {
   const ch = text[start];
   if (
@@ -814,9 +825,9 @@ function scanMaybeQuotedValue(
     return { valueEnd: scanQuotedValue(text, start, ch), openedQuote: true };
   }
   if (ch === '{' || ch === '[') {
-    return { valueEnd: scanContainerValue(text, start, escapeDepth), openedQuote: false };
+    return { valueEnd: scanContainerValue(text, start, escapeDepth, quote), openedQuote: false };
   }
-  return { valueEnd: scanUnquotedScalarEnd(text, start, escapeDepth), openedQuote: false };
+  return { valueEnd: scanUnquotedScalarEnd(text, start, escapeDepth, quote), openedQuote: false };
 }
 
 function redactQuotedKeyPass(
@@ -841,7 +852,8 @@ function redactQuotedKeyPass(
       continue;
     }
 
-    const { valueEnd, openedQuote } = scanMaybeQuotedValue(text, valueStart, escapeDepth);
+    const quote: '"' | "'" = quotePrefix.endsWith('"') ? '"' : "'";
+    const { valueEnd, openedQuote } = scanMaybeQuotedValue(text, valueStart, escapeDepth, quote);
     if (valueEnd === valueStart) {
       keyRegex.lastIndex = valueStart;
       continue;

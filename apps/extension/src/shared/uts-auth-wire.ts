@@ -72,6 +72,7 @@ export type DeviceKeys = CryptoKeyPair;
 export interface AccessToken {
   readonly expiresAt: number;
   readonly token: string;
+  readonly tokenType: 'Bearer' | 'DPoP';
 }
 
 type GrantRequest =
@@ -192,21 +193,26 @@ export async function authorize(
   };
 }
 
-async function tokenProof(
-  target: UtsTarget,
-  keys: DeviceKeys,
-  serverNonce?: string
-): Promise<string> {
+interface ProofRequest {
+  readonly accessToken?: string;
+  readonly method: string;
+  readonly serverNonce?: string;
+  readonly url: string;
+}
+
+async function dpopProof(keys: DeviceKeys, request: ProofRequest): Promise<string> {
   const jwk = await publicJwk(keys);
   const alg = jwk.crv === 'P-384' ? 'ES384' : 'ES256';
   const hash = jwk.crv === 'P-384' ? 'SHA-384' : 'SHA-256';
+  const url = new URL(request.url);
   const header = encodeJson({ alg, jwk, typ: 'dpop+jwt' });
   const claims = encodeJson({
-    htm: 'POST',
-    htu: `${target.issuer}${UTS_TOKEN_PATH}`,
+    ...(request.accessToken === undefined ? {} : { ath: await digest(request.accessToken) }),
+    htm: request.method,
+    htu: `${url.origin}${url.pathname}`,
     iat: Math.floor(Date.now() / 1000),
     jti: nonce(),
-    ...(serverNonce === undefined ? {} : { nonce: serverNonce }),
+    ...(request.serverNonce === undefined ? {} : { nonce: request.serverNonce }),
   });
   const payload = `${header}.${claims}`;
   const signature = await crypto.subtle.sign(
@@ -299,7 +305,13 @@ async function postToken(
   const send = async (serverNonce: string | undefined) => {
     const response = await post(target, UTS_TOKEN_PATH, {
       ...request,
-      headers: { DPoP: await tokenProof(target, keys, serverNonce) },
+      headers: {
+        DPoP: await dpopProof(keys, {
+          method: 'POST',
+          url: `${target.issuer}${UTS_TOKEN_PATH}`,
+          ...(serverNonce === undefined ? {} : { serverNonce }),
+        }),
+      },
     });
     const fresh = response.headers.get('DPoP-Nonce') ?? '';
     if (fresh !== '') {
@@ -391,7 +403,11 @@ export async function mintTokens(
         throw new UtsAuthError('issuer');
       }
       const claims = claimsOf(target, issued.access_token, issued.scope, organizationId);
-      tokens.set(issued.scope, { expiresAt: claims.expiresAt, token: issued.access_token });
+      tokens.set(issued.scope, {
+        expiresAt: claims.expiresAt,
+        token: issued.access_token,
+        tokenType: issued.token_type,
+      });
       // The grant is the same on every token; the profile scope only adds the account's email read.
       account ??= claims;
     }
@@ -409,22 +425,155 @@ export async function mintTokens(
 
 const profileSchema = z.object({ user: z.object({ email: z.email(), id: z.string() }) });
 
-export async function readProfile(
-  target: UtsTarget,
-  token: string,
-  account: AccountIdentity
-): Promise<string> {
-  const response = await fetch(`${target.apiBaseUrl}/api/profile`, {
-    cache: 'no-store',
-    credentials: 'omit',
-    headers: { Authorization: `Bearer ${token}` },
-    redirect: 'error',
-    signal: AbortSignal.timeout(15_000),
-  });
-  if (!response.ok) {
+/** RFC 9449 section 9: the latest resource-server `DPoP-Nonce` per origin. */
+const resourceNonces = new Map<string, string>();
+
+async function resourceAuthHeaders(
+  keys: DeviceKeys | undefined,
+  token: AccessToken,
+  method: string,
+  url: string,
+  serverNonce?: string
+): Promise<Record<string, string>> {
+  if (token.tokenType === 'Bearer') {
+    return { Authorization: `Bearer ${token.token}` };
+  }
+  if (keys === undefined) {
     throw new UtsAuthError('profile');
   }
-  const body: unknown = await response.json();
+  return {
+    Authorization: `DPoP ${token.token}`,
+    DPoP: await dpopProof(keys, {
+      accessToken: token.token,
+      method,
+      url,
+      ...(serverNonce === undefined ? {} : { serverNonce }),
+    }),
+  };
+}
+
+const authParamPattern = /^\s*([!#$%&'*+\-.^_`|~0-9A-Za-z]+)\s*=\s*([\s\S]*)$/u;
+
+/** Splits a `WWW-Authenticate` header on commas outside quoted strings. */
+function challengeItems(header: string): string[] {
+  const items: string[] = [];
+  let current = '';
+  let quoted = false;
+  let escaped = false;
+  for (const character of header) {
+    if (escaped) {
+      escaped = false;
+      current += character;
+      continue;
+    }
+    if (quoted && character === '\\') {
+      escaped = true;
+      current += character;
+      continue;
+    }
+    if (character === '"') {
+      quoted = !quoted;
+      current += character;
+      continue;
+    }
+    if (character === ',' && !quoted) {
+      items.push(current);
+      current = '';
+      continue;
+    }
+    current += character;
+  }
+  items.push(current);
+  return items;
+}
+
+function unquoteAuthValue(value: string): string {
+  const trimmed = value.trim();
+  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    return trimmed.slice(1, -1).replaceAll(/\\(.)/gu, '$1');
+  }
+  return trimmed;
+}
+
+function isNonceError(name: string, value: string): boolean {
+  return (
+    name.toLowerCase() === 'error' && unquoteAuthValue(value).toLowerCase() === 'use_dpop_nonce'
+  );
+}
+
+/** RFC 9449 section 9: a DPoP `use_dpop_nonce` challenge on a `WWW-Authenticate` header. */
+function isDpopNonceChallenge(response: Response): boolean {
+  const header = response.headers.get('WWW-Authenticate') ?? '';
+  let scheme: string | undefined = undefined;
+  for (const item of challengeItems(header)) {
+    const trimmed = item.trim();
+    if (trimmed === '') {
+      continue;
+    }
+    const attr = authParamPattern.exec(trimmed);
+    if (attr !== null && scheme !== undefined) {
+      if (scheme.toLowerCase() === 'dpop' && isNonceError(attr[1] ?? '', attr[2] ?? '')) {
+        return true;
+      }
+      continue;
+    }
+    const match = /^(\S+)(?:\s+([\s\S]*))?$/u.exec(trimmed);
+    if (match === null) {
+      scheme = undefined;
+      continue;
+    }
+    scheme = match[1] ?? '';
+    const rest = (match[2] ?? '').trim();
+    if (rest === '') {
+      continue;
+    }
+    const restAttr = authParamPattern.exec(rest);
+    if (
+      scheme.toLowerCase() === 'dpop' &&
+      restAttr !== null &&
+      isNonceError(restAttr[1] ?? '', restAttr[2] ?? '')
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export async function readProfile(
+  target: UtsTarget,
+  token: AccessToken,
+  keys: DeviceKeys | undefined,
+  account: AccountIdentity
+): Promise<string> {
+  const url = `${target.apiBaseUrl}/api/profile`;
+  const origin = new URL(url).origin;
+  const send = async (serverNonce: string | undefined) => {
+    const response = await fetch(url, {
+      cache: 'no-store',
+      credentials: 'omit',
+      headers: await resourceAuthHeaders(keys, token, 'GET', url, serverNonce),
+      redirect: 'error',
+      signal: AbortSignal.timeout(15_000),
+    });
+    const fresh = response.headers.get('DPoP-Nonce') ?? '';
+    if (fresh !== '' && token.tokenType === 'DPoP') {
+      resourceNonces.set(origin, fresh);
+    }
+    return { fresh, response };
+  };
+  let answer = await send(token.tokenType === 'DPoP' ? resourceNonces.get(origin) : undefined);
+  if (
+    token.tokenType === 'DPoP' &&
+    answer.response.status === 401 &&
+    answer.fresh !== '' &&
+    isDpopNonceChallenge(answer.response)
+  ) {
+    answer = await send(answer.fresh);
+  }
+  if (!answer.response.ok) {
+    throw new UtsAuthError('profile');
+  }
+  const body: unknown = await answer.response.json();
   const result = profileSchema.safeParse(body);
   if (!result.success || result.data.user.id !== account.subject) {
     throw new UtsAuthError('profile');

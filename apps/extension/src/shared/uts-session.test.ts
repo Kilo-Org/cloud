@@ -110,6 +110,37 @@ function tokenResponse(
   });
 }
 
+function dpopTokenResponse(
+  refreshToken: string | undefined,
+  sid: string
+): { profileToken: string; response: Response } {
+  const issued = UTS_CHECK_IN_SCOPES.map(tokenScope => ({
+    access_token: accessToken('development', sid, tokenScope),
+    audience: tokenScope.slice(0, tokenScope.indexOf(':')),
+    expires_in: 600,
+    scope: tokenScope,
+    token_type: 'DPoP' as const,
+  }));
+  const [first] = issued;
+  const profile = issued.find(issuedToken => issuedToken.scope === scope);
+  if (first === undefined || profile === undefined) {
+    throw new Error('the extension requests at least one scope');
+  }
+  return {
+    profileToken: profile.access_token,
+    response: Response.json({
+      access_token: first.access_token,
+      expires_in: 600,
+      issued_tokens: issued,
+      scope: first.scope,
+      token_type: 'DPoP',
+      ...(refreshToken === undefined
+        ? {}
+        : { refresh_token: refreshToken, refresh_token_expires_in: 3600 }),
+    }),
+  };
+}
+
 function installNetwork(revokeStatus = 200) {
   const arrived = Promise.withResolvers<void>();
   const response = Promise.withResolvers<Response>();
@@ -378,6 +409,7 @@ function scopedTokenFetcher(requests: string[][], grantId: string): typeof fetch
 
 const sessions = new Map<string, Awaited<ReturnType<typeof readSession>>>();
 const attributesSchema = z.object({ aud: z.string(), scope: z.string() }).loose();
+const dpopClaimsSchema = z.object({ ath: z.string(), htm: z.string(), htu: z.string() }).loose();
 
 function setup(context: TestContext): void {
   vi.resetAllMocks();
@@ -484,6 +516,92 @@ describe('extension account session commitment', () => {
     );
     expect(store.readSession.mock.calls).toStrictEqual([['development'], ['development']]);
     expect(urls).toStrictEqual([`${dev.issuer}/token`, `${dev.resource}/api/profile`]);
+  });
+
+  it('sends a DPoP proof when the sign-in mints a DPoP profile token', async context => {
+    setup(context);
+    const grantId = crypto.randomUUID();
+    const minted = dpopTokenResponse(canonical, grantId);
+    let profileHeaders: Headers | undefined;
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      switch (new URL(request.url).pathname) {
+        case '/token': {
+          return Promise.resolve(minted.response);
+        }
+        case '/api/profile': {
+          profileHeaders = request.headers;
+          return Promise.resolve(
+            Response.json({ user: { email: 'synthetic@example.test', id: subject } })
+          );
+        }
+        default: {
+          throw new Error('Unexpected request');
+        }
+      }
+    });
+
+    expectSignedIn(
+      await signInUts(dev, identity, new AbortController().signal),
+      'synthetic@example.test'
+    );
+    const token = minted.profileToken;
+    expect(profileHeaders?.get('Authorization')).toBe(`DPoP ${token}`);
+    const proof = profileHeaders?.get('DPoP') ?? '';
+    const [, encodedClaims = ''] = proof.split('.');
+    const claims = dpopClaimsSchema.parse(
+      JSON.parse(Buffer.from(encodedClaims, 'base64url').toString('utf8'))
+    );
+    const ath = Buffer.from(
+      await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token))
+    ).toString('base64url');
+    expect(claims).toMatchObject({
+      ath,
+      htm: 'GET',
+      htu: `${dev.resource}/api/profile`,
+    });
+  });
+
+  it('sends a DPoP proof when checking a stored grant with a DPoP profile token', async context => {
+    setup(context);
+    const grantId = crypto.randomUUID();
+    sessions.set('development', {
+      account: { grantId, subject },
+      keys: await generateDeviceKey(),
+      kind: 'active',
+      refreshToken: canonical,
+    });
+    const minted = dpopTokenResponse(undefined, grantId);
+    let profileHeaders: Headers | undefined;
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      switch (new URL(request.url).pathname) {
+        case '/token': {
+          return Promise.resolve(minted.response);
+        }
+        case '/api/profile': {
+          profileHeaders = request.headers;
+          return Promise.resolve(
+            Response.json({ user: { email: 'synthetic@example.test', id: subject } })
+          );
+        }
+        default: {
+          throw new Error('Unexpected request');
+        }
+      }
+    });
+
+    expectSignedIn(
+      await checkUtsSession(dev, new AbortController().signal),
+      'synthetic@example.test'
+    );
+    const token = minted.profileToken;
+    expect(profileHeaders?.get('Authorization')).toBe(`DPoP ${token}`);
+    const [, encodedClaims = '', encodedSignature = ''] = (profileHeaders?.get('DPoP') ?? '').split(
+      '.'
+    );
+    expect(encodedClaims.length).toBeGreaterThan(0);
+    expect(encodedSignature.length).toBeGreaterThan(0);
   });
 
   it('serves the profile read the sign-in minted', async context => {

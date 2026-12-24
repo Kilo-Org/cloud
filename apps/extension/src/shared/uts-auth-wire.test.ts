@@ -12,6 +12,7 @@ import {
   authorize,
   generateDeviceKey,
   mintTokens,
+  readProfile,
   revokeGrant,
   targetResources,
 } from './uts-auth-wire';
@@ -652,5 +653,357 @@ describe('dpop p-384 upgrade with legacy p-256 compatibility', () => {
     expect(header.jwk.x).toHaveLength(43);
     expect(header.jwk.y).toHaveLength(43);
     expect(verified).toBe(true);
+  });
+});
+
+const resourceProofHeaderSchema = z.object({
+  alg: z.string(),
+  jwk: z.object({
+    crv: z.string(),
+    kty: z.string(),
+    // eslint-disable-next-line id-length -- RFC 7518 JWK member.
+    x: z.string(),
+    // eslint-disable-next-line id-length -- RFC 7518 JWK member.
+    y: z.string(),
+  }),
+  typ: z.literal('dpop+jwt'),
+});
+
+const resourceProofClaimsSchema = z.object({
+  ath: z.string(),
+  htm: z.string(),
+  htu: z.string(),
+  iat: z.number(),
+  jti: z.string(),
+  nonce: z.string().optional(),
+});
+
+const resourceAccount = { grantId: crypto.randomUUID(), subject };
+const profileAnswer = () =>
+  Response.json({ user: { email: 'synthetic@example.test', id: subject } });
+
+/** A profile origin of its own, so one test's cached resource nonce never reaches another. */
+const resourceTarget = (): UtsTarget => ({
+  ...production,
+  apiBaseUrl: `https://${crypto.randomUUID()}.api.example.test`,
+});
+
+function resourceToken(
+  target: UtsTarget,
+  tokenType: 'Bearer' | 'DPoP'
+): {
+  expiresAt: number;
+  token: string;
+  tokenType: 'Bearer' | 'DPoP';
+} {
+  return {
+    expiresAt: Date.now() + 600_000,
+    token: accessToken(target, target.environment, {}, 'kilo-api:profile.read'),
+    tokenType,
+  };
+}
+
+async function verifyResourceProof(
+  keys: CryptoKeyPair,
+  proof: string
+): Promise<{
+  claims: z.infer<typeof resourceProofClaimsSchema>;
+  header: z.infer<typeof resourceProofHeaderSchema>;
+}> {
+  const [encodedHeader = '', encodedClaims = '', encodedSignature = ''] = proof.split('.');
+  const header = resourceProofHeaderSchema.parse(
+    JSON.parse(new TextDecoder().decode(decodeBase64Url(encodedHeader)))
+  );
+  const claims = resourceProofClaimsSchema.parse(
+    JSON.parse(new TextDecoder().decode(decodeBase64Url(encodedClaims)))
+  );
+  const hash = header.jwk.crv === 'P-384' ? 'SHA-384' : 'SHA-256';
+  const verified = await crypto.subtle.verify(
+    { hash, name: 'ECDSA' },
+    keys.publicKey,
+    decodeBase64Url(encodedSignature),
+    new TextEncoder().encode(`${encodedHeader}.${encodedClaims}`)
+  );
+  expect(verified).toBe(true);
+  return { claims, header };
+}
+
+describe('resource token credentials', () => {
+  it.each(['Bearer', 'DPoP'] as const)(
+    'preserves the issued %s token_type on minted access tokens',
+    async tokenType => {
+      const issued = REQUESTED_SCOPES.map(scope => ({
+        access_token: accessToken(production, production.environment, {}, scope),
+        audience: audienceOf(scope),
+        expires_in: 600,
+        scope,
+        token_type: tokenType,
+      }));
+      const first = issued.at(0);
+      if (first === undefined) {
+        throw new Error('the extension requests at least one scope');
+      }
+      vi.stubGlobal('fetch', () =>
+        Promise.resolve(
+          Response.json({
+            access_token: first.access_token,
+            expires_in: 600,
+            issued_tokens: issued,
+            scope: first.scope,
+            token_type: tokenType,
+          })
+        )
+      );
+      const minted = await mintTokens(production, await generateDeviceKey(), {
+        fields: { grant_type: 'refresh_token', refresh_token: canonical },
+        scopes: REQUESTED_SCOPES,
+      });
+      expect([...minted.tokens.values()].map(token => token.tokenType)).toStrictEqual(
+        REQUESTED_SCOPES.map(() => tokenType)
+      );
+    }
+  );
+
+  it('sends a Bearer profile request without device keys or a DPoP proof', async () => {
+    const target = resourceTarget();
+    const token = resourceToken(target, 'Bearer');
+    let headers: Headers | undefined;
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      headers = request.headers;
+      return Promise.resolve(profileAnswer());
+    });
+
+    await expect(readProfile(target, token, undefined, resourceAccount)).resolves.toBe(
+      'synthetic@example.test'
+    );
+    expect(headers?.get('Authorization')).toBe(`Bearer ${token.token}`);
+    expect(headers?.has('DPoP')).toBe(false);
+  });
+
+  it.each(['P-384', 'P-256'] as const)(
+    'sends a verifiable DPoP profile proof for a %s device key',
+    async curve => {
+      const target = resourceTarget();
+      const keys = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: curve }, false, [
+        'sign',
+        'verify',
+      ]);
+      const token = resourceToken(target, 'DPoP');
+      let headers: Headers | undefined;
+      vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+        const request = input instanceof Request ? input : new Request(input, init);
+        headers = request.headers;
+        return Promise.resolve(profileAnswer());
+      });
+
+      await expect(readProfile(target, token, keys, resourceAccount)).resolves.toBe(
+        'synthetic@example.test'
+      );
+      expect(headers?.get('Authorization')).toBe(`DPoP ${token.token}`);
+      const proof = headers?.get('DPoP');
+      if (proof === null || proof === undefined) {
+        throw new Error('expected a DPoP proof header');
+      }
+      const { claims, header } = await verifyResourceProof(keys, proof);
+      expect(header.alg).toBe(curve === 'P-384' ? 'ES384' : 'ES256');
+      expect(header.jwk.crv).toBe(curve);
+      const ath = encodeBase64Url(
+        new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token.token)))
+      );
+      expect(claims).toMatchObject({
+        ath,
+        htm: 'GET',
+        htu: `${target.apiBaseUrl}/api/profile`,
+      });
+      expect(claims.jti.length).toBeGreaterThan(0);
+      expect(claims.iat).toBeGreaterThan(0);
+      expect(claims.nonce).toBeUndefined();
+    }
+  );
+
+  it('fails closed when a DPoP token has no device signing keys', async () => {
+    const target = resourceTarget();
+    const fetcher = vi.fn<typeof fetch>();
+    vi.stubGlobal('fetch', fetcher);
+
+    await expect(
+      readProfile(target, resourceToken(target, 'DPoP'), undefined, resourceAccount)
+    ).rejects.toMatchObject({ reason: 'profile' });
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it('retries once with a resource-server DPoP nonce and caches the latest nonce per origin', async () => {
+    const target = resourceTarget();
+    const keys = await generateDeviceKey();
+    const token = resourceToken(target, 'DPoP');
+    const proofs: string[] = [];
+    const authorizations: (string | null)[] = [];
+    let call = 0;
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      call += 1;
+      proofs.push(request.headers.get('DPoP') ?? '');
+      authorizations.push(request.headers.get('Authorization'));
+      if (call === 1) {
+        return Promise.resolve(
+          Response.json(
+            { error: 'use_dpop_nonce' },
+            {
+              headers: {
+                'DPoP-Nonce': 'nonce-1',
+                'WWW-Authenticate': 'DPoP error="use_dpop_nonce"',
+              },
+              status: 401,
+            }
+          )
+        );
+      }
+      return Promise.resolve(
+        Response.json(
+          { user: { email: 'synthetic@example.test', id: subject } },
+          { headers: call === 2 ? { 'DPoP-Nonce': 'nonce-2' } : {} }
+        )
+      );
+    });
+
+    await expect(readProfile(target, token, keys, resourceAccount)).resolves.toBe(
+      'synthetic@example.test'
+    );
+    await expect(readProfile(target, token, keys, resourceAccount)).resolves.toBe(
+      'synthetic@example.test'
+    );
+    expect(call).toBe(3);
+    expect(authorizations).toStrictEqual([
+      `DPoP ${token.token}`,
+      `DPoP ${token.token}`,
+      `DPoP ${token.token}`,
+    ]);
+    const nonces = await Promise.all(
+      proofs.map(async proof => (await verifyResourceProof(keys, proof)).claims.nonce)
+    );
+    expect(nonces).toStrictEqual([undefined, 'nonce-1', 'nonce-2']);
+  });
+
+  it.each([
+    ['Basic realm="kilo", DPoP error="use_dpop_nonce"', 2],
+    ['DPoP realm="Kilo, US East", error="use_dpop_nonce"', 2],
+    [
+      'DPoP algs="ES384 ES256", error_description="Nonce expired, retry", error="use_dpop_nonce"',
+      2,
+    ],
+    ['DPoP error_description="Nonce expired, please retry with error=use_dpop_nonce"', 1],
+    ['DPoP realm="kilo, error=use_dpop_nonce"', 1],
+  ] as const)('parses quoted DPoP nonce challenges in %s', async (challenge, expectedCalls) => {
+    const target = resourceTarget();
+    const keys = await generateDeviceKey();
+    const token = resourceToken(target, 'DPoP');
+    const proofs: string[] = [];
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      proofs.push(request.headers.get('DPoP') ?? '');
+      if (proofs.length === 1) {
+        return Promise.resolve(
+          Response.json(
+            { error: 'use_dpop_nonce' },
+            {
+              headers: {
+                'DPoP-Nonce': 'nonce-1',
+                'WWW-Authenticate': challenge,
+              },
+              status: 401,
+            }
+          )
+        );
+      }
+      return Promise.resolve(profileAnswer());
+    });
+
+    if (expectedCalls === 2) {
+      await expect(readProfile(target, token, keys, resourceAccount)).resolves.toBe(
+        'synthetic@example.test'
+      );
+      expect(proofs).toHaveLength(2);
+      const nonces = await Promise.all(
+        proofs.map(async proof => (await verifyResourceProof(keys, proof)).claims.nonce)
+      );
+      expect(nonces).toStrictEqual([undefined, 'nonce-1']);
+    } else {
+      await expect(readProfile(target, token, keys, resourceAccount)).rejects.toMatchObject({
+        reason: 'profile',
+      });
+      expect(proofs).toHaveLength(1);
+    }
+  });
+
+  it('does not retry an RFC 9449 nonce challenge without a DPoP-Nonce header', async () => {
+    const target = resourceTarget();
+    const keys = await generateDeviceKey();
+    const token = resourceToken(target, 'DPoP');
+    let calls = 0;
+    vi.stubGlobal('fetch', () => {
+      calls += 1;
+      return Promise.resolve(
+        Response.json(
+          { error: 'use_dpop_nonce' },
+          { headers: { 'WWW-Authenticate': 'DPoP error="use_dpop_nonce"' }, status: 401 }
+        )
+      );
+    });
+
+    await expect(readProfile(target, token, keys, resourceAccount)).rejects.toMatchObject({
+      reason: 'profile',
+    });
+    expect(calls).toBe(1);
+  });
+
+  it('stops after one retry and ignores a 401 that is not a DPoP nonce challenge', async () => {
+    const target = resourceTarget();
+    const keys = await generateDeviceKey();
+    const token = resourceToken(target, 'DPoP');
+    const proofs: string[] = [];
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      proofs.push(request.headers.get('DPoP') ?? '');
+      return Promise.resolve(
+        Response.json(
+          { error: 'use_dpop_nonce' },
+          {
+            headers: {
+              'DPoP-Nonce': `nonce-${proofs.length}`,
+              'WWW-Authenticate': 'DPoP error="use_dpop_nonce"',
+            },
+            status: 401,
+          }
+        )
+      );
+    });
+    await expect(readProfile(target, token, keys, resourceAccount)).rejects.toMatchObject({
+      reason: 'profile',
+    });
+    expect(proofs).toHaveLength(2);
+
+    const otherTarget = resourceTarget();
+    const otherToken = resourceToken(otherTarget, 'DPoP');
+    let calls = 0;
+    vi.stubGlobal('fetch', () => {
+      calls += 1;
+      return Promise.resolve(
+        Response.json(
+          { error: 'invalid_token' },
+          {
+            headers: {
+              'DPoP-Nonce': 'unused',
+              'WWW-Authenticate': 'DPoP error="invalid_token"',
+            },
+            status: 401,
+          }
+        )
+      );
+    });
+    await expect(readProfile(otherTarget, otherToken, keys, resourceAccount)).rejects.toMatchObject(
+      { reason: 'profile' }
+    );
+    expect(calls).toBe(1);
   });
 });

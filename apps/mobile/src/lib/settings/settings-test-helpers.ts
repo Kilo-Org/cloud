@@ -86,13 +86,7 @@ const queryClientMock = vi.hoisted(() => ({
 }));
 vi.mock('@/lib/query-client', () => ({ queryClient: queryClientMock }));
 
-export {
-  appearance,
-  applyLanguagePreference,
-  confirmSettingChange,
-  notificationMutation,
-  secureStore,
-};
+export { appearance, applyLanguagePreference, confirmSettingChange, notificationMutation };
 
 export function resetSettingsTestMocks(): void {
   secureStore.getItemAsync.mockClear();

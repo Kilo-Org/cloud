@@ -20,9 +20,9 @@ import { stringSetting } from './bindings';
 import { type AppSettingEntry } from './types';
 
 const MODEL_ID_MAX_LENGTH = 128;
-const MODEL_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]*$/;
+const MODEL_ID_PATTERN = /^[A-Za-z0-9~][A-Za-z0-9._:/@+~-]*$/;
 const MODEL_ID_EXPECTED =
-  'a model id of at most 128 characters: letters, digits, and . _ : / @ + - only';
+  'a model id of at most 128 characters: letters, digits, and . _ : / @ + ~ - only';
 const isModelId = (value: string): boolean => MODEL_ID_PATTERN.test(value);
 const isOptionalModelId = (value: string): boolean => value === '' || isModelId(value);
 const isRequiredModelId = (value: string): boolean => value !== '' && isModelId(value);
@@ -34,10 +34,70 @@ const VARIANT_EXPECTED =
 const isOptionalVariant = (value: string): boolean => value === '' || VARIANT_PATTERN.test(value);
 
 const LANGUAGE_TAG_MAX_LENGTH = 35;
-const LANGUAGE_TAG_PATTERN = /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/;
-const LANGUAGE_TAG_EXPECTED = 'an empty string or a BCP-47 language tag of at most 35 characters';
-const isOptionalLanguageTag = (value: string): boolean =>
-  value === '' || LANGUAGE_TAG_PATTERN.test(value);
+const LANGUAGE_TAG_EXPECTED =
+  'an empty string or a BCP-47 language tag of at most 35 characters (hyphens or underscores)';
+
+const LANGUAGE_SUBTAG = /^[A-Za-z]{2,8}$/;
+const EXTLANG_SUBTAG = /^[A-Za-z]{3}$/;
+const SCRIPT_SUBTAG = /^[A-Za-z]{4}$/;
+const REGION_SUBTAG = /^(?:[A-Za-z]{2}|\d{3})$/;
+const VARIANT_SUBTAG = /^(?:[A-Za-z0-9]{5,8}|\d[A-Za-z0-9]{3})$/;
+const EXTENSION_SINGLETON = /^[0-9A-WY-Za-wy-z]$/;
+const EXTENSION_SUBTAG = /^[A-Za-z0-9]{2,8}$/;
+const PRIVATE_USE_TAG = /^[xX]$/;
+const PRIVATE_USE_SUBTAG = /^[A-Za-z0-9]{1,8}$/;
+
+/** Whether a tag follows the BCP-47 well-formed language tag grammar. */
+function isLanguageTag(value: string): boolean {
+  const subtags = value.replaceAll('_', '-').split('-');
+  let index = 0;
+
+  const take = (pattern: RegExp): boolean => {
+    const subtag = subtags[index];
+    if (subtag === undefined || !pattern.test(subtag)) {
+      return false;
+    }
+    index += 1;
+    return true;
+  };
+  const takeWhile = (pattern: RegExp, limit = Number.POSITIVE_INFINITY): number => {
+    let count = 0;
+    while (count < limit && take(pattern)) {
+      count += 1;
+    }
+    return count;
+  };
+
+  if (!take(LANGUAGE_SUBTAG)) {
+    return false;
+  }
+  const language = subtags[0] ?? '';
+  if (language.length <= 3) {
+    // Up to three extlangs may follow a 2-3 letter primary subtag.
+    takeWhile(EXTLANG_SUBTAG, 3);
+  }
+  take(SCRIPT_SUBTAG);
+  take(REGION_SUBTAG);
+  takeWhile(VARIANT_SUBTAG);
+
+  const usedSingletons = new Set<string>();
+  while (take(EXTENSION_SINGLETON)) {
+    const singleton = (subtags[index - 1] ?? '').toLowerCase();
+    if (usedSingletons.has(singleton)) {
+      return false;
+    }
+    usedSingletons.add(singleton);
+    if (takeWhile(EXTENSION_SUBTAG) === 0) {
+      return false;
+    }
+  }
+  if (take(PRIVATE_USE_TAG) && takeWhile(PRIVATE_USE_SUBTAG) === 0) {
+    return false;
+  }
+  return index === subtags.length;
+}
+
+const isOptionalLanguageTag = (value: string): boolean => value === '' || isLanguageTag(value);
 
 export const stringSettingEntries: readonly AppSettingEntry[] = [
   {
